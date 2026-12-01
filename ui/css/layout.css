@@ -263,7 +263,7 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .user-menu-pop {
   position: absolute; top: 42px; right: 0;
   min-width: 240px;
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);

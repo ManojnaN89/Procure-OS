@@ -9,7 +9,6 @@
  */
 const VendorsView = {
   status: "",
-  onboardingOpen: false,
   tabOf: null,
 
   esc(value) {
@@ -24,79 +23,121 @@ const VendorsView = {
     const key = String(status || "draft").toLowerCase();
     const tones = { active: "done", draft: "waiting", prospect: "info", blocked: "blocked" };
     const words = { active: "Active", draft: "Under review", prospect: "Prospect", blocked: "Blocked" };
-    return UI.pill(words[key] || this.esc(key), tones[key] || "draft");
+    return UI.statusChip(words[key] || key, { done: "approved", waiting: "waiting", info: "sent", blocked: "held" }[tones[key]] || "draft");
   },
 
   async render(container, params) {
     await Labels.load();
     if (params && params.id) return this.detail(container, masterCode(params.id));
-    return this.list(container);
+    const onboarding = Router.context?.workArea && Router.context.tab?.key === "onboarding";
+    return this.list(container, onboarding, params?.search);
   },
 
-  async list(container) {
-    this.onboardingOpen = false;
+  async list(container, onboarding, search = "") {
     const canOnboard = this.may("supplier.propose");
+    const statuses = onboarding
+      ? [["", "In progress"], ["draft", "Under review"], ["prospect", "Prospects"]]
+      : [["", "All"], ["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"], ["blocked", "Blocked"]];
+    const initial = onboarding ? "" : this.status;
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div>
-          <h1>${escapeHtml(Labels.term("supplier", 2))}</h1>
-        </div>
-        ${canOnboard ? '<div class="page-actions"><button type="button" class="btn btn-primary" id="newSupplierBtn"><i class="ti ti-plus" aria-hidden="true"></i>Onboard supplier</button></div>' : ""}
+        <h1>${onboarding ? "Onboarding" : this.esc(Labels.term("supplier", 2))}</h1>
+        ${canOnboard ? '<div class="page-actions"><button type="button" class="btn btn-primary" id="newSupplierBtn">Onboard supplier</button></div>' : ""}
       </div>
-      <div id="supplierOnboarding"></div>
-      <div class="filter-bar" aria-label="Filter suppliers">
-        ${[["", "All"], ["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"], ["blocked", "Blocked"]].map(([value, label]) => `
-          <button type="button" class="chip${value === this.status ? " is-on" : ""}" data-status="${value}" aria-pressed="${value === this.status}">${label}</button>`).join("")}
-        <span class="cell-muted" id="supplierSummary" role="status" aria-live="polite"></span>
-      </div>
-      <div class="table-wrap" id="tableWrap">${UI.loadingState(5, "Loading suppliers.")}</div>`;
-    container.querySelectorAll(".chip[data-status]").forEach((chip) => chip.addEventListener("click", () => {
-      this.status = chip.dataset.status;
-      this.list(container);
-    }));
-    const add = document.getElementById("newSupplierBtn");
-    if (add) add.addEventListener("click", () => this.onboarding(document.getElementById("supplierOnboarding")));
-    await this.loadList();
+      <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search suppliers</span>
+        <input id="listSearch" type="search" placeholder="Search suppliers" value="${this.esc(search)}"></label></div>
+      <div id="vendorFilters">${UI.filterChips({
+        label: "Supplier status",
+        items: statuses.map(([key, label]) => ({ key, label, active: key === initial })),
+      })}</div>
+      <div class="cell-muted u-mb-3" id="supplierSummary" role="status"></div>
+      <div id="tableWrap">${UI.skeletonRows(5, "Loading suppliers")}</div>
+      <div id="supplierPreview"></div>
+      <div id="supplierOnboarding"></div>`;
+    const wrap = container.querySelector("#tableWrap");
+    const searchInput = container.querySelector("#listSearch");
+    UI.bindSearch(searchInput, (query) => {
+      Router.rememberFilters({ search: query || null });
+      this.listTable?.search(query);
+    });
+    UI.bindFilterChips(container.querySelector("#vendorFilters"), (status) => {
+      if (!onboarding) this.status = status;
+      this.loadList(wrap, status, onboarding);
+    });
+    const opener = container.querySelector("#newSupplierBtn");
+    opener?.addEventListener("click", () => this.onboarding(container.querySelector("#supplierOnboarding"), opener));
+    await this.loadList(wrap, initial, onboarding);
   },
 
-  async loadList() {
-    const wrap = document.getElementById("tableWrap");
-    if (!wrap) return;
-    let rows;
+  async loadList(wrap, status, onboarding) {
+    const request = this.listRequest = Symbol();
+    wrap.setAttribute("aria-busy", "true");
+    wrap.setAttribute("data-filter-refresh", "");
     try {
-      rows = await API.getJSON(`/api/vendors${this.status ? `?status=${encodeURIComponent(this.status)}` : ""}`);
-    } catch (error) {
-      wrap.innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "the suppliers", error })
-        : UI.errorState({ title: "Suppliers could not load", text: "Reload the page to try again. If it still fails, tell your administrator." });
-      return;
-    }
-    if (!document.body.contains(wrap)) return;
-    const summary = document.getElementById("supplierSummary");
-    if (summary) summary.textContent = plural(rows.length, "supplier");
-    if (!rows.length) {
-      wrap.innerHTML = UI.emptyState({
-        title: this.status ? `No ${this.status === "draft" ? "suppliers under review" : `${this.status} suppliers`}` : "No suppliers yet",
-        text: this.status ? "Show all suppliers to see the rest of the directory." : "A supplier is saved as a draft until its evidence is checked and a person approves its activation.",
-        next: this.may("supplier.propose") && !this.status ? "use Onboard supplier above." : "",
-        icon: "ti-building-store",
+      const suppliers = await API.getJSON(`/api/vendors${status ? `?status=${encodeURIComponent(status)}` : ""}`);
+      if (!wrap.isConnected || request !== this.listRequest) return;
+      const rows = onboarding ? suppliers.filter((row) => ["draft", "prospect"].includes(row.status)) : suppliers;
+      document.getElementById("supplierSummary").textContent = plural(rows.length, "supplier");
+      const table = UI.dataTable({
+        label: onboarding ? "Onboarding in progress" : "Suppliers", open: true,
+        columns: [
+          { key: "supplier", label: "Supplier" }, { key: "ref", label: "Supplier code", width: 115 },
+          { key: "status", label: "Status", width: 132 },
+          { key: "category", label: "Category", width: 170 }, { key: "contact", label: "Contact", width: 212 },
+          { key: "spend", label: "Ordered to date", numeric: true, width: 138 }, { key: "review", label: "Review", width: 170 },
+        ],
+        rows: rows.map((row) => ({
+          key: row.id, values: { spend: row.total_spend },
+          cells: {
+            supplier: UI.recordButton(row.name), ref: UI.tableText(row.id, "doc-no"), status: this.statusPill(row.status),
+            category: UI.tableText(row.category || "—"), contact: UI.tableText(row.email || "—"),
+            spend: UI.money(row.total_spend),
+            review: UI.tableText([
+              row.open_flags ? plural(row.open_flags, "flag") : "",
+              row.prospect && !row.identity_checked ? "Identity check due" : "",
+            ].filter(Boolean).join(" · ") || "—"),
+          },
+        })),
+        empty: onboarding ? "No onboarding in progress" : "No suppliers",
       });
-      return;
+      wrap.innerHTML = `<div>${table}</div>`;
+      this.listTable = UI.bindTable(wrap.firstElementChild, { onOpen: (key, opener) => this.previewSupplier(rows.find((row) => row.id === key), opener) });
+      this.listTable.search(document.getElementById("listSearch").value);
+    } catch (error) {
+      if (wrap.isConnected && request === this.listRequest) wrap.innerHTML = error.status === 403
+        ? UI.noAccess({ what: "suppliers", error }) : UI.errorState({ title: "Suppliers could not load" });
+    } finally {
+      if (request === this.listRequest) {
+        wrap.removeAttribute("aria-busy");
+        wrap.removeAttribute("data-filter-refresh");
+      }
     }
-    wrap.innerHTML = `
-      <table class="data-table">
-        <thead><tr><th>Supplier</th><th>Status</th><th>Supplies</th><th>Contact</th><th>Ordered so far</th><th></th></tr></thead>
-        <tbody>${rows.map((row) => `
-          <tr data-id="${this.esc(row.id)}">
-            <td><a class="doc-no" href="#/vendors/${encodeURIComponent(row.id)}">${this.esc(row.name)}</a>
-              <div class="cell-muted">${this.esc(row.id)}${row.open_flags ? ` · ${this.esc(plural(row.open_flags, "flag"))} to review` : ""}</div></td>
-            <td>${this.statusPill(row.status)}${row.prospect && !row.identity_checked ? '<div class="cell-muted">Identity not checked</div>' : ""}</td>
-            <td>${this.esc(row.category || "—")}</td>
-            <td>${this.esc(row.email || "—")}</td>
-            <td>${UI.money(row.total_spend)}</td>
-            <td><a class="btn btn-sm" href="#/vendors/${encodeURIComponent(row.id)}" aria-label="Open ${this.esc(row.name)}">Open</a></td>
-          </tr>`).join("")}</tbody>
-      </table>`;
+  },
+
+  async previewSupplier(supplier, opener) {
+    const host = document.getElementById("supplierPreview");
+    if (!host || host.firstElementChild) return;
+    const id = supplier.id;
+    const table = this.listTable;
+    table.select(id);
+    const panel = UI.openPreview(host, {
+      id: "supplierListPanel", title: supplier.name, number: id, status: this.statusPill(supplier.status),
+      href: `#/vendors/${encodeURIComponent(id)}`,
+      body: UI.skeletonRows(3, "Loading supplier"),
+    }, { opener, onClose: () => table.select(null) });
+    const body = panel.querySelector(".suite-side-body");
+    try {
+      const record = await API.getVendor(encodeURIComponent(id));
+      if (panel.isConnected) body.innerHTML = UI.facts([
+        ...this.supplierFacets(record),
+        ["Legal name", this.esc(record.legal_name || record.name)],
+        ["Ordered to date", UI.money(record.total_spend)],
+        ["Documents", this.esc(plural(record.documents?.on_file?.length || 0, "document"))],
+      ]);
+    } catch (error) {
+      if (panel.isConnected) body.innerHTML = error.status === 403
+        ? UI.noAccess({ what: "this supplier", error }) : UI.errorState({ title: "Supplier could not load" });
+    }
   },
 
   FIELDS: [
@@ -159,67 +200,120 @@ const VendorsView = {
     if (closed) closed.hidden = false;
   },
 
-  async onboarding(box) {
-    if (!box) return;
-    if (this.onboardingOpen) { this.onboardingOpen = false; box.innerHTML = ""; return; }
-    this.onboardingOpen = true;
-    box.innerHTML = UI.loadingState(3, "Loading the onboarding form.");
+  async onboarding(box, opener) {
+    if (!box || box.firstElementChild) return;
+    box.innerHTML = UI.sidePanel({
+      id: "onboardSupplierPanel", title: "Onboard supplier", modal: true,
+      body: UI.skeletonRows(3, "Loading onboarding form"),
+    });
+    const panel = box.firstElementChild;
+    let saving = false;
+    const close = UI.bindPanel(panel, { opener, onClose: () => !saving });
+    const body = panel.querySelector(".suite-side-body");
     let terms = [];
-    try { terms = await API.getJSON("/api/payment-terms"); } catch { /* the form still works without saved terms */ }
-    if (!document.body.contains(box) || !this.onboardingOpen) return;
-    box.innerHTML = UI.card({
-      title: "Onboard a Supplier",
-      body: `<form id="supplierOnboardForm">
-        <div class="form-grid">
-          ${this.FIELDS.map(([key, label, kind]) => this.field(key, label, kind, key === "gst_reg_type" ? "regular" : key === "msme_category" ? "none" : "", terms)).join("")}
-          <label>Bank account number<input data-f="account_no" inputmode="numeric" autocomplete="off"></label>
-          <label>IFSC<input data-f="ifsc" autocomplete="off"></label>
-          <label>Category to quote for (prospect)<input data-f="category" placeholder="For example, PKG"></label>
-        </div>
-        <div class="form-actions">
-          <button type="submit" class="btn btn-primary" id="saveSupplierDraft">Save as draft</button>
-          <button type="button" class="btn" id="saveProspect">Register a prospect</button>
-          <button type="button" class="btn" id="cancelOnboarding">Cancel</button>
-          <span id="onboardingNote" class="field-error" role="alert"></span>
-        </div>
-      </form>
-      <p class="help">Add PAN, bank proof, GST and Udyam documents after saving.</p>
-      <div id="prospectFlags"></div>`,
-    });
-    document.getElementById("cancelOnboarding").addEventListener("click", () => { this.onboardingOpen = false; box.innerHTML = ""; });
-    document.getElementById("saveSupplierDraft").addEventListener("click", async (event) => {
-      event.preventDefault();
-      const data = this.collect(box);
-      const bank = { account_no: data.account_no, ifsc: data.ifsc };
-      delete data.account_no; delete data.ifsc; delete data.category;
-      if (bank.account_no || bank.ifsc) data.bank = bank;
-      await this.createSupplier(box, data, false);
-    });
-    document.getElementById("saveProspect").addEventListener("click", async () => {
-      const data = this.collect(box);
+    try { terms = await API.getJSON("/api/payment-terms"); } catch { /* Saved terms are optional. */ }
+    if (!panel.isConnected) return;
+    const steps = [
+      { name: "Identity", keys: ["legal_name", "trade_name", "legal_form"] },
+      { name: "Tax & bank", keys: ["pan", "gst_reg_type", "gstin", "msme_category", "udyam_no", "payment_terms_code", "agreed_payment_days"],
+        extra: '<label>Bank account number<input data-f="account_no" inputmode="numeric" autocomplete="off"></label><label>IFSC<input data-f="ifsc" autocomplete="off"></label>' },
+      { name: "Contacts", keys: ["contact_name", "email", "phone", "address", "city", "pincode"],
+        extra: '<label>Quote category (prospect)<input data-f="category"></label>' },
+    ];
+    body.innerHTML = `<div id="onboardingSteps"></div>
+      <form id="supplierOnboardForm" novalidate>
+        ${steps.map(({ name, keys, extra }, index) => `<div data-onboarding-step="${index}"${index ? " hidden" : ""}>
+          ${UI.formSection(name, `<div class="form-grid">${this.FIELDS.filter(([key]) => keys.includes(key)).map(([key, label, kind]) =>
+            this.field(key, label, kind, key === "gst_reg_type" ? "regular" : key === "msme_category" ? "none" : "", terms)
+          ).join("")}${extra || ""}</div>`)}
+        </div>`).join("")}
+        ${UI.formActions({
+          secondary: '<button type="button" class="btn" id="cancelOnboarding">Cancel</button><button type="button" class="btn" id="backOnboarding" hidden>Back</button><button type="button" class="btn" id="saveProspect" hidden>Register prospect</button>',
+          primary: '<button type="submit" class="btn btn-primary" id="nextOnboarding">Next</button><button type="submit" class="btn btn-primary" id="saveSupplierDraft" hidden>Save draft</button>',
+        })}
+        <div id="onboardingNote" class="field-error" role="alert"></div>
+        <div id="prospectFlags"></div>
+      </form>`;
+    const form = body.querySelector("form");
+    const fields = [...form.querySelectorAll("[data-onboarding-step]")];
+    const back = form.querySelector("#backOnboarding");
+    const next = form.querySelector("#nextOnboarding");
+    const save = form.querySelector("#saveSupplierDraft");
+    const prospect = form.querySelector("#saveProspect");
+    let step = 0;
+    const show = (index, focus = true) => {
+      step = index;
+      body.querySelector("#onboardingSteps").innerHTML = UI.stageStrip({
+        label: "Onboarding progress", bare: true,
+        stages: steps.map(({ name }, i) => ({ name, state: i < step ? "done" : i === step ? "current" : "todo" })),
+      });
+      fields.forEach((field, i) => { field.hidden = step !== i; });
+      const last = step === steps.length - 1;
+      back.hidden = step === 0;
+      next.hidden = next.disabled = last;
+      save.hidden = save.disabled = !last;
+      prospect.hidden = !last;
+      if (focus) fields[step].querySelector("input, select").focus();
+    };
+    show(0, false);
+    back.onclick = () => show(step - 1);
+    form.querySelector("#cancelOnboarding").onclick = close;
+    const submit = async (asProspect) => {
+      if (saving) return;
+      saving = true;
+      save.disabled = prospect.disabled = back.disabled = true;
+      const data = this.collect(form);
       const bank = { account_no: data.account_no, ifsc: data.ifsc };
       delete data.account_no; delete data.ifsc;
+      if (!asProspect) delete data.category;
       if (bank.account_no || bank.ifsc) data.bank = bank;
-      await this.createSupplier(box, data, true);
-    });
+      try {
+        const created = await this.createSupplier(form, data, asProspect);
+        if (created) {
+          if (body.querySelector("#prospectFlags").hasChildNodes()) {
+            save.hidden = prospect.hidden = back.hidden = true;
+            body.querySelector("#prospectFlags a")?.focus();
+          }
+          if (document.getElementById("tableWrap") && Router.context?.tab?.key === "onboarding") {
+            const active = document.querySelector('#vendorFilters [aria-pressed="true"]')?.dataset.filterKey || "";
+            this.loadList(document.getElementById("tableWrap"), active, true);
+          }
+        } else {
+          save.disabled = prospect.disabled = back.disabled = false;
+        }
+      } finally { saving = false; }
+    };
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (step === steps.length - 1) { submit(false); return; }
+      const name = form.querySelector('[data-f="legal_name"]');
+      if (!step && !name.value.trim()) {
+        UI.fieldError(name, "Enter the legal name.");
+        name.focus();
+        return;
+      }
+      UI.fieldError(name);
+      show(step + 1);
+    };
+    prospect.onclick = () => submit(true);
   },
 
   async createSupplier(box, data, prospect) {
-    const note = document.getElementById("onboardingNote");
+    const note = box.querySelector("#onboardingNote");
     const path = prospect ? "/api/vendors/prospects" : "/api/vendors";
     if (note) note.textContent = prospect ? "Registering the prospect…" : "Saving the draft…";
     let result;
     try { result = await API.postJSON(path, data); } catch { if (note) note.textContent = "The server could not be reached. Nothing was saved."; return; }
     if (!result.ok) { if (note) note.textContent = result.data.detail || "The supplier was not saved."; return; }
-    this.onboardingOpen = false;
     if (prospect && (result.data.flags || []).length) {
       const flags = result.data.flags || [];
-      document.getElementById("prospectFlags").innerHTML = UI.callout("warning", `Registered ${this.esc(result.data.code)} with ${this.esc(plural(flags.length, "flag"))} for review`,
+      box.querySelector("#prospectFlags").innerHTML = UI.callout("warning", `Registered ${this.esc(result.data.code)} with ${this.esc(plural(flags.length, "flag"))} for review`,
         `${flags.map((flag) => `<p>${this.esc(String(flag.kind).replace(/_/g, " "))}: ${this.esc(flag.detail)}</p>`).join("")}<p><a href="#/vendors/${encodeURIComponent(result.data.code)}">Open the prospect</a>. Its quote does not count until an independent person clears the flags.</p>`);
       if (note) note.textContent = "";
-      return;
+      return true;
     }
     window.location.hash = `#/vendors/${encodeURIComponent(result.data.id || result.data.code)}`;
+    return true;
   },
 
   async detail(container, id) {
@@ -246,31 +340,48 @@ const VendorsView = {
     }
   },
 
-  /**
-   * One supplier, five jobs, so five tabs. The first view is the overview: what the supplier is worth to us, how it
-   * has performed, and the one status decision. The details, the evidence, the bank account and the orders are one
-   * click away. The panels keep their section ids, so the drawers and their wiring do not move.
-   */
+  supplierFacets(supplier) {
+    const score = supplier.score && this.hasEvidence(supplier.score) ? `${supplier.score.score} / 100` : "—";
+    const next = supplier.pending_change ? "Approve status change"
+      : supplier.prospect && !supplier.identity_checked ? "Check identity"
+        : supplier.status === "draft" ? "Review documents" : "—";
+    return [
+      ["Score", this.esc(score)],
+      ["Owner", this.esc(supplier.owner_name || "—")],
+      ["Next step", next],
+      ["Evidence", supplier.verified ? "Complete" : ""],
+      ["Category", this.esc(supplier.category || "—")],
+      ["Email", this.esc(supplier.email || "—")],
+    ];
+  },
+
   drawDetail(container, id, supplier, profile, terms, contracts, orders) {
-    const identity = supplier.identity || {};
-    const openFlags = (identity.flags || []).filter((flag) => !flag.cleared_at).length;
     const documents = supplier.documents || { ok: true, on_file: [] };
     const tabs = [
       { key: "overview", label: "Overview", html: this.overviewTab(supplier, orders) },
-      { key: "details", label: "Details", count: openFlags, hot: openFlags > 0, html: '<div class="doc-main"><div id="supplierDetails"></div><div id="supplierIdentity"></div><div id="supplierScope"></div></div>' },
       { key: "documents", label: "Documents", count: (documents.on_file || []).length, hot: !documents.ok, html: '<div class="doc-main"><div id="supplierDocuments"></div></div>' },
-      { key: "bank", label: "Bank account", html: '<div class="doc-main"><div id="supplierBank"></div></div>' },
+      { key: "bank", label: "Bank", html: '<div class="doc-main"><div id="supplierBank"></div></div>' },
       { key: "orders", label: "Orders", count: orders.length, html: '<div class="doc-main"><div id="supplierPrices"></div><div id="supplierOrders"></div></div>' },
     ];
+    const actions = this.statusTransitions(supplier).length ? `<details class="suite-overflow">
+      <summary class="btn btn-sm">More actions</summary>
+      <div class="suite-overflow-body"><button type="button" class="btn btn-sm" id="changeSupplierStatus">Change status</button></div>
+    </details>` : "";
+    const pending = supplier.pending_change;
+    const status = this.statusPill(supplier.status);
     container.innerHTML = `
-      <div class="page-header">
-        ${UI.backLink("#/vendors", "Suppliers")}
-        <h1>${this.esc(supplier.name)}</h1>
-        <p><span class="doc-no">${this.esc(id)}</span> · ${this.esc(supplier.category || "No category on file")} · ${this.esc(supplier.email || "No email on file")}</p>
-        <div class="btn-row">${this.statusPill(supplier.status)}${supplier.verified ? UI.pill("Evidence complete", "done") : ""}${supplier.prospect && !supplier.identity_checked ? UI.pill("Identity not checked", "waiting") : ""}</div>
-      </div>
-      ${UI.tabs("vendorTabs", tabs, this.tabOf && this.tabOf.id === id ? this.tabOf.key : "overview")}`;
-    this.statusDecision(document.getElementById("supplierStatus"), id, supplier);
+      ${UI.backLink("#/vendors", "Suppliers")}
+      ${UI.objectHeader({ title: supplier.name, number: id, status, facets: this.supplierFacets(supplier), actions })}
+      ${pending ? UI.callout("warning", "Status change pending", `${this.esc(pending.summary)} · <a href="/admin/approvals">Admin approvals</a>`) : ""}
+      <div id="supplierStatus"></div>
+      ${UI.tabs("vendorTabs", tabs, this.tabOf?.id === id ? this.tabOf.key : "overview")}`;
+    container.querySelector("#changeSupplierStatus")?.addEventListener("click", (event) => {
+      const opener = event.currentTarget;
+      const host = container.querySelector("#supplierStatus");
+      const panel = UI.openPreview(host, { id: "supplierStatusPanel", title: "Change supplier status",
+        number: id, status, body: '<div id="supplierStatusForm"></div>' }, { opener });
+      this.statusDecision(panel.querySelector("#supplierStatusForm"), id, supplier);
+    });
     this.score(document.getElementById("supplierScore"), supplier);
     this.facts(document.getElementById("supplierFacts"), supplier, profile);
     this.details(document.getElementById("supplierDetails"), id, supplier, profile, terms);
@@ -288,29 +399,18 @@ const VendorsView = {
     });
   },
 
-  /** The first view: the spend, the score, the flags that wait, and the one status decision of the record. */
   overviewTab(supplier, orders) {
-    const score = supplier.score;
-    const risk = supplier.risk || {};
-    const kpis = [UI.kpi({
-      label: "Ordered so far",
-      value: UI.money(supplier.total_spend),
-      sub: orders.length ? `${plural(orders.length, "order")} placed with this supplier` : "purchase orders placed with this supplier",
-    })];
-    if (score && this.hasEvidence(score)) kpis.push(UI.kpi({ label: "Supplier score", value: `${score.score} / 100`, sub: `${risk.risk_level || "No"} risk` }));
-    else if (score) kpis.push(UI.kpi({ label: "Supplier score", value: "No deliveries yet", sub: "a score needs delivered orders to judge" }));
-    if (Number(supplier.open_flags) > 0) {
-      kpis.push(UI.kpi({ label: "Flags to review", value: String(supplier.open_flags), tone: "danger" }));
-    }
-    return `<div class="stat-grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));">${kpis.join("")}</div>
-      <div class="doc-layout" style="margin-top:var(--space-3);">
+    const kpis = [{ label: "Ordered to date", value: UI.money(supplier.total_spend), sub: plural(orders.length, "order") }];
+    if (supplier.open_flags) kpis.push({ label: "Flags to review", value: String(supplier.open_flags) });
+    return `${UI.kpiStrip(kpis, "Supplier activity")}
+      <div class="doc-layout u-mt-3">
         <div class="doc-main">
-          <div id="supplierStatus"></div>
           <div id="supplierScore"></div>
+          <div id="supplierDetails"></div>
+          <div id="supplierIdentity"></div>
+          <div id="supplierScope"></div>
         </div>
-        <div class="doc-side">
-          <div id="supplierFacts"></div>
-        </div>
+        <div class="doc-side"><div id="supplierFacts"></div></div>
       </div>`;
   },
 
@@ -672,35 +772,39 @@ const VendorsView = {
     });
   },
 
+  activatesSupplier(supplier, value) {
+    return value === "active" && ["draft", "prospect"].includes(supplier.status);
+  },
+
+  statusTransitions(supplier) {
+    const transitions = {
+      draft: [["active", "Activate"]], active: [["blocked", "Block"], ["draft", "Put under review"]],
+      blocked: [["active", "Reactivate"]], prospect: [["active", "Activate"], ["blocked", "Block"]],
+    };
+    return (transitions[supplier.status] || []).filter(([value]) => this.activatesSupplier(supplier, value)
+      ? supplier.can_activate : supplier.can_propose && !supplier.pending_change);
+  },
+
   statusDecision(box, id, supplier) {
-    if (!box) return;
-    const isActivation = (value) => value === "active" && ["draft", "prospect"].includes(supplier.status);
-    const pending = supplier.pending_change;
-    const transitions = (({ draft: [["active", "Activate"]], active: [["blocked", "Block"], ["draft", "Put under review"]], blocked: [["active", "Reactivate"]], prospect: [["active", "Activate"], ["blocked", "Block"]] })[supplier.status] || [])
-      .filter(([value]) => isActivation(value) ? supplier.can_activate : supplier.can_propose && !pending);
-    const canChange = transitions.length > 0;
-    const actions = canChange
-      ? `<label class="field" for="supplierStatusTo"><span>Requested status</span><select id="supplierStatusTo">${transitions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
-         <label class="field" for="supplierStatusReason"><span>Reason</span><input id="supplierStatusReason" required></label>`
-      : "";
-    const buttons = canChange ? '<button type="button" class="btn btn-primary" id="sendSupplierStatus"></button>' : "";
-    const note = canChange ? "" : "No status change is available.";
-    box.innerHTML = UI.card({
-      title: "Supplier Status",
-      body: `${pending ? UI.callout("warning", "Waiting for approval", `${this.esc(pending.summary)}. Approve it in the <a href="/admin/approvals">Admin approvals</a> screen.`) : ""}
-        ${UI.decisionBar({ label: "Supplier status decision", note, fields: actions, actions: buttons })}
-        <div id="supplierStatusNote" class="field-error" role="alert"></div>`,
-    });
+    const transitions = this.statusTransitions(supplier);
+    box.innerHTML = UI.formSection("Status change", `<div class="form-grid">
+      <label>Requested status<select id="supplierStatusTo">${transitions.map(([value, label]) => `<option value="${value}">${label}</option>`).join("")}</select></label>
+      <label>Reason<input id="supplierStatusReason" required></label>
+    </div>
+    ${UI.formActions({ primary: '<button type="button" class="btn btn-primary" id="sendSupplierStatus"></button>' })}
+    <div id="supplierStatusNote" class="field-error" role="alert"></div>`);
     const send = box.querySelector("#sendSupplierStatus");
     if (!send) return;
     const status = box.querySelector("#supplierStatusTo");
-    const label = () => { send.textContent = isActivation(status.value) ? "Activate supplier" : "Send for approval"; };
+    const label = () => { send.textContent = this.activatesSupplier(supplier, status.value) ? "Activate supplier" : "Send for approval"; };
     status.addEventListener("change", label);
     label();
     send.addEventListener("click", async () => {
-      const reason = box.querySelector("#supplierStatusReason").value.trim();
+      const reasonField = box.querySelector("#supplierStatusReason");
+      const reason = reasonField.value.trim();
       const note = box.querySelector("#supplierStatusNote");
-      if (!reason) { note.textContent = "A reason is needed."; return; }
+      UI.fieldError(reasonField, reason ? "" : "Enter a reason.");
+      if (!reason) { reasonField.focus(); return; }
       send.disabled = true;
       const result = await API.postJSON(`/api/vendors/${encodeURIComponent(id)}/status`, { to: status.value, reason }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
       if (!result.ok) { note.textContent = result.data.detail || "The status change was not sent."; send.disabled = false; return; }

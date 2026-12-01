@@ -451,7 +451,7 @@
     const amount = row.amount != null || row.basis ? money(row.amount) : "";
     const shown = buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
       item: row.item || row.plant, badge: row.kind, tone: row.overdue ? "danger" : "info",
-      amount, amountTitle: row.basis, reason: row.reason,
+      amount, amountTitle: row.basis, reason: row.reason, evidenceOnly: true,
       owner: row.owner || ctx.me?.display_name, action: "Review decision", ...options });
     if (row.needBy && shown.due === row.needBy && shown.due !== row.due) {
       shown.time = shown.time === "Overdue" ? "Past need-by" : "Need by " + DashKit.date(row.needBy);
@@ -701,7 +701,7 @@
     const slot = (key, span, body) => `<div class="dash-slot" data-dash-span="${span}" data-buy-cell="${key}" style="--dash-span:${span}">${body}</div>`;
     host.classList.add("dash-kit");
     const skeleton = () => slot("loading", 3, UI.loadingState(1, "Loading decision count")) +
-      slot("work", 12, DashKit.section({ title: "Needs You Now", body: UI.loadingState(5, "Loading decision rows") }));
+      slot("work", 12, DashKit.section({ title: "Needs you now", body: UI.loadingState(5, "Loading decision rows") }));
     if (!refresh) host.innerHTML = approverHeader(ctx, roles[ctx.role]) + '<div class="dash-grid" data-buy-grid>' +
       (params.queue ? slot("loading", 12, UI.loadingState(5, "Loading decision rows")) : skeleton()) + "</div>";
     const grid = host.querySelector("[data-buy-grid]");
@@ -720,8 +720,8 @@
       const model = await approverModel(ctx, (queue) => {
         if (!current() || params.queue || refresh) return;
         const tile = countFigure(ctx, "awaiting", queue.rows, "inbox", queue.error);
-        grid.innerHTML = slot("awaiting", 3, DashKit.tile({ ...tile, symbol: "attention" })) +
-          slot("work", 12, DashKit.section({ title: "Needs You Now", emphasis: true,
+        grid.innerHTML = slot("awaiting", 3, DashKit.tile(tile)) +
+          slot("work", 12, DashKit.section({ title: "Needs you now", emphasis: true,
             body: DashKit.workList({ rows: queue.rows.map((row) => approvalRow(ctx, row)), limit: 8, error: queue.error,
               viewAllHref: drill(ctx, "inbox"), empty: "No decisions are waiting for you" }) }));
       });
@@ -734,14 +734,13 @@
       const work = () => DashKit.section({ title: "Needs you now", emphasis: true,
         controls: full ? link(drill(ctx, "", { work: active[0] }), "Back to dashboard", "dash-text-link") : controls,
         body: `<div data-approver-work aria-live="polite">${approverWork(ctx, model, active, full)}</div>` });
-      const icons = ["attention", "quotes", "source", "orders"];
       const autopilot = grid.querySelector(".ap-dashboard");
       grid.innerHTML = params.queue ? slot("drill", 12, full ? work() : approverList(ctx, params.queue, model.lists[params.queue], true)) :
-        model.tiles.map(({ key, ...tile }, index) => slot(key, 3, DashKit.tile({ ...tile, tint: index + 1, symbol: icons[index] }))).join("") +
-        slot("work", 12, work()) + model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
+        model.tiles.map(({ key, ...tile }) => slot(key, 3, DashKit.tile(tile))).join("") +
+        slot("work", 12, work()) + DashKit.related(model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
         model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join("") +
         (ctx.role === "director" ? slot("recent", 12, DashKit.section({ title: labels.recent, body: "",
-          controls: link(drill(ctx, "recent"), "View recent decisions", "dash-text-link") })) : "");
+          controls: link(drill(ctx, "recent"), "View recent decisions", "dash-text-link") })) : ""), grid.querySelector(".dash-related")?.open);
       if (refresh && !params.queue) {
         if (autopilot && grid.autopilotPlant === ctx.plant) grid.querySelector('[data-buy-cell="work"]')?.after(autopilot);
         else AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant });
@@ -753,7 +752,8 @@
         grid.querySelector("[data-approver-work]").innerHTML = approverWork(ctx, model, active, false);
       });
       host.onclick = (event) => {
-        const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
+        if (DashKit.preview(event, host)) return;
+        const anchor = event.target.closest('a[href^="#/"]');
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         scrollPositions.set(place, window.scrollY);

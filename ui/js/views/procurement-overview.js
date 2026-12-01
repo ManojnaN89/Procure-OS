@@ -88,9 +88,9 @@ const ProcurementOverviewView = (() => {
     const allPlants = director && !locations.length;
     const choices = allPlants ? tower?.locations || [] : locations;
     const picker = (allPlants ? choices.length > 0 : choices.length > 1) ? `<form class="dash-header-form" data-overview-filter>
-      <label>Plant<select name="plant"><option value="">${allPlants ? "All plants" : "All assigned plants"}</option>
-      ${choices.map((place) => `<option${place === location ? " selected" : ""} value="${esc(place)}">${esc(place)}</option>`).join("")}</select></label>
-      </form>` : location ? `<span class="dash-context">${esc(location)}</span>` : "";
+      ${UI.filterSelect({ label: "Plant", name: "plant", value: location, options:
+        [["", allPlants ? "All plants" : "All assigned plants"], ...choices.map((place) => [place, place])] })}</form>`
+      : location ? `<span class="dash-context">${esc(location)}</span>` : "";
     return `<header class="dash-header"><div><h1>Procurement Overview</h1>
       ${director ? link("#/automated-report", "Automated Purchasing Report") : ""}</div>${picker}</header>`;
   }
@@ -122,44 +122,53 @@ const ProcurementOverviewView = (() => {
   }
 
   function renderCoverage(coverage, location, groups, group, full) {
-    const controls = full ? link(href({ plant: location, work: group[0] }), "Back to overview") :
+    const controls = (full ? link(href({ plant: location }), "Back to overview") : "") +
       DashKit.filters({ label: "Filter approval coverage", items: groups.map(([key, label, rows]) => ({
         key, label, count: rows.length, active: key === group[0],
       })) });
-    return DashKit.section({ title: group[0] === "personal" ? "Needs You Now" : "Approval Coverage", context: full ? group[1] : "",
+    return DashKit.section({ title: "Approval coverage",
       emphasis: true, controls, body: `<div data-overview-work aria-live="polite">${coverageList(coverage, location, group, full)}</div>` });
   }
 
   function renderStageTotals(stages, filters, error, full) {
-    const rows = stages.map((stage) => ({
-      record: stage.title, badge: plural(stage.count, "open case"),
-      amount: DashKit.inr(Object.hasOwn(stage, "valuePaise") ? stage.valuePaise : AutomatedReportView.paise(stage.value)),
-      reason: Object.entries(buckets).map(([key, label]) => label + " · " + stage.buckets[key]).join(" / "),
-      time: stage.count ? "Oldest " + plural(stage.oldest_days, "working day") : "",
-      href: href({ plant: filters.plant, stage: stage.stage }), action: "View stage",
-    }));
-    return DashKit.section({ title: "Stage Totals",
-      controls: full ? link(href({ plant: filters.plant }), "Back to overview") : "",
-      body: DashKit.workList({ rows, error, limit: full ? rows.length : 5,
-        viewAllHref: full ? "" : href({ plant: filters.plant, view: "stages" }) }) });
+    const columns = [
+      { key: "stage", label: "Stage" }, { key: "count", label: "Cases", width: 85, numeric: true },
+      { key: "value", label: "Value", width: 150, numeric: true }, { key: "oldest", label: "Oldest", width: 125 },
+      { key: "actions", label: "", sort: false, width: 118 },
+    ];
+    const rows = stages.map((stage) => {
+      const value = Object.hasOwn(stage, "valuePaise") ? stage.valuePaise : AutomatedReportView.paise(stage.value);
+      return { key: stage.stage, values: { stage: stage.title, count: stage.count, value: value == null ? "" : value, oldest: stage.oldest_days },
+        cells: { stage: UI.tableText(stage.title), count: UI.tableText(stage.count, "num"), value: UI.tableText(DashKit.inr(value), "num"),
+          oldest: stage.count ? UI.tableText(plural(stage.oldest_days, "working day")) : "&mdash;",
+          actions: link(href({ plant: filters.plant, stage: stage.stage }), "View stage") } };
+    });
+    return DashKit.section({ title: "Stages", controls: full ? link(href({ plant: filters.plant }), "Back to overview") : "",
+      body: (error ? UI.callout("warning", stages.length ? "Partial results" : "Stages unavailable", "") : "") +
+        `<div data-overview-stages>${UI.dataTable({ label: "Stages", columns, rows, minWidth: 640 })}</div>` });
+  }
+
+  function stageWork(data, filters) {
+    const rows = filters.unassigned === "1" ? data.rows.filter((row) => !row.location) : data.rows;
+    const work = rows.map((row) => ({ record: row.label, item: row.location_name || row.location,
+      amount: DashKit.inr(AutomatedReportView.paise(row.value)), reason: "Since " + DashKit.date(row.since),
+      time: plural(row.age_days, "working day"), action: "Open record",
+      href: data.stage === "awaiting_invoice" ? "#/purchase-orders/" + encodeURIComponent(row.id) : row.link }));
+    return `<div class="dash-list-foot dash-context">${esc(plural(rows.length, "case"))}</div>` +
+      DashKit.workList({ rows: work, error: data.error, empty: "No matching cases" });
   }
 
   function renderDrill(data, filters, stage, plantBreakdown) {
-    const rows = filters.unassigned === "1" ? data.rows.filter((row) => !row.location) : data.rows;
     const location = filters.unassigned === "1" ? "Unassigned plant" : filters.plant || filters.scopeLabel;
-    const ageLinks = Object.entries(buckets).map(([key, label]) => link(href({ plant: filters.plant, stage: stage.stage,
-      bucket: key, unassigned: filters.unassigned }), label + " · " + stage.buckets[key])).join("");
+    const age = UI.filterSelect({ label: "Age", name: "bucket", value: filters.bucket,
+      options: [["", "All ages"], ...Object.entries(buckets).map(([key, label]) => [key, label + " · " + stage.buckets[key]])] });
     const plantLinks = plantBreakdown ? Object.entries(stage.by_location).map(([plant, value]) =>
       link(href({ stage: stage.stage, plant: plant === "-" ? "" : plant, unassigned: plant === "-" ? "1" : "" }),
         (plant === "-" ? "Unassigned" : plant) + " · " + value.count)).join("") : "";
-    const work = rows.map((row) => ({ record: row.label, item: row.location, amount: DashKit.inr(AutomatedReportView.paise(row.value)),
-      reason: "Since " + DashKit.date(row.since), time: plural(row.age_days, "working day"), action: "Open record",
-      href: data.stage === "awaiting_invoice" ? "#/purchase-orders/" + encodeURIComponent(row.id) : row.link }));
-    return DashKit.section({ title: data.title, context: [location, buckets[filters.bucket], plural(rows.length, "case")].filter(Boolean).join(" · "),
-      controls: link(href({ plant: filters.plant }), "Close list"),
-      body: `<nav class="dash-list-foot dash-filters" aria-label="Stage filters">${link(href({ plant: filters.plant, stage: stage.stage,
-        unassigned: filters.unassigned }), "All ages")}${ageLinks}${plantLinks}</nav>` +
-        DashKit.workList({ rows: work, error: data.error, empty: "No cases match this stage and age band." }) });
+    return DashKit.section({ title: data.title, context: location,
+      controls: `<form class="dash-header-form" data-stage-age>${age}</form>` + link(href({ plant: filters.plant }), "Close list"),
+      body: (plantLinks ? `<nav class="dash-list-foot dash-filters" aria-label="Plants">${plantLinks}</nav>` : "") +
+        `<div data-stage-work aria-live="polite">${stageWork(data, filters)}</div>` });
   }
 
   function overviewTiles(tower, coverage, kpi, kpiError, location) {
@@ -179,18 +188,6 @@ const ProcurementOverviewView = (() => {
         status: kpiError ? "Unable to load" : "" } :
         { label: "Oldest stage wait", value: oldest ? plural(oldest.oldest_days, "working day") : tower.data ? "0 working days" : null,
           href: href({ plant: location, stage: oldest?.stage, view: oldest ? "" : "stages" }) },
-    ];
-  }
-
-  function overviewCharts(stages, location, error) {
-    const stageLink = (stage) => href({ stage: stage.stage, plant: location });
-    return [
-      DashKit.chart({ title: "Cross-Plant Pipeline",
-        axis: "Open records", error, points: stages.map((stage) => ({ label: stage.title, size: stage.count, href: stageLink(stage) })) }),
-      DashKit.chart({ title: "Oldest Wait by Stage",
-        axis: "Working days", error, points: stages.map((stage) => ({
-          label: stage.title, size: stage.oldest_days, href: stageLink(stage), tone: "info",
-        })) }),
     ];
   }
 
@@ -250,35 +247,33 @@ const ProcurementOverviewView = (() => {
         bucket: Object.hasOwn(buckets, query.bucket) ? query.bucket : "",
         unassigned: director && !location && !locations.length ? query.unassigned : "" };
       const groups = coverageGroups(coverage);
-      let active = groups.find(([key]) => key === query.work) || groups[0];
       const coverageFull = query.view === "coverage";
+      const active = groups.find(([key]) => key === (query.work || "all")) || groups[0];
       const stagesFull = query.view === "stages";
-      const icons = ["orders", "attention", "quotes", "source"];
+      const tiles = overviewTiles(tower, coverage, kpis.data?.spend_under_management, kpis.error, location);
       const content = coverageFull ? slot(12, renderCoverage(coverage, location, groups, active, true)) :
-        stagesFull ? slot(12, renderStageTotals(stages, filters, tower.error, true)) :
-          overviewTiles(tower, coverage, kpis.data?.spend_under_management, kpis.error, location)
-            .map((tile, index) => slot(3, DashKit.tile({ ...tile, tint: index + 1, symbol: icons[index] }))).join("") +
-          (stage ? slot(12, `<div data-overview-drill>${UI.loadingState(3, "Loading stage records…")}</div>`) : "") +
-          slot(12, renderCoverage(coverage, location, groups, active, false)) +
-          overviewCharts(stages, location, tower.error).map((chart) => slot(6, chart)).join("") +
-          slot(12, renderStageTotals(stages, filters, tower.error, false));
+        (stagesFull ? "" : slot(12, UI.kpiStrip(tiles.map((tile) => ({
+          ...tile, value: tile.value ?? "—", sub: tile.status || "",
+        })), "Procurement overview"))) +
+        (stage ? slot(12, `<div data-overview-drill>${UI.skeletonRows(3, "Loading stage records")}</div>`) : "") +
+        slot(12, renderStageTotals(stages, filters, tower.error, stagesFull));
       const header = overviewHeader({ tower: tower.data, location, locations, director });
       if (!head.contains(document.activeElement) && head.innerHTML !== header) {
         head.innerHTML = header;
         bindHead();
       }
       panel.innerHTML = `<div class="dash-grid">${content}</div>`;
+      const stageTable = panel.querySelector("[data-overview-stages]");
+      if (stageTable) UI.bindTable(stageTable);
       UI.bindFilterChips(panel, (key) => {
-        active = groups.find(([name]) => name === key) || groups[0];
+        const group = groups.find(([name]) => name === key) || groups[0];
         Router.rememberFilters({ work: key });
         const work = panel.querySelector("[data-overview-work]");
-        work.innerHTML = coverageList(coverage, location, active, false);
-        const heading = work.closest(".dash-section")?.querySelector("h2");
-        if (heading) heading.textContent = active[0] === "personal" ? "Needs You Now" : "Approval Coverage";
+        work.innerHTML = coverageList(coverage, location, group, true);
       });
       body.onclick = (event) => {
-        if (event.target.closest("button, input, select")) return;
-        const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
+        if (DashKit.preview(event, body)) return;
+        const anchor = event.target.closest('a[href^="#/"]');
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         open(params, anchor.getAttribute("href"));
@@ -290,6 +285,18 @@ const ProcurementOverviewView = (() => {
         if (!current() || !drill.isConnected) return;
         drill.innerHTML = data.title ? renderDrill(data, filters, stage, !location && (director || locations.length > 1))
           : failure("stage records", data.error);
+        const age = drill.querySelector("[data-stage-age]");
+        if (!age) return;
+        const work = drill.querySelector("[data-stage-work]");
+        UI.bindFilters(age, {
+          panel: work,
+          onChange: async ({ bucket }, state) => {
+            Router.rememberFilters({ bucket: bucket || null });
+            const result = await stageFor(api, stage.stage, scopes, bucket);
+            if (!current() || !state.isCurrent()) return;
+            work.innerHTML = result.title ? stageWork(result, { ...filters, bucket }) : failure("stage records", result.error);
+          },
+        });
       } catch (error) {
         if (current() && drill.isConnected) drill.innerHTML = failure("stage records", error);
       }

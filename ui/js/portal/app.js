@@ -41,7 +41,7 @@ const PortalApp = {
       if (route === "dashboard") PortalDashboard.render(page, id);
       if (route === "rfqs") PortalRFQs.render(page, id);
       if (route === "orders") PortalOrders.render(page, id);
-      if (route === "payments") PortalAccount.payments(page);
+      if (route === "payments") PortalAccount.payments(page, id);
       if (route === "details") PortalAccount.profile(page);
     }
     if (document.activeElement !== this.logout) this.host.focus({ preventScroll: true });

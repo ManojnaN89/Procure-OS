@@ -46,11 +46,6 @@ const SetupView = {
     return '<a class="btn" href="/admin/setup" target="_blank" rel="noopener" title="Opens Company setup; choose the Go-live tab">Open admin go-live<i class="ti ti-external-link" aria-hidden="true"></i></a>';
   },
 
-  badge(area) {
-    if (area.applicability === "optional") return `<span title="Shown, but it does not stop go-live">${UI.pill("Optional", "muted", { dot: false })}</span>`;
-    return "";
-  },
-
   state(area) {
     if (area.ok) return UI.pill("Done", "done");
     if (area.blocked) return UI.pill("Blocks go-live", "blocked");
@@ -115,12 +110,10 @@ const SetupView = {
         ${this.adminGoLiveLink()}`;
     }
     head.innerHTML = `
-      <div class="card-head"><div>
-        <h2 class="card-title">${this.esc(profile.name || "Operating profile")}</h2>
-        <p class="card-sub">${this.esc(this.plain(profile.description || ""))}</p>
-      </div></div>
+      <div class="card-head"><h2 class="card-title">${this.esc(profile.name || "Operating profile")}</h2></div>
       <div class="card-body">
-        <p style="margin:0 0 var(--space-4);"><strong>${done} complete · ${areas} total</strong> · ${blockers ? plural(blockers, "blocker") : "nothing blocks go-live"} · ${warnings ? plural(warnings, "warning") : "no warnings"} · company state: ${this.esc(this.word(data.state))}</p>
+        ${UI.kpiStrip([{ label: "Complete", value: `${done} / ${areas}` }, { label: "Blockers", value: blockers },
+          { label: "Warnings", value: warnings }, { label: "Company state", value: this.word(data.state) }], "Readiness")}
         <h3 class="section-title" style="margin-top:var(--space-4);">Company Profile</h3>
         ${canChange ? `
           <form id="setupProfileForm" style="margin-top:var(--space-4);" novalidate>
@@ -138,28 +131,31 @@ const SetupView = {
           </dl>
           <p class="help" style="margin:var(--space-2) 0 0;">Only an administrator changes the company profile.</p>`}
       </div>`;
-    body.innerHTML = `
-      <div class="card-head"><div>
-        <h2 class="card-title">Setup Checklist</h2>
-      </div></div>
-      <div class="card-body">${(data.areas || []).map((area) => `
-        <div data-area="${this.esc(area.code)}" style="padding:var(--space-3) 0;border-bottom:1px solid var(--color-border);">
-          <div style="display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:baseline;justify-content:space-between;">
-            <span><strong>${this.esc(area.title)}</strong> ${this.badge(area)}</span>
-            <span>${this.state(area)}</span>
-          </div>
-          ${(area.checks || []).some((check) => (check.problems || []).length)
-            ? `<ul class="field-error" style="margin:var(--space-2) 0 0;padding-left:var(--space-4);">${this.problemList([area])}</ul>`
-            : ""}
-          ${(area.checks || []).some((check) => check.link && !area.ok)
-            ? `<div class="btn-row" style="margin-top:var(--space-2);">${(area.checks || []).filter((check) => check.link && !area.ok).map((check) => `<a class="btn btn-sm" href="${this.esc(check.link)}">Go to ${this.esc(check.title || area.title)}</a>`).join("")}</div>`
-            : ""}
-        </div>`).join("") || UI.emptyState({
-          title: "Nothing to set up for this profile",
-          text: "The checklist has no areas for this operating profile.",
-          icon: "ti-list-check",
-          compact: true,
-        })}</div>`;
+    body.innerHTML = UI.card({ title: "Setup checklist", body: UI.dataTable({
+      label: "Setup checklist", empty: "No checks for this profile", minWidth: 605,
+      columns: [{ key: "item", label: "Item" }, { key: "state", label: "State" },
+        { key: "owner", label: "Owner" }, { key: "findings", label: "Findings", sort: false },
+        { key: "actions", label: "", sort: false }],
+      rows: (data.areas || []).map((area) => {
+        const links = (area.checks || []).filter((check) => check.link && !area.ok);
+        const findings = this.problemList([area]);
+        return {
+          key: area.code,
+          cells: {
+            item: UI.tableText(area.title) + (area.applicability === "optional" ? ' <span class="cell-muted">Optional</span>' : ""),
+            state: this.state(area),
+            owner: this.esc(area.owner_name || area.owner || "—"),
+            findings: findings ? UI.whyDrawer(`<ul>${findings}</ul>`) : "—",
+            actions: links.length === 1
+              ? `<a class="btn btn-sm" href="${this.esc(links[0].link)}" aria-label="Fix ${this.esc(area.title)}">Fix</a>`
+              : links.length ? `<details><summary class="btn btn-sm">Fix</summary><ul>${links.map((check) =>
+                `<li><a href="${this.esc(check.link)}">${this.esc(check.title || area.title)}</a></li>`).join("")}</ul></details>` : "",
+          },
+        };
+      }),
+    }) });
+    UI.bindTable(body.querySelector(".suite-table-scroll"));
+    UI.bindWhy(body);
     const form = document.getElementById("setupProfileForm");
     if (form) form.addEventListener("submit", (event) => { event.preventDefault(); this.changeProfile(); });
     if (this.profileMessage) {

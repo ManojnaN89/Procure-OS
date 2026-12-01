@@ -136,7 +136,7 @@ const WorkspaceView = {
       </div>`;
   },
 
-  async mount(container, { heading = true } = {}) {
+  async mount(container, { heading = true, dashboard = false } = {}) {
     if (!container) return;
     container.innerHTML = `${heading ? `<h2 class="section-title">My Work</h2>` : ""}${UI.loadingState(4, "Loading what waits on you…")}`;
     try {
@@ -200,13 +200,12 @@ const WorkspaceView = {
 
       // 3. My tasks: every waiting row in one table, with its inline action
       const rows = open.flatMap((s) => s.rows.map((r) => ({ s, r })));
+      const rowAction = (s, r) => !viewing && this.isRequestDraft(s, r)
+        ? `<button type="button" class="btn btn-sm draft-submit" data-no="${this.esc(r.id)}">Submit</button><span class="u-danger u-text-sm" role="status"></span>`
+        : `<a class="btn btn-sm${dashboard ? " btn-ghost" : ""}" href="${this.href(r.link)}">${this.esc(verbFor(s))}</a>`;
       const taskRows = rows.map(({ s, r }) => {
         const { value, note } = this.rowFacts(r.sub);
         const age = this.ageOf(s, r, ages);
-        const canSubmit = !viewing && this.isRequestDraft(s, r);
-        const action = canSubmit
-          ? `<button type="button" class="btn btn-sm draft-submit" data-no="${this.esc(r.id)}">Submit</button><span class="u-danger u-text-sm" role="status"></span>`
-          : `<a class="btn btn-sm" href="${this.href(r.link)}">${this.esc(verbFor(s))}</a>`;
         const waiting = age === null ? '<span class="muted">—</span>'
           : age >= 3
             ? `<span class="u-danger u-strong">${this.esc(this.waitingText(age))}</span>`
@@ -216,7 +215,7 @@ const WorkspaceView = {
           <td><a href="${this.href(r.link)}">${this.esc(this.rowLabel(s, r))}</a><span class="cx-item-sub">${this.esc(s.title)}${this.isReply(s) ? ` · ${this.esc(String(r.label || "").split(": ")[1] || "")}` : ""}${note ? ` · ${this.esc(note)}` : ""}</span></td>
           <td class="num">${this.esc(value)}</td>
           <td class="num">${waiting}</td>
-          <td class="cx-act">${action}</td>
+          <td class="cx-act">${rowAction(s, r)}</td>
         </tr>`;
       }).join("");
       const more = open.reduce((n, s) => n + Math.max(0, s.count - s.rows.length), 0);
@@ -250,7 +249,44 @@ const WorkspaceView = {
         ? `<div class="flow-steps">${w.flow.map((f, i) => `<a class="flow-step${f.count ? " has" : ""}" href="${this.href(f.link)}"><span class="n">${this.esc(f.count)}</span><span class="t">${i + 1}. ${this.esc(f.title)}</span></a>`).join("")}</div>`
         : "";
       const title = heading ? `<h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}</h2>` : "";
-      container.innerHTML = `${strip}${title}${step}${empty}${kpis}${tasks}${plan}${notices}`;
+      if (dashboard) {
+        const columns = [
+          { key: "document", label: "Item" }, { key: "status", label: "Status", width: 175 },
+          { key: "amount", label: "Value", width: 125, numeric: true }, { key: "age", label: "Waiting", width: 126 },
+          { key: "actions", label: "", width: 105, sort: false },
+        ];
+        const table = UI.dataTable({ label: "Needs you now", columns, minWidth: 705, open: true,
+          empty: "No work waiting", emptyActions: next ? `<a class="btn" href="${this.href(next.link)}">${this.esc(next.label)}</a>` : "",
+          rows: rows.map(({ s, r }, key) => {
+            const { value, note } = this.rowFacts(r.sub);
+            const age = this.ageOf(s, r, ages);
+            const label = this.rowLabel(s, r);
+            return { key, values: { document: label, age }, cells: {
+              document: UI.recordButton(label, r.id && label !== r.id ? r.id : ""),
+              status: (stageChip(this.stageOf(s), "waiting") || UI.statusChip(s.title, "waiting")) + (note ? UI.tableText(note, "cell-muted") : ""),
+              amount: UI.tableText(value || "—", "num"), age: age == null ? "—" : UI.tableText(this.waitingText(age)),
+              actions: rowAction(s, r),
+            } };
+          }),
+        });
+        const figures = open.slice(0, 4).map((s) => ({ label: s.title, value: s.count, href: this.href(s.link) }));
+        container.innerHTML = `${figures.length ? UI.kpiStrip(figures) : ""}${UI.card({
+          title: "Needs you now", sub: this.esc(plural(total, "item")), cls: "u-mt-3",
+          actions: decisions && Number(decisions.total) > 0 ? '<a class="btn btn-sm" href="#/decisions">All decisions</a>' : "",
+          body: `<div data-workspace-table>${table}</div>`,
+        })}${strip}${plan}${notices}`;
+        UI.bindTable(container.querySelector("[data-workspace-table]"), { onOpen: (key, opener) => {
+          const { s, r } = rows[Number(key)];
+          const { value, note } = this.rowFacts(r.sub);
+          UI.openPreview(container, { id: "workspaceRecord", title: this.rowLabel(s, r), number: r.id,
+            status: UI.statusChip(s.title, "waiting"), href: this.href(r.link),
+            facets: [["Value", this.esc(value)], ["Next step", this.esc(verbFor(s))]],
+            body: note ? UI.whyDrawer(this.esc(note)) : "",
+          }, { opener });
+        } });
+      } else {
+        container.innerHTML = `${strip}${title}${step}${empty}${kpis}${tasks}${plan}${notices}`;
+      }
       container.querySelectorAll(".draft-submit").forEach((btn) => btn.addEventListener("click", async () => {
         const no = btn.dataset.no;
         const note = btn.nextElementSibling;
@@ -269,7 +305,7 @@ const WorkspaceView = {
           return;
         }
         UI.toast(`${no} is sent for approval.`, "success");
-        await this.mount(container, { heading });
+        await this.mount(container, { heading, dashboard });
       }));
     } catch (error) {
       if (document.body.contains(container)) container.innerHTML = `${heading ? `<h2 class="section-title">My Work</h2>` : ""}${error && error.status === 403 ? UI.noAccess({ what: "your work", error }) : UI.errorState({ title: "Your work could not load", text: "Reload the page; if it still fails, tell your administrator." })}`;
@@ -279,15 +315,15 @@ const WorkspaceView = {
 
 /** The home page: the person's own work (the dashboard's figures are at #/dashboard). */
 const WorkspacePage = {
-  render(container) {
+  render(container, { dashboard = false } = {}) {
     const me = (typeof Auth !== "undefined" && Auth.me) || {};
     const roles = typeof Nav !== "undefined" ? Nav.roles() : me.role ? [me.role] : [];
     container.innerHTML = `
       <div class="page-header">
-        <h1>My Work</h1>
+        <h1>${dashboard ? "Dashboard" : "My Work"}</h1>
       </div>
       <div id="myWorkPane"></div>`;
-    return WorkspaceView.mount(document.getElementById("myWorkPane"), { heading: false });
+    return WorkspaceView.mount(document.getElementById("myWorkPane"), { heading: false, dashboard });
   },
 };
 

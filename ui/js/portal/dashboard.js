@@ -18,13 +18,13 @@ const PortalDashboard = {
       const cards = Object.entries(this.sections).map(([key, spec]) => {
         const amount = spec.amount && data.amounts[key];
         const value = key === "bank" ? PortalUI.labels[data.bank_status]?.[0] || "No change" : data.counts[key];
-        return UI.kpi({
+        return {
           label: spec.label, value, sub: spec.amount ? `${PortalUI.money(amount)} · ${spec.amount}` : "",
           href: `#/dashboard/${key}`,
-        });
+        };
       });
       body.innerHTML = `
-        <div class="portal-dashboard-figures">${cards.join("")}</div>
+        <div class="portal-dashboard-figures">${UI.kpiStrip(cards, "Supplier work queues")}</div>
         ${UI.card({ title: "Needs You Now", body: this.needs(data.needs) })}`;
     });
   },
@@ -50,14 +50,13 @@ const PortalDashboard = {
 
   needs(items) {
     if (!items.length) return UI.emptyState({ title: "No action needed", compact: true });
-    return `<ul class="portal-work">${items.map((row) => {
+    return PortalUI.table(["Reference", "Queue", "Due", "Action"], items.map((row) => {
       const { label, action } = this.sections[row.section];
       const name = this.name(row);
-      return `<li><div><strong class="doc-no">${escapeHtml(name)}</strong><div class="muted">${escapeHtml(label)}</div></div>
-        <span class="portal-work-date">${this.date(row.section, row)}</span>
-        <a class="btn btn-sm" href="${escapeHtml(this.link(row.section, row))}"
-          aria-label="${escapeHtml(action + " " + name)}">${escapeHtml(action)}</a></li>`;
-    }).join("")}</ul>`;
+      return [`<span class="doc-no">${escapeHtml(name)}</span>`, escapeHtml(label), this.date(row.section, row),
+        `<a class="btn btn-sm" href="${escapeHtml(this.link(row.section, row))}"
+          aria-label="${escapeHtml(action + " " + name)}">${escapeHtml(action)}</a>`];
+    }), { label: "Needs you now", values: items.map((row) => ({ 2: row.due_at || row.submitted_at })) });
   },
 
   list(host, section) {

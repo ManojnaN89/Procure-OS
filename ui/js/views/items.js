@@ -247,43 +247,28 @@ const ItemsView = {
             <div id="itemSource"></div>
             </div>
         </div>
+        <div class="page-actions"><button class="btn" type="button" id="itemExport" disabled>Export page</button></div>
       </div>
-      <div class="filter-bar">
+      <form class="filter-bar" aria-label="Item filters">
         <label class="table-search" style="min-width:240px;">
           <i class="ti ti-search" aria-hidden="true"></i>
           <span class="sr-only">Search items by code or name</span>
-          <input id="itemSearch" type="search" autocomplete="off" placeholder="Search code or name" value="${Master.esc(this.filters.search)}">
+          <input id="itemSearch" name="search" type="search" autocomplete="off" placeholder="Search code or name" value="${Master.esc(this.filters.search)}">
         </label>
-        ${[["", "All items"], ["make", "Make"], ["buy", "Buy"]]
-          .map(
-            ([value, label]) =>
-              `<button type="button" class="chip${value === this.filters.kind ? " is-on" : ""}" data-kind="${value}" aria-pressed="${value === this.filters.kind}">${label}</button>`,
-          )
-          .join("")}
+        ${UI.filterSelect({ label: "Make or buy", name: "kind", value: this.filters.kind,
+          options: [["", "All items"], ["make", "Make"], ["buy", "Buy"]] })}
         <span class="cell-muted" id="itemSummary" role="status" aria-live="polite"></span>
-      </div>
-      <div id="itemsBody">${UI.loadingState(5, "Loading the item master.")}</div>
+      </form>
+      <div id="itemsBody">${UI.skeletonRows(5, "Items")}</div>
+      <div data-item-preview></div>
     `;
-    const search = document.getElementById("itemSearch");
-    let debounce;
-    search.addEventListener("input", () => {
-      this.filters.search = search.value.trim();
+    const form = container.querySelector("form");
+    UI.bindFilters(form, { panel: container.querySelector("#itemsBody"), onChange: ({ search, kind }) => {
+      this.filters = { search: search.trim(), kind };
       this.pageNo = 1;
-      clearTimeout(debounce);
-      debounce = setTimeout(() => this.load(), 250);
-    });
-    container.querySelectorAll(".chip[data-kind]").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        this.filters.kind = chip.dataset.kind || "";
-        this.pageNo = 1;
-        container.querySelectorAll(".chip[data-kind]").forEach((other) => {
-          const on = other === chip;
-          other.classList.toggle("is-on", on);
-          other.setAttribute("aria-pressed", String(on));
-        });
-        this.load();
-      });
-    });
+      return this.load();
+    } });
+    container.querySelector("#itemExport").onclick = () => this.exportPage();
     await this.load();
   },
 
@@ -317,7 +302,7 @@ const ItemsView = {
       });
       return;
     }
-    if (mine !== this.seq) return;
+    if (mine !== this.seq || !body.isConnected) return;
     const { items, total } = this.unwrap(payload);
     this.total = total;
     this.rows = items;
@@ -339,43 +324,67 @@ const ItemsView = {
     if (!body) return;
     if (summary) summary.textContent = this.summaryText();
     const filtered = Boolean(this.filters.search || this.filters.kind);
-    if (!this.rows.length) {
-      body.innerHTML = filtered
-        ? UI.emptyState({
-            title: "No item matches that",
-            text: "Try another word, or show make and buy items together.",
-            icon: "ti-search",
-            compact: true,
-          })
-        : UI.emptyState({
-            title: "No items yet",
-            text: "The ERP sends the item master when an Admin syncs the ERP connection.",
-            next: "open the ERP connection from the Admin group.",
-            icon: "ti-box",
-          });
-      return;
-    }
-    body.innerHTML = `
-      <div class="table-wrap" id="tableWrap">
-        <table class="data-table">
-          <thead><tr><th>Item</th><th>Make and level</th><th>Lead and lot</th><th>On hand</th><th>Standard price</th></tr></thead>
-          <tbody>
-            ${this.rows.map((item) => this.row(item)).join("")}
-          </tbody>
-        </table>
-      </div>
-      ${this.pager()}
-    `;
-    body.querySelectorAll("tr[data-code]").forEach((tr) => {
-      tr.addEventListener("click", (event) => {
-        if (event.target.closest("a, button")) return; // the item's own link goes where the person meant
-        window.location.hash = `#/items/${encodeURIComponent(tr.dataset.code)}`;
-      });
-    });
-    const previous = document.getElementById("itemPrev");
-    if (previous) previous.addEventListener("click", () => this.turn(-1));
-    const next = document.getElementById("itemNext");
-    if (next) next.addEventListener("click", () => this.turn(1));
+    const exportButton = document.getElementById("itemExport");
+    if (exportButton) exportButton.disabled = !this.rows.length;
+    body.innerHTML = UI.dataTable({
+      label: "Items", open: true, empty: filtered ? "No matching items" : "No items",
+      columns: [
+        { key: "name", label: "Item" }, { key: "category", label: "Category" },
+        { key: "make_or_buy", label: "Make or buy" }, { key: "lead_days", label: "Lead time", numeric: true },
+        { key: "on_hand", label: "On hand", numeric: true }, { key: "standard_price", label: "Standard price", numeric: true },
+      ],
+      rows: this.rows.map((item) => ({
+        key: item.code, values: { ...item, category: this.category(item) },
+        cells: {
+          name: UI.recordButton(item.name || "Item", item.code),
+          category: UI.tableText(this.category(item)) + (item.category_code ? UI.tableText(item.category_code, "cell-muted doc-no") : ""),
+          make_or_buy: Master.badge(item.make_or_buy),
+          lead_days: item.lead_days == null ? "—" : UI.tableText(plural(item.lead_days, "day")),
+          on_hand: this.measured(item.on_hand, item.base_uom),
+          standard_price: UI.money(item.standard_price),
+        },
+      })),
+    }) + this.pager();
+    UI.bindTable(body, { onOpen: (code, opener) => this.preview(this.rows.find((item) => item.code === code), opener) });
+    body.querySelector("#itemPrev")?.addEventListener("click", () => this.turn(-1));
+    body.querySelector("#itemNext")?.addEventListener("click", () => this.turn(1));
+  },
+
+  category(item) {
+    const labels = { RAW: "Raw materials", FGM: "Finished goods", MRO: "Maintenance spares" };
+    return item.category_name || labels[item.category_code] || "—";
+  },
+
+  preview(item, opener) {
+    const host = document.querySelector("[data-item-preview]");
+    const panel = UI.openPreview(host, {
+      id: "item-preview", title: item.name || "Item", number: item.code, status: Master.badge(item.make_or_buy),
+      href: "#/items/" + encodeURIComponent(item.code),
+      facets: [["Category", Master.esc(this.category(item))], ["On hand", this.measured(item.on_hand, item.base_uom)]],
+      body: this.itemCard(item) + this.planningCard(item),
+    }, { opener });
+    if (this.hasBom(item)) panel.querySelector(".suite-side-body").insertAdjacentHTML("beforeend",
+      `<a class="btn" href="#/boms/${encodeURIComponent(item.code)}">Open bill of materials</a>`);
+  },
+
+  exportPage() {
+    const fields = ["code", "name", "category", "make_or_buy", "lead_days", "on_hand", "base_uom", "standard_price"];
+    const rows = new Map(this.rows.map((item) => [item.code, item]));
+    const csv = (value) => {
+      const text = String(value ?? "");
+      const safe = /^[=+@\t\r]|^-(?!\d+(?:\.\d+)?$)/.test(text) ? "'" + text : text;
+      return '"' + safe.replaceAll('"', '""') + '"';
+    };
+    const records = [...document.querySelectorAll("#itemsBody [data-row-key]")].map((row) => rows.get(row.dataset.rowKey));
+    const lines = [fields.map(csv), ...records.map((item) => fields.map((field) =>
+      csv(field === "category" ? this.category(item) : item[field])))];
+    const url = URL.createObjectURL(new Blob(["\uFEFF", lines.map((line) => line.join(",")).join("\r\n")],
+      { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "items.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
 
   /** The pages under a long master: only when the API says there are more items than one page holds. */
@@ -407,37 +416,6 @@ const ItemsView = {
   measured(value, unit) {
     if (value === null || value === undefined || value === "") return `<span class="cell-muted">&mdash;</span>`;
     return `${Master.qty(value)}${unit ? ` <span class="cell-muted">${Master.esc(unit)}</span>` : ""}`;
-  },
-
-  row(item) {
-    const code = String(item.code || "");
-    const made = String(item.make_or_buy || "").toLowerCase() === "make";
-    // has_bom is "a bill of materials in force today", so a made item without one says exactly that
-    const bomCell = this.hasBom(item)
-      ? `<a href="#/boms/${encodeURIComponent(code)}">Open</a>`
-      : made
-        ? `<span class="cell-muted">None</span>`
-        : `<span class="cell-muted">&mdash;</span>`;
-    const lead = item.lead_days === null || item.lead_days === undefined
-      ? `<span class="cell-muted">&mdash;</span>`
-      : `${Master.qty(item.lead_days)} <span class="cell-muted">${Number(item.lead_days) === 1 ? "day" : "days"}</span>`;
-    // a unit it is bought in that is not the unit it is held in is worth saying here, not only on the item
-    const buys = item.purchase_uom && item.purchase_uom !== item.base_uom
-      ? `<div class="cell-muted u-text-xs">Buys in ${Master.esc(item.purchase_uom)}</div>`
-      : "";
-    // Six columns instead of nine: category and buy unit sit with the item, the level with make or buy, the lot with
-    // its lead time. Every field the API sent is still on the row, and each cell is labelled for the phone layout.
-    return `<tr class="clickable" data-code="${Master.esc(code)}">
-      <td style="height:auto;">
-        <a href="#/items/${encodeURIComponent(code)}" class="doc-no">${Master.esc(code)}</a>
-        <div class="cell-muted">${Master.esc(item.name || "")}</div>
-        <div class="help">${Master.dash(item.category_code)}${buys}</div>
-      </td>
-      <td>${Master.badge(item.make_or_buy)}<div class="help">Level ${Master.dash(item.low_level_code, (value) => Master.qty(value))}${made || this.hasBom(item) ? ` · Bill of materials: ${bomCell}` : ""}</div></td>
-      <td>${lead}<div class="help">Lot ${this.measured(item.lot_size_min, item.base_uom)}</div></td>
-      <td>${this.measured(item.on_hand, item.base_uom)}</td>
-      <td>${item.standard_price === null || item.standard_price === undefined ? `<span class="cell-muted">&mdash;</span>` : UI.money(item.standard_price)}</td>
-    </tr>`;
   },
 
   /** One item: what MRP plans with, the fields the platform owns, its stock at the plant and its bill of materials. */
@@ -473,29 +451,23 @@ const ItemsView = {
 
   page(item, plant) {
     const code = String(item.code || "");
-    const where = [
-      `<span class="doc-no">${Master.esc(code)}</span>`,
-      item.category_code ? Master.esc(item.category_code) : "",
-      item.kind ? Master.esc(item.kind) : "",
-      Master.badge(item.make_or_buy),
-    ].filter(Boolean).join(" &middot; ");
-    return `
-      <div class="page-header page-header-row">
-        <div style="min-width:0;">
-          ${UI.backLink("#/items", "Items")}
-          <h1>${Master.esc(item.name || code)}</h1>
-          <p>${where}</p>
-          <div class="filter-bar" style="margin:var(--space-2) 0 0;">
-            <div id="itemSource">${Master.sourceLine(item)}</div>
-          </div>
-        </div>
+    return `<div class="page-header">
+      ${UI.backLink("#/items", "Items")}
+      <div id="itemSource">${Master.sourceLine(item)}</div>
       </div>
-      ${this.bomCard(item)}
-      <div class="card-grid" style="margin-top:var(--space-3);">
-        ${this.itemCard(item)}
-        ${this.planningCard(item)}
-        ${this.stockCard(item, plant)}
-        ${this.ownedCard(item)}
+      ${UI.objectHeader({
+        title: item.name || "Item", number: code, status: Master.badge(item.make_or_buy),
+        facets: [["Category", Master.esc(this.category(item))], ["Base unit", Master.dash(item.base_uom)],
+          ["Standard price", UI.money(item.standard_price)]],
+      })}
+      <div class="doc-layout">
+        <div class="doc-main u-stack">
+          ${this.itemCard(item)}
+          ${String(item.make_or_buy || "").toLowerCase() === "make" ? this.bomCard(item) : ""}
+        </div>
+        <div class="doc-side u-stack">
+          ${this.stockCard(item, plant)}${this.ownedCard(item)}
+        </div>
       </div>`;
   },
 
@@ -503,17 +475,10 @@ const ItemsView = {
   bomCard(item) {
     const bom = item.bom || null;
     if (!bom) {
-      const made = String(item.make_or_buy || "").toLowerCase() === "make";
       return UI.card({
-        title: "Bill of Materials",
-        body: UI.callout(
-          "info",
-          "No bill of materials",
-          `<p style="margin:0;">${made
-            ? "This item is made, but no bill of materials is in force today, so MRP cannot explode it into parts."
-            : "This item is bought as it is: it needs no bill of materials."}</p>
-           <p style="margin:var(--space-2) 0 0;"><a href="#/boms">See every bill of materials the ERP sent</a></p>`,
-        ),
+        title: "Bill of material",
+        body: UI.emptyState({ title: "No active bill of material", compact: true,
+          actions: '<a class="btn btn-sm" href="#/boms">View all bills</a>' }),
       });
     }
     const rows = Master.bomRows(bom);
@@ -528,22 +493,19 @@ const ItemsView = {
   },
 
   /** Lead time, minimum lot and low-level code: the figures MRP plans back from the need-by date with. */
-  planningCard(item) {
+  planningFacts(item) {
     const unit = item.base_uom || "";
-    const rows = [
+    return [
       ["Make or buy", Master.badge(item.make_or_buy)],
-      ["Lead time", item.lead_days === null || item.lead_days === undefined ? "" : `${Master.qty(item.lead_days)} ${Number(item.lead_days) === 1 ? "day" : "days"}`],
-      ["Minimum lot", item.lot_size_min === null || item.lot_size_min === undefined ? "" : Master.qty(item.lot_size_min, unit)],
-      ["Low-level code", item.low_level_code === null || item.low_level_code === undefined ? "" : Master.qty(item.low_level_code)],
-      ["Minimum order quantity", item.moq === null || item.moq === undefined ? "" : Master.qty(item.moq, item.purchase_uom || unit)],
-    ].filter(([, value]) => value !== "" && value !== null && value !== undefined);
-    return UI.card({
-      title: "Planning",
-      body: `<dl class="facts">${rows
-        .map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${value}</dd></div>`)
-        .join("")}</dl>
-      `,
-    });
+      ["Lead time", item.lead_days == null ? "—" : Master.esc(plural(item.lead_days, "day"))],
+      ["Minimum lot", this.measured(item.lot_size_min, unit)],
+      ["Low-level code", Master.qty(item.low_level_code)],
+      ["Minimum order quantity", this.measured(item.moq, item.purchase_uom || unit)],
+    ];
+  },
+
+  planningCard(item) {
+    return UI.card({ title: "Planning", body: UI.facts(this.planningFacts(item)) });
   },
 
   /** The fields recorded on the item (GST, HSN, standard price, ABC class): shown here, not edited on this page. */
@@ -552,12 +514,12 @@ const ItemsView = {
     const rows = [
       ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : UI.money(item.standard_price)],
       ["GST rate", gst === null || gst === undefined || gst === "" ? "" : Master.pct(gst)],
-      ["HSN/SAC", item.hsn_sac || item.hsn || ""],
-      ["ABC class", item.abc_class || ""],
+      ["HSN/SAC", Master.esc(item.hsn_sac || item.hsn || "")],
+      ["ABC class", Master.esc(item.abc_class || "")],
     ].filter(([, value]) => value !== "" && value !== null && value !== undefined);
     if (!rows.length) return "";
     return UI.card({
-      title: "Fields the Platform Owns",
+      title: "Pricing and tax",
       body: `<dl class="facts">${rows
         .map(([label, value]) => `<div><dt>${Master.esc(label)}</dt><dd>${value}</dd></div>`)
         .join("")}</dl>`,
@@ -566,12 +528,12 @@ const ItemsView = {
 
   itemCard(item) {
     return UI.card({
-      title: "Item",
+      title: "Facts",
       body: UI.facts([
         ["Item code", `<span class="doc-no">${Master.esc(item.code || "")}</span>`],
         ["Name", Master.esc(item.name || "")],
-        ["Category", Master.dash(item.category_code)],
-        ["Kind", Master.dash(item.kind)],
+        ["Category", Master.esc(this.category(item)) + (item.category_code ? " " + UI.tableText(item.category_code, "cell-muted doc-no") : "")],
+        ["Kind", Master.dash(item.kind, (word) => Master.esc(word.charAt(0).toUpperCase() + word.slice(1)))],
         ["Base unit", Master.dash(item.base_uom)],
         ["Purchase unit", Master.dash(item.purchase_uom)],
         ["Description", Master.dash(item.description)],
@@ -582,15 +544,15 @@ const ItemsView = {
   /** Stock at the plant the rest of the screen reads: usable only, and said so. */
   stockCard(item, plant) {
     const unit = item.base_uom || "";
-    const title = plant ? `Stock at ${plant.name || plant.code}` : "Stock at the plant";
     return UI.card({
-      title,
-      body: `
-        <dl class="facts facts-stack">
-          <div><dt>On hand (usable)</dt><dd>${this.measured(item.on_hand, unit)}</dd></div>
-          <div><dt>Safety stock</dt><dd>${this.measured(item.safety_stock, unit)}</dd></div>
-        </dl>
-        <a class="btn btn-sm" href="#/inventory">Open Stock</a>`,
+      title: "Stock and planning",
+      body: UI.facts([
+        ["Plant", Master.esc(plant?.name || plant?.code || "—")],
+        ["On hand (usable)", this.measured(item.on_hand, unit)],
+        ["Safety stock", this.measured(item.safety_stock, unit)],
+        ...this.planningFacts(item),
+      ]),
+      actions: '<a class="btn btn-sm" href="#/inventory">Open stock</a>',
     });
   },
 };

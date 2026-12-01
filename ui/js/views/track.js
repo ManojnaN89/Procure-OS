@@ -27,6 +27,20 @@ const TrackView = {
     const result = await this.load(no, documentOnly);
     if (Router.turn !== turn) return;
     container.innerHTML = documentOnly ? this.document(result) : this.chain(result);
+    const list = container.querySelector("[data-track-table]");
+    if (!list) return;
+    const records = documentOnly ? [] : result.stages.flatMap((stage) => stage.items);
+    UI.bindTable(list, { onOpen: (key, opener) => {
+      const item = records[Number(key)];
+      if (!item?.href) return;
+      UI.openPreview(container, { id: "trackRecord", title: item.title || item.supplier || "Document", number: item.no,
+        href: item.href, status: this.status(item.status),
+        facets: [["Owner", escapeHtml(item.who)], ["Date", UI.date(item.date)],
+          ["Amount", item.amount_restricted ? "Restricted" : UI.money(item.amount)]],
+        body: this.quantities(item),
+      }, { opener });
+    } });
+
   },
 
   load(no, documentOnly = false) {
@@ -60,16 +74,39 @@ const TrackView = {
   },
 
   chain(data) {
-    return `<div class="page-header"><h1>Track <span class="doc-no">${escapeHtml(data.document)}</span></h1></div>`
-      + this.table(["Step", "Document", "Date", "Status", "Quantity", "Amount", "Who"],
-        data.stages.flatMap((stage) => this.stageRows(stage)), "No linked records");
+    const columns = [
+      { key: "step", label: "Step", width: 132 }, { key: "document", label: "Document", width: 188 },
+      { key: "date", label: "Date", width: 104 }, { key: "status", label: "Status", width: 120 },
+      { key: "qty", label: "Quantity", numeric: true }, { key: "amount", label: "Amount", width: 115, numeric: true },
+      { key: "owner", label: "Owner", width: 125 },
+    ];
+    let key = 0;
+    const rows = data.stages.flatMap((stage) => [
+      ...stage.items.map((item) => ({
+        key: key++, values: { date: item.date, status: item.status, qty: item.qty, amount: item.amount_restricted ? "" : item.amount },
+        cells: { step: UI.tableText(stage.title), document: item.href ? UI.recordButton(item.no) : UI.tableText(item.no, "doc-no"),
+          date: UI.tableText(UI.date(item.date)), status: this.status(item.status),
+          qty: this.quantityCell(item), amount: UI.tableText(item.amount_restricted ? "Restricted" : UI.money(item.amount, true), "num"),
+          owner: UI.tableText(item.who || "—") },
+      })),
+      ...(stage.restricted ? [{ key: "restricted-" + stage.title, cells: { step: UI.tableText(stage.title), document: "Restricted" } }] : []),
+    ]);
+    return UI.objectHeader({ title: "Document trail", number: data.document }) +
+      UI.card({ title: "Linked records", cls: "u-mt-3", body: `<div data-track-table>${UI.dataTable({
+        label: "Linked records", columns, rows, minWidth: 865, open: true, empty: "No linked records",
+      })}</div>` });
+  },
+
+  quantityCell(item) {
+    const quantities = item.quantities?.map(({ item, qty, uom }) =>
+      [item, [formatQty(qty), uom].filter(Boolean).join(" ")].filter(Boolean).join(" ")) || [];
+    return UI.tableText(quantities.length ? quantities.join(" · ") : formatQty(item.qty), "num");
   },
 
   document(data) {
     const facts = [
-      ["Status", this.status(data.status)],
       ["Date", UI.date(data.date)],
-      ["Who", escapeHtml(data.who || "—")],
+      ["Owner", escapeHtml(data.who || "—")],
       ...(data.supplier ? [["Supplier", escapeHtml(data.supplier)]] : []),
       ...(data.plant ? [["Plant", escapeHtml(data.plant)]] : []),
       ...(data.supplier_reference ? [["Supplier Invoice", escapeHtml(data.supplier_reference)]] : []),
@@ -78,19 +115,23 @@ const TrackView = {
     ];
     const labels = { description: "Item", qty: "Quantity", uom: "Unit", due: "Due Date", accepted: "Accepted",
       rejected: "Rejected", unit_price: "Unit Price", amount: "Amount" };
-    const columns = Object.keys(labels).filter((key) => data.lines.some((line) => Object.hasOwn(line, key)));
+    const keys = Object.keys(labels).filter((key) => data.lines.some((line) => Object.hasOwn(line, key)));
+    const amounts = ["amount", "unit_price"];
+    const measures = ["qty", "accepted", "rejected"];
+    const columns = keys.map((key) => ({ key, label: labels[key], numeric: [...amounts, ...measures].includes(key) }));
     const value = (line, key) => {
       if (key === "due") return UI.date(line[key]);
-      if (["amount", "unit_price"].includes(key)) return UI.money(line[key]);
-      if (["qty", "accepted", "rejected"].includes(key)) return escapeHtml(formatQty(line[key]));
-      return escapeHtml(line[key] ?? "—");
+      if (amounts.includes(key)) return UI.money(line[key], true);
+      if (measures.includes(key)) return formatQty(line[key]);
+      return line[key] ?? "—";
     };
-    return `<div class="page-header"><div><div class="cell-muted">${escapeHtml(data.title)}</div>
-      <h1 class="doc-no">${escapeHtml(data.no)}</h1></div><div class="page-actions">${this.link(data.no)}</div></div>
-      <section class="card"><div class="card-body"><dl class="cx-dl">${facts.map(([label, reading]) =>
-        `<dt>${label}</dt><dd>${reading}</dd>`).join("")}</dl></div></section>
-      ${columns.length ? this.table(columns.map((key) => labels[key]),
-        data.lines.map((line) => columns.map((key) => value(line, key)))) : ""}`;
+    const rows = data.lines.map((line, key) => ({ key, values: line,
+      cells: Object.fromEntries(keys.map((field) => [field, UI.tableText(value(line, field))])),
+    }));
+    return UI.objectHeader({ title: data.title, number: data.no, status: this.status(data.status), facets: facts, actions: this.link(data.no) }) +
+      (columns.length ? UI.card({ title: "Lines", cls: "u-mt-3", body: `<div data-track-table>${UI.dataTable({
+        label: "Lines", columns, rows, minWidth: 600,
+      })}</div>` }) : "");
   },
 
   table(headings, rows, empty = "No records") {

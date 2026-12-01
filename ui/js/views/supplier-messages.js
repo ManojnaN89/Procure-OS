@@ -73,23 +73,26 @@ const SupplierMessages = {
     return this.words(verdict);
   },
 
-  /** The promise table, one shape for every role: the dates a supplier gave for each line of an order. */
   promiseTable(commitments, always = false) {
     if (!commitments.length && !always) return "";
-    return `<div style="margin-top:var(--space-4);">
-        <h3 class="card-title" style="font-size:var(--text-sm);">What the Supplier Promised</h3>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead><tr><th>Line</th><th>Promised date</th><th>Quantity</th><th>Note</th></tr></thead>
-            <tbody>${commitments.length ? commitments.map((c) => `<tr>
-              <td>${c.po_line_no ? this.esc(c.po_line_no) : "—"}</td>
-              <td>${c.promised_date ? this.esc(UI.date(c.promised_date)) : "—"}</td>
-              <td class="num">${c.promised_qty !== null && c.promised_qty !== undefined && c.promised_qty !== "" ? this.esc(formatQty(c.promised_qty)) : "—"}</td>
-              <td>${c.note ? `“${this.esc(c.note)}”` : ""}</td>
-            </tr>`).join("") : '<tr><td colspan="4" class="cell-muted">No date has been promised for this order yet.</td></tr>'}</tbody>
-          </table>
-        </div>
-      </div>`;
+    return UI.card({ title: "Promised deliveries", body: `<div data-promise-table>${UI.dataTable({
+      label: "Promised deliveries",
+      columns: [
+        { key: "line", label: "Line", numeric: true, width: 85 },
+        { key: "date", label: "Promised date", width: 140 },
+        { key: "quantity", label: "Quantity", numeric: true, width: 116 },
+        { key: "note", label: "Note" },
+      ],
+      rows: commitments.map((commitment, index) => ({
+        key: index, values: { date: commitment.promised_date, quantity: commitment.promised_qty },
+        cells: {
+          line: this.esc(commitment.po_line_no || "—"), date: UI.date(commitment.promised_date),
+          quantity: commitment.promised_qty == null || commitment.promised_qty === "" ? "—" : this.esc(formatQty(commitment.promised_qty)),
+          note: UI.tableText(commitment.note || "—"),
+        },
+      })),
+      empty: "No promised deliveries",
+    })}</div>` });
   },
 
   /**
@@ -112,15 +115,10 @@ const SupplierMessages = {
   async mount(box, kind, ref) {
     if (!box) return;
     if (!Auth.can("po.send")) {
-      // the card and the promise table stay for every role; the mail list and chase controls do not
-      box.innerHTML = `<section class="card" id="supplierMessagesPanel" aria-labelledby="supplierMessagesTitle">
-        <div class="card-head"><div><h2 class="card-title" id="supplierMessagesTitle">Supplier Messages</h2>
-          </div></div>
-        <div class="card-body">
-          ${kind === "orders" ? this.promiseTable(this.orderPromises(ref), true) : ""}
-          <p class="cell-muted" style="margin-top:var(--space-4);">Available to buyers.</p>
-        </div>
-      </section>`;
+      const promises = kind === "orders" ? this.promiseTable(this.orderPromises(ref), true) : "";
+      box.innerHTML = `${UI.card({ title: "Supplier messages", body: '<p class="cell-muted u-m-0">Available to buyers.</p>' })}${promises}`;
+      const table = box.querySelector("[data-promise-table]");
+      if (table) UI.bindTable(table);
       return;
     }
     box.innerHTML = UI.loadingState(3, "Loading supplier messages…");
@@ -154,53 +152,54 @@ const SupplierMessages = {
       return;
     }
 
-    const rows = messages.map((m) => this.message(m)).join("");
-    const promises = this.promiseTable(commitments);
-    const chases = chasers.length
-      ? `<div style="margin-top:var(--space-4);">
-          <h3 class="card-title" style="font-size:var(--text-sm);">Reminders Sent</h3>
-          <ul style="list-style:none;margin:var(--space-2) 0 0;padding:0;">
-            ${chasers.map((c) => `<li style="padding:3px 0;font-size:var(--text-sm);color:var(--color-text-secondary);">
-              ${this.esc(this.CHASE[c.kind] || this.words(c.kind) || "Reminder")} · ${c.how === "task" ? "left for a person" : "emailed"}${c.sent_at ? ` · ${this.esc(UI.date(c.sent_at))}` : ""}
-            </li>`).join("")}
-          </ul>
-        </div>`
-      : "";
-
+    const list = UI.dataTable({
+      label: "Supplier messages", open: true,
+      columns: [
+        { key: "subject", label: "Subject" }, { key: "sender", label: "Sender", width: 206 },
+        { key: "received", label: "Received", width: 168 }, { key: "kind", label: "Type", width: 153 },
+        { key: "status", label: "Status", width: 160 },
+      ],
+      rows: messages.map((message) => ({
+        key: message.id, values: { received: message.created_at },
+        cells: {
+          subject: UI.recordButton(message.subject || "No subject"),
+          sender: UI.tableText(message.from_addr || "Supplier"),
+          received: this.esc(this.when(message.created_at)) || "—",
+          kind: UI.tableText(this.kindWords(message.kind)),
+          status: this.messageStatus(message),
+        },
+      })),
+      empty: "No supplier replies",
+    });
+    const reminderHistory = chasers.length ? UI.card({
+      title: "Reminders sent",
+      body: UI.timeline(chasers.map((chaser) => ({
+        title: this.CHASE[chaser.kind] || this.words(chaser.kind) || "Reminder",
+        date: chaser.sent_at, detail: chaser.how === "task" ? "Assigned task" : "Email",
+      }))),
+    }) : "";
     const chase = kind === "orders"
-      ? `<div style="margin-top:var(--space-4);padding-top:var(--space-3);border-top:1px solid var(--color-border);">
-          <button type="button" class="btn btn-secondary btn-sm" id="chaseNow">Chase suppliers now</button>
-          <p class="cell-muted" id="chaseNote" role="status" style="margin:var(--space-2) 0 0;"></p>
-        </div>`
-      : "";
-    const quoteNote = kind === "rfqs"
-      ? `<p class="cell-muted" style="margin:var(--space-3) 0 0;font-size:var(--text-sm);">
-          A quote read from email is reviewed in the quote panel on this page. Nothing counts until you confirm it.
-        </p>`
-      : "";
-
-    box.innerHTML = `
-      <section class="card" id="supplierMessagesPanel" aria-labelledby="supplierMessagesTitle">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title" id="supplierMessagesTitle">Supplier Messages</h2>
-          </div>
-          ${messages.length ? `<span class="pill pill-count">${this.esc(plural(messages.length, "reply", "replies"))}</span>` : ""}
-        </div>
-        <div class="card-body">
-          ${rows || UI.emptyState({
-            title: "The supplier has not written about this yet",
-            text: kind === "orders" ? "Messages about the order appear here after they arrive." : "Replies about this request appear here after they arrive.",
-            compact: true,
-            icon: "ti-mail",
-          })}
-          <p class="cell-muted" style="margin-top:var(--space-4);font-size:var(--text-sm);">Available to buyers.</p>
-          ${promises}
-          ${chases}
-          ${quoteNote}
-          ${chase}
-        </div>
-      </section>`;
+      ? '<button type="button" class="btn btn-sm" id="chaseNow">Chase suppliers now</button>' : "";
+    box.innerHTML = `<div class="u-stack">${UI.card({
+      title: "Supplier messages", id: "supplierMessagesPanel", actions: chase,
+      sub: plural(messages.length, "reply", "replies"),
+      body: `<div data-supplier-mail-table>${list}</div><div id="supplierMessagePreview"></div>
+        ${chase ? '<div class="note-line" id="chaseNote" role="status"></div>' : ""}`,
+    })}${this.promiseTable(commitments)}${reminderHistory}</div>`;
+    const table = UI.bindTable(box.querySelector("[data-supplier-mail-table]"), { onOpen: (key, opener) => {
+      const message = messages.find((row) => String(row.id) === key);
+      if (!message) return;
+      table.select(key);
+      UI.openPreview(box.querySelector("#supplierMessagePreview"), {
+        id: "supplierMessagePanel", title: message.subject || "No subject", status: this.messageStatus(message),
+        facets: [["Sender", this.esc(message.from_addr || "Supplier")], ["Received", this.esc(this.when(message.created_at))],
+          ["Type", this.esc(this.kindWords(message.kind))], ["Sender check", this.esc(this.senderCheck(message))]],
+        body: this.messageDetails(message),
+        footer: message.task_id ? '<a class="btn" href="#/decisions">Open decision</a>' : "",
+      }, { opener, onClose: () => table.select(null) });
+    } });
+    const promises = box.querySelector("[data-promise-table]");
+    if (promises) UI.bindTable(promises);
 
     const chaseBtn = box.querySelector("#chaseNow");
     if (chaseBtn) chaseBtn.addEventListener("click", async () => {
@@ -212,61 +211,41 @@ const SupplierMessages = {
         out = await API.postJSON("/api/supplier-agent/chase", { po_no: ref });
       } catch {
         chaseBtn.disabled = false;
-        const note = document.getElementById("chaseNote");
+        const note = box.querySelector("#chaseNote");
         if (note) note.textContent = "The reminders could not be sent. Try again.";
         return;
       }
       if (out.ok) {
         await this.mount(box, kind, ref);
-        const note = document.getElementById("chaseNote");
+        const note = box.querySelector("#chaseNote");
         const emailed = Array.isArray(out.data.emailed) ? out.data.emailed.length : 0;
         const tasks = Array.isArray(out.data.tasks) ? out.data.tasks.length : 0;
         if (note) note.textContent = `Done: ${plural(emailed, "reminder")} emailed, ${plural(tasks, "task")} left for a person.`;
       } else {
         chaseBtn.disabled = false;
-        const note = document.getElementById("chaseNote");
+        const note = box.querySelector("#chaseNote");
         if (note) note.textContent = out.data.detail || "That did not work.";
       }
     });
   },
 
-  /** One reply: the words, the reading as evidence, what was done, and the drafted answer. */
-  message(m) {
-    const [label, tone] = this.STATUS[m.status] || [this.words(m.status) || "Read", "draft"];
-    const from = this.esc(m.from_addr || "the supplier");
-    const when = this.when(m.created_at);
-    const checked = this.senderCheck(m);
-    const task = m.task_id
-      ? `<p style="margin:var(--space-2) 0 0;font-size:var(--text-sm);"><a href="#/decisions">Open the task in Decisions</a></p>`
-      : "";
-    // NEEDS backend: supplier_message.reading (item, date, quantity, price, decline reason) is not in this read. The
-    // panel therefore shows what the server does send (the kind, the action and the drafted reply) and no figure.
-    const whyRows = [["Read as", this.kindWords(m.kind)]];
-    if (m.status) whyRows.push(["What the system did with it", this.STATUS[m.status] ? this.STATUS[m.status][0] : this.words(m.status)]);
-    const why = UI.why({
-      title: "How this message was read",
-      rule: "The system read the email; it is advice, and a person decides anything that matters",
-      rows: whyRows,
-      note: "No price, date or quantity is taken from the reading until a person confirms it.",
-    });
-    return `<article style="padding:var(--space-3) 0;border-top:1px solid var(--color-border);" data-message="${this.esc(m.id)}">
-      <div style="display:flex;justify-content:space-between;gap:var(--space-3);align-items:flex-start;flex-wrap:wrap;">
-        <div style="min-width:0;">
-          <div style="font-weight:var(--weight-semibold);overflow-wrap:anywhere;">${this.esc(m.subject || "No subject")}</div>
-          <div class="cell-muted" style="margin-top:2px;">From ${from}${when ? ` · ${this.esc(when)}` : ""}${checked ? ` · ${this.esc(checked)}` : ""}</div>
-        </div>
-        ${UI.pill(label, tone)}
-      </div>
-      <div style="margin:var(--space-2) 0 0;font-size:var(--text-sm);display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;">
-        <span>Read as ${this.esc(this.kindWords(m.kind))}.</span>${why}
-      </div>
-      ${m.action ? `<p style="margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--color-text-secondary);">${this.esc(m.action)}</p>` : ""}
-      ${m.reply_draft ? UI.aiCard({
-        title: "Suggested reply (not sent)",
-        text: `<div style="white-space:pre-wrap;">${this.esc(m.reply_draft)}</div>`,
-        evidence: "Advice only. Review it before you send anything.",
+  messageStatus(message) {
+    const labels = {
+      applied: "Applied", task: "Task assigned", needs_person: "Needs review",
+      noted: "Noted", ignored: "No action", handled_elsewhere: "Handled",
+    };
+    const [label, tone] = this.STATUS[message.status] || [this.words(message.status) || "Read", "draft"];
+    return UI.statusChip(labels[message.status] || label, tone);
+  },
+
+  messageDetails(message) {
+    return `<div class="u-stack">
+      ${message.action ? UI.card({ title: "Action", body: this.esc(message.action) }) : ""}
+      ${message.reply_draft ? UI.aiCard({
+        title: "Draft reply",
+        text: `<div style="white-space:pre-wrap">${this.esc(message.reply_draft)}</div>`,
       }) : ""}
-      ${task}
-    </article>`;
+      ${!message.action && !message.reply_draft ? UI.emptyState({ title: "No recorded action", compact: true }) : ""}
+    </div>`;
   },
 };

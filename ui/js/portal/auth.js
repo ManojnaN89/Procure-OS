@@ -5,7 +5,7 @@ const PortalSignIn = {
   render(host, message) {
     const signin = this.awaitingCode && this.identity;
     host.innerHTML = UI.card({ cls: "portal-login", body: `
-      ${PortalUI.heading(signin ? "Enter Your Code" : "Sign In")}
+      ${PortalUI.heading(signin ? "Enter your code" : "Sign in")}
       ${message ? UI.callout("info", "", escapeHtml(message)) : ""}
       <form class="portal-form" id="portalSignIn">
         ${signin ? `

@@ -134,7 +134,7 @@
 .trail-drawer.open { transform: translateX(0); box-shadow: var(--shadow-lg); }
 .trail-drawer:not(.open) { visibility: hidden; transition: transform 0.2s ease, visibility 0s 0.2s; }
 .trail-drawer > p { font-size: var(--text-sm); color: var(--color-text-muted); margin: 0 0 var(--space-4); }
-.drawer-overlay { position: fixed; inset: 0; background: rgba(20, 28, 43, 0.35); z-index: 40; display: none; }
+.drawer-overlay { position: fixed; inset: 0; background: var(--scrim-soft); z-index: 40; display: none; }
 .drawer-overlay.open { display: block; }
 .drawer-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
 .drawer-header h2 { font-size: var(--text-md); margin: 0; }

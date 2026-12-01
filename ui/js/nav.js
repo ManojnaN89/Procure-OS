@@ -13,10 +13,10 @@ const Nav = {
       ["services", "Service Confirmations"],
     ] },
     { key: "material-planning", label: "Material Planning", icon: "sitemap", roles: ["planner"], tabs: [
-      ["runs", "MRP Runs", "mrp"],
-      ["requirements", "Net Requirements", "mrp", { control: '[data-tabs="mrpTabs"][data-tab="all"]' }],
+      ["runs", "MRP", "mrp"],
+      ["requirements", "MRP", "mrp", { inSidebar: false }],
       ["exceptions", "Planning Exceptions", "exceptions", { kinds: ["demand", "late_supply", "po_late", "plan_changed", "need_at_risk"] }],
-      ["forecast", "Demand Forecast", "demand-forecast", { needs: "mrp.run" }],
+      ["forecast", "Demand Forecast", "demand-forecast", { needs: "mrp.run", inSidebar: false }],
       ["shortages", "Material Shortages"],
       ["plan-tracker", "Plan to RFQ"],
       ["demand", "Demand Imports"],
@@ -26,7 +26,7 @@ const Nav = {
       ["inbound", "Inbound Deliveries", "receiving"],
       ["receipts", "Goods Receipts", "receiving"],
       ["unordered", "Unordered Receipts", "receive-without-order"],
-      ["returns", "Supplier Returns", "returns", { control: '[data-tabs="returnTabs"][data-tab="returns"]' }],
+      ["returns", "Supplier Returns", "returns"],
     ] },
     { key: "inventory", label: "Inventory", icon: "packages", roles: ["storekeeper"], tabs: [
       ["inventory", "Inventory"],
@@ -39,10 +39,10 @@ const Nav = {
       ["history", "Inspection History", "receiving", { needs: "grn.inspect" }],
     ] },
     { key: "quality-holds", label: "Quality Holds", icon: "shield-check", roles: ["quality"], tabs: [
-      ["holds", "Quality Holds", "returns", { needs: "stock.view", control: '[data-tabs="returnTabs"][data-tab="holds"]' }],
+      ["holds", "Quality Holds", "returns", { needs: "stock.view" }],
     ] },
     { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], tabs: [
-      ["requisitions", "Requisitions to Source", "requisitions", { control: '#reqTabs [data-tab="approved"]' }],
+      ["requisitions", "Requisitions to Source", "requisitions"],
       ["rfqs", "RFQs & Quotations"],
       ["purchase-orders", "Purchase Orders"],
       ["exceptions", "Automated Purchasing Exceptions", "exceptions", { inSidebar: false, needs: "rfq.create po.create po.send", kinds: [
@@ -54,8 +54,9 @@ const Nav = {
     ] },
     { key: "supplier-management", label: "Supplier Management", icon: "building-store", roles: ["buyer"], tabs: [
       ["vendors", "Suppliers"],
-      ["onboarding", "Onboarding", "vendors", { needs: "supplier.propose", control: "#newSupplierBtn" }],
+      ["onboarding", "Onboarding", "vendors", { needs: "supplier.propose" }],
       ["contracts", "Contracts"],
+      ["market-prices", "Market prices", "contracts"],
       ["forward-buys", "Forward Buys", "forward-buys", { needs: "po.create price.view sourcing.route_approve" }],
     ] },
     { key: "approvals", label: "Approvals", icon: "checks", roles: ["approver", "plant_head", "purchase_manager", "director"], tabs: [
@@ -68,40 +69,36 @@ const Nav = {
       ["stock", "Plant Stock", "plant-stock", { roles: ["plant_head"], needs: "plant_operations.view" }],
       ["inbound", "Inbound Deliveries", "plant-inbound", { roles: ["plant_head"], needs: "plant_operations.view" }],
     ] },
-    { key: "reports", label: "Reports", icon: "chart-bar", roles: ["plant_head", "purchase_manager", "director"], tabs: [
-      ["spend", "Spend", "report-spend"],
-      ["savings", "Savings", "report-savings"],
-      ["supplier-performance", "Supplier Performance", "report-supplier-performance"],
-      ["cycle-times", "Cycle Times", "report-cycle-times"],
+    { key: "reports", label: "Reports", icon: "chart-bar", roles: ["plant_head", "purchase_manager", "director", "finance"], tabs: [
+      ["spend", "Spend", "report-spend", { roles: ["plant_head", "purchase_manager", "director"], needs: "reports.view" }],
+      ["savings", "Savings", "report-savings", { roles: ["plant_head", "purchase_manager", "director"], needs: "reports.view" }],
+      ["supplier-performance", "Supplier Performance", "report-supplier-performance", { roles: ["plant_head", "purchase_manager", "director"], needs: "reports.view" }],
+      ["cycle-times", "Cycle Times", "report-cycle-times", { roles: ["plant_head", "purchase_manager", "director"], needs: "reports.view" }],
+      ["flow-stages", "Where cases stand", "control-tower", { roles: ["finance"], needs: "budget.view budget.manage", section: "stages" }],
+      ["flow-quality", "Quality of the flow", "control-tower", { roles: ["finance"], needs: "budget.view budget.manage", section: "quality" }],
     ] },
     { key: "invoices", label: "Invoices", icon: "file-invoice", roles: ["ap"], tabs: [
       ["invoices", "Invoices"],
     ] },
     { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance"], tabs: [
-      ["grni", "GRNI Reconciliation", "reconciliation", { roles: ["ap"], needs: "invoice.view", section: "grni" }],
+      ["grni", "Received not invoiced", "reconciliation", { needs: "invoice.view payment.view", section: "grni" }],
       ["bank", "Bank Lines", "reconciliation", { roles: ["finance"], needs: "payment.view payment.propose", section: "bank" }],
-      ["supplier-statements", "Supplier Statements", "reconciliation", { section: "statements", sections: [
-        ["statements", "Supplier Statements"], ["msme", "Small suppliers"], ["grni", "Received not invoiced"],
-      ] }],
+      ["supplier-statements", "Supplier Statements", "reconciliation", { section: "statements" }],
+      ["msme", "MSME dues", "reconciliation", { section: "msme" }],
       ["trace", "Order Trace", "reconciliation", { needs: "track.view", section: "trace" }],
       ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", section: "gst" }],
     ] },
     { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance"], tabs: [
-      ["due", "Due", "payments", { needs: "payment.propose tds.confirm", section: "due", sections: [
-        ["due", "Plan a payment run"], ["tds", "TDS to confirm"],
-      ] }],
+      ["due", "Due", "payments", { needs: "payment.propose tds.confirm", section: "due" }],
+      ["tds", "TDS to confirm", "payments", { needs: "payment.propose tds.confirm", section: "tds" }],
       ["runs", "Runs", "payments", { section: "runs" }],
       ["advances", "Advances", "payments", { section: "advances" }],
-      ["history", "History", "payments"],
       ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank" }],
     ] },
     { key: "budgets-period-close", label: "Budgets & Period Close", icon: "lock-square", roles: ["finance"], tabs: [
-      ["budgets", "Budgets", "control-tower", { needs: "budget.view budget.manage", section: "budgets", sections: [
-        ["budgets", "Budget position"], ["stages", "Where cases stand"], ["quality", "Quality of the flow"],
-      ] }],
-      ["period-close", "Period Close", "close", { needs: "budget.manage payment.view", section: "month", sections: [
-        ["month", "Month-end close"], ["prices", "Price variance and savings"],
-      ] }],
+      ["budgets", "Budgets", "control-tower", { needs: "budget.view budget.manage", section: "budgets" }],
+      ["period-close", "Period Close", "close", { needs: "budget.manage payment.view", section: "month" }],
+      ["prices", "Price variance", "close", { needs: "budget.manage payment.view", section: "prices" }],
       ["order-closure", "Order Closure", "close", { section: "orders" }],
       ["commitments", "Open PO Commitments", "po-commitments", { needs: "commitments.view" }],
     ] },
@@ -166,7 +163,7 @@ const Nav = {
     };
     return this.menus.flatMap((menu) => {
       if (menu.key === "service-confirmations" && !this.openServices) return [];
-      if (menu.key === "reports" && (!holdsRole(menu.roles) || !this.permits("reports.view"))) return [];
+      if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
       if (!holdsRole(menu.roles) && !(customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]))) return [];
       const tabs = this.tabs(menu).filter((tab) => (
         (holdsRole(tab.roles) || (customRole && menu.key !== "procurement-overview" && this.permits(tab.needs))) &&
@@ -199,6 +196,18 @@ const Nav = {
     if (!section || id) return;
     const sections = this.sectionsFor(menu, tab);
     if (sections.length < 2) return;
+    if (tab.route === "erp" || tab.route === "settings") {
+      const links = document.createElement("nav");
+      links.className = "tabs";
+      links.setAttribute("aria-label", `${tab.label} views`);
+      links.innerHTML = sections.map(([key, text]) => {
+        const query = new URLSearchParams({ ...params, tab: key });
+        return `<a class="tab${section === key ? " active" : ""}"${section === key ? ' aria-current="page"' : ""}
+          href="${escapeHtml(this.href(menu.key, tab) + "?" + query)}">${escapeHtml(text)}</a>`;
+      }).join("");
+      container.querySelector(".page-header")?.after(links);
+      return;
+    }
     const label = document.createElement("label");
     label.className = "field u-mb-3 u-w-input-lg";
     label.innerHTML = `View<select>${sections.map(([key, text]) =>

@@ -53,12 +53,14 @@ const DemandView = {
     return typeof Auth !== "undefined" && typeof Auth.can === "function" && Auth.can("demand.import");
   },
 
-  async render(container) {
+  async render(container, params = {}) {
+    this.step = "kind";
+    this.busy = false;
     this.mappingEdit = false;
     this.closing = null;
     this.result = null;
     this.pendingFile = null; // a new visit starts with an empty file chooser
-    this.tab = null;
+    this.tab = params.tab === "load" && this.mayImport() ? "load" : null;
     this.needRows = null;
     this.needCursor = 0;
     this.needError = null;
@@ -128,8 +130,8 @@ const DemandView = {
     this.drawStatus();
     const tabs = [
       // loading files and reading the column mapping belong to the store, so others are not shown a tab that is only a refusal
-      { key: "load", label: "Load files", html: this.mayImport() ? (this.kind ? this.loadTab() : this.noKinds()) : "" },
-      { key: "loaded", label: "What was loaded", count: this.imports.length || "", html: this.importsCard() },
+      { key: "load", label: "Load from the ERP", html: this.mayImport() ? (this.kind ? this.loadTab() : this.noKinds()) : "" },
+      { key: "loaded", label: "Import history", count: this.imports.length || "", html: this.importsCard() },
       { key: "mapping", label: "Column mapping", html: this.kind && this.mayImport() ? this.mappingCard() : "" },
       { key: "need", label: "Need checks", html: Auth.can("request.create", "request.approve", "material.manage", "mrp.run", "rfq.create", "grn.create")
         ? this.needCard() : "" },
@@ -199,12 +201,19 @@ const DemandView = {
     box.innerHTML = parts.join(" · ");
   },
 
-  /** The first tab is the job the person came for: choose, check and load one ERP file, then read its answer. */
   loadTab() {
+    const steps = [
+      ["kind", "Choose kind"],
+      ["check", "Upload and check"],
+      ["load", "Load"],
+    ];
+    const current = steps.findIndex(([key]) => key === this.step);
     return `<div class="u-stack">
+      ${UI.stageStrip({ label: "Import steps", stages: steps.map(([key, name], index) => ({
+        name, state: key === this.step ? "current" : (index < current || this.step === "done") ? "done" : "todo",
+      })) })}
       ${this.importCard()}
       ${this.resultCard()}
-      ${this.modeNote()}
     </div>`;
   },
 
@@ -241,50 +250,28 @@ const DemandView = {
     </div>`;
   },
 
-  // ---------- what this screen is ----------
-
-  modeNote() {
-    return UI.callout(
-      "info",
-      "What your ERP sends",
-      `Production orders and their materials, MRP results, sales orders, the demand plan, joiner kits and joiner plans.
-       Each order becomes a material request for its <span data-label="location">location</span>, and the flow carries on
-       from there.`,
-    );
-  },
-
-  // ---------- load a file ----------
-
   importCard() {
-    const options = this.kinds
-      .map((k) => `<option value="${this.esc(k.kind)}"${k.kind === this.kind.kind ? " selected" : ""}>${this.esc(k.title)}</option>`)
-      .join("");
-    const controls = this.mayImport()
-      ? `<div class="form-grid">
-          <label>Kind of file
-            <select id="dmKind">${options}</select>
-            <span class="help">What the file holds, which decides its columns and the records it makes.</span>
-          </label>
-          <label>The ERP's file
-            <input type="file" id="dmFile" accept=".csv,.xlsx">
-            <span class="help">CSV or Excel, up to the upload limit.</span>
-          </label>
-        </div>
-        <p class="help u-mt-0 u-mb-3">
-          Check reads every row and writes nothing. Load writes the rows, and a row sent again with other values is applied
-          as a change; the rows it refuses are listed with their line and reason.
-        </p>
-        <div class="btn-row">
-          <button type="button" class="btn" id="dmTemplate"><i class="ti ti-file-download" aria-hidden="true"></i>Download our template</button>
-          <button type="button" class="btn" id="dmCheck"><i class="ti ti-eye" aria-hidden="true"></i>Check the file</button>
-          <button type="button" class="btn btn-primary" id="dmLoad"><i class="ti ti-upload" aria-hidden="true"></i>Load the file</button>
-        </div>
-        <div id="dmErr" class="field-error u-mt-2" role="alert"></div>`
-      : `<p class="cell-muted u-m-0">The store loads the ERP's files.</p>`;
-    return UI.card({
-      title: "Load the ERP's file",
-      body: controls,
+    if (this.step === "done") return UI.formActions({
+      primary: '<button type="button" class="btn btn-primary" id="dmStartOver">Import another file</button>',
     });
+    const back = '<button type="button" class="btn" id="dmBack">Back</button>';
+    const field = this.step === "kind" ? UI.filterSelect({
+      label: "File kind", name: "kind", value: this.kind.kind, options: this.kinds.map((kind) => [kind.kind, kind.title]),
+    }) : this.step === "check"
+      ? '<label class="field">ERP file<input type="file" id="dmFile" accept=".csv,.xlsx"><span class="help">CSV or Excel</span></label>'
+      : UI.facts([["File kind", this.esc(this.kind.title)], ["File", this.esc(this.pendingFile?.name)]]);
+    const action = {
+      kind: '<button type="button" class="btn btn-primary" id="dmContinue">Continue</button>',
+      check: '<button type="button" class="btn btn-primary" id="dmCheck">Check file</button>',
+      load: '<button type="button" class="btn btn-primary" id="dmLoad">Load file</button>',
+    };
+    const template = this.step !== "load" ?
+      '<button type="button" class="btn" id="dmTemplate">Download template</button>' : "";
+    return UI.formSection({
+      kind: "Choose kind", check: "Upload and check", load: "Load file",
+    }[this.step], '<div class="form-grid">' + field + '</div>' + UI.formActions({
+      primary: action[this.step], secondary: (this.step === "kind" ? "" : back) + template,
+    }) + '<div id="dmErr" class="field-error" role="alert"></div>');
   },
 
   // ---------- the column mapping ----------
@@ -302,7 +289,7 @@ const DemandView = {
       .map((column) => {
         const required = (k.required || []).includes(column);
         return `<tr>
-          <td>${this.esc(column)}</td>
+          <td>${this.esc(this.fieldLabel(column))}</td>
           <td>${required ? UI.pill("Required", "waiting", { dot: false }) : `<span class="cell-muted">Optional</span>`}</td>
           <td>${theirs[column] ? this.esc(theirs[column]) : `<span class="cell-muted">Same name</span>`}</td>
         </tr>`;
@@ -312,7 +299,7 @@ const DemandView = {
       ? `<div class="form-grid u-mt-4">
           ${(k.columns || [])
             .map(
-              (column) => `<label>${this.esc(column)}
+              (column) => `<label>${this.esc(this.fieldLabel(column))}
                 <input data-map="${this.esc(column)}" value="${this.esc(theirs[column] || "")}" placeholder="Same name" autocomplete="off">
               </label>`,
             )
@@ -621,7 +608,7 @@ const DemandView = {
   async upload(dryRun) {
     if (this.busy) return;
     const err = document.getElementById("dmErr");
-    const file = document.getElementById("dmFile")?.files?.[0];
+    const file = dryRun ? document.getElementById("dmFile")?.files?.[0] : this.pendingFile;
     const kind = this.kind?.kind;
     if (err) err.textContent = "";
     if (!file) {
@@ -659,6 +646,7 @@ const DemandView = {
       return;
     }
     this.result = body;
+    this.step = dryRun ? "load" : "done";
     this.pendingFile = dryRun ? file : null; // a checked file can be loaded without choosing it again
     UI.toast(dryRun ? "The file was checked; nothing was saved." : "The file was loaded.", "success");
     await this.loadAll(); // a load changes the imports and the changes, so both are read again
@@ -772,20 +760,30 @@ const DemandView = {
       });
     });
     document.getElementById("dmMoreNeed")?.addEventListener("click", () => this.loadNeedChecks());
-    const select = document.getElementById("dmKind");
-    if (select) {
-      select.addEventListener("change", () => {
-        this.kind = this.kinds.find((k) => k.kind === select.value) || this.kind;
-        this.pendingFile = null; // another kind of file: its own file has to be chosen
-        this.mappingEdit = false;
-        this.draw();
-      });
-    }
+    const select = document.querySelector('#dmBody select[name="kind"]');
+    if (select) select.addEventListener("change", () => {
+      this.kind = this.kinds.find((kind) => kind.kind === select.value) || this.kind;
+      this.pendingFile = null;
+      this.result = null;
+      this.mappingEdit = false;
+    });
+    const go = (step) => { this.step = step; this.draw(); };
+    document.getElementById("dmContinue")?.addEventListener("click", () => go("check"));
+    document.getElementById("dmBack")?.addEventListener("click", () => {
+      if (!this.busy) go(this.step === "load" ? "check" : "kind");
+    });
+    document.getElementById("dmStartOver")?.addEventListener("click", () => {
+      this.result = null;
+      this.pendingFile = null;
+      go("kind");
+    });
     const mapKind = document.getElementById("dmMapKind");
     if (mapKind) {
       mapKind.addEventListener("change", () => {
         this.kind = this.kinds.find((k) => k.kind === mapKind.value) || this.kind;
         this.pendingFile = null;
+        this.result = null;
+        this.step = "kind";
         this.mappingEdit = false;
         this.draw();
       });

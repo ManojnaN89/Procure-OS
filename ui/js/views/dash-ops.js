@@ -113,13 +113,9 @@
     }));
   }
 
-  function optionList(options, selected) {
-    return options.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}>${esc(label)}</option>`).join("");
-  }
-
   function header(env, title, view, href) {
     const jobs = typeof WorkViews !== "undefined" ? WorkViews.keys() : [];
-    const select = (label, id, options, selected) => `<label>${esc(label)}<select id="${id}">${optionList(options, selected)}</select></label>`;
+    const select = (label, name, options, value) => UI.filterSelect({ label, name, options, value });
     const locations = view.locationLabel && env.locations.length > 1 ? select(view.locationLabel, "ops-location",
       [["", "All locations"], ...env.locations.map((key) => [key, key])], env.location) : "";
     const roles = jobs.length > 1 ? select("Work view", "ops-work", jobs.map((key) => [key, WorkViews.label(key)]), env.ctx.role) : "";
@@ -129,7 +125,7 @@
       quality ? [[7, "7-day bands"], [14, "14-day bands"]] : [[3, "Next 3 days"], [7, "Next 7 days"]], env.period);
     const create = view.create ? `<a class="dash-button" href="${esc(href(action("requisitions", { id: "new" })))}">New purchase request</a>` : "";
     return `<header class="dash-header"><h1>${esc(title)}</h1>
-      <div class="dash-header-form">${locations}${roles}${runs}${dates}${create}</div></header>`;
+      <form class="dash-header-form">${locations}${roles}${runs}${dates}${create}</form></header>`;
   }
 
   function slot(key, span, markup, chart = false) {
@@ -156,19 +152,6 @@
     const style = document.createElement("style");
     style.id = "ops-dashboard-rows";
     style.textContent = `
-      .ops-dashboard .dash-tile-value { margin-inline-start: auto; text-align: end; }
-      .ops-dashboard .dash-tile-reading .dash-sparkline { order: -1; margin-inline: 0 auto; }
-      .ops-dashboard .dash-row-time { white-space: normal; text-align: end; }
-      .ops-dashboard .dash-row-action { inline-size: 10rem; min-inline-size: 0; max-inline-size: 100%; justify-self: end; }
-      .ops-dashboard .dash-row-heading { flex-wrap: wrap; row-gap: 4px; }
-      .ops-dashboard .dash-row-heading :is(.dash-row-record, .dash-row-item, .dash-row-badge) {
-        flex: 0 1 auto;
-        max-width: 100%;
-        overflow: visible;
-        text-overflow: clip;
-        white-space: normal;
-        overflow-wrap: anywhere;
-      }
       .ops-dashboard .dash-section-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
       .ops-dashboard .dash-info { display: inline-flex; color: var(--dash-muted); padding: 4px; }
       .ops-dashboard .dash-info svg { width: 16px; height: 16px; }
@@ -179,8 +162,6 @@
       .ops-dashboard .ops-chart-groups summary { width: fit-content; cursor: pointer; }
       .ops-dashboard .ops-chart-groups div { display: flex; flex-wrap: wrap; gap: 0 16px; }
       @container (max-width: 560px) {
-        .ops-dashboard .dash-row-action { inline-size: 8rem; }
-        .ops-dashboard .dash-row-time { text-align: start; }
         .ops-dashboard .ops-chart-groups { margin-inline: 12px; }
       }
     `;
@@ -246,7 +227,6 @@
       const rows = (records) => records.map((row) => ({ ...row, href: href(row.target) }));
       const tiles = view.tiles.filter(Boolean);
       const history = observedTiles(env, tiles);
-      const trendIcons = ["attention", "source", "quotes", "orders"];
       let content;
       if (params.opsQueue) {
         const work = params.opsQueue === "work" ? queues[filter] : view.drills?.[params.opsQueue];
@@ -256,8 +236,8 @@
           body: DashKit.workList({ rows: rows((work?.rows || []).map((row) => datedRow(env, row))), error: work?.error,
             empty: "No records" }) }));
       } else {
-        content = tiles.map((tile, index) => slot(tile.key, 3, DashKit.tile({ ...tile, ...history[tile.key], tint: index + 1,
-          href: href(tile.target), symbol: trendIcons[index], status: tile.value == null ? "Unable to load" : "" }))).join("");
+        content = tiles.map((tile) => slot(tile.key, 3, DashKit.tile({ ...tile, ...history[tile.key],
+          href: href(tile.target), status: tile.value == null ? "Unable to load" : "" }))).join("");
         const filters = Object.entries(queues).map(([key, group]) => ({
           key, label: group.label, count: group.rows.length, active: filter === key,
         }));
@@ -265,13 +245,14 @@
           controls: DashKit.filters({ label: "Filter work", items: filters }),
           body: `<div data-ops-work aria-live="polite">${workPreview(queues[filter], href)}</div>` }));
         const chartSpan = view.charts.every((chart) => chart.points.some((entry) => entry.size > 0)) ? 6 : 12;
-        content += view.charts.map((chart) => slot(chart.key, chartSpan, chartCard(chart, href), true)).join("");
-        content += view.lists.map((list) => slot(list.key, 12, DashKit.section({
+        const charts = view.charts.map((chart) => slot(chart.key, chartSpan, chartCard(chart, href), true)).join("");
+        const relatedLists = view.lists.map((list) => slot(list.key, 12, DashKit.section({
           title: list.label,
           controls: list.alternate ? `<a class="dash-text-link" href="${esc(href(list.alternate))}">Open MRP runs</a>` : "",
           body: DashKit.workList({ ...list, rows: rows(list.rows.map((row) => datedRow(env, row))),
             viewAllHref: href(list.target), limit: 5 }),
         }))).join("");
+        content += DashKit.related(charts + relatedLists, root.querySelector(".dash-related")?.open);
       }
       root.innerHTML = header(env, title, view, href) + `<div class="dash-grid">${content}</div>`;
       UI.bindFilterChips(root, (key) => {
@@ -281,8 +262,8 @@
         root.querySelector("[data-ops-work]").innerHTML = workPreview(queues[filter], href);
       });
       root.onclick = (event) => {
-        const anchor = event.target.closest('a[href^="#/"]') ||
-          (!window.getSelection()?.toString() && event.target.closest("[data-dash-row]")?.querySelector("a"));
+        if (!window.getSelection()?.toString() && DashKit.preview(event, root)) return;
+        const anchor = event.target.closest('a[href^="#/"]');
         if (!anchor || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         const target = links.get(anchor.getAttribute("href"));
         if (!target) return;
@@ -293,12 +274,11 @@
         } }, "");
         ctx.openRoute(target.route, target.params);
       };
-      const controls = root.querySelector(".dash-header");
+      const controls = root.querySelector(".dash-header-form");
       UI.bindFilters(controls, {
         panel: root.querySelector(".dash-grid"),
-        read: () => Object.fromEntries([...controls.querySelectorAll("select")].map((select) => [select.id, select.value])),
         onChange: (_, { field: control }) => {
-          const { id, value } = control;
+          const { name: id, value } = control;
           if (id === "ops-work") {
             WorkViews.select(value);
             if (typeof TopBar !== "undefined") TopBar.workViews();
@@ -313,7 +293,7 @@
           return paint(id);
         },
       });
-      if (focusId) root.querySelector("#" + focusId)?.focus();
+      if (focusId) root.querySelector(`[name="${focusId}"]`)?.focus();
     }
     await paint();
     if (restore?.scroll && root.isConnected && !params.opsQueue) window.scrollTo(0, restore.scroll);
@@ -629,12 +609,12 @@
     return {
       locationLabel: "Plant / store",
       tiles: [
-        canReceive && figure("overdue", "Overdue Goods Lines", countOf(dated, (rows) => rows.filter((row) => row.overdue).length),
-          inbound({ ...scope, dueBefore: env.today })),
-        canReceive && figure("due", "Goods Lines Due Today", countOf(dated, (rows) => rows.filter((row) => row.due_on === env.today).length),
+        canReceive && figure("due", "Due today", countOf(dated, (rows) => rows.filter((row) => row.due_on === env.today).length),
           inbound({ ...scope, dueOn: env.today })),
-        canCheck && figure("checks-kpi", "Pending Stock Checks", countOf(checkRows), checksTarget),
-        canReceive && figure("unordered", "Receipts Without an Order", countOf(unorderedRows), unorderedTarget),
+        canReceive && figure("overdue", "Overdue", countOf(dated, (rows) => rows.filter((row) => row.overdue).length),
+          inbound({ ...scope, dueBefore: env.today })),
+        canCheck && figure("checks-kpi", "Stock checks", countOf(checkRows), checksTarget),
+        canShortages && figure("shortages", "Shortages", countOf(stockShorts), env.drill("shortages")),
       ],
       queues: { receiving: canReceive && receiving, checks: canCheck && confirm, unordered: canReceive && unorderedWork },
       drills: { materials: materialList, shortages: shortageList },

@@ -18,24 +18,35 @@ const UnorderedView = {
     returned: "Returned to the supplier",
   },
 
-  async render(container) {
+  async render(container, params = {}) {
+    this.recordId = params.id ? decodeURIComponent(params.id) : "";
+    this.closePreview = null;
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Unordered Receipts</h1></div>
+        <h1>Unordered Receipts</h1>
+        <div class="page-actions">${Auth.can("grn.create") ? '<button type="button" class="btn btn-primary" id="unorderedNew">Record goods</button>' : ""}</div>
       </div>
-      ${UI.callout("warning", "There is no order for these goods yet — this is a flagged exception, not a receipt",
-        "<p><strong>They are not in stock.</strong> The purchase manager approves or rejects the exception; the buyer raises the after-the-fact order; only then does the store post the normal goods receipt on that order. A rejected exception goes back to the supplier.</p>")}
+      <p class="cell-muted">Stock updates after an order and receipt.</p>
       <div id="unorderedBody">${UI.tabs("unorderedTabs", [
         { key: "list", label: "Exceptions", html: `<div id="unorderedList">${UI.loadingState(4, "Loading receipts without an order…")}</div>` },
-        { key: "new", label: "Record goods", html: '<div id="unorderedRecord"></div>' },
+        { key: "new", label: "Record goods", html: Auth.can("grn.create") ? '<div id="unorderedRecord"></div>' : "" },
       ], "list")}</div>`;
+    const start = container.querySelector("#unorderedNew");
+    const sync = (tab) => { if (start) start.hidden = tab === "new"; };
+    start?.addEventListener("click", () => { this.show("new"); sync("new"); container.querySelector("#unoSupplier")?.focus(); });
+    container.querySelectorAll('[data-tabs="unorderedTabs"]').forEach((button) => button.addEventListener("click", () => sync(button.dataset.tab)));
     this.recordForm();
-    this.load();
+    await this.load();
   },
 
   show(tab) {
     if (document.getElementById("unorderedTabs")) UI.showTab("unorderedTabs", tab);
-    if (tab === "list") this.load();
+    if (tab === "list") {
+      this.closePreview?.();
+      const start = document.getElementById("unorderedNew");
+      if (start) start.hidden = false;
+      this.load();
+    }
   },
 
   async load() {
@@ -52,33 +63,64 @@ const UnorderedView = {
       return;
     }
     if (!document.body.contains(body)) return;
-    if (!rows.length) {
-      body.innerHTML = UI.emptyState({
-        title: "No goods have come without an order",
-        text: Auth.can("grn.create")
-          ? "When goods arrive with no order, record them on the Record goods tab; they stay out of stock until the exception is decided."
-          : "When the store records goods that came with no order, the exception appears here for the purchase manager and the buyer.",
-        icon: "ti-alert-triangle",
-      });
+    if (this.recordId) {
+      const row = rows.find((entry) => entry.id === this.recordId);
+      body.innerHTML = UI.backLink("#/receive-without-order", "Unordered receipts") + (row ?
+        UI.objectHeader(this.recordHeader(row)) + this.recordFacts(row) + '<div id="unorderedAction"></div>' :
+        UI.emptyState({ title: "Exception unavailable", compact: true }));
+      if (row) this.action(row);
       return;
     }
     const pending = rows.filter((row) => row.status === "pending").length;
     const open = rows.filter((row) => !["received", "returned"].includes(row.status)).length;
-    body.innerHTML = `<div class="filter-bar" role="status">
-        ${UI.pill(`${plural(open, "open exception", "open exceptions")}`, pending ? "waiting" : "info", { dot: false })}
-        <span class="cell-muted">${plural(pending, "exception", "exceptions")} waiting for the purchase manager</span>
-      </div>
-      <section class="card"><div class="card-head"><div><h2 class="card-title">Flagged Exceptions</h2>
-        <p class="card-sub">${plural(rows.length, "record")}</p></div></div>
-      <div class="table-wrap"><table class="data-table"><thead><tr><th></th><th>Receipt</th><th>Supplier</th><th>Item</th><th class="num">Quantity</th><th>Reason</th><th>Status</th><th>Order / receipt</th></tr></thead>
-      <tbody>${rows.map((row) => `<tr><td><input type="radio" name="unorderedChoice" value="${this.esc(row.id)}" aria-label="Select ${this.esc(row.id)}"></td><td><span class="doc-no">${this.esc(row.id)}</span><div class="cell-muted">${UI.date(row.received_on)} · ${this.esc(UI.person(row.received_by, row.received_by_name))}</div></td><td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${this.esc(row.item)}<div class="cell-muted doc-no">${this.esc(row.item_code)}</div>${row.serials.length ? `<div class="cell-muted">${row.serials.map(this.esc).join(", ")}</div>` : ""}</td><td class="num u-nowrap">${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}</td><td>${this.esc(row.reason)}<div class="cell-muted">${this.esc(row.challan || "no challan")}</div></td><td>${UI.pill(this.STATUS[row.status] || row.status, this.tone(row.status), { dot: false })}${row.decision_note ? `<div class="cell-muted">${this.esc(row.decision_note)}</div>` : ""}</td><td>${row.po_no ? `<a class="doc-no" href="#/purchase-orders/${encodeURIComponent(row.po_no)}">${this.esc(row.po_no)}</a> ${statusBadge(row.po_status)}` : `<span class="cell-muted">No order yet</span>`}${row.gr_no ? `<div><a class="doc-no" href="#/receiving/${encodeURIComponent(row.gr_no)}">${this.esc(row.gr_no)}</a></div>` : ""}${row.return_ref ? `<div class="cell-muted doc-no">${this.esc(row.return_ref)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div></section><div id="unorderedAction"></div>`;
-    document.querySelectorAll('input[name="unorderedChoice"]').forEach((input) => {
-      input.addEventListener("change", () => {
-        UI.showTabOf(input);
-        this.action(rows.find((row) => row.id === input.value));
-      });
-    });
-    this.action(null);
+    body.innerHTML = (rows.length ? '<div class="suite-list-foot">' + this.esc(plural(open, "open exception") +
+      " · " + pending + " pending approval") + '</div>' : "") + UI.dataTable({
+      label: "Unordered receipts", open: true, empty: "No unordered receipts",
+      columns: [
+        { key: "receipt", label: "Exception" }, { key: "supplier", label: "Supplier" }, { key: "item", label: "Item" },
+        { key: "qty", label: "Quantity", numeric: true }, { key: "received", label: "Arrived" },
+        { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
+      ],
+      rows: rows.map((row) => ({
+        key: row.id, values: { receipt: row.id, supplier: row.supplier, item: row.item, qty: row.qty, received: row.received_on },
+        cells: {
+          receipt: UI.recordButton(row.id), supplier: UI.tableText(row.supplier), item: UI.tableText(row.item),
+          qty: UI.tableText(formatQty(row.qty) + " " + (row.uom || "")), received: UI.date(row.received_on),
+          status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
+          actions: row.can_decide ? '<button type="button" class="btn btn-sm" data-row-open>Review</button>' : "",
+        },
+      })),
+    }) + '<div data-unordered-preview></div>';
+    UI.bindTable(body, { onOpen: (key, opener) => {
+      const row = rows.find((entry) => entry.id === key);
+      const host = body.querySelector("[data-unordered-preview]");
+      const panel = UI.openPreview(host, {
+        id: "unordered-preview", ...this.recordHeader(row),
+        href: "#/receive-without-order/" + encodeURIComponent(row.id),
+        body: this.recordFacts(row) + '<div id="unorderedAction"></div>',
+      }, { opener, onClose: () => { this.closePreview = null; } });
+      this.closePreview = () => panel.querySelector("[data-close-panel]").click();
+      this.action(row);
+    } });
+  },
+
+  recordHeader(row) {
+    return {
+      title: row.item || "Unordered receipt", number: row.id,
+      status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
+      facets: [["Supplier", this.esc(row.supplier)], ["Quantity", this.esc(formatQty(row.qty) + " " + (row.uom || ""))],
+        ["Received by", this.esc(UI.person(row.received_by, row.received_by_name))]],
+    };
+  },
+
+  recordFacts(row) {
+    const link = (route, id) => id ? `<a class="doc-no" href="#/${route}/${encodeURIComponent(id)}">${this.esc(id)}</a>` : "—";
+    return UI.facts([
+      ["Reason", this.esc(row.reason)], ["Delivery challan", this.esc(row.challan || "—")],
+      ["Serial numbers", this.esc(row.serials?.join(", ") || "—")], ["Decision note", this.esc(row.decision_note || "—")],
+      ["Purchase order", link("purchase-orders", row.po_no) + (row.po_status ? " " + statusBadge(row.po_status) : "")],
+      ["Goods receipt", link("receiving", row.gr_no)], ["Return reference", this.esc(row.return_ref || "—")],
+    ]);
   },
 
   tone(status) {
@@ -96,7 +138,8 @@ const UnorderedView = {
       box.innerHTML = UI.decisionBar({
         note: `You decide this exception as purchase manager: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(formatQty(row.qty))} ${this.esc(row.uom || "")}`,
         fields: `<label class="field">Decision note (needed to reject)<input id="unorderedDecisionNote" autocomplete="off"></label>`,
-        actions: `<button type="button" class="btn btn-danger" id="unorderedReject">Reject</button><button type="button" class="btn btn-primary" id="unorderedApprove">Approve exception</button>`,
+        actions: `<button type="button" class="btn btn-primary" id="unorderedApprove">Approve exception</button>
+          <details class="suite-overflow"><summary class="btn">More actions</summary><div class="suite-overflow-body"><button type="button" class="btn btn-danger" id="unorderedReject">Reject</button></div></details>`,
         label: `Purchase manager decision for ${row.id}`,
       });
       document.getElementById("unorderedApprove").addEventListener("click", () => this.act(row, "approve", { note: document.getElementById("unorderedDecisionNote").value.trim() }));
@@ -228,7 +271,7 @@ const UnorderedView = {
       <div class="card-body">${UI.decisionBar({
         note: "Recording this exception does not add stock. Enter one serial number per unit if required.",
         fields: `<label class="field">Supplier code<input id="unoSupplier" class="doc-no" autocomplete="off"></label><label class="field">Item code<input id="unoItem" class="doc-no" autocomplete="off"></label><label class="field">Quantity<input id="unoQty" inputmode="decimal" min="0" step="any"></label><label class="field">${Labels.term("location")} code<input id="unoLocation" class="doc-no" autocomplete="off"></label><label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label><label class="field">Why did it come without an order?<input id="unoReason" autocomplete="off"></label><label class="field">Serial numbers (optional)<textarea id="unoSerials" rows="2"></textarea></label>`,
-        actions: `<button type="button" class="btn btn-primary" id="unoRecord">Record and ask the purchase manager</button>`,
+        actions: `<button type="button" class="btn btn-primary" id="unoRecord">Record goods</button>`,
         label: "Record goods without an order",
       })}<div id="unoNote" class="field-error" role="alert"></div></div></section>`;
     document.getElementById("unoRecord").addEventListener("click", () => this.record());

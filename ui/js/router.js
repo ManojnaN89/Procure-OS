@@ -83,9 +83,22 @@ const Router = {
     const [key, part, record] = path.split("/");
     const params = Object.fromEntries(new URLSearchParams(query));
     const menu = Nav.visible?.find((area) => area.key === key);
-    if (key === "reconciliation" && part === "supplier-statements" && params.tab === "trace") {
-      const trace = menu?.tabs.find((tab) => tab.key === "trace");
-      if (trace) return this.areaContext(menu, trace, record, params);
+    const moved = {
+      "reconciliation/supplier-statements": { trace: ["reconciliation", "trace"], grni: ["reconciliation", "grni"], msme: ["reconciliation", "msme"] },
+      payments: { history: ["payments", "runs"] },
+      "payments/due": { tds: ["payments", "tds"] },
+      "payments/history": { "": ["payments", "runs"] },
+      "budgets-period-close/budgets": { stages: ["reports", "flow-stages"], quality: ["reports", "flow-quality"] },
+      "budgets-period-close/period-close": { prices: ["budgets-period-close", "prices"] },
+    }[part ? `${key}/${part}` : key]?.[params.tab || ""];
+    if (moved) {
+      const area = Nav.visible?.find((entry) => entry.key === moved[0]);
+      const tab = area?.tabs.find((entry) => entry.key === moved[1]);
+      if (tab) {
+        if (part === "history" || params.tab === "history") params.filter = "finished";
+        delete params.tab;
+        return this.areaContext(area, tab, record, params);
+      }
     }
     if (key === "service-confirmations" && !menu) return { route: "services", id: record, params };
     const named = menu?.tabs.find((tab) => tab.key === part || !part && tab.key === params.tab);
@@ -151,46 +164,29 @@ const Router = {
       });
     }
     if (route === "exceptions" && (workArea && tab?.kinds || params.kind || params.mine === "true")) {
-      return this.filteredExceptions(workArea ? tab?.kinds : null, params);
+      return this.filteredExceptions(workArea ? tab?.kinds : null);
     }
-    if (route === "receiving" && context.menu?.key === "quality-inspection" && !context.id) {
-      const pending = tab.key === "pending";
-      return Object.assign(Object.create(ReceivingView), {
-        paintReceipts(rows) {
-          const inspections = rows.filter((row) => pending ? row.inspection === "pending" : ["passed", "failed"].includes(row.inspection));
-          if (inspections.length) return ReceivingView.paintReceipts.call(this, inspections);
-          const wrap = document.getElementById("receiptsWrap");
-          if (wrap) wrap.innerHTML = UI.emptyState({ title: pending ? "No inspections pending" : "No completed inspections", compact: true });
-        },
-      });
+    if (route === "receiving" && !context.id && context.workArea) {
+      const listMode = ["inbound", "receipts", "pending", "history"].includes(tab.key) ? tab.key : null;
+      if (listMode) return Object.assign(Object.create(ReceivingView), { listMode });
     }
-    if (route === "payments" && tab?.key === "history" && workArea && !context.id) return null;
+    if (tab?.key === "bank-verification" && !context.id) {
+      return { render: PaymentsView.bankVerification.bind(PaymentsView) };
+    }
+    if (route === "audit") return { render: TrailPageView.audit.bind(TrailPageView) };
+    if (route === "roles-permissions") return { render: SettingsView.roles.bind(SettingsView) };
     if (Object.hasOwn(this.routes, route)) return this.routes[route];
     return this.optionalView(route);
   },
 
   /** Apply the work-area filter before the existing view draws its counts, rows and actions. */
-  filteredExceptions(kinds, params) {
+  filteredExceptions(kinds) {
     return Object.create(ExceptionsView, {
       failedJobs: { value: kinds?.length === 1 && kinds[0] === "job_failed" },
       all: {
         get() { return this.filtered || []; },
         set(rows) { this.filtered = kinds ? rows.filter((row) => kinds.includes(row.kind)) : rows; },
       },
-      load: { value: async function () {
-        await ExceptionsView.load.call(this);
-        const select = document.getElementById("excKind");
-        if (!select || Router.currentView !== this) return;
-        if (kinds) [...select.options].filter((o) => o.value && !kinds.includes(o.value)).forEach((o) => o.remove());
-        if (!this.initialFilterApplied) {
-          this.initialFilterApplied = true;
-          this.kind = [...select.options].some((o) => o.value === params.kind) ? params.kind : "";
-          this.mine = params.mine === "true";
-          document.getElementById("excMine").checked = this.mine;
-          this.apply();
-          this.tiles();
-        }
-      } },
     });
   },
 
@@ -265,8 +261,8 @@ const Router = {
       const view = this.currentView = this.viewFor(context);
       if (view) {
         await view.render(container, { ...params, ...(id ? { id } : {}), workSection: context.section });
-      } else if (["audit", "roles-permissions", "forward-buys"].includes(route) || route === "payments" && tab?.key === "history") {
-        await this.renderRegister(container, route);
+      } else if (route === "forward-buys") {
+        await this.renderForwardBuys(container, params);
       } else if (["automated-report", "procurement-overview", "demand-forecast"].includes(route)) {
         const titles = {
           "automated-report": "Automated Purchasing Report", "procurement-overview": "Procurement Overview",
@@ -312,16 +308,7 @@ const Router = {
       const item = container.querySelector(`#svc-${CSS.escape(`${params.po}-${params.line}`)}`);
       item?.scrollIntoView({ block: "nearest" });
     }
-    if (route === "returns" && params.hold) {
-      const input = [...container.querySelectorAll('input[name="holdChoice"]')].find((row) => row.value === params.hold);
-      if (input) { input.click(); input.scrollIntoView({ block: "nearest" }); }
-    }
-    if (route === "payments" && !id && section === "due") {
-      fill("#runDate", params.on);
-      fill("#runWindow", params.window);
-      if (params.on || params.window || params.filter) container.querySelector("#previewRun")?.click();
-    }
-    if (route === "close" && fill("#closeFy", params.fy)) container.querySelector("#closeLoad")?.click();
+    if (route === "close") fill("#closeFy", params.fy);
   },
 
   unavailable(container, title, text) {
@@ -329,50 +316,61 @@ const Router = {
     this.title();
   },
 
-  async renderRegister(container, route) {
-    const esc = escapeHtml;
-    const link = (route, id) => `<a class="doc-no" href="#/${route}/${encodeURIComponent(id)}">${esc(id)}</a>`;
-    const content = {
-      audit: {
-        title: "Audit", url: "/api/admin/audit", needs: "audit.view", more: "/admin/audit", moreLabel: "Open audit search",
-        headers: ["Time", "Actor", "Action", "Record", "Reason"],
-        rows: (data) => data.map((r) => [UI.dateTime(r.at), esc(UI.actor(r)), esc(r.action), esc([r.entity, r.entity_id].filter(Boolean).join(" ")), esc(r.reason || "—")]),
-      },
-      "roles-permissions": {
-        title: "Roles & Permissions", url: "/api/setup/roles", needs: "admin.users", more: "/admin/setup", moreLabel: "Manage roles in Company setup",
-        headers: ["Role", "Permissions"],
-        rows: (data) => {
-          const labels = new Map(data.permissions.map((p) => [p.action, p.label]));
-          return data.roles.map((r) => [esc(r.role), r.permissions.length ? esc(r.permissions.map((action) => labels.get(action) || action).join(" · ")) : "—"]);
-        },
-      },
-      "forward-buys": {
-        title: "Forward Buys", url: "/api/forward-buys", needs: "po.create price.view sourcing.route_approve",
-        headers: ["Requisition", "Item", "Location", "Quantity", "Value", "Status"],
-        rows: (data) => data.forward_buys.map((r) => [link("requisitions", r.request_no), esc(r.item_code), esc(r.location_code), esc(`${formatQty(r.qty)} ${r.uom}`), UI.money(r.value), statusBadge(r.status)]),
-      },
-      payments: {
-        title: "Payment History", url: "/api/payment-runs", needs: "payment.view payment.approve",
-        headers: ["Run", "Run date", "Payments", "Total", "Status"],
-        rows: (data) => data.filter((r) => ["paid", "cancelled", "file_generated"].includes(r.status))
-          .map((r) => [link("payments", r.id), UI.date(r.run_date), esc(r.payments), UI.money(r.total), PaymentsView.status(r.status)]),
-      },
-    }[route];
-    if (!Nav.permits(content.needs)) {
-      container.innerHTML = UI.noAccess({ what: content.title });
+  async renderForwardBuys(container, params) {
+    const title = "Forward Buys";
+    if (!Nav.permits("po.create price.view sourcing.route_approve")) {
+      container.innerHTML = UI.noAccess({ what: title });
       return;
     }
-    container.innerHTML = `<div class="page-header page-header-row"><h1>${esc(content.title)}</h1>
-      ${content.more ? `<div class="page-actions"><a class="btn" href="${content.more}">${esc(content.moreLabel)}</a></div>` : ""}</div>
-      <div class="table-wrap" id="tableWrap">${UI.loadingState(4, "Loading…")}</div>`;
-    const host = container.querySelector("#tableWrap");
-    const data = await API.getJSON(content.url);
+    container.innerHTML = `<div class="page-header page-header-row"><h1>${title}</h1></div>
+      <div id="forwardBuysList">${UI.skeletonRows(4, "Loading forward buys")}</div>
+      <div id="forwardBuyPreview"></div>`;
+    const host = container.querySelector("#forwardBuysList");
+    const { forward_buys: rows } = await API.getJSON("/api/forward-buys");
     if (!host.isConnected) return;
-    const rows = content.rows(data);
-    host.innerHTML = rows.length ? `<table class="data-table"><thead><tr>${content.headers.map((name) => `<th scope="col">${esc(name)}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map((cells) => `<tr>${cells.map((cell) => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table>`
-      : UI.emptyState({ title: "No records yet" });
-    UI.enhanceTables(host);
+    if (!rows.length) {
+      const canReadRequests = Auth.can("request.view", "request.view_own", "request.create", "rfq.create");
+      host.innerHTML = UI.emptyState({ title: "No forward buys", compact: true, actions: canReadRequests
+        ? '<a class="btn btn-primary" href="#/requisitions">Review requisitions</a>' : "" });
+      return;
+    }
+    const esc = escapeHtml;
+    const columns = [
+      { key: "request", label: "Requisition", width: 165 }, { key: "item", label: "Item" },
+      { key: "location", label: "Location", width: 164 }, { key: "quantity", label: "Quantity", numeric: true, width: 110 },
+      { key: "value", label: "Value", numeric: true, width: 125 }, { key: "status", label: "Status", width: 122 },
+    ];
+    host.innerHTML = `
+      <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search forward buys</span>
+        <input id="listSearch" type="search" value="${esc(params.search)}" placeholder="Search forward buys"></label></div>
+      ${UI.dataTable({
+        label: title, columns, open: true,
+        rows: rows.map((r) => ({
+          key: r.id, values: { quantity: r.qty, value: r.value },
+          cells: {
+            request: UI.recordButton(r.request_no),
+            item: r.item_name ? `${UI.tableText(r.item_name)} ${UI.tableText(r.item_code, "doc-no")}` : UI.tableText(r.item_code, "doc-no"),
+            location: r.location_name ? `${UI.tableText(r.location_name)} ${UI.tableText(r.location_code, "doc-no")}` : UI.tableText(r.location_code, "doc-no"),
+            quantity: `${esc(formatQty(r.qty))} ${esc(r.uom)}`, value: UI.money(r.value), status: statusBadge(r.status),
+          },
+        })),
+      })}`;
+    const table = UI.bindTable(host, { onOpen: (key, opener) => {
+      const row = rows.find((r) => String(r.id) === key);
+      table.select(key);
+      UI.openPreview(container.querySelector("#forwardBuyPreview"), {
+        id: "forwardBuyPanel", title: row.item_name || "Forward buy", number: `FB-${key}`, status: statusBadge(row.status),
+        href: `#/requisitions/${encodeURIComponent(row.request_no)}`,
+        facets: [
+          ["Requisition", esc(row.request_no)], ["Item", esc(row.item_name || row.item_code)],
+          ["Location", esc(row.location_name || row.location_code)], ["Quantity", `${esc(formatQty(row.qty))} ${esc(row.uom)}`],
+          ["Value", UI.money(row.value)], ["Net saving", UI.money(row.net_saving)], ["Created", UI.date(row.created_at)],
+        ],
+      }, { opener, onClose: () => table.select(null) });
+    } });
+    const search = host.querySelector("#listSearch");
+    UI.bindSearch(search, (value) => { this.rememberFilters({ search: value || null }); table.search(value); });
+    table.search(search.value);
   },
 
   title() {

@@ -32,13 +32,9 @@ const PlanTrackerView = {
     return erp + mrp;
   },
 
-  /** An item as people read it: the name, and the code beside it only when the name is not the code. */
-  itemWords(line) {
-    const name = line.item_name || line.item_code;
-    return `${this.esc(name)}${line.item_code && line.item_code !== name ? ` <span class="cell-muted">${this.esc(line.item_code)}</span>` : ""}`;
-  },
-
-  async render(container) {
+  async render(container, params = {}) {
+    this.filter = "all";
+    this.record = params.plan || "";
     const links = this.links(false);
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -47,9 +43,7 @@ const PlanTrackerView = {
         </div>
         ${links ? `<div class="page-actions">${links}</div>` : ""}
       </div>
-      <div id="ptStatus"></div>
       <div id="ptKpis"></div>
-      <div id="ptStrip"></div>
       <div id="ptBody">${UI.loadingState(5, "Loading the plan lines…")}</div>`;
 
     const canReadStock = typeof Auth !== "undefined" && Auth.can("stock.view");
@@ -75,67 +69,8 @@ const PlanTrackerView = {
     const shortageRows = shortages.status === "fulfilled" && Array.isArray(shortages.value) ? shortages.value : null;
     this.shortages = shortageRows ? shortageRows.length : 0;
     this.rfqs = rfqs.status === "fulfilled" ? rfqs.value || [] : [];
-    this.drawStatus();
-    this.drawStrip();
     this.drawKpis(!!shortageRows, rfqs.status === "fulfilled");
     this.draw();
-  },
-
-  /** The page's point first: how many plan lines wait on a person, and who. */
-  drawStatus() {
-    const box = document.getElementById("ptStatus");
-    if (!box) return;
-    if (!this.lines.length) {
-      box.innerHTML = "";
-      return;
-    }
-    const waiting = this.lines.filter((line) => line.state === "waiting" || line.state === "blocked");
-    const names = [...new Set(waiting.map((line) => line.waiting_on).filter(Boolean))];
-    const text = waiting.length
-      ? `${plural(waiting.length, "plan line")} awaiting action${names.length ? `: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}` : ""}.`
-      : "No plan lines awaiting action.";
-    box.innerHTML = `<p class="u-strong u-mb-3" role="status">${this.esc(text)}</p>`;
-  },
-
-  /** Where the first plan line that still waits stands: its seven stages, with who it waits on. */
-  drawStrip() {
-    const box = document.getElementById("ptStrip");
-    if (!box) return;
-    const active = this.lines.find((line) => line.state !== "done") || this.lines[0];
-    if (!active) {
-      box.innerHTML = "";
-      return;
-    }
-    const stages = (active.stages || []).map((st) => {
-      const state = st.state === "done" ? "done" : st.state === "blocked" ? "blocked" : st.key === active.stage ? "current" : st.state === "waiting" ? "waiting" : "todo";
-      return {
-        name: st.name || planStageName(st.key),
-        meta: st.who || "",
-        state,
-        current: st.key === active.stage,
-        href: st.href,
-      };
-    });
-    box.innerHTML = UI.card({
-      title: "Active Plan Line",
-      sub: `<span class="doc-no">${this.esc(active.plan_no)}</span> · ${this.itemWords(active)} · ${this.esc(formatQty(active.qty))} ${this.esc(active.uom)} · due ${UI.date(active.need_by)} · <span data-label="location">${UI.label("location", "Place")}</span> ${this.esc(active.location_code)}`,
-      actions: active.stage === "done" ? UI.pill("Complete", "done", { dot: false })
-        : UI.pill(`Stage ${this.stepOf(active)} of ${active.stages.length}`, "info", { dot: false }),
-      body: `${UI.stageStrip({ stages, bare: true, label: `Stages of plan line ${active.plan_no}`, note: this.lineNote(active) })}`,
-    });
-  },
-
-  stepOf(line) {
-    const index = (line.stages || []).findIndex((st) => st.key === line.stage);
-    return index >= 0 ? index + 1 : (line.stages || []).length;
-  },
-
-  lineNote(line) {
-    const stage = (line.stages || []).find((st) => st.key === line.stage) || {};
-    if (line.state === "done") return line.stages.at(-1)?.detail || "Plan to RFQ complete";
-    if (line.state === "blocked") return `${this.esc(line.stage_name)} is blocked${line.waiting_on ? ` for ${this.esc(line.waiting_on)}` : ""}`;
-    const detail = stage.detail ? ` · ${this.esc(stage.detail)}` : stage.action ? ` · next: ${this.esc(stage.action)}` : " · nothing waits on a person";
-    return `${this.esc(line.stage_name)}${line.waiting_on ? ` · waiting for ${this.esc(line.waiting_on)}` : ""}${detail}`;
   },
 
   drawKpis(shortagesKnown, rfqsKnown) {
@@ -150,21 +85,12 @@ const PlanTrackerView = {
     const sent = this.rfqs.filter((r) => r.status === "sent");
     const due = sent.map((r) => r.due_date).filter(Boolean).sort()[0];
     const cards = [
-      UI.kpi({ label: "Plan lines", value: String(this.lines.length) }),
-      UI.kpi({
-        label: "Waiting on a person",
-        value: String(waiting),
-        sub: names.length ? `${names[0]}${names.length > 1 ? ` and ${names.length - 1} more` : ""}` : "",
-        tone: waiting ? "warning" : "success",
-      }),
-      shortagesKnown
-        ? UI.kpi({ label: "Shortages", value: String(this.shortages), href: "#/shortages" })
-        : "",
-      rfqsKnown
-        ? UI.kpi({ label: "Quotations out", value: String(sent.length), sub: due ? `Next reply · ${UI.date(due)}` : "", href: "#/rfqs" })
-        : "",
+      { label: "Plan lines", value: this.lines.length },
+      { label: "Awaiting action", value: waiting, sub: names[0] || "" },
+      shortagesKnown ? { label: "Shortages", value: this.shortages, href: "#/shortages" } : null,
+      rfqsKnown ? { label: "Quotations out", value: sent.length, sub: due ? UI.date(due) : "", href: "#/rfqs" } : null,
     ].filter(Boolean);
-    box.innerHTML = `<div class="stat-grid">${cards.join("")}</div>`;
+    box.innerHTML = UI.kpiStrip(cards, "Plan summary");
   },
 
   draw() {
@@ -172,14 +98,13 @@ const PlanTrackerView = {
     if (!box) return;
     if (!this.lines.length) {
       box.innerHTML = `<div class="card">${UI.emptyState({
-        title: "No plan line yet: sync the ERP, then run MRP.",
-        text: "The plan comes from the ERP connection; the MRP run turns it into what to make and what to buy.",
+        title: "No plan lines",
         actions: this.links(true),
         icon: "ti-route",
       })}</div>`;
       return;
     }
-    const states = ["all", "waiting", "blocked", "done"];
+    const states = [["all", "All"], ["waiting", "Waiting"], ["blocked", "Blocked"], ["done", "Complete"]];
     const count = (key) => (key === "all" ? this.lines.length : this.lines.filter((line) => line.state === key).length);
     box.innerHTML = `
       <div class="card">
@@ -193,20 +118,18 @@ const PlanTrackerView = {
           <div class="filter-bar" role="group" aria-label="Filter the plan lines">
             <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the plan lines</span>
               <input id="ptSearch" type="search" placeholder="Plan line, item code or name" autocomplete="off"></label>
-            ${states.map((key) => `<button type="button" class="chip${this.filter === key ? " is-on" : ""}" data-filter="${key}" aria-pressed="${this.filter === key}">${key === "all" ? "All" : key[0].toUpperCase() + key.slice(1)} <span class="cell-muted">${count(key)}</span></button>`).join("")}
+            ${UI.filterChips({ label: "Plan status", items: states.map(([key, label]) => ({
+              key, label, count: count(key), active: this.filter === key,
+            })) })}
           </div>
           <div class="table-wrap" id="ptTable"></div>
         </div>
       </div>`;
-    document.getElementById("ptSearch").addEventListener("input", () => this.table());
-    box.querySelectorAll("[data-filter]").forEach((chip) => chip.addEventListener("click", () => {
-      this.filter = chip.dataset.filter;
-      document.querySelectorAll("[data-filter]").forEach((el) => {
-        el.classList.toggle("is-on", el.dataset.filter === this.filter);
-        el.setAttribute("aria-pressed", String(el.dataset.filter === this.filter));
-      });
+    UI.bindSearch(document.getElementById("ptSearch"), () => this.table());
+    UI.bindFilterChips(box, (key) => {
+      this.filter = key;
       this.table();
-    }));
+    });
     this.table();
   },
 
@@ -219,6 +142,7 @@ const PlanTrackerView = {
   matching() {
     const needle = (document.getElementById("ptSearch")?.value || "").trim().toLowerCase();
     return this.lines.filter((line) => {
+      if (this.record && line.plan_no !== this.record) return false;
       if (this.filter !== "all" && line.state !== this.filter) return false;
       if (!needle) return true;
       return [line.plan_no, line.item_code, line.item_name, line.location_code, line.stage_name]
@@ -232,49 +156,58 @@ const PlanTrackerView = {
     const lines = this.matching();
     const summary = document.getElementById("ptSummary");
     if (summary) summary.textContent = lines.length === this.lines.length ? this.summary() : `${plural(lines.length, "plan line")} shown · ${this.lines.length} total`;
-    if (!lines.length) {
-      box.innerHTML = `<div class="empty-state">No plan line matches that filter.</div>`;
-      return;
-    }
-    const stages = this.lines[0].stages || [];
-    box.innerHTML = `<table class="data-table">
-      <thead><tr><th>Plan line</th>${stages.map((st) => `<th>${this.esc(st.name || planStageName(st.key))}</th>`).join("")}</tr></thead>
-      <tbody>${lines.map((line) => this.row(line)).join("")}</tbody>
-    </table>`;
+    box.innerHTML = UI.dataTable({
+      label: "Plan lines", open: true, empty: "No matching plan lines",
+      columns: [
+        { key: "item", label: "Plan line" }, { key: "quantity", label: "Quantity", numeric: true },
+        { key: "due", label: "Due" }, { key: "stage", label: "Current stage" },
+        { key: "owner", label: "Owner" }, { key: "blocker", label: "Blocker" },
+        { key: "actions", label: "", sort: false },
+      ],
+      rows: lines.map((line, index) => {
+        const stage = this.activeStage(line);
+        const blocker = line.state === "blocked" ? stage.detail || "Blocked" : "—";
+        const tone = { done: "done", blocked: "blocked", waiting: "waiting" }[line.state] || "info";
+        return {
+          key: index, values: { item: line.item_name, quantity: line.qty, due: line.need_by, stage: line.stage_name, owner: line.waiting_on, blocker },
+          cells: {
+            item: UI.recordButton(line.item_name || line.item_code, line.plan_no),
+            quantity: UI.tableText(formatQty(line.qty) + " " + line.uom), due: UI.date(line.need_by),
+            stage: UI.statusChip(line.stage_name || "—", tone),
+            owner: UI.tableText(line.waiting_on || stage.who || "—"), blocker: UI.tableText(blocker),
+            actions: stage.action && stage.href ? `<a href="${this.esc(stage.href)}">${this.esc(stage.action)}</a>` : "",
+          },
+        };
+      }),
+    });
+    UI.bindTable(box, { onOpen: (key, opener) => this.preview(box, lines[Number(key)], opener) });
+    if (this.record && lines.length === 1) box.insertAdjacentHTML("beforeend", this.trail(lines[0]));
     if (typeof Trace !== "undefined") Trace.wire(box);
   },
 
-  row(line) {
-    const tone = { done: "done", waiting: "waiting", blocked: "blocked", todo: "draft" };
-    const cells = (line.stages || []).map((st) => {
-      const state = ["done", "waiting", "blocked", "todo"].includes(st.state) ? st.state : "todo";
-      const word = state === "waiting" ? (st.key === line.stage ? "current" : "waiting") : PLAN_STATE_WORDS[state];
-      const inner = `${UI.pill(word, state === "waiting" ? "waiting" : tone[state])}
-        ${st.who ? `<div class="cell-muted">${this.esc(st.who)}</div>` : st.at ? `<div class="cell-muted">${UI.date(st.at)}</div>` : ""}`;
-      return `<td${st.no ? ' class="u-nowrap"' : ""}>${st.href ? `<a href="${this.esc(st.href)}" style="color:inherit;text-decoration:none;">${inner}</a>` : inner}</td>`;
-    }).join("");
-    // the record of each stage sits under the plan line, each number whole: never cut by a column's width
-    const seen = new Set();
-    const records = (line.stages || [])
-      .filter((st) => {
-        if (!st.no || st.key === "erp" || seen.has(st.no)) return false;
-        seen.add(st.no);
-        return true;
-      })
-      .map((st) => `<a class="doc-no" href="${this.esc(st.href || "#/plan-tracker")}" title="${this.esc(st.name || planStageName(st.key))}">${this.esc(st.no)}</a>`)
-      .join(" ");
-    const trace = typeof Trace !== "undefined"
-      ? `<div class="u-text-sm">${Trace.link("plan", line.plan_no, "Trace")}</div>`
-      : "";
-    return `<tr>
-      <td>${UI.pill(line.state === "done" ? "complete" : line.state === "blocked" ? "blocked" : "in progress", line.state === "done" ? "done" : line.state === "blocked" ? "blocked" : "waiting")}
-        <div class="doc-no u-strong">${this.esc(line.plan_no)}</div>
-        <div>${this.itemWords(line)}</div>
-        <div class="cell-muted">${this.esc(formatQty(line.qty))} ${this.esc(line.uom)} · due ${UI.date(line.need_by)}</div>
-        <div class="cell-muted"><span data-label="location">${UI.label("location", "Place")}</span> <span class="doc-no">${this.esc(line.location_code)}</span></div>
-        ${records ? `<div class="cell-muted">${records}</div>` : ""}
-        ${trace}</td>
-      ${cells}
-    </tr>`;
+  activeStage(line) {
+    return (line.stages || []).find((stage) => stage.key === line.stage) || {};
+  },
+
+  trail(line) {
+    return UI.timeline((line.stages || []).map((stage) => ({
+      title: stage.name || planStageName(stage.key), date: stage.at,
+      detail: [PLAN_STATE_WORDS[stage.state] || stage.state, stage.who, stage.no, stage.detail].filter(Boolean).join(" · "),
+    }))) + '<div class="btn-row">' + (line.stages || []).filter((stage) => stage.href).map((stage) =>
+      `<a class="btn btn-sm" href="${this.esc(stage.href)}">${this.esc(stage.no || stage.action || stage.name)}</a>`).join("") +
+      (typeof Trace !== "undefined" ? Trace.link("plan", line.plan_no, "Trace") : "") + "</div>";
+  },
+
+  preview(host, line, opener) {
+    const panel = UI.openPreview(host, {
+      id: "plan-preview", title: line.item_name || line.item_code, number: line.plan_no,
+      href: "#/plan-tracker?plan=" + encodeURIComponent(line.plan_no),
+      status: UI.statusChip(line.stage_name || "—", line.state === "blocked" ? "blocked" : line.state === "done" ? "done" : "waiting"),
+      facets: [["Owner", this.esc(line.waiting_on || "—")], ["Due", UI.date(line.need_by)],
+        ["Quantity", this.esc(formatQty(line.qty) + " " + line.uom)],
+        [Labels.term("location"), this.esc(line.location_name || line.location_code)]],
+      body: this.trail(line),
+    }, { opener });
+    if (typeof Trace !== "undefined") Trace.wire(panel);
   },
 };

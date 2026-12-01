@@ -5,19 +5,13 @@
  * that is itself made folds away into itself, so a deep tree stays readable.
  */
 const BomsView = {
-  /** The parent cell is one button, so the whole row opens and closes the tree (no one-off stylesheet rule for it). */
-  TOGGLE_STYLE:
-    "display:flex;align-items:flex-start;gap:6px;width:100%;margin:0;padding:0;background:none;border:0;font:inherit;color:inherit;text-align:left;cursor:pointer;",
   rows: [],
-  open: new Set(), // the parents the person left expanded
-  trees: {}, // what the API sent for a parent (or false when it could not be read), so opening it again is instant
-  filter: "",
+  trees: new Map(),
   seq: 0,
 
   async render(container, params) {
     const wanted = params && params.id ? masterCode(params.id) : "";
-    if (wanted) this.open.add(wanted);
-    this.filter = "";
+    this.trees = new Map();
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div style="min-width:0;">
@@ -51,72 +45,57 @@ const BomsView = {
     this.rows = Array.isArray(payload) ? payload : (payload && (payload.boms || payload.items || payload.rows)) || [];
     const source = document.getElementById("bomSource");
     if (source) source.innerHTML = Master.sourceLine(payload);
-    this.draw(wanted);
+    await this.draw(wanted);
   },
 
-  draw(wanted) {
+  async draw(wanted) {
     const body = document.getElementById("bomBody");
     if (!body) return;
-    if (!this.rows.length) {
-      body.innerHTML = UI.emptyState({
-        title: "No bills of material yet",
-        text: "The ERP sends them with the item master when an Admin syncs the ERP connection.",
-        next: "open the ERP connection from the Admin group.",
-        icon: "ti-sitemap",
-      });
+    if (wanted) {
+      const row = this.rows.find((entry) => this.codeOf(entry) === wanted);
+      body.innerHTML = UI.backLink("#/boms", "Bills of material") + (row ?
+        UI.objectHeader(this.header(row)) + '<div data-bom-full></div>' :
+        UI.emptyState({ title: "No bill of material for this item", compact: true,
+          actions: `<a href="#/items/${encodeURIComponent(wanted)}">Open item</a>` }));
+      if (row) await this.show(row, body.querySelector("[data-bom-full]"));
       return;
     }
-    body.innerHTML = `
-      <div class="filter-bar">
-        <label class="table-search" style="min-width:240px;">
-          <i class="ti ti-search" aria-hidden="true"></i>
-          <span class="sr-only">Search a bill of materials by parent code or name</span>
-          <input id="bomSearch" type="search" autocomplete="off" placeholder="Search a parent item">
-        </label>
-        <span class="cell-muted" id="bomSummary" role="status" aria-live="polite">${plural(this.rows.length, "parent item")}</span>
-      </div>
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Parent item</th><th>Version and status</th><th>In force from</th><th>Components</th></tr></thead>
-          <tbody>
-            ${this.rows.map((row, index) => this.row(row, index)).join("")}
-          </tbody>
-        </table>
-      </div>
-    `;
-    const search = document.getElementById("bomSearch");
-    search.addEventListener("input", () => this.applyFilter());
-    body.querySelectorAll(".bom-toggle").forEach((button) => {
-      button.addEventListener("click", (event) => {
-        event.stopPropagation();
-        this.toggle(button.dataset.code, Number(button.dataset.index));
+    body.innerHTML = (this.rows.length ?
+      '<div class="filter-bar"><label class="table-search"><span class="sr-only">Search bills of material</span>' +
+      '<input id="bomSearch" type="search" placeholder="Search parent item"></label>' +
+      '<span class="cell-muted" role="status">' + Master.esc(plural(this.rows.length, "parent item")) + '</span></div>' : "") +
+      UI.dataTable({
+        label: "Bills of material", open: true, empty: "No bills of material",
+        columns: [{ key: "parent", label: "Parent item" }, { key: "version", label: "Version", numeric: true },
+          { key: "status", label: "Status" }, { key: "effective", label: "In force from" },
+          { key: "components", label: "Components", numeric: true }],
+        rows: this.rows.map((row) => ({
+          key: this.codeOf(row), values: { parent: this.nameOf(row), version: this.versionOf(row),
+            status: this.statusOf(row), effective: this.effectiveOf(row), components: this.lineCount(row) },
+          cells: { parent: UI.recordButton(this.nameOf(row) || "Parent item", this.codeOf(row)),
+            version: Master.dash(this.versionOf(row)), status: statusBadge(this.statusOf(row)),
+            effective: UI.date(this.effectiveOf(row)), components: Master.esc(this.lineCount(row)) },
+        })),
       });
-    });
-    body.querySelectorAll("tr[data-parent]").forEach((tr) => {
-      tr.addEventListener("click", (event) => {
-        if (event.target.closest("a, button")) return; // the chevron and the item links go where the person meant
-        this.toggle(tr.dataset.code, Number(tr.dataset.index));
-      });
-    });
-    // a parent left open stays open, and a link from an item opens its own
-    [...this.open].forEach((code) => {
-      const index = this.indexOf(code);
-      if (index < 0) {
-        this.open.delete(code); // the ERP no longer sends it
-        return;
-      }
-      this.show(code, index, { scroll: code === wanted }).catch(() => {});
-    });
-    if (wanted && this.indexOf(wanted) < 0) {
-      body.insertAdjacentHTML(
-        "afterbegin",
-        UI.callout("info", "No bill of materials for that item", `<p style="margin:0;">The ERP sent no bill of materials in force for <span class="doc-no">${Master.esc(wanted)}</span>. <a href="#/items/${encodeURIComponent(wanted)}">Open the item</a> to see whether it is made or bought.</p>`),
-      );
-    }
+    const table = UI.bindTable(body, { onOpen: (key, opener) => {
+      const row = this.rows.find((entry) => this.codeOf(entry) === key);
+      const panel = UI.openPreview(body, {
+        id: "bom-preview", ...this.header(row), href: "#/boms/" + encodeURIComponent(key),
+        body: '<div data-bom-preview-lines></div>',
+      }, { opener });
+      void this.show(row, panel.querySelector("[data-bom-preview-lines]"));
+    } });
+    const search = body.querySelector("#bomSearch");
+    if (search) UI.bindSearch(search, table.search);
   },
 
-  indexOf(code) {
-    return this.rows.findIndex((row) => this.codeOf(row) === String(code));
+  header(row) {
+    return {
+      title: this.nameOf(row) || "Bill of material", number: this.codeOf(row),
+      status: statusBadge(this.statusOf(row)),
+      facets: [["Version", Master.dash(this.versionOf(row))], ["In force from", UI.date(this.effectiveOf(row))],
+        ["Components", Master.esc(this.lineCount(row))]],
+    };
   },
 
   codeOf(row) {
@@ -145,36 +124,9 @@ const BomsView = {
     return Number.isFinite(n) ? n : 0;
   },
 
-  row(row, index) {
-    const code = this.codeOf(row);
-    const name = this.nameOf(row);
-    const detailId = `bom-detail-${index}`;
-    const version = this.versionOf(row);
-    return `<tr class="clickable" data-parent="${Master.esc(code)}" data-index="${index}" data-code="${Master.esc(code)}" data-name="${Master.esc(name)}">
-        <td>
-          <button type="button" class="bom-toggle" data-code="${Master.esc(code)}" data-index="${index}"
-            aria-expanded="false" aria-controls="${detailId}" style="${this.TOGGLE_STYLE}">
-            <i class="ti ti-chevron-right" aria-hidden="true" style="font-size:var(--text-base);color:var(--color-text-muted);flex-shrink:0;"></i>
-            <span style="min-width:0;">
-              <span class="doc-no" style="font-weight:var(--weight-medium);">${Master.esc(code)}</span>
-              <span class="cell-muted" style="display:block;">${Master.esc(name)}</span>
-            </span>
-          </button>
-        </td>
-        <td>${version === null || version === undefined ? `<span class="cell-muted">&mdash;</span>` : Master.esc(version)}<div class="help">${statusBadge(this.statusOf(row))}</div></td>
-        <td class="nowrap">${this.effectiveOf(row) ? UI.date(this.effectiveOf(row)) : `<span class="cell-muted">&mdash;</span>`}</td>
-        <td class="nowrap">${plural(this.lineCount(row), "component")}<div class="help">at level 1</div></td>
-      </tr>
-      <tr id="${detailId}" data-for="${Master.esc(code)}" hidden>
-        <td colspan="4" style="padding:0;background:var(--color-surface-sunken);">
-          <div class="bom-tree" style="padding:var(--space-3) var(--space-4) var(--space-4) var(--space-6);"></div>
-        </td>
-      </tr>`;
-  },
-
   /** The tree of one parent, from GET /api/bom/{parent}; the list's own line count stands in until it arrives. */
   treeMarkup(code, row) {
-    const payload = this.trees[code];
+    const payload = this.trees.get(code);
     if (payload === undefined) return `<span class="cell-muted">Opening the bill of materials&hellip;</span>`;
     if (payload && payload.state === "error") {
       return UI.callout(
@@ -204,73 +156,18 @@ const BomsView = {
       ${Master.bomTable(rows)}`;
   },
 
-  async show(code, index, { scroll = false } = {}) {
-    const detail = document.getElementById(`bom-detail-${index}`);
-    const button = document.querySelector(`.bom-toggle[data-index="${index}"]`);
-    if (!detail) return;
-    this.open.add(code);
-    detail.hidden = false;
-    if (button) {
-      button.setAttribute("aria-expanded", "true");
-      const icon = button.querySelector("i");
-      if (icon) icon.className = "ti ti-chevron-down";
-    }
-    const box = detail.querySelector(".bom-tree");
-    if (!box) return;
-    if (this.trees[code] === undefined) {
-      box.innerHTML = `<span class="cell-muted">Opening the bill of materials&hellip;</span>`;
+  async show(row, box) {
+    const code = this.codeOf(row);
+    box.innerHTML = UI.skeletonRows(3, "Components");
+    if (!this.trees.has(code) || this.trees.get(code)?.state === "error") {
       try {
-        this.trees[code] = await API.getJSON(`/api/bom/${encodeURIComponent(code)}`);
+        this.trees.set(code, await API.getJSON("/api/bom/" + encodeURIComponent(code)));
       } catch (error) {
-        // a 404 is the API saying no version is in force today; anything else is the read itself failing
-        this.trees[code] = { state: String((error && error.message) || "").includes("(404)") ? "none" : "error" };
+        this.trees.set(code, { state: error.status === 404 || error.message?.includes("(404)") ? "none" : "error" });
       }
     }
-    if (!document.getElementById(`bom-detail-${index}`)) return; // the person has already gone to another page
-    box.innerHTML = this.treeMarkup(code, this.rows[index] || {});
+    if (!box.isConnected) return;
+    box.innerHTML = this.treeMarkup(code, row);
     Master.wireBomTree(box);
-    if (scroll) detail.scrollIntoView({ block: "nearest" });
-  },
-
-  async toggle(code, index) {
-    const detail = document.getElementById(`bom-detail-${index}`);
-    const button = document.querySelector(`.bom-toggle[data-index="${index}"]`);
-    if (this.open.has(code)) {
-      this.open.delete(code);
-      if (detail) detail.hidden = true;
-      if (button) {
-        button.setAttribute("aria-expanded", "false");
-        const icon = button.querySelector("i");
-        if (icon) icon.className = "ti ti-chevron-right";
-      }
-      return;
-    }
-    if (this.trees[code] && this.trees[code].state === "error") delete this.trees[code]; // opening it again tries the read again
-    await this.show(code, index);
-  },
-
-  /** The search box hides the parents that do not match, and the trees of the ones it hides with them. */
-  applyFilter() {
-    const input = document.getElementById("bomSearch");
-    if (!input) return;
-    const needle = input.value.trim().toLowerCase();
-    this.filter = needle;
-    const hidden = new Set();
-    let shown = 0;
-    document.querySelectorAll("tbody tr[data-parent]").forEach((tr) => {
-      const hit = !needle || `${tr.dataset.code} ${tr.dataset.name}`.toLowerCase().includes(needle);
-      tr.hidden = !hit;
-      if (hit) shown += 1;
-      else hidden.add(tr.dataset.code);
-    });
-    document.querySelectorAll("tr[data-for]").forEach((detail) => {
-      detail.hidden = hidden.has(detail.dataset.for) || !this.open.has(detail.dataset.for);
-    });
-    const summary = document.getElementById("bomSummary");
-    if (summary) {
-      summary.textContent = needle
-        ? `${plural(shown, "parent item")} shown · ${this.rows.length} total`
-        : plural(this.rows.length, "parent item");
-    }
   },
 };

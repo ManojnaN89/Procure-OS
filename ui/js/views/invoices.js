@@ -109,6 +109,11 @@ const InvoicesView = {
 
   /** The list views, and which server rows each one shows. `data-s` is what the tests and scripts click. */
   VIEWS: {
+    needs_ap: {
+      label: "Needs AP",
+      rows: (r) => r.status === "blocked" || InvoicesView.VIEWS.to_check.rows(r),
+      empty: "No invoices need AP",
+    },
     to_check: {
       label: "To check",
       rows: (r) => ["received", "matched", "awaiting_authorisation", "awaiting_approval"].includes(r.status),
@@ -157,8 +162,8 @@ const InvoicesView = {
   async renderList(container) {
     // the action area stays in the page for every role; a role that may not enter an invoice reads who does
     const actions = this.canBook()
-      ? `<button type="button" class="btn btn-primary" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload an invoice</button>
-         <button type="button" class="btn" id="newInvoice"><i class="ti ti-plus" aria-hidden="true"></i>Enter an invoice</button>
+      ? `<button type="button" class="btn btn-primary" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload invoice</button>
+         <details><summary class="btn">More actions</summary><button type="button" class="btn" id="newInvoice">Enter manually</button></details>
          <input type="file" id="invFile" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp" class="sr-only" aria-label="Invoice document">`
       : `<span class="help">Only AP enters an invoice</span>`;
     container.innerHTML = `
@@ -166,52 +171,56 @@ const InvoicesView = {
         <div><h1>${this.pluralLabel("invoice", "Invoices")}</h1></div>
         <div class="page-actions">${actions}</div>
       </div>
-      <div id="invDrafts"></div>
-      <div id="claimWrap"></div>
+      <label class="suite-filter"><span>Search</span><input type="search" placeholder="Invoice or supplier" id="listSearch" data-invoice-search></label>
       <div class="tabs" id="invFilter" role="tablist" aria-label="Invoice views">
         ${Object.entries(this.VIEWS).map(([key, view], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" role="tab" aria-selected="${index === 0}" data-s="${key}">
           ${view.label}<span class="count cx-tab-count" hidden></span></button>`).join("")}
       </div>
-      <div id="tableWrap" class="table-wrap">${UI.loadingState(4, "Loading invoices")}</div>`;
+      <div id="tableWrap" data-suite-list>${UI.loadingState(4, "Loading invoices")}</div>
+      <div data-invoice-preview></div>
+      <div id="invDrafts"></div>
+      <div id="claimWrap"></div>`;
     const newButton = document.getElementById("newInvoice");
     if (newButton) newButton.addEventListener("click", () => { window.location.hash = "#/invoices/new"; });
     this.wireDrafts(container);
     this.paintClaims();
-    let register = null;
+    let register;
+    let turn = 0;
+    let table;
+    const search = container.querySelector("[data-invoice-search]");
+    UI.bindSearch(search, (query) => table?.search(query));
     const load = async (viewKey) => {
       const wrap = document.getElementById("tableWrap");
       if (!wrap) return;
-      const view = this.VIEWS[viewKey] || this.VIEWS.to_check;
+      const view = this.VIEWS[viewKey] || this.VIEWS.needs_ap;
+      const current = ++turn;
       if (!register) wrap.innerHTML = UI.loadingState(4, "Loading invoices");
       try {
         // one read of the register; the views group it (the server works out each held invoice's next step)
         register = register || await API.getJSON("/api/invoices");
         const rows = register;
-        if (!document.body.contains(wrap)) return;
+        if (!wrap.isConnected || turn !== current) return;
         this.paintCounts(rows);
         const mine = rows.filter(view.rows);
         const limitNote = rows.length === 500
           ? `<div class="card-foot cell-muted">First 500 records</div>`
           : "";
-        const shown = mine.length
-          ? `<table class="data-table"><thead><tr><th>Invoice</th><th>${this.supplierWord()}</th><th>Supplier's number</th><th>Date</th><th>Amount</th><th>Status and next step</th></tr></thead><tbody>
-              ${mine.map((r) => this.listRow(r)).join("")}</tbody></table>`
-          : UI.emptyState({
-              title: rows.length ? view.empty : "No invoices yet",
-              text: rows.length ? view.emptyText : "",
-              next: rows.length ? "" : "enter a supplier invoice for accepted goods, or upload the document.",
-              icon: "ti-file-invoice",
-            });
-        wrap.innerHTML = shown + limitNote;
-        wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
-          const open = () => { window.location.hash = `#/invoices/${encodeURIComponent(tr.dataset.id)}`; };
-          tr.addEventListener("click", open);
-          tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+        wrap.innerHTML = UI.dataTable({
+          label: "Invoices", open: true, minWidth: 790, empty: rows.length ? view.empty : "No invoices yet",
+          columns: [
+            { key: "supplier", label: this.supplierWord() }, { key: "invoice", label: "Invoice", width: 166 },
+            { key: "number", label: "Supplier invoice", width: 145 }, { key: "date", label: "Date", width: 115 },
+            { key: "total", label: "Amount", numeric: true, width: 122 }, { key: "status", label: "Status", width: 215 },
+          ],
+          rows: mine.map((r) => this.listRow(r)),
+        }) + limitNote;
+        table = UI.bindTable(wrap, {
+          onOpen: (key, opener) => this.previewInvoice(container, mine.find((r) => String(r.id) === key), opener, () => this.renderList(container)),
         });
-        UI.enhanceTables(wrap);
+        table.search(search.value);
       } catch {
         register = null;
-        if (document.body.contains(wrap)) wrap.innerHTML = UI.errorState({ title: "Invoices could not load", text: "Reload the page; if it still fails, tell your administrator." });
+        if (wrap.isConnected && turn === current) wrap.innerHTML = UI.errorState({ title: "Invoices could not load", text: "Reload the page; if it still fails, tell your administrator." });
       }
     };
     document.querySelectorAll("#invFilter .tab").forEach((button) => button.addEventListener("click", () => {
@@ -220,19 +229,48 @@ const InvoicesView = {
         tab.classList.toggle("active", active);
         tab.setAttribute("aria-selected", String(active));
       });
-      load(button.dataset.s || "to_check");
+      load(button.dataset.s || "needs_ap");
     }));
-    await load("to_check");
+    await load("needs_ap");
   },
 
-  /** One row of the register: the invoice, its supplier, and its status with the next step in the server's words. */
   listRow(r) {
-    return `<tr data-id="${this.esc(r.id)}" tabindex="0" aria-label="Open invoice ${this.esc(r.id)}">
-      <td>${this.docNo(r.id)}${r.type !== "invoice" ? ` ${UI.pill(this.TYPE[r.type] || r.type, "info", { dot: false })}` : ""}${r.kind === "non_po" ? ` ${UI.pill("Without an order", "muted", { dot: false })}` : ""}</td>
-      <td>${this.esc(r.supplier)}${r.category ? `<div class="cell-muted text-xs">${this.esc(r.category)}</div>` : ""}</td>
-      <td>${this.esc(r.number)}</td><td>${UI.date(r.date)}</td><td class="num">${UI.money(r.total)}</td>
-      <td>${this.status(r.status)}${Why.invoice(r.block_why) || (r.reason ? `<div class="cell-muted text-xs">${this.esc(r.reason)}</div>` : "")}</td>
-    </tr>`;
+    const kind = r.kind === "non_po" ? "Without an order" : this.TYPE[r.type];
+    return {
+      key: r.id,
+      values: { date: r.date, total: r.total },
+      cells: {
+        supplier: UI.recordButton(r.supplier || "Supplier", r.category),
+        invoice: this.docNo(r.id) + (kind && kind !== "Invoice" ? ` <span class="cell-muted">${this.esc(kind)}</span>` : ""),
+        number: UI.tableText(r.number), date: UI.date(r.date), total: UI.money(r.total),
+        status: this.status(r.status) + (r.next_action ? ` ${UI.tableText(r.next_action, "cell-muted")}` : ""),
+      },
+    };
+  },
+
+  async previewInvoice(container, invoice, opener, reload) {
+    if (!invoice) return;
+    const host = container.querySelector("[data-invoice-preview]");
+    const panel = UI.openPreview(host, {
+      id: "invoice-preview", title: invoice.supplier || "Invoice", number: invoice.id,
+      status: this.status(invoice.status), href: `#/invoices/${encodeURIComponent(invoice.id)}`,
+      facets: [["Amount", UI.money(invoice.total, true)], ["Invoice date", UI.date(invoice.date)]],
+      body: UI.facts([
+        ["Supplier invoice", this.esc(invoice.number)], ["Next step", this.esc(invoice.next_action || "")],
+        ["Reason", this.esc(invoice.reason || "")],
+      ]) + (Why.invoice(invoice.block_why) || "") + '<div data-invoice-actions></div>',
+    }, { opener });
+    if (invoice.status !== "blocked" || !this.canMatch()) return;
+    try {
+      const record = await API.getJSON(`/api/invoices/${encodeURIComponent(invoice.id)}`);
+      if (!panel.isConnected || !record.can_act || !record.release?.allowed) return;
+      const actions = panel.querySelector("[data-invoice-actions]");
+      actions.innerHTML = this.detailActions(record) + '<div id="invNote" class="field-error" role="status"></div><div id="invAdvice"></div>';
+      this.wireDetail(actions, record, reload);
+    } catch {
+      if (panel.isConnected) panel.querySelector("[data-invoice-actions]").innerHTML =
+        UI.errorState({ title: "Invoice actions unavailable", compact: true });
+    }
   },
 
   /** How many invoices each view holds, on the tab itself; a held count reads hot. */
@@ -638,32 +676,12 @@ const InvoicesView = {
     return done ? done.name : "a colleague";
   },
 
-  invoiceStages(i) {
-    const status = String(i.status || "");
-    const stopped = ["cancelled", "rejected"].includes(status);
-    const paid = status === "paid";
-    const approved = ["approved", "part_paid", "paid"].includes(status);
-    const nonPo = i.kind === "non_po";
-    const stages = [{ name: "Received", state: "done", meta: UI.date(i.received_on || i.date) }];
-    const approver = this.approverName(i);
-    if (nonPo) {
-      const authorised = Boolean(i.authorised_on) || ["awaiting_approval", "approved", "part_paid", "paid"].includes(status);
-      stages.push({ name: "Authorisation", state: stopped ? "blocked" : authorised ? "done" : status === "awaiting_authorisation" ? "current" : "waiting", meta: i.authorised_by_name || i.authoriser_name || (status === "awaiting_authorisation" ? i.authoriser : "") });
-    } else {
-      stages.push({ name: "Order and receipt match", state: stopped ? "blocked" : status === "blocked" ? "blocked" : status === "received" ? "current" : "done", meta: status === "blocked" ? "Payment block" : i.tolerance_version ? `Tolerance version ${i.tolerance_version}` : "" });
-    }
-    stages.push({ name: "Approval", state: stopped ? "blocked" : approved ? "done" : status === "awaiting_approval" ? "current" : "waiting", meta: approved ? approver : (status === "awaiting_approval" ? "Waiting for an approver" : "") });
-    stages.push({ name: "Payment", state: paid ? "done" : approved ? "current" : "todo", meta: paid ? "Settled" : approved ? UI.date(i.due_date) : "" });
-    const note = stopped ? `This invoice is ${this.esc(status)}.`
-      : paid ? "Paid in full; nothing is left to do."
-      : status === "part_paid" ? "Part paid; the rest goes in a later payment run."
-      : status === "blocked" ? (i.pending_release ? "A release request waits for its approver; the invoice stays held until they decide." : "Accounts payable fixes the difference, asks for a release, or waits for the missing receipt or confirmation.")
-      : status === "awaiting_authorisation" ? `${this.esc(i.authoriser_name || i.authoriser || "The cost centre authoriser")} confirms the supply.`
-      : status === "awaiting_approval" ? "An approver decides the invoice."
-      : approved ? "Finance includes it in a payment run when it is due."
-      : status === "matched" ? "Matched to the order and the accepted supply."
-      : "The invoice is being matched to the order and the accepted supply.";
-    return UI.stageStrip({ stages, note });
+  nextStep(status) {
+    return ({
+      received: "Match invoice", matched: "Review match", blocked: "Review hold",
+      awaiting_authorisation: "Authorise invoice", awaiting_approval: "Approve invoice",
+      approved: "Schedule payment", part_paid: "Pay balance",
+    })[status] || "—";
   },
 
   /**
@@ -717,22 +735,24 @@ const InvoicesView = {
   detailActions(i) {
     const noteApprove = ["credit_note", "debit_note"].includes(i.type) && i.status === "received" && Auth.can("invoice.approve");
     const actions = [];
+    const more = [];
     let primary = false;
     const cls = () => { if (primary) return "btn"; primary = true; return "btn btn-primary"; };
     if (i.can_authorise) actions.push(`<button type="button" class="${cls()}" id="invAuthorise"><i class="ti ti-check" aria-hidden="true"></i>Authorise</button>`);
     if (i.can_approve || noteApprove) actions.push(`<button type="button" class="${cls()}" id="invApprove"><i class="ti ti-check" aria-hidden="true"></i>${i.type === "invoice" ? "Approve" : "Approve note"}</button>`);
-    if (i.can_authorise || i.can_approve) actions.push(`<button type="button" class="btn btn-danger" id="invReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>`);
+    if (i.can_authorise || i.can_approve) more.push(`<button type="button" class="btn btn-danger" id="invReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>`);
     if (i.can_act) {
       if (i.release && i.release.allowed) actions.push(`<button type="button" class="${cls()}" id="invRelease"><i class="ti ti-lock-open" aria-hidden="true"></i>${i.release.kind === "price" ? "Accept the price and request payment" : "Ask to pay it anyway"}</button>`);
-      actions.push(`<button type="button" class="btn" id="invExplain"><i class="ti ti-search" aria-hidden="true"></i>Explain why and what to do</button>`);
-      actions.push(`<button type="button" class="btn" id="invRematch"><i class="ti ti-refresh" aria-hidden="true"></i>Match again</button>`);
-      actions.push(`<button type="button" class="btn btn-danger" id="invCancel"><i class="ti ti-x" aria-hidden="true"></i>Cancel</button>`);
+      actions.push(`<button type="button" class="btn" id="invExplain"><i class="ti ti-search" aria-hidden="true"></i>Explain hold</button>`);
+      actions.push(`<button type="button" class="${cls()}" id="invRematch"><i class="ti ti-refresh" aria-hidden="true"></i>Match again</button>`);
+      more.push(`<button type="button" class="btn btn-danger" id="invCancel"><i class="ti ti-x" aria-hidden="true"></i>Cancel</button>`);
     }
     const notes = this.canBook() && i.type === "invoice" && i.kind !== "non_po" && !["cancelled", "paid"].includes(i.status);
     if (notes) {
       actions.push(`<button type="button" class="btn" id="invCredit">Credit note</button>`);
       actions.push(`<button type="button" class="btn" id="invDebit">Debit note</button>`);
     }
+    if (more.length) actions.push(`<details><summary class="btn">More actions</summary><div class="btn-row">${more.join("")}</div></details>`);
     if (!actions.length) {
       return UI.decisionBar({ label: "Invoice actions", note: this.readOnlyNote(i), fields: this.noteForms(i, true) });
     }
@@ -742,11 +762,7 @@ const InvoicesView = {
         ${i.release && i.release.allowed ? `<div id="invWhyConfirm" hidden>${UI.callout("info", "", `<p>Asking for a release is a proposal: ${this.esc(i.release.approver_name || "another authorised person")} decides it${i.release.kind === "price" && Number(i.release.variance) ? ` (a variance of ${UI.money(i.release.variance, true)})` : ""}, and the invoice stays held until they do. The reason field above goes with it.</p>
             <div class="btn-row"><button type="button" class="btn btn-primary btn-sm" id="invWhyOk">Send the release for approval</button><button type="button" class="btn btn-sm" id="invWhyNo">Cancel</button></div>`)}</div>` : ""}
         ${this.noteForms(i, !notes)}`;
-    const note = noteApprove ? "A second person approves a note. The person who entered it cannot approve it."
-      : i.can_act ? "A release is only a proposal; another authorised person decides it."
-      : decides ? "Only the actions your role may take are shown."
-      : "Raise a credit or debit note against this invoice; a second person approves it.";
-    return UI.decisionBar({ label: "Invoice actions", note, actions: actions.join(""), fields });
+    return UI.decisionBar({ label: "Invoice actions", actions: actions.join(""), fields });
   },
 
   /**
@@ -805,15 +821,24 @@ const InvoicesView = {
       { key: "history", label: "History", html: this.historyTab() },
     ];
     container.innerHTML = `
-      <div class="page-header">${UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"))}
-        <h1>${this.docNo(i.id)} · ${this.esc(i.supplier)}</h1>
-        <p>${this.status(i.status)} · ${UI.money(i.total, true)} · supplier's number ${this.docNo(i.number)} · ${UI.date(i.date)}${i.type !== "invoice" ? ` · ${this.esc(this.TYPE[i.type] || i.type)}${i.ref_invoice_no ? ` for ${this.docNo(i.ref_invoice_no)}` : ""}` : ""}${i.kind === "non_po" ? ` · without an order${i.category_name ? ` (${this.esc(i.category_name)})` : ""}` : ""}</p>
-      </div>
-      ${this.invoiceStages(i)}
+      ${UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"))}
+      ${UI.objectHeader({
+        title: i.supplier || "Invoice", number: i.id, status: this.status(i.status),
+        facets: [["Amount", UI.money(i.total, true)], ["Supplier invoice", this.esc(i.number)],
+          ["Date", UI.date(i.date)], ["Due", UI.date(i.due_date)],
+          ["Owner", this.esc(this.deciderOf(i) || "—")],
+          ["Next step", this.esc(i.pending_release?.summary || i.block_why?.next_action || this.nextStep(i.status))],
+          ["Type", this.esc(this.TYPE[i.type] || "")],
+          ["Related invoice", i.ref_invoice_no ? this.docNo(i.ref_invoice_no) : ""],
+          ["Category", this.esc(i.category_name || i.category || "")]],
+      })}
       ${this.detailActions(i)}
       <div id="invNote" class="field-error text-sm" role="status"></div>
       ${UI.tabs("invTabs", tabs, "match")}`;
     this.wireDetail(container, i);
+    const match = container.querySelector("[data-invoice-match]");
+    if (match) UI.bindTable(match);
+    UI.bindWhy(container);
     this.loadInvoiceTds(id);
     this.loadInvoiceTrace(container, id);
     this.loadInvoiceAudit(container, id);
@@ -821,7 +846,7 @@ const InvoicesView = {
     UI.enhanceTables(container);
   },
 
-  wireDetail(container, i) {
+  wireDetail(container, i, reload = () => this.renderDetail(container, i.id)) {
     const id = i.id;
     const note = document.getElementById("invNote");
     const reasonText = () => ((document.getElementById("invReason") || {}).value || "").trim();
@@ -831,7 +856,7 @@ const InvoicesView = {
       note.textContent = "";
       try {
         const res = await API.postJSON(`/api/invoices/${encodeURIComponent(id)}/${verb}`, body || {});
-        if (res.ok) { UI.toast("Invoice updated.", "success"); this.renderDetail(container, id); return; }
+        if (res.ok) { UI.toast("Invoice updated.", "success"); reload(); return; }
         fail(res.data.detail || "That did not work.");
       } catch { fail("That did not reach the server. Check your connection and try again."); }
     });
@@ -939,27 +964,27 @@ const InvoicesView = {
     const problems = (i.match || []).filter((match) => match.result === "blocked" || match.reason || (match.reasons || []).length);
     const blocked = i.status === "blocked";
     const current = (i.steps || []).find((step) => step.status === "pending");
-    // The match leads in the main column; the details sit beside it, so no column stands empty.
+    const evidence = UI.facts([
+      ["Invoice note", !blocked ? this.esc(i.reason || "") : ""],
+      ["Original invoice", i.duplicate_of ? this.docNo(i.duplicate_of) : ""],
+      ["Possible duplicate", i.suspect_of && i.suspect_of !== i.duplicate_of ? this.docNo(i.suspect_of) : ""],
+      ["Duplicate review", this.esc(i.not_duplicate_reason || "")],
+      ["Release request", this.esc(i.pending_release?.summary || "")],
+      ["Release", blocked && !i.release?.allowed ? this.esc(i.release?.why_not || "") : ""],
+      ...problems.filter((match) => match.line_no == null && match.detail).map((match) => ["Match exception", this.esc(match.detail)]),
+    ]) + (i.status === "awaiting_approval" ? Why.approval({
+      rule_code: current?.rule?.code || i.approval_rule?.code,
+      rule_version: current?.rule?.version ?? i.approval_rule?.version,
+      band: current?.rule?.band || i.approval_rule?.band,
+    }, { who: current?.delegate || current?.name }) : "");
     return `<div class="doc-layout"><div class="doc-main">
       ${blocked ? this.heldBanner(i, problems) : ""}
-      ${!blocked && i.reason ? UI.callout("info", i.status === "cancelled" && i.duplicate_of ? "Copy of another invoice" : "Invoice note", `<p>${i.status === "cancelled" && i.duplicate_of ? `This is a copy of ${this.docNo(i.duplicate_of)}. ` : ""}${this.esc(i.reason)}</p>`) : ""}
-      ${i.suspect_of && i.suspect_of !== i.duplicate_of ? UI.callout("warning", "Possible duplicate", `<p>This may be the same bill as ${this.docNo(i.suspect_of)}. Check it before entering or paying it.</p>`) : ""}
-      ${i.not_duplicate_reason ? UI.callout("info", "Why it was not treated as a duplicate", `<p>${this.esc(i.not_duplicate_reason)}</p>`) : ""}
-      ${i.pending_release ? UI.callout("info", "Waiting for approval", `<p>${this.esc(i.pending_release.summary)}. An approver decides it in Approvals.</p>`) : ""}
-      ${i.status === "awaiting_authorisation" ? UI.callout("info", "Waiting for the cost centre authoriser", `<p>${this.esc(i.authoriser_name || i.authoriser || "The authoriser")} confirms the supply was received and belongs to ${this.esc(i.cost_centre_name || i.cost_centre)}.</p>`) : ""}
-      ${i.status === "awaiting_approval" ? UI.callout("info", "Waiting for approval", Why.approval({
-        rule_code: current?.rule?.code || i.approval_rule?.code,
-        rule_version: current?.rule?.version ?? i.approval_rule?.version,
-        band: current?.rule?.band || i.approval_rule?.band,
-      }, { who: current?.delegate || current?.name })) : ""}
       <div id="invAdvice"></div>
-      ${problems.filter((match) => match.line_no === null && match.detail).map((match) => UI.callout("warning", "Match exception", `<p>${this.esc(match.detail)}</p>`)).join("")}
-      ${blocked && i.release && !i.release.allowed && i.release.why_not ? UI.callout("info", "Not released by a person", `<p>${this.esc(i.release.why_not)}</p>`) : ""}
       ${i.lines.length ? this.matchCard(i) : UI.card({
         title: i.kind === "non_po" ? "Bill totals" : "Note totals",
-        sub: i.kind === "non_po" ? "The bill's own lines are on the bill copy in the Document tab." : "This note has no order lines; its taxable value and tax are below.",
         body: this.docTotals([["Taxable", i.taxable], ["CGST", i.cgst], ["SGST", i.sgst], ["IGST", i.igst], ["Total", i.total]]),
       })}
+      ${evidence ? UI.card({ title: "Match evidence", body: evidence }) : ""}
     </div>
     <div class="doc-side">
       ${UI.card({ title: "Invoice Details", body: UI.facts([
@@ -980,7 +1005,7 @@ const InvoicesView = {
     const labels = codes.map((code) => this.REASON[code] || code).join(", ");
     const reason = i.reason || labels;
     let owner = "";
-    if (i.pending_release) owner = "A release request waits for its approver (below).";
+    if (i.pending_release) owner = "Release awaiting approval";
     else if (i.release && i.release.allowed) owner = `${i.release.approver_name || "Another authorised person"}${i.release.role ? ` (${i.release.role})` : ""} decides whether to release it${i.release.kind === "price" && Number(i.release.variance) ? `; the variance is ${UI.money(i.release.variance, true)}` : ""}.`;
     return UI.callout("danger", "Payment blocked", `
       ${Why.invoice(i.block_why || { cause: reason })}
@@ -990,10 +1015,15 @@ const InvoicesView = {
   /** The per-line match table, its charges, the totals, and the tolerance the judgement used. */
   matchCard(i) {
     return UI.card({
-      title: "Invoice Lines and Match",
-      sub: i.kind === "non_po" ? "A bill without an order is checked against its category rule and authorisation." : "Goods are matched to the order and accepted receipt; services are matched to the order and requester confirmation.",
-      body: `<div class="table-wrap"><table class="data-table"><thead><tr><th data-label="purchase_order">Order line</th><th data-label="item">Item</th><th>Quantity</th><th>Price</th><th>Taxable</th><th>GST</th><th>Match</th></tr></thead><tbody>
-        ${i.lines.map((line) => this.matchLine(i, line)).join("")}</tbody></table></div>
+      title: "Three-way match",
+      body: `<div data-invoice-match>${UI.dataTable({
+        label: "Invoice match", minWidth: 925,
+        columns: [{ key: "item", label: "Item" }, { key: "po", label: "PO" },
+          { key: "receipt", label: "GRN / service" }, { key: "qty", label: "Invoice quantity", numeric: true },
+          { key: "price", label: "Invoice price", numeric: true }, { key: "taxable", label: "Taxable", numeric: true },
+          { key: "gst", label: "GST", numeric: true }, { key: "status", label: "Match" }],
+        rows: i.lines.map((line) => this.matchLine(i, line)),
+      })}</div>
         ${i.charges && i.charges.length ? `<div class="table-wrap u-mt-3"><table class="data-table"><thead><tr><th>Charge</th><th>Amount</th><th>GST</th></tr></thead><tbody>${i.charges.map((charge) => `<tr><td>${this.esc(charge.type.replace(/_/g, " "))}</td><td>${UI.money(charge.amount, true)}</td><td>${this.rate(charge.gst_rate)}</td></tr>`).join("")}</tbody></table></div>` : ""}
         <div class="table-foot">${this.docTotals([["Taxable", i.taxable], ["CGST", i.cgst], ["SGST", i.sgst], ["IGST", i.igst], ["Round off", i.round_off], ["Total", i.total]])}</div>
         ${i.tolerance_version ? `<p class="help">Judged under tolerance version ${this.esc(i.tolerance_version)}${i.match_rules != null ? ` and match rules ${this.esc(i.match_rules)}` : ""}.</p>` : ""}`,
@@ -1011,12 +1041,25 @@ const InvoicesView = {
       ["Quantity difference", match.qty_var && Number(match.qty_var) ? formatQty(match.qty_var) : "—"],
       ["Variance value", Number(match.variance_value) ? UI.money(match.variance_value, true) : "—"],
     ];
-    const gstCell = `<div class="u-nowrap">${this.rate(line.gst_rate)}${gst && formatQty(gst.order_rate) !== formatQty(line.gst_rate) ? ` · order ${this.rate(gst.order_rate)}` : ""}</div>
+    const gstCell = `<span class="u-nowrap">${this.rate(line.gst_rate)}${gst && formatQty(gst.order_rate) !== formatQty(line.gst_rate) ? ` · order ${this.rate(gst.order_rate)}` : ""}</span>
       ${gst ? UI.why({ title: "GST check", rule, rows: [["Order rate", this.rate(gst.order_rate)], ["Invoice rate", this.rate(gst.invoice_rate)], ["Expected CGST", UI.money(gst.expected.cgst, true)], ["Charged CGST", UI.money(gst.charged.cgst, true)], ["Expected SGST", UI.money(gst.expected.sgst, true)], ["Charged SGST", UI.money(gst.charged.sgst, true)], ["Expected IGST", UI.money(gst.expected.igst, true)], ["Charged IGST", UI.money(gst.charged.igst, true)]] }) : ""}`;
-    return `<tr><td class="u-nowrap">${i.kind === "non_po" ? "Without an order" : `<a href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.docNo(line.po_no)}</a> / ${this.esc(line.po_line_no)}`}</td>
-      <td>${this.esc(line.name)}${line.hsn_sac ? `<div class="cell-muted text-xs">HSN/SAC ${this.esc(line.hsn_sac)}</div>` : ""}</td>
-      <td class="u-nowrap">${this.esc(formatQty(line.qty))} <span class="cell-muted">${this.esc(line.uom)}</span></td><td class="u-nowrap">${UI.money(line.unit_price, true)}</td><td class="u-nowrap">${UI.money(line.taxable, true)}</td><td>${gstCell}</td>
-      <td>${match.result ? `${UI.pill(String(match.result).replace(/_/g, " "), match.result === "blocked" ? "blocked" : "done")}${reasons.map((reason) => `<div class="cell-muted text-xs">${this.esc(this.REASON[reason] || reason)}</div>`).join("")}${match.detail ? `<div class="text-xs">${this.esc(match.detail)}</div>` : ""}${match.resolution ? `<div class="cell-muted text-xs">${this.esc(match.resolution)}</div>` : ""}${Number(match.variance_value) ? UI.why({ title: "How this line was judged", rule, rows: whyRows, note: match.detail || "" }) : ""}` : ""}</td></tr>`;
+    const receipt = line.po_no && Auth.can("track.view") ? TrackView.link(line.po_no, "Receipt trace") : "—";
+    const order = i.kind === "non_po" ? "Without an order"
+      : `<a href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.docNo(line.po_no)}</a> / ${this.esc(line.po_line_no)}`;
+    const explanation = match.result ? UI.whyDrawer(UI.facts([
+      ["Reason", reasons.map((reason) => this.esc(this.REASON[reason] || reason)).join(" · ")],
+      ["Details", this.esc(match.detail || "")], ["Resolution", this.esc(match.resolution || "")],
+      ["Rule", this.esc(rule)], ...whyRows,
+    ])) : "";
+    return {
+      key: line.line_no, values: { qty: line.qty, price: line.unit_price, taxable: line.taxable, gst: line.gst_rate },
+      cells: {
+        item: UI.tableText(line.name) + (line.hsn_sac ? ` <span class="cell-muted" title="HSN/SAC">${this.esc(line.hsn_sac)}</span>` : ""),
+        po: order, receipt, qty: `${this.esc(formatQty(line.qty))} <span class="cell-muted">${this.esc(line.uom)}</span>`,
+        price: UI.money(line.unit_price, true), taxable: UI.money(line.taxable, true), gst: gstCell,
+        status: match.result ? UI.pill(String(match.result).replace(/_/g, " "), match.result === "blocked" ? "blocked" : "done") + explanation : "—",
+      },
+    };
   },
 
   /** Tax: the GST the invoice charged against what the order's rates expect, and the tax at source to confirm. */

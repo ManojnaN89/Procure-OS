@@ -5,43 +5,72 @@ const PortalAccount = {
     lower_tds_cert: "Lower TDS certificate",
   },
 
-  payments(host) {
+  payments(host, id) {
+    if (id) {
+      host.innerHTML = UI.backLink("#/payments", "Payment status") + '<div data-payment-record></div>';
+      const body = host.querySelector("[data-payment-record]");
+      return PortalUI.load(body, "Loading invoice", async () => {
+        let after = null;
+        do {
+          const page = await PortalAPI.json(`/payments${after === null ? "" : "?after_id=" + encodeURIComponent(after)}`);
+          const invoice = page.items.find((row) => String(row.id) === id);
+          if (invoice) return invoice;
+          after = page.next_after_id ?? null;
+        } while (after !== null && body.isConnected);
+        throw Object.assign(new Error("Invoice unavailable"), { status: 404 });
+      }, (invoice) => {
+        body.innerHTML = UI.objectHeader({
+          title: invoice.invoice_no, status: PortalUI.status(invoice.status), facets: this.paymentFacets(invoice),
+        }) + UI.card({ title: "Payments", body: this.paymentDetail(invoice) });
+      });
+    }
     host.innerHTML = PortalUI.heading("Payment Status") +
       '<div class="portal-stack" data-payment-list></div>';
     const list = host.querySelector("[data-payment-list]");
     return PortalUI.paged(list, "/payments", "Loading payments…", (items) => {
-      if (!items.length) {
-        list.innerHTML = UI.emptyState({ title: "No payment updates yet" });
-        return;
-      }
-      const money = (value, currency) => escapeHtml(PortalUI.money(value, currency));
-      list.innerHTML = items.map((invoice) => UI.card({
-        title: PortalUI.text(invoice.invoice_no),
-        actions: PortalUI.status(invoice.status),
-        body: `<div class="portal-stack">
-          <dl class="portal-facts portal-fields">
-            <div><dt>Invoice date</dt><dd>${PortalUI.date(invoice.invoice_date)}</dd></div>
-            <div><dt>Gross amount</dt><dd class="num">${money(invoice.gross_amount, invoice.currency)}</dd></div>
-            <div><dt>TDS deducted</dt><dd class="num">${money(invoice.tds_deducted, invoice.currency)}</dd></div>
-            <div><dt>Net paid</dt><dd class="num">${money(invoice.net_paid, invoice.currency)}</dd></div>
-            <div><dt>Due date</dt><dd>${PortalUI.date(invoice.due_date)}</dd></div>
-            <div><dt>Latest paid date</dt><dd>${PortalUI.date(invoice.paid_date)}</dd></div>
-          </dl>
-          ${invoice.payments.length ? `<details><summary>Payments</summary>${PortalUI.table(
-            ["Paid date", "Bank reference", "Paid on this invoice", "Transfer amount", "TDS on transfer"],
-            invoice.payments.map((payment) => [
-              PortalUI.date(payment.paid_date), PortalUI.text(payment.bank_reference),
-              money(payment.net_paid, payment.currency), money(payment.transfer_amount, payment.currency),
-              money(payment.transfer_tds, payment.currency),
-            ]),
-          )}</details>` : ""}
-        </div>`,
-      })).join("");
+      list.innerHTML = items.length ? PortalUI.table(["Invoice", "Status", "Due date", "Invoice value", "TDS deducted", "Net paid"],
+        items.map((invoice) => [
+          UI.recordButton(invoice.invoice_no), PortalUI.status(invoice.status), PortalUI.date(invoice.due_date),
+          escapeHtml(PortalUI.money(invoice.gross_amount, invoice.currency)), escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency)),
+          escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency)),
+        ]), { keys: items.map((row) => row.id), open: true, values: items.map((row) => ({
+          2: row.due_date, 3: row.gross_amount, 4: row.tds_deducted, 5: row.net_paid,
+        })) }) : UI.emptyState({ title: "No payment updates yet" });
+      if (!items.length) return;
+      const table = list.querySelector(".suite-table-scroll");
+      table.dataset.portalBound = "";
+      UI.bindTable(table, { onOpen: (key, opener) => {
+        const invoice = items.find((row) => String(row.id) === key);
+        PortalUI.preview(host, opener, {
+          title: "Invoice", number: invoice.invoice_no, status: PortalUI.status(invoice.status),
+          href: `#/payments/${encodeURIComponent(key)}`, facets: this.paymentFacets(invoice), body: this.paymentDetail(invoice),
+        });
+      } });
     });
   },
 
+  paymentFacets(invoice) {
+    return [["Invoice date", PortalUI.date(invoice.invoice_date)], ["Due date", PortalUI.date(invoice.due_date)],
+      ["Invoice value", escapeHtml(PortalUI.money(invoice.gross_amount, invoice.currency))],
+      ["TDS deducted", escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency))],
+      ["Net paid", escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency))],
+      ["Latest payment", PortalUI.date(invoice.paid_date)]];
+  },
+
+  paymentDetail(invoice) {
+    return invoice.payments.length ? PortalUI.table(
+      ["Paid date", "Bank reference", "Paid on this invoice", "Transfer amount", "TDS on transfer"],
+      invoice.payments.map((payment) => [
+        PortalUI.date(payment.paid_date), PortalUI.text(payment.bank_reference),
+        escapeHtml(PortalUI.money(payment.net_paid, payment.currency)),
+        escapeHtml(PortalUI.money(payment.transfer_amount, payment.currency)),
+        escapeHtml(PortalUI.money(payment.transfer_tds, payment.currency)),
+      ]), { values: invoice.payments.map((payment) => ({ 0: payment.paid_date })) },
+    ) : UI.emptyState({ title: "No transfers recorded" });
+  },
+
   profile(host) {
-    host.innerHTML = PortalUI.heading("Supplier Profile") + '<div class="portal-stack" data-profile></div>';
+    host.innerHTML = '<div class="portal-stack" data-profile></div>';
     const profile = host.querySelector("[data-profile]");
     return PortalUI.load(profile, "Loading your profile…", () => PortalAPI.json("/details"),
       (details) => this.paintProfile(profile, details));
@@ -51,11 +80,10 @@ const PortalAccount = {
     const proof = 'accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required';
     const contacts = details.contacts;
     host.innerHTML =
-      UI.card({ title: escapeHtml(details.name || details.supplier_code), body: `<dl class="portal-facts portal-fields">
-        <div><dt>Supplier code</dt><dd>${PortalUI.text(details.supplier_code)}</dd></div></dl>
-        <h3>Contacts</h3>${contacts.length ? PortalUI.table(["Name", "Role", "Email", "Phone"], contacts.map((contact) => [
-          PortalUI.text(contact.name), PortalUI.text(contact.role), PortalUI.text(contact.email), PortalUI.text(contact.phone),
-        ])) : UI.emptyState({ title: "No contacts on file", compact: true })}` }) +
+      UI.objectHeader({ title: details.name || "Supplier profile", number: details.supplier_code }) +
+      UI.card({ title: "Contacts", body: contacts.length ? PortalUI.table(["Name", "Role", "Email", "Phone"], contacts.map((contact) => [
+        PortalUI.text(contact.name), PortalUI.text(contact.role), PortalUI.text(contact.email), PortalUI.text(contact.phone),
+      ])) : UI.emptyState({ title: "No contacts on file", compact: true }) }) +
       UI.card({ title: "Bank Details", body: `<div class="portal-stack">
         <div data-bank-status></div>
         <details><summary>Submit new bank details</summary>

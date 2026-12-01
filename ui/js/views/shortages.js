@@ -57,12 +57,12 @@ const ShortagesView = {
     const items = new Set(this.rows.map((r) => r.item_code)).size;
     const raised = this.rows.filter((r) => r.request_no).length;
     const first = this.rows.map((r) => r.need_by).filter(Boolean).sort()[0];
-    box.innerHTML = `<div class="stat-grid">
-      ${UI.kpi({ label: "Short lines", value: String(this.rows.length), sub: "confirmed by the store" })}
-      ${UI.kpi({ label: "Items", value: String(items), sub: items === 1 ? "one item to buy" : "different items to buy" })}
-      ${UI.kpi({ label: "Requests raised", value: String(raised), sub: raised === this.rows.length ? "every line has one" : `${plural(this.rows.length - raised, "line")} still to raise`, href: "#/requisitions" })}
-      ${UI.kpi({ label: "Earliest need", value: UI.date(first), tone: "warning" })}
-    </div>`;
+    box.innerHTML = UI.kpiStrip([
+      { label: "Short lines", value: this.rows.length },
+      { label: "Items", value: items },
+      { label: "Requests raised", value: raised, href: "#/requisitions" },
+      { label: "Earliest need", value: UI.date(first) },
+    ], "Shortage summary");
   },
 
   skeleton() {
@@ -71,7 +71,6 @@ const ShortagesView = {
     if (!this.rows.length) {
       box.innerHTML = `<div class="card">${UI.emptyState({
         title: "No shortages",
-        text: "A line appears here when a storekeeper confirms a stock check and something is still short.",
         icon: "ti-circle-check",
       })}</div>`;
       return;
@@ -83,22 +82,19 @@ const ShortagesView = {
         <div class="filter-bar" role="group" aria-label="Filter the shortages">
           <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the shortages</span>
             <input id="shSearch" type="search" placeholder="Order, item or request number" autocomplete="off"></label>
-          <button type="button" class="chip is-on" data-sh-filter="all" aria-pressed="true">All <span class="cell-muted">${this.rows.length}</span></button>
-          <button type="button" class="chip" data-sh-filter="raised" aria-pressed="false">Request raised <span class="cell-muted">${this.rows.filter((r) => r.request_no).length}</span></button>
-          <button type="button" class="chip" data-sh-filter="waiting" aria-pressed="false">Still to raise <span class="cell-muted">${this.rows.filter((r) => !r.request_no).length}</span></button>
+          ${UI.filterChips({ label: "Shortage status", items: [
+            { key: "all", label: "All", count: this.rows.length, active: true },
+            { key: "raised", label: "Request raised", count: this.rows.filter((row) => row.request_no).length },
+            { key: "waiting", label: "Still to raise", count: this.rows.filter((row) => !row.request_no).length },
+          ] })}
         </div>
         <div id="shTable"></div>`,
     });
-    const search = document.getElementById("shSearch");
-    search.addEventListener("input", () => this.table());
-    box.querySelectorAll("[data-sh-filter]").forEach((chip) => chip.addEventListener("click", () => {
-      this.filter = chip.dataset.shFilter;
-      box.querySelectorAll("[data-sh-filter]").forEach((el) => {
-        el.classList.toggle("is-on", el.dataset.shFilter === this.filter);
-        el.setAttribute("aria-pressed", String(el.dataset.shFilter === this.filter));
-      });
+    UI.bindSearch(document.getElementById("shSearch"), () => this.table());
+    UI.bindFilterChips(box, (key) => {
+      this.filter = key;
       this.table();
-    }));
+    });
     this.table();
   },
 
@@ -116,47 +112,47 @@ const ShortagesView = {
   table() {
     const box = document.getElementById("shTable");
     if (!box) return;
-    const rows = this.matching();
+    const rows = this.matching().sort((a, b) => (a.need_by || "9999-12-31").localeCompare(b.need_by || "9999-12-31"));
     const summary = document.getElementById("shSummary");
     if (summary) {
       summary.textContent = rows.length === this.rows.length
         ? `${plural(rows.length, "line")}`
         : `${plural(rows.length, "line")} shown · ${this.rows.length} total`;
     }
-    if (!rows.length) {
-      box.innerHTML = UI.emptyState({
-        title: "No shortage matches that filter",
-        text: "Try another order, item or request number, or show all short lines.",
-        compact: true,
-      });
-      return;
-    }
-    box.innerHTML = `
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th scope="col">Source order</th><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Short</th><th scope="col">Need by</th><th scope="col">Cost centre</th><th scope="col">Request</th></tr></thead>
-          <tbody>${rows.map((r) => this.row(r)).join("")}</tbody>
-        </table>
-      </div>`;
-    if (typeof Trace !== "undefined") Trace.wire(box);
-  },
-
-  row(r) {
-    const request = r.request_no
-      ? `<a class="doc-no" href="#/requisitions/${encodeURIComponent(r.request_no)}">${this.esc(r.request_no)}</a> ${r.request_status ? statusBadge(r.request_status) : ""}
-         <div class="cell-muted">line ${this.esc(r.request_line_no)} · ${this.esc(formatQty(r.request_qty))} ${this.esc(r.uom)}</div>`
-      : `<span class="cell-muted">not raised</span>`;
-    const trace = typeof Trace !== "undefined" ? Trace.link("plan", r.order_no, "Trace") : "";
-    return `<tr>
-      <td><strong class="doc-no">${this.esc(r.order_no)}</strong>
-        <div class="cell-muted"><span class="doc-no">${this.esc(r.mr_no)}</span></div>
-        ${trace ? `<div class="cell-muted">${trace}</div>` : ""}</td>
-      <td>${this.esc(r.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(r.item_code)}</span></div></td>
-      <td class="num">${this.esc(formatQty(r.need_qty))} <span class="cell-muted">${this.esc(r.uom)}</span><div class="cell-muted">${this.esc(formatQty(r.from_stock))} from stock</div></td>
-      <td class="num"><strong>${this.esc(formatQty(r.short_qty))}</strong></td>
-      <td class="nowrap">${UI.date(r.need_by)}</td>
-      <td>${r.cost_centre_code ? `<span class="doc-no">${this.esc(r.cost_centre_code)}</span>` : `<span class="cell-muted">—</span>`}</td>
-      <td>${request}</td>
-    </tr>`;
+    box.innerHTML = UI.dataTable({
+      label: "Material shortages", open: true, empty: "No matching shortages",
+      columns: [
+        { key: "item", label: "Item" }, { key: "order", label: "Source order" },
+        { key: "needed", label: "Needed", numeric: true }, { key: "short", label: "Short", numeric: true },
+        { key: "date", label: "Need by" }, { key: "centre", label: "Cost centre" }, { key: "request", label: "Request" },
+      ],
+      rows: rows.map((row, index) => ({
+        key: index, values: { item: row.item_name, order: row.order_no, needed: row.need_qty,
+          short: row.short_qty, date: row.need_by, centre: row.cost_centre_name || row.cost_centre_code, request: row.request_no },
+        cells: {
+          item: UI.recordButton(row.item_name, row.item_code), order: UI.tableText(row.order_no, "doc-no"),
+          needed: UI.tableText(formatQty(row.need_qty) + " " + row.uom), short: this.esc(formatQty(row.short_qty)),
+          date: UI.date(row.need_by), centre: UI.tableText(row.cost_centre_name || row.cost_centre_code || "—"),
+          request: row.request_no ? '<a class="doc-no" href="#/requisitions/' + encodeURIComponent(row.request_no) + '">' +
+            this.esc(row.request_no) + '</a> ' + (row.request_status ? statusBadge(row.request_status) : "") : UI.tableText("Not raised", "cell-muted"),
+        },
+      })),
+    }) + '<div data-shortage-panel></div>';
+    UI.bindTable(box, { onOpen: (key, opener) => {
+      const row = rows[Number(key)];
+      const host = box.querySelector("[data-shortage-panel]");
+      const trace = typeof Trace !== "undefined" ? Trace.link("plan", row.order_no, "Trace") : "";
+      UI.openPreview(host, {
+        id: "shortage-preview", title: row.item_name, number: row.item_code,
+        href: "#/shortages?item=" + encodeURIComponent(row.item_code),
+        facets: [["Source order", this.esc(row.order_no)], ["Need by", UI.date(row.need_by)]],
+        body: UI.facts([
+          ["Material request", this.esc(row.mr_no)], ["From stock", this.esc(formatQty(row.from_stock) + " " + row.uom)],
+          ["Purchase request line", this.esc(row.request_line_no ?? "—")],
+          ["Requested quantity", row.request_qty == null ? "—" : this.esc(formatQty(row.request_qty) + " " + row.uom)],
+        ]) + trace,
+      }, { opener });
+      if (trace) Trace.wire(host);
+    } });
   },
 };

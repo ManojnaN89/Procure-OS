@@ -238,23 +238,28 @@ const ErpView = {
     box.innerHTML = `${this.testResultHtml()}${this.syncNote}${content}`;
     this.wireList();
     this.wireMasterData();
+    this.bindErpTables(box);
   },
 
   // ---------- Onboarding: four steps, each state the server's ----------
 
   onboardingPanel() {
-    return `<div class="u-stack">
-      ${this.stepConnect()}
-      ${this.stepFirstSync()}
-      ${this.stepFreshness()}
-      ${this.stepOwnership()}
-      ${this.syncLogCard()}
-    </div>`;
+    const connected = Boolean(this.connection);
+    const synced = this.runs.some((run) => run.status === "done" || run.status === "partial");
+    const active = !connected ? "connect" : !synced ? "sync" : "monitor";
+    return UI.stageStrip({ label: "ERP setup", stages: [
+      { name: "Connect", state: connected ? "done" : "current" },
+      { name: "Sync", state: synced ? "done" : connected ? "current" : "todo" },
+      { name: "Monitor", state: synced ? "current" : "todo" },
+    ] }) + UI.tabs("erpWizard", [
+      { key: "connect", label: "Connect", html: this.stepConnect() },
+      { key: "sync", label: "Sync", html: this.stepFirstSync() + this.syncLogCard() },
+      { key: "monitor", label: "Monitor", html: this.stepFreshness() + this.stepOwnership() },
+    ], active);
   },
 
-  /** A step's title carries its own state: a step reads done only when what it needs is on the server. */
-  stepTitle(step, title, pill) {
-    return `Step ${step} · ${this.esc(title)} ${pill}`;
+  stepTitle(_step, title, pill) {
+    return `${this.esc(title)} ${pill}`;
   },
 
   stepConnect() {
@@ -274,7 +279,7 @@ const ErpView = {
         title: this.stepTitle(1, "Connect and test", UI.pill("Not yet", "draft")),
         body: UI.emptyState({
           title: "No ERP connection yet",
-          text: "Nothing is pulled from an ERP. The platform team points the company at one from the command line; Integrations says how.",
+          text: "Connection owner · Platform team",
           icon: "ti-plug-connected",
           compact: true,
         }),
@@ -410,7 +415,6 @@ const ErpView = {
     return `<div class="u-stack">
       ${this.connectorCatalogueCard()}
       <div id="erpConnectorDetail">${this.connectorDetailHtml()}</div>
-      ${this.changeConnectionCard()}
       ${this.mayManage() ? this.planChangeCard() : ""}
     </div>`;
   },
@@ -507,9 +511,7 @@ const ErpView = {
     const entries = this.connectorCatalogue();
     const key = this.connector || this.workingConnectorKey() || "sap";
     const entry = entries.find((c) => c.key === key) || entries[0];
-    if (entry.planned) {
-      return UI.callout("info", "Planned", "<p>This connector is not implemented. Use the working SAP simulation, an SFTP folder or the REST API today.</p>");
-    }
+    if (entry.planned) return UI.emptyState({ title: "Connector planned", compact: true });
     const showConnection = entry.status === "Working" || (this.connectionsFailed && !this.connector);
     return `<div class="u-stack">
       ${showConnection ? this.connectionCard() : ""}
@@ -519,30 +521,15 @@ const ErpView = {
 
   /** What a real connector reads and where its connection is changed; there is no Test or Sync button in this card. */
   connectorReadCard(entry) {
-    const kind = this.KINDS.find((k) => k.key === entry.kind);
-    const entities = this.ENTITIES.map(([key]) => `<span class="mono">${this.esc(key)}</span>`).join(", ");
-    const working = entry.status === "Working";
+    const kind = this.KINDS.find((item) => item.key === entry.kind);
     return UI.card({
-      title: `${this.esc(entry.name)} ${UI.pill(entry.status, entry.tone, { dot: false })}`,
-      sub: working
-        ? "The company's connection. Test connection and Sync now are in the action bar."
-        : "Available, but not the connection this company uses.",
-      body: `<dl class="facts">
-          <div><dt>Reads</dt><dd>${this.esc(kind ? kind.reads : "")}</dd></div>
-          <div><dt>Entities</dt><dd>${entry.key === "api" ? `Each entity its config gives a path for: ${entities}` : `All five: ${entities}`}</dd></div>
-          <div><dt>Documents back</dt><dd>${this.esc(kind ? kind.posts : "")}</dd></div>
-          <div><dt>Change</dt><dd>Outside this screen: the API has no create or update route. The platform team changes a connection from the command line, as below; every change is audited.</dd></div>
-        </dl>`,
-    });
-  },
-
-  changeConnectionCard() {
-    return UI.card({
-      title: "Changing the Connection",
-      body: `
-        <pre style="margin:0;">python -m p2p.cli erp connect &lt;company&gt; --kind sftp --folder DIR
-python -m p2p.cli erp connect &lt;company&gt; --kind api --config config.json
-python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pre>`,
+      title: this.esc(entry.name), actions: UI.statusChip(entry.status, entry.tone),
+      body: UI.facts([
+        ["Reads", this.esc(kind?.reads || "")],
+        ["Entities", this.esc(this.ENTITIES.map(([, name]) => name).join(", "))],
+        ["Document posting", this.esc(kind?.posts || "")],
+        ["Connection owner", "Platform team"],
+      ]),
     });
   },
 
@@ -605,37 +592,28 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
 
   ownershipCard() {
     const manage = this.mayManage();
-    const headers = ["Entity", "Field", "Kept by"];
-    if (manage) headers.push("Change");
-    const rows = this.ownership.map((r) => {
-      const cells = [
-        `<td>${this.esc(this.word(r.entity))}</td>`,
-        `<td><span title="${this.esc(r.field)}">${this.esc(this.word(r.field))}</span></td>`,
-        `<td>${this.ownerPill(r.owner)}</td>`,
-      ];
-      if (manage) {
-        const key = `${this.esc(r.entity)}-${this.esc(r.field)}`;
-        const label = `${this.word(r.entity)} ${r.field}`;
-        cells.push(`<td>
-          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
-            <select id="ownOwner-${key}" aria-label="Who keeps ${this.esc(label)}">
-              <option value="erp"${String(r.owner) === "erp" ? " selected" : ""}>ERP</option>
-              <option value="platform"${String(r.owner) === "platform" ? " selected" : ""}>Platform</option>
-            </select>
-            <button type="button" class="btn btn-sm" id="ownSave-${key}" hidden>Save</button>
-          </div>
-          <div class="help" id="ownNote-${key}" role="status" style="margin-top:var(--space-1);"></div>
-        </td>`);
-      }
-      return `<tr>${cells.join("")}</tr>`;
+    const columns = [{ key: "entity", label: "Entity" }, { key: "field", label: "Field" },
+      { key: "owner", label: "Owner" }, ...(manage ? [{ key: "actions", label: "Change", sort: false, width: 185 }] : [])];
+    const rows = this.ownership.map((row) => {
+      const key = `${this.esc(row.entity)}-${this.esc(row.field)}`;
+      const label = `${this.entityLabel(row.entity)} · ${this.word(row.field)}`;
+      return {
+        key,
+        cells: {
+          entity: this.esc(this.entityLabel(row.entity)), field: UI.tableText(this.word(row.field)),
+          owner: this.ownerPill(row.owner),
+          actions: manage ? `<select id="ownOwner-${key}" aria-label="Owner for ${this.esc(label)}">
+              <option value="erp"${row.owner === "erp" ? " selected" : ""}>ERP</option>
+              <option value="platform"${row.owner === "platform" ? " selected" : ""}>Platform</option>
+            </select><button type="button" class="btn btn-sm" id="ownSave-${key}" hidden>Save</button>
+            <div class="field-error" id="ownNote-${key}" role="status"></div>` : "",
+        },
+      };
     });
     return UI.card({
-      id: "erpOwnershipCard",
-      title: "Who owns each field",
-      body: this.ownershipFailed
-        ? UI.errorState({ title: "The ownership matrix could not load", text: "Reload the page to try again.", compact: true })
-        : this.table(headers, rows,
-          UI.emptyState({ title: "No field-owner row yet", text: "Every field not listed here belongs to the platform, except the item fields a sync has always written.", icon: "ti-lock", compact: true })),
+      id: "erpOwnershipCard", title: "Field ownership",
+      body: this.ownershipFailed ? UI.errorState({ title: "Field ownership could not load", compact: true })
+        : UI.dataTable({ label: "Field ownership", columns, rows, empty: "No field owners configured" }),
     });
   },
 
@@ -773,26 +751,19 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
         }),
       });
     }
-    const rows = this.runs
-      .map(
-        (run) => `<tr>
-          <td><a class="doc-no" href="#/erp/${encodeURIComponent(run.id)}">Run ${this.esc(run.id)}</a></td>
-          <td class="nowrap">${this.esc(this.exact(run.started_at))}<div class="help">${this.esc(this.relative(run.started_at))}</div></td>
-          <td>${this.esc(this.word(run.trigger))}</td>
-          <td>${this.runPill(run.status)}</td>
-          <td>${this.esc(this.runSentence(run))}</td>
-          <td><a class="btn btn-sm" href="#/erp/${encodeURIComponent(run.id)}">Open</a></td>
-        </tr>`,
-      )
-      .join("");
     return UI.card({
-      title: "Sync Log",
-      body: `<div class="table-wrap">
-        <table class="data-table">
-          <thead><tr><th>Run</th><th>Started</th><th>Trigger</th><th>Status</th><th>What it did</th><th></th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-      </div>`,
+      title: "Sync log",
+      body: `<div data-erp-sync-log>${UI.dataTable({
+        label: "Sync log", open: true, minWidth: 625,
+        columns: [{ key: "run", label: "Run" }, { key: "date", label: "Started" },
+          { key: "trigger", label: "Trigger" }, { key: "status", label: "Status" }, { key: "outcome", label: "Outcome" }],
+        rows: this.runs.map((run) => ({
+          key: run.id, values: { date: run.started_at },
+          cells: { run: UI.recordButton(`Run ${run.id}`), date: UI.dateTime(run.started_at),
+            trigger: this.esc(this.word(run.trigger)), status: this.runPill(run.status),
+            outcome: UI.tableText(this.runSentence(run)) },
+        })),
+      })}</div>`,
     });
   },
 
@@ -1055,6 +1026,26 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
   // ---------- master data writes: each posts, answers beside the control, then re-reads its card ----------
 
   /** Only the ERP administrator's controls are wired, so a read-only page has no write path at all. */
+  bindErpTables(root) {
+    const matrix = root.querySelector("#erpOwnershipCard .suite-table-scroll");
+    if (matrix && !matrix.dataset.bound) {
+      matrix.dataset.bound = "true";
+      UI.bindTable(matrix);
+    }
+    const log = root.querySelector("[data-erp-sync-log]");
+    if (!log || log.dataset.bound) return;
+    log.dataset.bound = "true";
+    UI.bindTable(log, { onOpen: (key, opener) => {
+      const run = this.runs.find((row) => String(row.id) === key);
+      UI.openPreview(root, {
+        id: "erp-run-preview", title: "Sync run", number: run.id, status: this.runPill(run.status),
+        href: `#/erp/${encodeURIComponent(run.id)}`,
+        facets: [["Started", UI.dateTime(run.started_at)], ["Trigger", this.esc(this.word(run.trigger))]],
+        body: UI.facts([["Outcome", this.esc(this.runSentence(run))]]),
+      }, { opener });
+    } });
+  },
+
   wireMasterData() {
     if (!this.mayManage()) return;
     // A row's Save shows only once its control differs from what is stored, so there is no column of idle buttons.
@@ -1093,6 +1084,7 @@ python -m p2p.cli erp connect &lt;company&gt; --kind simulated --dataset DIR</pr
     if (!card) { this.drawList(); return; }
     card.outerHTML = html;
     this.wireMasterData();
+    this.bindErpTables(document.getElementById("erpBody"));
   },
 
   /** Re-read one card after a write; false means the refresh failed, not that the write did. */

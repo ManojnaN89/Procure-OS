@@ -40,13 +40,29 @@ const PortalUI = {
     return `<div class="page-header"><h1 tabindex="-1">${escapeHtml(title)}</h1></div>`;
   },
 
-  table(headings, rows) {
-    const figures = /^(Quantity|Unit price|Price before GST|Quoted unit price|Paid on this invoice|Transfer amount|TDS on transfer|Invoice value|Net paid)$/;
-    const num = headings.map((heading) => figures.test(heading) ? ' class="num"' : "");
-    return `<div class="table-wrap portal-table"><table class="data-table">
-      <thead><tr>${headings.map((heading, i) => `<th scope="col"${num[i]}>${escapeHtml(heading)}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map((row) => `<tr>${row.map((value, i) => `<td${num[i]} data-label="${escapeHtml(headings[i])}">${value}</td>`).join("")}</tr>`).join("")}</tbody>
-    </table></div>`;
+  table(headings, rows, { label = headings[0], keys, values, open = false } = {}) {
+    const figures = /^(Line|Version|Quantity|Unit price|Price before GST|Quoted unit price|Paid on this invoice|Transfer amount|TDS on transfer|Invoice value|TDS deducted|Net paid)$/;
+    return UI.dataTable({
+      label, open,
+      columns: headings.map((heading, index) => ({ key: String(index), label: heading, numeric: figures.test(heading) })),
+      rows: rows.map((row, index) => ({
+        key: keys?.[index] ?? index,
+        cells: Object.fromEntries(row.map((cell, column) => [String(column), cell])),
+        values: values?.[index],
+      })),
+    });
+  },
+
+  bindTables(host) {
+    host.querySelectorAll(".suite-table-scroll:not([data-portal-bound])").forEach((table) => {
+      table.dataset.portalBound = "";
+      UI.bindTable(table);
+    });
+  },
+
+  preview(host, opener, options) {
+    const panel = UI.openPreview(host, { id: "portal-preview", ...options }, { opener });
+    this.bindTables(panel);
   },
 
   error(error) {
@@ -97,7 +113,10 @@ const PortalUI = {
     host.innerHTML = UI.loadingState(3, label);
     try {
       const data = await read();
-      if (host.isConnected) render(data);
+      if (host.isConnected) {
+        render(data);
+        this.bindTables(host);
+      }
     } catch (error) {
       if (!host.isConnected) return;
       host.innerHTML = UI.errorState({
@@ -115,6 +134,7 @@ const PortalUI = {
     const paint = () => {
       if (!host.isConnected) return;
       render(items, after !== null);
+      this.bindTables(host);
       if (after === null) return;
       host.insertAdjacentHTML("beforeend", `<div class="btn-row"><button type="button" class="btn" data-more>Load more</button>
         ${this.notice()}</div>`);

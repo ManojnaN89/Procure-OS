@@ -3,10 +3,6 @@ const DashKit = (() => {
   const esc = escapeHtml;
   const tones = ["danger", "warning", "success", "info", "neutral"];
   const icons = {
-    attention: '<path d="M12 8v4m0 4h.01M10.3 4.5l-7.2 13a1.5 1.5 0 0 0 1.3 2.2h15.2a1.5 1.5 0 0 0 1.3-2.2l-7.2-13a2 2 0 0 0-3.4 0Z"/>',
-    source: '<path d="m3 7 9-4 9 4v10l-9 4-9-4V7Zm0 0 9 4 9-4m-9 4v10M7.5 5l9 4"/>',
-    quotes: '<path d="M7 3h8l4 4v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm7 0v5h5M9 12h6m-6 4h6"/>',
-    orders: '<path d="M2.5 5h12v12h-3m-5 0h-4V5Zm12 4h4l3 4v4h-2m-5 0h1"/><circle cx="9" cy="17" r="2.5"/><circle cx="17" cy="17" r="2.5"/>',
     arrow: '<path d="M4 12h15m-6-6 6 6-6 6"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/>',
   };
@@ -16,12 +12,6 @@ const DashKit = (() => {
   const dateFormat = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
   const timeFormat = new Intl.DateTimeFormat("en-IN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Kolkata" });
   const numberFormat = new Intl.NumberFormat("en-IN");
-  const smallWords = new Set(["a", "an", "and", "as", "at", "by", "for", "from", "in", "of", "on", "or", "per", "the", "to", "with"]);
-
-  function titleCase(value) {
-    return String(value ?? "").replace(/\b[a-z]+\b/g, (word, position) =>
-      position && smallWords.has(word) ? word : word[0].toUpperCase() + word.slice(1));
-  }
 
   function date(value) {
     const parsed = value && new Date(value);
@@ -66,64 +56,32 @@ const DashKit = (() => {
       stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[key]}</svg>` : "";
   }
 
-  // History is seven oldest-first daily observations. A null marks an unobserved day.
-  function sparkline(history) {
-    if (!Array.isArray(history)) return "";
-    const values = history.slice(-7);
-    const valid = values.filter(Number.isFinite);
-    if (valid.length < 2) return "";
-    const low = Math.min(...valid);
-    const range = Math.max(...valid) - low;
-    const points = values.map((value, index) => Number.isFinite(value)
-      ? [4 + 76 * index / (values.length - 1), range ? 25 - 20 * (value - low) / range : 15] : null);
-    const path = points.map((point, index) => point ? (points[index - 1] ? "L" : "M") + point.join(",") : "").join(" ");
-    return `<svg class="dash-sparkline" viewBox="0 0 84 30" role="img" aria-label="Seven-day trend, oldest to newest">
-      <title>${esc(values.map((value) => Number.isFinite(value) ? value : "No observation").join(", "))}</title>
-      <path d="${path}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      ${points.filter(Boolean).map(([x, y]) => `<circle cx="${x}" cy="${y}" r="2" fill="currentColor"/>`).join("")}
-    </svg>`;
-  }
-
-  // Pass the comparison as {delta, tone}; the caller decides what an increase means.
-  function changeChip(change) {
-    if (!Number.isFinite(change?.delta)) return "";
-    const { delta } = change;
-    const direction = delta > 0 ? "▲" : delta < 0 ? "▼" : "";
-    const words = delta > 0 ? "Up " + delta : delta < 0 ? "Down " + Math.abs(delta) : "No change";
-    return `<span class="dash-chip dash-change" data-tone="${tone(change.tone)}" aria-label="${words} vs last week">
-      <span aria-hidden="true">${direction} ${delta ? Math.abs(delta) : "No change"}</span> vs last week</span>`;
-  }
-
   function infoIcon(info) {
     return info ? `<span class="dash-info" role="img" tabindex="0" title="${esc(text(info))}" aria-label="${esc(text(info))}">${icon("info")}</span>` : "";
   }
 
-  function tile({ label, value, href, tint = 1, symbol, history, change, note = "", status = "", info, title = label }) {
-    const url = hash(href);
-    const tag = url ? "a" : "div";
-    const message = status || (value == null ? note : "");
-    const card = `<${tag} class="dash-tile" data-tint="${[1, 2, 3, 4].includes(tint) ? tint : 1}"${url ? ` href="${esc(href)}"` : ""}>
-      <div class="dash-tile-top">${symbol ? `<span class="dash-tile-icon">${icon(symbol)}</span>` : ""}
-        ${url ? `<span class="dash-tile-arrow">${icon("arrow")}</span>` : ""}</div>
-      <div class="dash-tile-reading"><strong class="dash-tile-value">${esc(value == null ? "—" : text(value))}</strong>${sparkline(history)}</div>
-      <div class="dash-tile-label">${esc(titleCase(label || title))}</div>
-      ${changeChip(change)}${message ? `<span class="dash-tile-note">${esc(message)}</span>` : ""}
-    </${tag}>`;
-    return info ? `<div class="dash-figure">${card}${infoIcon(info)}</div>` : card;
+  function tile({ label, value, href, history, change, note = "", status = "", info, title = label }) {
+    const sub = status || (value == null ? note : "");
+    const card = UI.kpi({ label: label || title, value: value == null ? "—" : text(value), sub, href: hash(href) ? href : "" });
+    const trend = history?.filter(Number.isFinite).length > 1 ? "7-day trend: " + history.map((n) => n ?? "—").join(", ") : "";
+    const delta = Number.isFinite(change?.delta) ? "Weekly change: " + change.delta : "";
+    const detail = [info, trend, delta].filter(Boolean).join(" · ");
+    return `<div class="dash-figure">${card}${infoIcon(detail)}</div>`;
   }
 
   function section({ title, context = "", info, body, controls = "", emphasis = false }) {
     return `<section class="dash-section${emphasis ? " dash-section-lead" : ""}">
-      <header class="dash-section-head"><div class="dash-section-label"><h2>${esc(titleCase(title))}</h2>${infoIcon(info)}
+      <header class="dash-section-head"><div class="dash-section-label"><h2>${esc(title)}</h2>${infoIcon(info)}
         ${context ? `<span class="dash-context">${esc(text(context))}</span>` : ""}</div>
       ${controls}</header>${body}</section>`;
   }
 
+  function related(body, open = false) {
+    return body ? `<details class="dash-related"${open ? " open" : ""}><summary>Related work</summary><div class="dash-grid">${body}</div></details>` : "";
+  }
+
   function filters({ label, items }) {
-    return `<div class="dash-filters" role="group" aria-label="${esc(label)}">
-      ${items.map((item) => `<button type="button" class="dash-filter" data-dash-filter="${esc(item.key)}"
-        aria-pressed="${Boolean(item.active)}" title="${esc(item.description || item.label)}">${esc(item.label)}
-        <span>${esc(item.count)}</span></button>`).join("")}</div>`;
+    return UI.filterChips({ label, items });
   }
 
   function workRow(row) {
@@ -135,20 +93,35 @@ const DashKit = (() => {
     const time = text(row.time);
     const amount = text(row.amount);
     const timeLabel = time ? `<span class="dash-row-time" data-tone="${tone(row.timeTone)}" title="${esc(text(row.timeTitle || time))}">${esc(time)}</span>` : "";
-    return `<li class="dash-row" data-dash-row>
-      <div class="dash-row-content">
-        <div class="dash-row-heading">
-          <strong class="dash-row-record" title="${esc(row.record)}">${esc(row.record)}</strong>
-          ${item ? `<span class="dash-row-item" title="${esc(item)}">${esc(item)}</span>` : ""}
-          ${badge ? `<span class="dash-chip dash-row-badge" data-tone="${tone(row.tone)}" title="${esc(badge)}">${esc(badge)}</span>` : ""}
-        </div>
-        ${summary ? `<div class="dash-row-sub"><span title="${esc(reason || owner)}">${esc(reason || owner)}</span>
-          ${reason && owner ? `<span class="dash-row-owner" title="${esc(summary)}">${esc(owner)}</span>` : ""}</div>` : ""}
-      </div>
-      ${amount ? `<div class="dash-row-meta"><span class="dash-row-amount" title="${esc(text(row.amountTitle || amount))}">${esc(amount)}</span>${timeLabel}</div>` : timeLabel}
-      ${hash(row.href) ? `<a class="dash-button dash-row-action" href="${esc(row.href)}"
+    const status = badge ? UI.statusChip(badge, { danger: "blocked", warning: "waiting", info: "info", success: "done" }[tone(row.tone)]) : "";
+    const title = item || row.record;
+    const number = item ? row.record : "";
+    const linked = hash(row.href);
+    return `<li class="dash-row" data-dash-row
+      data-title="${esc(title)}" data-number="${esc(number)}" data-reason="${esc(reason)}" data-owner="${esc(owner)}">
+      <div class="dash-row-content">${linked ? UI.recordButton(title, number) :
+        UI.tableText(title) + (number ? UI.tableText(number, "doc-no cell-muted") : "")}</div>
+      <div class="dash-row-status">${status}
+        ${UI.tableText(row.evidenceOnly ? owner : summary, "dash-row-sub")}</div>
+      <div class="dash-row-meta">${amount ? `<span class="dash-row-amount" title="${esc(text(row.amountTitle || amount))}">${esc(amount)}</span>` : ""}${timeLabel}</div>
+      ${linked ? `<a class="dash-text-link dash-row-action" href="${esc(row.href)}"
         aria-label="${esc((row.action || "Open") + " " + row.record)}">${esc(row.action || "Open")}</a>` : ""}
     </li>`;
+  }
+
+  function preview(event, root) {
+    const row = event.target.closest("[data-dash-row]");
+    const opener = row?.querySelector("[data-row-open]");
+    if (!opener || event.target.closest("a, input, select, summary, [data-record-preview]") ||
+        (event.target.closest("button") && !event.target.closest("[data-row-open]"))) return false;
+    const { title, number, owner, reason } = row.dataset;
+    const action = row.querySelector(".dash-row-action");
+    UI.openPreview(root, { id: "dashRecord", title, number, href: action.getAttribute("href"),
+      status: row.querySelector(".pill")?.outerHTML,
+      facets: [["Owner", esc(owner)], ["Amount", esc(row.querySelector(".dash-row-amount")?.textContent)],
+        ["Due / age", esc(row.querySelector(".dash-row-time")?.textContent)], ["Next step", esc(action.textContent)]],
+      body: reason ? UI.whyDrawer(esc(reason)) : "" }, { opener });
+    return true;
   }
 
   function notice(error, empty, partial = false) {
@@ -337,5 +310,5 @@ const DashKit = (() => {
     return { items, as_of: queue.data?.as_of || workspace.data?.as_of, error: readError || detailErrors.values().next().value, detailErrors };
   }
 
-  return { tile, section, filters, workList, chart, date, dateTime, inr, paise, person, text, approvals };
+  return { tile, section, related, filters, workList, preview, chart, date, dateTime, inr, paise, person, text, approvals };
 })();

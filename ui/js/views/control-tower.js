@@ -27,6 +27,12 @@ const ControlTowerView = {
   },
 
   async render(container, { workSection } = {}) {
+    if (workSection === "budgets") {
+      container.innerHTML = `<div class="page-header"><h1>Budgets</h1></div>
+        <div id="ctBudgets">${Auth.can("budget.view") ? UI.loadingState(3) : UI.noAccess({ what: "budgets" })}</div>`;
+      if (Auth.can("budget.view")) await this.loadBudgets();
+      return;
+    }
     this.location = "";
     this.drillStage = "";
     const budgets = typeof Auth !== "undefined" && Auth.can("budget.view");
@@ -273,16 +279,22 @@ const ControlTowerView = {
 
   // ---------------------------------------------------------------- budgets (a finance person only, read only)
 
-  budgetRows(rows, holder) {
-    return rows.map((r) => `<tr>
-      <td>${holder(r)}</td>
-      <td><span class="doc-no">${this.esc(r.gl_code)}</span></td>
-      <td class="num">${UI.money(r.budget)}</td>
-      <td class="num">${UI.money(r.held_by_requests)}</td>
-      <td class="num">${UI.money(r.held_by_orders)}</td>
-      <td class="num">${UI.money(r.spent)}</td>
-      <td class="num">${r.over ? `<span class="badge badge-rejected">${UI.money(r.left)}</span>` : UI.money(r.left)}</td>
-    </tr>`).join("");
+  budgetTable(label, rows, holder) {
+    const figures = [["budget", "Budget"], ["held_by_requests", "Held by requests"],
+      ["held_by_orders", "Held by orders"], ["spent", "Spent"], ["left", "Available"]];
+    return UI.dataTable({
+      label, minWidth: 740,
+      columns: [{ key: "holder", label }, { key: "account", label: "Account" },
+        ...figures.map(([key, caption]) => ({ key, label: caption, numeric: true }))],
+      rows: rows.map((row, index) => ({
+        key: index, values: Object.fromEntries(figures.map(([key]) => [key, row[key]])),
+        cells: {
+          holder: holder(row), account: UI.tableText(row.gl_name || row.gl_code, "doc-no"),
+          ...Object.fromEntries(figures.map(([key]) => [key, key === "left" && row.over
+            ? UI.statusChip(UI.money(row.left), "blocked") : UI.money(row[key])])),
+        },
+      })),
+    });
   },
 
   async loadBudgets() {
@@ -306,26 +318,21 @@ const ControlTowerView = {
       })}</div>`;
       return;
     }
-    const head = (first) => `<thead><tr><th scope="col">${first}</th><th scope="col">Account</th><th scope="col" class="num">Budget</th><th scope="col" class="num">Held by requests</th><th scope="col" class="num">Held by orders</th><th scope="col" class="num">Spent</th><th scope="col" class="num">Left</th></tr></thead>`;
     box.innerHTML = `
-      <div class="card u-mt-4">
+      <div class="card">
         <div class="card-head">
-          <div>
-            <h2 class="card-title">Budgets This Financial Year</h2>
-          </div>
+          <h2 class="card-title">Budget position</h2>
           <a class="btn btn-sm" href="#/close">Open close register</a>
         </div>
-        <div class="card-body">
-          <div class="table-wrap">
-            <table class="data-table">${head("Cost centre")}
-              <tbody>${this.budgetRows(b.rows, (r) => `${this.esc(r.cost_centre_name || r.cost_centre)}<div class="cell-muted"><span class="doc-no">${this.esc(r.cost_centre)}</span></div>`)}</tbody>
-            </table>
-          </div>
-          ${(b.locations || []).length ? `<div class="table-wrap u-mt-3"><table class="data-table">${head("Place")}<tbody>${this.budgetRows(b.locations, (r) => this.esc(r.location))}</tbody></table></div>` : ""}
+        <div class="card-body u-stack">
+          ${this.budgetTable("Cost centre", b.rows, (row) => UI.tableText(row.cost_centre_name || row.cost_centre) +
+            (row.cost_centre_name ? ` <span class="doc-no cell-muted">${this.esc(row.cost_centre)}</span>` : ""))}
+          ${(b.locations || []).length ? this.budgetTable("Place", b.locations, (row) => UI.tableText(row.location_name || row.location)) : ""}
           ${b.unassigned.length ? `<p class="cell-muted u-mt-3">Also held against a place with no cost centre: ${b.unassigned.map((u) => `${this.esc(u.gl_code)} at ${this.esc(u.location)} ${UI.money(u.committed)}`).join("; ")}</p>` : ""}
           ${p ? `<div class="filter-bar u-mt-3"><strong class="cell-muted">Periods, FY ${this.esc(p.fy)}${p.year_closed ? " (closed)" : ""}:</strong>
             ${p.periods.map((m) => `<span class="badge badge-${m.status === "locked" ? "draft" : m.status === "open" ? "approved" : "draft"}" title="${this.esc(m.status === "locked" ? `Locked${m.reason ? `: ${m.reason}` : ""}` : m.status === "open" ? "Open" : "Not ended")}">${m.status === "locked" ? '<i class="ti ti-lock" aria-hidden="true"></i> ' : ""}${this.esc(m.label)}</span>`).join("")}</div>` : ""}
         </div>
       </div>`;
+    box.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
   },
 };

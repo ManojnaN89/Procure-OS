@@ -60,25 +60,10 @@ const ReconciliationView = {
   ],
 
 
-  /** A KPI that is also a filter. Figures still come from the API; only the row counts are counted here. */
-  tile({ label, value, sub = "", filter, tone = "", active = false }) {
-    const selected = active ? "background:var(--color-primary-soft);box-shadow:inset 0 0 0 1px var(--color-primary);" : "";
-    return `<button type="button" class="kpi${tone ? ` is-${tone}` : ""}" data-filter-tile="${this.esc(filter)}"
-      aria-pressed="${active ? "true" : "false"}" style="font:inherit;text-align:left;cursor:pointer;${selected}">
-      <span class="kpi-label">${this.esc(label)}</span>
-      <span class="kpi-value" style="display:block;">${this.esc(value)}</span>
-      ${sub ? `<span class="kpi-sub" style="display:block;">${this.esc(sub)}</span>` : ""}
-    </button>`;
-  },
-
-  tileState(button, active) {
-    button.setAttribute("aria-pressed", String(active));
-    button.style.background = active ? "var(--color-primary-soft)" : "";
-    button.style.boxShadow = active ? "inset 0 0 0 1px var(--color-primary)" : "";
-  },
-
   tiles(items, label = "Filter this list") {
-    return `<div class="card-grid" role="group" aria-label="${this.esc(label)}">${items.map((item) => this.tile(item)).join("")}</div>`;
+    return UI.filterChips({ label, items: items.map(({ filter, label, value, sub, active }) => ({
+      key: filter, label, description: sub, count: value, active,
+    })) });
   },
 
   filterStatus(shown, total) {
@@ -90,9 +75,7 @@ const ReconciliationView = {
   /** Rows opt in with data-filter-row and one or more pipe-separated data-filter-value groups. */
   wireFilters(root, filter = "all") {
     if (!root) return;
-    root.querySelectorAll("[data-filter-tile]").forEach((button) => {
-      button.addEventListener("click", () => this.applyFilter(root, button.dataset.filterTile));
-    });
+    UI.bindFilterChips(root, (key) => this.applyFilter(root, key));
     this.applyFilter(root, filter);
   },
 
@@ -110,8 +93,8 @@ const ReconciliationView = {
       if (hit) shown += 1;
     });
     countedShown = counted.filter((row) => !row.hidden).length;
-    root.querySelectorAll("[data-filter-tile]").forEach((button) => {
-      this.tileState(button, button.dataset.filterTile === filter);
+    root.querySelectorAll("[data-filter-key]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.filterKey === filter));
     });
     root.querySelectorAll("[data-filter-table]").forEach((table) => { table.hidden = shown === 0; });
     root.querySelectorAll("[data-filter-empty]").forEach((empty) => { empty.hidden = shown > 0; });
@@ -166,13 +149,13 @@ const ReconciliationView = {
         open(tabs[next]);
       });
     });
-    this.show(workSection || "grni", id ? decodeURIComponent(id) : no);
+    await this.show(workSection || "grni", id ? decodeURIComponent(id) : no);
   },
 
   show(tab, number) {
     const body = document.getElementById("recBody");
     if (!body) return;
-    ({ trace: () => this.trace(body, number), grni: () => this.grni(body), msme: () => this.msme(body), statements: () => this.statements(body), bank: () => this.bank(body) }[tab])();
+    return ({ trace: () => this.trace(body, number), grni: () => this.grni(body), msme: () => this.msme(body), statements: () => this.statements(body, number), bank: () => this.bank(body) }[tab])();
   },
 
   /** The line in place of a list the role may not read; the tab and its cards stay. */
@@ -231,17 +214,26 @@ const ReconciliationView = {
         <div class="card-body">${this.withheld("Received not invoiced is not shown to your role.")}</div></section>`;
       return;
     }
-    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Received Not Invoiced</h2></div></div>
-      <div class="card-body">${UI.decisionBar({
-        fields: `<label class="field">As of<input id="grniDate" type="date" value="${businessToday()}"></label><label class="field">Supplier<select id="grniSupplier">${this.supplierOptions()}</select></label>`,
-        actions: `<button type="button" class="btn btn-primary" id="grniGo">Show the position</button>`,
-        label: "Load received not invoiced",
-      })}</div></section><div id="grniBox">${UI.loadingState(4, "Loading the receipt and invoice position…")}</div>`;
-    document.getElementById("grniGo").addEventListener("click", () => this.loadGrni());
+    body.innerHTML = `<form id="grniFilters" class="form-grid">
+      <label>As of<input id="grniDate" name="as_of" data-filter-date value="${UI.filterDateText(businessToday())}"></label>
+      ${UI.filterSelect({ label: "Supplier", name: "supplier", options: [["", "All suppliers"]], value: "" })}
+      </form><div id="grniBox"></div>`;
+    const form = body.querySelector("#grniFilters");
+    UI.bindFilters(form, {
+      panel: body.querySelector("#grniBox"),
+      read: () => {
+        const field = form.elements.as_of;
+        const as_of = UI.filterDate(field.value);
+        UI.fieldError(field, as_of ? "" : "Use a date like 1 Dec 2026.");
+        if (as_of) field.value = UI.filterDateText(as_of);
+        return as_of ? { as_of, supplier: form.elements.supplier.value } : null;
+      },
+      onChange: (_, { isCurrent }) => this.loadGrni(isCurrent),
+    });
     // the supplier list fills in when it arrives; the position does not wait for it
     this.loadVendors().then(() => {
-      const select = document.getElementById("grniSupplier");
-      if (select && select.options.length <= 1) select.innerHTML = this.supplierOptions();
+      const select = form.elements.supplier;
+      if (form.isConnected && select.options.length <= 1) select.innerHTML = this.supplierOptions();
     });
     await this.loadGrni();
   },
@@ -253,37 +245,72 @@ const ReconciliationView = {
     return kinds;
   },
 
-  async loadGrni() {
+  async loadGrni(isCurrent = () => true) {
     const box = document.getElementById("grniBox");
     if (!box) return;
-    box.innerHTML = UI.loadingState(4, "Loading the receipt and invoice position…");
-    const query = new URLSearchParams({ as_of: document.getElementById("grniDate").value });
-    const supplier = document.getElementById("grniSupplier").value.trim();
+    if (!box.firstElementChild) box.innerHTML = UI.loadingState(4, "Loading the receipt and invoice position…");
+    const query = new URLSearchParams({ as_of: UI.filterDate(document.getElementById("grniDate").value) });
+    const supplier = document.getElementById("grniFilters").elements.supplier.value.trim();
     if (supplier) query.set("supplier", supplier);
     try {
       const data = await this.patient(API.getJSON(`/api/reconciliation/received-not-invoiced?${query}`));
+      if (!box.isConnected || !isCurrent()) return;
       this.grniData = data;  // not `this.grni`: that name is the tab's draw method
       const lines = data.lines || [];
-      const notInvoiced = lines.filter((line) => this.grniKinds(line).includes("not_invoiced")).length;
-      const notReceived = lines.filter((line) => this.grniKinds(line).includes("not_received")).length;
-      const supplierRow = (row) => {
-        const kinds = [...new Set(lines.filter((line) => line.supplier_code === row.supplier_code).flatMap((line) => this.grniKinds(line)))];
-        return `<tr data-filter-row data-filter-value="${kinds.join("|")}"><td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${this.esc(row.lines)}</td><td>${UI.money(row.not_invoiced)}</td><td>${UI.money(row.not_received)}</td></tr>`;
+      const amounts = [["not_invoiced", "Received, not invoiced"], ["not_received", "Invoiced, not received"]];
+      const count = (key) => lines.filter((line) => this.grniKinds(line).includes(key)).length;
+      box.innerHTML = UI.kpiStrip([
+        { label: "Order lines", value: lines.length, sub: UI.date(data.as_of) },
+        ...amounts.map(([key, label]) => ({ label, value: UI.money(data[key]), sub: plural(count(key), "line") })),
+      ], "Receipt and invoice position") + UI.filterChips({
+        label: "Filter order lines",
+        items: [{ key: "all", label: "All", active: true }, ...amounts.map(([key, label]) => ({ key, label }))],
+      }) + '<div class="u-stack" data-grni-tables></div><div data-grni-preview></div>';
+      const host = box.querySelector("[data-grni-tables]");
+      const cols = amounts.map(([key, label]) => ({ key, label, numeric: true }));
+      const cells = (row) => Object.fromEntries(amounts.map(([key]) => [key, UI.money(row[key])]));
+      const draw = (filter) => {
+        const shown = lines.filter((line) => filter === "all" || this.grniKinds(line).includes(filter));
+        const visibleSuppliers = new Set(shown.map((line) => line.supplier_code));
+        host.innerHTML = UI.card({ title: "By supplier", body: `<div data-grni-suppliers>${UI.dataTable({
+          label: "GRNI by supplier", minWidth: 650, empty: "No supplier balances",
+          columns: [{ key: "supplier", label: "Supplier" }, { key: "lines", label: "Lines", numeric: true }, ...cols],
+          rows: (data.suppliers || []).filter((row) => filter === "all" || visibleSuppliers.has(row.supplier_code)).map((row) => ({
+            key: row.supplier_code, values: row,
+            cells: { supplier: UI.tableText(row.supplier) + ` <span class="doc-no cell-muted">${this.esc(row.supplier_code)}</span>`,
+              lines: this.esc(row.lines), ...cells(row) },
+          })),
+        })}</div>` }) + UI.card({ title: "Order lines", body: `<div data-grni-lines>${UI.dataTable({
+          label: "GRNI order lines", minWidth: 990, open: true, empty: "No order lines in this view",
+          columns: [{ key: "item", label: "Item" }, { key: "supplier", label: "Supplier" },
+            { key: "order", label: "Order line" }, { key: "received", label: "Received", numeric: true },
+            { key: "invoiced", label: "Invoiced", numeric: true }, ...cols,
+            { key: "since", label: "Since" }, { key: "age", label: "Days", numeric: true }],
+          rows: shown.map((line, index) => ({
+            key: index, values: { ...line, received: line.received_qty, invoiced: line.invoiced_qty, age: line.age_days },
+            cells: { item: UI.recordButton(line.description || "Item", line.item_code),
+              supplier: UI.tableText(line.supplier),
+              order: UI.tableText(`${line.po_no} / ${line.line_no}`, "doc-no"),
+              received: `${this.esc(formatQty(line.received_qty))} · ${UI.money(line.received_value)}`,
+              invoiced: `${this.esc(formatQty(line.invoiced_qty))} · ${UI.money(line.invoiced_value)}`,
+              since: UI.date(line.since), age: this.esc(line.age_days), ...cells(line) },
+          })),
+        })}</div>` });
+        UI.bindTable(host.querySelector("[data-grni-suppliers]"));
+        UI.bindTable(host.querySelector("[data-grni-lines]"), { onOpen: (key, opener) => {
+          const line = shown[Number(key)];
+          UI.openPreview(box.querySelector("[data-grni-preview]"), {
+            id: "grni-preview", title: line.description || "Order line", number: `${line.po_no} / ${line.line_no}`,
+            href: `#/purchase-orders/${encodeURIComponent(line.po_no)}`,
+            facets: [["Supplier", this.esc(line.supplier)], ["Since", UI.date(line.since)]],
+            body: UI.facts(amounts.map(([key, label]) => [label, UI.money(line[key])])),
+          }, { opener });
+        } });
       };
-      const lineRow = (line) => `<tr data-filter-row data-filter-primary data-po="${this.esc(line.po_no)}" data-filter-value="${this.grniKinds(line).join("|")}"><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(line.po_no)}">${this.esc(line.po_no)}</a> / ${this.esc(line.line_no)}</td><td>${this.esc(line.supplier)}</td><td>${this.esc(line.description || line.item_code)}<div class="cell-muted doc-no">${this.esc(line.item_code || "")}</div></td><td>${this.esc(formatQty(line.received_qty))}<div class="cell-muted">${UI.money(line.received_value)}</div></td><td>${this.esc(formatQty(line.invoiced_qty))}<div class="cell-muted">${UI.money(line.invoiced_value)}</div></td><td>${Number(line.not_invoiced) ? UI.money(line.not_invoiced) : "—"}</td><td>${Number(line.not_received) ? UI.money(line.not_received) : "—"}</td><td class="nowrap">${UI.date(line.since)}</td><td>${this.esc(plural(line.age_days, "day"))}</td></tr>`;
-      const tiles = this.tiles([
-        { label: "All order lines", value: lines.length, sub: UI.date(data.as_of), filter: "all", active: true },
-        { label: "Received, not invoiced", value: UI.money(data.not_invoiced), sub: plural(notInvoiced, "line"), filter: "not_invoiced", tone: "warning" },
-        { label: "Invoiced, not received", value: UI.money(data.not_received), sub: plural(notReceived, "line"), filter: "not_received", tone: "warning" },
-      ], "Filter the receipt and invoice position");
-      const empty = UI.emptyState({ title: "Everything received by this date is invoiced", text: "Nothing is invoiced beyond what was received on this date.", icon: "ti-checks" });
-      box.innerHTML = `${tiles}${this.filterStatus(lines.length, lines.length)}
-        ${lines.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">By Supplier</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Supplier</th><th>Lines</th><th>Received, not invoiced</th><th>Invoiced, not received</th></tr></thead><tbody>${data.suppliers.map(supplierRow).join("")}</tbody></table></div></section>
-        <section class="card" data-filter-table><div class="card-head"><div><h2 class="card-title">Order Lines</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Order line</th><th>Supplier</th><th>Item</th><th>Received</th><th>Invoiced</th><th>Not invoiced</th><th>Not received</th><th>Since</th><th>Age</th></tr></thead><tbody>${lines.map(lineRow).join("")}</tbody></table></div></section>
-        <div data-filter-empty hidden>${UI.emptyState({ title: "No order lines in this view", text: "Choose All order lines to see every difference.", compact: true })}</div>` : empty}`;
-      this.wireFilters(box);
+      draw("all");
+      UI.bindFilterChips(box, draw);
     } catch (error) {
-      if (document.body.contains(box)) box.innerHTML = this.error("Received not invoiced could not load", error, "received not invoiced");
+      if (box.isConnected && isCurrent()) box.innerHTML = this.error("Received not invoiced could not load", error, "received not invoiced");
     }
   },
 
@@ -294,21 +321,37 @@ const ReconciliationView = {
         <div class="card-body">${this.withheld("Small supplier deadlines are not shown to your role.")}</div></section>`;
       return;
     }
-    body.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Small Suppliers</h2></div></div>
-      <div class="card-body">${UI.decisionBar({
-        fields: `<label class="field">View<select id="msmeMode"><option value="due">Late or due soon</option><option value="year">Year end</option></select></label><label class="field">As of<input id="msmeDate" type="date" value="${businessToday()}"></label><label class="field">Due within (days)<input id="msmeWithin" type="number" min="0" value="7"></label><label class="field">Financial year<input id="msmeFy" value="${this.currentFy()}"></label>`,
-        actions: `<button type="button" class="btn btn-primary" id="msmeGo">Show the position</button>`,
-        label: "Load small supplier position",
-      })}</div></section><div id="msmeBox">${UI.loadingState(4, "Loading small supplier deadlines…")}</div>`;
+    body.innerHTML = `<form id="msmeFilters" class="form-grid">
+      ${UI.filterSelect({ label: "View", name: "mode", options: [["due", "Late or due soon"], ["year", "Year end"]], value: "due" })}
+      <label class="field">As of<input name="as_of" id="msmeDate" data-filter-date autocomplete="off" placeholder="DD Mmm YYYY"
+        value="${UI.filterDateText(businessToday())}" required></label>
+      <label class="field">Days ahead<input name="within" id="msmeWithin" type="number" min="0" value="7" required></label>
+      <label class="field">Financial year<input name="fy" id="msmeFy" value="${this.currentFy()}" pattern="[0-9]{4}-[0-9]{2}" required></label>
+      </form><div id="msmeBox"></div>`;
+    const form = body.querySelector("#msmeFilters");
     const showFields = () => {
-      const year = document.getElementById("msmeMode").value === "year";
-      document.getElementById("msmeDate").closest(".field").hidden = year;
-      document.getElementById("msmeWithin").closest(".field").hidden = year;
-      document.getElementById("msmeFy").closest(".field").hidden = !year;
+      const year = form.elements.mode.value === "year";
+      [form.elements.as_of, form.elements.within, form.elements.fy].forEach((input) => {
+        input.disabled = input === form.elements.fy ? !year : year;
+        input.closest("label").hidden = input.disabled;
+      });
     };
-    document.getElementById("msmeMode").addEventListener("change", showFields);
+    form.elements.mode.addEventListener("change", showFields);
     showFields();
-    document.getElementById("msmeGo").addEventListener("click", () => this.loadMsme());
+    UI.bindFilters(form, {
+      panel: body.querySelector("#msmeBox"),
+      read: () => {
+        const values = Object.fromEntries(new FormData(form));
+        const date = form.elements.as_of;
+        if (!date.disabled) {
+          values.as_of = UI.filterDate(date.value);
+          UI.fieldError(date, values.as_of ? "" : "Use a date like 1 Dec 2026.");
+          if (values.as_of) date.value = UI.filterDateText(values.as_of);
+        }
+        return form.checkValidity() ? values : null;
+      },
+      onChange: (_, { isCurrent }) => this.loadMsme(isCurrent),
+    });
     await this.loadMsme();
   },
 
@@ -318,15 +361,16 @@ const ReconciliationView = {
     return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   },
 
-  async loadMsme() {
+  async loadMsme(isCurrent = () => true) {
     const box = document.getElementById("msmeBox");
     if (!box) return;
-    box.innerHTML = UI.loadingState(4, "Loading small supplier deadlines…");
-    const year = document.getElementById("msmeMode").value === "year";
+    if (!box.firstElementChild) box.innerHTML = UI.loadingState(4, "Loading small supplier deadlines…");
+    const year = document.getElementById("msmeFilters").elements.mode.value === "year";
     try {
       if (year) {
         const fy = document.getElementById("msmeFy").value.trim();
         const data = await API.getJSON(`/api/reconciliation/msme/year-end?fy=${encodeURIComponent(fy)}`);
+        if (!box.isConnected || !isCurrent()) return;
         const rows = data.suppliers || [];
         const groups = (row) => [
           Number(row.principal) ? "principal" : "",
@@ -345,8 +389,9 @@ const ReconciliationView = {
         box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Suppliers at ${UI.date(data.as_of)}</h2><p class="card-sub">${this.esc(data.note)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Supplier</th><th>Category</th><th>Invoices</th><th>Principal</th><th>Past deadline</th><th>Interest due</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${groups(row).join("|")}"><td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${this.esc(row.msme_category)}</td><td>${this.esc(row.invoices)}</td><td>${UI.money(row.principal)}</td><td>${UI.money(row.past_deadline)}</td><td>${UI.money(row.interest_due)}</td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No suppliers in this view", text: "Choose All suppliers to see the year-end position.", compact: true })}</div>` : UI.emptyState({ title: "No small supplier position for this year", text: "The year-end API returned no supplier balances.", icon: "ti-checks" })}`;
         this.wireFilters(box);
       } else {
-        const query = new URLSearchParams({ as_of: document.getElementById("msmeDate").value, within: document.getElementById("msmeWithin").value });
+        const query = new URLSearchParams({ as_of: UI.filterDate(document.getElementById("msmeDate").value), within: document.getElementById("msmeWithin").value });
         const data = await API.getJSON(`/api/reconciliation/msme?${query}`);
+        if (!box.isConnected || !isCurrent()) return;
         const rows = data.invoices || [];
         const late = rows.filter((row) => Number(row.days_late) > 0).length;
         const soon = rows.length - late;
@@ -365,16 +410,22 @@ const ReconciliationView = {
         this.wireFilters(box);
       }
     } catch {
-      box.innerHTML = this.error("The small supplier position could not load");
+      if (box.isConnected && isCurrent()) box.innerHTML = this.error("MSME dues could not load");
     }
   },
 
   // ---------------------------------------------------------------- supplier statements
 
-  async statements(body) {
+  async statements(body, id) {
     // The card stays for every role; the imported statements need invoice.view or payment.view.
     if (!Auth.can("invoice.view", "payment.view")) {
       body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Import a Supplier Statement</h2></div></div><div class="card-body">${this.withheld("Only AP imports a supplier statement.")}</div></section><section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Statements Imported</h2></div></div><div class="card-body">${this.withheld("Supplier statements are not shown to your role.")}</div></section>`;
+      return;
+    }
+    if (id) {
+      body.innerHTML = UI.backLink("#/reconciliation/supplier-statements", "Supplier statements") +
+        '<div id="statementAction"></div><div id="stmtResult" data-full-statement></div>';
+      await this.openStatement(id, null);
       return;
     }
     await this.loadVendors();
@@ -388,13 +439,13 @@ const ReconciliationView = {
     const box = document.getElementById("statementAction");
     if (!box) return;
     const mayImport = Auth.can("invoice.book");
-    box.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Import a Supplier Statement</h2></div></div>
+    box.innerHTML = `<details class="card"><summary class="btn">Import statement</summary>
       <div class="card-body">${UI.decisionBar({
-        note: mayImport ? "The period is the dates on the statement unless you give one." : "Your role can review statements but cannot import one.",
+        note: mayImport ? "" : "Read only",
         fields: mayImport ? `<label class="field">Supplier<select id="stmtSupplier" required>${this.supplierOptions("", "Choose a supplier")}</select></label><label class="field">From (optional)<input id="stmtFrom" type="date"></label><label class="field">To (optional)<input id="stmtTo" type="date"></label><label class="field">Statement file<input id="stmtFile" type="file" accept=".csv,.xlsx" required></label>` : "",
-        actions: mayImport ? `<button type="button" class="btn" id="stmtTemplate">Download template</button><button type="button" class="btn btn-primary" id="stmtGo">Import and match</button>` : "",
+        actions: mayImport ? `<button type="button" class="btn" id="stmtTemplate">Download template</button><button type="button" class="btn" id="stmtGo">Import and match</button>` : "",
         label: "Supplier statement import",
-      })}<div id="stmtNote" class="field-error" role="alert"></div></div></section>`;
+      })}<div id="stmtNote" class="field-error" role="alert"></div></div></details>`;
     document.getElementById("stmtTemplate")?.addEventListener("click", () => this.downloadStatementTemplate());
     document.getElementById("stmtGo")?.addEventListener("click", () => this.importStatement());
   },
@@ -443,7 +494,7 @@ const ReconciliationView = {
         return;
       }
       this.note("stmtNote", data.already_imported ? "This file was imported before; showing the stored result." : "Statement imported and matched.");
-      this.showStatement(data);
+      this.showStatement(data, button);
       this.loadStatements();
     } catch {
       this.note("stmtNote", "The statement was not imported. Reload the page to try again.");
@@ -464,19 +515,68 @@ const ReconciliationView = {
         { label: "Needs review", value: review, filter: "review", tone: review ? "warning" : "" },
         { label: "Fully matched", value: rows.length - review, filter: "matched" },
       ], "Filter supplier statements");
-      list.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th>Supplier</th><th>Period</th><th>Lines</th><th>Matched</th><th>Amount differs</th><th>Only theirs</th><th>Only ours</th><th>Imported</th><th></th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${kind(row)}"><td>${this.esc(row.supplier)}<div class="cell-muted doc-no">${this.esc(row.supplier_code)}</div></td><td>${UI.date(row.period_from)} to ${UI.date(row.period_to)}</td><td>${this.esc(row.lines)}</td><td>${this.esc(row.matched)}</td><td>${this.esc(row.amount_differs)}</td><td>${this.esc(row.only_theirs)}</td><td>${this.esc(row.only_ours)}</td><td>${UI.date(row.imported_at)}</td><td><button type="button" class="btn btn-sm" data-statement="${this.esc(row.id)}">Open</button></td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No statements in this view", text: "Choose All statements to see every import.", compact: true })}</div>` : UI.emptyState({ title: "No supplier statement imported yet", compact: true })}`;
-      list.querySelectorAll("[data-statement]").forEach((button) => button.addEventListener("click", async () => this.showStatement(await API.getJSON(`/api/reconciliation/vendor-statements/${button.dataset.statement}`))));
-      this.wireFilters(list);
+      if (!list.isConnected) return;
+      const numeric = [["lines", "Lines"], ["matched", "Matched"], ["amount_differs", "Amount differs"],
+        ["only_theirs", "Only theirs"], ["only_ours", "Only ours"]];
+      list.innerHTML = tiles + '<div data-statement-table></div>';
+      const host = list.querySelector("[data-statement-table]");
+      const draw = (key) => {
+        const shown = rows.filter((row) => key === "all" || kind(row) === key);
+        host.innerHTML = UI.dataTable({
+          label: "Supplier statements", minWidth: 890, open: true, empty: "No supplier statements",
+          columns: [{ key: "supplier", label: "Supplier" }, { key: "period", label: "Period" },
+            ...numeric.map(([key, label]) => ({ key, label, numeric: true })),
+            { key: "date", label: "Imported" }, { key: "status", label: "Status" }],
+          rows: shown.map((row) => ({
+            key: row.id, values: { period: row.period_from, date: row.imported_at },
+            cells: { supplier: UI.recordButton(row.supplier, row.supplier_code),
+              period: `${UI.date(row.period_from)} – ${UI.date(row.period_to)}`, date: UI.date(row.imported_at),
+              ...Object.fromEntries(numeric.map(([key]) => [key, this.esc(row[key])])),
+              status: kind(row) === "matched" ? UI.statusChip("Matched", "done") : UI.statusChip("Needs review", "waiting") },
+          })),
+        });
+        UI.bindTable(host, { onOpen: (id, opener) => this.openStatement(id, opener) });
+      };
+      draw("all");
+      UI.bindFilterChips(list, draw);
     } catch {
       list.innerHTML = this.error("Supplier statements could not load");
     }
   },
 
-  async showStatement(statement) {
+  async openStatement(id, opener) {
+    const host = document.getElementById("stmtResult");
+    if (!host) return;
+    const request = this.statementRequest = {};
+    const current = () => host.isConnected && this.statementRequest === request;
+    try {
+      const data = await API.getJSON(`/api/reconciliation/vendor-statements/${encodeURIComponent(id)}`);
+      if (current()) this.showStatement(data, opener);
+    } catch (error) {
+      if (current()) host.innerHTML = this.error("Statement could not load", error, "supplier statement");
+    }
+  },
+
+  showStatement(statement, opener) {
+    const host = document.getElementById("stmtResult");
+    if (!host) return;
     this.statement = statement;
-    const result = document.getElementById("stmtResult");
-    const action = document.getElementById("statementAction");
-    if (!result || !action) return;
+    const detail = '<div data-statement-detail></div><div data-statement-resolution></div>';
+    if (host.hasAttribute("data-full-statement")) {
+      host.innerHTML = UI.objectHeader({
+        title: statement.supplier || "Supplier statement",
+        facets: [["From", UI.date(statement.period_from)], ["To", UI.date(statement.period_to)]],
+      }) + detail;
+    } else if (!host.querySelector("dialog")) {
+      UI.openPreview(host, {
+        id: "statement-preview", title: statement.supplier || "Supplier statement",
+        href: `#/reconciliation/supplier-statements/${encodeURIComponent(statement.id)}`,
+        facets: [["From", UI.date(statement.period_from)], ["To", UI.date(statement.period_to)]],
+        body: detail,
+      }, { opener });
+    }
+    const result = host.querySelector("[data-statement-detail]");
+    const action = host.querySelector("[data-statement-resolution]");
     result.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><div><h2 class="card-title">${this.esc(statement.supplier)} · ${UI.date(statement.period_from)} to ${UI.date(statement.period_to)}</h2><p class="card-sub">${this.esc(statement.explained_words || "")}</p></div></div>
       ${(statement.unreadable || []).length ? UI.callout("warning", "Lines that could not be read", `<p>${statement.unreadable.map((row) => `line ${this.esc(row.row)}: ${this.esc(row.why)}`).join("; ")}</p>`) : ""}
       ${this.statementTiles(statement.results)}
@@ -492,7 +592,12 @@ const ReconciliationView = {
         actions: `<button type="button" class="btn" id="stmtImportAnother">Import another</button><button type="button" class="btn btn-primary" id="stmtExplainGo"${open.length ? "" : " disabled"}>Mark explained</button>`,
         label: "Explain supplier statement difference",
       })}<div id="stmtExplainNote" class="field-error" role="alert"></div></div></section>`;
-      document.getElementById("stmtImportAnother").addEventListener("click", () => this.statementImport());
+      document.getElementById("stmtImportAnother").addEventListener("click", () => {
+        if (host.hasAttribute("data-full-statement")) { location.hash = "#/reconciliation/supplier-statements"; return; }
+        host.querySelector("[data-close-panel]")?.click();
+        const form = document.querySelector("#statementAction details");
+        if (form) { form.open = true; form.querySelector("select")?.focus(); }
+      });
       document.getElementById("stmtExplainGo").addEventListener("click", () => this.explainStatement());
     }
     result.querySelectorAll('input[name="statementLine"]').forEach((input) => {
@@ -548,7 +653,7 @@ const ReconciliationView = {
       body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Open Bank Lines</h2></div></div><div class="card-body">${this.withheld("Bank lines are not shown to your role.")}</div></section>`;
       return;
     }
-    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Open Bank Lines</h2></div><div class="card-actions"><a class="btn btn-sm" href="#/payments">Payment runs</a></div></div><div id="bankBox">${UI.loadingState(4, "Loading open bank lines…")}</div></section><div id="bankAction"></div>`;
+    body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Open Bank Lines</h2></div><div class="card-actions"><a class="btn btn-sm" href="#/payments">Payment runs</a></div></div><div id="bankBox">${UI.loadingState(4, "Loading open bank lines…")}</div></section><div id="bankPreview"></div>`;
     await this.loadBank();
   },
 
@@ -568,11 +673,42 @@ const ReconciliationView = {
         { label: "Suggested payment", value: suggested, filter: "suggested" },
         { label: "No suggested payment", value: rows.length - suggested, filter: "unsuggested", tone: rows.length - suggested ? "warning" : "" },
       ], "Filter open bank lines");
-      const filterValue = (row) => [row.direction === "credit" ? "credit" : "debit", row.suggestions.length ? "suggested" : "unsuggested"].join("|");
-      box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<div class="table-wrap" style="margin-top:var(--space-3);" data-filter-table><table class="data-table"><thead><tr><th></th><th>Date</th><th>Direction</th><th>Narration</th><th>Amount</th><th>Why open</th><th>Suggested payment</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${filterValue(row)}"><td><input type="radio" name="bankLine" value="${this.esc(row.id)}" aria-label="Select bank line ${this.esc(row.id)}"></td><td>${UI.date(row.value_date)}</td><td>${row.direction === "credit" ? "Credit" : "Debit"}</td><td>${this.esc(row.narration || "")}<div class="cell-muted">${this.esc(row.utr || "")}</div></td><td>${UI.money(row.amount)}</td><td class="cell-muted">${this.esc(row.why || "")}</td><td>${row.suggestions.length ? row.suggestions.map(this.esc).join(", ") : `<span class="cell-muted">no payment of this amount is waiting</span>`}</td></tr>`).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No bank lines in this view", text: "Choose All open lines to see the whole queue.", compact: true })}</div>` : UI.emptyState({ title: "Every imported bank line is matched", text: "A new unmatched line appears here after a payment-run statement is imported.", icon: "ti-checks", compact: true })}`;
-      box.querySelectorAll('input[name="bankLine"]').forEach((input) => input.addEventListener("change", () => this.bankAction(rows.find((row) => String(row.id) === input.value))));
-      this.wireFilters(box);
-      this.bankAction(null);
+      const groups = (row) => [row.direction === "credit" ? "credit" : "debit",
+        row.suggestions.length ? "suggested" : "unsuggested"];
+      if (!box.isConnected) return;
+      box.innerHTML = tiles + '<div data-bank-table></div>';
+      const host = box.querySelector("[data-bank-table]");
+      const draw = (key) => {
+        const shown = rows.filter((row) => key === "all" || groups(row).includes(key));
+        host.innerHTML = UI.dataTable({
+          label: "Open bank lines", open: true, minWidth: 810, empty: "No unmatched bank lines",
+          columns: [{ key: "reference", label: "Bank line" }, { key: "date", label: "Date" },
+            { key: "direction", label: "Direction" }, { key: "amount", label: "Amount", numeric: true },
+            { key: "reason", label: "Reason" }, { key: "status", label: "Status" }],
+          rows: shown.map((row) => ({
+            key: row.id, values: { date: row.value_date, amount: row.amount },
+            cells: {
+              reference: UI.recordButton(row.narration || "Bank line", row.utr), date: UI.date(row.value_date),
+              direction: row.direction === "credit" ? "Credit" : "Debit", amount: UI.money(row.amount),
+              reason: UI.tableText(row.why || "—"),
+              status: UI.statusChip(row.suggestions.length ? "Match suggested" : "Unmatched", row.suggestions.length ? "info" : "waiting"),
+            },
+          })),
+        });
+        UI.bindTable(host, { onOpen: (id, opener) => {
+          const row = shown.find((entry) => String(entry.id) === id);
+          UI.openPreview(document.getElementById("bankPreview"), {
+            id: "bank-line-preview", title: "Bank line", number: row.utr || "",
+            status: UI.statusChip("Unmatched", "waiting"),
+            facets: [["Date", UI.date(row.value_date)], ["Amount", UI.money(row.amount)]],
+            body: UI.facts([["Narration", this.esc(row.narration || "")], ["Reason", this.esc(row.why || "")],
+              ["Suggested payments", this.esc(row.suggestions.join(" · "))]]) + '<div id="bankAction"></div>',
+          }, { opener });
+          this.bankAction(row);
+        } });
+      };
+      draw("all");
+      UI.bindFilterChips(box, draw);
     } catch (error) {
       box.innerHTML = this.error("Open bank lines could not load", error, "bank lines");
     }

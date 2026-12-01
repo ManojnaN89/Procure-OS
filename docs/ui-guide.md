@@ -28,9 +28,11 @@ compact tables. Use the tokens and components below. Geist is served from `ui/ve
 
 All text meets WCAG AA contrast; a status always shows its word, never colour alone.
 
-Light and dark: `index.html` sets `data-theme` before the first paint from the person's choice (or the system's);
-`Theme` in `ui-kit.js` wires the top bar's button and stores the choice. Every colour has a dark value in `tokens.css`,
-so a screen needs no rule of its own.
+Light is the default. The shell and supplier portal read the saved theme before the first paint. The top-bar toggle
+remembers the choice in the browser. Use `--color-bg` for the canvas, `--color-surface` for standard panels,
+`--color-surface-panel` for side panels, and `--color-surface-raised` for dialogs and menus.
+Use `--color-hover`, `--color-selected` and `--color-selected-hover` for rows. Use `--color-chart-1` through
+`--color-chart-5` for chart series and `--color-chart-grid` for grid lines.
 
 ## The menu
 
@@ -70,9 +72,9 @@ The reusable Enterprise suite API is documented at the top of [ui-kit.js](../ui/
 | A status in the new vocabulary | `UI.pill(text, "draft" \| "waiting" \| "done" \| "blocked" \| "info" \| "ai")` |
 | A key figure, a card | `UI.kpi({label, value, sub, href})`, `UI.card({title, sub, body, actions, foot})` |
 | A row of linked figures | `UI.kpiStrip(items, label)` with one item per work queue |
-| Instant filters | `UI.filterSelect({label, name, options, value})` or `UI.periodSelect(options, value)` inside a form, then `UI.bindFilters(form, {panel, onChange})` |
+| Instant filters | `UI.filterSelect({label, name, options, value})`, `UI.periodSelect(options, value)` or `UI.filterDateField({label, name, value, max})` inside a form, then `UI.bindFilters(form, {panel, onChange})` |
 | A worklist or report | `UI.dataTable(options)` followed by `UI.bindTable(root, callbacks)`. Pass raw values for sorting and use server permission flags for selectable rows and actions. |
-| A record preview and an object page | `UI.sidePanel(options)` with `UI.bindPanel(panel, options)`, and `UI.objectHeader(options)` |
+| A record preview and an object page | `UI.openPreview(host, options, {opener})` for a modal preview, `UI.sidePanel(options)` with `UI.bindPanel(panel, options)` for an embedded panel, and `UI.objectHeader(options)` |
 | Evidence and activity | `UI.whyDrawer(html)` with `UI.bindWhy(root)`, and `UI.timeline(items)` |
 | Form sections and validation | `UI.formSection(title, body)`, `UI.formActions(options)`, and `UI.fieldError(input, message)` |
 | Where a case is | `UI.stageStrip({stages: [{name, meta, state, href}], note})` |

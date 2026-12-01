@@ -92,7 +92,7 @@ body.focus-mode-active {
   font-size: 1.3em;
   font-weight: 700;
   color: var(--accent-tint);
-  border-bottom: 2px solid rgba(36, 83, 199, 0.3);
+  border-bottom: 2px solid var(--color-chart-grid);
   padding-bottom: 1px;
 }
 
@@ -258,7 +258,7 @@ body.focus-mode-active {
   z-index: 3;
   width: min(600px, 80vw);
   display: flex; align-items: center; gap: 10px;
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--color-surface-raised);
   backdrop-filter: blur(14px);
   border: 1px solid var(--border-strong);
   border-radius: 999px;
@@ -339,7 +339,7 @@ body.focus-mode-active {
   position: fixed;
   inset: 0;
   z-index: 250;
-  background: rgba(20, 28, 43, 0.45);
+  background: var(--scrim-dialog);
   backdrop-filter: blur(6px);
   display: flex;
   align-items: center;

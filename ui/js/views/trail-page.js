@@ -138,37 +138,92 @@ const TrailPageView = {
     return `<dl class="facts facts-stack">${rows}</dl>`;
   },
 
-  stepCard(row) {
-    const summary = this.summary(row);
-    const proposal = this.proposalLink(row.result) || this.proposalLink(row.args);
-    return `<article class="trail-entry" data-step="${this.esc(row.id)}">
-      <div class="trail-entry-top">
-        <span class="trail-agent">${this.esc(this.agentName(row.agent))}</span>
-        <span class="trail-time">${this.esc(this.when(row.created_at))}</span>
-      </div>
-      <div class="trail-skill">${this.esc(this.skillLabel(row.skill || row.name))}</div>
-      ${summary ? `<div class="trail-meta u-muted">${this.esc(summary)}</div>` : ""}
-      <details class="more u-mt-2">
-        <summary class="u-text-sm">Show the evidence</summary>
-        <div class="u-stack-sm u-mt-2">${this.evidence(row)}${proposal ? `<div class="u-text-sm">${proposal}</div>` : ""}</div>
-      </details>
-    </article>`;
+  async audit(container) {
+    if (!Auth.can("audit.view")) {
+      container.innerHTML = UI.noAccess({ what: "audit" });
+      return;
+    }
+    container.innerHTML = `<div class="page-header page-header-row"><h1>Audit</h1>
+      <a class="btn" href="/admin/audit">Advanced search</a></div>
+      <form class="form-grid" data-audit-filters>
+        <label>From<input type="date" name="since"></label>
+        ${UI.filterSelect({ label: "Person", name: "actor", options: [["", "All people"]], value: "" })}
+        <label>Document number<input type="search" name="document" autocomplete="off"></label>
+      </form><div data-audit-results>${UI.loadingState(4)}</div>`;
+    const form = container.querySelector("[data-audit-filters]");
+    const host = container.querySelector("[data-audit-results]");
+    let request;
+    const load = async ({ since, actor, document }, isCurrent = () => true) => {
+      const turn = request = {};
+      const current = () => host.isConnected && isCurrent() && turn === request;
+      const query = new URLSearchParams();
+      if (since) query.set("since", `${since}T00:00:00+05:30`);
+      if (actor) query.set("actor_id", actor);
+      if (document.trim()) query.set("entity_id", document.trim());
+      try {
+        const rows = await API.getJSON(`/api/admin/audit${query.size ? "?" + query : ""}`);
+        if (!current()) return;
+        for (const row of rows.filter((entry) => entry.actor_id != null)) {
+          const select = form.elements.actor;
+          if ([...select.options].some((option) => option.value === String(row.actor_id))) continue;
+          const label = UI.actor(row);
+          select.add(new Option(label === "User" ? `User · ${row.actor_id}` : label, row.actor_id));
+        }
+        host.innerHTML = UI.dataTable({
+          label: "Audit events", minWidth: 730, open: true, empty: "No audit events match",
+          columns: [{ key: "date", label: "Time" }, { key: "actor", label: "Person" },
+            { key: "action", label: "Action" }, { key: "document", label: "Document" }, { key: "reason", label: "Reason" }],
+          rows: rows.map((row) => ({
+            key: row.id, values: { date: row.at },
+            cells: {
+              date: UI.dateTime(row.at), actor: UI.tableText(UI.actor(row)),
+              action: UI.recordButton(this.auditAction(row.action)),
+              document: UI.tableText(row.entity_id || "—", "doc-no"), reason: UI.tableText(row.reason || "—"),
+            },
+          })),
+        });
+        UI.bindTable(host, { onOpen: (key, opener) => {
+          const row = rows.find((entry) => String(entry.id) === key);
+          UI.openPreview(host, {
+            id: "audit-preview", title: this.auditAction(row.action), number: row.entity_id || "",
+            href: this.recordLink(row.entity_id) || "/admin/audit",
+            facets: [["Person", this.esc(UI.actor(row))], ["Time", UI.dateTime(row.at)]],
+            body: UI.facts([["Record type", this.esc(this.auditAction(row.entity))],
+              ["Reason", this.esc(row.reason || "")], ["Rule version", this.esc(row.rule_version || "")]]),
+          }, { opener });
+        } });
+      } catch (error) {
+        if (!current()) return;
+        host.innerHTML = error.status === 403 ? UI.noAccess({ what: "audit", error }) : UI.errorState({ title: "Audit could not load" });
+      }
+    };
+    UI.bindFilters(form, { panel: host, onChange: (values, { isCurrent }) => load(values, isCurrent) });
+    await load(Object.fromEntries(new FormData(form)));
   },
 
-  runCard(run) {
-    return `<article class="card" data-run-card="${this.esc(run.id)}">
-      <div class="card-head">
-        <div>
-          <h3 class="card-title">${this.esc(this.agentName(run.agent))}</h3>
-          <p class="card-sub">${this.esc([run.capability ? this.agentName(run.capability) : "", run.started_by ? `started by ${this.words(run.started_by)}` : "", this.when(run.started_at)].filter(Boolean).join(" · "))}</p>
-        </div>
-        <div class="card-actions">
-          ${UI.pill(this.agentName(run.status || "unknown"), run.status === "failed" ? "blocked" : run.status === "waiting" ? "waiting" : run.status === "finished" || run.status === "done" ? "done" : "draft")}
-          <button type="button" class="btn btn-sm" data-run="${this.esc(run.id)}">${run._open ? "Hide the steps" : "Show the steps"}</button>
-        </div>
-      </div>
-      <div class="card-body" data-run-body="${this.esc(run.id)}"><p class="cell-muted u-m-0 u-text-sm">${this.esc(this.plain(run.input) || "No input recorded.")}</p></div>
-    </article>`;
+  auditAction(code) {
+    return String(code || "").split(".").map((part) =>
+      part.replace(/_/g, " ").replace(/^./, (initial) => initial.toUpperCase())).join(" · ") || "—";
+  },
+
+  activityStatus(value) {
+    const tone = ({ failed: "blocked", rejected: "blocked", waiting: "waiting", proposed: "waiting",
+      accepted: "done", finished: "done", done: "done" })[value] || "draft";
+    return UI.statusChip(this.agentName(value || "Unknown"), tone);
+  },
+
+  activityList(label, rows) {
+    const columns = [
+      { key: "title", label: "Activity" }, { key: "ref", label: "Reference" },
+      { key: "date", label: "Time" }, { key: "status", label: "Status" },
+    ];
+    return UI.dataTable({ label, columns, open: true, minWidth: 525, empty: `No ${label.toLowerCase()} yet`,
+      rows: rows.map((row) => ({
+        key: row.id, values: { date: row.at },
+        cells: { title: UI.recordButton(row.title), date: this.when(row.at) || "—",
+          ref: UI.tableText(row.ref || "—", "doc-no"), status: row.status ? this.activityStatus(row.status) : "—" },
+      })),
+    });
   },
 
   async render(container) {
@@ -196,8 +251,22 @@ const TrailPageView = {
       { key: "runs", label: "Runs", count: runs.count, html: runs.html },
       { key: "recommendations", label: "Recommendations", count: recs.count, html: recs.html },
     ], "steps");
-    this.wireRuns();
-    this.wireRecommendations();
+    [steps, runs, recs].forEach(({ id, rows, preview }) => {
+      if (!rows) return;
+      const list = body.querySelector(`#${id}`);
+      const table = list?.querySelector(".suite-table-scroll");
+      if (!table) return;
+      UI.bindTable(table, { onOpen: (key, opener) => {
+        const row = rows.find((entry) => String(entry.id) === key);
+        const options = preview(row);
+        const panel = UI.openPreview(body, {
+          id: "activity-preview", title: row.title, number: row.ref || "",
+          status: row.status ? this.activityStatus(row.status) : "",
+          facets: [["Time", this.when(row.at)]], ...options,
+        }, { opener });
+        options.load?.(panel.querySelector("[data-activity-detail]"));
+      } });
+    });
   },
 
   async stepsHtml(canSeeAll) {
@@ -211,15 +280,14 @@ const TrailPageView = {
       .filter((row) => canSeeAll || String(row.session_id || "") === String(Conversation.sessionId || ""))
       .map((row) => ({ ...row, _at: Date.parse(row.created_at) || 0 }))
       .sort((a, b) => (a._at - b._at) || (Number(a.id) - Number(b.id))); // oldest first
-    const html = shown.length
-      ? shown.map((row) => this.stepCard(row)).join("")
-      : UI.emptyState({
-        title: "No agent steps yet",
-        text: canSeeAll ? "When an agent runs a case, its steps and the evidence behind them appear here." : "When the assistant runs a case for you, its steps and the evidence behind them appear here.",
-        next: canSeeAll ? "" : "Ask it something with Ask Assistant.",
-        icon: "ti-history",
-      });
-    return { count: shown.length, html: `<div id="fullTrailList" class="trail-list u-stack-sm">${html}</div>` };
+    const id = "fullTrailList";
+    const items = shown.map((row) => ({
+      ...row, title: this.skillLabel(row.skill || row.name), ref: this.agentName(row.agent),
+      at: row.created_at, status: row.status,
+    }));
+    return { id, rows: items, count: items.length, html: `<div id="${id}">${this.activityList("Agent steps", items)}</div>`,
+      preview: (row) => ({ body: UI.facts([["Summary", this.esc(this.summary(row))]]) +
+        this.evidence(row) + (this.proposalLink(row.result) || this.proposalLink(row.args)) }) };
   },
 
   async runsHtml() {
@@ -229,37 +297,15 @@ const TrailPageView = {
     } catch {
       return { html: `<div id="fullTrailRuns">${UI.errorState({ title: "Runs could not be loaded", text: "Reload the trail; if it still fails, tell your administrator." })}</div>` };
     }
-    const ordered = (Array.isArray(runs) ? runs : []).slice().sort((a, b) => Number(a.id) - Number(b.id));
-    const html = ordered.length
-      ? `<div class="u-stack">${ordered.map((run) => this.runCard(run)).join("")}</div>`
-      : UI.emptyState({ title: "No runs yet", text: "An agent run appears here after an agent starts on a case.", icon: "ti-route" });
-    return { count: ordered.length, html: `<div id="fullTrailRuns">${html}</div>` };
+    const id = "fullTrailRuns";
+    const rows = (Array.isArray(runs) ? runs : []).slice().sort((a, b) => Number(a.id) - Number(b.id))
+      .map((run) => ({ ...run, title: this.agentName(run.agent), ref: `Run ${run.id}`, at: run.started_at }));
+    return { id, rows, count: rows.length, html: `<div id="${id}">${this.activityList("Runs", rows)}</div>`,
+      preview: (run) => ({ href: "/admin/runs", body: '<div data-activity-detail></div>',
+        load: (detail) => this.loadRun(run.id, detail) }) };
   },
 
-  wireRuns() {
-    const box = document.getElementById("fullTrailRuns");
-    if (!box) return;
-    box.addEventListener("click", (event) => {
-      const btn = event.target.closest("[data-run]");
-      if (!btn) return;
-      const id = btn.dataset.run;
-      const card = btn.closest("[data-run-card]");
-      const body = card && card.querySelector(`[data-run-body="${id}"]`);
-      if (!body) return;
-      const open = body.dataset.loaded === "1";
-      if (open) {
-        body.hidden = !body.hidden;
-        btn.textContent = body.hidden ? "Show the steps" : "Hide the steps";
-        return;
-      }
-      this.loadRun(id, body, btn);
-    });
-  },
-
-  async loadRun(id, body, button) {
-    body.dataset.loaded = "1";
-    body.hidden = false;
-    button.textContent = "Hide the steps";
+  async loadRun(id, body) {
     body.innerHTML = UI.loadingState(3);
     let d;
     try {
@@ -303,44 +349,18 @@ const TrailPageView = {
     } catch {
       return { html: `<div id="fullTrailRecommendations">${UI.errorState({ title: "Recommendations could not be loaded", text: "Reload the trail; if it still fails, tell your administrator." })}</div>` };
     }
-    const ordered = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => Number(a.id) - Number(b.id));
-    const html = ordered.length
-      ? `<div class="u-stack">${ordered.map((r) => `<article class="card">
-          <div class="card-head"><div><h3 class="card-title">${this.esc(this.recKind(r.kind))}</h3>
-            <p class="card-sub">${this.esc([r.capability ? this.agentName(r.capability) : "", r.business_key, this.when(r.created_at)].filter(Boolean).join(" · "))}</p></div>
-            ${UI.pill(this.agentName(r.status || "unknown"), r.status === "proposed" ? "waiting" : r.status === "accepted" ? "done" : "muted")}</div>
-          <div class="card-body"><p class="u-m-0 u-text-sm">${this.esc(r.summary || "")}</p>
-            <p class="u-m-0 u-mt-2 u-text-sm">${r.business_key ? `${this.recordLink(r.business_key) ? `<a href="${this.esc(this.recordLink(r.business_key))}">Open ${this.esc(r.business_key)}</a>` : this.esc(r.business_key)} ` : ""}${this.proposalLink(r)}</p>
-            <button type="button" class="btn btn-sm u-mt-2" data-rec="${this.esc(r.id)}">Show the evidence</button>
-            <div class="u-mt-2" data-rec-body="${this.esc(r.id)}"></div></div>
-        </article>`).join("")}</div>`
-      : UI.emptyState({ title: "No recommendations yet", text: "When an agent records a recommendation, it appears here with the evidence and proposal it is tied to.", icon: "ti-sparkles" });
-    return { count: ordered.length, html: `<div id="fullTrailRecommendations">${html}</div>` };
+    const id = "fullTrailRecommendations";
+    const items = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => Number(a.id) - Number(b.id))
+      .map((row) => ({ ...row, title: this.recKind(row.kind), ref: row.business_key, at: row.created_at }));
+    return { id, rows: items, count: items.length, html: `<div id="${id}">${this.activityList("Recommendations", items)}</div>`,
+      preview: (row) => ({
+        href: this.recordLink(row.business_key), body: UI.facts([["Summary", this.esc(row.summary || "")]]) +
+          this.proposalLink(row) + '<div data-activity-detail></div>',
+        load: (detail) => this.loadRecommendation(row.id, detail),
+      }) };
   },
 
-  wireRecommendations() {
-    const box = document.getElementById("fullTrailRecommendations");
-    if (!box) return;
-    box.addEventListener("click", (event) => {
-      const btn = event.target.closest("[data-rec]");
-      if (!btn) return;
-      const id = btn.dataset.rec;
-      const card = btn.closest("article");
-      const body = card && card.querySelector(`[data-rec-body="${id}"]`);
-      if (!body) return;
-      if (body.dataset.loaded === "1") {
-        body.hidden = !body.hidden;
-        btn.textContent = body.hidden ? "Show the evidence" : "Hide the evidence";
-        return;
-      }
-      this.loadRecommendation(id, body, btn);
-    });
-  },
-
-  async loadRecommendation(id, body, button) {
-    body.dataset.loaded = "1";
-    body.hidden = false;
-    button.textContent = "Hide the evidence";
+  async loadRecommendation(id, body) {
     body.innerHTML = UI.loadingState(2);
     let d;
     try {

@@ -1,39 +1,69 @@
 /** Stock, deliveries and commitments for observers. */
 const ReadOnlyView = {
-  create(name, title, columns, empty, note) {
+  create(name, title, columns, empty) {
     return {
       async render(container) {
         const turn = Router.turn;
+        container.innerHTML = `<div class="page-header"><h1>${title}</h1></div>${UI.skeletonRows(6, "Loading records")}`;
         const data = await API.getJSON(`/api/read-only/${name}`);
         if (Router.turn !== turn) return;
-        const rows = data.map((row) => columns.map(([, field, format]) =>
-          format ? format(row) : escapeHtml(row[field] ?? "—")));
-        container.innerHTML = `<div class="page-header"><h1>${title}${note ? UI.info(note) : ""}</h1></div>`
-          + TrackView.table(columns.map(([label]) => label), rows, empty);
+        const open = name !== "stock";
+        const rows = data.map((row, key) => ({
+          key, values: row,
+          cells: Object.fromEntries(columns.map(({ key: field, format }) => [field,
+            field === "item" && open ? UI.recordButton(row.item || row.supplier, row.no)
+              : field === "supplier" && name === "commitments" ? UI.recordButton(row.supplier, row.no)
+              : format ? format(row[field]) : UI.tableText(row[field] ?? "—")])),
+        }));
+        const filters = '<label class="field"><span class="sr-only">Search records</span><input type="search" placeholder="Search records" data-observer-search></label>';
+        container.innerHTML = `<div class="page-header page-header-row"><div><h1>${title}</h1>
+          <span class="cell-muted">${plural(rows.length, "record")}</span></div><div class="page-actions">${filters}</div></div>` +
+          UI.card({ body: `<div data-observer-table>${UI.dataTable({
+            label: title, columns, rows, minWidth: open ? 750 : 675, open, empty,
+          })}</div>` });
+        const table = UI.bindTable(container.querySelector("[data-observer-table]"), { onOpen: (key, opener) => {
+          const row = data[Number(key)];
+          UI.openPreview(container, {
+            id: "observerRecord", title: row.item || row.supplier || "Purchase order", number: row.no,
+            href: TrackView.href(row.no, true), status: TrackView.status(row.status),
+            facets: columns.filter(({ key: field }) => !["item", "status"].includes(field)).map(({ label, key: field, format }) =>
+              [label, format ? format(row[field]) : escapeHtml(row[field])]),
+          }, { opener });
+        } });
+        const search = container.querySelector("[data-observer-search]");
+        search.value = Router.context?.params?.search || "";
+        table.search(search.value);
+        UI.bindSearch(search, (value) => {
+          Router.rememberFilters({ search: value || null });
+          table.search(value);
+        });
       },
     };
   },
 
   stock() {
-    return this.create("stock", "Plant Stock", [
-      ["Item", "item"], ["Plant", "plant"], ["Unit", "unit"], ["On Hand", "on_hand"],
-      ["Reserved", "reserved"], ["Available", "available"], ["On Order", "on_order"],
+    return this.create("stock", "Plant stock", [
+      { key: "item", label: "Item" }, { key: "plant", label: "Plant" }, { key: "unit", label: "Unit", width: 64 },
+      { key: "on_hand", label: "On hand", width: 86, numeric: true }, { key: "reserved", label: "Reserved", width: 86, numeric: true },
+      { key: "available", label: "Available", width: 89, numeric: true }, { key: "on_order", label: "On order", width: 86, numeric: true },
     ], "No stock to show");
   },
 
   inbound() {
-    return this.create("inbound", "Inbound Deliveries", [
-      ["Order", "no"], ["Supplier", "supplier"], ["Plant", "plant"], ["Item", "item"], ["Unit", "unit"],
-      ["Remaining", "remaining"], ["Due Date", null, (row) => UI.date(row.due)],
-      ["Status", null, (row) => TrackView.status(row.status)], ["", null, (row) => TrackView.link(row.no, "View", true)],
+    return this.create("inbound", "Inbound deliveries", [
+      { key: "item", label: "Item / order" }, { key: "supplier", label: "Supplier", width: 135 }, { key: "plant", label: "Plant", width: 106 },
+      { key: "unit", label: "Unit", width: 58 }, { key: "remaining", label: "Remaining", width: 92, numeric: true },
+      { key: "due", label: "Due", width: 110, format: (value) => UI.tableText(UI.date(value)) },
+      { key: "status", label: "Status", width: 110, format: (value) => TrackView.status(value) },
     ], "No inbound deliveries");
   },
 
   commitments() {
-    return this.create("commitments", "Open PO Commitments", [
-      ["Order", "no"], ["Supplier", "supplier"], ["Plant", "plant"], ["Due Date", null, (row) => UI.date(row.due)],
-      ["Status", null, (row) => TrackView.status(row.status)], ["Amount", null, (row) => UI.money(row.amount)],
-      ["", null, (row) => TrackView.link(row.no, "View", true)],
-    ], "No open purchase orders", "The value before tax of quantities still to be received.");
+    return this.create("commitments", "Open PO commitments", [
+      { key: "supplier", label: "Supplier / order" }, { key: "plant", label: "Plant", width: 130 },
+      { key: "due", label: "Due", width: 110, format: (value) => UI.tableText(UI.date(value)) },
+      { key: "status", label: "Status", width: 115, format: (value) => TrackView.status(value) },
+      { key: "amount", label: "Amount", width: 145, numeric: true, format: (value) => UI.tableText(UI.money(value, true), "num") },
+    ], "No open purchase orders");
   },
 };

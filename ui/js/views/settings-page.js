@@ -60,6 +60,39 @@ const SettingsView = {
     ]);
   },
 
+  async roles(container) {
+    if (!this.may("admin.users")) {
+      container.innerHTML = UI.noAccess({ what: "roles and permissions" });
+      return;
+    }
+    container.innerHTML = `<div class="page-header page-header-row"><h1>Roles &amp; Permissions</h1>
+      <a class="btn" href="/admin/setup">Manage roles</a></div>
+      <label class="field">Search permissions<input type="search" data-role-search></label>
+      <div data-role-matrix>${UI.loadingState(4)}</div>`;
+    const host = container.querySelector("[data-role-matrix]");
+    const data = await API.getJSON("/api/setup/roles");
+    if (!host.isConnected) return;
+    const roleName = (code) => WorkViews.labels[code] || code.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+    const permissions = new Map(data.permissions.map((row) => [row.action, row.label]));
+    data.roles.forEach((role) => role.permissions.forEach((action) => {
+      if (!permissions.has(action)) permissions.set(action, action.replace(/[_.]/g, " "));
+    }));
+    host.innerHTML = UI.dataTable({
+      label: "Role permissions", minWidth: 274 + 104 * data.roles.length,
+      columns: [{ key: "permission", label: "Permission", width: 274 },
+        ...data.roles.map((role) => ({ key: role.role, label: roleName(role.role), width: 104, sort: false }))],
+      rows: [...permissions].map(([action, label]) => ({
+        key: action, cells: {
+          permission: UI.tableText(label),
+          ...Object.fromEntries(data.roles.map((role) => [role.role, role.permissions.includes(action)
+            ? '<i class="ti ti-check" aria-hidden="true"></i><span class="sr-only">Granted</span>' : '<span class="cell-muted" aria-label="Not granted">—</span>'])),
+        },
+      })),
+    });
+    const table = UI.bindTable(host);
+    UI.bindSearch(container.querySelector("[data-role-search]"), table.search);
+  },
+
   wireTabs() {
     const tabs = document.getElementById("settingsTabs");
     if (!tabs) return;
@@ -203,6 +236,31 @@ const SettingsView = {
     const policies = await Promise.allSettled([API.getJSON("/api/setup/policies")]);
     if (!document.body.contains(box)) return;
     box.innerHTML = this.policiesCard(policies[0]);
+    const search = box.querySelector("[data-policy-search]");
+    if (!search) return;
+    const tables = [...box.querySelectorAll("[data-policy-group]")].map((group) => ({
+      group, table: UI.bindTable(group.querySelector(".suite-table-scroll")),
+    }));
+    UI.bindSearch(search, (query) => tables.forEach(({ group, table }) => {
+      table.search(query);
+      group.hidden = Boolean(query && !group.querySelector("tbody tr:not([hidden])"));
+    }));
+    box.querySelectorAll("[data-policy-edit]").forEach((form) => form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      button.disabled = true;
+      const note = form.querySelector('[role="alert"]');
+      note.textContent = "";
+      try {
+        const { ok, data } = await API.putJSON(`/api/setup/policies/${encodeURIComponent(form.dataset.policyEdit)}`,
+          Object.fromEntries(new FormData(form)));
+        if (!ok) { note.textContent = typeof data.detail === "string" ? data.detail : "Check the value and reason."; return; }
+        UI.toast(data.message || "Policy saved", "success");
+        if (box.isConnected) await this.loadCompanyControls();
+      } catch {
+        note.textContent = "Policy could not be saved.";
+      } finally { button.disabled = false; }
+    }));
   },
 
   async loadAutomationControls() {
@@ -222,16 +280,79 @@ const SettingsView = {
     }
     box.innerHTML = UI.loadingState(6, "Loading automation and AI summaries…");
     const canSeeExceptions = this.mayAny(["po.create", "grn.create", "grn.unordered_approve", "invoice.match", "invoice.approve", "payment.approve", "request.approve", "audit.view"]);
-    const [automation, capabilities, cost, handover] = await Promise.allSettled([
+    const [automation, capabilities, cost, handover, autopilot] = await Promise.allSettled([
       settingsAdmin ? API.getJSON("/api/setup/automation") : Promise.resolve(null),
       reader ? API.getJSON("/api/setup/capabilities") : Promise.resolve(null),
       reader ? API.getJSON("/api/setup/ai-cost") : Promise.resolve(null),
       canSeeExceptions ? API.getJSON("/api/exceptions?kind=ai_handover") : Promise.resolve(null),
+      settingsAdmin ? API.getJSON("/api/setup/autopilot") : Promise.resolve(null),
     ]);
     if (!document.body.contains(box)) return;
-    box.innerHTML = `<div style="display:grid;gap:var(--space-4);">${[
-      this.automationCard(automation), this.capabilitiesCard(capabilities), this.costCard(cost), this.handoverCard(handover),
-    ].join("")}</div>`;
+    box.innerHTML = UI.tabs("automationViews", [
+      { key: "decisions", label: "Decisions", html: this.automationCard(automation) + (settingsAdmin ? this.autopilotCard(autopilot) : "") },
+      { key: "capabilities", label: "Capabilities", html: this.capabilitiesCard(capabilities) + this.handoverCard(handover) },
+      { key: "costs", label: "Costs", html: this.costCard(cost) },
+    ], "decisions");
+    const table = box.querySelector("[data-automation-table]");
+    if (table) UI.bindTable(table);
+    const form = box.querySelector("[data-autopilot-policy]");
+    form?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      const note = form.querySelector('[role="alert"]');
+      const values = Object.fromEntries(new FormData(form));
+      values.expected_revision = Number(form.dataset.autopilotPolicy);
+      ["daily_cap_count", "undo_minutes", "duplicate_window_days"].forEach((key) => { values[key] = Number(values[key]); });
+      ["enabled", "trial_mode"].forEach((key) => { values[key] = values[key] === "true"; });
+      button.disabled = true;
+      note.textContent = "";
+      try {
+        const result = await API.putJSON("/api/setup/autopilot", values);
+        if (!result.ok) { note.textContent = typeof result.data.detail === "string" ? result.data.detail : "Check policy values."; return; }
+        UI.toast("Autopilot policy saved", "success");
+        await this.loadAutomationControls();
+      } catch { note.textContent = "The Autopilot policy could not be saved."; }
+      finally { button.disabled = false; }
+    });
+  },
+
+  autopilotCard(result) {
+    if (result.status !== "fulfilled") return this.failedCard("Autopilot policy", result);
+    const { policy, revision, versions } = result.value || {};
+    if (!policy) return "";
+    const toggles = [["enabled", "Autopilot"], ["trial_mode", "Trial mode"]];
+    const limits = [
+      ["autopilot_limit", "Order limit (₹)", "0.01"], ["daily_cap_count", "Daily action limit", "1"],
+      ["daily_cap_value", "Daily limit (₹)", "0.01"], ["undo_minutes", "Undo window (minutes)", "1"],
+      ["price_check_pct", "Price tolerance (%)", "any"], ["duplicate_window_days", "Duplicate window (days)", "1"],
+    ];
+    const stages = [["mrp_mode", "MRP"], ["request_mode", "Requisitions"], ["po_mode", "Purchase orders"],
+      ["receipt_mode", "Receipts"], ["invoice_mode", "Invoices"]];
+    const latest = versions?.[0]?.revision ?? revision;
+    return UI.card({
+      title: "Autopilot policy",
+      body: UI.facts([
+        ["Status", UI.statusChip(policy.enabled ? "On" : "Off", policy.enabled ? "done" : "muted")],
+        ["Order limit", UI.money(policy.autopilot_limit)], ["Effective from", UI.date(policy.effective_from)],
+        ["Revision", this.esc(revision)],
+      ]) + `<details><summary class="btn">Edit policy</summary>
+        <form data-autopilot-policy="${this.esc(latest)}" class="u-stack">
+          ${UI.formSection("Autopilot", `<div class="form-grid">
+            ${toggles.map(([key, label]) => UI.filterSelect({ label, name: key, value: policy[key],
+              options: [["true", "On"], ["false", "Off"]] })).join("")}
+            ${limits.map(([key, label, step]) => `<label>${this.esc(label)}<input name="${key}" type="number"
+              min="0" step="${step}" value="${this.esc(policy[key])}" required></label>`).join("")}
+          </div>`)}
+          ${UI.formSection("Processing", `<div class="form-grid">${stages.map(([key, label]) => UI.filterSelect({
+            label, name: key, value: policy[key], options: [["local", "ProcureOS"], ["erp", "ERP"], ["off", "Off"]],
+          })).join("")}</div>`)}
+          ${UI.formSection("Effective date", `<div class="form-grid"><label>Effective from<input name="effective_from"
+            type="date" value="${businessToday()}" min="${businessToday()}" required></label>
+            <label>Reason<input name="reason" required></label></div>`)}
+          ${UI.formActions({ primary: '<button class="btn btn-primary" type="submit">Publish policy</button>' })}
+          <div class="field-error" role="alert"></div>
+        </form></details>`,
+    });
   },
 
   failedCard(title, result) {
@@ -256,21 +377,61 @@ const SettingsView = {
     if (!result) return UI.card({ title: "Company Policies", body: UI.callout("info", "Administrator only", "Policy and tolerance values are managed in the Admin app.") });
     if (result.status !== "fulfilled") return this.failedCard("Company policies", result);
     const data = result.value;
-    const rows = data.settings.map((policy) => `<tr>
-      <td>${this.esc(this.plain(policy.label))}${policy.help ? `<div class="help">${this.esc(this.plain(policy.help))}</div>` : ""}</td>
-      <td>${this.policyValue(policy)}<div class="help">${policy.set ? "Explicitly set" : "Default"}</div></td>
-      <td>${policy.last_change ? `${this.esc(UI.date(policy.last_change.at))}<div class="help">${this.esc(policy.last_change.reason)}</div>` : "Never changed"}</td>
-    </tr>`).join("");
+    const groups = Map.groupBy(data.settings, (policy) => this.policyGroup(policy.key));
+    const settings = [...groups].map(([title, policies]) => `<section data-policy-group>${UI.card({
+      title, body: UI.dataTable({
+        label: title, minWidth: 625,
+        columns: [{ key: "policy", label: "Policy" }, { key: "value", label: "Value" },
+          { key: "date", label: "Last change" }, { key: "actions", label: "", sort: false }],
+        rows: policies.map((policy) => ({
+          key: policy.key, values: { date: policy.last_change?.at },
+          cells: {
+            policy: UI.tableText(this.plain(policy.label)) + (policy.help
+              ? ` <span class="cell-muted">${UI.tooltip(this.plain(policy.help))}</span>` : ""),
+            value: this.policyValue(policy) + (policy.set ? "" : ' <span class="cell-muted">Default</span>'),
+            date: policy.last_change ? `<span title="${this.esc(policy.last_change.reason)}">${UI.date(policy.last_change.at)}</span>` : "—",
+            actions: this.policyEdit(policy),
+          },
+        })),
+      }),
+    })}</section>`).join("");
     const tolerance = data.tolerances.map((row) => `<tr><td>${this.esc(row.label)}</td><td>${row.values.length ? row.values.map((value) => `${this.esc(value.category)}: ${this.esc(value.value)}`).join("<br>") : "Not set"}</td></tr>`).join("");
     return UI.card({
       title: "Company Policies",
       sub: `Active version · ${this.esc(data.in_force)}`,
       actions: '<a class="btn btn-sm" href="/admin/setup" target="_blank" rel="noopener">Manage in Admin<i class="ti ti-external-link" aria-hidden="true"></i></a>',
-      body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Policy</th><th>Value</th><th>Last change</th></tr></thead><tbody>${rows}</tbody></table></div>
+      body: `<div class="u-stack">
+        <label class="field">Search settings<input type="search" data-policy-search></label>
+        ${settings}
         <div class="section-title">Tolerances in force</div>${tolerance
           ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Tolerance</th><th>Category: value</th></tr></thead><tbody>${tolerance}</tbody></table></div>`
-          : UI.emptyState({ title: "No tolerances are set", text: "The Admin app manages the tolerance version and its category values.", compact: true, icon: "ti-scale" })}`,
+          : UI.emptyState({ title: "No tolerances are set", text: "The Admin app manages the tolerance version and its category values.", compact: true, icon: "ti-scale" })}</div>`,
     });
+  },
+
+  policyGroup(key) {
+    if (/^(gst|tds|invoice|credit|match|po_receipt)/.test(key)) return "Invoices and tax";
+    if (/^(stock|store|receiv|mrp|replenish|auto_store)/.test(key)) return "Planning and receiving";
+    if (/^(rfq|supplier|po_|buying|contract|quote)/.test(key)) return "Purchasing and suppliers";
+    if (/^(payment|advance|budget|grni|close|msme)/.test(key)) return "Finance";
+    if (/mail|otp|notification/.test(key)) return "Notifications and access";
+    return "General";
+  },
+
+  policyEdit(policy) {
+    const value = String(policy.value ?? "");
+    const label = this.plain(policy.label);
+    const options = policy.kind === "bool" ? [["true", "Enabled"], ["false", "Disabled"]]
+      : (policy.choices || []).map((choice) => [choice, this.words(choice)]);
+    const field = options.length ? UI.filterSelect({ label, name: "value", value, options })
+      : policy.kind === "text" ? `<label>${this.esc(label)}<textarea name="value">${this.esc(value)}</textarea></label>`
+      : `<label>${this.esc(label)}<input name="value" value="${this.esc(value)}"
+          ${policy.kind === "int" || policy.kind === "decimal" ? 'inputmode="decimal"' : ""}></label>`;
+    return `<details><summary class="btn btn-sm" aria-label="Edit ${this.esc(label)}">Edit</summary>
+      <form data-policy-edit="${this.esc(policy.key)}" class="u-stack-sm">
+        ${field}<label>Reason<input name="reason" required></label>
+        <button class="btn btn-sm" type="submit">Save change</button><div role="alert" class="field-error"></div>
+      </form></details>`;
   },
 
   policyValue(policy) {
@@ -290,18 +451,27 @@ const SettingsView = {
     if (!result) return UI.card({ title: "Automation", body: UI.callout("info", "Administrator only", "Automation controls are managed in the Admin app.") });
     if (result.status !== "fulfilled") return this.failedCard("Automation", result);
     const data = result.value;
-    const rows = data.decisions.map((decision) => `<tr>
-      <td>${this.esc(decision.label)}<div class="help">${this.esc(decision.locked ? decision.note : decision.help || decision.decision_type)}</div></td>
-      <td>${decision.locked ? UI.pill("Person only", "info") : this.esc(this.levelWord(decision.level))}</td>
-      <td>${decision.value_cap ? UI.money(decision.value_cap) : "—"}${decision.locked || decision.decision_type === "po.send" ? "" : `<div class="help">Confidence ≥ ${this.esc(decision.min_confidence)} · wrong rate ≤ ${this.esc(decision.max_wrong_rate)}</div>`}</td>
-      <td>${plural(Number(decision.record.automatic) || 0, "automatic action")}${decision.record.wrong ? `, ${plural(Number(decision.record.wrong), "wrong action")}` : ""}</td>
-    </tr>`).join("");
     return UI.card({
-      title: "Automation",
-      actions: '<a class="btn btn-sm" href="/admin/automation" target="_blank" rel="noopener">Manage in Admin<i class="ti ti-external-link" aria-hidden="true"></i></a>',
-      body: `${data.kill_switch ? UI.callout("danger", "The kill switch is on", "No automatic action runs. People can still do everything by hand.") : UI.callout("success", "The kill switch is off", "Automatic actions still obey each decision's own limits.")}
-        ${data.last_kill_switch ? `<p class="help">Last changed ${this.esc(UI.date(data.last_kill_switch.at))}: ${this.esc(data.last_kill_switch.reason)}</p>` : ""}
-        ${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Decision</th><th>Level</th><th>Limits</th><th>Last 30 days</th></tr></thead><tbody>${rows}</tbody></table></div>` : UI.emptyState({ title: "No automation decisions are configured", text: "The Admin app lists each decision the platform can recommend or take within limits.", compact: true, icon: "ti-settings" })}`,
+      title: "Decisions",
+      actions: '<a class="btn btn-sm" href="/admin/automation" target="_blank" rel="noopener">Manage automation</a>',
+      body: UI.facts([
+        ["Emergency stop", UI.statusChip(data.kill_switch ? "On" : "Off", data.kill_switch ? "blocked" : "done")],
+        ["Last change", data.last_kill_switch ? `${UI.date(data.last_kill_switch.at)} · ${this.esc(data.last_kill_switch.reason)}` : ""],
+      ]) + `<div data-automation-table>${UI.dataTable({
+        label: "Automation decisions", minWidth: 585, empty: "No automation decisions",
+        columns: [{ key: "decision", label: "Decision" }, { key: "level", label: "Level" },
+          { key: "cap", label: "Limit", numeric: true }, { key: "count", label: "Actions in 30 days", numeric: true }],
+        rows: data.decisions.map((decision) => ({
+          key: decision.decision_type, values: { cap: decision.value_cap, count: decision.record.automatic },
+          cells: {
+            decision: UI.tableText(decision.label) + (decision.note || decision.help ? ` ${UI.tooltip(decision.note || decision.help)}` : ""),
+            level: decision.locked ? UI.statusChip("Person only", "info") : this.esc(this.levelWord(decision.level)),
+            cap: decision.value_cap == null ? "—" : UI.money(decision.value_cap),
+            count: this.esc(decision.record.automatic ?? 0) + (decision.record.wrong
+              ? ` <span class="cell-muted">· ${plural(Number(decision.record.wrong), "wrong action")}</span>` : ""),
+          },
+        })),
+      })}</div>`,
     });
   },
 

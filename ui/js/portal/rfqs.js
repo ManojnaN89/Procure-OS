@@ -21,9 +21,19 @@ const PortalRFQs = {
         const rows = items.filter((rfq) => rfq.status === selected);
         const empty = selected === "open" ? "No open RFQs" : "No past RFQs";
         results.innerHTML = rows.length ? PortalUI.table(["RFQ", "Status", "Quote cutoff"], rows.map((rfq) => [
-          `<a class="doc-no" href="#/rfqs/${encodeURIComponent(rfq.no)}">${escapeHtml(rfq.no)}</a>`,
-          PortalUI.status(rfq.status), PortalUI.date(rfq.quote_cutoff_at, true),
-        ])) : UI.emptyState({ title: more ? empty + " on these pages" : empty });
+          UI.recordButton(rfq.no), PortalUI.status(rfq.status), PortalUI.date(rfq.quote_cutoff_at, true),
+        ]), { keys: rows.map((rfq) => rfq.no), values: rows.map((rfq) => ({ 2: rfq.quote_cutoff_at })), open: true })
+          : UI.emptyState({ title: more ? empty + " on these pages" : empty });
+        if (!rows.length) return;
+        const table = results.querySelector(".suite-table-scroll");
+        table.dataset.portalBound = "";
+        UI.bindTable(table, { onOpen: (no, opener) => {
+          const rfq = rows.find((row) => row.no === no);
+          PortalUI.preview(host, opener, {
+            title: "Request for quotation", number: no, status: PortalUI.status(rfq.status),
+            href: `#/rfqs/${encodeURIComponent(no)}`, facets: [["Quote cutoff", PortalUI.date(rfq.quote_cutoff_at, true)]],
+          });
+        } });
       };
       paint();
       buttons.forEach((button) => button.addEventListener("click", () => {
@@ -41,8 +51,10 @@ const PortalRFQs = {
 
   paintDetail(host, rfq) {
     const detail = host.querySelector("[data-rfq-detail]");
-    detail.innerHTML = PortalUI.heading(rfq.no) + `
-      <div class="btn-row">${PortalUI.status(rfq.status)} <span>Quote cutoff <strong>${PortalUI.date(rfq.quote_cutoff_at, true)}</strong></span></div>
+    detail.innerHTML = UI.objectHeader({
+      title: rfq.no, status: PortalUI.status(rfq.status),
+      facets: [["Quote cutoff", PortalUI.date(rfq.quote_cutoff_at, true)]],
+    }) + `
       ${UI.card({ title: "Delivery and Terms", body: `<dl class="portal-facts portal-fields">
         <div><dt>Deliver to</dt><dd>${PortalUI.text(rfq.delivery_place.name)}
           ${rfq.delivery_place.address ? `<br>${escapeHtml(rfq.delivery_place.address)}` : ""}</dd></div>

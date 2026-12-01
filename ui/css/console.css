@@ -188,7 +188,7 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
   .cx-detail .decision-bar, .cx-detail .cx-detail-actions {
     position: sticky; bottom: 0; z-index: 15; margin: var(--space-4) calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
     padding: var(--space-3) var(--space-4); background: var(--color-surface); border-radius: 0 0 var(--radius-xl) var(--radius-xl);
-    border-left: 0; border-right: 0; border-bottom: 0; box-shadow: 0 -6px 12px -8px rgba(15, 23, 42, 0.25);
+    border-left: 0; border-right: 0; border-bottom: 0; box-shadow: var(--shadow-md);
     max-height: 70vh; overflow-y: auto;
   }
   .cx-detail .decision-bar-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; margin-left: 0; }
@@ -312,4 +312,4 @@ a.cx-kpi:hover { border-top-color: var(--color-border-strong); }
 .trace-row.is-current { background: var(--color-primary-soft); border-radius: var(--radius-md); padding-left: 8px; }
 .trace-row .pfs-dot { margin-top: 1px; }
 .trace-when { font-size: var(--text-xs); color: var(--color-text-muted); }
-.trace-overlay { position: fixed; inset: 0; background: rgba(16, 24, 40, 0.35); z-index: 59; }
+.trace-overlay { position: fixed; inset: 0; background: var(--scrim-soft); z-index: 59; }

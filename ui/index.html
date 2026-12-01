@@ -6,14 +6,11 @@
 <meta name="color-scheme" content="light dark" />
 <title>ProcureOS</title>
 <!-- Boot-time guesses, before any stylesheet or script has to finish loading, so nothing flashes:
-     the theme from the person's last choice (or the system's), and Focus Mode from the last known setting. -->
+     the person's saved theme, and Focus Mode from the last known setting. -->
 <script>
 (function () {
   try {
-    var choice = localStorage.getItem("procureos_theme") || "auto";
-    var dark = choice === "dark" || (choice !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
-    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-    document.documentElement.setAttribute("data-theme-choice", choice);
+    document.documentElement.dataset.theme = localStorage.getItem("procureos_theme") === "dark" ? "dark" : "light";
     if (localStorage.getItem("procureos_launch_focus_mode") === "true") {
       document.documentElement.classList.add("fm-boot-hide");
     }

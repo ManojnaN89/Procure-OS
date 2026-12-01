@@ -20,7 +20,7 @@
  *   UI.noAccess({what, error})  a page the person may not open: why, what permission, a way back
  *   UI.emptyState / UI.loadingState / UI.errorState  a screen with nothing, still loading, or broken
  *   UI.enhanceTables(root)      right-aligns columns of amounts and quantities, and labels cells for the phone layout
- *   Theme.init()                light and dark, remembered per browser
+ *   Theme.init()                light by default, with a remembered dark choice
  *   ListSearch.attach(route)    a search box over a list page's table (called by the router)
  * Enterprise suite components
  *   UI.kpiStrip(items, label)   an array of UI.kpi options, rendered as one count strip
@@ -35,6 +35,7 @@
  *   UI.bulkBar({actions})       selection count and caller-owned action buttons in one bar
  *   UI.statusChip(text, tone)   a text status from the shared status palette
  *   UI.filterSelect({label, name, options, value}), UI.periodSelect(options, value)
+ *   UI.filterDateField({label, name, value, max}) displays a date as 1 Dec 2026.
  *   UI.bindFilters(form, {panel, read, onChange}) applies immediately and dims panel until async work settles.
  *     read defaults to FormData. Return null when invalid. onChange(values, {isCurrent}) ignores stale responses.
  *   UI.readFilterRange(form, {start, end, display}) validates dates and returns ISO values.
@@ -42,10 +43,12 @@
  *   UI.bindSearch(input, onChange) waits 300 ms and returns {apply, sync, cancel}.
  *   UI.sidePanel({id, title, number, status, facets, href, tabs, active, body, footer, modal})
  *     UI.bindPanel(panel, {opener, onClose, focus}) mounts it and returns a close function. modal uses a native dialog.
+ *     UI.openPreview(host, options, binding) opens a modal side panel and returns its element.
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
  *     facets are [label, escaped HTML] pairs. status, actions, body and footer are escaped HTML.
  *   UI.timeline(items)         items: [{title, date?, detail?}], in the caller's order
- *   UI.whyDrawer(evidence) and UI.bindWhy(root)  a Why button and a modal evidence drawer
+ *   UI.whyDrawer(evidence) and UI.bindWhy(root, onOpen?)  a Why button and a modal evidence drawer.
+ *     onOpen(opener, panel) can load evidence into the drawer on demand.
  *   UI.formSection(title, body) and UI.formActions({primary, secondary})
  *   UI.fieldError(input, message)  set or clear inline validation for an input, including aria-invalid
  *   UI.emptyState, UI.skeletonRows(rows, label), UI.toast, UI.tooltip(text)
@@ -176,8 +179,8 @@ const UI = {
 
   filterChips({ label, items }) {
     const esc = escapeHtml;
-    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.map(({ key, label, count, active }) =>
-      `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}">${esc(label)}
+    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.map(({ key, label, count, active, description }) =>
+      `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}"${description ? ` title="${esc(description)}"` : ""}>${esc(label)}
         ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`).join("")}</div>`;
   },
 
@@ -189,6 +192,13 @@ const UI = {
 
   periodSelect(options, value) {
     return this.filterSelect({ label: "Period", name: "period", options, value });
+  },
+
+  filterDateField({ label, name, value, max }) {
+    const esc = escapeHtml;
+    return `<label class="field">${esc(label)}<input type="text" name="${esc(name)}" data-filter-date
+      ${max ? `data-filter-max="${esc(max)}"` : ""} value="${esc(this.filterDateText(value))}"
+      placeholder="DD Mmm YYYY" autocomplete="off" required></label>`;
   },
 
   bindFilters(root, { panel, read = () => root.checkValidity() ? Object.fromEntries(new FormData(root)) : null, onChange }) {
@@ -289,7 +299,8 @@ const UI = {
     const parsed = fields.map((field) => this.filterDate(field.value));
     fields.forEach((field, index) => {
       const message = !parsed[index] ? "Use a date like 1 Dec 2026."
-        : field.validity.rangeOverflow ? "Choose a date on or before the latest available date."
+        : field.validity.rangeOverflow || (field.dataset.filterMax && parsed[index] > field.dataset.filterMax)
+          ? "Choose a date on or before the latest available date."
         : index === 1 && parsed[0] > parsed[1] ? "Choose an end date on or after the start date." : "";
       this.fieldError(field, message);
       if (display && parsed[index]) field.value = this.filterDateText(parsed[index]);
@@ -479,11 +490,21 @@ const UI = {
     return close;
   },
 
+  openPreview(host, options, binding) {
+    host.querySelector(".suite-side-modal[data-record-preview]")?.remove();
+    host.insertAdjacentHTML("beforeend", this.sidePanel({ ...options, modal: true }));
+    const panel = host.lastElementChild;
+    panel.dataset.recordPreview = "";
+    this.bindPanel(panel, binding);
+    this.bindWhy(panel);
+    return panel;
+  },
+
   whyDrawer(evidence) {
     return evidence ? `<span class="suite-why-trigger"><button type="button" class="btn btn-sm" data-open-why>Why</button><template>${evidence}</template></span>` : "";
   },
 
-  bindWhy(root) {
+  bindWhy(root, onOpen) {
     root.querySelectorAll("[data-open-why]").forEach((opener) => {
       opener.onclick = () => {
         const host = root.closest("#appContent") || root;
@@ -491,7 +512,9 @@ const UI = {
         host.insertAdjacentHTML("beforeend", this.sidePanel({
           id: "suiteWhy", title: "Why", body: opener.nextElementSibling.innerHTML, modal: true,
         }));
-        this.bindPanel(host.querySelector("#suiteWhy"), { opener });
+        const panel = host.querySelector("#suiteWhy");
+        this.bindPanel(panel, { opener });
+        onOpen?.(opener, panel);
       };
     });
   },
@@ -503,7 +526,7 @@ const UI = {
   },
 
   formSection(title, body) {
-    return `<section class="suite-form-section"><h3>${escapeHtml(title)}</h3>${body}</section>`;
+    return `<section class="suite-form-section">${title ? `<h3>${escapeHtml(title)}</h3>` : ""}${body}</section>`;
   },
 
   formActions({ primary, secondary = "" }) {
@@ -882,22 +905,15 @@ const ListSearch = {
 };
 
 /**
- * Light and dark. index.html sets data-theme before the first paint from the person's last choice (or the system's), so
- * no screen flashes the wrong theme; this wires the top bar's button and follows the system while the choice is auto.
+ * The shell sets the saved theme before painting. Light is the default on new browsers.
  */
 const Theme = {
   KEY: "procureos_theme",
-  choice() { try { return localStorage.getItem(this.KEY) || "auto"; } catch { return "auto"; } },
-  resolved(choice) {
-    if (choice === "dark") return "dark";
-    if (choice === "light") return "light";
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  },
+  choice() { try { return localStorage.getItem(this.KEY); } catch { return null; } },
   apply(choice = this.choice(), { remember = true } = {}) {
-    const dark = this.resolved(choice) === "dark";
+    const dark = choice === "dark";
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-    document.documentElement.dataset.themeChoice = choice;
-    if (remember) { try { localStorage.setItem(this.KEY, choice); } catch { /* storage blocked */ } }
+    if (remember) { try { localStorage.setItem(this.KEY, dark ? "dark" : "light"); } catch { /* storage blocked */ } }
     const btn = document.getElementById("themeBtn");
     if (btn) {
       btn.innerHTML = `<i class="ti ${dark ? "ti-sun" : "ti-moon"}" aria-hidden="true"></i>`;
@@ -907,13 +923,11 @@ const Theme = {
     }
     document.dispatchEvent(new CustomEvent("themechange", { detail: { theme: dark ? "dark" : "light" } }));
   },
-  toggle() { this.apply(this.resolved(this.choice()) === "dark" ? "light" : "dark"); },
+  toggle() { this.apply(document.documentElement.dataset.theme === "dark" ? "light" : "dark"); },
   init() {
     this.apply(this.choice(), { remember: false });
     const btn = document.getElementById("themeBtn");
     if (btn) btn.addEventListener("click", () => this.toggle());
-    const mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
-    if (mq && mq.addEventListener) mq.addEventListener("change", () => { if (this.choice() === "auto") this.apply("auto", { remember: false }); });
   },
 };
 

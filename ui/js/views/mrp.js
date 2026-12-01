@@ -83,8 +83,8 @@ const MrpView = {
   },
 
   render(container, params) {
-    if (params && params.id) return this.renderRun(container, this.runId(params));
-    return this.renderList(container);
+    if (params && params.id) return this.renderRun(container, this.runId(params), params.tab === "all" ? "all" : null);
+    return this.renderList(container, Router.context?.tab?.key === "requirements" || params?.view === "requirements");
   },
 
   runId(params) {
@@ -98,7 +98,7 @@ const MrpView = {
 
   // ---------------------------------------------------------------- #/mrp: the runs, not a run
 
-  async renderList(container) {
+  async renderList(container, showRequirements = false) {
     this.run = null;
     this.runNo = null;
     this.chain = null;
@@ -109,12 +109,13 @@ const MrpView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>MRP Runs</h1>
+          <h1>MRP</h1>
         </div>
         <div class="page-actions" id="mrpActions"></div>
       </div>
       <div id="mrpNote"></div>
-      <div id="tableWrap"><div class="card"><div class="card-body">${UI.loadingState(4, "Loading the MRP runs…")}</div></div></div>`;
+      <div id="mrpListViews"></div><div id="tableWrap">${UI.skeletonRows(4, "Loading MRP runs")}</div>
+      <div data-mrp-preview></div>`;
     this.actions(null);
     if (this.pendingNote) {
       this.note(this.pendingNote);
@@ -129,72 +130,99 @@ const MrpView = {
     }
     if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
     this.drawList();
+    if (showRequirements && this.runs?.length) {
+      const run = this.runs[0];
+      this.previewRun(run);
+    }
   },
 
   drawList() {
     const wrap = document.getElementById("tableWrap");
+    const filters = document.getElementById("mrpListViews");
     if (!wrap) return;
     if (this.runs === null) {
       const error = this.runsError;
-      wrap.innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "MRP runs", error })
-        : UI.errorState({ title: "The MRP runs could not load", text: (error && error.detail) || "Reload the page to try again." });
+      wrap.innerHTML = error?.status === 403 ? UI.noAccess({ what: "MRP runs", error })
+        : UI.errorState({ title: "MRP runs could not load", text: error?.detail || "Reload to try again." });
       return;
     }
     const rows = Array.isArray(this.runs) ? this.runs : [];
-    if (!rows.length) {
-      wrap.innerHTML = `<div class="card"><div class="card-body">${UI.emptyState({
-        title: "No MRP run yet",
-        text: "Run MRP to explode the production plan through the bills of material and net it against stock.",
-        next: "run MRP, then release what is short to the store check.",
-        actions: `<a class="btn btn-sm" href="#/plan-tracker">See the plan lines waiting</a>`,
-        icon: "ti-sitemap",
-      })}</div></div>`;
-      return;
-    }
-    const filters = [
-      ["all", "All", rows.length],
-      ["current", "Not superseded", rows.filter((r) => String(r.status || "").toLowerCase() !== "superseded").length],
-      ["released", "Released", rows.filter((r) => this.isReleased(r)).length],
+    const views = [
+      { key: "all", label: "All runs", test: () => true },
+      { key: "current", label: "Not superseded", test: (run) => String(run.status || "").toLowerCase() !== "superseded" },
+      { key: "released", label: "Released", test: (run) => this.isReleased(run) },
     ];
-    const shown = this.listFilter === "all" ? rows : rows.filter((r) => {
-      const key = String(r.status || "").toLowerCase();
-      if (this.listFilter === "released") return this.isReleased(r);
-      return key !== "superseded";
-    });
-    const body = shown.length
-      ? `<div class="table-wrap"><table class="data-table">
-          <thead><tr><th scope="col">Run</th><th scope="col">When</th><th scope="col">By</th><th scope="col" class="num">Lines</th><th scope="col" class="num">Short</th>
-            <th scope="col" class="num">Make</th><th scope="col">Status</th></tr></thead>
-          <tbody>${shown.map((run) => {
-            const status = this.statusOf(run);
-            return `<tr>
-              <td><a class="doc-no" href="#/mrp/${encodeURIComponent(run.no)}">${this.esc(run.no)}</a></td>
-              <td class="nowrap">${this.when(run.run_at)}</td>
-              <td>${this.esc(run.by || "—")}</td>
-              <td class="num">${this.esc(run.lines)}</td>
-              <td class="num">${this.esc(run.short)}</td>
-              <td class="num">${this.esc(run.make ?? "—")}</td>
-              <td>${UI.pill(status.label, status.tone)}${this.isReleased(run) ? `<div class="cell-muted">released ${UI.date(run.released_at)}</div>` : ""}</td>
-            </tr>`;
-          }).join("")}</tbody>
-        </table></div>`
-      : `<div class="card-body">${UI.emptyState({ title: "No run in this view", text: "Choose another filter above." })}</div>`;
-    wrap.innerHTML = `<div class="card">
-      <div class="card-head">
-        <div><h2 class="card-title">Run History</h2>
-          </div>
-        <div class="card-actions filter-bar" role="group" aria-label="Filter the runs">
-          ${filters.map(([key, label, n]) => `<button type="button" class="chip${this.listFilter === key ? " is-on" : ""}"
-            data-mrp-run-filter="${key}" aria-pressed="${this.listFilter === key}">${label} <span class="cell-muted">${n}</span></button>`).join("")}
-        </div>
-      </div>
-      <div class="card-body">${body}</div>
-    </div>`;
-    wrap.querySelectorAll("[data-mrp-run-filter]").forEach((chip) => chip.addEventListener("click", () => {
-      this.listFilter = chip.dataset.mrpRunFilter;
-      this.drawList();
-    }));
+    const draw = () => {
+      const shown = rows.filter(views.find((view) => view.key === this.listFilter).test);
+      wrap.innerHTML = UI.dataTable({
+        label: "MRP runs", open: true, empty: rows.length ? "No matching runs" : "No MRP runs",
+        emptyActions: rows.length ? "" : '<a class="btn btn-sm" href="#/plan-tracker">View plan lines</a>',
+        columns: [
+          { key: "run", label: "Run" }, { key: "when", label: "Date" }, { key: "by", label: "Run by" },
+          { key: "lines", label: "Lines", numeric: true }, { key: "short", label: "Short", numeric: true },
+          { key: "make", label: "Make", numeric: true }, { key: "status", label: "Status" },
+          { key: "actions", label: "", sort: false },
+        ],
+        rows: shown.map((run) => {
+          const status = this.statusOf(run);
+          return {
+            key: run.no, values: { ...run, run: run.no, when: run.run_at, status: status.label },
+            cells: {
+              run: UI.recordButton(run.no), when: this.when(run.run_at), by: UI.tableText(run.by || "—"),
+              lines: this.esc(run.lines), short: this.esc(run.short), make: this.esc(run.make ?? "—"),
+              status: UI.statusChip(status.label, status.tone),
+              actions: '<button class="btn btn-sm" type="button" data-row-open>Net requirements</button>',
+            },
+          };
+        }),
+      });
+      UI.bindTable(wrap, { onOpen: (key, opener) => this.previewRun(shown.find((run) => run.no === key), opener) });
+    };
+    if (rows.length) {
+      filters.innerHTML = UI.filterChips({ label: "Run status", items: views.map((view) => ({
+        ...view, count: rows.filter(view.test).length, active: view.key === this.listFilter,
+      })) });
+      UI.bindFilterChips(filters, (key) => { this.listFilter = key; draw(); });
+    }
+    draw();
+  },
+
+  async previewRun(run, opener) {
+    const status = this.statusOf(run);
+    const panel = UI.openPreview(document.querySelector("[data-mrp-preview]"), {
+      id: "mrp-preview", title: "Net requirements", number: run.no,
+      href: "#/mrp/" + encodeURIComponent(run.no) + "?tab=all",
+      status: UI.statusChip(status.label, status.tone),
+      facets: [["Run by", this.esc(run.by || "—")], ["Date", this.when(run.run_at)],
+        ["Released", UI.date(run.released_at)]],
+      body: '<div data-mrp-net>' + UI.skeletonRows(4, "Net requirements") + '</div>',
+    }, { opener });
+    const body = panel.querySelector("[data-mrp-net]");
+    try {
+      const detail = await API.getJSON("/api/mrp/runs/" + encodeURIComponent(run.no));
+      if (!panel.open) return;
+      body.innerHTML = UI.dataTable({
+        label: "Net requirements", empty: "No net requirements",
+        columns: [
+          { key: "item", label: "Item" }, { key: "kind", label: "Make or buy" }, { key: "need", label: "Need by" },
+          { key: "gross", label: "Gross", numeric: true }, { key: "net", label: "Net", numeric: true },
+          { key: "planned", label: "Planned", numeric: true },
+        ],
+        rows: (detail.lines || []).map((line, index) => ({
+          key: index, values: { ...line, item: line.item_name, need: line.need_date, planned: line.planned_qty ?? line.net },
+          cells: {
+            item: UI.tableText(line.item_name || line.item_code) + UI.tableText(line.item_code, "cell-muted doc-no"),
+            kind: UI.tableText(this.makeBuy(line) === "make" ? "Make" : "Buy"), need: UI.date(line.need_date),
+            gross: this.esc(formatQty(line.gross)), net: this.esc(formatQty(line.net)),
+            planned: UI.tableText(formatQty(line.planned_qty ?? line.net) + " " + (line.uom || "")),
+          },
+        })),
+      });
+      UI.bindTable(body);
+    } catch (error) {
+      if (panel.open) body.innerHTML = error?.status === 403 ? UI.noAccess({ what: "MRP run", error })
+        : UI.errorState({ title: "Net requirements could not load", text: error?.detail });
+    }
   },
 
   isReleased(run) {
@@ -223,9 +251,8 @@ const MrpView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          ${UI.backLink("#/mrp", "MRP runs")}
-          <h1>MRP Run <span class="doc-no">${this.esc(no)}</span></h1>
-          <div id="mrpMeta"></div>
+          ${UI.backLink("#/mrp", "MRP")}
+          <div id="mrpMeta"><h1>MRP run</h1></div>
         </div>
         <div class="page-actions" id="mrpActions"></div>
       </div>
@@ -277,13 +304,14 @@ const MrpView = {
     if (!box || !run) return;
     const status = this.statusOf(run);
     const rule = (run.parameters || {}).rule || this.rule();
-    box.innerHTML = `<p class="cell-muted u-row u-mt-2 u-mb-0">
-      <span class="doc-no">${this.esc(run.no)}</span>
-      ${UI.pill(status.label, status.tone)}
-      <span>ran ${this.when(run.run_at)}${run.by ? ` by ${this.esc(run.by)}` : ""}</span>
-      ${rule ? `<span>· ${this.esc(UI.ruleWords(rule))}</span>` : ""}
-      ${run.released_at ? `<span>· released ${UI.date(run.released_at)}</span>` : ""}
-    </p>`;
+    const needsRelease = this.canRelease() && status.label === "Done" && this.shortBuy().length;
+    box.innerHTML = UI.objectHeader({
+      title: "MRP run", number: run.no, status: UI.statusChip(status.label, status.tone),
+      facets: [["Owner", this.esc(run.by || "—")], ["Next step", needsRelease ? "Release shortages" :
+        this.isReleased(run) ? "Stock check" : "—"], ["Run date", UI.date(run.run_at)],
+        ["Released", run.released_at ? UI.date(run.released_at) : ""],
+        ["Rule", rule ? this.esc(UI.ruleWords(rule)) : ""]],
+    });
   },
 
   // The stage strip stays above the tabs: it says where this run sits on its plan line, whatever tab is open.
@@ -523,7 +551,7 @@ const MrpView = {
 
   wireTable() {
     const search = document.getElementById("mrpSearch");
-    if (search) search.addEventListener("input", () => { this.query = search.value; this.table(); });
+    if (search) UI.bindSearch(search, (query) => { this.query = query; this.table(); });
     document.querySelectorAll("#mrpMain [data-mrp-filter]").forEach((chip) => chip.addEventListener("click", () => {
       this.filter = chip.dataset.mrpFilter;
       document.querySelectorAll("#mrpMain [data-mrp-filter]").forEach((el) => {

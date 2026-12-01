@@ -62,6 +62,7 @@ const InventoryView = {
 
   async render(container) {
     this.filter = { location: "", status: "" };
+    this.stockSearch = null;
     this.lines = [];
     this.batches = [];
     this.holds = [];
@@ -73,7 +74,7 @@ const InventoryView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Inventory <span id="invHeadStatus" class="cell-muted u-text-sm"></span></h1>
+          <h1>Inventory</h1>
         </div>
         <div class="page-actions">
           ${this.mayRead ? `<a class="btn btn-sm" href="#/shortages"><i class="ti ti-alert-circle" aria-hidden="true"></i>Shortages</a>` : ""}
@@ -86,15 +87,29 @@ const InventoryView = {
         { key: "stock", label: "Stock", html: this.stockTabHtml() },
         { key: "reorder", label: "To reorder", html: `<div id="invReorder">${UI.loadingState(3, "Loading what is at its reorder point…")}</div>` },
         ...(this.mayRead ? [
-          { key: "held", label: "Held and quarantine", html: `<div id="invHolds">${UI.loadingState(3, "Loading the held stock…")}</div>` },
+          { key: "held", label: "Held", html: `<div id="invHolds">${UI.loadingState(3, "Loading the held stock…")}</div>` },
           { key: "batches", label: "Batches", html: `<div id="invBatches">${UI.loadingState(3, "Loading the batches…")}</div>` },
         ] : []),
       ], "stock")}`;
 
-    const loc = document.getElementById("invLocation");
-    if (loc) loc.addEventListener("change", () => { this.filter.location = loc.value; this.load(); this.batchesCard(); });
-    const status = document.getElementById("invStatus");
-    if (status) status.addEventListener("change", () => { this.filter.status = status.value; this.stockTable(); });
+    const filters = container.querySelector("[data-stock-filters]");
+    UI.bindFilters(filters, {
+      panel: container.querySelector("#tableWrap"),
+      onChange: async ({ location, status }, progress) => {
+        const changed = this.filter.location !== location;
+        this.filter = { location, status };
+        if (changed) {
+          await this.load();
+          if (progress.isCurrent()) this.batchesCard();
+        } else this.stockTable();
+      },
+    });
+    const search = container.querySelector("#listSearch");
+    search.value = Router.context?.params?.search || "";
+    UI.bindSearch(search, (query) => {
+      Router.rememberFilters({ search: query || null });
+      this.stockSearch?.(query);
+    });
     const review = document.getElementById("invReview");
     if (review) review.addEventListener("click", () => UI.showTab("invTabs", "reorder"));
 
@@ -102,37 +117,37 @@ const InventoryView = {
   },
 
   stockTabHtml() {
-    return `
-      <div id="stockAction"></div>
+    return `<div id="stockAction"></div>
       <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">Stock by Place</h2>
-            <p class="card-sub" id="invSummary">Loading the stock…</p>
-          </div>
-        </div>
         <div class="card-body">
-          <div class="filter-bar" role="group" aria-label="Filter the stock">
-            <label class="field"><span class="sr-only"><span data-label="location">${UI.label("location", "Place")}</span></span>
-              <select id="invLocation" aria-label="Place"><option value="">All places</option></select>
+          <form class="filter-bar" data-stock-filters aria-label="Stock filters">
+            <label class="field">${UI.label("location", "Place")}
+              <select id="invLocation" name="location"><option value="">All places</option></select>
             </label>
-            <label class="field"><span class="sr-only">Status</span>
-              <select id="invStatus" aria-label="Status"><option value="">All statuses</option></select>
+            <label class="field">Status
+              <select id="invStatus" name="status"><option value="">All statuses</option></select>
             </label>
-          </div>
-          <div class="table-wrap" id="tableWrap">${UI.loadingState(5, "Loading the stock…")}</div>
+            <span class="cell-muted" role="status" id="invSummary"></span>
+          </form>
+          <label class="table-search"><span class="sr-only">Search stock</span>
+            <input id="listSearch" type="search" placeholder="Search stock"></label>
+          <div id="tableWrap">${UI.skeletonRows(5, "Stock")}</div>
         </div>
       </div>`;
   },
 
   /** GET /api/inventory is the one source of the main table and the reorder tab. */
   async load() {
+    const request = this.stockRequest = (this.stockRequest || 0) + 1;
+    const wrap = document.getElementById("tableWrap");
+    const isCurrent = () => wrap?.isConnected && this.stockRequest === request;
     let data;
     try {
       const qs = new URLSearchParams();
       if (this.filter.location) qs.set("location", this.filter.location);
       data = await API.getJSON(`/api/inventory${qs.toString() ? `?${qs}` : ""}`);
     } catch (error) {
+      if (!isCurrent()) return;
       const refused = error && error.status === 403;
       const shown = () => (refused ? UI.noAccess({ what: "stock", error }) : UI.errorState({ title: "The stock could not load", text: (error && error.detail) || "Reload the page to try again." }));
       const gone = document.getElementById("tableWrap");
@@ -143,7 +158,7 @@ const InventoryView = {
       if (reorder) reorder.innerHTML = shown();
       return;
     }
-    if (!document.getElementById("tableWrap")) return; // the person has already gone to another page
+    if (!isCurrent()) return;
     this.canIssue = !!data.can_issue;
     this.canAdjust = !!data.can_adjust;
     this.canHold = !!data.can_hold;
@@ -168,12 +183,9 @@ const InventoryView = {
       if (by.negative) parts.push(`${plural(by.negative, "line")} with negative books`);
       if (by.below_safety) parts.push(`${by.below_safety} below safety stock`);
       if (by.reorder) parts.push(`${by.reorder} at the reorder point`);
-      stats.innerHTML = attention
-        ? `<p class="u-strong u-mb-3" role="status">${plural(attention, "stock line")} ${attention === 1 ? "needs" : "need"} attention${parts.length ? `: ${parts.join(", ")}` : ""}.</p>`
-        : `<p class="u-strong u-mb-3 u-success" role="status">Nothing needs attention: every stock line is covered.</p>`;
+      stats.textContent = attention ? parts.join(" · ") : "";
+      stats.classList.toggle("suite-list-foot", !!attention);
     }
-    const head = document.getElementById("invHeadStatus");
-    if (head) head.textContent = `· ${plural(data.summary.total, "stock line")} on record`;
     const loc = document.getElementById("invLocation");
     (data.locations || []).forEach((l) => { this.places[l.code] = l.name; });
     if (loc && loc.options.length === 1) {
@@ -215,15 +227,12 @@ const InventoryView = {
     const wrap = document.getElementById("tableWrap");
     if (!wrap) return;
     const summary = document.getElementById("invSummary");
-    if (summary) {
-      summary.textContent = this.summary.total
-        ? `${plural(this.summary.total, "stock line")}${this.canAct() ? "" : ". Only the store issues, transfers, counts or holds stock"}. Worst first: a stockout, then below safety, then reorder.`
-        : "No stock on record yet.";
-    }
+    if (summary) summary.textContent = plural(this.summary.total, "stock line");
     const lines = (this.allLines || [])
       .filter((l) => !this.filter.status || l.status === this.filter.status)
       .sort((a, b) => this.ORDER.indexOf(a.status) - this.ORDER.indexOf(b.status) || a.item_code.localeCompare(b.item_code));
     this.lines = lines;
+    this.stockSearch = null;
     if (!this.summary.total) {
       wrap.innerHTML = UI.emptyState({
         title: "No stock on record yet",
@@ -237,60 +246,58 @@ const InventoryView = {
       return;
     }
     const acts = this.canAct();
-    wrap.innerHTML = `
-      <table class="data-table">
-        <thead><tr>
-          <th scope="col">Item</th>
-          <th scope="col">Place</th>
-          <th scope="col" class="num">On hand</th>
-          <th scope="col" class="num">Reorder at</th>
-          <th scope="col" class="num">Max</th>
-          <th scope="col">Status</th>
-          <th scope="col" class="u-right"><span class="sr-only">Actions</span></th>
-        </tr></thead>
-        <tbody>
-          ${lines.map((l, i) => `
-            <tr>
-              <td>${this.esc(l.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(l.item_code)}</span> · ${this.esc(l.category)}</div></td>
-              <td>${this.place(l.location_code, l.location_name)}</td>
-              <td class="num">${this.qty(l.on_hand, l.uom)}${this.held(l)}</td>
-              <td class="num">${this.esc(formatQty(l.reorder_point))}</td>
-              <td class="num">${this.esc(formatQty(l.max_qty))}</td>
-              <td>${UI.pill(this.LABELS[l.status] || l.status, this.TONE[l.status] || "draft", { dot: false })}</td>
-              ${acts ? `<td class="u-right u-nowrap">${this.rowActions(l, i)}</td>` : `<td class="u-right"></td>`}
-            </tr>`).join("")}
-        </tbody>
-      </table>
-      ${(this.allLines || []).length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : ""}`;
-    wrap.querySelectorAll("[data-row-actions]").forEach((b) => {
-      b.addEventListener("click", () => this.toggleRowActions(b, wrap));
-    });
+    wrap.innerHTML = UI.dataTable({
+      label: "Stock by place", open: true, empty: "No matching stock",
+      columns: [
+        { key: "item", label: "Item" }, { key: "place", label: "Place" },
+        { key: "on_hand", label: "On hand", numeric: true }, { key: "available", label: "Available", numeric: true },
+        { key: "reorder_point", label: "Reorder at", numeric: true }, { key: "max_qty", label: "Maximum", numeric: true },
+        { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
+      ],
+      rows: lines.map((line, index) => ({
+        key: index, values: { ...line, item: line.item_name, place: line.location_name || line.location_code },
+        cells: {
+          item: UI.recordButton(line.item_name || line.item_code, line.item_code),
+          place: UI.tableText(line.location_name || line.location_code) +
+            (line.location_name ? UI.tableText(line.location_code, "cell-muted doc-no") : ""),
+          on_hand: this.qty(line.on_hand, line.uom), available: this.qty(line.available, line.uom),
+          reorder_point: this.qty(line.reorder_point), max_qty: this.qty(line.max_qty),
+          status: UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft"),
+          actions: acts && this.rowChoices(line).length ? '<button type="button" class="btn btn-sm" data-row-open>Actions</button>' : "",
+        },
+      })),
+    }) + ((this.allLines || []).length === 500 ? '<div class="suite-list-foot">First 500 records</div>' : "");
+    const table = UI.bindTable(wrap, { onOpen: (key, opener) => this.previewStock(wrap, lines[Number(key)], opener) });
+    this.stockSearch = table.search;
+    const query = document.getElementById("listSearch")?.value;
+    if (query) table.search(query);
   },
 
-  /** Whether this person may do anything to a stock row. */
   canAct() {
     return !!(this.canIssue || this.canAdjust || this.canHold || (this.transferLocations || []).length > 1);
   },
 
-  /** The row's one quiet button opens its choices (issue, transfer, count, hold) in a line under it. */
-  toggleRowActions(button, wrap) {
-    const row = button.closest("tr");
-    const open = row.nextElementSibling && row.nextElementSibling.classList.contains("row-actions-row");
-    wrap.querySelectorAll(".row-actions-row").forEach((r) => r.remove());
-    wrap.querySelectorAll("[data-row-actions]").forEach((b) => b.setAttribute("aria-expanded", "false"));
-    if (open) return;
-    const line = this.lines[Number(button.dataset.i)];
-    const cols = row.children.length;
-    const choices = this.rowChoices(line).map(([kind, label, title]) =>
-      `<button type="button" class="btn btn-sm" data-stock="${kind}" title="${title}">${label}</button>`).join(" ");
-    row.insertAdjacentHTML("afterend", `<tr class="row-actions-row"><td colspan="${cols}"><div class="u-row">${choices}</div></td></tr>`);
-    button.setAttribute("aria-expanded", "true");
-    row.nextElementSibling.querySelectorAll("[data-stock]").forEach((b) => {
-      b.addEventListener("click", () => {
-        if (b.dataset.stock === "transfer") this.openTransfer(line);
-        else if (b.dataset.stock === "hold") this.openHold(line);
-        else this.openAction(b.dataset.stock, line);
-      });
+  previewStock(host, line, opener, reorder = false) {
+    const choices = reorder ? [] : this.rowChoices(line);
+    const panel = UI.openPreview(host, {
+      id: "stock-preview", title: line.item_name || line.item_code, number: line.item_code,
+      href: "#/items/" + encodeURIComponent(line.item_code),
+      status: UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft"),
+      facets: [["Location", this.place(line.location_code, line.location_name)], ["Category", UI.tableText(line.category_name || line.category)]],
+      body: UI.facts([
+        ["On hand", this.qty(line.on_hand, line.uom)], ["Available", this.qty(line.available, line.uom)],
+        ["On order", this.qty(line.on_order, line.uom)], ["Reorder at", this.qty(line.reorder_point, line.uom)],
+      ]) + this.held(line) + (reorder ? this.reorderWhy(line) : ""),
+      footer: choices.length ? '<div class="btn-row">' + choices.map(([kind, label, title]) =>
+        `<button type="button" class="btn" data-stock="${kind}" title="${title}">${label}</button>`).join("") + '</div>' : "",
+    }, { opener });
+    panel.querySelectorAll("[data-stock]").forEach((button) => {
+      button.onclick = () => {
+        panel.querySelector("[data-close-panel]").click();
+        if (button.dataset.stock === "transfer") this.openTransfer(line);
+        else if (button.dataset.stock === "hold") this.openHold(line);
+        else this.openAction(button.dataset.stock, line);
+      };
     });
   },
 
@@ -305,11 +312,6 @@ const InventoryView = {
       this.canAdjust ? ["count", "Count", `Count ${name} at ${at}`] : null,
       this.canHold ? ["hold", "Hold", `Hold ${name} at ${at}`] : null,
     ].filter(Boolean);
-  },
-
-  /** One quiet button per row, so forty rows do not read as a hundred and sixty calls to action. */
-  rowActions(l, i) {
-    return `<button type="button" class="btn btn-sm btn-ghost" data-row-actions data-i="${i}" aria-expanded="false" title="Issue, transfer, count or hold ${this.esc(l.item_name || l.item_code)}">Actions</button>`;
   },
 
   /** Muted lines under on hand: what is set aside, held for quality and kept as safety stock. */
@@ -331,48 +333,27 @@ const InventoryView = {
     const rows = (this.allLines || [])
       .filter((l) => this.REORDER_STATUSES.includes(l.status))
       .sort((a, b) => this.ORDER.indexOf(a.status) - this.ORDER.indexOf(b.status) || a.item_code.localeCompare(b.item_code));
-    if (!rows.length) {
-      box.innerHTML = UI.emptyState({
-        title: "Nothing to reorder",
-        text: "Stock at or below its reorder point, with what is already on order, appears here.",
-        icon: "ti-package",
-      });
-      return;
-    }
-    box.innerHTML = `
-      <section class="card">
-        <div class="card-head"><div>
-          <h2 class="card-title">Stock to Reorder</h2>
-          <p class="card-sub">${plural(rows.length, "stock line")}</p>
-        </div></div>
-        <div class="card-body"><div class="table-wrap">
-          <table class="data-table">
-            <thead><tr>
-              <th scope="col">Item</th>
-              <th scope="col">Place</th>
-              <th scope="col">Status</th>
-              <th scope="col" class="num">On hand</th>
-              <th scope="col" class="num">On order</th>
-              <th scope="col" class="num">Reorder at</th>
-              <th scope="col" class="num">Max</th>
-              <th scope="col">What the rule says</th>
-              <th scope="col">Why</th>
-            </tr></thead>
-            <tbody>${rows.map((l) => `
-              <tr>
-                <td>${this.esc(l.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(l.item_code)}</span> · ${this.esc(l.category)}</div></td>
-                <td>${this.place(l.location_code, l.location_name)}</td>
-                <td>${UI.pill(this.LABELS[l.status] || l.status, this.TONE[l.status] || "draft", { dot: false })}</td>
-                <td class="num">${this.qty(l.on_hand, l.uom)}${this.held(l)}</td>
-                <td class="num">${this.esc(formatQty(l.on_order))}</td>
-                <td class="num">${this.esc(formatQty(l.reorder_point))}</td>
-                <td class="num">${this.esc(formatQty(l.max_qty))}</td>
-                <td>${this.esc(this.reorderWords(l))}</td>
-                <td>${this.reorderWhy(l)}</td>
-              </tr>`).join("")}</tbody>
-          </table>
-        </div></div>
-      </section>`;
+    box.innerHTML = UI.dataTable({
+      label: "Stock to reorder", open: true, empty: "Nothing to reorder",
+      columns: [
+        { key: "item", label: "Item" }, { key: "place", label: "Place" }, { key: "status", label: "Status" },
+        { key: "on_hand", label: "On hand", numeric: true }, { key: "on_order", label: "On order", numeric: true },
+        { key: "available", label: "Available", numeric: true }, { key: "reorder_point", label: "Reorder at", numeric: true },
+        { key: "max_qty", label: "Maximum", numeric: true }, { key: "policy", label: "Reorder policy" },
+      ],
+      rows: rows.map((line, index) => ({
+        key: index, values: { ...line, item: line.item_name, place: line.location_name || line.location_code },
+        cells: {
+          item: UI.recordButton(line.item_name || line.item_code, line.item_code),
+          place: UI.tableText(line.location_name || line.location_code),
+          status: UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft"),
+          on_hand: this.qty(line.on_hand, line.uom), on_order: this.qty(line.on_order, line.uom),
+          available: this.qty(line.available, line.uom), reorder_point: this.qty(line.reorder_point),
+          max_qty: this.qty(line.max_qty), policy: UI.tableText(this.POLICY[line.policy] || "—"),
+        },
+      })),
+    });
+    UI.bindTable(box, { onOpen: (key, opener) => this.previewStock(box, rows[Number(key)], opener, true) });
   },
 
   /** Words only: a target the policy itself carries, or the fact that no target was set. Nothing is calculated here. */
@@ -658,58 +639,44 @@ const InventoryView = {
       String(a.created_at || "").localeCompare(String(b.created_at || "")) ||
       Number(a.lot_id || 0) - Number(b.lot_id || 0));
     this.batchRows = rows;
-    if (!rows.length) {
-      box.innerHTML = this.batchesFailed ? "" : `
-        <section class="card">
-          <div class="card-head"><div><h2 class="card-title">Batches on the Shelf</h2></div></div>
-          <div class="card-body">${UI.emptyState({
-            title: this.filter.location ? "No batches at this place" : "No batches on record",
-            text: "A batch appears here when a receipt or transfer brings in batch-controlled stock.",
-            icon: "ti-packages",
-            compact: true,
-          })}</div>
-        </section>`;
-      return;
-    }
-    // A column is drawn only when the batches endpoint actually sent values for it.
-    const has = (key) => rows.some((b) => b[key] !== null && b[key] !== undefined && b[key] !== "");
+    if (this.batchesFailed) return;
+    const has = (key) => rows.some((row) => row[key] != null && row[key] !== "");
     const made = has("mfg_date");
     const expires = has("expiry_date");
-    const certificate = rows.some((b) => "certificate_no" in b || "certificate_verified_at" in b);
-    const canCertify = typeof Auth !== "undefined" && Auth.can("grn.inspect");
-    box.innerHTML = `
-      <section class="card">
-        <div class="card-head"><div>
-          <h2 class="card-title">Batches on the Shelf</h2>
-          <p class="card-sub">${plural(rows.length, "batch")}</p>
-        </div></div>
-        <div class="card-body"><div class="table-wrap">
-          <table class="data-table">
-            <thead><tr>
-              <th scope="col">Batch</th>
-              <th scope="col">Item</th>
-              <th scope="col">Place</th>
-              ${made ? `<th scope="col">Made</th>` : ""}
-              ${expires ? `<th scope="col">Expires</th>` : ""}
-              <th scope="col" class="num">Usable</th>
-              <th scope="col">Quality</th>
-              ${certificate ? `<th scope="col">Certificate</th>` : ""}
-            </tr></thead>
-            <tbody>${rows.map((b, i) => `<tr data-lot="${this.esc(b.lot_id)}">
-              <td><span class="doc-no">${this.esc(b.batch_no)}</span>${b.gr_no ? `<div class="cell-muted"><span class="doc-no">${this.esc(b.gr_no)}</span></div>` : ""}
-                ${b.transfer_reference ? `<div class="cell-muted">From ${this.esc(b.source_location)} · lot ${this.esc(b.source_lot_id)}<br>${this.esc(b.transfer_reference)}</div>` : ""}</td>
-              <td>${this.esc(b.item_name)}<div class="cell-muted"><span class="doc-no">${this.esc(b.item_code)}</span></div></td>
-              <td>${this.place(b.location_code)}</td>
-              ${made ? `<td class="nowrap">${b.mfg_date ? this.esc(UI.date(b.mfg_date)) : `<span class="cell-muted">—</span>`}</td>` : ""}
-              ${expires ? `<td class="nowrap">${b.expiry_date ? this.esc(UI.date(b.expiry_date)) : `<span class="cell-muted">—</span>`} ${this.expiryPill(b)}</td>` : ""}
-              <td class="num">${this.qty(b.on_hand, b.uom)}</td>
-              <td>${UI.pill(this.batchQuality(b.status), b.status === "quarantine" ? "waiting" : b.status === "released" ? "done" : "info", { dot: false })}</td>
-              ${certificate ? `<td>${this.certificateCell(b, canCertify, i)}</td>` : ""}
-            </tr>`).join("")}</tbody>
-          </table>
-        </div>
-        </div>
-      </section>`;
+    const certificate = rows.some((row) => "certificate_no" in row || "certificate_verified_at" in row);
+    const canCertify = Auth.can("grn.inspect");
+    box.innerHTML = UI.dataTable({
+      label: "Batches", open: true, empty: this.filter.location ? "No batches at this place" : "No batches",
+      columns: [
+        { key: "batch_no", label: "Batch" }, { key: "item_name", label: "Item" }, { key: "place", label: "Place" },
+        ...(made ? [{ key: "mfg_date", label: "Made" }] : []),
+        ...(expires ? [{ key: "expiry_date", label: "Expires" }] : []),
+        { key: "on_hand", label: "Usable", numeric: true }, { key: "status", label: "Quality" },
+        ...(certificate ? [{ key: "certificate", label: "Certificate" }] : []),
+      ],
+      rows: rows.map((lot, index) => ({
+        key: index, values: { ...lot, place: lot.location_name || this.places[lot.location_code] || lot.location_code },
+        cells: {
+          batch_no: UI.recordButton(lot.batch_no), item_name: UI.tableText(lot.item_name) + UI.tableText(lot.item_code, "cell-muted doc-no"),
+          place: UI.tableText(lot.location_name || this.places[lot.location_code] || lot.location_code),
+          mfg_date: UI.date(lot.mfg_date), expiry_date: UI.date(lot.expiry_date) + " " + this.expiryPill(lot),
+          on_hand: this.qty(lot.on_hand, lot.uom),
+          status: UI.statusChip(this.batchQuality(lot.status), lot.status === "quarantine" ? "waiting" : lot.status === "released" ? "done" : "info"),
+          certificate: certificate ? this.certificateCell(lot, canCertify, index) : "",
+        },
+      })),
+    });
+    UI.bindTable(box, { onOpen: (key, opener) => {
+      const lot = rows[Number(key)];
+      UI.openPreview(box, {
+        id: "stock-batch-preview", title: lot.item_name, number: lot.batch_no,
+        href: lot.gr_no ? "#/receiving/" + encodeURIComponent(lot.gr_no) : "#/items/" + encodeURIComponent(lot.item_code),
+        facets: [["Usable", this.qty(lot.on_hand, lot.uom)], ["Expiry", UI.date(lot.expiry_date)]],
+        body: UI.facts([["Receipt", this.esc(lot.gr_no || "—")],
+          ["Transfer", this.esc(lot.transfer_reference || "—")], ["Source location", this.place(lot.source_location)],
+          ["Source lot", this.esc(lot.source_lot_id ?? "—")]]),
+      }, { opener });
+    } });
     box.querySelectorAll("[data-coa]").forEach((button) => {
       button.addEventListener("click", () => {
         const lot = this.batchRows[Number(button.dataset.i)];
@@ -904,46 +871,34 @@ const InventoryView = {
       return;
     }
     const rows = this.holds;
-    if (!rows.length) {
-      box.innerHTML = UI.emptyState({
-        title: "No stock is held",
-        text: "Quarantine and blocked stock appears here with its reason and the receipt it came from.",
-        icon: "ti-shield",
-      });
-      return;
-    }
-    const canDecide = typeof Auth !== "undefined" && Auth.can("stock.quality");
-    box.innerHTML = `
-      <section class="card">
-        <div class="card-head"><div>
-          <h2 class="card-title">Held Stock</h2>
-          <p class="card-sub">${plural(rows.length, "hold")}</p>
-        </div></div>
-        <div class="card-body"><div class="table-wrap">
-          <table class="data-table">
-            <thead><tr>
-              <th scope="col">Item</th>
-              <th scope="col">Place</th>
-              <th scope="col">Quality</th>
-              <th scope="col" class="num">Left</th>
-              <th scope="col">Reason</th>
-              <th scope="col">Held</th>
-              <th scope="col" class="u-right">Decision</th>
-            </tr></thead>
-            <tbody>${rows.map((h) => `<tr data-hold="${this.esc(h.id)}">
-              <td>${this.esc(h.item_name || h.item_code)}<div class="cell-muted"><span class="doc-no">${this.esc(h.item_code)}</span></div></td>
-              <td>${this.place(h.location_code)}</td>
-              <td>${UI.pill(h.quality === "blocked" ? "Blocked" : "Quarantine", h.quality === "blocked" ? "blocked" : "waiting", { dot: false })}</td>
-              <td class="num">${this.esc(formatQty(h.left_qty))}</td>
-              <td>${this.esc(h.reason)}${h.reference ? `<div class="cell-muted">${this.esc(h.reference)}</div>` : ""}</td>
-              <td class="nowrap">${h.held_at ? this.esc(UI.date(h.held_at)) : `<span class="cell-muted">—</span>`}</td>
-              <td class="u-right">${this.decisionCell(h, canDecide)}</td>
-            </tr>`).join("")}</tbody>
-          </table>
-        </div>
-        <p class="cell-muted u-mt-2">A receipt’s quarantine is decided on the receipt’s inspection, not here.</p>
-        </div>
-      </section>`;
+    const canDecide = Auth.can("stock.quality");
+    box.innerHTML = UI.dataTable({
+      label: "Held stock", open: true, empty: "No stock held",
+      columns: [
+        { key: "item_name", label: "Item" }, { key: "place", label: "Place" }, { key: "quality", label: "Status" },
+        { key: "left_qty", label: "Left", numeric: true }, { key: "reason", label: "Reason" },
+        { key: "held_at", label: "Held" }, { key: "actions", label: "Decision", sort: false },
+      ],
+      rows: rows.map((hold) => ({
+        key: hold.id, values: { ...hold, place: hold.location_name || this.places[hold.location_code] || hold.location_code },
+        cells: {
+          item_name: UI.recordButton(hold.item_name || "Item", hold.item_code),
+          place: UI.tableText(hold.location_name || this.places[hold.location_code] || hold.location_code),
+          quality: ReceivingView.qualityPill(hold.quality), left_qty: this.qty(hold.left_qty),
+          reason: UI.tableText(hold.reason), held_at: UI.date(hold.held_at), actions: this.decisionCell(hold, canDecide),
+        },
+      })),
+    });
+    UI.bindTable(box, { onOpen: (key, opener) => {
+      const hold = rows.find((row) => String(row.id) === key);
+      UI.openPreview(box, {
+        id: "stock-hold-preview", title: hold.item_name, number: hold.item_code,
+        status: ReceivingView.qualityPill(hold.quality),
+        href: hold.gr_no ? "#/receiving/" + encodeURIComponent(hold.gr_no) : "#/returns?view=holds&hold=" + encodeURIComponent(key),
+        facets: [["Left", this.qty(hold.left_qty)], ["Held", UI.date(hold.held_at)]],
+        body: UI.facts([["Reason", this.esc(hold.reason)], ["Reference", this.esc(hold.reference || "—")]]),
+      }, { opener });
+    } });
     box.querySelectorAll("[data-decide]").forEach((b) => {
       b.addEventListener("click", () => {
         const hold = this.holds.find((h) => String(h.id) === String(b.dataset.decide));
@@ -954,9 +909,9 @@ const InventoryView = {
 
   /** The Decision cell is drawn for every role: the button for the one who decides, the reason in its place for anyone else. */
   decisionCell(hold, canDecide) {
-    if (hold.source === "receipt") return `<span class="cell-muted">Decided by the inspection</span>`;
+    if (hold.source === "receipt") return `<span class="cell-muted">Quality inspection</span>`;
     if (canDecide) return `<button type="button" class="btn btn-sm" data-decide="${this.esc(hold.id)}">Decide</button>`;
-    return `<span class="cell-muted">Only the storekeeper or quality decides a hold</span>`;
+    return `<span class="cell-muted">Quality team</span>`;
   },
 
   decideForm(hold, button) {

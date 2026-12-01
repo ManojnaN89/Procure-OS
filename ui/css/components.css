@@ -26,7 +26,7 @@
 .btn i { font-size: 16px; }
 .btn:hover { background: var(--color-hover); border-color: var(--color-border-strong); color: var(--color-text); }
 .btn:active { background: var(--color-surface-sunken); }
-.btn:focus-visible { outline: none; box-shadow: var(--ring); }
+.btn:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; box-shadow: var(--ring); }
 a.btn, a.btn:hover { text-decoration: none; }
 
 .btn-primary { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
@@ -344,11 +344,11 @@ a.btn, a.btn:hover { text-decoration: none; }
 }
 .fs-done { color: var(--color-text-secondary); }
 .fs-done:not(:last-child)::after { background: var(--color-success); opacity: 0.5; }
-.fs-done .fs-dot { background: var(--color-success); border-color: var(--color-success); color: #fff; }
+.fs-done .fs-dot { background: var(--color-success); border-color: var(--color-success); color: var(--color-on-status); }
 .fs-current { color: var(--color-text); font-weight: var(--weight-semibold); }
-.fs-current .fs-dot { background: var(--color-primary); border-color: var(--color-primary); color: #fff; box-shadow: 0 0 0 4px var(--color-primary-soft); }
+.fs-current .fs-dot { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); box-shadow: 0 0 0 4px var(--color-primary-soft); }
 .fs-stopped { color: var(--color-danger-text); font-weight: var(--weight-semibold); }
-.fs-stopped .fs-dot { background: var(--color-danger); border-color: var(--color-danger); color: #fff; }
+.fs-stopped .fs-dot { background: var(--color-danger); border-color: var(--color-danger); color: var(--color-on-status); }
 /* "Now: …" is the next step for this document, so it gets its own band */
 .fs-note {
   display: flex; gap: 8px; align-items: baseline;
@@ -527,18 +527,18 @@ details > summary { cursor: pointer; }
   display: flex; gap: 10px; align-items: flex-start;
   min-width: 260px; max-width: 420px;
   padding: var(--space-3) var(--space-4);
-  background: var(--color-text); color: #fff;
+  background: var(--color-toast); color: var(--color-on-toast);
   border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
   font-size: var(--text-sm);
   animation: toastIn 0.18s ease-out;
 }
-.toast-success { background: #0F5A31; }
-.toast-error { background: #9B1C14; }
+.toast-success { background: var(--color-toast-success); }
+.toast-error { background: var(--color-toast-danger); }
 
-.dialog-backdrop { position: fixed; inset: 0; z-index: 250; background: rgba(20, 28, 43, 0.45); display: flex; align-items: center; justify-content: center; padding: var(--space-4); }
+.dialog-backdrop { position: fixed; inset: 0; z-index: 250; background: var(--scrim-dialog); display: flex; align-items: center; justify-content: center; padding: var(--space-4); }
 .dialog {
   width: min(520px, 100%);
-  background: var(--color-surface); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg);
+  background: var(--color-surface-raised); border-radius: var(--radius-xl); box-shadow: var(--shadow-lg);
   padding: var(--space-5) var(--space-6);
 }
 .dialog h2 { margin: 0 0 var(--space-2); font-size: var(--text-lg); }

@@ -37,7 +37,11 @@
   --color-surface: var(--c-white);        /* cards, tables, the shell */
   --color-surface-muted: #F7F9FB;         /* table headers, quiet blocks */
   --color-surface-sunken: var(--c-gray-100);
+  --color-surface-raised: #FFFFFF;
+  --color-surface-panel: #FFFFFF;
   --color-hover: #ECF3F6;
+  --color-selected: var(--color-primary-soft);
+  --color-selected-hover: #D8EEEB;
   --color-border: var(--c-gray-200);
   --color-border-strong: var(--c-gray-300);
   --color-input-border: #798B99;           /* the edge of a field: 3:1 on white (WCAG 1.4.11) */
@@ -53,6 +57,17 @@
   --color-primary-soft: var(--c-brand-soft);
   --color-on-primary: #FFFFFF;
   --color-focus: #0F6F6B;
+  --color-on-status: #FFFFFF;
+  --color-toast: #263A49;
+  --color-toast-success: #0F5A31;
+  --color-toast-danger: #9B1C14;
+  --color-on-toast: #FFFFFF;
+  --color-chart-1: #0F6F6B;
+  --color-chart-2: #2F64A8;
+  --color-chart-3: #427244;
+  --color-chart-4: #9B6009;
+  --color-chart-5: #6C568E;
+  --color-chart-grid: var(--color-border);
 
   --color-success: #1F7A44;  --color-success-soft: #E3F1E7;  --color-success-text: #1A6B3A;
   --color-warning: #B26B00;  --color-warning-soft: #FAEED3;  --color-warning-text: #855000;
@@ -143,6 +158,8 @@
   --suite-panel-w: 540px;
   --suite-receive-w: 760px;
   --suite-scrim: rgba(24, 39, 51, 0.38);
+  --scrim-soft: rgba(24, 39, 51, 0.35);
+  --scrim-dialog: rgba(24, 39, 51, 0.48);
 
   /* ---------- Older names, kept so every screen (and screens still being written) picks up the new look ---------- */
   --canvas: var(--color-bg);
@@ -173,64 +190,62 @@
   --gap: var(--space-3);
 }
 
-/* ---------- Dark: the same roles, cooler and dimmer, for a long shift ----------
-   index.html sets data-theme before the first paint from the person's choice (or the system's), so a screen never
-   flashes the wrong theme. Every figure keeps its contrast: AA on the card, not just on the canvas. */
+/* Dark surfaces step from the graphite canvas to panels, drawers and raised controls. */
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --c-white: #1E2932;
-  --c-gray-25: #23313A;
-  --c-gray-50: #141C23;
-  --c-gray-100: #263540;
-  --c-gray-200: #34444F;
-  --c-gray-300: #556673;
-  --c-gray-400: #7C838B;
-  --c-gray-500: #9BA1A8;
-  --c-gray-600: #BABFC5;
-  --c-gray-700: #D5D9DD;
-  --c-gray-900: #ECEDEE;
+  --c-white: #1C252F;
+  --c-gray-25: #232E3A;
+  --c-gray-50: #141B23;
+  --c-gray-100: #18212B;
+  --c-gray-200: #303E4B;
+  --c-gray-300: #536273;
+  --c-gray-400: #78899B;
+  --c-gray-500: #A9B7C5;
+  --c-gray-600: #C1CCD6;
+  --c-gray-700: #D7DFE6;
+  --c-gray-900: #E6EBEF;
 
-  --c-brand: #50B6AC;
-  --c-brand-hover: #69C9BE;
-  --c-brand-press: #4CADA3;
-  --c-brand-soft: #183D3D;
-  --c-brand-text: #89D8CF;
+  --c-brand: #68CFC1;
+  --c-brand-hover: #85DDD0;
+  --c-brand-press: #59BFAF;
+  --c-brand-soft: #1B3B3D;
+  --c-brand-text: #91DED3;
 
-  --color-bg: #141C23;
-  --color-surface: #1E2932;
-  --color-surface-muted: #23313A;
-  --color-surface-sunken: #263540;
-  --color-hover: #2B3A45;
-  --color-border: #34444F;
-  --color-border-strong: #556673;
-  --color-input-border: #7A8189;
-  --color-placeholder: #9BA1A8;
-  --color-text: #ECEDEE;
-  --color-text-secondary: #BABFC5;
-  --color-text-muted: #A1A9B2;
-  --color-link: #89D8CF;
-  --color-primary: #50B6AC;
-  --color-primary-hover: #69C9BE;
-  --color-primary-press: #4CADA3;
-  --color-primary-text: #89D8CF;
-  --color-primary-soft: #183D3D;
-  --color-on-primary: #102928;
-  --color-focus: #89D8CF;
+  --color-surface-muted: var(--c-gray-25);
+  --color-surface-raised: #283543;
+  --color-surface-panel: #222E3A;
+  --color-hover: #293746;
+  --color-selected: #213F45;
+  --color-selected-hover: #26494F;
+  --color-input-border: #8294A5;
+  --color-on-primary: #102726;
+  --color-focus: #8ADFD4;
+  --color-on-status: #15242C;
+  --color-toast: #334455;
+  --color-toast-success: #224635;
+  --color-toast-danger: #512F36;
+  --color-on-toast: #E6EBEF;
+  --color-chart-1: #68CFC1;
+  --color-chart-2: #8BB8EE;
+  --color-chart-3: #94CA9D;
+  --color-chart-4: #E4B36A;
+  --color-chart-5: #C2AEEC;
+  --color-chart-grid: #405060;
 
-  --color-success: #4FB87C; --color-success-soft: #163322; --color-success-text: #72D09A;
-  --color-warning: #E0A53F; --color-warning-soft: #382B10; --color-warning-text: #EDB65A;
-  --color-danger: #E5746B;  --color-danger-soft: #3C1B18;  --color-danger-text: #F18D85;
-  --color-info: #6FA3E8;    --color-info-soft: #17293F;    --color-info-text: #8DB6F0;
+  --color-success: #79C69D; --color-success-soft: #20392E; --color-success-text: #A1DAB7;
+  --color-warning: #E4B36A; --color-warning-soft: #3C3123; --color-warning-text: #F0C887;
+  --color-danger: #EA9698;  --color-danger-soft: #422A31;  --color-danger-text: #F4ADB0;
+  --color-info: #8BB8EE;    --color-info-soft: #253950;    --color-info-text: #AECDF0;
 
-  --status-draft-bg: #2A2E33;    --status-draft-fg: #BABFC5;    --status-draft-dot: #8293A0;
-  --status-waiting-bg: #382B10;  --status-waiting-fg: #EDB65A;  --status-waiting-dot: #E0A53F;
-  --status-approved-bg: #163322; --status-approved-fg: #72D09A; --status-approved-dot: #4FB87C;
-  --status-sent-bg: #17293F;     --status-sent-fg: #8DB6F0;     --status-sent-dot: #6FA3E8;
-  --status-received-bg: #183D3D; --status-received-fg: #89D8CF; --status-received-dot: #50B6AC;
-  --status-held-bg: #3A2414;     --status-held-fg: #F0A878;     --status-held-dot: #E08A4F;
-  --status-paid-bg: #25784A;     --status-paid-fg: #FFFFFF;     --status-paid-dot: #FFFFFF;
-  --status-rejected-bg: #3C1B18; --status-rejected-fg: #F18D85; --status-rejected-dot: #E5746B;
+  --status-draft-bg: #2A3642;    --status-draft-fg: #C1CCD6;    --status-draft-dot: #A9B7C5;
+  --status-waiting-bg: var(--color-warning-soft); --status-waiting-fg: var(--color-warning-text); --status-waiting-dot: var(--color-warning);
+  --status-approved-bg: var(--color-success-soft); --status-approved-fg: var(--color-success-text); --status-approved-dot: var(--color-success);
+  --status-sent-bg: var(--color-info-soft); --status-sent-fg: var(--color-info-text); --status-sent-dot: var(--color-info);
+  --status-received-bg: var(--color-primary-soft); --status-received-fg: var(--color-primary-text); --status-received-dot: var(--color-primary);
+  --status-held-bg: #432F29; --status-held-fg: #F2B78F; --status-held-dot: #E9A278;
+  --status-paid-bg: #2A4A3C; --status-paid-fg: #B5E4C6; --status-paid-dot: #94CA9D;
+  --status-rejected-bg: var(--color-danger-soft); --status-rejected-fg: var(--color-danger-text); --status-rejected-dot: var(--color-danger);
 
   --color-ai: #A48BF0;
   --color-ai-soft: #272040;
@@ -242,6 +257,9 @@
   --shadow-lg: 0 16px 32px -6px rgba(0, 0, 0, 0.55), 0 4px 8px -2px rgba(0, 0, 0, 0.4);
   --ring: 0 0 0 3px rgba(127, 211, 220, 0.4);
 
-  --sidebar-bg: #192328; --sidebar-bg-hover: #2B3A45; --sidebar-bg-active: #183D3D; --sidebar-border: #34444F;
-  --sidebar-fg: #BABFC5; --sidebar-fg-muted: #9BA1A8; --sidebar-fg-strong: #ECEDEE; --sidebar-accent: #89D8CF;
+  --suite-scrim: rgba(10, 15, 21, 0.64);
+  --scrim-soft: rgba(10, 15, 21, 0.52);
+  --scrim-dialog: rgba(10, 15, 21, 0.68);
+  --sidebar-bg: #19222C; --sidebar-bg-hover: var(--color-hover); --sidebar-bg-active: var(--color-selected); --sidebar-border: var(--color-border);
+  --sidebar-fg: var(--color-text-secondary); --sidebar-fg-muted: var(--color-text-muted); --sidebar-fg-strong: var(--color-text); --sidebar-accent: var(--color-primary-text);
 }

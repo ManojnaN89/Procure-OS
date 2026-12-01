@@ -79,51 +79,41 @@ const GuideMeView = {
 
   async render(container, params) {
     container.innerHTML = `
-      <div class="page-header page-header-row">
-        <div>
-          <h1>Help Centre</h1>
-        </div>
-      </div>
-      <div class="doc-layout">
-        <div class="doc-main">
-          <div class="panel" id="guideBody">${UI.loadingState(4, "Loading the guide…")}</div>
-        </div>
-        <aside class="doc-side">
-          <section class="card" id="guideContents" aria-labelledby="guideContentsTitle" hidden>
-            <div class="card-head"><h2 class="card-title" id="guideContentsTitle">In This Guide</h2></div>
-            <div class="card-body"><nav id="guideContentsList" aria-labelledby="guideContentsTitle"></nav></div>
-          </section>
-          <section class="card" id="guideScreens" aria-labelledby="guideScreensTitle" hidden>
-            <div class="card-head"><div><h2 class="card-title" id="guideScreensTitle">Screens Named in This Guide</h2>
-              </div></div>
-            <div class="card-body"><div class="btn-row" id="guideScreensList"></div></div>
-          </section>
-          <section class="card" aria-labelledby="allGuidesTitle">
-            <div class="card-head"><h2 class="card-title" id="allGuidesTitle">All Guides</h2></div>
-            <div class="card-body">
-              <nav id="guideTabs" class="u-stack-sm" aria-label="Guides"><span class="cell-muted">Loading…</span></nav>
-            </div>
-          </section>
+      <div class="page-header"><h1>Help Centre</h1></div>
+      <div class="suite-guide">
+        <aside aria-label="Guide index">
+          ${UI.card({ title: "Guides", body: '<nav id="guideTabs" class="suite-guide-index" aria-label="Guides"></nav>' })}
+          <div id="guideContents" class="u-mt-3" hidden>${UI.card({
+            title: "In this guide", body: '<nav id="guideContentsList" aria-label="In this guide"></nav>',
+          })}</div>
         </aside>
+        <article class="card suite-guide-article">
+          <div class="card-body" id="guideBody">${UI.skeletonRows(5, "Loading guide")}</div>
+          <div id="guideScreens" class="card-foot" hidden><h2 class="card-title">Related pages</h2>
+            <nav class="btn-row" id="guideScreensList" aria-label="Related pages"></nav></div>
+        </article>
       </div>`;
+    const turn = Router.turn;
     let list;
     try {
       list = await API.getJSON("/api/guides");
     } catch {
+      if (turn !== Router.turn) return;
       const body = document.getElementById("guideBody");
       if (body) body.innerHTML = UI.errorState({ title: "The guides could not load", text: "Reload this page; if it still fails, tell your administrator." });
       const tabs = document.getElementById("guideTabs");
       if (tabs) tabs.innerHTML = `<p class="cell-muted u-m-0">The guide list could not load.</p>`;
       return;
     }
+    if (turn !== Router.turn) return;
     const wanted = params && params.id && list.guides.some((g) => g.slug === params.id) ? params.id : list.start;
     const tabs = document.getElementById("guideTabs");
     if (!tabs) return; // the person has gone to another page
-    tabs.innerHTML = list.guides.map((g) => `<a class="btn btn-sm${g.slug === wanted ? " btn-primary" : ""}" href="#/help/${this.esc(g.slug)}" data-guide="${this.esc(g.slug)}"${g.slug === wanted ? ' aria-current="page"' : ""}>${this.esc(g.title)}${g.mine ? " (yours)" : ""}</a>`).join("");
-    await this.show(wanted);
+    tabs.innerHTML = list.guides.map((g) => `<a class="suite-guide-link" href="#/help/${this.esc(g.slug)}" data-guide="${this.esc(g.slug)}"${g.slug === wanted ? ' aria-current="page"' : ""}>${this.esc(g.title)}${g.mine ? " (yours)" : ""}</a>`).join("");
+    await this.show(wanted, turn);
   },
 
-  async show(slug) {
+  async show(slug, turn = Router.turn) {
     const body = document.getElementById("guideBody");
     if (!body) return;
     if (!slug) {
@@ -137,7 +127,7 @@ const GuideMeView = {
       body.innerHTML = UI.errorState({ title: "This guide could not load", text: "Open another guide, or reload the page." });
       return;
     }
-    if (!document.getElementById("guideBody")) return; // the person has gone to another page while it loaded
+    if (turn !== Router.turn || !body.isConnected) return; // the person has gone to another page while it loaded
     // the screens and sections are collected while the markdown is drawn, so they are listed after it
     this.foundScreens = [];
     this.sections = [];

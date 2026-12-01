@@ -46,8 +46,7 @@
     return values.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? " selected" : ""}>${esc(label)}</option>`).join("");
   }
 
-  const select = (label, key, choices, value) =>
-    `<label>${label}<select data-money-filter="${key}">${options(choices, value)}</select></label>`;
+  const select = (label, name, choices, value) => UI.filterSelect({ label, name, options: choices, value });
   const actionLink = (label, href, title = "") => `<a class="dash-text-link" href="${esc(href)}"${title
     ? ` title="${esc(title)}" aria-label="${esc(describe(label, title))}"` : ""}>${esc(label)}</a>`;
   const source = (title, grants, load) => ({ title, grants, load });
@@ -97,9 +96,9 @@
       viewAllLabel: `View all (${INR.format(rows.length)})` });
   }
 
-  function figureCard(data, tint, symbol, href) {
+  function figureCard(data, href) {
     const value = typeof data.value === "number" ? INR.format(data.value) : data.value;
-    const tile = DashKit.tile({ label: data.label || data.title, value: data.error ? null : value, tint, symbol,
+    const tile = DashKit.tile({ label: data.label || data.title, value: data.error ? null : value,
       href: data.route && href(data.route, data.params), info: data.info,
       status: data.error ? (data.error.status === 403 ? "Access restricted" : "Could not load") : "" });
     const comparison = data.comparison;
@@ -132,8 +131,8 @@
   function chartCard(key, chart, href, selections) {
     const series = chart.series || [];
     const choice = series.some((item) => item.key === selections[key]) ? selections[key] : series[0]?.key;
-    const choices = series.length > 1 ? `<label>Show <select aria-label="${esc(chart.title)} breakdown" data-money-chart="${key}">
-      ${options(series.map((item) => [item.key, item.label]), choice)}</select></label>` : "";
+    const choices = series.length > 1 ? `<form data-money-chart="${key}">${UI.filterSelect({ label: "Group by", name: "breakdown",
+      options: series.map((item) => [item.key, item.label]), value: choice })}</form>` : "";
     const controls = choices || chart.route ? `<div class="dash-header-form money-chart-controls">${choices}
         <span data-money-chart-link="${key}">${chartExtraLink(chart, choice, href)}</span>
         ${chart.route ? actionLink("Open list", href(chart.route, chart.params)) : ""}</div>` : "";
@@ -147,16 +146,16 @@
       ? select("Work view", "workView", workViews.map((key) => [key, WorkViews.label(key)]), role) : "";
     const plant = locations.length > 1 && role !== "admin" ? select("Plant", "plant",
       [["", "All plants"], ...locations.map((place) => [place, place])], state.plant) : "";
-    const dates = role === "finance" ? `<label>Payment run date<input type="date" value="${esc(state.runDate)}" data-money-filter="runDate"></label>
+    const dates = role === "finance" ? `${UI.filterDateField({ label: "Payment run date", name: "runDate", value: state.runDate })}
       ${allowed("payment.view") ? `<label>Close through month<input type="month" min="${esc(fiscalStart)}" max="${esc(today.slice(0, 7))}"
-        value="${esc(state.month)}" data-money-filter="month"></label>` : ""}
+        value="${esc(state.month)}" name="month"></label>` : ""}
       ${allowed("budget.view") && !locations.length ? select("Budget dimension", "dimension",
         [["cost_centre", "Cost centres"], ["location", "Sites"]], state.dimension) : ""}` : "";
     return `<header class="dash-header"><h1>${TITLES[role]}</h1>
-      <div class="dash-header-form">${workView}${plant}${dates}
+      <form class="dash-header-form" data-money-filters>${workView}${plant}${dates}
         ${role === "ap" && allowed("invoice.view") ? select("Compare receipts", "period", periods, state.period) : ""}
-        ${role === "admin" && allowed("admin.erp") ? '<div hidden data-money-connections><label>Connection<select data-money-filter="connection"></select></label></div>' : ""}
-      </div></header>`;
+        ${role === "admin" && allowed("admin.erp") ? '<div hidden data-money-connections><label>Connection<select name="connection"></select></label></div>' : ""}
+      </form></header>`;
   }
 
   function installStyles() {
@@ -164,19 +163,15 @@
     const style = document.createElement("style");
     style.id = "money-dashboard-styles";
     style.textContent = `
-      .money-dashboard .dash-header-form input { min-height:44px; color:var(--dash-text); background:var(--dash-surface); border-color:var(--dash-control); }
-      .money-dashboard .dash-tile-value { font-size:1.625rem; }
-      .money-dashboard .dash-tile-label { align-self:flex-end; text-align:end; }
-      .money-dashboard .money-figure { position:relative; block-size:100%; }
-      .money-dashboard .money-figure .dash-tile { padding-block-end:3.25rem; }
-      .money-dashboard .money-figure-links { position:absolute; inset-inline-end:var(--dash-inset); inset-block-end:4px; font-variant-numeric:tabular-nums; }
+      .money-dashboard .dash-header-form input { color:var(--dash-text); background:var(--dash-surface); border-color:var(--dash-control); }
+      .money-dashboard .money-figure { display: grid; gap: var(--space-1); }
+      .money-dashboard .money-figure-links { padding-inline:var(--dash-inset); font-variant-numeric:tabular-nums; }
       .money-dashboard .dash-section-head:has(> .money-chart-controls) > div:first-child { flex:1 1 9rem; }
       .money-dashboard .money-chart-controls select { max-inline-size:min(100%, 13rem); }
       .money-dashboard .money-chart-controls > span:empty { display:none; }
       .money-dashboard .money-work-links { padding-inline:var(--dash-inset); }
       .money-dashboard .money-plot { --dash-chart-2:var(--dash-chart-4); --dash-chart-3:var(--dash-chart-5); }
       .money-dashboard .dash-section:has(.dash-empty):not(:has(.dash-row, .dash-mark)) { height:auto; }
-      .money-dashboard .dash-row-heading { flex-wrap:wrap; row-gap:4px; }
       .money-dashboard .dash-mark-value { max-inline-size:15ch; overflow-wrap:anywhere; }
       .money-dashboard .dash-bar-ticks > span:not(:first-child):not(:last-child) { display:none; }
       .money-dashboard .dash-mark > .money-zero { visibility:hidden; }
@@ -216,14 +211,14 @@
       if (key.startsWith("money_chart_")) selections[key.slice("money_chart_".length)] = value;
     }
     const remember = () => remembered.set(identity, { day: today, filters: { ...state }, active, selections: { ...selections }, scroll: window.scrollY });
-    const grid = fullQueue ? [["work", 12]] : [
-      ...layout.tiles.map(([id]) => [id, 3]), ["work", 12],
-      ...layout.charts.map((id) => [id, 6]), ...layout.support.map((id) => [id, layout.support.length === 1 ? 12 : 6]),
-    ];
-
+    const grid = fullQueue ? [["work", 12]] : [...layout.tiles.map((id) => [id, 3]), ["work", 12]];
+    const related = fullQueue ? [] : [...layout.charts.map((id) => [id, 6]),
+      ...layout.support.map((id) => [id, layout.support.length === 1 ? 12 : 6])];
+    const slot = ([id, span]) => `<div class="dash-slot" data-dash-span="${span}" data-money-card="${id}"
+      style="--dash-span:${span}">${UI.skeletonRows(2)}</div>`;
     host.classList.add("dash-kit", "money-dashboard");
-    host.innerHTML = header(role, today, locations, state, allowed, workViews) + `<div class="dash-grid">${grid.map(([id, span]) =>
-      `<div class="dash-slot" data-dash-span="${span}" data-money-card="${id}" style="--dash-span:${span}">${UI.loadingState(2)}</div>`).join("")}</div>`;
+    host.innerHTML = header(role, today, locations, state, allowed, workViews) +
+      `<div class="dash-grid">${grid.map(slot).join("")}${DashKit.related(related.map(slot).join(""))}</div>`;
     const slots = new Map([...host.querySelectorAll("[data-money-card]")].map((slot) => [slot.dataset.moneyCard, slot]));
     const connections = host.querySelector("[data-money-connections]");
     let generation = 0;
@@ -243,7 +238,7 @@
       const filters = DashKit.filters({ label: "Filter work", items: groups.map(({ key, label, rows }) =>
         ({ key, label, count: rows.length, active: key === active })) });
       const controls = filters + (fullQueue ? actionLink("Back to dashboard", href("dashboard")) : "");
-      slots.get("work").innerHTML = DashKit.section({ title: "Needs You Now", emphasis: true, controls,
+      slots.get("work").innerHTML = DashKit.section({ title: "Needs you now", emphasis: true, controls,
         body: `<div data-money-work aria-live="polite"></div><div class="money-work-links">
           <span data-money-work-register></span>${fullQueue ? "<div data-money-work-controls></div>" : ""}</div>` });
       paintWorkRows();
@@ -296,13 +291,29 @@
       paintWork();
       if (fullQueue) return;
 
-      layout.tiles.forEach(([key, symbol], index) => {
-        if (model[key]) slots.get(key).innerHTML = figureCard(model[key], index + 1, symbol, href);
-        else slots.get(key).hidden = true;
+      layout.tiles.forEach((key) => {
+        const tile = slots.get(key);
+        tile.hidden = !model[key];
+        if (model[key]) tile.innerHTML = figureCard(model[key], href);
       });
       for (const key of layout.charts) {
-        if (model[key]) slots.get(key).innerHTML = chartCard(key, model[key], href, selections);
-        else slots.get(key).hidden = true;
+        const slot = slots.get(key);
+        const chart = model[key];
+        slot.hidden = !chart;
+        if (!chart) continue;
+        slot.innerHTML = chartCard(key, chart, href, selections);
+        const group = slot.querySelector("[data-money-chart]");
+        const plot = slot.querySelector("[data-money-plot]");
+        if (group) UI.bindFilters(group, {
+          panel: plot,
+          onChange: ({ breakdown }) => {
+            selections[key] = breakdown;
+            Router.rememberFilters({ [`money_chart_${key}`]: breakdown });
+            remember();
+            plot.innerHTML = chartPlot(chart, breakdown, href);
+            slot.querySelector("[data-money-chart-link]").innerHTML = chartExtraLink(chart, breakdown, href);
+          },
+        });
       }
       for (const key of layout.support) {
         const queue = model[key];
@@ -323,41 +334,34 @@
       paintWorkRows();
     });
     host.addEventListener("click", (event) => {
-      const anchor = event.target.closest('a[href^="#/"]') || event.target.closest("[data-dash-row]")?.querySelector("a");
+      if (DashKit.preview(event, host)) return;
+      const anchor = event.target.closest('a[href^="#/"]');
       const target = targets.get(anchor?.getAttribute("href"));
       if (!target || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
       remember();
       ctx.openRoute(...target);
     });
-    host.addEventListener("change", (event) => {
-      const chart = event.target.dataset.moneyChart;
-      const key = event.target.dataset.moneyFilter;
-      const value = event.target.value;
-      if (chart && model?.[chart]) {
-        if (selections[chart] === value) return;
-        selections[chart] = value;
-        Router.rememberFilters({ [`money_chart_${chart}`]: value });
-        const spec = model[chart];
-        host.querySelector(`[data-money-plot="${chart}"]`).innerHTML = chartPlot(spec, value, href);
-        host.querySelector(`[data-money-chart-link="${chart}"]`).innerHTML = chartExtraLink(spec, value, href);
-        return;
-      }
-      if (!key || !event.target.checkValidity()) return;
-      if (key === "workView" && workViews.includes(value)) {
-        WorkViews.select(value);
-        if (typeof TopBar !== "undefined") TopBar.workViews();
-        ctx.openRoute("dashboard", {});
-        return;
-      }
-      if (!Object.hasOwn(state, key)) return;
-      if (key === "runDate" && !isDate(value)) return;
-      if (key === "month" && !/^\d{4}-\d{2}$/.test(value)) return;
-      if (state[key] === value) return;
-      state[key] = value;
-      Router.rememberFilters({ [`money_${key}`]: value });
-      remember();
-      return refresh();
+    const form = host.querySelector("[data-money-filters]");
+    UI.bindFilters(form, {
+      panel: host.querySelector(".dash-grid"),
+      onChange: (_, { field }) => {
+        const key = field.name;
+        const value = key === "runDate" ? UI.filterDate(field.value) : field.value;
+        if (key === "workView" && workViews.includes(value)) {
+          WorkViews.select(value);
+          if (typeof TopBar !== "undefined") TopBar.workViews();
+          ctx.openRoute("dashboard", {});
+          return;
+        }
+        if (!Object.hasOwn(state, key) || state[key] === value) return;
+        if (key === "runDate" && !isDate(value)) return;
+        if (key === "month" && !/^\d{4}-\d{2}$/.test(value)) return;
+        state[key] = value;
+        Router.rememberFilters({ [`money_${key}`]: value });
+        remember();
+        return refresh();
+      },
     });
 
     await refresh();
@@ -367,7 +371,7 @@
   const INVOICE_READ = ["invoice.view", "invoice.book", "invoice.match", "invoice.approve"];
   const DRAFT_READ = ["invoice.view", "invoice.book"];
   const AP_LAYOUT = {
-    tiles: [["kpi-blocked", "attention"], ["kpi-drafts", "quotes"], ["kpi-match", "source"], ["kpi-grni", "orders"]],
+    tiles: ["kpi-blocked", "kpi-drafts", "kpi-match", "kpi-grni"],
     work: [["blocked", "Blocked"], ["drafts", "Drafts"], ["match", "To check"], ["receipts", "Receipts"], ["gst", "GST"]],
     charts: ["reasons", "age"],
     support: ["gst"],
@@ -502,10 +506,11 @@
     return {
       "kpi-blocked": source("Blocked Invoices Due or Undated", INVOICE_READ, async () => {
         const due = (await blocked()).filter((row) => !row.due_date || row.due_date <= today);
-        return metric("Blocked Invoices Due or Undated", due.length, "invoices", { ...held, due_state: "due_or_undated" });
+        return metric("Blocked invoices", due.length, "invoices", { ...held, due_state: "due_or_undated" },
+          { info: "Due, overdue or undated" });
       }),
       "kpi-drafts": source("Invoice Drafts to Check", DRAFT_READ, async () =>
-        metric("Invoice Drafts to Check", (await pendingDrafts()).length, "invoices", drafts)),
+        metric("Drafts to check", (await pendingDrafts()).length, "invoices", drafts)),
       "kpi-match": source("Invoices to Check", ["invoice.match"], async () =>
         metric("Invoices to Check", (await toCheck()).length, "invoices", match)),
       "kpi-grni": source("Uninvoiced Order Lines", ["invoice.view"], async () => {
@@ -513,7 +518,7 @@
         const earlier = shift(today, -days);
         const [rows, previous] = await Promise.all([openLines(), days ? openLines(earlier).catch(() => null) : null]);
         const delta = rows.length - (previous?.length ?? 0);
-        return metric("Uninvoiced Order Lines", rows.length, GRNI_ROUTE, grni, {
+        return metric("Uninvoiced lines", rows.length, GRNI_ROUTE, grni, {
           info: "Order lines with goods or services received and a remaining uninvoiced amount.",
           comparison: previous ? { label: `${delta > 0 ? "+" : ""}${INR.format(delta)} vs ${dateText(earlier)}`,
             latest: rows.length, previous: previous.length, params: { ...grni, as_of: earlier } } : null });
@@ -589,7 +594,7 @@
 
   const PAYMENT_READ = ["payment.view", "payment.approve"];
   const FINANCE_LAYOUT = {
-    tiles: [["kpi-overdue", "attention"], ["kpi-through", "orders"], ["kpi-runs", "quotes"], ["kpi-bank", "source"]],
+    tiles: ["kpi-overdue", "kpi-through", "kpi-runs", "kpi-bank"],
     work: [["runs", "Runs"], ["bank", "Bank details"], ["over", "Budget overages"], ["close", "Close"]],
     charts: ["cash", "budget"],
     support: ["over", "close"],
@@ -729,16 +734,16 @@
         const amounts = await paymentBuckets();
         return metric("Overdue Net Payable", inr(amounts[0].total), dueRoute, { ...due, pay_bucket: "overdue" });
       }),
-      "kpi-through": source(`Net Payable to ${dateText(through)}`, PAYMENT_READ, async () => {
+      "kpi-through": source("Due this week", PAYMENT_READ, async () => {
         const amounts = await paymentBuckets();
         const total = amounts.filter((row) => row.inWeek).reduce((sum, row) => sum + row.total, 0n);
-        return metric(`Net Payable to ${dateText(through)}`, inr(total), dueRoute,
+        return metric("Due this week", inr(total), dueRoute,
           { ...due, pay_bucket: "through", due_through: through }, { info: "Includes overdue invoices and advances." });
       }),
       "kpi-runs": source("Payment Runs Needing Action", PAYMENT_READ, async () =>
-        metric("Payment Runs Needing Action", (await actionable()).length, runRoute, runParams)),
+        metric("Payment runs to review", (await actionable()).length, runRoute, runParams)),
       "kpi-bank": source("Bank Details to Verify", BANK_READ, async () =>
-        metric("Bank Details to Verify", (await pendingBank()).length, bankRoute, bankParams)),
+        metric("Bank verifications", (await pendingBank()).length, bankRoute, bankParams)),
       runs: source("Payment Runs Needing Action", PAYMENT_READ, async () => ({
         route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
         rows: (await actionable()).map(({ run, step }) => ({
@@ -819,7 +824,7 @@
   const JOB_READ = ["audit.view"];
   const READY_READ = ["admin.users", "admin.rules", "admin.settings", "audit.view"];
   const ADMIN_LAYOUT = {
-    tiles: [["kpi-feeds", "attention"], ["kpi-jobs", "source"], ["kpi-refused", "orders"], ["kpi-ready", "quotes"]],
+    tiles: ["kpi-feeds", "kpi-jobs", "kpi-refused", "kpi-ready"],
     work: [["feeds", "Feeds"], ["jobs", "Failed jobs"], ["readiness", "Readiness"]],
     charts: ["feedChart", "history"],
     support: ["latest"],
@@ -959,7 +964,7 @@
     return {
       "kpi-feeds": source("Feeds Needing Attention", ERP_READ, async () => {
         const { rows } = await feeds();
-        return metric("Feeds Needing Attention", rows.filter((row) => row.rank < 3).length, syncRoute, feedParams);
+        return metric("Feeds to check", rows.filter((row) => row.rank < 3).length, syncRoute, feedParams);
       }),
       "kpi-jobs": source("Open Failed Jobs", JOB_READ, async () =>
         metric("Open Failed Jobs", (await jobs()).length, jobRoute, jobsParams)),

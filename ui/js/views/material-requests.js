@@ -4,39 +4,25 @@
  * Every number comes from the server.
  */
 const MaterialRequestsView = {
-  BADGE: { open: "badge-waiting", issued: "badge-approved", cancelled: "badge-draft" },
   STATUS: { open: "Open", issued: "Issued", cancelled: "Cancelled" },
 
-  WHAT: { qty_down: "less", qty_up: "more", earlier: "earlier", later: "later", cancelled: "cancelled", unit: "unit", basis: "basis", header_qty: "order quantity", reference: "reference" },
-
-  // One change from the ERP in words: "100 -> 60" or "need-by 2026-12-15 -> 2026-12-03" or "cancelled".
-  changeWords(c) {
-    if (c.what.includes("cancelled")) return "cancelled";
+  changeWords(change) {
+    if (change.what.includes("cancelled")) return "Cancelled";
     const parts = [];
-    if (c.before.qty !== c.after.qty) parts.push(`${this.esc(formatQty(c.before.qty))} -> ${this.esc(formatQty(c.after.qty))}`);
-    if (c.before.need_by !== c.after.need_by && c.after.need_by) parts.push(`need-by ${UI.date(c.before.need_by)} -> ${UI.date(c.after.need_by)}`);
-    return parts.join(", ") || c.what.map((w) => this.WHAT[w] || w).join(", ");
-  },
-
-  // What a change did: requests cut, cancelled, dates moved, cases for the buyer or the store.
-  changeEffects(c) {
-    const req = (n) => `<a href="#/requisitions/${encodeURIComponent(n)}">${this.esc(n)}</a>`;
-    const out = [];
-    const released = Object.entries(c.released || {});
-    if (released.length) out.push(`released ${released.map(([k, v]) => `${this.esc(formatQty(v))} ${this.esc(k)}`).join(", ")}`);
-    (c.requests_cut || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} ${this.esc(formatQty(x.qty_before))} -> ${this.esc(formatQty(x.qty_after))}`));
-    (c.requests_cancelled || []).forEach((n) => out.push(`${req(n)} cancelled`));
-    (c.need_by_moved || []).forEach((x) => out.push(`${req(x.request_no)} line ${this.esc(x.line_no)} need-by ${UI.date(x.to)}`));
-    (c.cases || []).forEach((x) => out.push(`<a href="#/exceptions">case for ${this.esc(x.assignee)}</a> (${this.esc(x.doc_no)}), due ${UI.date(x.due_at.slice(0, 10))}`));
-    if (c.store_check) out.push("store check run again");
-    return out.join("; ");
+    if (change.before.qty !== change.after.qty) parts.push(formatQty(change.before.qty) + " → " + formatQty(change.after.qty));
+    if (change.before.need_by !== change.after.need_by && change.after.need_by) {
+      parts.push(UI.date(change.before.need_by) + " → " + UI.date(change.after.need_by));
+    }
+    return this.esc(parts.join(" · ") || change.what.map((word) => word.replaceAll("_", " ")).join(", "));
   },
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
-  async render(container) {
+  async render(container, params = {}) {
+    this.record = params.id ? decodeURIComponent(params.id) : null;
+    this.filter = "open";
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -64,92 +50,164 @@ const MaterialRequestsView = {
     }
     const list = document.getElementById("mrList");
     if (!list) return; // the person has already gone to another page
+    this.requests = data.requests;
+    this.canManage = data.can_manage;
     const action = document.getElementById("mrAction");
-    const open = data.requests.filter((r) => r.status === "open");
-    action.innerHTML = (data.can_manage && open.length) || data.can_import
-      ? `<div class="filter-bar">
-           ${data.can_manage && open.length ? `<button type="button" class="btn btn-primary btn-sm" id="mrCheck">Run store check</button>
-           <span class="cell-muted">Sets free stock aside, earliest need-by first, and sends what is short for approval.</span>` : ""}
-           ${data.can_import ? `<button type="button" class="btn btn-sm" id="mrLoad">Load from the ERP</button>` : ""}
-         </div>`
-      : "";
-    const check = document.getElementById("mrCheck");
-    if (check) check.addEventListener("click", () => this.runCheck());
-    const load = document.getElementById("mrLoad");
-    if (load) load.addEventListener("click", () => this.loadForm());
-    if (!data.requests.length) {
-      list.innerHTML = `<div class="panel">${UI.emptyState({
-        title: "No material requests yet",
-        text: "They are made when production orders are loaded from the ERP.",
-        icon: "ti-clipboard-list",
-        actions: data.can_import ? `<button type="button" class="btn btn-primary" id="mrEmptyLoad">Load from the ERP</button>` : "",
-      })}</div>`;
-      const emptyLoad = document.getElementById("mrEmptyLoad");
-      if (emptyLoad) emptyLoad.addEventListener("click", () => this.loadForm());
+    const hasOpen = this.requests.some((row) => row.status === "open");
+    action.innerHTML = `<div class="btn-row u-mb-3">
+      ${data.can_manage && hasOpen ? '<button type="button" class="btn btn-primary" id="mrCheck">Run store check</button>' : ""}
+      ${data.can_import ? '<a class="btn" id="mrLoad" href="#/demand?tab=load">Load from the ERP</a>' : ""}
+    </div><div data-mr-form></div>`;
+    action.querySelector("#mrCheck")?.addEventListener("click", () => this.runCheck());
+    if (this.record) {
+      const row = this.requests.find((entry) => entry.no === this.record);
+      list.innerHTML = UI.backLink("#/material-requests", "Material requests") +
+        (row ? this.card(row, this.requests.indexOf(row), this.canManage) :
+          UI.emptyState({ title: "Material request unavailable", compact: true }));
+      this.wireRecord(list, row);
       return;
     }
-    this.requests = data.requests;
-    const cards = (keep) => data.requests.map((r, i) => (keep(r) ? this.card(r, i, data.can_manage) : "")).join("");
-    const closed = data.requests.length - open.length;
-    const short = open.filter((r) => r.lines.some((l) => Number(l.short) !== 0)).length;
-    const ready = open.filter((r) => r.lines.some((l) => Number(l.reserved_qty) !== 0)).length;
-    // chips narrow the open requests to one job: what is short, or what can be issued now
-    const chips = open.length
-      ? `<div class="filter-bar" role="group" aria-label="Filter the open requests">
-          ${[["all", "All", open.length], ["short", "Something short", short], ["ready", "Ready to issue", ready]].map(([key, label, n]) =>
-            `<button type="button" class="chip${key === "all" ? " is-on" : ""}" data-mr-filter="${key}" aria-pressed="${key === "all"}">${label} <span class="cell-muted">${n}</span></button>`).join("")}
-        </div>`
-      : "";
-    list.innerHTML = UI.tabs("mrTabs", [
-      { key: "open", label: "Open", count: open.length, hot: short > 0, html: chips + cards((r) => r.status === "open") },
-      { key: "closed", label: "Issued and cancelled", count: closed, html: cards((r) => r.status !== "open") },
-    ], "open");
-    list.querySelectorAll("[data-mr-filter]").forEach((chip) => chip.addEventListener("click", () => {
-      const key = chip.dataset.mrFilter;
-      list.querySelectorAll("[data-mr-filter]").forEach((el) => {
-        el.classList.toggle("is-on", el === chip);
-        el.setAttribute("aria-pressed", String(el === chip));
-      });
-      list.querySelectorAll("section.panel[data-open]").forEach((panel) => {
-        panel.hidden = key !== "all" && panel.dataset[key] !== "1";
-      });
-    }));
-    list.querySelectorAll("[data-mr]").forEach((b) => {
-      b.addEventListener("click", () => this.act(b.dataset.mr, this.requests[Number(b.dataset.i)]));
+    const open = this.requests.filter((row) => row.status === "open");
+    const views = [
+      { key: "open", label: "Open", count: open.length, test: (row) => row.status === "open" },
+      { key: "short", label: "Short", count: open.filter((row) => this.shortLines(row)).length,
+        test: (row) => row.status === "open" && this.shortLines(row) > 0 },
+      { key: "ready", label: "Ready to issue", count: open.filter((row) => this.setAside(row)).length,
+        test: (row) => row.status === "open" && this.setAside(row) },
+      { key: "closed", label: "Issued and cancelled", count: this.requests.length - open.length,
+        test: (row) => row.status !== "open" },
+    ];
+    list.innerHTML = '<div class="filter-bar">' + UI.filterChips({ label: "Request status",
+      items: views.map((view) => ({ ...view, active: view.key === this.filter })),
+    }) + '</div><div data-mr-results></div><div data-mr-preview></div>';
+    const draw = () => this.drawList(list, this.requests.filter(views.find((view) => view.key === this.filter).test));
+    UI.bindFilterChips(list, (key) => { this.filter = key; draw(); });
+    draw();
+  },
+
+  setAside(row) {
+    return row.lines.some((line) => Number(line.reserved_qty) !== 0);
+  },
+
+  shortLines(row) {
+    return row.lines.filter((line) => Number(line.short) !== 0).length;
+  },
+
+  canIssue(row) {
+    return this.canManage && row.status === "open" && this.setAside(row);
+  },
+
+  drawList(list, rows) {
+    const box = list.querySelector("[data-mr-results]");
+    const selectable = rows.some((row) => this.canIssue(row));
+    const bulk = selectable ? UI.bulkBar({
+      actions: '<button type="button" class="btn" data-mr-bulk disabled>Issue selected</button>',
+    }) : "";
+    box.innerHTML = '<div data-mr-table>' + bulk + UI.dataTable({
+      label: "Material requests", open: true, select: selectable, empty: "No material requests",
+      columns: [
+        { key: "request", label: "Material request" }, { key: "order", label: "Order" }, { key: "date", label: "Need by" },
+        { key: "short", label: "Short lines", numeric: true }, { key: "covered", label: "Covered lines", numeric: true },
+        { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
+      ],
+      rows: rows.map((row) => {
+        const short = this.shortLines(row);
+        const covered = row.lines.filter((line) => Number(line.need_qty) > 0 &&
+          Number(line.short) === 0 && Number(line.at_risk_qty) === 0 &&
+          (Number(line.reserved_qty) || Number(line.issued_qty) || Number(line.requested_qty))).length;
+        return {
+          key: row.no, selectable: this.canIssue(row),
+          values: { request: row.no, order: row.order_no, date: row.need_by, short, covered, status: row.status },
+          cells: {
+            request: UI.recordButton(row.no), order: UI.tableText(row.order_no || "—", "doc-no"), date: UI.date(row.need_by),
+            short: this.esc(short), covered: this.esc(covered),
+            status: UI.statusChip(this.STATUS[row.status] || row.status, row.status === "issued" ? "done" : row.status === "open" ? "waiting" : "draft") +
+              (row.at_risk ? UI.statusChip("At risk", "waiting") : ""),
+            actions: this.canIssue(row) ? '<button type="button" class="btn btn-sm" data-row-open data-mr-issue>Issue</button>' : "",
+          },
+        };
+      }),
+    }) + '</div>';
+    const bulkButton = box.querySelector("[data-mr-bulk]");
+    const table = UI.bindTable(box.querySelector("[data-mr-table]"), {
+      onOpen: (key, opener) => {
+        const row = rows.find((entry) => entry.no === key);
+        const host = list.querySelector("[data-mr-preview]");
+        const panel = UI.openPreview(host, {
+          id: "mr-preview", title: row.order_no || "Material request", number: row.no,
+          href: "#/material-requests/" + encodeURIComponent(row.no),
+          facets: [["Need by", UI.date(row.need_by)]],
+          status: UI.statusChip(this.STATUS[row.status] || row.status, row.status === "issued" ? "done" : "waiting"),
+          body: this.card(row, this.requests.indexOf(row), this.canManage, true) + '<div data-mr-form></div>',
+        }, { opener });
+        this.wireRecord(panel, row);
+        if (opener?.matches("[data-mr-issue]")) this.act("issue", row, panel.querySelector("[data-mr-form]"));
+      },
+      onSelection: (keys) => { if (bulkButton) bulkButton.disabled = !keys.length; },
     });
-    list.querySelectorAll("[data-explain]").forEach((b) => {
-      b.addEventListener("click", () => this.explain(this.requests[Number(b.dataset.explain)], b));
+    if (bulkButton) bulkButton.onclick = () => this.issueSelected(bulkButton, table.selected());
+  },
+
+  wireRecord(root, row) {
+    if (!row) return;
+    root.querySelectorAll("[data-mr]").forEach((button) => button.onclick = () => {
+      this.act(button.dataset.mr, row, root.querySelector("[data-mr-form]") || document.querySelector("#mrAction [data-mr-form]"));
     });
-    list.querySelectorAll("[data-safety]").forEach((b) => {
-      const [i, n] = b.dataset.safety.split(":");
-      b.addEventListener("click", () => this.useSafety(this.requests[Number(i)], Number(n), b));
+    root.querySelectorAll("[data-explain]").forEach((button) => button.onclick = () => this.explain(row, button));
+    root.querySelectorAll("[data-safety]").forEach((button) => {
+      button.onclick = () => this.useSafety(row, Number(button.dataset.safety.split(":")[1]), button);
     });
   },
 
-  card(r, i, canManage) {
+  async issueSelected(button, keys) {
+    const selected = this.requests.filter((row) => keys.includes(row.no) && this.canIssue(row));
+    if (!selected.length || !window.confirm("Issue set-aside stock for " + selected.map((row) => row.no).join(", ") + "?")) return;
+    button.disabled = true;
+    const results = [];
+    for (const row of selected) {
+      try {
+        const result = await this.issue(row);
+        results.push([row.no, result.ok ? "Issued" : result.data.detail || "Could not issue"]);
+      } catch {
+        results.push([row.no, "Could not reach the server"]);
+      }
+    }
+    this.note(UI.facts(results.map(([no, result]) => [no, this.esc(result)])));
+    await this.load();
+  },
+
+  issue(row) {
+    return API.postJSON("/api/material-requests/" + encodeURIComponent(row.no) + "/issue", {});
+  },
+
+  card(r, i, canManage, preview = false) {
     const anySetAside = r.lines.some((l) => Number(l.reserved_qty) !== 0);
     const lacking = r.lines.some((l) => l.status === "open" && (Number(l.short) !== 0 || Number(l.at_risk_qty) !== 0));
     // one primary action: issue what is set aside; Explain and Cancel stay quiet and Cancel asks for a reason first
     const buttons = (r.status === "open" && lacking ? `<button type="button" class="btn btn-sm btn-ghost" data-explain="${i}"><i class="ti ti-sparkles" aria-hidden="true"></i>Explain</button>` : "")
       + (canManage && r.status === "open"
         ? `${anySetAside ? `<button type="button" class="btn btn-sm btn-primary" data-mr="issue" data-i="${i}">Issue for production</button>` : ""}
-         <button type="button" class="btn btn-sm btn-ghost" data-mr="cancel" data-i="${i}">Cancel</button>`
+         <details class="suite-overflow"><summary class="btn btn-sm">More actions</summary><div class="suite-overflow-body">
+           <button type="button" class="btn btn-danger btn-sm" data-mr="cancel" data-i="${i}">Cancel request</button>
+         </div></details>`
         : "");
     // a long request is folded to its one-line status; a short one shows its lines straight away
     const folded = r.lines.length > 5;
     const status = UI.pill(this.STATUS[r.status] || r.status, r.status === "issued" ? "done" : r.status === "open" ? "waiting" : "muted");
-    return `
-      <section class="panel"${r.status === "open" ? ` data-open="1" data-short="${r.lines.some((l) => Number(l.short) !== 0) ? 1 : 0}" data-ready="${anySetAside ? 1 : 0}"` : ""}>
-        <div class="card-head-row">
-          <div>
-            <h2 class="panel-title">${this.esc(r.no)}${r.order_no && r.order_no !== r.no ? ` <span class="cell-muted">·</span> ${this.esc(r.order_no)}` : ""}${r.source_kind === "mrp" ? ` <span class="cell-muted">· MRP plan</span>` : r.product_code ? ` <span class="cell-muted">(${this.esc(r.product_code)})</span>` : ""}</h2>
-            <p class="card-sub">Need by ${UI.date(r.need_by)} · ${status}${r.at_risk ? ` ${UI.pill("At risk", "waiting")}` : ""}</p>
-            <p class="mr-status u-mt-2">${this.statusLine(r, anySetAside)}</p>
-          </div>
-          <div class="card-actions">${Auth.can("track.view") ? TrackView.link(r.no) : ""}${buttons}</div>
-        </div>
+    const actions = (Auth.can("track.view") ? TrackView.link(r.no) : "") + buttons;
+    const next = this.statusLine(r, anySetAside);
+    const header = preview ? '<div class="card-head-row"><div class="cell-muted">' + next +
+      '</div><div class="card-actions">' + actions + '</div></div>' : UI.objectHeader({
+      title: r.order_no || "Material request", number: r.no, status,
+      facets: [["Need by", UI.date(r.need_by)], ["Next step", next],
+        ["Source", r.source_kind === "mrp" ? "MRP plan" : this.esc(r.product_name || r.product_code || "—")]],
+      actions,
+    });
+    return `<section class="panel">
+        ${header}
         ${(r.changes || []).map((c) => `<p class="cell-muted">Changed on ${UI.date(c.at.slice(0, 10))}: ${this.changeWords(c)}</p>`).join("")}
-        ${r.cancel_reason ? `<p class="cell-muted">Cancelled: ${this.esc(r.cancel_reason)}</p>` : ""}
+        ${r.at_risk ? UI.statusChip("At risk", "waiting") : ""}
+        ${r.cancel_reason ? '<p class="cell-muted">' + this.esc(r.cancel_reason) + '</p>' : ""}
         <div id="mrExplain${i}">${r.explanation ? this.explanationHtml(r.explanation) : ""}</div>
         ${folded ? `<details class="more"><summary>Show the ${plural(r.lines.length, "line")}</summary>` : ""}
         <div class="table-wrap">
@@ -175,13 +233,13 @@ const MaterialRequestsView = {
   /** One sentence on what the request needs from the store, in counts only. */
   statusLine(r, anySetAside) {
     const n = r.lines.length;
-    if (r.status === "issued") return `<span class="cell-muted">Issued: ${plural(n, "line")}.</span>`;
-    if (r.status === "cancelled") return `<span class="cell-muted">Cancelled.</span>`;
+    if (r.status === "issued") return plural(n, "line") + " issued";
+    if (r.status === "cancelled") return "Closed";
     const short = r.lines.filter((l) => Number(l.short) !== 0).length;
     const late = r.lines.filter((l) => Number(l.at_risk_qty) !== 0).length;
-    if (short) return `<strong>${plural(short, "line")} short · ${n} total</strong>${anySetAside ? " The rest can be issued now." : ""}`;
-    if (late) return `<strong>${plural(late, "line")} covered only by supply that comes late.</strong>`;
-    return anySetAside ? "All lines are covered. Ready to issue." : "Nothing is set aside yet; the store check does that.";
+    if (short) return plural(short, "line") + " short · " + n + " total" + (anySetAside ? " · Ready to issue" : "");
+    if (late) return plural(late, "line") + " with late supply";
+    return anySetAside ? "Ready to issue" : "Stock check";
   },
 
   // What is still coming for a line: each document with its date, and whether it comes in time.
@@ -290,73 +348,7 @@ const MaterialRequestsView = {
     await this.load();
   },
 
-  // Step 1: the ERP's production orders (and their component lines, sales orders, demand plan) as a CSV or Excel file.
-  async loadForm() {
-    const box = document.getElementById("mrAction");
-    if (!box) return;
-    let kinds = [];
-    try {
-      kinds = await API.getJSON("/api/demand/kinds");
-    } catch {
-      this.note("Couldn't load the kinds of ERP file.");
-      return;
-    }
-    if (!kinds.length) {
-      this.note("No kind of ERP file is set up for this company, so nothing can be loaded here.");
-      return;
-    }
-    box.innerHTML = `
-      <div class="panel">
-        <div class="panel-title">Load from the ERP</div>
-        <p class="cell-muted">Upload a CSV or Excel file.</p>
-        <div class="form-grid">
-          <label class="field">Kind of file
-            <select id="mrKind">${kinds.map((k) => `<option value="${this.esc(k.kind)}">${this.esc(k.title)}</option>`).join("")}</select>
-          </label>
-          <label class="field">The ERP's file
-            <input type="file" id="mrFile" accept=".csv,.xlsx">
-          </label>
-        </div>
-        <div class="form-actions">
-          <button type="button" class="btn btn-primary btn-sm" id="mrLoadGo">Load the file</button>
-          <button type="button" class="btn btn-sm" id="mrBack">Back</button>
-        </div>
-        <div id="mrErr" class="field-error" role="alert"></div>
-      </div>`;
-    document.getElementById("mrBack").addEventListener("click", () => this.load());
-    document.getElementById("mrLoadGo").addEventListener("click", async () => {
-      const file = document.getElementById("mrFile").files[0];
-      const err = document.getElementById("mrErr");
-      err.textContent = "";
-      if (!file) { err.textContent = "Choose the file first."; return; }
-      const go = document.getElementById("mrLoadGo");
-      go.disabled = true;
-      const form = new FormData();
-      form.append("file", file);
-      let res = null;
-      let body = {};
-      try {
-        res = await Auth.fetch(`${API.base}/api/demand/import/${encodeURIComponent(document.getElementById("mrKind").value)}`, { method: "POST", body: form });
-        body = await res.json().catch(() => ({}));
-      } catch {
-        body = { detail: "The screen could not reach the server just now. Try again." };
-      } finally {
-        go.disabled = false;
-      }
-      if (!res || !res.ok) { err.textContent = body.detail || "The file was not loaded."; return; }
-      const left = (body.rejected || []).map((p) => `line ${this.esc(p.line)}: ${this.esc(p.reason)}`);
-      const changes = (body.changes || []).map((c) => {
-        const effects = this.changeEffects(c);
-        return `${this.esc(c.doc_no)}${c.item_code ? ` ${this.esc(c.item_code)}` : ""}: ${this.changeWords(c)}${effects ? `; ${effects}` : ""}`;
-      });
-      const said = String(body.summary || "the file was loaded");
-      this.note(`${this.esc(said.charAt(0).toUpperCase() + said.slice(1))}.${(body.material_requests || []).length ? `<br>New material requests: ${body.material_requests.map((n) => this.esc(n)).join(", ")}.` : ""}${changes.length ? `<br>Changed: ${changes.length}<br>${changes.join("<br>")}` : ""}${(body.warnings || []).length ? `<br>${body.warnings.map((w) => this.esc(w)).join("<br>")}` : ""}${left.length ? `<br>Left out: ${left.join("; ")}` : ""}`);
-      await this.load();
-    });
-  },
-
-  act(kind, r) {
-    const box = document.getElementById("mrAction");
+  act(kind, r, box) {
     if (!box) return;
     const issue = kind === "issue";
     box.innerHTML = `
@@ -372,8 +364,10 @@ const MaterialRequestsView = {
         </div>
         <div id="mrErr" class="field-error" role="alert"></div>
       </div>`;
-    document.getElementById("mrBack").addEventListener("click", () => this.load());
-    const save = document.getElementById("mrSave");
+    box.querySelector("#mrBack").addEventListener("click", () => { box.innerHTML = ""; });
+    const save = box.querySelector("#mrSave");
+    if (issue) save.focus();
+    else box.querySelector("#mrWhy").focus();
     save.addEventListener("click", async () => {
       const err = document.getElementById("mrErr");
       err.textContent = "";
@@ -390,7 +384,7 @@ const MaterialRequestsView = {
       let res;
       try {
         res = issue
-          ? await API.postJSON(`/api/material-requests/${encodeURIComponent(r.no)}/issue`, {})
+          ? await this.issue(r)
           : await API.postJSON(`/api/material-requests/${encodeURIComponent(r.no)}/cancel`, { reason });
       } catch {
         res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };

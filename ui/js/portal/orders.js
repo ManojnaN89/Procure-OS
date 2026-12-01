@@ -5,9 +5,19 @@ const PortalOrders = {
     const list = host.querySelector("[data-order-list]");
     return PortalUI.paged(list, "/orders", "Loading purchase orders…", (items) => {
       list.innerHTML = items.length ? PortalUI.table(["Purchase order", "Version", "Status", "Your answer"], items.map((order) => [
-        `<a class="doc-no" href="#/orders/${encodeURIComponent(order.no)}">${escapeHtml(order.no)}</a>`,
+        UI.recordButton(order.no),
         PortalUI.text(order.version), PortalUI.status(order.status), PortalUI.status(order.answer_status),
-      ])) : UI.emptyState({ title: "No purchase orders yet" });
+      ]), { keys: items.map((order) => order.no), open: true }) : UI.emptyState({ title: "No purchase orders yet" });
+      if (!items.length) return;
+      const table = list.querySelector(".suite-table-scroll");
+      table.dataset.portalBound = "";
+      UI.bindTable(table, { onOpen: (no, opener) => {
+        const order = items.find((item) => item.no === no);
+        PortalUI.preview(host, opener, {
+          title: "Purchase order", number: no, status: PortalUI.status(order.status), href: `#/orders/${encodeURIComponent(no)}`,
+          facets: [["Version", PortalUI.text(order.version)], ["Your answer", PortalUI.status(order.answer_status)]],
+        });
+      } });
     });
   },
 
@@ -21,10 +31,11 @@ const PortalOrders = {
   paintDetail(host, order) {
     const pdfPath = order.pdf_url?.startsWith(PortalAPI.base + "/orders/")
       ? order.pdf_url.slice(PortalAPI.base.length) : null;
-    host.innerHTML = PortalUI.heading(order.no) +
-      `<div class="btn-row">${PortalUI.status(order.status)} ${PortalUI.status(order.answer_status)}
-      <span class="muted">Version ${PortalUI.text(order.version)}</span>
-      ${pdfPath ? '<button type="button" class="btn" data-order-pdf>Download order PDF</button>' + PortalUI.notice() : ""}</div>` +
+    host.innerHTML = UI.objectHeader({
+      title: order.no, status: PortalUI.status(order.status),
+      facets: [["Version", PortalUI.text(order.version)], ["Your answer", PortalUI.status(order.answer_status)]],
+      actions: pdfPath ? '<button type="button" class="btn" data-order-pdf>Download order PDF</button>' : "",
+    }) + (pdfPath ? PortalUI.notice() : "") +
       UI.card({ title: "Delivery Schedule", body: order.lines.length ? PortalUI.table(
         ["Line", "Item", "Quantity", "Unit price", "Delivery date"], order.lines.map((line) => [
           PortalUI.text(line.line_no), PortalUI.text(line.description || line.item_code),

@@ -270,7 +270,7 @@ def sign_in(page: Page) -> None:
     expect(page.locator("#portalSignIn input")).to_have_count(1)
     page.get_by_label("Email", exact=True).fill(EMAIL)
     page.get_by_role("button", name="Send code").click()
-    expect(page.get_by_role("heading", name="Enter Your Code")).to_be_visible()
+    expect(page.get_by_role("heading", name="Enter your code")).to_be_visible()
     for code, message in (("000000", "wrong or has expired"), ("222222", "Try again in 30 seconds")):
         page.get_by_label("Email code").fill(code)
         page.get_by_role("button", name="Sign in", exact=True).click()
@@ -301,13 +301,14 @@ def exercise_dashboard(page: Page) -> None:
 def exercise_rfqs(page: Page, upload: dict) -> None:
     expect(page.get_by_text("Could not load RFQs")).to_be_visible()
     page.get_by_role("button", name="Try again").click()
-    expect(page.get_by_role("link", name="RFQ-101")).to_be_visible()
+    expect(page.get_by_role("button", name="RFQ-101")).to_be_visible()
     page.get_by_role("button", name="Load more").click()
-    expect(page.get_by_role("link", name="RFQ-102")).to_be_visible()
+    expect(page.get_by_role("button", name="RFQ-102")).to_be_visible()
     page.get_by_role("button", name="Past", exact=True).click()
-    expect(page.get_by_role("link", name="RFQ-90")).to_be_visible()
+    expect(page.get_by_role("button", name="RFQ-90")).to_be_visible()
     page.get_by_role("button", name="Open", exact=True).click()
-    page.get_by_role("link", name="RFQ-101").click()
+    page.get_by_role("button", name="RFQ-101").click()
+    page.get_by_role("link", name="Open in full page").click()
     expect(page.get_by_text("Quote cutoff", exact=False)).to_be_visible()
     expect(page.get_by_text("Valve body", exact=False).first).to_be_visible()
     for term in ("Net 30", "To Gate 2", "12 Dec 2026"):
@@ -352,7 +353,8 @@ def exercise_orders(page: Page) -> None:
     page.get_by_role("navigation").get_by_role("link", name="Purchase Orders").click()
     expect(page.get_by_role("heading", name="Purchase Orders")).to_be_visible()
     for number, answer, status in ((101, "change", "Change under review"), (102, "accept", "Accepted"), (103, "decline", "Declined")):
-        page.get_by_role("link", name=f"PO-{number}").click()
+        page.get_by_role("button", name=f"PO-{number}").click()
+        page.get_by_role("link", name="Open in full page").click()
         expect(page.get_by_role("heading", name="Delivery Schedule")).to_be_visible()
         if number == 101:
             with page.expect_download() as downloaded:
@@ -378,7 +380,9 @@ def exercise_account(page: Page, upload: dict) -> None:
     expect(page.get_by_text("INV-033")).to_be_visible()
     expect(page.get_by_text("Part paid")).to_be_visible()
     expect(page.get_by_text("₹1,200.00", exact=True)).to_be_visible()
-    page.get_by_text("Payments", exact=True).click()
+    page.get_by_role("button", name="INV-033").click()
+    expect(page.get_by_role("dialog").get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Open in full page").click()
     expect(page.get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()
     no_sideways_scroll(page)
     page.get_by_role("link", name="Supplier Profile").click()
@@ -405,47 +409,63 @@ def exercise_account(page: Page, upload: dict) -> None:
     no_sideways_scroll(page)
 
 
-def main() -> None:
+def exercise(browser, width: int, theme: str) -> None:
     api = SyntheticPortal()
     upload = {"name": "sample.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4\nsynthetic fixture"}
+    page = browser.new_page(viewport={"width": width, "height": 900})
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route("**/*", lambda route: api.respond(route) if route.request.url.startswith(ORIGIN + "/") else route.abort())
+    page.add_init_script("sessionStorage.setItem('p2p.access', 'synthetic-employee-session')")
+    page.add_init_script(f"if (!localStorage.getItem('procureos_theme')) localStorage.setItem('procureos_theme', '{theme}')")
+    page.goto(ORIGIN + "/portal.html")
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
+    opposite = "light" if theme == "dark" else "dark"
+    page.get_by_role("button", name=f"Switch to {opposite} theme").click()
+    page.reload()
+    expect(page.locator("html")).to_have_attribute("data-theme", opposite)
+    page.get_by_role("button", name=f"Switch to {theme} theme").click()
+    expect(page.locator("html")).to_have_attribute("data-theme", theme)
+    expect(page.get_by_role("navigation")).to_be_hidden()
+    expect(page.get_by_role("link", name="Staff sign-in")).to_have_attribute("href", "/")
+    no_sideways_scroll(page)
+    sign_in(page)
+    exercise_dashboard(page)
+    exercise_rfqs(page, upload)
+    exercise_orders(page)
+    exercise_account(page, upload)
+
+    api.empty = True
+    for menu, text in (("RFQs", "No open RFQs"), ("Purchase Orders", "No purchase orders yet"),
+                       ("Payment Status", "No payment updates yet")):
+        page.get_by_role("navigation").get_by_role("link", name=menu, exact=True).click()
+        expect(page.get_by_text(text, exact=True)).to_be_visible()
+    page.get_by_role("button", name="Sign out").click()
+    expect(page.get_by_role("navigation")).to_be_hidden()
+    expect(page.get_by_text("You’re signed out.")).to_be_visible()
+    assert ("POST", "/auth/logout") in api.requests
+
+    api.company = "apex"
+    page.goto(ORIGIN + "/portal.html?company=apex")
+    sign_in(page)
+    expect(page.get_by_text("No action needed", exact=True)).to_be_visible()
+    api.expired = True
+    page.get_by_role("link", name="Supplier Profile").click()
+    expect(page.get_by_text("Your session has ended.", exact=False)).to_be_visible()
+    expect(page.get_by_role("navigation")).to_be_hidden()
+    assert errors == [], errors
+
+    page.close()
+
+
+def main() -> None:
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 390, "height": 844})
-        errors: list[str] = []
-        page.on("pageerror", lambda error: errors.append(str(error)))
-        page.route("**/*", lambda route: api.respond(route) if route.request.url.startswith(ORIGIN + "/") else route.abort())
-        page.add_init_script("sessionStorage.setItem('p2p.access', 'synthetic-employee-session')")
-        page.goto(ORIGIN + "/portal.html")
-        expect(page.get_by_role("navigation")).to_be_hidden()
-        expect(page.get_by_role("link", name="Staff sign-in")).to_have_attribute("href", "/")
-        no_sideways_scroll(page)
-        sign_in(page)
-        exercise_dashboard(page)
-        exercise_rfqs(page, upload)
-        exercise_orders(page)
-        exercise_account(page, upload)
-
-        api.empty = True
-        for menu, text in (("RFQs", "No open RFQs"), ("Purchase Orders", "No purchase orders yet"),
-                           ("Payment Status", "No payment updates yet")):
-            page.get_by_role("navigation").get_by_role("link", name=menu, exact=True).click()
-            expect(page.get_by_text(text, exact=True)).to_be_visible()
-        page.get_by_role("button", name="Sign out").click()
-        expect(page.get_by_role("navigation")).to_be_hidden()
-        expect(page.get_by_text("You’re signed out.")).to_be_visible()
-        assert ("POST", "/auth/logout") in api.requests
-
-        api.company = "apex"
-        page.goto(ORIGIN + "/portal.html?company=apex")
-        sign_in(page)
-        expect(page.get_by_text("No action needed", exact=True)).to_be_visible()
-        api.expired = True
-        page.get_by_role("link", name="Supplier Profile").click()
-        expect(page.get_by_text("Your session has ended.", exact=False)).to_be_visible()
-        expect(page.get_by_role("navigation")).to_be_hidden()
-        assert errors == [], errors
+        for theme in ("light", "dark"):
+            for width in (390, 1440):
+                exercise(browser, width, theme)
         browser.close()
-    print("Supplier portal synthetic render check passed on a 390 px viewport.")
+    print("Supplier portal synthetic render checks passed in light and dark at 390 px and 1440 px.")
 
 
 if __name__ == "__main__":

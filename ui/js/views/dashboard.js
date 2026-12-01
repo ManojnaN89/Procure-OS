@@ -1,12 +1,8 @@
-/** The selected work view, with the existing workspace as the default dashboard. */
+/** The selected work view, with the person's own work as the default dashboard. */
 const Dashboard = {
   async render(container) {
     const role = WorkViews.active();
-    if (!RoleDashboards.has(role)) {
-      const result = WorkspacePage.render(container);
-      container.querySelector("h1").textContent = "Dashboard";
-      return result;
-    }
+    if (!RoleDashboards.has(role)) return WorkspacePage.render(container, { dashboard: true });
     const host = document.createElement("div");
     container.replaceChildren(host);
     await RoleDashboards.render(role, host, {
