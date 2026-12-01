@@ -1,28 +1,24 @@
 # Who does what
 
-Most purchases run by themselves, from the need to the goods received, when every check passes. People step in where a check stops a purchase, above the company's limit (₹50,000 before GST unless your company set another), and for everything to do with money. This page lists each role: what it is responsible for, what its home page shows and what it never does. What needs you by name is on **My work**.
+Use **Dashboard** to see the work for your role. Open **Exceptions** when a case needs someone to act.
 
-| Role | Responsible for | Home page shows | Never |
-|---|---|---|---|
-| Requester (anyone) | Asks for goods or services; confirms services | My requests and their status; ask for something | Approves their own request |
-| Planner | Demand, MRP and shortages; checks the AI's forecasts and MRP exceptions | Last sync, shortages, what was bought by itself | Buys |
-| Store | Receives, issues and counts stock | Goods due today, receipts, stock | Approves invoices |
-| Quality | Inspects goods and accepts or rejects them | Inspections due | — |
-| Buyer | What a check stopped; suppliers; contracts | Exceptions only, and what the AI did | Approves their own orders |
-| Approver (plant head, purchase manager, director) | Approves requests and orders within their limit | What waits for them, each with the AI's one-line advice | Approves their own request |
-| AP | Invoices and mismatches | Invoices the AI read, mismatches | Pays |
-| Finance | Payment runs, budget, supplier bank details | Payments to approve, budget | Records a payment they approved |
-| Admin | People, company setup, rules, automatic buying settings, the ERP connection | Settings (only admins see it) | — |
-| Supplier (portal) | Quotes, answers to orders, bank details | Their quotation requests, orders and payments | Sees anything of another supplier |
+| Role | Work | Where to start |
+|---|---|---|
+| Requester | Ask for goods or services and confirm completed work | **Purchase Requisitions**, **Service Confirmations** |
+| Planner | Run MRP, release shortages to Stores and follow the plan | **Material Planning**, **Master Data** |
+| Store | Receive goods, confirm stock checks, issue and count stock | **Goods Receipt**, **Inventory**, **Material Requests** |
+| Quality | Inspect receipts and decide stock holds | **Quality Inspection**, **Quality Holds** |
+| Buyer | Source requests, compare quotes, send orders and manage suppliers | **Purchasing Workbench**, **Supplier Management** |
+| Approver | Decide requests, orders and other assigned approvals | **Approvals** → **Approval Inbox** |
+| AP | Enter invoices, work mismatches and reconcile supplier statements | **Invoices**, **Reconciliation** |
+| Finance | Prepare runs, verify supplier bank details and reconcile payments | **Payments**, **Bank Lines**, **Budgets & Period Close** |
+| Admin | Manage people, policies, automation and the ERP connection | **Configuration**, **Integrations**, **Audit & Jobs** |
+| Supplier | Submit quotes, confirm orders, check payment status and send bank updates for verification | In the supplier portal, open **RFQs**, **Orders**, **Payments** or **Profile** |
 
-## Who is kept apart
+## Separate duties
 
-On one purchase, the person who asked for it never approves it, the person who received the goods never approves the invoice, and the person who approved the invoice never pays it. The screens do not offer these buttons, and the server refuses them.
+The person who asked for a purchase cannot approve it. The person who received the goods cannot approve the invoice. The person who approved the invoice cannot pay it. Another person verifies a supplier document. Finance verifies supplier bank details.
 
-## What stays with people
+## Automatic buying
 
-Payment runs, recording a payment, releasing a blocked invoice and making a supplier's bank details live are always done by a person. Only Finance verifies bank details.
-
-## When the system buys by itself
-
-Before each automatic step the system checks that the ERP data is fresh, the request is not a duplicate, there is budget, the supplier is active with valid documents, the contract has room, the price is within the limit, enough quotes came in, the day's limit on automatic orders is not reached and the company's rules give a clear answer. If a check fails, the purchase stops and one named person gets the reason and one button to act.
+When enabled, Autopilot can issue orders that pass the company's checks. If a check stops the purchase, the assigned person gets the reason and next step. Payments and invoice releases still need a person.

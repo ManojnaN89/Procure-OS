@@ -1,6 +1,6 @@
 # Guides
 
-One short page per role, in plain words. The app shows the right one on its **Help** page.
+One short page per role. Open **Help** from the user menu to see the **Help Centre** and the guide for your role.
 
 - [How a purchase flows](overview.md)
 - [Who does what](roles.md)
@@ -14,4 +14,4 @@ One short page per role, in plain words. The app shows the right one on its **He
 - [Finance](finance.md)
 - [Admin: rules and automation controls](admin.md)
 
-When a guide names a screen or a button it is in **bold**. A test checks every bold name against the screens, so a guide cannot drift from the app. Keep it that way: use bold for screen and button names only.
+Use bold for the exact labels people see on screens, tabs, filters and buttons. The guide test checks these names against the app source.
