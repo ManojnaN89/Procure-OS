@@ -11,6 +11,8 @@ const TYPE_LABELS = {
   stale_requisition: "STUCK",
   budget_overrun: "BUDGET",
   contract_expiring: "CONTRACT",
+  autopilot_progress: "AUTOPILOT",
+  autopilot_stop: "AUTOPILOT HOLD",
 };
 
 const Notifications = {
@@ -75,6 +77,9 @@ const Notifications = {
         this.recent.unshift(evt);
         if (this.recent.length > this.maxBuffer) this.recent.pop();
         this.refreshUnreadCount();
+        if (["autopilot_progress", "autopilot_stop"].includes(evt.type)) {
+          UI.toast(evt.message, evt.type === "autopilot_stop" ? "error" : "success", () => this.handleClick(evt));
+        }
         this.notify(evt);
       } catch { /* ignore malformed frames */ }
     });
@@ -168,6 +173,12 @@ const Notifications = {
     this.closeDropdown();
     if (typeof FloatingAssistant !== "undefined") FloatingAssistant.close();
     if (typeof TrailDrawer !== "undefined") TrailDrawer.close();
+
+    if (n.link?.startsWith("#/track/")) {
+      if (!n.read) void API.markNotificationRead(n.id).then(() => this.refreshUnreadCount()).catch(() => {});
+      InteractiveElements.navigateTo(n.link);
+      return;
+    }
 
     if (typeof FocusMode !== "undefined" && FocusMode.active) {
       const { text, agent } = this._focusModePrompt(n);

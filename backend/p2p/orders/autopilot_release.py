@@ -9,10 +9,11 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autonomy, autopilot, autopilot_capacity
+from p2p.agents import autonomy, autopilot, autopilot_capacity, autopilot_feedback
 from p2p.agents.autopilot_policy import business_date, lock_switch, policy_in_force, require_tenant
 from p2p.approvals import budget, budget_periods, rules
 from p2p.approvals.workflow import org_code_of
+from p2p.erp import freshness
 from p2p.formulas.calendar import IST
 from p2p.masters import suppliers
 from p2p.orders import approved_versions, contracts, dispatch, quotes, touchless, versions, workflow
@@ -223,6 +224,7 @@ def prepare_release(db: Session, tenant: str, po_no: str, version: int, *, now: 
         if not decision.allowed:
             release = stop_or_hold(db, release, decision)
     if release["state"] == "held":
+        autopilot_feedback.po_queued(db, tenant, po_no, po["supplier_code"], now, available)
         schedule(tenant, po_no, version, available)
     return present(db, release, now)
 
@@ -274,10 +276,7 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
             valid = valid and any(
                 option.record_id == line["price_record_id"] and option.min_qty <= line["qty"] for option in options
             )
-    tracked = db.execute(text("select exists (select 1 from erp_connection where status = 'connected')")).scalar()
-    entities = rows(db, "select entity from erp_freshness where last_synced_at is not null")
-    synced = {entity["entity"] for entity in entities}
-    required_feeds = [entity for entity in touchless.FRESH_FROM if tracked or entity in synced]
+    required_feeds = freshness.required_entities(db, touchless.FRESH_FROM)
     locked = budget_periods.is_locked(db, today.strftime("%Y-%m"))
     recommendation_id = row["basis"].get("recommendation", {}).get("id")
     return {

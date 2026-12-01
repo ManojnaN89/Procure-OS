@@ -45,6 +45,14 @@ FILES = {
 LEGACY_ENTITIES = ("item_master", "bom", "stock", "open_po", "production_plan")
 ENTITIES = tuple(FILES)
 ALIASES = {"production_plan": ("production_order.csv",)}
+DEMAND_FILE_KINDS = {
+    "production_plan": "production_order",
+    "production_order_line": "production_order_line",
+    "mrp_results": "mrp_result",
+    "erp_purchase_requests": "erp_pr",
+    "sales_orders": "sales_order",
+    "demand_plan": "demand_plan",
+}
 
 
 def filenames(entity: str) -> tuple[str, ...]:

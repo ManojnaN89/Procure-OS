@@ -34,7 +34,7 @@ _ORDER_SCOPES = """
 """
 _SCOPES = {
     "production_order": "select location_code, null from production_order where order_no = :no",
-    "material_request": "select location_code, null from material_request where no = :no",
+    "material_request": "select location_code, department_code from material_request where no = :no",
     "request": "select ship_to_location, department_code from request where no = :no",
     "rfq": """
         select distinct coalesce(q.delivery_location, r.ship_to_location), r.department_code
@@ -231,6 +231,11 @@ class Reader:
             return True
         if kind == "request":
             return self._request(no)
+        if kind == "material_request" and self.person and self.has(kind, no, "request.view_own"):
+            return bool(self.db.execute(
+                text("select 1 from material_request where no = :no and requested_by = :person"),
+                {"no": no, "person": self.person},
+            ).scalar())
         if kind == "invoice" and self.person and self.has(kind, no, "decision_records.view"):
             if self.db.execute(
                 text("""
@@ -295,7 +300,7 @@ class Reader:
             return f"#/rfqs/{number}"
         return f"#/track/{number}?view=document"
 
-    def chain(self, kind: str, no: str) -> dict[str, Any] | None:
+    def chain(self, kind: str, no: str, *, activity: bool = False) -> dict[str, Any] | None:
         raw = trace.chain(self.db, no)
         if raw is None:
             return None
@@ -325,8 +330,13 @@ class Reader:
                 for item in visible:
                     item["quantities"] = lines[item["no"]]
             stages.append({"stage": key, "title": stage["title"], "items": visible, "restricted": restricted})
+        result = {"document": no, "kind": kind, "stages": stages}
+        if activity:
+            from p2p.invoices import track_activity
+
+            result.update(track_activity.build(self, stages))
         self._put_milestones(stages, people)
-        return {"document": no, "kind": kind, "stages": stages}
+        return result
 
     def _put_milestones(self, stages: list[dict[str, Any]], people: trace.People) -> None:
         for kind, table, column, title in (

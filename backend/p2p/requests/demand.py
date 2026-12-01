@@ -250,6 +250,7 @@ def import_demand(
     """
     company_state.require_state(db, "demand")
     started = time.monotonic()
+    imported_at = business_now()
     report = DemandReport(dry_run=dry_run)
     try:
         files = _files(source, kind)
@@ -262,10 +263,10 @@ def import_demand(
         db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))  # changes move stock and requests
         import_id = db.execute(
             text(
-                "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_by) "
-                "values (:s, '{}', 0, 0, 0, :by) returning id"
+                "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_by, imported_at) "
+                "values (:s, '{}', 0, 0, 0, :by, :at) returning id"
             ),
-            {"s": source_name or source.name, "by": actor.identity},
+            {"s": source_name or source.name, "by": actor.identity, "at": imported_at},
         ).scalar_one()
     ref = reference_for_import(db)
     applier = Applier(db, tenant, actor, import_id) if import_id is not None else None
@@ -329,13 +330,13 @@ def import_demand(
         report.material_requests = material.make_requests(db, actor)
         why = f"the ERP's demand changed (import {import_id})"
         reservation.stock_rose(db, tenant, sorted(applier.released), why=why)
-        if tenant:
-            demand_list.process_planning(db, tenant, now=business_now(), import_id=import_id)
-        if report.material_requests or applier.to_check:
+        resumed = demand_list.process_planning(db, tenant, now=business_now(), import_id=import_id) if tenant else []
+        check_nos = sorted(set(report.material_requests) | set(resumed))
+        if check_nos or applier.to_check:
             # the check runs by itself on new demand (D-3); it is a proposal the storekeeper confirms (D-4)
             material.store_check(
                 db, audit.SYSTEM, tenant=tenant, places=sorted(applier.to_check),
-                mr_nos=report.material_requests, trigger="import",
+                mr_nos=check_nos, trigger="import",
             )
     report.seconds = round(time.monotonic() - started, 2)
     return report

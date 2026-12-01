@@ -618,16 +618,15 @@ const PaymentsView = {
     const statementForm = document.getElementById("statementForm");
     if (statementForm) statementForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const file = document.getElementById("stmtFile").files[0];
+      const input = document.getElementById("stmtFile");
+      const file = input.files[0];
       const out = document.getElementById("stmtResult");
       if (!file) { out.textContent = "Choose the statement file first."; return; }
-      out.textContent = "Importing…";
+      out.textContent = "";
       const importButton = document.getElementById("importStmt");
-      importButton.disabled = true;
-      let res;
-      try { res = await API.postJSON("/api/payment-runs/statement", { csv: await file.text() }); }
-      catch { out.textContent = "The statement could not be sent. Check your connection and try again."; importButton.disabled = false; return; }
-      importButton.disabled = false;
+      const res = await API.uploadFiles([file], async () => API.postJSON("/api/payment-runs/statement", { csv: await file.text() }), {
+        inputs: [input], buttons: [importButton], success: (data) => `imported: ${plural((data.settled || []).length, "payment")} settled`,
+      });
       if (!res.ok) { out.textContent = res.data.detail || "The statement was not read."; return; }
       const data = res.data;
       out.innerHTML = `<div>${plural((data.settled || []).length, "payment")} settled${(data.runs_paid || []).length ? `, ${plural((data.runs_paid || []).length, "run")} paid` : ""}.</div>
@@ -635,8 +634,10 @@ const PaymentsView = {
         ${(data.for_a_person || []).length ? `<div class="field-error">${plural((data.for_a_person || []).length, "line")} needs a person in Reconciliation → Bank lines:<ul style="margin:4px 0 0 18px;">${(data.for_a_person || []).slice(0, 10).map((line) => `<li>${this.esc(line.why || "")}${line.utr ? ` · ${this.esc(line.utr)}` : ""}</li>`).join("")}</ul></div>` : ""}
         ${(data.returns || []).length ? `<div class="field-error">${plural((data.returns || []).length, "credit line")} may be a bank return; none was applied automatically.</div>` : ""}`;
       if ((data.settled || []).length) {
-        UI.toast(`${plural((data.settled || []).length, "payment")} settled by the bank${(data.for_a_person || []).length ? `; ${plural((data.for_a_person || []).length, "line")} still needs a person` : ""}.`, "success");
-        reload();
+        const report = out.innerHTML;
+        await reload();
+        const refreshed = document.getElementById("stmtResult");
+        if (refreshed) refreshed.innerHTML = report;
       }
     });
   },
@@ -701,9 +702,13 @@ const PaymentsView = {
       if (proof && proof.files[0]) body.append("proof", proof.files[0]);
       if (verb === "record" && !(utr && utr.value.trim()) && !(proof && proof.files[0])) { note.textContent = "Give the bank reference or a proof of payment."; return; }
       if ((verb === "failed" || verb === "reverse") && !(proof && proof.files[0]) && !(line && line.value)) { note.textContent = "Attach the bank's proof or give its statement line ID."; return; }
-      await this.guarded(form.querySelector('button[type="submit"]'), note, async () => {
-        const res = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/${verb}`, body);
-        if (res.ok) { UI.toast(verb === "record" ? "Payment recorded; it still waits for the bank." : verb === "failed" ? "Bank return recorded; the invoices are due again." : "Settlement reversed.", "success"); reload(); return; }
+      const button = form.querySelector('button[type="submit"]');
+      await this.guarded(button, note, async () => {
+        const title = verb === "record" ? "Payment recorded" : verb === "failed" ? "Bank return recorded" : "Settlement reversed";
+        const res = await API.upload(`/api/payments/${encodeURIComponent(payment)}/${verb}`, body, {
+          inputs: [proof], buttons: [button], success: () => `uploaded: ${title}`,
+        });
+        if (res.ok) { if (!proof?.files[0]) UI.toast(title, "success"); reload(); return; }
         note.textContent = res.data.detail || "The payment was not updated.";
       });
     }));

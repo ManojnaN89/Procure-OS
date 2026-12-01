@@ -23,9 +23,9 @@ Finance = Annotated[routing.TenantContext, Depends(permissions.require("commitme
 
 
 @router.get("/track/{no}")
-def track_document(no: str, db: Db, ctx: Track) -> Any:
+def track_document(no: str, db: Db, ctx: Track, activity: bool = False) -> Any:
     reader, kind, number = track.open_document(db, ctx.user_id, no)
-    found = reader.chain(kind, number)
+    found = reader.chain(kind, number, activity=activity)
     if found is None:
         raise HTTPException(404, "Document not found")
     return wire(found)
@@ -41,9 +41,9 @@ def read_document(no: str, db: Db, ctx: Track) -> Any:
 
 
 @router.get("/track")
-def lookup_document(no: str, db: Db, ctx: Track, document: bool = False) -> Any:
+def lookup_document(no: str, db: Db, ctx: Track, document: bool = False, activity: bool = False) -> Any:
     """Allow imported document numbers that contain path separators."""
-    return read_document(no, db, ctx) if document else track_document(no, db, ctx)
+    return read_document(no, db, ctx) if document else track_document(no, db, ctx, activity)
 
 
 @router.get("/reports/{name}")

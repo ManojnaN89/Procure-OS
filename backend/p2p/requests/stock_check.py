@@ -309,18 +309,27 @@ def propose(
     as_of = today or business_today()
     db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
     rows = _open_rows(db, places=places, location=location, only_mr=only_mr, mr_nos=mr_nos, today=as_of)
-    checked_before: set[str] = set()
-    if skip_pending:
-        existing = db.execute(
-            text(
-                "select distinct mr_no, status from stock_check where mr_no = any(:m) and status <> 'superseded'"
-            ),
-            {"m": sorted({r["mr_no"] for r in rows})},
-        ).all()
-        pending = {no for no, status in existing if status in {"proposed", "confirming"}}
-        checked_before = {no for no, status in existing if status in {"confirmed", "corrected"}}
-        rows = [r for r in rows if r["mr_no"] not in pending]
     result = material.CheckResult(as_of)
+    checked_before: set[str] = set()
+    if skip_pending and rows:
+        existing = db.execute(
+            text("""
+                select c.no, c.mr_no, m.order_no, c.status,
+                       case when c.status = 'proposed' then (
+                           select count(*) from stock_check_line l where l.check_id = c.id and l.uncovered > 0
+                       ) end as short
+                from stock_check c join material_request m on m.no = c.mr_no
+                where c.mr_no = any(:m) and c.status in ('proposed', 'confirming', 'confirmed', 'corrected')
+                order by c.no
+            """),
+            {"m": sorted({r["mr_no"] for r in rows})},
+        ).mappings().all()
+        pending = {r["mr_no"] for r in existing if r["status"] in {"proposed", "confirming"}}
+        checked_before = {r["mr_no"] for r in existing if r["status"] in {"confirmed", "corrected"}}
+        result.pending_checks = [
+            {k: r[k] for k in ("no", "mr_no", "order_no", "short")} for r in existing if r["status"] == "proposed"
+        ]
+        rows = [r for r in rows if r["mr_no"] not in pending]
     if not rows:
         if commit:
             db.commit()

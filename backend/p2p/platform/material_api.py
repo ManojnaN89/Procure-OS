@@ -15,7 +15,7 @@ from p2p.platform import ratelimit, routing
 from p2p.platform.permissions import can_anywhere, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving.stock import StockError
-from p2p.requests import material
+from p2p.requests import demand_list, material
 
 router = APIRouter(prefix="/api/material-requests", tags=["material requests"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -128,11 +128,12 @@ def check(db: Db, ctx: Store, payload: dict[str, Any] | None = None) -> dict[str
     """Work the store check out and propose it: what the stock covers, what is short. A storekeeper confirms it on
     Store check before anything is set aside or bought."""
     payload = payload or {}
+    location = str(payload.get("location") or "") or None
     result = material.store_check(
         db,
         user(ctx.user_id),
         tenant=ctx.slug,
-        location=str(payload.get("location") or "") or None,
+        location=location,
         submit=payload.get("submit") if "submit" in payload else None,
         skip_pending=True,
     )
@@ -141,6 +142,8 @@ def check(db: Db, ctx: Store, payload: dict[str, Any] | None = None) -> dict[str
             {k: c[k] for k in ("task_id", "po_no", "mr_no", "assignee", "due_at", "lines")} for c in result.cases
         ],
         "proposals": result.checks,
+        "pending": result.pending_checks,
+        "held": demand_list.store_holds(db, ctx.user_id, location=location),
         "checked": [
             {
                 "no": c.mr_no,
@@ -165,6 +168,14 @@ def check(db: Db, ctx: Store, payload: dict[str, Any] | None = None) -> dict[str
             for c in result.requests
         ],
     }
+
+
+@router.get("/autopilot-hold")
+def autopilot_hold(case_key: str, db: Db, ctx: Store) -> dict[str, Any]:
+    for hold in demand_list.store_holds(db, ctx.user_id):
+        if hold["case_key"] == case_key:
+            return hold
+    raise HTTPException(404, "This hold is no longer on your store check.")
 
 
 def _quantities(payload: dict[str, Any]) -> dict[int, Decimal] | None:

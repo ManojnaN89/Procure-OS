@@ -30,7 +30,7 @@ const TrackView = {
   },
 
   load(no, documentOnly = false) {
-    const query = new URLSearchParams({ no, document: String(documentOnly) });
+    const query = new URLSearchParams({ no, document: String(documentOnly), activity: String(!documentOnly) });
     return API.getJSON(`/api/track?${query}`);
   },
 
@@ -61,8 +61,20 @@ const TrackView = {
 
   chain(data) {
     return `<div class="page-header"><h1>Track <span class="doc-no">${escapeHtml(data.document)}</span></h1></div>`
+      + (data.releases || []).map((release) => UI.callout("info", "Scheduled dispatch",
+        `${escapeHtml(release.no)} · ${escapeHtml(release.supplier)} · ${escapeHtml(UI.dateTime(release.available_at))} · <a href="${escapeHtml(release.href)}">Open PO</a>`)).join("")
       + this.table(["Step", "Document", "Date", "Status", "Quantity", "Amount", "Who"],
-        data.stages.flatMap((stage) => this.stageRows(stage)), "No linked records");
+        data.stages.flatMap((stage) => this.stageRows(stage)), "No linked records")
+      + this.lineGroups(data.line_groups || [])
+      + (data.activity?.length ? AutopilotUI.flowActivity(data.activity) : "");
+  },
+
+  lineGroups(groups) {
+    if (!groups.length) return "";
+    return UI.card({ title: "Lines by status", body: groups.map((group) =>
+      `<details class="ap-record"><summary>${escapeHtml(group.order_no)} · ${escapeHtml(group.state)} · ${escapeHtml(plural(group.lines.length, "line"))}${group.reason ? ` · ${escapeHtml(group.reason)}` : ""}</summary>
+      ${this.table(["Item", "Needed", "From stock"], group.lines.map((line) => [escapeHtml(line.item),
+        `${escapeHtml(formatQty(line.qty))} ${escapeHtml(line.uom)}`, escapeHtml(formatQty(line.stock))]))}</details>`).join("") });
   },
 
   document(data) {

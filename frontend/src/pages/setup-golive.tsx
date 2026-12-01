@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Table, Td, Th } from "../components/ui/table";
@@ -229,6 +229,13 @@ function CutoverImport() {
 	const queryClient = useQueryClient();
 	const [files, setFiles] = useState<FileList | null>(null);
 	const [dryRun, setDryRun] = useState(true);
+	const [toast, setToast] = useState<{ message: string; failed: boolean }>();
+	const names = Array.from(files ?? [], (file) => file.name).join(", ");
+	useEffect(() => {
+		if (!toast) return;
+		const timer = window.setTimeout(() => setToast(undefined), 4500);
+		return () => window.clearTimeout(timer);
+	}, [toast]);
 	const load = useMutation({
 		mutationFn: () => {
 			const form = new FormData();
@@ -239,12 +246,24 @@ function CutoverImport() {
 				body: form,
 			});
 		},
-		onSuccess: () =>
-			queryClient.invalidateQueries({ queryKey: ["company-readiness"] }),
+		onSuccess: (result) => {
+			const reason = result.rejected[0]?.reason;
+			setToast({
+				message: `${names}: ${reason || (result.dry_run ? "checked" : "loaded")}`,
+				failed: Boolean(reason),
+			});
+			void queryClient.invalidateQueries({ queryKey: ["company-readiness"] });
+		},
+		onError: (error) => setToast({ message: `${names}: ${error.message}`, failed: true }),
 	});
 	const report = load.data;
 	return (
 		<Section title="Open documents of the old system">
+			{toast ? (
+				<div role="status" className={`fixed right-6 bottom-6 z-50 max-w-sm rounded-md px-4 py-3 text-sm text-white shadow-lg ${toast.failed ? "bg-red-800" : "bg-green-800"}`}>
+					{toast.message}
+				</div>
+			) : null}
 			<p className="mb-2 text-sm text-muted-foreground">
 				Templates:{" "}
 				{TEMPLATES.map((t) => (
@@ -266,12 +285,14 @@ function CutoverImport() {
 					multiple
 					accept=".csv,.xlsx"
 					aria-label="Cutover files"
+					disabled={load.isPending}
 					onChange={(e) => setFiles(e.target.files)}
 				/>
 				<label className="flex items-center gap-2">
 					<input
 						type="checkbox"
 						checked={dryRun}
+						disabled={load.isPending}
 						onChange={(e) => setDryRun(e.target.checked)}
 					/>
 					Dry run (check only)
@@ -280,8 +301,9 @@ function CutoverImport() {
 					disabled={!files?.length || load.isPending}
 					onClick={() => load.mutate()}
 				>
-					{dryRun ? "Check" : "Load"}
+					{load.isPending ? <><span className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" /> Uploading…</> : dryRun ? "Check" : "Load"}
 				</Button>
+				{load.isPending ? <span role="status" className="flex items-center gap-2"><span className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" /> Checking {names}…</span> : null}
 			</div>
 			{load.error ? (
 				<p role="alert" className="text-sm text-danger">

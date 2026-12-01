@@ -36,7 +36,7 @@ const MaterialRequestsView = {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
-  async render(container) {
+  async render(container, { case: caseKey } = {}) {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -48,6 +48,16 @@ const MaterialRequestsView = {
       <div id="mrList">${UI.loadingState(3, "Loading the material requests…")}</div>
     `;
     await this.load();
+    if (caseKey) {
+      const note = container.querySelector("#mrNote");
+      try {
+        const held = await API.getJSON(`/api/material-requests/autopilot-hold?case_key=${encodeURIComponent(caseKey)}`);
+        const items = held.items.map((item) => `<li>${this.esc(item)}</li>`).join("");
+        if (note?.isConnected) this.note(`${this.esc(held.message)} ${this.esc(held.next_step)}<ul>${items}</ul>`);
+      } catch (error) {
+        if (note?.isConnected) this.note(this.esc(error.detail || "The hold could not be loaded."));
+      }
+    }
   },
 
   async load() {
@@ -278,15 +288,16 @@ const MaterialRequestsView = {
       this.note(this.esc(res.data.detail || "The store check did not work."));
       return;
     }
-    const proposals = res.data.proposals || [];
+    const proposals = [...(res.data.proposals || []), ...(res.data.pending || [])];
+    const held = (res.data.held || []).map((h) =>
+      `${this.esc(h.message)} <a href="#/material-requests?case=${encodeURIComponent(h.case_key)}">View case</a>`);
     const counts = proposals
       .map((p) => `${this.esc(p.order_no)}: <a href="#/store-check/${encodeURIComponent(p.no)}">${this.esc(p.no)}</a>${p.short ? `, ${plural(p.short, "line")} short` : ", all covered"}`)
       .join("<br>");
-    this.note(
-      proposals.length
-        ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
-        : "Store check worked out. Nothing new to look at.",
-    );
+    const workedOut = proposals.length
+      ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
+      : "";
+    this.note([workedOut, ...held].filter(Boolean).join("<br>") || "Store check worked out. Nothing new to look at.");
     await this.load();
   },
 
@@ -325,25 +336,18 @@ const MaterialRequestsView = {
       </div>`;
     document.getElementById("mrBack").addEventListener("click", () => this.load());
     document.getElementById("mrLoadGo").addEventListener("click", async () => {
-      const file = document.getElementById("mrFile").files[0];
+      const input = document.getElementById("mrFile");
+      const file = input.files[0];
       const err = document.getElementById("mrErr");
       err.textContent = "";
       if (!file) { err.textContent = "Choose the file first."; return; }
       const go = document.getElementById("mrLoadGo");
-      go.disabled = true;
       const form = new FormData();
       form.append("file", file);
-      let res = null;
-      let body = {};
-      try {
-        res = await Auth.fetch(`${API.base}/api/demand/import/${encodeURIComponent(document.getElementById("mrKind").value)}`, { method: "POST", body: form });
-        body = await res.json().catch(() => ({}));
-      } catch {
-        body = { detail: "The screen could not reach the server just now. Try again." };
-      } finally {
-        go.disabled = false;
-      }
-      if (!res || !res.ok) { err.textContent = body.detail || "The file was not loaded."; return; }
+      const { ok, data: body } = await API.demandUpload(document.getElementById("mrKind").value, form, {
+        inputs: [input], buttons: [go],
+      });
+      if (!ok) { err.textContent = body.detail || "The file was not loaded."; return; }
       const left = (body.rejected || []).map((p) => `line ${this.esc(p.line)}: ${this.esc(p.reason)}`);
       const changes = (body.changes || []).map((c) => {
         const effects = this.changeEffects(c);

@@ -824,36 +824,21 @@ const InventoryView = {
 
   async attachCoa(lot, form) {
     const note = form.querySelector("#coaNote");
-    const file = form.querySelector("#coaFile").files[0];
+    const input = form.querySelector("#coaFile");
+    const file = input.files[0];
     if (!file) { note.textContent = "Choose the certificate file."; return; }
     const save = form.querySelector("#coaSave");
-    save.disabled = true;
-    let uploaded;
-    try {
-      const data = new FormData();
-      data.append("file", file);
-      uploaded = await API.postForm("/api/files?doc_type=lot_certificate", data);
-    } catch {
-      uploaded = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
-    }
-    if (!uploaded.ok) {
-      save.disabled = false;
-      note.textContent = uploaded.data.detail || "The certificate file could not be uploaded.";
-      return;
-    }
-    let res;
-    try {
-      res = await API.postJSON(`/api/inventory/batches/${encodeURIComponent(lot.lot_id)}/certificate`, {
+    const data = new FormData();
+    data.append("file", file);
+    const res = await API.uploadFiles([file], async () => {
+      const uploaded = await API.postForm("/api/files?doc_type=lot_certificate", data);
+      if (!uploaded.ok) return uploaded;
+      return API.postJSON(`/api/inventory/batches/${encodeURIComponent(lot.lot_id)}/certificate`, {
         document_id: uploaded.data.id,
         number: form.querySelector("#coaNumber").value,
       });
-    } catch {
-      res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
-    } finally {
-      if (document.getElementById("coaFormRow")) save.disabled = false;
-    }
+    }, { inputs: [input], buttons: [save], success: () => "attached" });
     if (!res.ok) { note.textContent = res.data.detail || "The certificate was not attached."; return; }
-    UI.toast("The certificate is attached.", "success");
     await this.refresh();
   },
 

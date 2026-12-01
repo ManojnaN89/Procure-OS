@@ -18,7 +18,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
-from p2p.formulas.calendar import business_now
 from p2p.platform import audit, emails, notifications, settings
 from p2p.platform.sod import Actor
 
@@ -112,7 +111,8 @@ class OneTimeCodes:
         rule_version: str | None = None,
         supplier_code: str | None = None,
     ) -> str:
-        now = now or business_now()
+        # Code lifetimes use the same UTC clock as verification, even when the business date is pinned.
+        now = now or datetime.now(UTC)
         recent = db.execute(
             text(
                 f"select 1 from one_time_code where purpose = :p and ref = :r and {who.where()} "  # noqa: S608 - fixed text

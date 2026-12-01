@@ -400,18 +400,11 @@ const VendorsView = {
       const data = new FormData();
       data.append("method", verify.elements.bankMethod.value);
       data.append("file", proof.files[0]);
-      verify.querySelector("button").disabled = true;
-      try {
-        const response = await Auth.fetch(`/api/vendors/${encodeURIComponent(id)}/bank/${bank.id}/verify`, { method: "POST", body: data });
-        if (!response.ok) {
-          let detail = "The bank account was not verified.";
-          try { detail = (await response.json()).detail || detail; } catch {}
-          note(detail); return;
-        }
-        UI.toast("Bank account verified.", "success");
-        this.detail(document.getElementById("appContent"), id);
-      } catch { note("The server could not be reached. The account was not verified."); }
-      finally { verify.querySelector("button").disabled = false; }
+      const result = await API.upload(`/api/vendors/${encodeURIComponent(id)}/bank/${bank.id}/verify`, data, {
+        inputs: [proof], buttons: [verify.querySelector("button")], success: () => "uploaded: bank account verified",
+      });
+      if (!result.ok) { note(result.data.detail || "The bank account was not verified."); return; }
+      this.detail(document.getElementById("appContent"), id);
     });
     const change = box.querySelector("#bankChangeForm");
     if (change) change.addEventListener("submit", async (event) => {
@@ -471,14 +464,11 @@ const VendorsView = {
     box.querySelectorAll(".document-attach").forEach((input) => input.addEventListener("change", async () => {
       if (!input.files.length) return;
       const data = new FormData(); data.append("file", input.files[0]);
-      input.disabled = true;
-      try {
-        const result = await API.postForm(`/api/vendors/${encodeURIComponent(id)}/documents/${input.dataset.id}/file`, data);
-        if (!result.ok) { note(result.data.detail || "The scan was not attached."); return; }
-        UI.toast("Document scan attached.", "success");
-        this.detail(document.getElementById("appContent"), id);
-      } catch { note("The server could not be reached. The scan was not attached."); }
-      finally { input.disabled = false; }
+      const result = await API.upload(`/api/vendors/${encodeURIComponent(id)}/documents/${input.dataset.id}/file`, data, {
+        inputs: [input], success: () => "attached",
+      });
+      if (!result.ok) { note(result.data.detail || "The scan was not attached."); return; }
+      this.detail(document.getElementById("appContent"), id);
     }));
     box.querySelectorAll(".document-verify").forEach((button) => button.addEventListener("click", async () => {
       button.disabled = true;

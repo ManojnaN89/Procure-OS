@@ -217,8 +217,11 @@ def test_run_store_check_leaves_existing_pending_checks_and_proposes_only_the_ne
     run = client.post("/api/material-requests/check", headers=headers, json={})
     assert run.status_code == 200, run.text
     assert [r["mr_no"] for r in run.json()["proposals"]] == [new_mr]
+    assert [(r["mr_no"], r["no"]) for r in run.json()["pending"]] == [(pending_mr, old)]
     assert _proposed(apex, pending_mr) == old
-    assert client.post("/api/material-requests/check", headers=headers, json={}).json()["proposals"] == []
+    repeated = client.post("/api/material-requests/check", headers=headers, json={}).json()
+    assert repeated["proposals"] == []
+    assert {r["mr_no"] for r in repeated["pending"]} == {pending_mr, new_mr}
 
 
 def test_po_confirmation_due_wording_tracks_the_business_date(browser: Any, server: Any) -> None:

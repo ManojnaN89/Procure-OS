@@ -89,7 +89,7 @@ const UI = {
     return `<span class="card-info" role="img" tabindex="0" title="${description}" aria-label="${description}"><i class="ti ti-info-circle" aria-hidden="true"></i></span>`;
   },
 
-  toast(message, kind = "info") {
+  toast(message, kind = "info", open = null) {
     let host = document.getElementById("toastHost");
     if (!host) {
       host = document.createElement("div");
@@ -99,11 +99,49 @@ const UI = {
       host.setAttribute("aria-live", "polite");
       document.body.appendChild(host);
     }
-    const el = document.createElement("div");
+    const el = document.createElement(open ? "button" : "div");
     el.className = `toast toast-${kind}`;
     el.textContent = message;
+    if (open) {
+      el.type = "button";
+      el.addEventListener("click", () => { el.remove(); open(); });
+    }
     host.appendChild(el);
-    setTimeout(() => el.remove(), 4500);
+    const dismiss = () => { if (document.activeElement !== el && !el.matches(":hover")) el.remove(); };
+    setTimeout(dismiss, open ? 10000 : 4500);
+    el.addEventListener("blur", () => setTimeout(dismiss, 4500));
+    el.addEventListener("mouseleave", () => setTimeout(dismiss, 4500));
+  },
+
+  uploadProgress(files, { inputs = [], buttons = [] } = {}) {
+    const names = files.map((file) => file.name).join(", ");
+    if (!names) return () => {};
+    const controls = [...new Set([...inputs, ...buttons])].filter(Boolean);
+    const saved = controls.map((control) => [control, control.disabled, control.getAttribute("aria-busy")]);
+    controls.forEach((control) => {
+      control.disabled = true;
+      control.setAttribute("aria-busy", "true");
+    });
+    const labels = buttons.filter(Boolean).map((button) => [button, button.innerHTML, button.classList.contains("loading")]);
+    labels.forEach(([button]) => { button.classList.add("loading"); button.textContent = "Uploading…"; });
+    const zones = [...new Set(inputs.filter(Boolean).map((input) => input.closest("label") || input.parentElement))].filter(Boolean);
+    const indicators = zones.map((zone) => {
+      const status = document.createElement("span");
+      status.className = "loading upload-status";
+      status.setAttribute("role", "status");
+      status.textContent = `Uploading and checking ${names}…`;
+      zone.append(status);
+      return status;
+    });
+    return () => {
+      indicators.forEach((status) => status.remove());
+      labels.forEach(([button, html, loading]) => { button.classList.toggle("loading", loading); button.innerHTML = html; });
+      saved.forEach(([control, disabled, busy]) => {
+        control.disabled = disabled;
+        if (busy === null) control.removeAttribute("aria-busy");
+        else control.setAttribute("aria-busy", busy);
+      });
+    };
   },
 
   backLink(href, label) {

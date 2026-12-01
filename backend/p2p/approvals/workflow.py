@@ -257,6 +257,10 @@ def submit(
             else f"{rule.code}:v{rule.version}",
         )
         versions.close(db, no, version, "approved", by=f"rule {rule.code}", reason=reason)
+        if policy_revision is not None:
+            from p2p.agents import autopilot_feedback
+
+            autopilot_feedback.record(db, tenant, "request", no, f"Autopilot approved {no}")
         db.commit()
         worker.enqueue(tenant, "source_request", {"request_no": no})
         queue_forward_buy(db, tenant, no)

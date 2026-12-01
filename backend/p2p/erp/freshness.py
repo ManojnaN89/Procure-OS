@@ -1,7 +1,6 @@
 """Freshness: is the data an automatic step is about to act on still current? (WP12 12.3, G10)
 
-Each entity the ERP sends has a row: when it last arrived and the company's own threshold in hours. An entity that has
-never synced is not tracked, so a company without an ERP connection is never held up by this. An entity past its
+Connected exports and demand file imports record when each entity last arrived. An entity past its
 threshold is stale, and `paused` says so in one sentence naming the entity and its age — which is what a touchless order
 or an automatic set-aside reads before it acts on the figure.
 
@@ -17,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.erp import ownership
-from p2p.erp.base import ENTITIES, LEGACY_ENTITIES
+from p2p.erp.base import DEMAND_FILE_KINDS, ENTITIES, LEGACY_ENTITIES
 from p2p.formulas.calendar import business_now, business_today
 from p2p.platform import audit
 from p2p.platform.sod import Actor
@@ -29,6 +28,11 @@ LABELS = {
     "stock": "stock on hand",
     "open_po": "the open orders",
     "production_plan": "the production plan",
+    "production_order_line": "production order components",
+    "mrp_results": "MRP results",
+    "sales_orders": "sales orders",
+    "demand_plan": "the demand plan",
+    "erp_purchase_requests": "ERP purchase requisitions",
 }
 
 
@@ -98,13 +102,48 @@ def _policy(db: Session, entity: str, connection_id: int | None) -> Any:
     )
 
 
+def _file_stamp(db: Session, entity: str) -> datetime | None:
+    kind = DEMAND_FILE_KINDS.get(entity)
+    if kind is None:
+        return None
+    # Uploads record per-file validation counts. Connector loads use a different shape in this same history.
+    return db.execute(
+        text("""
+        select max(imported_at) from demand_import
+        cross join lateral (select files -> cast(:kind as text) as summary) f
+        where summary ? 'mapping_version'
+          and (summary ->> 'rejected' = '0' or summary ->> 'loaded' <> '0'
+               or summary ->> 'already_loaded' <> '0' or summary ->> 'changed' <> '0')
+    """),
+        {"kind": kind},
+    ).scalar_one()
+
+
+def required_entities(db: Session, entities: list[str] | tuple[str, ...]) -> list[str]:
+    """Which of this company's feeds the step reads, including configured feeds yet to arrive."""
+    from p2p.erp.sync import configured_entities  # noqa: PLC0415 - the sync service also uses freshness
+
+    connections = db.execute(text("select kind, config from erp_connection where status = 'connected'")).mappings()
+    expected = {entity for connection in connections for entity in configured_entities(dict(connection))}
+    observed = db.execute(
+        text("""
+        select distinct o.entity from erp_sync_observation o join erp_connection c on c.id = o.connection_id
+        where c.status = 'connected' and o.entity = any(:entities)
+    """),
+        {"entities": list(entities)},
+    ).scalars()
+    expected.update(observed)
+    return [entity for entity in entities if entity in expected or _file_stamp(db, entity) is not None]
+
+
 def _row(db: Session, entity: str, *, connection_id: int | None = None) -> dict[str, Any]:
     """Read the observation and its threshold before calculating the age."""
     observation = (
         db.execute(
             text(
-                "select connection_id, last_synced_at from erp_sync_observation "
-                "where entity = :e and (cast(:c as bigint) is null or connection_id = :c) "
+                "select connection_id, last_synced_at from erp_sync_observation o "
+                "join erp_connection c on c.id = o.connection_id where entity = :e "
+                "and (connection_id = :c or (cast(:c as bigint) is null and c.status = 'connected')) "
                 "order by last_synced_at desc, connection_id limit 1"
             ),
             {"e": entity, "c": connection_id},
@@ -112,14 +151,18 @@ def _row(db: Session, entity: str, *, connection_id: int | None = None) -> dict[
         .mappings()
         .first()
     )
-    if observation is not None:
+    last = observation["last_synced_at"] if observation else None
+    uploaded = _file_stamp(db, entity) if connection_id is None else None
+    if uploaded is not None and (last is None or uploaded > last):
+        last = uploaded
+    elif observation is not None:
         connection_id = observation["connection_id"]
     elif connection_id is None:
-        connection_id = db.execute(text("select min(id) from erp_connection")).scalar()
+        connection_id = db.execute(text("select min(id) from erp_connection where status = 'connected'")).scalar()
     policy = _policy(db, entity, connection_id)
     return {
         "connection_id": connection_id,
-        "last_synced_at": observation["last_synced_at"] if observation else None,
+        "last_synced_at": last,
         "threshold_hours": policy["threshold_hours"] if policy else DEFAULT_HOURS,
         "revision": policy["revision"] if policy else None,
     }
@@ -256,6 +299,7 @@ def listing(db: Session, now: datetime | None = None, *, connection_id: int | No
                 )
             ).scalars()
         )
+        configured.update(entity for entity in DEMAND_FILE_KINDS if _file_stamp(db, entity) is not None)
         entities = (*LEGACY_ENTITIES, *(e for e in ENTITIES if e in configured and e not in LEGACY_ENTITIES))
     else:
         entities = (*LEGACY_ENTITIES, *(e for e in ENTITIES if e not in LEGACY_ENTITIES))

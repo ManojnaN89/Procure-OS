@@ -374,8 +374,9 @@ def test_the_store_may_import_and_the_administrator_does_setup_only(company: tup
         assert (resp.status_code == 200) == allowed, role
     resp = client.get("/api/demand/templates/production_order", headers=_headers(slug, "Store"))
     assert (
-        resp.text.lstrip("﻿").splitlines()[0] == "order_no,product_code,qty,need_by,reason,location_code,status"
-    )  # status added in block 1 (cancel)
+        resp.text.lstrip("﻿").splitlines()[0]
+        == "order_no,product_code,qty,need_by,reason,location_code,status,project_code"
+    )
 
 
 # ---- an IT services company: joiner kits and the joiner plan --------------------------------------

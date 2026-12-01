@@ -3,6 +3,7 @@ const AutopilotUI = (() => {
   const esc = escapeHtml;
   const actions = {
     "request.create": "Requisition created", "request.approve": "Requisition approved by policy",
+    "stock_check.confirm": "Stock check",
     "source.route": "Buying route", "rfq.send": "RFQ sent", "rfq.award": "Award selected",
     "po.draft": "PO drafted", "po.issue": "PO issued", "po.send": "PO sent",
   };
@@ -32,6 +33,8 @@ const AutopilotUI = (() => {
     "request.approved": "Requisition approved", "rfq.send": "RFQ invitations queued", "rfq.award": "Award made",
     "po.send": "PO sent", "grn.post": "Receipt posted", "grn.inspect": "Receipt inspected", "grn.reverse": "Receipt reversed",
     "autopilot.decision": "Autopilot decision", "autopilot.po_prepare": "PO prepared for dispatch",
+    "demand.import": "ERP file loaded", "material_request.create": "Material request created",
+    "stock_check.propose": "Stock check prepared", "stock_check.confirm": "Stock check confirmed",
   };
   const dashboardRoles = new Set(["buyer", "purchase_manager", "director", "admin"]);
   const words = (value) => String(value ?? "").replace(/[._]/g, " ").replace(/^./, (first) => first.toUpperCase());
@@ -191,7 +194,7 @@ const AutopilotUI = (() => {
 
   function why(decision) {
     const title = decision.action === "rfq.award" ? "Award" : actions[decision.action] || words(decision.action);
-    const result = { allow: "Allowed", stop: "Stopped", trial: "Trial" }[decision.decision];
+    const result = { allow: "Allowed", stop: "Stopped", trial: "Trial", external: "ERP owned", disabled: "Off" }[decision.decision];
     const failed = decision.checks.filter((check) => check.status === "fail").map((check) => checks[check.code] || words(check.code));
     return `<section class="ap-decision">
       <h3>${esc(title)} · ${esc(result)}</h3>
@@ -208,8 +211,9 @@ const AutopilotUI = (() => {
   }
 
   function activityItem(row) {
-    return `<li><strong>${esc(eventNames[row.action] || words(row.action))}</strong> <span class="ap-muted">${esc(row.actor)} ·
+    return `<li><strong>${row.no ? `${esc(row.no)} · ` : ""}${esc(eventNames[row.action] || words(row.action))}</strong> <span class="ap-muted">${esc(row.actor)} ·
       <time datetime="${esc(row.at)}">${esc(DashKit.dateTime(row.at))}</time></span>
+      ${row.reason ? `<div>${esc(DashKit.text(row.reason))}</div>` : ""}
       ${row.changes.length ? `<ul class="ap-changes">${row.changes.map(({ field, before, after }) =>
         `<li><strong>${esc(fields[field] || words(field))}</strong> ${before == null ? "" : `${evidence(before, field)} → `}${evidence(after, field)}</li>`).join("")}</ul>` : ""}
     </li>`;
@@ -275,5 +279,16 @@ const AutopilotUI = (() => {
       })}</details>`).join("") : '<p class="ap-muted">No decisions</p>' });
   }
 
-  return { mountDashboard, mountRecord, logReport };
+  function flowActivity(entries) {
+    return `<section class="ap-record ap-activity"><h2>Activity</h2><ol>${entries.map((row) => {
+      if (!row.decision) return activityItem(row);
+      const decision = row.decision;
+      const result = decision.decision === "stop" ? "Held" : decision.decision === "allow" ? "Passed" : words(decision.decision);
+      const action = actions[decision.action] || words(decision.action);
+      const label = [row.no, row.item, action, result, row.actor, DashKit.dateTime(row.at)].filter(Boolean).map(esc).join(" · ");
+      return `<li><details><summary>${label}</summary>${why(decision)}</details></li>`;
+    }).join("")}</ol></section>`;
+  }
+
+  return { mountDashboard, mountRecord, logReport, flowActivity };
 })();

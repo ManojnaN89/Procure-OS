@@ -621,7 +621,8 @@ const DemandView = {
   async upload(dryRun) {
     if (this.busy) return;
     const err = document.getElementById("dmErr");
-    const file = document.getElementById("dmFile")?.files?.[0];
+    const input = document.getElementById("dmFile");
+    const file = input?.files?.[0];
     const kind = this.kind?.kind;
     if (err) err.textContent = "";
     if (!file) {
@@ -631,36 +632,16 @@ const DemandView = {
     if (!kind) return;
     this.busy = true;
     const buttons = ["dmCheck", "dmLoad"].map((id) => document.getElementById(id)).filter(Boolean);
-    buttons.forEach((btn) => {
-      btn.disabled = true;
-      btn.setAttribute("aria-busy", "true");
-    });
     const form = new FormData();
     form.append("file", file);
-    let res = null;
-    let body = {};
-    try {
-      res = await Auth.fetch(`${API.base}/api/demand/import/${encodeURIComponent(kind)}?dry_run=${dryRun ? "true" : "false"}`, {
-        method: "POST",
-        body: form,
-      });
-      body = await res.json().catch(() => ({}));
-    } catch {
-      res = null;
-    } finally {
-      this.busy = false;
-      buttons.forEach((btn) => {
-        btn.disabled = false;
-        btn.removeAttribute("aria-busy");
-      });
-    }
-    if (!res || !res.ok) {
+    const { ok, data: body } = await API.demandUpload(kind, form, { inputs: [input], buttons }, dryRun);
+    this.busy = false;
+    if (!ok) {
       if (err) err.textContent = (body && body.detail) || "The file was not read. The screen could not reach the server just now.";
       return;
     }
     this.result = body;
     this.pendingFile = dryRun ? file : null; // a checked file can be loaded without choosing it again
-    UI.toast(dryRun ? "The file was checked; nothing was saved." : "The file was loaded.", "success");
     await this.loadAll(); // a load changes the imports and the changes, so both are read again
   },
 
