@@ -9,6 +9,7 @@ const TrackView = {
   },
 
   attach(container, route, id) {
+    if (route === "purchase-orders" && !container.querySelector("#poInvoicesBox")) return;
     const recordRoutes = ["requisitions", "material-requests", "rfqs", "purchase-orders", "receiving", "invoices", "payments", "services"];
     const heading = container.querySelector(".page-header");
     if (id && id !== "new" && heading && Auth.can("track.view") && recordRoutes.includes(route)) {
@@ -28,10 +29,7 @@ const TrackView = {
         <button class="btn btn-primary" type="submit">Find document</button></form>`;
       container.innerHTML = UI.pageHeader({ title: "Track", actions: search }) + UI.card({
         title: "Recent documents",
-        body: recent.length ? `<ul class="u-plain-list">${recent.map((number) =>
-          `<li>${UI.documentNumber(number, { href: this.href(number) })}</li>`).join("")}</ul>`
-          : UI.emptyState({ title: "No recent documents", text: "Enter a document number to see its status and what happens next.",
-            icon: "ti-route", compact: true }),
+        body: `<div data-track-recent>${UI.loadingState(3, "Loading recent documents")}</div>`,
       });
       const form = container.querySelector("[data-track-search]");
       form.addEventListener("submit", (event) => {
@@ -40,6 +38,20 @@ const TrackView = {
         UI.fieldError(form.elements.number, number ? "" : "Enter a document number.");
         if (number) window.location.hash = this.href(number);
       });
+      const host = container.querySelector("[data-track-recent]");
+      const decided = await API.getJSON("/api/decisions/mine?limit=5").catch(() => ({ items: [] }));
+      if (!host.isConnected) return;
+      const recentRows = new Map(decided.items.map((row) => [row.no, row]));
+      const numbers = [...new Set([...recent, ...recentRows.keys()])].slice(0, 8);
+      host.innerHTML = UI.dataTable({ label: "Recent documents", empty: "No data yet",
+        columns: [{ key: "document", label: "Document" }, { key: "status", label: "Status" },
+          { key: "next", label: "Next step" }],
+        rows: numbers.map((number) => ({ key: number, cells: {
+          document: UI.documentNumber(number, { href: this.href(number) }), status: this.status(recentRows.get(number)?.status),
+          next: UI.tableText(recentRows.get(number)?.message || "Open the document trail"),
+        } })),
+      });
+      UI.bindTable(host);
       return;
     }
     const no = decodeURIComponent(id);
@@ -60,14 +72,24 @@ const TrackView = {
     if (Router.turn !== turn) return;
     this.recent(result.no || result.document || no);
     container.innerHTML = documentOnly ? this.document(result, trail) : this.chain(result);
+    if (!documentOnly) void this.bindUndo(container, result.releases || [], id);
     const strip = container.querySelector("[data-track-progress] .stage-strip");
     if (strip) {
       strip.tabIndex = 0;
       strip.setAttribute("role", "region");
       strip.setAttribute("aria-label", "Document progress");
-      for (const stage of strip.querySelectorAll(".stage")) {
-        Object.assign(stage.style, { minWidth: "74px", flexDirection: "column", gap: "4px", paddingInline: "8px" });
+      const stages = [...strip.querySelectorAll(".stage")];
+      for (const [index, stage] of stages.entries()) {
+        Object.assign(stage.style, { minWidth: "88px", flexDirection: "column", alignItems: "center",
+          textAlign: "center", gap: "5px", padding: "12px 8px", borderRight: "0" });
         stage.querySelector(".stage-name").style.whiteSpace = "normal";
+        stage.querySelector(".stage-mark").style.zIndex = "1";
+        if (index === stages.length - 1) continue;
+        const connector = document.createElement("span");
+        connector.setAttribute("aria-hidden", "true");
+        Object.assign(connector.style, { position: "absolute", insetInline: "50% -50%", top: "22px", height: "2px",
+          background: stage.classList.contains("stage-done") ? "var(--color-success)" : "var(--color-border)" });
+        stage.prepend(connector);
       }
       const fade = () => {
         strip.style.maskImage = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1
@@ -99,7 +121,7 @@ const TrackView = {
       }
       DashKit.openRow(container, { title: item.stageTitle, number: item.no,
         href: item.href, status: this.status(item.status), ...this.responsibility(result, item),
-        amount: item.amount_restricted ? "Restricted" : item.amount == null ? "" : UI.money(item.amount, true),
+        amount: item.amount_restricted ? "Restricted" : item.amount == null ? "" : UI.wholeMoney(item.amount),
         items: this.itemTable((item.quantities || []).map((line) => ({ ...line, description: line.item }))),
         insight: this.insight(result, item.no), activity: this.activity(result, item.no),
         facets: [["Date", UI.date(item.date)], ["Quantity", !item.quantities?.length && item.qty != null
@@ -134,7 +156,7 @@ const TrackView = {
 
   quantities(item) {
     if (item.quantities?.length) return item.quantities.map((line) =>
-      `<div>${line.item ? escapeHtml(line.item) + " · " : ""}<span class="nowrap">${escapeHtml(formatQty(line.qty))}${line.uom ? " " + escapeHtml(UI.unit(line.uom)) : ""}</span></div>`).join("");
+      `<div>${line.item ? escapeHtml(line.item) + " · " : ""}<span class="nowrap">${escapeHtml(formatQty(line.qty, line.uom))}${line.uom ? " " + escapeHtml(UI.unit(line.uom)) : ""}</span></div>`).join("");
     return escapeHtml(formatQty(item.qty));
   },
 
@@ -163,21 +185,20 @@ const TrackView = {
       ...(stage.restricted ? [{ key: "restricted-" + stage.title, cells: { step: UI.tableText(stage.title), document: "Restricted" } }] : []),
     ]);
     const anchor = data.stages.flatMap((stage) => stage.items).find((item) => item.no === data.document && item.href);
-    const header = UI.objectHeader({ title: "Document trail", number: data.document, status: this.status(anchor?.status),
+    const header = UI.objectHeader({ title: "Track", number: data.document, status: this.status(anchor?.status),
       ...(anchor ? this.responsibility(data, anchor) : {}),
-      amount: anchor?.amount_restricted ? "Restricted" : anchor?.amount == null ? "" : UI.money(anchor.amount, true),
+      amount: anchor?.amount_restricted ? "Restricted" : anchor?.amount == null ? "" : UI.wholeMoney(anchor.amount),
       actions: this.link(data.document, "View document", true) });
-    const releases = (data.releases || []).map((release) => UI.callout("info", "Scheduled dispatch",
-        `${UI.documentNumber(release.no, { href: this.href(release.no, true) })} · ${escapeHtml(release.supplier)} · ${UI.dateTime(release.available_at)}`)).join("");
     const records = UI.card({ title: "Linked records", body: `<div data-track-table>${UI.dataTable({
         label: "Linked records", columns, rows, open: true, minWidth: 580, empty: "No linked records",
       })}</div>` });
-    return header + this.progress(data) + this.layout(records + this.lineGroups(data.line_groups || []),
-      releases + this.insight(data, data.document) + this.activityCard(data));
+    const { strip, card } = this.progress(data);
+    return header + strip + this.layout(card + records + this.lineGroups(data.line_groups || []),
+      this.autopilotCard(data) + this.insight(data, data.document) + this.activityCard(data));
   },
 
   progress(data) {
-    if (!data.stages.length) return "";
+    if (!data.stages.length) return { strip: "", card: "" };
     const byStage = new Map(data.stages.map((stage) => [stage.stage, stage]));
     const stages = [
       ["ERP upload", "production_order"], ["Stock check", "material_request"], ["Request", "request"],
@@ -198,7 +219,7 @@ const TrackView = {
       const when = item?.date ? UI.date(item.date) : "";
       return {
         name: title,
-        meta: !item && restricted ? "Restricted" : when,
+        meta: !item && restricted ? "Restricted" : [item?.who, when].filter(Boolean).join(" · "),
         state: !item ? "todo" : index === active && blocked.has(item.status) ? "blocked" : index === active ? "current" :
           index < active ? "done" : "waiting",
         current: index === active,
@@ -207,8 +228,51 @@ const TrackView = {
     });
     const current = active >= 0 ? stages[active] : null;
     const currentItem = current?.items.find(({ status }) => blocked.has(status) || waiting.has(status)) || current?.items.at(-1);
-    const note = currentItem ? `${escapeHtml(current.title)} · ${UI.documentNumber(currentItem.no)} ${this.status(currentItem.status)}` : "";
-    return `<div data-track-progress>${UI.stageStrip({ stages: steps, label: "Document stages", note })}</div>`;
+    const change = ["change_asked", "change_requested"].includes(currentItem?.status);
+    const card = currentItem ? UI.card({
+      title: current.title + " · Current step",
+      actions: currentItem.href ? `<a class="btn btn-sm" href="${escapeHtml(currentItem.href)}">${change ? "Review change" : "Open document"}</a>`
+        : this.link(currentItem.no, "View document", true),
+      body: `${UI.documentNumber(currentItem.no)} ${this.status(currentItem.status)}
+        ${UI.facts([["Date", UI.date(currentItem.date)], ["Owner", escapeHtml(currentItem.who || "—")],
+          ["Amount", currentItem.amount_restricted ? "Restricted" : UI.wholeMoney(currentItem.amount)],
+          ["Next step", escapeHtml(this.responsibility(data, currentItem).nextStep)]])}
+        ${this.insight(data, currentItem.no)}`,
+    }) : "";
+    const chips = [...new Set((data.line_groups || []).flatMap((group) => group.lines.map((line) => line.item)))];
+    const strip = `<div class="u-stack" data-track-progress>
+      ${chips.length ? `<div class="btn-row" style="flex-wrap:wrap">${chips.map((item) => UI.pill(item, "info")).join("")}</div>` : ""}
+      ${UI.stageStrip({ stages: steps, label: "Document stages", bare: true })}</div>`;
+    return { strip, card };
+  },
+
+  autopilotCard(data) {
+    const activity = this.activity(data).filter((row) => row.detail === "Autopilot").slice(-3).reverse();
+    const releases = data.releases || [];
+    if (!activity.length && !releases.length) return "";
+    const schedule = releases.map((release, index) => `<p>
+      ${UI.documentNumber(release.no, { href: release.href })} · ${escapeHtml(release.supplier)}<br>
+      Dispatch scheduled for ${UI.dateTime(release.available_at)} <span data-track-undo="${index}"></span></p>`).join("");
+    return UI.card({ title: "Autopilot on this trail", body: schedule + (activity.length ? this.activityLines(activity) : "") });
+  },
+
+  async bindUndo(container, releases, id) {
+    if (!Auth.can("po.create", "sourcing.route_approve")) return;
+    await Promise.all(releases.map(async (row, index) => {
+      const host = container.querySelector(`[data-track-undo="${index}"]`);
+      const path = `/api/purchase-orders/${encodeURIComponent(row.no)}`;
+      const decision = await API.getJSON(path + "/buying-decision").catch(() => null);
+      if (!host?.isConnected || !decision?.release?.can_undo) return;
+      host.innerHTML = '<button type="button" class="btn btn-sm">Undo</button>';
+      const button = host.querySelector("button");
+      button.onclick = () => ConfigUI.open(container, {
+        title: "Undo automatic purchase", opener: button, action: "Undo purchase", success: "Automatic purchase undone",
+        fields: UI.documentNumber(row.no), submit: ({ reason }) => API.postJSON(path + "/undo", {
+          version: decision.version, reason,
+        }),
+        onSaved: () => this.render(container, { id }),
+      });
+    }));
   },
 
   lineGroups(groups) {
@@ -224,8 +288,8 @@ const TrackView = {
         key, values: { qty: line.qty, stock: line.stock },
         cells: {
           item: this.itemDetail({ ...line, description: line.item, from_stock: line.stock, source: order_no }),
-          qty: UI.tableText([formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" ")),
-          stock: UI.tableText(formatQty(line.stock)),
+          qty: UI.tableText([formatQty(line.qty, line.uom), UI.unit(line.uom)].filter(Boolean).join(" ")),
+          stock: UI.tableText(formatQty(line.stock, line.uom)),
         },
       }));
       return `<details class="track-line-group"><summary><span class="track-line-summary">
@@ -305,7 +369,7 @@ const TrackView = {
     const value = (line, key) => {
       if (key === "due") return UI.date(line[key]);
       if (amounts.includes(key)) return UI.money(line[key], true);
-      if (measures.includes(key)) return formatQty(line[key]);
+      if (measures.includes(key)) return formatQty(line[key], line.uom);
       if (key === "uom") return UI.unit(line[key]);
       return line[key] ?? "—";
     };
@@ -317,7 +381,7 @@ const TrackView = {
 
   itemDetail(line) {
     const unit = UI.unit(line.uom);
-    const quantity = (value) => value == null ? "" : escapeHtml([formatQty(value), unit].filter(Boolean).join(" "));
+    const quantity = (value) => value == null ? "" : escapeHtml([formatQty(value, line.uom), unit].filter(Boolean).join(" "));
     const source = UI.documentInfo(line.source) ? UI.documentText(line.source) :
       escapeHtml({ manual: "Requested by a person", production: "Production order", production_order: "Production order",
         mrp: "MRP", erp_mrp: "ERP MRP", local_mrp: "MRP", joiner: "Joiner plan", joiner_plan: "Joiner plan",
@@ -353,6 +417,7 @@ const TrackView = {
   nextFor(key) {
     return {
       acknowledged: "Receive goods against the order", awaiting_acknowledgement: "Wait for the supplier to confirm",
+      change_asked: "Review the change the supplier asked for", change_requested: "Review the change the supplier asked for",
       part_received: "Receive the outstanding items", blocked: "Review the reason for the hold",
       awaiting_authorisation: "Authorise the invoice", awaiting_approval: "Review the approval",
       waiting: "Check with the assigned owner", draft: "Review and submit the draft",
@@ -376,9 +441,14 @@ const TrackView = {
   },
 
   activityCard(chain, no) {
-    const activity = this.activity(chain ?? {}, no);
+    const activity = this.activity(chain ?? {}, no).slice().reverse();
+    const groups = Map.groupBy(activity, (event) => (event.date || "").slice(0, 10));
+    const timeline = [...groups].map(([day, events], index) => `<details${index === 0 ? " open" : ""}>
+      <summary>${UI.date(day)} · ${escapeHtml(plural(events.length, "event"))}</summary>
+      ${this.activityLines(events.slice(0, 4))}${events.length > 4 ? `<details><summary>More events</summary>
+        ${this.activityLines(events.slice(4))}</details>` : ""}</details>`).join("");
     const body = chain == null ? UI.recordEmpty("Activity could not load.") : !activity?.length
-      ? UI.recordEmpty("No activity recorded.") : this.activityLines(activity);
+      ? UI.recordEmpty("No activity recorded.") : timeline;
     return UI.card({ title: "Activity", body });
   },
 

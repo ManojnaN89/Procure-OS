@@ -3,6 +3,7 @@
 From backend/, run: python -m pytest -q ../tests/test_veridian_transfer_browser.py
 """
 
+import re
 from collections.abc import Iterator
 from datetime import timedelta
 from decimal import Decimal
@@ -92,11 +93,11 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
     try:
         sign_in(page, STORE, demo.DEV_PASSWORD)
         page.goto(f"{URL}/#/inventory")
-        expect(page.get_by_role("heading", name="Stock", level=1)).to_be_visible()
+        expect(page.get_by_role("heading", name="Inventory", level=1)).to_be_visible()
         stock = record_rows(page, "Stock by place").filter(has_text=ITEM)
         source_row = stock.filter(has_text=SOURCE)
-        source_row.get_by_role("button", name="Actions for", exact=False).click()
-        source_row.get_by_role("button", name="Transfer", exact=True).click()
+        source_row.locator('[data-column="item"] button').click()
+        page.locator("#stock-preview").get_by_role("button", name="Transfer", exact=True).click()
         form = page.locator("#transferForm")
         form.get_by_label("Destination").select_option(DESTINATION)
         form.get_by_label("Quantity (KGS)").fill(str(QUANTITY))
@@ -119,10 +120,10 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
         expect(page.locator("#toastHost")).to_contain_text("Stock moved to Co-packer store, Tumakuru")
 
         page.get_by_text("Filters", exact=True).click()
-        page.get_by_role("form", name="Stock filters").get_by_role("combobox").first.select_option(DESTINATION)
+        page.get_by_role("form", name="Stock filters").locator("#invLocation").select_option(DESTINATION)
         destination_row = stock.filter(has_text=DESTINATION)
         expect(destination_row).to_contain_text(f"{QUANTITY} KGS")
-        page.get_by_role("tab", name="Batches", exact=True).click()
+        page.get_by_role("tab", name=re.compile(r"^Batches\b")).click()
         destination_batch = record_rows(page, "Batches").filter(has=page.get_by_role("button", name=batch, exact=True))
         expect(destination_batch).to_be_visible()
         destination_batch.get_by_role("button", name=batch, exact=True).click()
@@ -166,5 +167,5 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
     )
     assert str(actor) == str(storekeeper) and after == json
     assert f"From {SOURCE} · lot {source_lot}" in batch_provenance, (
-        f"Product gap: batch {batch} at {DESTINATION} must show source place {SOURCE} and source lot {source_lot}."
+        f"Batch {batch} at {DESTINATION} must show source place {SOURCE} and source lot {source_lot}."
     )

@@ -125,7 +125,7 @@ const ReceivingView = {
   dispatchActivity(order) {
     return (order.dispatches || []).slice(0, 3).reverse().map((note) => ({
       title: "Supplier dispatched goods", date: note.shipped_on,
-      detail: [note.lr_no, note.vehicle, note.expected_on && `Expected ${UI.date(note.expected_on)}`].filter(Boolean).join(" · "),
+        detail: [order.supplier, note.lr_no, note.vehicle, note.expected_on && `Expected ${UI.date(note.expected_on)}`].filter(Boolean).join(" · "),
     }));
   },
 
@@ -181,6 +181,11 @@ const ReceivingView = {
       });
     UI.bindTable(wrap, { onOpen: (key, opener) => {
       const { order, line } = lines[Number(key)];
+      if (canReceive) {
+        const editor = container.querySelector(`.recv-card[data-po="${CSS.escape(order.id)}"] .recv-editor`);
+        void this.openOrder(order.id, opener, editor, undefined, { order, line });
+        return;
+      }
       const dispatch = this.dispatchFor(order, line);
       const panel = this.openPreview(container, opener, {
         id: "inbound-preview", title: order.supplier, number: order.id, href: this.orderHref(order.id),
@@ -190,7 +195,6 @@ const ReceivingView = {
           ["Vehicle", this.esc(dispatch?.vehicle || "")], ["Dispatch reference", this.esc(dispatch?.lr_no || "")]],
         items: `<div data-inbound-items>${this.inboundItems(order)}</div><div data-inbound-item></div>`,
         activity: this.dispatchActivity(order),
-        footer: canReceive ? '<button class="btn btn-primary" type="button" data-inbound-receive>Receive goods</button>' : "",
       });
       UI.bindTable(panel.querySelector("[data-inbound-items]"), { onOpen: (no) => {
         const item = order.lines.find((entry) => String(entry.line_no) === no);
@@ -200,10 +204,6 @@ const ReceivingView = {
           ["Serial numbers", item.serialised ? "Required" : "Optional"],
         ]));
       } });
-      panel.querySelector("[data-inbound-receive]")?.addEventListener("click", () => {
-        panel.querySelector("[data-close-panel]").click();
-        this.openOrder(order.id, opener);
-      });
     } });
     wrap.querySelectorAll(".recv-open").forEach((button) => {
       button.addEventListener("click", () => this.openOrder(button.dataset.po, button));
@@ -328,15 +328,20 @@ const ReceivingView = {
         if (!panel.isConnected) return;
         const receivedBy = UI.person(receipt.received_by, receipt.received_by_name);
         const inspection = mode === "pending" || mode === "history";
-        UI.refreshPanel(panel, { ...options, title: inspection ? "Quality inspection" : options.title,
+        UI.refreshPanel(panel, { ...options, title: inspection ? receipt.lines[0]?.name || "Quality inspection" : options.title,
           status: this.receiptStatus(receipt),
           owner: receipt.inspection === "pending" ? "Quality team" : this.heldLines(receipt) ? "Buyer" : receivedBy,
           nextStep: this.nextStep(receipt),
           facets: [["Purchase order", UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) })],
             ["Received", UI.dateTime(receipt.received_at)], [Labels.term("location"), this.place(receipt.location, receipt.location_name)],
             ["Supplier", this.esc(receipt.supplier || "")], ["Received by", this.esc(receivedBy)],
-            ["Delivery challan", this.esc(receipt.challan || "")], ["Vehicle", this.esc(receipt.vehicle || "")]],
-          items: `<div id="receivedLines">${this.detailLines(receipt)}</div><div data-receipt-item></div>`,
+            ["Delivery challan", this.esc(receipt.challan || "")], ["Vehicle", this.esc(receipt.vehicle || "")],
+            ...(inspection ? [
+              ["Lot", receipt.lines.map((line) => [Master.qty(line.received, line.uom), this.esc(line.batch_no)].filter(Boolean).join(" · ")).join("<br>")],
+              ["Sample", "No data yet"],
+            ] : [])],
+          items: `<div id="receivedLines">${this.detailLines(receipt)}</div><div data-receipt-item></div>` +
+            (inspection ? this.inspectionEvidence(receipt) : ""),
           insight: this.receiptInsight(receipt), activity: this.receiptActivity(receipt),
           body: this.reversalFields(receipt), footer: this.receiptActions(receipt),
         });
@@ -366,23 +371,31 @@ const ReceivingView = {
   },
 
   async openOrder(poNo, opener = document.querySelector(`.recv-open[data-po="${CSS.escape(poNo)}"]`),
-    editor = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"] .recv-editor`), onReceipt) {
+    editor = document.querySelector(`.recv-card[data-po="${CSS.escape(poNo)}"] .recv-editor`), onReceipt, inbound) {
     if (!editor || !Auth.can("grn.create")) return;
     const turn = this.receivingTurn = (this.receivingTurn || 0) + 1;
     const stillHere = () => editor.isConnected && turn === this.receivingTurn;
     const open = (body, footer = "", order = null) => {
-      const dispatch = order?.dispatches?.[0];
+      const dispatch = inbound?.line ? this.dispatchFor(order, inbound.line) : order?.dispatches?.[0];
       editor.innerHTML = UI.sidePanel({
         id: `recv-${poNo}`, title: order ? `Receive goods · ${order.supplier}` : "Receive goods", number: poNo, modal: true, body, footer,
-        status: order ? UI.statusChip("Awaiting receipt", "info") : "",
+        status: order ? UI.statusChip(inbound?.line?.late ? "Overdue" : dispatch ? "Dispatched" : "Awaiting receipt",
+          inbound?.line?.late ? "waiting" : "info") : "",
         owner: order ? "Store team" : "", nextStep: order ? "Record what arrived" : "",
         facets: order ? [["Ship to", this.place(order.ship_to, order.ship_to_name)], ["Receiving as", this.esc(Auth.me?.display_name || "")],
           ["Dispatch reference", this.esc(dispatch?.lr_no || "")], ["Vehicle", this.esc(dispatch?.vehicle || "")],
-          ["Supplier invoice", this.esc(dispatch?.invoice_no || "")], ["Expected", dispatch?.expected_on ? UI.date(dispatch.expected_on) : ""]] : [],
+          ["Supplier invoice", this.esc(dispatch?.invoice_no || "")], ["Expected", dispatch?.expected_on ? UI.date(dispatch.expected_on) : ""],
+          ["Tolerance", order.tolerance == null ? "No data yet" : this.esc(order.tolerance)],
+          ["Due", inbound?.line?.due ? UI.date(inbound.line.due) : ""]] : [],
         href: this.orderHref(poNo), openLabel: "Open purchase order",
       });
       const panel = editor.firstElementChild;
       panel.classList.add("suite-receive");
+      const more = panel.querySelector(".suite-side-more");
+      if (more) {
+        panel.querySelector(".suite-side-head").append(more.querySelector(".suite-facets"));
+        more.remove();
+      }
       opener?.setAttribute("aria-expanded", "true");
       UI.bindPanel(panel, { opener, onClose: () => {
         if (panel.querySelector("#recvPost")?.disabled) return false;
@@ -391,9 +404,9 @@ const ReceivingView = {
       } });
       return panel;
     };
-    let order;
+    let order = inbound?.order;
     try {
-      order = (await API.getJSON("/api/receiving/waiting")).find((row) => row.id === poNo);
+      order ||= (await API.getJSON("/api/receiving/waiting")).find((row) => row.id === poNo);
     } catch (error) {
       if (stillHere()) open(UI.errorState({ title: "Order unavailable", text: error?.detail ? this.esc(error.detail) : "Reload to try again." }));
       return;
@@ -405,30 +418,41 @@ const ReceivingView = {
     }
 
     const form = "receipt-entry";
+    const dispatch = inbound?.line ? this.dispatchFor(order, inbound.line) : order.dispatches?.[0];
     const lines = `<div class="table-wrap suite-receive-lines"><table class="data-table">
-      <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received</th><th>Arrived now</th></tr></thead>
+      <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received</th><th class="num">Now</th><th class="num">Rejected</th></tr></thead>
       <tbody>${order.lines.map((line) => this.receiveLine(line)).join("")}</tbody>
     </table></div>`;
     const references = `<div class="form-grid">
       <label>Delivery challan<input class="recv-challan" autocomplete="off"></label>
-      <label>Supplier invoice<input class="recv-invoice" autocomplete="off"></label>
+      <label>Supplier invoice<input class="recv-invoice" autocomplete="off" value="${this.esc(dispatch?.invoice_no || "")}"></label>
       <label>E-way bill<input class="recv-eway" autocomplete="off"></label>
-      <label>Vehicle number<input class="recv-vehicle" autocomplete="off"></label>
+      <label>Vehicle number<input class="recv-vehicle" autocomplete="off" value="${this.esc(dispatch?.vehicle || "")}"></label>
       <label>Remarks<input class="recv-remarks" autocomplete="off"></label>
     </div>`;
     const activity = this.dispatchActivity(order);
     const body = `<form id="${form}" novalidate data-receive-entry>${UI.formSection("Items", lines)}
       <details><summary>Delivery references</summary>${UI.formSection("", references)}</details></form>
       <section id="recvConfirm" hidden></section><div class="recv-note field-error" role="alert"></div>` +
-      UI.formSection("Activity", activity.length ? UI.timeline(activity) : UI.recordEmpty("No dispatch recorded."));
+      UI.insight({ summary: order.lines.map((line) =>
+        `${Master.name(line.name, line.item_code, "Item")} · ${Master.qty(line.ordered, line.uom)} ordered · ${Master.qty(line.received, line.uom)} received so far`).join(" • "),
+        details: dispatch ? UI.facts([["Triggered by", this.esc(order.supplier)], ["Dispatch", this.esc(dispatch.lr_no || "")]]) : "" }) +
+      UI.formSection("Activity", `<div data-receipt-activity>${activity.length ? UI.timeline(activity) : UI.recordEmpty("No data yet")}</div>`);
     const footer = `<div id="recvEntryActions">${UI.formActions({
-      primary: `<button class="btn btn-primary recv-send" type="submit" form="${form}">Review receipt</button>`,
+      primary: `<button class="btn btn-primary recv-send" type="submit" form="${form}"${inbound ? " data-inbound-receive" : ""}>Review receipt</button>`,
       secondary: '<button class="btn" type="button" data-save-receipt>Save draft</button>',
     })}</div><div id="recvReviewActions" hidden>${UI.formActions({
       primary: '<button type="button" class="btn btn-primary recv-post" id="recvPost">Post receipt</button>',
       secondary: '<button type="button" class="btn" id="recvReviewBack">Back</button>',
     })}</div>`;
     const panel = open(body, footer, order);
+    const activityRoot = panel.querySelector("[data-receipt-activity]");
+    void API.getPurchaseOrder(poNo).then((record) => {
+      if (activityRoot.isConnected && record.acknowledged_at) {
+        const acknowledged = { title: "Supplier acknowledged the order", detail: order.supplier, date: record.acknowledged_at };
+        activityRoot.innerHTML = UI.timeline([acknowledged, ...activity].slice(-3));
+      }
+    }).catch(() => {});
     const entry = panel.querySelector("form");
     const rows = [...entry.querySelectorAll("tr[data-line]")];
     const setSerials = (input) => {
@@ -446,6 +470,7 @@ const ReceivingView = {
       if (input.matches(".recv-serials")) setSerials(input);
       const row = input.closest("tr[data-line]");
       if (row) this.liveLine(row);
+      if (input.matches(".recv-rej") && Number(input.value) > 0) row.querySelector(".recv-rejection").open = true;
       if (input.hasAttribute("aria-invalid") && row) this.validateLine(row);
       this.saveDraft(panel, order);
     });
@@ -571,7 +596,9 @@ const ReceivingView = {
         ${this.dateField("Manufactured on", "recv-mfg")}
         ${this.dateField("Expiry date", "recv-expiry", batchControlled)}
       </div>
-      <p class="cell-muted u-mt-2">${batchControlled ? "Give the batch number and expiry date: this item is kept by batch. The dates are checked when you post." : "Fill these only when the item is batch-controlled. The dates are checked when you post."}</p>
+      <details class="more"><summary>Batch entry rules</summary><div class="cell-muted">${batchControlled
+        ? "Give the batch number and expiry date for this batch-controlled item."
+        : "Fill these only when the item is batch-controlled."} Dates are checked when you post.</div></details>
       ${batchControlled ? this.certificateNote(line) : ""}
     </details>`;
     return `<tr data-line="${this.esc(line.line_no)}" data-name="${this.esc(Master.name(line.name, line.item_code, "Item"))}"${batchControlled ? ' data-batch-controlled="true"' : ""}
@@ -583,12 +610,14 @@ const ReceivingView = {
       </td>
       <td class="num" data-label="Ordered">${Master.qty(line.ordered, line.uom)}</td>
       <td class="num" data-label="Received so far">${this.esc(formatQty(line.received))}</td>
-      <td data-label="Arrived now"><input class="recv-qty u-w-input-md" type="number" inputmode="decimal" min="0" step="any" value="${remaining === "" ? "" : this.esc(formatQty(remaining))}" placeholder="0" aria-label="Arrived now: ${this.esc(line.name)}">
+      <td data-label="Arrived now"><input class="recv-qty u-w-input-sm" type="number" inputmode="decimal" min="0" step="any" value="${remaining === "" ? "" : this.esc(formatQty(remaining))}" placeholder="0" aria-label="Arrived now: ${this.esc(line.name)}">
         <div class="help recv-live" aria-live="polite"></div>
+      </td>
+      <td data-label="Rejected"><input class="recv-rej u-w-input-sm" type="number" inputmode="decimal" min="0" step="any" value="0" aria-label="Rejected: ${this.esc(line.name)}">
         <details class="recv-rejection"><summary>Rejection</summary>
-          <label class="field">Rejected quantity<input class="recv-rej u-w-input-sm" type="number" inputmode="decimal" min="0" step="any" value="0" aria-label="Rejected: ${this.esc(line.name)}"></label>
           <label class="field">Reason<input class="recv-why" aria-label="Reason for rejection: ${this.esc(line.name)}"></label>
           ${line.serialised ? '<div class="recv-serialbox"></div>' : ""}
+          <div class="cell-muted">Photo · No data yet</div>
         </details>
       </td>
     </tr>`;
@@ -786,6 +815,15 @@ const ReceivingView = {
     ];
   },
 
+  inspectionEvidence(receipt) {
+    return UI.formSection("Checks", UI.dataTable({
+      label: "Inspection checks", empty: "No data yet",
+      columns: ["Check", "Spec", "Measured", "Result"].map((label) => ({ key: label.toLowerCase(), label, sort: false })),
+      rows: [],
+    })) + UI.formSection("Photos", UI.recordEmpty("No data yet")) +
+      (receipt.inspection === "pending" ? "" : UI.formSection("AI insight", UI.recordEmpty("No data yet")));
+  },
+
   document(receipt) {
     const facts = [
       ["Purchase order", UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) })],
@@ -812,7 +850,7 @@ const ReceivingView = {
     <div class="doc-layout">
       <div class="doc-main">
         ${this.reversalFields(receipt)}
-        ${receipt.remarks ? UI.callout("info", "Receipt remarks", `<p>${this.esc(receipt.remarks)}</p>`) : ""}
+        ${receipt.remarks ? `<details class="card"><summary class="card-head">Receipt remarks</summary><div class="card-body">${this.esc(receipt.remarks)}</div></details>` : ""}
         <section class="card" id="receivedLines">
           <div class="card-head"><h2 class="card-title">Items</h2></div>
           ${this.detailLines(receipt)}
@@ -841,6 +879,7 @@ const ReceivingView = {
         { key: "rejected", label: "Rejected", numeric: true, sort: !editing },
         ...(hasExcess ? [{ key: "excess", label: "Excess", numeric: true }] : []),
         { key: "batch", label: "Batch / serials" },
+        ...(editing ? [{ key: "decision", label: "", sort: false }] : []),
       ],
       rows: receipt.lines.map((line) => ({
         key: line.line_no, values: { ...line, batch: line.batch_no },
@@ -867,6 +906,7 @@ const ReceivingView = {
       excess: this.esc(formatQty(line.excess || "0")) +
         (line.excess_status ? UI.tableText(this.EXCESS[line.excess_status] || line.excess_status.replace(/_/g, " "), "cell-muted") : ""),
       batch: UI.tableText(batch) + (serials ? UI.tableText(serials, "cell-muted") : ""),
+      decision: editing ? `<button type="button" class="btn btn-sm" data-row-open aria-label="Decide ${this.esc(line.name)}">Decide</button>` : "",
     };
   },
 
@@ -936,7 +976,10 @@ const ReceivingView = {
           note.textContent = "Give the reason for every rejected quantity.";
           return;
         }
-        if (rejecting.length && !window.confirm(`Record the inspection with goods rejected on ${plural(rejecting.length, "line")}? Rejected goods go to blocked stock.`)) return;
+        if (rejecting.length && !await UI.confirmAction({
+          title: "Record the inspection?", confirmLabel: "Record inspection", danger: true,
+          message: `Goods were rejected on ${plural(rejecting.length, "line")}. Rejected goods go to blocked stock.`,
+        })) return;
         inspect.disabled = true;
         let result;
         try {
@@ -973,7 +1016,10 @@ const ReceivingView = {
         const ask = receipt.reverse_by === "proposal"
           ? `Ask the purchase manager to reverse all of ${receipt.id} (${plural(receipt.lines.length, "line")})?`
           : `Reverse all of ${receipt.id} (${plural(receipt.lines.length, "line")})? Its goods come off stock.`;
-        if (!window.confirm(ask)) return;
+        if (!await UI.confirmAction({
+          title: receipt.reverse_by === "proposal" ? "Request a reversal?" : "Reverse this receipt?",
+          message: ask, confirmLabel: receipt.reverse_by === "proposal" ? "Request reversal" : "Reverse receipt", danger: true,
+        })) return;
         reverse.disabled = true;
         let result;
         try {

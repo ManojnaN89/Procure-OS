@@ -186,12 +186,18 @@ function formatDate(iso) {
   return new Date(iso).toLocaleDateString(AppConfig.currencyLocale, { day: "numeric", month: "short", year: "numeric" });
 }
 
-// A stored quantity as people read it: four decimal places are kept in the database, not on the screen (60.0000 is 60)
-function formatQty(value) {
-  if (value === null || value === undefined) return "\u2014";
-  const s = String(value).trim();
-  if (s === "") return "\u2014";
-  return s.replace(/,/g, "").replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+// Counted units are displayed whole. Other units retain stored precision unless a display scale is supplied.
+function formatQty(value, unit, decimals) {
+  const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim().replaceAll(",", ""));
+  if (!parts) return "—";
+  const [, sign, whole, fraction = ""] = parts;
+  const counted = /^(?:NOS?|EA|EACH|PCS?|PIECES?|SETS?|PAIRS?|JOBS?|UNITS?)$/i.test(String(unit ?? "").trim());
+  const digits = Number.isInteger(decimals) && decimals >= 0 ? decimals : counted ? 0 : fraction.length;
+  const scale = 10n ** BigInt(digits);
+  const rounded = BigInt(whole + fraction.slice(0, digits).padEnd(digits, "0")) + (fraction[digits] >= "5" ? 1n : 0n);
+  const remainder = digits ? String(rounded % scale).padStart(digits, "0").replace(/0+$/, "") : "";
+  const shown = unit ? rupeeDigits.format(rounded / scale) : String(rounded / scale);
+  return `${sign === "-" && rounded ? "-" : ""}${shown}${remainder ? "." + remainder : ""}`;
 }
 
 // "3 lines", "1 line": a count with its noun in the right number (never "line(s)")

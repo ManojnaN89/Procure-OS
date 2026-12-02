@@ -89,7 +89,7 @@ const ReturnsView = {
     ], first);
     this.wireHolds(this.holdsRows);
     this.wireExcess(this.excessRows);
-    this.wireReturns(body.querySelector("[data-supplier-returns]"), returns);
+    this.wireReturns(body.querySelector("[data-supplier-returns]"), returns, claims.rows || []);
     const claimsList = body.querySelector("[data-recovery-claims]");
     UI.bindTable(claimsList, { onOpen: (key, opener) => {
       const claim = (claims.rows || []).find((entry) => entry.no === key);
@@ -132,10 +132,10 @@ const ReturnsView = {
 
   holdsPanel(result) {
     const rows = result.rows?.holds || [];
-    const summary = result.rows ? UI.statStrip([
-      { label: "On hold", value: rows.length },
-      { label: "Waiting for inspection", value: rows.filter((hold) => hold.source === "receipt").length },
-      { label: "Blocked lots", value: rows.filter((hold) => hold.quality === "blocked").length },
+    const summary = result.rows ? UI.kpiRow([
+      { label: "On hold", value: plural(rows.length, "lot"), tone: "warning" },
+      { label: "Waiting for inspection", value: rows.filter((hold) => hold.source === "receipt").length, tone: "info" },
+      { label: "Blocked lots", value: rows.filter((hold) => hold.quality === "blocked").length, tone: "danger" },
     ], "Quality holds") : "";
     return '<div data-hold-list>' + summary + UI.dataTable({
       label: "Quality holds", open: true, empty: result.reason || "No stock held",
@@ -148,8 +148,9 @@ const ReturnsView = {
         const first = this.holdChoices(hold)[0];
         return { key: hold.id, values: { ...hold, item: hold.item_name, left: hold.left_qty }, cells: {
           item: UI.recordButton(Master.name(hold.item_name, hold.item_code, "Item"), hold.item_code) +
+            (hold.supplier ? UI.tableText(hold.supplier, "cell-muted") : "") +
             `<div class="cell-muted">${hold.gr_no ? UI.documentNumber(hold.gr_no) : this.esc(this.place(hold.location_code, hold.location_name))}</div>`,
-          quality: ReceivingView.qualityPill(hold.quality), left: Master.qty(hold.left_qty), held_at: UI.date(hold.held_at),
+          quality: ReceivingView.qualityPill(hold.quality), left: Master.qty(hold.left_qty, hold.uom), held_at: UI.date(hold.held_at),
           reason: UI.tableText(hold.reason),
           actions: this.holdReviewLink(hold) || (first ? `<button type="button" class="btn btn-sm" data-row-open data-hold-kind="${first[0]}">${first[1]}</button>` : ""),
         } };
@@ -197,8 +198,8 @@ const ReturnsView = {
   },
 
   holdFacts(hold) {
-    return UI.statStrip([{ label: "Held initially", value: formatQty(hold.qty) },
-      { label: "Still held", value: formatQty(hold.left_qty) }], "Held quantity") +
+    return UI.statStrip([{ label: "Held initially", value: Master.qty(hold.qty, hold.uom) },
+      { label: "Still held", value: Master.qty(hold.left_qty, hold.uom) }], "Held quantity") +
       UI.facts([["Reason", this.esc(hold.reason)], ["Reference", UI.documentText(hold.reference || "—")],
         ["Receipt line", hold.gr_line_no == null ? "" : this.esc(hold.gr_line_no)]]);
   },
@@ -228,7 +229,7 @@ const ReturnsView = {
   holdAction(hold, preferred, onUpdate) {
     const box = document.getElementById("holdAction");
     if (!box) return;
-    const actions = this.holdChoices(hold);
+    const actions = this.holdChoices(hold).filter(([key]) => preferred !== "return" || key === "return");
     if (!actions.length) {
       box.innerHTML = UI.decisionBar({
         note: this.holdRecord(hold).nextStep,
@@ -258,7 +259,12 @@ const ReturnsView = {
         return;
       }
       const words = { return: "Draft a return to the supplier of", scrap: "Scrap", usable: "Release to usable stock", blocked: "Move to blocked stock" }[kind];
-      if (!window.confirm(`${words} ${formatQty(qty)} of ${hold.item_name}?`)) return;
+      if (!await UI.confirmAction({
+        title: { return: "Draft a return?", scrap: "Scrap held stock?", usable: "Release held stock?", blocked: "Block held stock?" }[kind],
+        message: `${words} ${formatQty(qty)} of ${hold.item_name}?`,
+        confirmLabel: { return: "Draft return", scrap: "Scrap", usable: "Release", blocked: "Block stock" }[kind],
+        danger: kind === "scrap" || kind === "blocked",
+      })) return;
       this.note(box, "holdActionNote", "");
       const buttons = [...box.querySelectorAll("[data-hold-action]")];
       buttons.forEach((button) => { button.disabled = true; });
@@ -378,7 +384,11 @@ const ReturnsView = {
         }
         const accept = button.dataset.excessAct === "accept";
         const what = `${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item}`;
-        if (!window.confirm(accept ? `Revise ${row.po_no} to take ${what}? The revision goes for approval.` : `Send ${what} back to ${row.supplier} as a draft return?`)) return;
+        if (!await UI.confirmAction({
+          title: accept ? "Propose an order revision?" : "Draft a return?",
+          message: accept ? `Revise ${row.po_no} to take ${what}? The revision goes for approval.` : `Send ${what} back to ${row.supplier} as a draft return?`,
+          confirmLabel: accept ? "Propose revision" : "Draft return",
+        })) return;
         this.note(box, "excessNote", "");
         const body = { reason };
         if (accept) body.version = Number(row.version);
@@ -406,16 +416,27 @@ const ReturnsView = {
     });
   },
 
-  wireReturns(host, result) {
+  wireReturns(host, result, claims) {
     const rows = result.rows || [];
     const byNo = new Map(rows.map((row) => [row.no, row]));
+    const credits = new Map();
+    for (const claim of claims) {
+      if (!credits.has(claim.return_no)) credits.set(claim.return_no, []);
+      credits.get(claim.return_no).push(claim);
+    }
+    const creditPending = (row) => credits.get(row.no)?.some((claim) => ["open", "pending"].includes(claim.status));
     const filters = [
+      ["open", "Open", (row) => row.status === "draft" || creditPending(row)],
+      ["credit", "Credit pending", creditPending],
+      ["closed", "Closed", (row) => row.status === "dispatched" && credits.get(row.no)?.every((claim) => claim.status === "settled")],
       ["all", "All", () => true], ["draft", "To dispatch", (row) => row.status === "draft"],
       ["dispatched", "Dispatched", (row) => row.status === "dispatched"], ["cancelled", "Cancelled", (row) => row.status === "cancelled"],
     ];
-    host.innerHTML = (rows.length ? `<div class="c3-worklist-filters">${UI.filterChips({ label: "Return status", items: filters.map(([key, label, matches]) => ({
+    host.innerHTML = `<div class="filter-bar c3-worklist-filters">${UI.filterChips({ label: "Return status", items: filters.map(([key, label, matches]) => ({
       key, label, count: rows.filter(matches).length, active: key === "all",
-    })) })}</div>` : "") + this.returnsPanel(rows, result.reason) + this.limitNote(rows);
+    })) })}${Auth.can("grn.create") ? '<button type="button" class="btn btn-primary" data-new-return>New return</button>' : ""}</div>` +
+      this.returnsPanel(rows, result.reason, credits) + this.limitNote(rows);
+    host.querySelector("[data-new-return]")?.addEventListener("click", ({ currentTarget }) => this.newReturn(host, currentTarget));
     let active = "all";
     const draw = () => {
       const matches = filters.find(([key]) => key === active)[2];
@@ -436,17 +457,36 @@ const ReturnsView = {
     UI.bindFilterChips(host, (key) => { active = key; draw(); });
   },
 
-  returnsPanel(rows, reason) {
+  newReturn(host, opener) {
+    const eligible = this.holdsRows.filter((hold) => this.holdChoices(hold).some(([key]) => key === "return"));
+    const panel = UI.openPreview(host, {
+      id: "new-return-preview", title: "New return",
+      body: eligible.length ? `<label class="field">Blocked stock<select data-return-hold>
+        <option value="">Choose a hold</option>${eligible.map((hold) => `<option value="${this.esc(hold.id)}">
+          ${this.esc(hold.item_name)} · ${this.esc(this.place(hold.location_code, hold.location_name))}</option>`).join("")}
+        </select></label><div id="holdAction"></div>` : UI.recordEmpty("No data yet. Returns start from blocked stock."),
+    }, { opener });
+    panel.querySelector("[data-return-hold]")?.addEventListener("change", ({ target }) => {
+      const hold = eligible.find((entry) => String(entry.id) === target.value);
+      if (hold) this.holdAction(hold, "return", () => this.refresh("returns"));
+      else panel.querySelector("#holdAction").replaceChildren();
+    });
+  },
+
+  returnsPanel(rows, reason, credits) {
     return UI.dataTable({
-      label: "Supplier returns", open: true, empty: reason || "No supplier returns",
+      label: "Supplier returns", open: true, empty: reason || (rows.length ? "No matching supplier returns" : "No supplier returns"),
       columns: [
         { key: "no", label: "Return and supplier" }, { key: "qty", label: "Quantity", numeric: true },
+        { key: "amount", label: "Amount", numeric: true, sort: false },
         { key: "status", label: "Status" }, { key: "dispatched_on", label: "Dispatched" },
       ],
       rows: rows.map((row) => ({
         key: row.no, values: row,
-        cells: { no: this.documentNo("Open return " + row.no, row.no) +
-            `<div>${this.esc(row.supplier)}</div>${UI.tableText(row.reason, "cell-muted")}`, qty: Master.qty(row.qty),
+        cells: { no: `<strong>${this.esc(row.supplier)}</strong><div>${this.documentNo("Open return " + row.no, row.no)}</div>` +
+            UI.tableText(row.reason, "cell-muted"), qty: Master.qty(row.qty),
+          amount: credits.get(row.no)?.map((claim) => `<div title="Recovery claim before GST">${UI.wholeMoney(claim.taxable)}</div>`).join("")
+            || UI.tableText("No data yet", "cell-muted"),
           status: statusBadge(row.status), dispatched_on: UI.date(row.dispatched_on) },
       })),
     });
@@ -692,7 +732,9 @@ const ReturnsView = {
           field("returnNote").textContent = "Enter a cancellation reason.";
           return;
         }
-        if (!window.confirm(`Cancel draft return ${detail.no}? The goods stay held.`)) return;
+        if (!await UI.confirmAction({
+          title: `Cancel draft return ${detail.no}?`, message: "The goods stay held.", confirmLabel: "Cancel return", danger: true,
+        })) return;
         cancel.disabled = true;
         let result;
         try {
@@ -757,7 +799,8 @@ const ReturnsView = {
     first.hidden = true; // the check below takes its place, so the page shows one decision bar
     box.hidden = false;
     const lines = detail.lines.map((line) => `<div>${this.esc(line.name)}: <strong>${formatQty(line.qty)} ${this.esc(UI.unit(line.uom))}</strong>${line.counted ? " · counted return" : ""}</div>`).join("");
-    box.innerHTML = UI.callout("warning", `Check dispatch of ${detail.no}`, `<p>${plural(detail.lines.length, "line", "lines")} go back to ${this.esc(detail.supplier)}. The held quantity is removed and a counted return may raise a claim.</p>${lines}`)
+    box.innerHTML = UI.callout("warning", `Check dispatch of ${detail.no}`, `<div>${plural(detail.lines.length, "line", "lines")} go back to ${this.esc(detail.supplier)}.</div>
+      <details><summary>Stock and claim effects</summary><div>The held quantity is removed and a counted return may raise a claim.</div></details>${lines}`)
       + UI.decisionBar({
         note: `Challan ${this.esc(challan)} · vehicle ${this.esc(vehicle)}. Nothing is dispatched until you confirm.`,
         actions: `<button type="button" class="btn" id="returnDispatchBack">Back to the draft</button>

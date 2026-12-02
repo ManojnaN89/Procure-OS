@@ -1,16 +1,9 @@
 /** Short decision reasons and the recorded facts behind them. */
 const Why = {
   render({ title = "Evidence", reasons = [], rule = "", rows = [], note = "", recommendation = false } = {}) {
-    const reasonsShown = reasons.filter(Boolean);
+    const points = [...reasons, rule, note].filter(Boolean);
     const facts = rows.filter(([, value]) => value !== null && value !== undefined && value !== "");
-    const summary = [...reasonsShown, rule, note, ...facts.map(([key, value]) => `${key} ${value}`)].filter(Boolean).join(" · ");
-    if (!summary) return "";
-    const details = facts.length || summary.length > 115 ? `<div class="why-title">${escapeHtml(title)}</div>
-      ${rule ? `<div class="why-rule">${UI.documentText(rule)}</div>` : ""}
-      ${reasonsShown.length ? `<div>${UI.documentText(reasonsShown.join(" · "))}</div>` : ""}
-      ${facts.length ? `<dl class="why-rows">${facts.map(([k, v]) => `<dt>${escapeHtml(k)}</dt><dd>${UI.documentText(v)}</dd>`).join("")}</dl>` : ""}
-      ${note ? `<div class="why-note">${UI.documentText(note)}</div>` : ""}` : "";
-    return UI.insight({ summary, details, recommendation });
+    return points.length || facts.length ? UI.insight({ title, points, rows: facts, recommendation }) : "";
   },
 
   route({ rule, reason, checks = [], minQuotes }) {
@@ -56,6 +49,56 @@ const Why = {
       offer.on_time == null ? "No on-time history" : `${formatQty(offer.on_time)}% on time`,
       offer.accepted == null ? "No quality history" : `${formatQty(offer.accepted)}% accepted`,
     ];
+  },
+
+  deliverySummary(description, leadDays) {
+    const relative = /^Delivers (\d+ days?) (before|after) need-by$/.exec(description);
+    if (relative) {
+      const early = relative[2] === "before";
+      return { text: `${relative[1]} ${early ? "early" : "late"}`, offset: parseInt(relative[1], 10) * (early ? -1 : 1) };
+    }
+    if (description === "Delivers on need-by date") return { text: "On need-by", offset: 0 };
+    return { text: leadDays == null ? "—" : `In ${plural(leadDays, "day")}` };
+  },
+
+  recommendationBadge(reasons) {
+    const badge = UI.statusChip("Recommended", "approved");
+    const text = [...new Set(reasons.filter(Boolean).map((reason) => reason
+      .replace(/(\d+ days?) (before|after) need-by\b/g, (_, days, when) => `${days} ${when === "before" ? "early" : "late"}`)
+      .replace(/ across recorded receipts\b/g, "")))].slice(0, 3).join(" · ");
+    if (!text) return badge;
+    const id = `recommendation-why-${this.nextBadgeId = (this.nextBadgeId || 0) + 1}`;
+    return `<span data-recommended-badge tabindex="0" aria-describedby="${id}">${badge}<span id="${id}"
+      role="tooltip" popover="manual">${escapeHtml(text)}</span></span>`;
+  },
+
+  bindRecommendationBadges(root) {
+    for (const badge of root.querySelectorAll("[data-recommended-badge]")) {
+      const tip = badge.querySelector('[role="tooltip"]');
+      const show = () => {
+        if (tip.matches(":popover-open")) return;
+        tip.showPopover();
+        const anchor = badge.getBoundingClientRect();
+        const { width, height } = tip.getBoundingClientRect();
+        const viewport = document.documentElement;
+        tip.style.left = Math.max(8, Math.min(anchor.left, viewport.clientWidth - width - 8)) + "px";
+        tip.style.top = Math.max(8, anchor.bottom + height + 8 > viewport.clientHeight
+          ? anchor.top - height - 4 : anchor.bottom + 4) + "px";
+      };
+      badge.addEventListener("mouseenter", show);
+      badge.addEventListener("focus", show);
+      badge.addEventListener("mouseleave", () => { if (!badge.matches(":focus")) tip.hidePopover(); });
+      badge.addEventListener("blur", () => { if (!badge.matches(":hover")) tip.hidePopover(); });
+      badge.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || !tip.matches(":popover-open")) return;
+        event.preventDefault();
+        event.stopPropagation();
+        tip.hidePopover();
+      });
+    }
+    root.addEventListener("scroll", () => {
+      root.querySelectorAll("[data-recommended-badge] :popover-open").forEach((tip) => tip.hidePopover());
+    }, true);
   },
 
   delivery(description, explanation, leadDays) {
@@ -156,8 +199,6 @@ const Why = {
 
   card(card) {
     if (!card) return "";
-    const rows = card.why?.rows || [];
-    const reasons = rows.map(([label, value]) => `${label} · ${value}`);
-    return this.render({ title: "Recommendation evidence", recommendation: true, reasons, rule: card.why?.rule });
+    return this.render({ title: "Recommendation evidence", recommendation: true, rows: card.why?.rows, rule: card.why?.rule });
   },
 };

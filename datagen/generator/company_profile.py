@@ -220,7 +220,7 @@ class MasterWriter:
             "freight_inward": ("5220", "Freight inward"),
             "round_off": (None, "Round Off"),
             "msme_interest": (None, "Interest on delayed payment to MSME"),
-            "bank:CBA-01": (None, "HDFC Current A/c 0201"),
+            "bank:CBA-01": (None, self.p.data.get("company_bank_ledger", "HDFC Current A/c 0201")),
         }
         self.put(
             "ledger_map",
@@ -279,7 +279,7 @@ class MasterWriter:
                     "code": c,
                     "name": n,
                     "department_code": d,
-                    "location_code": loc["code"],
+                    "location_code": self.p.data.get("cost_centre_locations", {}).get(c, loc["code"]),
                     "owner_user": o,
                     "active": "true",
                 }
@@ -300,7 +300,7 @@ class MasterWriter:
                     "email": self.p.email_of(u),
                     "phone": f"+91 00000 {int(u['code'][1:]):05d}",
                     "department_code": u["department"],
-                    "location_code": plant,
+                    "location_code": u.get("location", plant),
                     "manager_code": u["manager"],
                     "approval_limit": u["limit"],
                     "notify_by": "both",
@@ -465,33 +465,35 @@ class MasterWriter:
             )
             if not stocked:
                 continue
-            # [reorder point, order up to, safety stock]: safety stock is 0 when only two are given
-            point, up_to, safety = (
-                (_qty(Decimal(str(v))) for v in [*it["reorder"], 0][:3]) if "reorder" in it else ("", "", "")
-            )
-            plan.append(
-                {
-                    "item_code": it["code"],
-                    "location_code": plant,
-                    "reorder_policy": "minmax" if "reorder" in it else "none",
-                    "reorder_point": point,
-                    "safety_stock": safety,
-                    "min_qty": point,
-                    "max_qty": up_to,
-                    "order_qty": "",
-                    "service_level_pct": "95" if point else "",
-                    "lead_days_override": "",
-                }
-            )
-            stock.append(
-                {
-                    "item_code": it["code"],
-                    "location_code": plant,
-                    "qty": _qty(Decimal(str(it["on_hand"]))),
-                    "unit_cost": it["price"],
-                    "as_of": asof,
-                }
-            )
+            for place, balance in {plant: it, **it.get("stock_by_location", {})}.items():
+                # [reorder point, order up to, safety stock]: safety stock defaults to zero.
+                point, up_to, safety = (
+                    (_qty(Decimal(str(v))) for v in [*balance["reorder"], 0][:3])
+                    if "reorder" in balance else ("", "", "")
+                )
+                plan.append(
+                    {
+                        "item_code": it["code"],
+                        "location_code": place,
+                        "reorder_policy": "minmax" if "reorder" in balance else "none",
+                        "reorder_point": point,
+                        "safety_stock": safety,
+                        "min_qty": point,
+                        "max_qty": up_to,
+                        "order_qty": "",
+                        "service_level_pct": "95" if point else "",
+                        "lead_days_override": "",
+                    }
+                )
+                stock.append(
+                    {
+                        "item_code": it["code"],
+                        "location_code": place,
+                        "qty": _qty(Decimal(str(balance["on_hand"]))),
+                        "unit_cost": it["price"],
+                        "as_of": asof,
+                    }
+                )
         self.put("item", items)
         self.put("item_location", plan)
         self.put("stock_opening", stock)
@@ -534,6 +536,9 @@ class MasterWriter:
             for s in self.p["suppliers"]
         ]
         tables = supplier_tables(specs)
+        accounts = {s["code"]: s["bank_account"] for s in self.p["suppliers"] if "bank_account" in s}
+        for account in tables["supplier_bank_account"]:
+            account.update(accounts.get(account["supplier_code"], {}))
         tables["supplier_contact"] += [  # more registered contacts besides the primary (an order desk, block 8)
             {"supplier_code": s["code"], "name": c["name"], "role": c["role"], "email": c["email"], "phone": c["phone"],
              "is_primary": "false"}
@@ -734,11 +739,14 @@ def build(profile: CompanyProfile, out: Path) -> dict[str, dict[str, int]]:
     inputs = write_inputs(profile, out)
     erp = write_erp(profile, out)
     history = write_history(profile, out) if "history" in profile.data else {}
-    if not history and ("lots" in profile.data or "held" in profile.data):
-        # no stock history, but the batches and held stock the store holds at the opening date: an empty movement
-        # file is written so `import stock` runs and loads them through the same service
-        write_csv(out / "history" / "stock_movement.csv", MOVEMENT_HEADER, [])
-        write_stock(profile.data, out)
+    opening_history: dict[str, int] = {}
+    if not history and any(key in profile.data for key in ("stock_movements", "lots", "held")):
+        # Profiles without simulated transactions can supply their own opening movements and lots.
+        movements = _rows(MOVEMENT_HEADER, profile.data.get("stock_movements", []))
+        write_csv(out / "history" / "stock_movement.csv", MOVEMENT_HEADER, movements)
+        counts = write_stock(profile.data, out)
+        if "stock_movements" in profile.data:
+            opening_history = {"stock_movement": len(movements), **counts}
     changes = write_scenarios(profile.data, out) if history else {}  # the oracle replays the stock history
     if history:
         write_stock(profile.data, out)  # held stock and the stock check scenarios, after the demand truth
@@ -764,14 +772,14 @@ def build(profile: CompanyProfile, out: Path) -> dict[str, dict[str, int]]:
         "rows": master,
         "inputs": inputs,
         "erp": erp,
-        "history_rows": history,
+        "history_rows": history or opening_history,
         "demand_changes": changes,
         "cutover": opening,
     }
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     held = {"hold_out_suppliers": list(profile.data.get("hold_out_suppliers", []))}
     (out / "splits.json").write_text(json.dumps(held, indent=2) + "\n", encoding="utf-8")
-    return {"master": master, "inputs": inputs, "history": history}
+    return {"master": master, "inputs": inputs, "history": history or opening_history}
 
 
 # ---- checks -----------------------------------------------------------------------------------

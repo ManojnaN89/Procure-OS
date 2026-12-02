@@ -16,9 +16,10 @@ const LocationsView = {
         </div>
       </div>
       <div id="locationBody">${UI.loadingState(5, "Loading locations.")}</div>`;
-    const [locations, organisation] = await Promise.allSettled([
+    const [locations, organisation, calendars] = await Promise.allSettled([
       API.getJSON("/api/masters/locations"),
       this.org(),
+      API.getJSON("/api/setup/place-calendars"),
     ]);
     const body = document.getElementById("locationBody");
     if (!body) return;
@@ -32,7 +33,13 @@ const LocationsView = {
     const source = document.getElementById("locationSource");
     if (source) source.innerHTML = Master.sourceLine(payload);
     const org = organisation.status === "fulfilled" ? organisation.value : { units: [], stores: [], failed: true };
-    this.draw(body, rows, org, wanted, orgKey);
+    const details = new Map((calendars.value?.places || []).map((place) => [place.code, place]));
+    const enriched = rows.map((place) => {
+      const detail = details.get(place.code);
+      return { ...place, ...detail, holidays: calendars.value?.holidays?.filter((holiday) =>
+        holiday.scope === "central" || holiday.scope === detail?.state_code) };
+    });
+    this.draw(body, enriched, org, wanted, orgKey);
   },
 
   draw(body, places, org, wanted, orgKey) {
@@ -94,6 +101,13 @@ const LocationsView = {
       ...(!org.failed ? [{ label: Labels.term("org_unit", 2), value: org.units.length },
         { label: Labels.term("store", 2), value: org.stores.length }] : []),
     ], label);
+    const cards = `<div class="form-grid u-mb-3">${places.map((place) => UI.card({
+      title: `<a href="#/locations/${encodeURIComponent(place.code)}">${escapeHtml(place.name || place.code)}</a>`,
+      actions: UI.pill(Labels.kind(place.type), "info"),
+      body: UI.facts([["Address", escapeHtml(place.address || place.city || "—")],
+        ["GSTIN", escapeHtml(place.gstin || "—")], ["Stores", org.failed ? "—" :
+          org.stores.filter((store) => store.location_code === place.code).length]]),
+    })).join("")}</div>`;
     const closed = new Set();
     const drawTree = () => {
       const ordered = [];
@@ -105,7 +119,7 @@ const LocationsView = {
         if (!closed.has(entry.key)) (children.get(entry.key) || []).forEach((child) => walk(child, depth + 1));
       };
       (children.get("") || []).forEach((entry) => walk(entry, 0));
-      body.innerHTML = (entries.length ? summary : "") + (org.failed ? UI.callout("warning", `${Labels.term("org_unit", 2)} could not load`, "") : "") +
+      body.innerHTML = (entries.length ? summary + cards : "") + (org.failed ? UI.callout("warning", `${Labels.term("org_unit", 2)} could not load`, "") : "") +
         '<div data-location-tree>' + UI.dataTable({
           label, open: true, empty: "No locations",
           columns: [{ key: "name", label: unitLabel, sort: false }, { key: "type", label: "Type", width: 135, sort: false },
@@ -165,9 +179,12 @@ const LocationsView = {
       items: '<div data-location-stock-body></div>',
       body: UI.facts([["City", escapeHtml(place?.city || "—")],
         ["State", escapeHtml(place?.state || place?.state_code || "—")],
+        ["Delivery address", escapeHtml(place?.address || "—")], ["GSTIN", escapeHtml(place?.gstin || "—")],
+        ["Receiving hours", escapeHtml(place?.receiving_hours || "—")], ["Working week", escapeHtml(place?.working_days || "—")],
+        ["Plant head", escapeHtml(place?.head_name || "—")],
         [Labels.term("department"), escapeHtml(organisations.find((unit) => unit.department && unit.department === entry.department)?.name || "—")],
         [Labels.term("cost_centre"), escapeHtml(organisations.find((unit) => unit.costCentre && unit.costCentre === entry.costCentre)?.name || "—")]]) +
-        (entry.place ? this.stores(place, organisations) : ""),
+        (entry.place ? this.stores(place, organisations) + UI.formSection("Holidays", ConfigUI.holidays(place?.holidays)) : ""),
     };
   },
 

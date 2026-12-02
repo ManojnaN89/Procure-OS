@@ -29,6 +29,7 @@ const NotificationHistoryView = {
 
   async render(container) {
     this.category = "all";
+    this.page = 1;
     container.innerHTML = `
       <div class="page-header page-header-row">
         <h1>Notifications</h1>
@@ -54,14 +55,15 @@ const NotificationHistoryView = {
           <div id="historyList">${UI.loadingState(5, "Loading the notifications…")}</div>
       </div>`;
 
-    document.getElementById("typeFilter").addEventListener("change", () => this.draw());
-    document.getElementById("statusFilter").addEventListener("change", () => this.draw());
+    const refilter = () => { this.page = 1; this.draw(); };
+    document.getElementById("typeFilter").addEventListener("change", refilter);
+    document.getElementById("statusFilter").addEventListener("change", refilter);
     const categories = container.querySelector("[data-notification-categories]");
     UI.bindFilterChips(categories, (key) => {
       this.category = key;
       document.getElementById("statusFilter").value = "all";
       document.getElementById("typeFilter").value = "";
-      this.draw();
+      refilter();
       [...categories.querySelectorAll("button")].find((btn) => btn.dataset.filterKey === key)?.focus({ preventScroll: true });
     });
     container.querySelector("[data-notification-mark-all]").addEventListener("click", async (event) => {
@@ -143,12 +145,20 @@ const NotificationHistoryView = {
     const today = businessToday();
     const yesterday = businessDate(-1);
     const dateKey = (row) => row.created_at && Number.isFinite(Date.parse(row.created_at)) ? this.day.format(new Date(row.created_at)) : "";
-    const days = Map.groupBy(rows, dateKey);
+    const pageSize = 25;
+    const days = Map.groupBy(rows.slice(0, this.page * pageSize), dateKey);
     list.innerHTML = [...days].map(([day, notices]) => {
       const label = day === today ? "Today" : day === yesterday ? "Yesterday" : day ? UI.date(day) : "Date not recorded";
       return `<section class="notification-day"><h2>${this.esc(label)}</h2><div class="notification-day-list" role="list">
         ${notices.map((notice) => this.row(notice, day === today)).join("")}</div></section>`;
-    }).join("");
+    }).join("") + (rows.length > this.page * pageSize ?
+      '<button class="btn btn-sm u-mt-3" type="button" data-more-notifications>Show more</button>' : "");
+    list.querySelector("[data-more-notifications]")?.addEventListener("click", () => {
+      this.page += 1;
+      this.draw();
+      const first = list.querySelectorAll(".notification-history-row .notification-copy")[(this.page - 1) * pageSize];
+      first?.focus();
+    });
     list.querySelectorAll(".nh-open").forEach((el) => {
       el.addEventListener("click", () => {
         const n = this.rows.find((r) => String(r.id) === el.dataset.id);
@@ -169,13 +179,13 @@ const NotificationHistoryView = {
     const at = DashKit.dateTime(n.created_at);
     const time = today ? at.split(", ").at(-1) : at;
     return `<article class="notification-history-row${state === "Unread" ? " is-unread" : ""}" role="listitem">
-      <i class="ti ti-${Notifications.iconFor(n)} notification-icon" aria-hidden="true"></i>
+      <span class="u-row">${state === "Unread" ? Notifications.dot(n) : ""}${Notifications.chip(n)}</span>
       <button type="button" class="nh-open notification-copy" data-id="${id}">
         ${Notifications.rowCopy(n)}</button>
       <div class="notification-time"><span>${this.esc(time)}</span>
         ${state ? `<span class="cell-muted">${state}</span>` : ""}</div>
       <div class="notification-actions">
-        <button type="button" class="btn btn-sm nh-open" data-id="${id}">Open</button>
+        <button type="button" class="btn btn-sm nh-open" data-id="${id}">${Notifications.actionLabel(n)}</button>
         ${n.resolved ? "" : `<details class="suite-overflow"><summary class="btn btn-sm" aria-label="Notification actions">
           <i class="ti ti-dots" aria-hidden="true"></i></summary><div class="suite-overflow-body">
             ${n.read ? "" : `<button type="button" class="btn btn-sm" data-read="${id}">Mark read</button>`}

@@ -63,7 +63,7 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
             ]
 
             analyst = actor("quality", "inventory")
-            analyst.get_by_role("tab", name="Batches", exact=True).click()
+            analyst.get_by_role("tab", name=re.compile(r"^Batches\b")).click()
             analyst_row = record_rows(analyst, "Batches").filter(has_text=batch)
             analyst_row.get_by_role("button", name="Attach COA", exact=True).click()
             analyst.get_by_label("Certificate file (required)").set_input_files(
@@ -75,7 +75,7 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
             expect(analyst_row).to_contain_text("Not verified")
 
             qa = actor("qa", "inventory")
-            qa.get_by_role("tab", name="Batches", exact=True).click()
+            qa.get_by_role("tab", name=re.compile(r"^Batches\b")).click()
             qa_row = record_rows(qa, "Batches").filter(has_text=batch)
             qa_row.get_by_role("button", name="Verify COA", exact=True).click()
             _post(qa, f"{path}/verify", "#coaVerify")

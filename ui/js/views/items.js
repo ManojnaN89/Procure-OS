@@ -26,7 +26,7 @@ const Master = {
   },
 
   qty(value, unit) {
-    const number = formatQty(value);
+    const number = formatQty(value, unit);
     const parts = /^([+-]?)(\d+)(\.\d+)?$/.exec(number);
     const formatted = parts ? parts[1] + UI.wholeRupees.format(BigInt(parts[2])) + (parts[3] || "") : number;
     return this.esc(formatted + (unit && number !== "—" ? " " + UI.unit(unit) : ""));
@@ -418,13 +418,15 @@ const ItemsView = {
 
   preview(item, opener) {
     const host = document.querySelector("[data-item-preview]");
-    UI.openPreview(host, {
+    const panel = UI.openPreview(host, {
       id: "item-preview", title: Master.name(item.name, item.code, "Item"), number: item.code, status: Master.badge(item.make_or_buy),
       href: "#/items/" + encodeURIComponent(item.code),
       facets: [["Category", Master.esc(this.category(item))], ["On hand", this.measured(item.on_hand, item.base_uom)]],
-      items: this.stockSummary(item, this.plant) + this.itemFacts(item), body: this.planningCard(item),
+      items: this.stockSummary(item, this.plant) + this.itemFacts(item),
+      body: this.planningCard(item) + '<div class="u-stack" data-item-evidence></div>',
       footer: this.hasBom(item) ? `<a class="btn" href="#/boms/${encodeURIComponent(item.code)}">Open bill of materials</a>` : "",
     }, { opener });
+    void this.itemEvidence(panel, item, this.plant);
   },
 
   exportPage() {
@@ -505,6 +507,72 @@ const ItemsView = {
     if (!document.getElementById("itemBody")) return; // the person has already gone to another page
     container.innerHTML = this.page(item, plant);
     Master.wireBomTree(container);
+    void this.itemEvidence(container, item, plant);
+  },
+
+  async itemEvidence(root, item, plant) {
+    const host = root.querySelector("[data-item-evidence]");
+    const side = root.querySelector("[data-item-evidence-side]") || host;
+    if (!host || !side) return;
+    host.innerHTML = UI.loadingState(2, "Loading item activity");
+    const code = encodeURIComponent(item.code);
+    const query = new URLSearchParams({ item: item.code });
+    if (plant?.code) query.set("location", plant.code);
+    const read = (path) => API.getJSON(path).catch(() => null);
+    const [prices, usage, cover, directory, batches] = await Promise.all([
+      Auth.can("price.view") ? read(`/api/items/${code}/prices${plant?.code ? "?location=" + encodeURIComponent(plant.code) : ""}`) : null,
+      read(`/api/workspace/item-usage?item=${code}`),
+      read(`/api/workspace/stock-cover?${query}`),
+      Master.stockDirectory(),
+      Auth.can("stock.view") ? read(`/api/inventory/batches?item_code=${code}${plant?.code ? "&location=" + encodeURIComponent(plant.code) : ""}`) : null,
+    ]);
+    if (!host.isConnected) return;
+    const stock = (directory?.lines || []).filter((line) => line.item_code === item.code && (!plant?.code || plant.code === line.location_code));
+    const position = stock.find((line) => line.location_code === plant?.code);
+    const metrics = cover?.lines.find((line) => line.location_code === plant?.code);
+    const days = metrics?.days_of_cover;
+    const displayQty = (value) => `${formatQty(value, item.base_uom)} ${UI.unit(item.base_uom)}`;
+    const noData = UI.recordEmpty("No data yet");
+    const lots = [...(batches?.batches || [])].sort((a, b) =>
+      String(a.created_at || "").localeCompare(String(b.created_at || "")));
+    const stockTable = UI.dataTable({ label: "Stock by store", empty: "No data yet", columns: [
+      { key: "place", label: "Store" }, { key: "hand", label: "On hand", numeric: true },
+      { key: "reserved", label: "Set aside", numeric: true }, { key: "free", label: "Free", numeric: true },
+      { key: "order", label: "On order", numeric: true },
+    ], rows: stock.map((line) => ({ key: line.location_code, cells: {
+      place: escapeHtml(line.location_name || line.location_code),
+      hand: this.measured(line.on_hand, line.uom), reserved: this.measured(line.reserved, line.uom),
+      free: this.measured(line.available, line.uom), order: this.measured(line.on_order, line.uom),
+    } })) });
+    const batchTable = UI.dataTable({ label: "Batches", empty: "No data yet", columns: [
+      { key: "batch", label: "Batch" }, { key: "place", label: "Store" },
+      { key: "received", label: "Received" }, { key: "qty", label: "Usable", numeric: true },
+    ], rows: lots.map((lot) => ({ key: lot.lot_id, cells: {
+      batch: escapeHtml(lot.batch_no), place: escapeHtml(lot.location_name || lot.location_code),
+      received: UI.date(lot.created_at), qty: this.measured(lot.on_hand, lot.uom),
+    } })) });
+    const positionCard = position ? UI.statStrip([
+      { label: "Status", value: InventoryView.LABELS[position.status] || position.status },
+      { label: "Days of cover", value: days == null ? "No data yet" : plural(formatQty(days), "day") },
+      { label: "Set aside", value: displayQty(position.reserved) },
+      { label: "Free", value: displayQty(position.available) },
+      { label: "On order", value: displayQty(position.on_order) },
+      { label: "Stock value at standard price", value: metrics?.stock_value == null ? "No data yet" : UI.wholeMoney(metrics.stock_value) },
+    ]) : "";
+    host.innerHTML = positionCard + UI.card({ title: "Stock by store and batch",
+      body: `<div data-item-table>${stockTable}</div><div data-item-table>${batchTable}</div>` }) +
+      UI.card({ title: "Price paid, 12 months", sub: prices?.last_paid?.price == null ? "" : `Last price ${UI.wholeMoney(prices.last_paid.price)}`,
+        body: Charts.line({ title: "Quantity-weighted monthly order prices", format: (value) => UI.wholeMoney(value),
+          points: (prices?.price_history || []).map((row) => ({ label: UI.month(row.month), value: row.avg_price })) }) }) +
+      UI.card({ title: "Movements", body: InventoryView.movementList(cover?.movements) });
+    const suppliers = prices?.contract_prices || [];
+    const supplierCard = UI.card({ title: "Suppliers and contracts", body: suppliers.length ? UI.facts(suppliers.map((row) => [
+      row.supplier, `${UI.wholeMoney(row.price)} · ${UI.documentNumber(row.contract, { href: "#/contracts/" + encodeURIComponent(row.contract) })}${row.valid_to ? " · " + UI.date(row.valid_to) : ""}`,
+    ])) : noData });
+    side.insertAdjacentHTML("beforeend", supplierCard + BomsView.usedInCard(usage?.parents) + '<div data-item-recommendation></div>');
+    BomsView.wireUsedIn(side);
+    if (plant?.code) WorkRecommendations.attach(side.querySelector("[data-item-recommendation]"), "stock_item", `${item.code}|${plant.code}`);
+    for (const table of host.querySelectorAll("[data-item-table]")) UI.bindTable(table);
   },
 
   page(item, plant) {
@@ -519,16 +587,19 @@ const ItemsView = {
         title: Master.name(item.name, item.code, "Item"), number: code, status: Master.badge(item.make_or_buy),
         facets: [["Category", Master.esc(this.category(item))], ["Base unit", Master.dash(UI.unit(item.base_uom))],
           ["HSN/SAC", Master.esc(item.hsn_sac || "")], ["GST rate", item.gst_rate == null ? "" : Master.pct(item.gst_rate)]],
-        actions: stockHref ? `<a class="btn btn-primary" href="${stockHref}">Open stock</a>` : "",
+        actions: stockHref ? `<a class="btn" href="${stockHref}">Open stock</a>${Auth.can("material.manage", "replenishment.run")
+          ? `<a class="btn btn-primary" href="${InventoryView.stockHref({ item_code: code, location_code: plant.code }, "reorder")}">Reorder</a>` : ""}` : "",
       })}
       ${this.stockSummary(item, plant)}
       <div class="doc-layout">
         <div class="doc-main u-stack">
           ${String(item.make_or_buy || "").toLowerCase() === "make" || this.hasBom(item) ? this.bomCard(item) : ""}
+          <div class="u-stack" data-item-evidence></div>
           <details class="card"><summary class="card-head">Item details</summary><div class="card-body">${this.itemFacts(item)}</div></details>
         </div>
         <div class="doc-side u-stack">
           ${this.stockCard(item, plant)}${this.ownedCard(item)}
+          <div class="u-stack" data-item-evidence-side></div>
         </div>
       </div>`;
   },
@@ -536,10 +607,10 @@ const ItemsView = {
   stockSummary(item, plant) {
     const unit = UI.unit(item.base_uom);
     return UI.statStrip([
-      { label: "On hand", value: item.on_hand == null ? "—" : `${formatQty(item.on_hand)} ${unit}`.trim() },
-      { label: "Safety stock", value: item.safety_stock == null ? "—" : `${formatQty(item.safety_stock)} ${unit}`.trim() },
+      { label: "On hand", value: item.on_hand == null ? "—" : `${formatQty(item.on_hand, item.base_uom)} ${unit}`.trim() },
+      { label: "Safety stock", value: item.safety_stock == null ? "—" : `${formatQty(item.safety_stock, item.base_uom)} ${unit}`.trim() },
       { label: "Lead time", value: item.lead_days == null ? "—" : plural(item.lead_days, "day") },
-      { label: "Standard price", value: Master.money(item.standard_price, true) },
+      { label: "Standard price", value: Master.money(item.standard_price) },
     ], plant?.name ? `Stock at ${plant.name}` : "Stock and planning");
   },
 
@@ -584,7 +655,7 @@ const ItemsView = {
   ownedCard(item) {
     const gst = item.gst_rate ?? item.gst_rate_override ?? item.gst_rate_pct;
     const rows = [
-      ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : Master.money(item.standard_price, true)],
+      ["Standard price", item.standard_price === null || item.standard_price === undefined ? "" : Master.money(item.standard_price)],
       ["GST rate", gst === null || gst === undefined || gst === "" ? "" : Master.pct(gst)],
       ["HSN/SAC", Master.esc(item.hsn_sac || item.hsn || "")],
       ["ABC class", Master.esc(item.abc_class || "")],

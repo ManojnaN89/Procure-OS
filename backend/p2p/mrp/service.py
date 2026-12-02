@@ -16,7 +16,7 @@ from uuid import uuid4
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot, autopilot_policy
+from p2p.agents import autopilot, autopilot_policy, triggers
 from p2p.formulas import mrp
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now, business_today
 from p2p.formulas.words import count
@@ -675,13 +675,71 @@ def _release_links(db: Session, run_id: int) -> tuple[list[str], list[str]]:
     return requests, checks
 
 
+def _trigger_mode(db: Session) -> str:
+    level = db.execute(
+        text("select level from autonomy_setting where decision_type = :decision"),
+        {"decision": triggers.DECISION},
+    ).scalar()
+    return "automatic" if level == "auto" else "manual"
+
+
+def _release_event(db: Session, run_no: str) -> dict[str, Any]:
+    row = (
+        db.execute(
+            text("""
+        select a.actor_type, a.actor_id, a.after->'checks' as checks,
+               coalesce(p.display_name, o.name) as person_name
+        from audit_event a
+        left join user_profile p on a.actor_type = 'user' and p.user_id::text = replace(a.actor_id, 'user:', '')
+        left join org_user o on a.actor_type = 'user' and o.code = a.actor_id
+        where a.entity = 'mrp_run' and a.entity_id = :no and a.action = 'mrp.release'
+        order by a.id desc limit 1
+        """),
+            {"no": run_no},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else {}
+
+
+def _release_actor(event: dict[str, Any]) -> dict[str, str] | None:
+    if not event:
+        return None
+    kind, actor_id = event["actor_type"], event["actor_id"]
+    if kind in {"service", "rule"} and actor_id.split(".")[0] == autopilot.ACTOR.id:
+        return {"kind": "autopilot", "name": "Autopilot"}
+    return {"kind": kind, "name": (event["person_name"] or "Former user") if kind == "user" else "System"}
+
+
+def _store_checks(db: Session, checks: list[str]) -> list[dict[str, Any]]:
+    if not checks:
+        return []
+    # The plan tracker also prefers an active Store role holder at the request's location.
+    rows = db.execute(
+        text("""
+        select c.no, c.status, store.name as owner
+        from stock_check c join material_request m on m.no = c.mr_no
+        left join lateral (
+            select o.name from org_user_role r join org_user o on o.code = r.user_code
+            where lower(r.role) = 'store' and coalesce(o.active, true)
+            order by (o.location_code is not distinct from m.location_code) desc, o.code limit 1
+        ) store on true
+        where c.no = any(:checks) order by c.id
+        """),
+        {"checks": checks},
+    ).mappings()
+    return [dict(row) for row in rows]
+
+
 def run_detail(db: Session, run_no: str, actor: Actor | None = None) -> dict[str, Any]:
     """One run with the figures it used, its lines and the explosion tree; what its release made, once it was released."""
     head = (
         db.execute(
             text(
-                "select r.id, r.no, r.run_at, r.status, r.parameters, r.input_snapshot, r.released_at, coalesce(p.display_name, 'the system') "
-                "as by from mrp_run r left join user_profile p on p.user_id = r.run_by where r.no = :n"
+                "select r.id, r.no, r.run_at, r.status, r.parameters, r.input_snapshot, r.released_at, "
+                "r.release_result, coalesce(p.display_name, 'the system') as by "
+                "from mrp_run r left join user_profile p on p.user_id = r.run_by where r.no = :n"
             ),
             {"n": run_no},
         )
@@ -696,6 +754,13 @@ def run_detail(db: Session, run_no: str, actor: Actor | None = None) -> dict[str
     snapshot = head["input_snapshot"] or {}
     stored = lines(db, int(head["id"]))
     requests, checks = _release_links(db, int(head["id"]))
+    event = _release_event(db, run_no) if head["released_at"] else {}
+    released_by = _release_actor(event)
+    result = head["release_result"] or {}
+    released_checks = result.get("checks", event.get("checks"))
+    trigger_mode = result.get("trigger_mode")
+    if trigger_mode is None:
+        trigger_mode = "automatic" if released_by and released_by["kind"] == "autopilot" else _trigger_mode(db)
     return {
         "no": str(head["no"]),
         "run_at": head["run_at"].isoformat(),
@@ -703,8 +768,11 @@ def run_detail(db: Session, run_no: str, actor: Actor | None = None) -> dict[str
         "by": str(head["by"]),
         "parameters": head["parameters"] or {},
         "released_at": head["released_at"].isoformat() if head["released_at"] else None,
+        "released_by": released_by,
+        "trigger_mode": trigger_mode,
         "material_requests": requests,
         "checks": checks,
+        "store_checks": _store_checks(db, checks if released_checks is None else released_checks),
         "lines": stored,
         "tree": tree(stored),
         "business_date": snapshot.get("business_date") or parameters.get("today"),
@@ -843,11 +911,15 @@ def release(
             when = head["released_at"].strftime("%d %b %Y") if head["released_at"] else "before"
             raise MrpError(f"{run_no} was released on {when}: its requirements are already with the store")
         if head["release_result"] is not None:
-            return dict(head["release_result"])
+            result = dict(head["release_result"])
+            if "store_checks" not in result:
+                result["store_checks"] = _store_checks(db, result["checks"])
+            return result
         requests, checks = _release_links(db, head["id"])
         return {
             "material_requests": requests,
             "checks": checks,
+            "store_checks": _store_checks(db, checks),
             "make": _make_rows(db, head["id"]),
             "carried": {},
             "released": [],
@@ -871,6 +943,8 @@ def release(
     result = {
         "material_requests": made,
         "checks": checks,
+        "store_checks": _store_checks(db, checks),
+        "trigger_mode": _trigger_mode(db),
         "make": makes,
         "carried": {item: str(qty) for item, qty in sorted(carried.items())},
         "released": released,

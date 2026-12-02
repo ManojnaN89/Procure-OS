@@ -759,6 +759,8 @@ def gst_view(db: Session, inv: Any, ln: dict[str, Any]) -> dict[str, Any]:
     return {
         "order_rate": str(order_rate),
         "invoice_rate": str(Decimal(ln["gst_rate"])),
+        "expected_total": str(expected.cgst + expected.sgst + expected.igst),
+        "charged_total": str(Decimal(ln["cgst"]) + Decimal(ln["sgst"]) + Decimal(ln["igst"])),
         "expected": {"cgst": str(expected.cgst), "sgst": str(expected.sgst), "igst": str(expected.igst)},
         "charged": {
             "cgst": str(Decimal(ln["cgst"])),

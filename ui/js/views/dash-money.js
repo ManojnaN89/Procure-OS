@@ -61,13 +61,9 @@
     const waited = row.ageDays ?? (since ? Math.max(0, (Date.parse(today) - Date.parse(since)) / DAY) : null);
     const overdue = row.overdue || (remaining != null && remaining < 0);
     const soon = remaining != null && remaining <= 2;
-    let time = row.time;
-    if (due) {
-      const kind = row.dueLabel || "Due";
-      time = overdue ? `${kind} ${dateText(due)} · overdue` : remaining === 0 ? `${kind} today` : `${kind} ${dateText(due)}`;
-    } else if (overdue) time = "Overdue";
-    else if (!time && waited != null) time = waited === 0 ? "Today" : plural(waited, row.ageDays == null ? "day" : row.ageUnit || "day");
-    return { ...row, time, timeTone: overdue ? "danger" : soon ? "warning" : "neutral",
+    const time = row.time || (waited == null ? "" : waited === 0 ? "Today" :
+      plural(waited, row.ageDays == null ? "day" : row.ageUnit || "day"));
+    return { ...row, due, today, overdue, time,
       urgency: overdue ? 0 : soon ? 1 : row.tone === "danger" ? 2 : row.tone === "warning" ? 3 : 4, waited: waited ?? -1 };
   }
 
@@ -87,18 +83,18 @@
       error: groups.some((group) => group.error), none: "No work in this queue" }, ...groups];
   }
 
-  function queueList(queue, href, { limit, viewAllHref } = {}) {
+  function queueList(queue, href, { limit, viewAllHref, preview = false } = {}) {
     const rows = (queue.rows || []).map((row) => ({
       ...row, href: href(row.route || queue.route, { ...queue.params, ...row.params }),
     }));
-    return DashKit.workList({ rows, error: queue.error, empty: queue.none || "No work in this queue", limit, viewAllHref,
+    return DashKit.workList({ rows, error: queue.error, empty: queue.none || "No work in this queue", limit, viewAllHref, preview,
       viewAllLabel: `View all (${INR.format(rows.length)})` });
   }
 
   function figureCard(data, href, tone) {
     const value = typeof data.value === "number" ? INR.format(data.value) : data.value;
     const comparison = data.comparison;
-    return DashKit.tile({ label: data.label || data.title, value: data.error ? null : value, tone,
+    return DashKit.figure({ label: data.label || data.title, value: data.error ? null : value, tone,
       href: data.route && href(data.route, data.params), info: data.info, sub: data.compact ? "" : data.info,
       delta: comparison?.label, deltaHref: comparison ? href(data.route, comparison.params) : "",
       status: data.error ? (data.error.status === 403 ? "Access restricted" : "Could not load") : "" });
@@ -116,8 +112,12 @@
     const points = (chart.points?.(choice) || []).map(({ params, ...point }) => ({
       ...point, href: point.href === false ? "" : href(chart.route, { ...chart.params, ...params }), text: point.text ?? INR.format(point.size),
     }));
-    if (chart.weekly && points.every(({ size }) => size === 0)) return '<p class="dash-empty">No payments due in the next four weeks.</p>';
-    if (points.length && (chart.weekly || chart.labelledBars)) return labelPlot(points, chart.weekly);
+    if (chart.weekly || chart.svg) {
+      return (chart.weekly ? Charts.bar : Charts.hbar)({ title: chart.title,
+        points: points.map((point) => ({ label: point.label, fullLabel: point.fullLabel, value: point.value ?? point.size, tone: point.tone })),
+        format: currency || chart.weekly ? (value) => UI.wholeMoney(value) : undefined });
+    }
+    if (points.length && chart.labelledBars) return labelPlot(points, chart.previewLimit);
     const markup = DashKit.chart({ ...chart, axis, points, empty: chart.none || "No records to chart" });
     // The chart helper wraps its plot in a section. Use that plot in the section with header controls.
     const headerEnd = "</header>";
@@ -127,34 +127,31 @@
       .replace(/<strong class="dash-mark-value">((?:₹)?0)<\/strong>/g, '<strong class="dash-mark-value money-zero">$1</strong>');
   }
 
-  function labelPlot(points, weekly) {
+  function labelPlot(points, limit) {
     const max = Math.max(1, ...points.map((point) => point.size));
-    if (weekly) return `<div class="money-weekly-bars">${points.map((point, index) => `<div class="dash-mark"
-      title="${esc(describe(point.fullLabel || point.label, point.text))}">
-      <span class="money-weekly-track"><span class="money-weekly-fill${index ? "" : " is-current"}"
-        style="--money-week-height:${point.size * 100 / max}%"><strong>${esc(point.text)}</strong></span></span>
-      <span class="money-weekly-label">${esc(point.label)}</span></div>`).join("")}</div>`;
     return Dashboard.bars(points.map((point) => ({ label: point.label, value: point.text, fill: point.size * 100 / max,
-      tone: point.tone || "primary", href: point.href, title: point.fullLabel })));
+      tone: point.tone || "primary", href: point.href, title: point.fullLabel })), { limit });
   }
 
-  function chartCard(key, chart, href, selections, showPicker) {
+  function chartCard(key, chart, href, selections, showPicker, secondary) {
     const series = chart.series || [];
     const choice = series.some((item) => item.key === selections[key]) ? selections[key] : series[0]?.key;
     const choices = showPicker && series.length > 1 ? `<form data-money-chart="${key}">${UI.filterSelect({ label: "Group by", name: "breakdown",
       options: series.map((item) => [item.key, item.label]), value: choice })}</form>` : "";
-    const controls = choices || chart.route ? `<div class="dash-header-form money-chart-controls">${choices}
-        <span data-money-chart-link="${key}">${chartExtraLink(chart, choice, href)}</span>
-        ${chart.route ? actionLink("Open list", href(chart.route, chart.params)) : ""}</div>` : "";
-    return DashKit.section({ title: UI.sentenceCase(chart.title), info: chart.info, controls,
-      body: `<div class="money-plot" data-money-plot="${key}">${chartPlot(chart, choice, href)}</div>` });
+    const links = `<span data-money-chart-link="${key}">${chartExtraLink(chart, choice, href)}</span>` +
+      (chart.route ? actionLink("Open list", href(chart.route, chart.params)) : "");
+    const controls = choices || chart.route && !secondary ? `<div class="dash-header-form money-chart-controls">${choices}
+      ${secondary ? "" : links}</div>` : "";
+    const footer = secondary && (choices || chart.route) ? `<div class="dash-card-links money-chart-controls">${links}</div>` : "";
+    return DashKit.section({ title: UI.sentenceCase(chart.title), info: chart.info, controls, secondary,
+      body: `<div class="money-plot" data-money-plot="${key}">${chartPlot(chart, choice, href)}</div>${footer}` });
   }
 
   function header(role, today, locations, state, allowed, workViews, me) {
     const actions = role === "ap" && allowed("invoice.book") ? UI.pageActions(
       '<a class="btn btn-primary" href="#/invoices?tab=drafts">Upload invoices</a>',
       '<a class="btn" href="#/invoices/new">Enter manually</a>') :
-      role === "finance" ? UI.pageActions(allowed("payment.propose") ? '<a class="btn btn-primary" href="#/payments/due">Prepare payment run</a>' : "",
+      role === "finance" ? UI.pageActions(allowed("payment.propose") ? '<a class="btn btn-primary" href="#/payments/due">Propose payment run</a>' : "",
         allowed("payment.view", "payment.propose") ? '<a class="btn" href="#/payments/runs" data-dash-bank-import>Payment runs</a>' : "") : "";
     return `<header class="dash-header page-header">${role === "admin" ? `<h1>${UI.sentenceCase(TITLES[role])}</h1>` :
       Dashboard.heading(me, today, TITLES[role], null, state.plant || (locations.length === 1 ? locations[0] : ""))}${actions}</header>`;
@@ -188,17 +185,8 @@
     style.id = "money-dashboard-styles";
     style.textContent = `
       .money-dashboard .dash-header-form input { color:var(--dash-text); background:var(--dash-surface); border-color:var(--dash-control); }
+      .money-dashboard .suite-buyer-side > .dash-slot { grid-column: auto; }
       .money-dashboard .money-work-controls { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-      .money-dashboard .money-weekly-bars { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: var(--space-3); padding: var(--space-4) var(--dash-inset) var(--dash-inset); }
-      .money-dashboard .money-weekly-bars > div { color: var(--color-text); text-align: center; }
-      .money-dashboard .money-weekly-track { position: relative; display: block; height: 88px; border-bottom: 1px solid var(--color-border); }
-      .money-dashboard .money-weekly-fill { position: absolute; inset: auto 0 0; height: var(--money-week-height);
-        border-radius: 4px 4px 0 0; background: color-mix(in srgb, var(--color-primary) 25%, var(--color-surface)); }
-      .money-dashboard .money-weekly-fill.is-current { background: var(--color-primary); }
-      .money-dashboard .money-weekly-fill strong { position: absolute; inset: auto 0 100%; font-size: var(--text-sm);
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .money-dashboard .money-weekly-label { display: block; margin-block-start: var(--space-1); color: var(--color-text-muted); font-size: var(--text-sm); }
       .money-dashboard .dash-section-head:has(> .money-chart-controls) > div:first-child { flex:1 1 9rem; }
       .money-dashboard .money-chart-controls select { max-inline-size:min(100%, 13rem); }
       .money-dashboard .money-chart-controls > span:empty { display:none; }
@@ -250,8 +238,9 @@
     }
     const remember = () => remembered.set(identity, { day: today, filters: { ...state }, active, selections: { ...selections }, scroll: window.scrollY });
     const featured = role === "ap" ? ["drafts"] : role === "finance" ? ["cash"] : [];
-    const aside = role === "ap" ? ["reasons"] : role === "finance" ? ["budget"] : [];
+    const aside = role === "ap" ? ["reasons"] : role === "finance" ? ["invoice-status", "budget"] : [];
     const moved = [...featured, ...aside];
+    const secondary = (key) => !featured.includes(key) && key !== "invoice-status" && key;
     const related = fullQueue ? [] : [...layout.charts.filter((key) => !moved.includes(key)).map((id) => [id, 6]),
       ...layout.support.filter((key) => !moved.includes(key)).map((id) => [id, layout.support.length === 1 ? 12 : 6])];
     const slot = ([id, span]) => `<div class="dash-slot" data-dash-span="${span}" data-money-card="${id}"
@@ -265,6 +254,7 @@
     host.innerHTML = header(role, today, locations, state, allowed, workViews, ctx.me) +
       `<div class="dash-grid">${fullQueue ? work : `<div class="dash-slot" data-money-figures>${UI.skeletonRows(2)}</div>
         ${columns}${role === "finance" ? supporting : DashKit.related(supporting)}`}</div>`;
+    ctx.mountInsights?.();
     const slots = new Map([...host.querySelectorAll("[data-money-card]")].map((slot) => [slot.dataset.moneyCard, slot]));
     const filterMarkup = document.createElement("template");
     filterMarkup.innerHTML = dashboardFilters(role, today, locations, state, allowed, workViews);
@@ -291,6 +281,7 @@
           <div class="suite-overflow-body" data-money-block-reasons></div></details>` : ""}
         <span data-money-filter-slot></span>${fullQueue ? actionLink("Back to dashboard", href("dashboard")) : ""}</div>`;
       slots.get("work").innerHTML = DashKit.section({ title: "Needs you now", emphasis: true, controls,
+        info: role === "ap" ? "Blocked invoices, drafts, receipts and GST" : "",
         body: `<div data-money-work aria-live="polite"></div><div class="money-work-links"${fullQueue ? "" : " hidden"}>
           <span data-money-work-register></span>${fullQueue ? "<div data-money-work-controls></div>" : ""}</div>` });
       if (filterMenu) slots.get("work").querySelector("[data-money-filter-slot]").replaceWith(filterMenu);
@@ -300,8 +291,6 @@
     function paintWorkRows() {
       const group = groups.find(({ key }) => key === active);
       const work = slots.get("work");
-      const heading = work.querySelector("h2");
-      if (heading && role === "ap") heading.textContent = active === "blocked" ? "Blocked invoices" : "Needs you now";
       let shown = group;
       const reasonFilters = work.querySelector("[data-money-block-reasons]");
       if (reasonFilters) {
@@ -318,7 +307,7 @@
         }
       }
       work.querySelector("[data-money-work]").innerHTML = queueList(shown, href, fullQueue ? {} : {
-        limit: 8, viewAllHref: href("dashboard", { money_work: active, money_block: activeBlock || undefined }),
+        preview: true, viewAllHref: href("dashboard", { money_work: active, money_block: activeBlock || undefined }),
       });
       if (fullQueue) {
         work.querySelector("[data-money-work-register]").innerHTML = group.route
@@ -366,7 +355,7 @@
       paintWork();
       if (fullQueue) return;
 
-      host.querySelector("[data-money-figures]").innerHTML = UI.kpiRow(layout.tiles.filter((key) => model[key]).map((key) =>
+      host.querySelector("[data-money-figures]").innerHTML = DashKit.figures(layout.tiles.filter((key) => model[key]).map((key) =>
         `<div data-money-card="${key}">${figureCard(model[key], href, layout.tones?.[key])}</div>`));
       const heading = host.querySelector(".dash-identity");
       if (heading) heading.outerHTML = Dashboard.heading(ctx.me, today, TITLES[role], null, selected.plant || (locations.length === 1 ? locations[0] : ""));
@@ -381,7 +370,7 @@
         const chart = model[key];
         slot.hidden = !chart;
         if (!chart) continue;
-        slot.innerHTML = chartCard(key, chart, href, selections, role !== "finance");
+        slot.innerHTML = chartCard(key, chart, href, selections, role !== "finance", secondary(key));
         const group = slot.querySelector("[data-money-chart]");
         const plot = slot.querySelector("[data-money-plot]");
         if (group) UI.bindFilters(group, {
@@ -408,7 +397,8 @@
           const viewAllHref = queue.route && href(queue.route, queue.params);
           const controls = (queue.controls || "") + (viewAllHref && !queue.rows?.length ? actionLink("Open list", viewAllHref) : "");
           const slot = slots.get(key);
-          slot.innerHTML = DashKit.section({ title: key === "drafts" ? "Invoice drafts to check" : UI.sentenceCase(queue.title), controls,
+          slot.hidden = false;
+          slot.innerHTML = DashKit.section({ title: key === "drafts" ? "Invoice drafts to check" : UI.sentenceCase(queue.title), controls, secondary: secondary(key),
             body: queueList({ ...queue, none: queue.emptyPreview || queue.none, rows: (queue.rows || []).map((row) => rowTiming(row, today)) },
               href, { limit: 5, viewAllHref }) });
           bindSupportFilters(slot);
@@ -454,7 +444,7 @@
         selections[chartKey] = value;
         Router.rememberFilters({ ["money_" + key]: value });
         remember();
-        slots.get(chartKey).innerHTML = chartCard(chartKey, chart, href, selections, false);
+        slots.get(chartKey).innerHTML = chartCard(chartKey, chart, href, selections, false, secondary(chartKey));
         return;
       }
       if (!Object.hasOwn(state, key) || state[key] === value) return;
@@ -482,8 +472,8 @@
   const INVOICE_READ = ["invoice.view", "invoice.book", "invoice.match", "invoice.approve"];
   const DRAFT_READ = ["invoice.view", "invoice.book"];
   const AP_LAYOUT = {
-    tiles: ["kpi-match", "kpi-blocked", "kpi-drafts", "kpi-grni"],
-    tones: { "kpi-match": "teal", "kpi-blocked": "red", "kpi-drafts": "violet", "kpi-grni": "amber" },
+    tiles: ["kpi-match", "kpi-blocked", "kpi-email", "kpi-touchless", "kpi-drafts", "kpi-grni"],
+    tones: { "kpi-match": "teal", "kpi-blocked": "red", "kpi-email": "violet", "kpi-touchless": "amber", "kpi-drafts": "violet", "kpi-grni": "amber" },
     work: [["blocked", "Blocked"], ["drafts", "Drafts"], ["match", "To check"], ["receipts", "Receipts"], ["gst", "GST"]],
     charts: ["reasons", "age"],
     support: ["gst"],
@@ -577,9 +567,9 @@
       controls: periods.length > 1 ? `<form class="dash-header-form" data-money-support-filters>${select("GST period", "gstPeriod", periods.map((value) => [value, monthText(value)]), period)}</form>` : "",
       none: period ? "No exceptions in this tax period" : "No book invoices awaiting comparison",
       rows: exceptions.flat().sort((a, b) => byDate(a.doc_date, b.doc_date) || byID(a.our_invoice_no || a.doc_no, b.our_invoice_no || b.doc_no)).map((row) => ({
-        record: row.our_invoice_no || row.doc_no, item: describe(row.supplier_gstin, monthText(period || row.doc_date.slice(0, 7))),
+        record: row.our_invoice_no || row.doc_no, item: "Invoice", documentType: "Invoice", counterparty: row.supplier_gstin,
         badge: GST_OUTCOMES[row.outcome] || words(row.outcome), tone: period ? "warning" : "info",
-        reason: row.reason || (!period ? "Awaiting GSTR-2B upload" : ""),
+        reason: describe(row.reason || (!period ? "Awaiting GSTR-2B upload" : ""), monthText(period || row.doc_date.slice(0, 7))),
         owner: "Accounts payable", since: row.doc_date, contextOnly: !period,
         params: { importId: row.importId, gstin: row.buyerGstin, outcome: row.outcome, invoice: row.our_invoice_no || row.doc_no },
         action: "Review match",
@@ -620,6 +610,11 @@
         metric("Blocked invoices", (await blocked()).length, "invoices", held)),
       "kpi-drafts": source("Invoice Drafts to Check", DRAFT_READ, async () =>
         metric("Drafts to check", (await pendingDrafts()).length, "invoices", drafts)),
+      "kpi-email": source("Read from email", DRAFT_READ, async () =>
+        metric("Read from email", (await pendingDrafts()).filter((row) => row.source === "email").length, "invoices", drafts,
+          { info: "Email drafts waiting for review." })),
+      "kpi-touchless": source("Touchless this month", INVOICE_READ, async () =>
+        metric("Touchless this month", "No data yet", "invoices", match)),
       "kpi-match": source("Invoices to Check", ["invoice.match"], async () =>
         metric("Invoices to Check", (await toCheck()).length, "invoices", match)),
       "kpi-grni": source("Uninvoiced lines", ["invoice.view"], async () => {
@@ -643,7 +638,7 @@
             const due = byDate(row.due_date, dayOf(entry?.case?.due_at)) <= 0 ? row.due_date : entry.case.due_at;
             const badge = INVOICE_REASONS[row.block] || words(row.block) || "Blocked";
             return {
-              record: row.id, item: row.supplier, amount: money(row.total), badge, tone: "danger",
+              record: row.id, counterparty: row.supplier, amount: money(row.total), badge, tone: "danger",
               reason: row.reason, owner: personName(entry?.case?.assignee_name) || personName(entry?.owner) || "Accounts payable",
               due, overdue: entry?.case?.overdue, since: entry?.since,
               ageDays: entry?.age_days, ageUnit: "working day", params: { id: row.id }, action: "Review block",
@@ -654,16 +649,17 @@
       drafts: source("Invoice Drafts to Check", DRAFT_READ, async () => ({
         route: "invoices", params: drafts, none: "No invoice drafts awaiting review",
         rows: (await pendingDrafts()).map((row) => ({
-          record: row.number || row.filename || `Draft ${row.id}`, item: row.supplier || "Unknown supplier",
+          record: row.number || row.filename || `Draft ${row.id}`, documentType: "Invoice draft",
+          item: "Invoice draft", counterparty: row.supplier || "Unknown supplier",
           badge: row.path === "model" ? "Document review" : row.path === "qr" ? "QR scan" : "Manual review", tone: "info",
-          reason: row.problems?.[0] || "Check the invoice details before booking",
+          reason: describe(/\.pdf$/i.test(row.filename || "") && "PDF", row.problems?.[0] || "Check the invoice details before booking"),
           owner: "Accounts payable", since: row.received_on || row.created_at, params: { draftId: row.id }, action: "Review draft",
         })),
       })),
       match: source("Invoices to Check", ["invoice.match"], async () => ({
         route: "invoices", params: match, none: "No invoices to check",
         rows: (await toCheck()).map((row) => ({
-          record: row.id, item: row.supplier, amount: money(row.total), badge: words(row.status), tone: "info",
+          record: row.id, counterparty: row.supplier, amount: money(row.total), badge: words(row.status), tone: "info",
           reason: row.kind === "non_po" ? "No purchase order" : "",
           owner: row.status === "awaiting_authorisation" ? "Cost centre authoriser"
             : row.status === "awaiting_approval" ? "Invoice approver" : "Accounts payable",
@@ -673,7 +669,7 @@
       receipts: source("Receipts Awaiting Invoices", ["invoice.view"], async () => ({
         route: GRNI_ROUTE, params: grni, none: "No order lines with uninvoiced value",
         rows: (await openLines()).map((row) => ({
-          record: `${row.po_no} / ${row.line_no}`, item: describe(row.description || row.item_code, row.supplier),
+          record: `${row.po_no} / ${row.line_no}`, item: row.description || row.item_code, counterparty: row.supplier,
           badge: "Uninvoiced", tone: "info", amount: money(row.not_invoiced),
           owner: "Accounts payable", ageDays: row.age_days, since: row.since,
           params: { supplier: row.supplier_code, po_no: row.po_no, line_no: row.line_no }, action: "Review receipt",
@@ -706,7 +702,7 @@
     tiles: ["kpi-through", "kpi-runs", "kpi-msme", "kpi-bank-lines"],
     tones: { "kpi-through": "blue", "kpi-runs": "amber", "kpi-msme": "red", "kpi-bank-lines": "teal" },
     work: [["runs", "Runs"], ["bank", "Bank details"], ["bank-lines", "Bank lines"], ["over", "Budget overages"], ["close", "Close"]],
-    charts: ["cash", "daily-cash", "budget"],
+    charts: ["cash", "invoice-status", "daily-cash", "budget"],
     support: ["over", "close"],
   };
   const CASH_LABELS = ["Micro and small supplier invoices", "Other invoices", "Advances"];
@@ -756,19 +752,22 @@
     const weeks = Array.from({ length: 4 }, (_, index) => ({
       start: shift(params.on, 7 * index), end: shift(params.on, 7 * index + 6), net: 0n,
     }));
+    let hasDue = false;
     for (const row of rows) {
       if (!row.pay_by) continue;
       const week = weeks.find(({ start, end }) => row.pay_by >= start && row.pay_by <= end);
-      if (week) week.net += paise(row.net);
+      if (!week) continue;
+      week.net += paise(row.net);
+      hasDue = true;
     }
     const weekDate = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
     const shortDay = (day) => weekDate.format(new Date(day));
     return {
       title: "Payments due, next 4 weeks", route, params: { ...params, window: 27 }, weekly: true,
-      points: () => weeks.map(({ start, end, net }, index) => ({
-        label: index ? `${shortDay(start)} – ${shortDay(end)}` : "This week",
+      points: () => !hasDue ? [] : weeks.map(({ start, end, net }) => ({
+        label: start === params.on ? "This week" : shortDay(start),
         fullLabel: `${dateText(start)} – ${dateText(end)}`, size: Number(net < 0n ? -net : net) / 100,
-        text: inr(net), href: false,
+        value: inr(net).replace(/[^0-9.−-]/g, "").replace("−", "-"), text: inr(net), href: false,
       })),
       info: "Net payable by pay-by date. Overdue payments are shown in Cash due by payment date.",
     };
@@ -811,7 +810,7 @@
     const series = [["used", "Actual and commitments"], ["actual", "Actual"], ["commitment", "Open commitment"], ["budget", "Budget"]];
     const position = (row) => row.over > 0n ? `${inr(row.over)} over budget` : `${inr(-row.over)} left`;
     return {
-      title: "Budget utilisation", route: "budgets-period-close/budgets", params, axis: "Amount", labelledBars: true,
+      title: "Budget utilisation", route: "budgets-period-close/budgets", params, axis: "Amount", labelledBars: true, previewLimit: 3,
       info: "Financial year to date.", none: "No budgets",
       series: series.map(([key, label]) => ({ key, label })),
       extraLink: { label: "Open selected view", params: (key) => key === "used" ? null : {
@@ -884,7 +883,7 @@
         return { route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
           statementRun: runs.find(({ run }) => run.can_import_statement)?.run.id,
           rows: runs.map(({ run, step }) => ({
-          record: run.id, amount: money(run.total), badge: step.state, tone: "info",
+          record: run.id, amount: money(run.total), badge: step.state, tone: "info", documentType: "Payment run",
           decisionId: run.can_approve ? `payment_run.approve:${run.id}` : "",
           reason: step.next, owner: step.owner, due: run.run_date, dueLabel: "Run",
           params: { id: run.id, step: step.next }, action: "Open run",
@@ -893,7 +892,7 @@
       bank: source("Bank Details to Verify", BANK_READ, async () => ({
         route: bankRoute, params: bankParams, none: "No pending supplier bank submissions",
         rows: (await pendingBank()).map((row) => ({
-          record: row.id, item: describe(row.name, row.account_mask), badge: "Bank verification", tone: "info",
+          record: row.id, item: row.name, context: row.account_mask, badge: "Bank verification", tone: "info", documentType: "Bank details",
           reason: row.evidence_id ? "Verification evidence attached" : "Awaiting evidence", owner: "Finance", since: row.submitted_at,
           params: { id: row.id, candidate_id: row.candidate_id }, action: "Verify details",
         })),
@@ -906,6 +905,17 @@
             badge: "Review needed", tone: "info", amount: inr(amount), action: "Review matches", linkOnly: true }] : [] };
       }),
       cash: source("Payments due in the next four weeks", PAYMENT_READ, async () => weeklyCash(await paymentRows(), dueRoute, due)),
+      "invoice-status": source("Invoices by status", ["invoice.view"], async () => {
+        const rows = await get("/api/invoices");
+        const states = new Map();
+        for (const row of rows) if (row.type === "invoice") {
+          states.set(row.status, (states.get(row.status) || 0) + 1);
+        }
+        return { title: "Invoices by status", route: "invoices", params: {}, svg: true,
+          info: rows.length === 500 ? "Based on the latest 500 invoice register entries." : "",
+          points: () => [...states].map(([status, size]) => ({ label: words(status), size,
+            tone: status === "blocked" ? "danger" : status === "paid" ? "success" : "info" })) };
+      }),
       "daily-cash": source("Cash Due by Payment Date", PAYMENT_READ, async () => cashChart(await paymentBuckets(), dueRoute, due)),
       budget: source("Budget Utilisation", BUDGET_READ, async () => {
         const { rows, params } = await budgets();

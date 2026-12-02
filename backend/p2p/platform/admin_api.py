@@ -14,9 +14,10 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import business_today
+from p2p.agents import advice_cards, advice_signals
+from p2p.formulas.calendar import business_now, business_today
 from p2p.masters import suppliers
-from p2p.platform import permissions, proposals, routing, setting_changes, setup_api, users
+from p2p.platform import permissions, proposals, routing, setting_changes, setup_api, tenants, users
 from p2p.platform.permissions import require
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
@@ -157,10 +158,82 @@ def audit_search(
     where = ("where " + " and ".join(clauses)) if clauses else ""
     return _rows(
         db,
-        "select id, at, actor_type, actor_id, action, entity, entity_id, before, after, reason, rule_version, model, "  # noqa: S608
-        f"prompt_version from audit_event {where} order by id desc limit :n",
+        "select event.*, profile.display_name as actor_name "  # noqa: S608
+        "from (select id, at, actor_type, actor_id, action, entity, entity_id, before, after, reason, rule_version, model, "
+        f"prompt_version from audit_event {where} order by id desc limit :n) event "
+        "left join user_profile profile on event.actor_type = 'user' and profile.user_id::text = event.actor_id "
+        "order by event.id desc",
         **params,
     )
+
+
+@router.get("/background-jobs", dependencies=[Depends(require("audit.view"))])
+def background_jobs(db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Activity and scheduled runs for this company, without job payloads or raw errors."""
+    params = {"tenant": ctx.slug, "today": business_today()}
+    with tenants.control_engine().connect() as control:
+        counts = (
+            control.execute(
+                text("""
+                select count(*) filter (where (finished_at at time zone 'Asia/Kolkata')::date = :today) as ran_today,
+                       count(*) filter (where status = 'failed') as failed,
+                       count(*) filter (where status = 'queued') as waiting,
+                       max(locked_at) filter (where status = 'running') as running_job_heartbeat
+                from job where tenant_slug = :tenant
+            """),
+                params,
+            )
+            .mappings()
+            .one()
+        )
+        schedule = (
+            control.execute(
+                text("""
+                with last_run as (
+                    select distinct on (kind) kind, status, finished_at
+                    from job where tenant_slug = :tenant and finished_at is not null
+                    order by kind, finished_at desc, id desc
+                ), next_run as (
+                    select kind, min(run_at) as run_at from job
+                    where tenant_slug = :tenant and status = 'queued' group by kind
+                )
+                select kind, last_run.finished_at as last_run, last_run.status, next_run.run_at as next_run
+                from last_run full join next_run using (kind) order by kind
+            """),
+                params,
+            )
+            .mappings()
+            .all()
+        )
+    sent = db.execute(
+        text("""
+            select count(*) from audit_event where action = 'email.send'
+            and (at at time zone 'Asia/Kolkata')::date = :today
+        """),
+        {"today": params["today"]},
+    ).scalar_one()
+    return {**counts, "emails_sent_today": sent, "schedule": [dict(row) for row in schedule]}
+
+
+@router.get("/work-recommendation-history", dependencies=[Depends(permissions.require_any(*advice_signals.ACTIONS))])
+def work_recommendation_history(db: Db, ctx: Ctx) -> Rows:
+    """The viewer's decisions, with evidence shown only while the current signal can still be read."""
+    now = business_now()
+    records = _rows(
+        db,
+        "select id, summary, status, evidence, engine_figures, decided_at from recommendation "
+        "where kind = :kind and engine_figures->>'owner_id' = :owner and status in ('accepted', 'rejected') "
+        "order by id desc limit 100",
+        kind=advice_cards.KIND,
+        owner=str(ctx.user_id),
+    )
+    history = []
+    for rec in records:
+        card = advice_cards.card(rec)
+        if not advice_cards.can_read(db, ctx, rec, now):
+            card = {**card, "advice": "", "facts": [], "href": None, "subject": {"type": None}}
+        history.append({**card, "decided_at": rec["decided_at"]})
+    return history
 
 
 # ---- proposals -------------------------------------------------------------------------------

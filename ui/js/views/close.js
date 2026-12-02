@@ -455,7 +455,7 @@ const CloseView = {
         <div class="filter-bar" style="margin-top:var(--space-2);">${badges}</div>
         ${actions.length ? `<div class="btn-row" style="margin-top:var(--space-3);align-items:flex-end;">${actions.join("")}</div><div id="budgetLockNote" class="field-error" role="alert"></div>` : `<p class="cell-muted" style="margin-top:var(--space-3);">${manage ? "There is no budget lock or year-end action due now." : "Your role can read the locks but cannot change them."}</p>`}
         ${manage ? `<div id="budgetAdjust" hidden style="margin-top:var(--space-3);">
-          ${UI.callout("info", "An adjustment is a proposal", "<p>Another finance person approves it before the budget changes.</p>")}
+      ${UI.callout("info", "An adjustment is a proposal", "<details><summary>Approval details</summary><div>Another finance person approves it before the budget changes.</div></details>")}
           <div class="form-grid" style="margin-top:var(--space-3);">
             <label>Kind<select id="budgetAdjKind"><option value="supplement">Supplement</option><option value="return">Return</option><option value="transfer">Transfer</option></select></label>
             <label>Account<input id="budgetAdjGl" placeholder="Account"></label>
@@ -574,26 +574,34 @@ const CloseView = {
     const options = { ...base, title: preview.label || base.title, status: statusBadge(preview.status), owner: "Finance",
       nextStep: preview.status === "closed" ? "Final export available" : blocking.length ? "Review period status" : "Review the close checklist",
       facets: [["Received not invoiced", preview.grni_total == null ? "" : UI.money(preview.grni_total, true)]] };
-    const activity = preview.closed_at ? [{ title: "Month closed", date: preview.closed_at, detail: UI.person(preview.closed_by, preview.closed_by_name) }] : [];
-    const checklist = this.monthChecklist(preview);
+    const warnings = this.monthChecklist(preview);
+    const { tasks, activity } = await this.closeTasks(preview);
+    if (!box.isConnected || this.monthPreviewRequest !== request) return;
+    const checklist = this.closeTaskTable(tasks);
+    const progress = this.closeProgress(tasks);
     const counts = UI.statStrip([
       { label: "Checks blocking close", value: preview.status === "closed" ? 0 : blocking.length },
       { label: "Warnings", value: preview.warnings?.length || 0 },
     ], "Close checks");
     const activityCard = UI.card({ title: "Activity", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No close activity recorded.") });
+    const summary = tasks.find((task) => task.key === "accrue" && task.amount != null);
+    const insight = summary ? UI.insight({ summary: `${UI.wholeMoney(summary.amount)} received and not invoiced at ${UI.month(period)} month-end.` })
+      : UI.card({ title: "AI insight", body: UI.recordEmpty("No data yet") });
+    const warningsCard = UI.card({ title: "Close checks and warnings", body: warnings });
     const footer = this.monthDecisionBar(preview) + '<div id="monthNote" class="field-error" role="alert"></div>';
     const grni = '<div id="monthGrni"></div>';
     if (panel) {
       if (inline) inline.replaceChildren();
-      UI.refreshPanel(panel, { ...options, items: checklist, body: counts + grni, activity, footer });
+      UI.refreshPanel(panel, { ...options, items: progress + checklist, body: counts + warningsCard + grni, insight, activity, footer });
     }
     else {
       const exports = this.monthExportActions(preview);
       host.dataset.inlinePeriod = period;
-      box.innerHTML = '<div data-month-inline>' + UI.objectHeader({ ...options, actions: exports }) + `<div class="doc-layout">
+      box.innerHTML = '<div data-month-inline>' + UI.objectHeader({ ...options, actions: exports }) + progress + `<div class="doc-layout u-mt-3">
         <div class="doc-main u-stack">${UI.card({ title: "Close checklist", body: checklist })}${grni}
-          ${this.monthDecisionBar(preview, { includeExports: false })}<div id="monthNote" class="field-error" role="alert"></div></div>
-        <div class="doc-side u-stack">${counts}${activityCard}</div></div></div>`;
+          ${this.monthDecisionBar(preview, { includeExports: false })}<div id="monthNote" class="field-error" role="alert"></div>
+          ${warningsCard}</div>
+        <div class="doc-side u-stack">${insight}${activityCard}${counts}</div></div></div>`;
     }
     UI.bindTable(box.querySelector(".suite-table-scroll"));
     box.querySelector("#monthCloseGo")?.addEventListener("click", (event) => {
@@ -609,6 +617,82 @@ const CloseView = {
     box.querySelector("#monthDraftExport")?.addEventListener("click", () => this.downloadExport(period, "draft"));
     box.querySelector("#monthFinalExport")?.addEventListener("click", () => this.downloadExport(period, "final"));
     if (preview.status === "closed") this.loadGrni(period);
+  },
+
+  async closeTasks(preview) {
+    const month = preview.period;
+    const start = `${month}-01`;
+    const [year, number] = month.split("-").map(Number);
+    const end = new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
+    const read = (allowed, path) => allowed ? API.getJSON(path).catch(() => null) : Promise.resolve(null);
+    const [grni, received, statements, tds] = await Promise.all([
+      preview.status === "closed" || preview.status === "future" ? null : read(Auth.can("payment.view", "invoice.view"),
+        `/api/reconciliation/received-not-invoiced?as_of=${end}`),
+      read(Auth.can("invoice.view", "invoice.match", "invoice.approve"), "/api/invoices?status=received"),
+      read(Auth.can("payment.view", "invoice.view"), "/api/reconciliation/vendor-statements"),
+      read(Auth.can("payment.view", "tds.confirm"), "/api/tds/monthly"),
+    ]);
+    const invoices = received?.filter((row) => row.type === "invoice" && row.received_on?.startsWith(month));
+    const inPeriod = statements?.filter((row) => row.period_from <= end && row.period_to >= start) || [];
+    const unmatched = inPeriod.filter((row) => row.amount_differs || row.only_theirs || row.only_ours);
+    const files = inPeriod.length ? plural(inPeriod.length, "statement") + (unmatched.length ? ` · ${plural(unmatched.length, "difference to review")}` : "") : "";
+    const find = (key) => preview.warnings?.find((row) => row.code === key);
+    const bank = find("bank_open");
+    const orders = find("short_close") || find("money_open");
+    const deduced = tds?.month === month && tds.sections.length ? tds.total : null;
+    const tasks = [
+      { key: "receipts", label: "Receipts posted", owner: "Stores" },
+      { key: "invoices", label: "Invoices matched or blocked", owner: "Accounts payable",
+        state: invoices?.length ? "Review" : received?.length < 500 && preview.status === "open" ? "Done" : "",
+        detail: invoices ? plural(invoices.length, "invoice awaiting match") : "", href: "#/invoices" },
+      { key: "bank", label: "Bank statement reconciled", owner: "Finance",
+        state: bank ? "Review" : "", amount: bank?.amount, detail: bank?.words, href: "#/reconciliation/bank" },
+      { key: "statements", label: "Supplier statements matched", owner: "Accounts payable",
+        state: inPeriod.length ? unmatched.length ? "Review" : "Done" : "", detail: files, href: "#/reconciliation/supplier-statements" },
+      { key: "tds", label: "Tax at source computed", owner: "Finance", amount: deduced,
+        state: deduced == null ? "" : "In progress", href: "#/payments/tds" },
+      { key: "accrue", label: "Accrue received not invoiced", owner: "Finance", amount: preview.grni_total ?? grni?.not_invoiced,
+        state: preview.status === "closed" ? "Done" : grni ? "In progress" : "",
+        detail: grni ? plural(grni.lines.filter((row) => Number(row.not_invoiced)).length, "uninvoiced line") : "",
+        href: `#/reconciliation/grni?as_of=${end}` },
+      { key: "prices", label: "Price variances accepted or recovered", owner: "Buying", href: "#/budgets-period-close/price-variance" },
+      { key: "orders", label: "Close old open orders and release commitments", owner: "Buying",
+        state: orders ? "Review" : "", detail: orders?.words, href: "#/budgets-period-close/order-closure" },
+    ];
+    const activity = inPeriod.filter((row) => row.imported_at).map((row) => ({
+      title: "Supplier statement imported", date: row.imported_at, detail: row.supplier || row.supplier_code,
+    }));
+    if (preview.closed_at) activity.push({
+      title: "Month closed", date: preview.closed_at, detail: UI.person(preview.closed_by, preview.closed_by_name),
+    });
+    activity.sort((left, right) => right.date.localeCompare(left.date));
+    return { tasks, activity: activity.slice(0, 6) };
+  },
+
+  closeProgress(tasks) {
+    const done = tasks.filter((task) => task.state === "Done").length;
+    const working = tasks.filter((task) => task.state === "In progress" || task.state === "Review").length;
+    return UI.card({ cls: "u-mt-3", body: `<div class="u-stack">
+      <strong>Progress · ${done} of ${tasks.length}</strong>
+      <progress style="width:100%;accent-color:var(--color-success-text)" aria-label="Period close tasks complete" value="${done}" max="${tasks.length}">${done} of ${tasks.length}</progress>
+      <span class="cell-muted">${done} done · ${working} to review or in progress · ${tasks.length - done - working} without status data</span>
+    </div>` });
+  },
+
+  closeTaskTable(tasks) {
+    return UI.dataTable({
+      label: "Month-end tasks", minWidth: 510,
+      columns: [{ key: "task", label: "Task" }, { key: "owner", label: "Owner" },
+        { key: "amount", label: "Amount", numeric: true }, { key: "status", label: "Status" },
+        { key: "review", label: "", sort: false }],
+      rows: tasks.map((task) => ({
+        key: task.key, values: { amount: task.amount },
+        cells: { task: `<strong>${this.esc(task.label)}</strong>${task.detail ? `<div class="cell-muted">${this.esc(task.detail)}</div>` : ""}`,
+          owner: this.esc(task.owner), amount: UI.wholeMoney(task.amount),
+          status: task.state ? UI.statusChip(task.state, task.state === "Done" ? "done" : "waiting") : "No data yet",
+          review: this.closeWarningLink(task.href) },
+      })),
+    });
   },
 
   monthChecklist(preview) {

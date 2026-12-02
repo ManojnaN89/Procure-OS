@@ -13,8 +13,11 @@ const ServicesView = {
   async render(container, params, tab = params?.tab === "done" ? "done" : "todo") {
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Confirm services</h1><p class="cell-muted u-mb-0">Any invoice for an unconfirmed service stays on hold.</p></div>
+        <h1>Confirm services</h1>
       </div>
+      <details class="more"><summary>Invoice holds</summary>
+        <div class="cell-muted">Any invoice for an unconfirmed service stays on hold.</div>
+      </details>
       <div id="serviceBody">${UI.loadingState(4, "Loading services…")}</div>`;
     let data;
     try {
@@ -55,8 +58,9 @@ const ServicesView = {
     return `<section class="c3-service-row" id="svc-${this.esc(key)}" data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.line_no)}">
       <div class="c3-service-head"><div>
         <h2 class="card-title">${this.esc(line.name)}</h2>
-        <p class="card-sub">${UI.documentNumber(line.po_no, { href: ReceivingView.orderHref(line.po_no) })} · ${this.esc(line.supplier)}${line.need_by ? ` · needed by ${UI.date(line.need_by)}` : ""}</p>
-      </div><div class="c3-service-amount"><strong>${UI.money(line.amount, true)}</strong>${UI.statusChip("To confirm", "waiting")}</div></div>
+        <p class="card-sub">${this.esc(line.supplier)} · ${UI.documentNumber(line.po_no, { href: ReceivingView.orderHref(line.po_no) })}${line.need_by ? ` · needed by ${UI.date(line.need_by)}` : ""}</p>
+      </div><div class="c3-service-amount"><strong>${UI.wholeMoney(line.amount)}</strong>
+        ${this.invoiceChip(line)}${UI.statusChip("To confirm", "waiting")}</div></div>
         ${UI.statStrip([
           { label: "Ordered", value: `${formatQty(line.ordered)} ${UI.unit(line.uom)}`.trim() },
           { label: "Confirmed so far", value: `${formatQty(line.confirmed)} ${UI.unit(line.uom)}`.trim() },
@@ -65,6 +69,15 @@ const ServicesView = {
         ${this.confirmFields()}
         ${this.confirmButton(only)}
     </section>`;
+  },
+
+  invoiceChip(line) {
+    const state = {
+      held: ["Invoice held", "waiting"],
+      invoiced: ["Invoiced", "info"],
+      not_invoiced: ["Not invoiced", "draft"],
+    }[line.invoice_state];
+    return state ? UI.statusChip(...state) : "";
   },
 
   confirmFields() {
@@ -167,7 +180,10 @@ const ServicesView = {
         this.reverseNote("Say why the confirmation is reversed.");
         return;
       }
-      if (!window.confirm(`Reverse ${entry.id}: ${formatQty(entry.qty)} ${entry.uom || ""} of ${entry.name} for ${UI.money(entry.amount)}? Its invoice goes back on hold.`)) return;
+      if (!await UI.confirmAction({
+        title: "Reverse service confirmation?", confirmLabel: "Reverse confirmation", danger: true,
+        message: `Reverse ${entry.id}: ${formatQty(entry.qty)} ${entry.uom || ""} of ${entry.name} for ${UI.money(entry.amount)}? Its invoice goes back on hold.`,
+      })) return;
       this.reverseNote("");
       const button = document.getElementById("serviceReverseGo");
       button.disabled = true;

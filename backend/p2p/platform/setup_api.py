@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -28,9 +28,27 @@ from p2p.approvals import rules as approval_rules
 from p2p.approvals.rules import BUYER_BAND_ERROR, buyer_band, chain_roles
 from p2p.formulas.calendar import business_today
 from p2p.invoices import tolerances as tolerance_versions
-from p2p.masters import supplier_status, suppliers
+from p2p.masters import prospects, supplier_status, suppliers
 from p2p.orders import document
-from p2p.platform import audit, checklist, company_state, profiles, readiness, routing, setting_changes, tenants, users
+from p2p.platform import (
+    audit,
+    checklist,
+    company_state,
+    invites,
+    mail,
+    notifications,
+    outbox,
+    profiles,
+    public_url,
+    ratelimit,
+    readiness,
+    routing,
+    setting_changes,
+    settings,
+    tenants,
+    users,
+)
+from p2p.platform.company_api import readiness_findings
 from p2p.platform.permissions import can_anywhere, need_any, require, require_any
 from p2p.platform.rows import rows as _rows
 from p2p.platform.setting_changes import Change
@@ -594,9 +612,14 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         (),
     ),
     "replenishment_owner": (
-        "app", "email", "Restock recommendation owner",
+        "app",
+        "email",
+        "Restock recommendation owner",
         "Work email of the person responsible for restocking. Leave empty to use the storekeeper.",
-        "", None, None, (),
+        "",
+        None,
+        None,
+        (),
     ),
     "receiving_buffer_days": (
         "app",
@@ -773,6 +796,9 @@ def list_people(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
     profiles = _rows(db, "select user_id, display_name, role from user_profile order by user_id")
     accounts = _accounts([p["user_id"] for p in profiles])
     roles = _rows(db, "select id, user_id, role, scope_location, scope_department from user_role order by id")
+    actions_by_role: dict[str, set[str]] = {}
+    for row in _rows(db, "select role, action from role_permission"):
+        actions_by_role.setdefault(row["role"], set()).add(row["action"])
     limits = _rows(
         db, "select id, user_id, document, category_code, location_code, max_value from user_limit order by id"
     )
@@ -791,12 +817,17 @@ def list_people(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
     for p in profiles:
         acc = accounts.get(p["user_id"], {"email": None, "active": False})
         person = org.get((acc["email"] or "").lower())
+        person_roles = [role for role in roles if role["user_id"] == p["user_id"]]
+        actions = {action for role in person_roles for action in actions_by_role.get(role["role"], ())}
         people.append(
             {
                 "user_id": p["user_id"],
                 "name": p["display_name"],
                 "email": acc["email"],
                 "active": acc["active"],
+                "approval_authority": sorted(action for action in actions if action.endswith(".approve")),
+                "overlapping_payment_duties": "invoice.approve" in actions
+                and bool(actions & {"payment.approve", "payment.record"}),
                 "roles": [
                     {
                         "id": r["id"],
@@ -804,8 +835,7 @@ def list_people(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
                         "location": r["scope_location"],
                         "department": r["scope_department"],
                     }
-                    for r in roles
-                    if r["user_id"] == p["user_id"]
+                    for r in person_roles
                 ],
                 "limits": [
                     {
@@ -1836,8 +1866,10 @@ def _policy(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply:
 
         tenant = company_state.slug_of_session(db)
         owner = users.user_id_by_email(tenant, value)
-        if owner is None or owner not in active_people(tenant) or not any(
-            can_anywhere(db, owner, action) for action in ACTIONS
+        if (
+            owner is None
+            or owner not in active_people(tenant)
+            or not any(can_anywhere(db, owner, action) for action in ACTIONS)
         ):
             raise _422(f"{label}: choose an active company user who can manage stock or run replenishment")
     if key in MAILBOXES and value:
@@ -2244,6 +2276,7 @@ SETUP_READERS = ("admin.users", "admin.rules", "admin.settings", "audit.view")
 OrganisationReader = Annotated[
     routing.TenantContext, Depends(require_any(*SETUP_READERS, what="read the company organisation"))
 ]
+CalendarReader = Annotated[routing.TenantContext, Depends(require_any(*SETUP_READERS, "master.view"))]
 
 
 def _setup_reader(db: Session, ctx: routing.TenantContext) -> None:
@@ -2253,6 +2286,79 @@ def _setup_reader(db: Session, ctx: routing.TenantContext) -> None:
 
 def _profile_here(db: Session) -> str:
     return str(db.execute(text("select operating_profile from company limit 1")).scalar() or profiles.DEFAULT)
+
+
+@router.get("/place-calendars")
+def place_calendars(db: Db, ctx: CalendarReader) -> dict[str, Any]:
+    """Current financial-year holidays and the company master fields used on place cards."""
+    today = business_today()
+    year = today.year - int(today.month < 4)
+    places = _rows(
+        db,
+        "select l.code, l.state_code, l.gstin, l.address, l.pincode, l.working_days, "
+        "l.receiving_hours, l.holiday_scope, person.name as head_name "
+        "from location l left join org_user person on person.code = l.head_user order by l.name, l.code",
+    )
+    holidays = _rows(
+        db,
+        "select holiday_date, name, kind, scope from ref_holiday "
+        "where holiday_date >= :start and holiday_date < :end and kind = 'closed' "
+        "order by holiday_date, name",
+        start=date(year, 4, 1),
+        end=date(year + 1, 4, 1),
+    )
+    scopes = {"central", *(place["state_code"] for place in places)}
+    return {"places": places, "holidays": [row for row in holidays if row["scope"] in scopes]}
+
+
+@router.get("/buying-route-usage")
+def buying_route_usage(db: Db, ctx: RulesAdmin) -> Rows:
+    """Count recorded sourcing decisions by route and category for the last 90 days."""
+    today = business_today()
+    return _rows(
+        db,
+        "select decision.route, item.category_code as category, count(*) as items from sourcing_decision decision "
+        "left join request_line line on line.request_no = decision.request_no and line.line_no = decision.line_no "
+        "left join item on item.code = line.item_code "
+        "where decision.decided_on between :start and :today and decision.route is not null "
+        "group by decision.route, item.category_code order by decision.route, item.category_code",
+        start=today - timedelta(days=89),
+        today=today,
+    )
+
+
+@router.get("/model-connection-checks")
+def model_connection_checks(db: Db, ctx: SettingsAdmin) -> Rows:
+    """The latest recorded connection test per provider, with no provider errors or credentials."""
+    return _rows(
+        db,
+        "select distinct on (provider) provider, at, outcome from model_call "
+        "where step = 'connection_test' and provider is not null order by provider, at desc, id desc",
+    )
+
+
+@router.get("/email-activity")
+def email_activity(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
+    """Count email activity from the tenant audit log without reading message bodies or recipient addresses."""
+    today = business_today()
+    counts = _rows(
+        db,
+        """
+        select count(*) filter (where action = 'email.send') as sent,
+               count(*) filter (where action = 'email.receive' and day = :today) as read_today,
+               count(*) filter (where action = 'email.receive' and day = :today and linked) as matched_today
+        from (
+            select action, (at at time zone 'Asia/Kolkata')::date as day, "after"->>'linked' is not null as linked
+            from audit_event where action in ('email.send', 'email.receive')
+            and at >= (cast(:start as date)::timestamp at time zone 'Asia/Kolkata')
+            and at < (cast(:tomorrow as date)::timestamp at time zone 'Asia/Kolkata')
+        ) activity
+        """,
+        start=today - timedelta(days=6),
+        today=today,
+        tomorrow=today + timedelta(days=1),
+    )[0]
+    return {**counts, "sender": mail.sender_address()}
 
 
 @router.get("/company-organisation")
@@ -2280,12 +2386,191 @@ def get_company_organisation(db: Db, ctx: OrganisationReader) -> dict[str, Rows]
 
 
 @router.get("/checklist")
-def get_checklist(db: Db, ctx: SetupReader, group: str = "all") -> dict[str, Any]:
+def get_checklist(db: Db, ctx: SetupReader, group: str = "all", include_steps: bool = False) -> dict[str, Any]:
     """What is left to set up, in order: readiness's own checks, narrowed to what this company's profile needs."""
     _setup_reader(db, ctx)
     if group not in readiness.GROUPS:
         raise HTTPException(422, f"group must be one of {', '.join(readiness.GROUPS)}")
-    return checklist.view(db, ctx.slug, group=group)
+    today = business_today()
+    result = checklist.view(db, ctx.slug, group=group, on=today)
+    for area in result["areas"]:
+        for check in area["checks"]:
+            check["findings"] = readiness_findings(check)
+    if not include_steps:
+        return result
+    counts = (
+        db.execute(
+            text(
+                """
+            select
+                (select count(*) from company) as company,
+                (select count(*) from location) as places,
+                (select count(*) from location where is_stock_location) as stock_places,
+                (select count(*) from user_profile) as people,
+                (select count(*) from org_user where coalesce(active, true)) as organisation_people,
+                (select count(*) from item) as items,
+                (select count(*) from supplier) as suppliers,
+                (select count(*) from supplier where identity_checked_at is not null) as checked_suppliers,
+                (select count(*) from supplier where status = 'active') as active_suppliers,
+                (select count(*) from contract) + (select count(*) from price_record)
+                    + (select count(*) from item_standard_price) as contracts,
+                (select count(*) from bom) as boms,
+                (select count(*) from stock_opening) as stock,
+                (select count(*) from approval_rule where effective_from <= :on
+                    and (effective_to is null or effective_to >= :on)) as rules
+            """
+            ),
+            {"on": today},
+        )
+        .mappings()
+        .one()
+    )
+    statuses = invites.statuses(ctx.slug)
+    people = readiness.People(db, ctx.slug)
+    with tenants.control_session() as control:
+        accepted = control.scalar(
+            text("select count(*) from user_invite where user_id = any(:ids) and accepted_at is not null"),
+            {"ids": [uid for uid, status in statuses.items() if status == "Active"]},
+        )
+    return {
+        **result,
+        "records": dict(counts),
+        "logins": {
+            "active": sum(status == "Active" for status in statuses.values()),
+            "accepted": accepted,
+            "invited": sum(status in ("Invited", "Expired") for status in statuses.values()),
+        },
+        "supplier_checks": _supplier_onboarding(db, people, statuses, today),
+        "planning": _rows(db, f"select count(*) as without_reorder_point from ({PLANNING_PREVIEW}) pairs")[0],  # noqa: S608
+    }
+
+
+SUPPLIER_ONBOARDING_LINK = "#/supplier-management/vendors"
+
+
+def _supplier_onboarding(
+    db: Session, people: readiness.People, statuses: dict[int, str], today: date
+) -> dict[str, Any]:
+    pending = supplier_status.new_suppliers(db)
+    to_verify = {str(row["id"]) for row in pending if not row["identity_checked"]}
+
+    def assignees(ids: set[int]) -> Rows:
+        return [
+            {"id": uid, "name": people.name(uid), "status": statuses[uid]}
+            for uid in sorted(ids & statuses.keys(), key=people.name)
+            if statuses[uid] != "Inactive"
+        ]
+
+    verifiers = {
+        uid
+        for uid in people.holding(prospects.VERIFY)
+        if not to_verify or to_verify - prospects.verification_exclusions(db, uid)
+    }
+    activators = {uid for uid in people.holding(supplier_status.ACTIVATE) if supplier_status.can_activate(db, uid)}
+    ready = sum(supplier_status.ready_to_activate(db, row, today) for row in pending)
+    documents_to_verify = db.scalar(
+        text("select count(*) from supplier_document where supplier_code = any(:codes) and verified is not true"),
+        {"codes": [row["id"] for row in pending]},
+    )
+    return {
+        "verifiers": assignees(verifiers),
+        "activators": assignees(activators),
+        "activation_role": settings.value(db, supplier_status.ACTIVATION_ROLE, supplier_status.DEFAULT_ACTIVATION_ROLE),
+        "to_verify": len(to_verify),
+        "ready_to_activate": ready,
+        "waiting_for_documents": len(pending) - len(to_verify) - ready,
+        "documents_to_verify": documents_to_verify,
+        "href": SUPPLIER_ONBOARDING_LINK,
+        "verify_href": "#/approvals/decisions",
+        "checks_href": "#/supplier-checks",
+    }
+
+
+class SupplierReminder(BaseModel):
+    task: Literal["verify", "activate"]
+
+
+def _queue_supplier_onboarding_reminders(db: Session, ctx: routing.TenantContext, task: str) -> int:
+    """Queue reminders for the current eligible staff, recording who requested them."""
+    if company_state.is_closed(ctx.slug):
+        raise HTTPException(409, "Supplier reminders are paused while the company is closed.")
+    people = readiness.People(db, ctx.slug)
+    work = _supplier_onboarding(db, people, invites.statuses(ctx.slug), business_today())
+    verify = task == "verify"
+    if not work["to_verify" if verify else "ready_to_activate"]:
+        raise HTTPException(409, "There are no suppliers waiting for this action.")
+    action = "check supplier identities" if verify else "activate checked suppliers"
+    recipients = []
+    company = notifications.company_name(db) or ctx.slug
+    link = work["verify_href" if verify else "href"]
+    for person in work["verifiers" if verify else "activators"]:
+        if person["status"] != "Active" or not (email := notifications.email_of(person["id"])):
+            continue
+        outbox.queue_email(
+            db,
+            to=email,
+            subject=f"Company onboarding reminder: {action}",
+            body=f"Hello {person['name']},\n\nPlease {action} for {company}.\n\n{public_url.url(link)}",
+            linked_type="supplier_onboarding",
+            linked_ref=task,
+            user_id=person["id"],
+        )
+        recipients.append(person["id"])
+    if not recipients:
+        raise HTTPException(409, "Assign someone who has accepted their invitation before sending a reminder.")
+    audit.record(
+        db,
+        user_actor(ctx.user_id),
+        "onboarding.supplier_reminder",
+        "company",
+        ctx.slug,
+        after={"task": task, "recipients": recipients},
+    )
+    db.commit()
+    return len(recipients)
+
+
+@router.post("/supplier-checks/remind", dependencies=[ratelimit.limited("upload")])
+def remind_supplier_checks(body: SupplierReminder, db: Db, ctx: SettingsAdmin) -> dict[str, int]:
+    return {"queued": _queue_supplier_onboarding_reminders(db, ctx, body.task)}
+
+
+PLANNING_PREVIEW = """
+    select i.code as item_code, i.name as item, l.code as location_code, l.name as location,
+           il.reorder_policy, il.reorder_point
+    from (
+        select item_code, location_code from stock_opening
+        union
+        select item_code, location_code from item_location where coalesce(reorder_policy, 'none') <> 'none'
+    ) pairs
+    join item i on i.code = pairs.item_code
+    join location l on l.code = pairs.location_code
+    left join item_location il on il.item_code = i.code and il.location_code = l.code
+    where il.reorder_point is null
+    order by i.code, l.code
+"""
+
+_ONBOARDING_PREVIEWS = {
+    "places": "select code, name, city, is_stock_location from location order by code",
+    "items": "select code, name, base_uom, make_or_buy from item order by code",
+    "boms": "select b.parent_item_code, b.version, l.line_no, l.component_item_code, l.qty_per, l.uom "
+    "from bom b join bom_line l on l.bom_id = b.id order by b.parent_item_code, b.version, l.line_no",
+    "stock": "select item_code, location_code, qty, as_of from stock_opening order by item_code, location_code",
+    "suppliers": "select code, legal_name, status, identity_checked_at is not null as identity_checked "
+    "from supplier order by code",
+    "contracts": "select code, supplier_code, status from contract order by code",
+    "planning": PLANNING_PREVIEW,
+}
+
+
+@router.get("/onboarding-records/{kind}")
+def onboarding_records(
+    kind: str, db: Db, ctx: OrganisationReader, offset: Annotated[int, Query(ge=0)] = 0
+) -> dict[str, Any]:
+    if (query := _ONBOARDING_PREVIEWS.get(kind)) is None:
+        raise HTTPException(404, "Choose a company onboarding step to review.")
+    rows = _rows(db, f"{query} limit 51 offset :offset", offset=offset)  # noqa: S608
+    return {"rows": rows[:50], "more": len(rows) > 50}
 
 
 @router.get("/profiles")

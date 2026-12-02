@@ -7,7 +7,7 @@
   const dash = "—";
   const esc = (value) => escapeHtml(value ?? dash);
   const positive = (value) => /^(?=.*[1-9])\d+(?:\.\d+)?$/.test(formatQty(value));
-  const qty = (value, unit) => value == null ? dash : [formatQty(value), UI.unit(unit)].filter(Boolean).join(" ");
+  const qty = (value, unit) => value == null ? dash : [formatQty(value, unit), UI.unit(unit)].filter(Boolean).join(" ");
   const action = (route, params = {}) => ({ route, params });
   const read = (path, params = {}) => {
     const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value != null && value !== ""));
@@ -67,10 +67,9 @@
     const soon = days != null && days >= 0 && days <= 2;
     const waited = row.age ?? calendarAge(env.today, businessDay(row.since));
     const age = waited == null ? "" : plural(waited, row.ageUnit || "day");
-    return { ...row, waited, urgency: overdue ? 0 : soon ? 1 : row.tone === "danger" || row.tone === "warning" ? 2 : 3,
-      time: row.due ? overdue ? "Overdue · " + onDate(row.due) : days === 0 ? "Due today" : "Due " + onDate(row.due) : row.time || age,
-      timeTone: overdue ? "danger" : soon ? "warning" : "neutral",
-      timeTitle: row.timeTitle || join(row.due && "Due " + onDate(row.due), age),
+    return { ...row, today: env.today, overdue, waited,
+      urgency: overdue ? 0 : soon ? 1 : row.tone === "danger" || row.tone === "warning" ? 2 : 3,
+      time: row.time || age,
     };
   }
 
@@ -117,6 +116,7 @@
     const actions = (view.actions || []).map(([label, target], index) =>
       `<a class="btn${index ? "" : " btn-primary"}" href="${esc(href(target))}">${esc(label)}</a>`);
     return `<header class="dash-header page-header">${Dashboard.heading(env.ctx.me, env.today, title, null, env.location)}
+      ${view.freshness ? UI.statusChip(view.freshness, "info") : ""}
       ${UI.pageActions(actions[0], actions.slice(1))}</header>`;
   }
 
@@ -139,23 +139,27 @@
     return `<div class="dash-slot" data-dash-span="${span}" data-ops-block="${key}" style="--dash-span:${span}${colours}">${markup}</div>`;
   }
 
-  function chartCard(chart, href) {
+  function chartCard(chart, href, secondary = false) {
     const points = chart.points.map((entry) => ({ ...entry, href: href(entry.target) }));
+    if (chart.key === "supplier-rejections") return DashKit.section({ title: chart.title, info: chart.info,
+      body: chart.error ? UI.recordEmpty("Rejection rates could not load.") : Charts.hbar({ title: chart.title,
+        max: 100, points: points.map((entry) => ({ label: entry.label, value: entry.size, tone: "danger" })),
+        format: (value) => value + "%" }) });
     if (points.some((entry) => entry.size > 0)) {
       if (chart.key === "hold-reasons") {
         const max = Math.max(...points.map((entry) => entry.size));
-        return DashKit.section({ title: chart.title, body: Dashboard.bars(points.map((entry) => ({
+        return DashKit.section({ title: chart.title, secondary, body: Dashboard.bars(points.map((entry) => ({
           ...entry, value: entry.size, fill: entry.size * 100 / max, tone: "primary",
         }))) });
       }
-      return DashKit.chart({ ...chart, points });
+      return DashKit.chart({ ...chart, points, secondary });
     }
     const groups = points.filter((entry) => entry.href);
     const links = groups.map((entry) => {
       const label = entry.fullLabel || entry.label;
       return `<a class="dash-text-link" href="${esc(entry.href)}" aria-label="${esc(label)}, 0">${esc(label)}</a>`;
     }).join("");
-    return DashKit.section({ title: chart.title, info: chart.info,
+    return DashKit.section({ title: chart.title, info: chart.info, secondary,
       body: DashKit.workList({ rows: [], empty: chart.empty || "No records", error: chart.error })
         + (links ? `<details class="ops-chart-groups"><summary>View groups</summary><div>${links}</div></details>` : "") });
   }
@@ -185,26 +189,10 @@
       .ops-dashboard [data-ops-block="hold-reasons"] .dashboard-bar-label > :first-child {
         min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
-      .ops-dashboard [data-action="Open import"] {
-        grid-template-columns: minmax(0, 1fr) max-content;
-        grid-template-areas: "content time" "status action";
-      }
-      .ops-dashboard [data-action="Open import"] .dash-row-action {
-        min-block-size: var(--row-h); padding-block: 0; white-space: nowrap;
-      }
-      @container (min-width: 561px) {
-        .ops-dashboard .dash-row-content:has(> .ops-tracker) {
-          display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3);
-        }
-        .ops-dashboard .dash-row-content:has(> .ops-tracker) > .suite-record { flex: 1 1 10rem; }
-        .ops-dashboard .dash-row-content > .ops-tracker { margin-block-start: 0; }
-      }
-      @container (min-width: 561px) {
-        .ops-dashboard .dash-row-content:has(> .dashboard-coverage) {
-          display: grid; grid-template-columns: minmax(0, 1fr) minmax(7rem, 42%); align-items: center; gap: var(--space-3);
-        }
-        .ops-dashboard .dash-row-content > .dashboard-coverage { margin-block-start: 0; }
-      }
+      .ops-dashboard .dash-row-progress .ops-tracker { flex-wrap: nowrap; margin: 0; }
+      .ops-dashboard .dash-row-progress .dashboard-coverage { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+      .ops-dashboard .dash-row-progress .dashboard-coverage-track { flex: 0 0 6rem; }
+      .ops-dashboard .dash-row-progress .dashboard-coverage small { margin: 0; }
       @container (max-width: 560px) {
         .ops-dashboard .ops-chart-groups { margin-inline: 12px; }
       }
@@ -252,7 +240,7 @@
       if (env.ctx.role === "quality" && !work.rows.length && !work.error) {
         return UI.emptyState({ title: work.empty || "No inspections or stock holds", icon: "ti-clipboard-check" });
       }
-      return DashKit.workList({ ...work, rows: work.rows.map((row) => ({ ...row, href: href(row.target) })), limit: 8,
+      return DashKit.workList({ ...work, rows: work.rows.map((row) => ({ ...datedRow(env, row), href: href(row.target) })), preview: true,
         viewAllHref: href(drill("work")), empty: work.empty || "No work to show" });
     }
 
@@ -288,35 +276,38 @@
           body: DashKit.workList({ rows: rows((work?.rows || []).map((row) => datedRow(env, row))), error: work?.error,
             empty: "No records" }) }));
       } else {
-        content = slot("figures", 12, UI.kpiRow(tiles.map((tile) => DashKit.tile({ ...tile, ...history[tile.key],
+        const renderTile = env.ctx.role === "requester" ? DashKit.figure : DashKit.tile;
+        content = slot("figures", 12, DashKit.figures(tiles.map((tile) => renderTile({ ...tile, ...history[tile.key],
           href: href(tile.target), status: tile.value == null ? "Unable to load" : tile.status }))));
         const filters = Object.entries(queues).map(([key, group]) => ({
           key, label: group.label, count: group.rows.length, active: filter === key,
         }));
-        const work = DashKit.section({ title: view.workTitle || "Needs you now", emphasis: true,
-          controls: DashKit.filters({ label: "Filter work", items: filters }) + (view.featured?.some(Boolean) ? "" : filterMenu),
+        const work = DashKit.section({ title: "Needs you now", info: view.workTitle, emphasis: true,
+          controls: DashKit.filters({ label: "Filter work", items: filters }) + filterMenu,
           body: `<div data-ops-work aria-live="polite">${workPreview(queues[filter], href)}</div>` });
-        const listCard = (list, limit = 5, controls = "") => DashKit.section({
-          title: list.label,
-          controls: (list.alternate ? `<a class="dash-text-link" href="${esc(href(list.alternate))}">Open MRP runs</a>` : "") + controls,
+        const listCard = (list, limit = 5, secondary = false) => DashKit.section({
+          title: list.label, secondary,
+          controls: list.alternate ? `<a class="dash-text-link" href="${esc(href(list.alternate))}">Open MRP runs</a>` : "",
           body: DashKit.workList({ ...list, rows: rows(list.rows.map((row) => datedRow(env, row))),
             viewAllHref: href(list.target), limit }),
         });
         const featured = (view.featured || []).filter(Boolean);
         content += slot("work", 12, `<div class="suite-buyer-columns">
-          <div class="dashboard-stack">${featured.map((list, index) => listCard(list, 6, index ? "" : filterMenu)).join("")}${work}</div>
+          <div class="dashboard-stack">${env.ctx.role === "requester" ? work : ""}${featured.map((list) => listCard(list, 6)).join("")}
+            ${view.shortageCards || ""}${env.ctx.role === "requester" ? "" : work}</div>
           <div class="suite-buyer-side">${env.ctx.role === "storekeeper" ? "<div data-dashboard-restock></div>" : ""}
-            <div data-dashboard-recommendations></div>${(view.side || []).filter(Boolean).map((list) => listCard(list, 4)).join("")}
-            ${view.sideChart ? slot(view.sideChart.key, 12, chartCard(view.sideChart, href), true) : ""}</div></div>`);
+            <div data-dashboard-recommendations></div>${(view.side || []).filter(Boolean).map((list) => listCard(list, 4, true)).join("")}
+            ${view.sideChart ? slot(view.sideChart.key, 12, chartCard(view.sideChart, href, true), true) : ""}</div></div>`);
         const chartSpan = view.charts.every((chart) => chart.points.some((entry) => entry.size > 0)) ? 6 : 12;
-        const charts = view.charts.map((chart) => slot(chart.key, chartSpan, chartCard(chart, href), true)).join("");
-        const relatedLists = view.lists.map((list) => slot(list.key, 12, listCard(list))).join("");
-        content += DashKit.related(charts + relatedLists, root.querySelector(".dash-related")?.open);
+        const charts = view.charts.map((chart) => slot(chart.key, chartSpan, chartCard(chart, href, true), true)).join("");
+        const relatedLists = view.lists.map((list) => slot(list.key, 12, listCard(list, 5, true))).join("");
+        content += DashKit.related(charts + relatedLists);
       }
       const outlets = ["[data-dashboard-recommendations]", "[data-dashboard-restock]"];
       const mounted = outlets.map((selector) => [selector, root.querySelector(selector)]);
       root.innerHTML = header(env, title, view, href) + `<div class="dash-grid">${content}</div>`;
       for (const [selector, panel] of mounted) if (panel) root.querySelector(selector)?.replaceWith(panel);
+      ctx.mountInsights?.();
       UI.bindFilterChips(root, (key) => {
         if (!Object.hasOwn(queues, key)) return;
         filter = key;
@@ -415,13 +406,14 @@
         record: row.id, item: row.title, status: row.status, badge: words(row.status), tone: row.status === "returned" ? "danger" : "info",
         amount: row.amount, progress: requestProgress(row),
         reason: reason || (row.status === "returned" ? "Revise and resubmit the request" : "Finish and submit the draft"),
-        owner: row.owner_name || row.requested_by || "Requester", due: doc?.need_by, since: row.created_at,
+        owner: row.owner_name || row.requested_by || "Requester", due: doc?.need_by, dueLabel: "Need by", since: row.created_at,
         target: action("requisitions", { id: row.id }), action: row.needs_me || doc?.approval?.can_submit ? "Submit" : "Open request",
       };
     });
     const confirmations = queue("Service confirmations", services(), serviceRows, (row) => ({
       record: poKey(row), item: row.name, badge: "Service to confirm", tone: "danger", amount: row.amount,
-      reason: join(qty(row.left, row.uom) + " left to confirm", row.supplier), owner: "Requester", due: row.need_by,
+      reason: join(qty(row.left, row.uom) + " left to confirm", row.supplier), owner: "Requester",
+      counterparty: row.supplier, due: row.need_by, dueLabel: "Need by",
       target: services({ po: row.po_no, line: row.line_no }), action: "Confirm service",
     }));
     const tracked = queue("My requests", requisitions(), { ...mine, data: own }, (row) => ({
@@ -564,11 +556,12 @@
     const scope = scopeParams(env);
     const planTarget = planning("plan-tracker", scope);
     const canImport = env.can("demand.import");
-    const [selected, imported, inventory, imports] = await Promise.all([
+    const [selected, imported, inventory, imports, master] = await Promise.all([
       collect(selectRuns(env)),
       collect(env.get("/api/trace/plan").then(({ lines }) => lines.filter((row) => atLocation(env, row.location_code)))),
       collect(env.get(read("/api/inventory", scope)).then(({ lines }) => lines.filter((row) => atLocation(env, row.location_code) && lowStock(row)))),
       canImport ? collect(env.get("/api/demand/imports")) : { data: [] },
+      tryRead(env.get("/api/masters/items?size=100")),
     ]);
     const { candidates = [], run } = selected.data || {};
     const runChoices = candidates.map((row) => [row.no, join(row.no, onDate(row.run_at))]);
@@ -579,7 +572,9 @@
     const preview = planRows.slice(0, 6);
     const planDetails = await Promise.all(preview.map((row) => tryRead(env.get(read("/api/trace/plan", { plan_no: row.plan_no })))));
     const importedOrders = byKey((imports.data || []).flatMap((entry) => entry.orders || []), (row) => row.order_no);
-    const plans = planRows.map((row) => ({ ...row, item_name: productName(row, importedOrders.get(row.plan_no)) }));
+    const itemNames = byKey(master?.items || [], (row) => row.code);
+    const plans = planRows.map((row) => ({ ...row, item_name:
+      itemNames.get(row.item_code || row.product_code)?.name || productName(row, importedOrders.get(row.plan_no)) }));
     const coverageByPlan = byKey(planDetails.flatMap((detail) => detail?.lines || []), (row) => row.plan_no);
     const risk = run ? await collect(env.get(mrpPath(run) + "/exceptions").then(({ items }) => runRisks(run, items)))
       : { ...imported, data: planPreview(plans.filter(planRisk), planTarget) };
@@ -598,7 +593,7 @@
       const shortage = planStage(row, "shortage");
       const request = planStage(row, "request");
       return {
-        record: row.plan_no, item: row.item_name, badge: "Shortage", tone: "warning", due: row.need_by,
+      record: row.plan_no, item: row.item_name, badge: "Shortage", tone: "warning", due: row.need_by, dueLabel: "Need by",
         reason: join(shortage.detail, request?.no || request?.detail || "Awaiting requisition"),
         owner: row.waiting_on || row.stage_name, target: planning("plan-tracker", { ...scope, search: row.plan_no }), action: "Trace purchase",
       };
@@ -631,24 +626,34 @@
     }
     const datePoints = risk.error ? [] : dayBuckets(env, risk.data, (filters) => move(requirements, filters));
     const queues = { risk: risks, ready: canRelease && ready, shortage: shortages };
+    const recentImport = (imports.data || []).map((row) => row.imported_at).filter(Boolean).sort().at(-1);
+    const shortageCards = shortages.rows.length ? UI.card({ title: "Shortages by need date",
+      body: `<div class="suite-kpi-row">${[...shortages.rows].sort((a, b) => byDate(a.due, b.due)).slice(0, 4)
+        .map((row) => UI.kpi({ label: row.due ? onDate(row.due) : "Need date unavailable", value: row.item,
+          sub: row.reason, tone: "red", href: read("#/" + row.target.route, row.target.params) })).join("")}</div>` }) : "";
     const counts = Object.entries(queues).flatMap(([key, work]) => work && !work.error
       ? [point(work.label, work.rows.length, env.drill("work", { opsFilter: key }))] : []);
     return {
       locationLabel: "Plant", runChoices, run: run?.no || "",
+      freshness: recentImport ? "Latest demand import " + DashKit.dateTime(recentImport) : "",
+      shortageCards,
       actions: [
         env.can("demand.import") && ["Upload demand", action("demand", { tab: "load" })],
         env.can("mrp.run") && ["MRP runs", planning("runs", scope)],
       ].filter(Boolean),
       workTitle: "Shortages and stock checks",
       featured: [queue("Production orders and materials", planTarget, { ...imported, data: plans }, (row) => ({
-        record: row.plan_no, item: join(row.item_name, qty(row.qty, row.uom)), badge: row.stage_name, due: row.need_by,
+        record: row.plan_no, item: row.item_name, badge: row.stage_name, due: row.need_by, dueLabel: "Need by",
+        reason: qty(row.qty, row.uom),
         tone: { done: "success", blocked: "danger", waiting: "warning" }[row.state] || "info",
         progress: planCoverage(coverageByPlan.get(row.plan_no)?.components, row.state),
         target: move(planTarget, { search: row.plan_no }), action: "Open plan",
       }))],
       side: [canImport && queue("Recent imports", action("demand", { tab: "loaded" }), imports, (row) => ({
           record: row.orders?.length === 1 ? row.orders[0].order_no : "",
-          item: Array.isArray(row.files) && row.files.length ? row.files.join(", ") : "Demand import",
+          item: row.orders?.length ? plural(row.orders.length, "production order") :
+            Array.isArray(row.files) && row.files.length ? row.files.join(", ") : "Demand import",
+          reason: row.orders?.length && Array.isArray(row.files) ? row.files.join(", ") : "",
           badge: plural(row.loaded, "row loaded", "rows loaded"), tone: row.rejected ? "warning" : "success",
           time: DashKit.dateTime(row.imported_at), target: action("demand", { tab: "loaded", import: row.id }),
           linkOnly: true, action: "Open import",
@@ -723,13 +728,15 @@
       .then(([rows, scoped]) => inScope(rows, scoped).filter((row) => positive(row.short_qty)));
     const unordered = canReceive && env.get("/api/unordered-receipts?open_only=true")
       .then((rows) => rows.filter((row) => atLocation(env, row.location)));
-    const reorderPoints = env.can("stock.view", "replenishment.run") && env.get(read("/api/inventory", scope))
-      .then(({ lines }) => lines.filter((row) => row.status === "reorder" && atLocation(env, row.location_code)));
+    const stockRead = env.can("stock.view", "replenishment.run") && env.get(read("/api/inventory", scope))
+      .then(({ lines }) => lines.filter((row) => atLocation(env, row.location_code)));
+    const reorderPoints = stockRead && stockRead.then((lines) => lines.filter((row) => row.status === "reorder"));
+    const forecasts = stockRead && Promise.all([stockRead, env.get(read("/api/workspace/stock-cover", scope))]);
     const qualityHolds = env.can("stock.view", "audit.view", "replenishment.run") && env.get(read("/api/inventory/holds", scope))
       .then(({ holds }) => holds.filter((row) => atLocation(env, row.location_code) && positive(row.left_qty)));
     const plan = canCheck && env.get("/api/trace/plan");
-    const [open, dated, checkRows, heads, stockShorts, unorderedRows, reorder, held, planRows] = await Promise.all([
-      waiting, due, checks, requests, shortages, unordered, reorderPoints, qualityHolds, plan,
+    const [open, dated, checkRows, heads, stockShorts, unorderedRows, reorder, held, planRows, forecast] = await Promise.all([
+      waiting, due, checks, requests, shortages, unordered, reorderPoints, qualityHolds, plan, forecasts,
     ].map(collect));
     const dueRows = dated.data || [];
     const openRows = open.data || [];
@@ -739,13 +746,15 @@
       ...dueRows.map((row) => ({
         record: poKey(row), item: names.get(poKey(row))?.item || row.item, badge: row.overdue ? "Overdue receipt" : "Due today",
         tone: row.overdue ? "danger" : "warning", overdue: row.overdue,
-        reason: qty(row.remaining, row.uom) + " remaining", owner: names.get(poKey(row))?.supplier || row.supplier,
+        reason: qty(row.remaining, row.uom) + " remaining", counterparty: names.get(poKey(row))?.supplier || row.supplier,
+        owner: names.get(poKey(row))?.supplier || row.supplier,
         due: row.due_on, target: inbound({ ...scope, id: row.po_no, line: row.line_no }), action: "Receive",
       })),
       ...openRows.filter((row) => !dueKeys.has(poKey(row))).map((row) => ({
         record: poKey(row), item: row.item, badge: "Inbound goods", tone: "info", due: row.date,
         reason: join(qty(row.ordered, row.uom) + " ordered", qty(row.received, row.uom) + " received"),
-        owner: row.supplier, target: inbound({ ...scope, id: row.po_no, line: row.line_no }), action: "Open receiving",
+        owner: row.supplier, counterparty: row.supplier,
+        target: inbound({ ...scope, id: row.po_no, line: row.line_no }), action: "Open receiving",
       })),
     ];
     const receiving = { label: "Inbound goods", rows: goods, error: dated.error || open.error,
@@ -757,8 +766,9 @@
       const product = productName(plan, requestByNo.get(row.mr_no)) || (row.lines.length === 1 ? row.lines[0].item_name : "");
       const order = row.order_no && (plan || row.source_kind === "production_order") ? "Production order " + row.order_no : row.order_no;
       return {
-        record: row.no, item: join(order, product),
-        badge: "Check proposed", tone: "info", reason: join(row.location_name, plural(row.lines.length, "item line")), due: row.lines[0]?.need_by,
+        record: row.no, item: product || order,
+        badge: "Check proposed", tone: "info", reason: join(product && order, row.location_name, plural(row.lines.length, "item line")),
+        due: row.lines[0]?.need_by, dueLabel: "Need by",
         progress: stockCheckCoverage(row.lines), primary: true,
         owner: "Stores", since: row.created_at, decisionId: `store_check:${row.no}`,
         target: materials("store-check", { id: row.no, ...scope }), action: "Confirm check",
@@ -766,12 +776,12 @@
     });
     const unorderedWork = queue("Unordered receipts", unorderedTarget, unorderedRows, (row) => ({
       record: row.id, item: row.item, badge: words(row.status), tone: row.status === "rejected" ? "warning" : "info",
-      reason: join("Received without a PO", row.qty != null && qty(row.qty, row.uom), row.supplier, row.location),
+      counterparty: row.supplier, reason: join("Received without a PO", row.qty != null && qty(row.qty, row.uom), row.supplier, row.location),
       owner: { pending: "Purchase manager", approved: "Buyer" }[row.status] || "Stores", since: row.received_on,
       target: move(unorderedTarget, { search: row.id }), action: "Open receipt",
     }));
     const shortageList = queue("Confirmed stock shortages", shortageTarget, stockShorts, (row) => ({
-      record: row.order_no || row.mr_no, item: row.item_name, badge: "Shortage", tone: "warning", due: row.need_by,
+      record: row.order_no || row.mr_no, item: row.item_name, badge: "Shortage", tone: "warning", due: row.need_by, dueLabel: "Need by",
       reason: join(qty(row.short_qty, row.uom) + " confirmed short", row.request_no),
       target: materials("shortages", { ...scope, search: row.mr_no, item: row.item_code }), action: "Review shortage",
     }));
@@ -780,10 +790,24 @@
         .map((line) => ({ ...line, need: head.no, order: head.order_no, date: line.need_by || head.need_by })))
       .sort((a, b) => byDate(a.date, b.date) || byId(a.need, b.need) || byId(a.line_no, b.line_no));
     const materialList = queue("Open material requests", requestsTarget, { ...heads, data: requestRows }, (row) => ({
-      record: row.need, item: row.item_name, badge: positive(row.reserved_qty) ? "Stock set aside" : "Open", tone: "info", due: row.date,
+      record: row.need, item: row.item_name, badge: positive(row.reserved_qty) ? "Stock set aside" : "Open", tone: "info", due: row.date, dueLabel: "Need by",
       reason: join(row.order, qty(row.need_qty, row.uom) + " required", qty(row.reserved_qty, row.uom) + " reserved", qty(row.issued_qty, row.uom) + " issued"),
-      owner: "Stores", target: materials("material-requests", { ...scope, tab: "open", search: row.need }), action: "Open request",
+      owner: "Stores", target: materials("material-requests", { ...scope, tab: positive(row.reserved_qty) ? "ready" : "open", search: row.need }),
+      action: positive(row.reserved_qty) ? "Issue" : "Open request",
     }));
+    const [stock, cover] = forecast.data || [];
+    const places = new Map((stock || []).map((row) => [JSON.stringify([row.item_code, row.location_code]), row]));
+    const nearStockouts = (cover?.lines || []).filter((row) => row.runs_out_on > env.today)
+      .sort((a, b) => byDate(a.runs_out_on, b.runs_out_on))
+      .flatMap((row) => {
+        const line = places.get(JSON.stringify([row.item_code, row.location_code]));
+        if (!line) return [];
+        const canReorder = ["all_reserved", "below_safety", "reorder", "stockout", "covered"].includes(line.status);
+        return [{ item: line.item_name, record: line.item_code, reason: join(line.location_name, "Before further receipts"),
+          badge: "Runs out " + onDate(row.runs_out_on),
+          tone: "warning", due: row.runs_out_on, target: action("inventory", { location: row.location_code, item: row.item_code,
+            tab: canReorder ? "reorder" : "stock" }), action: canReorder ? "Reorder" : "Open stock" }];
+      });
     const dates = canReceive && !open.error ? dayBuckets(env, openRows, (filters) => move(inboundTarget, filters)) : [];
     const followUp = [
       canCheck && ["Stock checks", confirm, env.drill("work", { opsFilter: "checks" })],
@@ -803,13 +827,14 @@
         canReceive && { ...receiving, label: "Deliveries expected today",
           rows: receiving.rows.filter((row) => row.due === env.today), target: inbound({ ...scope, dueOn: env.today }) },
       ],
-      side: [canStock && { ...materialList, label: "Material requests to issue", rows: materialList.rows.filter((row) => row.badge === "Stock set aside") }],
+      side: [nearStockouts.length > 0 && { label: "Projected stockouts", rows: nearStockouts, target: action("inventory", scope) },
+        canStock && { ...materialList, label: "Material requests to issue", rows: materialList.rows.filter((row) => row.badge === "Stock set aside") }],
       tiles: [
         canCheck && figure("checks-kpi", "Stock checks to confirm", countOf(checkRows), checksTarget, "teal", "Proposed checks"),
         canReceive && figure("due", "Deliveries today", countOf(dated, (rows) => rows.filter((row) => row.due_on === env.today).length),
-          inbound({ ...scope, dueOn: env.today }), "blue"),
-        reorderPoints && figure("reorder", "Items to reorder", countOf(reorder), action("inventory", { ...scope, tab: "reorder" }), "red"),
-        qualityHolds && figure("held", "Quality holds", countOf(held), action("inventory", { ...scope, tab: "held" }), "amber"),
+          inbound({ ...scope, dueOn: env.today }), "blue", "Open delivery lines due today"),
+        reorderPoints && figure("reorder", "At reorder point", countOf(reorder), action("inventory", { ...scope, tab: "reorder" }), "red", "Stock positions flagged to reorder"),
+        qualityHolds && figure("held", "Quality holds", countOf(held), action("inventory", { ...scope, tab: "held" }), "amber", "Open holds with quantity remaining"),
       ],
       queues: { receiving: canReceive && receiving, checks: canCheck && confirm, unordered: canReceive && unorderedWork },
       initialFilter: canReceive ? "unordered" : "all",
@@ -895,8 +920,9 @@
     const held = canReview && env.get(read("/api/inventory/holds", scope)).then((data) =>
       (data?.holds ?? []).filter((row) => atLocation(env, row.location_code) && positive(row.left_qty)));
     const returnDrafts = canInspect && env.get("/api/returns?status=draft").then((rows) => rows.filter((row) => atLocation(env, row.location)));
-    const [pendingRows, ages, holdRows, stock, draftReturns] = await Promise.all([
+    const [pendingRows, ages, holdRows, stock, draftReturns, figures] = await Promise.all([
       collect(pending), collect(aged), collect(held), canReview ? tryRead(env.get(read("/api/inventory", scope))) : null, collect(returnDrafts),
+      canInspect ? collect(env.get(read("/api/workspace/quality-figures", scope))) : {},
     ]);
     const { rows = [], days = "Calendar days" } = ages.data || {};
     const batches = canReview && rows.slice(0, 5).some((row) => row.lines?.some((line) => line.lot_id))
@@ -944,22 +970,30 @@
       workTitle: "Inspections and stock holds",
       actions: [
         canInspect && ["Start next inspection", inspectionRows.rows[0]?.target || inspectionTarget],
-        canInspect && ["Supplier returns", action("returns", { tab: "returns" })],
+        canInspect && ["Return to supplier", action("returns", { tab: "returns" })],
       ].filter(Boolean),
       tiles: [
         canInspect && figure("pending", "Inspections due", countOf(pendingRows), inspectionTarget, "amber"),
+        canReview && (figures.data?.hold_value != null
+          ? figure("quality-value", "On quality hold", UI.wholeMoney(figures.data.hold_value), holdTarget, "red",
+            `${plural(holdList.rows.length, "open hold")} · At standard prices`)
+          : figure("active", "Quality holds", countOf(holdRows), holdTarget, "red")),
+        canInspect && figure("first-time", "Accepted first time", figures.data?.accepted_pct == null ? "No data yet" :
+          Number(figures.data.accepted_pct).toLocaleString("en-IN") + "%", inspectionTarget, "teal",
+        figures.data?.inspected ? "Last 30 days · " + plural(figures.data.inspected, "inspection") : "Last 30 days"),
+        canInspect && figure("returns", "Returns to dispatch", countOf(draftReturns), action("returns", { tab: "returns" }), "blue"),
         canInspect && figure("older", "Inspections waiting 8+ " + (ages.error ? "days" : days.toLowerCase()),
           ages.error ? null : older, olderTarget, "teal"),
-        canReview && figure("active", "Quality holds", countOf(holdRows), holdTarget, "red"),
-        canInspect && figure("returns", "Returns to dispatch", countOf(draftReturns), action("returns", { tab: "returns" }), "blue"),
       ],
       queues: { inspections: canInspect && { ...inspectionRows, empty: "No inspections due" },
         holds: canReview && { ...holdList, empty: "No active stock holds" } },
       initialFilter: "all",
       drills: { blocked, ...reasonDrills },
-      sideChart: canReview && graph("hold-reasons", "Holds by reason", "Active holds", holdPoints,
-        { error: holdRows.error, empty: "No stock holds" }),
+      sideChart: canInspect && graph("supplier-rejections", "Rejection rate by supplier · 90 days", "% of completed inspections",
+        (figures.data?.suppliers || []).map((row) => point(row.supplier, row.rejected_pct, null)), { error: figures.error }),
       charts: [
+        ...(canReview ? [graph("hold-reasons", "Holds by reason", "Active holds", holdPoints,
+          { error: holdRows.error, empty: "No stock holds" })] : []),
         graph("inspection-age", "Inspection Age", "Receipts", agePoints,
           { error: ages.error, empty: "No pending inspections" }),
       ],

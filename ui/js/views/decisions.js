@@ -17,9 +17,13 @@ const DecisionsView = {
 
   async render(container) {
     const turn = Router.turn;
-    container.innerHTML = '<div class="page-header"><h1>Approval Inbox</h1></div><div id="decWrap">' +
+    container.innerHTML = '<div class="page-header"><h1>Approval Inbox</h1></div><div id="decSupplierQueues"></div>' +
+      '<div id="decSupplierBatch"></div><div id="decWrap">' +
       UI.skeletonRows(8, "Loading approval inbox") + "</div>";
     const wrap = container.querySelector("#decWrap");
+    if (Auth.can("supplier.activate", "supplier.verify_docs")) {
+      void this.supplierQueues(container.querySelector("#decSupplierQueues"), container.querySelector("#decSupplierBatch"));
+    }
     let data;
     try {
       data = await DashKit.approvals(API);
@@ -182,6 +186,40 @@ const DecisionsView = {
     paint();
   },
 
+  async supplierQueues(container, batchHost) {
+    if (!container.isConnected) return;
+    try {
+      const queue = await API.getJSON("/api/supplier-onboarding/queue");
+      if (!container.isConnected) return;
+      const groups = [
+        ["activate", "Suppliers to activate", queue.can_activate, queue.to_activate, "No suppliers ready to activate."],
+        ["verify", "Suppliers to verify", queue.can_verify, queue.to_verify, "No suppliers waiting for your identity check."],
+      ];
+      container.innerHTML = groups.filter(([, , allowed]) => allowed).map(([action, title, , rows, empty]) => {
+        const table = rows.length ? VendorsView.bulkBar(action === "verify", action === "activate") + UI.dataTable({
+          label: title, select: true,
+          columns: [{ key: "supplier", label: "Supplier" }, { key: "status", label: "Status" }],
+          rows: rows.map((row) => ({
+            key: row.id, cells: {
+              supplier: `<a href="${VendorsView.href(row.id)}">${this.esc(row.name)}</a> <span class="cell-muted">${this.esc(row.id)}</span>`,
+              status: VendorsView.statusPill(row.status),
+            },
+          })),
+        }) : `<p class="cell-muted">${empty}</p>`;
+        return `<div class="u-mb-3" data-supplier-queue="${action}">${UI.card({ title, body: table })}</div>`;
+      }).join("");
+      const refresh = () => this.supplierQueues(container, batchHost);
+      for (const [action, , , rows] of groups) {
+        const group = container.querySelector(`[data-supplier-queue="${action}"]`);
+        if (group && rows.length) VendorsView.bindBatchTable(group, rows, batchHost, refresh);
+      }
+    } catch (error) {
+      if (container.isConnected) container.innerHTML = UI.errorState({
+        title: "Supplier checks could not load", text: "Reload the Approval Inbox to try again.",
+      });
+    }
+  },
+
   viewKey() {
     const { tenant, user_id: userId } = Auth.me || {};
     return tenant && userId != null ? `procureos:approval-views:${JSON.stringify([tenant, userId])}` : "";
@@ -325,11 +363,20 @@ const DecisionsView = {
     return item.kind === "request_approval" && item.doc?.approval?.can_act === true;
   },
 
+  inboxAmount(value) {
+    const rupees = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+    if (!rupees || BigInt(rupees[2]) < 100000n) return UI.wholeMoney(value);
+    // One hundredth of a lakh is one thousand rupees. Round half up for display.
+    const hundredths = (BigInt(rupees[2]) + 500n) / 1000n;
+    const lakh = `${hundredths / 100n}.${String(hundredths % 100n).padStart(2, "0")}`;
+    return `${formatRupees(rupees[1] + lakh, true)} lakh`;
+  },
+
   listHtml(rows, select) {
     const columns = [
       { key: "document", label: "Decision" }, { key: "amount", label: "Amount", numeric: true, width: 125 },
       { key: "waiting", label: "Waiting", numeric: true, width: 95 }, { key: "due", label: "Due", width: 120 },
-      { key: "actions", label: "", sort: false, width: 170 },
+      { key: "actions", label: "", sort: false, width: 230 },
     ];
     const esc = this.esc;
     return UI.dataTable({
@@ -354,12 +401,13 @@ const DecisionsView = {
                 ${UI.documentInfo(item.record) ? "" : esc(type)}
                 ${requester ? UI.documentText(requester) : ""}
                 ${UI.statusChip(status.label, status.tone)}
-              </div>`,
-            amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${UI.wholeMoney(item.value)}</span>`,
+              </div>${item.kind === "request_approval" && item.doc ? this.requestRowAdvice(item) : ""}`,
+            amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${this.inboxAmount(item.value)}</span>`,
             waiting: `<span title="${esc(this.ageWords(waiting))}">${esc(plural(waiting, "day"))}</span>`, due: UI.date(due),
             actions: actionable ? `<span class="buying-approval-actions">
               <button type="button" class="btn btn-sm btn-primary" data-inbox-action="Approve" aria-label="Approve ${esc(item.record)}">Approve</button>
               <button type="button" class="btn btn-sm btn-danger" data-inbox-action="Reject" aria-label="Reject ${esc(item.record)}">Reject</button>
+              <button type="button" class="btn btn-sm" data-row-open>Open</button>
             </span>` : '<button type="button" class="btn btn-sm" data-row-open>Open</button>',
           },
         };
@@ -564,11 +612,14 @@ const DecisionsView = {
     let activity = steps.filter((row) => row.acted_at)
       .map((row) => ({ date: row.acted_at, title: this.statusWords(row.status), detail: row.stand_in || row.name }));
     if (approval) {
-      items = request ? `<div data-req-items>${RequisitionsView.itemTable(doc, false, true)}</div>` : this.orderBody(doc);
+      items = request ? this.requestItems(doc) : this.orderBody(doc);
       body += request ? this.requestBudget(doc) + RequisitionsView.relatedDocuments(doc) : "";
       insight = request ? RequisitionsView.insight(doc) : this.orderInsight(doc);
       if (request) activity = RequisitionsView.activityEvents(doc);
-      if (!item.outcome) footer = request ? this.requestBar(doc) : this.orderBar(doc);
+      if (!item.outcome) {
+        footer = request ? this.requestBar(doc) : this.orderBar(doc);
+        if (request && doc.approval?.can_act) body += this.requestDecisionFields(doc);
+      }
     } else if (award) {
       items = this.awardBody(doc);
       body = this.readOnlyLink(item);
@@ -630,7 +681,7 @@ const DecisionsView = {
       id: "decision-panel", title: proposal ? this.proposalTitle(proposal, item) : service?.name || this.titleOf(item, doc),
       number: proposal ? this.proposalRecord(proposal, item)?.no || `#${proposal.id}` : service?.po_no || doc?.id || item.record,
       status: UI.statusChip(status.label, status.tone),
-      amount: value == null ? "" : UI.money(value, true) + (award ? " incl. GST" : ""),
+      amount: value == null ? "" : UI.wholeMoney(value) + (award ? " incl. GST" : ""),
       owner, nextStep: item.next?.message || (item.kind === "payment_run.approve"
         ? PaymentsView.runNext(run?.status || "proposed", run ? PaymentsView.pendingApprover(run) : item.owner)
         : item.outcome ? "Track the outcome" : footer ? "Review decision" : "Open record"),
@@ -662,7 +713,23 @@ const DecisionsView = {
       if (remove) this.onDecision?.(item);
       this.panel?.dispatchEvent(new Event("decisionchanged", { bubbles: true }));
     };
-    if (approval && request) RequisitionsView.wireItemRows(this.panel, doc);
+    if (approval && request) {
+      this.wireRequestItems(this.panel, doc);
+      const facts = this.panel.querySelector("[data-approval-facts]");
+      if (facts) this.panel.querySelector(".suite-side-head").append(facts);
+      const fields = this.panel.querySelector("[data-request-decision-fields]");
+      if (fields) this.panel.querySelector(".suite-record-layout").append(fields);
+      const foot = this.panel.querySelector(".suite-side-foot");
+      const actions = foot?.querySelector(".decision-bar-actions");
+      if (actions) {
+        foot.style.flexWrap = "nowrap";
+        foot.querySelector(".suite-side-actions").style.flex = "1 1 auto";
+        actions.style.flexWrap = "nowrap";
+        actions.style.gap = "var(--space-1)";
+        const row = actions.querySelector("[data-request-actions]");
+        row.style.flexWrap = "nowrap";
+      }
+    }
     if (approval && this.canAct(item) && !item.outcome) this.wireApproval(item, this.panel, onDone);
     if (award) RfqsView.wireSources(this.panel, doc);
     if (award?.can_decide && !item.outcome) this.wireAward(item, this.panel, onDone);
@@ -944,15 +1011,15 @@ const DecisionsView = {
     const p = this.proposal;
     if (!p) return "";
     const found = this.proposalRecord(p, item);
-    const fields = { ...p.payload };
+    const fields = this.proposalFields(p.payload || {});
     const pairs = [
       found ? ["Record", this.esc(found.no)] : null,
       p.risk ? ["Risk", UI.pill(String(p.risk), p.risk === "high" ? "blocked" : "info", { dot: false })] : null,
       p.expires_at ? ["Expires", this.esc(UI.date(p.expires_at))] : null,
     ].filter(Boolean);
-    return UI.formSection("What is proposed", `<p>${UI.documentText(p.summary)}</p>
+    return UI.formSection("What is proposed", `<div>${UI.documentText(p.summary)}</div>
       <dl class="cx-dl">${pairs.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-      ${this.proposalFields(fields)}`);
+      ${fields ? `<details class="more"><summary>Proposal details</summary>${fields}</details>` : ""}`);
   },
 
   // ---------------------------------------------------------------- the request's own record
@@ -976,6 +1043,66 @@ const DecisionsView = {
 
   requestBudget(r) {
     return UI.formSection("Approval and budget", RequisitionsView.budgetSummary(r));
+  },
+
+  requestKeyFacts(r) {
+    const budgets = (r.approval?.budget || []).filter((entry) => entry.status !== "unchecked");
+    const budget = budgets.find((entry) => entry.status === "over") || budgets.find((entry) => entry.status === "warn") || budgets[0];
+    const routes = [...new Set((r.lines || []).map((line) => {
+      const sourcing = line.source || {};
+      const label = RequisitionsView.ROUTE_LABEL[sourcing.route || sourcing.method];
+      return label && [label[0].toUpperCase() + label.slice(1), sourcing.contract].filter(Boolean).join(" · ");
+    }).filter(Boolean))];
+    return [
+      ["Budget", budget ? this.esc(RequisitionsView.budgetLine(budget)) : "No data yet"],
+      ["Buying route", routes.length ? this.esc(routes.join(" · ")) : "No data yet"],
+    ];
+  },
+
+  requestItems(r) {
+    return `<div data-approval-facts>${UI.facets(this.requestKeyFacts(r))}</div>
+      <div data-req-items>${UI.dataTable({
+        label: "Items", open: true, minWidth: 320, empty: "No items recorded",
+        columns: [
+          { key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true },
+          { key: "rate", label: "Rate", numeric: true }, { key: "status", label: "Status" },
+          { key: "amount", label: "Estimate", numeric: true },
+        ].map((column) => ({ ...column, sort: false })),
+        rows: (r.lines || []).map((line, index) => ({
+          key: line.line_no ?? index,
+          cells: {
+            item: UI.recordButton(line.name || "Item", line.item_code),
+            qty: Master.qty(line.qty, line.uom), rate: UI.wholeMoney(line.est_price),
+            status: RequisitionsView.standCell(line, r), amount: UI.wholeMoney(line.value ?? line.est_price),
+          },
+        })),
+      })}</div>`;
+  },
+
+  requestRowAdvice(item) {
+    const budget = (item.doc.approval?.budget || []).find((entry) => ["over", "warn"].includes(entry.status));
+    const due = item.due || item.doc.need_by;
+    const advice = budget ? RequisitionsView.budgetLine(budget)
+      : item.doc.hold_reason || (due ? `Review by ${UI.date(due)}` : "");
+    return advice ? `<div class="dashboard-recommendation-line">
+      <i class="ti ti-sparkles" aria-hidden="true"></i> ${UI.documentText(advice)}</div>` : "";
+  },
+
+  wireRequestItems(panel, request) {
+    const table = panel.querySelector("[data-req-items]");
+    table.querySelectorAll("[data-row-open]").forEach((button) => button.setAttribute("aria-expanded", "false"));
+    UI.bindTable(table, { onOpen: (key, opener) => {
+      const line = request.lines.find((entry, index) => String(entry.line_no ?? index) === key);
+      if (!line) return;
+      const material = (line.bought_for || []).filter((source) => !source.stock && !source.cancelled);
+      const quantities = (field) => material.map((source) => Master.qty(source[field], source.uom)).join(" · ");
+      RequisitionsView.expandItemRow(opener.closest("tr"), opener, () => UI.facets([
+        ["Asked", quantities("asked") || Master.qty(line.qty, line.uom)],
+        ["From stock", quantities("reserved") || "No data yet"],
+        ["To buy", Master.qty(line.qty, line.uom)],
+        ["Price basis", UI.documentText(line.est_source || "No data yet")],
+      ]) + RequisitionsView.requestItemDetail(request, line));
+    } });
   },
 
   // ---------------------------------------------------------------- the order's own record
@@ -1022,11 +1149,21 @@ const DecisionsView = {
     }
     return UI.decisionBar({
       label: "Approve or send this request back",
-      fields: `
-        <div id="decReqReasonBox" hidden>
-          <label class="field">Reason (required to send back or reject)
-            <textarea id="decReqReason" rows="2"></textarea></label>
-          <button type="button" class="btn btn-sm" id="decReqConfirm">Confirm with reason</button>
+      actions: `<div class="btn-row" data-request-actions>
+        <button type="button" class="btn btn-primary btn-sm" id="decReqApprove" aria-label="Approve request">Approve</button>
+        <button type="button" class="btn btn-sm" id="decReqReturn">Send back</button>
+        <button type="button" class="btn btn-sm btn-danger" id="decReqReject">Reject</button>
+        ${UI.overflowActions('<button type="button" class="btn" id="decReqLess"><i class="ti ti-adjustments" aria-hidden="true"></i>Approve a lower quantity</button>')}
+      </div>`,
+    });
+  },
+
+  requestDecisionFields(r) {
+    return `<div data-request-decision-fields>
+        <div id="decReqReasonBox">
+          <label class="field">Note (required to send back or reject)
+            <textarea id="decReqReason" rows="2" aria-label="Reason (required to send back or reject)"></textarea></label>
+          <button type="button" class="btn btn-sm" id="decReqConfirm" hidden>Confirm with reason</button>
         </div>
         <div id="decReqLessBox" hidden>
           <div class="cell-muted">Approve a smaller quantity. A quantity can go down, not up; a reason is needed.</div>
@@ -1034,14 +1171,8 @@ const DecisionsView = {
             <input type="number" class="dec-req-qty" data-line="${this.esc(l.line_no)}" min="0.0001" max="${this.esc(l.qty)}" step="any" value="${this.esc(l.qty)}"></label>`).join("")}
           <label class="field">Reason for the smaller quantity<textarea id="decReqLessReason" rows="2"></textarea></label>
         </div>
-        <div id="decReqNote" class="u-danger u-text-sm" role="alert"></div>`,
-      actions: `
-        <button type="button" class="btn btn-primary" id="decReqApprove"><i class="ti ti-check" aria-hidden="true"></i>Approve request</button>
-        <button type="button" class="btn" id="decReqReturn"><i class="ti ti-arrow-back-up" aria-hidden="true"></i>Send back</button>
-        <button type="button" class="btn btn-danger" id="decReqReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
-        <button type="button" class="btn" id="decReqLess"><i class="ti ti-adjustments" aria-hidden="true"></i>Approve a lower quantity</button>
-        `,
-    });
+        <div id="decReqNote" class="u-danger u-text-sm" role="alert"></div>
+      </div>`;
   },
 
   orderBar(po) {
@@ -1077,7 +1208,7 @@ const DecisionsView = {
     const say = (id, text) => { const el = field(id); if (el) el.textContent = text; };
     // one call at a time: every button of the bar is off while it runs, and back on after, whatever the answer
     const post = async (path, body, noteId) => {
-      const buttons = [...panel.querySelectorAll(".decision-bar button")];
+      const buttons = [...panel.querySelectorAll(".decision-bar button, [data-request-decision-fields] button")];
       buttons.forEach((b) => { b.disabled = true; });
       say(noteId, "");
       try {
@@ -1095,7 +1226,12 @@ const DecisionsView = {
     const confirmStep = (approveId, text, yes) => {
       const button = field(approveId);
       if (!button) return yes();
-      return UI.confirmInline(button, { question: text, yesLabel: "Yes, approve", onYes: yes });
+      const confirm = UI.confirmInline(button, { question: text, yesLabel: "Yes, approve", onYes: yes });
+      if (item.kind === "request_approval" && confirm) {
+        panel.querySelector("[data-request-decision-fields]").append(confirm);
+        confirm.querySelector("button:last-of-type")?.focus();
+      }
+      return confirm;
     };
     const complete = (verb, data) => {
       const outcome = { approve: "Approved", reject: "Rejected", return: "Sent back" }[verb];
@@ -1112,9 +1248,7 @@ const DecisionsView = {
         if (res.ok) complete(verb, res.data);
       };
       const askReason = () => {
-        const box = field("decReqReasonBox");
-        if (!box) return;
-        box.hidden = false;
+        field("decReqConfirm").hidden = false;
         const reason = field("decReqReason");
         if (reason) { reason.required = true; reason.focus(); }
       };
@@ -1127,15 +1261,17 @@ const DecisionsView = {
       on("decReqApprove", () => {
         say("decReqNote", "");
         const less = field("decReqLessBox");
-        if (!less || less.hidden) return confirmStep("decReqApprove", `Approve ${no} for ${UI.money(r.amount)}?`, () => act("approve", {}));
+        const comment = field("decReqReason").value.trim();
+        if (!less || less.hidden) return confirmStep("decReqApprove", `Approve ${no} for ${UI.money(r.amount)}?`, () => act("approve", { comment }));
         const quantities = {};
         panel.querySelectorAll(".dec-req-qty").forEach((el) => {
           if (el.value !== "" && Number(el.value) !== Number(el.max)) quantities[el.dataset.line] = el.value;
         });
         if (!Object.keys(quantities).length) return say("decReqNote", "Enter a smaller quantity, or use Approve request for all of it.");
-        const comment = field("decReqLessReason")?.value || "";
-        if (!comment.trim()) return say("decReqNote", "Give a reason for approving a smaller quantity.");
-        return confirmStep("decReqApprove", `Approve ${no} with the lower quantities you entered?`, () => act("approve", { quantities, comment: comment.trim() }));
+        const lowerReason = field("decReqLessReason").value.trim();
+        if (!lowerReason) return say("decReqNote", "Give a reason for approving a smaller quantity.");
+        return confirmStep("decReqApprove", `Approve ${no} with the lower quantities you entered?`,
+          () => act("approve", { quantities, comment: [lowerReason, comment].filter(Boolean).join("\n") }));
       });
       // the reason box is shared by reject and return; the last button pressed decides which endpoint it feeds
       let pending = "reject";

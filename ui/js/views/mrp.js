@@ -1,6 +1,6 @@
 /**
- * MRP: the list of runs (#/mrp), and one run (#/mrp/{no}) with shortages and all materials, with release activity and calculation details alongside. One route is one job; the list is no longer
- * stacked under the run. Every figure comes from /api/mrp: quantities stay strings and nothing is added up here.
+ * MRP runs (#/mrp) and run detail (#/mrp/{no}), including materials, release, progress and calculation details.
+ * Quantities come from /api/mrp and stay strings.
  *
  * Kit: .page-header/.page-actions, UI.tabs, UI.card, UI.kpi, UI.pill, UI.insight, UI.stageStrip, UI.facts,
  * UI.emptyState/UI.loadingState/UI.errorState, .table-wrap > table.data-table, .doc-no, .cell-muted and planStageName.
@@ -24,6 +24,9 @@ const MrpView = {
   releaseResult: null,
   tab: "short",
   pendingNote: null,
+  releaseTime: new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }),
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -44,6 +47,20 @@ const MrpView = {
 
   makeBuy(line) {
     return String(line.make_or_buy || "").toLowerCase() === "make" ? "make" : "buy";
+  },
+
+  makeBuyPill(line) {
+    const make = this.makeBuy(line) === "make";
+    const label = make ? "Make" : "Buy";
+    const hint = make ? "Made in-house from its bill of materials. Shortages become planned production orders."
+      : "Purchased from suppliers. Shortages go to Stores first, then Purchasing for anything still short.";
+    return `<span title="${hint}" aria-label="${label}. ${hint}" role="img" tabindex="0">${UI.pill(label, make ? "info" : "draft", { dot: false })}</span>`;
+  },
+
+  makeBuySummary(run) {
+    const lines = run.lines || [];
+    const make = lines.filter((line) => this.makeBuy(line) === "make").length;
+    return `<p class="cell-muted u-mt-2 u-mb-0">${plural(lines.length, "item")} · ${make} make → planned production orders · ${lines.length - make} buy → store check, then purchasing</p>`;
   },
 
   statusOf(run) {
@@ -81,7 +98,7 @@ const MrpView = {
   },
 
   render(container, params) {
-    if (params && params.id) return this.renderRun(container, this.runId(params), params.tab === "all" ? "all" : null);
+    if (params?.id) return this.renderRun(container, this.runId(params), params.tab === "all" ? "all" : null, params.check);
     return this.renderList(container, Router.context?.tab?.key === "requirements" || params?.view === "requirements");
   },
 
@@ -209,23 +226,23 @@ const MrpView = {
         status: UI.statusChip(this.statusOf(detail).label, this.statusOf(detail).tone),
         owner: detail.by || run.by, nextStep: canRelease ? "Release shortages" : this.isReleased(detail) ? "Store check" : "Review requirements",
         facets: [["Run date", UI.date(detail.run_at)], ["Released", UI.date(detail.released_at)]],
-        items: '<div data-mrp-net></div><div data-mrp-line-detail></div>',
+        items: this.makeBuySummary(detail) + this.releaseStatus(detail) + '<div data-mrp-net></div><div data-mrp-line-detail></div>',
         insight: this.netInsight(detail), activity: this.runActivity(detail),
-        footer: canRelease ? '<button type="button" class="btn btn-primary" data-release-mrp>Release shortages</button>' : "",
+        footer: canRelease ? `<button type="button" class="btn${detail.trigger_mode === "automatic" ? "" : " btn-primary"}" data-release-mrp>Release shortages</button>` : "",
       });
       body = panel.querySelector("[data-mrp-net]");
       panel.querySelector("[data-release-mrp]")?.addEventListener("click", async (event) => {
-        if (this.busy || !window.confirm("Release shortages from " + detail.no + " to the store team?")) return;
         const button = event.currentTarget;
+        if (!await this.askRelease(detail) || !button.isConnected) return;
         button.disabled = true;
         const result = await this.releaseRun(detail.no);
-        if (!panel.isConnected) return;
-        button.disabled = false;
         if (!result.ok) {
+          button.disabled = false;
           UI.toast(result.data.detail || "The run could not be released.", "error");
           return;
         }
         this.releaseToast(detail.no, result.data);
+        if (!panel.isConnected) return;
         UI.moveToasts(panel);
         panel.querySelector("[data-close-panel]").click();
         await this.refreshRuns();
@@ -238,10 +255,10 @@ const MrpView = {
           { key: "planned", label: "Planned", numeric: true },
         ],
         rows: (detail.lines || []).map((line, index) => ({
-          key: index, values: { ...line, item: line.item_name, need: line.need_date, planned: line.planned_qty ?? line.net },
+          key: index, values: { ...line, item: line.item_name, kind: this.makeBuy(line), need: line.need_date, planned: line.planned_qty ?? line.net },
           cells: {
             item: UI.recordButton(line.item_name || line.item_code, line.item_code),
-            kind: UI.tableText(this.makeBuy(line) === "make" ? "Make" : "Buy"), need: UI.date(line.need_date),
+            kind: this.makeBuyPill(line), need: UI.date(line.need_date),
             gross: this.esc(formatQty(line.gross)), net: this.esc(formatQty(line.net)),
             planned: Master.qty(line.planned_qty ?? line.net, line.uom),
           },
@@ -266,22 +283,33 @@ const MrpView = {
 
   runActivity(run) {
     return [{ title: "MRP run completed", date: run.run_at, detail: run.by },
-      ...(run.released_at ? [{ title: "Released to Stores", date: run.released_at }] : []),
+      ...(run.released_at ? [{ title: "Released to Stores", date: run.released_at, detail: run.released_by?.name }] : []),
       ...(run.status === "superseded" ? [{ title: "Superseded by a later run" }] : [])];
   },
 
   showLine(host, line) {
     if (!host || !line) return;
-    host.innerHTML = UI.formSection(line.item_name || "Material", UI.statStrip([
-      { label: "Net need", value: `${formatQty(line.net)} ${UI.unit(line.uom)}`.trim() },
-      { label: "Planned", value: `${formatQty(line.planned_qty ?? line.net)} ${UI.unit(line.uom)}`.trim() },
+    const orders = new Map((this.run?.parameters?.orders || []).map((order) => [order.order_no, order]));
+    const demand = (line.pegs || []).filter((peg) => peg.demand_ref);
+    const sources = demand.length ? demand.map((peg) => {
+      const order = orders.get(peg.demand_ref);
+      return `<li>${UI.documentNumber(peg.demand_ref)} · ${this.esc(UI.quantity(peg.qty, line.uom))}
+        ${order?.need_by ? UI.tableText(`Need by ${UI.date(order.need_by)}`, "cell-muted") : ""}</li>`;
+    }).join("") : line.pegged_order_no ? `<li>${UI.documentNumber(line.pegged_order_no)}</li>` : "";
+    const facts = UI.statStrip([
+      { label: "Net need", value: UI.quantity(line.net, line.uom) },
+      { label: "Planned", value: UI.quantity(line.planned_qty ?? line.net, line.uom) },
     ], "Planned requirement") + UI.facts([
-      ["Asked", Master.qty(line.gross, line.uom)], ["Usable on hand", Master.qty(line.on_hand, line.uom)],
-      ["Incoming", Master.qty(line.incoming, line.uom)], ["Safety stock", Master.qty(line.safety, line.uom)],
+      ["Asked", this.esc(UI.quantity(line.gross, line.uom))], ["In stock", this.esc(UI.quantity(line.on_hand, line.uom))],
+      ["On order", this.esc(UI.quantity(line.incoming, line.uom))], ["Safety stock", this.esc(UI.quantity(line.safety, line.uom))],
       ["Source order", line.pegged_order_no ? UI.documentNumber(line.pegged_order_no) : "—"],
-      ["Need by", UI.date(line.need_date)], ["Order by", UI.date(line.order_by)],
-    ]));
-    host.scrollIntoView({ block: "nearest" });
+      ["Need by", UI.date(line.need_date)], ["Order by", UI.date(line.order_by)], ["Lead time", plural(line.lead_days || 0, "day")],
+    ]);
+    UI.openPreview(host, {
+      id: "mrp-requirement", title: line.item_name || "Material", number: line.item_code,
+      itemsLabel: "Where the need comes from", items: sources ? `<ul class="u-plain-list">${sources}</ul>` : UI.recordEmpty("No data yet"),
+      body: facts, insight: UI.insight({ summary: `The MRP run found a net need of ${UI.quantity(line.net, line.uom)} from a gross need of ${UI.quantity(line.gross, line.uom)}.` }),
+    }, { opener: document.activeElement });
   },
 
   isReleased(run) {
@@ -297,7 +325,13 @@ const MrpView = {
     return "short";
   },
 
-  async renderRun(container, no, tab = null) {
+  async renderRun(container, no, tab = null, check = null) {
+    if (!document.querySelector('link[href="/css/record-progress.css"]')) {
+      const stylesheet = document.createElement("link");
+      stylesheet.rel = "stylesheet";
+      stylesheet.href = "/css/record-progress.css";
+      document.head.append(stylesheet);
+    }
     this.runNo = no;
     this.run = null;
     this.chain = null;
@@ -317,8 +351,11 @@ const MrpView = {
       </div>
       <div id="mrpNote"></div>
       <div id="mrpConfirm"></div>
-      <div class="doc-layout"><div class="doc-main" id="mrpMain">${UI.loadingState(5, "Loading the MRP run…")}</div>
-        <aside class="doc-side"><div id="mrpAside"></div><div id="mrpPlan"></div></aside></div>`;
+      <div class="record-progress-layout">
+        <div class="doc-main" id="mrpMain">${UI.loadingState(5, "Loading the MRP run…")}</div>
+        <div id="mrpPlan"></div>
+        <div class="record-progress-layout" id="mrpAside"></div>
+      </div>`;
     this.actions(null);
     let detail = null;
     let failure = null;
@@ -344,16 +381,21 @@ const MrpView = {
     this.actions(this.run);
     this.draw();
     this.loadChain();
+    if (check && this.run.checks?.includes(check)) this.focusRelease(check);
   },
 
   async loadChain() {
-    if (!this.runNo) return;
+    const box = document.getElementById("mrpPlan");
+    const no = this.runNo;
+    if (!box || !no) return;
+    let chain;
     try {
-      this.chain = await API.getJSON(`/api/trace/chain/mrp/${encodeURIComponent(this.runNo)}?soft=1`);
+      chain = await API.getJSON(`/api/trace/chain/mrp/${encodeURIComponent(no)}?soft=1`);
     } catch {
-      this.chain = { rows: [] };
+      chain = { rows: [] };
     }
-    if (!document.getElementById("mrpPlan") || this.runNo !== this.run?.no) return;
+    if (!box.isConnected || this.runNo !== no) return;
+    this.chain = chain;
     this.drawStrip();
   },
 
@@ -364,16 +406,18 @@ const MrpView = {
     const status = this.statusOf(run);
     const rule = (run.parameters || {}).rule || this.rule();
     const needsRelease = this.canRelease() && status.label === "Done" && this.shortBuy().length;
+    const pending = (run.store_checks || []).some((check) => this.checkPending(check));
     box.innerHTML = UI.objectHeader({
       title: "MRP run", number: run.no, status: UI.statusChip(status.label, status.tone),
       facets: [["Owner", this.esc(run.by || "—")], ["Next step", needsRelease ? "Release shortages" :
-        this.isReleased(run) ? "Stock check" : "—"], ["Run date", UI.date(run.run_at)],
+        pending ? "Stock check" : "—"], ["Run date", UI.date(run.run_at)],
         ["Released", run.released_at ? UI.date(run.released_at) : ""],
+        ["Planning trigger", ({ automatic: "Automatic", manual: "Manual" })[run.trigger_mode] || ""],
         ["Rule", rule ? this.esc(UI.ruleWords(rule)) : ""]],
-    });
+    }) + this.releaseStatus(run) + (run.lines ? this.makeBuySummary(run) : "");
   },
 
-  // The stage strip stays above the tabs: it says where this run sits on its plan line, whatever tab is open.
+  // The plan's stages stay visible below either tab.
   drawStrip() {
     const box = document.getElementById("mrpPlan");
     if (!box || !this.run) return;
@@ -399,6 +443,7 @@ const MrpView = {
     box.innerHTML = UI.card({
       title: "Plan progress",
       sub: `${UI.documentNumber(this.chain.plan_no)} · ${step ? `Stage ${step} of ${rows.length}` : "Complete"}`,
+      cls: "record-progress-steps",
       body: `${UI.stageStrip({ stages, bare: true, label: `Stages of MRP run ${this.run.no}`, note: this.stripNote() })}
         ${records ? `<p class="cell-muted u-mt-2 u-mb-0">Records: ${records}</p>` : ""}`,
     });
@@ -435,12 +480,14 @@ const MrpView = {
         { key: "short", label: "To buy and make", count: short + this.plannedMake().length, hot: short > 0, html: this.shortTab() },
         { key: "all", label: "All", count: this.lines().length, html: this.allTab() },
       ], this.tab)}
-      <p class="cell-muted">${this.nettingRule()}</p>
-      <div data-mrp-line-detail></div>`;
-    document.getElementById("mrpAside").innerHTML = this.netInsight(this.run) +
-      UI.card({ title: "Activity", body: UI.timeline(this.runActivity(this.run)) }) +
-      (this.released() ? this.madeTab() : "") +
-      `<details class="card"><summary class="card-head">Calculation details</summary>${this.howTab()}</details>`;
+      <div data-mrp-line-detail></div>
+      ${this.netInsight(this.run)}
+      ${this.released() ? this.madeTab() : ""}`;
+    document.getElementById("mrpAside").innerHTML =
+      UI.card({ title: "Activity", cls: "record-progress-timeline", body: UI.timeline(this.runActivity(this.run)) }) +
+      `<details class="card record-progress-details" open><summary class="card-head">Calculation details</summary>
+        <div class="card-body record-progress-cards">${this.howTab()}</div>
+      </details>`;
     this.summary();
     this.meta(this.run);
     this.wireTable();
@@ -484,7 +531,7 @@ const MrpView = {
 
   /** The netting columns, figures right-aligned, shared by the two tables. */
   heads() {
-    return ["Item", "Need by", "#Gross need", "#Usable", "#Incoming", "#Safety", "#Net need", "#Planned", "Order by"]
+    return ["Item", "Need by", "#Gross need", "#In stock", "#On order", "#Safety stock", "#Net need", "#Planned order", "Order by"]
       .map((h) => (h.startsWith("#") ? `<th scope="col" class="num">${h.slice(1)}</th>` : `<th scope="col">${h}</th>`)).join("");
   },
 
@@ -507,15 +554,16 @@ const MrpView = {
         : "Release to the store check";
     return `<tr data-mrp-line="${this.lines().indexOf(line)}">
       <td><div style="padding-left:${indent}px;">${UI.recordButton(line.item_name || "Material", line.item_code)}
-        ${UI.pill(make ? "Make" : "Buy", make ? "info" : "draft", { dot: false })}</div>
+        ${this.makeBuyPill(line)}</div>
         <div class="cell-muted">${pegged}</div></td>
       <td class="nowrap">${UI.date(line.need_date)}</td>
-      <td class="num">${this.esc(formatQty(line.gross))}</td>
-      <td class="num">${this.esc(formatQty(line.on_hand))}</td>
-      <td class="num">${this.esc(formatQty(line.incoming))}</td>
-      <td class="num">${this.esc(formatQty(line.safety))}</td>
-      <td class="num">${net > 0 ? `<strong>${this.esc(formatQty(line.net))}</strong>` : `<span class="cell-muted">${this.esc(formatQty(line.net))}</span>`}</td>
-      <td class="num">${this.esc(formatQty(planned))} <span class="cell-muted">${this.esc(UI.unit(line.uom))}</span>${made}</td>
+      <td class="num">${this.esc(formatQty(line.gross, line.uom))}</td>
+      <td class="num">${this.esc(formatQty(line.on_hand, line.uom))}</td>
+      <td class="num">${this.esc(formatQty(line.incoming, line.uom))}</td>
+      <td class="num">${this.esc(formatQty(line.safety, line.uom))}</td>
+      <td class="num">${net > 0 ? `<strong>${this.esc(formatQty(line.net, line.uom))}</strong>` : `<span class="cell-muted">${this.esc(formatQty(line.net, line.uom))}</span>`}</td>
+      <td class="num">${this.esc(UI.quantity(planned, line.uom))}${made}
+        ${line.request_no ? UI.statusChip("Requested", "info") : net === 0 ? UI.statusChip("Covered", "done") : ""}</td>
       <td class="nowrap">${UI.date(line.order_by)}${line.lead_days ? `<div class="cell-muted">${plural(line.lead_days, "day")} lead</div>` : ""}</td>
       ${withWhere ? `<td>${next}</td>` : ""}
     </tr>`;
@@ -545,6 +593,7 @@ const MrpView = {
       ["make", "Make", make],
       ["buy", "Buy", lines.length - make],
       ["short", "Short", short],
+      ["to_buy", "To buy", lines.filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0 && !line.request_no).length],
       ["covered", "Covered", lines.filter((line) => this.num(line.net) === 0).length],
       ["requested", "Requested", lines.filter((line) => line.request_no).length],
     ];
@@ -575,6 +624,7 @@ const MrpView = {
       if (this.filter === "make" && kind !== "make") return false;
       if (this.filter === "buy" && kind !== "buy") return false;
       if (this.filter === "short" && !(this.num(line.net) > 0)) return false;
+      if (this.filter === "to_buy" && (kind !== "buy" || this.num(line.net) <= 0 || line.request_no)) return false;
       if (this.filter === "covered" && this.num(line.net) !== 0) return false;
       if (this.filter === "requested" && !line.request_no) return false;
       if (!needle) return true;
@@ -653,6 +703,46 @@ const MrpView = {
 
   // ---------------------------------------------------------------- 4. what the release made
 
+  checkHref(no, runNo) {
+    const check = encodeURIComponent(no);
+    return Auth.can("stock.view", "material.manage") ? `#/store-check/${check}`
+      : `#/mrp/${encodeURIComponent(runNo)}?check=${check}`;
+  },
+
+  namedCheck(check, runNo) {
+    return UI.documentNumber(check.no, { href: this.checkHref(check.no, runNo), showType: false }) + ` with ${this.esc(check.owner || "Stores")}`;
+  },
+
+  checkPending(check) {
+    return ["proposed", "confirming"].includes(check.status);
+  },
+
+  releaseStatus(run) {
+    if (!this.isReleased(run)) return "";
+    const by = run.released_by;
+    const automatic = run.trigger_mode === "automatic" && by?.kind === "autopilot";
+    const at = new Date(run.released_at);
+    const when = run.released_at && !Number.isNaN(at.getTime()) ? ` at ${this.releaseTime.format(at)}` : "";
+    const checks = run.store_checks || [];
+    const pending = checks.filter((check) => this.checkPending(check));
+    const shown = pending.length ? pending : checks;
+    const next = shown.length
+      ? ` — ${pending.length ? "next: " : ""}store ${shown.length === 1 ? "check" : "checks"} ${shown.map((check) => this.namedCheck(check, run.no)).join(", ")}`
+      : "";
+    return `<p class="callout callout-success u-mt-2"><span><strong>Released${automatic ? " automatically" : ""}${by ? ` by ${this.esc(by.name)}` : ""}${when}</strong>${next}</span></p>`;
+  },
+
+  focusRelease(no) {
+    const box = document.getElementById("mrpRelease");
+    if (!box) return;
+    const check = no && [...box.querySelectorAll("[data-mrp-check]")]
+      .find((entry) => entry.dataset.mrpCheck === no);
+    const target = check || box;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+  },
+
   releaseLinks(entries, prefix) {
     const seen = new Set();
     return (Array.isArray(entries) ? entries : [])
@@ -662,8 +752,9 @@ const MrpView = {
         seen.add(no);
         return true;
       })
-      .map((no) => UI.documentNumber(no, { href: Auth.can("material.manage") ? `#/${prefix}/${encodeURIComponent(no)}`
-        : Auth.can("track.view") ? TrackView.href(no) : "" }))
+      .map((no) => UI.documentNumber(no, { href: prefix === "store-check" ? this.checkHref(no, this.runNo)
+        : Auth.can("material.manage") ? `#/${prefix}/${encodeURIComponent(no)}`
+          : Auth.can("track.view") ? TrackView.href(no) : "" }))
       .join(", ");
   },
 
@@ -673,6 +764,7 @@ const MrpView = {
     const result = this.releaseResult?.no === this.run.no ? this.releaseResult : null;
     const requests = result ? result.material_requests || [] : this.run.material_requests || [];
     const checks = result ? result.checks || [] : this.run.checks || [];
+    const owners = new Map((this.run.store_checks || []).map((check) => [check.no, check.owner]));
     const make = result && Array.isArray(result.make) && result.make.length
       ? result.make
       : this.plannedMake().map((line) => ({
@@ -691,29 +783,31 @@ const MrpView = {
         </table></div>`
       : `<p class="cell-muted">This run planned no production order.</p>`;
     const carried = result?.carried && Object.keys(result.carried).length
-      ? UI.callout("info", "Carried from an earlier release", `<p>${Object.entries(result.carried)
-        .map(([item, qty]) => `${this.esc(item)} ${this.esc(formatQty(qty))}`).join(", ")} were still waiting with the store; this release did not ask for them again.</p>`)
+      ? UI.callout("info", "Carried from an earlier release", `<details><summary>${plural(Object.keys(result.carried).length, "item")} still waiting with the store</summary>
+        <ul class="u-list">${Object.entries(result.carried)
+          .map(([item, qty]) => `<li>${this.esc(item)} · ${this.esc(formatQty(qty))}</li>`).join("")}</ul>
+        <div>This release did not ask for these items again.</div></details>`)
       : "";
+    const releaseDetails = released
+      ? "Each short buy line became a material request line, and the store has a check to confirm before anything is set aside."
+      : "The release turns short buy lines into material requests and proposes a store check. The storekeeper must confirm before anything is set aside or bought.";
     const body = released && (requests.length || checks.length)
       ? `${UI.facts([
         ["Material requests", this.releaseLinks(requests, "material-requests") || "—"],
-        ["Store checks", this.releaseLinks(checks, "store-check") || "—"],
+        ["Store checks", checks.map((no) => `<span data-mrp-check="${this.esc(no)}">${this.namedCheck({ no, owner: owners.get(no) }, this.run.no)}</span>`).join(", ") || "—"],
         ["Planned production orders", `${plural(this.plannedMake().length, "make item")} ${this.plannedMake().length === 1 ? "stays" : "stay"} planned`],
       ])}${carried}<h3 class="card-title u-mt-4">What Stays Planned</h3>${makeRows}`
       : UI.emptyState({
         title: released ? "The release made no records" : "Nothing was released from this run yet",
-        text: released ? "The run was released, but no material request or store check is recorded against it."
-          : "Each short buy item will become a material request line, and the store will get a check to confirm before anything is set aside.",
+        text: released ? "No material request or store check is recorded for this released run." : "",
         next: released ? "" : "release the short buy items on the first tab.",
         compact: released,
       });
     return UI.card({
       id: "mrpRelease",
       title: "What release made",
-      sub: released
-        ? `Released${this.run.released_at ? ` on ${this.when(this.run.released_at)}` : ""}: each short buy line became a material request line, and the store has a check to confirm before anything is set aside.`
-        : "The release turns short buy lines into material requests and proposes a store check; nothing is set aside or bought until the storekeeper confirms.",
-      body,
+      sub: released ? `Released${this.run.released_at ? ` on ${this.when(this.run.released_at)}` : ""}` : "",
+      body: `${body}<details class="more"><summary>What releasing does</summary><div class="cell-muted">${releaseDetails}</div></details>`,
     });
   },
 
@@ -729,8 +823,8 @@ const MrpView = {
     if (this.canRun()) {
       parts.push(`<button type="button" class="btn ${run ? "btn-sm" : "btn-primary btn-sm"}" id="mrpRunBtn"${this.busy ? " disabled" : ""}><i class="ti ti-refresh" aria-hidden="true"></i>${this.busy ? "Running…" : run ? "Run MRP again" : "Run MRP"}</button>`);
     }
-    if (this.canRelease() && run && !released && status === "done" && shortBuy && !this.confirming) {
-      parts.push(`<button type="button" class="btn btn-primary" id="mrpReleaseBtn"${this.busy ? " disabled" : ""}>Release ${plural(shortBuy, "buy item")}</button>`);
+    if (this.canRelease() && run && !released && status === "done" && shortBuy) {
+      parts.push(`<button type="button" class="btn${run.trigger_mode === "automatic" ? "" : " btn-primary"}" id="mrpReleaseBtn"${this.busy ? " disabled" : ""}>Release ${plural(shortBuy, "buy item")}</button>`);
     } else if (run && !released && status === "done" && shortBuy && !this.canRelease()) {
       parts.push(`<span class="cell-muted">Only a planner or an administrator may release this run.</span>`);
     } else if (run && !released && status === "done" && !shortBuy) {
@@ -746,11 +840,8 @@ const MrpView = {
   },
 
   async runMrp() {
-    if (this.busy) return;
+    if (this.busy || this.confirming) return;
     this.busy = true;
-    this.confirming = false;
-    const confirmBox = document.getElementById("mrpConfirm");
-    if (confirmBox) confirmBox.innerHTML = "";
     this.actions(this.run);
     let res;
     try {
@@ -762,6 +853,7 @@ const MrpView = {
     }
     if (!res.ok) {
       this.fail(res.data.detail || "MRP did not run.");
+      UI.toast(res.data.detail || "MRP did not run.", "error");
       this.actions(this.run);
       return;
     }
@@ -775,8 +867,7 @@ const MrpView = {
     const container = document.getElementById("appContent");
     if (no) {
       const target = `#/mrp/${encodeURIComponent(no)}`;
-      UI.actionToast({ number: no, outcome: "completed", detail: plural(short, "short buy item"),
-        next: { message: "Review net requirements" }, href: target });
+      UI.toast(`${no} completed · ${plural(short, "short buy item")} · Review net requirements`, "success", target);
       if (container && window.location.hash === target) await this.renderRun(container, no);
       else window.location.hash = target; // the list leads to the run it just made
     } else if (container) {
@@ -795,49 +886,50 @@ const MrpView = {
     if (box) box.innerHTML = `<div role="alert">${UI.callout("danger", "That did not work", `<p>${this.esc(text)}</p>`)}</div>`;
   },
 
-  // The confirmation sits at the top, where the action is; the header then shows no second primary button.
-  confirmRelease() {
-    const box = document.getElementById("mrpConfirm");
-    if (!box || !this.run) return;
-    const buyShort = this.shortBuy().length;
+  async askRelease(run) {
+    if (this.busy || this.confirming || document.querySelector(".suite-confirm[open]")) return false;
     this.confirming = true;
-    this.actions(this.run);
-    box.innerHTML = `
-      <div class="card">
-        <div class="card-head"><div><h2 class="card-title">Release the buy items from ${this.esc(this.run.no)} to the store check?</h2>
-          <p class="card-sub">Each short buy item becomes a material request line, and the storekeeper gets a stock check to confirm.
-             Nothing is set aside and nothing is bought until the storekeeper confirms.</p></div></div>
-        <div class="card-body"><div class="btn-row">
-          <button type="button" class="btn btn-primary btn-sm" id="mrpReleaseGo">Yes, release ${plural(buyShort, "buy item")}</button>
-          <button type="button" class="btn btn-sm" id="mrpReleaseCancel">Cancel</button>
-        </div></div>
-      </div>`;
-    box.scrollIntoView({ block: "start", behavior: "auto" });
-    window.scrollBy(0, -96); // clear of the fixed top bar
-    document.getElementById("mrpReleaseCancel").addEventListener("click", () => {
+    try {
+      const shortages = run.lines.filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0);
+      const pending = UI.confirmAction({
+        title: `Release the buy items from ${run.no} to the store check?`,
+        message: "Short buy items become material request lines. The storekeeper must confirm before stock is set aside or bought.",
+        confirmLabel: `Yes, release ${plural(shortages.length, "buy item")}`,
+      });
+      // Keep the demo walk's button hooks on the shared dialog.
+      const dialog = document.querySelector(".suite-confirm[open]");
+      dialog?.querySelector(".suite-confirm-actions .btn-primary")?.setAttribute("id", "mrpReleaseGo");
+      dialog?.querySelector(".suite-confirm-actions [autofocus]")?.setAttribute("id", "mrpReleaseCancel");
+      return await pending;
+    } finally {
       this.confirming = false;
-      box.innerHTML = "";
-      this.actions(this.run);
-    });
-    document.getElementById("mrpReleaseGo").addEventListener("click", () => this.release());
+    }
+  },
+
+  async confirmRelease() {
+    const run = this.run;
+    if (run && await this.askRelease(run) && this.run === run) await this.release();
   },
 
   async release() {
     if (this.busy || !this.run) return;
     const no = this.run.no;
+    const main = document.getElementById("mrpMain");
     this.busy = true;
-    this.confirming = false;
-    const confirmBox = document.getElementById("mrpConfirm");
-    if (confirmBox) confirmBox.innerHTML = "";
     this.actions(this.run);
     const res = await this.releaseRun(no);
     if (!res.ok) {
-      this.fail(res.data.detail || "The run was not released.");
-      this.actions(this.run);
+      const message = res.data.detail || "The run was not released.";
+      UI.toast(message, "error");
+      if (main?.isConnected) {
+        this.fail(message);
+        this.actions(this.run);
+      }
       return;
     }
     const data = res.data || {};
     this.releaseToast(no, data);
+    if (!main?.isConnected) return;
     this.releaseResult = {
       no,
       material_requests: data.material_requests || [],
@@ -847,11 +939,11 @@ const MrpView = {
     };
     const container = document.getElementById("appContent");
     if (container) await this.renderRun(container, no, "made"); // show what it made, not the work it replaced
+    if (this.runNo !== no) return;
     const requests = this.releaseLinks(this.releaseResult.material_requests, "material-requests");
     const checks = this.releaseLinks(this.releaseResult.checks, "store-check");
     this.note(`${UI.documentNumber(no)} released.${requests ? ` ${requests}.` : ""}${checks ? ` Stores to confirm ${checks}.` : ""}`);
-    const box = document.getElementById("mrpRelease");
-    if (box) box.scrollIntoView({ block: "start", behavior: "smooth" });
+    this.focusRelease();
   },
 
   async releaseRun(no) {
@@ -866,10 +958,13 @@ const MrpView = {
   },
 
   releaseToast(no, data) {
-    const checks = (data.checks || []).map((entry) => typeof entry === "string" ? entry : entry.no || entry.check_no).filter(Boolean);
-    const href = checks.length && Auth.can("material.manage") ? "#/store-check/" + encodeURIComponent(checks[0])
-      : "#/mrp/" + encodeURIComponent(no);
-    UI.actionToast({ number: no, outcome: "released", next: { message: checks.length ? "Stores to confirm stock checks" : "See the release results",
-      documents: checks.map((check) => ({ no: check })) }, href });
+    const checks = data.store_checks || (data.checks || []).map((check) => ({ no: check }));
+    const created = checks.map((check) => `${check.no} with ${check.owner || "Stores"}`).join(", ");
+    const message = created ? `${no} released — ${plural(checks.length, "store check")} created · ${created}`
+      : `${no} released — see the release results`;
+    const runHref = `#/mrp/${encodeURIComponent(no)}`;
+    const href = checks.length === 1 ? this.checkHref(checks[0].no, no)
+      : checks.length ? `${runHref}?check=${encodeURIComponent(checks[0].no)}` : runHref;
+    UI.toast(message, "success", href);
   },
 };

@@ -27,19 +27,22 @@ from p2p.approvals import budget, deputies
 from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow as approvals
 from p2p.formulas.calendar import business_now, business_today
+from p2p.formulas.comparison import landed_cost
 from p2p.formulas.contracts import ContractUse
 from p2p.formulas.deliveries import line_due
 from p2p.formulas.money import format_qty, round_money
+from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.scope import label as scope_label
 from p2p.formulas.scoring import risk_level
 from p2p.formulas.sourcing import cap_reply_due
 from p2p.formulas.suppliers import LABELS
 from p2p.formulas.words import count
+from p2p.invoices import track
 from p2p.invoices.trace import STAGES, People
 from p2p.masters import categories, regions, supplier_status
 from p2p.masters import prospects as prospect_rules
+from p2p.orders import autopilot_release, dispatch, dispatch_notes, quotes, supplier_links, versions
 from p2p.orders import contracts as contract_usage
-from p2p.orders import dispatch, dispatch_notes, quotes, supplier_links, versions
 from p2p.orders import service as orders  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, decision_followup, quote_api, ratelimit, reference, routing, sod
@@ -70,6 +73,7 @@ from p2p.requests import (
     demand_sources,
     drafts,
     duplicates,
+    estimates,
     jobs,
     lifecycle,
     replenishment,
@@ -674,6 +678,9 @@ def _requisition(r: dict[str, Any]) -> dict[str, Any]:
         "waiting_for": r.get("waiting_for"),
         "mine": bool(r.get("mine")),
         "needs_me": bool(r.get("needs_me")),
+        "first_quantity": _qty(r.get("first_quantity")),
+        "first_uom": r.get("first_uom"),
+        "buying_routes": r.get("buying_routes") or [],
     }
 
 
@@ -716,6 +723,15 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, An
         "(select count(*) from request_line l where l.request_no = r.no) as n_lines, "
         "(select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
         " where l.request_no = r.no order by l.line_no limit 1) as first_item, "
+        "(select qty from request_line where request_no = r.no order by line_no limit 1) as first_quantity, "
+        "(select uom from request_line where request_no = r.no order by line_no limit 1) as first_uom, "
+        "(select jsonb_agg(distinct jsonb_build_object('route', coalesce(d.route, d.method), "
+        "'quotes', coalesce(q.min_quotes, d.min_quotes), 'supplier', coalesce(s.trade_name, s.legal_name), "
+        "'supplier_code', d.supplier_code, 'rfq', d.rfq_no, "
+        "'waiting_to_send', q.status = 'draft' and p.status = 'pending')) "
+        "from sourcing_decision d left join supplier s on s.code = d.supplier_code "
+        "left join rfq q on q.no = d.rfq_no left join proposal p on p.id = q.proposal_id "
+        "where d.request_no = r.no and (q.no is null or q.status <> 'cancelled')) as buying_routes, "
         f"{_REQUEST_MINE} as mine, ({_REQUEST_STAGE}) as stage, "
         "exists (select 1 from approval_step s where s.request_no = r.no and s.round = r.approval_round "
         " and s.status = 'pending' and coalesce(s.delegate, s.approver) = :me) as needs_me "
@@ -736,19 +752,10 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, An
         if only_mine and not scopes[key]:
             continue
         needs_me = bool(r["needs_me"]) or bool(
-            r["stock_shortfall"]
-            and me
-            and r["owner_code"] == me
-            and drafts.can_submit_shortfall(db, ctx.user_id, r, me)
+            r["stock_shortfall"] and r["mine"] and drafts.can_submit(db, ctx.user_id, r, is_owner=True)
         )
         shown.append(_requisition(r) | {"needs_me": needs_me})
     return shown
-
-
-def _may_submit_request(db: Db, user_id: int, req: dict[str, Any]) -> bool:
-    if req["stock_shortfall"]:
-        return drafts.can_submit_shortfall(db, user_id, req, approvals.org_code_of(db, user_id))
-    return req["status"] in ("draft", "returned") and can_anywhere(db, user_id, "request.submit")
 
 
 @router.get("/requisition-form")
@@ -798,6 +805,120 @@ def _request_decimal(raw: Any) -> Decimal:
     if value and value.adjusted() > 13:
         raise ValueError("Quantities and percentages are too large.")
     return value
+
+
+@router.get("/requisition-form/estimate")
+def requisition_estimate(
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("request.create"))],
+    location: str,
+    lines: Annotated[list[str], Query(max_length=50)],
+    cost_centre: str | None = None,
+) -> dict[str, Any]:
+    """What buying the entered quantities would cost, before the stock check allocates anything."""
+    form = requisition_form(db, ctx)
+    if location not in {place["code"] for place in form["locations"]}:
+        raise HTTPException(422, "Choose a delivery location.")
+    need(db, ctx.user_id, "request.create", location=location)
+    catalog = {item["code"]: item for item in form["items"]}
+    selected: list[tuple[str, Decimal]] = []
+    try:
+        for line in lines:
+            code, _, quantity = line.rpartition(":")
+            qty = _request_decimal(quantity)
+            if code not in catalog or qty <= 0:
+                raise ValueError("Choose an active item and enter a quantity above zero.")
+            selected.append((code, qty))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return _estimate_request(db, ctx, location, cost_centre, selected)
+
+
+def _estimate_request(
+    db: Db, ctx: routing.TenantContext, location: str, cost_centre: str | None, selected: list[tuple[str, Decimal]]
+) -> dict[str, Any]:
+    today = business_today()
+    codes = [code for code, _ in selected]
+    records = {
+        row["code"]: row
+        for row in _rows(
+            db,
+            "select i.*, coalesce(i.default_gl, c.default_gl) as gl from item i "
+            "left join item_category c on c.code = i.category_code where i.code = any(:codes)",
+            codes=codes,
+        )
+    }
+    stock = {row.item_code: row for row in stock_levels(db, location=location) if row.item_code in records}
+    results = []
+    charges: dict[str, Decimal] = {}
+    taxable = gst = Decimal(0)
+    complete = bool(selected)
+    for code, quantity in selected:
+        item = records.get(code)
+        if item is None:
+            raise HTTPException(422, "An item in the estimate has been removed from the catalogue.")
+        unit = item["purchase_uom"] or item["base_uom"]
+        estimate = estimates.for_item(db, code, unit, quantity, today, item["standard_price"], location)
+        rate = current_gst_rate(item["gst_rate_before"], item["gst_rate_after"], item["gst_rate_change_date"], today)
+        value = round_money(quantity * estimate.price) if estimate else None
+        line_gst = landed_cost(value, Decimal(0), rate).tax if value is not None and rate is not None else None
+        complete = complete and value is not None and line_gst is not None
+        level = stock.get(code)
+        supplier = None
+        if estimate and estimate.basis == "contract":
+            supplier = db.execute(
+                text(
+                    "select coalesce(s.trade_name, s.legal_name) from contract c "
+                    "join supplier s on s.code = c.supplier_code where c.code = :code"
+                ),
+                {"code": estimate.ref},
+            ).scalar()
+        results.append(
+            {
+                "item": item["name"],
+                "code": code,
+                "qty": _qty(quantity),
+                "uom": unit,
+                "rate": _money(estimate.price) if estimate else None,
+                "basis": estimate.source if estimate else None,
+                "value": _money(value),
+                "gst": _money(line_gst),
+                "gst_rate": _qty(rate),
+                "free_stock": _qty(level.free) if level else None,
+                "stock_uom": level.uom if level else None,
+                "supplier": supplier,
+            }
+        )
+        if value is not None:
+            taxable += value
+            if item["gl"]:
+                charges[item["gl"]] = charges.get(item["gl"], Decimal(0)) + value
+        if line_gst is not None:
+            gst += line_gst
+    budget_rows = []
+    if complete and cost_centre and can(db, ctx.user_id, "budget.view", location=location):
+        for row in budget.variance(db, today)["rows"]:
+            if row["cost_centre"] != cost_centre or row["gl_code"] not in charges:
+                continue
+            limit = Decimal(row["budget"])
+            if limit <= 0:
+                continue
+            used = limit - Decimal(row["left"])
+            projected = used + charges[row["gl_code"]]
+            budget_rows.append(
+                {
+                    "name": row["cost_centre_name"],
+                    "account": row["gl_code"],
+                    "used_pct": _money(100 * used / limit),
+                    "after_pct": _money(100 * projected / limit),
+                }
+            )
+    return {
+        "lines": results,
+        "gst": _money(gst) if complete else None,
+        "total": _money(taxable + gst) if complete else None,
+        "budget": budget_rows,
+    }
 
 
 def _form_allocations(raw: Any) -> list[request_structure.Split]:
@@ -1109,7 +1230,9 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                     "rule": line["route_rule"],
                     "checks": [
                         {**check, "detail": sourcing.quotation_reason(check["detail"], line["min_quotes"])}
-                        if check["test"] == "rfq" else check for check in (line["route_checks"] or [])
+                        if check["test"] == "rfq"
+                        else check
+                        for check in (line["route_checks"] or [])
                     ],
                     "min_quotes": line["min_quotes"],
                     "window_value": str(line["window_value"]) if line["window_value"] is not None else None,
@@ -1161,7 +1284,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 or can_anywhere(db, ctx.user_id, "request.view")
             ),
             **{f"can_{k}": v for k, v in lifecycle.allowed(db, no, ctx.user_id, ctx.slug).items()},
-            "can_submit": _may_submit_request(db, ctx.user_id, rows[0]),
+            "can_submit": drafts.can_submit(db, ctx.user_id, rows[0], is_owner=bool(rows[0]["mine"])),
             "can_source": rows[0]["status"] == "approved"
             and any(line["status"] == "open" and not line["source_method"] for line in lines)
             and can_anywhere(db, ctx.user_id, "rfq.create"),
@@ -1203,20 +1326,21 @@ def submit_requisition(
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Submit a person's demand group or use the original workflow for an independent request."""
-    need_any(db, ctx.user_id, "request.submit", *SCREENS["requests"][0])
+    need_any(db, ctx.user_id, "request.submit", *SCREENS["requests"])
     rows = _rows(
-        db, f"select r.*, ({drafts.STOCK_SHORTFALL}) as stock_shortfall from request r where r.no = :n", n=no  # noqa: S608
+        db,
+        f"select r.*, ({drafts.STOCK_SHORTFALL}) as stock_shortfall, {_REQUEST_MINE} as mine "  # noqa: S608
+        "from request r where r.no = :n",
+        n=no,
+        me=approvals.org_code_of(db, ctx.user_id),
     )
     if not rows:
         raise HTTPException(404, "Not found")
     req = rows[0]
-    if req["stock_shortfall"]:
-        if not _may_submit_request(db, ctx.user_id, req):
-            if req["status"] not in ("draft", "returned"):
-                raise HTTPException(409, "Only a draft or returned request can be submitted")
-            raise refused("request.submit", what="submit as the request owner or a buyer")
-    else:
-        need_any(db, ctx.user_id, "request.submit")
+    if not drafts.can_submit(db, ctx.user_id, req, is_owner=bool(req["mine"])):
+        if req["status"] not in ("draft", "returned"):
+            raise HTTPException(409, "Only a draft or returned request can be submitted")
+        raise refused("request.submit", what="submit as the request owner or a buyer")
 
     demand_id = None if req["stock_shortfall"] else demand_list.group_for_request(db, no)
     if demand_id is not None and demand_list.manages_intake(db, demand_id, business_today()):
@@ -1480,15 +1604,28 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None) -> list[dict[str, Any]]
         "select r.no, r.status, r.due_date, r.request_no, r.created_at, r.proposal_id, r.kind, r.type, "
         "r.delivery_location, "
         "r.period_from, r.period_to, r.confirmed_by, r.confirmed_at, r.review_task_id, c.name as category, "
+        "r.sent_at, "
         "(select p.status from proposal p where p.id = r.proposal_id) as proposal_status, "
         "(select count(*) from rfq_line l where l.rfq_no = r.no) as items, "
         "(select min(l.need_by) from rfq_line l where l.rfq_no = r.no and l.request_no is not null) as need_by, "
         "(select count(distinct l.request_no) from rfq_line l where l.rfq_no = r.no) as requests, "
         "(select count(*) from rfq_supplier s where s.rfq_no = r.no) as vendors, "
-        "(select count(distinct q.supplier_code) from quote q where q.rfq_no = r.no) as quoted "
+        "(select count(distinct q.supplier_code) from quote q where q.rfq_no = r.no) as quoted, "
+        "(select sum(l.qty * rl.est_price) from rfq_line l left join request_line rl on rl.request_no = l.request_no "
+        "and rl.line_no = l.request_line_no where l.rfq_no = r.no "
+        "having count(*) = count(rl.est_price)) as estimate, "
+        "(select jsonb_agg(jsonb_build_object('supplier', coalesce(v.trade_name, v.legal_name), 'state', "
+        "case when s.declined then 'Declined' when exists (select 1 from quote q "
+        "where q.rfq_no = s.rfq_no and q.supplier_code = s.supplier_code) then 'Quoted' "
+        "when s.viewed_at is not null then 'Viewed' when s.invited_at is not null then 'Sent' else 'To send' end) "
+        "order by s.supplier_code) from rfq_supplier s join supplier v on v.code = s.supplier_code "
+        "where s.rfq_no = r.no) as replies, "
+        "exists (select 1 from rfq_counter_offer o where o.rfq_no = r.no and o.response is null "
+        "and o.reply_by >= :today) as counter_offer_pending "
         "from rfq r left join item_category c on c.code = r.category_code "
         "where cast(:k as text) is null or r.kind = :k order by r.created_at desc, r.no desc limit 500",
         k=kind or None,
+        today=business_today(),
     )
     for row in rows:
         need_by = row["need_by"]
@@ -1509,6 +1646,17 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None) -> list[dict[str, Any]]
             "status": r["status"],
             "vendor_count": r["vendors"],
             "quote_count": r["quoted"],
+            "replies": r["replies"] or [],
+            "estimate": _money(r["estimate"]),
+            "counter_offer_pending": r["counter_offer_pending"],
+            "mine": r["confirmed_by"] == ctx.user_id,
+            "sent_at": _iso(r["sent_at"]),
+            "can_remind": r["status"] == "sent"
+            and r["due_date"] >= business_today()
+            and can(db, ctx.user_id, "rfq.send", location=r["delivery_location"]),
+            "can_edit_invitees": r["status"] == "draft"
+            and r["confirmed_at"] is None
+            and can(db, ctx.user_id, "rfq.send", location=r["delivery_location"]),
             "due_date": r["due_date"].isoformat(),
             "request_no": r["request_no"],
             "created_at": _iso(r["created_at"]),
@@ -1516,6 +1664,52 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None) -> list[dict[str, Any]]
         }
         for r in rows
     ]
+
+
+@router.get("/rfqs/activity-summary", dependencies=[reads("quotations")])
+def rfq_activity_summary(db: Db, ctx: Ctx, mine: bool = False) -> dict[str, Any]:
+    """Month-to-date RFQ activity, using sent dates, supplier replies and awarded savings."""
+    today = business_today()
+    row = _rows(
+        db,
+        """
+        with sent as (
+            select no, (sent_at at time zone 'Asia/Kolkata')::date as sent_on from rfq
+            where (sent_at at time zone 'Asia/Kolkata')::date between :start and :today
+              and (not :mine or confirmed_by = :user)
+        ), replies as (
+            select count(*) as invited,
+                   count(*) filter (
+                       where s.declined or s.responded_at is not null
+                          or exists (select 1 from quote q where q.rfq_no = s.rfq_no and q.supplier_code = s.supplier_code)
+                   ) as answered
+            from rfq_supplier s join sent r on r.no = s.rfq_no
+            where s.invited_at is not null
+        ), first_awards as (
+            select r.no, min(a.awarded_on) - r.sent_on as days
+            from sent r join award a on a.rfq_no = r.no
+            where a.awarded_on between r.sent_on and :today
+            group by r.no, r.sent_on
+        )
+        select (select count(*) from sent) as sent, replies.*,
+               (select avg(days) from first_awards) as days_to_award,
+               (select sum(a.negotiation_saving) from award a join rfq r on r.no = a.rfq_no
+                where a.awarded_on between :start and :today and (not :mine or r.confirmed_by = :user)) as saving
+        from replies
+        """,
+        start=today.replace(day=1),
+        today=today,
+        mine=mine,
+        user=ctx.user_id,
+    )[0]
+    return {
+        "sent": row["sent"],
+        "invited": row["invited"],
+        "answered": row["answered"],
+        "reply_pct": round(Decimal(100) * row["answered"] / row["invited"]) if row["invited"] else None,
+        "days_to_award": _qty(round(row["days_to_award"], 1)) if row["days_to_award"] is not None else None,
+        "negotiation_saving": _money(row["saving"]),
+    }
 
 
 @router.get("/rfqs/{no}", dependencies=[reads("quotations")])
@@ -1633,8 +1827,17 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "last_reminded_at": _iso(s["last_reminded_at"]),
                 "state": state(s),
                 "display_state": (
-                    "Declined" if s["declined"] else "Quoted" if s["quoted"] else "Viewed" if s["viewed_at"]
-                    else "Sent" if s["invited_at"] else "Send failed" if s["send_error"] else "To send"
+                    "Declined"
+                    if s["declined"]
+                    else "Quoted"
+                    if s["quoted"]
+                    else "Viewed"
+                    if s["viewed_at"]
+                    else "Sent"
+                    if s["invited_at"]
+                    else "Send failed"
+                    if s["send_error"]
+                    else "To send"
                 ),
             }
             for s in suppliers
@@ -2020,6 +2223,46 @@ _PO_SELECT = (
 @router.get("/purchase-orders", dependencies=[reads("orders_read")])
 def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     rows = _rows(db, _PO_SELECT + " order by p.created_at desc, p.no desc limit 500")
+    if not rows:
+        return []
+    now = business_now()
+    numbers = [row["no"] for row in rows]
+    lines: dict[str, list[dict[str, Any]]] = {}
+    for line in _rows(
+        db,
+        "select po_no, description as name, qty, uom, received_qty, promised_date, need_by, short_closed_qty, status "
+        "from po_line where po_no = any(:orders) order by po_no, line_no",
+        orders=numbers,
+    ):
+        lines.setdefault(line["po_no"], []).append(line)
+    changes = {
+        r["po_no"]: {"kind": r["kind"], "new_value": r["new_value"]}
+        for r in _rows(
+            db,
+            "select distinct on (c.po_no) c.po_no, c.kind, c.new_value from po_change c join po p on p.no = c.po_no "
+            "where c.po_no = any(:orders) and (c.po_version is null or c.po_version = p.version) "
+            "and c.status in ('proposed', 'waiting_approval') order by c.po_no, c.id desc",
+            orders=numbers,
+        )
+    }
+    dispatched = {
+        r["po_no"]
+        for r in _rows(
+            db,
+            "select distinct d.po_no from dispatch_note d join po p on p.no = d.po_no and p.version = d.po_version "
+            "where d.po_no = any(:orders)",
+            orders=numbers,
+        )
+    }
+    release_rows = {
+        row["po_no"]: row
+        for row in _rows(
+            db,
+            "select a.* from autopilot_po_release a join po p on p.no = a.po_no and p.version = a.version "
+            "where a.po_no = any(:orders)",
+            orders=numbers,
+        )
+    }
     person = approvals.org_code_of(db, ctx.user_id)
     assigned = set()
     if person and rows:
@@ -2035,9 +2278,76 @@ def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
             )
         }
     return [
-        {**_po(r), "waiting_for": r["waiting_for"], "mine": bool(person and (r["buyer"] == person or r["no"] in assigned))}
+        {
+            **_po(r),
+            **_po_register_facts(r, now, lines.get(r["no"], []), changes.get(r["no"]), r["no"] in dispatched),
+            "autopilot_release": _po_undo(db, ctx, r, now, release_rows.get(r["no"])),
+            "waiting_for": r["waiting_for"],
+            "mine": bool(person and (r["buyer"] == person or r["no"] in assigned)),
+        }
         for r in rows
     ]
+
+
+def _po_undo(
+    db: Session, ctx: routing.TenantContext, head: dict[str, Any], now: datetime, stored: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if not stored:
+        return None
+    release = autopilot_release.present(db, stored, now)
+    allowed = any(
+        can(db, ctx.user_id, right, location=head["ship_to_location"]) for right in autopilot_release.UNDO_RIGHTS
+    )
+    return {
+        "drafted_at": _iso(release.drafted_at),
+        "until": _iso(release.available_at),
+        "version": release.version,
+        "state": release.state,
+        "can_undo": release.can_undo and allowed,
+    }
+
+
+def _po_register_facts(
+    head: dict[str, Any], now: datetime, lines: list[dict[str, Any]], change: dict[str, Any] | None, dispatched: bool
+) -> dict[str, Any]:
+    active = [line for line in lines if line["status"] != "cancelled"]
+    outstanding = [line for line in active if line["received_qty"] + line["short_closed_qty"] < line["qty"]]
+    due = min(
+        (date for line in outstanding if (date := line_due(line["promised_date"], line["need_by"])[0])), default=None
+    )
+    today = now.date()
+    over = (today - due).days if due and head["sent_at"] and head["status"] in goods.RECEIVABLE else 0
+    return {
+        "first_item": {
+            "name": lines[0]["name"],
+            "qty": _qty(lines[0]["qty"]),
+            "uom": lines[0]["uom"],
+        }
+        if lines
+        else None,
+        "line_count": len(lines),
+        "answer": {
+            "sent": _iso(head["sent_at"]),
+            "days_waiting": (
+                max(0, (today - head["sent_at"].astimezone(now.tzinfo).date()).days)
+                if dispatch.waiting_ack(head) and head["sent_at"]
+                else None
+            ),
+            "accepted": head["acknowledged_version"] == head["version"],
+            "change": change,
+        },
+        "delivery": {
+            "due": _day_iso(due),
+            "days_late": max(0, over),
+            "dispatched": dispatched,
+            "received_lines": sum(line["received_qty"] >= line["qty"] for line in active),
+            "part_received": any(line["received_qty"] > 0 for line in active),
+            "active_lines": len(active),
+            "received": _qty(active[0]["received_qty"]) if len(active) == 1 else None,
+            "ordered": _qty(active[0]["qty"]) if len(active) == 1 else None,
+            "uom": active[0]["uom"] if len(active) == 1 else None,
+        },
+    }
 
 
 @router.get("/purchase-orders/{no}", dependencies=[reads("orders_read")])
@@ -2049,7 +2359,8 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     lines = _rows(
         db,
         "select l.*, pr.contract_code as price_contract, pr.version as price_version, pr.valid_from as price_from, "
-        "pr.valid_to as price_to from po_line l left join price_record pr on pr.id = l.price_record_id "
+        "pr.valid_to as price_to, i.hsn_sac from po_line l left join price_record pr on pr.id = l.price_record_id "
+        "left join item i on i.code = l.item_code "
         "where l.po_no = :n order by l.line_no",
         n=no,
     )
@@ -2073,6 +2384,8 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     )
     return {
         **_po(r),
+        "autopilot_release": _po_undo(db, ctx, r, business_now(), autopilot_release.find(db, no, r["version"])),
+        "can_track": can_any(db, ctx.user_id, "track.view") and track.Reader(db, ctx.user_id).can_read("po", no),
         "version": r["version"],
         "approved_version": r["approved_version"],
         "sent_at": _iso(r["sent_at"]),
@@ -2165,6 +2478,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             {
                 "line_no": line["line_no"],
                 "item_code": line["item_code"],
+                "hsn_sac": line["hsn_sac"],
                 "name": line["description"],
                 "qty": _qty(line["qty"]),
                 "uom": line["uom"],
@@ -2875,8 +3189,6 @@ for _name in ("payments",):
 
 @router.get("/search")
 def search(db: Db, ctx: Ctx, q: str = Query(..., min_length=1)) -> list[dict[str, Any]]:
-    from p2p.invoices import track  # noqa: PLC0415 - search also accepts exact document numbers
-
     results: list[dict[str, Any]] = []
     if can_any(db, ctx.user_id, "track.view"):
         found = track.document_key(db, q)

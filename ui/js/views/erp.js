@@ -108,6 +108,7 @@ const ErpView = {
     this.conversions = [];
     this.refs = [];
     this.postings = [];
+    this.stepPolicy = null;
     this.tab = this.workSection || "onboarding";
     this.connector = null;
     this.testResult = null;
@@ -139,7 +140,7 @@ const ErpView = {
     this.conversionsFailed = false;
     this.refsFailed = false;
     this.postingsFailed = false;
-    const [connections, runs, freshness, ownership, conversions, refs, postings] = await Promise.allSettled([
+    const [connections, runs, freshness, ownership, conversions, refs, postings, policy] = await Promise.allSettled([
       API.getJSON("/api/erp/connections"),
       API.getJSON("/api/erp/runs"),
       API.getJSON("/api/erp/freshness"),
@@ -147,7 +148,10 @@ const ErpView = {
       API.getJSON("/api/erp/uom"),
       API.getJSON("/api/erp/external-refs"),
       API.getJSON("/api/erp/postings"),
+      Auth.can("admin.settings") ? API.getJSON("/api/setup/autopilot") : null,
+      this.mayManage() ? Nav.companyState({ refresh: true }) : null,
     ]);
+    this.stepPolicy = policy.value;
     if (!document.getElementById("erpBody")) return;
     if (this.runId) return; // a run was opened while this read waited: its page owns the body now
     this.connectionsFailed = connections.status === "rejected";
@@ -431,7 +435,7 @@ const ErpView = {
     return `<div class="u-stack">
       ${this.connectorCatalogueCard()}
       <div class="control-columns">
-        <div id="erpConnectorDetail">${this.connectorDetailHtml()}</div>
+        <div class="u-stack"><div id="erpConnectorDetail">${this.connectorDetailHtml()}</div>${this.stepOwnershipCard()}</div>
         <aside class="u-stack">
           ${UI.card({ title: "Data freshness", body: freshness, actions: `<a class="btn btn-sm" href="${masterHref}">ERP master data</a>` })}
           ${UI.card({ title: "Recent syncs", body: latest })}
@@ -440,6 +444,17 @@ const ErpView = {
       </div>
       ${this.mayManage() ? this.planChangeCard() : ""}
     </div>`;
+  },
+
+  stepOwnershipCard() {
+    const settings = this.stepPolicy?.policy;
+    if (!settings) return "";
+    const view = ConfigurationAutomationView;
+    return UI.card({ title: "Who owns each step", body: `<div class="u-stack-sm">${view.stages.map(([key, title]) =>
+      `<div class="page-header-row"><strong>${this.esc(title)}</strong><div class="btn-row" role="group" aria-label="${this.esc(title)}">
+        ${view.modes.map(([value, label]) => `<button type="button" class="btn btn-sm${settings[key] === value ? " btn-primary" : ""}"
+          data-erp-step="${key}" data-erp-mode="${value}" aria-pressed="${settings[key] === value}">${label}</button>`).join("")}
+      </div></div>`).join("")}</div>` });
   },
 
   connectionCard() {
@@ -560,12 +575,163 @@ const ErpView = {
 
   masterDataPanel() {
     return `<div class="u-stack">
+      ${this.mayManage() ? this.masterImportCard() : ""}
       ${this.freshnessCard()}
       ${this.ownershipCard()}
       ${this.conversionsCard()}
       ${this.refsCard()}
       ${this.postingsCard()}
     </div>`;
+  },
+
+  masterImportCard() {
+    const state = Nav.currentCompanyState();
+    let body = "<p>Company state is unavailable.</p>";
+    if (Nav.inOnboarding()) {
+      body = '<p>During onboarding, import from <a href="#/company-setup">Company onboarding</a></p>';
+    } else if (state === "live") {
+      body = `<div data-erp-master-bulk></div>${UI.formSection("Upload one file", this.masterImportForm())}`;
+    } else if (state === "suspended") {
+      body = "<p>Master uploads are paused.</p>";
+    }
+    return UI.card({
+      title: "Import master data",
+      body,
+    });
+  },
+
+  masterImportForm() {
+    return `<form data-master-upload>
+        <div class="form-grid" data-master-pickers>
+          <label>Table <select name="kind" required disabled><option value="">Choose a table</option></select></label>
+          <label>CSV or Excel file <input name="file" type="file" accept=".csv,.xlsx" required></label>
+        </div>
+        ${UI.formActions({
+          primary: '<button type="submit" class="btn btn-primary" disabled>Check the file</button>',
+          secondary: `<button type="button" class="btn" data-load-master hidden>Load file</button>
+            <span data-master-done hidden>${UI.pill("Done", "done")}</span>
+            <button type="button" class="btn" data-master-more hidden>Load more files</button>`,
+        })}
+        <div data-master-upload-error role="alert" class="field-error"></div>
+        <div data-master-upload-result aria-live="polite" tabindex="-1"></div>
+      </form>`;
+  },
+
+  wireMasterImport(root = document, { kind: defaultKind, onLoad } = {}) {
+    const form = root.querySelector("[data-master-upload]");
+    if (!form || form.dataset.bound) return;
+    form.dataset.bound = "";
+    const kind = form.elements.kind;
+    const file = form.elements.file;
+    const check = form.querySelector('button[type="submit"]');
+    const load = form.querySelector("[data-load-master]");
+    const loadDone = form.querySelector("[data-master-done]");
+    const more = form.querySelector("[data-master-more]");
+    const pickers = form.querySelector("[data-master-pickers]");
+    const error = form.querySelector("[data-master-upload-error]");
+    const result = form.querySelector("[data-master-upload-result]");
+    let busy = false;
+    const openResults = () => result.focus();
+
+    API.getJSON("/api/masters/imports/kinds").then((kinds) => {
+      if (!form.isConnected) return;
+      for (const table of kinds) kind.add(new Option(table.title, table.kind));
+      if (defaultKind) kind.value = defaultKind;
+      kind.disabled = check.disabled = false;
+    }).catch(() => { error.textContent = "The list of master tables could not load."; });
+
+    const clear = () => {
+      result.innerHTML = "";
+      error.textContent = "";
+      load.hidden = loadDone.hidden = more.hidden = true;
+      pickers.hidden = check.hidden = false;
+      check.disabled = kind.disabled;
+    };
+    form.addEventListener("change", (event) => {
+      if (event.target === kind || event.target === file) clear();
+    });
+    const upload = async (dryRun, columns = null, feedback = error) => {
+      if (busy || !form.reportValidity()) return;
+      busy = true;
+      feedback.textContent = "";
+      const buttons = [check, load, ...result.querySelectorAll("button")];
+      const { ok, data } = await this.sendMasterFile(kind.value, file.files[0], dryRun, columns, { inputs: [file, kind], buttons });
+      busy = false;
+      if (!form.isConnected) return;
+      if (!ok) {
+        feedback.textContent = UploadColumns.error(data) || "The file could not be uploaded.";
+        return;
+      }
+      if (data.column_matching?.status === "confirmation_required") {
+        load.hidden = true;
+        check.disabled = true;
+        result.innerHTML = UI.formSection("Confirm column matching", UploadColumns.confirmation(data.column_matching));
+        UploadColumns.wire(result, data.column_matching, (chosen, problem) => upload(false, chosen, problem), () => {
+          if (busy) return;
+          clear();
+          file.value = "";
+          file.focus();
+        });
+        result.querySelector("[data-column-match]")?.focus();
+        UI.toast("Confirm column matching", "info", openResults);
+        return;
+      }
+      load.hidden = !dryRun || !data.loaded;
+      check.disabled = false;
+      loadDone.hidden = dryRun || !data.loaded;
+      more.hidden = dryRun;
+      pickers.hidden = check.hidden = !loadDone.hidden && !data.rejected.length;
+      const changed = data.added + data.changed;
+      const unchanged = MasterBulkUpload.unchanged({
+        ...data, status: "processed", warnings: data.warnings.map((reason) => ({ reason })),
+      });
+      const title = unchanged ? "Already loaded — unchanged" : dryRun ? "File checked" : changed ? "File loaded" : "Review load results";
+      result.innerHTML = UI.formSection(title,
+        UploadColumns.result(data.column_matching, dryRun)
+        + (data.reason ? `<p class="help">${this.esc(data.reason)}</p>` : "")
+        + `<p>${plural(data.loaded, "row")} ${dryRun ? "checked" : "accepted"} · ${plural(data.rejected.length, "row")} left out</p>`
+        + `<p>${MasterBulkUpload.rowCounts(data)}</p>`
+        + (data.mapping_version ? `<p class="help">Column mapping version ${this.esc(data.mapping_version)}</p>` : "")
+        + DemandView.rowReasons("Refused rows", data.rejected)
+        + (data.warnings.length ? `<ul class="u-list">${data.warnings.map((w) => `<li>${this.esc(w)}</li>`).join("")}</ul>` : ""));
+      if (dryRun) {
+        UI.toast(title, "info", openResults);
+      } else {
+        if (changed) MasterBulkUpload.loadedToast(1, changed, openResults);
+        else UI.toast(title, "info", openResults);
+        result.focus({ preventScroll: true });
+        onLoad?.(data);
+      }
+    };
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void upload(true);
+    });
+    load.addEventListener("click", () => upload(false));
+    more.addEventListener("click", () => {
+      if (busy) return;
+      clear();
+      file.value = "";
+      file.focus();
+    });
+  },
+
+  async sendMasterFile(kind, file, dryRun, columns, controls) {
+    if (!["location", "department", "bom"].includes(kind)) {
+      const path = `/api/masters/imports/${encodeURIComponent(kind)}${dryRun ? "?dry_run=true" : ""}`;
+      return UploadColumns.send(path, file, { ...controls, columns });
+    }
+    const body = new FormData();
+    body.append("files", file);
+    body.append("selections", JSON.stringify({ 0: { kind, columns } }));
+    const result = await API.upload(`/api/masters/imports/bulk?dry_run=${dryRun}`, body, { ...controls, success: false });
+    if (!result.ok) return result;
+    const [entry] = result.data.files;
+    if (!entry.column_matching) return { ok: false, data: { detail: entry.reason } };
+    return { ok: true, data: {
+      ...entry,
+      warnings: entry.warnings.map(({ reason }) => reason),
+    } };
   },
 
   /** The one table each of these cards uses: header cells and body rows, or its empty state in words. */
@@ -1110,6 +1276,8 @@ const ErpView = {
 
   wireMasterData() {
     if (!this.mayManage()) return;
+    MasterBulkUpload.render(document.querySelector("[data-erp-master-bulk]"));
+    this.wireMasterImport();
     // A row's Save shows only once its control differs from what is stored, so there is no column of idle buttons.
     const whenEdited = (control, btn, changed) => {
       if (!control || !btn) return;
@@ -1286,6 +1454,14 @@ const ErpView = {
   // ---------- wiring ----------
 
   wireList() {
+    const box = document.getElementById("erpBody");
+    box.querySelectorAll("[data-erp-step]").forEach((button) => button.addEventListener("click", () => {
+      if (button.getAttribute("aria-pressed") === "true") return;
+      const { policy, revision, versions = [] } = this.stepPolicy;
+      const { erpStep, erpMode } = button.dataset;
+      const editor = ConfigurationAutomationView.policyEditor({ ...policy, [erpStep]: erpMode }, versions[0]?.revision ?? revision);
+      ConfigurationAutomationView.openEditor(box, button, editor, () => this.loadAll());
+    }));
     // the tab the person is on survives a sync or a test: the page redraws, and they stay where they were
     const tabs = document.getElementById("erpTabs");
     if (tabs) tabs.addEventListener("click", (e) => {

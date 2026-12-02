@@ -103,7 +103,7 @@ const ConfigRuleForm = (() => {
     return (method === "PUT" ? API.putJSON(path, body) : API.postJSON(path, body));
   }
 
-  function open(host, opener, { title, fields = "", version = false, minDate, currentDateOnly = false, submit = "Save change", bind, save, refresh }) {
+  function open(host, opener, { title, fields = "", version = false, minDate, currentDateOnly = false, submit = "Save change", bind, check, save, refresh }) {
     if (!Auth.can("admin.rules") || host.querySelector("#config-rule-editor")) return;
     const start = minDate && minDate > businessToday() ? minDate : businessToday();
     const date = version ? input("effective_from", "New version from", start, { type: "date", min: start, max: currentDateOnly ? start : undefined, required: true }) : "";
@@ -112,6 +112,7 @@ const ConfigRuleForm = (() => {
       body: `<form novalidate>${UI.formSection("", fields)}${UI.formSection("", `${date}
         <label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>`)}
         <div class="field-error" data-config-error role="alert"></div>
+        ${ConfigUI.saveNote(version && !currentDateOnly)}
         ${UI.formActions({ secondary: '<button type="button" class="btn" data-config-cancel>Cancel</button>',
           primary: `<button type="submit" class="btn btn-primary">${esc(submit)}</button>` })}</form>`,
     }));
@@ -120,7 +121,9 @@ const ConfigRuleForm = (() => {
     const origin = opener.closest('[role="tabpanel"]') || host;
     let saving = false;
     let dirty = false;
-    const close = UI.bindPanel(panel, { opener, onClose: () => !saving && (!dirty || window.confirm("Discard this change?")) });
+    const close = UI.bindPanel(panel, { opener, onClose: () => !saving && (!dirty || UI.confirmAction({
+      title: "Discard this change?", confirmLabel: "Discard", danger: true,
+    })) });
     form.querySelector("[data-config-cancel]").onclick = close;
     const markDirty = () => { dirty = true; };
     form.addEventListener("input", markDirty);
@@ -133,6 +136,8 @@ const ConfigRuleForm = (() => {
       if (!validate(form)) return;
       const values = Object.fromEntries(new FormData(form));
       values.reason = values.reason.trim();
+      const issue = check?.(values);
+      if (issue) return showValidation(form, issue);
       const saveButton = form.querySelector('[type="submit"]');
       saving = saveButton.disabled = true;
       form.setAttribute("aria-busy", "true");

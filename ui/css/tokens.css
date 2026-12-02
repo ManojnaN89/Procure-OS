@@ -92,16 +92,14 @@
   --color-ai-soft: #F6F4FE;
   --color-ai-border: #DCD6F8;
   --color-ai-text: #3F3296;
-  --color-ai-group: var(--color-ai-soft);
+  --color-ai-group: var(--color-surface);
   --color-ai-group-border: var(--color-ai-border);
-  --color-ai-card: var(--color-surface);
-  --color-on-ai: #FFFFFF;
+  --color-ai-card: var(--color-ai-soft);
 
   --kpi-teal-bg: #E8F4F2; --kpi-teal-fg: #2E5B58;
   --kpi-amber-bg: #FBF1DC; --kpi-amber-fg: #6E4B00;
   --kpi-blue-bg: #E7EEF9; --kpi-blue-fg: #24497A;
   --kpi-red-bg: #FAE5E2; --kpi-red-fg: #8A2620;
-  --kpi-violet-bg: #EEEAFB; --kpi-violet-fg: var(--color-ai-text);
 
   /* ---------- Type: Inter if the machine has it, else the system sans ---------- */
   --font-sans: "Geist", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
@@ -261,19 +259,14 @@
   --status-rejected-bg: var(--color-danger-soft); --status-rejected-fg: var(--color-danger-text); --status-rejected-dot: var(--color-danger);
 
   --color-ai: #ABA0F2;
-  --color-ai-soft: #2A2647;
-  --color-ai-border: #4B426C;
+  --color-ai-soft: #242936;
+  --color-ai-border: #47465F;
   --color-ai-text: #C9C1F7;
-  --color-ai-group: #201E36;
-  --color-ai-group-border: #3B3566;
-  --color-ai-card: #233442;
-  --color-on-ai: #1A1633;
 
   --kpi-teal-bg: #1B3533; --kpi-teal-fg: #8FD9CF;
   --kpi-amber-bg: #3A2E14; --kpi-amber-fg: #E7B24E;
   --kpi-blue-bg: #1C2B42; --kpi-blue-fg: #8DB4EA;
   --kpi-red-bg: #3E2020; --kpi-red-fg: #F08A80;
-  --kpi-violet-bg: #2A2647; --kpi-violet-fg: var(--color-ai);
 
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.45), 0 1px 2px -1px rgba(0, 0, 0, 0.4);

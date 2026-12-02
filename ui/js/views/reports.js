@@ -33,6 +33,7 @@ const ReportsView = {
   },
 
   async render(container, name, params = {}, refresh) {
+    if (name === "overview") return this.renderOverview(container, params, refresh);
     if (name === "spend") return this.renderSpend(container, params, refresh);
     if (name === "savings") return this.renderSavings(container, params, refresh);
     const spec = this.specs[name];
@@ -61,6 +62,113 @@ const ReportsView = {
     this.paint(container, name, spec.title, data, filters, results, refresh, [{ title: spec.title, columns, rows: data.rows }]);
   },
 
+  async renderOverview(container, params, refresh) {
+    const turn = Router.turn;
+    const today = businessToday();
+    const periods = this.savingsPeriods(today).map((period) => ({
+      ...period, label: { month: "This month", quarter: "This quarter", year: "This financial year" }[period.key],
+    }));
+    const start = params.start || periods[1].start;
+    const end = params.end || today;
+    const dates = new URLSearchParams({ start, end });
+    const report = (name, options = "") => API.getJSON(`/api/reports/${name}?${dates}${options}`);
+    const [category, savings, cycle, figures] = await Promise.all([
+      report("spend"), report("savings"), report("cycle-times"),
+      API.getJSON(`/api/workspace/purchasing-figures?${dates}&top_suppliers=true`),
+    ]);
+    if (Router.turn !== turn || refresh?.isCurrent() === false) return;
+    const money = (value) => value == null ? "No data yet" : UI.wholeMoney(value);
+    const metric = (value, suffix) => value == null ? "No data yet" : this.count(value) + suffix;
+    const open = (path, label) => `<a class="btn btn-sm" href="#/${path}?${dates}">${label}</a>`;
+    const order = cycle.rows.find((row) => row.stage === "Need to PO");
+    const realised = savings.rows.filter((row) => row.basis === "Realised Savings");
+    const top = figures.top_suppliers || [];
+    const points = (rows, category) => rows.map((row) => ({ label: this.groupName(row.label, category), value: row.amount }));
+    const tiles = [
+      { label: "Spend", value: money(figures.spend), sub: "Before GST", tone: "teal", href: `#/reports/spend?${dates}` },
+      { label: "Savings", value: realised.length ? DashKit.inr(this.spendTotal(realised), false) : "No data yet",
+        sub: "Realised savings", tone: "teal", href: `#/reports/savings?${dates}` },
+      { label: "Request to order", value: metric(order?.median_days, " days"), sub: "Median working days", tone: "blue",
+        href: `#/reports/cycle-times?${dates}` },
+      { label: "Hands-off orders", value: metric(figures.touchless_pct, "%"), tone: "violet",
+        sub: figures.orders ? `${figures.touchless} of ${plural(figures.orders, "order")}` : "" },
+      { label: "On-time delivery", value: metric(figures.on_time_pct, "%"), tone: "amber",
+        sub: figures.judged_deliveries ? plural(figures.judged_deliveries, "delivery line") : "",
+        href: `#/reports/supplier-performance?${dates}` },
+    ];
+    const columns = [["Supplier", "label"], ["Spend", "amount", "money"], ["On time", "on_time", "percent"], ["Score / 100", "score"]];
+    const bases = this.savingsTotals(savings.rows);
+    const body = `<div class="dash-kit u-stack">
+      ${UI.kpiRow(tiles, "Reports summary")}
+      <div class="suite-report-grid">
+        ${UI.card({ title: "Spend by category", actions: open("reports/spend", "Open report"),
+          body: Charts.hbar({ title: "Spend by category", points: points(category.rows, "category"), format: money }) })}
+        ${UI.card({ title: "Top suppliers", actions: open("reports/supplier-performance", "Supplier performance"),
+          body: top.length ? this.table("Top suppliers", columns, top) : UI.recordEmpty("No data yet") })}
+      </div>
+      <div class="dash-grid">
+        <div class="dash-slot" data-dash-span="4" style="--dash-span:4">${AutomatedReportView.summaryCard(figures, dates)}</div>
+        <div class="dash-slot" data-dash-span="4" style="--dash-span:4">${UI.card({ title: "Cycle time, days",
+          body: Charts.hbar({ title: "Median working days", points: cycle.rows.map((row) => ({ label: row.stage, value: row.median_days })) }) })}</div>
+        <div class="dash-slot" data-dash-span="4" style="--dash-span:4">${UI.card({ title: "Savings by source",
+          body: Charts.hbar({ title: "Savings by comparison basis", points: [...bases].map(([label, row]) =>
+            ({ label, value: row.value, tone: row.amount < 0n ? "danger" : "" })), format: money }) })}</div>
+      </div></div>`;
+    const filters = `<form class="filter-bar suite-filter-fields u-mb-3" data-report-filters>
+      <div data-overview-periods>${UI.filterChips({ label: "Report period", items: [...periods, { key: "custom", label: "Custom" }] })}</div>
+      ${UI.filterDateField({ label: "From", name: "start", value: start })}
+      ${UI.filterDateField({ label: "To", name: "end", value: end })}</form>`;
+    this.paint(container, "overview", "Reports", { start, end, group: "category" }, filters, body, refresh,
+      top.length ? [{ title: "Top suppliers", columns, rows: top, group: "supplier" }] : []);
+    const form = container.querySelector("[data-report-filters]");
+    const chips = form.querySelector("[data-overview-periods]");
+    const active = end === today && (periods.find((period) => period.key === chips.dataset.preferred && period.start === start)
+      || periods.find((period) => period.start === start));
+    chips.querySelectorAll("[data-filter-key]").forEach((chip) =>
+      chip.setAttribute("aria-pressed", String(chip.dataset.filterKey === (active?.key || "custom"))));
+    if (refresh) return;
+    const actions = container.querySelector(".page-actions");
+    actions.innerHTML = '<button type="button" class="btn btn-sm" data-export="report-overview">Download Excel</button>';
+    actions.firstElementChild.onclick = async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const query = container.querySelector(".page-header").dataset.exportQuery;
+        const response = await Auth.fetch(`/api/workspace/report-download?${query}`);
+        if (!response.ok) throw new Error("Download failed");
+        const href = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = href;
+        link.download = "procurement-report.xlsx";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(href), 1000);
+        UI.toast("Procurement report downloaded.");
+      } catch { UI.toast("The procurement report could not be downloaded.", "error"); }
+      finally { button.disabled = false; }
+    };
+    UI.bindFilterChips(chips, (key) => {
+      chips.dataset.preferred = key;
+      if (key === "custom") { form.elements.start.focus(); return; }
+      form.elements.start.value = UI.filterDateText(periods.find((period) => period.key === key).start);
+      form.elements.end.value = UI.filterDateText(today);
+      form.elements.end.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  },
+
+  savingsTotals(rows) {
+    const totals = new Map();
+    for (const row of rows) {
+      const amount = DashKit.paise(row.amount);
+      if (amount == null) continue;
+      const prior = totals.get(row.basis) || { amount: 0n, lines: 0 };
+      const combined = prior.amount + amount;
+      const absolute = combined < 0n ? -combined : combined;
+      totals.set(row.basis, { amount: combined, lines: prior.lines + row.lines,
+        value: `${combined < 0n ? "-" : ""}${absolute / 100n}.${String(absolute % 100n).padStart(2, "0")}` });
+    }
+    return totals;
+  },
+
   async renderSavings(container, params, refresh) {
     const turn = Router.turn;
     const today = businessToday();
@@ -68,7 +176,10 @@ const ReportsView = {
     const start = params.start || periods[2].start;
     const end = params.end || today;
     const query = new URLSearchParams({ start, end });
-    const data = await API.getJSON(`/api/reports/savings?${query}`);
+    const [data, figures] = await Promise.all([
+      API.getJSON(`/api/reports/savings?${query}`),
+      API.getJSON(`/api/workspace/purchasing-figures?${query}`).catch(() => null),
+    ]);
     if (Router.turn !== turn || refresh?.isCurrent() === false) return;
     const filters = `<form class="filter-bar suite-filter-fields u-mb-3" data-report-filters>
       <div data-saving-periods>${UI.filterChips({ label: "Savings period", items: periods.map(({ key, label, start }) =>
@@ -76,13 +187,7 @@ const ReportsView = {
       ${UI.filterDateField({ label: "From", name: "start", value: data.start })}
       ${UI.filterDateField({ label: "To", name: "end", value: data.end })}
     </form>`;
-    const totals = new Map();
-    for (const row of data.rows) {
-      const amount = DashKit.paise(row.amount);
-      if (amount == null) continue;
-      const basis = totals.get(row.basis) || { amount: 0n, lines: 0 };
-      totals.set(row.basis, { amount: basis.amount + amount, lines: basis.lines + row.lines });
-    }
+    const totals = this.savingsTotals(data.rows);
     const tiles = [...totals].map(([label, { amount, lines }]) => ({
       label, value: DashKit.inr(amount, false), sub: plural(lines, "item"),
     }));
@@ -94,11 +199,36 @@ const ReportsView = {
         tone: Number(row.amount) < 0 ? "danger" : undefined })),
     });
     const { title, columns } = this.specs.savings;
-    const results = `<div class="suite-report">
+    const realised = totals.get("Realised Savings");
+    const negotiated = totals.get("Negotiated vs. First Quote");
+    const chartPoints = (key) => (figures?.realised?.[key] || []).map((row) => ({
+      label: key === "month" ? UI.month(row.label) : row.label, value: row.amount,
+      tone: Number(row.amount) < 0 ? "danger" : "",
+    }));
+    const byBuyer = figures?.realised?.buyer || [];
+    const buyerColumns = [["Buyer", "label"], ["Realised savings", "amount", "money"]];
+    const results = `<div class="suite-report u-stack">
+      ${UI.kpiRow([
+        { label: "Total realised savings", value: realised ? UI.wholeMoney(realised.value) : "No data yet", tone: "teal" },
+        { label: "Negotiated vs. first quote", value: negotiated ? UI.wholeMoney(negotiated.value) : "No data yet", tone: "violet" },
+        { label: "Bought on contract", value: figures?.contract_pct == null ? "No data yet" : this.count(figures.contract_pct) + "%", tone: "blue",
+          sub: "Share of issued spend before GST" },
+      ], "Savings summary")}
+      <div class="suite-report-grid">
+        ${UI.card({ title: "Savings by month", body: Charts.bar({ title: "Realised savings by month",
+          points: chartPoints("month"), format: (value) => UI.wholeMoney(value) }) })}
+        ${UI.card({ title: "By category", body: Charts.hbar({ title: "Realised savings by category",
+          points: chartPoints("category"), format: (value) => UI.wholeMoney(value) }) })}
+        ${UI.card({ title: "By buyer", body: byBuyer.length ? this.table("Realised savings by buyer", buyerColumns, byBuyer)
+          : UI.recordEmpty("No data yet") })}
+        ${UI.card({ title: "AI insight", body: realised ? UI.insight({ summary: `${UI.wholeMoney(realised.value)} in realised savings recorded across ${plural(realised.lines, "price measure")}.` })
+          : UI.recordEmpty("No data yet") })}
+      </div>
       ${tiles.length ? UI.kpiRow(tiles, "Savings by comparison") : ""}
       <div${tiles.length ? ' class="suite-report-grid"' : ""}>${tiles.length ? `<div class="dash-kit">${chart}</div>` : ""}
         ${UI.card({ title: "Comparison details", body: this.table(title, columns, data.rows) })}</div></div>`;
-    this.paint(container, "savings", title, data, filters, results, refresh, [{ title, columns, rows: data.rows }]);
+    this.paint(container, "savings", title, data, filters, results, refresh,
+      [...(byBuyer.length ? [{ title: "By buyer", columns: buyerColumns, rows: byBuyer }] : []), { title, columns, rows: data.rows }]);
     const form = container.querySelector("[data-report-filters]");
     const chips = form.querySelector("[data-saving-periods]");
     const active = data.end === today && (periods.find((period) => period.key === chips.dataset.preferred && period.start === data.start)
@@ -275,7 +405,7 @@ const ReportsView = {
           footer: '<div class="suite-side-open"><button type="button" class="btn btn-sm" data-report-export><i class="ti ti-download" aria-hidden="true"></i>Export</button></div>',
         }, { opener });
         const button = preview.querySelector("[data-report-export]");
-        button.onclick = () => ExportList.download("report-" + name, button, query.toString());
+        button.onclick = () => ExportList.download("report-" + (name === "overview" ? "spend" : name), button, query.toString());
       } });
     });
     container.querySelector(".page-header").dataset.exportQuery = new URLSearchParams({
@@ -322,4 +452,12 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     },
   });
+}, { once: true });
+
+// Register the overview before the navigation is rendered. The existing report tabs retain their routes.
+Nav.menus.find((menu) => menu.key === "reports").tabs.unshift(
+  ["overview", "Reports", "reports-overview", { roles: ["plant_head", "purchase_manager", "director"], needs: "reports.view" }],
+);
+document.addEventListener("DOMContentLoaded", () => {
+  Router.register("reports-overview", ReportsView.create("overview"));
 }, { once: true });

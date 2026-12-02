@@ -1,0 +1,69 @@
+/* Full-width record content, followed by progress, activity and detail cards. */
+.record-progress-layout,
+.record-progress-cards {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.record-progress-layout > *,
+.record-progress-cards > * {
+  min-width: 0;
+}
+
+.record-progress-layout > :empty {
+  display: none;
+}
+
+.record-progress-cards {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+}
+
+.record-progress-layout .card {
+  margin-block: 0;
+}
+
+.record-progress-details > summary {
+  display: list-item;
+  list-style-position: inside;
+  cursor: pointer;
+}
+
+.record-progress-steps .stage-strip > [role="group"] {
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1);
+}
+
+.record-progress-steps .stage {
+  flex: 1 1 6.5rem;
+  min-width: 0;
+  padding-inline: var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.record-progress-steps .stage-name {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.record-progress-timeline .suite-timeline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.record-progress-timeline .suite-timeline li {
+  flex: 1 1 12rem;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: flex-start;
+  border-left: 0;
+  border-top: 1px solid var(--color-border);
+  gap: var(--space-1);
+}
+
+.record-progress-timeline .suite-timeline li::before {
+  left: var(--space-3);
+  top: -3px;
+}

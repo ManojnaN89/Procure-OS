@@ -88,9 +88,12 @@ def services_to_confirm(db: Db, ctx: Ctx) -> dict[str, Any]:
     """The services this person asked for that still wait for their confirmation, and the confirmations made lately."""
     me = org_code_of(db, ctx.user_id)
     lines = services.open_lines(db, for_person=me) if me else []
+    states = services.invoice_states(db, {r["po_no"] for r in lines})
     made = [e for e in services.entries(db, limit=200) if me and e["accepted_by"] == me]
     return {
-        "lines": [_line_json(r) for r in lines],
+        "lines": [
+            {**_line_json(r), "invoice_state": states.get((r["po_no"], r["line_no"]), "not_invoiced")} for r in lines
+        ],
         "entries": [
             {
                 "id": e["no"], "po_no": e["po_no"], "line_no": e["po_line_no"], "name": e["description"],
@@ -234,6 +237,11 @@ def _unordered_json(r: dict[str, Any], db: Session, user_id: int) -> dict[str, A
         "item": r["item_name"], "item_code": r["item_code"], "qty": format_qty(r["qty"]), "uom": r["uom"],
         "location": r["location_code"], "reason": r["reason"], "challan": r["challan"], "serials": r["serials"] or [],
         "received_on": r["received_on"].isoformat(), "received_by": r["received_by"], "proposal_id": r["proposal_id"],
+        "received_by_name": r["received_by_name"], "created_at": r["created_at"].isoformat(),
+        "decided_at": r["decided_at"].isoformat() if r["decided_at"] else None,
+        "rate": str(r["unit_price"]) if r["unit_price"] is not None else None,
+        "value": str(r["value_before_gst"]) if r["value_before_gst"] is not None else None,
+        "invoice_matched": bool(r["invoiced_in_full"]) and r["status"] == "received",
         "decision_note": r["decision_note"], "po_no": r["po_no"], "po_status": r["po_status"], "gr_no": r["gr_no"],
         "returned_on": r["returned_on"].isoformat() if r["returned_on"] else None, "return_ref": r["return_ref"],
         "can_decide": can_decide,

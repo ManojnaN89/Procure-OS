@@ -113,7 +113,8 @@ def budget_rows(profile: Any) -> list[dict[str, object]]:
     start = nxt.get("from", "9999-12")
     rise = Decimal(str(nxt.get("rise_pct", "0")))
     step = Decimal(str(nxt.get("round_to", "1")))
-    cc_location = {c[0]: profile["location"]["code"] for c in profile["cost_centres"]}
+    locations = profile.data.get("cost_centre_locations", {})
+    cc_location = {c[0]: locations.get(c[0], profile["location"]["code"]) for c in profile["cost_centres"]}
 
     def risen(amount: str) -> Decimal:
         value = Decimal(amount) * (100 + rise) / 100

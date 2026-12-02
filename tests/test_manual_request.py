@@ -253,6 +253,54 @@ def test_the_requester_can_open_and_track_a_purchase_automatically_approved_for_
     assert client.get("/api/track", params={"no": no}, headers=other).status_code == 404
 
 
+@pytest.mark.parametrize("submitter", ["production", "buyer"])
+def test_the_request_owner_or_a_role_with_the_submit_grant_can_submit_a_stock_shortfall(
+    apex: Apex, submitter: str
+) -> None:
+    today = business_today()
+    store = apex.uid("store")
+    post_count(apex.db, store, "RM-07", PLANT, D(0), "No seals on the shelf")
+    intake.create_from_form(
+        apex.db,
+        apex.uid("production"),
+        [("RM-07", D(20))],
+        today + timedelta(days=7),
+        PLANT,
+        "Seals for repairs",
+        today=today,
+    )
+    confirm_all(apex.db, user(store))
+    (bought,) = _bought(apex)
+    path = f"/api/requisitions/{bought['request_no']}"
+    apex.db.execute(text("delete from role_permission where role = 'Requester' and action = 'request.submit'"))
+    apex.db.commit()
+    try:
+        stranger = users.create_user(
+            apex.slug,
+            f"stranger-{uuid.uuid4().hex}@apexpumps.example",
+            demo.DEV_PASSWORD,
+            "Other requester",
+            "Requester",
+        )
+        other = {"Authorization": f"Bearer {create_access_token(stranger, apex.slug, 'Requester')}"}
+        refused = client.post(f"{path}/submit", headers=other)
+        assert refused.status_code == 403 and refused.json()["permission"] == "request.submit"
+
+        headers = apex.headers(submitter, "Requester" if submitter == "production" else "Buyer")
+        detail = client.get(path, headers=headers)
+        assert detail.status_code == 200 and detail.json()["approval"]["can_submit"] is True
+        submitted = client.post(f"{path}/submit", headers=headers, json={"override_reason": "Separate repair"})
+        assert submitted.status_code == 200, submitted.text
+        assert submitted.json()["status"] == "approved"
+    finally:
+        apex.db.execute(
+            text(
+                "insert into role_permission (role, action) values ('Requester', 'request.submit') on conflict do nothing"
+            )
+        )
+        apex.db.commit()
+
+
 def test_a_chosen_cost_centre_overrides_the_derived_one_and_a_wrong_one_is_refused(apex: Apex) -> None:
     with pytest.raises(intake.FormError, match="no active cost centre"):
         intake.create_from_form(

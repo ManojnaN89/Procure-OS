@@ -332,6 +332,36 @@ def test_reimport_replaces_unused_history_but_keeps_transferred_origins_and_open
     ).scalar_one() == {"rows_loaded": 1, "held_lots": 0, "batches": 1, "rejected": 0}
 
 
+def test_a_blocked_lot_in_the_stock_history_loads_as_received_with_its_stock_blocked(
+    transfer_shop: tuple[str, Session, int], tmp_path: Path
+) -> None:
+    # given a stock history whose batch failed inspection and is blocked
+    _, session, _ = transfer_shop
+    session.execute(text("update item set batch_controlled = true where code = 'A'"))
+    session.commit()
+    history = tmp_path / "history"
+    history.mkdir()
+    (history / "stock_movement.csv").write_text(
+        "id,item_code,location_code,date,type,qty,unit_cost,cost_centre_code,ref_doc\n", encoding="utf-8"
+    )
+    (history / "stock_lots.csv").write_text(
+        "id,item_code,location_code,batch_no,mfg_date,expiry_date,qty,state\n"
+        "A-BAD,A,WH,FAILED-01,2026-01-01,,4,blocked\n",
+        encoding="utf-8",
+    )
+
+    # when it is imported
+    report = stock.import_movements(session, tmp_path)
+
+    # then the lot loads (it was never released) and its stock is recorded as blocked, not usable
+    assert report.rejected == [] and report.loaded["stock_lots"] == 1
+    lot = session.execute(text("select id, status from stock_lot where batch_no = 'FAILED-01'")).one()
+    assert lot.status == "received"
+    assert session.execute(text("select quality from stock_movement where lot_id = :l"), {"l": lot.id}).scalar_one() == (
+        "blocked"
+    )
+
+
 def test_only_unreserved_usable_batches_are_transferred_in_fefo_order(store: Session, outbox: Outbox) -> None:  # noqa: F811
     logins = _logins(store)
     _add_destination(store)

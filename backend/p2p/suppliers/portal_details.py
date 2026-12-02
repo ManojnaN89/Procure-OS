@@ -14,11 +14,12 @@ from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.suppliers import LABELS
 from p2p.masters import documents_and_contracts, suppliers
 from p2p.orders.supplier_links import mask as mask_email
-from p2p.platform import audit, crypto, files, notifications, outbox, permissions, storage, tasks
+from p2p.platform import audit, crypto, files, notifications, otp, outbox, permissions, storage, tasks
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import PolicyVersion, PortalContext, PortalError, policy_for
 from p2p.suppliers import portal
 
+BANK_REVIEW_CODES = otp.OneTimeCodes("supplier_bank_verify")
 PROOFS = {
     ".pdf": b"%PDF-",
     ".png": b"\x89PNG\r\n\x1a\n",
@@ -95,13 +96,17 @@ def _projection(row: Any) -> dict[str, Any]:
 
 
 def latest_bank_change(ctx: PortalContext) -> dict[str, Any] | None:
-    row = ctx.db.execute(
-        text(
-            "select id, kind, state, revision, submitted_at from supplier_portal_submission "
-            "where supplier_code = :s and kind = 'bank' order by id desc limit 1"
-        ),
-        {"s": ctx.supplier},
-    ).mappings().first()
+    row = (
+        ctx.db.execute(
+            text(
+                "select id, kind, state, revision, submitted_at from supplier_portal_submission "
+                "where supplier_code = :s and kind = 'bank' order by id desc limit 1"
+            ),
+            {"s": ctx.supplier},
+        )
+        .mappings()
+        .first()
+    )
     return _projection(row) if row else None
 
 
@@ -445,6 +450,100 @@ def review(db: Session, user_id: int, supplier: str, kind: str, identity: int) -
     return result
 
 
+def bank_candidate_review(db: Session, user_id: int, supplier: str, candidate: int) -> dict[str, Any]:
+    need_finance(db, user_id)
+    row = _bank_candidate(db, supplier, candidate)
+    callback = (
+        db.execute(
+            text("""
+            select at, after ->> 'spoke_to' as spoke_to from audit_event
+            where entity = 'supplier_bank_candidate' and entity_id = :i and action = 'supplier.bank_callback'
+            order by id desc limit 1
+        """),
+            {"i": str(candidate)},
+        )
+        .mappings()
+        .first()
+    )
+    return {
+        "ifsc": row["ifsc"],
+        "status": row["status"],
+        "channel": row["channel"],
+        "reason": _redact(row["reason"], str(row["account_no"])),
+        "callback": dict(callback) if callback else None,
+        "can_review": row["submitted_by"] != str(user_id),
+    }
+
+
+def _bank_candidate(db: Session, supplier: str, candidate: int) -> Any:
+    row = (
+        db.execute(
+            text("""
+            select status, submitted_by, channel, ifsc, account_no, reason from supplier_bank_candidate
+            where supplier_code = :s and id = :i
+        """),
+            {"s": supplier, "i": candidate},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        raise portal.missing()
+    return row
+
+
+def _pending_candidate(db: Session, user_id: int, supplier: str, candidate: int) -> Any:
+    need_finance(db, user_id)
+    row = _bank_candidate(db, supplier, candidate)
+    if row["submitted_by"] == str(user_id):
+        raise PortalError(403, "segregation_of_duties", "The submitter cannot review this bank candidate")
+    if row["status"] != "pending":
+        raise portal.stale()
+    return row
+
+
+def issue_bank_review_code(db: Session, user_id: int, supplier: str, candidate: int, spoke_to: str) -> None:
+    portal.lock(db, f"bank-review-code:{supplier}:{candidate}:{user_id}")
+    row = _pending_candidate(db, user_id, supplier, candidate)
+    # The callback and its verification code belong to the same candidate and reviewing person.
+    who = _redact(spoke_to.strip(), str(row["account_no"]))
+    if not who:
+        raise portal.invalid("Enter the name and role of the person who confirmed the account")
+    audit.record(
+        db,
+        user(user_id),
+        "supplier.bank_callback",
+        "supplier_bank_candidate",
+        candidate,
+        after={"supplier": supplier, "spoke_to": who},
+    )
+    BANK_REVIEW_CODES.issue(db, f"{supplier}:{candidate}", user_id, subject="Verify supplier bank details")
+
+
+def verify_bank_with_code(
+    db: Session,
+    tenant: str,
+    user_id: int,
+    supplier: str,
+    candidate: int,
+    method: str,
+    code: str,
+    evidence: suppliers.Evidence | None,
+    confirmed_account_no: str,
+) -> dict[str, Any]:
+    row = _pending_candidate(db, user_id, supplier, candidate)
+    if not hmac.compare_digest(str(row["account_no"]).encode(), confirmed_account_no.strip().encode()):
+        raise portal.invalid("The account number on the proof does not match")
+    BANK_REVIEW_CODES.verify(db, f"{supplier}:{candidate}", user_id, code)
+    return suppliers.verify_candidate(db, tenant, supplier, candidate, user_id, method, evidence=evidence)
+
+
+def reject_bank_candidate(db: Session, user_id: int, supplier: str, candidate: int, reason: str) -> None:
+    row = _pending_candidate(db, user_id, supplier, candidate)
+    suppliers.reject_candidate(db, supplier, candidate, user_id, _redact(reason.strip(), str(row["account_no"])))
+    db.commit()
+
+
 def read_proof(
     db: Session, tenant: str, user_id: int, supplier: str, kind: str, identity: int
 ) -> tuple[bytes, str, str]:
@@ -597,6 +696,11 @@ def decide_document(
                 expires,
                 0,
             )
-            documents_and_contracts.set_verified(domain, supplier, doc_id, True, int(actor.id))
+            try:
+                documents_and_contracts.set_verified(domain, supplier, doc_id, True, int(actor.id))
+            except documents_and_contracts.MasterError as exc:
+                detail = str(exc)
+                status = 403 if detail.startswith("segregation") else 409
+                raise PortalError(status, "document_verification_refused", detail) from exc
         evidence["supplier_document_id"] = doc_id
     return _finish(db, actor, row, decision, reason.strip(), now=business_now(), evidence=evidence)

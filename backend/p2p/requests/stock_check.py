@@ -24,7 +24,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -36,10 +36,10 @@ from p2p.approvals.workflow import ApprovalError, org_code_of
 from p2p.formulas import material as rules
 from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.money import format_qty
-from p2p.platform import audit, notifications, settings, tasks, tenants
+from p2p.platform import audit, notifications, permissions, settings, tasks, tenants
 from p2p.platform.sod import Actor
 from p2p.receiving import batches
-from p2p.requests import drafts, material, reservation, supply_dates
+from p2p.requests import demand_changes, demand_sources, drafts, material, reservation, supply_dates
 
 ZERO = Decimal(0)
 RULE_VERSION = "stock check v2 (D-5)"
@@ -55,6 +55,10 @@ class StockCheckError(Exception):
 
 class Stale(StockCheckError):
     """The stock changed since the proposal: it is superseded and a fresh one is ready."""
+
+    def __init__(self, message: str, replacement: str | None) -> None:
+        super().__init__(message)
+        self.replacement = replacement
 
 
 @dataclass
@@ -236,10 +240,17 @@ def _unanswered_lines(
     ]
 
 
-def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trigger: str, submit: bool | None) -> str:
+def _store(
+    db: Session, actor: Actor, mr_no: str, planned: list[Planned], *, as_of: date, trigger: str, submit: bool | None
+) -> str:
     """Write one proposal for a material request, superseding the one it replaces. Returns its number."""
-    db.execute(
-        text("update stock_check set status = 'superseded' where mr_no = :m and status = 'proposed'"), {"m": mr_no}
+    replaced = (
+        db.execute(
+            text("update stock_check set status = 'superseded' where mr_no = :m and status = 'proposed' returning no"),
+            {"m": mr_no},
+        )
+        .scalars()
+        .all()
     )
     check_id = int(
         db.execute(
@@ -251,6 +262,8 @@ def _store(db: Session, mr_no: str, planned: list[Planned], *, as_of: date, trig
         ).scalar_one()
     )
     no = str(db.execute(text("select no from stock_check where id = :i"), {"i": check_id}).scalar_one())
+    for old_no in replaced:
+        audit.record(db, actor, "stock_check.supersede", "stock_check", old_no, after={"replacement": no})
     for p in planned:
         db.execute(
             text(
@@ -302,6 +315,7 @@ def propose(
     commit: bool = True,
     mr_nos: list[str] | None = None,
     skip_pending: bool = False,
+    resume_check: str | None = None,
 ) -> material.CheckResult:
     """Propose checks for open lines at the requested places or on named material requests.
 
@@ -311,6 +325,29 @@ def propose(
     as_of = today or business_today()
     db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
     rows = _open_rows(db, places=places, location=location, only_mr=only_mr, mr_nos=mr_nos, today=as_of)
+    blocked = (
+        set(
+            db.execute(
+                text("""
+                select latest.mr_no from (
+                    select distinct on (mr_no) mr_no, no, status from stock_check
+                    where mr_no = any(:mrs) order by mr_no, id desc
+                ) latest
+                where latest.status = 'confirming' or (
+                    latest.status = 'superseded' and latest.no is distinct from :resume
+                    and exists (
+                        select 1 from audit_event a where a.entity = 'stock_check' and a.entity_id = latest.no
+                        and a.action in ('stock_check.send_back', 'stock_check.reject')
+                    )
+                )
+                """),
+                {"mrs": sorted({r["mr_no"] for r in rows}), "resume": resume_check},
+            ).scalars()
+        )
+        if rows
+        else set()
+    )
+    rows = [r for r in rows if r["mr_no"] not in blocked]
     result = material.CheckResult(as_of)
     checked_before: set[str] = set()
     if skip_pending and rows:
@@ -349,7 +386,7 @@ def propose(
     for mr_no, lines in by_mr.items():
         if mr_no in checked_before and not any(p.from_stock or p.from_incoming or p.uncovered for p in lines):
             continue
-        no = _store(db, mr_no, lines, as_of=as_of, trigger=trigger, submit=submit)
+        no = _store(db, actor, mr_no, lines, as_of=as_of, trigger=trigger, submit=submit)
         checked = material.Checked(mr_no, lines[0].row["order_no"], department=lines[0].row.get("department_code"))
         for p in lines:
             checked.lines.append(
@@ -521,28 +558,6 @@ def _pegs(db: Session, actor: Actor, mr_no: str, planned: dict[int, Planned], as
     return pegged
 
 
-def _claim(db: Session, head: dict[str, Any]) -> None:
-    """Take the check out of the queue before any of the work, and publish that: a second person's click then finds it
-    `confirming`, not `proposed` (A15). The row lock alone was not enough — the reservation work commits inside it."""
-    claimed = db.execute(
-        text("update stock_check set status = 'confirming' where id = :i and status = 'proposed' returning id"),
-        {"i": head["id"]},
-    ).scalar()
-    if claimed is None:
-        db.rollback()
-        raise StockCheckError(f"{head['no']} is being confirmed by someone else")
-    db.commit()
-
-
-def _release(db: Session, check_id: int) -> None:
-    """Put a claimed check back in the queue when the confirmation could not go through."""
-    db.rollback()
-    db.execute(
-        text("update stock_check set status = 'proposed' where id = :i and status = 'confirming'"), {"i": check_id}
-    )
-    db.commit()
-
-
 def confirm(
     db: Session,
     actor: Actor,
@@ -557,10 +572,33 @@ def confirm(
     request for what is still short and tell its owner. A proposal whose figures moved is superseded and replaced; it is
     not confirmed. `automatic` marks a confirmation the autonomy gate allowed (never in Phase 1: the gate is off)."""
     as_of = today or business_today()
+    db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
     head, lines = _load(db, check_id)
     if head["status"] != "proposed":
+        if head["status"] == "superseded":
+            replacement = db.scalar(
+                text("""
+                    select after->>'replacement' from audit_event
+                    where entity = 'stock_check' and entity_id = :no and action = 'stock_check.supersede'
+                    """),
+                {"no": head["no"]},
+            )
+            if replacement:
+                raise Stale(f"{head['no']} was replaced. Review {replacement} before confirming.", str(replacement))
         raise StockCheckError(f"{head['no']} is {head['status']}, not waiting for a person")
-    on_behalf = _store_may_answer(db, actor, head, tenant, as_of)
+    on_behalf = _answer_permission(db, actor, head, tenant, as_of)
+    _refuse_stale(db, head, lines, as_of)
+    try:
+        return _confirmed(
+            db, actor, head, lines, as_of, tenant=tenant, submit=submit, automatic=automatic, on_behalf=on_behalf
+        )
+    except BaseException:
+        db.rollback()
+        raise
+
+
+def _answer_permission(db: Session, actor: Actor, head: dict[str, Any], tenant: str | None, on: date) -> str | None:
+    on_behalf = _store_may_answer(db, actor, head, tenant, on)
     mr_no = str(head["mr_no"])
     mr = (
         db.execute(
@@ -578,15 +616,236 @@ def confirm(
     )
     if mr is not None:
         _refuse_self(db, actor, mr_no, dict(mr), on_behalf)
-    _refuse_stale(db, head, lines, as_of)
-    _claim(db, head)
-    try:
-        return _confirmed(
-            db, actor, head, lines, as_of, tenant=tenant, submit=submit, automatic=automatic, on_behalf=on_behalf
+    return on_behalf
+
+
+def _planner_scope(db: Session, mr_no: str) -> dict[str, Any]:
+    return dict(
+        db.execute(
+            text(
+                "select location_code as location, department_code as department from material_request where no = :no"
+            ),
+            {"no": mr_no},
         )
-    except BaseException:
-        _release(db, check_id)
-        raise
+        .mappings()
+        .one()
+    )
+
+
+def can_plan(db: Session, user_id: int, mr_no: str) -> bool:
+    return permissions.can(db, user_id, "mrp.release", **_planner_scope(db, mr_no))
+
+
+def _planner(db: Session, mr_no: str) -> tuple[int, str] | None:
+    """Prefer the planner who ran MRP or loaded the demand, then a planner with scope for the request."""
+    planner = db.execute(
+        text("""
+            select p.user_id, p.display_name
+            from user_profile p
+            where exists (
+                select 1 from user_role ur join role_permission rp on rp.role = ur.role
+                where ur.user_id = p.user_id and rp.action = 'mrp.release'
+                and (ur.scope_location is null or ur.scope_location = :location)
+                and (ur.scope_department is null or ur.scope_department = :department)
+            )
+            order by exists (
+                select 1 from material_request_line l join material_requirement q on q.id = l.requirement_id
+                left join mrp_run r on r.id = q.mrp_run_id join demand_import i on i.id = q.import_id
+                where l.mr_no = :no and (p.user_id = r.run_by or i.imported_by = 'user:' || p.user_id::text)
+            ) desc, p.user_id
+            limit 1
+            """),
+        {"no": mr_no, **_planner_scope(db, mr_no)},
+    ).first()
+    return (int(planner.user_id), str(planner.display_name)) if planner else None
+
+
+def decide(
+    db: Session,
+    actor: Actor,
+    check_id: int,
+    action: Literal["send_back", "reject"],
+    reason: str,
+    *,
+    tenant: str,
+    today: date | None = None,
+) -> dict[str, Any]:
+    reason = reason.strip()
+    if not reason:
+        raise StockCheckError("Enter a reason.")
+    db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
+    head, _ = _load(db, check_id)
+    if head["status"] != "proposed":
+        raise StockCheckError(f"{head['no']} has already moved on.")
+    on_behalf = _answer_permission(db, actor, head, tenant, today or business_today())
+    mr_no, no = str(head["mr_no"]), str(head["no"])
+    status = "sent_back" if action == "send_back" else "rejected"
+    planner = _planner(db, mr_no)
+    if action == "send_back" and planner is None:
+        raise StockCheckError("Assign a planner for this location before sending the check back.")
+    # The snapshot is closed. Its more specific outcome and reason live in the decision's audit row.
+    db.execute(text("update stock_check set status = 'superseded' where id = :i"), {"i": check_id})
+    result = {
+        "check": no,
+        "mr_no": mr_no,
+        "status": status,
+        "reason": reason,
+        "planner": planner[1] if planner else None,
+    }
+    audit.record(
+        db,
+        actor,
+        f"stock_check.{action}",
+        "stock_check",
+        no,
+        before={"status": "proposed"},
+        after={**result, **({"on_behalf_of": on_behalf} if on_behalf else {})},
+        reason=reason,
+    )
+    if planner:
+        label = "sent back" if action == "send_back" else "rejected"
+        notifications.notify(
+            db,
+            tenant,
+            planner[0],
+            "request",
+            f"Stock check {no} {label}",
+            reason,
+            link=f"#/store-check/{no}",
+            commit=False,
+        )
+    db.commit()
+    return result
+
+
+def planner_lines(db: Session, mr_no: str) -> list[dict[str, Any]]:
+    return [
+        dict(row)
+        for row in db.execute(
+            text("""
+                select q.*, l.id as mr_line_id, i.name as item_name
+                from material_request_line l join material_requirement q on q.id = l.requirement_id
+                join material_request m on m.no = l.mr_no
+                join item i on i.code = q.item_code
+                where l.mr_no = :no and m.status = 'open' and l.status = 'open' order by l.line_no
+                """),
+            {"no": mr_no},
+        ).mappings()
+    ]
+
+
+def _correct_demand(
+    db: Session,
+    tenant: str,
+    actor: Actor,
+    mr_no: str,
+    edits: dict[int, tuple[Decimal | None, date | None]],
+) -> demand_changes.Applier | None:
+    if not edits:
+        return None
+    from p2p.requests.demand import reference_for_import  # noqa: PLC0415 - demand imports also propose stock checks
+
+    reservation.lock(db, [{**row, "id": row["mr_line_id"]} for row in planner_lines(db, mr_no)])
+    lines = {line["mr_line_id"]: line for line in planner_lines(db, mr_no)}
+    ref = reference_for_import(db)
+    changes = []
+    for line_id, (qty, need_by) in edits.items():
+        if line_id not in lines:
+            raise StockCheckError("A line was closed. Reload the stock check.")
+        old = lines[line_id]
+        new = dict(old)
+        what = []
+        if qty is not None and qty != old["qty"]:
+            item = str(old["item_code"])
+            unit = str(old["unit"])
+            problem = ref.check_material(old)
+            if problem:
+                raise StockCheckError(problem)
+            base = ref.base_qty(item, unit, qty)
+            if not 0 < base < Decimal("1e14"):
+                raise StockCheckError(f"Enter a quantity within the stock limits for {item}.")
+            new.update(qty=qty, base_qty=base)
+            what.append("qty_up" if qty > old["qty"] else "qty_down")
+        if need_by is not None and need_by != old["need_by"]:
+            new["need_by"] = need_by
+            what.append("earlier" if need_by < old["need_by"] else "later")
+        if what:
+            changes.append(
+                demand_changes.Change(
+                    kind="manual",
+                    doc_no=old["source_doc_no"],
+                    line_key=old["line_key"],
+                    item_code=old["item_code"],
+                    location_code=old["location_code"],
+                    what=what,
+                    label=mr_no,
+                    pairs=[(old, new)],
+                    before={"qty": str(old["qty"]), "need_by": old["need_by"].isoformat()},
+                    after={"qty": str(new["qty"]), "need_by": new["need_by"].isoformat()},
+                    requirement_id=old["id"],
+                )
+            )
+    if not changes:
+        return None
+    import_id = demand_sources.opening(db, actor, f"{mr_no} corrected after stock check")
+    applier = demand_changes.Applier(db, tenant, actor, import_id)
+    for change in changes:
+        applier.apply(change)
+    return applier
+
+
+def resend(
+    db: Session,
+    actor: Actor,
+    check_id: int,
+    note: str,
+    *,
+    tenant: str,
+    edits: dict[int, tuple[Decimal | None, date | None]],
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Send a fresh check from the current plan or demand after a planner reviews a return."""
+    db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
+    head, _ = _load(db, check_id)
+    mr_no, no = str(head["mr_no"]), str(head["no"])
+    permissions.need(db, int(actor.id), "mrp.release", **_planner_scope(db, mr_no))
+    available = db.scalar(
+        text("""
+            select 1 from audit_event a where a.entity = 'stock_check' and a.entity_id = :no
+            and a.action = 'stock_check.send_back'
+            and not exists (select 1 from stock_check where mr_no = :mr and id > :id)
+            """),
+        {"no": no, "id": check_id, "mr": mr_no},
+    )
+    if not available:
+        raise StockCheckError(f"{no} is no longer waiting for the planner.")
+    changes = _correct_demand(db, tenant, actor, mr_no, edits)
+    result = propose(
+        db,
+        actor,
+        only_mr=mr_no,
+        today=today,
+        trigger="change",
+        submit=head["submit_after"],
+        commit=False,
+        resume_check=no,
+    )
+    if not result.checks:
+        raise StockCheckError("This material demand has no open lines to check.")
+    replacement = str(result.checks[0]["no"])
+    audit.record(
+        db,
+        actor,
+        "stock_check.resend",
+        "stock_check",
+        no,
+        after={"replacement": replacement, "mr_no": mr_no, "lines_changed": len(changes.changes) if changes else 0},
+        reason=note.strip() or None,
+    )
+    db.commit()
+    if changes:
+        changes.finish()
+    return {"check": replacement, "mr_no": mr_no, "status": "proposed"}
 
 
 def _confirmed(
@@ -601,13 +860,14 @@ def _confirmed(
     automatic: bool,
     on_behalf: str | None,
 ) -> dict[str, Any]:
-    """The work of a confirmation, on a check already claimed out of the queue."""
+    """Confirm under the check's row lock and commit the result with its stock and buying changes."""
     check_id = int(head["id"])
     mr_no = str(head["mr_no"])
-    db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))
     rows = _open_rows(db, places=None, location=None, only_mr=mr_no, today=as_of)
     wanted_ids = {int(line["mr_line_id"]) for line in lines}
     rows = [r for r in rows if r["id"] in wanted_ids]
+    reservation.lock(db, rows)
+    rows = [r for r in _open_rows(db, places=None, location=None, only_mr=mr_no, today=as_of) if r["id"] in wanted_ids]
     planned = {p.row["id"]: p for p in _snapshot(db, actor, rows, as_of)}
     moved: list[str] = []
     caps: dict[int, Decimal] = {}
@@ -624,17 +884,33 @@ def _confirmed(
             caps[line_id] = from_stock
         else:
             from_stock, uncovered = p.from_stock, p.uncovered
-        if from_stock != Decimal(line["from_stock"]) or uncovered != Decimal(line["uncovered"]):
+        if (
+            from_stock != Decimal(line["from_stock"])
+            or uncovered != Decimal(line["uncovered"])
+            or p.row["need_qty"] != line["need_qty"]
+            or p.row["need_by"] != line["need_by"]
+        ):
             moved.append(str(line["item_code"]))
     if moved:
         db.execute(text("update stock_check set status = 'superseded' where id = :i"), {"i": check_id})
-        db.commit()
         fresh = propose(
-            db, actor, tenant=tenant, today=as_of, trigger="event", only_mr=mr_no, submit=head["submit_after"]
+            db,
+            actor,
+            tenant=tenant,
+            today=as_of,
+            trigger="event",
+            only_mr=mr_no,
+            submit=head["submit_after"],
+            commit=False,
         )
+        replacement = str(fresh.checks[0]["no"]) if fresh.checks else None
+        audit.record(db, actor, "stock_check.supersede", "stock_check", head["no"], after={"replacement": replacement})
+        db.commit()
+        changed = ", ".join(sorted(set(moved)))
         raise Stale(
-            f"the stock changed since {head['no']} was proposed ({', '.join(sorted(set(moved)))}): "
-            f"{fresh.checks[0]['no'] if fresh.checks else 'a fresh check'} is ready to look at"
+            f"Stock changed for {head['no']} ({changed}). "
+            + (f"Review {replacement} before confirming." if replacement else "The material demand is no longer open."),
+            replacement,
         )
     places = sorted({(r["item_code"], r["location_code"]) for r in rows})
     submit_setting = (
@@ -642,6 +918,7 @@ def _confirmed(
         if submit is not None
         else (bool(head["submit_after"]) if head["submit_after"] is not None else material.submit_setting(db))
     )
+    cuts: list[reservation.Cut] = []
     result = material._reserve_and_buy(  # noqa: SLF001 - the one service that sets stock aside and buys
         db,
         actor,
@@ -650,11 +927,17 @@ def _confirmed(
         submit=False,
         places=places,
         only_mr=mr_no,
+        line_ids=wanted_ids,
         caps=caps or None,
+        pending_cuts=cuts,
         # a check the system proposed does not buy again what a person rejected; a person who pressed the button may
         automatic=head["trigger"] != "manual",
     )
-    taken = {ln.item_code: ln.reserved_now for ln in (result.requests[0].lines if result.requests else [])}
+    taken: dict[str, Decimal] = {}
+    for checked in result.requests:
+        for allocated in checked.lines:
+            if allocated.reserved_now:
+                taken[allocated.item_code] = taken.get(allocated.item_code, ZERO) + allocated.reserved_now
     new_requests = {req.no for req in result.purchase_requests if req.no is not None}
     combined_requests = {no for checked in result.requests for no in checked.combined.values()}
     requests_made = sorted(new_requests | combined_requests)
@@ -702,12 +985,16 @@ def _confirmed(
             "set_aside": {k: str(v) for k, v in taken.items() if v},
             "incoming_pegged": {k: str(v) for k, v in pegged.items() if v},
             "requests": requests_made,
+            "created_requests": sorted(new_requests),
             "purchases": purchases,
             "automatic": automatic,
             **({"on_behalf_of": on_behalf} if on_behalf else {}),
         },
     )
     db.commit()
+    reservation.settle(db, tenant, cuts)
+    if tenant:
+        material._after_check(db, tenant, result, places, as_of)  # noqa: SLF001 - confirmed stock changes supply cover
     submission_errors: dict[str, str] = {}
     submitted_requests: dict[str, str] = {}
     if tenant and submit_setting:
@@ -740,8 +1027,10 @@ def _confirmed(
                     )
     return {
         "check": head["no"],
+        "mr_no": mr_no,
         "status": status,
         "requests": requests_made,
+        "created_requests": sorted(new_requests),
         "purchases": purchases,
         "submitted_requests": submitted_requests,
         "submission_errors": submission_errors,
@@ -993,14 +1282,54 @@ def confirm_without_person(db: Session, check_id: int, *, today: date | None = N
 
 def pending(db: Session, *, mr_no: str | None = None, mine: str | None = None) -> list[dict[str, Any]]:
     """The proposals waiting for a storekeeper, with every figure the screen shows."""
+    return _shown_checks(db, mr_no=mr_no)
+
+
+def detail(db: Session, no: str) -> dict[str, Any] | None:
+    checks = _shown_checks(db, no=no)
+    if not checks:
+        return None
+    check = checks[0]
+    if check["status"] in ("confirmed", "corrected"):
+        stored = db.scalar(
+            text("""
+                select after from audit_event
+                where entity = 'material_request' and entity_id = :mr_no
+                and action = 'stock_check.confirm' and after->>'check' = :no
+                order by id desc limit 1
+                """),
+            {"mr_no": check["mr_no"], "no": no},
+        )
+        if stored is not None:
+            check["result"] = {**stored, "status": check["status"], "mr_no": check["mr_no"]}
+    return check
+
+
+def _shown_checks(
+    db: Session,
+    *,
+    mr_no: str | None = None,
+    no: str | None = None,
+) -> list[dict[str, Any]]:
     head_sql = (
         "select c.no, c.mr_no, c.as_of, c.trigger, c.created_at, c.rule_version, m.order_no, m.source_kind, "
-        "d.name as department, loc.name as location_name "
+        "d.name as department, loc.name as location_name, i.name as product_name, i.base_uom as product_uom, "
+        "p.qty::text as product_qty, coalesce(dec.after->>'status', c.status) as status, "
+        "dec.reason, dec.at as decided_at, dec.after->>'planner' as planner, sent.after->>'replacement' as replacement "
         "from stock_check c join material_request m on m.no = c.mr_no "
         "left join department d on d.code = m.department_code left join location loc on loc.code = m.location_code "
-        "where c.status = 'proposed'"
+        "left join item i on i.code = m.product_code left join production_order p on p.id = m.production_order_id "
+        "left join audit_event dec on c.status = 'superseded' and dec.entity = 'stock_check' "
+        "and dec.entity_id = c.no and dec.action in ('stock_check.send_back', 'stock_check.reject') "
+        "left join audit_event sent on c.status = 'superseded' and sent.entity = 'stock_check' "
+        "and sent.entity_id = c.no and sent.action in ('stock_check.resend', 'stock_check.supersede') "
     )
     params: dict[str, Any] = {}
+    if no is None:
+        head_sql += " where c.status = 'proposed'"
+    else:
+        head_sql += " where c.no = :no"
+        params["no"] = no
     if mr_no:
         head_sql += " and c.mr_no = :m"
         params["m"] = mr_no

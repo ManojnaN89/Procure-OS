@@ -1,3 +1,95 @@
+const UploadColumns = {
+  escape(value) {
+    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  },
+
+  result(matching, dryRun) {
+    if (!matching) return "";
+    const automatic = matching.status === "automatic";
+    if (!dryRun && !automatic) return "";
+    const entries = matching.columns.filter((c) => c.header && (dryRun || c.name !== c.header));
+    const list = entries.map((c) => `<li>${this.escape(c.label)} &larr; ${this.escape(c.header)}</li>`).join("");
+    return list ? `<details${automatic ? " open" : ""}>
+      <summary>${automatic ? "Columns matched automatically" : "Column matching"}</summary>
+      <ul class="u-list">${list}</ul>
+    </details>` : "";
+  },
+
+  confirmation(matching) {
+    const rows = matching.columns.map((c) => `<tr>
+      <th scope="row">${this.escape(c.label)}${c.required ? " (required)" : ""}</th>
+      <td><select aria-label="${this.escape(c.label)}" data-column-match="${this.escape(c.name)}"
+        ${c.required ? "required" : ""}>
+        <option value="">${c.required ? "Choose a column" : "Not in this file"}</option>
+        ${matching.headers.map((h) => `<option value="${this.escape(h)}"${h === c.header ? " selected" : ""}>${this.escape(h)}</option>`).join("")}
+      </select></td>
+      <td data-match-confidence>${this.escape(c.confidence)}</td>
+      <td data-match-sample>${this.escape(Object.hasOwn(matching.samples, c.header) ? matching.samples[c.header] : "")}</td>
+    </tr>`).join("");
+    return `<section data-upload-columns>
+      <p>${this.escape(matching.reason)}</p>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>Our column</th><th>File column</th><th>Confidence</th><th>Sample value</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>
+      ${UI.formActions({
+        primary: '<button type="button" class="btn btn-primary" data-confirm-columns>Confirm and load</button>',
+        secondary: '<button type="button" class="btn" data-cancel-columns>Cancel</button>',
+      })}
+      <div class="field-error" data-column-error role="alert"></div>
+    </section>`;
+  },
+
+  wire(root, matching, confirm, cancel) {
+    const section = root?.querySelector("[data-upload-columns]");
+    if (!section || !matching) return;
+    const selects = [...section.querySelectorAll("[data-column-match]")];
+    for (const select of selects) {
+      select.addEventListener("change", () => {
+        const row = select.closest("tr");
+        const proposal = matching.columns.find((c) => c.name === select.dataset.columnMatch);
+        row.querySelector("[data-match-confidence]").textContent = !select.value ? "Missing"
+          : select.value === proposal.header ? proposal.confidence : "Check";
+        row.querySelector("[data-match-sample]").textContent =
+          Object.hasOwn(matching.samples, select.value) ? matching.samples[select.value] : "";
+      });
+    }
+    section.querySelector("[data-confirm-columns]").addEventListener("click", () => {
+      const error = section.querySelector("[data-column-error]");
+      error.textContent = "";
+      const missing = selects.find((s) => s.required && !s.value);
+      const chosen = selects.filter((s) => s.value);
+      const duplicate = chosen.find((s, i) => chosen.slice(0, i).some((other) => other.value === s.value));
+      if (missing || duplicate) {
+        error.textContent = missing ? "Choose a file column for each required column." : "Use each file column only once.";
+        (missing || duplicate).focus();
+        return;
+      }
+      confirm(Object.fromEntries(chosen.map((s) => [s.dataset.columnMatch, s.value])), error);
+    });
+    section.querySelector("[data-cancel-columns]").addEventListener("click", cancel);
+  },
+
+  async send(path, file, { columns, inputs, buttons }) {
+    const form = new FormData();
+    form.append("file", file);
+    if (columns) form.append("columns", JSON.stringify(columns));
+    const done = UI.uploadProgress([file], { inputs, buttons });
+    try {
+      return await API.postForm(path, form);
+    } catch {
+      return { ok: false, data: { detail: "Could not reach the server. Try again." } };
+    } finally {
+      done();
+    }
+  },
+
+  error(data) {
+    const detail = data?.detail;
+    return (typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg) || data?.rejected?.[0]?.reason;
+  },
+};
+
 /**
  * Demand from ERP: the ERP runs its own planning and sends what to buy as files. This screen reads one
  * file at a time (CSV or Excel), checks it before anything is written, shows every row it refused with the reason, and
@@ -46,7 +138,7 @@ const DemandView = {
   tab: null, // the tab the person came for, kept through a redraw (chosen on the first load)
 
   esc(value) {
-    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    return UploadColumns.escape(value);
   },
 
   mayImport() {
@@ -76,7 +168,8 @@ const DemandView = {
     container.innerHTML = `
       ${this.importId || this.caseId || this.needId || this.changeId ? "" : `<div class="page-header page-header-row">
         <h1>Demand imports</h1>
-        ${this.mayImport() ? UI.pageActions('<button type="button" class="btn btn-primary" data-load-erp>Load from the ERP</button>') : ""}
+        ${this.mayImport() ? UI.pageActions('<button type="button" class="btn btn-primary" data-load-erp>Load from the ERP</button>',
+          '<button type="button" class="btn" data-demand-templates>Download templates</button>') : ""}
       </div>`}
       <div id="dmStatus" class="cell-muted u-mb-3" role="status"></div>
       <div id="dmResult" class="u-mb-3"></div>
@@ -87,6 +180,12 @@ const DemandView = {
         UI.showTab("dmTabs", "load");
       }
       else window.location.hash = "#/demand?tab=load";
+    });
+    container.querySelector("[data-demand-templates]")?.addEventListener("click", () => {
+      if (!this.kind) return;
+      this.tab = "load";
+      UI.showTab("dmTabs", "load");
+      void this.downloadTemplate();
     });
     try {
       await this.loadAll();
@@ -124,7 +223,8 @@ const DemandView = {
         });
       return;
     }
-    this.kinds = !this.kindsFailed && Array.isArray(kinds.value) ? kinds.value : [];
+    this.kinds = !this.kindsFailed && Array.isArray(kinds.value)
+      ? kinds.value.filter((kind) => kind.kind !== "goods_receipt" || Auth.can("grn.create")) : [];
     const chosen = this.kind ? this.kinds.find((k) => k.kind === this.kind.kind) : null;
     this.kind = chosen || this.kinds[0] || null;
     this.importsFailed = imports.status === "rejected" ? imports.reason || true : false;
@@ -331,13 +431,14 @@ const DemandView = {
     const steps = [
       ["kind", "Choose kind"],
       ["check", "Upload and check"],
+      ...(this.step === "match" ? [["match", "Confirm column matching"]] : []),
       ["load", "Load"],
     ];
     const current = steps.findIndex(([key]) => key === this.step);
     const earlier = this.imports.slice(0, 4);
     const history = this.importsFailed ? UI.recordEmpty("Earlier imports could not load.") : earlier.length ?
-      `<ul class="u-list">${earlier.map((entry) => `<li><a href="#/demand?tab=loaded&import=${encodeURIComponent(entry.id)}">${this.esc(this.importSource(entry))}</a>
-        <div class="cell-muted">${UI.dateTime(entry.imported_at)} · ${plural(entry.loaded ?? 0, "row")} loaded</div></li>`).join("")}</ul>` :
+      `<ul class="u-list">${earlier.map((entry) => `<li><a href="#/demand?tab=loaded&import=${encodeURIComponent(entry.id)}">${this.esc(Object.keys(entry.files || {}).map((kind) => this.kindTitle(kind)).join(" · ") || this.importSource(entry))} · ${plural(entry.loaded ?? 0, "row")} loaded</a>
+        <div class="cell-muted">${this.esc(this.importSource(entry))} · ${UI.dateTime(entry.imported_at)}</div></li>`).join("")}</ul>` :
       UI.recordEmpty("No earlier imports.");
     return `<div class="doc-layout"><div class="doc-main u-stack">
       ${UI.stageStrip({ label: "Import steps", stages: steps.map(([key, name], index) => ({
@@ -382,13 +483,25 @@ const DemandView = {
   },
 
   importCard() {
+    if (this.step === "match") return UI.formSection(
+      "Confirm column matching",
+      `<p>${this.esc(this.pendingFile?.name)}<input type="hidden" id="dmUploadStatusAnchor"></p>`
+        + UploadColumns.confirmation(this.result.column_matching),
+    );
     if (this.step === "done") return UI.formActions({
       primary: '<button type="button" class="btn btn-primary" id="dmStartOver">Import another file</button>',
     });
     const back = '<button type="button" class="btn" id="dmBack">Back</button>';
-    const field = this.step === "kind" ? UI.filterSelect({
-      label: "File kind", name: "kind", value: this.kind.kind, options: this.kinds.map((kind) => [kind.kind, kind.title]),
-    }) : this.step === "check"
+    const kinds = { production_order: "Production orders", production_order_line: "Component lines",
+      mrp_result: "MRP results", erp_pr: "ERP requisitions", sales_order: "Sales orders",
+      demand_plan: "Demand plan", joiner_plan: "Joiner plan", goods_receipt: "Goods receipts" };
+    const field = this.step === "kind" ? '<div><div data-demand-kind-chips>' +
+      UI.filterChips({ label: "Demand file types", items: this.kinds.filter((kind) => kinds[kind.kind])
+        .map((kind) => ({ key: kind.kind, label: kinds[kind.kind], active: this.kind.kind === kind.kind })) }) +
+      '</div>' + UI.filterSelect({
+        label: "File kind", name: "kind", value: this.kind.kind,
+        options: this.kinds.map((kind) => [kind.kind, kind.title]),
+      }) + '</div>' : this.step === "check"
       ? '<label class="field c3-upload-drop" data-demand-drop><i class="ti ti-upload" aria-hidden="true"></i><strong>Drop a CSV or Excel file, or choose one</strong><input type="file" id="dmFile" accept=".csv,.xlsx"></label>'
       : UI.facts([["File kind", this.esc(this.kind.title)],
         ["File", this.esc(this.pendingFile?.name) + '<input type="hidden" id="dmUploadStatusAnchor">']]);
@@ -413,7 +526,7 @@ const DemandView = {
     const theirs = k.mapping || {};
     const version = k.mapping_version
       ? `Mapping version ${this.esc(k.mapping_version)}, saved for this company.`
-      : "No mapping is saved, so the file must use our column names.";
+      : "No mapping is saved. Column matching runs when you check a file.";
     const kindOptions = this.kinds
       .map((item) => `<option value="${this.esc(item.kind)}"${item.kind === k.kind ? " selected" : ""}>${this.esc(item.title)}</option>`)
       .join("");
@@ -471,15 +584,17 @@ const DemandView = {
 
   resultCard(r = this.result) {
     if (!r) return "";
+    if (r.column_matching?.status === "confirmation_required") return "";
     if (r.error) return UI.card({ title: "Upload failed · " + this.esc(r.file_name),
       actions: '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
       body: `<p role="alert">${this.esc(r.error)}</p>` });
     const refused = Array.isArray(r.rejected) ? r.rejected : [];
     const warnings = Array.isArray(r.warnings) ? r.warnings : [];
     const changes = Array.isArray(r.changes) ? r.changes : [];
-    const stats = UI.statStrip([
-      { label: "Loaded", value: r.loaded }, { label: "Already loaded", value: r.already_loaded },
-      { label: "Changed", value: r.changed }, { label: "Left out", value: refused.length },
+    const stats = UI.kpiRow([
+      { label: "Loaded", value: r.loaded, tone: "teal" }, { label: "Already loaded", value: r.already_loaded },
+      { label: "Changed", value: r.changed, tone: "amber" }, { label: "Left out", value: refused.length, tone: "rose" },
+      ...(r.reversed ? [{ label: "Reversed", value: r.reversed }] : []),
     ], "Import results");
     const warningList = warnings.length
       ? `<div class="u-mt-3">${UI.callout("info", "Warnings", `<ul class="u-list">${warnings.map((w) => `<li>${UI.documentText(w)}</li>`).join("")}</ul>`)}</div>`
@@ -494,15 +609,22 @@ const DemandView = {
       title: `${r.dry_run ? "File checked" : this.loadOutcome(r)} · ${this.esc(r.file_name || "ERP file")}`,
       actions: r.dry_run ? "" : '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
       sub: this.esc(r.mapping_version ? `Column mapping version ${r.mapping_version}` : "Default column mapping"),
-      body: stats + this.rowReasons("Refused rows", refused) +
+      body: UploadColumns.result(r.column_matching, r.dry_run) + stats + this.rowReasons("Refused rows", refused) +
         this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + changeList +
-        (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })),
+        (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })) +
+        UI.pageActions(!r.dry_run && r.documents?.materials?.some((row) => row.stock_check) && Auth.can("material.manage")
+          ? '<a class="btn btn-primary" href="#/store-check">Open stock checks</a>' : "",
+          refused.length ? '<button type="button" class="btn" data-download-refused>Download left-out rows</button>' : ""),
     });
   },
 
   loadOutcome(r) {
-    if (r.loaded || r.changed) return "File processed";
+    if (r.loaded || r.changed || r.reversed) return "File processed";
     return r.rejected?.length ? "Rows refused" : "No new rows";
+  },
+
+  downloadRefused(result) {
+    UI.downloadRows("left-out-rows.csv", ["Row", "Reason"], (result?.rejected || []).map((row) => [row.line, row.reason]));
   },
 
   rowReasons(title, rows) {
@@ -869,9 +991,9 @@ const DemandView = {
 
   // ---------- actions ----------
 
-  async upload(dryRun) {
+  async upload(dryRun, columns = null, columnError = null) {
     if (this.busy) return;
-    const err = document.getElementById("dmErr");
+    const err = columnError || document.getElementById("dmErr");
     const input = document.getElementById("dmFile");
     const file = dryRun ? input?.files?.[0] : this.pendingFile;
     const kind = this.kind?.kind;
@@ -883,32 +1005,31 @@ const DemandView = {
     if (!kind) return;
     const host = document.getElementById("dmBody");
     this.busy = true;
-    const buttons = ["dmCheck", "dmLoad"].map((id) => document.getElementById(id)).filter(Boolean);
+    const buttons = [...host.querySelectorAll("#dmCheck, #dmLoad, [data-confirm-columns], [data-cancel-columns]")];
     // The load step has a file summary in place of the picker. Anchor progress beside its filename.
     const inputs = [input || document.getElementById("dmUploadStatusAnchor")];
-    const form = new FormData();
-    form.append("file", file);
+    const endpoint = kind === "goods_receipt" ? "/api/demand/receipts" : `/api/demand/import/${encodeURIComponent(kind)}`;
     let result;
-    const done = dryRun ? null : UI.uploadProgress([file], { inputs, buttons });
     try {
-      result = dryRun ? await API.demandUpload(kind, form, { inputs, buttons }, true) :
-        await API.postForm(`/api/demand/import/${encodeURIComponent(kind)}`, form);
-    } catch {
-      const detail = "The upload could not start. Try again.";
-      if (dryRun) UI.toast(file.name + ": " + detail, "error");
-      result = { ok: false, data: { detail } };
+      result = await UploadColumns.send(dryRun ? `${endpoint}?dry_run=true` : endpoint, file, { columns, inputs, buttons });
     } finally {
-      done?.();
       if (host?.isConnected) this.busy = false;
     }
     if (!host?.isConnected || this.kind?.kind !== kind) return;
     const { ok, data: body } = result;
-    const allRefused = body?.rejected?.length && !(body.loaded || body.changed || body.already_loaded);
+    if (ok && body.column_matching?.status === "confirmation_required") {
+      this.result = body;
+      this.pendingFile = file;
+      this.step = "match";
+      this.draw();
+      document.querySelector("#dmBody [data-column-match]")?.focus();
+      return;
+    }
+    const allRefused = body?.rejected?.length && !(body.loaded || body.changed || body.already_loaded || body.reversed);
     if (!ok || (dryRun && allRefused)) {
-      const detail = body?.detail;
-      const reason = (typeof detail === "string" ? detail : detail?.message || detail?.[0]?.msg) || body?.rejected?.[0]?.reason;
-      const message = reason || "The file could not be uploaded. Check the file kind and try again.";
+      const message = UploadColumns.error(body) || "The file could not be uploaded. Check the file kind and try again.";
       if (err) err.textContent = message;
+      if (columnError) return;
       if (!dryRun) UI.toast(`${file.name} · ${message}`, "error");
       if (!ok) {
         this.loadedResult = { error: message, file_name: file.name };
@@ -929,6 +1050,7 @@ const DemandView = {
       const refused = body.rejected?.length || 0;
       const figures = [`${body.loaded || 0} loaded`, `${body.already_loaded || 0} skipped`, `${refused} refused`];
       if (body.changed) figures.splice(1, 0, `${body.changed} updated`);
+      if (body.reversed) figures.splice(1, 0, `${body.reversed} reversed`);
       const documents = body.documents || {};
       const held = documents.autopilot?.find((row) => row.status === "held");
       const request = documents.requests?.find((row) => row.status === "submitted") || documents.requests?.[0];
@@ -939,7 +1061,7 @@ const DemandView = {
         : documents.production_orders?.length ? "Production orders ready for Planning" : "";
       const href = body.import_id ? `#/demand?tab=loaded&import=${encodeURIComponent(body.import_id)}` : "";
       UI.toast([this.loadOutcome(body), file.name, figures.join(", "), outcome].filter(Boolean).join(" · "),
-        refused && !(body.loaded || body.changed) ? "error" : "success", href || undefined);
+        refused && !(body.loaded || body.changed || body.reversed) ? "error" : "success", href || undefined);
     }
     this.step = dryRun ? "load" : "done";
     this.pendingFile = dryRun ? file : null; // a checked file can be loaded without choosing it again
@@ -1049,6 +1171,8 @@ const DemandView = {
   // ---------- wiring ----------
 
   wire() {
+    document.getElementById("dmBody")?.querySelector("[data-download-refused]")?.addEventListener("click", () => this.downloadRefused(this.result));
+    document.getElementById("dmResult")?.querySelector("[data-download-refused]")?.addEventListener("click", () => this.downloadRefused(this.loadedResult));
     const result = document.querySelector("#dmBody [data-import-result]");
     if (result) {
       const entry = this.imports.find((row) => String(row.id) === result.dataset.importResult);
@@ -1076,6 +1200,16 @@ const DemandView = {
       this.pendingFile = null;
       this.result = null;
       this.mappingEdit = false;
+      document.querySelectorAll("[data-demand-kind-chips] [data-filter-key]").forEach((chip) => {
+        const active = chip.dataset.filterKey === select.value;
+        chip.setAttribute("aria-pressed", String(active));
+        chip.classList.toggle("active", active);
+      });
+    });
+    const chips = document.querySelector("[data-demand-kind-chips]");
+    if (chips && select) UI.bindFilterChips(chips, (key) => {
+      select.value = key;
+      select.dispatchEvent(new Event("change"));
     });
     const go = (step) => { this.step = step; this.draw(); };
     document.getElementById("dmContinue")?.addEventListener("click", () => go("check"));
@@ -1125,6 +1259,14 @@ const DemandView = {
     if (check) check.addEventListener("click", () => this.upload(true));
     const load = document.getElementById("dmLoad");
     if (load) load.addEventListener("click", () => this.upload(false));
+    UploadColumns.wire(document.getElementById("dmBody"), this.result?.column_matching,
+      (columns, error) => this.upload(false, columns, error), () => {
+        if (this.busy) return;
+        this.result = null;
+        this.pendingFile = null;
+        go("check");
+        document.getElementById("dmFile")?.focus();
+      });
     const edit = document.getElementById("dmMapEdit");
     if (edit) edit.addEventListener("click", () => {
       this.mappingEdit = true;

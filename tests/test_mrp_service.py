@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.agents import autopilot
 from p2p.formulas import mrp
 from p2p.formulas.calendar import business_today
 from p2p.main import app
@@ -410,6 +411,8 @@ def test_release_says_so_when_nothing_is_short(world: World) -> None:
 
 
 def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: World) -> None:
+    world.db.execute(text("update autonomy_setting set level = 'off' where decision_type = 'planning.trigger'"))
+    world.db.commit()
     client = TestClient(app)
     planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
     admin = {"Authorization": f"Bearer {create_access_token(world.uid('admin'), world.slug, 'Admin')}"}
@@ -438,18 +441,33 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
     # before the release the detail says nothing was made, and the run before it is superseded
     before = client.get(f"/api/mrp/runs/{no}", headers=planner).json()
     assert before["material_requests"] == [] and before["checks"] == [] and before["released_at"] is None
+    assert before["trigger_mode"] == "manual" and before["released_by"] is None and before["store_checks"] == []
     assert {ln["request_no"] for ln in before["lines"]} == {None}
     assert client.get("/api/mrp/runs/MRP-2627-0002", headers=planner).json()["status"] == "superseded"
 
     assert client.post("/api/mrp/run", headers=admin).status_code == 403
     assert client.post(f"/api/mrp/runs/{no}/release", headers=admin).status_code == 403
     released = client.post(f"/api/mrp/runs/{no}/release", headers=planner).json()
-    assert set(released) == {"material_requests", "checks", "make", "carried", "released", "held"}
+    assert set(released) == {
+        "material_requests",
+        "checks",
+        "store_checks",
+        "trigger_mode",
+        "make",
+        "carried",
+        "released",
+        "held",
+    }
     assert released["carried"] == {}  # nothing was released before this run
+    assert released["trigger_mode"] == "manual"
+    (check_no,) = released["checks"]
+    assert released["store_checks"] == [{"no": check_no, "status": "proposed", "owner": "Sunil Pawar"}]
 
     # and after it the panel survives a reload
     after = client.get(f"/api/mrp/runs/{no}", headers=planner).json()
     assert after["by"] and after["released_at"]
+    assert after["released_by"] == {"kind": "user", "name": "Prasad Kale"}
+    assert after["trigger_mode"] == "manual" and after["store_checks"] == released["store_checks"]
     assert after["material_requests"] == released["material_requests"]
     assert after["checks"] == released["checks"]
     bought = [ln for ln in after["lines"] if ln["make_or_buy"] == "buy"]
@@ -463,6 +481,32 @@ def test_the_api_takes_an_empty_body_and_shows_what_the_release_made(world: Worl
     assert {b["parent_item_code"] for b in client.get("/api/mrp/boms", headers=planner).json()} == {PUMP, SUBS}
     assert client.get("/api/mrp/runs/NOPE", headers=planner).status_code == 404
     assert client.get("/api/mrp/items/NOPE", headers=planner).status_code == 404
+
+
+def test_run_detail_recovers_a_historical_autopilot_release(world: World) -> None:
+    # Given an automatic release whose original result predates the new metadata.
+    world.db.execute(text("update autonomy_setting set level = 'auto' where decision_type = 'planning.trigger'"))
+    world.db.commit()
+    no = str(_run(world)["no"])
+    released = service.release(world.db, no, autopilot.ACTOR)
+    world.db.execute(
+        text("update mrp_run set release_result = release_result - 'trigger_mode' - 'store_checks' where no = :no"),
+        {"no": no},
+    )
+    world.db.execute(text("update autonomy_setting set level = 'off' where decision_type = 'planning.trigger'"))
+    world.db.commit()
+
+    # When the planner opens the historical run after the setting changes.
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    response = TestClient(app).get(f"/api/mrp/runs/{no}", headers=planner)
+
+    # Then release attribution comes from the audit event, and the check still has its owner.
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    assert detail["by"] == "Prasad Kale"
+    assert detail["released_by"] == {"kind": "autopilot", "name": "Autopilot"}
+    assert detail["trigger_mode"] == "automatic" and detail["released_at"]
+    assert detail["store_checks"] == released["store_checks"]
 
 
 @pytest.mark.parametrize("mode", ["erp", "off"])

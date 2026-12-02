@@ -614,6 +614,7 @@ class ErpGoodsReceipts(DemandFile):
         ("reverses", "text"),
     )
     required = ("erp_receipt_no", "erp_line")
+    receipt_columns: ClassVar[tuple[str, ...]] = (*required, "po_no", "po_line_no", "received_on", "qty_received")
     key = ("external_ref", "external_line")
     compared = ("qty_received", "qty_rejected")
     example = ("ERP-GR-7001", "1", "PO-CKN-2627-00001", "1", "2026-12-07", "60", "", "", "DC/7001", "erp.user", "", "")

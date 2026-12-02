@@ -114,12 +114,21 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
 .cx-table th:first-child, .cx-table td:first-child { padding-left: var(--space-4); }
 .cx-table th:last-child, .cx-table td:last-child { padding-right: var(--space-4); }
 .cx-table td { padding: 10px var(--space-2); border-bottom: 1px solid var(--color-border); vertical-align: middle; color: var(--color-text); }
+@media (width > 900px) {
+  .cx-table { font-size: 13px; }
+  .cx-table :is(th, td) { height: var(--row-h); padding-block: 2px; }
+  .page td a:not(.btn), .cx-table a:not(.btn) { display: inline-flex; align-items: center; min-height: 32px; padding: 0; margin: 0; }
+}
 .cx-table tr:last-child td { border-bottom: 0; }
 .cx-table tbody tr:hover td { background: var(--color-hover); }
 .cx-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cx-table .cx-type { font-size: var(--text-sm); color: var(--color-text-secondary); white-space: nowrap; }
 .cx-table .cx-item-sub { display: block; margin-top: 1px; font-size: var(--text-sm); color: var(--color-text-secondary); font-weight: 400; }
 .cx-table .cx-act { text-align: right; white-space: nowrap; width: 1%; }
+[data-workspace-tasks] .cx-type { width: 9rem; min-width: 9rem; }
+[data-workspace-tasks] .cx-task-title { max-width: 0; }
+[data-workspace-tasks] .cx-task-title a { display: block; width: 100%; }
+[data-workspace-tasks] .cx-task-value { width: 8rem; min-width: 8rem; }
 
 /* ---------- Decision queue: list on the left, the chosen item's detail on the right ---------- */
 .cx-queue { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr); gap: var(--space-4); align-items: start; }

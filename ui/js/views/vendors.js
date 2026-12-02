@@ -54,12 +54,15 @@ const VendorsView = {
     const canOnboard = this.may("supplier.propose");
     const statuses = onboarding
       ? [["", "In progress"], ["draft", "Under review"], ["prospect", "Prospects"]]
-      : [["", "All"], ["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"], ["blocked", "Blocked"]];
+      : [["", "All"], ["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"],
+        ["blocked", "Blocked"], ["msme", "MSME"], ["documents", "Documents expiring"]];
     const initial = onboarding ? "" : this.status;
     container.innerHTML = `
       <div class="page-header page-header-row">
         <h1>${onboarding ? "Onboarding" : this.esc(Labels.term("supplier", 2))}</h1>
-        ${canOnboard ? '<div class="page-actions"><button type="button" class="btn btn-primary" id="newSupplierBtn">Add supplier</button></div>' : ""}
+        ${canOnboard || this.may("supplier.verify_docs") ? `<div class="page-actions">${this.may("supplier.verify_docs")
+          ? '<a class="btn" href="#/supplier-checks">Verify supplier documents</a>' : ""}${canOnboard
+          ? '<button type="button" class="btn btn-primary" id="newSupplierBtn">Add supplier</button>' : ""}</div>` : ""}
       </div>
       <div id="supplierFigures" class="u-mb-3"></div>
       <div class="buying-list-tools">
@@ -72,6 +75,7 @@ const VendorsView = {
       <div class="cell-muted u-mb-3" id="supplierSummary" role="status"></div>
       <div id="tableWrap">${UI.skeletonRows(5, "Loading suppliers")}</div>
       <div id="supplierPreview"></div>
+      <div id="supplierBatch"></div>
       <div id="supplierOnboarding"></div>`;
     const wrap = container.querySelector("#tableWrap");
     const searchInput = container.querySelector("#listSearch");
@@ -93,48 +97,75 @@ const VendorsView = {
     wrap.setAttribute("aria-busy", "true");
     wrap.setAttribute("data-filter-refresh", "");
     try {
-      const [suppliers, directory] = await Promise.all([
-        API.getJSON(`/api/vendors${status ? `?status=${encodeURIComponent(status)}` : ""}`),
-        !onboarding && status ? API.getJSON("/api/vendors").catch(() => null) : null,
+      const special = ["msme", "documents"].includes(status);
+      const canVerify = this.may("supplier.verify_docs");
+      const [suppliers, directory, health, access] = await Promise.all([
+        API.getJSON(`/api/vendors${status && !special ? `?status=${encodeURIComponent(status)}` : ""}`),
+        !onboarding && status && !special ? API.getJSON("/api/vendors").catch(() => null) : null,
+        !onboarding ? API.getJSON("/api/workspace/supplier-figures").catch(() => null) : null,
+        this.may("supplier.activate") ? API.getJSON("/api/supplier-onboarding/queue?include_suppliers=false").catch(() => null) : null,
       ]);
       if (!wrap.isConnected || request !== this.listRequest) return;
-      const rows = onboarding ? suppliers.filter((row) => ["draft", "prospect"].includes(row.status)) : suppliers;
-      const all = status ? directory : suppliers;
+      const facts = new Map((health?.suppliers || []).map((row) => [row.id, row]));
+      const rows = suppliers.filter((row) => onboarding ? ["draft", "prospect"].includes(row.status) :
+        status === "msme" ? Boolean(this.msmeBadge(facts.get(row.id)?.msme)) :
+        status === "documents" ? facts.get(row.id)?.documents === "expiring" : true);
+      const all = status && !special ? directory : suppliers;
       const figures = document.getElementById("supplierFigures");
       if (figures && !onboarding && all) {
         figures.innerHTML = UI.kpiRow([
-          { label: "Active", value: all.filter((row) => row.status === "active").length },
-          { label: "Onboarding", value: all.filter((row) => ["draft", "prospect"].includes(row.status)).length },
-          { label: "Blocked", value: all.filter((row) => row.status === "blocked").length },
-          ...(all.some((row) => row.open_flags != null) ? [{ label: "With open flags", value: all.filter((row) => row.open_flags > 0).length }] : []),
+          { label: "Active", value: all.filter((row) => row.status === "active").length, tone: "teal" },
+          { label: "Documents expiring", value: health ? health.suppliers.filter((row) => row.documents === "expiring").length : "No data yet",
+            sub: "Within 30 days", tone: "amber" },
+          { label: "Onboarding", value: all.filter((row) => ["draft", "prospect"].includes(row.status)).length, tone: "blue" },
+          { label: "Blocked", value: all.filter((row) => row.status === "blocked").length, tone: "red" },
+          ...(all.some((row) => row.open_flags != null) ? [{ label: "With open flags", value: all.filter((row) => row.open_flags > 0).length, tone: "red" }] : []),
         ], "Supplier directory");
       }
       document.getElementById("supplierSummary").textContent = plural(rows.length, "supplier");
+      const canActivate = access?.can_activate;
+      const selectable = (row) => this.isNew(row) && (canActivate || canVerify && !row.identity_checked);
+      const canSelect = rows.some(selectable);
       const table = UI.dataTable({
-        label: onboarding ? "Onboarding in progress" : "Suppliers", open: true,
+        label: onboarding ? "Onboarding in progress" : "Suppliers", open: true, select: canSelect,
         columns: [
           { key: "supplier", label: "Supplier" },
           { key: "status", label: "Status", width: 132 },
           { key: "contact", label: "Contact", width: 212 },
           { key: "spend", label: "Ordered to date", numeric: true, width: 138 }, { key: "review", label: "Review", width: 170 },
+          ...(!onboarding ? [{ key: "score", label: "Score", numeric: true }, { key: "on_time", label: "On time · 12 months", numeric: true, width: 145 },
+            { key: "documents", label: "Documents", width: 135 }] : []),
         ],
-        rows: rows.map((row) => ({
-          key: row.id, values: { spend: row.total_spend },
+        rows: rows.map((row) => {
+          const evidence = facts.get(row.id);
+          return {
+          key: row.id, selectable: Boolean(selectable(row)), values: { spend: row.total_spend, score: evidence?.score, on_time: evidence?.on_time_pct,
+            documents: evidence?.documents },
           cells: {
-            supplier: `${UI.recordButton(row.name)}${row.category ? `<div class="cell-muted">${this.esc(row.category)}</div>` : ""}
-              <span class="sr-only">${this.esc(row.id)}</span>`,
+            supplier: `${UI.recordButton(row.name, row.id)}${row.category ? `<div class="cell-muted">${this.esc(row.category)}</div>` : ""}
+              ${this.msmeBadge(evidence?.msme)}`,
             status: this.statusPill(row.status), contact: UI.tableText(row.email || "—"),
             spend: UI.wholeMoney(row.total_spend),
             review: UI.tableText([
               row.open_flags ? plural(row.open_flags, "flag") : "",
-              row.prospect && !row.identity_checked ? "Identity check due" : "",
+              this.isNew(row) ? row.identity_checked ? "Identity checked" : "Identity check due" : "",
             ].filter(Boolean).join(" · ") || "—"),
+            score: evidence?.score == null ? "—" : UI.tableText(Number(evidence.score).toLocaleString("en-IN") + " / 100"),
+            on_time: evidence?.on_time_pct == null ? "—" : UI.meter({ label: "", value: evidence.on_time_pct,
+              text: Number(evidence.on_time_pct).toLocaleString("en-IN") + "%", tone: "success" }),
+            documents: this.documentValidity(evidence),
           },
-        })),
+        }; }),
         empty: onboarding ? "No onboarding in progress" : "No suppliers",
       });
-      wrap.innerHTML = `<div>${table}</div>`;
-      this.listTable = UI.bindTable(wrap.firstElementChild, { onOpen: (key, opener) => this.previewSupplier(rows.find((row) => row.id === key), opener, wrap, status, onboarding) });
+      const warning = this.may("supplier.activate") && !access
+        ? UI.callout("warning", "Bulk activation unavailable", "Reload the supplier list to try again.") : "";
+      wrap.innerHTML = `<div>${warning}${canSelect ? this.bulkBar(canVerify, canActivate) : ""}${table}</div>`;
+      const onOpen = (key, opener) => this.previewSupplier(rows.find((row) => row.id === key), opener, wrap, status, onboarding);
+      const refresh = () => {
+        if (wrap.isConnected && request === this.listRequest) return this.loadList(wrap, status, onboarding);
+      };
+      this.listTable = this.bindBatchTable(wrap.firstElementChild, rows, document.getElementById("supplierBatch"), refresh, onOpen);
       this.listTable.search(document.getElementById("listSearch").value);
     } catch (error) {
       if (wrap.isConnected && request === this.listRequest) wrap.innerHTML = error.status === 403
@@ -145,6 +176,105 @@ const VendorsView = {
         wrap.removeAttribute("data-filter-refresh");
       }
     }
+  },
+
+  isNew(supplier) {
+    return ["draft", "prospect"].includes(supplier.status);
+  },
+
+  bulkBar(canVerify, canActivate) {
+    return UI.bulkBar({ actions: `${canVerify ? '<button type="button" class="btn btn-sm" data-supplier-bulk="verify" disabled>Check identity for selected</button>' : ""}
+      ${canActivate ? '<button type="button" class="btn btn-sm" data-supplier-bulk="activate" disabled>Activate selected</button>' : ""}` });
+  },
+
+  bindBatchTable(root, rows, host, refresh, onOpen) {
+    const buttons = [...root.querySelectorAll("[data-supplier-bulk]")];
+    let selected = [];
+    const table = UI.bindTable(root, {
+      onOpen,
+      onSelection: (keys) => {
+        selected = rows.filter((row) => keys.includes(row.id));
+        buttons.forEach((button) => {
+          button.disabled = !selected.length || button.dataset.supplierBulk === "verify" && selected.every((row) => row.identity_checked);
+        });
+      },
+    });
+    buttons.forEach((button) => button.addEventListener("click", () =>
+      this.runBatch(host, button, button.dataset.supplierBulk, selected, refresh)));
+    return table;
+  },
+
+  async submitBatch(action, payload) {
+    const result = await API.postJSON(`/api/supplier-onboarding/${action}`, payload);
+    if (!result.ok) throw new Error(typeof result.data?.detail === "string" ? result.data.detail : "Check the information and try again.");
+    return result.data.results;
+  },
+
+  runBatch(host, opener, action, selected, refresh) {
+    const verifying = action === "verify";
+    const title = verifying ? "Check identity for selected" : "Activate selected";
+    const panel = UI.openPreview(host, {
+      id: "supplierBatchPanel", title, body: `<form class="form-grid">
+        <p>${plural(selected.length, "supplier")} selected.</p>
+        ${verifying ? this.identityFields() : '<label>Reason<input name="reason" required></label>'}
+        ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary">${title}</button>` })}
+        <div class="field-error" role="alert"></div>
+      </form><div data-supplier-batch-results role="status"></div>`,
+    }, { opener, onClose: () => !panel.querySelector("form").matches("[aria-busy=true]") });
+    const form = panel.querySelector("form");
+    const send = form.querySelector("button[type=submit]");
+    const alert = form.querySelector("[role=alert]");
+    const resultsBox = panel.querySelector("[data-supplier-batch-results]");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const payload = Object.fromEntries(new FormData(form));
+      for (const name of Object.keys(payload)) {
+        payload[name] = payload[name].trim();
+        if (!payload[name]) {
+          UI.fieldError(form.elements[name], "Fill in this field.");
+          form.elements[name].focus();
+          return;
+        }
+        UI.fieldError(form.elements[name]);
+      }
+      payload.supplier_codes = selected.map((row) => row.id);
+      form.setAttribute("aria-busy", "true");
+      send.disabled = true;
+      alert.textContent = "";
+      try {
+        const results = await this.submitBatch(action, payload);
+        const outcomes = { active: "Activated", checked: "Identity checked", unchanged: "Already active" };
+        const names = new Map(selected.map((row) => [row.id, row.name]));
+        form.hidden = true;
+        resultsBox.innerHTML = `<h3>Results</h3><ul class="u-stack-sm">${results.map((row) =>
+          `<li><strong>${this.esc(names.get(row.supplier_code) || row.supplier_code)}</strong> · ${this.esc(outcomes[row.status] || row.reason)}</li>`).join("")}</ul>`;
+        void refresh();
+      } catch (error) {
+        alert.textContent = error.message || "The server could not be reached.";
+        send.disabled = false;
+      } finally {
+        form.removeAttribute("aria-busy");
+      }
+    });
+  },
+
+  identityFields(list = "") {
+    return `<label>Verification method<input name="method" required ${list ? `list="${list}"` : ""} placeholder="e.g. GST portal lookup"></label>
+      <label>What you checked<input name="note" required></label>`;
+  },
+
+  msmeBadge(category) {
+    const label = { micro: "MSME · micro", small: "MSME · small", medium: "MSME · medium" }[category];
+    return label ? UI.statusChip(label, "info") : "";
+  },
+
+  documentValidity(evidence) {
+    if (!evidence?.documents) return UI.tableText("No data yet", "cell-muted");
+    const [label, tone] = {
+      expired: ["Expired", "blocked"], expiring: ["Expires " + UI.date(evidence.expires_on), "waiting"],
+      unverified: ["Awaiting verification", "waiting"], verified: ["Recorded documents valid", "done"],
+    }[evidence.documents];
+    return UI.statusChip(label, tone);
   },
 
   async previewSupplier(supplier, opener, tableWrap, status, onboarding, existingPanel, feedback) {
@@ -170,7 +300,7 @@ const VendorsView = {
           ${doc.expires_on ? ` · Expires ${UI.date(doc.expires_on)}` : ""}</li>`).join("")}</ul>`
         : UI.recordEmpty("No supplier documents recorded.");
       const actions = [
-        [this.statusTransitions(record).length, "status", "Change status"],
+        [this.statusTransitions(record).length, "status", this.statusAction(record)],
         [record.can_add_documents || record.can_verify_documents, "documents", "Review documents"],
         [record.can_check_identity && record.identity && (!record.identity.checked || record.open_flags), "identity", "Review identity"],
         [profile?.can_verify_bank || profile?.can_edit, "bank", "Bank account"],
@@ -435,8 +565,9 @@ const VendorsView = {
     const turn = Router.turn;
     if (!refresh) container.innerHTML = `<div class="page-header">${this.backLink()}<h1>Supplier ${this.esc(id)}</h1></div>${UI.loadingState(5, "Loading this supplier.")}`;
     try {
-      const [supplier, profileResult, termsResult, contractsResult, ordersResult] = await Promise.allSettled([
+      const [supplier, profileResult, termsResult, contractsResult, ordersResult, figuresResult] = await Promise.allSettled([
         API.getVendor(id), API.getJSON(`/api/vendors/${encodeURIComponent(id)}/profile`), API.getJSON("/api/payment-terms"), API.listContracts(), API.listPurchaseOrders(),
+        API.getJSON(`/api/workspace/supplier-figures?supplier=${encodeURIComponent(id)}`),
       ]);
       if (!container.isConnected || turn !== Router.turn) return;
       if (supplier.status !== "fulfilled") throw supplier.reason;
@@ -446,7 +577,8 @@ const VendorsView = {
       const terms = termsResult.status === "fulfilled" ? termsResult.value : [];
       const contracts = contractsResult.status === "fulfilled" ? contractsResult.value : [];
       const orders = ordersResult.status === "fulfilled" ? ordersResult.value.filter((order) => order.supplier_code === id) : [];
-      this.drawDetail(container, id, supplierData, profile, terms, contracts, orders);
+      this.drawDetail(container, id, supplierData, profile, terms, contracts, orders,
+        figuresResult.status === "fulfilled" ? figuresResult.value : null);
       this.feedback(container.querySelector("#supplierFeedback"), feedback);
       if (refresh) WorkRecommendations.attachPage(container, "vendors", id, {});
     } catch (error) {
@@ -462,8 +594,8 @@ const VendorsView = {
   supplierFacets(supplier) {
     const score = supplier.score && this.hasEvidence(supplier.score) ? `${supplier.score.score} / 100` : "—";
     const next = supplier.pending_change ? "Approve status change"
-      : supplier.prospect && !supplier.identity_checked ? "Check identity"
-        : supplier.status === "draft" ? "Review documents" : "View supplier activity";
+      : this.isNew(supplier) && !supplier.identity_checked ? "Check identity"
+        : this.isNew(supplier) ? supplier.documents?.ok ? "Activate supplier" : "Review documents" : "View supplier activity";
     return [
       ["Score", this.esc(score)],
       ["Owner", this.esc(supplier.owner_name || (supplier.pending_change ? "Approver" : "Supplier management"))],
@@ -474,30 +606,32 @@ const VendorsView = {
     ];
   },
 
-  drawDetail(container, id, supplier, profile, terms, contracts, orders) {
+  drawDetail(container, id, supplier, profile, terms, contracts, orders, figures) {
     const documents = supplier.documents || { ok: true, on_file: [] };
     const tabs = [
-      { key: "overview", label: "Overview", html: this.overviewTab(id, supplier, orders, contracts) },
+      { key: "overview", label: "Overview", html: this.overviewTab(id, supplier, orders, contracts, profile, figures) },
       { key: "documents", label: "Documents", count: (documents.on_file || []).length, hot: !documents.ok, html: '<div class="doc-main"><div id="supplierDocuments"></div></div>' },
       { key: "bank", label: "Bank", html: '<div class="doc-main"><div id="supplierBank"></div></div>' },
       { key: "orders", label: "Orders", count: orders.length, html: '<div class="doc-main"><div id="supplierPrices"></div><div id="supplierOrders"></div></div>' },
     ];
     const actions = (profile?.can_edit ? '<button type="button" class="btn btn-primary" id="editSupplierDetails">Edit details</button>' : "")
       + (this.statusTransitions(supplier).length
-        ? `<button type="button" class="btn${profile?.can_edit ? "" : " btn-primary"}" id="changeSupplierStatus">Change status</button>` : "");
+        ? `<button type="button" class="btn${profile?.can_edit ? "" : " btn-primary"}" id="changeSupplierStatus">${this.statusAction(supplier)}</button>` : "");
     const pending = supplier.pending_change;
-    const status = this.statusPill(supplier.status);
+    const status = this.statusPill(supplier.status) + this.msmeBadge(profile?.fields?.msme_category || figures?.suppliers[0]?.msme);
     container.innerHTML = `
       ${this.backLink()}
-      ${UI.objectHeader({ title: supplier.name, number: id, status, amount: UI.money(supplier.total_spend, true), facets: this.supplierFacets(supplier), actions })}
+      ${UI.objectHeader({ title: supplier.name, number: id, status, amount: UI.wholeMoney(supplier.total_spend), facets: this.supplierFacets(supplier), actions })}
       <div id="supplierFeedback" role="status"></div>
-      ${pending ? UI.callout("warning", "Status change pending", `${this.esc(pending.summary)}${Auth.can("request.approve", "po.approve", "invoice.approve", "payment.approve", "supplier.activate") ? ' · <a href="#/decisions">Approval Inbox</a>' : ""}`) : ""}
+      ${pending ? UI.callout("warning", "Status change pending", `<details><summary>Proposed status change</summary>
+        <div>${this.esc(pending.summary)}</div></details>
+        ${Auth.can("request.approve", "po.approve", "invoice.approve", "payment.approve", "supplier.activate") ? '<a href="#/decisions">Approval Inbox</a>' : ""}`) : ""}
       <div id="supplierStatus"></div>
       ${UI.tabs("vendorTabs", tabs, this.tabOf?.id === id ? this.tabOf.key : "overview")}`;
     container.querySelector("#changeSupplierStatus")?.addEventListener("click", (event) => {
       const opener = event.currentTarget;
       const host = container.querySelector("#supplierStatus");
-      const panel = UI.openPreview(host, { id: "supplierStatusPanel", title: "Change supplier status",
+      const panel = UI.openPreview(host, { id: "supplierStatusPanel", title: this.statusAction(supplier),
         number: id, status, body: '<div id="supplierStatusForm"></div>' }, { opener });
       this.statusDecision(panel.querySelector("#supplierStatusForm"), id, supplier);
     });
@@ -533,22 +667,27 @@ const VendorsView = {
     });
   },
 
-  overviewTab(id, supplier, orders, contracts) {
+  overviewTab(id, supplier, orders, contracts, profile, figures) {
     const score = supplier.score || {};
     const kpis = [
       { label: "On time", value: score.receipts_judged ? `${score.on_time_pct}%` : "—",
-        sub: score.receipts_judged ? `${score.on_time} of ${plural(score.receipts_judged, "delivery line")}` : "" },
+        sub: score.receipts_judged ? `${score.on_time} of ${plural(score.receipts_judged, "delivery line")}` : "", tone: "teal" },
       { label: "Quality", value: score.accepted_pct != null ? `${score.accepted_pct}%` : "—",
-        sub: score.received_qty ? `${formatQty(score.rejected_qty)} rejected of ${formatQty(score.received_qty)} received` : "" },
-      { label: "Ordered to date", value: UI.wholeMoney(supplier.total_spend), sub: plural(orders.length, "listed order") },
-      { label: "Flags to review", value: supplier.open_flags ?? "—" },
+        sub: score.received_qty ? `${formatQty(score.rejected_qty)} rejected of ${formatQty(score.received_qty)} received` : "", tone: "teal" },
+      { label: "Ordered to date", value: UI.wholeMoney(supplier.total_spend), sub: plural(orders.length, "listed order"), tone: "blue" },
+      { label: "Flags to review", value: supplier.open_flags ?? "—", tone: "amber" },
     ];
     const active = orders.filter((order) => ["approved", "sent", "acknowledged", "part_received"].includes(order.status));
     const docs = (supplier.documents?.on_file || []).slice(0, 4);
     const own = contracts.filter((contract) => contract.vendor?.id === id);
     return `${UI.kpiRow(kpis, "Supplier activity")}
       <div class="doc-layout u-mt-3">
-        <div class="doc-main">
+        <div class="doc-main u-stack">
+          ${UI.card({ title: "Spend, last 12 months", sub: "Issued orders before GST", body: Charts.bar({
+            title: "Monthly supplier spend from issued orders before GST",
+            points: (figures?.spend || []).map((row) => ({ label: UI.month(row.month), value: row.amount })),
+            format: (value) => UI.wholeMoney(value),
+          }) })}
           ${UI.card({ title: "Open orders", actions: '<button class="btn btn-sm" type="button" data-supplier-tab="orders">All orders</button>',
             body: active.length ? `<ul class="u-plain-list u-stack-sm">${active.slice(0, 5).map((order) => `<li>
               ${UI.documentNumber(order.id, { href: `#/purchase-orders/${encodeURIComponent(order.id)}` })}
@@ -559,15 +698,22 @@ const VendorsView = {
           <div id="supplierIdentity"></div>
           <details class="more"><summary>Approved categories</summary><div id="supplierScope"></div></details>
         </div>
-        <aside class="doc-side">
-          ${this.scoreInsight(supplier)}
+        <aside class="doc-side u-stack">
+          ${this.scoreInsight(supplier) || UI.card({ title: "AI insight", body: UI.recordEmpty("No data yet") })}
           ${UI.card({ title: "Documents", actions: '<button class="btn btn-sm" type="button" data-supplier-tab="documents">All documents</button>',
             body: docs.length ? `<ul class="u-plain-list u-stack-sm">${docs.map((doc) =>
               `<li>${this.esc(doc.type)} · ${doc.expired ? "Expired" : doc.verified ? "Verified" : "Waiting for verification"}
                 ${doc.expires_on ? ` · ${UI.date(doc.expires_on)}` : ""}</li>`).join("")}</ul>` : UI.recordEmpty("No documents recorded.") })}
-          ${own.length ? UI.card({ title: "Contracts", body: `<ul class="u-plain-list u-stack-sm">${own.slice(0, 4).map((contract) =>
+          ${UI.card({ title: "Contracts", body: own.length ? `<ul class="u-plain-list u-stack-sm">${own.slice(0, 4).map((contract) =>
             `<li>${UI.documentNumber(contract.id, { href: `#/contracts/${encodeURIComponent(contract.id)}` })}
-              · Until ${UI.date(contract.end_date)}</li>`).join("")}</ul>` }) : ""}
+              · Until ${UI.date(contract.end_date)} · ${UI.wholeMoney(contract.used)} used of ${UI.wholeMoney(contract.value)}</li>`).join("")}</ul>`
+            : UI.recordEmpty("No data yet") })}
+          ${UI.card({ title: "MSME payments", body: profile?.fields?.agreed_payment_days != null && this.msmeBadge(profile.fields.msme_category)
+            ? UI.facts([["Agreed payment period", plural(profile.fields.agreed_payment_days, "day")]]) : UI.recordEmpty("No data yet") })}
+          ${profile?.bank ? UI.card({ title: "Bank details", body: UI.facts([
+            ["Account", this.esc(profile.bank.account)], ["IFSC", this.esc(profile.bank.ifsc)],
+            ["Verification", profile.bank.verified ? "Verified" : "Pending verification"],
+          ]) }) : ""}
           ${UI.card({ title: "Activity", body: '<div id="supplierActivity"></div>' })}
           <div id="supplierFacts"></div>
         </aside>
@@ -761,33 +907,31 @@ const VendorsView = {
   },
 
   async identity(box, id, supplier, profile, refresh = (result) => this.detail(document.getElementById("appContent"), id, result, true)) {
-    const needsCheck = ["draft", "prospect"].includes(supplier.status);
-    if (!box || !supplier.identity || !(needsCheck || supplier.identity.checked || (supplier.identity.flags || []).length)) return;
+    const needsCheck = this.isNew(supplier);
+    if (!box || !supplier.identity || !(needsCheck || supplier.identity.checked || supplier.identity.flags?.length)) return;
     const identity = supplier.identity;
     const files = (profile && profile.files) || {};
     const proofs = (supplier.documents && supplier.documents.on_file || []).filter((document) => files[String(document.id)]);
-    let methods = [];
-    let methodsError = "";
-    if (needsCheck && !identity.checked && supplier.can_check_identity) {
-      try { methods = (await API.getJSON(`/api/vendors/${encodeURIComponent(id)}/identity`)).methods || []; } catch { methodsError = "Identity check options could not load. Reload to try again."; }
-    }
+    const canCheck = needsCheck && !identity.checked && supplier.can_check_identity;
+    const methods = canCheck ? (await API.getJSON(`/api/vendors/${encodeURIComponent(id)}/identity`).catch(() => null))?.methods || [] : [];
     if (!document.body.contains(box)) return;
     const flags = identity.flags || [];
     box.innerHTML = UI.card({
       title: "Identity Check",
       sub: identity.checked ? `Checked by ${this.esc(UI.person(identity.checked_by, identity.checked_by_name, "reviewer"))} on ${this.esc(UI.date(identity.checked_at))}` : "An independent person checks the supplier's identity before activation.",
-      body: `${identity.checked ? `<p>${this.esc(String(identity.method || "").replace(/_/g, " "))} · proof ${this.esc((identity.documents || []).join(", ") || "none")}${identity.note ? ` · ${this.esc(identity.note)}` : ""}</p>` : ""}
-        ${identity.registered_by ? `<p class="help">Registered by ${this.esc(UI.person(identity.registered_by, identity.registered_by_name, "User"))}. They do not check its identity or clear its flags.</p>` : ""}
+      body: `${identity.checked ? `<p>${this.esc(String(identity.method || "").replace(/_/g, " "))}${identity.documents?.length ? ` · Proof ${this.esc(identity.documents.join(", "))}` : ""}${identity.note ? ` · ${this.esc(identity.note)}` : ""}</p>` : ""}
+        ${identity.registered_by ? `<details class="more"><summary>Registered by ${this.esc(UI.person(identity.registered_by, identity.registered_by_name, "User"))}</summary>
+          <div class="help">A different person checks its identity and clears its flags.</div></details>` : ""}
         ${flags.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Flag</th><th>Matched with</th><th>What matched</th><th>State</th></tr></thead><tbody>${flags.map((flag) => `<tr>
           <td>${this.esc(String(flag.kind).replace(/_/g, " "))}</td><td>${this.esc(flag.other_ref || "—")}</td><td>${this.esc(flag.detail || "—")}</td>
           <td>${flag.cleared_at ? `Cleared by ${this.esc(flag.cleared_by)}: ${this.esc(flag.clear_reason || "")}` : supplier.can_check_identity ? `<label class="field"><span>Reason for clearing the flag</span><input class="flag-reason" data-id="${flag.id}" required></label><button type="button" class="btn btn-sm flag-clear" data-id="${flag.id}">Clear flag</button>` : UI.pill("Open", "blocked")}</td>
         </tr>`).join("")}</tbody></table></div>` : ""}
-        ${methods.length ? `<form id="identityCheckForm" class="form-grid" style="margin-top:var(--space-3);">
-          <label>How it was checked<select name="method">${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(String(method).replace(/_/g, " "))}</option>`).join("")}</select></label>
-          <label>What you checked<input name="note" required></label>
-          <fieldset class="field"><legend>Proof used</legend>${proofs.length ? proofs.map((document) => `<label><input type="checkbox" name="proof" value="${files[String(document.id)].id}"> ${this.esc(document.type)}</label>`).join("") : '<span class="help">Attach a PAN or GST scan under Documents first.</span>'}</fieldset>
+        ${canCheck ? `<form id="identityCheckForm" class="form-grid" style="margin-top:var(--space-3);">
+          ${this.identityFields(methods.length ? "supplierIdentityMethods" : "")}
+          ${methods.length ? `<datalist id="supplierIdentityMethods">${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(String(method).replace(/_/g, " "))}</option>`).join("")}</datalist>` : ""}
+          ${proofs.length ? `<fieldset class="field"><legend>Proof used (optional)</legend>${proofs.map((document) => `<label><input type="checkbox" name="proof" value="${files[String(document.id)].id}"> ${this.esc(document.type)}</label>`).join("")}</fieldset>` : ""}
           ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary" id="recordIdentityCheck">Record identity check</button>' })}
-        </form>` : ""}<span id="identityNote" class="field-error" role="alert">${this.esc(methodsError)}</span>`,
+        </form>` : ""}<span id="identityNote" class="field-error" role="alert"></span>`,
     });
     const note = (text) => { const target = box.querySelector("#identityNote"); if (target) target.textContent = text; };
     box.querySelectorAll(".flag-clear").forEach((button) => button.addEventListener("click", async () => {
@@ -802,14 +946,24 @@ const VendorsView = {
     const form = box.querySelector("#identityCheckForm");
     if (form) form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const result = await API.postJSON(`/api/vendors/${encodeURIComponent(id)}/identity-check`, {
-        method: form.elements.method.value,
-        document_ids: [...form.querySelectorAll('input[name="proof"]:checked')].map((input) => Number(input.value)),
-        note: form.elements.note.value.trim(),
-      }).catch(() => ({ ok: false, data: { detail: "The server could not be reached." } }));
-      if (!result.ok) { note(result.data.detail || "The identity check was not recorded."); return; }
-      UI.actionToast({ outcome: "Identity check recorded", detail: supplier.name, next: { message: "Review activation readiness" }, href: this.href(id) });
-      if (box.isConnected) refresh();
+      const send = form.querySelector("#recordIdentityCheck");
+      send.disabled = true;
+      note("");
+      try {
+        const [result] = await this.submitBatch("verify", {
+          supplier_codes: [id],
+          method: form.elements.method.value.trim(),
+          document_ids: [...form.querySelectorAll('input[name="proof"]:checked')].map((input) => Number(input.value)),
+          note: form.elements.note.value.trim(),
+        });
+        if (result.status === "refused") { note(result.reason); return; }
+        UI.actionToast({ outcome: "Identity check recorded", detail: supplier.name, next: { message: "Review activation readiness" }, href: this.href(id) });
+        if (box.isConnected) refresh();
+      } catch (error) {
+        note(error.message || "The identity check could not be recorded.");
+      } finally {
+        send.disabled = false;
+      }
     });
   },
 
@@ -927,18 +1081,22 @@ const VendorsView = {
     box.innerHTML = UI.card({
       title: `Supplier score: ${this.esc(score.score)} of 100`,
       body: `<dl class="facts facts-stack">${components.map(([label, value, weight, detail]) => `<div><dt>${label}</dt><dd>${this.esc(value)} <span class="cell-muted">· weight ${this.esc(weight)}</span><div class="help">${detail}</div></dd></div>`).join("")}</dl>
-        <div class="section-title">Risk evidence</div>
+        <details class="more"><summary>Risk evidence</summary>
         <dl class="facts facts-stack">
           <div><dt>Risk level</dt><dd>${this.esc(risk.risk_level || "—")}</dd></div>
           <div><dt>Late deliveries</dt><dd>${this.esc(risk.late_delivery_rate_pct)}%</dd></div>
           <div><dt>Above the lowest price</dt><dd>${this.esc(risk.price_volatility_pct)}%</dd></div>
           <div><dt>Flagged incidents</dt><dd>${this.esc(risk.flagged_incidents)}</dd></div>
-        </dl>`,
+        </dl></details>`,
     });
   },
 
   activatesSupplier(supplier, value) {
-    return value === "active" && ["draft", "prospect"].includes(supplier.status);
+    return value === "active" && this.isNew(supplier);
+  },
+
+  statusAction(supplier) {
+    return supplier.can_activate ? "Activate supplier" : "Change status";
   },
 
   statusTransitions(supplier) {

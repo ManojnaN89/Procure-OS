@@ -2,8 +2,9 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from math import ceil
 from typing import Any
 
 from sqlalchemy import text
@@ -11,7 +12,13 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas import kpis as rules
 from p2p.formulas.calendar import IST, BusinessCalendar
+from p2p.formulas.money import round_money
+from p2p.formulas.replenishment import USAGE_DAYS
+from p2p.orders.spend import placed_lines
 from p2p.platform.rows import rows as _rows
+from p2p.receiving.stock import stock_levels
+from p2p.requests import replenishment
+from p2p.suppliers import scoring
 
 D = Decimal
 IST_DATE = "(%s at time zone 'Asia/Kolkata')::date"
@@ -235,10 +242,20 @@ def approval_summaries(db: Session, stage: str, user_id: int, numbers: list[str]
     if not numbers or stage not in {"request_approval", "po_approval"}:
         return {}
     request = stage == "request_approval"
-    table, steps, foreign = ("request", "approval_step", "request_no") if request else ("po", "po_approval_step", "po_no")
-    fields = "s.reminded_at, s.route_reason, null as hold_reason" if request else "null as reminded_at, null as route_reason, x.hold_reason"
+    table, steps, foreign = (
+        ("request", "approval_step", "request_no") if request else ("po", "po_approval_step", "po_no")
+    )
+    fields = (
+        "s.reminded_at, s.route_reason, null as hold_reason"
+        if request
+        else "null as reminded_at, null as route_reason, x.hold_reason"
+    )
     department = "x.department_code" if request else "null::text"
-    actions = ["request.view", "audit.view"] if request else ["po.approve", "po.create", "po.send", "grn.create", "invoice.view", "audit.view"]
+    actions = (
+        ["request.view", "audit.view"]
+        if request
+        else ["po.approve", "po.create", "po.send", "grn.create", "invoice.view", "audit.view"]
+    )
     facts = _rows(
         db,
         f"""
@@ -328,6 +345,198 @@ def cycle_times(db: Session, calendar: BusinessCalendar) -> dict[str, dict[str, 
 
 def _s(value: Decimal | None) -> str | None:
     return None if value is None else str(value)
+
+
+def purchasing_figures(
+    db: Session,
+    locations: list[str] | None,
+    start: date,
+    end: date,
+    *,
+    top_suppliers: bool = False,
+    breakdown: bool = True,
+) -> dict[str, Any]:
+    lines = placed_lines(db, locations, start, end)
+    orders = sorted({line["no"] for line in lines})
+    touchless = (
+        set(db.execute(text("select no from po where no = any(:orders) and touchless"), {"orders": orders}).scalars())
+        if orders
+        else set()
+    )
+    total = sum((line["taxable"] for line in lines), D(0))
+    contract = sum((line["taxable"] for line in lines if line["source"] == "contract"), D(0))
+    automated = sum((line["taxable"] for line in lines if line["no"] in touchless), D(0))
+    spend: dict[str, Decimal] = defaultdict(Decimal)
+    for line in lines:
+        spend[line["ordered_on"].strftime("%Y-%m")] += line["taxable"]
+    history = scoring.histories(db, end, start=start, locations=locations)
+    delivered = sum(h.receipts for h in history.values())
+    on_time = sum(h.on_time for h in history.values())
+    realised = _rows(
+        db,
+        """
+        with realised as (
+            select coalesce(c.name, 'Uncategorised') as category, coalesce(u.name, 'Unassigned') as buyer,
+                   to_char(m.on_date, 'YYYY-MM') as month, m.amount
+            from price_measure m join po p on p.no = m.po_no
+              left join item i on i.code = m.item_code
+              left join item_category c on c.code = i.category_code
+              left join org_user u on u.code = p.buyer
+            where m.measure = 'saving_realised' and m.on_date between :start and :end
+              and (cast(:locations as text[]) is null or p.ship_to_location = any(:locations))
+        )
+        select category, buyer, month, sum(amount) as amount from realised
+        group by grouping sets ((category), (buyer), (month)) order by 3, 4 desc, 1, 2
+        """,
+        start=start,
+        end=end,
+        locations=locations,
+    )
+    result: dict[str, Any] = {
+        "spend": str(round_money(total)) if lines else None,
+        "monthly_spend": [
+            {"month": month, "amount": str(round_money(value))} for month, value in sorted(spend.items())
+        ],
+        "contract_pct": _s(rules.share(contract, total)),
+        "orders": len(orders),
+        "touchless": len(touchless),
+        "touchless_value": str(round_money(automated)) if touchless else None,
+        "touchless_pct": _s(rules.share(len(touchless), len(orders))),
+        "on_time_pct": _s(rules.share(on_time, delivered)),
+        "judged_deliveries": delivered,
+        "realised": {
+            field: [
+                {"label": row[field], "amount": str(round_money(row["amount"]))}
+                for row in realised
+                if row[field] is not None
+            ]
+            for field in (("category", "buyer", "month") if breakdown else ("month",))
+        },
+    }
+    if top_suppliers:
+        by_supplier: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
+        for line in lines:
+            by_supplier[line["supplier_code"], line["supplier_name"]] += line["taxable"]
+        scores = scoring.score_all(db, end) if locations is None else {}
+        ranked = sorted(by_supplier.items(), key=lambda pair: (-pair[1], pair[0][1], pair[0][0]))
+        top = []
+        for (code, name), amount in ranked[:5]:
+            delivery = history.get(code, scoring.History())
+            score = scores.get(code)
+            has_evidence = score and (
+                score.history.receipts or score.history.acks or score.history.receipt_lines or score.price_items
+            )
+            top.append(
+                {
+                    "id": code,
+                    "label": name,
+                    "amount": str(round_money(amount)),
+                    "on_time": _s(rules.share(delivery.on_time, delivery.receipts)),
+                    "score": _s(score.total) if score and has_evidence else None,
+                }
+            )
+        result["top_suppliers"] = top
+    return result
+
+
+def stock_cover(db: Session, today: date, places: set[str], item: str | None) -> dict[str, Any]:
+    if not places:
+        return {"as_of": today, "lines": []}
+    usage = replenishment.recent_usage(db, today, places)
+    location = next(iter(places)) if len(places) == 1 else None
+    standard = (
+        db.execute(text("select standard_price from item where code = :item"), {"item": item}).scalar()
+        if item
+        else None
+    )
+    positions = []
+    for line in stock_levels(db, location=location, item=item):
+        if line.location_code not in places:
+            continue
+        used = usage.get((line.item_code, line.location_code))
+        result: dict[str, Any] = {
+            "item_code": line.item_code,
+            "location_code": line.location_code,
+            "days_of_cover": _s(rules.cover_days(line.free, used, USAGE_DAYS)),
+        }
+        if used is not None and used > 0:
+            days = max(D(0), line.free) * USAGE_DAYS / used
+            if days <= 14:
+                result["runs_out_on"] = today + timedelta(days=ceil(days))
+        if item:
+            result["projection"] = (
+                [
+                    {"date": today + timedelta(days=index), "quantity": str(qty)}
+                    for index, qty in enumerate(rules.stock_projection(line.free, used, USAGE_DAYS, 14))
+                ]
+                if used is not None and used > 0
+                else []
+            )
+            result["stock_value"] = (
+                str(round_money(line.on_hand * standard)) if standard is not None and standard > 0 else None
+            )
+        positions.append(result)
+    return {"as_of": today, "lines": positions}
+
+
+def stock_movements(db: Session, today: date, places: set[str], item: str) -> list[dict[str, Any]]:
+    data = _rows(
+        db,
+        """
+        select m.id, m.location_code, l.name as location_name, m.date, m.type, m.ref_doc,
+               case when m.type in ('receipt', 'transfer_in', 'adjust') then m.qty else -m.qty end as quantity,
+               i.base_uom as uom
+        from stock_movement m join location l on l.code = m.location_code join item i on i.code = m.item_code
+        where m.item_code = :item and m.location_code = any(:places) and m.date <= :today
+        order by m.date desc, m.id desc limit 12
+        """,
+        item=item,
+        places=sorted(places),
+        today=today,
+    )
+    return [{**row, "quantity": str(row["quantity"])} for row in data]
+
+
+def quality_figures(db: Session, today: date, places: set[str]) -> dict[str, Any]:
+    data = _rows(
+        db,
+        """
+        select s.code, coalesce(s.trade_name, s.legal_name) as supplier,
+               count(*) as inspected, count(*) filter (where g.inspection_status = 'failed') as rejected,
+               count(*) filter (where g.accepted_on >= :recent and g.inspection_status = 'passed') as accepted_recent,
+               count(*) filter (where g.accepted_on >= :recent) as inspected_recent
+        from goods_receipt g join po p on p.no = g.po_no
+          join supplier s on s.code = p.supplier_code
+        where g.status = 'posted' and g.location_code = any(:places)
+          and g.inspected_at is not null and g.inspection_status in ('passed', 'failed')
+          and g.accepted_on between :start and :end
+        group by s.code, 2 order by 2, s.code
+        """,
+        places=sorted(places),
+        recent=today - timedelta(days=29),
+        start=today - timedelta(days=89),
+        end=today,
+    )
+    inspected = sum(row["inspected_recent"] for row in data)
+    held = _rows(
+        db,
+        """
+        select count(*) as holds, count(*) filter (where i.standard_price > 0) as priced,
+               sum(h.left_qty * i.standard_price) filter (where i.standard_price > 0) as value
+        from stock_hold h join item i on i.code = h.item_code
+        where h.location_code = any(:places) and h.closed_at is null and h.left_qty > 0
+        """,
+        places=sorted(places),
+    )[0]
+    return {
+        "accepted_pct": _s(rules.share(sum(row["accepted_recent"] for row in data), inspected)),
+        "inspected": inspected,
+        "hold_value": _s(round_money(held["value"])) if held["holds"] and held["holds"] == held["priced"] else None,
+        "suppliers": [
+            {"supplier": row["supplier"], "rejected_pct": _s(rules.share(row["rejected"], row["inspected"]))}
+            for row in data
+        ],
+    }
 
 
 def kpis(db: Session, calendar: BusinessCalendar) -> dict[str, Any]:

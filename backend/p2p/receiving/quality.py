@@ -286,10 +286,12 @@ def holds(db: Session, *, item: str | None = None, location: str | None = None) 
     """The open holds, oldest first."""
     rows = db.execute(
         text(
-            "select h.id, h.item_code, i.name as item_name, h.location_code, h.quality, h.qty, h.left_qty, h.reason, "
-            "h.reference, h.source, h.gr_no, h.gr_line_no, h.held_by, h.held_at, "
-            "(select g.po_no from goods_receipt g where g.no = h.gr_no) as po_no from stock_hold h "
+            "select h.id, h.item_code, i.name as item_name, i.base_uom as uom, h.location_code, "
+            "h.quality, h.qty, h.left_qty, h.reason, h.reference, h.source, h.gr_no, h.gr_line_no, h.held_by, h.held_at, "
+            "g.po_no, coalesce(s.trade_name, s.legal_name) as supplier from stock_hold h "
             "join item i on i.code = h.item_code "
+            "left join goods_receipt g on g.no = h.gr_no left join po p on p.no = g.po_no "
+            "left join supplier s on s.code = p.supplier_code "
             "where h.closed_at is null and (cast(:i as text) is null or h.item_code = :i) "
             "and (cast(:l as text) is null or h.location_code = :l) order by h.held_at, h.id"
         ),

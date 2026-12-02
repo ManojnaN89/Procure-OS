@@ -37,7 +37,7 @@ const ProcurementOverviewView = (() => {
       .overview-share { display: flex; align-items: center; gap: var(--space-3); }
       .overview-share-ring {
         position: relative; display: grid; place-items: center; flex: 0 0 4.75rem; width: 4.75rem; height: 4.75rem;
-        border-radius: 50%; background: conic-gradient(var(--color-ai) var(--overview-share), var(--color-border) 0);
+        border-radius: 50%; background: conic-gradient(var(--color-primary) var(--overview-share), var(--color-border) 0);
       }
       .overview-share-ring::before {
         content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--color-surface);
@@ -157,13 +157,14 @@ const ProcurementOverviewView = (() => {
 
   function coverageGroups(coverage, names) {
     const own = coverage.personal.map((item) => ({
-      record: item.record, href: item.link?.startsWith("#/") ? item.link : "#/decisions", item: item.doc?.title,
+      record: item.record, href: item.link?.startsWith("#/") ? item.link : "#/decisions",
+      item: item.doc?.lines?.[0]?.name || item.doc?.title || item.doc?.items?.join(", "), counterparty: item.doc?.supplier,
       badge: item.kind_label, decisionId: item.identity, reason: item.detail || item.what, owner: item.owner,
       amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
-      time: item.age_days ? plural(item.age_days, "working day") : "", action: "Review decision",
+      due: item.due, time: item.age_days ? plural(item.age_days, "working day") : "", action: "Review decision",
     }));
     const rows = coverage.rows.map((row) => ({ ...row, record: row.ref, href: row.link,
-      item: placeName(row.plant, names.get(row.plant) || row.location_name),
+      context: [placeName(row.plant, names.get(row.plant) || row.location_name), row.reason].filter(Boolean).join(" · "),
       badge: row.status, tone: row.routing ? "danger" : row.delayed ? "warning" : "info",
       reason: row.reason, evidenceOnly: true, time: plural(row.age_days, "working day"), action: "Open approval" }))
       .sort((a, b) => Number(b.routing) - Number(a.routing) || Number(b.delayed) - Number(a.delayed) ||
@@ -178,7 +179,7 @@ const ProcurementOverviewView = (() => {
 
   function coverageList(coverage, location, group, full) {
     return DashKit.workList({ rows: group[2], error: group[0] === "personal" ? coverage.personalError : coverage.error,
-      empty: "No open approvals match this filter.", limit: full ? group[2].length : 8,
+      empty: "No open approvals match this filter.", preview: !full,
       viewAllHref: full ? "" : href({ plant: location, view: "coverage", work: group[0] }) });
   }
 
@@ -211,7 +212,8 @@ const ProcurementOverviewView = (() => {
 
   function stageWork(data, filters) {
     const rows = filters.unassigned === "1" ? data.rows.filter((row) => !row.location) : data.rows;
-    const work = rows.map((row) => ({ record: row.label, item: placeName(row.location, filters.names.get(row.location) || row.location_name),
+    const work = rows.map((row) => ({ record: row.id, item: row.label === row.id ? "" : row.label,
+      context: placeName(row.location, filters.names.get(row.location) || row.location_name),
       amount: DashKit.inr(AutomatedReportView.paise(row.value)), reason: "Since " + DashKit.date(row.since),
       time: plural(row.age_days, "working day"), action: "Open record",
       href: data.stage === "awaiting_invoice" ? "#/purchase-orders/" + encodeURIComponent(row.id) : row.link }));
@@ -254,8 +256,8 @@ const ProcurementOverviewView = (() => {
         <small${waiting ? ' class="overview-flow-stuck"' : ""}>${esc(note)}</small></${tag}>`;
     }).join("");
     return DashKit.section({ title: "Flow, start to payment",
-      context: [tower.error && "Partial results", "Open queues on " + UI.date(tower.data.as_of)].filter(Boolean).join(" · "),
-      info: "Red shows invoice holds or work waiting more than two working days. Paid uses the selected period.",
+      info: [tower.error && "Partial results", "Open queues on " + UI.date(tower.data.as_of),
+        "Red shows invoice holds or work waiting more than two working days. Paid uses the selected period."].filter(Boolean).join(" · "),
       controls: link(href({ plant: location, period: period.key, view: "stages" }), "All stages"),
       body: `<div class="overview-flow-scroll" tabindex="0" role="region" aria-label="Procurement flow"><div class="overview-flow">${tiles}</div></div>` });
   }
@@ -264,16 +266,17 @@ const ProcurementOverviewView = (() => {
     if (exceptions?.rows) {
       const rows = exceptions.rows.map((row) => ({
         record: row.ref, item: row.kind_title, reason: row.reason, owner: row.owner, nextStep: row.next_step,
+        due: row.case?.due_at, overdue: row.case?.overdue, today: exceptions.as_of,
         time: plural(row.age_days, "working day"), href: row.link, action: "Open case",
       }));
-      return DashKit.section({ title: "Stuck items", emphasis: true,
+      return DashKit.section({ title: "Needs you now", info: "Stuck items", emphasis: true,
         controls: link("#/approvals/exceptions?mine=false", "Open exceptions"),
-        body: DashKit.workList({ rows, empty: "No open exceptions.", limit: 4 }) });
+        body: DashKit.workList({ rows, empty: "No open exceptions.", preview: true }) });
     }
     const rows = coverageGroups(coverage, names)[1][2].filter((row) => row.delayed || row.routing);
-    return DashKit.section({ title: "Stuck approvals", emphasis: true,
+    return DashKit.section({ title: "Needs you now", info: "Stuck approvals", emphasis: true,
       controls: link(href({ plant: location, view: "coverage" }), "Approval coverage"),
-      body: DashKit.workList({ rows, error: coverage.error, empty: "No approval reminders or routing gaps.", limit: 4 }) });
+      body: DashKit.workList({ rows, error: coverage.error, empty: "No approval reminders or routing gaps.", preview: true }) });
   }
 
   function orderShare(orders, location, locations, start, end) {
@@ -294,7 +297,7 @@ const ProcurementOverviewView = (() => {
     const bars = stages.map((row, index) => `<div><span>${esc(label[row.stage] || row.stage)}</span>
       ${Dashboard.coverage([{ count: Number(row.median_days), tone: index ? "info" : "primary" }], max)}
       <span class="overview-cycle-value">${esc(plural(Number(row.median_days), "day"))}</span></div>`).join("");
-    return DashKit.section({ title: "Cycle time, working days", context, info: "Median working days for completed milestones.",
+    return DashKit.section({ title: "Cycle time, working days", context, info: "Median working days for completed milestones.", secondary: "cycle-time",
       controls: target ? link(target, "Cycle time report") : "",
       body: bars ? `<div class="overview-cycle"><div class="dashboard-bars">${bars}</div></div>` :
         '<p class="dash-empty">No cycle time data for this period.</p>' });
@@ -315,14 +318,14 @@ const ProcurementOverviewView = (() => {
     }) : [];
     const spendCard = DashKit.section({
       title: period.key === "month" ? "Spend this month" : period.key === "quarter" ? "Spend this quarter" : "Spend this financial year",
-      context, controls: canReadReports ? link(spendLink, "Spend report") : "",
+      info: context, controls: canReadReports ? link(spendLink, "Spend report") : "",
       body: total == null ? '<p class="dash-empty">No spend data for this view.</p>' :
         `<div class="overview-summary"><strong>${esc(DashKit.inr(total, false))}</strong>
           ${segments.length ? Dashboard.coverage(segments, 100) : ""}</div>`,
     });
     const percent = share?.count ? Math.round(share.touchless * 100 / share.count) : null;
-    const shareCard = DashKit.section({ title: "Autopilot share", context: share?.partial ? "Recent orders only" : "",
-      info: "Orders created in the selected period that reached approval.",
+    const shareCard = DashKit.section({ title: "Autopilot share",
+      info: (share?.partial ? "Recent orders only. " : "") + "Orders created in the selected period that reached approval.",
       body: percent == null ? '<p class="dash-empty">No order data for this period.</p>' :
         `<div class="overview-share"><div class="overview-share-ring" style="--overview-share:${percent}%"><strong>${percent}%</strong></div>
         <span>${esc(`${share.touchless} of ${plural(share.count, "order")} approved automatically`)}</span></div>` });
@@ -367,6 +370,7 @@ const ProcurementOverviewView = (() => {
       <div data-overview-head>${overviewHeader({ location, locations, director, period, periods })}</div>
       <div data-overview-results>${UI.loadingState(4, "Loading the procurement pipeline…")}</div></div>`;
     const body = container.querySelector("[data-procurement-overview]");
+    DashKit.polish(body, "procurement-overview", me);
     const head = body.querySelector("[data-overview-head]");
     const panel = body.querySelector("[data-overview-results]");
     const token = body.overviewRun = {};

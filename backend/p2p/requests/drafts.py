@@ -40,15 +40,13 @@ REQUESTER_LABEL = """
 """
 
 
-def can_submit_shortfall(db: Session, user_id: int, req: dict[str, Any], org_code: str | None) -> bool:
-    """An assigned owner can send the system's draft into approval at its location and department."""
+def can_submit(db: Session, user_id: int, req: dict[str, Any], *, is_owner: bool) -> bool:
+    """A request owner or someone with the submit grant can send a draft into approval."""
     if req["status"] not in ("draft", "returned"):
         return False
     scope = {"location": req["ship_to_location"], "department": req["department_code"]}
-    if org_code and org_code == req["owner_code"]:
-        return any(permissions.can(db, user_id, action, **scope) for action in permissions.REQUESTS)
-    return permissions.can(db, user_id, "rfq.create", **scope) and permissions.can(
-        db, user_id, "request.submit", **scope
+    return permissions.can(db, user_id, "request.submit", **scope) or (
+        is_owner and any(permissions.can(db, user_id, action, **scope) for action in permissions.REQUESTS)
     )
 
 

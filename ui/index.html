@@ -41,31 +41,42 @@
 <link rel="stylesheet" href="css/dashboard.css" />
 <link rel="stylesheet" href="css/buying.css" />
 <link rel="stylesheet" href="css/autopilot.css" />
+<link rel="stylesheet" href="css/recs.css" />
 </head>
 <body>
 
 <div class="login-overlay" id="loginOverlay">
   <section class="login-intro" aria-label="ProcureOS">
-    <div class="brand shell-brand login-brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></div>
-    <div class="login-intro-copy">
-      <h2>From request to payment, with the routine done for you.</h2>
-      <p>Approvals, quotes, orders, receipts and invoices in one place, with Autopilot handling contract buys within your limits.</p>
+    <div class="login-intro-inner">
+      <div class="brand login-brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></div>
+      <div class="login-intro-copy">
+        <h2>Procure-to-pay, <span>run with AI</span></h2>
+        <p>From purchase request to supplier payment in one flow — AI drafts, compares and matches; your team approves.</p>
+      </div>
+      <img class="login-illustration" src="img/login/supply-chain.svg" width="640" height="258"
+        alt="A factory, delivery truck and warehouse linked by the workflow from request to purchase order, delivery, AI-assisted invoice review and payment." />
+      <ul class="login-benefits">
+        <li><i class="ti ti-files" aria-hidden="true"></i>Requests, RFQs and purchase orders in one place</li>
+        <li><i class="ti ti-sparkles" aria-hidden="true"></i>AI reads quotes and invoices and checks every figure</li>
+        <li><i class="ti ti-receipt-tax" aria-hidden="true"></i>Built for India: GST, TDS and MSME payment rules</li>
+      </ul>
     </div>
-    <p class="login-privacy">Made in India · Data stays in your company’s own database</p>
   </section>
   <div class="login-workspace">
     <div class="login-card">
-      <h1>Sign in</h1>
-      <p>to your company’s workspace</p>
+      <h1>Sign in to ProcureOS</h1>
+      <p>Access your company’s workspace.</p>
       <form id="loginForm">
         <label for="loginEmail">Work email</label>
         <input id="loginEmail" name="email" type="email" autocomplete="username" required />
         <label for="loginPassword">Password</label>
-        <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
+        <div class="login-password">
+          <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
+          <button type="button" id="loginPasswordToggle" aria-controls="loginPassword" aria-label="Show password">Show</button>
+        </div>
         <div class="login-error" id="loginError" role="alert"></div>
         <button type="submit" id="loginButton">Sign in</button>
       </form>
-      <div class="login-foot">Supplier? <a class="login-portal-link" href="/portal.html">Sign in to the supplier portal</a></div>
     </div>
   </div>
 </div>
@@ -76,6 +87,8 @@
   <div class="nav-backdrop" id="navBackdrop" aria-hidden="true"></div>
 
     <header class="topbar">
+      <button type="button" class="icon-btn suite-nav-collapse" id="navCollapse" aria-controls="navList" aria-expanded="true"
+        aria-label="Collapse side menu" title="Collapse side menu"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
       <button type="button" class="icon-btn menu-btn" id="menuBtn" title="Menu" aria-label="Open the menu" aria-expanded="false" aria-controls="sidebar"><i class="ti ti-menu-2" aria-hidden="true"></i></button>
 
   <a class="brand shell-brand" href="#/dashboard" aria-label="ProcureOS dashboard"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></a>
@@ -83,6 +96,7 @@
            the master data sees the company only, never a made-up figure. -->
       <div class="topbar-context" id="topbarContext">
         <span class="topbar-company" id="companyName" title="Company"></span>
+        <span class="topbar-setup" id="companySetupBadge" title="Purchasing opens at go-live. Setup transactions are archived at cutover." hidden>Setup</span>
         <a class="topbar-place" id="topbarPlace" href="#/locations" hidden></a>
         <span class="topbar-sync" id="topbarSync" hidden></span>
       </div>
@@ -126,6 +140,15 @@
         </div>
       </div>
     </header>
+
+  <section id="setupNotice" class="setup-notice" aria-label="Company onboarding status" hidden>
+    <i class="ti ti-list-check setup-notice-icon" aria-hidden="true"></i>
+    <div class="setup-notice-copy">
+      <p data-setup-message role="status"></p>
+      <ul data-setup-checklist aria-label="Readiness summary" hidden></ul>
+    </div>
+    <a class="btn btn-sm" href="#/company-setup" data-setup-continue hidden>Continue onboarding</a>
+  </section>
 
   <nav class="sidebar" id="sidebar" aria-label="Main menu">
       <div class="nav-list" id="navList">
@@ -177,7 +200,7 @@
         <span data-route="report-cycle-times" data-needs="reports.view"></span>
       </template>
       <div class="nav-foot" id="navFoot">
-        <a class="nav-item" data-route="emails" href="#/emails"><i class="ti ti-mail" aria-hidden="true"></i>Emails</a>
+        <a class="nav-item" data-route="emails" href="#/emails" title="Emails"><i class="ti ti-mail" aria-hidden="true"></i><span>Emails</span></a>
       </div>
     </div>
   </nav>
@@ -186,6 +209,7 @@
 
     <div class="page">
       <nav id="workTabs" class="suite-crumbs" aria-label="Breadcrumb" hidden></nav>
+      <p id="setupActionNote" class="help setup-action-note" hidden>Available after go-live</p>
       <main id="appContent" tabindex="-1"></main>
     </div>
   </div>
@@ -274,6 +298,7 @@
 <script src="js/notifications.js"></script>
 <script src="js/search.js"></script>
 <script src="js/role-dashboards.js"></script>
+<script src="js/charts.js"></script>
 <script src="js/views/dashboard.js"></script>
 <script src="js/views/workspace.js"></script>
 <script src="js/views/decisions.js"></script>
@@ -284,9 +309,11 @@
 <script src="js/views/rfqs.js"></script>
 <script src="js/views/requisitions.js"></script>
 <script src="js/views/vendors.js"></script>
+<script src="js/views/supplier-checks.js"></script>
 <script src="js/views/inventory.js"></script>
 <script src="js/views/material-requests.js"></script>
 <script src="js/views/erp.js"></script>
+<script src="js/views/master-bulk.js"></script>
 <script src="js/views/mrp.js"></script>
 <script src="js/views/plan-tracker.js"></script>
 <script src="js/views/items.js"></script>
@@ -315,6 +342,7 @@
 <script src="js/views/configuration-policies.js"></script>
 <script src="js/views/configuration-ai-models.js"></script>
 <script src="js/views/setup.js"></script>
+<script src="js/views/company-setup.js"></script>
 <script src="js/views/notification-history.js"></script>
 <script src="js/inbox.js"></script>
 <script src="js/views/emails.js"></script>

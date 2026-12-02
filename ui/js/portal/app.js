@@ -79,7 +79,10 @@ const PortalApp = {
   },
 
   messages(page, id) {
-    return Inbox.mount(page, {
+    const inbox = document.createElement("div");
+    inbox.className = "portal-stack";
+    page.append(inbox);
+    const dispose = Inbox.mount(inbox, {
       title: "Messages",
       path: "/messages",
       firstId: id,
@@ -95,6 +98,22 @@ const PortalApp = {
       backLabel: "Back to messages",
       request: (path, options) => PortalAPI.response(path, options),
     });
+    const reader = inbox.querySelector("[data-inbox-record]");
+    if (!reader) return dispose;
+    if (id) {
+      const thread = document.createElement("div");
+      thread.className = "portal-thread";
+      reader.after(thread);
+      void PortalUI.load(thread, "Loading related messages", () => PortalAPI.json(`/messages/${encodeURIComponent(id)}/thread`),
+        (messages) => {
+          if (!messages.length) { thread.replaceChildren(); return; }
+          thread.innerHTML = UI.card({ title: "Related messages", body: `<ol class="portal-profile-list">${messages.map((message) =>
+            `<li><div><a href="#/messages/${encodeURIComponent(message.id)}">${escapeHtml(message.subject || "(No subject)")}</a>
+            <small>${PortalUI.text(message.from_addr)} · ${PortalUI.date(message.sent_at, true)}</small>
+            <details><summary>Read message</summary>${Inbox.body(message.body_text, null)}</details></div></li>`).join("")}</ol>` });
+        });
+    }
+    return dispose;
   },
 
   async signOut() {

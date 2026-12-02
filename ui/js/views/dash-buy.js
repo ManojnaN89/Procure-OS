@@ -97,7 +97,7 @@
       }
     }
     const suppliers = new Map(doc.suppliers.map((supplier) => [supplier.code, supplier.name]));
-    const quoteItem = (supplier) => [doc.items.join(", "), supplier].filter(Boolean).join(" · ");
+    const item = doc.items.join(", ");
     const quoteValue = (quote) => {
       const amounts = (doc.comparison?.lines || []).flatMap((line) =>
         line.offers.filter((offer) => offer.quote_no === quote.quote_no).map((offer) => paise(offer.landed)));
@@ -105,12 +105,12 @@
     };
     return [
       ...doc.drafts.filter((draft) => ["pending", "needs_person"].includes(draft.status)).map((draft) => ({
-        id: "draft:" + draft.id, record: doc.id, item: quoteItem(draft.supplier_name || draft.supplier_code),
+        id: "draft:" + draft.id, record: doc.id, item, counterparty: draft.supplier_name || draft.supplier_code,
         due: rfq.due_date, cutoff: true, href, badge: "Quote draft", tone: "info", owner: "Buyer", action: "Check quote",
         reason: tidyMoney(draft.problems?.join(" · ") || "Supplier reply needs review"),
       })),
       ...[...latest.values()].map((quote) => ({
-        id: "quote:" + quote.quote_no, record: doc.id, item: quoteItem(suppliers.get(quote.supplier_code) || quote.supplier_code),
+        id: "quote:" + quote.quote_no, record: doc.id, item, counterparty: suppliers.get(quote.supplier_code) || quote.supplier_code,
         due: rfq.due_date, cutoff: true, since: quote.received_on, href, badge: "Check quote", tone: "info",
         reason: work + " · Quote" + version(quote.revision) + " · " + quote.channel, owner: "Buyer", action: "Check quote",
         amount: quoteValue(quote),
@@ -133,7 +133,7 @@
     return { id: doc.id, record: doc.id, href: linkTo("purchase-orders", { id: doc.id }), due, supply, amount: money(doc.total),
       actionDue: doc.status === "sent" ? doc.ack_due_on || due : due,
       mergeKey: excess && !doc.hold_reason ? "excess:" + doc.id : "",
-      item: first?.name || doc.lines[0]?.name || doc.supplier, owner: "Buyer", action: "Review order",
+      item: first?.name || doc.lines[0]?.name, counterparty: doc.supplier, owner: "Buyer", action: "Review order",
       badge, tone: excess || doc.hold_reason ? "danger" : doc.status === "approved" ? "warning" : "info",
       since: doc.status === "sent" ? doc.sent_at : "",
       reason: [tidyMoney(next), doc.supplier, reply, doc.version == null ? "" : "v" + doc.version].filter(Boolean).join(" · ") };
@@ -141,7 +141,8 @@
 
   function sourceLine(doc, line, route, plant, next) {
     const ref = line.request_no || doc.id;
-    return { id: doc.id + ":" + line.line_no, record: route === "rfqs" ? doc.id : ref, item: line.name, due: line.need_by, amount: money(line.value),
+    return { id: doc.id + ":" + line.line_no, record: route === "rfqs" ? doc.id : ref,
+      item: line.name, due: line.need_by, dueLabel: "Need by", amount: money(line.value),
       href: linkTo(route, { id: doc.id }), badge: next, tone: next === "Ready to send" ? "warning" : "info", action: "Open sourcing",
       reason: [[formatQty(line.qty), UI.unit(line.uom)].filter(Boolean).join(" "), route === "rfqs" && ref !== doc.id ? ref : "",
         UI.placeName(plant, doc.ship_to_name || doc.delivery_location_name)].filter(Boolean).join(" · ") };
@@ -180,7 +181,8 @@
       const doc = documents.get(ref);
       const [badge, tone] = buyerReasons[row.kind] || [row.kind_title, "warning"];
       return { id: row.kind + ":" + row.ref, key: row.kind_title, record: row.ref, href: row.link,
-        item: doc?.lines?.[0]?.name || doc?.title, badge, tone, reason: tidyMoney(row.reason),
+        item: doc?.lines?.[0]?.name || doc?.title || doc?.items?.join(", "), counterparty: doc?.supplier,
+        badge, tone, reason: tidyMoney(row.reason),
         owner: row.case?.assignee_name || row.owner, action: "Review case",
         due: dayKey(row.case?.due_at), overdue: row.case?.overdue, ageDays: row.age_days, since: row.since,
         amount: money(doc?.total ?? doc?.amount ?? row.amount),
@@ -247,12 +249,8 @@
     const overdue = row.overdue || (remaining != null && remaining < 0);
     const dueSoon = remaining != null && remaining <= 2;
     const waited = row.ageDays ?? (row.since ? Math.max(0, -daysFrom(ctx.today, dayKey(row.since))) : null);
-    const time = due ? (overdue ? "Overdue" : remaining === 0 ? "Due today" :
-      (row.cutoff ? "Cutoff " : "Due ") + DashKit.date(due)) :
-      overdue ? "Overdue" : waited == null ? "" : waited === 0 ? "Today" : plural(waited, row.ageDays == null ? "day" : "working day");
-    return { ...row, time, timeTitle: due ? (row.cutoff ? "Cutoff " : "Due ") + DashKit.date(due) +
-      (waited > 0 ? " · Waiting " + plural(waited, row.ageDays == null ? "day" : "working day") : "") : time,
-      timeTone: overdue ? "danger" : dueSoon ? "warning" : "neutral", waited: waited ?? -1,
+    const time = waited == null ? "" : waited === 0 ? "Today" : plural(waited, row.ageDays == null ? "day" : "working day");
+    return { ...row, today: ctx.today, overdue, time, waited: waited ?? -1,
       urgency: overdue ? 0 : dueSoon ? 1 : row.tone === "danger" || row.tone === "warning" ? 2 : 3 };
   }
 
@@ -272,8 +270,9 @@
   function buyerHeader(ctx) {
     const request = Auth.can("request.create") ? '<a class="btn btn-primary" href="#/requisitions/new">New request</a>' : "";
     const rfqs = Auth.can("rfq.create") ? '<a class="btn" href="#/rfqs">Open RFQs</a>' : "";
+    const newRfq = Auth.can("rfq.create") ? '<button type="button" class="btn" id="newPeriodRfq">New RFQ</button>' : "";
     return `<header class="dash-header page-header">${Dashboard.heading(ctx.me, ctx.today, roles.buyer.title, null, ctx.plant)}
-      ${UI.pageActions(request, rfqs)}</header>`;
+      ${UI.pageActions(request, [newRfq, rfqs])}</header><div id="periodForm"></div>`;
   }
 
   function dashboardFilters(ctx) {
@@ -289,22 +288,25 @@
     const { rows, error } = work[active];
     return DashKit.workList({ rows: rows.map((row) => ({
       ...row, primary: row.urgency < 2 || ["Open sourcing", "Review send"].includes(row.action),
-    })), error, limit: 8, empty: "No work in this queue",
+    })), error, preview: true, limit: 5, empty: "No work in this queue",
       viewAllHref: drill(ctx, "work", { work: active }) });
   }
 
-  function autopilotTile(data, report) {
-    return UI.kpi({ label: "Autopilot today", value: data.done.count, sub: plural(data.stopped.count, "hold"),
-      href: report, tone: "violet" });
+  function autopilotTile(data, report, ctx) {
+    return DashKit.tile({ label: "Autopilot today", value: data.done.count, sub: plural(data.stopped.count, "hold"),
+      href: report, tone: "violet", delta: "Buying stops", deltaHref: drill(ctx, "attention") });
   }
 
   function buyerCards(ctx, { lists, deliveries }, work, active, automation) {
     const cards = {};
-    cards.kpi = UI.kpiRow(buyerTiles.map(({ queue, ...tile }) => {
+    cards.kpi = DashKit.figures(buyerTiles.map(({ queue, ...tile }) => {
       const { rows, error } = lists[queue];
-      const value = { ...tile, href: drill(ctx, queue), value: rows.length || (error ? "—" : 0),
-        sub: error ? (rows.length ? "Partial results" : "Could not load") : tile.sub };
-      return queue === "attention" ? `<div data-buyer-ap-kpi>${automation ? autopilotTile(...automation) : UI.kpi(value)}</div>` : value;
+      const awaiting = queue === "orders" ? rows.filter((row) => row.badge === "Awaiting reply").length : 0;
+      const value = { ...tile, sub: awaiting ? `${awaiting} awaiting supplier reply` : tile.sub,
+        href: drill(ctx, queue), value: rows.length || (error ? "—" : 0),
+        status: error ? (rows.length ? "Partial results" : "Could not load") : "" };
+      const figure = DashKit.tile(value);
+      return queue === "attention" ? `<div data-buyer-ap-kpi>${automation ? autopilotTile(...automation, ctx) : figure}</div>` : figure;
     }), "Purchasing queues");
     cards.work = UI.card({ title: "Needs you now", cls: "suite-buyer-work",
       actions: UI.filterChips({ label: "Filter work", items: workFilters.map(([key, label]) => ({
@@ -314,32 +316,39 @@
     const reasonLabels = new Map(lists.attention.rows.map((row) => [row.key, row.badge]));
     const reasons = groups(ctx, lists.attention.rows, "attention", (row) => [row.key])
       .map((point) => ({ ...point, fullLabel: point.label, label: reasonLabels.get(point.label) }));
-    cards.reasons = DashKit.chart({ title: "Open Buying Stops by Reason",
+    cards.reasons = DashKit.chart({ title: "Open Buying Stops by Reason", secondary: true,
       points: reasons, axis: "Open cases", error: lists.attention.error, empty: "No open buying stops." });
     const dueTones = ["danger", "warning", "success", "neutral"];
     const dates = lists.orders.error && !deliveries.length ? [] : dateSeries(ctx, deliveries, "orders", (row) => row.due)
       .map((point, index) => ({ ...point, tone: dueTones[index] }));
-    cards.risk = DashKit.chart({ title: "Open deliveries by due date", points: dates, axis: "Open orders", error: lists.orders.error });
-    cards.requisitions = DashKit.section({ title: labels.requisitions,
+    cards.risk = DashKit.chart({ title: "Open deliveries by due date", secondary: true, points: dates, axis: "Open orders", error: lists.orders.error });
+    cards.requisitions = DashKit.section({ title: labels.requisitions, secondary: true,
       body: DashKit.workList({ ...lists.requisitions, rows: lists.requisitions.rows.map((row) => buyerRow(ctx, row)),
         limit: 5, viewAllHref: drill(ctx, "requisitions"), empty: "No requisitions or stock need sourcing." }) });
     return cards;
   }
 
   async function purchaseFigures(ctx, director = false) {
-    if (!Auth.can("reports.view")) return {};
     const date = ctx.today;
     const [month, quarter, year] = ReportsView.savingsPeriods(date);
+    const reports = Auth.can("reports.view");
+    const readFigures = (start) => read(ctx, "/api/workspace/purchasing-figures?" + new URLSearchParams({
+      start, end: date, ...(ctx.plant ? { location: ctx.plant } : {}),
+    }));
     const spendRange = director ? quarter : month;
     const range = (start) => new URLSearchParams({ start, end: date });
     const spend = range(spendRange.start);
     const savings = range(year.start);
     const quarterDates = range(quarter.start);
-    const [placed, saved, cycle, metrics] = await Promise.all([
-      read(ctx, "/api/reports/spend?" + spend),
-      read(ctx, "/api/reports/savings?" + savings),
-      director ? read(ctx, "/api/reports/cycle-times?" + quarterDates) : {},
+    const historyStart = new Date(date.slice(0, 7) + "-01T00:00:00Z");
+    historyStart.setUTCMonth(historyStart.getUTCMonth() - 5);
+    const [placed, saved, cycle, metrics, history, annual] = await Promise.all([
+      readFigures(spendRange.start),
+      reports ? read(ctx, "/api/reports/savings?" + savings) : {},
+      director && reports ? read(ctx, "/api/reports/cycle-times?" + quarterDates) : {},
       director && !ctx.plant && !ctx.locations.length ? read(ctx, "/api/kpis") : {},
+      director ? {} : readFigures(historyStart.toISOString().slice(0, 10)),
+      readFigures(year.start),
     ]);
     const totalFor = (basis) => {
       const rows = saved.data?.rows.filter((row) => row.basis === basis);
@@ -347,27 +356,35 @@
     };
     const titles = ["Realised Savings", "Negotiated vs. First Quote"];
     const measures = titles.map((title) => ({ label: title, value: totalFor(title) })).filter(({ value }) => value != null);
-    const spendTotal = placed.data?.rows ? DashKit.inr(ReportsView.spendTotal(placed.data.rows), false) : null;
+    if (!reports && annual.data?.realised.month.length) measures.push({ label: "Realised savings",
+      value: DashKit.inr(ReportsView.spendTotal(annual.data.realised.month), false) });
+    if (annual.data?.contract_pct != null) measures.push({ label: "Bought on contract", value: annual.data.contract_pct + "%" });
+    const spendTotal = placed.data?.spend == null ? null : UI.wholeMoney(placed.data.spend);
     const spendHref = linkTo("report-spend", { start: spendRange.start, end: date });
     const savingsHref = linkTo("report-savings", { start: year.start, end: date });
     const orderCycle = cycle.data?.rows.find((row) => row.stage === "Need to PO");
     const orderTime = orderCycle?.completed > 0 ? orderCycle.median_days : null;
+    const orderRate = placed.data?.orders > 0 ? placed.data.touchless_pct : null;
+    const requestRate = metrics.data?.touchless?.requests > 0 ? metrics.data.touchless.pct : null;
     return {
       tiles: [
-        spendTotal != null && { label: "Spend this quarter", value: spendTotal, sub: "Before GST", href: spendHref, tone: "blue" },
-        measures[0] && measures[0].label === "Realised Savings" && { ...measures[0], label: "Realised savings this year",
+        { label: "Spend this quarter", value: spendTotal, sub: "Before GST", href: spendHref, tone: "blue" },
+        { label: "Realised savings this year", value: totalFor("Realised Savings"),
           sub: "Financial year to date", href: savingsHref, tone: "teal" },
-        metrics.data?.touchless?.requests > 0 && metrics.data.touchless.pct != null && { label: "Touchless requests", value: `${metrics.data.touchless.pct}%`,
+        { label: "Hands-off orders", value: orderRate == null ? null : orderRate + "%",
+          sub: placed.data?.orders ? `${placed.data.touchless} of ${plural(placed.data.orders, "order")}` : "", tone: "violet" },
+        { label: "Touchless requests", value: requestRate == null ? null : requestRate + "%",
           sub: "Requests that reached an order", href: "#/procurement-overview", tone: "violet" },
-        orderTime != null && { label: "Need to purchase order", value: orderTime, sub: "Median working days",
+        { label: "Need to purchase order", value: orderTime, sub: "Median working days",
           href: linkTo("report-cycle-times", { start: quarter.start, end: date }), tone: "amber" },
-      ].filter(Boolean),
+      ].map((tile) => ({ ...tile, empty: tile.value == null, value: tile.value ?? "No data yet" })),
       sections: [
-        spendTotal != null && DashKit.section({ title: "Spend this month",
-          controls: link(spendHref, "Spend report", "dash-text-link"),
-          body: UI.statStrip([{ label: "Before GST", value: spendTotal }]) }),
-        measures.length && DashKit.section({ title: "Savings this financial year",
-          controls: link(savingsHref, "Savings report", "dash-text-link"), body: UI.statStrip(measures) }),
+        DashKit.section({ title: "Spend this month", context: spendTotal || "", controls: reports ? link(spendHref, "Spend report", "dash-text-link") : "",
+          body: Charts.bar({ title: "Issued spend by month before GST", format: (value) => UI.wholeMoney(value),
+            points: (history.data?.monthly_spend || []).map((row) => ({ label: UI.month(row.month), value: row.amount })) }) }),
+        DashKit.section({ title: "Savings this financial year",
+          controls: reports ? link(savingsHref, "Savings report", "dash-text-link") : "",
+          body: measures.length ? UI.statStrip(measures) : UI.recordEmpty("No data yet") }),
       ].filter(Boolean).join(""),
     };
   }
@@ -409,6 +426,10 @@
       `${slot("kpi")}<div class="suite-buyer-columns">${slot("work")}<div class="suite-buyer-side"><div data-dashboard-recommendations></div><div data-buyer-autopilot></div></div></div>
         <div class="suite-buyer-financials" data-buyer-figures></div>
         ${DashKit.related(`<div class="suite-buyer-related">${slot("requisitions")}${slot("reasons")}${slot("risk")}</div>`)}`}</div>`;
+    if (!refresh) {
+      ctx.mountInsights?.();
+      host.querySelector("#newPeriodRfq")?.addEventListener("click", () => void RfqsView.periodForm());
+    }
     const grid = host.querySelector("[data-buy-grid]");
     const token = grid.dashboardRun = {};
     const current = () => grid.isConnected && grid.dashboardRun === token && refresh?.isCurrent() !== false;
@@ -420,7 +441,8 @@
       AutopilotUI.mountDashboard(host, { role: ctx.role, plant: ctx.plant, api: ctx.api, onSummary: (data, report) => {
         grid.autopilotSummary = [data, report];
         const tile = grid.querySelector("[data-buyer-ap-kpi]");
-        if (tile) tile.innerHTML = autopilotTile(data, report);
+        if (tile) tile.innerHTML = autopilotTile(data, report, ctx);
+        queueMicrotask(() => compactAutopilot(host, data));
       } });
     }
     try {
@@ -434,9 +456,9 @@
       grid.querySelectorAll("[data-buy-cell]").forEach((cell) => { cell.innerHTML = cards[cell.dataset.buyCell]; });
       bindDashboardFilters(host, ctx, grid, renderBuyer, place);
       if (!params.queue) {
-        if (!refresh) void purchaseFigures(ctx).then((figures) => {
+        void purchaseFigures(ctx).then((figures) => {
           const outlet = grid.querySelector("[data-buyer-figures]");
-          if (outlet?.isConnected) outlet.innerHTML = figures.sections || "";
+          if (current() && outlet) outlet.innerHTML = figures.sections || "";
         });
         const { requisitions, drafts } = model.lists;
         Nav.setCounts("purchasing-workbench", {
@@ -482,7 +504,7 @@
         ["invoice_approve", "payment_run.approve"].includes(item.kind) && doc?.can_approve === true,
       plant: doc?.ship_to || doc?.delivery_location, amount: item.value, age: item.age_days,
       due: dayKey(reminder?.case?.due_at || item.due), overdue: Boolean(reminder?.case?.overdue), needBy: line?.need_by || doc?.need_by,
-      item: line?.name || doc?.title || doc?.supplier,
+      item: line?.name || doc?.title || doc?.items?.join(", "), counterparty: doc?.supplier,
       basis: request ? "Estimated value" : item.kind === "payment_run.approve" ? "Net payable" :
         approvalRoutes[item.kind] || ["invoice_authorise", "invoice_approve"].includes(item.kind) ? "Including GST" : "",
       reason: pending?.why || doc?.hold_reason || doc?.award_decision?.reason || item.detail || item.what,
@@ -507,23 +529,21 @@
     const amount = row.amount != null || row.basis ? money(row.amount) : "";
     const context = ctx.role === "director" && /\brule\b/i.test(row.reason || "")
       ? DashKit.person(row.owner) ? "With " + DashKit.person(row.owner) : row.kind : row.reason;
-    const shown = buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
+    return buyerRow(ctx, { ...row, record: row.record + version(row.version), ageDays: row.age, due: row.due || row.needBy,
+      dueLabel: !row.due && row.needBy ? "Need by" : "Due",
       item: row.item || row.kind, badge: row.overdue ? "Overdue" : "Waiting for you", tone: row.overdue ? "danger" : "warning",
       amount, amountTitle: row.basis, reason: row.reason, context, evidenceOnly: true,
       owner: row.owner || ctx.me?.display_name, action: row.canApprove ? "Approve" : "Review decision", ...options });
-    if (row.needBy && shown.due === row.needBy && shown.due !== row.due) {
-      shown.time = shown.time === "Overdue" ? "Past need-by" : "Need by " + DashKit.date(row.needBy);
-      shown.timeTitle = shown.timeTitle.replace(/^Due /, "Need by ");
-    }
-    return shown;
   }
 
   function pendingRow(ctx, row) {
+    const actionHtml = row.canApprove && row.href?.startsWith("#/") ? `<div class="dash-row-actions btn-row">
+      <a class="btn btn-sm btn-primary dash-row-action" href="${esc(row.href)}" aria-label="Approve ${esc(row.record)}">Approve</a>
+      <a class="btn btn-sm" href="${esc(row.href)}" aria-label="Open ${esc(row.record)}">Open</a></div>` : "";
     if (ctx.role === "director") {
-      const icon = UI.documentInfo(row.record?.split(" · ")[0])?.icon || "clipboard-check";
-      const tone = row.award ? " is-ai" : row.order ? " is-info" : "";
-      return { ...row, primary: row.canApprove, progress: `<span class="dashboard-work-icon${tone}" aria-hidden="true">
-        <i class="ti ti-${icon}"></i></span>` };
+      const documentType = row.key === "payment_run.approve" ? "Payment run" : supplierKinds.has(row.key) ? "Supplier review" :
+        commercialKinds.has(row.key) ? "Commercial review" : row.key?.startsWith("budget.") ? "Budget" : "";
+      return { ...row, actionHtml, documentType, primary: row.canApprove };
     }
     const checkbox = `<input type="checkbox" data-dashboard-approval value="${esc(row.id)}"
       aria-label="Select ${esc(row.record)}"${row.selectable ? "" : ' disabled title="Review this decision individually"'}>`;
@@ -531,7 +551,7 @@
       row.doc?.approval?.budget_outside?.length;
     const advice = budgetReview ? "Review budget before approving" : row.doc?.hold_reason ? "Review the hold" :
       row.needBy && row.needBy >= ctx.today ? "Review by " + DashKit.date(row.needBy) : "";
-    return { ...row, checkbox, primary: row.canApprove, progress: advice ? `<div class="dashboard-recommendation-line">
+    return { ...row, actionHtml, checkbox, primary: row.canApprove, progress: advice ? `<div class="dashboard-recommendation-line">
       <i class="ti ti-sparkles" aria-hidden="true"></i> Recommended: ${esc(advice)}</div>` : "" };
   }
 
@@ -548,7 +568,7 @@
 
   function decisionChart(ctx, rows, error) {
     const points = groups(ctx, rows, "inbox", (row) => [row.kind]);
-    return DashKit.chart({ title: "Decisions by Type",
+    return DashKit.chart({ title: "Decisions by Type", secondary: true,
       axis: "Decisions", points, error, empty: "No decisions are waiting for you" });
   }
 
@@ -567,7 +587,7 @@
       filter: (row, params) => !params.filter || (params.filter === "urgent" ? urgent(row) : dateBucket(row.needBy, ctx.today) === params.filter),
       filterLabel: (params) => params.filter === "urgent" ? "Due within 7 days or overdue" : params.filter };
     const tones = ["danger", "info", "success", "neutral"];
-    model.charts.push(DashKit.chart({ title: labels.needBy,
+    model.charts.push(DashKit.chart({ title: labels.needBy, secondary: true,
       orientation: "column", axis: "Pending requisitions", error: queue.requestError,
       points: queue.requestError && !requests.length ? [] : dateSeries(ctx, requests, "urgentList", (row) => row.needBy)
         .map((point, index) => ({ ...point, tone: tones[index] })) }), decisionChart(ctx, queue.rows, queue.error));
@@ -589,7 +609,7 @@
         current?.override_reason ? "Supplier selection overridden" : "",
       ].filter(Boolean);
       if (!reasons.length) reasons.push("PO approval");
-      return approvalRow(ctx, row, { reasons, item: doc.supplier, badge: reasons[0],
+      return approvalRow(ctx, row, { reasons, badge: reasons[0],
         tone: doc.hold_reason ? "danger" : reasons[0] === "PO approval" ? "info" : "warning",
         reason: doc.hold_reason || reasons.join(" · "), amount: money(doc.taxable), amountTitle: "Value before GST",
         owner: row.owner || doc.waiting_for, action: "Open review" });
@@ -620,7 +640,7 @@
     model.workGroups.push(["commercial", "Commercial", reviews, error], ["suppliers", "Suppliers", supplier, supplierError],
       ["other", "Other decisions", remaining]);
     const orderFlags = flags.length ? flags : commercial;
-    model.charts.push(DashKit.chart({ title: labels.flags,
+    model.charts.push(DashKit.chart({ title: labels.flags, secondary: true,
       axis: flags.length ? "Pending orders" : "Commercial proposals", points: groups(ctx, orderFlags, "flaggedList", (row) => row.reasons), error }),
     decisionChart(ctx, queue.rows, queue.error));
     model.support.push("suppliers");
@@ -628,7 +648,8 @@
 
   function directorModel(ctx, model, queue, coverage, tower) {
     const buying = queue.rows.filter((row) => row.order || row.award).map((row) =>
-      approvalRow(ctx, row, { value: paise(row.amount), item: UI.placeName(row.plant, row.doc?.ship_to_name || row.doc?.delivery_location_name) || "Unassigned" }));
+      approvalRow(ctx, row, { value: paise(row.amount),
+        context: [UI.placeName(row.plant, row.doc?.ship_to_name || row.doc?.delivery_location_name) || "Unassigned", row.reason].filter(Boolean).join(" · ") }));
     const total = buying.reduce((sum, row) => row.value == null ? sum : (sum ?? 0n) + row.value, buying.length ? null : 0n);
     const byPlant = new Map();
     for (const row of buying) {
@@ -648,11 +669,11 @@
     model.tiles.push(issueFigure("delayed", "delayed"), issueFigure("gaps", "routing"));
     model.lists.issues = { rows: issues, error: coverage.error,
       filter: (row, params) => !params.filter || row[params.filter] === true };
-    model.charts.push(DashKit.chart({ title: labels.plantValue,
+    model.charts.push(DashKit.chart({ title: labels.plantValue, secondary: true,
       axis: "Value including GST (₹)", error: orderError, points: [...byPlant].map(([plant, value]) => ({
         label: UI.placeName(plant), size: value == null ? null : Number(value) / 100, text: DashKit.inr(value, false), href: drill(ctx, "plantValue", { filter: plant }),
       })) }),
-    DashKit.chart({ title: labels.pipeline,
+    DashKit.chart({ title: labels.pipeline, secondary: true,
       axis: "Open records", error: tower.error, points: (tower.data?.stages || []).map((stage) => ({
         label: stage.title, size: stage.count, href: linkTo("procurement-overview", { stage: stage.stage, plant: ctx.plant }),
       })) }));
@@ -704,7 +725,7 @@
         title: `${row.record} · ${check.period || "Budget period"}`,
       })));
     return bars.length ? DashKit.section({ title: "Budget after pending requests",
-      body: Dashboard.bars(bars.slice(0, 4)) }) : "";
+      body: Dashboard.bars(bars, { limit: 3 }) }) : "";
   }
 
   async function budgetCard(ctx, pending) {
@@ -731,22 +752,27 @@
         tone: (used ?? 0) > 100 ? "danger" : fill >= 80 ? "warning" : "success" };
     });
     return DashKit.section({ title: "Budget spent this financial year",
-      body: bars.length ? Dashboard.bars(bars) : '<p class="dash-empty">No budgets in this view.</p>' });
+      body: bars.length ? Dashboard.bars(bars, { limit: 3 }) : '<p class="dash-empty">No budgets in this view.</p>' });
   }
 
   async function recentDecisions(ctx) {
     const result = await read(ctx, "/api/decisions/mine?limit=50&offset=0");
     const start = shift(ctx.today, 1 - ctx.period);
     const items = result.data?.items || [];
+    const weekStart = shift(ctx.today, -6);
+    const inWeek = items.filter((item) => dayKey(item.decided_at) >= weekStart);
     return { count: result.data ? items.filter((item) => dayKey(item.decided_at) >= start).length : "—",
-      partial: result.data?.next_offset != null && dayKey(items.at(-1)?.decided_at) >= start };
+      partial: result.data?.next_offset != null && dayKey(items.at(-1)?.decided_at) >= start,
+      week: result.data ? inWeek.length : "No data yet",
+      partialWeek: result.data?.next_offset != null && dayKey(items.at(-1)?.decided_at) >= weekStart };
   }
 
   function approverHeader(ctx, role) {
     const overview = ctx.role === "purchase_manager" ? "" :
       link(linkTo("procurement-overview", { plant: ctx.plant }), "Procurement overview", "btn");
     const deputy = ctx.role !== "director" ? '<a class="btn" href="#/settings?tab=deputy">Set a deputy</a>' : "";
-    const report = ctx.role === "director" && Auth.can("reports.view") ? '<a class="btn btn-primary" href="#/report-spend">Spend report</a>' : "";
+    const report = ctx.role === "director" && Auth.can("reports.view")
+      ? `<a class="btn btn-primary" href="#/reports?start=${ctx.today.slice(0, 7)}-01&amp;end=${ctx.today}">Monthly report</a><a class="btn" href="#/report-spend">Spend report</a>` : "";
     const bulk = ctx.role === "director" ? "" :
       '<button type="button" class="btn" data-dashboard-bulk hidden disabled>Approve selected</button>';
     return `<header class="dash-header page-header"><div data-approver-heading>${Dashboard.heading(ctx.me, ctx.today, role.title, null, ctx.plant)}</div>
@@ -759,7 +785,7 @@
   }
 
   function approverWork(ctx, model, group, full) {
-    return DashKit.workList({ rows: sortedWork(group[2]).map((row) => pendingRow(ctx, row)), error: group[3] || model.workError, limit: full ? group[2].length : 8,
+    return DashKit.workList({ rows: sortedWork(group[2]).map((row) => pendingRow(ctx, row)), error: group[3] || model.workError, preview: !full,
       viewAllHref: full ? "" : drill(ctx, "work", { work: group[0] }), empty: "No work in this queue." });
   }
 
@@ -769,7 +795,7 @@
     const rows = full && list.filter ? list.rows.filter((row) => list.filter(row, ctx.params)) : list.rows;
     const filter = { routing: "Routing gaps", delayed: "Reminders", overdue: "Overdue" };
     const context = full ? list.filterLabel?.(ctx.params) || filter[ctx.params.filter] || ctx.params.filter : "";
-    return DashKit.section({ title: labels[key], context,
+    return DashKit.section({ title: labels[key], context, secondary: !full,
       controls: full ? link(drill(ctx, ""), "Back to dashboard", "dash-text-link") + dashboardFilters(ctx) : "",
       body: DashKit.workList({ ...list, rows: full && key === "inbox" ? rows.map((row) => pendingRow(ctx, row)) : rows,
         limit: full ? rows.length : 5, viewAllHref: full ? "" : drill(ctx, key) }) });
@@ -782,18 +808,28 @@
     const rows = scoped ? issues.rows.filter((row) => row.routing || row.delayed) :
       (data?.rows || []).filter((row) => row.case?.overdue || priority.has(row.kind))
         .map((row) => ({ record: row.ref, item: row.kind_title, reason: row.reason, owner: row.owner,
+          due: dayKey(row.case?.due_at), overdue: row.case?.overdue, today: data.as_of || ctx.today,
           time: plural(row.age_days, "working day"), href: row.link, action: "Open case", linkOnly: true }));
-    return DashKit.section({ title: "Risks", controls: link("#/approvals/exceptions?mine=false", "Open exceptions", "dash-text-link"),
-      body: DashKit.workList({ rows, error: error || (scoped && issues.error), limit: 3, empty: "No high-priority or overdue exceptions." }) });
+    const work = DashKit.workList({ rows, error: error || (scoped && issues.error), preview: true, limit: 3,
+      empty: "No high-priority or overdue exceptions." });
+    return DashKit.section({ title: "Risks", secondary: true, body: work + `<div class="dash-card-links">
+      ${link("#/approvals/exceptions?mine=false", "Open exceptions", "dash-text-link")}</div>` });
   }
 
-  function compactAutopilot(host) {
+  function compactAutopilot(host, summary) {
     const panel = host.querySelector("[data-buyer-autopilot]");
     const lists = panel?.querySelector(".ap-dashboard-lists");
-    if (!lists) return;
+    if (!lists || lists.parentElement.matches(".director-autopilot-activity")) return;
+    if (summary?.done.items.length) {
+      lists.insertAdjacentHTML("beforebegin", UI.timeline(summary.done.items.slice(0, 3).map((row) => ({
+        title: UI.ruleWords(row.action.replaceAll(".", " ")),
+        detail: [row.subject?.number || row.subject?.ref, DashKit.dateTime(row.at)].filter(Boolean).join(" · "), date: row.at,
+      }))));
+    }
     const details = document.createElement("details");
-    details.className = "director-autopilot-activity";
-    details.innerHTML = "<summary>Autopilot activity</summary>";
+    details.className = "director-autopilot-activity dash-disclosure";
+    details.dataset.dashSecondary = "autopilot-activity";
+    details.innerHTML = '<summary>Autopilot activity<i class="ti ti-chevron-down" aria-hidden="true"></i></summary>';
     lists.before(details);
     details.append(lists);
   }
@@ -846,9 +882,9 @@
       grid.autopilotPlant = ctx.plant;
     }
     try {
-      const history = DashKit.section({ title: labels.recent, body: "<div data-decided-dashboard></div>" });
+      const history = (secondary) => DashKit.section({ title: labels.recent, secondary, body: "<div data-decided-dashboard></div>" });
       if (params.queue === "recent") {
-        grid.innerHTML = slot("recent", 12, history);
+        grid.innerHTML = slot("recent", 12, history(false));
         void DecisionsView.mountHistory(grid.querySelector("[data-decided-dashboard]"));
         return;
       }
@@ -860,9 +896,9 @@
           queue.error && !queue.rows.length ? null : queue.rows.length, ctx.plant);
         if (refresh) return;
         const tile = countFigure(ctx, "awaiting", queue.rows, "inbox", queue.error);
-        grid.innerHTML = slot("awaiting", 3, DashKit.tile(tile)) +
+        grid.innerHTML = slot("awaiting", 3, DashKit.figure(tile)) +
           slot("work", 12, DashKit.section({ title: "Needs you now", emphasis: true,
-            body: DashKit.workList({ rows: queue.rows.map((row) => pendingRow(ctx, approvalRow(ctx, row))), limit: 8, error: queue.error,
+            body: DashKit.workList({ rows: queue.rows.map((row) => pendingRow(ctx, approvalRow(ctx, row))), preview: true, error: queue.error,
               viewAllHref: drill(ctx, "inbox"), empty: "No decisions are waiting for you" }) }));
       });
       if (!current()) return;
@@ -871,31 +907,34 @@
       const full = params.queue === "work";
       const controls = DashKit.filters({ label: "Filter work", items: groups.map(([key, label, rows]) =>
         ({ key, label, count: rows.length, active: key === active[0] })) });
-      const work = () => DashKit.section({ title: ctx.role === "director" ? "Proposals and decisions" : "To approve", emphasis: true,
+      const queueTitle = ctx.role === "director" ? "Proposals and decisions" : "To approve";
+      const work = () => DashKit.section({ title: full ? queueTitle : "Needs you now", info: full ? "" : queueTitle, emphasis: true,
         controls: (full ? link(drill(ctx, "", { work: active[0] }), "Back to dashboard", "dash-text-link") : controls) + dashboardFilters(ctx),
         body: `<div data-approver-work aria-live="polite">${approverWork(ctx, model, active, full)}</div>` });
       const autopilot = grid.querySelector(".ap-dashboard");
       const recommendations = grid.querySelector("[data-dashboard-recommendations]");
-      const figures = (tiles) => UI.kpiRow(tiles.slice(0, 4).map((tile) =>
-        `<div data-buy-cell="${tile.key || "summary"}">${DashKit.tile(tile)}</div>`), "Approval queues");
+      const figures = (tiles) => DashKit.figures(tiles.map((tile) =>
+        `<div data-buy-cell="${tile.key || "summary"}">${DashKit.figure(tile)}</div>`), "Approval queues");
       const periodLabel = periods[ctx.period] + (ctx.plant ? " · All places" : "");
       const recentTile = { key: "decided", label: "Decided by me", value: "—",
         sub: periodLabel, tone: "teal", href: DecisionsView.historyHref };
       const canHistory = DecisionsView.canReadHistory();
       const baseTiles = ctx.role !== "director" && canHistory ? [
-        model.tiles[0], recentTile, ...model.tiles.slice(1),
+        model.tiles[0], ...(ctx.role === "plant_head" ? [{ ...recentTile, key: "week", label: "Decided this week", sub: "Last 7 days · All places" }] : []),
+        recentTile, ...model.tiles.slice(1),
       ] : model.tiles;
       grid.innerHTML = params.queue ? slot("drill", 12, full ? work() : approverList(ctx, params.queue, model.lists[params.queue], true)) :
         slot("figures", 12, `<div data-director-figures>${figures(baseTiles)}</div>`) +
         slot("work", 12, `<div class="suite-buyer-columns"><div>${work()}</div><div class="suite-buyer-side" data-approver-side>
           ${ctx.role === "director" ? "<div data-buyer-autopilot></div><div data-director-risks></div>" : ""}
-          <div data-approver-budget></div><div data-dashboard-recommendations></div>${canHistory ? history : ""}</div></div>`) +
+          <div data-approver-budget></div><div data-dashboard-recommendations></div>${canHistory ? history(true) : ""}</div></div>`) +
         DashKit.related(model.charts.map((chart, index) => slot("chart-" + index, 6, chart)).join("") +
-        model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join(""), grid.querySelector(".dash-related")?.open);
+        model.support.map((key) => slot(key, 12, approverList(ctx, key, model.lists[key], false))).join(""));
       bindDashboardFilters(host, ctx, grid, renderApprover, place);
       syncSelection();
       const historyHost = grid.querySelector("[data-decided-dashboard]");
       if (recommendations) grid.querySelector("[data-dashboard-recommendations]")?.replaceWith(recommendations);
+      ctx.mountInsights?.();
       if (historyHost) void DecisionsView.mountHistory(historyHost, { compact: true });
       if (!params.queue) {
         void budgetCard(ctx, model.lists.inbox.rows).then((card) => {
@@ -911,9 +950,13 @@
             const outlet = grid.querySelector("[data-director-risks]");
             if (current() && outlet) outlet.innerHTML = card;
           });
-        } else if (canHistory) void recentDecisions(ctx).then(({ count, partial }) => {
+        } else if (canHistory) void recentDecisions(ctx).then(({ count, partial, week, partialWeek }) => {
           const outlet = grid.querySelector('[data-buy-cell="decided"]');
-          if (current() && outlet) outlet.innerHTML = DashKit.tile({ ...recentTile, value: count,
+          const weekOutlet = grid.querySelector('[data-buy-cell="week"]');
+          if (current() && weekOutlet) weekOutlet.innerHTML = DashKit.figure({
+            ...baseTiles.find((tile) => tile.key === "week"), value: week, status: partialWeek ? "At least this many" : "",
+          });
+          if (current() && outlet) outlet.innerHTML = DashKit.figure({ ...recentTile, value: count,
             status: partial ? "At least this many in the period" : "" });
         });
       }

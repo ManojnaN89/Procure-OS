@@ -29,21 +29,32 @@ const PortalDashboard = {
       body.innerHTML = `
         <div class="portal-dashboard-figures">${UI.kpiRow([
           tile("quotes", "warning"), tile("confirmations", "warning"), tile("deliveries", "info"), tile("due", "success"),
+          { label: "Your score", value: data.score ? `${formatQty(data.score.out_of_five)} / 5` : "No data yet",
+            sub: data.score ? [
+              data.score.on_time_pct == null ? "" : `On time ${formatQty(data.score.on_time_pct)}%`,
+              data.score.accepted_pct == null ? "" : `Accepted ${formatQty(data.score.accepted_pct)}%`,
+            ].filter(Boolean).join(" · ") : "", tone: "violet" },
         ], "Supplier work queues")}
         <div class="portal-columns portal-home-columns"><div class="portal-stack">
+          <div data-featured-offer>${UI.card({ title: "Counter-offer", body: "No data yet" })}</div>
           ${UI.card({ title: "Needs your attention", body: this.needs(data.needs) })}
           ${UI.card({ title: "Orders", actions: '<a class="btn btn-sm" href="#/orders">All orders</a>',
-            body: this.queues([tile("changes"), ...data.orders.map((row) => this.orderRow(row, data.names))]) })}
+            body: this.queues([tile("changes")]) + this.orderRows(data.orders, data.names) })}
         </div><div class="portal-stack">
           ${UI.card({ title: "Payments", actions: '<a class="btn btn-sm" href="#/payments">All payments</a>',
             body: this.queues(data.payments.length ? data.payments : [tile("paid")]) })}
           ${UI.card({ title: "Documents and bank details", actions: '<a class="btn btn-sm" href="#/details">View profile</a>',
-            body: this.queues([...(data.documents.length ? data.documents : [tile("documents")]), tile("bank")]) })}
+            body: this.queues([tile("documents"), tile("bank")]) + '<div data-home-documents></div>' })}
         </div></div></div>`;
+      const featured = body.querySelector("[data-featured-offer]");
+      if (data.counterOffer?.counter_offers.some((offer) => offer.status === "pending")) {
+        PortalRFQs.counterOffers(featured, data.counterOffer, () => this.render(host));
+      }
+      PortalAccount.documents(body.querySelector("[data-home-documents]"), data.documents);
       body.querySelectorAll("[data-dash-row]").forEach((element, index) => {
         const opener = element.querySelector("[data-row-open]");
         const row = data.needs[index];
-        opener?.addEventListener("click", () => this.openRow(host, row.section, row, opener));
+        if (row.section !== "quotes") opener?.addEventListener("click", () => this.openRow(host, row.section, row, opener));
       });
     });
   },
@@ -55,8 +66,9 @@ const PortalDashboard = {
       page("/orders?limit=3"),
       data.counts.due ? page("/dashboard/due?limit=2") : [],
       data.counts.paid ? page("/dashboard/paid?limit=2") : [],
-      data.counts.documents ? page("/dashboard/documents?limit=3") : [],
+      PortalUI.profileDetails().then((details) => details.documents).catch(() => []),
       data.counts.deliveries ? page("/dashboard/deliveries?limit=10") : [],
+      data.counter_offer_rfq ? PortalAPI.json(`/rfqs/${encodeURIComponent(data.counter_offer_rfq)}`).catch(() => null) : null,
     ]);
     const needs = await Promise.all(data.needs.map(async (row) => {
       const route = this.sections[row.section]?.route;
@@ -66,11 +78,9 @@ const PortalDashboard = {
         return { ...row, lines: record.lines };
       } catch { return row; }
     }));
-    const [orders, due, paid, docs, deliveries] = await queues;
+    const [orders, due, paid, documents, deliveries, counterOffer] = await queues;
     const payment = (section, row) => ({ label: this.name(row), sub: this.date(section, row),
       value: PortalUI.money(row.amount, "INR", true), href: this.link(section, row) });
-    const documents = docs.map((row) => ({ label: this.name(row), sub: this.date("documents", row),
-      value: this.statusWords("documents", row)[0], href: this.link("documents", row) }));
     const names = new Map();
     const withNames = [...needs, ...orders];
     for (const row of withNames) {
@@ -92,7 +102,7 @@ const PortalDashboard = {
         }
       }
     }
-    return { ...data, orders, documents, names, payments: [...due.map((row) => payment("due", row)), ...paid.map((row) => payment("paid", row))],
+    return { ...data, orders, documents, names, counterOffer, payments: [...due.map((row) => payment("due", row)), ...paid.map((row) => payment("paid", row))],
       needs: needs.map((row) => ({ ...row, lines: row.lines?.map((line) =>
         ({ ...line, item_name: this.itemName(line, names) })) })) };
   },
@@ -103,11 +113,16 @@ const PortalDashboard = {
     return (label !== line.item_code ? label : "") || names.get(line.item_code) || "";
   },
 
-  orderRow(row, names) {
-    const line = row.lines?.[0];
-    const sub = this.itemName(line, names);
-    return { label: row.no, sub, href: this.link("confirmations", row),
-      value: PortalUI.labels[row.answer_status]?.[0] || PortalUI.labels[row.status]?.[0] || "" };
+  orderRows(rows, names) {
+    if (!rows.length) return UI.recordEmpty("No data yet");
+    return `<ul class="portal-profile-list">${rows.map((row) => {
+      const line = row.lines?.[0];
+      const confirm = row.status === "sent" && row.answer_status === "unanswered";
+      const status = row.dispatched ? PortalOrders.orderStatus(row) : PortalUI.status(row.answer_status);
+      return `<li><div><strong>${PortalUI.text(this.itemName(line, names) || row.no)}</strong>
+        <small>${PortalUI.text(row.no)} · ${PortalUI.date(PortalOrders.deliveryDate(row))}</small></div>
+        <div class="btn-row">${status}<a class="btn btn-sm" href="${this.link("confirmations", row)}">${confirm ? "Confirm" : "View"}</a></div></li>`;
+    }).join("")}</ul>`;
   },
 
   greet(host) {
@@ -177,7 +192,7 @@ const PortalDashboard = {
 
   openRow(host, section, row, opener) {
     const route = this.sections[section].route;
-    if (route === "rfqs") return PortalRFQs.open(host, row.no, opener);
+    if (route === "rfqs") { location.hash = this.link(section, row); return; }
     if (route === "orders") return PortalOrders.open(host, row.no, opener);
     if (route === "payments") return PortalAccount.openPayment(host, row.id, opener);
     const href = this.link(section, row);

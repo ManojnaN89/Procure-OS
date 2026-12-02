@@ -346,10 +346,13 @@ def _reserve_and_buy(
     only_mr: str | None = None,
     caps: dict[int, Decimal] | None = None,
     demand_mrs: set[str] | None = None,
+    line_ids: set[int] | None = None,
+    pending_cuts: list[reservation.Cut] | None = None,
 ) -> CheckResult:
-    """Set free stock aside for every open material request line, earliest need-by first, and ask to buy what is still
-    short. Used by a confirmed stock check (requests/stock_check.py), and by nothing else: a check is a proposal until a
-    storekeeper confirms it. With `only_mr`, only that material request's lines are set aside and bought for."""
+    """Set stock aside and buy shortfalls when a storekeeper confirms a check or Autopilot admits demand.
+
+    A caller passing `pending_cuts` owns the commit and the follow-up for those cuts.
+    """
     as_of = today or business_today()
     db.execute(text("select pg_advisory_xact_lock(hashtext('store_check'))"))  # one check at a time per company
     wanted = set(places) if places is not None else None
@@ -361,10 +364,12 @@ def _reserve_and_buy(
         if (wanted is None or (r["item_code"], r["location_code"]) in wanted)
         and (only_mr is None or r["mr_no"] == only_mr)
         and (demand_mrs is None or r["mr_no"] in demand_mrs)
+        and (line_ids is None or r["id"] in line_ids)
     ]
     result = CheckResult(as_of)
     if not rows:
-        db.commit()
+        if pending_cuts is None:
+            db.commit()
         return result
     taken, cuts = reservation.reserve(db, actor, rows, reservation.lock(db, rows), today=as_of, caps=caps)
     rejected = supply_dates.last_rejected(db, [r["id"] for r in rows])
@@ -466,6 +471,9 @@ def _reserve_and_buy(
         result.requests.append(checked)
     for no in grown:
         drafts.refresh(db, written[no], as_of)
+    if pending_cuts is not None:
+        pending_cuts.extend(cuts)
+        return result
     db.commit()
     reservation.settle(db, tenant, cuts)
     if submit and tenant:
@@ -546,9 +554,7 @@ def check_after(db: Session, tenant: str | None, places: list[reservation.Place]
     if not tenant or not places:
         return None
     try:
-        return store_check(
-            db, audit.SYSTEM, tenant=tenant, places=sorted(set(places)), automatic=True
-        )
+        return store_check(db, audit.SYSTEM, tenant=tenant, places=sorted(set(places)), automatic=True)
     except Exception:  # noqa: BLE001 - the event already happened; the job checks again tomorrow
         db.rollback()
         log.warning("store check after %s failed for %s", why, tenant, exc_info=True)
@@ -773,10 +779,19 @@ def listing(db: Session, *, status: str | None = None, no: str | None = None) ->
         for h in db.execute(
             text(
                 "select m.no, m.order_no, m.product_code, m.location_code, m.need_by, m.status, m.created_at, "
-                "m.cancel_reason, m.source_kind, sc.status as store_check_status, "
-                "coalesce(sc.confirmed_at, sc.created_at) as store_check_at from material_request m "
-                "left join lateral (select status, confirmed_at, created_at from stock_check "
+                "m.cancel_reason, m.source_kind, coalesce(dec.after->>'status', sc.status) as store_check_status, "
+                "sc.no as store_check_no, "
+                "i.name as product_name, i.base_uom as product_uom, p.qty::text as product_qty, "
+                "d.name as department_name, u.name as requester_name, "
+                "coalesce(dec.at, sc.confirmed_at, sc.created_at) as store_check_at from material_request m "
+                "left join item i on i.code = m.product_code "
+                "left join production_order p on p.id = m.production_order_id "
+                "left join department d on d.code = m.department_code "
+                "left join org_user u on u.code = m.requested_by "
+                "left join lateral (select no, status, confirmed_at, created_at from stock_check "
                 "where mr_no = m.no order by id desc limit 1) sc on true "
+                "left join audit_event dec on sc.status = 'superseded' and dec.entity = 'stock_check' "
+                "and dec.entity_id = sc.no and dec.action in ('stock_check.send_back', 'stock_check.reject') "
                 "where (cast(:s as text) is null or m.status = :s) "
                 "and (cast(:no as text) is null or m.no = :no) order by m.need_by, m.no"
             ),

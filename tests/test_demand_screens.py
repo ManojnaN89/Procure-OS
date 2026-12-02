@@ -1,11 +1,12 @@
 """The screens of the first part of the flow, in a real browser: a requester raises, submits, withdraws, cancels and copies a request,
 a list is exported as a file, and the store issues stock and corrects it after a count."""
 
+import csv
 import re
 import uuid
 from typing import Any
 
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Response, expect
 from sqlalchemy import text
 from test_main_ui import (
     LAPTOP,
@@ -49,6 +50,16 @@ def _request_action(page: Page, name: str) -> None:
     action.click()
 
 
+def _post(page: Page, path: str, button: Locator, *, status: int = 200) -> Response:
+    with page.expect_response(
+        lambda response: response.url.endswith(path) and response.request.method == "POST"
+    ) as sent:
+        button.click()
+    response = sent.value
+    assert response.status == status, response.text()
+    return response
+
+
 def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_the_list(
     company: Company, browser: Any
 ) -> None:  # noqa: F811
@@ -63,15 +74,29 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
 
         # raise it on the form: saved as a draft
         page.goto(f"{URL}/#/requisitions")
+        page.locator('#reqTabs [data-filter-key="waiting"]').click()
         page.get_by_role("link", name="New request").click()
         pick_request_item(page, "A")
         page.get_by_label("Quantity", exact=True).fill("200")
-        page.locator("#reqSave").click()
+        saved = _post(page, "/api/requisitions", page.locator("#reqSave")).json()
+        request_no = saved["id"]
         expect(page.locator("#appContent h1")).to_contain_text("Bearing")
         expect(_status(page)).to_contain_text(re.compile("draft", re.I))
         expect(page.locator("#withdrawBtn")).to_have_count(0)  # nothing to take back from approval yet
         expect(page.locator("#cancelReqBtn")).to_have_count(1)
         expect(page.locator("#copyBtn")).to_have_count(1)
+        saved_link = page.locator(f"#toastHost a[href='#/requisitions?highlight={request_no}']")
+        expect(saved_link).to_contain_text("Saved")
+        saved_link.click()
+        for label in ("Drafts", "Waiting for approval", "Approved", "All"):
+            expect(page.locator("#reqTabs").get_by_role("button", name=re.compile(rf"^{label}\b"))).to_be_visible()
+        expect(page.locator('#reqTabs [data-filter-key="all"]')).to_have_attribute("aria-pressed", "true")
+        draft = record_rows(page, "Purchase requisitions").and_(page.locator(f'[data-row-key="{request_no}"]'))
+        expect(draft).to_have_attribute("aria-current", "true")
+        page.goto(f"{URL}/#/requisitions")
+        expect(draft).to_be_visible()
+        draft.get_by_role("button", name=re.compile(r"Bearing")).click()
+        page.locator("#requestPreviewPanel").get_by_role("link", name="Open full page", exact=True).click()
 
         # submit, change your mind, take it back, submit again
         page.locator("#submitBtn").click()
@@ -104,6 +129,8 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
 
         # copy it: a new draft with the same lines
         _request_action(page, "Copy request")
+        expect(page).to_have_url(re.compile(rf"#/requisitions/(?!{re.escape(request_no)}$)REQ-[^/?]+$"))
+        copy_no = page.url.rsplit("/", 1)[1]
         expect(page.locator("#appContent h1")).to_contain_text("Bearing")
         expect(_status(page)).to_contain_text(re.compile("draft", re.I))
         expect(page.locator("#appContent")).to_contain_text("Copy of")
@@ -111,14 +138,18 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
 
         # the list can be exported: a file with a name, a header and both requests, as exact text
         page.goto(f"{URL}/#/requisitions")
-        record_rows(page, "Purchase requisitions").first.wait_for()
+        expect(draft).to_be_visible()
         with page.expect_download() as download:
             page.locator("[data-export='requests']").click()
-        saved = download.value
-        assert re.fullmatch(r"requests-\d{4}-\d{2}-\d{2}\.csv", saved.suggested_filename)
-        body = open(saved.path(), encoding="utf-8-sig").read()
-        assert body.splitlines()[0].startswith("id,title,reason,items,amount")
-        assert body.count("\n") >= 3 and "20000.00" in body and "cancelled" in body
+        exported = download.value
+        assert re.fullmatch(r"requests-\d{4}-\d{2}-\d{2}\.csv", exported.suggested_filename)
+        with open(exported.path(), encoding="utf-8-sig", newline="") as file:
+            reader = csv.DictReader(file)
+            assert (reader.fieldnames or [])[:5] == ["id", "title", "reason", "items", "amount"]
+            exported_rows = {row["id"]: row for row in reader}
+        assert exported_rows[request_no]["status"] == "cancelled"
+        assert exported_rows[copy_no]["status"] == "draft"
+        assert exported_rows[copy_no]["amount"] == "20000.00"
         # the one refusal allowed is the cancel without a reason above (the browser reports it twice)
         assert [p for p in page.problems if "409" not in p] == []  # type: ignore[attr-defined]
         assert head.problems == []  # type: ignore[attr-defined]
@@ -141,9 +172,10 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(row).to_contain_text("5")
 
         # issue 2: the books say 3
-        actions = row.get_by_role("button", name=re.compile(r"^Actions for"))
-        actions.click()
-        row.get_by_role("button", name="Issue", exact=True).click()
+        stock_item = row.locator('[data-column="item"] button')
+        preview = store.locator("#stock-preview")
+        stock_item.click()
+        preview.get_by_role("button", name="Issue", exact=True).click()
         store.locator("#stockSave").click()
         expect(store.locator("#stockNote")).to_contain_text("must be a number")  # nothing entered
         store.locator("#stockQty").fill("9")
@@ -156,8 +188,8 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(row.locator('[data-column="on_hand"]')).to_have_text("3 NOS")
 
         # count the shelf: 7 on it, the books are made to say 7 and the reason is kept
-        actions.click()
-        row.get_by_role("button", name="Count", exact=True).click()
+        stock_item.click()
+        preview.get_by_role("button", name="Count", exact=True).click()
         store.locator("#stockQty").fill("7")
         store.locator("#stockSave").click()
         expect(store.locator("#stockNote")).to_contain_text("say why")
@@ -179,6 +211,10 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(requester_row.locator('[data-column="on_hand"]')).to_have_text("7 NOS")
         expect(
             requester_row.get_by_role("button", name=re.compile(r"^Actions for"), include_hidden=True)
+        ).to_have_count(0)
+        requester_row.locator('[data-column="item"] button').click()
+        expect(
+            requester.locator("#stock-preview").get_by_role("button", name=re.compile(r"^(Issue|Count)$"))
         ).to_have_count(0)
         # the refusals allowed are the ones provoked above: nothing entered, too much, no reason (reported twice each)
         assert [p for p in store.problems if "409" not in p and "422" not in p] == [] and requester.problems == []  # type: ignore[attr-defined]
@@ -241,9 +277,10 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(check_link).to_contain_text("Stock check")
         check_no = check_link.locator(".doc-no").inner_text()
         company.db.rollback()
-        assert company.db.execute(
-            text("select status from stock_check where no = :n"), {"n": check_no}
-        ).scalar_one() == ("proposed")
+        status, material_no = company.db.execute(
+            text("select status, mr_no from stock_check where no = :n"), {"n": check_no}
+        ).one()
+        assert status == "proposed"
         assert (
             company.db.execute(
                 text("select reserved_qty from material_request_line where item_code = 'A'")
@@ -251,9 +288,9 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
             == 0
         )
         assert company.db.execute(text("select count(*) from request")).scalar_one() == 0
-        row = store.locator("#mrList tbody tr").first
+        row = record_rows(store, "Material requests").and_(store.locator(f'[data-row-key="{material_no}"]'))
+        expect(row).to_be_visible()
         expect(row.locator('[data-column="short"]')).to_have_text("1")
-        material_no = row.get_attribute("data-row-key")
 
         # A8 segregation of duties: the storekeeper who imported the demand cannot confirm its own check.
         confirmer = open_app(browser, LAPTOP)
@@ -264,18 +301,25 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(confirm).to_be_visible()
         expect(check.get_by_role("columnheader", name="Set aside", exact=True)).to_be_visible()
         expect(check.get_by_role("columnheader", name="Short", exact=True)).to_be_visible()
-        confirmer.once("dialog", lambda d: d.accept())
         confirm.click()
+        confirm_dialog = confirmer.get_by_role("dialog", name=f"Confirm stock check {check_no}?", exact=True)
+        confirmed = _post(
+            confirmer,
+            f"/api/store-checks/{check_no}/confirm",
+            confirm_dialog.get_by_role("button", name="Confirm and set aside", exact=True),
+        ).json()
+        (request_no,) = confirmed["requests"]
         expect(check.locator(".suite-object").get_by_text("Confirmed", exact=True)).to_be_visible()
         expect(check.locator(".suite-object").get_by_text(check_no, exact=True)).to_be_visible()
         expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside")
         expect(confirmer.locator("#scNote")).to_contain_text("5 NOS")
         expect(confirmer.locator("#scNote")).to_contain_text("3 NOS")
         expect(confirmer.locator("#scNote")).to_contain_text("Ready to submit")
-        expect(confirmer.locator("#toastHost")).to_contain_text("Ready to submit")
-        draft_link = confirmer.locator("#scNote a[href^='#/track/REQ-']")
-        expect(draft_link).to_have_count(1)
-        request_no = draft_link.locator(".doc-no").inner_text()
+        toast = confirmer.locator(f"#toastHost a[href='#/requisitions?highlight={request_no}']")
+        expect(toast).to_contain_text("Set aside 1 item")
+        expect(toast).to_contain_text("Ready to submit")
+        draft_link = confirmer.locator("#scNote").get_by_role("link", name=f"Request {request_no}", exact=True)
+        expect(draft_link).to_have_attribute("href", f"#/requisitions/{request_no}")
         company.db.rollback()
         assert company.db.execute(text("select status from request where no = :n"), {"n": request_no}).scalar_one() == (
             "draft"
@@ -295,12 +339,20 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(row.locator("td").nth(2)).to_have_text("5")
         # SHORT is what nothing covers (block 2); the request raised for the 3 covers them
         expect(row.locator("td").nth(4)).to_have_text("0")
-        expect(row.locator("td").nth(5)).to_contain_text(f"3 on {request_no}")
+        asked_for = row.locator("td").nth(5)
+        expect(asked_for).to_contain_text("3 on")
+        expect(asked_for.get_by_role("link", name=f"Request {request_no}", exact=True)).to_be_visible()
 
         # production starts: the 5 are issued
-        store.get_by_text("Issue for production", exact=True).click()
-        store.once("dialog", lambda d: d.accept())
+        store.get_by_role("button", name="Issue for production", exact=True).click()
         store.locator("#mrSave").click()
+        issue_dialog = store.get_by_role("dialog", name="Issue stock to MO-1?", exact=True)
+        issued = _post(
+            store,
+            f"/api/material-requests/{material_no}/issue",
+            issue_dialog.get_by_role("button", name="Issue stock", exact=True),
+        ).json()
+        assert issued["issued"] == {"A": "5"}
         expect(store.locator("#mrNote")).to_contain_text("Issued: A 5")
         expect(store.locator("[data-mr-item]").first.locator("td").nth(3)).to_have_text("5")
 
@@ -308,16 +360,16 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         (tmp_path / "cut.csv").write_text("order_no,item_code,qty\nMO-1,A,4\n")
         check_file("production_order_line", "cut.csv")
         store.locator("#dmLoad").click()
-        expect(store.locator("#dmResult")).to_contain_text("1 changed")
+        expect(store.locator("#dmResult")).to_contain_text(re.compile(r"Changed\s*1(?!\d)"))
         expect(store.locator("#dmResult")).to_contain_text("Changes applied")
         store.goto(f"{URL}/#/exceptions")
         row = store.get_by_role("row").filter(has_text="issued too many")
         expect(row).to_contain_text("issued too many")
-        row.get_by_role("button", name="Review case", exact=True).click()
+        row.get_by_role("button", name="Review change", exact=True).click()
         case = store.locator("#excRecord")
-        case.get_by_role("button", name="Close case", exact=True).click()
+        case.locator('[data-case-action="close"]').click()
         case.get_by_label("Outcome", exact=True).select_option("returned_to_stock")
-        case.get_by_role("button", name="Close case", exact=True).click()
+        case.locator('button[form="excActionForm"]').click()
         expect(row).to_have_count(0)
         company.db.rollback()
         assert company.db.execute(text("select outcome from demand_change_case")).scalar_one() == "returned_to_stock"
@@ -361,36 +413,44 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
     _non_stock(company)  # A5: keep the approval-screen scenario on a directly bought item
     _person(company)
     try:
-        # two requests of 20,000 are waiting for the stores head: one raised on the form, one made ready here
+        # Three requests of 20,000 wait for the stores head. Raise one on the form and prepare two for bulk approval.
         page = open_app(browser, LAPTOP)
         sign_in(page, company.emails["Requester"])
         page.goto(f"{URL}/#/requisitions")
         page.get_by_role("link", name="New request", exact=True).click()
         pick_request_item(page, "A")
         page.get_by_label("Quantity", exact=True).fill("200")
-        page.locator("#reqSave").click()
-        page.locator("#submitBtn").click()
+        first = _post(page, "/api/requisitions", page.locator("#reqSave")).json()["id"]
+        _post(page, f"/api/requisitions/{first}/submit", page.locator("#submitBtn"))
         expect(_status(page)).to_contain_text(re.compile(r"Pending|Submitted"))
-        first = page.url.rsplit("/", 1)[1]
+        bulk_requests = [{"no": "R-2", "item": "Spanner set"}, {"no": "R-3", "item": "Hand drill"}]
         company.db.execute(
             text(
                 "insert into request (no, requester, department_code, ship_to_location, type, channel, status, total_value) "
-                "values ('R-2', 'U4', 'LOG', 'WH-BLR', 'goods', 'form', 'draft', 20000)"
-            )
+                "values (:no, 'U4', 'LOG', 'WH-BLR', 'goods', 'form', 'draft', 20000)"
+            ),
+            bulk_requests,
         )
         company.db.execute(
             text(
                 "insert into request_line (request_no, line_no, free_text, qty, est_price, status) "
-                "values ('R-2', 1, 'Spanner set', 10, 2000, 'open')"
-            )
+                "values (:no, 1, :item, 10, 2000, 'open')"
+            ),
+            bulk_requests,
         )
         company.db.commit()
-        assert workflow.submit(company.db, company.slug, "R-2", sod.user(1)).status == "submitted"
+        bulk_nos = [request["no"] for request in bulk_requests]
+        for no in bulk_nos:
+            assert (
+                workflow.submit(company.db, company.slug, no, sod.user(company.ids["Requester"])).status == "submitted"
+            )
 
         # the requester nudges the approver: once is fine, again straight away is refused kindly
         expect(page.locator("#remindBtn")).to_have_count(1)
         _request_action(page, "Remind approver")
         expect(page.locator("#actionNote")).to_contain_text("has been reminded")
+        reminder = page.locator(f"#toastHost a[href='#/requisitions/{first}']").filter(has_text="Reminder sent")
+        expect(reminder).to_be_visible()
         _request_action(page, "Remind approver")
         expect(page.locator("#actionNote")).to_contain_text("reminded in the last")
 
@@ -402,31 +462,46 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         expect(head.locator("#remindBtn")).to_have_count(0)  # the approver is not reminded of their own turn
         head.locator("#lowerBtn").click()
         head.locator(".lowerQty").fill("120")
-        head.locator("#lowerOk").click()
+        approval = f"/api/requisitions/{first}/approve"
+        _post(head, approval, head.locator("#lowerOk"), status=409)
         expect(head.locator("#actionNote")).to_contain_text("reason")
         head.locator("#lowerReason").fill("We still hold stock")
-        head.locator("#lowerOk").click()
+        _post(head, approval, head.locator("#lowerOk"))
         expect(_status(head)).to_contain_text(re.compile("approved", re.I))
-        expect(head.locator(".suite-object").get_by_text("₹12,000", exact=True)).to_be_visible()
+        estimate = head.locator(".suite-object .suite-facets > div").filter(
+            has=head.get_by_text("Estimate", exact=True)
+        )
+        expect(estimate.locator("dd")).to_have_text("₹12,000")
 
-        # the other one is approved from the inbox with its box ticked
+        # Select the other two in the inbox and confirm the bulk action there.
         head.goto(f"{URL}/#/approvals/decisions")
         inbox = head.get_by_role("table", name="Approval Inbox", exact=True)
-        pending = record_rows(head, "Approval Inbox").filter(has_text="R-2")
-        bulk = head.get_by_role("button", name="Approve selected", exact=True)
-        expect(pending).to_be_visible()
+        pending = [record_rows(head, "Approval Inbox").filter(has_text=no) for no in bulk_nos]
+        bar = head.locator("#decWrap .suite-bulk")
+        bulk = bar.get_by_role("button", name="Approve selected", exact=True)
         expect(bulk).to_be_hidden()
-        pending.get_by_role("checkbox").check()
-        expect(head.get_by_text("1 selected", exact=True)).to_be_visible()
+        for row in pending:
+            expect(row).to_be_visible()
+            row.get_by_role("checkbox").check()
+        expect(bar.get_by_role("status")).to_have_text("2 selected")
         bulk.click()
-        confirm = head.get_by_role("group", name=re.compile(r"^Approve R-2\b"))
-        confirm.get_by_role("button", name="Yes", exact=True).click()
-        expect(head.locator("#toastHost")).to_contain_text("R-2 approved · Goes to sourcing")
-        expect(pending).to_have_count(0)
+        confirm = bar.get_by_role("group", name=re.compile(r"^Approve "))
+        approved = _post(
+            head, "/api/requisitions/bulk-approve", confirm.get_by_role("button", name="Yes", exact=True)
+        ).json()
+        assert set(approved["approved"]) == set(bulk_nos)
+        toast = head.locator("#toastHost .toast").filter(has_text="2 requests approved")
+        for no in bulk_nos:
+            expect(toast).to_contain_text(no)
+        expect(toast).to_contain_text("Goes to sourcing")
+        for row in pending:
+            expect(row).to_have_count(0)
         expect(inbox.get_by_role("checkbox")).to_have_count(0)
         expect(head.get_by_text("No decisions waiting", exact=True)).to_be_visible()
         company.db.rollback()
-        assert company.db.execute(text("select status from request where no = 'R-2'")).scalar_one() == "approved"
+        assert company.db.execute(
+            text("select status from request where no = any(:nos) order by no"), {"nos": bulk_nos}
+        ).scalars().all() == ["approved", "approved"]
         assert [p for p in page.problems if "409" not in p] == []  # type: ignore[attr-defined]
         assert [p for p in head.problems if "409" not in p] == []  # type: ignore[attr-defined]
     finally:

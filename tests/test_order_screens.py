@@ -3,6 +3,7 @@
 
 import re
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Page, expect
 from sqlalchemy import text
@@ -146,12 +147,23 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         # an approver sees the versions and compares them before deciding, like anyone who opens the order (block 7)
         approver = open_app(browser, LAPTOP)
         sign_in(approver, company.emails["Approver"])
+        track_reads: list[str] = []
+
+        def record_track(url: str) -> None:
+            destination = urlsplit(url)
+            if destination.path == "/api/track":
+                track_reads.extend(parse_qs(destination.query).get("no", []))
+
+        approver.on("request", lambda r: record_track(r.url))
         approver.goto(f"{URL}/#/purchase-orders/PO-OC-2")
         approver.get_by_role("tab", name="Versions", exact=True).click()
         version_panel = approver.get_by_role("tabpanel", name="Versions", exact=True)
         expect(version_panel.get_by_role("heading", name="Versions", exact=True)).to_be_visible()
         expect(version_panel.get_by_role("button", name="Compare", exact=True)).to_be_visible()
         expect(approver.locator("#poCmpOut")).to_contain_text("nothing to compare yet")  # one version so far
+        approver.get_by_role("tab", name="Invoices", exact=True).click()
+        expect(approver.get_by_role("tabpanel", name="Invoices", exact=True)).to_contain_text("Invoices restricted")
+        assert "PO-OC-2" not in track_reads
 
         # a store person may open the document but is offered no change
         store = open_app(browser, LAPTOP)

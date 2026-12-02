@@ -26,9 +26,14 @@ const ExceptionsView = {
     this.all = [];
     this.rows = [];
     this.tableBinding = null;
+    const actions = [
+      this.approvalsPage ? '<a class="btn" href="#/decisions">Approval Inbox</a>' : "",
+      this.failedJobs ? "" : '<button class="btn" type="button" data-exception-export>Export</button>',
+    ].join("");
     container.innerHTML = ConfigUI.header(this.failedJobs ? "Background jobs" : "Exceptions",
-      this.approvalsPage ? '<a class="btn" href="#/decisions">Approval Inbox</a>' : "", this.failedJobs ? "Audit & jobs" : "") + `
+      actions, this.failedJobs ? "Audit & jobs" : "") + `
       <div data-exception-summary></div>
+      ${this.failedJobs ? '<div data-job-schedule class="u-mt-3"></div>' : ""}
       ${this.approvalsPage ? `<div class="dash-kit" data-approval-exceptions>${UI.skeletonRows(2, "Loading decisions")}</div>` : ""}
       <section class="u-mt-3" id="excCard" aria-label="${this.failedJobs ? "Jobs needing review" : "Open cases"}">
         <div class="buying-list-tools" id="excFilters">
@@ -40,6 +45,12 @@ const ExceptionsView = {
         <div id="excList" class="card u-mt-3 control-wrap-table">${UI.skeletonRows(6, "Loading exceptions")}</div>
       </section>`;
     const card = container.querySelector("#excCard");
+    container.querySelector("[data-exception-export]")?.addEventListener("click", () => {
+      const keys = [...card.querySelectorAll("#excList tbody tr:not([hidden])")].map((tr) => tr.dataset.rowKey);
+      const rows = keys.map((key) => this.rows[Number(key)]).filter(Boolean);
+      ConfigUI.exportRows("exceptions", ["Case", "Document", "Reason", "Next step", "Owner", "Working days", "Amount"],
+        rows.map((row) => [row.kind_title, row.ref, this.reason(row), row.next_step, this.owner(row), row.age_days, row.amount]));
+    });
     const search = card.querySelector("#excSearch");
     search.value = params.excSearch || "";
     this.search = search.value;
@@ -63,6 +74,7 @@ const ExceptionsView = {
     if (this.approvalsPage) container.querySelector("[data-approval-exceptions]").onclick = (event) =>
       DashKit.preview(event, container, { onDecision: () => void this.load() });
     await this.load();
+    if (this.failedJobs && card.isConnected) await this.jobSchedule(container);
     if (this.failedJobs && params.taskId && card.isConnected) {
       const job = this.all.find((row) => row.kind === "job_failed" && String(row.task_id) === String(params.taskId));
       if (job) this.preview(card, job);
@@ -192,6 +204,41 @@ const ExceptionsView = {
     }
   },
 
+  async jobSchedule(container) {
+    const host = container.querySelector("[data-job-schedule]");
+    host.innerHTML = UI.loadingState(3, "Loading job schedule");
+    try {
+      const data = await API.getJSON("/api/admin/background-jobs");
+      if (!host.isConnected) return;
+      const names = {
+        replenishment: "Replenishment", rfq_reminders: "Quote reminders", approval_remind: "Approval chasing",
+        mailbox_poll: "Mailbox reading", delivery_reminders: "Delivery reminders", source_request: "Sourcing",
+      };
+      const priority = (key) => Object.keys(names).includes(key) ? Object.keys(names).indexOf(key) : Object.keys(names).length;
+      const schedule = data.schedule.slice().sort((a, b) => priority(a.kind) - priority(b.kind));
+      host.innerHTML = UI.kpiRow([
+        { label: "Ran today", value: data.ran_today, tone: "teal" },
+        { label: "Failed", value: data.failed, tone: "red" },
+        { label: "Waiting", value: data.waiting, tone: "blue" },
+        { label: "Emails sent today", value: data.emails_sent_today, tone: "amber" },
+      ], "Background job activity") + UI.card({ title: "Schedule",
+        sub: data.running_job_heartbeat ? `Last running-job heartbeat · ${UI.dateTime(data.running_job_heartbeat)}` : "Worker heartbeat · No data yet",
+        body: UI.dataTable({ label: "Background job schedule", empty: "No data yet", columns: [
+          { key: "kind", label: "Job" }, { key: "last", label: "Last run" },
+          { key: "next", label: "Next run" }, { key: "result", label: "Result" },
+        ], rows: schedule.map((row) => ({ key: row.kind, cells: {
+          kind: UI.tableText(names[row.kind] || Terms.plain(row.kind)), last: row.last_run ? UI.dateTime(row.last_run) : "—",
+          next: row.next_run ? UI.dateTime(row.next_run) : "—",
+          result: row.status ? UI.pill(Terms.plain(row.status), row.status === "failed" ? "blocked" : "done")
+            : UI.pill("Scheduled", "waiting"),
+        } })) }),
+      });
+      UI.bindTable(host.querySelector(".suite-table-scroll"));
+    } catch (error) {
+      if (host.isConnected) host.innerHTML = UI.errorState({ title: "Job schedule unavailable", text: error.detail, compact: true });
+    }
+  },
+
   kindChips(rows) {
     const counts = new Map();
     for (const row of rows) {
@@ -234,6 +281,19 @@ const ExceptionsView = {
       (_, quantity) => `${formatQty(quantity)} of`) : row.reason;
   },
 
+  labelAction(row) {
+    if (row.kind === "job_failed") return row.mine && Auth.can("admin.settings")
+      && row.case?.job?.status !== "queued" ? "Retry now" : "Review job";
+    return ({
+      approval: "Review approval", proposal: "Decide", invoice: "Review invoice", invoice_authorise: "Authorise",
+      invoice_approve: "Decide", unordered: /raise the order/i.test(row.next_step) ? "Make order" : "Review receipt",
+      order: /change/i.test(row.reason) ? "Review change" : "Review order", po_ack_overdue: "Follow up",
+      demand: "Review change", late_supply: "Review delay", service: "Review service",
+      stock_check_unconfirmed: "Review stock check", inspection: "Inspect", held_stock: "Review hold",
+      rfq_no_response: "Review replies", rfq_no_quotes: "Review RFQ", bank: "Review bank change",
+    })[row.kind] || (this.failedJobs ? "Review job" : "Review case");
+  },
+
   recordLink(row) {
     const path = /^#\/([^/?]+)/.exec(row.link || "")?.[1];
     if (!path || path === "exceptions" || Router.resolve?.(row.link)?.restricted) return "";
@@ -255,12 +315,14 @@ const ExceptionsView = {
       key: index,
       values: { case: row.reason || row.kind_title, age: row.age_days },
       cells: {
-        case: UI.recordButton(row.case?.job?.title || this.reason(row) || row.kind_title, row.ref)
+        case: UI.recordButton(row.case?.job?.title || row.kind_title, row.ref)
+          + (this.reason(row) ? `<div class="cell-muted">${UI.documentText(UI.displayText(this.reason(row), { wholeMoney: true }))}</div>` : "")
+          + (this.caseInsight(row) ? UI.insight({ summary: this.caseInsight(row) }) : "")
           + `<div class="case-row-status">${this.status(row)}</div>`,
         next: UI.tableText(UI.displayText(row.next_step) || "—"),
-        owner: UI.tableText(this.owner(row)),
+        owner: UI.tableText(this.owner(row)) + (row.mine ? " " + UI.pill("You", "info") : ""),
         age: row.age_days == null ? "&mdash;" : UI.tableText(`${row.age_days} d`, "num"),
-        actions: `<button type="button" class="btn btn-sm" data-row-open>${this.failedJobs ? "Review job" : "Review case"}</button>`,
+        actions: `<button type="button" class="btn btn-sm" data-row-open>${this.labelAction(row)}</button>`,
       },
     }));
     const render = (label, entries) => UI.dataTable({ label, columns, rows: entries,
@@ -273,6 +335,12 @@ const ExceptionsView = {
         <div class="card-body">${UI.statusChip(`${label} · ${entries.length}`, tone)}</div>
         ${render(label, entries)}</section>` : "";
     }).join("") + `<div data-exception-empty hidden>${UI.emptyState({ title: "No matching cases", compact: true })}</div>`;
+  },
+
+  caseInsight(row) {
+    if (row.kind === "demand") return `An ERP demand update raised this case. ${row.next_step}`;
+    if (row.kind === "late_supply" && row.amount != null) return `The supply check flagged ${UI.wholeMoney(row.amount)} of affected order value.`;
+    return "";
   },
 
   previewOptions(row, result) {
@@ -308,7 +376,7 @@ const ExceptionsView = {
         ["Status", this.esc(result?.status === "Queued" ? result.status : Terms.plain(job?.status || "failed"))],
         ["Attempts", this.esc(job?.attempts ?? "")],
       ]) + UI.recordEmpty(result?.status === "Queued" ? result.message : row.reason))
-        : UI.formSection("Case details", UI.documentText(this.reason(row)))) + '<div data-exc-form></div>',
+        : `<details class="more"><summary>Case details</summary><div>${UI.documentText(this.reason(row))}</div></details>`) + '<div data-exc-form></div>',
       footer: actions ? UI.decisionBar({ actions, note: '<span class="u-danger exc-row-error" role="status"></span>' }) : "",
     };
   },
@@ -405,7 +473,11 @@ const ExceptionsView = {
     } : options);
     TrackView.bindItems(panel);
     if (panel.onCaseUpdate) await panel.onCaseUpdate(result);
-    else await this.load();
+    else {
+      await this.load();
+      const schedule = document.querySelector("[data-job-schedule]");
+      if (this.failedJobs && schedule) await this.jobSchedule(schedule.parentElement);
+    }
   },
 
   async caseForm(button, row) {

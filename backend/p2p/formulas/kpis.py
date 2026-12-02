@@ -71,3 +71,16 @@ def spend_under_management(managed: Decimal, total: Decimal) -> Decimal | None:
 def saving(first_offer: Decimal, awarded: Decimal, qty: Decimal) -> Decimal:
     """What negotiating and comparing saved on a line: first offer less the awarded price, times the quantity."""
     return ((first_offer - awarded) * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def cover_days(free: Decimal, usage: Decimal | None, window: int) -> Decimal | None:
+    """Calendar days of free stock at the measured consumption rate."""
+    if usage is None or usage <= 0:
+        return None
+    return (max(free, Decimal(0)) * window / usage).quantize(ONE, rounding=ROUND_HALF_UP)
+
+
+def stock_projection(free: Decimal, usage: Decimal, window: int, days: int) -> list[Decimal]:
+    """Free stock under continued consumption, before any further receipts."""
+    daily = usage / window
+    return [max(Decimal(0), free - daily * day).quantize(ONE, rounding=ROUND_HALF_UP) for day in range(days + 1)]

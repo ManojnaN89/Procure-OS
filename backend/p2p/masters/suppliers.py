@@ -78,6 +78,22 @@ def _duplicate_of(db: Session, data: dict[str, Any], own: str | None = None) -> 
     return None
 
 
+def additions_by(db: Session, user_id: int, code: str | None = None) -> set[str]:
+    """The audit trail identifies who created a supplier, including single-file and folder imports."""
+    return set(
+        db.scalars(
+            text("""
+                select entity_id from audit_event
+                where entity = 'supplier' and actor_type = 'user' and actor_id = :user_id
+                and entity_id = coalesce(:code, entity_id)
+                and (action in ('supplier.create', 'supplier.prospect_add', 'masters.row_add')
+                     or (action = 'erp.master' and before is null))
+                """),
+            {"user_id": str(user_id), "code": code},
+        )
+    )
+
+
 def create_supplier(db: Session, data: dict[str, Any], user_id: int) -> str:
     """Save a new supplier as a draft with its registered address, primary contact and bank account."""
     data = _clean(data)

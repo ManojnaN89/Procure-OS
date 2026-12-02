@@ -11,10 +11,23 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from p2p.platform import audit, company_state, cutover_import, ratelimit, readiness, routing, setting_changes, tenants
+from p2p.config import get_settings
+from p2p.formulas.calendar import business_today
+from p2p.platform import (
+    audit,
+    company_state,
+    cutover_import,
+    outbox,
+    ratelimit,
+    readiness,
+    routing,
+    setting_changes,
+    tenants,
+    users,
+)
 from p2p.platform.control_models import Tenant
 from p2p.platform.files import MAX_BYTES
 from p2p.platform.permissions import can_anywhere, need_any, require
@@ -58,11 +71,83 @@ def get_readiness(db: Db, ctx: Ctx, group: str = "all") -> dict[str, Any]:
     need_any(db, ctx.user_id, *READERS)
     if group not in readiness.GROUPS:
         raise HTTPException(422, f"group must be one of {', '.join(readiness.GROUPS)}")
-    return readiness.check(db, ctx.slug, group=group).view()
+    result = readiness.check(db, ctx.slug, group=group).view()
+    for check in result["checks"]:
+        check["findings"] = readiness_findings(check)
+    return result
+
+
+_FIXES = {
+    "admins": ("Company administrator", "people", "People and roles"),
+    "approval_bands": ("Company administrator", "rules", "Approval rules"),
+    "approvers": ("Company administrator", "rules", "Approval rules"),
+    "separation": ("Company administrator", "people", "People and roles"),
+    "duties": ("Company administrator", "people", "People and roles"),
+    "pending_changes": ("Approver for the pending change", "go-live", "Go live"),
+    "company_bank": ("Company administrator", "company", "Company profile"),
+    "supplier_bank": ("Supplier bank verifier", "supplier-checks", "Supplier checks"),
+    "holidays": ("Company administrator", "places", "Places"),
+    "stock_position": ("Company administrator", "stock", "Load opening stock"),
+    "cutover_import": ("Platform team and cutover loader", "go-live", "Open cutover loads"),
+    "close_ready": ("Finance", "contracts", "Contracts and prices"),
+    "non_po_rules": ("Company administrator", "rules", "Approval rules"),
+    "payment_payers": ("Company administrator", "rules", "Approval rules"),
+}
+
+
+def readiness_findings(check: dict[str, Any]) -> list[dict[str, str]]:
+    """Words, owners and destinations for the checks that actually ran."""
+    code = check["code"]
+    findings = []
+    for problem in check["problems"]:
+        owner, step, label = _FIXES.get(code, ("Company administrator", "company", "Company profile"))
+        message = problem[0].upper() + problem[1:]
+        href = ""
+        if code == "masters":
+            if problem == "no active supplier":
+                owner, step, label = "Supplier activation role", "supplier-checks", "Supplier checks"
+                message = "0 active suppliers. Complete identity and document checks, then activate a supplier."
+            elif problem == "no items":
+                step, label, message = "items", "Load items", "0 items loaded. Load at least one item."
+            elif problem == "no location holds stock":
+                step, label, message = "places", "Add stock locations", "0 locations hold stock. Add one."
+        elif code == "pending_changes":
+            href, label = "#/configuration/go-live?area=pending_changes", "Review pending changes"
+        elif problem == "no opening stock and no stock history loaded":
+            message = "0 opening stock records and no stock history loaded. Load opening stock or import stock history."
+        elif problem == "no standard price versions: PPV cannot be measured":
+            message = "Standard prices not loaded — price variance (PPV) cannot be measured until they are"
+            href, label = "#/budgets-period-close/prices", "Standard prices"
+        elif code == "company_bank":
+            message = "0 company bank accounts. Add a bank account for payments."
+        elif code == "duties":
+            message = "Assign five different people to request, approve, receive stock, approve invoices and pay."
+        elif problem == "the open documents have not been loaded yet":
+            message = "Load the open orders, receipts and invoices from your previous system during cutover."
+        elif code == "approvers":
+            message = message.replace("_", " ")
+        finding = {"message": message, "owner": owner, "step": step, "label": label}
+        if href:
+            finding["href"] = href
+        findings.append(finding)
+    return findings
 
 
 def _not_ready(result: readiness.Readiness) -> JSONResponse:
-    return JSONResponse({"detail": "not ready", "blockers": result.blockers}, status_code=422)
+    findings = [
+        item
+        for check in result.checks
+        if not check.ok and check.severity == "blocker"
+        for item in readiness_findings(check.view())
+    ]
+    return JSONResponse(
+        {
+            "detail": "Resolve the readiness blockers before going live.",
+            "blockers": result.blockers,
+            "findings": findings,
+        },
+        status_code=422,
+    )
 
 
 @router.post("/go-live", response_model=None)
@@ -79,6 +164,74 @@ def go_live(body: GoLive, db: Db, ctx: SettingsAdmin) -> dict[str, Any] | JSONRe
     return setting_changes.submit(
         db, user_actor(ctx.user_id), "company_go_live", {}, body.reason.strip(), tenant=ctx.slug
     )
+
+
+def cutover_blockers(db: Session, slug: str) -> dict[str, Any] | None:
+    result = readiness.check(db, slug, group="setup")
+    if result.ready:
+        return None
+    return {
+        "detail": "Resolve the setup readiness blockers before cutover.",
+        "blockers": result.blockers,
+        "findings": [
+            finding
+            for check in result.checks
+            if not check.ok and check.severity == "blocker"
+            for finding in readiness_findings(check.view())
+        ],
+    }
+
+
+def _latest_cutover_request(db: Session, slug: str) -> dict[str, str] | None:
+    matches = _rows(
+        db,
+        "select after->>'requested_on' as requested_on, after->>'requested_by' as requested_by "
+        "from audit_event where action = 'company.request_cutover' and entity = 'company' and entity_id = :slug "
+        "order by id desc limit 1",
+        slug=slug,
+    )
+    return matches[0] if matches else None
+
+
+@router.get("/request-cutover")
+def cutover_request_status(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
+    return {"request": _latest_cutover_request(db, ctx.slug)}
+
+
+def _request_cutover(db: Session, ctx: routing.TenantContext) -> dict[str, Any] | JSONResponse:
+    slug = ctx.slug
+    # The company database lock lets repeated clicks share one audit row and one email.
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("company.request_cutover"))))
+    company_state.check_move(company_state.state_of(slug), "cutover")
+    if existing := _latest_cutover_request(db, slug):
+        return {"request": existing}
+    if blocked := cutover_blockers(db, slug):
+        return JSONResponse(blocked, status_code=422)
+    try:
+        recipient = users.normalise_email(get_settings().superadmin_email)
+    except ValueError:
+        raise HTTPException(503, "The platform team’s email address is unavailable.") from None
+    name = _rows(db, "select display_name from user_profile where user_id = :uid", uid=ctx.user_id)[0]["display_name"]
+    details = {"requested_on": business_today().isoformat(), "requested_by": name}
+    message_id = outbox.queue_email(
+        db,
+        to=recipient,
+        subject="Company cutover requested",
+        body=f"{name} requested cutover for {slug} on {details['requested_on']}. Open Clients to review the request.",
+        linked_type="cutover_request",
+        linked_ref=slug,
+    )
+    audit.record(
+        db, user_actor(ctx.user_id), "company.request_cutover", "company", slug,
+        after={**details, "message_id": message_id},
+    )  # fmt: skip
+    db.commit()
+    return {"request": details}
+
+
+@router.post("/request-cutover", response_model=None)
+def request_cutover(db: Db, ctx: SettingsAdmin) -> dict[str, Any] | JSONResponse:
+    return _request_cutover(db, ctx)
 
 
 @setting_changes.handler("company_go_live", "admin.settings")

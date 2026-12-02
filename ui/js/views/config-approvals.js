@@ -19,7 +19,8 @@ const ConfigurationApprovalsView = (() => {
   const buyerBand = (row) => row?.document === "po" && row.chain.length === 1 && row.chain[0] === "buyer";
   const chainText = (row) => buyerBand(row) ? "Buyer band" : row.chain[0] === "auto" ? "Automatic approval" :
     (row.adds ? "Add " : "") + row.chain.map(F.words).join(" → ");
-  const band = (row) => `${F.money(row.min_value)}–${F.money(row.max_value)}`;
+  const band = (row) => /^999999999(?:\.0+)?$/.test(row.max_value) ? `${F.money(row.min_value)} and above`
+    : Number(row.min_value) === 0 ? `Up to ${F.money(row.max_value)}` : `${F.money(row.min_value)}–${F.money(row.max_value)}`;
   const docName = (code) => documents[code] || F.words(code);
   const docOptions = (data) => [...new Set(["request", "po", "invoice", ...data.documents])].map((key) => [key, docName(key)]);
   const nameOptions = (rows, any, title) => [[any, title], ...F.options(rows)];
@@ -119,9 +120,19 @@ const ConfigurationApprovalsView = (() => {
 
   function rulesPanel(panel, host, data, state, refresh) {
     const renderRows = () => {
+      panel.querySelector("[data-approval-documents]").innerHTML = UI.filterChips({
+        label: "Approval document", items: docOptions(data).map(([key, label]) => ({
+          key, label, active: state.document === key,
+        })),
+      });
       const versionRows = data.rules.filter((row) => row.document === state.document);
       const byKey = new Map((data.ruleHistory || []).map((record) => [record.key, record]));
       const current = versionRows.filter((row) => row.in_force).sort((a, b) => UI.compareValues(a.min_value, b.min_value, true) || a.id - b.id);
+      const latest = current.slice().sort((a, b) => b.effective_from.localeCompare(a.effective_from) || b.version - a.version)[0];
+      const version = latest && byKey.get(`${latest.rule_code}:v${latest.version}`);
+      panel.querySelector("[data-approval-version]").textContent = latest ?
+        `Latest active rule version ${latest.version} · From ${UI.date(latest.effective_from)}${version?.by_name ? " · " + version.by_name : ""}`
+        : "No data yet";
       const history = versionRows.slice().reverse().map((row) => {
         const change = byKey.get(`${row.rule_code}:v${row.version}`);
         const status = row.in_force ? "In force" : row.effective_from > businessToday() &&
@@ -136,7 +147,8 @@ const ConfigurationApprovalsView = (() => {
       panel.querySelector("[data-approval-rows]").innerHTML = table("Approval rules in force", [
         ["band", "Value band", true], ["scope", "Applies to"], ["chain", "Approvers in order"], ["from", "In force from"], ["actions", ""],
       ], current.map((row) => ({
-        band: esc(band(row)), scope: esc(scopeName(data, row)), chain: esc(chainText(row)), from: esc(UI.date(row.effective_from)),
+        band: esc(band(row)), scope: esc(scopeName(data, row)), chain: row.adds ? UI.pill("Adds", "info") + " " + esc(chainText(row))
+          : esc(chainText(row)), from: esc(UI.date(row.effective_from)),
         actions: button("rule", "Change", row.id, false, `Change rule for ${band(row)}`),
       })), "No rules in force");
       panel.querySelector("[data-approval-history]").innerHTML = F.history(table("Versions and changes", [
@@ -145,16 +157,28 @@ const ConfigurationApprovalsView = (() => {
       ], history, "No versions"));
     };
     panel.innerHTML = `<div class="control-columns"><div>${UI.card({ title: "Rules in force", actions: button("add", "Add rule", "", true),
-      body: `<form data-approval-filter class="btn-row">${UI.filterSelect({ label: "Document", name: "document",
-        options: docOptions(data), value: state.document })}</form><div data-approval-rows></div>` })}</div>
+      body: `<div data-approval-documents></div><form data-approval-filter class="btn-row">${UI.filterSelect({ label: "Document", name: "document",
+        options: docOptions(data), value: state.document })}</form><p data-approval-version class="cell-muted"></p><div data-approval-rows></div>` })}</div>
       <aside class="u-stack">${UI.card({ title: "Rule precedence", actions: button("precedence", "Change"),
         body: `<p>${esc(data.precedence.map((key) => dimensions[key]).join(" → ") || "Precedence needs attention")}</p>${
           data.precedenceHistory === null ? F.historyUnavailable() : F.changes(data.precedenceHistory,
             (row) => row.new_value?.value?.split(">").map((key) => dimensions[key]).filter(Boolean).join(" → "))}` })}
         ${UI.card({ title: "History", body: '<div data-approval-history></div>' })}
+        <div data-inline-approval-test></div>
       </aside></div>` + (data.problems.length ? UI.callout("warning", "Rules need attention", `<ul>${data.problems.map((problem) => `<li>${esc(UI.displayText(problem))}</li>`).join("")}</ul>`) : "");
     const filter = panel.querySelector("[data-approval-filter]");
-    UI.bindFilters(filter, { onChange: ({ document }) => { state.document = document; renderRows(); } });
+    const documents = panel.querySelector("[data-approval-documents]");
+    const inline = panel.querySelector("[data-inline-approval-test]");
+    testerPanel(inline, data, { ...state, example: {} });
+    UI.bindFilters(filter, { onChange: ({ document }) => {
+      state.document = document;
+      renderRows();
+      testerPanel(inline, data, { ...state, example: {} });
+    } });
+    UI.bindFilterChips(documents, (key) => {
+      filter.elements.document.value = key;
+      filter.elements.document.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     renderRows();
     panel.onclick = (event) => {
       const opener = event.target.closest("[data-config-action]");

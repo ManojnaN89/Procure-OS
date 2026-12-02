@@ -9,7 +9,16 @@ const WorkRecommendations = {
   kinds: {
     requisitions: "request", rfqs: "rfq", contracts: "contract", vendors: "supplier",
     invoices: "invoice", "material-requests": "material_request",
+    inventory: "stock_item", items: "stock_item", "plant-stock": "stock_item",
+    shortages: "material_request", mrp: "forecast",
   },
+
+  listRoutes: new Set([
+    "purchase-orders", "receiving", "returns", "receive-without-order", "services", "store-check",
+    "plan-tracker", "demand", "forward-buys", "plant-inbound", "po-commitments",
+    "decisions", "exceptions", "payments", "reconciliation", "close", "boms", "locations",
+    "audit", "audit-agent-runs", "audit-model-calls", "audit-rule-decisions", "notification-history", "emails",
+  ]),
 
   groups: {
     contract: "Price and contracts", rfq: "Price and contracts", supplier: "Supplier risk",
@@ -19,6 +28,10 @@ const WorkRecommendations = {
 
   links: "#/dashboard?show=recommendations",
   dashboardLimit: 3,
+  actions: {
+    rfq: "Review RFQ", contract: "Review contract", supplier: "Open supplier", request: "Review request",
+    invoice: "Review invoice", stock_item: "Review stock", forecast: "Review forecast", material_request: "Review shortage",
+  },
 
   unique(items, key) {
     const seen = new Set();
@@ -37,46 +50,166 @@ const WorkRecommendations = {
 
   dashboardCards(items) {
     return this.unique(items, (card) => JSON.stringify([
-      card.subject.type, card.facts.length ? this.factKey(card.facts) : [card.subject.ref, card.title],
+      card.subject.type, card.subject.ref, card.title, this.factKey(card.facts),
     ]));
+  },
+
+  scope({ route, id, params = {}, section = params.tab }) {
+    if (id === "new" || !(Object.hasOwn(this.kinds, route) || this.listRoutes.has(route))) return null;
+    const kind = this.kinds[route];
+    if (route === "inventory") {
+      if (params.advice_item) return { kind, ref: params.advice_item, list: true };
+      if (params.batch) return { list: false };
+      if (params.item) return { kind, item: params.item, list: false,
+        ref: params.location ? `${params.item}|${params.location}` : undefined };
+      if (["batches", "held"].includes(section)) return { list: true };
+    }
+    if (route === "shortages" && params.record) {
+      const [ref] = params.record.split("|");
+      return ref ? { kind, ref, list: false } : { list: false };
+    }
+    if (route === "mrp") return id ? { list: false } : { kind, ref: params.forecast, list: true };
+    if (!id) return { kind, list: true };
+    let ref = id;
+    try { ref = decodeURIComponent(id); } catch { /* Keep the literal record key. */ }
+    if (route === "items") {
+      const plant = ItemsView.plantUser === Auth.me ? ItemsView.plant?.code : null;
+      return { kind, item: ref, ref: plant ? `${ref}|${plant}` : undefined, list: false };
+    }
+    return { kind, ref, list: false };
+  },
+
+  matches(card, { kind, ref, item }) {
+    if (!kind) return false;
+    const sameRecord = (type, key) => {
+      if (type === kind) {
+        if (ref != null) return String(key) === ref;
+        return !item || String(key).split("|", 1)[0] === item;
+      }
+      return type === `${kind}_line` && (ref == null ? !item :
+        (String(key).startsWith(`${ref}:`) && /^\d+$/.test(String(key).slice(ref.length + 1))));
+    };
+    const subject = card.subject;
+    if (sameRecord(subject?.type, subject?.ref)) return true;
+    // A grouped recommendation can name several records of the same kind in its evidence.
+    if (subject?.type === kind && card.facts?.some(({ source }) => sameRecord(source?.type, source?.ref))) return true;
+    if (card.href?.startsWith("#/")) {
+      const destination = Router.resolve(card.href);
+      const linked = !destination.restricted && this.scope(destination);
+      if (linked && (linked.ref || linked.item) && sameRecord(linked.kind, linked.ref ?? linked.item)) return true;
+    }
+    // Stored work advice uses [viewer, kind, reference, rule, part, ...].
+    if (card.business_key) {
+      try {
+        const key = JSON.parse(card.business_key);
+        return Array.isArray(key) && sameRecord(key[1], key[2]);
+      } catch { /* An unrecognised key carries no record identity. */ }
+    }
+    return false;
   },
 
   attachPreview(panel, href) {
     if (!href?.startsWith("#/")) return;
-    const { route, id, restricted } = Router.resolve(href);
+    const context = Router.resolve(href);
+    const scope = !context.restricted && this.scope(context);
     const body = panel.querySelector(".suite-side-body");
-    if (body && id && !restricted && this.kinds[route]) this.attach(body, this.kinds[route], decodeURIComponent(id));
+    if (body && scope && !scope.list) this.attach(body, scope.kind, scope.ref, scope);
   },
 
-  attachPage(root, route, id, params) {
+  attachPage(root, route, id, params, section) {
     if (["dashboard", "my-work"].includes(route) && !id) {
-      if (params?.show === "recommendations") return;
-      if (params?.queue || params?.opsQueue || params?.money_work) return;
-      const outlet = root.querySelector("[data-dashboard-recommendations]");
-      this.attach(outlet || root, undefined, undefined, {
-        dashboard: true, emptyState: Boolean(outlet), restock: root.querySelector(".dashboard-restock"),
-      });
-    } else if (this.kinds[route] && id && id !== "new") {
-      this.attach(root, this.kinds[route], decodeURIComponent(id));
-    } else if (route === "inventory" && params.advice_item) {
-      this.attach(root, "stock_item", params.advice_item);
-    } else if (route === "mrp" && !id) {
-      this.attach(root, "forecast", params.forecast);
+      if (params?.show !== "recommendations") this.attachDashboard(root);
+      return;
     }
+    const scope = this.scope({ route, id, params, section });
+    if (scope) this.attach(root, scope.kind, scope.ref, scope);
+  },
+
+  attachDashboard(root) {
+    const outlet = root.querySelector("[data-dashboard-recommendations]");
+    this.attach(outlet || root, undefined, undefined, {
+      dashboard: true, emptyState: Boolean(outlet), restock: root.querySelector(".dashboard-restock"),
+    });
+  },
+
+  preferenceKey(type) {
+    const { tenant, user_id: user } = Auth.me || {};
+    return tenant && user != null ? `procureos.recommendations.${tenant}.${user}.${type}` : null;
+  },
+
+  mount(root, type) {
+    const host = document.createElement("section");
+    host.className = `work-recs work-recs--${type}`;
+    host.dataset.workRecommendations = "";
+    host.setAttribute("aria-label", "Recommendations");
+    const dashboard = type === "dashboard";
+    const labelled = dashboard || type === "preview";
+    const header = labelled ? "h2" : "div";
+    const id = `work-recs-${this.nextDrawerId = (this.nextDrawerId || 0) + 1}`;
+    host.innerHTML = `<div class="work-recs-surface">
+      <${header} class="work-recs-head">
+        ${labelled ? "" : '<h2 class="card-title" hidden>Recommendations</h2>'}
+        <button type="button" class="btn btn-sm work-recs-toggle" aria-controls="${id}">
+          ${labelled ? '<span>Recommendations</span>' : '<i class="ti ti-sparkles" aria-hidden="true"></i>'}
+          <span id="${id}-count" class="work-recs-count" data-work-count hidden></span>
+          <i class="ti ti-chevron-right work-recs-chevron" aria-hidden="true"></i>
+        </button>
+      </${header}>
+      <div class="work-recs-body" id="${id}" data-work-recs-body hidden>
+        ${UI.loadingState(2, "Loading recommendations")}
+      </div>
+    </div>`;
+    const toggle = host.querySelector(".work-recs-toggle");
+    const heading = host.querySelector(".card-title");
+    const body = host.querySelector("[data-work-recs-body]");
+    if (dashboard) host.querySelector(".work-recs-surface").classList.add("card", "dashboard-recommendations");
+    const key = this.preferenceKey(type);
+    const expanded = (open, remember) => {
+      host.dataset.expanded = String(open);
+      toggle.setAttribute("aria-expanded", String(open));
+      const label = open ? "Collapse recommendations" : "Expand recommendations";
+      toggle.setAttribute("aria-label", label);
+      toggle.title = label;
+      body.hidden = !open;
+      if (heading) heading.hidden = !open;
+      if (remember && key) {
+        try { localStorage.setItem(key, String(open)); } catch { /* storage blocked */ }
+      }
+    };
+    let saved;
+    try { if (key) saved = localStorage.getItem(key); } catch { /* storage blocked */ }
+    expanded(saved === "true" || (saved !== "false" && dashboard));
+    toggle.onclick = () => expanded(body.hidden, true);
+    host.onkeydown = (event) => {
+      if (event.key !== "Escape" || body.hidden) return;
+      event.preventDefault();
+      event.stopPropagation();
+      expanded(false, true);
+      toggle.focus({ preventScroll: true });
+    };
+
+    const recordHeading = root.querySelector(".object-header, .page-header, .dash-header");
+    if (type === "preview") root.append(host);
+    else if (recordHeading) recordHeading.after(host);
+    else if (dashboard && !root.hasAttribute("data-dashboard-recommendations")) root.append(host);
+    else root.prepend(host);
+    return host;
   },
 
   attach(root, kind, ref, options = {}) {
+    // Buying lists use the dashboard card format with a specific subject kind.
+    const list = options.list || (options.dashboard && kind);
+    const panel = root.closest(".suite-side");
+    const type = panel ? "preview" : list ? "list" : options.dashboard ? "dashboard" : "record";
     const allowed = Auth.can(...this.permissions);
-    if ((!allowed && !options.emptyState) || root.querySelector("[data-work-recommendations]")) return;
-    const host = document.createElement("section");
-    host.dataset.workRecommendations = "";
-    host.setAttribute("aria-label", "Recommendations");
-    const heading = root.querySelector(".object-header, .page-header, .dash-header");
-    if (heading) heading.after(host);
-    else if (options.dashboard && !root.hasAttribute("data-dashboard-recommendations")) root.append(host);
-    else root.prepend(host);
-    if (allowed) void this.load(host, { kind, ref }, options);
-    else void this.paintDashboard(host, [], { kind, ref }, options);
+    const page = panel || root.closest("#appContent") || root;
+    const existing = panel ? ".work-recs--preview" : "[data-work-recommendations]:not(.work-recs--preview)";
+    if ((!allowed && !options.emptyState && type !== "list") || page.querySelector(existing)) return;
+    const host = this.mount(root, type);
+    const subject = { kind, ref };
+    const layout = { ...options, type };
+    if (allowed && (kind || options.dashboard)) void this.load(host, subject, layout);
+    else this.paint(host, [], subject, layout);
   },
 
   async render(root) {
@@ -94,65 +227,169 @@ const WorkRecommendations = {
 
   async load(host, subject, options = {}) {
     try {
-      const response = await Auth.fetch(this.path, {
+      const request = Auth.fetch(this.path, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(subject),
+      }).then(async (response) => {
+        if (!response.ok) throw await API.failure(this.path, response);
+        return response.json();
       });
-      if (!response.ok) throw await API.failure(this.path, response);
-      const { items } = await response.json();
-      if (options.dashboard) await this.paintDashboard(host, items, subject, options);
-      else if (host.isConnected) this.paint(host, items, subject, options);
+      const { items } = await UI.readWithin(request, 30_000);
+      const matching = subject.kind ? items.filter((card) => this.matches(card, { ...subject, item: options.item })) : items;
+      if (options.dashboard) await this.paintDashboard(host, matching, subject, options);
+      else if (options.full && host.isConnected) await this.paintPage(host, items);
+      else if (host.isConnected) this.paint(host, matching, subject, options);
     } catch (error) {
       if (!host.isConnected) return;
       if (error.status === 403 && !options.full) {
         if (options.dashboard) await this.paintDashboard(host, [], subject, options);
+        else this.paint(host, [], subject, options);
         return;
       }
-      host.innerHTML = UI.errorState({ title: "Recommendations could not load", text: "Reload the page to try again." });
+      const body = host.querySelector("[data-work-recs-body]") || host;
+      body.innerHTML = UI.errorState({ title: "Recommendations could not load", text: "Reload the page to try again." });
     }
+  },
+
+  async paintPage(host, items) {
+    let history = await API.getJSON("/api/admin/work-recommendation-history").catch(() => null);
+    if (!host.isConnected) return;
+    let open = this.dashboardCards(items);
+    let active = "pending";
+    const fact = (card, label) => card.facts.find((row) => row.label === label)?.value;
+    const risk = (card) => /risk|shortage|late supplier|run out|expir/i.test(card.title);
+    const saving = (card) => DashKit.paise(String(fact(card, "Estimated saving") || "").replace(/[₹,\s]/g, ""));
+    const impact = (card) => saving(card) !== null ? `Estimated saving ${DashKit.inr(saving(card))}`
+      : fact(card, "Price difference") ? `${fact(card, "Price difference")} above reference`
+        : risk(card) ? card.title : "—";
+    const labels = [["pending", "Open"], ["accepted", "Acted on"], ["dismissed", "Dismissed"]];
+    const draw = () => {
+      const totals = open.map(saving).filter((value) => value !== null);
+      const rows = active === "pending" ? open : (history || []).filter((card) => card.status === active);
+      host.innerHTML = UI.kpiRow([
+        { label: "Possible saving", value: totals.length ? DashKit.inr(totals.reduce((sum, amount) => sum + amount, 0n)) : "No data yet", tone: "violet" },
+        { label: "Saved by acting this year", value: "No data yet", tone: "teal" },
+        { label: "Risks flagged", value: open.filter(risk).length, tone: "amber" },
+      ], "Recommendation figures") + UI.filterChips({ label: "Recommendation status", items: labels.map(([key, label]) => ({
+        key, label, active: key === active,
+        count: key === "pending" ? open.length : history?.filter((row) => row.status === key).length,
+      })) }) + (`<div class="u-stack u-mt-3">${rows.length ? [...Map.groupBy(rows, (card) =>
+        this.groups[card.subject.type] || "Other recommendations")].map(([label, cards]) => UI.card({
+        title: label, sub: plural(cards.length, "recommendation"),
+        body: UI.dataTable({ label, minWidth: 530, columns: [
+          { key: "recommendation", label: "Recommendation" }, { key: "impact", label: "Impact" }, { key: "actions", label: "" },
+        ], rows: cards.map((card) => ({ key: card.id, cells: {
+          recommendation: `<strong>${escapeHtml(card.title)}</strong>
+            <div class="cell-muted">${UI.documentText(UI.displayText(card.advice, { wholeMoney: true }))}</div>
+            ${card.decided_at ? `<div class="cell-muted">${UI.dateTime(card.decided_at)}</div>` : ""}
+            ${card.facts.length ? `<details><summary>Details</summary>${UI.facts(card.facts.map((row) =>
+              [row.label, UI.documentText(UI.displayText(this.factValue(row), { wholeMoney: true }))]))}</details>` : ""}`,
+          impact: UI.tableText(impact(card)),
+          actions: card.status === "pending" ? `<div data-work-card="${escapeHtml(card.id)}" class="btn-row">
+            <button type="button" class="btn btn-primary btn-sm" id="work-act-${escapeHtml(card.id)}">${this.actions[card.subject.type] || "Open record"}</button>
+            <button type="button" class="btn btn-sm" id="work-dismiss-${escapeHtml(card.id)}">Dismiss</button></div>`
+            : UI.statusChip(card.status === "accepted" ? "Acted on" : "Dismissed", "draft"),
+        } })) }),
+      })).join("") : UI.emptyState({ title: active !== "pending" && history === null ? "History could not load" : "No data yet", compact: true })}</div>`);
+      host.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
+      for (const card of rows.filter((row) => row.status === "pending")) {
+        const controls = host.querySelector(`[data-work-card="${card.id}"]`);
+        for (const [key, action] of [["act", "accept"], ["dismiss", "dismiss"]]) {
+          controls.querySelector(`#work-${key}-${card.id}`).onclick = async () => {
+            controls.querySelectorAll("button").forEach((button) => { button.disabled = true; });
+            const saved = await this.decide(card, action);
+            if (!host.isConnected) return;
+            if (!saved) {
+              controls.querySelectorAll("button").forEach((button) => { button.disabled = false; });
+              return;
+            }
+            open = open.filter((row) => row.id !== card.id);
+            if (history) history = [{ ...card, status: action === "accept" ? "accepted" : "dismissed" }, ...history];
+            draw();
+            host.querySelector('[data-filter-key="pending"]')?.focus();
+          };
+        }
+      }
+    };
+    UI.bindFilterChips(host, (key) => {
+      active = key;
+      draw();
+      host.querySelector(`[data-filter-key="${key}"]`)?.focus();
+    });
+    draw();
   },
 
   async paintDashboard(host, items, subject, options) {
     const { restock } = options;
-    if (restock) await restock.dashboardLoad;
+    if (restock) await UI.readWithin(restock.dashboardLoad).catch(() => null);
     if (host.isConnected) this.paint(host, items, subject, {
-      ...options, reserved: restock?.querySelectorAll("[data-restock-card]").length || 0,
+      ...options, hasRestock: Boolean(restock?.querySelector("[data-restock-card]")),
     });
   },
 
-  paint(host, items, subject, { dashboard = false, full = false, reserved = 0 } = {}) {
+  paint(host, items, subject, { dashboard = false, hasRestock = false, type } = {}) {
+    const body = host.querySelector("[data-work-recs-body]") || host;
+    const toggle = host.querySelector(".work-recs-toggle");
+    const count = host.querySelector("[data-work-count]");
     const cards = (rows) => rows.map((card) => this.card(card, subject.ref, dashboard)).join("");
-    const distinct = dashboard ? this.dashboardCards(items) : items;
-    const shown = dashboard ? distinct.slice(0, this.dashboardLimit - reserved) : distinct;
-    if (!shown.length) {
-      host.innerHTML = full ? UI.emptyState({ title: "No open recommendations", icon: "ti-sparkles" }) :
-        dashboard && !reserved ? UI.card({
-          title: "Recommendations", body: '<p class="dash-empty">No open recommendations.</p>', cls: "dashboard-recommendations",
-        }) : "";
-      return;
-    }
-    if (full) {
-      const groups = Map.groupBy(shown, (card) => this.groups[card.subject.type] || "Other recommendations");
-      host.innerHTML = UI.statStrip([{ label: "Open recommendations", value: items.length }], "Recommendation counts") +
-        [...groups.entries()].map(([label, rows]) => UI.card({
-          title: escapeHtml(label), sub: escapeHtml(plural(rows.length, "recommendation")), body: cards(rows),
-        })).join("");
-    } else {
-      host.innerHTML = dashboard ? UI.card({
-        title: "Recommendations", sub: escapeHtml(plural(distinct.length, "open recommendation")),
-        body: cards(shown), foot: `<a href="${this.links}">All recommendations</a>`, cls: "dashboard-recommendations",
-      }) : cards(shown);
-    }
-    for (const card of shown) {
-      const wrap = host.querySelector(`[data-work-card="${card.id}"]`);
-      const decide = async (action) => {
-        if (!await this.decide(wrap, card, action)) return;
-        const visible = dashboard ? distinct : items;
-        this.paint(host, visible.filter((item) => item.id !== card.id), subject, { dashboard, full, reserved });
-        if (action === "dismiss") (host.querySelector("button, a") || host.closest("main"))?.focus({ preventScroll: true });
-      };
-      wrap.querySelector(`#work-act-${card.id}`).onclick = () => decide("accept");
-      wrap.querySelector(`#work-dismiss-${card.id}`).onclick = () => decide("dismiss");
-    }
+    let remaining = dashboard ? this.dashboardCards(items) : items;
+    const pending = new Set();
+    const cardElement = (id) => body.querySelector(`[data-work-card="${id}"]`);
+    const setBusy = (wrap, busy) => {
+      if (busy) wrap.setAttribute("aria-busy", "true");
+      else wrap.removeAttribute("aria-busy");
+      wrap.querySelectorAll("button").forEach((button) => { button.disabled = busy; });
+    };
+
+    const update = () => {
+      if (count) {
+        host.dataset.empty = String(!remaining.length);
+        count.hidden = type !== "dashboard" && !remaining.length;
+        count.textContent = count.hidden ? "" : String(remaining.length);
+        if (!count.hidden) toggle.setAttribute("aria-describedby", count.id);
+        else toggle.removeAttribute("aria-describedby");
+      }
+      if (!remaining.length) {
+        body.innerHTML = '<p class="work-recs-empty">No open recommendations.</p>';
+        return;
+      }
+      if (dashboard) {
+        const moreOpen = body.querySelector(".work-recs-more-cards")?.open;
+        const first = hasRestock ? [] : remaining.slice(0, 1);
+        const more = remaining.slice(first.length);
+        body.innerHTML = cards(first) + (more.length ? `<details class="work-recs-more-cards"${moreOpen ? " open" : ""}>
+          <summary>More recommendations</summary>${cards(more)}</details>` : "") +
+          `<a class="work-recs-all" href="${this.links}">All recommendations</a>`;
+      } else {
+        body.innerHTML = cards(remaining);
+      }
+      for (const card of remaining) {
+        const wrap = cardElement(card.id);
+        if (pending.has(card.id)) setBusy(wrap, true);
+        const decide = async (action) => {
+          if (pending.has(card.id)) return;
+          pending.add(card.id);
+          setBusy(wrap, true);
+          const decided = await this.decide(card, action);
+          pending.delete(card.id);
+          if (!host.isConnected) return;
+          if (!decided) {
+            const current = cardElement(card.id);
+            if (current) setBusy(current, false);
+            return;
+          }
+          remaining = remaining.filter((item) => item.id !== card.id);
+          update();
+          if (action === "dismiss") {
+            const target = toggle || body.querySelector("button, a") ||
+              host.closest(".suite-side")?.querySelector(".suite-side-head h2") || host.closest("main");
+            target?.focus({ preventScroll: true });
+          }
+        };
+        wrap.querySelector(`#work-act-${card.id}`).onclick = () => decide("accept");
+        wrap.querySelector(`#work-dismiss-${card.id}`).onclick = () => decide("dismiss");
+      }
+    };
+    update();
   },
 
   dashboardAdvice(card) {
@@ -176,19 +413,20 @@ const WorkRecommendations = {
   },
 
   card(card, ref, dashboard = false) {
-    const evidence = card.facts.filter((fact) => !dashboard || fact.label !== "Quote").map((fact) => [fact.label,
-      UI.documentText(dashboard ? UI.displayText(this.factValue(fact), { wholeMoney: true }) : this.factValue(fact))]);
+    const evidence = card.facts.map((fact) => {
+      const value = this.factValue(fact);
+      return [fact.label, UI.documentText(dashboard ? UI.displayText(value, { wholeMoney: true }) : value)];
+    });
     const number = !dashboard && !ref && this.recordLabel(card);
     const related = number && !card.advice.includes(number) ? UI.documentNumber(number) + " · " : "";
+    const advice = related + UI.documentText(UI.displayText(card.advice));
+    const brief = dashboard ? UI.documentText(UI.displayText(this.dashboardAdvice(card), { wholeMoney: true })) : advice;
     const type = card.subject.type;
-    const labels = { rfq: "Review RFQ", contract: "Review contract", supplier: "Open supplier",
-      request: "Review request", invoice: "Review invoice", stock_item: "Review stock",
-      forecast: "Review forecast", material_request: "Review shortage" };
     return `<div data-work-card="${escapeHtml(card.id)}">${UI.aiCard({
-      title: card.title, label: "", text: related + UI.documentText(UI.displayText(
-        dashboard ? this.dashboardAdvice(card) : card.advice, { wholeMoney: dashboard })),
-      evidence: evidence.length ? `<details><summary>Details</summary>${UI.facts(evidence)}</details>` : "",
-      acceptId: `work-act-${card.id}`, acceptLabel: labels[type] || "Open record", dismissId: `work-dismiss-${card.id}`,
+      title: card.title, label: "AI insight",
+      text: `<span class="work-recs-brief">${brief}</span><span class="work-recs-advice">${advice}</span>`,
+      evidence: evidence.length ? `<details class="work-recs-details"><summary>Details</summary>${UI.facts(evidence)}</details>` : "",
+      acceptId: `work-act-${card.id}`, acceptLabel: this.actions[type] || "Open record", dismissId: `work-dismiss-${card.id}`,
     })}</div>`;
   },
 
@@ -202,10 +440,7 @@ const WorkRecommendations = {
     return ["request", "rfq", "invoice", "material_request", "contract"].includes(type) ? ref : "";
   },
 
-  async decide(wrap, card, action) {
-    const buttons = wrap.querySelectorAll("button");
-    buttons.forEach((button) => { button.disabled = true; });
-    wrap.setAttribute("aria-busy", "true");
+  async decide(card, action) {
     const path = `/api/ai/cards/${card.id}/decide`;
     try {
       const response = await Auth.fetch(path, {
@@ -225,9 +460,6 @@ const WorkRecommendations = {
     } catch (error) {
       UI.toast(error.detail || "The recommendation could not be updated. Try again.", "error");
       return false;
-    } finally {
-      wrap.removeAttribute("aria-busy");
-      buttons.forEach((button) => { button.disabled = false; });
     }
   },
 };

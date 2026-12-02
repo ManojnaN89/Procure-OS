@@ -128,6 +128,24 @@ def _issue(s: Session, user: AppUser, slug: str) -> TokensOut:
     return TokensOut(access_token=create_access_token(user.id, slug, _role_of(slug, user.id)), refresh_token=raw)
 
 
+def sign_in_with_invite(token: str, password: str) -> TokensOut:
+    """Commit the password, invitation consumption and the new session together."""
+    from p2p.platform import invites
+
+    link = invites.read(token)
+    with tenants.control_session() as s:
+        account, role = invites.accept(s, link, password)
+        raw = secrets.token_urlsafe(32)
+        access = create_access_token(account.id, link.slug, role)
+        s.add(
+            RefreshToken(
+                user_id=account.id, token_hash=_hash(raw), expires_at=datetime.now(UTC) + timedelta(days=REFRESH_DAYS)
+            )
+        )
+        s.commit()
+        return TokensOut(access_token=access, refresh_token=raw)
+
+
 @router.post("/login")
 def login(body: LoginIn, request: Request) -> TokensOut:
     now = datetime.now(UTC)

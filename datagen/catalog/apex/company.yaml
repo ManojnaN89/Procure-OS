@@ -775,6 +775,61 @@ stock_scenarios:
       - {do: job, who: SYSTEM, on: "2026-11-24", label: after_job}
       - {do: store_check, who: U02, on: "2026-11-24", args: {submit: true, button: true}, label: after_button}
 
+# Inputs for the closed purchases replayed by demo populate.
+walkthrough_history:
+  # In order, the main production purchase for each closed month before demo populate.
+  purchases:
+    - {item: RM-08, qty: "180", price: "898.00", suppliers: [SUP-003, SUP-005, SUP-006], revise: true, reason: Winding wire for the monoblock assembly line}
+    - {item: RM-06, qty: "420", price: "36.75", suppliers: [SUP-002, SUP-006], partial: true, reason: Bearings for the irrigation pump build}
+    - {item: RM-10, qty: "360", price: "57.80", suppliers: [SUP-003, SUP-006], reason: Terminal boxes for the export production batch}
+    - {item: RM-07, qty: "320", price: "91.20", suppliers: [SUP-002, SUP-006, SUP-005], revise: true, reason: Mechanical seals for monoblock pump assembly}
+    - {item: RM-08, qty: "210", price: "887.00", suppliers: [SUP-005, SUP-003, SUP-006, SUP-002], reason: Copper winding wire for the summer production schedule}
+    - {item: RM-12, qty: "150", price: "524.00", suppliers: [SUP-001, SUP-006], gate_rejection: 3, reason: Pump casings for the centrifugal line}
+    - {item: RM-06, qty: "530", price: "35.95", suppliers: [SUP-002, SUP-006, SUP-005], revise: true, late: true, reason: Bearings for the monsoon pump orders}
+    - {item: RM-11, qty: "140", price: "334.50", suppliers: [SUP-006, SUP-003], reason: Enamel paint for the pump casing line}
+    - {item: RM-07, qty: "425", price: "89.60", suppliers: [SUP-002, SUP-006, SUP-005], reason: Replacement seals for field service and assembly}
+    - {item: RM-08, qty: "240", price: "879.00", suppliers: [SUP-005, SUP-003, SUP-006], revise: true, reason: Winding wire for the next dealer dispatches}
+    - {item: CA-01, qty: "480", price: "78.25", suppliers: [SUP-003, SUP-006], variance: true, reason: Power cable for the 5 HP pump assembly}
+    - {item: RM-09, qty: "580", price: "82.25", suppliers: [SUP-003, SUP-006, SUP-005], revise: true, reason: Run capacitors for the monoblock production batch}
+  contract_orders:
+    "4": {item: RM-01, qty: "180", reason: Motor body castings for the pre-monsoon build}
+    "8": {item: RM-03, qty: "250", reason: Impellers for the monoblock assembly schedule}
+    "10": {item: RM-05, qty: "210", reason: Machined shafts for the service and assembly lines}
+  # Quantities follow the January to December dispatch and assembly schedules.
+  packaging_order:
+    item: PK-01
+    monthly_qty: ["420", "390", "460", "500", "520", "600", "510", "470", "540", "580", "560", "480"]
+    price: "44.00"
+    direct_supplier: SUP-004
+    reason: Printed cartons for the month's export dispatches
+    direct_reason: Existing print plates and approved export carton specification
+  fastener_order:
+    item: FA-01
+    monthly_qty: ["460", "420", "510", "550", "600", "520", "560", "480", "530", "590", "565", "505"]
+    price: "43.75"
+    suppliers: [SUP-006, SUP-003]
+    reason: M8 fastening kits for the monthly assembly schedule
+  maintenance_orders:
+    "9":
+      item: SP-02
+      qty: "80"
+      price: "138.50"
+      suppliers: [SUP-006]
+      cost_centre: CC-MNT
+      reason: Turning inserts for the scheduled lathe maintenance
+      award_reason: Western Industrial is the only approved maintenance supplier for the insert grade and geometry qualified on this line.
+  professional_fees: {"-3": "24000.00", "-2": "26500.00", "-1": "28000.00"}
+  market_observations:
+    RM-07: {uom: NOS, price: "93.80", source: Mechanical seal distributor quotation}
+    RM-09: {uom: NOS, price: "84.30", source: Bhosari electrical components price list}
+    RM-10: {uom: NOS, price: "59.25", source: Pune motor components trade circular}
+    RM-11: {uom: LTR, price: "348.00", source: Maharashtra industrial coatings bulletin}
+    RM-12: {uom: NOS, price: "535.00", source: Kolhapur pump foundry trade circular}
+    CA-01: {uom: MTR, price: "81.30", source: Pune electrical cable distributor list}
+  forward_buys:
+    RM-08: {uom: KGS, price: "799.00", source: Chakan enamelled wire distributor offer}
+    RM-06: {uom: NOS, price: "29.75", source: Pune bearing distributor surplus lot, request_qty: "320", reason: Bearings for the next assembly schedule, min_net_saving: "1500.00"}
+
 # Twelve months of history before the cutoff (decisions D36 and D37), read by datagen/generator/history.py. It ends at
 # the opening stock above, with nothing open for the materials of MO-1.
 history:

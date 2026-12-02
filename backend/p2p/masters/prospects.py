@@ -1,15 +1,15 @@
 """Prospective suppliers (D-03, task 4.4): registered by a buyer to quote before full onboarding.
 
 A prospect may be invited to an RFQ and quote (R1). Its quote counts toward the minimum only after a person other than
-the buyer who registered or invited it checks its identity (R2, R3, R11), and while no related-party flag on it is open
+the one who registered, imported or invited it checks its identity (R2, R3, R11), and while no related-party flag is open
 (R8). A blocked supplier cannot come back under another name: the same GSTIN, PAN or bank account as any supplier is
 refused, and a contact, address or mail domain shared with a blocked supplier is always a flag (R7). Flags are for
-independent review, never an automatic verdict of fraud. An identity check is not an activation: activation stays the
-proposal with documents (R5), and bank verification stays a separate manual step before payment (R6).
+independent review, never an automatic verdict of fraud. Drafts and prospects share the identity check. The configured
+activator checks the required documents before activating either, and bank verification stays a separate manual step.
 """
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
@@ -17,12 +17,14 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas import supplier_master as rules
-from p2p.formulas.calendar import business_today
-from p2p.platform import audit
+from p2p.formulas.calendar import business_now, business_today
+from p2p.masters import supplier_status, suppliers
+from p2p.platform import audit, permissions
 from p2p.platform.sod import user
 
 DEFAULT_METHODS = "pan_and_gstin_online,gst_certificate_seen,call_back_registered_number"
 DEFAULT_PUBLIC = "gmail.com,yahoo.com,yahoo.co.in,outlook.com,hotmail.com,rediffmail.com,icloud.com"
+VERIFY = "supplier.verify_docs"
 
 
 class ProspectError(Exception):
@@ -261,24 +263,78 @@ def _not_interested(db: Session, code: str, user_id: int, what: str) -> None:
         raise ProspectError(f"segregation of duties: the buyer who registered or invited {code} cannot {what}", 403)
 
 
+def verification_exclusions(db: Session, user_id: int) -> set[str]:
+    """Suppliers this verifier created, imported or invited to quote."""
+    identities = [person(db, user_id), f"user:{user_id}", str(user_id)]
+    return suppliers.additions_by(db, user_id) | set(
+        db.scalars(
+            text("""
+                select code from supplier
+                where registered_by = any(:people) or invited_by = any(:people)
+                union
+                select supplier_code from rfq_supplier where invited_by = any(:people)
+                """),
+            {"people": identities},
+        )
+    )
+
+
 def check_identity(
-    db: Session, code: str, user_id: int, *, method: str, document_ids: list[int], note: str
+    db: Session,
+    code: str,
+    user_id: int,
+    *,
+    method: str,
+    document_ids: list[int],
+    note: str,
+    onboarding: bool = False,
 ) -> dict[str, Any]:
     """Record the independent identity check of a draft or prospect before activation."""
+    if not permissions.can_anywhere(db, user_id, VERIFY):
+        raise ProspectError("you need permission to verify suppliers", 403)
     row = db.execute(
         text("select status, identity_checked_at from supplier where code = :c for update"), {"c": code}
     ).first()
     if row is None:
         raise ProspectError(f"supplier {code} does not exist", 404)
+    if suppliers.additions_by(db, user_id, code):
+        raise ProspectError(f"the person who created or imported {code} cannot check its identity", 403)
     _not_interested(db, code, user_id, "check its identity")
-    if row[0] not in ("draft", "prospect"):
+    if row[0] not in supplier_status.NEW:
         raise ProspectError(f"{code} is {row[0]}; only drafts and prospects can have their identity checked", 409)
     if row[1] is not None:
         raise ProspectError(f"{code}'s identity is already checked", 409)
-    if method not in methods(db):
-        raise ProspectError(f"the method must be one of {', '.join(methods(db))}")
+    method, note = method.strip(), note.strip()
+    if not method:
+        raise ProspectError("a verification method is needed")
+    if not note:
+        raise ProspectError("a note is needed")
+    if not onboarding:
+        allowed = methods(db)
+        if method not in allowed:
+            raise ProspectError(f"the method must be one of {', '.join(allowed)}")
+        if not document_ids:
+            raise ProspectError("attach at least one proof (a PAN card or GST certificate scan)")
+    _check_proof(db, code, document_ids)
+    me, now = person(db, user_id), business_now()
+    db.execute(
+        text(
+            "update supplier set identity_checked_by = :by, identity_checked_at = :at, identity_method = :m, "
+            "identity_document_ids = :docs, identity_note = :n where code = :c"
+        ),
+        {"by": me, "at": now, "m": method, "docs": document_ids, "n": note, "c": code},
+    )
+    audit.record(
+        db, user(user_id), "supplier.identity_check", "supplier", code,
+        after={"method": method, "documents": document_ids}, reason=note,
+    )  # fmt: skip
+    db.commit()
+    return {"checked_by": me, "checked_at": now.isoformat(), "method": method}
+
+
+def _check_proof(db: Session, code: str, document_ids: list[int]) -> None:
     if not document_ids:
-        raise ProspectError("attach at least one proof (a PAN card or GST certificate scan)")
+        return
     known = {
         int(r[0])
         for r in db.execute(
@@ -292,22 +348,24 @@ def check_identity(
     }
     if missing := sorted(set(document_ids) - known):
         raise ProspectError(f"no proof file {', '.join(map(str, missing))} on {code}")
-    if not note.strip():
-        raise ProspectError("a note is needed")
-    me, now = person(db, user_id), datetime.now(UTC)
-    db.execute(
-        text(
-            "update supplier set identity_checked_by = :by, identity_checked_at = :at, identity_method = :m, "
-            "identity_document_ids = :docs, identity_note = :n where code = :c"
-        ),
-        {"by": me, "at": now, "m": method, "docs": document_ids, "n": note.strip(), "c": code},
-    )
-    audit.record(
-        db, user(user_id), "supplier.identity_check", "supplier", code,
-        after={"method": method, "documents": document_ids}, reason=note,
-    )  # fmt: skip
-    db.commit()
-    return {"checked_by": me, "checked_at": now.isoformat(), "method": method}
+
+
+def check_many(
+    db: Session, codes: list[str], user_id: int, *, method: str, document_ids: list[int], note: str
+) -> list[dict[str, Any]]:
+    """Apply the same recorded check to each supplier independently."""
+    if document_ids and len(set(codes)) != 1:
+        raise ProspectError("attach proof to each supplier's individual identity check")
+    results = []
+    for code in dict.fromkeys(codes):
+        try:
+            check_identity(db, code, user_id, method=method, document_ids=document_ids, note=note, onboarding=True)
+        except ProspectError as exc:
+            db.rollback()
+            results.append({"supplier_code": code, "status": "refused", "reason": str(exc)})
+        else:
+            results.append({"supplier_code": code, "status": "checked"})
+    return results
 
 
 def clear_flag(db: Session, code: str, flag_id: int, user_id: int, reason: str) -> dict[str, Any]:

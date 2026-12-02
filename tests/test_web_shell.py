@@ -1,10 +1,11 @@
-"""Browser tests of the web app (Playwright, headless Chromium) against the real API and the built frontend.
+"""Browser tests of the main app (Playwright, headless Chromium) against the real API.
 
-Needs `npm run build` in frontend/. They check that login works, navigation follows the role, money shows in lakh and
+They check that login works, navigation follows the role, money shows in lakh and
 crore, an approval can be decided, and that no page scrolls sideways on a 1366 px laptop or a 390 px phone.
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -21,27 +22,27 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.config import REPO_ROOT
-from p2p.platform import proposals, routing, tenants, users
+from p2p.platform import audit, company_state, proposals, routing, tenants, users
 from p2p.platform.sod import Actor
 from p2p.platform.tokens import create_access_token
 from p2p.rules import engine as rules
 
 pytest.importorskip("playwright")
-from playwright.sync_api import Page, expect, sync_playwright  # noqa: E402
+from playwright.sync_api import Locator, Page, expect, sync_playwright  # noqa: E402
 
 # A slow machine (the full suite also loads OCR models) must not turn into a false failure.
 expect.set_options(timeout=20_000)
 
-DIST = REPO_ROOT / "frontend" / "dist" / "index.html"
+APP = REPO_ROOT / "ui" / "index.html"
 PORT = int(os.environ.get("P2P_WEB_TEST_PORT", "18080"))  # a second run at the same time sets its own
 URL = f"http://127.0.0.1:{PORT}"
-ADMIN = f"{URL}/admin"  # the admin app lives under /admin
+ADMIN = f"{URL}/admin"  # the old entry point redirects to Configuration
 PASSWORD = "correct horse battery"
 SHOTS = Path(os.environ["SHOT_DIR"]) if os.environ.get("SHOT_DIR") else None
 LAPTOP = {"width": 1366, "height": 768}
 PHONE = {"width": 390, "height": 844}
 
-pytestmark = pytest.mark.skipif(not DIST.is_file(), reason="frontend is not built (cd frontend && npm run build)")
+pytestmark = pytest.mark.skipif(not APP.is_file(), reason="the main app is missing")
 
 
 @pytest.fixture(scope="module")
@@ -88,6 +89,8 @@ class Company:
     def __init__(self) -> None:
         self.slug = "t" + uuid.uuid4().hex[:8]
         tenants.create_tenant(self.slug, "Demo Engineering Pvt Ltd", load_reference=False)
+        # a working company: a new one starts in setup, where the screens lock buying actions
+        company_state.move(self.slug, "live", actor=audit.SYSTEM, reason="browser test company", path="demo")
         self.db = Session(routing.engine_for(self.slug))
         self.emails: dict[str, str] = {}
         self.ids: dict[str, int] = {}
@@ -107,9 +110,6 @@ class Company:
             self.ids[role] = uid
             if role == "Finance":
                 users.set_limit(self.slug, uid, "payment_run", Decimal("50000000"))
-        # the second administrator who approves the first one's changes to the controls (D-22)
-        self.emails["Admin2"] = f"admin2{uuid.uuid4().hex[:5]}@example.com"
-        self.ids["Admin2"] = users.create_user(self.slug, self.emails["Admin2"], PASSWORD, "Second Admin", "Admin")
         from test_rules_engine import approval_table  # noqa: PLC0415
 
         admin = Actor("user", "1")
@@ -117,7 +117,7 @@ class Company:
         rules.publish(self.db, "approval", admin)
         self.db.execute(text("insert into app_setting (key, value) values ('launch_in_focus_mode', 'false')"))
         self.db.commit()
-        proposals.propose(
+        self.release_proposal = proposals.propose(
             self.db,
             Actor("agent", "payments"),
             action="test.web_release",
@@ -157,11 +157,12 @@ def open_page(browser: Any, size: dict[str, int]) -> Page:
 
 
 def sign_in(page: Page, email: str) -> None:
-    page.goto(f"{ADMIN}/login")
-    page.get_by_label("Email").fill(email)
-    page.get_by_label("Password").fill(PASSWORD)
-    page.get_by_role("button", name="Sign in").click()
-    page.wait_for_url(f"{ADMIN}/")
+    page.goto(URL)
+    page.locator("#loginEmail").fill(email)
+    page.locator("#loginPassword").fill(PASSWORD)
+    page.locator("#loginButton").click()
+    expect(page.locator(".user-badge .who")).to_have_text(re.compile(r"\S"))
+    expect(page.locator("#loginOverlay")).to_be_hidden()
 
 
 def no_sideways_scroll(page: Page) -> bool:
@@ -177,51 +178,63 @@ def shot(page: Page, name: str) -> None:
 # ---------------------------------------------------------------------------------------------
 
 
+def _nav(page: Page) -> Locator:
+    return page.locator("#navGroups a[data-route]")
+
+
+def _open(page: Page, path: str, title: str) -> None:
+    page.goto(f"{URL}/#/{path}")
+    expect(page.get_by_role("heading", name=title, exact=True, level=1)).to_be_visible()
+
+
+def _row(page: Page, text_in_row: str) -> Locator:
+    return page.get_by_role("row").filter(has_text=text_in_row)
+
+
+def _invalid(field: Locator) -> None:
+    expect(field).to_have_attribute("aria-invalid", "true")
+
+
+def _audit(page: Page, action: str) -> Locator:
+    _open(page, "audit-jobs/audit", "Audit log")
+    page.get_by_role("combobox", name="Action", exact=True).select_option(action)
+    return page.get_by_role("table", name="Audit events", exact=True).locator("tbody tr[data-row-key]")
+
+
 def test_login_rejects_a_wrong_password_and_accepts_the_right_one(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
-    page.goto(f"{ADMIN}/login")
-    page.get_by_label("Email").fill(company.emails["Admin"])
-    page.get_by_label("Password").fill("not the password")
-    page.get_by_role("button", name="Sign in").click()
-    assert page.get_by_role("alert").inner_text() == "Wrong email or password."
+    page.goto(ADMIN)
+    expect(page).to_have_url(f"{URL}/#/configuration")
+    page.locator("#loginEmail").fill(company.emails["Admin"])
+    page.locator("#loginPassword").fill("not the password")
+    page.locator("#loginButton").click()
+    expect(page.locator("#loginError")).to_have_text("Wrong email or password.")
 
-    page.get_by_label("Password").fill(PASSWORD)
-    page.get_by_role("button", name="Sign in").click()
-    page.wait_for_url(f"{ADMIN}/")
-    expect(page.get_by_text("Welcome, Admin Person")).to_be_visible()
-    expect(page.get_by_text("Demo Engineering Pvt Ltd").first).to_be_visible()  # the company name is in the header
+    page.locator("#loginPassword").fill(PASSWORD)
+    page.locator("#loginButton").click()
+    expect(page.locator("#loginOverlay")).to_be_hidden()
+    expect(page.locator(".user-badge .who")).to_have_text("Admin Person")
+    expect(page.get_by_role("heading", name="Company", exact=True, level=1)).to_be_visible()
+    expect(page.get_by_text("Demo Engineering Pvt Ltd", exact=True).first).to_be_visible()
     assert page.errors == []  # type: ignore[attr-defined]
 
 
 def test_a_visitor_without_a_login_is_sent_to_the_login_page(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
-    page.goto(f"{ADMIN}/audit")
-    page.wait_for_url(f"{ADMIN}/login")
+    page.goto(f"{URL}/#/audit-jobs/audit")
+    expect(page.locator("#loginOverlay")).to_be_visible()
+    expect(page.locator("#loginEmail")).to_be_visible()
+    expect(page.get_by_role("heading", name="Audit log", exact=True)).to_have_count(0)
 
 
 def test_the_menu_follows_the_role(company: Company, browser: Any) -> None:
     requester = open_page(browser, LAPTOP)
     sign_in(requester, company.emails["Requester"])
-    nav = requester.get_by_label("Main")
-    page_ready = requester.get_by_text("Welcome, Requester Person")
-    expect(page_ready).to_be_visible()
-    expect(nav.get_by_role("link")).to_have_text(["Home"])
+    expect(_nav(requester)).to_have_text(["Dashboard", "Purchase Requisitions"])
 
     admin = open_page(browser, LAPTOP)
     sign_in(admin, company.emails["Admin"])
-    expect(admin.get_by_label("Main").get_by_role("link")).to_have_text(
-        [
-            "Home",
-            "Company setup",
-            "Automation",
-            "Audit",
-            "Agent runs",
-            "Rule decisions",
-            "Model calls",
-            "Rules",
-            "Users",
-        ]
-    )
+    expect(_nav(admin)).to_have_text(["Dashboard", "Exceptions", "Configuration", "Integrations", "Audit & Jobs"])
     shot(admin, "laptop_home_admin")
 
 
@@ -230,25 +243,14 @@ def test_the_main_shell_keeps_the_role_union_when_the_work_view_changes(company:
     uid = users.create_user(company.slug, email, PASSWORD, "Multi-role Person", "Buyer")
     users.grant_role(company.slug, uid, "Requester")
     page = open_page(browser, LAPTOP)
+    sign_in(page, email)
 
-    page.goto(URL)
-    login = page.locator("#loginOverlay")
-    login.get_by_label("Email", exact=True).fill(email)
-    login.get_by_label("Password", exact=True).fill(PASSWORD)
-    login.get_by_role("button", name="Sign in", exact=True).click()
-
-    menu = page.get_by_role("navigation", name="Main menu", exact=True).locator("#navGroups a[data-route]")
-    names = [
-        "Dashboard",
-        "Purchase Requisitions",
-        "Purchasing Workbench",
-        "Supplier Management",
-        "Exceptions",
-    ]
+    menu = _nav(page)
+    names = ["Dashboard", "Purchase Requisitions", "Purchasing Workbench", "Supplier Management", "Exceptions"]
     expect(menu).to_have_text(names)
     page.locator("#userMenuBtn").click()
-    buyer = page.get_by_role("menuitemradio", name="Buyer")
-    requester = page.get_by_role("menuitemradio", name="Requester")
+    buyer = page.get_by_role("menuitemradio", name="Buyer", exact=True)
+    requester = page.get_by_role("menuitemradio", name="Requester", exact=True)
     expect(buyer).to_have_attribute("aria-checked", "true")
     requester.click()
 
@@ -265,44 +267,58 @@ def test_the_main_shell_keeps_the_role_union_when_the_work_view_changes(company:
 def test_a_finance_user_sees_the_amount_in_lakh_and_can_approve(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Finance"])
-    page.get_by_role("link", name="Approvals").first.click()
+    _open(page, "decisions", "Approval Inbox")
 
-    expect(page.get_by_text("Release payment for INV-77")).to_be_visible()
-    expect(page.get_by_text("₹ 12.50 lakh")).to_be_visible()  # 12,50,000 in the Indian way
+    proposal = company.release_proposal
+    inbox = page.get_by_role("table", name="Approval Inbox", exact=True)
+    row = inbox.locator(f'tr[data-row-key$=":{proposal}"]')
+    amount = row.locator('[data-column="amount"]').inner_text()
+    row.get_by_role("button", name="Open", exact=True).click()
+    panel = page.locator("#decision-panel")
+    approve = panel.get_by_role("button", name="Approve", exact=True)
+    expect(approve).to_be_visible()
+    decision_text = panel.inner_text()
     shot(page, "laptop_approvals")
 
-    page.get_by_role("button", name="Approve", exact=True).click()
-    expect(page.get_by_text("Nothing is waiting for you.")).to_be_visible()
+    approve.click()
+    with page.expect_response(
+        lambda r: r.url.endswith(f"/api/admin/proposals/{proposal}/approve") and r.request.method == "POST"
+    ) as posted:
+        panel.get_by_role("button", name="Yes, approve", exact=True).click()
+    assert posted.value.ok and posted.value.json()["execution"] == "ok", posted.value.text()
+    expect(row).to_have_count(0)
+    expect(page.get_by_text("No decisions waiting", exact=True)).to_be_visible()
     assert page.errors == []  # type: ignore[attr-defined]
+    assert re.search(r"Release payment for\s+(?:Invoice\s+)?INV-77", decision_text)
+    assert re.fullmatch(r"₹\s*12\.50 lakh", amount), (
+        f"Product gap: the Approval Inbox must show ₹12.50 lakh in the amount column (found {amount!r})."
+    )
 
 
 def test_the_audit_page_shows_the_trail(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Audit").click()
-    page.get_by_label("Action").fill("rule.publish")
-    page.get_by_role("button", name="Search").click()
-
-    expect(page.get_by_role("cell", name="rule.publish").first).to_be_visible()
-    page.get_by_role("button", name="Details").first.click()
-    expect(page.get_by_text("approval@1").first).to_be_visible()
+    rows = _audit(page, "rule.publish")
+    rows.get_by_role("button", name="Rule · Publish", exact=True).click()
+    expect(page.locator("#audit-preview").get_by_text("approval@1", exact=True)).to_be_visible()
 
 
 def test_the_decision_table_editor_opens(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Rules").click()
-    page.get_by_role("link", name="Open editor").click()
-
-    try:
-        page.get_by_role("button", name="Save draft").wait_for(timeout=20000)
-    except Exception as exc:
-        shot(page, "laptop_rule_editor_failed")
-        raise AssertionError(
-            f"editor did not open: errors={page.errors} console={page.console_errors[:3]} body={page.inner_text('body')[:500]!r}"
-        ) from exc  # type: ignore[attr-defined]
-    page.wait_for_timeout(1500)  # let the graph draw
-    assert page.locator(".react-flow, .grl-dg").count() > 0
+    _open(page, "configuration/approvals", "Approval rules")
+    page.get_by_role("tab", name="Decision tables", exact=True).click()
+    tables = page.get_by_role("tabpanel", name="Decision tables", exact=True)
+    tables.get_by_role("combobox", name="Table", exact=True).select_option("approval")
+    expect(tables.get_by_role("table", name="Decision rows", exact=True)).to_be_visible()
+    tables.get_by_role("button", name="Change", exact=True).click()
+    editor = page.locator("#config-rule-editor")
+    expect(editor.get_by_role("button", name="Save change", exact=True)).to_be_visible()
+    editable_rows = editor.locator("[data-decision-row]")
+    count = editable_rows.count()
+    assert count > 0
+    editor.get_by_role("button", name="Add row", exact=True).click()
+    expect(editable_rows).to_have_count(count + 1)
     shot(page, "laptop_rule_editor")
 
 
@@ -311,75 +327,42 @@ def test_no_page_scrolls_sideways(company: Company, browser: Any, size: dict[str
     page = open_page(browser, size)
     sign_in(page, company.emails["Admin"])
     name = "laptop" if size is LAPTOP else "phone"
-    for path in ("/", "/users", "/audit", "/runs", "/decisions", "/model-calls", "/rules"):
-        page.goto(f"{ADMIN}{path}")
+    for path, title in (
+        ("dashboard", "Admin Dashboard"),
+        ("configuration/people-roles", "Users and roles"),
+        ("configuration/approvals", "Approval rules"),
+        ("configuration/automation", "Automation"),
+        ("audit-jobs/audit", "Audit log"),
+        ("audit-jobs/agent-runs", "Agent runs"),
+        ("audit-jobs/rule-decisions", "Rule decisions"),
+        ("audit-jobs/model-calls", "Model calls"),
+        ("decisions", "Approval Inbox"),
+    ):
+        if path == "dashboard":
+            page.goto(f"{URL}/#/dashboard")
+            expect(page.locator("#appContent h1")).to_be_visible()
+        else:
+            _open(page, path, title)
         page.wait_for_load_state("networkidle")
         assert no_sideways_scroll(page), f"{path} scrolls sideways at {size['width']} px"
-        shot(page, f"{name}{path.replace('/', '_') or '_home'}")
+        shot(page, f"{name}_{path.replace('/', '_')}")
 
 
 def test_on_a_phone_the_menu_opens_from_a_button(company: Company, browser: Any) -> None:
     page = open_page(browser, PHONE)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("button", name="Menu").click()
-    page.get_by_role("link", name="Users").last.click()
+    menu = page.locator("#menuBtn")
+    expect(menu).to_have_accessible_name("Open the menu")
+    expect(menu).to_have_attribute("aria-expanded", "false")
+    menu.click()
+    expect(menu).to_have_attribute("aria-expanded", "true")
+    page.get_by_role("button", name="Configuration pages", exact=True).click()
+    page.locator("#nav-configuration").get_by_role("link", name="Users and roles", exact=True).click()
 
-    page.wait_for_url(f"{ADMIN}/users")
-    expect(page.get_by_role("heading", name="Users and roles")).to_be_visible()
+    expect(page).to_have_url(f"{URL}/#/configuration/people-roles")
+    expect(page.get_by_role("heading", name="Users and roles", exact=True, level=1)).to_be_visible()
+    expect(page.locator("#menuBtn")).to_have_attribute("aria-expanded", "false")
     shot(page, "phone_users_after_menu")
-
-
-# ---- Company setup and Automation controls ---------------------------------------------------
-
-REASON = "Reason for the change you are about to make (needed for every change)"
-
-
-def _row(page: Page, text_in_row: str) -> Any:
-    return page.get_by_role("row").filter(has_text=text_in_row)
-
-
-def _second_admin_approves(page: Page, company: Company) -> None:
-    """The first administrator's change waits for the second administrator in the main app's Approval Inbox."""
-    expect(page.get_by_text("Changes waiting for a second administrator")).to_be_visible()
-    h = {"Authorization": f"Bearer {create_access_token(company.ids['Admin2'], company.slug, 'Admin')}"}
-    pending = httpx.get(f"{URL}/api/setup/pending", headers=h).json()
-    assert pending, "The setup change must still need a second administrator's approval."
-    browser = page.context.browser
-    assert browser is not None
-    reviewer = open_page(browser, LAPTOP)
-    try:
-        reviewer.goto(URL)
-        reviewer.get_by_label("Email", exact=True).fill(company.emails["Admin2"])
-        reviewer.get_by_label("Password", exact=True).fill(PASSWORD)
-        reviewer.get_by_role("button", name="Sign in", exact=True).click()
-        expect(reviewer.locator(".user-badge .who")).to_have_text("Second Admin")
-        reviewer.goto(f"{URL}/#/decisions")
-        inbox = reviewer.get_by_role("table", name="Approval Inbox", exact=True)
-        panel = reviewer.locator("#decision-panel")
-        for change in pending:
-            proposal = change["proposal_id"]
-            row = inbox.locator(f'tr[data-row-key$=":{proposal}"]')
-            row.get_by_role("button", name="Open", exact=True).click()
-            panel.get_by_role("button", name="Approve", exact=True).click()
-            target = f"{URL}/api/admin/proposals/{proposal}/approve"
-            with reviewer.expect_response(
-                lambda r, url=target: r.url == url and r.request.method == "POST"
-            ) as approved:
-                panel.get_by_role("button", name="Yes, approve", exact=True).click()
-            done = approved.value
-            assert done.ok and done.json()["execution"] == "ok", done.text()
-            expect(reviewer.locator("#toastHost")).to_contain_text(f"Proposal #{proposal} approved · Proposal applied")
-            expect(row).to_have_count(0)
-            panel.get_by_role("button", name="Close panel", exact=True).click()
-    finally:
-        reviewer.context.close()
-    expect(page.get_by_text("Changes waiting for a second administrator")).to_be_hidden()  # the list follows
-
-
-def _reopen(page: Page, tab: str) -> None:
-    """Show a tab again so it reads what is stored now (the reason box keeps its text)."""
-    page.get_by_role("tab", name="History").click()
-    page.get_by_role("tab", name=tab).click()
 
 
 def test_company_setup_explains_immediate_changes_and_omits_the_second_approval_queue(
@@ -387,63 +370,87 @@ def test_company_setup_explains_immediate_changes_and_omits_the_second_approval_
 ) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Company setup").click()
+    _open(page, "configuration/policies", "Policies")
 
-    expect(
-        page.get_by_text("Changes apply immediately, are logged with their reasons, and the director is emailed.")
-    ).to_be_visible()
-    page.get_by_role("tab", name="Policies").click()
-    page.get_by_label(REASON).fill("Set a longer quotation window")
     days = _row(page, "Days suppliers get to quote")
-    days.get_by_role("textbox").fill("6")
-    days.get_by_role("button", name="Save").click()
-    expect(days).to_contain_text("Set a longer quotation window")
+    days.get_by_role("button", name="Change", exact=True).click()
+    editor = page.locator("#configuration-editor")
+    editor.locator('[name="value"]').fill("6")
+    editor.get_by_label("Reason", exact=True).fill("Set a longer quotation window")
+    editor.get_by_role("button", name="Save change", exact=True).click()
+    expect(days).to_contain_text("6 working days")
+    days.get_by_role("button", name="History", exact=True).click()
+    history = page.locator("#policyHistory")
+    expect(history).to_contain_text("Set a longer quotation window")
+    history.get_by_role("button", name="Close panel", exact=True).click()
     expect(page.get_by_text("Changes waiting for a second administrator")).to_have_count(0)
+    expect(
+        page.get_by_text(re.compile(r"changes apply immediately.*director", re.I)),
+        "Product gap: Configuration should say that changes apply immediately, are logged and notify the director.",
+    ).to_be_visible()
 
 
 def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Company setup").click()
-    expect(page.get_by_role("heading", name="Company setup")).to_be_visible()
-
-    expect(page.get_by_role("tab")).to_have_text(
+    _open(page, "configuration", "Company")
+    submenu = page.locator("#nav-configuration")
+    expect(submenu.locator("a > span:first-child")).to_have_text(
         [
-            "People",
-            "Roles",
-            "Approvers",
-            "Approval chains",
-            "Buying route",
-            "Supplier selection",
-            "Touchless orders",
-            "Forward buying",  # block 3: the forward-buy rule, like the touchless rule
-            "Price thresholds",
-            "Bills without an order",
-            "Single-source items",
+            "Company",
+            "Users and roles",
+            "Approval rules",
+            "Buying rules",
             "Policies",
-            "History",
-            "Go-live",  # block 0d: company state and readiness
+            "Automation",
+            "AI models",
+            "Email",
+            "Go-live",
+            "Help Centre",
         ]
     )
-    expect(page.get_by_role("button", name="Add person")).to_be_visible()  # People opens first
-    expect(page.get_by_text("Finance Person").first).to_be_visible()
-    for tab, probe in (
-        ("Roles", "Save Admin"),  # one box per role, the Admin first
-        ("Approvers", "Set head"),
-        ("Approval chains", "Save new version"),
-        ("Buying route", "Save new buying route version"),
-        ("Supplier selection", "Save new selection rule version"),
-        ("Touchless orders", "Save new touchless version"),
-        ("Forward buying", "Save new forward-buy version"),
-        ("Single-source items", "Mark single source"),
-        ("Policies", "Save tolerance"),
+
+    for name, probe in (
+        ("Users and roles", "Add person"),
+        ("Approval rules", "Add rule"),
+        ("Buying rules", "New version"),
+        ("Policies", "Tolerance history"),
+        ("Automation", "Stop automation"),
+        ("AI models", "Test connection"),
+        ("Email", "Edit wording"),
         ("Go-live", "Check again"),
     ):
-        page.get_by_role("tab", name=tab).click()
-        expect(page.get_by_role("button", name=probe)).to_be_visible()
-        assert page.get_by_role("tab", name=tab).get_attribute("aria-selected") == "true"
-    page.get_by_role("tab", name="History").click()
-    expect(page.get_by_text("Every change, newest first")).to_be_visible()
+        link = submenu.get_by_role("link", name=name, exact=True)
+        link.click()
+        expect(link).to_have_attribute("aria-current", "page")
+        expect(page.get_by_role("button", name=probe, exact=True).first).to_be_visible()
+
+    _open(page, "configuration/people-roles", "Users and roles")
+    expect(_row(page, "Finance Person")).to_be_visible()
+    page.get_by_role("tab", name="Role permissions", exact=True).click()
+    expect(
+        page.get_by_role("tabpanel", name="Role permissions", exact=True).get_by_text("Admin", exact=True).first
+    ).to_be_visible()
+
+    _open(page, "configuration/approvals", "Approval rules")
+    page.get_by_role("tab", name="Approvers", exact=True).click()
+    expect(page.get_by_role("button", name="Add role", exact=True)).to_be_visible()
+    _open(page, "configuration/buying-rules", "Buying rules")
+    for tab, probe in (
+        ("Supplier selection", "New version"),
+        ("Touchless orders", "New version"),
+        ("Forward buys", re.compile(r"^(Set rule|New version)$")),
+        ("Price thresholds", re.compile(r"^(Set rule|New version)$")),
+        ("Bills without a PO", None),
+        ("Single-source items", "Add item"),
+    ):
+        control = page.get_by_role("tab", name=tab, exact=True)
+        control.click()
+        expect(control).to_have_attribute("aria-selected", "true")
+        panel = page.get_by_role("tabpanel", name=tab, exact=True)
+        expect(panel.get_by_role("heading", name=tab, exact=True)).to_be_visible()
+        if probe:
+            expect(panel.get_by_role("button", name=probe, exact=True)).to_be_visible()
     assert page.errors == []  # type: ignore[attr-defined]
 
 
@@ -452,40 +459,45 @@ def test_a_policy_change_needs_a_reason_is_checked_and_shows_in_the_history_and_
 ) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Company setup").click()
-    page.get_by_role("tab", name="Policies").click()
+    _open(page, "configuration/policies", "Policies")
     days = _row(page, "Days suppliers get to quote")
-    days.get_by_role("textbox").fill("6")
+    editor = page.locator("#configuration-editor")
+    save = editor.get_by_role("button", name="Save change", exact=True)
+    field = editor.locator('[name="value"]')
+    reason = editor.locator('[name="reason"]')
+    note = "suppliers asked for a day more"
 
-    days.get_by_role("button", name="Save").click()
-    expect(page.get_by_role("alert")).to_have_text("Write the reason for the change at the top first.")
+    days.get_by_role("button", name="Change", exact=True).click()
+    field.fill("7")
+    save.click()
+    _invalid(reason)
+    reason.fill(note)
+    save.click()
+    expect(days).to_contain_text("7 working days")
+    days.get_by_role("button", name="History", exact=True).click()
+    history = page.locator("#policyHistory")
+    expect(history.get_by_role("row").filter(has_text="7 working days")).to_contain_text(note)
+    history.get_by_role("button", name="Close panel", exact=True).click()
 
-    page.get_by_label(REASON).fill("suppliers asked for a day more")
-    days.get_by_role("button", name="Save").click()
-    _second_admin_approves(page, company)
-    _reopen(page, "Policies")
-    expect(days).to_contain_text("suppliers asked for a day more")  # the row says who changed it last and why
+    _open(page, "configuration/email", "Email")
+    page.locator('[data-config-change="policy/request_mailbox"]').click()
+    field.fill("not an address")
+    reason.fill(note)
+    save.click()
+    expect(editor.get_by_text("must be an email address", exact=False)).to_be_visible()
+    field.fill("Requests@Plant.example")
+    save.click()
+    expect(page.get_by_text("requests@plant.example", exact=True)).to_be_visible()
+    page.locator('[data-policy-history="policy/request_mailbox"]').click()
+    expect(history.get_by_role("row").filter(has_text="requests@plant.example")).to_contain_text(note)
 
-    box = _row(page, "Requests mailbox")  # the two mailboxes live here too
-    box.get_by_role("textbox").fill("not an address")
-    box.get_by_role("button", name="Save").click()
-    expect(page.get_by_role("alert")).to_contain_text("must be an email address")
-    box.get_by_role("textbox").fill("Requests@Plant.example")
-    box.get_by_role("button", name="Save").click()
-    _second_admin_approves(page, company)
-    _reopen(page, "Policies")
-    expect(box).to_contain_text("suppliers asked for a day more")
-    expect(box.get_by_role("textbox")).to_have_value("requests@plant.example")  # stored in lower case
-
-    page.get_by_role("tab", name="History").click()
-    expect(_row(page, "request_mailbox")).to_contain_text("requests@plant.example")
-    expect(_row(page, "default_rfq_response_days")).to_contain_text("suppliers asked for a day more")
-
-    page.get_by_role("link", name="Audit").click()
-    page.get_by_label("Action").fill("setup.policy")
-    page.get_by_role("button", name="Search").click()
-    expect(page.get_by_role("cell", name="setup.policy").first).to_be_visible()
-    assert page.get_by_role("cell", name="setup.policy").count() >= 2
+    rows = _audit(page, "setup.policy")
+    for key in ("request_mailbox", "default_rfq_response_days"):
+        entry = rows.filter(has_text=key).first
+        entry.get_by_role("button", name="Setup · Policy", exact=True).click()
+        detail = page.locator("#audit-preview")
+        expect(detail).to_contain_text(note)
+        detail.get_by_role("button", name="Close panel", exact=True).click()
     assert page.errors == []  # type: ignore[attr-defined]
 
 
@@ -494,54 +506,79 @@ def test_a_new_touchless_version_takes_effect_and_the_old_one_stays_in_the_histo
 ) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Company setup").click()
-    page.get_by_role("tab", name="Supplier selection").click()
-    page.get_by_label(REASON).fill("limits reviewed with the purchase manager")
-    page.get_by_label("Price weight (%)").fill("50")
-    expect(page.get_by_text("Weights add up to 110 of 100.")).to_be_visible()
-    page.get_by_role("button", name="Save new selection rule version").click()
-    expect(page.get_by_role("alert")).to_have_text("The weights must add up to 100; they add up to 110.")
+    _open(page, "configuration/buying-rules", "Buying rules")
+    page.get_by_role("tab", name="Supplier selection", exact=True).click()
+    page.get_by_role("tabpanel", name="Supplier selection", exact=True).get_by_role(
+        "button", name="New version"
+    ).click()
+    editor = page.locator("#config-rule-editor")
+    note = "limits reviewed with the purchase manager"
+    editor.get_by_label("Reason", exact=True).fill(note)
+    editor.get_by_label("Price weight (%)", exact=True).fill("50")
+    save = editor.get_by_role("button", name="Save change", exact=True)
+    weight_total_visible = editor.get_by_text("Weights add up to 110 of 100.", exact=True).is_visible()
+    save.click()
+    expect(
+        editor.get_by_role("alert").filter(has_text=re.compile(r"weights must add up to 100.*110", re.I))
+    ).to_be_visible()
+    page.once("dialog", lambda dialog: dialog.accept())
+    editor.get_by_role("button", name="Cancel", exact=True).click()
 
-    page.get_by_role("tab", name="Touchless orders").click()
-    now = page.get_by_test_id("touchless-in-force")
-    expect(now).to_contain_text("Version 1")
-    expect(now).to_contain_text("up to the buyer's tier")
-    page.get_by_label("Limit (₹", exact=False).fill("50000")
-    page.get_by_role("button", name="Save new touchless version").click()
-    _second_admin_approves(page, company)
-    _reopen(page, "Touchless orders")
+    page.get_by_role("tab", name="Touchless orders", exact=True).click()
+    touchless = page.get_by_role("tabpanel", name="Touchless orders", exact=True)
+    expect(touchless.get_by_text(re.compile(r"In force from .*Version 1"))).to_be_visible()
+    expect(touchless.get_by_text("Buyer approval band", exact=False)).to_be_visible()
+    touchless.get_by_role("button", name="New version", exact=True).click()
+    editor.get_by_label("Order limit (₹)", exact=True).fill("50000")
+    editor.get_by_label("Reason", exact=True).fill(note)
+    save.click()
 
-    expect(now).to_contain_text("Version 2")
-    expect(now).to_contain_text("up to ₹50,000.00 and every price is within 2%")
-    expect(_row(page, "Version 2")).to_contain_text("limits reviewed with the purchase manager")
-    expect(_row(page, "Version 1")).to_contain_text("Set up with the company")
-    expect(_row(page, "Version 1")).not_to_contain_text("In force")
+    expect(touchless.get_by_text(re.compile(r"In force from .*Version 2"))).to_be_visible()
+    in_force = touchless.get_by_role("table", name="Rule in force", exact=True)
+    expect(in_force.get_by_role("row").filter(has_text="Order limit")).to_contain_text("₹50,000")
+    expect(in_force.get_by_role("row").filter(has_text="Price tolerance")).to_contain_text(re.compile(r"2(?:\.0+)?%"))
+    touchless.get_by_text("Change history", exact=True).click()
+    versions = touchless.get_by_role("table", name="Rule versions", exact=True)
+    expect(versions.get_by_role("row").filter(has_text="2 · In force")).to_contain_text(note)
+    old = versions.get_by_role("row").filter(has_text=re.compile(r"\b1 · (Earlier|Superseded)\b"))
+    expect(old).to_contain_text("Set up with the company")
+    expect(old).not_to_contain_text("In force")
     with Session(routing.engine_for(company.slug)) as s:
         assert s.execute(text("select count(*) from touchless_rule")).scalar_one() == 2
-        assert (
-            s.execute(text("select count(*) from audit_event where action = 'touchless_rule.change'")).scalar_one() == 1
+        assert s.execute(text("select value_limit from touchless_rule where version = 2")).scalar_one() == Decimal(
+            "50000.00"
         )
-    page.get_by_role("tab", name="History").click()
-    expect(_row(page, "touchless_rule")).to_contain_text("limits reviewed with the purchase manager")
+        assert (
+            s.execute(
+                text("select count(*) from audit_event where action = 'touchless_rule.change' and reason = :r"),
+                {"r": note},
+            ).scalar_one()
+            == 1
+        )
     assert page.errors == []  # type: ignore[attr-defined]
+    assert weight_total_visible, "Product gap: the supplier selection editor should show the live total of the weights."
 
 
 def test_a_person_is_added_from_company_setup_with_a_reason(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Company setup").click()
-    page.get_by_label("Email", exact=True).fill(f"new{uuid.uuid4().hex[:5]}@example.com")
-    page.get_by_label("Name", exact=True).fill("New Joiner")
-    page.get_by_label("Password (at least 10 characters)").fill(PASSWORD)
+    _open(page, "configuration/people-roles", "Users and roles")
+    page.get_by_role("button", name="Add person", exact=True).click()
+    editor = page.locator("#configuration-editor")
+    editor.get_by_label("Work email", exact=True).fill(f"new{uuid.uuid4().hex[:5]}@example.com")
+    editor.get_by_label("Full name", exact=True).fill("New Joiner")
+    editor.get_by_label("Temporary password", exact=True).fill(PASSWORD)
 
-    page.get_by_role("button", name="Add person").click()
-    expect(page.get_by_role("alert")).to_have_text("Write the reason for the change at the top first.")
-    page.get_by_label(REASON).fill("new store assistant joined")
-    page.get_by_role("button", name="Add person").click()
+    add = editor.get_by_role("button", name="Add person", exact=True)
+    reason = editor.locator('[name="reason"]')
+    add.click()
+    _invalid(reason)
+    reason.fill("new store assistant joined")
+    add.click()
 
-    expect(page.get_by_role("cell", name="New Joiner").first).to_be_visible()
-    page.get_by_role("tab", name="History").click()
-    expect(page.get_by_role("cell", name="new store assistant joined").first).to_be_visible()
+    expect(_row(page, "New Joiner")).to_be_visible()
+    page.get_by_role("combobox", name="Person", exact=True).select_option(label="New Joiner")
+    expect(page.get_by_role("cell", name="new store assistant joined", exact=True)).to_be_visible()
 
 
 def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_with_a_person(
@@ -549,11 +586,9 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
 ) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Automation").click()
-    expect(page.get_by_role("heading", name="Automation controls")).to_be_visible()
-
-    # These decisions have no automation level to choose.
-    expect(page.get_by_text("person only")).to_have_count(6)
+    _open(page, "configuration/automation", "Automation")
+    levels = page.get_by_role("table", name="Decision levels", exact=True)
+    expect(levels.get_by_text("Person only", exact=True)).to_have_count(6)
     for locked in (
         "Approve a payment run",
         "Activate or block a supplier",
@@ -562,23 +597,27 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
         "Enter an invoice read from a document",
         "Confirm a stock check without a person",
     ):
-        row = page.get_by_text(locked, exact=True).locator("xpath=ancestor::tr")
-        assert row.get_by_role("combobox").count() == 0 and row.get_by_role("button", name="Save").count() == 0
-    stock_check = _row(page, "Confirm a stock check without a person")
-    expect(stock_check).to_contain_text("a storekeeper confirms every stock check in Phase 1")
+        row = levels.get_by_role("row").filter(has_text=locked)
+        expect(row.get_by_text("Person only", exact=True)).to_be_visible()
+        expect(row.get_by_role("combobox")).to_have_count(0)
+        expect(row.get_by_role("button", name=re.compile(r"^Change"))).to_have_count(0)
 
-    quote = _row(page, "Accept a quote read from an email")
-    quote.get_by_role("combobox").select_option("propose")
-    quote.get_by_role("button", name="Save").click()
-    expect(page.get_by_role("alert")).to_have_text("Write the reason for the change first.")
-
-    page.get_by_label(REASON).fill("a person checks every quote for now")
-    quote.get_by_role("button", name="Save").click()
-    _second_admin_approves(page, company)
+    quote = levels.get_by_role("row").filter(has_text="Accept a quote read from an email")
+    quote.get_by_role("button", name=re.compile(r"^Change")).click()
+    editor = page.locator("#automation-editor")
+    level = editor.get_by_role("combobox", name="Level", exact=True)
+    level.select_option("off")
+    save = editor.get_by_role("button", name="Save change", exact=True)
+    reason = editor.locator('[name="reason"]')
+    save.click()
+    _invalid(reason)
+    reason.fill("a person checks every quote for now")
+    save.click()
+    expect(editor).to_be_hidden()
     page.reload()
-    expect(_row(page, "Accept a quote read from an email").get_by_role("combobox")).to_have_value("propose")
+    quote.get_by_role("button", name=re.compile(r"^Change")).click()
+    expect(level).to_have_value("off")
 
-    # the server refuses the locked ones even when asked directly
     token = create_access_token(company.ids["Admin"], company.slug, "Admin")
     asked = httpx.put(
         f"{URL}/api/setup/automation/payment_run.approve",
@@ -587,32 +626,43 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
     )
     assert asked.status_code == 422 and "can never be set to act alone" in asked.json()["detail"]
     assert page.errors == []  # type: ignore[attr-defined]
+    editor.get_by_role("button", name="Close panel", exact=True).click()
+    expect(
+        levels.get_by_role("row").filter(has_text="Confirm a stock check without a person"),
+        "Product gap: the locked stock check should explain that a storekeeper confirms every check in Phase 1.",
+    ).to_contain_text("a storekeeper confirms every stock check in Phase 1")
 
 
 def test_the_kill_switch_stops_everything_and_switches_back(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
-    page.get_by_role("link", name="Automation").click()
-    expect(page.get_by_text("The kill switch is off.")).to_be_visible()
+    _open(page, "configuration/automation", "Automation")
+    editor = page.locator("#automation-editor")
+    stop = page.get_by_role("button", name="Stop automation", exact=True)
+    resume = page.get_by_role("button", name="Resume automation", exact=True)
+    expect(stop).to_be_visible()
+    expect(page.get_by_text("Ready", exact=True).first).to_be_visible()
+    stop.click()
+    expect(editor).to_contain_text("Automatic actions stop at once")
+    editor.get_by_label("Reason", exact=True).fill("checking the supplier agent")
+    editor.get_by_role("button", name="Stop automation", exact=True).click()
+    expect(editor).to_be_hidden()
+    expect(resume).to_be_visible()
+    expect(page.get_by_text("Stopped", exact=True).first).to_be_visible()
+    expect(page.get_by_text("checking the supplier agent", exact=False)).to_be_visible()
 
-    # Stopping asks one confirming question and no reason (the reason is optional and kept when given).
-    page.get_by_role("button", name="Stop all automation").click()
-    page.get_by_role("alertdialog").get_by_label("Reason (optional)").fill("checking the supplier agent")
-    page.get_by_role("button", name="Stop automation now").click()
-    expect(page.get_by_text("The kill switch is ON: nothing runs automatically.")).to_be_visible()
-    expect(page.get_by_text("checking the supplier agent")).to_be_visible()
-
-    # Starting again is a proposal: it needs a reason and then a second administrator.
-    # exact: the kill switch's own button, not a capability's "Switch off now" (AI foundation)
-    page.get_by_role("button", name="Switch off", exact=True).click()
-    page.get_by_role("button", name="Send for approval").click()
-    expect(page.get_by_role("alertdialog").get_by_role("alert")).to_contain_text("Write the reason first")
-    page.get_by_role("alertdialog").get_by_label("Why is it safe to start again").fill("check finished")
-    page.get_by_role("button", name="Send for approval").click()
-    expect(page.get_by_text("The kill switch is ON: nothing runs automatically.")).to_be_visible()  # waits
-    _second_admin_approves(page, company)
+    resume.click()
+    restart = editor.get_by_role("button", name="Resume automation", exact=True)
+    restart.click()
+    reason = editor.locator('[name="reason"]')
+    _invalid(reason)
+    reason.fill("check finished")
+    restart.click()
+    expect(editor).to_be_hidden()
+    expect(stop).to_be_visible()
     page.reload()
-    expect(page.get_by_text("The kill switch is off.")).to_be_visible()
+    expect(stop).to_be_visible()
+    expect(page.get_by_text("Ready", exact=True).first).to_be_visible()
 
 
 def test_a_person_who_opens_a_page_of_another_role_gets_a_plain_message_and_no_failed_request(
@@ -622,25 +672,28 @@ def test_a_person_who_opens_a_page_of_another_role_gets_a_plain_message_and_no_f
     refused: list[str] = []
     page.on("response", lambda r: refused.append(r.url) if r.status == 403 else None)
     sign_in(page, company.emails["Requester"])
-    for path in ("audit", "rules", "users", "runs", "approvals"):
-        page.goto(f"{ADMIN}/{path}")
-        expect(page.get_by_text("This page is not for your role")).to_be_visible()
-    assert refused == []  # the screens do not ask the server for what the role may not see
+    for path in (
+        "audit-jobs/audit",
+        "audit-jobs/agent-runs",
+        "configuration/approvals",
+        "configuration/people-roles",
+        "approvals/decisions",
+    ):
+        page.goto(f"{URL}/#/{path}")
+        expect(page.get_by_text("You do not have access to this work area", exact=True)).to_be_visible()
+        expect(page.get_by_text("Ask your administrator if you need access.", exact=True)).to_be_visible()
+    assert refused == []
 
 
 def test_a_person_who_is_not_the_admin_sees_neither_page(company: Company, browser: Any) -> None:
     for role in ("Requester", "Buyer", "Finance"):
         page = open_page(browser, LAPTOP)
         sign_in(page, company.emails[role])
-        names = page.get_by_label("Main").get_by_role("link").all_inner_texts()
-        assert "Company setup" not in names and "Automation" not in names, role
-
-        page.goto(f"{ADMIN}/setup")
-        expect(page.get_by_text("You do not have access to the company setup.")).to_be_visible()
-        assert page.get_by_role("button", name="Add person").count() == 0
-        page.goto(f"{ADMIN}/automation")
-        expect(page.get_by_text("This page is for the Admin.")).to_be_visible()
-        assert page.get_by_role("button", name="Stop all automation").count() == 0
+        for path, action in (("people-roles", "Add person"), ("automation", "Stop automation")):
+            expect(page.locator(f'#navGroups a[href="#/configuration/{path}"]')).to_have_count(0)
+            page.goto(f"{URL}/#/configuration/{path}")
+            expect(page.get_by_text("You do not have access to this work area", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name=action, exact=True)).to_have_count(0)
 
         token = create_access_token(company.ids[role], company.slug, role)
         for path in ("/api/setup/people", "/api/setup/policies", "/api/setup/automation"):

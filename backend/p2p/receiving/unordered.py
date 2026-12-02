@@ -350,9 +350,13 @@ def listing(db: Session, *, status: str | None = None, open_only: bool = False) 
         text(
             "select * from (select u.*, case when u.status = 'pending' and p.status in ('rejected', 'expired') "
             "then 'rejected' else u.status end as state, i.name as item_name, "
-            "coalesce(s.trade_name, s.legal_name) as supplier, p.status as proposal_status, o.status as po_status "
+            "coalesce(s.trade_name, s.legal_name) as supplier, p.status as proposal_status, o.status as po_status, "
+            "who.name as received_by_name, ol.unit_price, ol.taxable as value_before_gst, "
+            "(ol.received_qty > 0 and ol.invoiced_qty >= ol.received_qty) as invoiced_in_full "
             "from unordered_receipt u join item i on i.code = u.item_code join supplier s on s.code = u.supplier_code "
-            "left join proposal p on p.id = u.proposal_id left join po o on o.no = u.po_no) x "
+            "left join proposal p on p.id = u.proposal_id left join po o on o.no = u.po_no "
+            "left join org_user who on who.code = u.received_by "
+            "left join po_line ol on ol.po_no = o.no and ol.line_no = 1) x "
             "where (cast(:s as text) is null or x.state = :s) and (not :o or x.state = any(:open)) "
             "order by x.created_at desc, x.no desc limit 500"
         ),

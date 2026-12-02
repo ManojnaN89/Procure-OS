@@ -9,6 +9,7 @@ const Router = {
     rfqs: RfqsView,
     requisitions: RequisitionsView,
     vendors: VendorsView,
+    "supplier-checks": SupplierChecksView,
     inventory: InventoryView,
     "material-requests": MaterialRequestsView,
     erp: ErpView,
@@ -40,6 +41,7 @@ const Router = {
     "configuration-policies": { render: (...args) => renderConfigurationPolicies(...args) },
     "configuration-email": { render: (root) => renderConfigurationPolicies(root, { email: true }) },
     "configuration-go-live": { render: (...args) => SetupView.render(...args) },
+    "company-setup": CompanySetupView,
     "notification-history": NotificationHistoryView,
     emails: EmailsView,
   },
@@ -295,7 +297,7 @@ const Router = {
       this.selectTab(container, context);
       if (id) Nav.renderTabs(menu, tab, container.querySelector("h1")?.textContent);
       Nav.renderSections(container, context);
-      WorkRecommendations.attachPage(container, route, id, params);
+      WorkRecommendations.attachPage(container, route, id, params, context.section);
       if (typeof TrackView !== "undefined") TrackView.attach(container, route, id);
       ExportList.attach(route, id);
       ListSearch.attach(route, id);
@@ -303,6 +305,7 @@ const Router = {
       this.title();
     } catch (error) {
       if (this.turn !== turn) return;
+      console.error("page failed to render", route, error);  // the reason, for support; the person sees the plain message
       container.innerHTML = error?.status === 403
         ? UI.noAccess({ what: "this work area", error })
         : UI.errorState({ title: "This page could not load", text: "Reload the page to try again." });

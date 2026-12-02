@@ -63,11 +63,14 @@ const DevSwitch = {
     if (!anchor) return;
     const box = document.createElement("span");
     box.className = "dev-switch";
-    box.innerHTML = `<select id="devCompany" aria-label="Switch company"></select><select id="devUser" aria-label="Switch user"></select>`;
+    box.innerHTML = `<select id="devCompany" aria-label="Switch company"></select><select id="devUser" aria-label="Switch user"></select>
+      <button type="button" class="btn btn-sm" data-platform-clients>Clients</button>`;
     anchor.parentNode.insertBefore(box, anchor);
     // the company select already names the company: the label beside it is hidden so the two cannot overlap
     anchor.parentNode.classList.add("has-dev-switch");
     const [companySel, userSel] = box.querySelectorAll("select");
+    box.querySelector("[data-platform-clients]").onclick = () => this.openPlatformSignIn();
+    if (window.location.hash === "#/clients") this.openPlatformSignIn();
     const claims = this.claims();
     try {
       await this.fill(companySel, userSel, { tenant: claims.tenant, user_id: claims.sub });
@@ -80,6 +83,66 @@ const DevSwitch = {
     });
   },
 
+  openPlatformSignIn() {
+    const overlay = document.getElementById("loginOverlay");
+    const original = overlay.querySelector(".login-card");
+    const card = document.createElement("div");
+    card.className = original.className;
+    card.innerHTML = `
+      <div class="login-brand"><div class="mark">P</div><span class="name">ProcureOS</span></div>
+      <h1>Open Clients</h1>
+      <form>
+        <label for="platform-password">Super admin password</label>
+        <input id="platform-password" name="password" type="password" autocomplete="current-password" required>
+        <div class="login-error" role="alert"></div>
+        <button type="submit">Open Clients</button>
+        <button type="button" data-cancel>Cancel</button>
+      </form>`;
+    original.replaceWith(card);
+    overlay.classList.add("open");
+    const app = document.getElementById("app");
+    app?.setAttribute("inert", "");
+    const form = card.querySelector("form");
+    const error = card.querySelector(".login-error");
+    const submit = form.querySelector('[type="submit"]');
+    form.elements.password.focus();
+    form.querySelector("[data-cancel]").onclick = () => {
+      card.replaceWith(original);
+      overlay.classList.remove("open");
+      app?.removeAttribute("inert");
+      if (window.location.hash === "#/clients") Router.go("dashboard");
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      submit.disabled = true;
+      error.textContent = "";
+      try {
+        const res = await Auth.fetch("/api/clients/session", { method: "POST", body: new FormData(form) });
+        if (!res.ok) throw await API.failure("/api/clients/session", res);
+        Auth.store(await res.json());
+        history.replaceState(null, "", "#/clients");
+        window.location.reload();
+      } catch (failure) {
+        error.textContent = failure.detail || "Could not open Clients. Try again.";
+      } finally {
+        submit.disabled = false;
+      }
+    };
+  },
+
+  async openClients() {
+    const overlay = document.getElementById("loginOverlay");
+    const card = overlay.querySelector(".login-card");
+    try {
+      await import("/js/views/clients.js");
+      globalThis.ClientsView.show(overlay, card);
+    } catch {
+      const message = document.createElement("p");
+      message.textContent = "Could not open Clients. Reload to try again.";
+      card.append(message);
+    }
+  },
+
   /** After the super admin's first sign-in: choose a company and a user. Never resolves; the page reloads as that user. */
   chooseFirst() {
     const overlay = document.getElementById("loginOverlay");
@@ -87,6 +150,7 @@ const DevSwitch = {
       <div class="login-brand"><div class="mark">P</div><span class="name">ProcureOS</span></div>
       <h1>Choose a company and a user</h1>
       <p>Development super admin: you work as the user you choose, with exactly their rights.</p>
+      <p><a href="#/clients" data-clients-link>Clients</a></p>
       <form id="devChooseForm">
         <label for="devCompany">Company</label>
         <select id="devCompany" required></select>
@@ -96,6 +160,13 @@ const DevSwitch = {
         <button type="submit">Open as this user</button>
       </form>`;
     overlay.classList.add("open");
+    const link = overlay.querySelector("[data-clients-link]");
+    link.onclick = (event) => {
+      event.preventDefault();
+      history.replaceState(null, "", "#/clients");
+      void this.openClients();
+    };
+    if (window.location.hash === "#/clients") void this.openClients();
     const form = document.getElementById("devChooseForm");
     const error = document.getElementById("devChooseError");
     this.fill(form.querySelector("#devCompany"), form.querySelector("#devUser"), null).catch(() => {

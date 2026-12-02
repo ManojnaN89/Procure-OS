@@ -507,7 +507,7 @@ def write_negotiation_message(db: Session, rfq_no: str, line: Any, on: date) -> 
     message = negotiation_figures(db, rfq_no, line, on)
     if message:
         safe = {k: message[k] for k in ("item_name", "target", "qty", "uom")}
-        _write(db, "negotiation_message", key, message["message"], safe, [])
+        _write(db, "negotiation_message", key, message["message"], safe, _brief_evidence(message))
     else:
         _withdraw(db, "negotiation_message", key, "The quote is within target")
 
@@ -520,11 +520,17 @@ def write_brief(db: Session, rfq_no: str, line: Any, on: date) -> int | None:
         _withdraw(db, "negotiation_brief", key, "L1 is now within the thresholds")
         return None
     return _write(
-        db, "negotiation_brief", key, brief_summary(figures), figures,
-        [{"kind": "quote", "quote": figures["l1"]["quote"]},
-         *({"kind": r["kind"], "ref": r["ref"], "benchmark": r["benchmark"]} for r in figures["references"])],
+        db, "negotiation_brief", key, brief_summary(figures), figures, _brief_evidence(figures),
         {"price_threshold": figures["rule"]},
     )  # fmt: skip
+
+
+def _brief_evidence(figures: dict[str, Any]) -> list[dict[str, Any]]:
+    """The lowest quote and the prices it was compared with: the evidence of a brief and of its message."""
+    return [
+        {"kind": "quote", "quote": figures["l1"]["quote"]},
+        *({"kind": r["kind"], "ref": r["ref"], "benchmark": r["benchmark"]} for r in figures["references"]),
+    ]
 
 
 def negotiation_figures(db: Session, rfq_no: str, line: Any, on: date) -> dict[str, Any] | None:

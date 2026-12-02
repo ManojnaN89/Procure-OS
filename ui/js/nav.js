@@ -3,6 +3,15 @@ const MASTER_TABS = [
   ["items", "Items"], ["boms", "Bills of Material"], ["locations", "Locations", "locations", { term: "location" }],
 ];
 
+const SETUP_ACTIONS = [
+  '#newRequestBtn', 'a[href="#/requisitions/new"], a[href^="#/requisitions/new?"]',
+  '#reqSave', '#reqSubmit', '#submitBtn', '#copyBtn', '#createDraftsBtn', '[data-create-restock]', '[data-reorder-bulk]',
+  '#mrpRunBtn', '#mrpReleaseBtn', '#mrpReleaseGo',
+  '#planRun', '#approveRun', '#rejectRun', '#cancelRun', '#makeFile', '[data-file-run]', '#importStmt',
+  '#openRunAdvance', '[data-run-advance] button[type="submit"]', '[data-payment-form] button[type="submit"]',
+  '[data-approve-advance]', '[data-adv-confirm]',
+].join(", ");
+
 const Nav = {
   menus: [
     { key: "dashboard", label: "Dashboard", icon: "layout-dashboard", tabs: [["dashboard", "Dashboard"]] },
@@ -106,6 +115,9 @@ const Nav = {
       ["order-closure", "Order Closure", "close", { section: "orders" }],
       ["commitments", "Open PO Commitments", "po-commitments", { needs: "commitments.view" }],
     ] },
+    { key: "company-setup", label: "Company onboarding", icon: "list-check", setupOnly: true, tabs: [
+      ["company-setup", "Company onboarding"],
+    ] },
     { key: "configuration", label: "Configuration", icon: "settings", tabs: [
       ["company", "Company", "configuration-company"],
       ["people-roles", "Users and roles", "configuration-people"],
@@ -115,6 +127,7 @@ const Nav = {
       ["automation", "Automation", "configuration-automation"],
       ["ai-models", "AI models", "configuration-ai-models"],
       ["email", "Email", "configuration-email", { needs: "admin.settings" }],
+      ["company-setup", "Company onboarding", "company-setup", { setupAdmin: true }],
       ["go-live", "Go-live", "configuration-go-live"],
       ["help", "Help Centre"],
     ] },
@@ -160,6 +173,121 @@ const Nav = {
     return !needs || Auth.can(...needs.split(" "));
   },
 
+  setupAdmin() {
+    return WorkViews.keys().includes("admin") && Auth.can("admin.settings", "admin.users", "admin.rules");
+  },
+
+  currentCompanyState() {
+    const state = this.companySession?.owner === Auth.me ? this.companySession?.state?.state : null;
+    return state ?? Auth.me?.company_state;
+  },
+
+  inSetup() {
+    return this.currentCompanyState() === "setup";
+  },
+
+  inOnboarding() {
+    return ["setup", "cutover"].includes(this.currentCompanyState());
+  },
+
+  companyState({ refresh = false } = {}) {
+    let session = this.companySession;
+    if (session?.owner !== Auth.me) session = this.companySession = { owner: Auth.me };
+    if (!session.stateRequest || refresh && !session.statePending) {
+      session.statePending = true;
+      session.stateRequest = API.getJSON("/api/company/state").then((state) => {
+        if (Auth.me !== session.owner) return state;
+        const wasOnboarding = this.inOnboarding();
+        session.state = state;
+        this.renderSetupNotice();
+        this.syncSetupActions();
+        if (wasOnboarding !== this.inOnboarding()) this.build();
+        return state;
+      }).finally(() => { session.statePending = false; });
+    }
+    return session.stateRequest;
+  },
+
+  setupChecklist({ refresh = false } = {}) {
+    this.companyState().catch(() => {});
+    const session = this.companySession;
+    if (!session.checklistRequest || refresh && !session.checklistPending) {
+      session.checklistPending = true;
+      session.checklistRequest = API.getJSON("/api/setup/checklist?include_steps=true").then((checklist) => {
+        if (Auth.me === session.owner) {
+          session.checklist = checklist;
+          this.renderSetupNotice();
+        }
+        return checklist;
+      }).catch((error) => {
+        session.checklistRequest = null;
+        throw error;
+      }).finally(() => { session.checklistPending = false; });
+    }
+    return session.checklistRequest;
+  },
+
+  renderSetupNotice() {
+    const notice = document.getElementById("setupNotice");
+    const badge = document.getElementById("companySetupBadge");
+    const active = this.inOnboarding();
+    notice.hidden = badge.hidden = !active;
+    const session = this.companySession?.owner === Auth.me ? this.companySession : null;
+    if (!active) {
+      const company = document.getElementById("companyName");
+      const banner = session?.state?.banner;
+      if (session?.state?.state === "cutover" && banner && !company.querySelector("small")) {
+        const detail = document.createElement("small");
+        detail.className = "muted";
+        detail.setAttribute("role", "status");
+        detail.textContent = banner;
+        company.append(detail);
+        company.title = banner;
+      } else if (session?.state?.state === "live") {
+        company.querySelector("small")?.remove();
+        company.title = "Company";
+      }
+      return;
+    }
+    const admin = this.setupAdmin();
+    const name = session?.state?.name || Auth.me.tenant_name || "Your company";
+    // The state chip has room for the whole word even when the company name is long.
+    document.querySelector("#companyName small")?.remove();
+    document.getElementById("companyName").title = name;
+    const message = admin ? `Company onboarding · ${name}`
+      : `${name} is being set up. Purchasing opens at go-live.`;
+    const summary = notice.querySelector("[data-setup-message]");
+    if (summary.textContent !== message) summary.textContent = message;
+    notice.querySelector("[data-setup-continue]").hidden = !admin;
+    const list = notice.querySelector("[data-setup-checklist]");
+    list.hidden = !admin;
+    if (!admin) list.replaceChildren();
+    else if (session?.checklist) list.innerHTML = CompanySetupView.summary(session.checklist);
+    else list.innerHTML = '<li>Checking readiness…</li>';
+  },
+
+  syncSetupActions() {
+    const root = this.railContent;
+    if (!root) return;
+    const lock = this.inSetup();
+    const selector = lock ? SETUP_ACTIONS : "[data-setup-locked]";
+    root.querySelectorAll(selector).forEach((control) => {
+      if (lock && !control.hasAttribute("data-setup-locked")) {
+        control.dataset.setupLocked = control.getAttribute("aria-disabled") ?? "";
+        control.setAttribute("aria-disabled", "true");
+        control.setAttribute("aria-describedby", [control.getAttribute("aria-describedby"), "setupActionNote"].filter(Boolean).join(" "));
+      } else if (!lock) {
+        if (control.dataset.setupLocked) control.setAttribute("aria-disabled", control.dataset.setupLocked);
+        else control.removeAttribute("aria-disabled");
+        delete control.dataset.setupLocked;
+        const descriptions = control.getAttribute("aria-describedby")?.split(/\s+/).filter((id) => id !== "setupActionNote");
+        if (descriptions?.length) control.setAttribute("aria-describedby", descriptions.join(" "));
+        else control.removeAttribute("aria-describedby");
+      }
+    });
+    document.getElementById("setupActionNote").hidden = !lock || !root.querySelector("[data-setup-locked]");
+  },
+
   visibleMenus() {
     const roles = WorkViews.keys();
     const customRole = roles.some((key) => !Object.hasOwn(WorkViews.labels, key));
@@ -171,15 +299,24 @@ const Nav = {
       reconciliation: "invoice.view payment.view",
       configuration: "admin.settings admin.users admin.rules",
     };
+    const supplierPermission = Auth.can("supplier.activate", "supplier.verify_docs");
     return this.menus.flatMap((menu) => {
+      if (menu.setupOnly && !(this.inOnboarding() && this.setupAdmin())) return [];
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
-      if (!holdsRole(menu.roles) && !(customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]))) return [];
+      const regularMenu = holdsRole(menu.roles) ||
+        (customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]));
       const tabs = this.tabs(menu).filter((tab) => (
+        (regularMenu || (menu.key === "supplier-management" && tab.key === "vendors" && supplierPermission) ||
+          (menu.key === "approvals" && tab.key === "decisions" && supplierPermission)) &&
         (holdsRole(tab.roles) || (customRole && menu.key !== "procurement-overview" && this.permits(tab.needs))) &&
-        this.permits(tab.needs) && (tab.route !== "help" || this.permits(menuGrant.configuration))
+        this.permits(tab.needs) && (tab.route !== "help" || this.permits(menuGrant.configuration)) &&
+        (!tab.setupAdmin || this.setupAdmin() && !this.inOnboarding())
       ));
-      if (menu.key === "approvals" && !this.permits(menuGrant.approvals)) return [];
+      if (menu.key === "approvals" && !this.permits(menuGrant.approvals)) {
+        const inbox = supplierPermission && tabs.find((tab) => tab.key === "decisions");
+        return inbox ? [{ ...menu, tabs: [inbox] }] : [];
+      }
       if (menu.key === "material-planning" && !this.permits(menuGrant["material-planning"])) return [];
       return tabs.length ? [{ ...menu, tabs }] : [];
     });
@@ -187,12 +324,18 @@ const Nav = {
 
   tabs(menu) {
     const catalog = document.getElementById("navCatalog").content;
-    return menu.tabs.map(([key, label, route = key, options = {}]) => ({
-      key, label, route, needs: catalog.querySelector(`[data-route="${route}"]`)?.dataset.needs, ...options,
-    }));
+    return menu.tabs.map(([key, label, route = key, options = {}]) => {
+      const needs = catalog.querySelector(`[data-route="${route}"]`)?.dataset.needs;
+      if (menu.key === "supplier-management" && key === "vendors" &&
+          Auth.can("supplier.verify_docs") && !this.permits(needs)) {
+        return { key, label, route: "decisions", needs: "supplier.verify_docs" };
+      }
+      return { key, label, route, needs, ...options };
+    });
   },
 
   href(menu, tab, id = "") {
+    if (tab.route === "company-setup") return "#/company-setup";
     const path = menu === tab.key && menu === tab.route ? menu : `${menu}/${tab.key}`;
     return `#/${path}${id ? `/${id}` : ""}`;
   },
@@ -203,7 +346,7 @@ const Nav = {
   },
 
   renderSections(container, { menu, tab, section, params, id }) {
-    if (!section || id) return;
+    if (!menu || !tab || !section || id) return;
     const sections = this.sectionsFor(menu, tab);
     if (sections.length < 2) return;
     if (tab.route === "erp" || tab.route === "settings") {
@@ -231,6 +374,23 @@ const Nav = {
   build() {
     const host = document.getElementById("navGroups");
     if (!host || !Auth.me) return;
+    this.initRail();
+    this.companyState().catch(() => {});
+    this.renderSetupNotice();
+    if (this.inOnboarding() && this.setupAdmin() && !this.companySession.checklistRequest) {
+      this.setupChecklist().catch(() => {
+        if (this.inOnboarding()) document.querySelector("[data-setup-checklist]").innerHTML = '<li>Open Company onboarding to check progress.</li>';
+      });
+    }
+    this.hideFlyout();
+    const { tenant, user_id: user } = Auth.me;
+    const viewer = tenant && user != null ? `p2p.sidebar.collapsed:${tenant}:${user}` : null;
+    if (this.railViewer !== viewer) {
+      this.railViewer = viewer;
+      this.railPreference = false;
+      this.expandForPanel = false;
+      try { this.railPreference = viewer != null && localStorage.getItem(viewer) === "true"; } catch { /* storage blocked */ }
+    }
     this.visible = this.visibleMenus();
     if (this.countOwner !== Auth.me) {
       this.countOwner = Auth.me;
@@ -240,6 +400,7 @@ const Nav = {
     host.replaceChildren(...this.visible.map((menu) => {
       const link = document.createElement("a");
       link.className = "nav-item";
+      link.title = menu.label;
       link.dataset.route = menu.key;
       const approvalExceptions = menu.key === "exceptions" && this.visible.some((area) => area.key === "approvals");
       link.href = approvalExceptions ? "#/approvals/exceptions" : this.href(menu.key, menu.tabs[0]);
@@ -266,8 +427,31 @@ const Nav = {
       row.className = "suite-nav-row";
       row.append(link, toggle);
       group.append(row, sub);
+      group.onpointerenter = () => this.showFlyout(sub);
+      group.onpointerleave = () => {
+        if (!group.matches(":focus-within")) this.hideFlyout(sub);
+      };
+      link.onfocus = () => this.showFlyout(sub);
+      group.onfocusout = (event) => {
+        if (!group.contains(event.relatedTarget)) this.hideFlyout(sub);
+      };
+      group.onkeydown = (event) => {
+        if (!this.railCollapsed) return;
+        if (event.key === "ArrowDown" && event.target === link) {
+          event.preventDefault();
+          this.showFlyout(sub);
+          sub.querySelector("a")?.focus();
+          return;
+        }
+        if (event.key !== "Escape" || this.flyout !== sub) return;
+        event.preventDefault();
+        event.stopPropagation();
+        link.focus();
+        this.hideFlyout(sub);
+      };
       return group;
     }));
+    this.syncRail(true);
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : "dashboard"));
     this.markTab(Router.context?.menu, Router.context?.tab);
     for (const [area, counts] of this.counts) this.setCounts(area, counts);
@@ -276,10 +460,110 @@ const Nav = {
   openArea(key, open) {
     const sub = document.getElementById(`nav-${key}`);
     if (!sub) return;
-    sub.hidden = !open;
+    if (!this.railCollapsed) sub.hidden = !open;
     sub.previousElementSibling.querySelector("button").setAttribute("aria-expanded", String(open));
     if (open) this.expanded.add(key);
     else this.expanded.delete(key);
+  },
+
+  initRail() {
+    if (this.railButton) return;
+    this.railButton = document.getElementById("navCollapse");
+    this.railApp = document.getElementById("app");
+    this.railContent = document.getElementById("appContent");
+    this.railDesktop = window.matchMedia("(width > 900px)");
+    this.railNarrow = window.matchMedia("(width < 1440px)");
+    const sync = () => this.syncRail();
+    this.railDesktop.addEventListener("change", sync);
+    this.railNarrow.addEventListener("change", sync);
+    // A route change or a view refresh can remove an open panel directly.
+    new MutationObserver(() => {
+      sync();
+      if (this.inSetup()) this.syncSetupActions();
+    }).observe(this.railContent, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ["open", "hidden", "href"],
+    });
+    const guard = (event) => {
+      if (!this.inSetup()) return;
+      const blocked = event.type === "submit"
+        ? event.submitter?.matches(SETUP_ACTIONS) || event.target.matches("#requestEntry, #runPlanForm, [data-payment-form]")
+        : event.target.closest(SETUP_ACTIONS);
+      if (!blocked) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    this.railContent.addEventListener("click", guard, true);
+    this.railContent.addEventListener("auxclick", guard, true);
+    this.railContent.addEventListener("submit", guard, true);
+    this.railButton.onclick = () => {
+      this.railPreference = !this.railCollapsed;
+      this.expandForPanel = this.autoCollapse && !this.railPreference;
+      try {
+        if (this.railViewer) localStorage.setItem(this.railViewer, String(this.railPreference));
+      } catch { /* storage blocked */ }
+      sync();
+    };
+    document.getElementById("navList").addEventListener("scroll", () => this.placeFlyout(this.flyout));
+    window.addEventListener("resize", () => this.placeFlyout(this.flyout));
+  },
+
+  syncRail(rebuilt = false) {
+    const onList = !Router.context?.id;
+    this.autoCollapse = this.railDesktop.matches && this.railNarrow.matches &&
+      (this.railContent.querySelector(".suite-split .suite-side:not([hidden], [hidden] *)") != null ||
+        onList && this.railContent.querySelector("dialog.suite-side[open]") != null);
+    if (!this.autoCollapse) this.expandForPanel = false;
+    const collapsed = this.railDesktop.matches && (this.railPreference || this.autoCollapse && !this.expandForPanel);
+    if (!rebuilt && collapsed === this.railCollapsed) return;
+    this.hideFlyout();
+    this.railCollapsed = collapsed;
+    this.railApp.classList.toggle("sidebar-collapsed", collapsed);
+    const label = collapsed ? "Expand side menu" : "Collapse side menu";
+    this.railButton.setAttribute("aria-expanded", String(!collapsed));
+    this.railButton.setAttribute("aria-label", label);
+    this.railButton.title = label;
+    document.querySelectorAll("#navGroups .suite-nav-sub").forEach((sub) => {
+      const link = sub.previousElementSibling.firstElementChild;
+      if (collapsed) {
+        sub.hidden = false;
+        sub.setAttribute("popover", "manual");
+        link.setAttribute("aria-controls", sub.id);
+        link.setAttribute("aria-expanded", "false");
+      } else {
+        sub.removeAttribute("popover");
+        sub.hidden = !this.expanded.has(link.dataset.route);
+        link.removeAttribute("aria-controls");
+        link.removeAttribute("aria-expanded");
+      }
+    });
+  },
+
+  showFlyout(sub) {
+    if (!this.railCollapsed || this.flyout === sub) return;
+    this.hideFlyout();
+    sub.showPopover();
+    sub.previousElementSibling.firstElementChild.setAttribute("aria-expanded", "true");
+    this.flyout = sub;
+    this.placeFlyout(sub);
+  },
+
+  placeFlyout(sub) {
+    if (!sub) return;
+    const row = sub.previousElementSibling.getBoundingClientRect();
+    const list = document.getElementById("navList").getBoundingClientRect();
+    if (row.bottom <= list.top || row.top >= list.bottom) {
+      this.hideFlyout(sub);
+      return;
+    }
+    sub.style.left = `${row.right - 1}px`;
+    sub.style.top = `${Math.max(list.top, Math.min(row.top, window.innerHeight - sub.offsetHeight - 8))}px`;
+  },
+
+  hideFlyout(sub = this.flyout) {
+    if (!sub || sub !== this.flyout) return;
+    sub.hidePopover();
+    sub.previousElementSibling.firstElementChild.setAttribute("aria-expanded", "false");
+    this.flyout = null;
   },
 
   setCounts(area, counts) {
@@ -293,6 +577,7 @@ const Nav = {
   },
 
   reveal(key) {
+    this.hideFlyout();
     if (key === "approvals" && Router.context?.tab?.key === "exceptions") key = "exceptions";
     if (key && this.activeArea !== key) this.openArea(key, true);
     this.activeArea = key;

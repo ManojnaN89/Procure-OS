@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Coroutine
 from datetime import date
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
@@ -10,14 +11,30 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, PositiveInt, ValidationError
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile
 
+from p2p.erp import ownership
 from p2p.formulas.calendar import IST, business_now
+from p2p.formulas.fy import financial_year
+from p2p.formulas.money import round_money
+from p2p.invoices import runs
 from p2p.masters import suppliers
 from p2p.orders import quotes
-from p2p.platform import email_inbox, permissions, quote_api, routing, signing
+from p2p.platform import (
+    crypto,
+    email_inbox,
+    files,
+    notifications,
+    otp,
+    permissions,
+    quote_api,
+    ratelimit,
+    routing,
+    signing,
+)
 from p2p.platform.email_inbox_api import Before, Search
 from p2p.platform.sod import user
 from p2p.platform.supplier_portal_auth import (
@@ -33,8 +50,8 @@ from p2p.platform.supplier_portal_auth import (
     policy_for,
     verify_code,
 )
-from p2p.sourcing import negotiations, quote_sources
-from p2p.suppliers import portal, portal_dashboard, portal_details, portal_quotes
+from p2p.sourcing import negotiations, quote_sheet, quote_sources, rfq_document
+from p2p.suppliers import portal, portal_dashboard, portal_details, portal_quotes, scoring
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -110,7 +127,37 @@ def end_session(ctx: Ctx, key: Key) -> Response:
 
 @external.get("/dashboard")
 def dashboard(ctx: Ctx) -> dict[str, Any]:
-    return portal_dashboard.summary(ctx, business_now())
+    now = business_now()
+    result = portal_dashboard.summary(ctx, now)
+    day = now.astimezone(IST).date()
+    score = scoring.score_supplier(ctx.db, ctx.supplier, day)
+    history = score.history
+    result["score"] = (
+        {
+            "out_of_five": str(round_money(score.total / 20)),
+            "on_time_pct": score.numbers()["on_time_pct"],
+            "accepted_pct": (
+                str(round_money(100 * history.accepted_shares / history.receipt_lines))
+                if history.receipt_lines
+                else None
+            ),
+        }
+        if history.receipt_lines or history.receipts or history.acks or score.price_items
+        else None
+    )
+    offers = ctx.db.execute(
+        text("""
+            select distinct on (c.rfq_no) c.rfq_no, c.id, c.reply_by
+            from rfq_counter_offer c join rfq r on r.no = c.rfq_no
+            where c.supplier_code = :s and c.response is null and c.reply_by >= :d and r.status = 'sent'
+              and not exists (select 1 from rfq_counter_offer later where later.rfq_no = c.rfq_no and later.round > c.round)
+            order by c.rfq_no, c.round desc
+        """),
+        {"s": ctx.supplier, "d": day},
+    ).mappings()
+    featured = min(offers, key=lambda offer: (offer["reply_by"], offer["id"]), default=None)
+    result["counter_offer_rfq"] = featured["rfq_no"] if featured else None
+    return result
 
 
 @external.get("/dashboard/{section}")
@@ -137,6 +184,29 @@ def message(email_id: int, ctx: Ctx) -> dict[str, Any]:
     return email_inbox.detail(ctx.db, _message_reader(ctx), email_id)
 
 
+@external.get("/messages/{email_id}/thread")
+def message_thread(email_id: int, ctx: Ctx) -> list[dict[str, Any]]:
+    reader = _message_reader(ctx)
+    selected = email_inbox.detail(ctx.db, reader, email_id)
+    if selected["linked_type"] not in {"po", "rfq"} or not selected["linked_id"]:
+        return []
+    siblings = ctx.db.execute(
+        text("""
+            select e.id from email_message e
+            where e.linked_type = :kind and e.linked_id = :ref and e.id <> :id
+              and e.direction = 'out' and e.status = 'sent' and e.inbox_body is not null and not e.inbox_is_code
+              and exists (select 1 from email_inbox_recipient r where r.email_id = e.id and r.supplier_code = :s)
+            order by e.sent_at desc, e.id desc limit 20
+        """),
+        {"kind": selected["linked_type"], "ref": selected["linked_id"], "id": email_id, "s": ctx.supplier},
+    ).scalars()
+    thread = []
+    for sibling in siblings:
+        mail = email_inbox.detail(ctx.db, reader, sibling)
+        thread.append({key: mail[key] for key in ("id", "subject", "from_addr", "sent_at", "body_text")})
+    return thread
+
+
 @external.post("/messages/{email_id}/read", status_code=204)
 def read_message(email_id: int, ctx: Ctx) -> Response:
     email_inbox.mark_read(ctx.db, _message_reader(ctx), email_id)
@@ -159,6 +229,25 @@ def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
     detail = portal.rfq(ctx, no, now)
     offers = negotiations.history(ctx.db, no, now.date(), supplier=ctx.supplier)
     return {**detail, "quote": portal_quotes.for_rfq(ctx, no), "counter_offers": offers}
+
+
+@external.get("/rfqs/{no}/quote-form")
+def quote_form(no: str, ctx: Ctx) -> Response:
+    now = business_now()
+    invitation = dict(portal.rfq_row(ctx, no))
+    data = quote_sheet.build(
+        invitation,
+        rfq_document.lines(ctx.db, no, now.astimezone(IST).date()),
+        notifications.company_name(ctx.db),
+        {"code": ctx.supplier},
+    )
+    return Response(data, media_type=quote_sheet.CONTENT_TYPE)
+
+
+@external.get("/rfqs/{no}/pdf")
+def rfq_pdf(no: str, ctx: Ctx) -> Response:
+    portal.rfq_row(ctx, no)
+    return Response(rfq_document.document_bytes(ctx.db, no, ctx.supplier), media_type="application/pdf")
 
 
 @external.get("/counter-offer/{token}", response_class=RedirectResponse)
@@ -246,6 +335,36 @@ class NewQuote(portal_quotes.QuoteTerms):
     lines: list[portal_quotes.Line]
 
 
+@external.post("/rfqs/{no}/quote-preview")
+def quote_preview(no: str, body: NewQuote, ctx: Ctx) -> dict[str, Any]:
+    """Price complete offer lines for display using the quote submission's paisa rounding."""
+    now = business_now()
+    portal.require_open(portal.rfq_row(ctx, no), body.rfq_revision, now)
+    portal_quotes._validate(body.lines, portal_quotes._invited(ctx, no))
+    complete = [
+        line
+        for line in body.lines
+        if line.qty is not None
+        and line.unit_price is not None
+        and line.gst_rate is not None
+        and line.currency is not None
+        and line.price_includes_gst is not None
+    ]
+    if not complete:
+        return {"lines": [], "taxable": None, "gst": None, "total": None}
+    offered = portal_quotes._canonical(complete, now.astimezone(IST).date())
+    lines = []
+    taxable = gst = Decimal(0)
+    for line in offered:
+        assert line.qty is not None
+        base = round_money(line.qty * line.unit_price)
+        tax = round_money(base * line.gst_rate / 100)
+        taxable += base
+        gst += tax
+        lines.append({"line_no": line.rfq_line_no, "amount": str(base)})
+    return {"lines": lines, "taxable": str(taxable), "gst": str(gst), "total": str(taxable + gst)}
+
+
 class FileQuote(portal_quotes.QuoteTerms):
     rfq_revision: PositiveInt
 
@@ -309,14 +428,67 @@ def submit_quote(draft_id: int, body: Revision, ctx: Ctx, key: Key) -> dict[str,
     return portal_quotes.submit_quote(ctx, draft_id, revision=body.revision, key=key, now=business_now())
 
 
+def _order_facts(ctx: PortalContext, records: list[dict[str, Any]]) -> None:
+    if not records:
+        return
+    rows = ctx.db.execute(
+        text("""
+            select p.no, v.version, v.snapshot, v.sent_at, v.acknowledged_at, l.name as place,
+                   t.name as terms, u.name as buyer,
+                   exists (select 1 from dispatch_note n where n.po_no = p.no and n.po_version = v.version) as dispatched
+            from po_version v join po p on p.no = v.po_no
+            left join location l on l.code = v.snapshot ->> 'ship_to_location'
+            left join payment_terms t on t.code = v.snapshot ->> 'payment_terms_code'
+            left join org_user u on u.code = p.buyer
+            where p.supplier_code = :s and p.no = any(:nos) and v.sent_at is not null
+              and coalesce(v.snapshot ->> 'supplier_code', p.supplier_code) = :s
+        """),
+        {"s": ctx.supplier, "nos": [row["no"] for row in records]},
+    ).mappings()
+    snapshots = {(row["no"], row["version"]): row for row in rows}
+    for record in records:
+        issued = snapshots.get((record["no"], record["version"]))
+        if not issued:
+            continue
+        snapshot = issued["snapshot"]
+        record.update(
+            total=snapshot.get("total"),
+            deliver_to=issued["place"],
+            payment_terms=issued["terms"],
+            buyer=issued["buyer"],
+            contract=snapshot.get("contract_code"),
+            dispatched=issued["dispatched"],
+            sent_at=issued["sent_at"],
+            answered_at=issued["acknowledged_at"],
+        )
+        details = {line["line_no"]: line for line in snapshot.get("lines", [])}
+        for line in record["lines"]:
+            source = details.get(line["line_no"], {})
+            base = source.get("taxable")
+            amount = (
+                sum((Decimal(source.get(key) or 0) for key in ("taxable", "cgst", "sgst", "igst")), Decimal(0))
+                if base is not None
+                else None
+            )
+            line.update(
+                item_name=source.get("description"),
+                gst_rate=source.get("gst_rate"),
+                amount=str(round_money(amount)) if amount is not None else None,
+            )
+
+
 @external.get("/orders")
 def orders(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
-    return portal.orders(ctx, after_id, limit)
+    result = portal.orders(ctx, after_id, limit)
+    _order_facts(ctx, result["items"])
+    return result
 
 
 @external.get("/orders/{no}")
 def order(no: str, ctx: Ctx) -> dict[str, Any]:
-    return portal.order(ctx, no)
+    result = portal.order(ctx, no)
+    _order_facts(ctx, [result])
+    return result
 
 
 @external.get("/orders/{no}/versions/{version}/pdf")
@@ -360,12 +532,115 @@ def answer_order(no: str, body: Answer, ctx: Ctx, key: Key) -> dict[str, Any]:
 
 @external.get("/payments")
 def payments(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
-    return portal.payments(ctx, after_id, limit)
+    result = portal.payments(ctx, after_id, limit)
+    ids = [row["id"] for row in result["items"]]
+    if not ids:
+        return result
+    records = ctx.db.execute(
+        text("""
+            select i.portal_id,
+                   (select array_agg(distinct l.po_no order by l.po_no)
+                    from invoice_line l join po o on o.no = l.po_no and o.supplier_code = i.supplier_code
+                    where l.invoice_no = i.no) as orders,
+                   (select sum(a.discount) from payment_allocation a
+                    join payment p on p.no = a.payment_no and p.supplier_code = i.supplier_code
+                    where a.invoice_no = i.no and p.status = 'settled') as discount
+            from invoice i
+            where i.supplier_code = :s and i.portal_id = any(:ids)
+        """),
+        {"s": ctx.supplier, "ids": ids},
+    ).mappings()
+    by_id = {row["portal_id"]: row for row in records}
+    for item in result["items"]:
+        match = by_id[item["id"]]
+        item["orders"] = match["orders"] or []
+        item["discount"] = str(match["discount"]) if match["discount"] is not None else None
+    return result
+
+
+@external.get("/payments/summary")
+def payment_summary(ctx: Ctx) -> dict[str, Any]:
+    day = business_now().astimezone(IST).date()
+    invoices = list(portal.payment_items(ctx))
+    fy = financial_year(day)
+    paid = [
+        transfer
+        for row in invoices
+        for transfer in row["payments"]
+        if transfer["paid_date"]
+        and financial_year(date.fromisoformat(transfer["paid_date"])) == fy
+        and date.fromisoformat(transfer["paid_date"]) <= day
+    ]
+    next_payment = None
+    if ownership.owner_of(ctx.db, "payment_status", "status") != "erp":
+        next_payment = (
+            ctx.db.execute(
+                text("""
+                select r.run_date, sum(p.amount) as amount
+                from payment p join payment_run r on r.no = p.run_no
+                where p.supplier_code = :s and r.run_date >= :d and r.status in ('approved', 'file_generated')
+                  and p.type = 'invoice' and p.status in ('planned', 'in_file', 'recorded') and p.amount > 0
+                group by r.run_date order by r.run_date limit 1
+            """),
+                {"s": ctx.supplier, "d": day},
+            )
+            .mappings()
+            .first()
+        )
+    return {
+        "fy": fy,
+        "next_amount": str(next_payment["amount"]) if next_payment else None,
+        "next_date": next_payment["run_date"] if next_payment else None,
+        "paid_this_year": (
+            str(sum((Decimal(row["net_paid"]) for row in paid), Decimal(0)))
+            if paid and all(row["net_paid"] is not None and row["currency"] == "INR" for row in paid)
+            else None
+        ),
+        "on_hold": ctx.db.execute(
+            text("select count(*) from invoice where supplier_code = :s and type = 'invoice' and status = 'blocked'"),
+            {"s": ctx.supplier},
+        ).scalar_one(),
+    }
 
 
 @external.get("/details")
 def details(ctx: Ctx) -> dict[str, Any]:
-    return portal_details.details(ctx)
+    result = portal_details.details(ctx)
+    params = {"s": ctx.supplier}
+    company = (
+        ctx.db.execute(
+            text("""
+            select s.legal_name, s.gstin, s.pan, s.msme_category, s.udyam_no,
+                   (select concat_ws(', ', a.address, a.city, a.pincode) from supplier_address a
+                    where a.supplier_code = s.code order by (a.type = 'registered') desc nulls last, a.id limit 1) as address
+            from supplier s where s.code = :s
+        """),
+            params,
+        )
+        .mappings()
+        .one()
+    )
+    current_ifsc = ctx.db.execute(
+        text("select ifsc from supplier_bank_account where supplier_code = :s and verified order by id desc limit 1"),
+        params,
+    ).scalar()
+    pending = result["bank"]["pending"]
+    if pending:
+        protected = ctx.db.execute(
+            text("""
+                select protected_fields from supplier_portal_submission
+                where supplier_code = :s and id = :id and kind = 'bank'
+            """),
+            {**params, "id": pending["id"]},
+        ).scalar()
+        if protected:
+            pending["ifsc"] = protected["ifsc"]
+            pending["masked_account"] = portal_details._mask(
+                crypto.decrypt(protected["account_no"]), ctx.policy_version
+            )
+    result["company"] = dict(company)
+    result["bank"]["live_ifsc"] = current_ifsc
+    return result
 
 
 class BankFields(BaseModel):
@@ -432,6 +707,82 @@ class Decision(Revision):
 class BankDecision(Decision):
     method: str | None = None
     confirmed_account_no: str | None = None
+
+
+class BankCallback(BaseModel):
+    spoke_to: str = Field(min_length=1, max_length=160)
+    confirmed: Literal[True]
+
+
+class BankRejection(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/vendors/{code}/bank-review/{candidate}")
+def review_candidate(code: str, candidate: PositiveInt, db: Db, ctx: Finance) -> dict[str, Any]:
+    review = portal_details.bank_candidate_review(db, ctx.user_id, code, candidate)
+    if permissions.can_anywhere(db, ctx.user_id, "payment.view"):
+        review["held"] = [
+            {"id": item["no"], "due_date": item["due_date"], "amount": str(item["total"])}
+            for item in runs.held_back(db, business_now().astimezone(IST).date())
+            if item["supplier_code"] == code
+            and item["reason"]
+            in (
+                "bank account not verified",
+                "bank change waiting for approval",
+            )
+        ]
+    return review
+
+
+@router.post("/vendors/{code}/bank-review/{candidate}/code", status_code=204)
+def candidate_code(code: str, candidate: PositiveInt, body: BankCallback, db: Db, ctx: Finance) -> Response:
+    try:
+        portal_details.issue_bank_review_code(db, ctx.user_id, code, candidate, body.spoke_to)
+    except otp.CodeError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return Response(status_code=204)
+
+
+@router.post("/vendors/{code}/bank-review/{candidate}/verify", dependencies=[ratelimit.limited("upload")])
+async def verify_candidate(code: str, candidate: PositiveInt, request: Request, db: Db, ctx: Finance) -> dict[str, Any]:
+    async with request.form(max_files=1) as form:
+        method, otp_code = form.get("method"), form.get("code")
+        account = form.get("confirmed_account_no")
+        if not isinstance(method, str) or not isinstance(otp_code, str) or not isinstance(account, str):
+            raise portal.invalid("Choose a method, check the account number and enter the one-time code")
+        proof = form.get("file")
+        evidence = None
+        if isinstance(proof, UploadFile) and proof.filename:
+            name, data = await _upload(form, files.MAX_BYTES)
+            mime = portal_details.validate_proof((name, data), files.MAX_BYTES)
+            evidence = suppliers.Evidence(ctx.slug, data, name, mime)
+    try:
+        return await run_in_threadpool(
+            portal_details.verify_bank_with_code,
+            db,
+            ctx.slug,
+            ctx.user_id,
+            code,
+            candidate,
+            method,
+            otp_code,
+            evidence,
+            account,
+        )
+    except otp.CodeError as exc:
+        raise HTTPException(409, str(exc)) from None
+    except suppliers.SupplierError as exc:
+        raise HTTPException(suppliers.http_status(exc), str(exc)) from None
+
+
+@router.post("/vendors/{code}/bank-review/{candidate}/reject", status_code=204)
+def reject_candidate(code: str, candidate: PositiveInt, body: BankRejection, db: Db, ctx: Finance) -> Response:
+    try:
+        portal_details.reject_bank_candidate(db, ctx.user_id, code, candidate, body.reason)
+    except suppliers.SupplierError as exc:
+        raise HTTPException(suppliers.http_status(exc), str(exc)) from None
+    return Response(status_code=204)
 
 
 @router.get("/vendors/{code}/bank-submissions/{identity}")

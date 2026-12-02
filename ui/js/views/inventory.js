@@ -186,6 +186,7 @@ const InventoryView = {
     const recommendations = this.canRestock
       ? API.getJSON(`/api/inventory/restock${query}`).catch((error) => ({ error }))
       : Promise.resolve({ items: [] });
+    const cover = API.getJSON(`/api/workspace/stock-cover${query}`).catch(() => null);
     let data;
     try {
       data = await API.getJSON(`/api/inventory${query}`);
@@ -201,12 +202,14 @@ const InventoryView = {
       if (reorder) reorder.innerHTML = shown();
       return;
     }
+    const usage = await cover;
     if (!isCurrent()) return;
     this.canIssue = !!data.can_issue;
     this.canAdjust = !!data.can_adjust;
     this.canHold = !!data.can_hold;
     this.transferLocations = data.transfer_locations || [];
-    this.allLines = data.lines || [];
+    const coverByItem = new Map((usage?.lines || []).map((line) => [this.restockKey(line.item_code, line.location_code), line]));
+    this.allLines = (data.lines || []).map((line) => ({ ...line, ...coverByItem.get(this.restockKey(line.item_code, line.location_code)) }));
     this.summary = data.summary || { total: 0, by_status: {} };
     this.fillControls(data);
     if (this.holds?.length) this.holdsCard();
@@ -250,13 +253,17 @@ const InventoryView = {
     const status = document.getElementById("invStatus");
     if (status && status.options.length === 1) {
       this.ORDER.forEach((s) => status.add(new Option(this.LABELS[s], s)));
+      status.add(new Option("Runs out soon", "runs_out"));
+      status.add(new Option("On hold", "on_hold"));
     }
     const chips = document.querySelector("[data-stock-chips]");
     if (chips && status) {
       const by = data.summary.by_status || {};
       chips.innerHTML = UI.filterChips({ label: "Stock status", items: [
         ["all", "All", data.summary.total], ["stockout", "Stockout", by.stockout || 0],
-        ["reorder", "At reorder point", by.reorder || 0], ["over_max", "Over maximum", by.over_max || 0],
+        ["runs_out", "Runs out soon", this.allLines.filter((line) => line.runs_out_on > businessToday()).length],
+        ["reorder", "At reorder point", by.reorder || 0],
+        ["on_hold", "On hold", this.allLines.filter((line) => line.holds > 0).length], ["over_max", "Over maximum", by.over_max || 0],
       ].map(([key, label, count]) => ({ key, label, count, active: (this.filter.status || "all") === key })) });
       UI.bindFilterChips(chips.querySelector(".suite-filters"), (key) => {
         status.value = key === "all" ? "" : key;
@@ -296,7 +303,8 @@ const InventoryView = {
     const summary = document.getElementById("invSummary");
     if (summary) summary.textContent = plural(this.summary.total, "stock line");
     const lines = (this.allLines || [])
-      .filter((l) => !this.filter.status || l.status === this.filter.status)
+      .filter((l) => this.filter.status === "runs_out" ? l.runs_out_on > businessToday() :
+        this.filter.status === "on_hold" ? l.holds > 0 : !this.filter.status || l.status === this.filter.status)
       .sort((a, b) => this.ORDER.indexOf(a.status) - this.ORDER.indexOf(b.status) || a.item_code.localeCompare(b.item_code));
     this.lines = lines;
     this.stockSearch = null;
@@ -316,10 +324,8 @@ const InventoryView = {
       wrap.innerHTML = UI.emptyState({ title: "No stock matches this filter", text: "Choose another place or status.", icon: "ti-filter" });
       return;
     }
-    const availability = this.allLines.some((line) => line.days_of_cover != null && Number.isFinite(Number(line.days_of_cover)));
     const planning = this.allLines.some((line) => line.reorder_point != null && line.reorder_point !== "");
     const planningNote = [
-      !availability && "Set up usage history for days of cover",
       !planning && "set item–place reorder points for reorder levels",
     ].filter(Boolean).join(" and ");
     wrap.innerHTML = UI.dataTable({
@@ -328,7 +334,7 @@ const InventoryView = {
         { key: "item", label: "Item" }, { key: "place", label: "Place" },
         { key: "on_hand", label: "On hand", numeric: true }, { key: "reserved", label: "Set aside", numeric: true },
         { key: "on_order", label: "On order", numeric: true },
-        ...(availability ? [{ key: "days_of_cover", label: "Days of cover", numeric: true }] : []),
+        { key: "days_of_cover", label: "Days of cover", numeric: true },
         ...(planning ? [{ key: "reorder_point", label: "Reorder point", numeric: true }] : []),
         { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
       ],
@@ -341,7 +347,8 @@ const InventoryView = {
           on_hand: this.qty(line.on_hand, line.uom), reserved: this.qty(line.reserved), on_order: this.qty(line.on_order),
           days_of_cover: this.coverMeter(line),
           reorder_point: line.reorder_point == null ? UI.tableText("Not set", "cell-muted") : this.qty(line.reorder_point),
-          status: UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft"),
+          status: UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft") +
+            (line.runs_out_on > businessToday() ? UI.statusChip("Projects to run out " + UI.date(line.runs_out_on), "waiting") : ""),
           actions: this.stockMenu(line, index),
         },
       })),
@@ -372,9 +379,11 @@ const InventoryView = {
 
   coverMeter(line) {
     const days = line.days_of_cover;
-    if (days == null || !Number.isFinite(Number(days))) return UI.tableText("Not available", "cell-muted");
+    if (days == null || !Number.isFinite(Number(days))) return UI.tableText("No data yet", "cell-muted");
     const tone = { blocked: "danger", waiting: "warning", done: "success" }[this.TONE[line.status]] || "info";
-    return UI.meter({ label: "", value: days, max: 30, text: plural(formatQty(days), "day"), tone });
+    return `<div aria-label="${this.esc(plural(formatQty(days), "day"))}" role="img">${UI.meter({
+      value: days, max: 30, text: plural(formatQty(days), "day"), tone,
+    })}</div>`;
   },
 
   stockHref(line, tab) {
@@ -394,7 +403,7 @@ const InventoryView = {
       owner: "Store team", nextStep: this.REORDER_STATUSES.includes(line.status) ? "Review replenishment" : "",
       items: this.stockStats(line, ["Free", line.available]) +
         UI.facts([["Reorder point", this.qty(line.reorder_point, line.uom)], ["Maximum", this.qty(line.max_qty, line.uom)]]) +
-        this.held(line) + this.stockBatches(line),
+        this.held(line) + this.stockBatches(line) + '<div data-stock-movements></div>',
       activity: line.last_movement ? [{ title: "Last stock movement", date: line.last_movement }] : [],
       footer: actions.length ? `<div class="btn-row">${actions.join("")}</div>` : "",
     };
@@ -404,17 +413,18 @@ const InventoryView = {
     const unit = UI.unit(line.uom);
     return UI.statStrip([
       ["On hand", line.on_hand], ["Set aside", line.reserved], ["On order", onOrder], extra,
-    ].map(([label, value]) => ({ label, value: value == null ? "—" : `${formatQty(value)} ${unit}`.trim() })), "Stock position");
+    ].map(([label, value]) => ({ label, value: value == null ? "—" : `${formatQty(value, line.uom)} ${unit}`.trim() })), "Stock position");
   },
 
   stockBatches(line) {
-    const batches = (this.batches || []).filter((lot) => lot.item_code === line.item_code && lot.location_code === line.location_code);
-    if (!batches.length) return "";
-    return UI.formSection("Batches", UI.dataTable({ label: "Stock batches", empty: "No batches recorded",
+    const batches = (this.batches || []).filter((lot) => lot.item_code === line.item_code && lot.location_code === line.location_code)
+      .sort((a, b) => String(a.created_at || "9999").localeCompare(String(b.created_at || "9999")));
+    return UI.formSection("Batches · oldest first", UI.dataTable({ label: "Stock batches", empty: "No data yet",
       columns: [{ key: "batch", label: "Batch", sort: false }, { key: "qty", label: "Usable", numeric: true, sort: false },
-        { key: "expiry", label: "Expiry", sort: false }],
+        { key: "received", label: "Received", sort: false }, { key: "expiry", label: "Expiry", sort: false }],
       rows: batches.map((lot) => ({ key: lot.lot_id, cells: {
-        batch: `<a href="${this.batchHref(lot)}">${this.esc(lot.batch_no)}</a>`, qty: this.qty(lot.on_hand, lot.uom), expiry: UI.date(lot.expiry_date),
+        batch: `<a href="${this.batchHref(lot)}">${this.esc(lot.batch_no)}</a>`, qty: this.qty(lot.on_hand, lot.uom),
+        received: UI.date(lot.created_at), expiry: UI.date(lot.expiry_date),
       } })),
     }));
   },
@@ -428,13 +438,51 @@ const InventoryView = {
         <aside class="doc-side"><div data-stock-insight></div>${UI.card({ title: "Activity", body: record.activity.length
           ? UI.timeline(record.activity) : UI.recordEmpty("No stock movements recorded.") })}</aside></div>`;
     WorkRecommendations.attach(host.querySelector("[data-stock-insight]"), "stock_item", `${line.item_code}|${line.location_code}`);
+    void this.loadStockEvidence(host, line);
     this.wireStockActions(host, line);
   },
 
   previewStock(host, line, opener) {
     const panel = UI.openPreview(host, { id: "stock-preview", ...this.stockRecord(line) }, { opener });
     WorkRecommendations.attach(panel.querySelector(".suite-side-body"), "stock_item", `${line.item_code}|${line.location_code}`);
+    void this.loadStockEvidence(panel, line);
     this.wireStockActions(panel, line);
+  },
+
+  async loadStockEvidence(root, line, reorder = false) {
+    const query = new URLSearchParams({ location: line.location_code, item: line.item_code });
+    if (reorder) query.set("restock", "true");
+    const data = await API.getJSON(`/api/workspace/stock-cover?${query}`).catch(() => null);
+    if (!root.isConnected) return;
+    const movements = root.querySelector("[data-stock-movements]");
+    if (movements) movements.innerHTML = UI.formSection("Last movements", this.movementList(data?.movements));
+    const projection = root.querySelector("[data-stock-projection]");
+    if (projection) {
+      const series = data?.lines[0]?.projection || [];
+      const dateLabel = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
+      projection.innerHTML = UI.formSection("Stock, next 14 days",
+        Charts.line({ title: "Projected free stock before further receipts", points: series.map((row) => ({
+          label: dateLabel.format(new Date(row.date)), fullLabel: UI.date(row.date), value: row.quantity,
+        })), format: (value) => `${formatQty(value, line.uom)} ${UI.unit(line.uom)}` }) +
+        (series.length ? '<p class="cell-muted">Based on net issues in the last 90 days, before further receipts.</p>' : ""));
+    }
+    const basis = root.querySelector("[data-restock-basis]");
+    const plan = data?.restock;
+    if (basis) basis.innerHTML = UI.facts([
+      ["Need by", plan ? UI.date(plan.need_by) : "No data yet"],
+      ["Price basis", plan?.price_basis ? UI.tableText(plan.price_basis) : "No data yet"],
+      ["Suggested estimate", plan?.estimate == null ? "No data yet" : UI.wholeMoney(plan.estimate)],
+      ["Route", plan?.route ? UI.tableText(plan.route) : "No data yet"],
+    ]);
+  },
+
+  movementList(rows = []) {
+    const name = { receipt: "Received", issue: "Issued", return: "Returned", adjust: "Stock adjustment",
+      transfer_in: "Transferred in", transfer_out: "Transferred out" };
+    return rows.length ? UI.timeline(rows.map((row) => ({
+      title: `${name[row.type] || "Stock movement"} · ${formatQty(row.quantity, row.uom)} ${UI.unit(row.uom)}`,
+      detail: [row.location_name, row.ref_doc].filter(Boolean).join(" · "), date: row.date,
+    }))) : UI.recordEmpty("No data yet");
   },
 
   wireStockActions(root, line) {
@@ -549,9 +597,10 @@ const InventoryView = {
       href: this.stockHref(line, "reorder"),
       status: UI.statusChip(this.LABELS[line.status], this.TONE[line.status]),
       owner: "Stores", nextStep: next,
-      amount: restock.value == null ? "" : UI.money(restock.value, true),
+      amount: restock.value == null ? "" : UI.wholeMoney(restock.value),
       facets: [["Place", this.place(line.location_code, line.location_name)], ["Policy", this.esc(this.POLICY[line.policy] || "—")]],
       items: this.stockStats(line, ["Reorder point", line.reorder_point], restock.open_supply ?? line.on_order) +
+        '<div data-stock-projection></div>' +
         UI.formSection("Reorder", UI.facts([
           ["Suggested quantity", this.qty(restock.qty, restock.uom)], ["Maximum", this.qty(line.max_qty, line.uom)],
           ["Unreserved", this.qty(restock.free ?? line.available, line.uom)], ["Used in the last 90 days", this.qty(restock.usage, line.uom)],
@@ -562,7 +611,7 @@ const InventoryView = {
         details: UI.facets([["Check", "Reorder point"], ["As of", UI.date(this.restockAsOf)]]),
       }),
       activity: line.last_movement ? [{ title: "Last stock movement", date: line.last_movement }] : [],
-      body: '<p class="field-error" data-restock-error role="alert"></p>',
+      body: '<div data-restock-basis></div><p class="field-error" data-restock-error role="alert"></p>',
       footer: restock.qty ? `<div class="btn-row">
         <button type="submit" form="restock-quantity" class="btn btn-primary" data-create-restock>Create request</button>
         <button type="button" class="btn" data-adjust-restock>Adjust quantity</button></div>` : "",
@@ -578,6 +627,7 @@ const InventoryView = {
         <aside class="doc-side">${record.insight}${UI.card({ title: "Activity", body: record.activity.length
           ? UI.timeline(record.activity) : UI.recordEmpty("No stock movements recorded.") })}</aside></div>`;
     this.wireRestock(host, line);
+    void this.loadStockEvidence(host, line, true);
   },
 
   previewRestock(line, opener) {
@@ -587,6 +637,10 @@ const InventoryView = {
       ...(itemLink ? { href: `#/items/${encodeURIComponent(line.item_code)}`, openLabel: "Open item" } : {}),
     }, { opener });
     this.wireRestock(panel, line);
+    void this.loadStockEvidence(panel, line, true);
+    const actions = panel.querySelector("[data-adjust-restock]")?.parentElement;
+    actions?.insertAdjacentHTML("beforeend", '<button type="button" class="btn" data-defer-restock>Not now</button>');
+    panel.querySelector("[data-defer-restock]")?.addEventListener("click", () => panel.querySelector("[data-close-panel]")?.click());
   },
 
   wireRestock(root, line) {
@@ -597,19 +651,18 @@ const InventoryView = {
     const adjust = root.querySelector("[data-adjust-restock]");
     error.insertAdjacentHTML("beforebegin", `
       <form id="restock-quantity">
-        <label class="field" hidden>Quantity (${this.esc(UI.unit(restock.uom))})
+        <label class="field">Quantity (${this.esc(UI.unit(restock.uom))})
           <input type="number" name="qty" min="0.001" step="0.001" required value="${this.esc(restock.qty)}">
         </label>
       </form>`);
     const form = root.querySelector("#restock-quantity");
     adjust.onclick = () => {
-      form.querySelector("label").hidden = false;
       form.elements.qty.focus();
     };
     form.onsubmit = async (event) => {
       event.preventDefault();
       error.textContent = "";
-      const qty = form.querySelector("label").hidden ? undefined : form.elements.qty.value;
+      const qty = form.elements.qty.value === String(restock.qty) ? undefined : form.elements.qty.value;
       const result = await this.runRestock(create, [this.restockSelection(line, qty)], error);
       if (result?.requests?.length || Object.keys(result?.combined || {}).length) root.querySelector("[data-close-panel]")?.click();
       else if (result) error.textContent = result.skipped_items?.[0]?.reason || "No request was created.";
@@ -750,11 +803,14 @@ const InventoryView = {
         <div class="card-head">
           <div>
             <h2 class="card-title">${issue ? "Issue stock" : "Correct the books after a count"}: ${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)}</h2>
-            <p class="card-sub">The books say ${this.qty(line.on_hand, line.uom)}.${issue ? " You cannot issue more than that." : " Enter what you counted on the shelf; the difference is worked out for you."}</p>
+            <div class="card-sub">The books say ${this.qty(line.on_hand, line.uom)}.</div>
           </div>
           <div class="card-actions"><button type="button" class="btn btn-sm" id="stockCancel">Close</button></div>
         </div>
         <div class="card-body">
+          <details class="more"><summary>${issue ? "Issue limit" : "How a count changes stock"}</summary>
+            <div class="cell-muted">${issue ? "You cannot issue more than the quantity in the books." : "Enter what you counted on the shelf. The difference is worked out for you."}</div>
+          </details>
           <form class="form-grid" id="stockForm">
             <label>${issue ? "Quantity to issue" : "Quantity counted"}
               <input id="stockQty" type="number" min="0" step="any" placeholder="For example 10">
@@ -1050,6 +1106,8 @@ const InventoryView = {
       facets: [["Location", this.place(lot.location_code, lot.location_name)], ["Expiry", UI.date(lot.expiry_date)]],
       items: UI.facts([["Usable", this.qty(lot.on_hand, lot.uom)], ["Made on", UI.date(lot.mfg_date)],
         ["Receipt", receipt], ["Transfer", this.esc(lot.transfer_reference || "—")],
+        ...(lot.source_location && lot.source_lot_id
+          ? [["Transfer source", this.esc(`From ${lot.source_location} · lot ${lot.source_lot_id}`)]] : []),
         ["Certificate", this.esc(lot.certificate_no || (lot.certificate_document_id ? "On file" : "None on file"))],
         ["Certificate status", lot.certificate_verified_at ? "Verified" : lot.certificate_document_id ? "Waiting for verification" : "—"]]),
       activity: [
@@ -1147,9 +1205,9 @@ const InventoryView = {
         <i class="ti ti-file-certificate" aria-hidden="true"></i>
         <div>
           <div class="card-title">${attach ? "Attach a certificate of analysis" : "Verify the certificate"}: ${this.esc(lot.batch_no)}</div>
-          <p class="cell-muted u-mb-2">${attach
-            ? "Upload the COA, then give the number it carries. Another person verifies it; the uploader cannot."
-            : "Check the certificate against the original. The person who uploaded it cannot verify it."}</p>
+          <details class="more"><summary>Certificate instructions</summary><div class="cell-muted">${attach
+            ? "Upload the COA, then give the number it carries. A different person verifies it."
+            : "Check the certificate against the original. Verification requires a different person from the uploader."}</div></details>
           ${attach ? `<form class="form-grid" id="coaForm">
             <label class="field">Certificate file (required)<input type="file" id="coaFile" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff" required></label>
             <label class="field">Certificate number<input id="coaNumber" autocomplete="off" placeholder="For example COA-9"></label>

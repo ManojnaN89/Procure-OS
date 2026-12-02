@@ -6,18 +6,21 @@ from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_material_requests import APEX, MO1, Apex, _orders, apex, company  # noqa: F401 - fixtures
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
+from p2p.main import app
 from p2p.platform import demo, notifications, routing, tenants, workspace_api
 from p2p.platform.sod import user
 from p2p.receiving.stock import post_count
 from p2p.requests import demand_sources, material, stock_check
 
 D = Decimal
+client = TestClient(app, raise_server_exceptions=False)
 
 
 def _propose(apex: Apex) -> list[dict[str, object]]:
@@ -70,6 +73,131 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
     assert stock_check.pending(apex.db) == []
     audited = set(apex.db.execute(text("select action from audit_event")).scalars())
     assert {"stock_check.propose", "stock_check.confirm"} <= audited
+
+
+@pytest.mark.parametrize(("action", "status"), [("send-back", "sent_back"), ("reject", "rejected")])
+def test_the_store_closes_a_check_with_a_reason_and_notifies_planning(apex: Apex, action: str, status: str) -> None:
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    (check,) = _propose(apex)
+    path = f"/api/store-checks/{check['no']}"
+    store = apex.headers("store", "Store")
+    planner = apex.headers("planner", "Planner")
+
+    assert client.post(f"{path}/{action}", headers=store, json={"reason": "   "}).status_code == 409
+    reason = "The production quantity is wrong."
+    response = client.post(f"{path}/{action}", headers=store, json={"reason": reason})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == status
+    assert stock_check.pending(apex.db) == []
+    assert _propose(apex) == []
+    assert apex.db.scalar(text("select sum(reserved_qty) from material_request_line")) == 0
+    assert apex.db.scalar(text("select count(*) from request")) == 0
+    assert apex.db.scalar(text("select count(*) from supply_peg")) == 0
+    assert (
+        apex.db.scalar(
+            text(
+                "select reason from audit_event where entity = 'stock_check' and entity_id = :no and action = :action"
+            ),
+            {"no": check["no"], "action": f"stock_check.{action.replace('-', '_')}"},
+        )
+        == reason
+    )
+    path_link = f"#/store-check/{check['no']}"
+    assert (
+        apex.db.scalar(
+            text("select body from notification where user_id = :user and link = :link order by id desc limit 1"),
+            {"user": apex.uid("planner"), "link": path_link},
+        )
+        == reason
+    )
+    record = client.get(path, headers=planner).json()
+    assert record["status"] == status and record["reason"] == reason
+    assert record["can_resend"] is (status == "sent_back")
+    assert client.post(f"{path}/confirm", headers=store, json={}).status_code == 409
+    if status == "rejected":
+        assert client.post(f"{path}/resend", headers=planner, json={}).status_code == 409
+
+
+def test_a_planner_corrects_the_returned_demand_and_sends_a_fresh_check(apex: Apex) -> None:
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    (check,) = _propose(apex)
+    path = f"/api/store-checks/{check['no']}"
+    store = apex.headers("store", "Store")
+    planner = apex.headers("planner", "Planner")
+    assert client.post(f"{path}/send-back", headers=store, json={"reason": "Review the bearings."}).is_success
+    line_id = str(_line(check, "RM-06")["mr_line_id"])
+
+    payload = {"note": "Confirmed with production.", "lines": {line_id: {"qty": "75", "need_by": "2026-12-07"}}}
+    assert client.post(f"{path}/resend", headers=store, json=payload).status_code == 403
+    resent = client.post(f"{path}/resend", headers=planner, json=payload)
+
+    assert resent.status_code == 200, resent.text
+    (fresh,) = stock_check.pending(apex.db)
+    assert fresh["no"] == resent.json()["check"] != check["no"]
+    assert fresh["mr_no"] == check["mr_no"]
+    line = _line(fresh, "RM-06")
+    assert D(str(line["need_qty"])) == D(75)
+    assert str(line["need_by"]) == "2026-12-07"
+    assert apex.db.scalar(text("select count(*) from request")) == 0
+    assert apex.db.scalar(text("select sum(reserved_qty) from material_request_line")) == 0
+    assert client.get(path, headers=planner).json()["replacement"] == fresh["no"]
+    assert client.post(f"{path}/resend", headers=planner, json=payload).status_code == 409
+
+
+@pytest.mark.parametrize("action", ["send-back", "reject"])
+def test_people_without_confirmation_permission_cannot_answer_the_check(apex: Apex, action: str) -> None:
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    (check,) = _propose(apex)
+    no = check["no"]
+
+    refused = client.post(
+        f"/api/store-checks/{no}/{action}", headers=apex.headers("buyer", "Buyer"), json={"reason": "Wrong quantity."}
+    )
+
+    assert refused.status_code == 403
+    assert stock_check.pending(apex.db)[0]["no"] == no
+    assert (
+        apex.db.scalar(
+            text("select count(*) from audit_event where entity = 'stock_check' and entity_id = :no"), {"no": no}
+        )
+        == 0
+    )
+
+
+def test_a_failed_confirmation_rolls_back_stock_and_requests_before_retry(
+    apex: Apex,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    material.store_check(apex.db, user(apex.uid("store")), tenant=apex.slug, submit=True)
+    (check,) = stock_check.pending(apex.db)
+    path = f"/api/store-checks/{check['no']}"
+    store = apex.headers("store", "Store")
+
+    def fail_after_reserving(*args: object) -> None:
+        raise RuntimeError("simulate failure while pegging incoming stock")
+
+    with monkeypatch.context() as mock:
+        mock.setattr(stock_check, "_pegs", fail_after_reserving)
+        assert client.post(f"{path}/confirm", headers=store, json={}).status_code == 500
+
+    assert apex.db.scalar(text("select sum(reserved_qty) from material_request_line")) == 0
+    assert apex.db.scalar(text("select count(*) from request")) == 0
+    assert stock_check.pending(apex.db)[0]["no"] == check["no"]
+    retry = client.post(f"{path}/confirm", headers=store, json={})
+    assert retry.status_code == 200, retry.text
+    data = retry.json()
+    assert data["status"] == "confirmed"
+    assert D(data["set_aside"]["RM-06"]) == D(40)
+    assert len(data["created_requests"]) == 1
+    assert stock_check.pending(apex.db) == []
+    (destination,) = data["next"]["documents"]
+    assert destination["no"] in data["created_requests"]
+    assert destination["status"] == "submitted" and destination["next_owner"]
+    reopened = client.get(path, headers=store).json()
+    assert reopened["result"]["requests"] == data["created_requests"]
+    assert reopened["result"]["next"]["documents"] == data["next"]["documents"]
 
 
 @pytest.mark.parametrize("also_pr_requester", [False, True])
@@ -168,12 +296,13 @@ def test_a_check_whose_stock_moved_is_replaced_and_not_confirmed(apex: Apex) -> 
     (check,) = _propose(apex)
     post_count(apex.db, apex.uid("store"), "RM-06", "PLT-CKN", D(10), "count found fewer bearings")
 
-    with pytest.raises(stock_check.Stale):
+    with pytest.raises(stock_check.Stale) as stale:
         stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
 
     status = apex.db.execute(text("select status from stock_check where no = :n"), {"n": check["no"]}).scalar()
     assert status == "superseded"
     (fresh,) = stock_check.pending(apex.db)
+    assert stale.value.replacement == fresh["no"]
     assert _line(fresh, "RM-06")["from_stock"] == "10.0000"
     assert apex.db.execute(text("select sum(reserved_qty) from material_request_line")).scalar() == 0
 

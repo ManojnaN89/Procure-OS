@@ -52,11 +52,11 @@ const ReconciliationView = {
   },
 
   TABS: [
-    ["trace", "Order trace"],
-    ["grni", "Received not invoiced"],
-    ["msme", "Small suppliers"],
-    ["statements", "Supplier statements"],
-    ["bank", "Bank lines"],
+    ["grni", "Received not invoiced", "grni"],
+    ["statements", "Supplier statements", "supplier-statements"],
+    ["bank", "Bank lines", "bank"],
+    ["msme", "Small suppliers (MSME)", "msme"],
+    ["trace", "Order trace", "trace"],
   ],
 
 
@@ -129,35 +129,44 @@ const ReconciliationView = {
   },
 
   async render(container, { workSection, id, no } = {}) {
+    const active = workSection || "grni";
+    const tabs = this.TABS.filter(([key]) => key === active || (key === "bank" ? Auth.can("payment.view", "payment.propose")
+      : key === "trace" ? Auth.can("track.view") : Auth.can("invoice.view", "payment.view")));
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>Reconciliation</h1></div><div class="page-actions" data-rec-actions></div>
       </div>
-      ${workSection ? "" : `<div class="tabs" id="recTabs" role="tablist" aria-label="Reconciliation jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 1 ? " active" : ""}" id="recTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 1 ? "true" : "false"}" aria-controls="recBody">${label}</button>`).join("")}</div>`}
-      <div id="recBody"${workSection ? "" : ' role="tabpanel" aria-labelledby="recTab-grni"'}>${UI.loadingState(4, "Loading reconciliation…")}</div>`;
-    const tabs = [...document.querySelectorAll("#recTabs .tab")];
-    const open = (button) => {
-      container.querySelector("[data-rec-actions]").replaceChildren();
-      tabs.forEach((tab) => {
-        const active = tab === button;
-        tab.classList.toggle("active", active);
-        tab.setAttribute("aria-selected", String(active));
-      });
-      document.getElementById("recBody").setAttribute("aria-labelledby", button.id);
-      this.show(button.dataset.tab);
+      <div class="tabs" id="recTabs" role="tablist" aria-label="Reconciliation jobs">${tabs.map(([key, label, path]) =>
+        `<a role="tab" class="tab${key === active ? " active" : ""}" href="#/reconciliation/${path}"
+          id="recTab-${key}" data-tab="${key}" aria-controls="recBody" aria-selected="${key === active}"
+          tabindex="${key === active ? 0 : -1}">${label}<span data-rec-count></span></a>`).join("")}</div>
+      <div id="recBody" role="tabpanel" aria-labelledby="recTab-${active}">${UI.loadingState(4, "Loading reconciliation…")}</div>`;
+    const nav = container.querySelector("#recTabs");
+    const choices = [...nav.querySelectorAll("[role=tab]")];
+    nav.onkeydown = (event) => {
+      const index = choices.indexOf(event.target);
+      if (index < 0) return;
+      if (event.key === " ") { event.preventDefault(); event.target.click(); return; }
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
+        : (index + (event.key === "ArrowRight" ? 1 : -1) + choices.length) % choices.length;
+      choices[next].focus();
     };
-    tabs.forEach((button, index) => {
-      button.addEventListener("click", () => open(button));
-      button.addEventListener("keydown", (event) => {
-        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-        event.preventDefault();
-        const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
-          : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-        tabs[next].focus();
-        open(tabs[next]);
+    void this.refreshCounts(nav);
+    await this.show(active, id ? decodeURIComponent(id) : no);
+  },
+
+  async refreshCounts(nav) {
+    if (!nav || !Auth.can("invoice.view", "payment.view")) return;
+    try {
+      const counts = await API.getJSON("/api/reconciliation/counts");
+      if (!nav.isConnected) return;
+      nav.querySelectorAll("[data-tab]").forEach((tab) => {
+        const count = counts[tab.dataset.tab];
+        tab.querySelector("[data-rec-count]").textContent = count == null ? "" : ` ${count}`;
       });
-    });
-    await this.show(workSection || "grni", id ? decodeURIComponent(id) : no);
+    } catch { /* Keep all available routes when counts cannot load. */ }
   },
 
   show(tab, number) {
@@ -407,7 +416,7 @@ const ReconciliationView = {
           { label: "Interest due", value: UI.wholeMoney(data.total_interest_due), sub: plural(count("interest_due"), "supplier"), filter: "interest_due", tone: "warning" },
           { label: "Interest paid", value: UI.wholeMoney(data.interest_paid), sub: plural(count("interest_paid"), "supplier"), filter: "interest_paid" },
         ], "Filter the year-end position");
-        box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Suppliers at ${UI.date(data.as_of)}</h2><p class="card-sub">${this.esc(data.note)}</p></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Supplier</th><th>Category</th><th>Invoices</th><th>Principal</th><th>Past deadline</th><th>Interest due</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${groups(row).join("|")}"><td>${UI.tableText(this.supplierName(row.supplier, row.supplier_code))}</td><td>${this.esc(Terms.plain(row.msme_category))}</td><td>${this.esc(row.invoices)}</td><td>${UI.wholeMoney(row.principal)}</td><td>${UI.wholeMoney(row.past_deadline)}</td><td>${UI.wholeMoney(row.interest_due)}</td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No suppliers in this view", text: "Choose All suppliers to see the year-end position.", compact: true })}</div>` : UI.emptyState({ title: "No small supplier position for this year", text: "The year-end API returned no supplier balances.", icon: "ti-checks" })}`;
+        box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Suppliers at ${UI.date(data.as_of)}</h2>${data.note ? `<details><summary>Year-end report details</summary><div class="cell-muted">${this.esc(data.note)}</div></details>` : ""}</div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Supplier</th><th>Category</th><th>Invoices</th><th>Principal</th><th>Past deadline</th><th>Interest due</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${groups(row).join("|")}"><td>${UI.tableText(this.supplierName(row.supplier, row.supplier_code))}</td><td>${this.esc(Terms.plain(row.msme_category))}</td><td>${this.esc(row.invoices)}</td><td>${UI.wholeMoney(row.principal)}</td><td>${UI.wholeMoney(row.past_deadline)}</td><td>${UI.wholeMoney(row.interest_due)}</td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No suppliers in this view", text: "Choose All suppliers to see the year-end position.", compact: true })}</div>` : UI.emptyState({ title: "No small supplier position for this year", text: "The year-end API returned no supplier balances.", icon: "ti-checks" })}`;
         this.wireFilters(box);
       } else {
         const query = new URLSearchParams({ as_of: UI.filterDate(document.getElementById("msmeDate").value), within: document.getElementById("msmeWithin").value });
@@ -462,7 +471,10 @@ const ReconciliationView = {
     }
     if (id) {
       body.innerHTML = UI.backLink("#/reconciliation/supplier-statements", "Supplier statements") +
-        '<div id="statementAction"></div><div id="stmtResult" data-full-statement></div>';
+        '<div id="statementAction"></div><div id="stmtImportResult" role="status"></div><div id="stmtResult" data-full-statement></div>';
+      await this.loadVendors();
+      if (!body.isConnected) return;
+      this.statementImport(body);
       await this.openStatement(id, null);
       return;
     }
@@ -564,6 +576,7 @@ const ReconciliationView = {
     UI.actionToast({ outcome: "Statement ready", next: { message }, href });
     this.showStatement(data, button);
     this.loadStatements();
+    void this.refreshCounts(document.getElementById("recTabs"));
   },
 
   async loadStatements() {
@@ -644,7 +657,9 @@ const ReconciliationView = {
     if (host.hasAttribute("data-full-statement")) {
       host.innerHTML = UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">${detail}</div>
         <div class="doc-side">${options.insight}${resolution}${UI.card({ title: "Activity",
-          body: options.activity.length ? UI.timeline(options.activity) : UI.recordEmpty("No activity recorded.") })}</div></div>`;
+          body: options.activity.length ? UI.timeline(options.activity) : UI.recordEmpty("No activity recorded.") })}
+          ${UI.card({ title: "Other statements", body: '<div data-other-statements>No data yet</div>' })}</div></div>`;
+      void this.otherStatements(host.querySelector("[data-other-statements]"), statement.id);
     } else {
       const panel = host.querySelector("dialog[open]");
       if (panel) UI.refreshPanel(panel, options);
@@ -652,8 +667,17 @@ const ReconciliationView = {
     }
     const result = host.querySelector("[data-statement-detail]");
     const action = host.querySelector("[data-statement-resolution]");
-    result.innerHTML = `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><h2 class="card-title">Statement comparison</h2></div>
-      ${(statement.unreadable || []).length ? UI.callout("warning", "Lines that could not be read", `<p>${statement.unreadable.map((row) => `line ${this.esc(row.row)}: ${this.esc(row.why)}`).join("; ")}</p>`) : ""}
+    const comparison = statement.comparison;
+    const summary = comparison?.imported ? UI.kpiRow([
+      { label: "They say", value: UI.wholeMoney(comparison.theirs), sub: "Imported document movement" },
+      { label: "We say", value: UI.wholeMoney(comparison.ours), sub: "Movement in our books" },
+      { label: "Difference", value: UI.wholeMoney(comparison.difference), tone: Number(comparison.difference) ? "red" : "green" },
+      { label: "Lines matched", value: `${comparison.matched} of ${comparison.imported}`, tone: "green" },
+    ], "Statement comparison totals") : "";
+    result.innerHTML = summary + `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><h2 class="card-title">Statement comparison</h2></div>
+      ${(statement.unreadable || []).length ? UI.callout("warning", "Lines that could not be read",
+        `<details><summary>${plural(statement.unreadable.length, "line")} to review</summary>
+          <ul class="u-list">${statement.unreadable.map((row) => `<li>Line ${this.esc(row.row)} · ${this.esc(row.why)}</li>`).join("")}</ul></details>`) : ""}
       ${this.statementTiles(statement.results)}
       ${statement.results.length ? `<div class="table-wrap" data-filter-table><table class="data-table"><thead><tr><th scope="col" aria-label="Select line"></th><th>Date</th><th>Their reference</th><th class="num">Their amount</th><th class="num">Our books</th><th class="num">Difference</th><th>Result</th></tr></thead><tbody>${statement.results.map((row) => this.statementLine(statement, row)).join("")}</tbody></table></div><div data-filter-empty hidden>${UI.emptyState({ title: "No statement lines in this view", text: "Choose All lines to see the complete comparison.", compact: true })}</div>` : UI.emptyState({ title: "This statement has no readable lines", text: "Open the warning above to see what could not be read.", icon: "ti-file-off" })}</section>`;
     this.wireFilters(result);
@@ -677,11 +701,24 @@ const ReconciliationView = {
     result.querySelectorAll('input[name="statementLine"]').forEach((input) => {
       input.addEventListener("change", () => {
         const reason = action.querySelector("#stmtExplain");
+        if (!reason) return;
         reason.value = "";
         action.querySelector("#stmtExplainNote").textContent = "";
         reason.focus();
       });
     });
+  },
+
+  async otherStatements(host, id) {
+    try {
+      const all = await API.getJSON("/api/reconciliation/vendor-statements");
+      if (!host.isConnected) return;
+      const rows = all.filter((row) => String(row.id) !== String(id)).slice(0, 4);
+      if (!rows.length) return;
+      host.innerHTML = `<ul class="u-plain-list u-stack">${rows.map((row) =>
+        `<li><a href="#/reconciliation/supplier-statements/${encodeURIComponent(row.id)}">${this.esc(this.supplierName(row.supplier, row.supplier_code))}</a>
+          · ${UI.date(row.period_to)}</li>`).join("")}</ul>`;
+    } catch { /* Leave the empty state in place. */ }
   },
 
   statementTiles(rows) {
@@ -699,15 +736,20 @@ const ReconciliationView = {
   statementLine(statement, row) {
     const canExplain = Auth.can("invoice.book") && row.outcome !== "matched" && row.row_no != null && !row.resolved_by;
     const kinds = [row.outcome === "matched" ? "matched" : "differences", canExplain ? "unexplained" : ""].filter(Boolean).join("|");
-    const ours = row.our_ref ? UI.documentNumber(row.our_ref) : "";
+    const invoice = /^(PI|INV)-/.test(row.our_ref || "") && Auth.can("invoice.view", "invoice.match", "invoice.approve");
+    const ours = row.our_ref ? UI.documentNumber(row.our_ref,
+      invoice ? { href: `#/invoices/${encodeURIComponent(row.our_ref)}` } : {}) : "";
+    const amount = (value) => UI.wholeMoney(value == null ? value
+      : ["payment", "credit_note", "debit_note"].includes(row.doc_type)
+        ? String(value).startsWith("-") ? String(value).slice(1) : `-${value}` : value);
     const notes = [row.reason, row.flag, row.note].filter(Boolean).map((note) => `<div class="cell-muted">${this.esc(note)}</div>`).join("");
     return `<tr data-filter-row data-filter-primary data-filter-value="${kinds}">
-      <td>${canExplain ? `<input type="radio" name="statementLine" value="${this.esc(row.id)}" aria-label="Explain line ${this.esc(row.row_no)}">` : ""}</td>
+      <td>${canExplain ? `<input type="radio" name="statementLine" value="${this.esc(row.row_no)}" aria-label="Explain line ${this.esc(row.row_no)}">` : ""}</td>
       <td>${UI.date(row.doc_date)}</td><td>${UI.documentText(Terms.plain(row.doc_type) + " " + row.doc_no)}</td>
-      <td class="num">${UI.money(row.their_amount)}</td>
-      <td class="num">${row.our_amount == null ? "—" : UI.money(row.our_amount)}${ours ? `<div>${ours}</div>` : ""}</td>
-      <td class="num">${row.difference != null && Number(row.difference) ? UI.money(row.difference) : "—"}</td>
-      <td>${statusBadge(row.outcome)}${row.resolved_by ? ' <span class="cell-muted">Explained</span>' : ""}${notes}</td></tr>`;
+      <td class="num">${amount(row.their_amount)}</td>
+      <td class="num">${amount(row.our_amount)}${ours ? `<div>${ours}</div>` : ""}</td>
+      <td class="num">${row.difference != null && Number(row.difference) ? amount(row.difference) : "—"}</td>
+      <td>${statusBadge(row.outcome)}${row.resolved_by ? ' <span class="cell-muted">Explained</span>' : ""}${notes ? `<details><summary>Line details</summary>${notes}</details>` : ""}</td></tr>`;
   },
 
   async explainStatement() {

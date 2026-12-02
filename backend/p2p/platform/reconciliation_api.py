@@ -15,7 +15,7 @@ from p2p.formulas.fy import financial_year
 from p2p.invoices import bank_statement, reconciliation, track, vendor_statement
 from p2p.invoices.service import InvoiceError
 from p2p.platform import files, ratelimit, routing, settings
-from p2p.platform.permissions import need_any, require
+from p2p.platform.permissions import can_anywhere, need_any, require
 
 router = APIRouter(prefix="/api", tags=["reconciliation"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -53,6 +53,22 @@ def order_trace(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if found is None:
         raise HTTPException(404, f"No document has the number {no}")
     return wire(found)  # type: ignore[no-any-return]
+
+
+@router.get("/reconciliation/counts")
+def counts(db: Db, ctx: Ctx) -> dict[str, int]:
+    need_any(db, ctx.user_id, *BOOKS)
+    day = business_today()
+    checks = reconciliation.received_vs_invoiced(db, day)
+    statements = vendor_statement.statements(db)
+    result = {
+        "grni": sum(bool(row["not_invoiced"]) for row in checks["lines"]),
+        "statements": sum(bool(row["amount_differs"] or row["only_theirs"] or row["only_ours"]) for row in statements),
+        "msme": len(reconciliation.msme_due(db, day, int(settings.number(db, "msme_warn_days", "7")))),
+    }
+    if can_anywhere(db, ctx.user_id, "payment.view") or can_anywhere(db, ctx.user_id, "payment.propose"):
+        result["bank"] = db.execute(text("select count(*) from bank_statement_line where status = 'open'")).scalar_one()
+    return result
 
 
 @router.get("/reconciliation/received-not-invoiced")
@@ -95,7 +111,23 @@ def get_statement(statement_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
     found = vendor_statement.statement(db, statement_id)
     if found is None:
         raise HTTPException(404, "Not found")
-    return wire(found)  # type: ignore[no-any-return]
+    return wire({**found, "comparison": _statement_comparison(found["results"])})  # type: ignore[no-any-return]
+
+
+def _statement_comparison(lines: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare net document movement. The reported opening and closing balances are informational."""
+    theirs = ours = Decimal(0)
+    matched = imported = 0
+    for line in lines:
+        kind = line["doc_type"]
+        if kind in {"opening", "closing"}:
+            continue
+        sign = -1 if kind in {"payment", "credit_note", "debit_note"} else 1
+        theirs += sign * (line["their_amount"] or Decimal(0))
+        ours += sign * (line["our_amount"] or Decimal(0))
+        imported += line["row_no"] is not None
+        matched += line["outcome"] == "matched"
+    return {"theirs": theirs, "ours": ours, "difference": theirs - ours, "matched": matched, "imported": imported}
 
 
 @router.post("/reconciliation/vendor-statements", dependencies=[ratelimit.limited("upload")])
@@ -118,7 +150,7 @@ async def import_statement(
         )  # fmt: skip
     except InvoiceError as exc:
         raise HTTPException(404 if "does not exist" in str(exc) else 422, str(exc)) from None
-    return wire(done)  # type: ignore[no-any-return]
+    return wire({**done, "comparison": _statement_comparison(done["results"])})  # type: ignore[no-any-return]
 
 
 @router.get("/reconciliation/bank-lines")

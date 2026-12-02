@@ -2,6 +2,7 @@
  * Small shared pieces of the interface, used by every screen, built from the design system in DESIGN.md
  * (`ui/css/tokens.css` and `ui/css/kit.css`):
  *   UI.toast(text, kind, open)  a short message with an optional link or callback
+ *   UI.confirmAction({title, message, confirmLabel, cancelLabel, danger})  resolves to true or false
  *   UI.actionToast({outcome, number, next, href, detail}) confirms an action and gives its destination
  *   UI.documentNumber(number, {href, location}) shows the document type, number and series tooltip
  *   UI.documentText(text)      formats document numbers in a plain-text sentence as HTML
@@ -57,7 +58,7 @@
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
  *     facets are [label, escaped HTML] pairs. status, actions, body and footer are escaped HTML.
  *   UI.timeline(items)         items: [{title, date?, detail?}], in the caller's order
- *   UI.insight({summary, details, recommendation})  inline evidence, with More for supporting detail
+ *   UI.insight({title, summary, points, rows, details, recommendation})  short evidence with a figures table
  *   UI.stockInsight(record)    stock and demand figures recorded by the engine
  *   UI.formSection(title, body) and UI.formActions({primary, secondary})
  *   UI.bindTypeAhead(input, list, options)  searchable picker with option labels and supporting text
@@ -67,16 +68,18 @@
  */
 const UI = {
   dateFormatter: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" }),
+  shortDateFormatter: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" }),
   dateTimeFormatter: new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
   }),
   monthFormatter: new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "numeric" }),
   wholeRupees: rupeeDigits,
 
-  date(value) {
+  date(value, { short = false } = {}) {
     if (value === null || value === undefined || value === "") return "—";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? "—" : this.dateFormatter.format(date).replace(/\bSept\b/, "Sep");
+    const formatter = short ? this.shortDateFormatter : this.dateFormatter;
+    return Number.isNaN(date.getTime()) ? "—" : formatter.format(date).replace(/\bSept\b/, "Sep");
   },
 
   dateTime(value) {
@@ -132,6 +135,39 @@ const UI = {
   },
 
   unit(value) { return String(value ?? "").trim().toUpperCase(); },
+
+  quantity(value, unit, decimals) {
+    const qty = formatQty(value, unit, decimals);
+    return qty === "—" ? qty : [qty, this.unit(unit)].filter(Boolean).join(" ");
+  },
+
+  nameAndCode(name, code, fallback = "—") {
+    const label = name && name !== code ? name : "";
+    return escapeHtml(label || code || fallback) + (label && code ? this.tableText(code, "cell-muted") : "");
+  },
+
+  coverageBar(parts, label) {
+    const available = parts.filter(({ value }) => Number(value) > 0);
+    if (!available.length) return this.recordEmpty("No data yet");
+    const colors = { done: "var(--color-success)", waiting: "var(--color-warning)", info: "var(--color-info)" };
+    return `<div role="img" aria-label="${escapeHtml(label)}" style="display:flex;overflow:hidden;border-radius:999px;height:.5rem;background:var(--color-border)">
+      ${available.map(({ value, tone }) => `<span style="flex:${Number(value)};background:${colors[tone]}"></span>`).join("")}
+    </div>`;
+  },
+
+  downloadRows(filename, headings, rows) {
+    const cell = (value) => {
+      const raw = String(value ?? "");
+      const safe = /^[\s]*[=+@-]/.test(raw) ? "'" + raw : raw;
+      return '"' + safe.replaceAll('"', '""') + '"';
+    };
+    const contents = [headings, ...rows].map((row) => row.map(cell).join(",")).join("\r\n");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([contents], { type: "text/csv;charset=utf-8" }));
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(link.href);
+  },
 
   documents: {
     SC: ["Stock check", "clipboard-check"], REQ: ["Request", "file-text"],
@@ -275,6 +311,56 @@ const UI = {
   moveToasts(panel) {
     const host = panel.querySelector("#toastHost");
     if (host) document.body.appendChild(host);
+  },
+
+  confirmAction({ title, message = "", confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false }) {
+    if (document.querySelector(".suite-confirm[open]")) return Promise.resolve(false);
+    const opener = document.activeElement;
+    const dialog = document.createElement("dialog");
+    dialog.className = "suite-confirm";
+    dialog.setAttribute("aria-labelledby", "suite-confirm-title");
+    if (message) dialog.setAttribute("aria-describedby", "suite-confirm-message");
+    dialog.innerHTML = `<div class="suite-confirm-body">
+      <h2 id="suite-confirm-title">${escapeHtml(title)}</h2>
+      ${message ? `<p id="suite-confirm-message">${this.documentText(message)}</p>` : ""}
+      <div class="btn-row suite-confirm-actions">
+        <button type="button" class="btn" autofocus>${escapeHtml(cancelLabel)}</button>
+        <button type="button" class="btn ${danger ? "btn-danger" : "btn-primary"}">${escapeHtml(confirmLabel)}</button>
+      </div></div>`;
+    const [cancel, confirm] = dialog.querySelectorAll("button");
+    return new Promise((resolve) => {
+      const finish = (accepted) => {
+        if (!dialog.isConnected) return;
+        this.moveToasts(dialog);
+        if (dialog.open) dialog.close();
+        dialog.remove();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+        resolve(accepted);
+      };
+      cancel.onclick = () => finish(false);
+      confirm.onclick = () => finish(true);
+      dialog.addEventListener("close", () => finish(false));
+      dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(false); });
+      dialog.addEventListener("keydown", (event) => {
+        if (!["Escape", "Enter", "Tab"].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "Tab") {
+          const next = event.shiftKey ? (event.target === cancel ? confirm : cancel)
+            : (event.target === confirm ? cancel : confirm);
+          next.focus();
+        } else if (!event.repeat) finish(event.key === "Enter");
+      });
+      let pressedOutside = false;
+      dialog.addEventListener("pointerdown", (event) => { pressedOutside = event.target === dialog; });
+      dialog.addEventListener("click", (event) => {
+        event.stopPropagation();
+        if (pressedOutside && event.target === dialog) finish(false);
+        pressedOutside = false;
+      });
+      document.body.append(dialog);
+      dialog.showModal();
+    });
   },
 
   actionToast({ outcome, number, next, href, detail, kind = "success" }) {
@@ -564,22 +650,25 @@ const UI = {
     return { ...values, [start]: parsed[0], [end]: parsed[1] };
   },
 
-  recordLabel(label, secondary = "", context = "") {
-    const reference = String(secondary || label || "");
-    const doc = this.documentInfo(reference.split(" · ")[0]);
-    const documentLabel = doc ? `${doc.type} ${reference}` : reference;
-    const name = secondary ? label : documentLabel;
-    const supporting = [secondary && secondary !== label ? documentLabel : "", context].filter(Boolean).join(" · ");
-    return this.tableText(name, "suite-record-name") + (supporting ? this.tableText(supporting, "suite-record-context") : "");
+  recordLabel(label, secondary = "", context = "", { type = "", contextTitle = "" } = {}) {
+    const reference = String(secondary || (!type && label) || "");
+    const no = reference.match(this.documentPattern())?.[0];
+    const kind = type || (no && reference.startsWith(no) ? this.documentInfo(no)?.type : "");
+    const documentLabel = [kind, reference && reference !== kind ? reference : ""].filter(Boolean).join(" ");
+    const name = label && reference !== label ? label : kind || label;
+    const detail = kind || (secondary && secondary !== label) ? documentLabel : "";
+    const supporting = [detail, context].filter(Boolean).join(" · ");
+    const tooltip = contextTitle ? [detail, contextTitle].filter(Boolean).join(" · ") : supporting;
+    return this.tableText(name, "suite-record-name") + (supporting ? this.tableText(supporting, "suite-record-context", tooltip) : "");
   },
 
-  recordButton(label, secondary = "", context = "") {
-    return `<button class="suite-record" type="button" data-row-open>${this.recordLabel(label, secondary, context)}</button>`;
+  recordButton(label, secondary = "", context = "", options) {
+    return `<button class="suite-record" type="button" data-row-open>${this.recordLabel(label, secondary, context, options)}</button>`;
   },
 
-  tableText(text, className = "") {
+  tableText(text, className = "", tooltip = text) {
     const value = escapeHtml(text);
-    return `<span class="suite-cell-text${className ? " " + escapeHtml(className) : ""}" title="${value}">${value}</span>`;
+    return `<span class="suite-cell-text${className ? " " + escapeHtml(className) : ""}" title="${escapeHtml(tooltip)}">${value}</span>`;
   },
 
   compactTableActions(table) {
@@ -603,6 +692,13 @@ const UI = {
     return `<div class="suite-bulk" hidden><span data-selection-count role="status">0 selected</span><div class="btn-row">${actions}</div></div>`;
   },
 
+  tableRecord(cell, key) {
+    if (!cell.includes("suite-record-name") || cell.includes("suite-record-context") || cell.includes("document-number")) return cell;
+    const doc = this.documentInfo(key);
+    return doc && !cell.includes(doc.no) ? cell.replace("</button>", () =>
+      this.tableText(`${doc.type} ${doc.no}`, "suite-record-context") + "</button>") : cell;
+  },
+
   dataTable({ label, columns, rows, minWidth, select = false, open = false, empty = "No records", emptyActions = "" }) {
     const esc = escapeHtml;
     const check = (attrs) => `<label class="suite-check"><input type="checkbox" ${attrs}></label>`;
@@ -614,8 +710,19 @@ const UI = {
       if (key === "actions") return 2;
       return open && numeric && this.MONEY_COLUMN.test(label) ? 1 : 0;
     };
-    columns = columns.filter(({ key }) => key !== "actions" || includeActions).sort((a, b) => actionOrder(a) - actionOrder(b));
-    const hasWidths = columns.some(({ width, key }) => Number.isFinite(width) || key === "actions");
+    const recordKey = columns.find(({ key }) => rows.some((row) => String(row.cells[key] ?? "").includes("suite-record-name")))?.key;
+    columns = columns.filter(({ key }) => key !== "actions" || includeActions).map((column) => {
+      const { key, label, width } = column;
+      const status = this.isStatusColumn(key, label);
+      const date = this.isDateColumn(key, label);
+      const numeric = column.numeric || this.MONEY_COLUMN.test(label);
+      const classes = [numeric && "num", status && "table-status", date && "table-date",
+        key === recordKey && !width && "table-record-fill"].filter(Boolean).join(" ");
+      const layout = (classes ? ` class="${classes}"` : "") +
+        (status && width > 0 ? ` style="--table-status-width:${Number(width)}px"` : "");
+      return { ...column, numeric, layout, date };
+    }).sort((a, b) => actionOrder(a) - actionOrder(b));
+    const hasWidths = select || columns.some(({ width, key }) => Number.isFinite(width) || key === "actions");
     const colgroup = hasWidths ? `<colgroup>${select ? '<col class="suite-select-col">' : ""}${columns.map(({ key, width }) => {
       const style = Number.isFinite(width) && width > 0 ? ` style="width:${width}px"` : "";
       return `<col${key === "actions" ? ' class="suite-actions-col"' : ""}${style}>`;
@@ -631,13 +738,19 @@ const UI = {
         role="table" aria-label="${esc(label)}"${Number.isFinite(minWidth) ? ` style="--suite-table-min:${minWidth}px"` : ""}>
       ${colgroup}
       <thead role="rowgroup"><tr role="row">${select ? `<th scope="col" role="columnheader" class="suite-select">${check('data-check-all aria-label="Select visible records"')}</th>` : ""}
-        ${columns.map(({ key, label, numeric, sort }) => `<th scope="col" role="columnheader" data-column="${esc(key)}" aria-label="${esc(label || "Actions")}"${numeric ? ' class="num"' : ""}>
+        ${columns.map(({ key, label, numeric, sort, layout }) => `<th scope="col" role="columnheader" data-column="${esc(key)}" aria-label="${esc(label || "Actions")}"${layout}>
           ${key === "actions" || sort === false ? esc(label) : `<button type="button" class="suite-sort" data-sort="${esc(key)}"${numeric ? " data-number" : ""}>${esc(label)}<i class="ti ti-selector" aria-hidden="true"></i></button>`}
         </th>`).join("")}</tr></thead>
-      <tbody role="rowgroup">${rows.map((row) => `<tr role="row" data-row-key="${esc(row.key)}"${row.selected ? ' aria-current="true"' : ""}>
+      <tbody role="rowgroup">${rows.map((row) => `<tr role="row" data-row-key="${esc(row.key)}"${row.group ? ` data-group="${esc(row.group)}"` : ""}${row.selected ? ' aria-current="true"' : ""}${row.highlight ? ' style="background:var(--color-primary-soft)"' : ""}>
         ${select ? `<td role="cell" class="suite-select">${check(`data-check-row aria-label="Select ${esc(row.key)}"${row.selectable === false ? " disabled" : ""}`)}</td>` : ""}
-        ${columns.map(({ key, label, numeric }) => `<td role="cell" data-column="${esc(key)}" data-label="${esc(label)}"${numeric ? ' class="num"' : ""}
-          ${row.values?.[key] != null ? `data-value="${esc(row.values[key])}"` : ""}>${key === "actions" && redundantTrack(row) ? "" : row.cells[key] ?? ""}</td>`).join("")}
+        ${columns.map(({ key, label, layout, date }) => {
+          const cell = row.cells[key] ?? "";
+          const iso = date && /^\d{4}-\d{2}-\d{2}$/.test(cell);
+          const value = row.values?.[key] ?? (iso ? cell : null);
+          return `<td role="cell" data-column="${esc(key)}" data-label="${esc(label)}"${layout}
+            ${value != null ? `data-value="${esc(value)}"` : ""}>${key === "actions" && redundantTrack(row) ? "" :
+            iso ? esc(this.date(cell)) : key === recordKey ? this.tableRecord(String(cell), row.key) : cell}</td>`;
+        }).join("")}
       </tr>`).join("")}</tbody>
     </table><div data-table-empty${rows.length ? " hidden" : ""}>${this.emptyState({ title: empty, compact: true, actions: emptyActions })}</div></div>`;
   },
@@ -663,11 +776,31 @@ const UI = {
     const table = root.querySelector("[data-suite-table]");
     const body = table.tBodies[0];
     const rows = [...body.rows];
+    const hasGroups = rows.some((row) => row.dataset.group);
     const masters = [...root.querySelectorAll("[data-check-all]")];
     const mobileSort = root.querySelector("[data-mobile-sort]");
     const visible = () => rows.filter((row) => !row.hidden);
     const boxes = () => visible().map((row) => row.querySelector("[data-check-row]:enabled")).filter(Boolean);
     const selected = () => boxes().filter((box) => box.checked).map((box) => box.closest("tr").dataset.rowKey);
+    const drawGroups = () => {
+      if (!hasGroups) return;
+      body.querySelectorAll("[data-group-heading]").forEach((row) => row.remove());
+      const first = new Set();
+      for (const row of [...body.rows]) {
+        const label = row.dataset.group;
+        if (!label || row.hidden || first.has(label)) continue;
+        first.add(label);
+        const heading = document.createElement("tr");
+        const cell = document.createElement("th");
+        heading.dataset.groupHeading = "";
+        cell.colSpan = row.cells.length;
+        cell.scope = "rowgroup";
+        cell.style.cssText = "text-align:start;background:var(--color-surface-sunken)";
+        cell.textContent = label;
+        heading.append(cell);
+        row.before(heading);
+      }
+    };
     const refresh = () => {
       const keys = selected();
       masters.forEach((master) => {
@@ -682,6 +815,7 @@ const UI = {
         counter.closest(".suite-bulk").hidden = !keys.length;
       }
       root.querySelector("[data-table-empty]").hidden = Boolean(visible().length);
+      drawGroups();
       if (onSelection) onSelection(keys);
     };
     const select = (key) => rows.forEach((row) => {
@@ -700,14 +834,17 @@ const UI = {
     });
     const sortRows = (control, ascending) => {
       table.querySelector("[aria-sort]")?.removeAttribute("aria-sort");
-      if (!control) { body.append(...rows); return; }
+      if (!control) { body.append(...rows); drawGroups(); return; }
       const head = control.closest("th");
       head.setAttribute("aria-sort", ascending ? "ascending" : "descending");
       const value = (row) => {
         const cell = row.cells[head.cellIndex];
         return cell.dataset.value ?? cell.textContent.trim();
       };
-      body.append(...[...rows].sort((a, b) => this.compareValues(value(a), value(b), control.hasAttribute("data-number")) * (ascending ? 1 : -1)));
+      const groups = [...new Set(rows.map((row) => row.dataset.group))];
+      body.append(...[...rows].sort((a, b) => groups.indexOf(a.dataset.group) - groups.indexOf(b.dataset.group)
+        || this.compareValues(value(a), value(b), control.hasAttribute("data-number")) * (ascending ? 1 : -1)));
+      drawGroups();
     };
     if (mobileSort) mobileSort.onchange = () => {
       const ascending = !mobileSort.value.startsWith("-");
@@ -758,7 +895,10 @@ const UI = {
     const esc = escapeHtml;
     const tag = modal ? "dialog" : "aside";
     const { controls, panels } = tabs.length ? this.tabParts(id + "-tabs", tabs, active) : { controls: "", panels: body };
-    const fullPage = href?.startsWith("#/") ? `<div class="suite-side-open" data-panel-full-page><a href="${esc(href)}">${esc(openLabel)}</a></div>` : "";
+    const fullPage = href?.startsWith("#/") ? `<span class="suite-side-open" data-panel-full-page>
+      <a class="icon-btn suite-side-open-icon" href="${esc(href)}" aria-label="${esc(openLabel)}" title="${esc(openLabel)}">
+        <i class="ti ti-external-link" aria-hidden="true"></i></a>
+      </span>` : "";
     const doc = this.documentInfo(number);
     const titleText = String(title ?? "").trim();
     const prefix = doc ? `${doc.type} ${doc.no}` : number;
@@ -788,12 +928,13 @@ const UI = {
       ? `<div class="suite-side-actions">${footer}</div>` : "";
     return `<${tag} class="suite-side${modal ? " suite-side-modal" : ""}" id="${esc(id)}" aria-labelledby="${esc(id)}-title">
       <header class="suite-side-head">
-        <button class="icon-btn suite-side-close" data-close-panel type="button" aria-label="Close panel"><i class="ti ti-x" aria-hidden="true"></i></button>
         <div class="suite-side-heading">
           <div class="suite-side-reference">
             ${headline && reference ? `<div class="suite-side-number">${reference}</div>` : ""}
             <h2 id="${esc(id)}-title" tabindex="-1">${headline ? esc(headline) : reference}</h2>
-            ${hasActions ? "" : fullPage}
+            <div class="suite-side-header-actions">${fullPage}
+              <button class="icon-btn suite-side-close" data-close-panel type="button" aria-label="Close panel"><i class="ti ti-x" aria-hidden="true"></i></button>
+            </div>
           </div>
           ${status || step || total ? `<div class="suite-side-state">${status}${step ? `<span class="suite-side-next"${stepText ? ` title="${stepText}"` : ""}>${step}</span>` : ""}
             ${total ? `<strong class="suite-side-amount">${esc(total)}</strong>` : ""}</div>` : ""}
@@ -801,7 +942,7 @@ const UI = {
         ${this.facets(shownFacts.slice(0, 4))}${controls}</header>
       <div class="suite-side-body">${more}${itemSection || insight || activitySection ? `<div class="suite-record-layout">
         ${itemSection}${panels}${insight || ""}${activitySection}</div>` : panels || this.recordEmpty("Details are unavailable.")}</div>
-      ${hasActions ? `<footer class="suite-side-foot">${slot}${fullPage}</footer>` : slot}
+      ${hasActions ? `<footer class="suite-side-foot">${slot}</footer>` : slot}
     </${tag}>`;
   },
 
@@ -814,18 +955,17 @@ const UI = {
 
   syncPanelFooter(panel) {
     const footer = panel.querySelector(":scope > .suite-side-foot");
-    const slot = (footer || panel).querySelector(":scope > .suite-side-actions");
-    if (!slot || Boolean(footer) === this.panelHasActions(footer || slot)) return;
-    const fullPage = panel.querySelector("[data-panel-full-page]");
+    const slot = footer?.querySelector(":scope > .suite-side-actions") || panel.querySelector(":scope > .suite-side-actions");
+    if (!slot) return;
+    const hasActions = this.panelHasActions(slot);
+    if ((slot.parentElement === footer) === hasActions) return;
     if (footer) {
-      if (fullPage) panel.querySelector(".suite-side-reference").append(fullPage);
       footer.replaceWith(slot);
     } else {
       const bar = document.createElement("footer");
       bar.className = "suite-side-foot";
       slot.replaceWith(bar);
       bar.append(slot);
-      if (fullPage) bar.append(fullPage);
       this.compactPanelActions(slot);
     }
   },
@@ -859,6 +999,33 @@ const UI = {
     if (typeof WorkRecommendations !== "undefined") WorkRecommendations.attachPreview(panel, options.href);
   },
 
+  listRow(target) {
+    return target?.closest("[data-dash-row], [data-row-key], .cx-queue-row");
+  },
+
+  rowOpener(target) {
+    const row = this.listRow(target);
+    if (!row) return null;
+    const interactive = target.closest("button, a, input, select, textarea, label, summary");
+    if (interactive && !interactive.matches("[data-row-open], .dash-row-action")) return null;
+    if (row.matches("[data-dash-row]") && !row.querySelector("[data-row-open]")) return null;
+    if (row.matches("[data-row-key]") && !interactive && !row.closest("[data-open-rows]")) return null;
+    return row;
+  },
+
+  panelHasChanges(panel) {
+    return [...panel.querySelectorAll("form input, form select, textarea, input[form], select[form]")].some((field) => {
+      if (field.matches("[readonly], [type=hidden], [type=search], [type=button], [type=submit], [type=reset], [data-check-all], [data-check-row]")) return false;
+      if (field.type === "file") return field.files.length > 0;
+      if (field.matches("[type=checkbox], [type=radio]")) return field.checked !== field.defaultChecked;
+      if (field.tagName !== "SELECT") return field.value !== field.defaultValue;
+      const options = [...field.options];
+      const defaults = options.filter((option) => option.defaultSelected);
+      const selected = field.multiple || field.size > 1 ? defaults : [defaults.at(-1) || options.find((option) => !option.matches(":disabled"))];
+      return options.some((option) => option.selected !== selected.includes(option));
+    });
+  },
+
   bindPanel(panel, { opener, onClose, focus = true } = {}) {
     panel.panelBinding = { opener, onClose };
     panel.panelFooterObserver?.disconnect();
@@ -870,37 +1037,83 @@ const UI = {
       });
       observer.observe(panel, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden"] });
     }
-    const modal = panel.tagName === "DIALOG";
-    const close = () => {
-      if (onClose?.() === false) return;
+    const dialog = panel.tagName === "DIALOG";
+    const rowPanel = dialog && (panel.hasAttribute("data-row-panel") || !panel.open &&
+      !opener?.closest(".suite-side, dialog") && Boolean(this.listRow(opener)));
+    const afterPermission = (permission, proceed) => permission instanceof Promise
+      ? permission.then((allowed) => allowed !== false && panel.isConnected && proceed())
+      : permission !== false && panel.isConnected && proceed();
+    const close = (restoreFocus = true) => panel.isConnected && afterPermission(onClose?.(), () => {
       panel.panelFooterObserver?.disconnect();
       this.moveToasts(panel);
-      if (modal && panel.open) panel.close();
+      if (rowPanel && panel.matches(":popover-open")) panel.hidePopover();
+      if (dialog && panel.open) panel.close();
       panel.remove();
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      if (restoreFocus && opener?.isConnected) opener.focus({ preventScroll: true });
+      return true;
+    });
+    const canDismiss = () => {
+      if (document.querySelector(".suite-confirm[open]") ||
+          panel.querySelector(":is(.confirm-inline, dialog[open], [role=alertdialog]):not([hidden], [hidden] *)")) return false;
+      // These editors check their own draft and save state in onClose.
+      return !dialog || panel.matches("#config-rule-editor, #configuration-editor") ||
+        Boolean(panel.querySelector("[data-automation-edit]")) || !this.panelHasChanges(panel) ||
+        this.confirmAction({ title: "Discard changes?", confirmLabel: "Discard", danger: true });
     };
-    panel.querySelector("[data-close-panel]").onclick = close;
+    const requestClose = (restoreFocus = true) => afterPermission(canDismiss(), () => close(restoreFocus));
+    panel.requestPanelClose = requestClose;
+    panel.querySelector("[data-close-panel]").onclick = (event) => event.isTrusted ? requestClose() : close();
     this.compactPanelActions(panel.querySelector(".suite-side-actions"));
     const full = panel.querySelector("[data-panel-full-page] a");
-    if (full) full.onclick = () => {
-      if (full.hash === window.location.hash) close();
-      else this.moveToasts(panel);
-    };
-    panel[modal ? "oncancel" : "onkeydown"] = (event) => {
-      if (modal || event.key === "Escape") {
+    if (full) full.onclick = (event) => {
+      if (full.hash === window.location.hash) {
         event.preventDefault();
-        event.stopPropagation();
-        close();
+        requestClose();
+        return;
+      }
+      const permission = canDismiss();
+      if (permission === true) this.moveToasts(panel);
+      else {
+        event.preventDefault();
+        afterPermission(permission, () => {
+          this.moveToasts(panel);
+          window.location.hash = full.hash;
+        });
       }
     };
-    if (modal && !panel.open) panel.showModal();
-    if (focus && (modal || opener)) panel.querySelector("h2").focus({ preventScroll: true });
-    return close;
+    panel[dialog ? "oncancel" : "onkeydown"] = (event) => {
+      if (dialog || event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        requestClose();
+      }
+    };
+    if (dialog && !rowPanel) {
+      const outside = (event) => {
+        if (event.target !== panel) return false;
+        const { left, right, top, bottom } = panel.getBoundingClientRect();
+        return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
+      };
+      let pressedOutside = false;
+      panel.onpointerdown = (event) => { pressedOutside = outside(event); };
+      panel.onclick = (event) => {
+        if (pressedOutside && outside(event)) requestClose();
+        pressedOutside = false;
+      };
+      if (!panel.open) panel.showModal();
+    } else if (rowPanel && !panel.open) {
+      panel.dataset.rowPanel = "";
+      panel.setAttribute("popover", "manual");
+      panel.show();
+      panel.showPopover();
+    }
+    if (focus && (dialog || opener)) panel.querySelector("h2").focus({ preventScroll: true });
+    return () => close();
   },
 
   openPreview(host, options, binding) {
     const previous = host.querySelector(".suite-side-modal[data-record-preview]");
-    if (previous) {
+    if (previous && (!binding?.opener || !previous.contains(binding.opener))) {
       previous.panelFooterObserver?.disconnect();
       this.moveToasts(previous);
       previous.remove();
@@ -913,15 +1126,161 @@ const UI = {
     return panel;
   },
 
-  insight({ summary = "", details = "", recommendation = false } = {}) {
-    if (!summary && !details) return "";
+  insight({ recommendation = false, ...content } = {}) {
+    const brief = this.insightContent(content);
+    if (!brief) return "";
     const heading = `<span class="suite-insight-label"><i class="ti ti-sparkles" aria-hidden="true"></i>
-      ${recommendation ? "Recommendation" : "AI insight"}</span>`;
-    const brief = summary ? `<span class="suite-insight-summary">${this.documentText(summary)}</span>` : "";
-    return details ? `<div class="suite-insight">${heading}${brief}<details class="suite-insight-evidence">
+      AI insight${recommendation ? '<span class="suite-insight-kind">· Recommendation</span>' : ""}</span>`;
+    return `<div class="suite-insight">${heading}${brief}</div>`;
+  },
+
+  insightContent({ title = "", summary = "", points = [], rows = [], details = "", supporting = [], card = false }) {
+    const evidence = this.insightEvidence(details);
+    const figures = rows.filter(([, value]) => value != null && value !== "");
+    const otherFigures = [];
+    const notes = [...new Set([summary, ...points].flatMap((text) => this.insightNotes(text, figures)))];
+    for (const row of evidence.rows) figures.push(row);
+    const otherNotes = [...new Set([...supporting, ...evidence.prose].flatMap((text) => this.insightNotes(text, otherFigures, true)))];
+    if (!title && !notes.length && !figures.length && !otherNotes.length && !otherFigures.length && !evidence.html) return "";
+    const headline = title || notes.shift() || otherNotes.shift() || "Recorded evidence";
+    const bulletList = (items) => items.length ? `<ul class="suite-insight-points">${items.map((item) =>
+      `<li>${this.documentText(item)}</li>`).join("")}</ul>` : "";
+    const allNotes = [...new Set([...notes, ...otherNotes])].filter((line) => line !== headline);
+    const preview = allNotes.slice(0, 3);
+    const clip = (text) => text.length > 110 ? (text.slice(0, 107).replace(/\s+\S*$/, "") + "…") : text;
+    const overflow = [...preview.filter((line) => line.length > 110), ...allNotes.slice(3)];
+    const allRows = [...new Map([...figures, ...otherFigures].map((row) => [JSON.stringify(row), row])).values()];
+    const more = (headline.length > 60 ? `<strong>${this.documentText(headline)}</strong>` : "") +
+      bulletList(overflow) + this.insightTable(allRows.slice(4)) + evidence.html;
+    return `<div class="${card ? "ai-card-head" : "suite-insight-summary"} suite-insight-headline" title="${escapeHtml(headline)}"><strong>${this.documentText(headline)}</strong></div>
+      ${card && preview.length ? `<div class="ai-card-text">${bulletList(preview.map(clip))}</div>` : bulletList(preview.map(clip))}
+      ${this.insightTable(allRows.slice(0, 4))}${this.insightMore(more)}`;
+  },
+
+  insightNotes(text, rows, supporting = false) {
+    const groups = tidyMoney(text).split(/\s+•\s+|\r?\n/);
+    return groups.flatMap((group) => {
+      const parts = group.split(/\s+·\s+|[,;]\s+(?=(?:needed|on hand|to buy|price|saving|days)\b)|(?<=[.!?])(?<!\b(?:Pvt|Ltd|Inc|No|Rs|Dr|Mr|Ms)\.)\s+(?=[A-Z₹\d])/i)
+        .map((part) => part.trim()).filter(Boolean);
+      const facts = [];
+      const notes = parts.map((part) => this.insightSentence(part, facts)).filter(Boolean);
+      const item = (supporting || groups.length > 1) && parts.length > 1 &&
+        facts.some(([key]) => /^(?:Asked|On hand|To buy|Ordered|Received so far|Still short|Above market)/.test(key)) &&
+        notes[0] === parts[0] ? notes.shift() : "";
+      rows.push(...facts.map(([key, value]) => [item ? `${item} · ${key}` : key, value]));
+      return notes;
+    });
+  },
+
+  INSIGHT_NUMBER: String.raw`[-−]?\d[\d,]*(?:\.\d+)?`,
+  INSIGHT_MONEY: String.raw`[-−]?₹\s*[-−]?\d[\d,]*(?:\.\d+)?(?:\s*(?:Cr|[KL])\b)?`,
+  INSIGHT_DAYS: String.raw`\d[\d,]*(?:\.\d+)?(?:[–-]\d+)?\s+(?:(?:working|calendar|business)\s+)?days?\b`,
+
+  insightSentence(line, rows) {
+    const quantity = this.INSIGHT_NUMBER + String.raw`(?:\s+[a-z][a-z/³²\d]*)?`;
+    const label = "asked for|asked|needed|on hand|on order|to buy|from stock|stock left|extra needed|net need|gross need|still short|set aside|available now|available|ordered|received so far|confirmed|left to confirm|remaining";
+    const headed = new RegExp(`^(${label})(?:\\s*:\\s*|\\s+)(${quantity})[.!?]?$`, "i").exec(line);
+    const trailing = new RegExp(`^(${quantity})\\s+(${label})[.!?]?$`, "i").exec(line);
+    if (headed || trailing) {
+      const key = (headed ? headed[1] : trailing[2]).toLowerCase();
+      rows.push([this.sentenceCase(key), headed ? headed[2] : trailing[1]]);
+      return "";
+    }
+    const mrp = new RegExp(`^The MRP run found a net need of (${quantity}) from a gross need of (${quantity})[.!?]?$`, "i").exec(line);
+    if (mrp) {
+      rows.push(["Net need", mrp[1]], ["Gross need", mrp[2]]);
+      return "Material requirements from MRP";
+    }
+    const ordered = new RegExp(`^(${quantity}) ordered at (${this.INSIGHT_MONEY}) per unit[.!?]?$`, "i").exec(line);
+    if (ordered) {
+      rows.push(["Ordered", ordered[1]], ["Price per unit", ordered[2]]);
+      return "";
+    }
+    const onHand = new RegExp(`^(.+?) has (${quantity}) free at the selected location[.!?]?$`, "i").exec(line);
+    if (onHand) {
+      rows.push([`On hand · ${onHand[1]}`, onHand[2]]);
+      return "Stock available at the selected location";
+    }
+    const named = new RegExp(`^(price(?: per unit)?|unit price|market price|estimated saving|saving|days|lead time)(?:\\s*:\\s*|\\s+)(${this.INSIGHT_MONEY}|${this.INSIGHT_DAYS}|${this.INSIGHT_NUMBER})[.!?]?$`, "i").exec(line);
+    if (named) {
+      rows.push([this.sentenceCase(named[1]), named[2]]);
+      return "";
+    }
+    const waited = new RegExp(`^The oldest has waited (${this.INSIGHT_DAYS})[.!?]?$`, "i").exec(line);
+    if (waited) {
+      rows.push(["Time waiting", waited[1]]);
+      return "";
+    }
+    const moneyAtStart = new RegExp(`^(${this.INSIGHT_MONEY}) (per unit above market|actual|committed|budget)[.!?]?$`, "i").exec(line);
+    if (moneyAtStart) {
+      const key = moneyAtStart[2].toLowerCase();
+      rows.push([key === "per unit above market" ? "Above market per unit" : this.sentenceCase(key), moneyAtStart[1]]);
+      return "";
+    }
+    const discount = new RegExp(`^(Pay by .+?) to receive a discount of (${this.INSIGHT_MONEY})[.!?]?$`, "i").exec(line);
+    if (discount) {
+      rows.push(["Discount", discount[2]]);
+      return discount[1];
+    }
+    const embedded = new RegExp(`${this.INSIGHT_MONEY}|${this.INSIGHT_DAYS}|${this.INSIGHT_NUMBER}%(?=\\s+(?:above|below|saving|discount))`, "gi");
+    return line.replace(embedded,
+      (value, index, sentence) => {
+        const before = sentence.slice(0, index);
+        const after = sentence.slice(index + value.length);
+        const days = /days?$/i.test(value);
+        const label = days ? /wait/i.test(before) ? "Time waiting" : /lead|deliver/i.test(before) ? "Delivery time" : "Days"
+          : /%$/.test(value) ? "Difference" : /saving|saves|saved/i.test(before.slice(-30) + after.slice(0, 28)) ? "Saving"
+            : /last price paid/i.test(before.slice(-30)) ? "Last price paid" : /market price/i.test(before.slice(-20)) ? "Market price"
+              : /per unit/i.test(after.slice(0, 12)) ? "Price per unit" : /price|quote/i.test(before.slice(-25)) ? "Price" : "Amount";
+        rows.push([label, value]);
+        return days ? "the time shown" : label === "Difference" ? "the percentage shown" : "the amount shown";
+      });
+  },
+
+  insightPlainText(node) {
+    const copy = node.cloneNode(true);
+    copy.querySelectorAll(".document-number:not(a)").forEach((doc) => doc.replaceWith(doc.querySelector(".doc-no")?.textContent || doc.textContent));
+    copy.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+    return copy.textContent.trim();
+  },
+
+  insightEvidence(html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const prose = [], rows = [];
+    for (const child of [...template.content.children]) {
+      const facts = child.matches("dl.facts, dl.suite-facets") ? [child] : [...child.querySelectorAll(":scope > dl.facts")];
+      for (const list of facts) {
+        for (const key of list.querySelectorAll("dt")) {
+          const value = key.nextElementSibling;
+          if (!value?.matches("dd")) continue;
+          const recorded = this.insightPlainText(value);
+          if (!this.FIGURE.test(recorded) && !new RegExp(`^(?:${this.INSIGHT_MONEY}|${this.INSIGHT_DAYS})$`, "i").test(recorded)) continue;
+          rows.push([key.textContent.trim(), recorded]);
+          if (list !== child || key.matches("[id]") || value.matches("[id]") || value.querySelector("a, button, input, [id]")) continue;
+          if (key.parentElement !== list && key.parentElement.children.length === 2) key.parentElement.remove();
+          else { key.remove(); value.remove(); }
+        }
+        if (list === child && !list.children.length && !list.matches("[id], [aria-label]")) list.remove();
+      }
+      const paragraphs = child.matches("p") ? [child] : child.matches("ul.u-list") ? [...child.children] : [];
+      if (!paragraphs.length || child.matches("[id], [aria-label]") ||
+          paragraphs.some((part) => part.matches("[id]") || part.querySelector("a, button, input, select, textarea, [id]"))) continue;
+      prose.push(...paragraphs.map((paragraph) => this.insightPlainText(paragraph).replace(/\s+/g, " ")));
+      child.remove();
+    }
+    return { prose, rows, html: template.innerHTML.trim() };
+  },
+
+  insightTable(rows) {
+    return rows.length ? `<table class="suite-insight-figures"><tbody>${rows.map(([label, value]) =>
+      `<tr><th scope="row">${this.documentText(label)}</th><td>${this.documentText(value)}</td></tr>`).join("")}</tbody></table>` : "";
+  },
+
+  insightMore(body = "") {
+    return body ? `<details class="suite-insight-evidence">
       <summary class="suite-insight-more"><span>More</span><span>Less</span> <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
-      <div class="suite-insight-details">${details}</div></details></div>`
-      : `<span class="suite-insight suite-insight-static">${heading}${brief}</span>`;
+      <div class="suite-insight-details">${body}</div></details>` : "";
   },
 
   stockInsight({ lines = [], trigger, triggerLabel, triggered_at, created_at, as_of, rule_version, rule, reason } = {}) {
@@ -936,16 +1295,16 @@ const UI = {
       ["From stock", line.counted_qty ?? line.from_stock ?? line.stock_used],
       ["Stock left", line.stock_left ?? line.free_after],
       ["Extra needed", line.uncovered ?? line.short_qty ?? line.buy_qty],
-    ].filter(([, value]) => value != null).map(([label, value]) => `${label} ${formatQty(value)}${line.uom ? " " + this.unit(line.uom) : ""}`);
+    ].filter(([, value]) => value != null).map(([label, value]) => [
+      label, [formatQty(value), line.uom && this.unit(line.uom)].filter(Boolean).join(" "),
+    ]);
     const figures = lines.map((line) => ({ name: line.item_name || line.name || line.description, facts: row(line) }))
       .filter(({ facts }) => facts.length);
     const first = figures[0];
-    const summary = [first && [first.name, ...first.facts].filter(Boolean).join(" · "), reason, check,
-      [source, timing].filter(Boolean).join(" · ")].filter(Boolean).join(" · ");
-    const details = [...figures.map(({ name, facts }) => [name, ...facts].filter(Boolean).join(" · ")),
-      check, [source, timing].filter(Boolean).join(" · "), reason].filter(Boolean);
-    return this.insight({ summary, details: details.length > 1 || summary.length > 115
-      ? details.map((text) => `<p>${this.documentText(text)}</p>`).join("") : "" });
+    const points = [reason, check, [source, timing].filter(Boolean).join(" · ")].filter(Boolean);
+    const details = figures.slice(1).map(({ name, facts }) => `<section class="suite-insight-item">
+      ${name ? `<strong>${this.documentText(name)}</strong>` : ""}${this.insightTable(facts)}</section>`).join("");
+    return this.insight({ title: first?.name || (first || points.length ? "Stock check" : ""), points, rows: first?.facts, details });
   },
 
   // Existing call sites supply rich evidence markup. Keep it inline while they adopt structured insight data.
@@ -955,8 +1314,7 @@ const UI = {
     template.innerHTML = evidence;
     const first = template.content.firstElementChild;
     if (first?.classList.contains("suite-insight") && template.content.childElementCount === 1 && template.content.textContent.trim() === first.textContent.trim()) return evidence;
-    const summary = (first?.querySelector(".suite-insight-summary")?.textContent || template.content.textContent).trim().replace(/\s+/g, " ");
-    return this.insight({ summary, details: first ? evidence : "" });
+    return this.insight(first ? { details: evidence } : { summary: template.content.textContent });
   },
 
   timeline(items) {
@@ -1116,16 +1474,23 @@ const UI = {
    * One compact suggestion: what it noticed, the evidence, and Accept or Dismiss for a person. It is markup only; the
    * screen wires the two buttons. It never changes a price, a ranking or a quantity by itself.
    */
-  aiCard({ title = "Suggested by AI", label = "Suggestion", text = "", evidence = "", acceptId = "", dismissId = "", acceptLabel = "Accept", dismissLabel = "Dismiss" } = {}) {
+  aiCard({ title = "Suggested by AI", label = "AI insight", text = "", evidence = "", acceptId = "", dismissId = "", acceptLabel = "Accept", dismissLabel = "Dismiss" } = {}) {
+    const template = document.createElement("template");
+    template.innerHTML = text;
+    const brief = template.content.querySelector(".work-recs-brief");
+    const advice = template.content.querySelector(".work-recs-advice");
+    const summary = this.insightPlainText(brief || template.content);
+    const full = advice && this.insightPlainText(advice);
+    const keepMarkup = template.content.querySelector("a, button, [id], [style*='pre-wrap']");
+    const content = this.insightContent({ title, summary, supporting: full && full !== summary ? [full] : [],
+      details: (keepMarkup ? text : "") + evidence, card: true });
     return `<div class="ai-card" role="note">
       <div class="ai-card-body">
         <div class="ai-card-label"><i class="ti ti-sparkles" aria-hidden="true"></i> ${escapeHtml(label || "AI insight")}</div>
-        <div class="ai-card-head"><strong>${this.documentText(title)}</strong></div>
-        <div class="ai-card-text">${text}</div>
-        ${evidence ? `<div class="ai-card-evidence">${evidence}</div>` : ""}
+        ${content}
         ${acceptId || dismissId ? `<div class="ai-card-actions">
           ${acceptId ? `<button type="button" class="btn btn-sm btn-primary" id="${escapeHtml(acceptId)}">${escapeHtml(acceptLabel)}</button>` : ""}
-          ${dismissId ? `<button type="button" class="btn btn-sm btn-ghost" id="${escapeHtml(dismissId)}">${escapeHtml(dismissLabel)}</button>` : ""}
+          ${dismissId ? `<button type="button" class="btn btn-sm btn-secondary" id="${escapeHtml(dismissId)}">${escapeHtml(dismissLabel)}</button>` : ""}
         </div>` : ""}
       </div>
     </div>`;
@@ -1335,8 +1700,16 @@ const UI = {
   // An amount, a quantity with its unit, or a percentage: "₹1,890", "10 NOS", "18%", "1,274.40"
   FIGURE: /^[-−]?(?:[₹$€£]\s?)?\d[\d,]*(?:\.\d+)?(?:\s?%|\s[A-Za-z]{1,6})?$/,
   FIGURE_COLUMN: /^(?:amount|quantity|qty|unit price|price|value|total|gross amount|net paid|taxable amount|tds|gst|rate|on hand|on order|short)$/i,
-  MONEY_COLUMN: /^(?:amount|estimate|gross amount|net paid|to pay|total(?: incl\. GST)?|value)$/i,
-  DATE_COLUMN: /^(?:date|due|when|time|need(?:ed)? by|due on)$|\b(?:date|on|at)\s*$/i,
+  MONEY_COLUMN: /^(?:amount|estimate|gross amount|net paid|to pay|total(?: incl\. GST)?|value|taxable amount|unit price|price)$/i,
+  DATE_COLUMN: /^(?:date|due|when|time|deadline|cutoff|need(?:ed)? by|pay by|due on)$|\b(?:date|on|at)\s*$/i,
+
+  isStatusColumn(key, label) {
+    return /^(?:status|state)$/i.test(key) || /^status$/i.test(label);
+  },
+
+  isDateColumn(key, label) {
+    return this.DATE_COLUMN.test(label) || /^(?:date|due|need_by|cutoff|deadline|when)$|_(?:date|on|at)$/.test(key || "");
+  },
 
   /** Right-aligns the columns of figures, and labels each cell with its column (a list stacks into cards on a phone). */
   enhanceTables(root) {
@@ -1349,9 +1722,24 @@ const UI = {
       heads.forEach((th, i) => {
         const label = th.textContent.trim();
         rows.forEach((tr) => { if (label && !tr.children[i].dataset.label) tr.children[i].dataset.label = label; });
-        if (this.DATE_COLUMN.test(label)) rows.forEach((tr) => tr.children[i].classList.add("table-date"));
+        if (this.isStatusColumn(th.dataset.column, label)) {
+          th.classList.add("table-status");
+          rows.forEach((tr) => tr.children[i].classList.add("table-status"));
+        }
         const firstLines = rows.map((tr) => tr.children[i].innerText.trim().split("\n")[0].trim()).filter((t) => t && t !== "—");
-        const numeric = th.classList.contains("num") || this.FIGURE_COLUMN.test(label)
+        if (this.isDateColumn(th.dataset.column, label)) {
+          th.classList.add("table-date");
+          for (const row of rows) {
+            const cell = row.children[i];
+            cell.classList.add("table-date");
+            const date = cell.textContent.trim();
+            if (!cell.children.length && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
+              cell.dataset.value ??= date;
+              cell.textContent = this.date(date);
+            }
+          }
+        }
+        const numeric = th.classList.contains("num") || this.MONEY_COLUMN.test(label) || this.FIGURE_COLUMN.test(label)
           || firstLines.length && firstLines.every((t) => this.FIGURE.test(t));
         if (!numeric) return;
         th.classList.add("num");
@@ -1548,6 +1936,34 @@ UI.showTabOf = function (el) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest ? e.target.closest("button[data-tabs]") : null;
   if (b) UI.showTab(b.dataset.tabs, b.dataset.tab);
+});
+
+// A row preview stays in the top layer while the list can still receive a click to switch records.
+const activeRowPanel = () => document.querySelector("dialog:modal, :is([aria-modal=true], [role=alertdialog]):not([hidden], [inert], [aria-hidden=true])") ? null
+  : document.querySelector("dialog[data-row-panel]:popover-open[open]");
+document.addEventListener("click", (event) => {
+  const panel = activeRowPanel();
+  if (!panel || panel.contains(event.target)) return;
+  const row = UI.rowOpener(event.target);
+  const switchRow = row && row !== UI.listRow(panel.panelBinding.opener) &&
+    !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+  const closed = panel.requestPanelClose(!switchRow);
+  if (closed === true && switchRow) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (switchRow && closed instanceof Promise) {
+    const target = event.target;
+    closed.then((allowed) => {
+      if (allowed && target.isConnected) target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+  }
+}, true);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.defaultPrevented || document.querySelector(":popover-open:not([data-row-panel])")) return;
+  const panel = activeRowPanel();
+  if (!panel) return;
+  event.preventDefault();
+  panel.requestPanelClose();
 });
 
 /**

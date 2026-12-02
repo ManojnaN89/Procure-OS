@@ -9,6 +9,26 @@ const BomsView = {
   trees: new Map(),
   seq: 0,
 
+  usedInCard(parents = []) {
+    const grouped = Map.groupBy(parents, (row) => row.item_code);
+    return UI.card({ title: "Used in · bill of materials",
+      body: parents.length ? [...grouped].map(([code, rows]) => `<details class="more" data-used-in="${escapeHtml(code)}"><summary>
+        ${escapeHtml(rows[0].item_name)} <span class="cell-muted">${escapeHtml(code)}</span></summary>
+        <div class="u-mb-2">${rows.map((row) => Master.qty(row.qty_per, row.uom) + " per assembly").join(" · ")}
+          · <a href="#/boms/${encodeURIComponent(code)}">Open bill of materials</a></div><div data-used-in-tree></div></details>`).join("")
+        : UI.recordEmpty("No data yet") });
+  },
+
+  wireUsedIn(host) {
+    const reader = Object.assign(Object.create(this), { trees: new Map() });
+    host.querySelectorAll("[data-used-in]").forEach((parent) => {
+      parent.addEventListener("toggle", () => {
+        const tree = parent.querySelector("[data-used-in-tree]");
+        if (parent.open && !tree.hasChildNodes()) void reader.show({ parent_item_code: parent.dataset.usedIn }, tree);
+      });
+    });
+  },
+
   async render(container, params) {
     const wanted = params && params.id ? masterCode(params.id) : "";
     this.trees = new Map();

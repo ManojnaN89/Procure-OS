@@ -282,6 +282,7 @@ async function renderConfigurationPolicies(root, { email = false } = {}) {
   }
   const view = ConfigurationPolicies;
   root.innerHTML = ConfigUI.header(email ? "Email" : "Policies", email ? "" : '<div class="control-row-actions" data-tolerance-versions></div>') +
+    ConfigUI.saveNote(false, true) +
     (email ? '<div class="u-stack" data-policy-groups>' + UI.skeletonRows(5, "Loading email settings…") + "</div>" : `
     <div class="u-stack">
       <form class="suite-filters" data-policy-filters>
@@ -295,16 +296,25 @@ async function renderConfigurationPolicies(root, { email = false } = {}) {
   const filters = root.querySelector("[data-policy-filters]");
   let data;
   let entries;
+  let activity;
+  let rfq;
   const draw = () => {
-    groups.innerHTML = email ? drawConfigurationEmail(entries) :
+    groups.innerHTML = email ? drawConfigurationEmail(entries, activity, rfq) :
       view.groups(entries, filters.elements.area.value, filters.elements.query.value);
   };
   const refresh = async (opener) => {
     groups.setAttribute("aria-busy", "true");
     try {
-      const response = await API.getJSON("/api/setup/policies");
+      const [response, emailActivity, preview] = await Promise.all([
+        API.getJSON("/api/setup/policies"),
+        email ? API.getJSON("/api/setup/email-activity").catch(() => null) : null,
+        email && Auth.can("rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate")
+          ? readEmailPreview().catch(() => null) : null,
+      ]);
       if (!groups.isConnected) return;
       data = response;
+      activity = emailActivity;
+      rfq = preview;
       entries = view.entries(data);
       const current = data.versions.find((version) => version.version === data.in_force);
       if (versions) versions.innerHTML = current ? `<span class="cell-muted">Tolerances from ${UI.date(current.effective_from)}</span>
@@ -346,7 +356,31 @@ async function renderConfigurationPolicies(root, { email = false } = {}) {
   await refresh();
 }
 
-function drawConfigurationEmail(entries) {
+async function readEmailPreview() {
+  const rows = await API.getJSON("/api/rfqs");
+  const rfq = rows.find((row) => row.status !== "draft") || rows[0];
+  return rfq ? API.getJSON(`/api/rfqs/${encodeURIComponent(rfq.no)}`) : null;
+}
+
+function rfqEmailPreview(template, activity, rfq) {
+  if (!rfq || !template.value) return UI.recordEmpty("No data yet");
+  const items = rfq.lines.map((line) => [line.name, formatQty(line.qty, line.uom), UI.unit(line.uom)].filter(Boolean).join(" · "));
+  const supplier = rfq.suppliers[0];
+  const fields = {
+    company: Auth.me?.tenant_name,
+    contact: supplier?.name,
+    reference: rfq.id,
+    due_date: rfq.due_date ? UI.date(rfq.due_date) : null,
+    deliver_to: rfq.delivery_location_name,
+    items: items.join("\n"),
+  };
+  const body = template.value.replace(/\{\{?\s*(\w+)\s*\}\}?/g, (_, key) => Object.hasOwn(fields, key) ? fields[key] || "—" : "—");
+  return UI.facts([["From", escapeHtml(activity?.sender || "—")], ["Supplier", escapeHtml(supplier?.name || "—")],
+    ["Quotation request", UI.documentNumber(rfq.id, { href: `#/rfqs/${encodeURIComponent(rfq.id)}` })]])
+    + `<div class="control-template">${escapeHtml(body)}</div>`;
+}
+
+function drawConfigurationEmail(entries, activity, rfq) {
   const view = ConfigurationPolicies;
   const sections = [
     ["Mailbox reading", ["request_mailbox", "invoice_receipt_mailbox", "mail_authserv_id"]],
@@ -355,17 +389,35 @@ function drawConfigurationEmail(entries) {
   ];
   const cards = sections.map(([title, keys]) => UI.card({
     title,
-    body: `<div class="u-stack">${entries.filter((entry) => keys.includes(entry.spec.key)).map((entry) =>
+    body: `<div class="u-stack">${title === "Mailbox reading" && activity ? UI.kpiRow([
+      { label: "Read today", value: activity.read_today, tone: "blue" },
+      { label: "Matched to a record", value: activity.matched_today, tone: "teal" },
+      { label: "Unmatched", value: activity.read_today - activity.matched_today, tone: "amber" },
+    ], "Mailbox activity") : ""}${entries.filter((entry) => keys.includes(entry.spec.key)).map((entry) =>
       `<div class="page-header-row"><div><strong>${escapeHtml(entry.label)}</strong>
         <div class="cell-muted">${escapeHtml(view.valueText(entry, entry.value))}</div></div>
         <div class="control-row-actions">${view.historyButton(entry.id)}${ConfigUI.button("Change", entry.id)}</div></div>`).join("")}</div>`,
   }));
+  const sending = UI.card({ title: "Sending", body: activity ?
+    UI.facts([["From address", escapeHtml(activity.sender)], ["Sent in the last 7 days", String(activity.sent)]]) :
+    UI.recordEmpty("No data yet") });
   const template = entries.find(({ spec }) => spec.key === "rfq_email_template");
-  return `<div class="control-columns"><div class="u-stack">${cards.join("")}</div><aside>${template ? UI.card({
+  const descriptions = [
+    ["Purchase order", "Order PDF and a link to answer."],
+    ["Quote reminder", "Reminds a supplier about an open quotation request."],
+    ["Counter-offer", "Requests a revised quote for the negotiation round."],
+    ["Delivery reminder", "Reminds the supplier about the purchase order delivery date."],
+    ["Approval request", "Lets the assigned approver open the request and decide."],
+    ["Confirm services", "Asks requesters to confirm service items."],
+  ];
+  return `<div class="control-columns"><div class="u-stack">${sending}${cards.join("")}</div><aside class="u-stack">${template ? UI.card({
     title: "Request for quotation",
     sub: "Email template",
     actions: '<div class="control-row-actions">' + view.historyButton(template.id) + ConfigUI.button("Edit wording", template.id) + "</div>",
-    body: template.value ? `<div class="control-template">${escapeHtml(view.valueText(template, template.value))}</div>`
-      : UI.recordEmpty("Uses the standard quotation email."),
-  }) : ""}</aside></div>`;
+    body: rfqEmailPreview(template, activity, rfq)
+      + (template.value ? `<details><summary>Template wording</summary>
+        <div class="control-template">${escapeHtml(view.valueText(template, template.value))}</div></details>`
+        : UI.recordEmpty("Uses the standard quotation email.")),
+  }) : ""}${UI.card({ title: "Other templates", body: `<dl class="u-stack-sm">${descriptions.map(([name, purpose]) =>
+    `<div><dt><strong>${escapeHtml(name)}</strong></dt><dd class="cell-muted u-m-0">${escapeHtml(purpose)}</dd></div>`).join("")}</dl>` })}</aside></div>`;
 }

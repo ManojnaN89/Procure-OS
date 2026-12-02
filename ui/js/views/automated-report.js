@@ -700,7 +700,16 @@ const AutomatedReportView = (() => {
     }
   }
 
-  return { render, readLog, stops, paise, money, read, details, dayKey, openStops, rfqWork };
+  function summaryCard(figures, dates) {
+    const report = Auth.can("rfq.create", "po.create", "po.send", "po.approve")
+      ? `<a class="btn btn-sm" href="#/automated-report?from=${dates.get("start")}&amp;to=${dates.get("end")}">Full report</a>` : "";
+    return UI.card({ title: "Automated purchasing", actions: report, body: figures.orders ? UI.statStrip([
+      { label: "Hands-off orders", value: figures.touchless }, { label: "Issued order value", value: UI.wholeMoney(figures.touchless_value) },
+      { label: "Orders placed", value: figures.orders },
+    ]) : UI.recordEmpty("No data yet") });
+  }
+
+  return { render, readLog, stops, paise, money, read, details, dayKey, openStops, rfqWork, summaryCard };
 })();
 
 {

@@ -3,15 +3,17 @@
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import business_today
-from p2p.platform import demo, mail, routing, tenants, users
+from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
+from p2p.platform import control_tower, demo, mail, routing, tenants, users
 from p2p.platform.demo_cases import EARLY, LATER, REQUESTER, STAGES, STORE, Populated, populate
+from p2p.suppliers import scoring
 
 
 @dataclass
@@ -19,19 +21,26 @@ class Filled:
     slug: str
     db: Session
     result: Populated
+    as_of: date
 
 
 @pytest.fixture(scope="module")
 def filled(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Filled]:
     folder = tmp_path_factory.mktemp("populate")
     slug = "apexp" + uuid.uuid4().hex[:8]
+    as_of = date(2026, 12, 2)
+    earlier = business_today() if today_is_pinned() else None
     previous = mail.send_email
     mail.send_email = lambda to, subject, body, **kw: str(kw.get("message_id"))
     try:
-        demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
-        result = populate(slug)
+        pin_today(as_of)
+        try:
+            demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
+            result = populate(slug)
+        finally:
+            pin_today(earlier)
         with Session(routing.engine_for(slug)) as session:
-            yield Filled(slug, session, result)
+            yield Filled(slug, session, result, as_of)
     finally:
         mail.send_email = previous
         routing.clear_engine_cache()
@@ -50,7 +59,7 @@ def first_number(f: Filled, stage: str) -> str:
 
 
 def test_every_stage_has_a_case_and_nothing_stopped(filled: Filled) -> None:
-    assert filled.result.stopped is None
+    assert filled.result.stopped is None, filled.result.stopped
     assert set(filled.result.cases) == set(STAGES)
 
 
@@ -148,7 +157,7 @@ def test_the_orders_are_at_the_stages_they_are_named_for(filled: Filled) -> None
 
 
 def test_invoices_and_payment_runs_are_at_the_stages_they_are_named_for(filled: Filled) -> None:
-    today = business_today()
+    today = filled.as_of
     status, due = one(filled, "select status, due_date from invoice where no = :n", n=filled.result.cases[LATER[5]])
     assert status == "approved" and isinstance(due, date) and due > today  # not due yet
     assert one(filled, "select status, payment_block from invoice where no = :n", n=filled.result.cases[LATER[6]]) == (
@@ -163,7 +172,11 @@ def test_invoices_and_payment_runs_are_at_the_stages_they_are_named_for(filled: 
         "file_generated",
     )
     assert one(filled, "select status from invoice where no = :n", n=filled.result.cases[LATER[9]]) == ("paid",)
-    assert one(filled, "select count(*) from po where status = 'closed'") == (1,)  # the paid case
+    assert one(
+        filled,
+        "select p.status from po p join invoice_line l on l.po_no = p.no where l.invoice_no = :n",
+        n=filled.result.cases[LATER[9]],
+    ) == ("closed",)
 
 
 def test_the_two_spares_used_up_are_left_for_the_stock_check_to_suggest(filled: Filled) -> None:
@@ -201,3 +214,73 @@ def test_a_period_rfq_award_waits_for_the_director_and_no_order_comes_from_it(fi
     )
     assert (kind, status, approver) == ("period", "award_proposed", "U09") and value > 500000  # type: ignore[operator]
     assert one(filled, "select count(*) from po where rfq_no = :n", n=rfq) == (0,)
+
+
+def test_closed_history_feeds_monthly_spend_savings_and_vendor_scores(filled: Filled) -> None:
+    today = filled.as_of
+    start = date(today.year - 1, today.month, 1)
+    end = today.replace(day=1) - timedelta(days=1)
+    figures = control_tower.purchasing_figures(filled.db, ["PLT-CKN"], start, end)
+    assert len(figures["monthly_spend"]) == len(figures["realised"]["month"]) == 12
+    assert Decimal(figures["contract_pct"]) > 0
+    scores = scoring.histories(filled.db, end, start=start)
+    assert scores["SUP-002"].receipts > scores["SUP-002"].on_time > 0
+    assert scores["SUP-003"].acks > 0
+    assert scores["SUP-004"].receipts > 0
+    assert one(
+        filled,
+        "select min(n), max(n), count(*) from ("
+        "select count(distinct q.supplier_code) as n from quote q join po p on p.rfq_no = q.rfq_no "
+        "where p.status = 'closed' group by q.rfq_no having count(distinct q.supplier_code) > 1) rfqs",
+    ) == (2, 4, 20)
+    assert one(filled, "select count(*) from award where negotiation_saving > 0") == (5,)
+
+
+def test_each_historical_month_has_three_closed_orders_and_three_or_four_paid_invoices(filled: Filled) -> None:
+    this_month = filled.as_of.replace(day=1)
+    assert one(
+        filled,
+        "select count(*), min(orders), max(orders), min(invoices), max(invoices) from ("
+        "select date_trunc('month', i.received_on) as month, count(distinct p.no) as orders, "
+        "count(distinct i.no) as invoices from invoice i "
+        "left join invoice_line l on l.invoice_no = i.no left join po p on p.no = l.po_no and p.status = 'closed' "
+        "where i.status = 'paid' and i.received_on < :m group by 1) monthly",
+        m=this_month,
+    ) == (12, 3, 3, 3, 4)
+    assert one(
+        filled,
+        "select count(*) from po p join po_line l on l.po_no = p.no join invoice_line il on il.po_no = p.no "
+        "join invoice i on i.no = il.invoice_no "
+        "where l.item_code = 'SP-02' and l.source = 'award' and p.supplier_code = 'SUP-006' "
+        "and p.status = 'closed' and i.status = 'paid' and i.received_on >= date '2026-09-01' "
+        "and i.received_on < date '2026-10-01'",
+    ) == (1,)
+
+
+def test_closed_history_feeds_receiving_payment_and_forward_buy_records(filled: Filled) -> None:
+    this_month = filled.as_of.replace(day=1)
+    assert one(
+        filled,
+        "select count(*) from payment_run where run_date < :m and status = 'paid' and file_hash is not null",
+        m=this_month,
+    ) == (12,)
+    assert one(
+        filled,
+        "select count(*) >= 1 from tds_entry t join invoice i on i.no = t.invoice_no "
+        "where t.status = 'confirmed' and t.amount > 0 and i.status = 'paid'",
+    ) == (True,)
+    assert one(
+        filled,
+        "select count(*) from proposal where action = 'invoice.release_block' and status = 'approved' and execution = 'ok'",
+    ) == (1,)
+    assert one(
+        filled,
+        "select count(*) >= 4 from goods_receipt where inspection_status = 'passed' and accepted_on < :m",
+        m=this_month,
+    ) == (True,)
+    assert one(filled, "select count(*) from supplier_return where source = 'gate' and status = 'dispatched'") == (1,)
+    assert one(
+        filled,
+        "select count(distinct item_code) from forward_buy where location_code = 'PLT-CKN' "
+        "and status = 'open' and item_code in ('RM-06', 'RM-08')",
+    ) == (2,)

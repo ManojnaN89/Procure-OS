@@ -163,6 +163,24 @@ def open_lines(db: Session, *, for_person: str | None = None) -> list[dict[str, 
     return out
 
 
+def invoice_states(db: Session, orders: set[str]) -> dict[tuple[str, int], str]:
+    """Show the requester the invoice state of their service line without exposing the supplier's invoice."""
+    if not orders:
+        return {}
+    rows = db.execute(
+        text(
+            "select l.po_no, l.po_line_no, bool_or(i.status = 'blocked' and "
+            "(m.reason_codes = 'service_not_confirmed' or 'service_not_confirmed' = any(m.reasons))) as held "
+            "from invoice_line l join invoice i on i.no = l.invoice_no "
+            "left join match_result m on m.invoice_no = i.no and m.invoice_line_no = l.line_no "
+            "where l.po_no = any(:orders) and i.type = 'invoice' and i.status <> 'cancelled' "
+            "group by l.po_no, l.po_line_no"
+        ),
+        {"orders": sorted(orders)},
+    )
+    return {(po, line): "held" if held else "invoiced" for po, line, held in rows}
+
+
 def entries(db: Session, *, po_no: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
     """Service entries, newest first (all of them, or one order's). Reconciliation counts them as receipts."""
     return [

@@ -4,6 +4,7 @@ const ConfigurationBuyingView = (() => {
   const { esc, button, grid, input, select, table, nullable } = F;
   const base = "/api/setup/";
   const weights = { price: "Price", delivery: "Delivery", quality: "Quality", payment_terms: "Payment terms" };
+  const weightFields = Object.keys(weights).map((key) => `weight_${key}`);
   const units = { inr: "₹", pct: "%", days: "days" };
   const labels = {
     two_quotes_from: "Two quotes from", three_quotes_above: "Three quotes above", reorder_below: "Reorder below",
@@ -53,6 +54,18 @@ const ConfigurationBuyingView = (() => {
     return list.map((key) => data.tie_breaks[key] || F.words(key)).join(" → ") || "No tie-break";
   }
 
+  function weightTotal(values) {
+    // Use the entered decimal precision so an exact 100 stays exact.
+    const parts = values.map((value) => /^(\d+)(?:\.(\d+))?$/.exec(value));
+    if (parts.some((part) => !part)) return "";
+    const places = Math.max(...parts.map(([, , fraction = ""]) => fraction.length));
+    const total = parts.reduce((sum, [, whole, fraction = ""]) =>
+      sum + BigInt(whole + fraction.padEnd(places, "0")), 0n);
+    const scale = 10n ** BigInt(places);
+    const fraction = String(total % scale).padStart(places, "0").replace(/0+$/, "");
+    return String(total / scale) + (fraction ? `.${fraction}` : "");
+  }
+
   const rules = [
     { key: "buying-route", title: "Buying route", scope: "category", describe: thresholds,
       fields: thresholdFields, payload: (v, data, scope) => ({ category: nullable(scope.category), values: thresholdValues(data, v) }) },
@@ -70,7 +83,23 @@ const ConfigurationBuyingView = (() => {
           Object.entries(weights).map(([key, name]) => input(`weight_${key}`, `${name} weight (%)`, row?.weights[key], {
             kind: "pct", required: true,
           })).join("") + select("tie_break", "Tie-break order", choices, (row?.tie_break || []).join(",")) +
-          select("input_credit", "Claim GST credit", yesNo, row?.input_credit ?? true));
+          select("input_credit", "Claim GST credit", yesNo, row?.input_credit ?? true)) +
+          '<div class="help" role="status" data-weight-total></div>';
+      },
+      bind(form) {
+        const status = form.querySelector("[data-weight-total]");
+        const update = () => {
+          const total = weightTotal(weightFields.map((name) => form.elements[name].value || "0"));
+          status.textContent = total ? `Weights add up to ${total} of 100.` : "Enter a number in each weight to see the total.";
+        };
+        form.addEventListener("input", (event) => {
+          if (weightFields.includes(event.target.name)) update();
+        });
+        update();
+      },
+      validate(values) {
+        const total = weightTotal(weightFields.map((name) => values[name]));
+        return total === "100" ? "" : `The weights must add up to 100. They add up to ${total}.`;
       },
       payload: (v) => ({ method: v.method, weights: Object.fromEntries(Object.keys(weights).map((key) => [key, v[`weight_${key}`]])),
         tie_break: v.tie_break.split(",").filter(Boolean), input_credit: v.input_credit === "true" }) },
@@ -136,6 +165,7 @@ const ConfigurationBuyingView = (() => {
     F.open(host, opener, {
       title: versions.length ? `Change ${spec.title.toLowerCase()}` : `Set ${spec.title.toLowerCase()}`,
       version: true, minDate: versions[0]?.effective_from, fields: spec.fields(data, selected, !company(state)), refresh,
+      bind: spec.bind, check: spec.validate,
       save: (values) => F.write(`${base}${spec.key}`, spec.method || "POST", {
         ...spec.payload(values, data, state), effective_from: values.effective_from, reason: values.reason,
       }),
@@ -147,10 +177,44 @@ const ConfigurationBuyingView = (() => {
       descriptions.map(([setting, value]) => ({ setting: esc(setting), value: esc(value) })));
   }
 
+  function routeOrder(current, usage, category) {
+    const values = current?.values || {};
+    const routes = [
+      ["contract", "Contract", "An active contract covers the item and quantity."],
+      ["single_source", "Single source", "The item has a designated supplier."],
+      ["emergency", "Emergency", "The purchase manager agrees to the emergency direct buy."],
+      ["reorder", "Safe reorder", values.reorder_below == null ? "Use the last supplier if the reorder checks pass."
+        : `Use the last supplier below ${F.money(values.reorder_below)} if the reorder checks pass.`],
+      ["rfq", "Quotation", values.two_quotes_from == null ? "Ask for quotes when none of the earlier routes applies."
+        : `Two quotes from ${F.money(values.two_quotes_from)} · three above ${F.money(values.three_quotes_above)}.`],
+    ];
+    const visible = usage?.filter((row) => !category || row.category === category) || [];
+    const total = visible.reduce((sum, row) => sum + row.items, 0);
+    return table("Buying routes in priority order", [["route", "Route"], ["criteria", "When it applies"], ["usage", "Last 90 days"]],
+      routes.map(([key, title, criteria], index) => {
+        const used = visible.filter((entry) => entry.route === key).reduce((sum, row) => sum + row.items, 0);
+        return { route: esc(`${index + 1}. ${title}`), criteria: esc(criteria),
+          usage: total ? esc(`${plural(used, "decision")} · ${Math.round(used * 100 / total)}%`) : "No data yet" };
+      }));
+  }
+
+  function routeCompanionCards({ selection, touchless }) {
+    const orderRule = touchless?.versions.find((row) => row.in_force);
+    const selectionRule = selection?.versions.find((row) => row.in_force);
+    return `<div class="form-grid u-mt-3">${UI.card({ title: "Supplier selection",
+      sub: selectionRule ? esc(selection.methods[selectionRule.method] || F.words(selectionRule.method)) : "",
+      body: selectionRule ? Charts.hbar({ title: "Supplier selection weights", max: 100,
+        points: Object.entries(weights).map(([key, label]) => ({ label, value: selectionRule.weights[key] })),
+        format: (value) => `${formatQty(value)}%`,
+      }) : UI.recordEmpty("No data yet"),
+    })}${UI.card({ title: "Touchless orders", body: orderRule ? UI.facts(rules[2].describe(orderRule, touchless)
+      .map(([label, value]) => [label, esc(value)])) : UI.recordEmpty("No data yet") })}</div>`;
+  }
+
   function versionPanel(panel, host, spec, data, state, refresh) {
     const card = UI.card({ title: spec.title, body: `${scopeFilters(spec, data, state)}<div data-buying-version></div>` });
     panel.innerHTML = spec.key === "buying-route"
-      ? `<div class="control-columns"><div>${card}</div><aside data-route-preview></aside></div>` : card;
+      ? `<div class="control-columns"><div>${card}${routeCompanionCards(data)}</div><aside data-route-preview></aside></div>` : card;
     const results = panel.querySelector("[data-buying-version]");
     const filter = panel.querySelector("[data-buying-filter]");
     const render = () => {
@@ -171,6 +235,7 @@ const ConfigurationBuyingView = (() => {
         spec.company === false ? "Bills without a PO blocked" : company(state) ? "No rule in force" : "Uses the wider rule";
       results.innerHTML = `<div class="suite-form-section"><div class="btn-row"><strong>${esc(status)}</strong>${
         button("version", versions.length ? "New version" : "Set rule", "", true)}</div>${
+        spec.key === "buying-route" ? routeOrder(current || wider, data.usage, state.category) : ""}${
         descriptions.length ? currentSettings(descriptions) : ""}${wider ? `<details class="suite-form-section"${current ? "" : " open"}>
           <summary>Company-wide rule</summary>${currentSettings(spec.describe(wider, data), "Company-wide rule")}</details>` : ""}</div>${versionHistory(spec, data, versions)}`;
     };
@@ -265,11 +330,13 @@ const ConfigurationBuyingView = (() => {
       const state = { ...emptyScope };
       async function refresh() {
         try {
-          const [data, history] = await Promise.all([API.getJSON(`${base}${spec.key}`),
-            spec.key === "single-source" ? F.readChanges("item_single_source") : null]);
+          const overview = (path) => spec.key === "buying-route" ? API.getJSON(base + path).catch(() => null) : null;
+          const [data, history, usage, selection, touchless] = await Promise.all([API.getJSON(`${base}${spec.key}`),
+            spec.key === "single-source" ? F.readChanges("item_single_source") : null,
+            overview("buying-route-usage"), overview("supplier-selection"), overview("touchless")]);
           if (!panel.isConnected) return;
           if (spec.key === "single-source") singleSource(panel, host, { ...data, history }, state, refresh);
-          else versionPanel(panel, host, spec, data, state, refresh);
+          else versionPanel(panel, host, spec, { ...data, usage, selection, touchless }, state, refresh);
         } catch (error) {
           if (panel.isConnected) panel.innerHTML = error.status === 403 ? UI.noAccess({ error, what: spec.title.toLowerCase() }) :
             UI.errorState({ title: `${spec.title} unavailable`, text: error.detail || "Reload to try again." });

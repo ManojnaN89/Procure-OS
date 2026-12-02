@@ -16,29 +16,69 @@ const PortalAccount = {
             <div class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(activity) })}</div></div>`;
       });
     }
-    host.innerHTML = PortalUI.heading("Payment status") +
-      '<div data-payment-figures></div><div class="portal-stack" data-payment-list></div>';
+    host.innerHTML = `<div class="page-header page-header-row"><h1 tabindex="-1">Payment status</h1>
+      <button type="button" class="btn" data-download-payments>Download statement</button></div>` +
+      `<div data-payment-figures></div><div class="portal-columns portal-rfq-columns">
+        <div class="portal-stack" data-payment-list></div><aside class="portal-stack">
+          ${UI.card({ title: "Tax at source certificates", body: UI.recordEmpty("No data yet") })}
+          ${UI.card({ title: "Early payment discounts", body: '<div data-portal-discounts>No data yet</div>' })}
+        </aside></div>`;
     const figures = host.querySelector("[data-payment-figures]");
-    void PortalUI.load(figures, "Loading payment figures", () => PortalAPI.json("/dashboard"), ({ amounts, counts }) => {
+    void PortalUI.load(figures, "Loading payment figures",
+      () => Promise.all([PortalAPI.json("/dashboard"), PortalAPI.json("/payments/summary")]),
+      ([{ amounts, counts }, summary]) => {
       figures.innerHTML = UI.kpiRow([
-        { label: "Open invoice value", value: PortalUI.money(amounts.due, "INR", true),
+        { label: "Next payment", value: summary.next_amount == null ? "No data yet" : PortalUI.money(summary.next_amount, "INR", true),
+          sub: summary.next_date ? PortalUI.date(summary.next_date) : "", tone: "success" },
+        { label: "On hold", value: summary.on_hold, tone: "warning" },
+        { label: "Paid this year", value: summary.paid_this_year == null ? "No data yet" : PortalUI.money(summary.paid_this_year, "INR", true),
+          sub: `FY ${summary.fy} · ${PortalUI.money(amounts.paid, "INR", true)} across ${plural(counts.paid, "paid invoice")} overall`,
+          href: "#/dashboard/paid", tone: "info" },
+        { label: "Outstanding", value: PortalUI.money(amounts.due, "INR", true),
           sub: plural(counts.due, "open invoice"), href: "#/dashboard/due", tone: "warning" },
-        { label: "Paid invoices", value: PortalUI.money(amounts.paid, "INR", true),
-          sub: `${plural(counts.paid, "invoice")} · net paid`, href: "#/dashboard/paid", tone: "success" },
       ], "Payment figures");
     });
     const list = host.querySelector("[data-payment-list]");
+    host.querySelector("[data-download-payments]").onclick = (event) => this.downloadStatement(event.currentTarget);
     const filters = [["open", "Open", (row) => row.status !== "paid"], ["paid", "Paid", (row) => row.status === "paid"], ["all", "All"]];
     let selected = "all";
-    return PortalUI.paged(list, "/payments", "Loading payments…", (items, more) =>
-      PortalUI.filtered(list, "Show invoices", filters, selected, items,
-        (results, rows, filter) => this.paintPayments(host, results, rows, filter), (key) => { selected = key; }, { more }));
+    return PortalUI.paged(list, "/payments", "Loading payments…", (items, more) => {
+      const discounts = items.filter((row) => Number(row.discount) > 0);
+      host.querySelector("[data-portal-discounts]").innerHTML = discounts.length ? UI.facts(discounts.map((row) =>
+        [row.invoice_no, PortalUI.money(row.discount, "INR", true)])) : "No data yet";
+      return PortalUI.filtered(list, "Show invoices", filters, selected, items,
+        (results, rows, filter) => this.paintPayments(host, results, rows, filter), (key) => { selected = key; }, { more });
+    });
+  },
+
+  async downloadStatement(button) {
+    button.disabled = true;
+    try {
+      const rows = [];
+      let after = 0;
+      do {
+        const page = await PortalAPI.json(`/payments?after_id=${encodeURIComponent(after)}`);
+        if (!button.isConnected) return;
+        rows.push(...page.items);
+        after = page.next_after_id;
+      } while (after != null);
+      UI.downloadRows("supplier-payment-statement.csv",
+        ["Invoice", "Purchase orders", "Status", "Due date", "Invoice value (INR)", "TDS (INR)", "Net paid (INR)", "Last paid"],
+        rows.map((row) => [row.invoice_no, row.orders?.join(" · "), PortalUI.labels[row.status]?.[0],
+          row.due_date, row.gross_amount, row.tds_deducted, row.net_paid, row.paid_date]));
+    } catch (error) {
+      UI.toast(PortalUI.error(error), "error");
+    } finally {
+      button.disabled = false;
+    }
   },
 
   paintPayments(host, results, invoices, filter) {
     results.innerHTML = invoices.length ? UI.card({ cls: "portal-list-card", body: PortalUI.table(
       ["Invoice", "Status", "Due date", "Invoice value", "Tax at source", "Net paid"], invoices.map((invoice) => [
-        UI.recordButton("Invoice", invoice.invoice_no) + this.paymentReference(invoice),
+        UI.recordButton("Invoice", invoice.invoice_no) + this.paymentReference(invoice)
+          + (invoice.orders?.length ? `<small class="portal-row-detail">${PortalUI.text(invoice.orders.join(" · "))}</small>` : "")
+          + (Number(invoice.discount) > 0 ? `<small class="portal-row-detail">${PortalUI.money(invoice.discount, "INR", true)} early payment discount</small>` : ""),
         PortalUI.status(invoice.status), PortalUI.date(invoice.due_date),
         escapeHtml(PortalUI.money(invoice.gross_amount, invoice.currency, true)), escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency, true)),
         escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency, true)),
@@ -83,7 +123,7 @@ const PortalAccount = {
   paymentOptions(invoice) {
     return {
       title: "Invoice", number: invoice.invoice_no, status: PortalUI.status(invoice.status),
-      amount: PortalUI.money(invoice.gross_amount, invoice.currency), facets: this.paymentFacets(invoice),
+      amount: PortalUI.money(invoice.gross_amount, invoice.currency, true), facets: this.paymentFacets(invoice),
       owner: ["approved", "awaiting_payment", "part_paid", "payment_issue"].includes(invoice.status) ? "Finance" : "",
       nextStep: ({
         part_paid: "Balance awaiting payment", approved: "Awaiting payment", awaiting_payment: "Awaiting payment",
@@ -94,7 +134,7 @@ const PortalAccount = {
 
   paymentActivity(invoice) {
     return [{ title: "Invoice dated", date: invoice.invoice_date }, ...invoice.payments.map((payment) => ({
-      title: "Transfer recorded", date: payment.paid_date, detail: PortalUI.money(payment.net_paid, payment.currency),
+      title: "Transfer recorded", date: payment.paid_date, detail: PortalUI.money(payment.net_paid, payment.currency, true),
     }))].sort((a, b) => String(a.date).localeCompare(String(b.date)));
   },
 
@@ -110,7 +150,7 @@ const PortalAccount = {
   paymentFacets(invoice) {
     return [["Invoice date", PortalUI.date(invoice.invoice_date)], ["Due date", PortalUI.date(invoice.due_date)],
       ["TDS deducted", escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency))],
-      ["Net paid", escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency))],
+      ["Net paid", escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency, true))],
       ["Latest payment", PortalUI.date(invoice.paid_date)]];
   },
 
@@ -139,11 +179,16 @@ const PortalAccount = {
   paintProfile(host, details) {
     const proof = 'accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" required';
     const contacts = details.contacts;
+    const company = details.company || {};
     const bankAction = '<button type="button" class="btn btn-primary" data-open-profile="bank">Update bank details</button>';
     const documentAction = '<button type="button" class="btn" data-open-profile="document">Add document</button>';
     host.innerHTML = `<div><div class="portal-row-detail">Company profile</div>${PortalUI.heading(details.name || "Supplier profile")}</div>` +
       '<div class="portal-columns"><div class="portal-stack">' +
-      UI.card({ title: "Company", body: UI.facets([["Supplier name", PortalUI.text(details.name)]]) }) +
+      UI.card({ title: "Company", body: UI.facets([["Supplier name", PortalUI.text(details.name)],
+        ["Legal name", PortalUI.text(company.legal_name)], ["GSTIN", PortalUI.text(company.gstin)],
+        ["PAN", PortalUI.text(company.pan)],
+        ["MSME", PortalUI.text([company.msme_category, company.udyam_no].filter(Boolean).join(" · "))],
+        ["Address", PortalUI.text(company.address)]]) }) +
       UI.card({ title: "Contacts", body: contacts.length ? `<ul class="portal-profile-list">${contacts.map((contact) => `<li>
         <div><strong>${PortalUI.text(contact.name)}</strong>${contact.email ? `<small>${escapeHtml(contact.email)}</small>` : ""}
           ${contact.phone ? `<small>${escapeHtml(contact.phone)}</small>` : ""}</div>
@@ -175,7 +220,7 @@ const PortalAccount = {
                 ${Object.entries(this.documentTypes).map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`).join("")}
               </select></label>
               ${PortalUI.dateField("Expiry date (if shown)", "expires_on")}
-              <label>Document file (PDF, JPG or PNG)<input type="file" name="file" ${proof}></label>
+              <label class="portal-dropzone">Document file (PDF, JPG or PNG). Drop or choose a file<input type="file" name="file" ${proof}></label>
             </div>
             ${UI.formActions({ primary: '<button class="btn btn-primary" type="submit">Send for review</button>' })}
             ${PortalUI.notice()}
@@ -191,6 +236,14 @@ const PortalAccount = {
     const documents = host.querySelector("[data-documents]");
     const bankForm = host.querySelector("[data-bank-form]");
     const docForm = host.querySelector("[data-document-form]");
+    const dropzone = docForm.querySelector(".portal-dropzone");
+    dropzone.ondragover = (event) => { event.preventDefault(); dropzone.classList.add("is-dragging"); };
+    dropzone.ondragleave = () => dropzone.classList.remove("is-dragging");
+    dropzone.ondrop = (event) => {
+      event.preventDefault();
+      dropzone.classList.remove("is-dragging");
+      if (event.dataTransfer.files.length === 1) docForm.elements.file.files = event.dataTransfer.files;
+    };
     const bank = details.bank;
     let docs = details.documents;
     this.bank(bankStatus, bank);
@@ -202,7 +255,9 @@ const PortalAccount = {
       data.set("ifsc", data.get("ifsc").trim().toUpperCase());
       const submission = await saveBank("/details/bank", "POST", data);
       if (!host.isConnected) return;
-      this.bank(bankStatus, { ...bank, pending: submission });
+      const refreshed = await PortalUI.profileDetails().catch(() => null);
+      if (!host.isConnected) return;
+      this.bank(bankStatus, refreshed?.bank || { ...bank, pending: submission });
       bankForm.reset();
       PortalUI.message(notice, "Bank details sent for review.");
       UI.actionToast({ outcome: "Bank details submitted", next: { message: "Finance verifies the account" }, href: "#/details" });
@@ -225,16 +280,32 @@ const PortalAccount = {
   bank(host, bank) {
     const change = bank.pending || bank.latest;
     host.innerHTML = `<dl class="portal-bank-summary">
-      <div><dt>Current verified account</dt><dd>${bank.live_masked_account ? escapeHtml(bank.live_masked_account) : "No verified account on file"}</dd></div>
+      <div><dt>Current verified account</dt><dd>${bank.live_masked_account ? escapeHtml(bank.live_masked_account) : "No verified account on file"}</dd>
+        ${bank.live_ifsc ? `<dd class="cell-muted">IFSC ${PortalUI.text(bank.live_ifsc)}</dd>` : ""}</div>
       ${change ? `<div${bank.pending ? ' class="portal-bank-pending"' : ""}><dt>Bank change · ${PortalUI.date(change.submitted_at)}</dt>
-        <dd>${PortalUI.status(change.status)}</dd></div>` : ""}
+        <dd>${bank.pending ? UI.pill("Waiting for Finance", "waiting") : PortalUI.status(change.status)}</dd>
+        ${change.masked_account ? `<dd>${PortalUI.text(change.masked_account)}</dd>` : ""}
+        ${change.ifsc ? `<dd class="cell-muted">IFSC ${PortalUI.text(change.ifsc)}</dd>` : ""}</div>` : ""}
     </dl>${bank.pending ? '<p class="portal-row-detail">The current account stays in use while Finance verifies the change.</p>' : ""}`;
   },
 
   documents(host, docs) {
-    host.innerHTML = docs.length ? `<ul class="portal-profile-list">${docs.map((doc) => `<li>
-      <div>${UI.recordButton(this.documentName(doc))}${doc.expires_on ? `<small>${PortalUI.date(doc.expires_on)}</small>` : ""}</div>
-      ${PortalUI.status(this.documentStatus(doc))}</li>`).join("")}</ul>` : UI.emptyState({ title: "No documents on file", compact: true });
+    const profile = host.closest("[data-profile]");
+    const upload = (doc) => {
+      if (!profile) {
+        location.hash = "#/details/document";
+        return;
+      }
+      profile.querySelector('[data-open-profile="document"]').click();
+      profile.querySelector('[name="document_type"]').value = doc.document_type;
+    };
+    host.innerHTML = docs.length ? `<ul class="portal-profile-list">${docs.map((doc, index) => `<li>
+      <div>${UI.recordButton(this.documentName(doc))}${doc.expires_on ? `<small><span class="sr-only">Expires </span><time datetime="${escapeHtml(doc.expires_on)}">${PortalUI.date(doc.expires_on)}</time></small>` : ""}</div>
+      <div class="btn-row">${PortalUI.status(this.documentStatus(doc))}
+        ${doc.expires_on && doc.status !== "pending" ? `<button class="btn btn-sm" type="button" data-renew-document="${index}">Upload renewal</button>` : ""}</div></li>`).join("")}</ul>`
+      : UI.emptyState({ title: "No documents on file", compact: true });
+    host.querySelectorAll("[data-renew-document]").forEach((button) =>
+      button.onclick = () => upload(docs[Number(button.dataset.renewDocument)]));
     host.querySelectorAll("[data-row-open]").forEach((opener, index) => opener.addEventListener("click", () => {
       const doc = docs[index];
       const status = this.documentStatus(doc);
@@ -249,9 +320,7 @@ const PortalAccount = {
       });
       host.querySelector("[data-update-portal-document]").onclick = () => {
         host.querySelector("dialog[open] [data-close-panel]").click();
-        const profile = host.closest("[data-profile]");
-        profile.querySelector('[data-open-profile="document"]').click();
-        profile.querySelector('[name="document_type"]').value = doc.document_type;
+        upload(doc);
       };
     }));
   },
@@ -261,6 +330,8 @@ const PortalAccount = {
   },
 
   documentStatus(doc) {
-    return doc.status || (doc.verified ? "verified" : "unverified");
+    if (doc.status) return doc.status;
+    if (doc.expires_on && doc.expires_on < businessToday()) return "expired";
+    return doc.verified ? "verified" : "unverified";
   },
 };

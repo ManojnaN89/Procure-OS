@@ -67,6 +67,8 @@ def _wording(db: Session, ctx: TenantContext, signals: list[advice_signals.Signa
             "content": (
                 "Rephrase each template as one short, professional sentence or two short sentences. "
                 "Keep its meaning, figures, units of measure, dates and named records. Use only the evidence supplied. "
+                "Lead with the supplier, item, document or event that triggered the recommendation, if supplied. "
+                "Include the figures behind the comparison. Do not calculate any number or infer a cause. "
                 "Do not add codes, conclusions, causes or promises. Return each card id and all its evidence ids."
             ),
         },
@@ -144,11 +146,12 @@ def _legacy_dismissed_pairs(db: Session, owner: int) -> set[tuple[str, ...]]:
 
 def _result(rec: dict[str, Any]) -> dict[str, Any]:
     figures = rec["engine_figures"]
+    facts = advice_signals.format_money_facts(rec["evidence"])
     return {
         "id": rec["id"],
         "title": figures["title"],
-        "advice": rec["summary"],
-        "facts": advice_signals.format_money_facts(rec["evidence"]),
+        "advice": _specific_line(figures["title"], rec["summary"], facts),
+        "facts": facts,
         "subject": figures["subject"],
         "href": figures["href"],
         "revision": figures.get(recommendations.CARD_REVISION, figures.get("revision", 1)),
@@ -157,6 +160,50 @@ def _result(rec: dict[str, Any]) -> dict[str, Any]:
         "can_change": False,
         "change_fields": [],
     }
+
+
+def _specific_line(title: str, summary: str, facts: list[dict[str, Any]]) -> str:
+    """Use the stored comparison figures for both recent cards and older cards with the same facts."""
+    values = {fact["label"]: fact["value"] for fact in facts}
+    if (
+        title == "Quote above last price"
+        and {"Supplier", "Net quote price per unit", "Last price paid per unit", "Price difference"} <= values.keys()
+    ):
+        return (
+            f"{summary} {values['Supplier']} quoted {values['Net quote price per unit']} per unit. "
+            f"The last price paid was {values['Last price paid per unit']} per unit."
+        )
+    if (
+        title == "Contract price above market"
+        and {
+            "Item",
+            "Contract price per unit",
+            "Verified market price per unit",
+            "Price difference",
+            "Verified sources",
+        }
+        <= values.keys()
+    ):
+        sources = values["Verified sources"]
+        return (
+            f"{values['Item']} is {values['Contract price per unit']} per unit on contract, "
+            f"{values['Price difference']} above the market price of {values['Verified market price per unit']} "
+            f"from {sources} verified {'source' if str(sources) == '1' else 'sources'}. "
+            "Review it for renegotiation or quotations."
+        )
+    if title == "Budget warning" and {"Budget used after request", "Warning level", "Budget"} <= values.keys():
+        return (
+            f"Submitting this request would use {values['Budget used after request']} of the {values['Budget']} budget. "
+            f"The warning level is {values['Warning level']}."
+        )
+    if title == "Material shortage" and {"Short on need-by date", "Incoming by need-by date"} <= values.keys():
+        return (
+            f"{summary} The stock check shows {values['Short on need-by date']} short, "
+            f"with {values['Incoming by need-by date']} due by then."
+        )
+    if title == "Early-payment discount" and values.get("Estimated saving"):
+        return f"{summary} The payment calculation estimates a saving of {values['Estimated saving']}."
+    return summary
 
 
 def _record(

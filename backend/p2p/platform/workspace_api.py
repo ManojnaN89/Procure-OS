@@ -5,9 +5,14 @@ nothing is written except by running the alert engine.
 """
 
 from datetime import date
+from decimal import Decimal
+from io import BytesIO
 from typing import Annotated, Any
 
+import openpyxl
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
+from openpyxl.cell import WriteOnlyCell
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -25,12 +30,15 @@ from p2p.platform import (
     decisions,
     exception_cases,
     exceptions,
+    observation,
     reference,
+    reports,
     routing,
 )
-from p2p.platform.permissions import can_anywhere, reads, refused, require
+from p2p.platform.permissions import can, can_anywhere, reads, refused, require, require_any
 from p2p.platform.rows import rows as _rows
 from p2p.requests import drafts, replenishment
+from p2p.suppliers import workspace as supplier_workspace
 
 router = APIRouter(prefix="/api", tags=["workspace"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -94,7 +102,8 @@ def _stock_shortfall_drafts(db: Session, user_id: int, org: str) -> dict[str, An
         "#/requisitions",
         [
             _row(r["no"], f"Submit {r['no']}", f"#/requisitions/{r['no']}", format_inr(r["total_value"]))
-            for r in rows if drafts.can_submit_shortfall(db, user_id, r, org)
+            for r in rows
+            if drafts.can_submit(db, user_id, r, is_owner=True)
         ],
     )
 
@@ -707,7 +716,11 @@ def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None) -> dict
 
 @router.get("/control-tower/{stage}", dependencies=[reads("control_tower")])
 def control_tower_stage(
-    db: Db, ctx: Ctx, stage: str, bucket: str | None = None, location: str | None = None,
+    db: Db,
+    ctx: Ctx,
+    stage: str,
+    bucket: str | None = None,
+    location: str | None = None,
     approval_summary: bool = False,
 ) -> dict[str, Any]:
     if stage not in {k for k, _ in control_tower.STAGES}:
@@ -740,6 +753,154 @@ def exception_list(db: Db, ctx: Ctx, kind: str | None = None, mine: bool = False
 @router.get("/kpis", dependencies=[reads("control_tower")])
 def kpis(db: Db, ctx: Ctx) -> dict[str, Any]:
     return control_tower.kpis(db, reference.calendar_for(db))
+
+
+def _figure_places(db: Session, uid: int, actions: tuple[str, ...], location: str | None) -> set[str]:
+    return {
+        row["code"]
+        for row in _rows(db, "select code from location")
+        if (location is None or row["code"] == location)
+        and any(can(db, uid, action, location=row["code"]) for action in actions)
+    }
+
+
+@router.get(
+    "/workspace/purchasing-figures", dependencies=[Depends(require_any("reports.view", "po.create", "po.send"))]
+)
+def workspace_purchasing_figures(
+    db: Db, ctx: Ctx, start: date, end: date, location: str | None = None, top_suppliers: bool = False
+) -> dict[str, Any]:
+    if start > end:
+        raise HTTPException(422, "Start date must be on or before the end date")
+    reporting = can_anywhere(db, ctx.user_id, "reports.view")
+    if reporting:
+        places = observation.manager_locations(db, ctx.user_id, "reports.view")
+        if location is not None:
+            places = [location] if places is None or location in places else []
+    else:
+        actions = ("po.create", "po.send")
+        places = (
+            None
+            if not location and any(can(db, ctx.user_id, action) for action in actions)
+            else sorted(_figure_places(db, ctx.user_id, actions, location))
+        )
+    return control_tower.purchasing_figures(
+        db, places, start, end, top_suppliers=top_suppliers and reporting, breakdown=reporting
+    )
+
+
+@router.get("/workspace/report-download", dependencies=[Depends(require("reports.view"))])
+def workspace_report_download(db: Db, ctx: Ctx, start: date, end: date) -> Response:
+    if start > end:
+        raise HTTPException(422, "Start date must be on or before the end date")
+    places = observation.manager_locations(db, ctx.user_id, "reports.view")
+    figures = control_tower.purchasing_figures(db, places, start, end)
+    book = openpyxl.Workbook(write_only=True)
+    summary = book.create_sheet("Overview")
+    summary.append(["From", start, "To", end])
+    summary.append(["Spend before GST", Decimal(figures["spend"]) if figures["spend"] is not None else None])
+    summary.append(["Orders placed", figures["orders"]])
+    summary.append(["Hands-off orders", figures["touchless"]])
+    summary.append(["Hands-off order share (%)", figures["touchless_pct"]])
+    summary.append(["On-time delivery (%)", figures["on_time_pct"]])
+    summary.append(["Spend on contract (%)", figures["contract_pct"]])
+    for name, group, title in (
+        ("spend", "category", "Spend by category"),
+        ("spend", "supplier", "Top suppliers"),
+        ("savings", "category", "Savings"),
+        ("supplier-performance", "category", "Supplier performance"),
+        ("cycle-times", "category", "Cycle time"),
+    ):
+        data = reports.report(db, ctx.user_id, name, start, end, group)
+        sheet = book.create_sheet(title)
+        sheet.append(["From", start, "To", end])
+        if data["rows"]:
+            columns = list(data["rows"][0])
+            sheet.append([key.replace("_", " ").title() for key in columns])
+            for row in data["rows"]:
+                cells = []
+                for key in columns:
+                    value = row[key]
+                    cell = WriteOnlyCell(sheet, value=value)
+                    if isinstance(value, str):
+                        cell.data_type = "s"
+                    cells.append(cell)
+                sheet.append(cells)
+        else:
+            sheet.append(["No data yet"])
+    buffer = BytesIO()
+    book.save(buffer)
+    return Response(
+        buffer.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=procurement-report.xlsx"},
+    )
+
+
+@router.get("/workspace/supplier-figures", dependencies=[reads("suppliers")])
+def workspace_supplier_figures(db: Db, ctx: Ctx, supplier: str | None = None) -> dict[str, Any]:
+    return supplier_workspace.directory(db, business_today(), supplier)
+
+
+@router.get("/workspace/stock-cover", dependencies=[reads("stock_read")])
+def workspace_stock_cover(
+    db: Db, ctx: Ctx, location: str | None = None, item: str | None = None, restock: bool = False
+) -> dict[str, Any]:
+    actions = ("stock.view", "master.view", "material.manage", "replenishment.run", "grn.create")
+    places = _figure_places(db, ctx.user_id, actions, location)
+    today = business_today()
+    data = control_tower.stock_cover(db, today, places, item)
+    if item and places:
+        data["movements"] = control_tower.stock_movements(db, today, places, item)
+    if item and restock and location is not None and location in places:
+        department = drafts.planning_department(db)
+        if any(
+            can(db, ctx.user_id, action, location=location, department=department)
+            for action in ("material.manage", "replenishment.run")
+        ):
+            plans, _ = replenishment.plan(db, today, location=location, restock=replenishment.Restock({location}))
+            data["restock"] = next(
+                (
+                    {
+                        "need_by": line.need_by,
+                        "price_basis": line.est_source,
+                        "estimate": str(line.value),
+                        "route": plan.route,
+                    }
+                    for plan in plans
+                    for line in plan.lines
+                    if line.item_code == item
+                ),
+                None,
+            )
+    return data
+
+
+@router.get("/workspace/quality-figures", dependencies=[Depends(require("grn.inspect"))])
+def workspace_quality_figures(db: Db, ctx: Ctx, location: str | None = None) -> dict[str, Any]:
+    places = _figure_places(db, ctx.user_id, ("grn.inspect",), location)
+    return control_tower.quality_figures(db, business_today(), places)
+
+
+@router.get("/workspace/item-usage", dependencies=[Depends(require("master.view"))])
+def workspace_item_usage(item: str, db: Db, ctx: Ctx) -> dict[str, Any]:
+    active = _rows(
+        db,
+        """
+        with current_bom as (
+            select distinct on (parent_item_code) id, parent_item_code
+            from bom
+            where status = 'active' and effective_from <= :today and (effective_to is null or effective_to >= :today)
+            order by parent_item_code, version desc
+        )
+        select distinct b.parent_item_code as item_code, i.name as item_name, l.line_no, l.qty_per, l.uom
+        from current_bom b join bom_line l on l.bom_id = b.id join item i on i.code = b.parent_item_code
+        where l.component_item_code = :item order by i.name, b.parent_item_code, l.line_no
+        """,
+        today=business_today(),
+        item=item,
+    )
+    return {"parents": [{**row, "qty_per": str(row["qty_per"])} for row in active]}
 
 
 # ---- cases: the engine re-checks, the person reassigns, the administrator runs a failed job again ------------

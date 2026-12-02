@@ -1,18 +1,22 @@
 """The payment screens' API: what is due, planning and approving a run, recording and settling payments, TDS, advances
 and notes (4.5). Every read needs a payment permission; a step person may read their own run."""
 
+import csv
+import io
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, TypeVar
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.invoices import advances, bank_statement, notes, runs, settlement, tds
 from p2p.invoices.service import InvoiceError
+from p2p.masters import suppliers
 from p2p.platform import otp, permissions, routing
 from p2p.platform.permissions import refused, require
 from p2p.platform.rows import rows as _rows
@@ -181,9 +185,21 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
         ]
     rows = _rows(
         db,
-        "select r.no, r.run_date, r.status, r.total, r.proposed_by, r.approved_by, r.cancel_reason, "
-        "(select count(*) from payment p where p.run_no = r.no) as payments from payment_run r "
-        "order by r.created_at desc, r.no desc",
+        """
+        select r.no, r.run_date, r.status, r.total, r.created_at, r.approved_at, r.cancel_reason,
+               (select count(*) from payment p where p.run_no = r.no) as payments,
+               (select count(*) from payment p where p.run_no = r.no and p.status = 'settled'
+                and exists (select 1 from bank_statement_line b where b.payment_no = p.no
+                            and b.status in ('matched', 'confirmed'))) as bank_matched,
+               o.name as next_approver
+        from payment_run r
+        left join lateral (
+            select coalesce(delegate, approver) as person from payment_run_approval
+            where run_no = r.no and approved_by is null order by step limit 1
+        ) waiting on true
+        left join org_user o on o.code = waiting.person
+        order by r.created_at desc, r.no desc
+        """,
     )
     return [
         {
@@ -193,6 +209,10 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
             "total": _money(r["total"]),
             "payments": r["payments"],
             "cancel_reason": r["cancel_reason"],
+            "created_at": r["created_at"].isoformat(),
+            "approved_at": r["approved_at"].isoformat() if r["approved_at"] else None,
+            "bank_matched": r["bank_matched"],
+            "next_approver": r["next_approver"],
         }
         for r in rows
     ]
@@ -208,16 +228,26 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     payments = []
     for p in _rows(
         db,
-        "select p.*, coalesce(s.trade_name, s.legal_name) as supplier from payment p "
-        "join supplier s on s.code = p.supplier_code where p.run_no = :n order by p.no",
+        """
+        select p.*, coalesce(s.trade_name, s.legal_name) as supplier, s.msme_category, b.account_no
+        from payment p join supplier s on s.code = p.supplier_code
+        left join supplier_bank_account b on b.id = p.bank_account_id and b.supplier_code = p.supplier_code
+        where p.run_no = :n order by p.no
+        """,
         n=no,
     ):
         allocations = _rows(
             db,
-            "select a.invoice_no, a.amount, a.discount, i.supplier_invoice_no, i.type from payment_allocation a "
-            "join invoice i on i.no = a.invoice_no where a.payment_no = :p order by a.invoice_no",
+            """
+            select a.invoice_no, a.amount, a.discount, i.supplier_invoice_no, i.type,
+                   i.total as gross, coalesce(i.pay_by, i.due_date) as pay_by
+            from payment_allocation a join invoice i on i.no = a.invoice_no
+            where a.payment_no = :p order by a.invoice_no
+            """,
             p=p["no"],
         )
+        invoice_total = sum((a["gross"] for a in allocations if a["type"] == "invoice"), Decimal(0))
+        deductions = invoice_total + p["msme_interest"] - p["amount"]
         payments.append(
             {
                 "id": p["no"],
@@ -225,6 +255,16 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "po_no": p["po_no"],
                 "supplier": p["supplier"],
                 "supplier_code": p["supplier_code"],
+                "account_mask": suppliers.mask(p["account_no"]) if p["account_no"] else None,
+                "msme": str(p["msme_category"] or "").lower() in {"micro", "small"},
+                "remittance_sent": p["remittance_sent_at"] is not None,
+                "due_date": min(
+                    (a["pay_by"].isoformat() for a in allocations if a["type"] == "invoice" and a["pay_by"]),
+                    default=None,
+                ),
+                "invoice_total": _money(invoice_total) if p["type"] == "invoice" else None,
+                "discount": _money(sum((a["discount"] for a in allocations), Decimal(0))),
+                "deductions": _money(deductions) if p["type"] == "invoice" else None,
                 "amount": _money(p["amount"]),
                 "tds": _money(p["tds_amount"]),
                 "interest": _money(p["msme_interest"]),
@@ -255,7 +295,9 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         from p2p.approvals.workflow import org_code_of  # noqa: PLC0415
 
         me = org_code_of(db, ctx.user_id)
-        can_approve = me is not None and me in {current["approver"], current["delegate"]}
+        can_approve = (
+            str(ctx.user_id) != r["proposed_by"] and me is not None and me in {current["approver"], current["delegate"]}
+        )
     removed = [
         {
             "item": (a["after"] or {}).get("item"),
@@ -267,9 +309,18 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             n=no,
         )
     ]
+    amount_keys = ("invoice_total", "discount", "tds")
+    totals = {key: str(sum((Decimal(p[key] or "0") for p in payments), Decimal(0))) for key in amount_keys}
     return {
         "id": r["no"],
         "run_date": r["run_date"].isoformat(),
+        "created_at": r["created_at"].isoformat(),
+        "approved_at": r["approved_at"].isoformat() if r["approved_at"] else None,
+        "cancelled_at": r["cancelled_at"].isoformat() if r["cancelled_at"] else None,
+        "totals": totals,
+        "bank_preview": _bank_preview(r["file_text"])
+        if permissions.can_anywhere(db, ctx.user_id, "payment.view")
+        else None,
         "status": r["status"],
         "total": _money(r["total"]),
         "proposed_by": r["proposed_by"],
@@ -289,6 +340,25 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "can_import_statement": permissions.can_anywhere(db, ctx.user_id, "payment.propose"),
         "can_cancel": r["status"] in ("proposed", "approved"),
     }
+
+
+def _bank_preview(file_text: str | None) -> str | None:
+    if not file_text:
+        return None
+    reader = csv.DictReader(io.StringIO(file_text))
+    if reader.fieldnames != list(runs.FILE_HEADER):
+        return None
+    shown = list(reader)
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(runs.FILE_HEADER)
+    for row in shown[:3]:
+        values = [row.get(key) for key in runs.FILE_HEADER]
+        values[2] = suppliers.mask(values[2]) if values[2] else ""
+        writer.writerow(values)
+    if len(shown) > 3:
+        out.write(f"… {len(shown) - 3} more\n")
+    return out.getvalue()
 
 
 @router.post("/payment-runs")
@@ -480,6 +550,44 @@ def tds_rows(
     if status != "proposed":
         raise HTTPException(422, "only the rows waiting for confirmation are listed here")
     return tds.pending(db)
+
+
+@router.get("/tds/monthly", response_model=None)
+def monthly_tds(db: Db, ctx: Ctx, download: bool = False) -> Response | dict[str, Any]:
+    permissions.need_any(db, ctx.user_id, "tds.confirm", "payment.view")
+    current = business_today().replace(day=1)
+    previous = (current - timedelta(days=1)).replace(day=1)
+    rows = _rows(
+        db,
+        """
+        select section_code, section, rate, sum(amount) as amount
+        from tds_entry
+        where status = 'confirmed' and booked_on >= :start and booked_on < :end and amount <> 0
+        group by section_code, section, rate order by section_code, section, rate
+        """,
+        start=previous,
+        end=current,
+    )
+    if download:
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(("Month", "Section code", "Rate (%)", "Confirmed amount (INR)"))
+        for row in rows:
+            code = row["section_code"] or ""
+            writer.writerow((previous.isoformat()[:7], code if code.isalnum() else "", row["rate"], row["amount"]))
+        filename = "tds-" + previous.isoformat()[:7] + ".csv"
+        return Response(
+            out.getvalue(),
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
+    return {
+        "month": previous.isoformat()[:7],
+        "total": str(sum((row["amount"] for row in rows), Decimal(0))),
+        "sections": [{**row, "amount": str(row["amount"]), "rate": str(row["rate"])} for row in rows],
+    }
 
 
 @router.post("/tds/confirm")

@@ -9,13 +9,14 @@ const CompanyConfiguration = {
 
   async load(root, content, focusKey) {
     const mayChangeHeads = Auth.can("admin.rules");
-    const [entity, profile, organisation, approvers, history, checklist] = await Promise.allSettled([
+    const [entity, profile, organisation, approvers, history, checklist, calendar] = await Promise.allSettled([
       Auth.can("master.view") ? API.getJSON("/api/org/entity") : null,
       API.getJSON("/api/setup/profiles"),
       API.getJSON("/api/setup/company-organisation"),
       mayChangeHeads ? API.getJSON("/api/setup/approvers") : null,
       Auth.can("audit.view") ? this.readHistory() : null,
       API.getJSON("/api/setup/checklist?group=setup"),
+      API.getJSON("/api/setup/place-calendars"),
       Labels.load(),
     ]);
     if (!content.isConnected) return;
@@ -28,10 +29,10 @@ const CompanyConfiguration = {
         : UI.card({ title: "Organisation", body: this.readError("the organisation", organisation.reason) });
     content.innerHTML = `<div class="u-stack">
       ${this.entityCard(entity)}
-      ${this.moneyCard(entity.value)}
+      ${this.moneyCard(entity.value, calendar.value)}
       ${this.labelsCard(changes)}
       ${this.profileCard(profile, changes)}</div>
-      <aside class="u-stack">${this.calendarCard(checklist)}
+      <aside class="u-stack">${this.calendarCard(checklist, calendar)}
         ${this.readinessInsight(checklist)}
         ${this.historyCard(history, subjects)}</aside>
       <div class="control-full u-stack">${organisationCards}</div>`;
@@ -53,7 +54,7 @@ const CompanyConfiguration = {
         submit.disabled = true;
         error.textContent = "";
         try {
-          const { ok, data } = await API.putJSON(edit.route, values);
+          const { ok, data } = await (edit.save ? edit.save(values) : API.putJSON(edit.route, values));
           if (!form.isConnected) return;
           if (!ok) return ConfigUI.showValidation(form, error, data);
           edit.afterSave?.(data);
@@ -106,7 +107,7 @@ const CompanyConfiguration = {
     });
   },
 
-  moneyCard(entity) {
+  moneyCard(entity, calendar) {
     if (!entity) return "";
     const first = Number(entity.fy_start_month);
     const months = new Intl.DateTimeFormat("en-IN", { month: "long", timeZone: "UTC" });
@@ -123,6 +124,7 @@ const CompanyConfiguration = {
         ["Current year", validStart ? (first === 1 ? String(startYear) : `${startYear}–${String(endYear).slice(-2)}`) : "—"],
         ["Number format", "Indian digit grouping"],
         ["Time zone", "India (IST)"],
+        ["Working week", [...new Set((calendar?.places || []).map((place) => place.working_days).filter(Boolean))].join(" · ")],
       ]),
     });
   },
@@ -132,14 +134,16 @@ const CompanyConfiguration = {
       <input readonly value="${escapeHtml(value || "—")}"></label>`).join("")}</div>`;
   },
 
-  calendarCard(checklist) {
+  calendarCard(checklist, calendar) {
     const area = checklist.value?.areas?.find((entry) => entry.code === "holidays");
     const problems = (area?.checks || []).flatMap((check) => check.problems || []);
     return UI.card({ title: "Business calendar", body: `<div class="u-stack-sm">
-      <p class="u-m-0 cell-muted">Due dates and reminders count working days.</p>
-      ${problems.length ? `<p class="u-m-0">${escapeHtml(problems.join(". "))}</p>` :
-        area?.ok ? '<p class="u-m-0">Holidays are loaded for the financial year.</p>' : ""}
-      <small class="cell-muted">Holiday dates and working weeks are read only here.</small></div>` });
+      ${calendar.value ? ConfigUI.holidays(calendar.value.holidays) : this.readError("holiday dates", calendar.reason)}
+      ${problems.length ? `<details class="more"><summary>${plural(problems.length, "calendar issue")}</summary>
+        <ul class="u-list">${problems.map((problem) => `<li>${escapeHtml(problem)}</li>`).join("")}</ul></details>` :
+        area?.ok ? '<div>Holidays are loaded for the financial year.</div>' : ""}
+      <details class="more"><summary>Working days</summary><div class="cell-muted">Due dates and reminders count working days.
+        Holiday dates and working weeks are read only here.</div></details></div>` });
   },
 
   readinessInsight(checklist) {
@@ -155,26 +159,44 @@ const CompanyConfiguration = {
     return `<form class="u-stack-sm" data-company-form="${escapeHtml(key)}" aria-label="${escapeHtml(title)}">
       ${fields}<label class="field">Reason<input name="reason" required></label>
       <div class="field-error" data-config-error role="alert"></div>
+      ${ConfigUI.saveNote()}
       ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary btn-sm">Save change</button>' })}</form>`;
   },
 
   labelsCard(changes) {
     const terms = [["location", "Location"], ["department", "Department"], ["org_unit", "Organisation unit"]];
-    return UI.card({ title: "Labels", sub: "Words used on screens and documents", body: `<div class="u-stack">${terms.map(([key, label]) => {
-      const singular = Labels.term(key);
-      const plural = Labels.term(key, 2);
-      if (Auth.can("admin.settings")) changes.set(key, {
-        title: `Change ${label.toLowerCase()} label`,
-        route: `/api/labels/${key}`,
-        fields: `<label class="field">Singular<input name="singular" value="${escapeHtml(singular)}" required></label>
-          <label class="field">Plural<input name="plural" value="${escapeHtml(plural)}" required></label>`,
-        afterSave: (data) => { Labels.words[key] = { singular: data.singular, plural: data.plural }; },
-        success: "Company label saved",
-      });
-      const edit = changes.get(key);
-      return UI.formSection(label, edit ? this.inlineForm(key, edit.title, `<div class="form-grid">${edit.fields}</div>`) :
-        this.readOnlyFields([["Singular", singular], ["Plural", plural]]));
-    }).join("")}</div>` });
+    const mayEdit = Auth.can("admin.settings");
+    const fields = terms.map(([key, label]) => UI.formSection(label, this.readOnlyFields([
+      ["Singular", Labels.term(key)], ["Plural", Labels.term(key, 2)],
+    ]))).join("");
+    if (!mayEdit) return UI.card({ title: "Labels", sub: "Words used on screens and documents", body: fields });
+    changes.set("labels", {
+      save: async (values) => {
+        const updates = terms.map(([key, label]) => ({
+          key, label, singular: values[key + "_singular"].trim(), plural: values[key + "_plural"].trim(),
+        }));
+        const invalid = updates.find(({ singular, plural }) => !singular || !plural);
+        if (invalid) return { ok: false, data: { detail: `Enter both labels for ${invalid.label.toLowerCase()}.` } };
+        let saved = 0;
+        for (const { key, label, singular, plural } of updates) {
+          if (singular === Labels.term(key) && plural === Labels.term(key, 2)) continue;
+          const result = await API.putJSON(`/api/labels/${key}`, { singular, plural, reason: values.reason });
+          if (!result.ok) return { ok: false, data: {
+            detail: `${label} could not be saved. ${typeof result.data.detail === "string" ? result.data.detail : ""}${saved ? " Earlier changes were saved." : ""}`,
+          } };
+          Labels.words[key] = { singular: result.data.singular, plural: result.data.plural };
+          saved += 1;
+        }
+        return { ok: true };
+      },
+      success: "Company labels saved",
+    });
+    const inputs = terms.map(([key, label]) => UI.formSection(label, `<div class="form-grid">
+      <label class="field">Singular<input name="${key}_singular" value="${escapeHtml(Labels.term(key))}" required></label>
+      <label class="field">Plural<input name="${key}_plural" value="${escapeHtml(Labels.term(key, 2))}" required></label>
+    </div>`)).join("");
+    return UI.card({ title: "Labels", sub: "Words used on screens and documents",
+      body: this.inlineForm("labels", "Change company labels", inputs) });
   },
 
   profileCard(result, changes) {

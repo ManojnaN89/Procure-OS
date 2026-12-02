@@ -14,6 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals import rules as approval_rules
+from p2p.formulas.calendar import business_now
+from p2p.formulas.suppliers import LABELS
 from p2p.platform import audit, notifications, permissions, proposals, settings
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
@@ -29,6 +31,7 @@ NEW = ("draft", "prospect")
 WORDS = {"active": "Activate", "blocked": "Block", "draft": "Put under review"}
 ACTIVATION_ROLE = "supplier_activation_role"
 DEFAULT_ACTIVATION_ROLE = "purchase_manager"
+ACTIVATE = "supplier.activate"
 
 
 class SupplierStatusError(Exception):
@@ -65,15 +68,53 @@ def _check_move(db: Session, code: str, current: str, to: str, today: date) -> N
     if to not in ALLOWED.get(current, set()):
         raise SupplierStatusError(f"a supplier that is {current} cannot be made {to}")
     if to == "active":
-        check = documents.check_supplier(db, code, today)
-        if not check.ok:
-            raise SupplierStatusError("cannot be activated: " + "; ".join(check.blocking))
+        # a new supplier's identity comes first, then its documents: report them in that order
         if current in NEW:
             checked = db.execute(text("select identity_checked_at from supplier where code = :c"), {"c": code}).scalar()
             if checked is None:
                 raise SupplierStatusError(
                     "cannot be activated: its identity has not been checked by an independent person"
                 )
+        check = documents.check_supplier(db, code, today)
+        if not check.ok:
+            raise SupplierStatusError(
+                "cannot be activated: " + "; ".join(_dated_problems(db, code, today, check.blocking))
+            )
+
+
+def _dated_problems(db: Session, code: str, today: date, problems: list[str]) -> list[str]:
+    if not any(problem.endswith(" has expired") for problem in problems):
+        return problems
+    expired = {
+        f"{LABELS[doc_type]} has expired": f"{LABELS[doc_type]} expired {expiry:%d %b %Y}"
+        for doc_type, expiry in db.execute(
+            text("""
+                select doc_type, max(expires_on) from supplier_document
+                where supplier_code = :code and verified and expires_on < :today group by doc_type
+                """),
+            {"code": code, "today": today},
+        )
+        if doc_type in LABELS
+    }
+    return [expired.get(problem, problem) for problem in problems]
+
+
+def new_suppliers(db: Session) -> list[dict[str, Any]]:
+    return [
+        dict(row)
+        for row in db.execute(
+            text("""
+                select code as id, coalesce(trade_name, legal_name) as name, status,
+                       identity_checked_at is not null as identity_checked
+                from supplier where status = any(:new) order by name, code
+                """),
+            {"new": list(NEW)},
+        ).mappings()
+    ]
+
+
+def ready_to_activate(db: Session, supplier: dict[str, Any], today: date) -> bool:
+    return bool(supplier["identity_checked"]) and documents.check_supplier(db, supplier["id"], today).ok
 
 
 def is_activation(db: Session, code: str, to: str) -> bool:
@@ -84,7 +125,7 @@ def is_activation(db: Session, code: str, to: str) -> bool:
 
 def can_activate(db: Session, user_id: int) -> bool:
     """Activation requires both the permission and membership in the company's configured approver role."""
-    if not permissions.can_anywhere(db, user_id, "supplier.activate"):
+    if not permissions.can_anywhere(db, user_id, ACTIVATE):
         return False
     email = notifications.email_of(user_id)
     if not email:
@@ -112,7 +153,12 @@ def can_activate(db: Session, user_id: int) -> bool:
 
 def activate(db: Session, tenant: str, code: str, actor: Actor, reason: str, *, today: date) -> dict[str, Any]:
     """The configured activator makes a new supplier active in one audited step. Repeats are idempotent."""
-    reason = (reason or "").strip()
+    _activate_one(db, tenant, code, actor, _activation_reason(db, actor, reason), today)
+    return {"supplier_code": code, "status": "active"}
+
+
+def _activation_reason(db: Session, actor: Actor, reason: str) -> str:
+    reason = reason.strip()
     if not reason:
         raise SupplierStatusError("a reason is needed", 422)
     uid = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
@@ -121,17 +167,39 @@ def activate(db: Session, tenant: str, code: str, actor: Actor, reason: str, *, 
             "only the company's configured supplier activation role (purchase manager by default) can activate a supplier",
             403,
         )
+    return reason
+
+
+def _activate_one(db: Session, tenant: str, code: str, actor: Actor, reason: str, today: date) -> bool:
     current, _ = _supplier(db, code)
     if current == "active":
         db.rollback()
-        return {"supplier_code": code, "status": "active"}
+        return False
     if current not in NEW:
         raise SupplierStatusError(f"a supplier that is {current} is unblocked by asking for it, not activated")
+    db.execute(text("select id from supplier_document where supplier_code = :c order by id for share"), {"c": code})
     _check_move(db, code, current, "active", today)
     _write(db, code, current, "active", reason, actor)
     db.commit()
     _order_waiting_awards(db, tenant, code)
-    return {"supplier_code": code, "status": "active"}
+    return True
+
+
+def activate_many(
+    db: Session, tenant: str, codes: list[str], actor: Actor, reason: str, *, today: date
+) -> list[dict[str, Any]]:
+    """Each selected supplier must pass the same checks as a single activation."""
+    reason = _activation_reason(db, actor, reason)
+    results = []
+    for code in dict.fromkeys(codes):
+        try:
+            activated = _activate_one(db, tenant, code, actor, reason, today)
+        except SupplierStatusError as exc:
+            db.rollback()
+            results.append({"supplier_code": code, "status": "refused", "reason": str(exc)})
+        else:
+            results.append({"supplier_code": code, "status": "active" if activated else "unchanged"})
+    return results
 
 
 def request_change(
@@ -154,7 +222,7 @@ def request_change(
         action="supplier.set_status",
         summary=f"{WORDS[to]}: {name} ({code}) is {current}. Reason: {reason}",
         payload={"supplier": code, "to": to, "reason": reason, **({"tenant": tenant} if tenant else {})},
-        required_permission="supplier.activate",
+        required_permission=ACTIVATE,
         risk="medium",
         document="supplier_activation",
     )
@@ -166,9 +234,9 @@ def _write(db: Session, code: str, current: str, to: str, reason: str, actor: Ac
     db.execute(
         text(
             "insert into supplier_status_history (supplier_code, at, from_status, to_status, reason, by_user) "
-            "values (:c, now(), :f, :t, :r, :u)"
+            "values (:c, :at, :f, :t, :r, :u)"
         ),
-        {"c": code, "f": current, "t": to, "r": reason, "u": actor.id},
+        {"c": code, "at": business_now(), "f": current, "t": to, "r": reason, "u": actor.id},
     )
     audit.record(
         db,

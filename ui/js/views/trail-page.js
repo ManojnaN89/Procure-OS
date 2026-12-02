@@ -172,7 +172,7 @@ const TrailPageView = {
       container.innerHTML = UI.noAccess({ what: "audit" });
       return;
     }
-    container.innerHTML = ConfigUI.header("Audit log", "", "Audit & jobs") + `
+    container.innerHTML = ConfigUI.header("Audit log", '<button class="btn" type="button" data-audit-export disabled>Export</button>', "Audit & jobs") + `
       <form class="suite-filters suite-filter-fields u-mb-3" data-audit-filters>
         ${FinanceDisplay.dateField({ label: "From", name: "since", optional: true, value: since })}
         ${UI.filterSelect({ label: "Who", name: "actor", options: [["", "Anyone"]], value: "" })}
@@ -182,6 +182,7 @@ const TrailPageView = {
       </form><div data-audit-period class="u-mb-3"></div><div data-audit-results>${UI.loadingState(4)}</div>`;
     const form = container.querySelector("[data-audit-filters]");
     const host = container.querySelector("[data-audit-results]");
+    const download = container.querySelector("[data-audit-export]");
     if (event) form.insertAdjacentHTML("beforebegin", '<div class="u-mb-3"><a class="btn btn-sm" href="#/audit-jobs/audit">Show all audit events</a></div>');
     const period = container.querySelector("[data-audit-period]");
     const dates = [["", "Any time"], [businessToday(), "Today"], [businessDate(-6), "7 days"], [businessDate(-29), "30 days"]];
@@ -192,6 +193,7 @@ const TrailPageView = {
     let limit = event ? 500 : 100;
     const load = async ({ since, actor, action, document, autopilot }, isCurrent = () => true) => {
       const turn = request = {};
+      download.disabled = true;
       const current = () => host.isConnected && isCurrent() && turn === request;
       const query = new URLSearchParams({ limit });
       if (since) query.set("since", `${since}T00:00:00+05:30`);
@@ -218,12 +220,18 @@ const TrailPageView = {
         const rows = entries.filter((entry) => (!event || String(entry.id) === event) &&
           (autopilot !== "true" || this.isAutopilot(entry)));
         const details = (row) => this.auditChanges(row.before, row.after);
+        download.disabled = !rows.length;
+        download.onclick = () => ConfigUI.exportRows("audit-log",
+          ["Time", "Who", "What", "Document", "Before", "After", "Rule version", "Reason"],
+          rows.map((row) => [row.at, this.auditActor(row), this.auditAction(row.action), row.entity_id,
+            row.before == null ? "" : JSON.stringify(row.before), row.after == null ? "" : JSON.stringify(row.after),
+            row.rule_version, row.reason]));
         if (event && rows.length) {
           const [row] = rows;
           host.innerHTML = UI.card({ title: this.auditAction(row.action), body: UI.facts([
             ["Time", UI.dateTime(row.at)], ["Person", this.esc(this.auditActor(row))],
             ["Record", UI.documentNumber(row.entity_id, { href: this.recordLink(row.entity_id) })],
-            ["Reason", this.esc(row.reason || "")],
+            ["Reason", this.esc(row.reason || "")], ["Rule version", this.esc(UI.ruleWords(row.rule_version))],
           ]) + (details(row) || UI.recordEmpty("No values recorded.")) });
           return;
         }
@@ -234,8 +242,10 @@ const TrailPageView = {
           rows: rows.map((row) => ({
             key: row.id, values: { date: row.at },
             cells: {
-              date: UI.dateTime(row.at), actor: UI.tableText(this.auditActor(row)),
-              action: UI.recordButton(this.auditAction(row.action)),
+              date: UI.dateTime(row.at), actor: this.isAutopilot(row) ? UI.pill("Autopilot", "info") : UI.tableText(this.auditActor(row)),
+              action: UI.recordButton(this.auditAction(row.action)) + (details(row) ? `<details style="max-width:32rem">
+                <summary>Before and after</summary>${details(row)}
+                ${row.rule_version ? UI.facts([["Rule version", this.esc(UI.ruleWords(row.rule_version))]]) : ""}</details>` : ""),
               document: UI.documentNumber(row.entity_id || "—", { stacked: true }),
             },
           })),
@@ -307,10 +317,18 @@ const TrailPageView = {
   },
 
   auditActor(row) {
-    return this.isAutopilot(row) ? "Autopilot" : UI.actor(row);
+    return this.isAutopilot(row) ? "Autopilot" : row.actor_name || UI.actor(row);
   },
 
   auditAction(code) {
+    const labels = {
+      "otp.use": "Used a one-time code", "otp.issue": "Issued a one-time code", "email.send": "Sent an email",
+      "rfq.view": "Viewed quotation request", "rfq.send": "Sent quotation request", "request.approve": "Approved request",
+      "po.send": "Sent purchase order", "po.issue": "Issued purchase order", "po.acknowledge": "Supplier answered order",
+      "grn.post": "Posted goods receipt", "supplier_portal.rate_hit": "Supplier portal limit reached",
+      "ai.feed.publish": "Published AI activity", "job.requeue": "Queued job for retry",
+    };
+    if (Object.hasOwn(labels, code)) return labels[code];
     return String(code || "").split(".").map((part) =>
       part.replace(/_/g, " ").replace(/^./, (initial) => initial.toUpperCase())).join(" · ") || "—";
   },
@@ -358,10 +376,13 @@ const TrailPageView = {
     if (!body) return; // the person has gone to another page
     // every tab is drawn; without audit.view the last two hold a quiet line instead of the records
     body.innerHTML = UI.tabs("trailTabs", [
+      ...(canSeeAll ? [{ key: "calls", label: "Model calls", html: "<div data-activity-model-calls></div>" }] : []),
       { key: "steps", label: "Steps", count: steps.count, html: steps.html },
       { key: "runs", label: "Runs", count: runs.count, html: runs.html },
       { key: "recommendations", label: "Recommendations", count: recs.count, html: recs.html },
-    ], "steps");
+    ], canSeeAll ? "calls" : "steps");
+    const calls = body.querySelector("[data-activity-model-calls]");
+    if (calls) void this.modelActivity(calls, runs.rows?.at(-1));
     [steps, runs, recs].forEach(({ id, rows, preview }) => {
       if (!rows) return;
       const list = body.querySelector(`#${id}`);
@@ -378,6 +399,20 @@ const TrailPageView = {
         options.load?.(panel.querySelector("[data-activity-detail]"));
       } });
     });
+  },
+
+  async modelActivity(host, latestRun) {
+    const [, latest] = await Promise.all([
+      ModelCallsView.render(host, { embedded: true }),
+      API.getJSON("/api/admin/rule-evaluations?limit=1").catch(() => []),
+    ]);
+    if (!host.isConnected) return;
+    host.insertAdjacentHTML("afterend", `<div class="form-grid u-mt-3">
+      ${UI.card({ title: "Latest rule decision", body: latest.length ? `<a href="#/audit-jobs/rule-decisions">${this.esc(this.auditAction(latest[0].key))}</a>
+        <p class="cell-muted">${UI.dateTime(latest[0].at)} · ${this.esc(UI.ruleWords(latest[0].version))}</p>` : UI.recordEmpty("No data yet") })}
+      ${UI.card({ title: "Latest agent run", body: latestRun ? `<a href="#/audit-jobs/agent-runs/${encodeURIComponent(latestRun.id)}">${this.esc(latestRun.title)}</a>
+        <p class="cell-muted">${UI.dateTime(latestRun.at)}</p>` : UI.recordEmpty("No data yet") })}
+    </div>`);
   },
 
   async stepsHtml(canSeeAll) {

@@ -1,10 +1,13 @@
 """Material requests for the store: the list with what is set aside and what is short, the store check, issue at
 production start, cancelling, and making them for production orders already imported."""
 
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -13,10 +16,10 @@ from p2p.approvals.workflow import org_code_of
 from p2p.formulas.money import format_inr, format_qty
 from p2p.invoices.track import Reader
 from p2p.platform import decision_followup, ratelimit, routing
-from p2p.platform.permissions import can, can_anywhere, require, require_any
+from p2p.platform.permissions import can, can_any, can_anywhere, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving.stock import StockError
-from p2p.requests import demand_list, material
+from p2p.requests import demand_list, material, stock_check
 
 router = APIRouter(prefix="/api/material-requests", tags=["material requests"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -328,13 +331,29 @@ def planning_gateway() -> Any:
 
 # ---- the store check a storekeeper answers (D-4, brief 5.4) ------------------------------------------------
 store_router = APIRouter(prefix="/api/store-checks", tags=["store check"])
+CheckViewer = Annotated[
+    routing.TenantContext, Depends(require_any("stock.view", "material.manage", "mrp.release", what="see stock checks"))
+]
+Planner = Annotated[routing.TenantContext, Depends(require("mrp.release"))]
+
+
+class CheckDecision(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+class CheckLineEdit(BaseModel):
+    qty: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=4)
+    need_by: date | None = None
+
+
+class CheckResend(BaseModel):
+    note: str = ""
+    lines: dict[int, CheckLineEdit] = Field(default_factory=dict)
 
 
 @store_router.get("")
 def pending_checks(db: Db, ctx: Viewer, mr_no: str | None = None) -> list[dict[str, Any]]:
     """The checks waiting for a storekeeper, with every figure the screen shows."""
-    from p2p.requests import stock_check  # noqa: PLC0415 - one service for the check
-
     return stock_check.pending(db, mr_no=mr_no)
 
 
@@ -345,21 +364,86 @@ def _check_id(db: Session, no: str) -> int:
     return int(found)
 
 
-@store_router.post("/{no}/confirm")
-def confirm_check(no: str, db: Db, ctx: Store) -> dict[str, Any]:
+def _confirmation_result(db: Session, ctx: routing.TenantContext, result: dict[str, Any]) -> dict[str, Any]:
+    reader = Reader(db, ctx.user_id)
+    next_step = decision_followup.stock_next(db, result["mr_no"], reader, request_nos=result["requests"])
+    for doc in next_step["documents"]:
+        if reader.can_read("request", doc["no"]):
+            doc["href"] = reader.link("request", doc["no"])
+    return {**result, "next": next_step}
+
+
+@store_router.get("/{no}")
+def stock_check_record(no: str, db: Db, ctx: CheckViewer) -> dict[str, Any]:
+    check = stock_check.detail(db, no)
+    if check is None:
+        raise HTTPException(404, "There is no such stock check")
+    can_plan = stock_check.can_plan(db, ctx.user_id, check["mr_no"])
+    if not (can_plan or can_any(db, ctx.user_id, "stock.view", "material.manage")):
+        raise HTTPException(404, "There is no such stock check")
+    check["can_resend"] = can_plan and check["status"] == "sent_back" and not check["replacement"]
+    if check["can_resend"]:
+        check["planner_lines"] = [
+            {
+                "id": line["mr_line_id"],
+                "item": line["item_name"],
+                "unit": line["unit"],
+                "qty": format_qty(line["qty"]),
+                "need_by": line["need_by"].isoformat(),
+            }
+            for line in stock_check.planner_lines(db, check["mr_no"])
+        ]
+    if "result" in check:
+        check["result"] = _confirmation_result(db, ctx, check["result"])
+    return check
+
+
+@store_router.post("/{no}/confirm", response_model=None)
+def confirm_check(no: str, db: Db, ctx: Store) -> dict[str, Any] | JSONResponse:
     """The storekeeper confirms: the stock is set aside and the draft request for what is short is made. A check whose
     figures moved since it was proposed is replaced, not confirmed."""
-    from p2p.requests import stock_check  # noqa: PLC0415
-
     try:
         result = stock_check.confirm(db, user(ctx.user_id), _check_id(db, no), tenant=ctx.slug)
-        mr_no = db.execute(text("select mr_no from stock_check where no = :no"), {"no": no}).scalar_one()
-        return {**result, "next": decision_followup.stock_next(
-            db, mr_no, Reader(db, ctx.user_id), request_nos=result["requests"]
-        )}
+        return _confirmation_result(db, ctx, result)
     except stock_check.Stale as exc:
         db.rollback()
+        return JSONResponse(status_code=409, content={"detail": str(exc), "replacement": exc.replacement})
+    except stock_check.StockCheckError as exc:
+        db.rollback()
         raise HTTPException(409, str(exc)) from None
+
+
+@store_router.post("/{no}/send-back")
+def send_check_back(no: str, payload: CheckDecision, db: Db, ctx: Store) -> dict[str, Any]:
+    try:
+        return stock_check.decide(
+            db, user(ctx.user_id), _check_id(db, no), "send_back", payload.reason, tenant=ctx.slug
+        )
+    except stock_check.StockCheckError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+
+
+@store_router.post("/{no}/reject")
+def reject_check(no: str, payload: CheckDecision, db: Db, ctx: Store) -> dict[str, Any]:
+    try:
+        return stock_check.decide(db, user(ctx.user_id), _check_id(db, no), "reject", payload.reason, tenant=ctx.slug)
+    except stock_check.StockCheckError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+
+
+@store_router.post("/{no}/resend")
+def resend_check(no: str, payload: CheckResend, db: Db, ctx: Planner) -> dict[str, Any]:
+    try:
+        return stock_check.resend(
+            db,
+            user(ctx.user_id),
+            _check_id(db, no),
+            payload.note,
+            tenant=ctx.slug,
+            edits={line_id: (edit.qty, edit.need_by) for line_id, edit in payload.lines.items()},
+        )
     except stock_check.StockCheckError as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from None
@@ -368,12 +452,12 @@ def confirm_check(no: str, db: Db, ctx: Store) -> dict[str, Any]:
 @store_router.post("/{no}/lines/{line_id}/correct")
 def correct_check_line(no: str, line_id: int, payload: dict[str, Any], db: Db, ctx: Store) -> dict[str, Any]:
     """A correction lowers what is usable, with a reason (owner decision O-6). More stock is a stock count."""
-    from p2p.requests import stock_check  # noqa: PLC0415
-
     try:
         counted = Decimal(str(payload.get("counted")))
     except (InvalidOperation, TypeError):
         raise HTTPException(422, "counted must be a quantity") from None
+    if not counted.is_finite():
+        raise HTTPException(422, "counted must be a quantity")
     try:
         return stock_check.correct(
             db,

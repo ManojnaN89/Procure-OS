@@ -13,6 +13,7 @@ const ConfigurationPeople = (() => {
   const choices = (rows) => (rows || []).map(({ code, name }) => [code, name]);
   const rolesOf = (roles) => roles.map((role) => [role, roleName(role)]);
   const me = (person) => String(person.user_id) === String(Auth.me?.user_id);
+  const loginStatus = (person) => person.inviteStatus || (person.active ? "Active" : "Inactive");
   const scoped = (name, parts) => [name, ...parts.filter(Boolean)].join(" · ");
   const roleLabel = (row, data) => scoped(roleName(row.role), [
     row.location && nameAt(data.locations, row.location),
@@ -43,14 +44,13 @@ const ConfigurationPeople = (() => {
 
   function showAdd(root, opener, data, refresh) {
     ConfigUI.open(root, {
-      title: "Add person", opener, action: "Add person", success: "Person added", onSaved: refresh,
+      title: "Add person", opener, action: "Send invite", success: "Invitation queued", onSaved: refresh,
       fields: UI.formSection("", [
         field("display_name", "Full name", 'required autocomplete="off"'),
         field("email", "Work email", 'type="email" required autocomplete="off"'),
-        field("password", "Temporary password", 'type="password" minlength="10" required autocomplete="new-password"'),
         select("role", "Role", rolesOf(data.roles.filter((role) => role !== "Admin")), "Requester", true),
       ].join("")),
-      submit: (values) => API.postJSON(`${base}/people`, { ...values, display_name: values.display_name.trim() }),
+      submit: (values) => API.postJSON(`${base}/people/invite`, { ...values, display_name: values.display_name.trim() }),
     });
   }
 
@@ -58,6 +58,13 @@ const ConfigurationPeople = (() => {
     const actions = {};
     const path = `${base}/people/${encodeURIComponent(person.user_id)}`;
     if (!me(person)) {
+      if (["Invited", "Expired"].includes(loginStatus(person))) {
+        actions.invite = {
+          label: "Resend invite",
+          fields: '<p class="cell-muted">Send a fresh invitation to this person’s work email.</p>',
+          submit: ({ reason }) => API.postJSON(`${path}/resend-invite`, { reason }),
+        };
+      }
       actions.role = {
         label: "Add role",
         fields: select("role", "Role", noChoice(rolesOf(data.roles), "Choose role"), "", true)
@@ -149,11 +156,13 @@ const ConfigurationPeople = (() => {
     if (!first) return;
     const panel = ConfigUI.open(root, {
       title: person.name, opener, onSaved: refresh,
-      status: UI.statusChip(person.active ? "Active" : "Inactive", person.active ? "done" : "draft"),
+      status: UI.statusChip(loginStatus(person), loginStatus(person) === "Active" ? "done" : "draft"),
       fields: UI.facts([
         ["Work email", esc(person.email || "—")],
-        ["Roles", esc(person.roles.map((row) => roleLabel(row, data)).join(" · ") || "None assigned")],
-        ["Approval limits", esc(person.limits.map((row) => limitLabel(row, data)).join(" · ") || "None assigned")],
+        ["Roles", person.roles.map((row) => UI.pill(roleLabel(row, data), "info")).join(" ") || "None assigned"],
+        ["Department", esc(nameAt(data.departments, person.person?.department_code))],
+        ["Approval limits", esc(person.limits.map((row) => limitLabel(row, data)).join(" · ")
+          || (person.approval_authority?.length ? "Approval rules and scope apply" : "None assigned"))],
         ["Deputy", esc(person.deputies?.map(deputyLabel).join(" · ") || "None assigned")],
       ]) + select("change", "Change", Object.entries(actions).map(([key, value]) => [key, value.label]), first)
         + `<div class="u-stack" data-person-fields>${actions[first].fields}</div>`,
@@ -174,10 +183,10 @@ const ConfigurationPeople = (() => {
   function peopleRows(data) {
     return data.people.map((person) => {
       const manager = person.person?.manager_name || nameAt(data.org, person.person?.manager_code);
-      const roles = person.roles.map((row) => roleLabel(row, data)).join("; ");
+      const roles = person.roles.map((row) => UI.pill(roleLabel(row, data), "info")).join(" ");
       const limits = person.limits.map((row) => limitLabel(row, data)).join("; ");
       const deputies = (person.deputies || []).map(deputyLabel).join("; ");
-      const status = person.active ? "Active" : "Inactive";
+      const status = loginStatus(person);
       const contact = person.email ? `<small class="cell-muted">${esc(person.email)}</small>` : "";
       const mayChange = !me(person) || person.roles.some(({ role }) => role !== "Admin")
         || person.limits.length || person.deputies?.length;
@@ -185,9 +194,9 @@ const ConfigurationPeople = (() => {
         key: person.user_id, values: { name: person.name, status, manager },
         cells: {
           name: (mayChange ? UI.recordButton(person.name) : `<strong>${esc(person.name)}</strong>`) + (contact ? `<br>${contact}` : ""),
-          roles: UI.tableText(roles || "—"), limits: UI.tableText(limits || "—"),
+          roles: roles || "—", limits: UI.tableText(limits || (person.approval_authority?.length ? "By approval rule" : "—")),
           manager: UI.tableText(manager), deputies: UI.tableText(deputies || "—"),
-          status: UI.statusChip(status, person.active ? "done" : "draft"),
+          status: UI.statusChip(status, status === "Active" ? "done" : "draft"),
           actions: mayChange ? ConfigUI.button("Change", person.user_id) : '<span class="cell-muted">Another administrator</span>',
         },
       };
@@ -258,15 +267,23 @@ const ConfigurationPeople = (() => {
     const query = host.querySelector('[name="search"]')?.value || "";
     const login = host.querySelector('[name="login"]')?.value || "";
     const historyFor = host.querySelector('[name="person_history"]')?.value || people[0]?.user_id;
+    const conflicts = people.filter((person) => person.active && person.overlapping_payment_duties);
     host.innerHTML = `<div class="u-stack">
+      ${conflicts.length ? UI.callout("warning", "Segregation of duties", `${esc(conflicts.map((person) => person.name).join(", "))}
+        ${conflicts.length === 1 ? "holds" : "hold"} invoice approval and payment permissions. The same person cannot approve and pay an invoice.`) : ""}
       <section class="card">
         <div class="card-head page-header-row"><h2 class="card-title">People</h2>
-          <button type="button" class="btn btn-primary" data-add-person>Add person</button>
+          <div class="u-inline">
+            ${data.org.length && Auth.can("admin.rules") ? '<a class="btn" href="#/configuration/company">Assign location heads</a>' : ""}
+            <button type="button" class="btn" data-upload-people aria-expanded="false">Upload people</button>
+            <button type="button" class="btn btn-primary" data-add-person>Add person</button>
+          </div>
         </div>
         <div class="card-body u-stack">
+          <div data-people-chips></div>
           <form class="suite-filters suite-filter-fields" data-people-filter>
             ${field("search", "Search people", `type="search" value="${esc(query)}"`)}
-            ${select("login", "Login", [["", "All logins"], ["Active", "Active"], ["Inactive", "Inactive"]], login)}
+            ${select("login", "Login", [["", "All logins"], ...["Active", "Invited", "Expired", "Inactive"].map((state) => [state, state])], login)}
           </form>
           ${UI.dataTable({ label: "Users and roles", columns, rows, open: true, minWidth: 830, empty: "No people found" })}
         </div>
@@ -280,17 +297,52 @@ const ConfigurationPeople = (() => {
       if (person) showPerson(host, opener, person, data, refresh);
     };
     const table = UI.bindTable(tableHost, { onOpen: openPerson });
+    let category = "all";
     const filter = ({ search, login }) => {
       const query = search.trim().toLowerCase();
       for (const row of tableHost.querySelectorAll("tbody tr")) {
+        const person = people.find((item) => String(item.user_id) === row.dataset.rowKey);
         row.hidden = Boolean((login && login !== row.querySelector('[data-column="status"]').textContent.trim())
+          || (category === "approvers" && !person?.approval_authority?.length)
           || (query && !row.textContent.toLowerCase().includes(query)));
       }
       table.refresh();
     };
     UI.bindFilters(searchForm, { onChange: filter });
+    const chips = host.querySelector("[data-people-chips]");
+    const drawChips = () => {
+      chips.innerHTML = UI.filterChips({ label: "People", items: [
+        { key: "all", label: "All", count: people.length, active: category === "all" },
+        { key: "approvers", label: "Approvers", count: people.filter((person) => person.approval_authority?.length).length,
+          active: category === "approvers" },
+        { key: "inactive", label: "Inactive", count: people.filter((person) => !person.active).length, active: category === "inactive" },
+      ] });
+    };
+    UI.bindFilterChips(chips, (key) => {
+      category = key;
+      searchForm.elements.login.value = key === "inactive" ? "Inactive" : "";
+      filter(Object.fromEntries(new FormData(searchForm)));
+      drawChips();
+      chips.querySelector(`[data-filter-key="${key}"]`)?.focus();
+    });
+    drawChips();
     filter({ search: query, login });
     host.querySelector("[data-add-person]").onclick = (event) => showAdd(host, event.currentTarget, data, refresh);
+    const upload = host.closest('[data-people-section]').querySelector("[data-people-upload-host]");
+    const uploadButton = host.querySelector("[data-upload-people]");
+    uploadButton.setAttribute("aria-expanded", String(!upload.hidden));
+    uploadButton.onclick = async () => {
+      upload.hidden = !upload.hidden;
+      uploadButton.setAttribute("aria-expanded", String(!upload.hidden));
+      if (upload.hidden || upload.childElementCount) return;
+      try {
+        if (!globalThis.PeopleBulkUpload) await import("/js/views/people-bulk.js");
+        globalThis.PeopleBulkUpload.render(upload, { onApplied: refresh });
+        upload.querySelector("input")?.focus();
+      } catch {
+        upload.textContent = "Could not open the people upload. Try again.";
+      }
+    };
     for (const button of host.querySelectorAll("[data-config-change]")) {
       button.onclick = () => openPerson(button.dataset.configChange, button);
     }
@@ -344,14 +396,20 @@ const ConfigurationPeople = (() => {
       return;
     }
     root.innerHTML = ConfigUI.header("Users and roles") + UI.tabs("configurationPeople", [
-      { key: "people", label: "People", html: `<div data-configuration-people>${UI.loadingState(5, "Loading people…")}</div>` },
+      { key: "people", label: "People", html: `<div class="u-stack" data-people-section>
+        <div data-people-upload-host hidden></div>
+        <div data-configuration-people>${UI.loadingState(5, "Loading people…")}</div></div>` },
       { key: "roles", label: "Role permissions", html: `<div data-configuration-roles>${UI.loadingState(5, "Loading roles…")}</div>` },
     ], "people");
     const loadHistory = () => Auth.can("audit.view")
       ? API.getJSON(`${base}/changes?limit=500`).catch(() => null)
       : null;
     const load = async (section, draw, host, historyRequest = loadHistory()) => {
-      const [data, history] = await Promise.all([API.getJSON(`${base}/${section}`), historyRequest]);
+      const inviteRequest = section === "people" ? API.getJSON(`${base}/people/invite-status`) : null;
+      const [data, history, invites] = await Promise.all([API.getJSON(`${base}/${section}`), historyRequest, inviteRequest]);
+      if (invites) {
+        data.people = data.people.map((person) => ({ ...person, inviteStatus: invites[person.user_id] }));
+      }
       if (host.isConnected) draw(host, data, history, () => load(section, draw, host));
     };
     const history = loadHistory();
@@ -365,7 +423,7 @@ const ConfigurationPeople = (() => {
     })));
   }
 
-  return { render };
+  return { render, showAdd };
 })();
 
 function renderConfigurationPeople(root) {

@@ -21,15 +21,20 @@ const PortalRFQs = {
     results.dataset.rfqResults = "";
     const empty = { all: "No RFQs", open: "No open RFQs", closed: "No past RFQs" }[filter];
     results.innerHTML = rows.length ? UI.card({ cls: "portal-list-card", body:
-      PortalUI.table(["Item and RFQ", "Items", "Status", "Quote cutoff"], rows.map((rfq) => [
+      PortalUI.table(["Item and RFQ", "Items", "Status", "Quote cutoff", "Actions"], rows.map((rfq) => [
         UI.recordButton(PortalUI.itemName(rfq.lines[0]) || rfq.no, rfq.no), escapeHtml(plural(rfq.lines.length, "item")),
         PortalUI.status(rfq.status), PortalUI.date(rfq.quote_cutoff_at, true),
+        `<button class="btn btn-sm" type="button" data-rfq-preview="${escapeHtml(rfq.no)}">Preview</button>`,
       ]), { keys: rows.map((rfq) => rfq.no), values: rows.map((rfq) => ({ 3: rfq.quote_cutoff_at })), open: true }) })
       : UI.emptyState({ title: more ? empty + " on these pages" : empty });
     const table = results.querySelector(".suite-table-scroll");
     if (!table) return;
     table.dataset.portalBound = "";
-    UI.bindTable(table, { onOpen: (no, opener) => this.open(host, no, opener) });
+    UI.bindTable(table, { onOpen: (no) => { location.hash = `#/rfqs/${encodeURIComponent(no)}`; } });
+    table.querySelectorAll("[data-rfq-preview]").forEach((button) => button.onclick = (event) => {
+      event.stopPropagation();
+      this.open(host, button.dataset.rfqPreview, button);
+    });
   },
 
   options(rfq) {
@@ -106,30 +111,64 @@ const PortalRFQs = {
   paintDetail(host, rfq, refresh) {
     const activity = this.activity(rfq);
     const options = this.options(rfq);
+    const pdf = '<button type="button" class="btn" data-rfq-download="pdf">Download RFQ (PDF)</button>';
     host.innerHTML = UI.objectHeader({ ...options, title: rfq.lines.length === 1 && rfq.lines[0].description
-      ? rfq.lines[0].description : options.title, actions: this.controls(rfq) }) + `
+      ? rfq.lines[0].description : options.title, actions: this.controls(rfq) + pdf }) + `
       <div data-view-status role="status"></div><div class="portal-columns portal-rfq-columns"><div class="portal-stack">
         <div class="portal-stack" data-counter-offers></div><div data-quote-host></div>
-      </div><aside class="portal-stack">${UI.card({ title: "Requested items", body: this.items(rfq) })}
+      </div><aside class="portal-stack">
+        ${UI.card({ title: "Total", body: '<div data-quote-total aria-live="polite">No data yet</div>' })}
+        ${UI.card({ title: "Documents needed", body: '<p>No data yet</p><div data-rfq-documents></div><a class="btn" href="#/details/document">Upload a document</a>' })}
+        ${UI.card({ title: "Requested items", body: this.items(rfq) })}
         ${UI.card({ title: "Activity",
         body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No quote activity recorded.") })}</aside></div>`;
     this.wireRecord(host, rfq, refresh);
+    const documents = host.querySelector("[data-rfq-documents]");
+    void PortalUI.profileDetails().then((details) => {
+      if (!documents.isConnected || !details.documents.length) return;
+      documents.innerHTML = '<p class="cell-muted">Documents on file</p>';
+      const list = document.createElement("div");
+      documents.append(list);
+      PortalAccount.documents(list, details.documents);
+    }).catch(() => {});
+  },
+
+  async download(button, rfq) {
+    button.disabled = true;
+    try {
+      const format = button.dataset.rfqDownload;
+      const kind = format === "pdf" ? "pdf" : "quote-form";
+      const response = await PortalAPI.response(`/rfqs/${encodeURIComponent(rfq.no)}/${kind}`, {
+        accept: format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${rfq.no.replace(/[^a-z0-9_-]/gi, "_")}.${format}`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      UI.toast(PortalUI.error(error), "error");
+    } finally {
+      button.disabled = false;
+    }
   },
 
   wireRecord(host, rfq, refresh) {
     this.counterOffers(host.querySelector("[data-counter-offers]"), rfq, refresh);
     const editor = host.querySelector("[data-quote-host]");
     this.editor(editor, rfq, rfq.quote, "", null, refresh);
+    host.querySelector('[data-rfq-download="pdf"]')?.addEventListener("click", (event) => this.download(event.currentTarget, rfq));
     host.querySelector("[data-focus-quote]")?.addEventListener("click", () => editor.querySelector("input, button, summary")?.focus());
     PortalUI.bindTables(host);
   },
 
-  counterOffers(host, rfq, refresh) {
-    const offers = rfq.counter_offers || [];
+  counterOffers(host, rfq, refresh, featured = false) {
+    const offers = (rfq.counter_offers || []).filter((offer) => !featured || offer.status === "pending").slice().reverse();
     const names = new Map(rfq.lines.map((line) => [String(line.line_no), line.description]));
     const words = { pending: "Awaiting your reply", accept: "Accepted", revise: "Revised quote sent",
       decline: "Declined · previous offer kept", expired: "Expired" };
-    host.innerHTML = offers.slice().reverse().map((offer) => {
+    host.innerHTML = (featured ? offers.slice(0, 1) : offers).map((offer) => {
       const targets = Object.entries(offer.targets);
       const open = offer.status === "pending";
       return UI.card({
@@ -137,9 +176,10 @@ const PortalRFQs = {
         sub: `Round ${offer.round} · ${words[offer.status] || ""}`,
         body: `<p>Reply by <strong>${PortalUI.date(offer.reply_by)}</strong></p>
           ${offer.note ? `<p>${escapeHtml(offer.note)}</p>` : ""}
-          ${PortalUI.table(["Item", "Target per unit before GST", "Your revised price"], targets.map(([line, amount]) => [
+          ${PortalUI.table(["Item", "Your last price", "Target per unit before GST", "Your revised price"], targets.map(([line, amount]) => [
             escapeHtml(names.get(line) || "Item"),
-            escapeHtml(PortalUI.money(amount, "INR")),
+            escapeHtml(PortalUI.money(offer.base_prices?.[line], "INR", true)),
+            escapeHtml(PortalUI.money(amount, "INR", true)),
             offer.response_prices[line] ? escapeHtml(PortalUI.money(offer.response_prices[line], "INR")) : "—",
           ]))}
           ${open ? `<form class="portal-form" data-offer="${offer.id}">
@@ -148,7 +188,12 @@ const PortalRFQs = {
             <fieldset data-revised hidden disabled><legend>Unit prices before GST</legend>${targets.map(([line, amount]) =>
               `<label>${escapeHtml(names.get(line) || "Item")}<input type="number" min="0.01" step="0.01"
                 name="${escapeHtml(line)}" value="${escapeHtml(amount)}" required></label>`).join("")}</fieldset>
-            ${UI.formActions({ primary: '<button class="btn btn-primary" type="submit">Send response</button>' })}
+            ${featured ? `<div class="btn-row">
+              <button class="btn btn-primary" type="button" data-offer-action="accept">Accept${targets.length === 1 ? " " + escapeHtml(PortalUI.money(targets[0][1], "INR", true)) : " targets"}</button>
+              <button class="btn" type="button" data-offer-action="revise">Send a revised price</button>
+              <button class="btn" type="button" data-offer-action="decline">Keep previous price</button>
+            </div>` : ""}
+            ${UI.formActions({ primary: '<button class="btn" type="submit">Send response</button>' })}
             ${PortalUI.notice()}</form>` : ""}`,
       });
     }).join("");
@@ -157,6 +202,12 @@ const PortalRFQs = {
       const action = form.elements.namedItem("action");
       const prices = form.querySelector("[data-revised]");
       action.onchange = () => { prices.hidden = prices.disabled = action.value !== "revise"; };
+      form.querySelectorAll("[data-offer-action]").forEach((button) => button.onclick = () => {
+        action.value = button.dataset.offerAction;
+        action.onchange();
+        if (action.value === "revise") prices.querySelector("input")?.focus();
+        else form.requestSubmit();
+      });
       PortalUI.bind(form, async (data) => {
         const response = data.get("action");
         const values = Object.fromEntries([...data].filter(([name]) => name !== "action"));
@@ -212,9 +263,12 @@ const PortalRFQs = {
           ${PortalUI.dateField("Valid until", "valid_until", draft?.valid_until)}
           <label>Remarks (optional)<textarea name="remarks" rows="2" maxlength="2000">${escapeHtml(draft?.remarks)}</textarea></label>
         </div>` })}
-        ${draft ? "" : UI.card({ cls: "portal-quote-upload", body: `<details><summary><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> Read a quote file</summary>
-          <div class="portal-upload-controls"><label>Quote file (PDF, XLSX or XLS)<input type="file" name="file" accept=".pdf,.xlsx,.xls"></label>
-          <button class="btn" type="submit" value="upload" formnovalidate>Read file into a draft</button></div></details>` })}
+        ${UI.card({ title: "Prefer Excel?", cls: "portal-quote-upload", body: `<div class="portal-stack">
+          <div class="btn-row"><button class="btn" type="button" data-rfq-download="xlsx">Download Excel form</button></div>
+          ${draft ? "" : `<details><summary><i class="ti ti-file-spreadsheet" aria-hidden="true"></i> Read a quote file</summary>
+            <div class="portal-upload-controls"><label>Quote file (PDF, XLSX or XLS)<input type="file" name="file" accept=".pdf,.xlsx,.xls"></label>
+            <button class="btn" type="submit" value="upload" formnovalidate>Read file into a draft</button></div></details>`}
+          </div>` })}
         <div class="portal-quote-footer">${PortalUI.notice()}
         ${UI.formActions({ primary: draft ? '<button class="btn btn-primary" type="submit" value="submit">Submit quote</button>'
           : '<button class="btn btn-primary" type="submit" value="save">Save draft</button>',
@@ -222,6 +276,7 @@ const PortalRFQs = {
       </form>`;
 
     const form = host.querySelector("[data-quote-form]");
+    form.querySelector("[data-rfq-download]").onclick = (event) => this.download(event.currentTarget, rfq);
     if (!draft) form.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.isComposing || !event.target.matches('input:not([type="file"], [type="checkbox"])')) return;
       event.preventDefault();
@@ -253,6 +308,39 @@ const PortalRFQs = {
       remarks: data.get("remarks")?.trim() || null,
     });
     const initial = JSON.stringify(dataFrom(PortalUI.formData(form)));
+    const total = host.closest("[data-rfq-detail]")?.querySelector("[data-quote-total]");
+    let previewTimer;
+    let previewVersion = 0;
+    const preview = () => {
+      if (!total) return;
+      const version = ++previewVersion;
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(async () => {
+        try {
+          const offer = dataFrom(PortalUI.formData(form));
+          const data = await PortalAPI.json(`/rfqs/${encodeURIComponent(rfq.no)}/quote-preview`, {
+            method: "POST", body: { rfq_revision: rfq.revision, ...offer },
+          });
+          if (version !== previewVersion || !form.isConnected) return;
+          total.innerHTML = data.total == null ? "No data yet" : UI.facts([
+            ["Items priced", `${data.lines.length} of ${rfq.lines.length}`],
+            ["Before GST", PortalUI.money(data.taxable)], ["GST", PortalUI.money(data.gst)],
+            ["Incl. GST", PortalUI.money(data.total)],
+          ]);
+          const byLine = new Map(data.lines.map((line) => [String(line.line_no), line.amount]));
+          fields.forEach((field) => {
+            field.querySelector("[data-line-amount]").textContent = PortalUI.money(byLine.get(field.dataset.quoteLine), "INR", true);
+          });
+        } catch {
+          if (version !== previewVersion || !form.isConnected) return;
+          total.textContent = "No data yet";
+          fields.forEach((field) => { field.querySelector("[data-line-amount]").textContent = "—"; });
+        }
+      }, 250);
+    };
+    form.addEventListener("input", preview);
+    form.addEventListener("change", preview);
+    preview();
     const write = PortalAPI.writer();
     const create = `/rfqs/${encodeURIComponent(rfq.no)}/quotes`;
     const update = draft ? `/quotes/${encodeURIComponent(draft.id)}` : "";
@@ -319,6 +407,7 @@ const PortalRFQs = {
           <option value="">Choose</option><option value="no"${gstIncluded === false ? " selected" : ""}>No</option>
           <option value="yes"${gstIncluded === true ? " selected" : ""}>Yes</option></select></label>
         ${PortalUI.dateField("Delivery date", `delivery-${no}`, offer?.delivery_on)}
+        <div>Amount <output data-line-amount>—</output></div>
       </div>
     </fieldset>`;
   },

@@ -13,7 +13,7 @@ const ModelCallsView = {
     return row.provider ? `${name} (${AuditList.words(row.provider)})` : name;
   },
 
-  async render(container, { month = "", step = "", outcome = "", search = "", run_id, call = "" } = {}) {
+  async render(container, { month = "", step = "", outcome = "", search = "", run_id, call = "", embedded = false } = {}) {
     const [year, businessMonth] = businessToday().slice(0, 7).split("-").map(Number);
     const months = [["", "All months"], ...Array.from({ length: 12 }, (_, offset) => {
       const index = year * 12 + businessMonth - 1 - offset;
@@ -28,7 +28,7 @@ const ModelCallsView = {
       ${UI.filterSelect({ label: "Outcome", name: "outcome", value: outcome, options: [
         ["", "All outcomes"], ["trouble", "Failed or retried"], ...Object.entries(this.outcomeLabels),
       ] })}
-      ${AuditList.search("Model or step", "search", search)}`);
+      ${AuditList.search("Model or step", "search", search)}`, { embedded });
     if (!shell) return;
     const { form, results } = shell;
     if (call) form.insertAdjacentHTML("beforebegin", '<div class="u-mb-3"><a class="btn btn-sm" href="#/audit-jobs/model-calls">Show all model calls</a></div>');
@@ -67,7 +67,7 @@ const ModelCallsView = {
       return;
     }
     UI.bindFilters(form, { panel: results, read, onChange: (values, { isCurrent }) => {
-      Router.rememberFilters(AuditList.params(values));
+      if (!embedded) Router.rememberFilters(AuditList.params(values));
       return update(values, isCurrent);
     } });
     await update(read());
@@ -92,12 +92,14 @@ const ModelCallsView = {
       ["Calls", figure(data.totals.calls)], ["Input tokens", figure(data.totals.tokens_in)],
       ["Output tokens", figure(data.totals.tokens_out)], ["Cost (USD)", AuditList.money(data.totals.cost_usd)],
     ];
+    totals.push(["Evidence check passed", "No data yet"], ["Fell back to templates", "No data yet"]);
     const columns = [{ key: "at", label: "Time", width: 148 }, { key: "step", label: "Step and document" },
       { key: "model", label: "Model" }, { key: "tokens", label: "Tokens", width: 90, numeric: true },
       { key: "cost", label: "Cost (USD)", width: 102, numeric: true },
       { key: "ms", label: "Duration", width: 92, numeric: true }, { key: "outcome", label: "Outcome", width: 144 }];
     results.innerHTML = `<div class="u-stack">${UI.kpiRow(totals.map(([label, value]) => ({ label, value })), "Model call totals")}
-      ${UI.card({ cls: "control-wrap-table", body: UI.dataTable({ label: this.title, columns, minWidth: 775, open: true, empty: "No model calls", rows: filtered.map((row) => {
+      ${UI.card({ title: "Model calls", actions: '<button class="btn btn-sm" type="button" data-model-calls-export>Export</button>',
+        cls: "control-wrap-table", body: UI.dataTable({ label: this.title, columns, minWidth: 775, open: true, empty: "No model calls", rows: filtered.map((row) => {
         const tokens = row.tokens_in == null || row.tokens_out == null ? null : Number(row.tokens_in) + Number(row.tokens_out);
         return {
           key: row.id, values: { at: row.at, tokens, cost: row.cost_usd, ms: row.ms },
@@ -110,6 +112,12 @@ const ModelCallsView = {
           },
         };
       }) }) })}</div>`;
+    const download = results.querySelector("[data-model-calls-export]");
+    download.disabled = !filtered.length;
+    download.onclick = () => ConfigUI.exportRows("model-calls",
+      ["Time", "Step", "Model", "Document", "Input tokens", "Output tokens", "Cost USD", "Duration ms", "Outcome"],
+      filtered.map((row) => [row.at, AuditList.words(row.step), this.model(row), row.entity_id, row.tokens_in,
+        row.tokens_out, row.cost_usd, row.ms, this.outcome(row)]));
     UI.bindTable(results, { onOpen: (id, opener) => {
       const row = filtered.find((entry) => String(entry.id) === id);
       if (!row) return;

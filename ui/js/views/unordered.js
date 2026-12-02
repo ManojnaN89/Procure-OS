@@ -76,12 +76,16 @@ const UnorderedView = {
         UI.objectHeader({ ...this.recordHeader(row), actions: this.actionLabel(row) ?
           `<button type="button" class="btn btn-primary" data-unordered-review>${this.actionLabel(row)}</button>` : "" }) +
         this.progress(row) +
-        `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: this.recordItems(row) })}
-          <div id="unorderedAction"></div></div><aside class="doc-side">
-          ${UI.card({ title: "Activity", body: UI.timeline(this.activity(row)) })}
-          <details class="card"><summary class="card-head">Receipt details</summary><div class="card-body">${this.recordFacts(row)}</div></details>
+        `<div class="doc-layout"><div class="doc-main">
+          ${UI.card({ title: "Receipt details", body: this.recordFacts(row) })}
+          ${UI.card({ title: "Items", body: this.recordItems(row) })}
+          <div id="unorderedAction"></div>
           ${related.length ? UI.card({ title: "Other receipts without order", body: `<ul class="u-list">${related.map((entry) =>
-            `<li>${UI.documentNumber(entry.id, { href: `#/receive-without-order/${encodeURIComponent(entry.id)}` })} · ${this.esc(entry.supplier)}</li>`).join("")}</ul>` }) : ""}
+            `<li>${this.esc(entry.supplier)} · ${UI.documentNumber(entry.id, { href: `#/receive-without-order/${encodeURIComponent(entry.id)}` })}
+              ${UI.statusChip(this.STATUS[entry.status] || entry.status, this.tone(entry.status))}</li>`).join("")}</ul>` }) : ""}
+          </div><aside class="doc-side">
+          ${this.insight(row)}
+          ${UI.card({ title: "Activity", body: UI.timeline(this.activity(row)) })}
         </aside></div>` :
         UI.emptyState({ title: "Receipt could not be found", compact: true }));
       if (row) this.action(row);
@@ -111,8 +115,7 @@ const UnorderedView = {
       rows: matching.map((row) => ({
         key: row.id, values: { receipt: row.id, supplier: row.supplier, item: row.item, qty: row.qty, received: row.received_on },
         cells: {
-          receipt: `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(row.id)}</button>` +
-            UI.tableText(row.supplier, "cell-muted"), item: UI.tableText(row.item),
+          receipt: UI.recordButton(row.supplier || "Supplier", row.id), item: UI.tableText(row.item),
           qty: Master.qty(row.qty, row.uom), received: UI.date(row.received_on),
           status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
           actions: this.actionLabel(row) ? `<button type="button" class="btn btn-sm" data-row-open>${this.actionLabel(row)}</button>` : "",
@@ -130,7 +133,8 @@ const UnorderedView = {
       const panel = UI.openPreview(host, {
         id: "unordered-preview", ...this.recordHeader(row),
         href: "#/receive-without-order/" + encodeURIComponent(row.id),
-        items: this.recordItems(row), activity: this.activity(row), body: this.progress(row) + this.recordFacts(row),
+        items: this.recordItems(row), activity: this.activity(row), insight: this.insight(row),
+        body: this.progress(row) + this.recordFacts(row),
         footer: this.actionLabel(row) ? '<div id="unorderedAction"></div>' : "",
       }, { opener, onClose: () => { this.closePreview = null; } });
       this.closePreview = () => panel.querySelector("[data-close-panel]").click();
@@ -148,35 +152,46 @@ const UnorderedView = {
 
   recordItems(row) {
     return UI.dataTable({ label: "Goods received", empty: "No goods recorded",
-      columns: [{ key: "item", label: "Item", sort: false }, { key: "qty", label: "Quantity", numeric: true, sort: false }],
-      rows: [{ key: row.id, cells: { item: this.esc(row.item), qty: Master.qty(row.qty, row.uom) } }],
+      columns: [{ key: "item", label: "Item", sort: false }, { key: "qty", label: "Quantity", numeric: true, sort: false },
+        { key: "rate", label: "Rate", numeric: true, sort: false }, { key: "amount", label: "Amount", numeric: true, sort: false }],
+      rows: [{ key: row.id, cells: { item: this.esc(row.item) + UI.tableText(row.item_code, "cell-muted"),
+        qty: Master.qty(row.qty, row.uom), rate: row.rate == null ? "No data yet" : UI.wholeMoney(row.rate),
+        amount: row.value == null ? "No data yet" : UI.wholeMoney(row.value) } }],
     });
   },
 
   progress(row) {
     const returned = row.status === "rejected" || row.status === "returned";
     const names = returned ? ["Goods arrived", "Decision recorded", "Return goods"] :
-      ["Goods arrived", "Approve receipt", "Make order", "Post receipt"];
-    const current = { pending: 1, approved: 2, rejected: 2, ordered: 3 }[row.status] ?? names.length;
+      ["Goods arrived", "Approve receipt", "Make order", "Post receipt", "Invoice matched"];
+    const current = { pending: 1, approved: 2, rejected: 2, ordered: 3,
+      received: row.invoice_matched ? names.length : 4 }[row.status] ?? names.length;
     return UI.stageStrip({ label: "Receipt progress", bare: true, stages: names.map((name, index) => ({
       name, state: index < current ? "done" : index === current ? "current" : "todo",
     })) });
   },
 
   activity(row) {
-    return [{ title: "Goods arrived", date: row.received_on },
-      ...(row.decision_note ? [{ title: "Decision recorded", detail: row.decision_note }] : []),
+    return [{ title: "Goods arrived", date: row.created_at || row.received_on, detail: row.received_by_name || row.received_by },
+      ...(row.decided_at || row.decision_note ? [{ title: "Decision recorded", date: row.decided_at, detail: row.decision_note }] : []),
       ...(row.po_no ? [{ title: "Order raised", detail: row.po_no }] : []),
       ...(row.gr_no ? [{ title: "Goods received", detail: row.gr_no }] : []),
       ...(row.returned_on ? [{ title: "Returned to supplier", date: row.returned_on, detail: row.return_ref }] : [])];
   },
 
+  insight(row) {
+    if (!row.value) return UI.formSection("AI insight", UI.recordEmpty("No data yet"));
+    return UI.insight({ summary: `${row.supplier} · ${Master.qty(row.qty, row.uom)} ordered at ${UI.wholeMoney(row.rate)} per unit.`,
+      details: UI.facts([["Recorded by", this.esc(row.received_by_name || row.received_by)], ["Purchase order", UI.documentNumber(row.po_no)]]) });
+  },
+
   recordHeader(row) {
     return {
-      title: row.item || "Unordered receipt", number: row.id,
+      title: row.supplier || row.item || "Unordered receipt", number: row.id,
       status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
       owner: { pending: "Purchase manager", approved: "Buyer", ordered: "Store team", rejected: "Store team" }[row.status],
-      nextStep: { pending: "Review receipt", approved: "Make the after-the-fact order", ordered: "Receive against order", rejected: "Return to supplier" }[row.status] || "Complete",
+      nextStep: { pending: "Review receipt", approved: "Make the after-the-fact order", ordered: "Receive against order",
+        rejected: "Return to supplier", received: row.invoice_matched ? "Complete" : "Invoice match" }[row.status] || "Complete",
       facets: [["Supplier", this.esc(row.supplier)], ["Arrived", UI.date(row.received_on)],
         ["Delivery challan", this.esc(row.challan || "")], [Labels.term("location"), this.esc(UI.placeNames?.get(row.location) || "—")]],
     };
@@ -187,6 +202,9 @@ const UnorderedView = {
       Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(id) : "" }) : "—";
     return UI.facts([
       ["Reason", this.esc(row.reason)], ["Delivery challan", this.esc(row.challan || "—")],
+      ["Received by", this.esc(row.received_by_name || row.received_by || "")],
+      ["Price basis", row.rate == null ? "No data yet" : "Agreed price on the after-the-fact order"],
+      ["Value before GST", row.value == null ? "No data yet" : UI.wholeMoney(row.value)],
       ["Serial numbers", this.esc(row.serials?.join(", ") || "—")], ["Decision note", this.esc(row.decision_note || "—")],
       ["Purchase order", link("purchase-orders", row.po_no) + (row.po_status ? " " + statusBadge(row.po_status) : "")],
       ["Goods receipt", link("receiving", row.gr_no)], ["Return reference", this.esc(row.return_ref || "—")],
@@ -213,13 +231,16 @@ const UnorderedView = {
         label: `Purchase manager decision for ${row.id}`,
       });
       document.getElementById("unorderedApprove").addEventListener("click", () => this.act(row, "approve", { note: document.getElementById("unorderedDecisionNote").value.trim() }));
-      document.getElementById("unorderedReject").addEventListener("click", () => {
+      document.getElementById("unorderedReject").addEventListener("click", async () => {
         const reason = document.getElementById("unorderedDecisionNote").value.trim();
         if (!reason) {
           this.actionNote("Enter the reason for rejecting the goods.");
           return;
         }
-        if (!window.confirm(`Reject ${row.id}? ${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item} go back to ${row.supplier}.`)) return;
+        if (!await UI.confirmAction({
+          title: `Reject ${row.id}?`, confirmLabel: "Reject goods", danger: true,
+          message: `${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item} go back to ${row.supplier}.`,
+        })) return;
         this.act(row, "reject", { reason });
       });
       return;
@@ -231,13 +252,16 @@ const UnorderedView = {
         actions: `<button type="button" class="btn btn-primary" id="unorderedOrder">Raise the after-the-fact order</button>`,
         label: `Raise the order for ${row.id}`,
       });
-      document.getElementById("unorderedOrder").addEventListener("click", () => {
+      document.getElementById("unorderedOrder").addEventListener("click", async () => {
         const unitPrice = document.getElementById("unorderedPrice").value.trim();
         if (!unitPrice || Number(unitPrice) <= 0) {
           this.actionNote("Enter the agreed unit price.");
           return;
         }
-        if (!window.confirm(`Raise an order to ${row.supplier} for ${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item} at ${UI.money(unitPrice, true)} per unit before GST?`)) return;
+        if (!await UI.confirmAction({
+          title: "Raise an after-the-fact order?", confirmLabel: "Raise order",
+          message: `Order ${formatQty(row.qty)} ${UI.unit(row.uom)} of ${row.item} from ${row.supplier} at ${UI.money(unitPrice, true)} per unit before GST.`,
+        })) return;
         this.act(row, "order", { unit_price: unitPrice });
       });
       return;
@@ -258,14 +282,17 @@ const UnorderedView = {
         actions: `<button type="button" class="btn btn-primary" id="unorderedReturn">Mark returned</button>`,
         label: `Return ${row.id}`,
       });
-      document.getElementById("unorderedReturn").addEventListener("click", () => {
+      document.getElementById("unorderedReturn").addEventListener("click", async () => {
         const challan = document.getElementById("unorderedChallan").value.trim();
         const vehicle = document.getElementById("unorderedVehicle").value.trim();
         if (!challan || !vehicle) {
           this.actionNote("A return challan and vehicle are needed.");
           return;
         }
-        if (!window.confirm(`Mark ${row.id} returned to ${row.supplier} on challan ${challan}?`)) return;
+        if (!await UI.confirmAction({
+          title: "Mark the goods returned?", confirmLabel: "Mark returned",
+          message: `Mark ${row.id} returned to ${row.supplier} on challan ${challan}?`,
+        })) return;
         this.act(row, "returned", { challan, vehicle });
       });
       return;
@@ -282,8 +309,8 @@ const UnorderedView = {
     const first = box.querySelector(".decision-bar");
     if (first) first.hidden = true; // the check below replaces it, so one bar shows
     box.insertAdjacentHTML("beforeend", `<div id="unorderedReceiveConfirm">
-      ${UI.callout("warning", `Check the receipt for ${this.esc(row.id)}`, `<p>There was no order when these goods arrived. ${this.esc(row.po_no || "the after-the-fact order")} now exists, so posting records them under the normal receipt rules.</p>
-        <p><strong>${this.esc(row.item)}</strong> · ${formatQty(row.qty)} ${this.esc(UI.unit(row.uom))} from ${this.esc(row.supplier)}. Nothing is posted until you confirm.</p>`)}
+      ${UI.callout("warning", `Check the receipt for ${this.esc(row.id)}`, `<div><strong>${this.esc(row.item)}</strong> · ${formatQty(row.qty)} ${this.esc(UI.unit(row.uom))} from ${this.esc(row.supplier)}. Nothing is posted until you confirm.</div>
+        <details><summary>How this receipt is posted</summary><div>There was no order when these goods arrived. ${this.esc(row.po_no || "The after-the-fact order")} now exists, so posting records them under the normal receipt rules.</div></details>`)}
       ${UI.decisionBar({
         note: "Posting moves the goods into stock and tells the requester.",
         actions: `<button type="button" class="btn" id="unorderedReceiveBack">Back</button>

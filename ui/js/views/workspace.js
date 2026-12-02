@@ -39,7 +39,7 @@ const WorkspaceView = {
     const parts = String(sub || "").split(" · ").map((p) => p.trim()).filter(Boolean);
     const at = parts.findIndex((p) => this.AMOUNT.test(p));
     if (at < 0) return { value: "", note: parts.join(" · ") };
-    const value = UI.money(Number(parts[at].replace(/[^\d.]/g, "")));
+    const value = UI.wholeMoney(parts[at].replace(/[^\d.]/g, ""));
     return { value, note: parts.filter((_, i) => i !== at).join(" · ") };
   },
 
@@ -114,11 +114,17 @@ const WorkspaceView = {
    * The Planner's home from the plan-to-RFQ tracker: the plan lines whose next step is on this person (by name), each
    * with the stage it waits at and a link to that record. Empty when nothing on the plan is theirs.
    */
-  planSection(lines) {
+  planSection(lines, dashboard = false) {
     const me = (typeof Auth !== "undefined" && Auth.me && Auth.me.display_name) || "";
     const waiting = (lines || []).filter((line) => line.state !== "done" && line.waiting_on && line.waiting_on === me);
     if (!waiting.length) return "";
-    const rows = waiting.slice(0, 5).map((line) => {
+    const shown = waiting.slice(0, 5);
+    const rows = dashboard ? DashKit.workList({ rows: shown.map((line) => {
+      const stage = (line.stages || []).find((stage) => stage.key === line.stage);
+      return { record: line.plan_no, item: line.item_name || line.item_code, badge: line.stage_name,
+        reason: [line.item_code, line.qty, line.uom].filter(Boolean).join(" "),
+        due: line.need_by, dueLabel: "Need by", href: stage?.href || "#/plan-tracker", action: "Next", linkOnly: true };
+    }) }) : shown.map((line) => {
       const stage = (line.stages || []).find((s) => s.key === line.stage) || {};
       return `<a class="todo-row" href="${this.href(stage.href || "#/plan-tracker")}">
         <span>${planStageBadge(line.stage, "waiting")} ${this.esc(line.plan_no)} · ${this.esc(line.item_code)}
@@ -214,10 +220,12 @@ const WorkspaceView = {
         ? await API.getJSON("/api/trace/plan").then((d) => d.lines || []).catch(() => [])
         : [];
       if (!document.body.contains(container)) return;
+      const requestTitles = new Map();
       // a draft the person must submit is work waiting on them, even when the workspace's own read missed it
       if ((w.roles || []).includes("Requester")) {
         const mine = await API.getJSON("/api/requisitions").catch(() => []);
         if (!document.body.contains(container)) return;
+        for (const row of mine || []) requestTitles.set(row.id, row.title);
         const sections = (w.sections || []).slice();
         const drafts = sections.find((s) => s.key === "drafts");
         const seen = new Set(sections.flatMap((s) => s.rows.map((r) => String(r.id))));
@@ -277,8 +285,9 @@ const WorkspaceView = {
             : this.esc(this.waitingText(age));
         return `<tr>
           <td class="cx-type">${stageChip(this.stageOf(s), "waiting") || this.esc(s.title)}</td>
-          <td><a href="${this.href(r.link)}">${this.esc(this.rowLabel(s, r))}</a><span class="cx-item-sub">${this.esc(s.title)}${this.isReply(s) ? ` · ${this.esc(String(r.label || "").split(": ")[1] || "")}` : ""}${note ? ` · ${this.esc(note)}` : ""}</span></td>
-          <td class="num">${this.esc(value)}</td>
+          <td class="cx-task-title"><a href="${this.href(r.link)}">${UI.recordLabel(requestTitles.get(r.id) || this.rowLabel(s, r), r.id,
+            [s.title, this.isReply(s) && String(r.label || "").split(": ")[1], note].filter(Boolean).join(" · "))}</a></td>
+          <td class="num cx-task-value">${this.esc(value || "—")}</td>
           <td class="num">${waiting}</td>
           <td class="cx-act">${rowAction(s, r)}</td>
         </tr>`;
@@ -287,22 +296,23 @@ const WorkspaceView = {
       const tasks = rows.length ? `
         <div class="cx-section">
           <div class="cx-section-head"><h2>${viewing ? "Everything in the flow" : "My tasks"}</h2><span class="cx-count">${this.esc(total)}</span><span class="cx-spacer"></span>${decisions && Number(decisions.total) > 0 ? `<a class="btn btn-sm" href="#/decisions">All decisions</a>` : ""}</div>
-          <div class="cx-section-body flush"><table class="cx-table">
+          <div class="cx-section-body flush"><table class="cx-table" data-workspace-tasks>
             <thead><tr><th>Stage</th><th>Item</th><th class="num">Value</th><th class="num">Waiting</th><th></th></tr></thead>
             <tbody>${taskRows}</tbody></table></div>
           ${more ? `<div class="todo-more">and ${this.esc(more)} more: open a card above for its full list</div>` : ""}
         </div>` : "";
 
       // 4. Notices are information, not another task table; the plan's own work stays a separate collapsible.
-      const notices = (w.alerts || []).length ? `
+      const noticeRows = (w.alerts || []).map((a) => `<li class="${this.NOTICE_TONES[a.severity] || ""}">
+        <div class="tl-head"><div><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span> <a class="tl-who" href="${this.href(a.link)}">${this.esc(a.title)}</a></div><time class="cell-muted" datetime="${this.esc(a.since)}">${this.esc(UI.date(a.since))}</time></div>
+        <div class="tl-meta">${this.esc(a.detail)}</div>
+      </li>`).join("");
+      const noticeBody = `<div class="cx-section-body"><ul class="timeline">${noticeRows}</ul></div>`;
+      const notices = noticeRows ? `
         <div class="cx-section">
           <div class="cx-section-head"><h2>Notifications</h2><span class="cx-count">${this.esc(w.alerts.length)}</span><span class="cx-spacer"></span><span class="cell-muted">Nothing here needs a click</span></div>
-          <div class="cx-section-body"><ul class="timeline">${w.alerts.map((a) => `<li class="${this.NOTICE_TONES[a.severity] || ""}">
-            <div class="tl-head"><div><span class="badge ${this.SEVERITY[a.severity] || ""}">${this.esc(a.severity)}</span> <a class="tl-who" href="${this.href(a.link)}">${this.esc(a.title)}</a></div><time class="cell-muted" datetime="${this.esc(a.since)}">${this.esc(UI.date(a.since))}</time></div>
-            <div class="tl-meta">${this.esc(a.detail)}</div>
-          </li>`).join("")}</ul></div>
-        </div>` : "";
-      const planHtml = this.planSection(planLines);
+          ${noticeBody}</div>` : "";
+      const planHtml = this.planSection(planLines, dashboard);
       const plan = planHtml ? `<details class="cx-collapse" open><summary>Plan lines waiting for you<span class="cx-show">Show</span></summary><div class="cx-collapse-body">${planHtml}</div></details>` : "";
 
       const role = (w.roles || [])[0];
@@ -315,27 +325,39 @@ const WorkspaceView = {
         : "";
       const title = heading ? `<h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}</h2>` : "";
       if (dashboard) {
-        const work = DashKit.workList({ empty: "No work waiting", rows: rows.map(({ s, r }) => {
+        container.classList.add("dash-kit", "dashboard-stack");
+        const work = DashKit.workList({ empty: "No work waiting", preview: true, rows: rows.map(({ s, r }, index) => {
             const { value, note } = this.rowFacts(r.sub);
             const age = this.ageOf(s, r, ages);
             const href = this.href(r.link);
             const decision = (decisions?.items || []).find((item) => item.record === r.id || item.link === href);
-            return { record: r.id, item: this.rowLabel(s, r), badge: s.title, reason: note, amount: value, href,
-              due: r.due || r.need_by || r.due_date, time: age == null ? "" : this.waitingText(age), tone: "warning", action: verbFor(s),
+            const reply = this.isReply(s);
+            const [rfq, replyStatus] = reply ? String(r.label || "").split(": ") : [];
+            const record = UI.documentInfo(rfq) ? rfq : r.id;
+            const item = decision?.doc?.lines?.[0]?.name || decision?.doc?.title || requestTitles.get(r.id) ||
+              (reply ? "Supplier reply" : String(r.label || "").replace(/^Submit (?=REQ-)/, ""));
+            return { record, item, badge: s.title, reason: [replyStatus, note].filter(Boolean).join(" · "),
+              counterparty: decision?.doc?.supplier, amount: value, href,
+              due: r.due || r.need_by || r.due_date || decision?.due, dueLabel: !r.due && r.need_by ? "Need by" : "Due",
+              today: w.as_of, time: age == null ? "" : this.waitingText(age), tone: "warning", action: verbFor(s), primary: index === 0,
               decisionId: decision?.identity || (decision ? r.id : ""),
               actionHtml: !viewing && this.isRequestDraft(s, r) ? `<div class="dash-row-action">${rowAction(s, r)}</div>` : "",
             };
           }) });
-        const figures = open.slice(0, 4).map((s) => ({ label: s.title, value: s.count, href: this.href(s.link) }));
-        container.innerHTML = `${figures.length ? UI.kpiStrip(figures) : ""}${UI.card({
-          title: "Needs you now", sub: this.esc(plural(total, "item")), cls: "u-mt-3",
-          actions: decisions && Number(decisions.total) > 0 ? '<a class="btn btn-sm" href="#/decisions">All decisions</a>' : "",
+        const figures = open.map((s) => ({ label: s.title, value: s.count, href: this.href(s.link) }));
+        container.innerHTML = `${figures.length ? DashKit.figures(figures, "Key figures") : ""}${DashKit.section({
+          title: "Needs you now", info: plural(total, "item"), emphasis: true,
+          controls: decisions && Number(decisions.total) > 0 ? '<a class="btn btn-sm" href="#/decisions">All decisions</a>' : "",
           body: `<div class="dash-kit" data-workspace-table>${work}</div>`,
-        })}${DecisionsView.canReadHistory() ? '<div class="dash-kit u-mt-3" data-workspace-history></div>' : ""}${strip}${plan}${notices}`;
+        })}${DashKit.secondary("flow", "Procurement flow", strip)}
+          ${DashKit.secondary("plan", "Plan lines waiting for you", planHtml)}
+          ${noticeRows ? DashKit.section({ title: "Notifications", info: `${plural(w.alerts.length, "notification")} · Nothing here needs a click`,
+            secondary: "notifications", body: noticeBody }) : ""}
+          ${DecisionsView.canReadHistory() ? '<div data-workspace-history></div>' : ""}`;
         container.onclick = (event) => DashKit.preview(event, container);
         const history = container.querySelector("[data-workspace-history]");
         if (history) {
-          history.innerHTML = DashKit.section({ title: "Decided by me", body: "<div data-decided-dashboard></div>" });
+          history.innerHTML = DashKit.section({ title: "Decided by me", secondary: "history", body: "<div data-decided-dashboard></div>" });
           const update = () => void DecisionsView.mountHistory(history.querySelector("[data-decided-dashboard]"), { compact: true });
           const events = new AbortController();
           container.historyEvents?.abort();

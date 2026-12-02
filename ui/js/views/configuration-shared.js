@@ -1,5 +1,34 @@
 /** Configuration forms and audited history use the same panel across work areas. */
 const ConfigUI = {
+  exportRows(name, headers, rows) {
+    const cell = (value) => {
+      const text = String(value ?? "");
+      const safe = /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+      return '"' + safe.replaceAll('"', '""') + '"';
+    };
+    const csv = [headers, ...rows].map((row) => row.map(cell).join(",")).join("\r\n");
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
+    link.href = url;
+    link.download = name + ".csv";
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
+  holidays(rows) {
+    if (!rows?.length) return UI.recordEmpty("No data yet");
+    return `<dl class="u-stack-sm">${rows.map((row) =>
+      `<div class="page-header-row"><dt>${escapeHtml(row.name)}</dt><dd class="cell-muted u-m-0">${UI.date(row.holiday_date)}</dd></div>`).join("")}</dl>`;
+  },
+
+  saveNote(version = false, notifyDirector = false) {
+    const timing = version ? "Changes with today’s date apply immediately. Future versions apply on their start date."
+      : "Changes apply immediately.";
+    return `<div class="help">${timing}${notifyDirector ? " Each change is logged and the director is notified." : ""}</div>`;
+  },
+
   header(title, actions = "", context = "Configuration") {
     const breadcrumb = Router.context?.workArea && Router.context.menu?.label === context;
     return `<header class="page-header page-header-row control-header"><div>
@@ -50,6 +79,7 @@ const ConfigUI = {
         ${fields}
         ${requireReason ? '<label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>' : ""}
         <div class="field-error" role="alert" data-config-error></div>
+        ${action.startsWith("Save ") ? this.saveNote(action === "Save version") : ""}
         ${UI.formActions({
           primary: `<button class="btn btn-primary" type="submit">${escapeHtml(action)}</button>`,
           secondary: '<button class="btn" type="button" data-config-cancel>Cancel</button>',
@@ -61,7 +91,9 @@ const ConfigUI = {
     const error = form.querySelector("[data-config-error]");
     const save = form.querySelector('[type="submit"]');
     let dirty = false;
-    const close = UI.bindPanel(panel, { opener, onClose: () => !save.disabled && (!dirty || window.confirm("Discard this change?")) });
+    const close = UI.bindPanel(panel, { opener, onClose: () => !save.disabled && (!dirty || UI.confirmAction({
+      title: "Discard this change?", confirmLabel: "Discard", danger: true,
+    })) });
     panel.querySelector("[data-config-cancel]").onclick = close;
     form.addEventListener("input", ({ target }) => {
       dirty = true;

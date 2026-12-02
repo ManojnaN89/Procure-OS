@@ -105,9 +105,34 @@ const Notifications = {
   },
 
   rowCopy(n) {
-    const detail = n.detail?.trim();
-    return `<span class="notification-message">${UI.documentText(n.message)}</span>
-      ${detail && detail !== n.message ? `<span class="notification-detail">${UI.documentText(detail)}</span>` : ""}`;
+    const message = UI.displayText(n.message, { wholeMoney: true });
+    const task = /^(?:New task: )?(.+?) at ([\w-]+): (.+)$/i.exec(message);
+    const title = task ? `${task[1]} · ${this.labelFor(n.type === "task" ? "needs_attention" : n.type)}` : message;
+    const detail = [task && `${task[2]} · ${task[3]}`, n.detail?.trim()].filter((text) => text && text !== n.message);
+    return `<span class="notification-message">${UI.documentText(title)}</span>
+      ${detail.length ? `<span class="notification-detail">${UI.documentText(detail.join(" · "))}</span>` : ""}`;
+  },
+
+  dot(n) {
+    const color = n.severity === "high" ? "danger" : n.type?.startsWith("autopilot") ? "ai"
+      : n.severity === "medium" ? "warning" : "success";
+    return `<span aria-hidden="true" style="width:7px;height:7px;border-radius:50%;flex:none;background:var(--color-${color}, var(--color-primary))"></span>`;
+  },
+
+  chip(n) {
+    const type = n.type || "";
+    const ref = n.related_id || n.message?.match(UI.documentPattern())?.[0] || "";
+    const prefix = String(ref).split("-")[0];
+    const document = ({ RFQ: "RFQ", PO: "PO", REQ: "REQ", GRN: "GR", SUP: "SUP", INV: "INV", PI: "INV" })[prefix];
+    if (type.startsWith("autopilot")) return UI.pill("AP", "info");
+    return UI.pill(document || this.labelFor(type), n.severity === "high" ? "blocked" : "draft");
+  },
+
+  actionLabel(n) {
+    if (/quote.*(ready|received)|rfq.*(reply|response)/.test(n.type)) return "Compare";
+    if (/change|hold|risk|exception|overrun/.test(n.type)) return "Review";
+    if (/approv|decision/.test(n.type)) return "Review decision";
+    return "Open";
   },
 
   async markAllRead(button) {
@@ -193,7 +218,7 @@ const Notifications = {
     if (request !== this.dropdownRequest) return;
     list.innerHTML = rows.length ? rows.map((n) => `
       <button type="button" class="notif-row${!n.read && !n.resolved ? " is-unread" : ""}" data-id="${escapeHtml(n.id)}">
-        <i class="ti ti-${this.iconFor(n)} notification-icon" aria-hidden="true"></i>
+        ${this.dot(n)}
         <span class="notification-copy">${this.rowCopy(n)}</span>
         <span class="notif-row-time">${escapeHtml(topbarWhen(n.created_at))}${!n.read && !n.resolved ? '<span class="sr-only">, unread</span>' : ""}</span>
       </button>`).join("") : UI.emptyState({ title: unread ? "No unread notifications" : "No notifications yet", compact: true });

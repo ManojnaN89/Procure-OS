@@ -1,6 +1,6 @@
 # Admin guide: rules and automation controls
 
-Use **Configuration** to set up the company. Enter a reason when asked. Control changes take effect when saved. The app records the change and emails the director.
+Open **Company onboarding** to set up the company. Use **What was loaded** to review items, bills of materials, locations, suppliers and opening stock. Enter a reason when asked. Control changes take effect when saved. The app records the change and emails the director.
 
 ## People and rules
 
@@ -17,9 +17,9 @@ ERP-owned fields in **Items**, **Bills of Material** and **Locations** are read-
 
 ## Go live
 
-1. Open **Configuration** → **Go-live** and review the **Readiness checklist**. Clear the blockers, then use **Check again**.
-2. The platform team moves the company into cutover. Finance loads open documents under **Load documents**. Use **Check files** first, fix refused rows, then switch to **Load files** and give a reason. Review the control totals.
-3. When the company is in cutover and ready, choose **Go live**, enter a reason and confirm.
+1. Clear the blockers at the top of **Company onboarding**. Each finding shows its owner and where to fix it. Use **Check again** to refresh readiness.
+2. Request cutover from **Company onboarding**. Once the platform team starts cutover, Finance opens **Go-live** and uses **Load documents**. Use **Check files** first, fix refused rows, then switch to **Load files** and give a reason. Review the control totals.
+3. When cutover is ready, choose **Go live** at the top of **Company onboarding**, enter a reason and confirm.
 
 ## Automation and audit
 

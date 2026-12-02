@@ -23,6 +23,7 @@ from p2p.platform.autopilot_demand_api import router as autopilot_demand_router
 from p2p.platform.autopilot_receipt_api import router as autopilot_receipt_router
 from p2p.platform.budget_api import router as budget_router
 from p2p.platform.buying_rules_api import router as buying_rules_router
+from p2p.platform.clients_api import router as clients_router
 from p2p.platform.close_api import router as close_router
 from p2p.platform.company_api import router as company_router
 from p2p.platform.company_state import StateError
@@ -58,6 +59,7 @@ from p2p.platform.service_entry_api import router as service_entry_router
 from p2p.platform.setup_api import router as setup_router
 from p2p.platform.stock_api import router as stock_router
 from p2p.platform.supplier_agent_api import router as supplier_agent_router
+from p2p.platform.supplier_checks_api import router as supplier_checks_router
 from p2p.platform.supplier_controls_api import router as supplier_controls_router
 from p2p.platform.supplier_link_api import router as supplier_link_router
 from p2p.platform.supplier_portal_api import router as supplier_portal_router
@@ -116,6 +118,7 @@ async def security_headers(request: Request, call_next: Callable[[Request], Awai
 
 
 app.include_router(auth_router)
+app.include_router(clients_router)
 app.include_router(company_router)
 app.include_router(admin_router)
 app.include_router(ai_router)
@@ -146,6 +149,7 @@ app.include_router(invoice_router)
 app.include_router(invoice_intake_router)
 app.include_router(labels_router)
 app.include_router(master_router)
+app.include_router(supplier_checks_router)
 app.include_router(org_router)
 app.include_router(mrp_router)
 app.include_router(mrp_setup_router)

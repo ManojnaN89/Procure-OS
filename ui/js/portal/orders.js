@@ -16,9 +16,10 @@ const PortalOrders = {
 
   paintList(host, results, orders, filter) {
     results.innerHTML = orders.length ? UI.card({ cls: "portal-list-card", body: PortalUI.table(
-      ["Item and purchase order", "Items", "Delivery date", "Status", "Your answer"], orders.map((order) => [
+      ["Item and purchase order", "Items", "Delivery date", "Status", "Your answer", "Amount"], orders.map((order) => [
         UI.recordButton(PortalUI.itemName(order.lines[0]) || order.no, order.no), escapeHtml(plural(order.lines.length, "item")),
-        PortalUI.date(this.deliveryDate(order)), PortalUI.status(order.status), PortalUI.status(order.answer_status),
+        PortalUI.date(this.deliveryDate(order)), this.orderStatus(order), PortalUI.status(order.answer_status),
+        PortalUI.money(order.total, "INR", true),
       ]), { keys: orders.map((order) => order.no), open: true, values: orders.map((order) => ({ 2: this.deliveryDate(order) })) })
     }) : UI.emptyState({ title: filter === "all" ? "No purchase orders yet" : "No orders in this view" });
     const table = results.querySelector(".suite-table-scroll");
@@ -28,10 +29,14 @@ const PortalOrders = {
       Object.assign(orders.find((order) => order.no === no), updated);
       const row = opener.closest("tr");
       if (row) {
-        row.cells[3].innerHTML = PortalUI.status(updated.status);
+        row.cells[3].innerHTML = this.orderStatus(updated);
         row.cells[4].innerHTML = PortalUI.status(updated.answer_status);
       }
     }) });
+  },
+
+  orderStatus(order) {
+    return order.dispatched && order.status === "sent" ? UI.statusChip("Dispatched", "done") : PortalUI.status(order.status);
   },
 
   deliveryDate(order) {
@@ -39,7 +44,19 @@ const PortalOrders = {
   },
 
   detail(host, no) {
-    host.innerHTML = UI.backLink("#/orders", "Purchase orders") + '<div class="portal-stack" data-order-detail></div>';
+    host.innerHTML = UI.backLink("#/orders", "Purchase orders") + `<div class="portal-columns portal-order-columns">
+      <aside data-order-index></aside><div class="portal-stack" data-order-detail></div></div>`;
+    const index = host.querySelector("[data-order-index]");
+    void PortalUI.paged(index, "/orders", "Loading purchase orders…", (orders) => {
+      index.innerHTML = UI.card({ title: "Orders", body: orders.length ? `<ul class="portal-queues">${orders.map((order) => {
+        const line = order.lines[0];
+        return `<li><a href="#/orders/${encodeURIComponent(order.no)}"${order.no === no ? ' aria-current="page"' : ""}>
+          <span><b>${PortalUI.text(PortalUI.itemName(line) || order.no)}</b>
+          <small>${PortalUI.text(order.no)} · ${PortalUI.date(this.deliveryDate(order))}</small></span>
+          <span>${PortalUI.status(order.answer_status)}<small>${PortalUI.money(order.total, "INR", true)}</small></span>
+        </a></li>`;
+      }).join("")}</ul>` : UI.recordEmpty("No data yet") });
+    });
     const detail = host.querySelector("[data-order-detail]");
     return PortalUI.load(detail, "Loading the purchase order…",
       () => PortalAPI.json(`/orders/${encodeURIComponent(no)}`), (order) => this.paintDetail(detail, order));
@@ -47,23 +64,29 @@ const PortalOrders = {
 
   options(order) {
     return {
-      title: "Purchase order", number: order.no, status: PortalUI.status(order.status),
+      title: "Purchase order", number: order.no, status: this.orderStatus(order),
+      amount: order.total == null ? "" : PortalUI.money(order.total, "INR", true),
       owner: order.answer_status === "unanswered" && order.status === "sent" ? "Supplier" : "",
       nextStep: order.status === "sent" && order.answer_status === "unanswered" ? "Send your answer"
         : order.answer_status === "change_pending" ? "Buyer reviews your changes" : "",
       facets: [["Version", PortalUI.text(order.version)], ["Next delivery", PortalUI.date(this.deliveryDate(order))],
-        ["Your answer", PortalUI.status(order.answer_status)]],
+        ["Your answer", PortalUI.status(order.answer_status)], ["Deliver to", PortalUI.text(order.deliver_to)],
+        ["Payment terms", PortalUI.text(order.payment_terms)], ["Buyer", PortalUI.text(order.buyer)],
+        ["Price basis", PortalUI.text(order.contract ? `Contract ${order.contract}` : "")],
+        ["Issued", PortalUI.date(order.sent_at, true)]],
     };
   },
 
   items(order) {
     return order.lines.length ? PortalUI.table(
-      ["Item", "Quantity", "Unit price", "Delivery date"], order.lines.map((line) => [
+      ["Item", "Quantity", "Unit price", "Delivery date", "GST", "Amount"], order.lines.map((line) => [
         `<details><summary>${PortalUI.item(line)}</summary>${UI.facts([
           ["Order line", PortalUI.text(line.line_no)], ["Price basis", "Issued purchase order"],
         ])}</details>`,
         escapeHtml(PortalUI.quantity(line.qty, line.uom)),
-        escapeHtml(PortalUI.money(line.unit_price, line.currency)), PortalUI.date(line.delivery_on),
+        escapeHtml(PortalUI.money(line.unit_price, line.currency, true)), PortalUI.date(line.delivery_on),
+        line.gst_rate == null ? "—" : `${escapeHtml(formatQty(line.gst_rate))}%`,
+        PortalUI.money(line.amount, line.currency, true),
       ])) : UI.recordEmpty("No items on this order.");
   },
 
@@ -99,7 +122,7 @@ const PortalOrders = {
         onUpdate?.(order);
         UI.refreshPanel(panel, {
           id: "portal-preview", ...this.options(order), href, items: this.items(order), activity: this.activity(order),
-          body: '<div data-order-answer></div>' + PortalUI.notice(),
+          body: '<div data-order-answer></div>' + this.documents(order) + PortalUI.notice(),
           footer: this.answerButton(order) + this.pdfButton(order),
         });
         this.wireRecord(panel, order, refresh);
@@ -111,7 +134,7 @@ const PortalOrders = {
     host.innerHTML = UI.objectHeader({ ...this.options(order), actions: this.answerButton(order) + this.pdfButton(order) }) +
       `<div class="doc-layout"><div class="doc-main">
         ${UI.card({ title: "Delivery schedule", body: this.items(order) })}
-        <div data-order-answer></div>${PortalUI.notice()}
+        ${this.documents(order)}<div data-order-answer></div>${PortalUI.notice()}
       </div><div class="doc-side">${UI.card({ title: "Activity",
         body: this.activity(order).length ? UI.timeline(this.activity(order)) : UI.recordEmpty("No supplier response recorded.") })}</div></div>`;
     this.wireRecord(host, order, async () => {
@@ -121,6 +144,14 @@ const PortalOrders = {
         PortalUI.bindTables(host);
       }
     });
+  },
+
+  documents(order) {
+    return `<div class="portal-columns">
+      ${UI.card({ title: "Dispatch note", body: order.dispatched ? UI.statusChip("Dispatch recorded", "done")
+        : '<p>No data yet</p><a href="#/messages">Find the dispatch link in Messages</a>' })}
+      ${UI.card({ title: "Invoice", body: '<p>No data yet</p>' })}
+    </div>`;
   },
 
   wireRecord(host, order, refresh) {

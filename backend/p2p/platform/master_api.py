@@ -4,11 +4,14 @@ screens read (items, their bills of materials, the places)."""
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -16,9 +19,11 @@ from starlette.datastructures import UploadFile as FormFile
 
 from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.orders import current_gst_rate
-from p2p.masters import categories, prospects, suppliers
+from p2p.masters import bulk, categories, prospects, supplier_status, suppliers
 from p2p.masters import documents_and_contracts as masters
+from p2p.masters.importer import UPLOAD_TABLES
 from p2p.platform import audit, files, ratelimit, routing
+from p2p.platform.demand_api import confirmed_columns, uploaded_table
 from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require, require_any
 from p2p.platform.sod import user as user_actor
 from p2p.platform.supplier_portal_auth import PortalError, policy_for
@@ -26,6 +31,96 @@ from p2p.suppliers import portal_details
 
 router = APIRouter(prefix="/api", tags=["masters"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
+MasterImporter = Annotated[routing.TenantContext, Depends(require("admin.erp"))]
+
+
+@router.get("/masters/imports/kinds")
+def master_import_kinds(ctx: MasterImporter) -> list[dict[str, str]]:
+    titles = {
+        "item": "Items",
+        "bom": "Bills of materials",
+        "supplier": "Suppliers",
+        "location": "Locations",
+        "contract": "Contracts",
+        "price_record": "Price lists and contract prices",
+        "item_location": "Item planning by location",
+        "stock_opening": "Opening stock",
+        "uom_conversion": "Unit conversions",
+    }
+    return [
+        {"kind": s.name, "title": titles.get(s.name, s.name.replace("_", " ").capitalize())}
+        for s in UPLOAD_TABLES.values()
+    ]
+
+
+_BULK_SELECTIONS = TypeAdapter(dict[int, bulk.Selection])
+
+
+@router.post("/masters/imports/bulk", dependencies=[ratelimit.limited("upload")])
+async def upload_master_batch(request: Request, db: Db, ctx: MasterImporter, dry_run: bool = True) -> dict[str, Any]:
+    """Check or apply the uploaded files. The signed-in company is the only source of mappings and records."""
+    size = request.headers.get("content-length", "")
+    if size.isascii() and size.isdecimal() and int(size) > bulk.MAX_TOTAL + 512 * 1024:
+        raise HTTPException(413, "Choose files up to 75 MB in total.")
+    async with request.form(max_files=bulk.MAX_FILES, max_fields=1, max_part_size=256 * 1024) as form:
+        uploads = [
+            (value.filename or "", value.file)
+            for key, value in form.multi_items()
+            if key == "files" and isinstance(value, FormFile)
+        ]
+        raw = form.get("selections", "{}")
+        if not isinstance(raw, str):
+            raise HTTPException(422, "Table and column selections must be a JSON object.")
+        try:
+            selections = _BULK_SELECTIONS.validate_json(raw)
+        except ValidationError:
+            raise HTTPException(422, "Choose a table and valid file columns for each selection.") from None
+        with TemporaryDirectory() as folder:
+            try:
+                sources = await run_in_threadpool(bulk.stage, Path(folder), uploads)
+                plan = await run_in_threadpool(
+                    bulk.run, db, sources, selections, actor=user_actor(ctx.user_id), dry_run=dry_run
+                )
+            except bulk.BulkError as exc:
+                raise HTTPException(exc.status, str(exc)) from None
+    return {"dry_run": dry_run, "files": plan, "tables": master_import_kinds(ctx)}
+
+
+@router.post("/masters/imports/{kind}", dependencies=[ratelimit.limited("upload")])
+async def upload_master_file(
+    kind: str,
+    file: UploadFile,
+    db: Db,
+    ctx: MasterImporter,
+    dry_run: bool = False,
+    columns: Annotated[str | None, Form()] = None,
+) -> dict[str, Any]:
+    if (spec := UPLOAD_TABLES.get(kind)) is None:
+        raise HTTPException(404, "Choose a master table from the list.")
+    confirmed = confirmed_columns(columns, dry_run=dry_run)
+    async with uploaded_table(file) as (path, uploaded):
+        report, matching = await run_in_threadpool(
+            bulk.upload_file,
+            db,
+            path,
+            spec,
+            actor=user_actor(ctx.user_id),
+            dry_run=dry_run,
+            source_name=uploaded,
+            confirmed=confirmed,
+        )
+    return {
+        "dry_run": dry_run,
+        "file_name": uploaded,
+        "column_matching": matching.view(),
+        "mapping_version": matching.version,
+        "loaded": report.loaded.get(kind, 0),
+        "added": report.added.get(kind, 0),
+        "changed": report.changed.get(kind, 0),
+        "already_loaded": report.unchanged.get(kind, 0),
+        "rejected": [{"line": p.line, "reason": p.reason} for p in report.rejected],
+        "warnings": [p.reason for p in report.warnings],
+    }
 
 
 def _date(value: Any, field: str, *, required: bool = False) -> date | None:
@@ -225,6 +320,60 @@ SUPPLIER_FIELDS = (
 )  # fmt: skip
 FILE_TYPES = (".pdf", ".png", ".jpg", ".jpeg")
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
+SupplierVerifier = Annotated[routing.TenantContext, Depends(require(prospects.VERIFY))]
+SupplierActivator = Annotated[routing.TenantContext, Depends(require(supplier_status.ACTIVATE))]
+SupplierOnboarding = Annotated[routing.TenantContext, Depends(require_any(prospects.VERIFY, supplier_status.ACTIVATE))]
+
+
+class SupplierSelection(BaseModel):
+    supplier_codes: list[str] = Field(min_length=1)
+
+
+class SupplierIdentityChecks(SupplierSelection):
+    method: str
+    note: str
+    document_ids: list[int] = Field(default_factory=list)
+
+
+class SupplierActivations(SupplierSelection):
+    reason: str
+
+
+@router.get("/supplier-onboarding/queue")
+def supplier_onboarding_queue(db: Db, ctx: SupplierOnboarding, include_suppliers: bool = True) -> dict[str, Any]:
+    can_verify = can_anywhere(db, ctx.user_id, prospects.VERIFY)
+    can_activate = supplier_status.can_activate(db, ctx.user_id)
+    rows = supplier_status.new_suppliers(db) if include_suppliers and (can_verify or can_activate) else []
+    excluded = prospects.verification_exclusions(db, ctx.user_id) if rows and can_verify else set()
+    today = business_today()
+    return {
+        "can_verify": can_verify,
+        "can_activate": can_activate,
+        "to_verify": [row for row in rows if can_verify and not row["identity_checked"] and row["id"] not in excluded],
+        "to_activate": [row for row in rows if can_activate and supplier_status.ready_to_activate(db, row, today)],
+    }
+
+
+@router.post("/supplier-onboarding/verify")
+def verify_suppliers(body: SupplierIdentityChecks, db: Db, ctx: SupplierVerifier) -> dict[str, Any]:
+    try:
+        results = prospects.check_many(
+            db, body.supplier_codes, ctx.user_id, method=body.method, document_ids=body.document_ids, note=body.note
+        )
+    except prospects.ProspectError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"results": results}
+
+
+@router.post("/supplier-onboarding/activate")
+def activate_suppliers(body: SupplierActivations, db: Db, ctx: SupplierActivator) -> dict[str, Any]:
+    try:
+        results = supplier_status.activate_many(
+            db, ctx.slug, body.supplier_codes, user_actor(ctx.user_id), body.reason, today=business_today()
+        )
+    except supplier_status.SupplierStatusError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"results": results}
 
 
 def _supplier_call(call: Callable[[], dict[str, Any]], db: Session) -> dict[str, Any]:

@@ -56,9 +56,9 @@ def sign_in(browser: Browser, role: str, writes: list[tuple[str, str]]) -> Page:
 
     page.on("request", watch)
     page.goto(URL)
-    page.get_by_label("Email", exact=True).fill(f"{role}@veridian.example")
-    page.get_by_label("Password", exact=True).fill(demo.DEV_PASSWORD)
-    page.get_by_role("button", name="Sign in", exact=True).click()
+    page.locator("#loginEmail").fill(f"{role}@veridian.example")
+    page.locator("#loginPassword").fill(demo.DEV_PASSWORD)
+    page.locator("#loginButton").click()
     expect(page.locator("#loginOverlay")).to_be_hidden()
     return page
 
@@ -207,13 +207,14 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     store.goto(f"{URL}/#/store-check/{store_check}")
     expect(store.get_by_role("heading", name="Stock check", exact=True)).to_be_visible()
     expect(store.locator("#scBody")).to_contain_text(mr)
-    store.once("dialog", lambda dialog: dialog.accept())
-    confirmed = click_post(store, "Confirm and set aside", f"/api/store-checks/{store_check}/confirm")
+    store.get_by_role("button", name="Confirm and set aside", exact=True).click()
+    confirm = store.locator(".suite-confirm").get_by_role("button", name="Confirm and set aside", exact=True)
+    confirmed = click_post(store, confirm, f"/api/store-checks/{store_check}/confirm")
     (pr,) = confirmed["requests"]
     assert confirmed["status"] == "confirmed" and not confirmed["set_aside"] and not confirmed["incoming_pegged"]
     request = store.locator("#scNote").get_by_role("link", name=f"Request {pr}", exact=True)
     expect(request).to_be_visible()
-    expect(request).to_have_attribute("href", f"#/track/{pr}")
+    expect(request).to_have_attribute("href", f"#/requisitions/{pr}")
     expect(store.locator("#toastHost")).to_contain_text("Ready to submit")
 
     planner.goto(f"{URL}/#/requisitions/{pr}")

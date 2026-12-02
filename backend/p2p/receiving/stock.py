@@ -399,6 +399,8 @@ def _import_held(
 
 
 LOT_STATE = {"released": "usable", "quarantine": "quarantine", "blocked": "blocked"}
+# the lot's own status: a blocked lot was never released, so it stays received and its stock is held as blocked
+LOT_STATUS = {"released": "released", "quarantine": "quarantine", "blocked": "received"}
 
 
 def _import_lots(
@@ -469,7 +471,7 @@ def _import_lots(
                 "b": row["batch_no"],
                 "m": row["mfg_date"],
                 "e": row["expiry_date"],
-                "s": row["state"],
+                "s": LOT_STATUS[row["state"]],
                 "by": "import" if row["state"] == "released" else None,
             },
         ).scalar_one()

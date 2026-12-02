@@ -59,6 +59,7 @@ const Auth = {
 
   /** Resolves once somebody is signed in. Shows the login screen first when nobody is. */
   async ensure() {
+    if (window.location.hash.split("?")[0] === "#/invite") return this.openInvitation();
     if (this.token() || (await this.renew())) {
       // development only: the super admin, not yet switched to a user, first chooses one (dev-switch.js)
       if (typeof DevSwitch !== "undefined" && DevSwitch.isSuperAdmin()) return DevSwitch.chooseFirst();
@@ -71,6 +72,84 @@ const Auth = {
       this.clear();
     }
     return this.askToSignIn();
+  },
+
+  openInvitation() {
+    const token = new URLSearchParams(window.location.hash.split("?")[1]).get("token") || "";
+    const overlay = document.getElementById("loginOverlay");
+    const card = overlay.querySelector(".login-card");
+    overlay.classList.add("open");
+    document.getElementById("app")?.setAttribute("inert", "");
+    card.innerHTML = `
+      <div class="login-brand"><div class="mark">P</div><span class="name">ProcureOS</span></div>
+      <h1>Set your password</h1>
+      <p data-invite-message role="status">Checking your invitation…</p>
+      <form hidden data-invite-form>
+        <label for="invite-password">New password</label>
+        <input id="invite-password" name="password" type="password" required minlength="10"
+          maxlength="1024" autocomplete="new-password" aria-describedby="invite-password-help">
+        <p id="invite-password-help">Use at least 10 characters.</p>
+        <label for="invite-confirm">Confirm new password</label>
+        <input id="invite-confirm" type="password" required autocomplete="new-password">
+        <div class="login-error" role="alert" data-invite-error></div>
+        <button type="submit">Set password and sign in</button>
+      </form>
+      <p><a href="/">Return to ProcureOS</a></p>`;
+    const message = card.querySelector("[data-invite-message]");
+    const form = card.querySelector("[data-invite-form]");
+    const error = card.querySelector("[data-invite-error]");
+    const button = form.querySelector("button");
+    const send = (action, password) => {
+      const body = new FormData();
+      body.set("token", token);
+      if (password !== undefined) body.set("password", password);
+      return fetch(`/api/auth/invite/${action}`, { method: "POST", body });
+    };
+    const explanation = async (res) => {
+      const { detail } = await res.json().catch(() => ({}));
+      return typeof detail === "string" ? detail : "This invitation cannot be used. Ask your administrator for a fresh invitation.";
+    };
+    if (token) {
+      send("check").then(async (res) => {
+        message.textContent = res.ok ? "Choose a password to activate your account." : await explanation(res);
+        if (res.ok) {
+          form.hidden = false;
+          form.elements.password.focus();
+        }
+      }).catch(() => { message.textContent = "Could not check the invitation. Reload to try again."; });
+    } else {
+      message.textContent = "This invitation is missing its link. Open the link in your invitation email.";
+    }
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const password = form.elements.password.value;
+      error.textContent = "";
+      if (password !== form.querySelector("#invite-confirm").value) {
+        error.textContent = "The passwords must match.";
+        return;
+      }
+      button.disabled = true;
+      try {
+        const res = await send("accept", password);
+        if (!res.ok) {
+          error.textContent = await explanation(res);
+          if ([400, 403, 410].includes(res.status)) {
+            message.textContent = error.textContent;
+            form.reset();
+            form.hidden = true;
+          }
+          return;
+        }
+        this.store(await res.json());
+        history.replaceState(null, "", "/#/dashboard");
+        window.location.reload();
+      } catch {
+        error.textContent = "Could not reach the server. Try again.";
+      } finally {
+        button.disabled = false;
+      }
+    };
+    return new Promise(() => {});
   },
 
   can(...actions) {
@@ -112,6 +191,14 @@ const Auth = {
       const form = document.getElementById("loginForm");
       const error = document.getElementById("loginError");
       const button = document.getElementById("loginButton");
+      const password = form.elements.password;
+      const passwordToggle = document.getElementById("loginPasswordToggle");
+      passwordToggle.onclick = () => {
+        const revealPassword = password.type === "password";
+        password.type = revealPassword ? "text" : "password";
+        passwordToggle.textContent = revealPassword ? "Hide" : "Show";
+        passwordToggle.setAttribute("aria-label", `${passwordToggle.textContent} password`);
+      };
       overlay.classList.add("open");
       document.getElementById("app")?.setAttribute("inert", "");
       form.elements.email.focus({ preventScroll: true });

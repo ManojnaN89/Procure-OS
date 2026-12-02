@@ -20,12 +20,12 @@ const AuditList = {
     return `<label>${escapeHtml(label)}<input type="search" name="${escapeHtml(name)}" value="${escapeHtml(value)}" autocomplete="off"></label>`;
   },
 
-  mount(container, title, filters) {
+  mount(container, title, filters, { embedded = false } = {}) {
     if (!Auth.can("audit.view")) {
       container.innerHTML = UI.noAccess({ what: title.toLowerCase() });
       return null;
     }
-    container.innerHTML = ConfigUI.header(title, "", "AI activity") +
+    container.innerHTML = (embedded ? "" : ConfigUI.header(title, "", "AI activity")) +
       `<div class="u-stack"><form class="suite-filters suite-filter-fields" aria-label="Filters">${filters}</form>
         <div data-audit-results>${UI.skeletonRows(8, "Loading " + title.toLowerCase())}</div>
       </div>`;

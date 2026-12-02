@@ -7,7 +7,7 @@ const PortalUI = {
     paid: ["Paid", "done"], part_paid: ["Part paid", "info"], awaiting_payment: ["Awaiting payment", "waiting"],
     payment_issue: ["Payment issue", "blocked"], pending: ["Pending review", "waiting"],
     verified: ["Verified", "done"], rejected: ["Rejected", "blocked"], unverified: ["Awaiting verification", "waiting"],
-    superseded: ["Replaced", "muted"],
+    superseded: ["Replaced", "muted"], expired: ["Expired", "blocked"],
   },
 
   profileDetails() {
@@ -34,7 +34,7 @@ const PortalUI = {
   },
 
   quantity(value, unit = "") {
-    return [formatQty(value), String(unit || "").toUpperCase()].filter(Boolean).join(" ");
+    return [formatQty(value, unit), String(unit || "").toUpperCase()].filter(Boolean).join(" ");
   },
 
   item(line) {

@@ -49,7 +49,7 @@ const PlanTrackerView = {
     container.innerHTML = `
       ${this.record ? "" : `<div class="page-header page-header-row">
         <div>
-          <h1>Plan to RFQ</h1>
+          <h1>Plan tracker</h1>
           <div class="cell-muted" data-plan-date></div>
         </div>
         ${links ? `<div class="page-actions">${links}</div>` : ""}
@@ -60,10 +60,11 @@ const PlanTrackerView = {
     const host = container.querySelector("#ptBody");
     const canReadStock = typeof Auth !== "undefined" && Auth.can("stock.view");
     const canReadRfqs = typeof Auth !== "undefined" && ["rfq.create", "rfq.send", "po.approve"].some((code) => Auth.can(code));
-    const [plan, shortages, rfqs] = await Promise.allSettled([
+    const [plan, shortages, rfqs, readiness] = await Promise.allSettled([
       API.getJSON(this.planUrl(this.record)),
       !this.record && canReadStock ? API.getJSON("/api/shortages") : Promise.resolve(null),
       !this.record && canReadRfqs ? API.getJSON("/api/rfqs") : Promise.resolve(null),
+      !this.record ? API.getJSON("/api/demand/plan-readiness") : Promise.resolve(null),
     ]);
     if (!host.isConnected) return;
     if (plan.status !== "fulfilled") {
@@ -76,7 +77,17 @@ const PlanTrackerView = {
         });
       return;
     }
-    this.lines = plan.value.lines || [];
+    const progress = readiness.status === "fulfilled" ? readiness.value?.rows || [] : [];
+    const production = new Map(progress.filter((row) => row.kind === "production_order")
+      .map((row) => [`${row.location_code}/${row.plan_no}`, row]));
+    this.lines = (plan.value.lines || []).map((line) => ({
+      ...line, readiness: production.get(`${line.location_code}/${line.plan_no}`),
+    }));
+    this.lines.push(...progress.filter((row) => row.kind === "joiner").map((row) => ({
+      ...row, item_name: row.department || "Joiner kits", readiness: row, stages: [],
+      state: row.items && row.ready === row.items ? "done" : row.short ? "blocked" : "waiting",
+      stage_name: row.items && row.ready === row.items ? "Kits ready" : row.short ? "Short" : "Waiting for kits",
+    })));
     const [items, places] = await Promise.all([
       Master.itemNames(this.lines.filter((line) => !line.item_name || line.item_name === line.item_code).map((line) => line.item_code)),
       Master.placeNames(),
@@ -130,8 +141,9 @@ const PlanTrackerView = {
       })}</div>`;
       return;
     }
-    const states = [["all", "All"], ["waiting", "Waiting"], ["blocked", "Blocked"], ["done", "Complete"]];
-    const count = (key) => (key === "all" ? this.lines.length : this.lines.filter((line) => line.state === key).length);
+    const states = [["all", "All"], ["short", "Short"], ["production", "Production"], ["joiners", "Joiners"],
+      ["waiting", "Waiting"], ["blocked", "Blocked"], ["done", "Complete"]];
+    const count = (key) => this.lines.filter((line) => this.matchesFilter(line, key)).length;
     box.innerHTML = `
       <div class="card">
         <div class="card-head">
@@ -148,6 +160,8 @@ const PlanTrackerView = {
               key, label, count: count(key), active: this.filter === key,
             })) })}
           </div>
+          <div class="u-row u-mb-2" aria-label="Readiness key">${UI.statusChip("Ready", "done")} ${UI.statusChip("On order", "waiting")}
+            ${UI.statusChip("Short", "blocked")}</div>
           <div class="table-wrap" id="ptTable"></div>
         </div>
       </div>`;
@@ -169,11 +183,39 @@ const PlanTrackerView = {
     const needle = (document.getElementById("ptSearch")?.value || "").trim().toLowerCase();
     return this.lines.filter((line) => {
       if (this.record && line.plan_no !== this.record) return false;
-      if (this.filter !== "all" && line.state !== this.filter) return false;
+      if (!this.matchesFilter(line, this.filter)) return false;
       if (!needle) return true;
       return [line.plan_no, line.item_code, line.item_name, line.location_code, line.stage_name]
         .some((value) => String(value || "").toLowerCase().includes(needle));
     });
+  },
+
+  matchesFilter(line, filter) {
+    if (filter === "all") return true;
+    if (filter === "short") return Boolean(line.readiness?.short);
+    if (filter === "production") return line.kind !== "joiner";
+    if (filter === "joiners") return line.kind === "joiner";
+    return line.state === filter;
+  },
+
+  weekBlock(line, week) {
+    const inside = (date) => date && week.from <= date && week.through >= date;
+    const need = inside(line.need_by);
+    const current = inside(this.asOf || businessToday());
+    const facts = line.readiness;
+    if (!need && !current) return '<span aria-hidden="true" style="display:block;background:var(--color-surface-sunken);border-radius:6px;text-align:center">—</span>';
+    const ready = facts?.items && facts.ready === facts.items;
+    const short = Boolean(facts?.short);
+    const when = line.kind === "joiner" ? "Join" : "Build";
+    const status = [
+      current && short ? `${plural(facts.short, "item")} short` : "",
+      current && facts?.on_order ? `${plural(facts.on_order, "item")} on order` : "",
+      current && ready ? (line.kind === "joiner" ? "Kits ready" : "Ready") : "",
+      need ? short ? `${when} at risk` : facts ? when : "Needed" : "",
+    ].filter(Boolean).join(" · ");
+    if (!status) return UI.tableText("—", "cell-muted");
+    const tone = short ? "danger" : ready ? "success" : "warning";
+    return `<span style="display:block;padding:4px 6px;text-align:center;border-radius:6px;background:var(--color-${tone}-soft);color:var(--color-${tone}-text)">${this.esc(status)}</span>`;
   },
 
   weeks() {
@@ -199,6 +241,7 @@ const PlanTrackerView = {
       columns: [
         { key: "item", label: "Plan line" },
         ...weeks.map(({ key, label }) => ({ key, label, sort: false })),
+        { key: "readiness", label: "Readiness", numeric: true, width: 90 },
         { key: "stage", label: "Current stage" },
         { key: "actions", label: "", sort: false },
       ],
@@ -208,13 +251,14 @@ const PlanTrackerView = {
         const actionHref = stage.action && this.stageLink(stage);
         const tone = { done: "done", blocked: "blocked", waiting: "waiting" }[line.state] || "info";
         return {
-          key: index, values: { item: line.item_name, quantity: line.qty, due: line.need_by, stage: line.stage_name, owner: line.waiting_on, blocker },
+          key: index, group: line.kind === "joiner" ? "Joiner plan (kits)" : "Production orders",
+          values: { item: line.item_name, quantity: line.qty, due: line.need_by, stage: line.stage_name, owner: line.waiting_on, blocker,
+            readiness: line.readiness?.readiness_pct },
           cells: {
-            item: UI.recordButton(this.product(line)) + `<div>${UI.documentNumber(line.plan_no)} · ${Master.qty(line.qty, line.uom)}</div>` +
+            item: UI.recordButton(this.product(line)) + `<div>${UI.documentNumber(line.plan_no)}${line.qty ? ` · ${this.esc(UI.quantity(line.qty, line.uom))}` : ""}</div>` +
               (line.need_by ? `<div class="cell-muted">Need by ${UI.date(line.need_by)}</div>` : ""),
-            ...Object.fromEntries(weeks.map(({ key, from, through }) => [key,
-              line.need_by && line.need_by >= from && line.need_by <= through ? UI.statusChip("Needed", tone) : "",
-            ])),
+            ...Object.fromEntries(weeks.map((week) => [week.key, this.weekBlock(line, week)])),
+            readiness: line.readiness?.readiness_pct != null ? `${line.readiness.readiness_pct}%` : UI.tableText("No data yet", "cell-muted"),
             stage: UI.statusChip(line.stage_name || "—", tone) + (line.waiting_on || stage.who ? UI.tableText(line.waiting_on || stage.who, "cell-muted") : "") +
               (line.state === "blocked" ? UI.tableText(blocker, "cell-muted") : ""),
             actions: actionHref ? `<a href="${this.esc(actionHref)}">${this.esc(stage.action)}</a>` : "",
@@ -222,7 +266,14 @@ const PlanTrackerView = {
         };
       }),
     });
-    UI.bindTable(box, { onOpen: (key, opener) => this.preview(box, lines[Number(key)], opener) });
+    UI.bindTable(box, { onOpen: (key, opener) => {
+      const line = lines[Number(key)];
+      if (line.kind !== "joiner") return this.preview(box, line, opener);
+      const href = this.stageLink({ href: `#/material-requests/${encodeURIComponent(line.material_request)}`, no: line.material_request });
+      const data = line.readiness;
+      UI.openPreview(box, { id: "plan-kit", title: `Joiner kits · ${line.item_name}`, number: line.material_request, href,
+        facets: [["Start date", UI.date(line.need_by)], ["Ready", `${data.ready} of ${data.items} items`]] }, { opener });
+    } });
   },
 
   activeStage(line) {

@@ -58,7 +58,7 @@ const ControlTowerView = {
           <a class="btn" href="#/exceptions"><i class="ti ti-alert-triangle" aria-hidden="true"></i>Exceptions</a>
         </div>
       </div>
-      <div id="ctKpis">${UI.loadingState(4, "Loading the key figures…")}</div>
+      <div id="ctKpis" class="dash-kit">${UI.loadingState(4, "Loading the key figures…")}</div>
       ${workSection ? sections.find(({ key }) => key === workSection).html : UI.tabs("ctTabs", sections, "stages")}`;
 
     const location = document.getElementById("ctLocation");
@@ -92,7 +92,7 @@ const ControlTowerView = {
       if (box) box.innerHTML = UI.errorState({ title: "The headline figures could not load", text: "Reload the page to try again." });
       return;
     }
-    if (!document.getElementById("ctKpis")) return;
+    if (!box.isConnected) return;
     box.innerHTML = Dashboard.figures(d);
   },
 
@@ -230,7 +230,7 @@ const ControlTowerView = {
       if (box) box.innerHTML = `<div class="card u-mt-4">${UI.errorState({ title: "The quality figures could not load", text: "Reload the page to try again." })}</div>`;
       return;
     }
-    if (!document.getElementById("ctQuality")) return;
+    if (!box.isConnected) return;
     const cards = [
       ["spend_under_management", this.pct(k.spend_under_management.pct), k.spend_under_management.contract_pct === null ? "no order on contract or award yet" : `${this.esc(k.spend_under_management.contract_pct)}% of it on a contract`],
       ["touchless", this.pct(k.touchless.pct), `${plural(k.touchless.requests, "request")} reached an order`],
@@ -238,7 +238,10 @@ const ControlTowerView = {
       ["first_pass_match", this.pct(k.first_pass_match.pct), `${plural(k.first_pass_match.invoices, "invoice")}`],
       ["msme_on_time_payment", this.pct(k.msme_on_time_payment.pct), `${plural(k.msme_on_time_payment.invoices, "invoice")} from small suppliers`],
       ["duplicates_avoided", this.esc(k.duplicates_avoided.count), `${UI.money(k.duplicates_avoided.value)} stopped: ${this.esc(k.duplicates_avoided.requests.count)} requests, ${this.esc(k.duplicates_avoided.invoices.count)} invoices`],
-    ];
+    ].map(([key, value, sub]) => DashKit.figure({ label: this.KPI_LABELS[key], value, sub }));
+    cards.push(DashKit.figure({ label: "Saving, potential", value: UI.money(k.savings.potential),
+      sub: `realised ${UI.money(k.savings.realised)} · ${plural(k.savings.awards, "award")}` }));
+    DashKit.polish(box, "control-tower-quality");
     box.innerHTML = `
       <div class="card u-mt-4">
         <div class="card-head">
@@ -247,10 +250,7 @@ const ControlTowerView = {
           </div>
         </div>
         <div class="card-body">
-          <div class="card-grid">
-            ${cards.map(([key, value, sub]) => UI.kpi({ label: this.KPI_LABELS[key], value, sub })).join("")}
-            ${UI.kpi({ label: "Saving, potential", value: UI.money(k.savings.potential), sub: `realised ${UI.money(k.savings.realised)} · ${plural(k.savings.awards, "award")}` })}
-          </div>
+          ${DashKit.figures(cards, "Quality of the flow figures", 0)}
           <details class="u-mt-4"><summary>Measure definitions</summary>
             ${UI.facets([
               ["Spend under management", "Order value before GST on contracts and awarded quotations"],

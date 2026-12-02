@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -15,8 +15,10 @@ from p2p.approvals import budget
 from p2p.approvals.rules import band_label
 from p2p.approvals.workflow import name_of
 from p2p.formulas.calendar import business_today
-from p2p.formulas.money import format_qty
-from p2p.invoices import non_po
+from p2p.formulas.matching import judge_line, tolerance_for
+from p2p.formulas.money import format_qty, round_money
+from p2p.formulas.orders import LineAmounts, order_totals, variance_pct
+from p2p.invoices import non_po, payment, tds, tolerances
 from p2p.invoices import release as releases
 from p2p.invoices import service as invoices
 from p2p.platform import routing
@@ -61,9 +63,14 @@ def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict
     confirmed, and the match holds the invoice until the service is confirmed (two-way match)."""
     rows = _rows(
         db,
-        "select l.po_no, l.line_no, l.description, l.item_code, l.uom, l.unit_price, l.gst_rate, "  # noqa: S608 - fixed fragments only
+        "select l.po_no, l.line_no, l.description, l.item_code, l.uom, l.unit_price, l.gst_rate, l.qty, l.received_qty, "  # noqa: S608 - fixed fragments only
         f"case when {kinds.IS_SERVICE} then greatest(l.qty, l.received_qty) else l.received_qty end as billable, "
-        "l.invoiced_qty, po.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, po.buyer_gstin, po.supplier_gstin "
+        f"coalesce({kinds.IS_SERVICE}, false) as service, i.category_code as item_category, "
+        "l.invoiced_qty, po.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, po.buyer_gstin, po.supplier_gstin, "
+        "array(select distinct g.no from gr_line gl join goods_receipt g on g.no = gl.gr_no "
+        "where gl.po_no = l.po_no and gl.po_line_no = l.line_no and g.status = 'posted' "
+        "and gl.qty_accepted > coalesce(gl.qty_excess, 0) order by g.no) as receipts, "
+        "(select name from ref_gst_state where code = left(po.buyer_gstin, 2)) as place_name "
         f"from po_line l join po on po.no = l.po_no join supplier s on s.code = po.supplier_code {kinds.SERVICE_JOINS} "
         f"where (l.received_qty > l.invoiced_qty or ({kinds.IS_SERVICE} and l.qty > l.invoiced_qty)) "
         "and l.status <> 'cancelled' and po.status not in ('draft', 'submitted', 'approved', 'cancelled') "
@@ -82,11 +89,94 @@ def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict
             "unit_price": _money(r["unit_price"]),
             "gst_rate": _money(r["gst_rate"]),
             "available": format_qty(r["billable"] - r["invoiced_qty"]),
+            "ordered": format_qty(r["qty"]),
+            "received": format_qty(r["received_qty"]),
+            "accepted_unbilled": format_qty(r["received_qty"] - r["invoiced_qty"]),
+            "service": r["service"],
+            "item_category": r["item_category"],
+            "receipts": r["receipts"],
+            "place_of_supply": r["buyer_gstin"][:2] if r["buyer_gstin"] else None,
+            "place_of_supply_name": r["place_name"],
             "buyer_gstin": r["buyer_gstin"],
             "supplier_gstin": r["supplier_gstin"],
         }
         for r in rows
     ]
+
+
+@router.get("/invoicing/preview")
+def preview_order_invoice(
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("invoice.book"))],
+    supplier: str,
+    lines: Annotated[list[str], Query(min_length=1, max_length=100)],
+    place: Annotated[str | None, Query(pattern=r"^[0-9]{2}$")] = None,
+) -> dict[str, Any]:
+    """Calculate a manual invoice's totals against the selected order lines without entering an invoice."""
+    eligible = {(row["po_no"], row["line_no"]): row for row in ready_to_invoice(db, ctx, supplier)}
+    supplier_rows = _rows(db, "select gstin, state_code, gst_reg_type from supplier where code = :s", s=supplier)
+    if not supplier_rows:
+        raise HTTPException(404, "Supplier not found")
+    amounts: list[LineAmounts] = []
+    rows: list[dict[str, Any]] = []
+    supplier_tax = supplier_rows[0]
+    try:
+        version = tolerances.in_force(db, business_today())
+    except tolerances.ToleranceError:
+        version = None
+    warnings: list[dict[str, Any]] = []
+
+    for raw in lines:
+        try:
+            order, number, qty_text, price_text = raw.split(":")
+            candidate = eligible[(order, int(number))]
+        except (KeyError, ValueError):
+            raise HTTPException(422, "Choose an eligible order line for this supplier") from None
+        qty, price = _num(qty_text, "quantity"), _num(price_text, "unit price")
+        if qty <= 0 or price < 0 or qty > Decimal("999999999999") or price > Decimal("999999999999"):
+            raise HTTPException(422, "Check the quantity and unit price")
+        if not amounts and place is None:
+            place = candidate["place_of_supply"]
+        taxable = (qty * price).quantize(Decimal("0.01"))
+        split = invoices.expected_gst(
+            order_rate=Decimal(candidate["gst_rate"]),
+            taxable=taxable,
+            registration=supplier_tax["gst_reg_type"],
+            supplier_state=supplier_tax["state_code"] or (supplier_tax["gstin"] or "")[:2] or None,
+            place_state=place,
+            reverse_charge=False,
+        )
+        amounts.append(LineAmounts(taxable, split.cgst, split.sgst, split.igst))
+        rows.append({"po_no": order, "line_no": int(number), "taxable": str(taxable)})
+        if version:
+            available = Decimal(candidate["accepted_unbilled"])
+            verdict = judge_line(
+                Decimal(candidate["unit_price"]),
+                price,
+                qty,
+                available,
+                tolerance_for(version.rows, candidate["item_category"]),
+                service=candidate["service"],
+            )
+            for reason in verdict.reasons:
+                warnings.append(
+                    {
+                        "item": candidate["name"],
+                        "reason": reason,
+                        "uom": candidate["uom"],
+                        "order_price": candidate["unit_price"],
+                        "billed_price": str(price),
+                        "available": format_qty(available),
+                        "billed": format_qty(qty),
+                    }
+                )
+    totals = order_totals(amounts)
+    total = totals.total.quantize(Decimal("1"))
+    return {
+        "lines": rows, "warnings": warnings,
+        "taxable": str(totals.taxable), "cgst": str(totals.cgst), "sgst": str(totals.sgst),
+        "igst": str(totals.igst), "round_off": str(total - totals.total), "total": str(total),
+    }  # fmt: skip
 
 
 def _block_why(db: Session, invoice: dict[str, Any]) -> dict[str, str | None] | None:
@@ -113,7 +203,15 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
         db,
         "select i.no, i.type, i.kind, i.category_code, c.name as category, i.supplier_code, "
         "coalesce(s.trade_name, s.legal_name) as supplier, i.supplier_invoice_no, "
-        "i.invoice_date, i.total, i.status, i.payment_block, i.block_reason, i.duplicate_of, i.due_date "
+        "i.invoice_date, i.received_on, i.channel, i.total, i.status, i.payment_block, i.block_reason, "
+        "i.duplicate_of, i.due_date, "
+        "exists (select 1 from invoice_draft d where d.invoice_no = i.no and d.path = 'qr') as from_qr, "
+        "array(select distinct l.po_no from invoice_line l where l.invoice_no = i.no "
+        "and l.po_no is not null order by l.po_no) as orders, "
+        "array(select distinct g.no from invoice_line l join gr_line gl on gl.po_no = l.po_no "
+        "and gl.po_line_no = l.po_line_no join goods_receipt g on g.no = gl.gr_no "
+        "where l.invoice_no = i.no and g.status = 'posted' and gl.qty_accepted > coalesce(gl.qty_excess, 0) "
+        "order by g.no) as receipts "
         "from invoice i join supplier s on s.code = i.supplier_code "
         "left join item_category c on c.code = i.category_code "
         "where (cast(:st as text) is null or i.status = :st) and (cast(:k as text) is null or i.kind = :k) "
@@ -134,6 +232,11 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
             "supplier": r["supplier"],
             "number": r["supplier_invoice_no"],
             "date": r["invoice_date"].isoformat(),
+            "received_on": r["received_on"].isoformat(),
+            "channel": r["channel"],
+            "from_qr": r["from_qr"],
+            "orders": r["orders"],
+            "receipts": r["receipts"],
             "total": _money(r["total"]),
             "status": r["status"],
             "block": r["payment_block"],
@@ -143,6 +246,27 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
         }
         for r in rows
     ]
+
+
+def _match_basis(
+    line: dict[str, Any],
+    result: dict[str, Any],
+    tolerance: tolerances.ToleranceSet | None,
+) -> dict[str, Any]:
+    # Price variance was saved with the judgement. Order quantities on old matches are only available as of now.
+    billed_rate = Decimal(line["unit_price"]) - Decimal(line["discount"] or 0)
+    compared_rate = billed_rate - Decimal(result["price_var"]) if result["price_var"] is not None else None
+    version = tolerance_for(tolerance.rows, line["item_category"]) if tolerance else None
+    return {
+        "ordered_qty": format_qty(line["ordered_qty"]),
+        "received_qty": format_qty(line["received_qty"]),
+        "compared_rate": _money(compared_rate),
+        "billed_rate": _money(billed_rate),
+        "rate_pct": _money(variance_pct(billed_rate, compared_rate)) if compared_rate is not None else None,
+        "compared_taxable": _money(round_money(compared_rate * line["qty"])) if compared_rate is not None else None,
+        "price_pct_limit": _money(version.price_pct) if version else None,
+        "price_abs_limit": _money(version.price_abs) if version else None,
+    }
 
 
 @router.get("/invoices/non-po/options")
@@ -175,6 +299,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
         db,
         "select i.*, coalesce(s.trade_name, s.legal_name) as supplier, c.name as category_name, "
+        "exists (select 1 from invoice_draft d where d.invoice_no = i.no and d.path = 'qr') as from_qr, "
         "cc.name as cost_centre_name from invoice i join supplier s on s.code = i.supplier_code "
         "left join item_category c on c.code = i.category_code left join cost_centre cc on cc.code = i.cost_centre_code "
         "where i.no = :n",
@@ -185,8 +310,10 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     i = rows[0]
     lines = _rows(
         db,
-        "select l.*, pl.gst_rate as order_gst_rate from invoice_line l "
+        "select l.*, pl.gst_rate as order_gst_rate, pl.qty as ordered_qty, pl.received_qty, it.category_code as item_category "
+        "from invoice_line l "
         "join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
+        "left join item it on it.code = pl.item_code "
         "where l.invoice_no = :n order by l.line_no",
         n=no,
     )
@@ -210,6 +337,30 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         n=no,
     )
     line_by_no = {ln["line_no"]: ln for ln in lines}
+    versions = {
+        version: tolerances.of_version(db, version)
+        for version in {result["tolerance_version"] for result in results if result["tolerance_version"] is not None}
+    }
+    receipts = _rows(
+        db,
+        "select distinct g.no from invoice_line l join gr_line gl on gl.po_no = l.po_no "
+        "and gl.po_line_no = l.po_line_no join goods_receipt g on g.no = gl.gr_no "
+        "where l.invoice_no = :n and g.status = 'posted' and gl.qty_accepted > coalesce(gl.qty_excess, 0) order by g.no",
+        n=no,
+    )
+    release = releases.release_view(db, no)
+    deductions = (
+        [row for row in tds.summary(db, no) if row["status"] != "cancelled"]
+        if i["status"] == "blocked" and i["type"] == "invoice"
+        else []
+    )
+    confirmed_tax = (
+        i["status"] == "blocked"
+        and i["type"] == "invoice"
+        and i["booked_at"] is not None
+        and all(row["status"] == "confirmed" for row in deductions)
+    )
+    payable = payment.payable(db, no, business_today()) if confirmed_tax and (release["allowed"] or pending) else None
     can_work = can_anywhere(db, ctx.user_id, "invoice.match")
     can_authorise, can_approve = non_po.may(db, no, ctx.user_id) if i["kind"] == "non_po" else (False, False)
     checks = budget.check_invoice(db, no, business_today()) if i["kind"] == "non_po" else []
@@ -253,9 +404,14 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "ref_invoice_no": i["ref_invoice_no"],
         "supplier_gstin": i["supplier_gstin"],
         "buyer_gstin": i["buyer_gstin"],
+        "place_of_supply": i["place_of_supply"],
         "irn": i["irn"],
         "eway_bill_no": i["eway_bill_no"],
         "channel": i["channel"],
+        "from_qr": i["from_qr"],
+        "receipts": [r["no"] for r in receipts],
+        "tax_at_source": _money(i["tds_amount"]) if confirmed_tax else None,
+        "to_pay_if_released": _money(payable.net) if payable else None,
         "received_on": i["received_on"].isoformat(),
         "due_date": i["due_date"].isoformat() if i["due_date"] else None,
         "taxable": _money(i["taxable"]),
@@ -297,6 +453,9 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "rules": r["rules"],
                 "detail": r["detail"],
                 "resolution": r["resolution"],
+                "basis": _match_basis(line_by_no[r["invoice_line_no"]], r, versions.get(r["tolerance_version"]))
+                if r["invoice_line_no"] in line_by_no
+                else None,
                 "gst": invoices.gst_view(db, i, line_by_no[r["invoice_line_no"]])
                 if r["invoice_line_no"] in line_by_no
                 else None,
@@ -309,7 +468,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "tolerance_version": i["tolerance_version"],
         "match_rules": i["match_rules"],
         "variance_accepted": _money(i["variance_accepted"]),
-        "release": releases.release_view(db, no),
+        "release": release,
         "pending_release": pending[0] if pending else None,
         "can_enter": can_anywhere(db, ctx.user_id, "invoice.book"),
         "can_act": can_work and i["status"] == "blocked" and i["payment_block"] != "duplicate" and not pending,

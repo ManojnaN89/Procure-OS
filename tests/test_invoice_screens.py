@@ -51,7 +51,9 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     row.get_by_role("button").click()
     page.locator("#invoice-preview").get_by_role("link", name="Open full page", exact=True).click()
     expect(page.get_by_role("alert").filter(has_text="Payment blocked")).to_be_visible()
-    expect(page.get_by_text("Price above the order price", exact=False).first).to_be_visible()
+    match = page.get_by_role("table", name="Invoice items", exact=True)
+    match.locator('tbody [data-column="item"] > details > summary').click()
+    expect(match.get_by_text("Price above the order price", exact=False)).to_be_visible()
     assert page.problems == []  # type: ignore[attr-defined]
 
 

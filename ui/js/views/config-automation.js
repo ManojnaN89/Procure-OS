@@ -1,6 +1,6 @@
 const ConfigurationAutomationView = {
   base: "/api/setup",
-  modes: [["local", "ProcureOS"], ["erp", "ERP"], ["off", "Off"]],
+  modes: [["erp", "ERP"], ["local", "Here"], ["off", "Off"]],
   switches: [["true", "On"], ["false", "Off"]],
   stages: [
     ["mrp_mode", "Material planning (MRP)"], ["request_mode", "Purchase requisitions"], ["po_mode", "Purchase orders"],
@@ -36,11 +36,12 @@ const ConfigurationAutomationView = {
     const content = host.firstElementChild;
     const refresh = async (focusKey) => {
       const read = (path, allowed = true) => allowed ? API.getJSON(this.base + path) : null;
-      const [policy, automation, capabilities, cost, handover, freshness] = await Promise.allSettled([
+      const [policy, automation, capabilities, cost, handover, freshness, policyHistory] = await Promise.allSettled([
         read("/autopilot", canEdit), read("/automation", canEdit), read("/capabilities"), read("/ai-cost"),
         SettingsView.mayAny(["po.create", "grn.create", "grn.unordered_approve", "invoice.match",
           "invoice.approve", "payment.approve", "request.approve", "audit.view"]) ? API.getJSON("/api/exceptions?kind=ai_handover") : null,
         canEdit && Auth.can("admin.erp") ? API.getJSON("/api/erp/freshness") : null,
+        read("/changes?area=autopilot&key=policy&limit=6", canAudit),
       ]);
       if (!content.isConnected) return;
       const editors = new Map();
@@ -68,12 +69,14 @@ const ConfigurationAutomationView = {
           ${this.freshnessCard(freshness, addAction)}
           ${this.behaviourCard(automation.value, addAction)}</div>
           <aside class="u-stack">${this.stopCard(automation, addAction, canAudit)}
-          ${this.policySummary(policy.value, automation.value, addAction, canAudit)}</aside></div>`
-          + this.decisionsCard(automation, addAction, canAudit)
+          ${this.policySummary(policy.value, automation.value, addAction, canAudit, policyHistory.value)}</aside></div>`
         : UI.callout("info", "Read only", "An administrator manages Autopilot and decision levels."))
-        + this.capabilitiesCard(capabilities, addAction, canAudit, canEdit)
-        + SettingsView.costCard(cost, capabilityRows)
-        + (handover.value || handover.reason && handover.reason.status !== 403 ? SettingsView.handoverCard(handover) : "");
+        + `<details class="card"><summary class="card-body">Decision levels, AI capabilities and usage</summary><div class="card-body u-stack">
+          ${canEdit ? this.decisionsCard(automation, addAction, canAudit) : ""}
+          ${this.capabilitiesCard(capabilities, addAction, canAudit, canEdit)}
+          ${SettingsView.costCard(cost, capabilityRows)}
+          ${handover.value || handover.reason && handover.reason.status !== 403 ? SettingsView.handoverCard(handover) : ""}
+        </div></details>`;
       content.querySelectorAll("[data-automation-table]").forEach((table) => UI.bindTable(table));
       const controls = [...content.querySelectorAll("[data-automation-change], [data-automation-history]"),
         ...(heading?.querySelectorAll("[data-automation-change]") || [])];
@@ -152,6 +155,7 @@ const ConfigurationAutomationView = {
           ${editor.body}
           <label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>
           <div class="field-error" role="alert" data-write-error></div>
+          ${ConfigUI.saveNote(true)}
           ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary">Publish version</button>' })}
         </form>
         </div>`,
@@ -212,8 +216,8 @@ const ConfigurationAutomationView = {
       const on = row?.level === "auto";
       const edit = row && !row.locked ? this.decisionEditor({ ...row, level: on ? "propose" : "auto" }) : null;
       return [`<strong>${escapeHtml(label)}</strong><div class="cell-muted">${escapeHtml(help)}</div>`,
-        edit ? action(`toggle-${key}`, edit, null, on ? "On" : "Off", "", label, on) :
-          UI.statusChip("Person only", "draft")];
+        edit ? action(`toggle-${key}`, edit, null, on ? "On" : "Off", on ? "btn-primary" : "", label, on) :
+          '<button type="button" class="btn btn-sm" role="switch" aria-checked="false" disabled>Person only</button>'];
     })) });
   },
 
@@ -223,7 +227,7 @@ const ConfigurationAutomationView = {
       <dt>${label}</dt><dd class="num" style="margin:0;text-align:end">${value}</dd></div>`).join("")}</dl>`;
   },
 
-  policySummary(result, automation, action, canAudit) {
+  policySummary(result, automation, action, canAudit, history) {
     if (!result) return "";
     const { policy, versions = [] } = result;
     const summary = automation?.kill_switch ? "The emergency stop is holding automatic actions."
@@ -233,9 +237,26 @@ const ConfigurationAutomationView = {
     const changes = versions.slice(0, 4).map((row) => ({
       title: `Policy version ${row.revision}`, date: row.created_at, detail: row.reason || `From ${UI.date(row.effective_from)}`,
     }));
+    const fields = [["enabled", "Autopilot"], ["trial_mode", "Mode"], ...this.limits, ...this.stages];
+    const show = (key, value) => {
+      if (value == null) return "—";
+      if (key === "enabled") return value ? "On" : "Off";
+      if (key === "trial_mode") return value ? "Trial" : "Live";
+      if (key.endsWith("_mode")) return this.modes.find(([code]) => code === value)?.[1] || value;
+      return ["autopilot_limit", "daily_cap_value"].includes(key) ? UI.wholeMoney(value) : formatQty(value);
+    };
+    const differences = (history || []).flatMap((row) => fields.flatMap(([key, label]) => {
+      const before = show(key, row.old_value?.[key]);
+      const after = show(key, row.new_value?.[key]);
+      return before === after ? [] : [{
+        title: `${label} · ${before} → ${after}`, date: row.at,
+        detail: [row.by_name, row.reason].filter(Boolean).join(" · "),
+      }];
+    }));
     return UI.insight({ summary }) + UI.card({ title: "Changes",
       actions: canAudit ? action("recent-policy", null, { area: "autopilot", key: "policy" }, "", "", "Autopilot policy") : "",
-      body: changes.length ? UI.timeline(changes) : UI.recordEmpty("No policy changes recorded."),
+      body: (differences.length ? UI.timeline(differences.slice(0, 6)) : "")
+        + (changes.length ? `<details><summary>Policy versions</summary>${UI.timeline(changes)}</details>` : UI.recordEmpty("No policy changes recorded.")),
     });
   },
 
@@ -249,7 +270,10 @@ const ConfigurationAutomationView = {
         ${UI.formSection("Limits", `<div class="u-stack-sm">${this.limits.map(([key, label, options]) =>
           this.numberField(label, key, policy[key], options)).join("")}</div>`)}
         ${UI.formSection("Who runs each step", `<div class="form-grid">${this.stages.map(([key, label]) =>
-          choose(label, key, this.modes)).join("")}</div>`)}
+          `<fieldset class="field"><legend>${escapeHtml(label)}</legend><div class="btn-row">
+            ${this.modes.map(([value, name]) => `<label class="btn btn-sm">
+              <input type="radio" name="${key}" value="${value}"${policy[key] === value ? " checked" : ""} required> ${name}</label>`).join("")}
+          </div></fieldset>`).join("")}</div>`)}
         ${FinanceDisplay.dateField({ label: "New version from", name: "effective_from", value: businessToday(), min: businessToday() })}`,
       payload: (values, form) => {
         const date = FinanceDisplay.readDate(form.elements.effective_from);
@@ -271,9 +295,12 @@ const ConfigurationAutomationView = {
 
   numberField(label, name, value, { max, step = "any", optional = false, help } = {}) {
     const esc = escapeHtml;
+    const currency = label.includes("₹");
+    const rawValue = String(value ?? "").replace(/\.0+$/, "");
     return `<label style="display:grid;grid-template-columns:minmax(0,1fr) minmax(7rem,38%);align-items:center;gap:var(--space-2)">
-      <span>${esc(label)}${help ? `<small class="cell-muted" style="display:block">${esc(help)}</small>` : ""}</span>
-      <input type="number" name="${esc(name)}" value="${esc(value)}" min="0" style="text-align:end"
+      <span>${esc(label)}${currency && value != null ? ` <strong>${UI.wholeMoney(value)}</strong>` : ""}
+        ${help ? `<small class="cell-muted" style="display:block">${esc(help)}</small>` : ""}</span>
+      <input type="number" name="${esc(name)}" value="${esc(rawValue)}" min="0" style="text-align:end"
       ${max ? `max="${esc(max)}"` : ""} step="${esc(step)}"${optional ? "" : " required"}></label>`;
   },
 
@@ -305,7 +332,8 @@ const ConfigurationAutomationView = {
       return {
         key: code, values: { cap: row.value_cap, confidence: row.min_confidence, errors: row.max_wrong_rate, actions30: row.record.automatic },
         cells: {
-          decision: UI.tableText(row.label),
+          decision: UI.tableText(row.label) + (row.locked && code === "stock_check.confirm"
+            ? '<div class="cell-muted">Locked because a storekeeper confirms every stock check in Phase 1.</div>' : ""),
           level: row.locked ? UI.statusChip("Person only", "info") : escapeHtml(this.level(row)),
           cap: row.value_cap == null ? "—" : UI.money(row.value_cap, true),
           confidence: rate(row.min_confidence), errors: rate(row.max_wrong_rate),
@@ -413,13 +441,16 @@ const ConfigurationAutomationView = {
     const body = `<form class="u-stack" data-automation-edit ${edit.policyRevision ? `data-autopilot-policy="${edit.policyRevision}"` : ""} novalidate>
       ${edit.body}<label>Reason<textarea name="reason" rows="2" required></textarea></label>
       <div class="field-error" role="alert" data-write-error></div>
+      ${!edit.submit || edit.policyRevision ? ConfigUI.saveNote(Boolean(edit.policyRevision)) : ""}
       ${UI.formActions({ primary: `<button type="submit" class="btn ${edit.danger ? "btn-danger" : "btn-primary"}">${escapeHtml(edit.submit || "Save change")}</button>`,
         secondary: '<button type="button" class="btn" data-cancel-edit>Cancel</button>' })}
       </form>`;
     let busy = false;
     let dirty = false;
     const panel = UI.openPreview(host, { id: "automation-editor", title: edit.title, body }, {
-      opener, onClose: () => !busy && (!dirty || window.confirm("Discard this change?")),
+      opener, onClose: () => !busy && (!dirty || UI.confirmAction({
+        title: "Discard this change?", confirmLabel: "Discard", danger: true,
+      })),
     });
     const form = panel.querySelector("form");
     if (edit.focusField) form.elements[edit.focusField]?.focus();

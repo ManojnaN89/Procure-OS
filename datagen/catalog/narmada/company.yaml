@@ -1,0 +1,808 @@
+# Narmada Switchgear: synthetic company and independent upload data.
+# All parties, identifiers, trade values and events below are synthetic.
+dataset: narmada-v1
+tenant: narmada
+description: Independent switchgear manufacturer with two stocked plants, multi-level electrical assemblies and separate ERP demand and
+  finance scenarios.
+operating_profile: manufacturing_standalone
+supplier_portal: true
+no_cutover: true
+erp: {name: Narmada Production ERP, system: SAP-style file export (simulated)}
+company:
+  code: NSW
+  legal_name: Narmada Switchgear Private Limited
+  short_name: Narmada Switchgear
+  pan: NMSCN0000Z
+  cin: U27104GJ2026PTC000097
+  registered_address: Suite N-12, Synthetic Grid House, Vadodara, Gujarat 390007
+  turnover_band: 1.5-5cr
+  currency: INR
+  email_domain: narmadaswitchgear.example
+location: {code: NSW-VAD, name: Vadodara fabrication plant and stores, type: plant, address: 'Unit V-17, Synthetic Switchgear Estate',
+  city: Vadodara, state_code: '24', pincode: '391350', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: VAD, head: U27,
+  stock: true}
+locations:
+- {code: NSW-HSR, name: Hosur assembly unit and stores, type: plant, address: 'Unit H-08, Synthetic Assembly Estate', city: Hosur, state_code: '33',
+  pincode: '635126', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: HSR, head: U28, stock: true}
+- {code: NSW-HQ, name: Vadodara head office, type: office, address: 'Suite N-12, Synthetic Grid House', city: Vadodara, state_code: '24',
+  pincode: '390007', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: NHQ, head: U30, stock: false}
+company_bank_account: {bank_code: SBI, account_no: 000000000097, ifsc: SBIN0999097}
+company_bank_ledger: SBI Narmada operating account 0097
+opening_stock_date: '2025-12-01'
+price_list_dates: ['2026-11-02', '2027-03-31']
+replenishment_department: NS-FAB
+regions:
+- {code: NS-GJ, name: Gujarat operations, locations: [NSW-VAD, NSW-HQ]}
+- {code: NS-TN, name: Tamil Nadu operations, locations: [NSW-HSR]}
+departments:
+- [NS-FAB, Fabrication and busbar shop, U21]
+- [NS-ASM, Panel assembly and wiring, U22]
+- [NS-STR, Materials and logistics, U23]
+- [NS-SCM, Strategic procurement, U29]
+- [NS-QA, Electrical testing and quality, U32]
+- [NS-FIN, Accounts and treasury, U25]
+- [NS-ENG, Engineering and production planning, U31]
+- [NS-ADM, Corporate services, U30]
+people:
+- {code: U21, name: Aditi Vora, designation: Fabrication Lead, department: NS-FAB, manager: U27, limit: '0.00', login: aditi, roles: [
+    requester], location: NSW-VAD}
+- {code: U22, name: Naveen Krishnamurthy, designation: Assembly Lead, department: NS-ASM, manager: U28, limit: '0.00', login: naveen,
+  roles: [requester], location: NSW-HSR}
+- {code: U23, name: Hiral Parmar, designation: Stores Supervisor, department: NS-STR, manager: U27, limit: '0.00', login: hiral, roles: [
+    requester, store], location: NSW-VAD}
+- {code: U24, name: Lalitha Selvam, designation: Accounts Payable Analyst, department: NS-FIN, manager: U25, limit: '0.00', login: lalitha,
+  roles: [requester, ap], location: NSW-HQ}
+- {code: U25, name: Dinesh Gohil, designation: Finance Manager, department: NS-FIN, manager: U30, limit: '0.00', login: dinesh, roles: [
+    requester, finance], location: NSW-HQ}
+- {code: U26, name: Farah Merchant, designation: Systems Administrator, department: NS-ADM, manager: U30, limit: '0.00', login: farah,
+  roles: [requester, admin], location: NSW-HQ}
+- {code: U27, name: Bhavesh Barot, designation: Vadodara Plant Head, department: NS-FAB, manager: U30, limit: '150000.00', login: bhavesh,
+  roles: [requester, approver], location: NSW-VAD}
+- {code: U28, name: Uma Venkatesan, designation: Hosur Plant Head, department: NS-ASM, manager: U30, limit: '150000.00', login: uma, roles: [
+    requester, approver], location: NSW-HSR}
+- {code: U29, name: Harmeet Saini, designation: Purchase Manager, department: NS-SCM, manager: U30, limit: '600000.00', login: harmeet,
+  roles: [requester, approver], location: NSW-HQ}
+- {code: U30, name: Chandrika Raval, designation: Director, department: NS-ADM, manager: '', limit: '999999999.00', login: chandrika,
+  roles: [requester, approver], location: NSW-HQ}
+- {code: U31, name: Irfan Shaikh, designation: Production Planner, department: NS-ENG, manager: U27, limit: '0.00', login: irfan, roles: [
+    requester, planner], location: NSW-VAD}
+- {code: U32, name: Keerthana Rajan, designation: Electrical Quality Inspector, department: NS-QA, manager: U28, limit: '0.00', login: keerthana,
+  roles: [requester, quality], location: NSW-HSR}
+- {code: U33, name: Pranav Kamat, designation: Treasury Executive, department: NS-FIN, manager: U25, limit: '0.00', login: pranav, roles: [
+    requester, payment_preparer], location: NSW-HQ}
+- {code: U34, name: Manasi Trivedi, designation: Buyer, department: NS-SCM, manager: U29, limit: '0.00', login: manasi, roles: [requester,
+    buyer], location: NSW-VAD}
+- {code: U35, name: Suresh Muthu, designation: Assembly Stores Officer, department: NS-STR, manager: U28, limit: '0.00', login: suresh,
+  roles: [requester, store], location: NSW-HSR}
+cost_centres:
+- [NSCC-FAB, Sheet metal and busbar fabrication, NS-FAB, U21]
+- [NSCC-ASM, Hosur panel assembly, NS-ASM, U22]
+- [NSCC-STR, Materials handling, NS-STR, U23]
+- [NSCC-SCM, Procurement operations, NS-SCM, U29]
+- [NSCC-QA, Electrical testing, NS-QA, U32]
+- [NSCC-FIN, Accounts and treasury, NS-FIN, U25]
+- [NSCC-ENG, Design and production control, NS-ENG, U31]
+- [NSCC-ADM, People and shared services, NS-ADM, U30]
+cost_centre_locations: {NSCC-FAB: NSW-VAD, NSCC-ASM: NSW-HSR, NSCC-STR: NSW-VAD, NSCC-SCM: NSW-VAD, NSCC-QA: NSW-HSR, NSCC-FIN: NSW-HQ,
+  NSCC-ENG: NSW-VAD, NSCC-ADM: NSW-HQ}
+approver_roles:
+- [plant_head, location_head, null]
+- [purchase_manager, designation, Purchase Manager]
+- [director, designation, Director]
+- [finance_manager, designation, Finance Manager]
+- [buyer, designation, Buyer]
+approval_rules: |
+  rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
+  NS-REQUEST-1,request,0.00,7500.00,ANY,ANY,ANY,ANY,auto,1,2025-12-01,
+  NS-REQUEST-2,request,7500.01,150000.00,ANY,ANY,ANY,ANY,plant_head,1,2025-12-01,
+  NS-REQUEST-3,request,150000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
+  NS-PO-1,po,0.00,120000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
+  NS-PO-2,po,120000.01,600000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
+  NS-PO-3,po,600000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
+  NS-PO_AMENDMENT-1,po_amendment,0.00,600000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
+  NS-PO_AMENDMENT-2,po_amendment,600000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
+  NS-PRICE_VARIANCE-1,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
+  NS-PAYMENT_RUN-1,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
+  NS-SHORT_CLOSE-1,short_close,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
+  NS-SUPPLIER_ACTIVATION-1,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
+  NS-ADVANCE-1,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
+  NS-FORWARD_BUY-1,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
+  NS-NON_PO_INVOICE-1,non_po_invoice,0.00,999999999.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-12-01,
+settings:
+- [budget_policy, warn, Show budget exceptions to the approver]
+- [auto_store_check, 'false', Run stock checks on demand for this exercise]
+- [store_check_submit, 'false', Leave shortfalls as drafts]
+- [auto_replenishment, 'false', Run replenishment on demand]
+- [tds_applicable_on_goods, 'false', Synthetic buyer turnover below the goods TDS threshold]
+- [tds_auto_confirm_zero, 'true', Confirm zero withholding automatically]
+- [payment_run_otp_above, '0.00', Require a code for each nonzero payment run]
+- [po_send_requires_confirmation, 'true', Buyer confirms each dispatch]
+- [receiving_buffer_days, '1', One working day between receipt and demand]
+- [min_quotes_default, '2', Use at least two qualified bids by default]
+- [purchase_mailbox, buying@narmadaswitchgear.example, Purchase communications]
+- [invoice_receipt_mailbox, accounts@narmadaswitchgear.example, Supplier bills]
+- [request_mailbox, material@narmadaswitchgear.example, Staff requisitions]
+tolerances:
+- version: 1
+  effective_from: '2025-12-01'
+  note: Initial controls for panel procurement
+  values:
+  - [price_pct, '1.50', Percent price tolerance]
+  - [price_abs, '300.00', Per-line price tolerance in INR]
+  - [qty_pct, '0.00', Invoice quantity cannot exceed accepted receipts]
+  - [tax_line_abs, '1.00', Tax component tolerance in INR]
+  - [small_diff_abs, '25.00', Small invoice difference]
+  - [receipt_over_pct, '2.00', Receipt overage tolerance]
+  - [supplier_change_pct, '5.00', Supplier quantity change]
+  - [supplier_price_pct, '2.00', Supplier price change]
+  - [supplier_date_days, '3', Supplier date change]
+  - [gstr2b_diff_abs, '1.00', Tax reconciliation tolerance in INR]
+price_thresholds: {gap_pct: '5.0000', gap_inr_per_unit: '20.00', min_saving_inr: '15000.00', evidence_max_age_days: 45, min_sources: 2,
+  expiry_review_days: 30, note: Initial review thresholds}
+budgets:
+  periods: [2026-04, 2027-03]
+  policy: warn
+  per_month:
+    NSCC-FAB: {total: '2475000.00', gl: {'1410': '1500000.00', '1430': '325000.00', '5240': '325000.00', '5220': '325000.00'}}
+    NSCC-ASM: {total: '2150000.00', gl: {'1410': '1500000.00', '1430': '325000.00', '1240': '325000.00'}}
+    NSCC-STR: {total: '2150000.00', gl: {'1410': '1500000.00', '1430': '325000.00', '5220': '325000.00'}}
+    NSCC-SCM: {total: '1825000.00', gl: {'1410': '1500000.00', '5220': '325000.00'}}
+    NSCC-QA: {total: '1825000.00', gl: {'1410': '1500000.00', '1430': '325000.00'}}
+    NSCC-FIN: {total: '650000.00', gl: {'1230': '325000.00', '1240': '325000.00'}}
+    NSCC-ENG: {total: '1825000.00', gl: {'1410': '1500000.00', '1230': '325000.00'}}
+    NSCC-ADM: {total: '975000.00', gl: {'1230': '325000.00', '1240': '325000.00', '1430': '325000.00'}}
+  per_location:
+    NSW-VAD: {total: '8275000.00', gl: {'1410': '6000000.00', '1430': '650000.00', '5240': '325000.00', '5220': '975000.00', '1230': '325000.00'}}
+    NSW-HSR: {total: '3975000.00', gl: {'1410': '3000000.00', '1430': '650000.00', '1240': '325000.00'}}
+    NSW-HQ: {total: '1625000.00', gl: {'1230': '650000.00', '1240': '650000.00', '1430': '325000.00'}}
+categories:
+- {code: NS-MTL, name: Conductors and sheet metal, kind: goods, gl: '1410', stocked: true, inspection: true, approval_category: materials,
+  tds: 194Q}
+- {code: NS-PRT, name: Breakers and protection, kind: goods, gl: '1410', stocked: true, inspection: true, approval_category: materials,
+  tds: 194Q}
+- {code: NS-CTL, name: Control and instrumentation, kind: goods, gl: '1410', stocked: true, inspection: true, approval_category: materials,
+  tds: 194Q}
+- {code: NS-CBL, name: Cables and wiring accessories, kind: goods, gl: '1410', stocked: true, inspection: false, approval_category: materials,
+  tds: 194Q}
+- {code: NS-ENC, name: Enclosures and hardware, kind: goods, gl: '1410', stocked: true, inspection: false, approval_category: materials,
+  tds: 194Q}
+- {code: NS-MFG, name: Panel assemblies and products, kind: goods, gl: '1410', stocked: false, inspection: false, approval_category: materials,
+  tds: 194Q}
+- {code: NS-PPE, name: Shop-floor safety equipment, kind: goods, gl: '1430', stocked: true, inspection: false, approval_category: materials,
+  tds: 194Q}
+- {code: NS-IT, name: Office onboarding equipment, kind: goods, gl: '1230', stocked: true, inspection: false, approval_category: materials,
+  tds: 194Q}
+- {code: NS-FINISH, name: Finishing job work, kind: service, gl: '5240', stocked: false, inspection: false, approval_category: services,
+  tds: 194C}
+- {code: NS-HAUL, name: Inward transport, kind: service, gl: '5220', stocked: false, inspection: false, approval_category: services, tds: 194C}
+items:
+- {code: NSW-CU-FLAT, name: Tinned ETP copper flat 50 x 10 mm, description: Tinned ETP copper flat 50 x 10 mm, category: NS-MTL, unit: KGS,
+  hsn: '7407', gst: ['18', '18'], price: '850.00', lead: 4, on_hand: '98', stock_by_location: {NSW-HSR: {on_hand: '50', reorder: [65,
+        120, 15]}}, batch: true, inspection: true, reorder: [130, 270, 25]}
+- {code: NSW-AL-FLAT, name: Aluminium 6101 busbar flat 80 x 8 mm, description: Aluminium 6101 busbar flat 80 x 8 mm, category: NS-MTL,
+  unit: KGS, hsn: '76042990', gst: ['18', '18'], price: '335.00', lead: 5, on_hand: '25', stock_by_location: {NSW-HSR: {on_hand: '122',
+      reorder: [30, 90, 10]}}, batch: true, inspection: true, reorder: [35, 100, 10]}
+- {code: NSW-CRCA, name: Cold rolled sheet steel 2 mm, description: Cold rolled sheet steel 2 mm, category: NS-MTL, unit: KGS, hsn: '7209',
+  gst: ['18', '18'], price: '79.00', lead: 4, on_hand: '120', stock_by_location: {NSW-HSR: {on_hand: '95'}}}
+- {code: NSW-GI-SHEET, name: Galvanised sheet for gland plates 1.6 mm, description: Galvanised sheet for gland plates 1.6 mm, category: NS-MTL,
+  unit: KGS, hsn: '72104900', gst: ['18', '18'], price: '96.00', lead: 5, on_hand: '140', stock_by_location: {NSW-HSR: {on_hand: '110'}}}
+- {code: NSW-CU-TAPE, name: Annealed copper earthing strip, description: Annealed copper earthing strip, category: NS-MTL, unit: KGS,
+  hsn: '74091100', gst: ['18', '18'], price: '880.00', lead: 5, on_hand: '93', stock_by_location: {NSW-HSR: {on_hand: '55'}}}
+- {code: NSW-AL-ALT, name: Aluminium 6101 busbar flat 100 x 8 mm, description: Aluminium 6101 busbar flat 100 x 8 mm, category: NS-MTL,
+  unit: KGS, hsn: '76042990', gst: ['18', '18'], price: '382.00', lead: 5, on_hand: '38', stock_by_location: {NSW-HSR: {on_hand: '20'}}}
+- {code: NSW-MCCB-250, name: 250 A four-pole moulded case breaker 36 kA, description: 250 A four-pole moulded case breaker 36 kA, category: NS-PRT,
+  unit: NOS, hsn: '85362020', gst: ['18', '18'], price: '18500.00', lead: 8, on_hand: '1', stock_by_location: {NSW-HSR: {on_hand: '2'}},
+  inspection: true}
+- {code: NSW-MCCB-630, name: 630 A four-pole moulded case breaker 50 kA, description: 630 A four-pole moulded case breaker 50 kA, category: NS-PRT,
+  unit: NOS, hsn: '85362020', gst: ['18', '18'], price: '49200.00', lead: 10, on_hand: '1', stock_by_location: {NSW-HSR: {on_hand: '0'}}}
+- {code: NSW-ACB-1600, name: 1600 A drawout air circuit breaker, description: 1600 A drawout air circuit breaker, category: NS-PRT, unit: NOS,
+  hsn: '85362010', gst: ['18', '18'], price: '128000.00', lead: 12, on_hand: '0', stock_by_location: {NSW-HSR: {on_hand: '1'}}, inspection: true}
+- {code: NSW-MCB-32, name: 32 A triple-pole miniature breaker, description: 32 A triple-pole miniature breaker, category: NS-PRT, unit: NOS,
+  hsn: '85362030', gst: ['18', '18'], price: '980.00', lead: 5, on_hand: '35', stock_by_location: {NSW-HSR: {on_hand: '15'}}}
+- {code: NSW-FUSE-125, name: 125 A NH fuse link, description: 125 A NH fuse link, category: NS-PRT, unit: NOS, hsn: '853610', gst: ['18',
+    '18'], price: '560.00', lead: 5, on_hand: '54', stock_by_location: {NSW-HSR: {on_hand: '45'}}}
+- {code: NSW-ISOL-250, name: 250 A load-break switch disconnector, description: 250 A load-break switch disconnector, category: NS-PRT,
+  unit: NOS, hsn: '85365090', gst: ['18', '18'], price: '6500.00', lead: 7, on_hand: '9', stock_by_location: {NSW-HSR: {on_hand: '6'}}}
+- {code: NSW-CONTACTOR-65, name: 65 A contactor 230 V coil, description: 65 A contactor 230 V coil, category: NS-CTL, unit: NOS, hsn: '85364900',
+  gst: ['18', '18'], price: '4350.00', lead: 6, on_hand: '3', stock_by_location: {NSW-HSR: {on_hand: '8'}}}
+- {code: NSW-CONTACTOR-CAP, name: 25 kvar capacitor-duty contactor, description: 25 kvar capacitor-duty contactor, category: NS-CTL, unit: NOS,
+  hsn: '85364900', gst: ['18', '18'], price: '4625.00', lead: 7, on_hand: '11', stock_by_location: {NSW-HSR: {on_hand: '5'}}}
+- {code: NSW-RELAY-OL, name: Thermal overload relay 48 to 65 A, description: Thermal overload relay 48 to 65 A, category: NS-CTL, unit: NOS,
+  hsn: '85364900', gst: ['18', '18'], price: '1890.00', lead: 6, on_hand: '18', stock_by_location: {NSW-HSR: {on_hand: '15'}}}
+- {code: NSW-RELAY-SAFE, name: Keyed safety interlock relay, description: Keyed safety interlock relay, category: NS-CTL, unit: NOS, hsn: '85364900',
+  gst: ['18', '18'], price: '3800.00', lead: 8, on_hand: '0', stock_by_location: {NSW-HSR: {on_hand: '1'}}}
+- {code: NSW-CT-400, name: 400/5 A ring current transformer class 1, description: 400/5 A ring current transformer class 1, category: NS-CTL,
+  unit: NOS, hsn: '85043100', gst: ['18', '18'], price: '925.00', lead: 5, on_hand: '27', stock_by_location: {NSW-HSR: {on_hand: '18'}}}
+- {code: NSW-CT-1600, name: 1600/5 A metering current transformer, description: 1600/5 A metering current transformer, category: NS-CTL,
+  unit: NOS, hsn: '85043100', gst: ['18', '18'], price: '1450.00', lead: 6, on_hand: '9', stock_by_location: {NSW-HSR: {on_hand: '9'}}}
+- {code: NSW-METER-MFM, name: Three-phase multifunction meter with Modbus, description: Three-phase multifunction meter with Modbus, category: NS-CTL,
+  unit: NOS, hsn: '90283010', gst: ['18', '18'], price: '2980.00', lead: 6, on_hand: '24', stock_by_location: {NSW-HSR: {on_hand: '18'}}}
+- {code: NSW-APFC-CTRL, name: Twelve-step reactive power controller, description: Twelve-step reactive power controller, category: NS-CTL,
+  unit: NOS, hsn: '85371000', gst: ['18', '18'], price: '10800.00', lead: 9, on_hand: '3', stock_by_location: {NSW-HSR: {on_hand: '0'}}}
+- {code: NSW-CAP-25, name: 440 V three-phase 25 kvar capacitor, description: 440 V three-phase 25 kvar capacitor, category: NS-CTL, unit: NOS,
+  hsn: '85322500', gst: ['18', '18'], price: '7200.00', lead: 7, on_hand: '24', stock_by_location: {NSW-HSR: {on_hand: '5'}}}
+- {code: NSW-SPD-T2, name: Type 2 surge protection module four pole, description: Type 2 surge protection module four pole, category: NS-CTL,
+  unit: NOS, hsn: '85363000', gst: ['18', '18'], price: '3100.00', lead: 5, on_hand: '21', stock_by_location: {NSW-HSR: {on_hand: '15'}}}
+- {code: NSW-PB-SET, name: Start-stop pushbutton and LED pilot set, description: Start-stop pushbutton and LED pilot set, category: NS-CTL,
+  unit: SET, hsn: '85365090', gst: ['18', '18'], price: '460.00', lead: 3, on_hand: '36', stock_by_location: {NSW-HSR: {on_hand: '31'}}}
+- {code: NSW-FAN-FLT, name: Panel fan with filtered grille 230 V, description: Panel fan with filtered grille 230 V, category: NS-CTL,
+  unit: SET, hsn: '84145990', gst: ['18', '18'], price: '1625.00', lead: 5, on_hand: '18', stock_by_location: {NSW-HSR: {on_hand: '15'}}}
+- {code: NSW-TERM-6, name: Feed-through terminal 6 sq mm, description: Feed-through terminal 6 sq mm, category: NS-CTL, unit: NOS, hsn: '85369090',
+  gst: ['18', '18'], price: '58.00', lead: 4, on_hand: '340', stock_by_location: {NSW-HSR: {on_hand: '240'}}}
+- {code: NSW-CBL-70, name: 70 sq mm XLPE copper single-core cable, description: 70 sq mm XLPE copper single-core cable, category: NS-CBL,
+  unit: MTR, hsn: '85444999', gst: ['18', '18'], price: '285.00', lead: 5, on_hand: '40', stock_by_location: {NSW-HSR: {on_hand: '22'}}}
+- {code: NSW-CBL-16, name: 16 sq mm flexible copper power cable, description: 16 sq mm flexible copper power cable, category: NS-CBL,
+  unit: MTR, hsn: '85444999', gst: ['18', '18'], price: '138.00', lead: 4, on_hand: '340', stock_by_location: {NSW-HSR: {on_hand: '190'}}}
+- {code: NSW-WIRE-15, name: 1.5 sq mm blue control wire, description: 1.5 sq mm blue control wire, category: NS-CBL, unit: MTR, hsn: '85444999',
+  gst: ['18', '18'], price: '15.00', lead: 4, on_hand: '460', stock_by_location: {NSW-HSR: {on_hand: '390', reorder: [100, 250, 25]}},
+  reorder: [100, 250, 30]}
+- {code: NSW-WIRE-25, name: 2.5 sq mm red control wire, description: 2.5 sq mm red control wire, category: NS-CBL, unit: MTR, hsn: '85444999',
+  gst: ['18', '18'], price: '24.00', lead: 4, on_hand: '240', stock_by_location: {NSW-HSR: {on_hand: '170'}}}
+- {code: NSW-SLEEVE, name: Heat-shrink insulating sleeve 30 mm, description: Heat-shrink insulating sleeve 30 mm, category: NS-CBL, unit: MTR,
+  hsn: '39173290', gst: ['18', '18'], price: '75.00', lead: 4, on_hand: '54', stock_by_location: {NSW-HSR: {on_hand: '39'}}}
+- {code: NSW-LUG-70, name: Tinned copper compression lug 70 sq mm, description: Tinned copper compression lug 70 sq mm, category: NS-CBL,
+  unit: NOS, hsn: '85369090', gst: ['18', '18'], price: '87.00', lead: 4, on_hand: '65', stock_by_location: {NSW-HSR: {on_hand: '55'}}}
+- {code: NSW-LUG-16, name: Tinned copper compression lug 16 sq mm, description: Tinned copper compression lug 16 sq mm, category: NS-CBL,
+  unit: NOS, hsn: '85369090', gst: ['18', '18'], price: '31.00', lead: 4, on_hand: '260', stock_by_location: {NSW-HSR: {on_hand: '145'}}}
+- {code: NSW-ENC-800, name: IP54 modular enclosure 800 x 2200 mm, description: IP54 modular enclosure 800 x 2200 mm, category: NS-ENC,
+  unit: NOS, hsn: '85381090', gst: ['18', '18'], price: '12300.00', lead: 8, on_hand: '3', stock_by_location: {NSW-HSR: {on_hand: '4'}}}
+- {code: NSW-DIN-RAIL, name: Slotted DIN rail 35 mm, description: Slotted DIN rail 35 mm, category: NS-ENC, unit: MTR, hsn: '72169100',
+  gst: ['18', '18'], price: '146.00', lead: 4, on_hand: '64', stock_by_location: {NSW-HSR: {on_hand: '54'}}}
+- {code: NSW-STANDOFF, name: Glass polyester busbar support 75 mm, description: Glass polyester busbar support 75 mm, category: NS-ENC,
+  unit: NOS, hsn: '85469090', gst: ['18', '18'], price: '155.00', lead: 4, on_hand: '28', stock_by_location: {NSW-HSR: {on_hand: '17'}}}
+- {code: NSW-BOLT-M8, name: Grade 8.8 zinc plated M8 bolt kit, description: Grade 8.8 zinc plated M8 bolt kit, category: NS-ENC, unit: SET,
+  hsn: '73181500', gst: ['18', '18'], price: '120.00', lead: 3, on_hand: '45', stock_by_location: {NSW-HSR: {on_hand: '12', reorder: [
+        18, 55, 4]}}, reorder: [25, 80, 5]}
+- {code: NSW-GLAND-32, name: M32 brass cable gland with locknut, description: M32 brass cable gland with locknut, category: NS-ENC, unit: NOS,
+  hsn: '74198030', gst: ['18', '18'], price: '158.00', lead: 4, on_hand: '142', stock_by_location: {NSW-HSR: {on_hand: '79'}}}
+- {code: NSW-GASKET, name: EPDM closed-cell enclosure gasket, description: EPDM closed-cell enclosure gasket, category: NS-ENC, unit: MTR,
+  hsn: '40081190', gst: ['18', '18'], price: '91.00', lead: 3, on_hand: '100', stock_by_location: {NSW-HSR: {on_hand: '12'}}, batch: true}
+- {code: NSW-LABEL, name: Engraved circuit and rating label pack, description: Engraved circuit and rating label pack, category: NS-ENC,
+  unit: SET, hsn: '39269099', gst: ['18', '18'], price: '190.00', lead: 3, on_hand: '50', stock_by_location: {NSW-HSR: {on_hand: '42'}}}
+- {code: NSW-LATCH, name: Quarter-turn panel door latch, description: Quarter-turn panel door latch, category: NS-ENC, unit: NOS, hsn: '83014090',
+  gst: ['18', '18'], price: '165.00', lead: 3, on_hand: '67', stock_by_location: {NSW-HSR: {on_hand: '25'}}}
+- {code: NSW-HINGE, name: Concealed enclosure hinge, description: Concealed enclosure hinge, category: NS-ENC, unit: NOS, hsn: '83021090',
+  gst: ['18', '18'], price: '140.00', lead: 4, on_hand: '89', stock_by_location: {NSW-HSR: {on_hand: '42'}}}
+- {code: NSW-SOLVENT, name: Panel preparation degreasing liquid, description: Panel preparation degreasing liquid, category: NS-ENC, unit: LTR,
+  hsn: '38140010', gst: ['18', '18'], price: '180.00', lead: 4, on_hand: '9', stock_by_location: {NSW-HSR: {on_hand: '5', reorder: [8,
+        20, 2]}}, batch: true, reorder: [12, 36, 4]}
+- {code: NSW-PPE-ARC, name: Arc-rated face shield and visor set, description: Arc-rated face shield and visor set, category: NS-PPE, unit: SET,
+  hsn: '39269099', gst: ['18', '18'], price: '1380.00', lead: 4, on_hand: '2', stock_by_location: {NSW-HSR: {on_hand: '2'}}}
+- {code: NSW-PPE-GLOVE, name: Class 0 electrical insulating gloves pair, description: Class 0 electrical insulating gloves pair, category: NS-PPE,
+  unit: SET, hsn: '40151900', gst: ['18', '18'], price: '2160.00', lead: 6, on_hand: '3', stock_by_location: {NSW-HSR: {on_hand: '1'}}}
+- {code: NSW-PPE-LOCK, name: Personal lockout tagout pouch set, description: Personal lockout tagout pouch set, category: NS-PPE, unit: SET,
+  hsn: '83011000', gst: ['18', '18'], price: '880.00', lead: 4, on_hand: '11', stock_by_location: {NSW-HSR: {on_hand: '12'}}}
+- {code: NSW-IT-LAPTOP, name: Engineering and office laptop 14 inch, description: Engineering and office laptop 14 inch, category: NS-IT,
+  unit: NOS, hsn: '84713010', gst: ['18', '18'], price: '55200.00', lead: 6, on_hand: '1', stock_by_location: {NSW-HSR: {on_hand: '0'}}}
+- {code: NSW-IT-DOCK, name: USB-C Ethernet display dock, description: USB-C Ethernet display dock, category: NS-IT, unit: NOS, hsn: '84718000',
+  gst: ['18', '18'], price: '4250.00', lead: 5, on_hand: '9', stock_by_location: {NSW-HSR: {on_hand: '8'}}}
+- {code: NSW-COAT-SVC, name: Panel enclosure powder-coating per enclosure, description: Panel enclosure powder-coating per enclosure,
+  category: NS-FINISH, unit: NOS, hsn: '998873', gst: ['18', '18'], price: '1550.00', lead: 4, kind: service}
+- {code: NSW-FREIGHT-SVC, name: Inward road freight without consignment note per trip, description: Inward road freight without consignment
+    note per trip, category: NS-HAUL, unit: NOS, hsn: '996511', gst: ['0', '0'], price: '4600.00', lead: 2, kind: service}
+- {code: NSW-LTDB, name: 1600 A LT distribution panel IP54, description: 1600 A LT distribution panel IP54, category: NS-MFG, unit: NOS,
+  hsn: '85371000', gst: ['18', '18'], price: '354000.00', lead: 2}
+- {code: NSW-MCC, name: Six-feeder motor control centre panel, description: Six-feeder motor control centre panel, category: NS-MFG, unit: NOS,
+  hsn: '85371000', gst: ['18', '18'], price: '288000.00', lead: 2}
+- {code: NSW-APFC, name: 300 kvar automatic power factor panel, description: 300 kvar automatic power factor panel, category: NS-MFG,
+  unit: NOS, hsn: '85371000', gst: ['18', '18'], price: '249000.00', lead: 2}
+- {code: NSW-TRUNK, name: 800 A busbar trunking 3 m section, description: 800 A busbar trunking 3 m section, category: NS-MFG, unit: NOS,
+  hsn: '85369090', gst: ['18', '18'], price: '67500.00', lead: 2}
+- {code: NSW-SEC-IN, name: Incoming section main isolating bay, description: Incoming section main isolating bay, category: NS-MFG, unit: SET,
+  hsn: '85381090', gst: ['18', '18'], price: '143000.00', lead: 2}
+- {code: NSW-SEC-OUT, name: Outgoing distribution feeder section, description: Outgoing distribution feeder section, category: NS-MFG,
+  unit: SET, hsn: '85381090', gst: ['18', '18'], price: '89000.00', lead: 2}
+- {code: NSW-SEC-MCC, name: Motor starter feeder module, description: Motor starter feeder module, category: NS-MFG, unit: SET, hsn: '85381090',
+  gst: ['18', '18'], price: '44000.00', lead: 2}
+- {code: NSW-SEC-CAP, name: Capacitor bank step module, description: Capacitor bank step module, category: NS-MFG, unit: SET, hsn: '85381090',
+  gst: ['18', '18'], price: '42000.00', lead: 2}
+- {code: NSW-ASM-BRK, name: Breaker mounting and termination assembly, description: Breaker mounting and termination assembly, category: NS-MFG,
+  unit: SET, hsn: '85381090', gst: ['18', '18'], price: '3100.00', lead: 1}
+- {code: NSW-ASM-BUS, name: Three-phase main busbar assembly, description: Three-phase main busbar assembly, category: NS-MFG, unit: SET,
+  hsn: '85381090', gst: ['18', '18'], price: '24000.00', lead: 1}
+- {code: NSW-ASM-HARN, name: Control and instrumentation harness, description: Control and instrumentation harness, category: NS-MFG,
+  unit: SET, hsn: '85444299', gst: ['18', '18'], price: '2200.00', lead: 1}
+- {code: NSW-SUB-JOINT, name: Insulated tinned copper joint stack, description: Insulated tinned copper joint stack, category: NS-MFG,
+  unit: SET, hsn: '85389000', gst: ['18', '18'], price: '5100.00', lead: 1}
+- {code: NSW-SUB-SUPPORT, name: Busbar support and earth bonding pack, description: Busbar support and earth bonding pack, category: NS-MFG,
+  unit: SET, hsn: '85389000', gst: ['18', '18'], price: '1300.00', lead: 1}
+- {code: NSW-SUB-TERM, name: Termination loom and terminal rail pack, description: Termination loom and terminal rail pack, category: NS-MFG,
+  unit: SET, hsn: '85389000', gst: ['18', '18'], price: '1050.00', lead: 1}
+suppliers:
+- {code: NSV-VANTA, name: Vantara Conductors Private Limited, form: pvt_ltd, pan: NSACN0000X, state: '24', city: Vadodara, pincode: '391350',
+  e_invoice: false, hsn_digits: '4', msme: small, terms: IMM, turnover: 1.5-5cr, bank: SBI, domain: nsw-vanta, categories: [NS-MTL], address: 'Unit
+    41, Synthetic Vendor Park', phone: +91 00000 97101, bank_account: {account_no: 000970080001, ifsc: SBIN0970001}, udyam: UDYAM-GJ-00-9100040,
+  agreed_days: 30}
+- {code: NSV-SAHIL, name: Sahil Alloy Strips Limited, form: pvt_ltd, pan: NSBCN0000X, state: '27', city: Nashik, pincode: '422010', e_invoice: false,
+  hsn_digits: '4', msme: medium, terms: NET30, turnover: 1.5-5cr, bank: ICICI, domain: nsw-sahil, categories: [NS-MTL], address: 'Unit
+    42, Synthetic Vendor Park', phone: +91 00000 97102, bank_account: {account_no: 000970080002, ifsc: ICIC0970002}, udyam: UDYAM-MH-00-9100041,
+  agreed_days: 30}
+- {code: NSV-KAVERI, name: Kaveri Sheet Profiles Private Limited, form: pvt_ltd, pan: NSCCN0000X, state: '33', city: Hosur, pincode: '635126',
+  e_invoice: false, hsn_digits: '4', msme: micro, terms: NET15, turnover: 1.5-5cr, bank: HDFC, domain: nsw-kaveri, categories: [NS-MTL],
+  address: 'Unit 43, Synthetic Vendor Park', phone: +91 00000 97103, bank_account: {account_no: 000970080003, ifsc: HDFC0970003}, udyam: UDYAM-TN-00-9100042,
+  agreed_days: 30}
+- {code: NSV-AARO, name: Aarohi Circuit Protection Private Limited, form: pvt_ltd, pan: NSDCN0000X, state: '24', city: Vadodara, pincode: '390010',
+  e_invoice: false, hsn_digits: '4', msme: medium, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: nsw-aaro, categories: [NS-PRT],
+  address: 'Unit 44, Synthetic Vendor Park', phone: +91 00000 97104, bank_account: {account_no: 000970080004, ifsc: SBIN0970004}, udyam: UDYAM-GJ-00-9100043,
+  agreed_days: 30}
+- {code: NSV-NAV, name: Navketan Breaker Systems Limited, form: pvt_ltd, pan: NSECN0000X, state: '27', city: Thane, pincode: '400604',
+  e_invoice: false, hsn_digits: '4', msme: none, terms: NET30, turnover: 1.5-5cr, bank: ICICI, domain: nsw-nav, categories: [NS-PRT],
+  address: 'Unit 45, Synthetic Vendor Park', phone: +91 00000 97105, bank_account: {account_no: 000970080005, ifsc: ICIC0970005}}
+- {code: NSV-RASA, name: Rasasri Switch Components Private Limited, form: pvt_ltd, pan: NSFCN0000X, state: '33', city: Coimbatore, pincode: '641021',
+  e_invoice: false, hsn_digits: '4', msme: small, terms: NET30, turnover: 1.5-5cr, bank: HDFC, domain: nsw-rasa, categories: [NS-PRT],
+  address: 'Unit 46, Synthetic Vendor Park', phone: +91 00000 97106, bank_account: {account_no: 000970080006, ifsc: HDFC0970006}, udyam: UDYAM-TN-00-9100045,
+  agreed_days: 30}
+- {code: NSV-SOMA, name: Somagiri Panel Controls Private Limited, form: pvt_ltd, pan: NSGCN0000X, state: '29', city: Bengaluru, pincode: '560058',
+  e_invoice: false, hsn_digits: '4', msme: small, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: nsw-soma, categories: [NS-CTL],
+  address: 'Unit 47, Synthetic Vendor Park', phone: +91 00000 97107, bank_account: {account_no: 000970080007, ifsc: SBIN0970007}, udyam: UDYAM-KA-00-9100046,
+  agreed_days: 30}
+- {code: NSV-TAMRA, name: Tamraksha Automation Private Limited, form: pvt_ltd, pan: NSHCN0000X, state: '27', city: Nashik, pincode: '422010',
+  e_invoice: false, hsn_digits: '4', msme: none, terms: NET30, turnover: 1.5-5cr, bank: ICICI, domain: nsw-tamra, categories: [NS-CTL],
+  address: 'Unit 48, Synthetic Vendor Park', phone: +91 00000 97108, bank_account: {account_no: 000970080008, ifsc: ICIC0970008}}
+- {code: NSV-NEEL, name: Neelava Instrument Works Private Limited, form: pvt_ltd, pan: NSICN0000X, state: '24', city: Vadodara, pincode: '390010',
+  e_invoice: false, hsn_digits: '4', msme: micro, terms: NET15, turnover: 1.5-5cr, bank: HDFC, domain: nsw-neel, categories: [NS-CTL],
+  address: 'Unit 49, Synthetic Vendor Park', phone: +91 00000 97109, bank_account: {account_no: 000970080009, ifsc: HDFC0970009}, udyam: UDYAM-GJ-00-9100048,
+  agreed_days: 30}
+- {code: NSV-VEGA, name: Vegavati Cable Systems Private Limited, form: pvt_ltd, pan: NSJCN0000X, state: '33', city: Hosur, pincode: '635126',
+  e_invoice: false, hsn_digits: '4', msme: medium, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: nsw-vega, categories: [NS-CBL],
+  address: 'Unit 50, Synthetic Vendor Park', phone: +91 00000 97110, bank_account: {account_no: 000970080010, ifsc: SBIN0970010}, udyam: UDYAM-TN-00-9100049,
+  agreed_days: 30}
+- {code: NSV-USH, name: Ushakiran Wiring Products Private Limited, form: pvt_ltd, pan: NSKCN0000X, state: '29', city: Bengaluru, pincode: '560058',
+  e_invoice: false, hsn_digits: '4', msme: small, terms: NET30, turnover: 1.5-5cr, bank: ICICI, domain: nsw-ush, categories: [NS-CBL],
+  address: 'Unit 51, Synthetic Vendor Park', phone: +91 00000 97111, bank_account: {account_no: 000970080011, ifsc: ICIC0970011}, udyam: UDYAM-KA-00-9100050,
+  agreed_days: 30}
+- {code: NSV-ANE, name: Anemoi Enclosure Works Private Limited, form: pvt_ltd, pan: NSLCN0000X, state: '24', city: Vadodara, pincode: '390010',
+  e_invoice: false, hsn_digits: '4', msme: micro, terms: NET15, turnover: 1.5-5cr, bank: HDFC, domain: nsw-ane, categories: [NS-ENC],
+  address: 'Unit 52, Synthetic Vendor Park', phone: +91 00000 97112, bank_account: {account_no: 000970080012, ifsc: HDFC0970012}, udyam: UDYAM-GJ-00-9100051,
+  agreed_days: 30}
+- {code: NSV-DHAR, name: Dhara Powder Finishing Private Limited, form: pvt_ltd, pan: NSMCN0000X, state: '24', city: Vadodara, pincode: '391350',
+  e_invoice: false, hsn_digits: '4', msme: micro, terms: NET15, turnover: 1.5-5cr, bank: SBI, domain: nsw-dhar, categories: [NS-FINISH],
+  address: 'Unit 53, Synthetic Vendor Park', phone: +91 00000 97113, bank_account: {account_no: 000970080013, ifsc: SBIN0970013}, udyam: UDYAM-GJ-00-9100052,
+  agreed_days: 30, tds: 194C}
+- {code: NSV-SURI, name: Surila Industrial Distribution Private Limited, form: pvt_ltd, pan: NSNCN0000X, state: '29', city: Bengaluru,
+  pincode: '560058', e_invoice: false, hsn_digits: '4', msme: none, terms: NET30, turnover: 1.5-5cr, bank: ICICI, domain: nsw-suri, categories: [
+    NS-IT, NS-PPE, NS-ENC], address: 'Unit 54, Synthetic Vendor Park', phone: +91 00000 97114, bank_account: {account_no: 000970080014,
+    ifsc: ICIC0970014}}
+- {code: NSV-PAAL, name: Paalai Vehicle Hire Private Limited, form: pvt_ltd, pan: NSOCN0000X, state: '33', city: Hosur, pincode: '635126',
+  e_invoice: false, hsn_digits: '4', msme: small, terms: NET15, turnover: 1.5-5cr, bank: HDFC, domain: nsw-paal, categories: [NS-HAUL],
+  address: 'Unit 55, Synthetic Vendor Park', phone: +91 00000 97115, bank_account: {account_no: 000970080015, ifsc: HDFC0970015}, udyam: UDYAM-TN-00-9100054,
+  agreed_days: 30, tds: 194C}
+contracts:
+- {code: NSRC-CU-VAD, supplier: NSV-VANTA, type: rate_contract, valid_from: '2026-11-02', valid_to: '2027-03-31', max_value: '850000.00',
+  terms: IMM, lead: 4, region: NSW-VAD, prices: {NSW-CU-FLAT: '850.00', NSW-CU-TAPE: '880.00'}}
+- {code: NSRC-WIRE-HSR, supplier: NSV-VEGA, type: rate_contract, valid_from: '2026-11-02', valid_to: '2027-03-31', max_value: '360000.00',
+  terms: NET30, lead: 5, region: NSW-HSR, prices: {NSW-WIRE-15: '15.00', NSW-WIRE-25: '24.00', NSW-CBL-16: '138.00'}}
+price_records:
+- {supplier: NSV-SAHIL, lead: 3, prices: {NSW-CU-FLAT: '850.00', NSW-AL-FLAT: '335.00', NSW-AL-ALT: '382.00', NSW-GI-SHEET: '96.00'}}
+- {supplier: NSV-KAVERI, lead: 4, prices: {NSW-CRCA: '80.98', NSW-GI-SHEET: '98.40', NSW-AL-FLAT: '343.38'}}
+- {supplier: NSV-AARO, lead: 5, prices: {NSW-MCCB-250: '18222.50', NSW-MCCB-630: '48462.00', NSW-ACB-1600: '126080.00', NSW-MCB-32: '965.30',
+    NSW-FUSE-125: '551.60', NSW-ISOL-250: '6402.50'}}
+- {supplier: NSV-NAV, lead: 6, prices: {NSW-MCCB-250: '18500.00', NSW-MCCB-630: '49200.00', NSW-ACB-1600: '128000.00', NSW-MCB-32: '980.00',
+    NSW-FUSE-125: '560.00', NSW-ISOL-250: '6500.00'}}
+- {supplier: NSV-RASA, lead: 7, prices: {NSW-MCCB-250: '18962.50', NSW-MCCB-630: '50430.00', NSW-ACB-1600: '131200.00', NSW-MCB-32: '1004.50',
+    NSW-FUSE-125: '574.00', NSW-ISOL-250: '6662.50'}}
+- {supplier: NSV-SOMA, lead: 8, prices: {NSW-CONTACTOR-65: '4284.75', NSW-CONTACTOR-CAP: '4555.62', NSW-RELAY-OL: '1861.65', NSW-RELAY-SAFE: '3743.00',
+    NSW-CT-400: '911.12', NSW-CT-1600: '1428.25', NSW-APFC-CTRL: '10638.00', NSW-CAP-25: '7092.00'}}
+- {supplier: NSV-TAMRA, lead: 9, prices: {NSW-CONTACTOR-65: '4350.00', NSW-CONTACTOR-CAP: '4625.00', NSW-RELAY-OL: '1890.00', NSW-CT-400: '925.00',
+    NSW-CT-1600: '1450.00', NSW-METER-MFM: '2980.00', NSW-APFC-CTRL: '10800.00', NSW-CAP-25: '7200.00', NSW-SPD-T2: '3100.00', NSW-PB-SET: '460.00',
+    NSW-FAN-FLT: '1625.00', NSW-TERM-6: '58.00'}}
+- {supplier: NSV-NEEL, lead: 3, prices: {NSW-CT-400: '948.12', NSW-CT-1600: '1486.25', NSW-METER-MFM: '3054.50', NSW-SPD-T2: '3177.50',
+    NSW-PB-SET: '471.50', NSW-FAN-FLT: '1665.62', NSW-TERM-6: '59.45', NSW-APFC-CTRL: '11070.00', NSW-CAP-25: '7380.00'}}
+- {supplier: NSV-VEGA, lead: 4, prices: {NSW-CBL-70: '280.72', NSW-SLEEVE: '73.88', NSW-LUG-70: '85.70', NSW-LUG-16: '30.54'}}
+- {supplier: NSV-USH, lead: 5, prices: {NSW-CBL-70: '285.00', NSW-CBL-16: '138.00', NSW-WIRE-15: '15.00', NSW-WIRE-25: '24.00', NSW-SLEEVE: '75.00',
+    NSW-LUG-70: '87.00', NSW-LUG-16: '31.00'}}
+- {supplier: NSV-ANE, lead: 6, prices: {NSW-ENC-800: '12607.50', NSW-DIN-RAIL: '149.65', NSW-STANDOFF: '158.88', NSW-BOLT-M8: '120.00',
+    NSW-GLAND-32: '161.95', NSW-GASKET: '93.28', NSW-LABEL: '194.75', NSW-LATCH: '169.12', NSW-HINGE: '143.50', NSW-SOLVENT: '184.50'}}
+- {supplier: NSV-DHAR, lead: 7, prices: {NSW-COAT-SVC: '1526.75'}}
+- {supplier: NSV-SURI, lead: 8, prices: {NSW-PPE-ARC: '1380.00', NSW-PPE-GLOVE: '2160.00', NSW-PPE-LOCK: '880.00', NSW-IT-LAPTOP: '55200.00',
+    NSW-IT-DOCK: '4250.00', NSW-BOLT-M8: '120.00'}}
+- {supplier: NSV-PAAL, lead: 9, prices: {NSW-FREIGHT-SVC: '4715.00'}}
+mrp:
+  plant: NSW-VAD
+  bom_version: 1
+  bom_effective_from: '2026-11-30'
+  bom_status: active
+  items:
+    NSW-LTDB: {make_or_buy: make, low_level: 0, lot: 1}
+    NSW-SEC-IN: {make_or_buy: make, low_level: 1, lot: 1}
+    NSW-ASM-BUS: {make_or_buy: make, low_level: 2, lot: 1}
+    NSW-SUB-JOINT: {make_or_buy: make, low_level: 3, lot: 1}
+    NSW-CU-FLAT: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-SLEEVE: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-BOLT-M8: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-SUB-SUPPORT: {make_or_buy: make, low_level: 3, lot: 1}
+    NSW-STANDOFF: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-CU-TAPE: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-GLAND-32: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-AL-FLAT: {make_or_buy: buy, low_level: 3, lot: 1}
+    NSW-ASM-HARN: {make_or_buy: make, low_level: 2, lot: 1}
+    NSW-SUB-TERM: {make_or_buy: make, low_level: 3, lot: 1}
+    NSW-TERM-6: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-DIN-RAIL: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-LUG-16: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-CBL-16: {make_or_buy: buy, low_level: 4, lot: 1}
+    NSW-WIRE-15: {make_or_buy: buy, low_level: 3, lot: 1}
+    NSW-WIRE-25: {make_or_buy: buy, low_level: 3, lot: 1}
+    NSW-MCB-32: {make_or_buy: buy, low_level: 3, lot: 1}
+    NSW-ACB-1600: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-CT-1600: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-CRCA: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-SEC-OUT: {make_or_buy: make, low_level: 1, lot: 1}
+    NSW-ASM-BRK: {make_or_buy: make, low_level: 2, lot: 1}
+    NSW-LUG-70: {make_or_buy: buy, low_level: 3, lot: 1}
+    NSW-CBL-70: {make_or_buy: buy, low_level: 3, lot: 1}
+    NSW-MCCB-250: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-CT-400: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-METER-MFM: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-ENC-800: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-SPD-T2: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-GASKET: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-LABEL: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-LATCH: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-HINGE: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-MCC: {make_or_buy: make, low_level: 0, lot: 1}
+    NSW-SEC-MCC: {make_or_buy: make, low_level: 1, lot: 1}
+    NSW-CONTACTOR-65: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-RELAY-OL: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-PB-SET: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-FAN-FLT: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-APFC: {make_or_buy: make, low_level: 0, lot: 1}
+    NSW-SEC-CAP: {make_or_buy: make, low_level: 1, lot: 1}
+    NSW-CAP-25: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-CONTACTOR-CAP: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-FUSE-125: {make_or_buy: buy, low_level: 2, lot: 1}
+    NSW-APFC-CTRL: {make_or_buy: buy, low_level: 1, lot: 1}
+    NSW-TRUNK: {make_or_buy: make, low_level: 0, lot: 1}
+    NSW-GI-SHEET: {make_or_buy: buy, low_level: 1, lot: 1}
+  bom:
+    NSW-LTDB:
+    - {component: NSW-SEC-IN, qty_per: '1', scrap: '0'}
+    - {component: NSW-SEC-OUT, qty_per: '2', scrap: '0'}
+    - {component: NSW-ENC-800, qty_per: '1', scrap: '0'}
+    - {component: NSW-SPD-T2, qty_per: '1', scrap: '0'}
+    - {component: NSW-GASKET, qty_per: '4', scrap: '3'}
+    - {component: NSW-LABEL, qty_per: '1', scrap: '0'}
+    - {component: NSW-LATCH, qty_per: '2', scrap: '0'}
+    - {component: NSW-HINGE, qty_per: '3', scrap: '0'}
+    NSW-MCC:
+    - {component: NSW-SEC-IN, qty_per: '1', scrap: '0'}
+    - {component: NSW-SEC-MCC, qty_per: '6', scrap: '0'}
+    - {component: NSW-ENC-800, qty_per: '2', scrap: '0'}
+    - {component: NSW-FAN-FLT, qty_per: '2', scrap: '0'}
+    - {component: NSW-GASKET, qty_per: '6', scrap: '3'}
+    - {component: NSW-LABEL, qty_per: '2', scrap: '0'}
+    NSW-APFC:
+    - {component: NSW-SEC-IN, qty_per: '1', scrap: '0'}
+    - {component: NSW-SEC-CAP, qty_per: '12', scrap: '0'}
+    - {component: NSW-APFC-CTRL, qty_per: '1', scrap: '0'}
+    - {component: NSW-ENC-800, qty_per: '2', scrap: '0'}
+    - {component: NSW-FAN-FLT, qty_per: '2', scrap: '0'}
+    - {component: NSW-SPD-T2, qty_per: '1', scrap: '0'}
+    NSW-TRUNK:
+    - {component: NSW-ASM-BUS, qty_per: '2', scrap: '0'}
+    - {component: NSW-SUB-SUPPORT, qty_per: '3', scrap: '0'}
+    - {component: NSW-GI-SHEET, qty_per: '18', scrap: '4'}
+    - {component: NSW-GASKET, qty_per: '3', scrap: '3'}
+    NSW-SEC-IN:
+    - {component: NSW-ASM-BUS, qty_per: '1', scrap: '0'}
+    - {component: NSW-ASM-HARN, qty_per: '1', scrap: '0'}
+    - {component: NSW-ACB-1600, qty_per: '1', scrap: '0'}
+    - {component: NSW-CT-1600, qty_per: '3', scrap: '0'}
+    - {component: NSW-CRCA, qty_per: '8', scrap: '5'}
+    NSW-SEC-OUT:
+    - {component: NSW-ASM-BRK, qty_per: '1', scrap: '0'}
+    - {component: NSW-ASM-HARN, qty_per: '1', scrap: '0'}
+    - {component: NSW-MCCB-250, qty_per: '1', scrap: '0'}
+    - {component: NSW-CT-400, qty_per: '3', scrap: '0'}
+    - {component: NSW-METER-MFM, qty_per: '1', scrap: '0'}
+    - {component: NSW-CRCA, qty_per: '3', scrap: '5'}
+    NSW-SEC-MCC:
+    - {component: NSW-ASM-BRK, qty_per: '1', scrap: '0'}
+    - {component: NSW-ASM-HARN, qty_per: '1', scrap: '0'}
+    - {component: NSW-CONTACTOR-65, qty_per: '1', scrap: '0'}
+    - {component: NSW-RELAY-OL, qty_per: '1', scrap: '0'}
+    - {component: NSW-MCCB-250, qty_per: '1', scrap: '0'}
+    - {component: NSW-PB-SET, qty_per: '1', scrap: '0'}
+    - {component: NSW-CRCA, qty_per: '2', scrap: '5'}
+    NSW-SEC-CAP:
+    - {component: NSW-ASM-BRK, qty_per: '1', scrap: '0'}
+    - {component: NSW-ASM-HARN, qty_per: '1', scrap: '0'}
+    - {component: NSW-CAP-25, qty_per: '1', scrap: '0'}
+    - {component: NSW-CONTACTOR-CAP, qty_per: '1', scrap: '0'}
+    - {component: NSW-FUSE-125, qty_per: '3', scrap: '0'}
+    - {component: NSW-CRCA, qty_per: '1', scrap: '5'}
+    NSW-ASM-BRK:
+    - {component: NSW-SUB-TERM, qty_per: '1', scrap: '0'}
+    - {component: NSW-SUB-SUPPORT, qty_per: '1', scrap: '0'}
+    - {component: NSW-LUG-70, qty_per: '4', scrap: '0'}
+    - {component: NSW-CBL-70, qty_per: '2', scrap: '2'}
+    - {component: NSW-BOLT-M8, qty_per: '2', scrap: '0'}
+    NSW-ASM-BUS:
+    - {component: NSW-SUB-JOINT, qty_per: '3', scrap: '0'}
+    - {component: NSW-SUB-SUPPORT, qty_per: '4', scrap: '0'}
+    - {component: NSW-AL-FLAT, qty_per: '5', scrap: '4'}
+    - {component: NSW-CU-FLAT, qty_per: '8', scrap: '5'}
+    NSW-ASM-HARN:
+    - {component: NSW-SUB-TERM, qty_per: '1', scrap: '0'}
+    - {component: NSW-WIRE-15, qty_per: '8', scrap: '2'}
+    - {component: NSW-WIRE-25, qty_per: '4', scrap: '2'}
+    - {component: NSW-MCB-32, qty_per: '1', scrap: '0'}
+    NSW-SUB-JOINT:
+    - {component: NSW-CU-FLAT, qty_per: '2', scrap: '5'}
+    - {component: NSW-SLEEVE, qty_per: '1', scrap: '3'}
+    - {component: NSW-BOLT-M8, qty_per: '2', scrap: '0'}
+    NSW-SUB-SUPPORT:
+    - {component: NSW-STANDOFF, qty_per: '2', scrap: '0'}
+    - {component: NSW-BOLT-M8, qty_per: '2', scrap: '0'}
+    - {component: NSW-CU-TAPE, qty_per: '1', scrap: '2'}
+    - {component: NSW-GLAND-32, qty_per: '1', scrap: '0'}
+    NSW-SUB-TERM:
+    - {component: NSW-TERM-6, qty_per: '6', scrap: '0'}
+    - {component: NSW-DIN-RAIL, qty_per: '1', scrap: '2'}
+    - {component: NSW-LUG-16, qty_per: '4', scrap: '0'}
+    - {component: NSW-CBL-16, qty_per: '2', scrap: '2'}
+  plan:
+  - {order_no: NSMO-2701-01, product: NSW-LTDB, qty: '3', need_by: '2027-01-12', reason: NSSO-2711}
+  - {order_no: NSMO-2702-01, product: NSW-APFC, qty: '2', need_by: '2027-02-10', reason: NSSO-2713}
+inputs:
+  product:
+    columns: [product_code, name, unit]
+    rows:
+    - [NSW-LTDB, 1600 A LT distribution panel IP54, NOS]
+    - [NSW-MCC, Six-feeder motor control centre panel, NOS]
+    - [NSW-APFC, 300 kvar automatic power factor panel, NOS]
+    - [NSW-TRUNK, 800 A busbar trunking 3 m section, NOS]
+  bom:
+    columns: [product_code, item_code, qty, unit]
+    rows:
+    - [NSW-LTDB, NSW-ACB-1600, '1.0000', NOS]
+    - [NSW-LTDB, NSW-AL-FLAT, '5.2000', KGS]
+    - [NSW-LTDB, NSW-BOLT-M8, '22.0000', SET]
+    - [NSW-LTDB, NSW-CBL-16, '10.2000', MTR]
+    - [NSW-LTDB, NSW-CBL-70, '4.0800', MTR]
+    - [NSW-LTDB, NSW-CRCA, '14.7000', KGS]
+    - [NSW-LTDB, NSW-CT-1600, '3.0000', NOS]
+    - [NSW-LTDB, NSW-CT-400, '6.0000', NOS]
+    - [NSW-LTDB, NSW-CU-FLAT, '14.7000', KGS]
+    - [NSW-LTDB, NSW-CU-TAPE, '6.1200', KGS]
+    - [NSW-LTDB, NSW-DIN-RAIL, '5.1000', MTR]
+    - [NSW-LTDB, NSW-ENC-800, '1.0000', NOS]
+    - [NSW-LTDB, NSW-GASKET, '4.1200', MTR]
+    - [NSW-LTDB, NSW-GLAND-32, '6.0000', NOS]
+    - [NSW-LTDB, NSW-HINGE, '3.0000', NOS]
+    - [NSW-LTDB, NSW-LABEL, '1.0000', SET]
+    - [NSW-LTDB, NSW-LATCH, '2.0000', NOS]
+    - [NSW-LTDB, NSW-LUG-16, '20.0000', NOS]
+    - [NSW-LTDB, NSW-LUG-70, '8.0000', NOS]
+    - [NSW-LTDB, NSW-MCB-32, '3.0000', NOS]
+    - [NSW-LTDB, NSW-MCCB-250, '2.0000', NOS]
+    - [NSW-LTDB, NSW-METER-MFM, '2.0000', NOS]
+    - [NSW-LTDB, NSW-SLEEVE, '3.0900', MTR]
+    - [NSW-LTDB, NSW-SPD-T2, '1.0000', NOS]
+    - [NSW-LTDB, NSW-STANDOFF, '12.0000', NOS]
+    - [NSW-LTDB, NSW-TERM-6, '30.0000', NOS]
+    - [NSW-LTDB, NSW-WIRE-15, '24.4800', MTR]
+    - [NSW-LTDB, NSW-WIRE-25, '12.2400', MTR]
+    - [NSW-MCC, NSW-ACB-1600, '1.0000', NOS]
+    - [NSW-MCC, NSW-AL-FLAT, '5.2000', KGS]
+    - [NSW-MCC, NSW-BOLT-M8, '38.0000', SET]
+    - [NSW-MCC, NSW-CBL-16, '26.5200', MTR]
+    - [NSW-MCC, NSW-CBL-70, '12.2400', MTR]
+    - [NSW-MCC, NSW-CONTACTOR-65, '6.0000', NOS]
+    - [NSW-MCC, NSW-CRCA, '21.0000', KGS]
+    - [NSW-MCC, NSW-CT-1600, '3.0000', NOS]
+    - [NSW-MCC, NSW-CU-FLAT, '14.7000', KGS]
+    - [NSW-MCC, NSW-CU-TAPE, '10.2000', KGS]
+    - [NSW-MCC, NSW-DIN-RAIL, '13.2600', MTR]
+    - [NSW-MCC, NSW-ENC-800, '2.0000', NOS]
+    - [NSW-MCC, NSW-FAN-FLT, '2.0000', SET]
+    - [NSW-MCC, NSW-GASKET, '6.1800', MTR]
+    - [NSW-MCC, NSW-GLAND-32, '10.0000', NOS]
+    - [NSW-MCC, NSW-LABEL, '2.0000', SET]
+    - [NSW-MCC, NSW-LUG-16, '52.0000', NOS]
+    - [NSW-MCC, NSW-LUG-70, '24.0000', NOS]
+    - [NSW-MCC, NSW-MCB-32, '7.0000', NOS]
+    - [NSW-MCC, NSW-MCCB-250, '6.0000', NOS]
+    - [NSW-MCC, NSW-PB-SET, '6.0000', SET]
+    - [NSW-MCC, NSW-RELAY-OL, '6.0000', NOS]
+    - [NSW-MCC, NSW-SLEEVE, '3.0900', MTR]
+    - [NSW-MCC, NSW-STANDOFF, '20.0000', NOS]
+    - [NSW-MCC, NSW-TERM-6, '78.0000', NOS]
+    - [NSW-MCC, NSW-WIRE-15, '57.1200', MTR]
+    - [NSW-MCC, NSW-WIRE-25, '28.5600', MTR]
+    - [NSW-APFC, NSW-ACB-1600, '1.0000', NOS]
+    - [NSW-APFC, NSW-AL-FLAT, '5.2000', KGS]
+    - [NSW-APFC, NSW-APFC-CTRL, '1.0000', NOS]
+    - [NSW-APFC, NSW-BOLT-M8, '62.0000', SET]
+    - [NSW-APFC, NSW-CAP-25, '12.0000', NOS]
+    - [NSW-APFC, NSW-CBL-16, '51.0000', MTR]
+    - [NSW-APFC, NSW-CBL-70, '24.4800', MTR]
+    - [NSW-APFC, NSW-CONTACTOR-CAP, '12.0000', NOS]
+    - [NSW-APFC, NSW-CRCA, '21.0000', KGS]
+    - [NSW-APFC, NSW-CT-1600, '3.0000', NOS]
+    - [NSW-APFC, NSW-CU-FLAT, '14.7000', KGS]
+    - [NSW-APFC, NSW-CU-TAPE, '16.3200', KGS]
+    - [NSW-APFC, NSW-DIN-RAIL, '25.5000', MTR]
+    - [NSW-APFC, NSW-ENC-800, '2.0000', NOS]
+    - [NSW-APFC, NSW-FAN-FLT, '2.0000', SET]
+    - [NSW-APFC, NSW-FUSE-125, '36.0000', NOS]
+    - [NSW-APFC, NSW-GLAND-32, '16.0000', NOS]
+    - [NSW-APFC, NSW-LUG-16, '100.0000', NOS]
+    - [NSW-APFC, NSW-LUG-70, '48.0000', NOS]
+    - [NSW-APFC, NSW-MCB-32, '13.0000', NOS]
+    - [NSW-APFC, NSW-SLEEVE, '3.0900', MTR]
+    - [NSW-APFC, NSW-SPD-T2, '1.0000', NOS]
+    - [NSW-APFC, NSW-STANDOFF, '32.0000', NOS]
+    - [NSW-APFC, NSW-TERM-6, '150.0000', NOS]
+    - [NSW-APFC, NSW-WIRE-15, '106.0800', MTR]
+    - [NSW-APFC, NSW-WIRE-25, '53.0400', MTR]
+    - [NSW-TRUNK, NSW-AL-FLAT, '10.4000', KGS]
+    - [NSW-TRUNK, NSW-BOLT-M8, '34.0000', SET]
+    - [NSW-TRUNK, NSW-CU-FLAT, '29.4000', KGS]
+    - [NSW-TRUNK, NSW-CU-TAPE, '11.2200', KGS]
+    - [NSW-TRUNK, NSW-GASKET, '3.0900', MTR]
+    - [NSW-TRUNK, NSW-GI-SHEET, '18.7200', KGS]
+    - [NSW-TRUNK, NSW-GLAND-32, '11.0000', NOS]
+    - [NSW-TRUNK, NSW-SLEEVE, '6.1800', MTR]
+    - [NSW-TRUNK, NSW-STANDOFF, '22.0000', NOS]
+  production_order:
+    columns: [order_no, product_code, qty, need_by, reason, location_code]
+    rows:
+    - [NSMO-2701-01, NSW-LTDB, 3, '2027-01-12', NSSO-2711, NSW-VAD]
+    - [NSMO-2701-02, NSW-MCC, 2, '2027-01-20', NSSO-2712, NSW-HSR]
+    - [NSMO-2702-01, NSW-APFC, 2, '2027-02-10', NSSO-2713, NSW-VAD]
+    - [NSMO-2703-01, NSW-TRUNK, 6, '2027-03-02', NSSO-2714, NSW-HSR]
+  sales_order:
+    columns: [order_no, customer, product_code, qty, need_date, status]
+    rows:
+    - [NSSO-2711, Mahi Textile Utilities, NSW-LTDB, 3, '2027-01-22', open]
+    - [NSSO-2712, Nilgiri Cold Storage Systems, NSW-MCC, 2, '2027-02-02', open]
+    - [NSSO-2713, Dharini Ceramic Kilns, NSW-APFC, 2, '2027-02-22', open]
+    - [NSSO-2714, Vetrin Solar Fabrication, NSW-TRUNK, 6, '2027-03-09', open]
+  demand_plan:
+    columns: [plan_no, product_code, qty, period, status]
+    rows:
+    - [NSDP-2701, NSW-TRUNK, 3, 2027-01, approved]
+    - [NSDP-2702, NSW-MCC, 2, 2027-02, approved]
+    - [NSDP-2703, NSW-LTDB, 4, 2027-03, approved]
+    - [NSDP-2703, NSW-APFC, 1, 2027-03, approved]
+  mrp_result:
+    columns: [plan_no, line_no, item_code, qty, unit, need_by, location_code, basis, status]
+    rows:
+    - [NSMRP-H-2701, '10', NSW-AL-FLAT, '31.2000', KGS, '2027-01-14', NSW-HSR, gross, open]
+    - [NSMRP-H-2701, '20', NSW-GI-SHEET, '56.1600', KGS, '2027-01-14', NSW-HSR, gross, open]
+    - [NSMRP-H-2701, '30', NSW-GASKET, '9.2700', MTR, '2027-01-14', NSW-HSR, gross, open]
+    - [NSMRP-V-2703, '10', NSW-ACB-1600, '2', NOS, '2027-03-05', NSW-VAD, net, open]
+    - [NSMRP-V-2703, '20', NSW-MCCB-250, '3', NOS, '2027-03-05', NSW-VAD, net, open]
+  erp_pr:
+    columns: [pr_no, line_no, item_code, qty, unit, need_by, location_code, department_code, basis, status]
+    rows:
+    - [NSEPR-POWER, '10', NSW-CU-TAPE, '50', KGS, '2027-01-07', NSW-VAD, NS-FAB, net, open]
+    - [NSEPR-LOCK, '10', NSW-RELAY-SAFE, '5', NOS, '2027-01-15', NSW-VAD, NS-FAB, net, open]
+    - [NSEPR-BOLT-A, '10', NSW-BOLT-M8, '10', SET, '2027-01-08', NSW-VAD, NS-FAB, net, open]
+    - [NSEPR-BOLT-B, '10', NSW-BOLT-M8, '8', SET, '2027-02-08', NSW-VAD, NS-FAB, net, open]
+    - [NSEPR-FDR, '10', NSW-MCCB-630, '4', NOS, '2027-02-04', NSW-HSR, NS-ASM, net, open]
+  joiner_kit:
+    columns: [kit, item_code, qty, unit]
+    rows:
+    - [NS-OFFICE, NSW-IT-LAPTOP, '1', NOS]
+    - [NS-OFFICE, NSW-IT-DOCK, '1', NOS]
+    - [NS-SHOP, NSW-PPE-ARC, '1', SET]
+    - [NS-SHOP, NSW-PPE-GLOVE, '1', SET]
+    - [NS-SHOP, NSW-PPE-LOCK, '1', SET]
+  joiner_plan:
+    columns: [plan_no, department, kit, count, start_date, location_code]
+    rows:
+    - [NSJP-2701, NS-ENG, NS-OFFICE, '3', '2027-01-18', NSW-VAD]
+    - [NSJP-2702, NS-ASM, NS-SHOP, '7', '2027-02-08', NSW-HSR]
+    - [NSJP-2702, NS-FAB, NS-SHOP, '5', '2027-02-15', NSW-VAD]
+held:
+- [NSH-V01, NSW-CU-FLAT, NSW-VAD, '2026-11-30', quarantine, '24', Awaiting conductivity certificate, NSDC-INS-04, NSLOT-V02]
+- [NSH-H01, NSW-AL-FLAT, NSW-HSR, '2026-11-30', blocked, '13', Busbar flat failed dimensional inspection, NSDC-DIM-15, NSLOT-H02]
+lots:
+- [NSLOT-V01, NSW-SOLVENT, NSW-VAD, VAD-SOL-2611, '2026-11-23', '2027-11-23', '2', released]
+- [NSLOT-V02, NSW-CU-FLAT, NSW-VAD, VAD-CU-2611, '2026-11-23', '', '24', quarantine]
+- [NSLOT-H01, NSW-GASKET, NSW-HSR, HSR-EPDM-2611, '2026-11-25', '2027-11-24', '6', released]
+- [NSLOT-H02, NSW-AL-FLAT, NSW-HSR, HSR-AL-2611, '2026-11-25', '', '13', blocked]
+- [NSLOT-V03, NSW-AL-FLAT, NSW-VAD, VAD-AL-2611, '2026-11-25', '', '7', released]
+- [NSLOT-H03, NSW-CU-FLAT, NSW-HSR, HSR-CU-2611, '2026-11-25', '', '5', released]
+demo_stock:
+  items: {NSW-CU-FLAT: '122', NSW-AL-FLAT: '32', NSW-SOLVENT: '11'}
+  quarantine: {NSW-CU-FLAT: '24'}
+stock_movements:
+- [NSMV-V011R, NSW-CU-FLAT, NSW-VAD, '2025-12-04', receipt, '30', '850.00', NSCC-FAB, NSHIST-GR-V011]
+- [NSMV-V011I, NSW-CU-FLAT, NSW-VAD, '2025-12-17', issue, '30', '850.00', NSCC-FAB, NSHIST-JOB-V011]
+- [NSMV-V012R, NSW-CRCA, NSW-VAD, '2025-12-05', receipt, '59', '79.00', NSCC-FAB, NSHIST-GR-V012]
+- [NSMV-V012I, NSW-CRCA, NSW-VAD, '2025-12-18', issue, '59', '79.00', NSCC-FAB, NSHIST-JOB-V012]
+- [NSMV-H011R, NSW-AL-FLAT, NSW-HSR, '2025-12-04', receipt, '39', '335.00', NSCC-ASM, NSHIST-GR-H011]
+- [NSMV-H011I, NSW-AL-FLAT, NSW-HSR, '2025-12-17', issue, '39', '335.00', NSCC-ASM, NSHIST-JOB-H011]
+- [NSMV-H012R, NSW-WIRE-15, NSW-HSR, '2025-12-05', receipt, '20', '15.00', NSCC-ASM, NSHIST-GR-H012]
+- [NSMV-H012I, NSW-WIRE-15, NSW-HSR, '2025-12-18', issue, '20', '15.00', NSCC-ASM, NSHIST-JOB-H012]
+- [NSMV-V021R, NSW-CU-FLAT, NSW-VAD, '2026-01-05', receipt, '66', '850.00', NSCC-FAB, NSHIST-GR-V021]
+- [NSMV-V021I, NSW-CU-FLAT, NSW-VAD, '2026-01-19', issue, '66', '850.00', NSCC-FAB, NSHIST-JOB-V021]
+- [NSMV-V022R, NSW-CRCA, NSW-VAD, '2026-01-05', receipt, '28', '79.00', NSCC-FAB, NSHIST-GR-V022]
+- [NSMV-V022I, NSW-CRCA, NSW-VAD, '2026-01-19', issue, '28', '79.00', NSCC-FAB, NSHIST-JOB-V022]
+- [NSMV-H021R, NSW-AL-FLAT, NSW-HSR, '2026-01-05', receipt, '52', '335.00', NSCC-ASM, NSHIST-GR-H021]
+- [NSMV-H021I, NSW-AL-FLAT, NSW-HSR, '2026-01-19', issue, '52', '335.00', NSCC-ASM, NSHIST-JOB-H021]
+- [NSMV-H022R, NSW-WIRE-15, NSW-HSR, '2026-01-05', receipt, '35', '15.00', NSCC-ASM, NSHIST-GR-H022]
+- [NSMV-H022I, NSW-WIRE-15, NSW-HSR, '2026-01-19', issue, '35', '15.00', NSCC-ASM, NSHIST-JOB-H022]
+- [NSMV-V031R, NSW-CU-FLAT, NSW-VAD, '2026-02-04', receipt, '54', '850.00', NSCC-FAB, NSHIST-GR-V031]
+- [NSMV-V031I, NSW-CU-FLAT, NSW-VAD, '2026-02-17', issue, '54', '850.00', NSCC-FAB, NSHIST-JOB-V031]
+- [NSMV-V032R, NSW-CRCA, NSW-VAD, '2026-02-05', receipt, '35', '79.00', NSCC-FAB, NSHIST-GR-V032]
+- [NSMV-V032I, NSW-CRCA, NSW-VAD, '2026-02-18', issue, '35', '79.00', NSCC-FAB, NSHIST-JOB-V032]
+- [NSMV-H031R, NSW-AL-FLAT, NSW-HSR, '2026-02-04', receipt, '20', '335.00', NSCC-ASM, NSHIST-GR-H031]
+- [NSMV-H031I, NSW-AL-FLAT, NSW-HSR, '2026-02-17', issue, '20', '335.00', NSCC-ASM, NSHIST-JOB-H031]
+- [NSMV-H032R, NSW-WIRE-15, NSW-HSR, '2026-02-05', receipt, '39', '15.00', NSCC-ASM, NSHIST-GR-H032]
+- [NSMV-H032I, NSW-WIRE-15, NSW-HSR, '2026-02-18', issue, '39', '15.00', NSCC-ASM, NSHIST-JOB-H032]
+- [NSMV-V041R, NSW-CU-FLAT, NSW-VAD, '2026-03-05', receipt, '50', '850.00', NSCC-FAB, NSHIST-GR-V041]
+- [NSMV-V041I, NSW-CU-FLAT, NSW-VAD, '2026-03-17', issue, '50', '850.00', NSCC-FAB, NSHIST-JOB-V041]
+- [NSMV-V042R, NSW-CRCA, NSW-VAD, '2026-03-05', receipt, '55', '79.00', NSCC-FAB, NSHIST-GR-V042]
+- [NSMV-V042I, NSW-CRCA, NSW-VAD, '2026-03-18', issue, '55', '79.00', NSCC-FAB, NSHIST-JOB-V042]
+- [NSMV-H041R, NSW-AL-FLAT, NSW-HSR, '2026-03-05', receipt, '22', '335.00', NSCC-ASM, NSHIST-GR-H041]
+- [NSMV-H041I, NSW-AL-FLAT, NSW-HSR, '2026-03-17', issue, '22', '335.00', NSCC-ASM, NSHIST-JOB-H041]
+- [NSMV-H042R, NSW-WIRE-15, NSW-HSR, '2026-03-05', receipt, '41', '15.00', NSCC-ASM, NSHIST-GR-H042]
+- [NSMV-H042I, NSW-WIRE-15, NSW-HSR, '2026-03-18', issue, '41', '15.00', NSCC-ASM, NSHIST-JOB-H042]
+- [NSMV-V051R, NSW-CU-FLAT, NSW-VAD, '2026-04-06', receipt, '61', '850.00', NSCC-FAB, NSHIST-GR-V051]
+- [NSMV-V051I, NSW-CU-FLAT, NSW-VAD, '2026-04-17', issue, '61', '850.00', NSCC-FAB, NSHIST-JOB-V051]
+- [NSMV-V052R, NSW-CRCA, NSW-VAD, '2026-04-06', receipt, '29', '79.00', NSCC-FAB, NSHIST-GR-V052]
+- [NSMV-V052I, NSW-CRCA, NSW-VAD, '2026-04-20', issue, '29', '79.00', NSCC-FAB, NSHIST-JOB-V052]
+- [NSMV-H051R, NSW-AL-FLAT, NSW-HSR, '2026-04-06', receipt, '29', '335.00', NSCC-ASM, NSHIST-GR-H051]
+- [NSMV-H051I, NSW-AL-FLAT, NSW-HSR, '2026-04-17', issue, '29', '335.00', NSCC-ASM, NSHIST-JOB-H051]
+- [NSMV-H052R, NSW-WIRE-15, NSW-HSR, '2026-04-06', receipt, '24', '15.00', NSCC-ASM, NSHIST-GR-H052]
+- [NSMV-H052I, NSW-WIRE-15, NSW-HSR, '2026-04-20', issue, '24', '15.00', NSCC-ASM, NSHIST-JOB-H052]
+- [NSMV-V061R, NSW-CU-FLAT, NSW-VAD, '2026-05-04', receipt, '55', '850.00', NSCC-FAB, NSHIST-GR-V061]
+- [NSMV-V061I, NSW-CU-FLAT, NSW-VAD, '2026-05-18', issue, '55', '850.00', NSCC-FAB, NSHIST-JOB-V061]
+- [NSMV-V062R, NSW-CRCA, NSW-VAD, '2026-05-05', receipt, '24', '79.00', NSCC-FAB, NSHIST-GR-V062]
+- [NSMV-V062I, NSW-CRCA, NSW-VAD, '2026-05-18', issue, '24', '79.00', NSCC-FAB, NSHIST-JOB-V062]
+- [NSMV-H061R, NSW-AL-FLAT, NSW-HSR, '2026-05-04', receipt, '63', '335.00', NSCC-ASM, NSHIST-GR-H061]
+- [NSMV-H061I, NSW-AL-FLAT, NSW-HSR, '2026-05-18', issue, '63', '335.00', NSCC-ASM, NSHIST-JOB-H061]
+- [NSMV-H062R, NSW-WIRE-15, NSW-HSR, '2026-05-05', receipt, '41', '15.00', NSCC-ASM, NSHIST-GR-H062]
+- [NSMV-H062I, NSW-WIRE-15, NSW-HSR, '2026-05-18', issue, '41', '15.00', NSCC-ASM, NSHIST-JOB-H062]
+- [NSMV-V071R, NSW-CU-FLAT, NSW-VAD, '2026-06-04', receipt, '39', '850.00', NSCC-FAB, NSHIST-GR-V071]
+- [NSMV-V071I, NSW-CU-FLAT, NSW-VAD, '2026-06-17', issue, '39', '850.00', NSCC-FAB, NSHIST-JOB-V071]
+- [NSMV-V072R, NSW-CRCA, NSW-VAD, '2026-06-05', receipt, '62', '79.00', NSCC-FAB, NSHIST-GR-V072]
+- [NSMV-V072I, NSW-CRCA, NSW-VAD, '2026-06-18', issue, '62', '79.00', NSCC-FAB, NSHIST-JOB-V072]
+- [NSMV-H071R, NSW-AL-FLAT, NSW-HSR, '2026-06-04', receipt, '63', '335.00', NSCC-ASM, NSHIST-GR-H071]
+- [NSMV-H071I, NSW-AL-FLAT, NSW-HSR, '2026-06-17', issue, '63', '335.00', NSCC-ASM, NSHIST-JOB-H071]
+- [NSMV-H072R, NSW-WIRE-15, NSW-HSR, '2026-06-05', receipt, '43', '15.00', NSCC-ASM, NSHIST-GR-H072]
+- [NSMV-H072I, NSW-WIRE-15, NSW-HSR, '2026-06-18', issue, '43', '15.00', NSCC-ASM, NSHIST-JOB-H072]
+- [NSMV-V081R, NSW-CU-FLAT, NSW-VAD, '2026-07-06', receipt, '51', '850.00', NSCC-FAB, NSHIST-GR-V081]
+- [NSMV-V081I, NSW-CU-FLAT, NSW-VAD, '2026-07-17', issue, '51', '850.00', NSCC-FAB, NSHIST-JOB-V081]
+- [NSMV-V082R, NSW-CRCA, NSW-VAD, '2026-07-06', receipt, '46', '79.00', NSCC-FAB, NSHIST-GR-V082]
+- [NSMV-V082I, NSW-CRCA, NSW-VAD, '2026-07-20', issue, '46', '79.00', NSCC-FAB, NSHIST-JOB-V082]
+- [NSMV-H081R, NSW-AL-FLAT, NSW-HSR, '2026-07-06', receipt, '34', '335.00', NSCC-ASM, NSHIST-GR-H081]
+- [NSMV-H081I, NSW-AL-FLAT, NSW-HSR, '2026-07-17', issue, '34', '335.00', NSCC-ASM, NSHIST-JOB-H081]
+- [NSMV-H082R, NSW-WIRE-15, NSW-HSR, '2026-07-06', receipt, '48', '15.00', NSCC-ASM, NSHIST-GR-H082]
+- [NSMV-H082I, NSW-WIRE-15, NSW-HSR, '2026-07-20', issue, '48', '15.00', NSCC-ASM, NSHIST-JOB-H082]
+- [NSMV-V091R, NSW-CU-FLAT, NSW-VAD, '2026-08-04', receipt, '63', '850.00', NSCC-FAB, NSHIST-GR-V091]
+- [NSMV-V091I, NSW-CU-FLAT, NSW-VAD, '2026-08-17', issue, '63', '850.00', NSCC-FAB, NSHIST-JOB-V091]
+- [NSMV-V092R, NSW-CRCA, NSW-VAD, '2026-08-05', receipt, '54', '79.00', NSCC-FAB, NSHIST-GR-V092]
+- [NSMV-V092I, NSW-CRCA, NSW-VAD, '2026-08-18', issue, '54', '79.00', NSCC-FAB, NSHIST-JOB-V092]
+- [NSMV-H091R, NSW-AL-FLAT, NSW-HSR, '2026-08-04', receipt, '38', '335.00', NSCC-ASM, NSHIST-GR-H091]
+- [NSMV-H091I, NSW-AL-FLAT, NSW-HSR, '2026-08-17', issue, '38', '335.00', NSCC-ASM, NSHIST-JOB-H091]
+- [NSMV-H092R, NSW-WIRE-15, NSW-HSR, '2026-08-05', receipt, '47', '15.00', NSCC-ASM, NSHIST-GR-H092]
+- [NSMV-H092I, NSW-WIRE-15, NSW-HSR, '2026-08-18', issue, '47', '15.00', NSCC-ASM, NSHIST-JOB-H092]
+- [NSMV-V101R, NSW-CU-FLAT, NSW-VAD, '2026-09-07', receipt, '27', '850.00', NSCC-FAB, NSHIST-GR-V101]
+- [NSMV-V101I, NSW-CU-FLAT, NSW-VAD, '2026-09-17', issue, '27', '850.00', NSCC-FAB, NSHIST-JOB-V101]
+- [NSMV-V102R, NSW-CRCA, NSW-VAD, '2026-09-07', receipt, '44', '79.00', NSCC-FAB, NSHIST-GR-V102]
+- [NSMV-V102I, NSW-CRCA, NSW-VAD, '2026-09-18', issue, '44', '79.00', NSCC-FAB, NSHIST-JOB-V102]
+- [NSMV-H101R, NSW-AL-FLAT, NSW-HSR, '2026-09-07', receipt, '54', '335.00', NSCC-ASM, NSHIST-GR-H101]
+- [NSMV-H101I, NSW-AL-FLAT, NSW-HSR, '2026-09-17', issue, '54', '335.00', NSCC-ASM, NSHIST-JOB-H101]
+- [NSMV-H102R, NSW-WIRE-15, NSW-HSR, '2026-09-07', receipt, '63', '15.00', NSCC-ASM, NSHIST-GR-H102]
+- [NSMV-H102I, NSW-WIRE-15, NSW-HSR, '2026-09-18', issue, '63', '15.00', NSCC-ASM, NSHIST-JOB-H102]
+- [NSMV-V111R, NSW-CU-FLAT, NSW-VAD, '2026-10-05', receipt, '61', '850.00', NSCC-FAB, NSHIST-GR-V111]
+- [NSMV-V111I, NSW-CU-FLAT, NSW-VAD, '2026-10-19', issue, '61', '850.00', NSCC-FAB, NSHIST-JOB-V111]
+- [NSMV-V112R, NSW-CRCA, NSW-VAD, '2026-10-05', receipt, '56', '79.00', NSCC-FAB, NSHIST-GR-V112]
+- [NSMV-V112I, NSW-CRCA, NSW-VAD, '2026-10-19', issue, '56', '79.00', NSCC-FAB, NSHIST-JOB-V112]
+- [NSMV-H111R, NSW-AL-FLAT, NSW-HSR, '2026-10-05', receipt, '28', '335.00', NSCC-ASM, NSHIST-GR-H111]
+- [NSMV-H111I, NSW-AL-FLAT, NSW-HSR, '2026-10-19', issue, '28', '335.00', NSCC-ASM, NSHIST-JOB-H111]
+- [NSMV-H112R, NSW-WIRE-15, NSW-HSR, '2026-10-05', receipt, '44', '15.00', NSCC-ASM, NSHIST-GR-H112]
+- [NSMV-H112I, NSW-WIRE-15, NSW-HSR, '2026-10-19', issue, '44', '15.00', NSCC-ASM, NSHIST-JOB-H112]
+- [NSMV-V121R, NSW-CU-FLAT, NSW-VAD, '2026-11-04', receipt, '50', '850.00', NSCC-FAB, NSHIST-GR-V121]
+- [NSMV-V121I, NSW-CU-FLAT, NSW-VAD, '2026-11-17', issue, '50', '850.00', NSCC-FAB, NSHIST-JOB-V121]
+- [NSMV-V122R, NSW-CRCA, NSW-VAD, '2026-11-05', receipt, '31', '79.00', NSCC-FAB, NSHIST-GR-V122]
+- [NSMV-V122I, NSW-CRCA, NSW-VAD, '2026-11-18', issue, '31', '79.00', NSCC-FAB, NSHIST-JOB-V122]
+- [NSMV-H121R, NSW-AL-FLAT, NSW-HSR, '2026-11-04', receipt, '42', '335.00', NSCC-ASM, NSHIST-GR-H121]
+- [NSMV-H121I, NSW-AL-FLAT, NSW-HSR, '2026-11-17', issue, '42', '335.00', NSCC-ASM, NSHIST-JOB-H121]
+- [NSMV-H122R, NSW-WIRE-15, NSW-HSR, '2026-11-05', receipt, '32', '15.00', NSCC-ASM, NSHIST-GR-H122]
+- [NSMV-H122I, NSW-WIRE-15, NSW-HSR, '2026-11-18', issue, '32', '15.00', NSCC-ASM, NSHIST-JOB-H122]

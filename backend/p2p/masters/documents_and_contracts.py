@@ -21,6 +21,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_today
 from p2p.formulas.contracts import periods_overlap
 from p2p.formulas.scope import Scope, intersects
 from p2p.formulas.scope import label as scope_label
@@ -78,23 +79,10 @@ def add_document(
 
 
 def set_verified(db: Session, supplier: str, doc_id: int, verified: bool, user_id: int) -> None:
-    row = db.execute(
-        text("select added_by, verified from supplier_document where id = :i and supplier_code = :s for update"),
-        {"i": doc_id, "s": supplier},
-    ).first()
-    if row is None:
-        raise MasterError(f"document {doc_id} of {supplier} does not exist")
-    if verified and row[0] == str(user_id):
-        raise MasterError("segregation of duties: the person who added a document cannot verify it")
-    db.execute(
-        text("update supplier_document set verified = :v, verified_by = :u, verified_at = now() where id = :i"),
-        {"v": verified, "u": str(user_id), "i": doc_id},
-    )
-    audit.record(
-        db, user(user_id), "supplier.document_verify" if verified else "supplier.document_unverify", "supplier", supplier,
-        before={"verified": bool(row[1])}, after={"verified": verified, "id": doc_id},
-    )  # fmt: skip
-    db.commit()
+    try:
+        documents.set_verified(db, user(user_id), supplier, doc_id, verified, today=business_today())
+    except documents.VerificationError as exc:
+        raise MasterError(str(exc)) from exc
 
 
 # ---- contracts --------------------------------------------------------------------------------

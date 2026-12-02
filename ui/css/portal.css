@@ -66,7 +66,8 @@
 }
 .portal-form label { display: grid; gap: var(--space-1); min-width: 0; }
 .portal-form label.portal-check { display: flex; align-items: center; gap: var(--space-2); }
-.portal-form :is(input, select, textarea) { max-width: 100%; min-height: 44px; }
+.portal-form :is(input, select, textarea) { min-width: 0; max-width: 100%; min-height: 44px; }
+.portal-line .portal-fields > * { min-width: 0; }
 .portal-form input[type="checkbox"] { min-height: auto; width: 18px; height: 18px; }
 .portal-form textarea { resize: vertical; }
 .portal-form fieldset { min-width: 0; margin: 0; }
@@ -166,4 +167,21 @@
   .portal-worklist .dash-row:not(:has(.dash-row-doc)) { grid-template-areas: "content action" "status time"; }
   .portal-upload-controls { grid-template-columns: minmax(0, 1fr); justify-items: start; }
   .portal-profile-list .suite-record, .portal-quote-upload summary { min-height: 44px; }
+}
+
+.portal-dashboard-figures .kpi.is-violet { background: var(--color-ai-soft); }
+.portal-message-workspace .inbox-text { background: var(--color-surface-raised); border-radius: var(--radius-md); padding: var(--space-3); }
+.portal-dropzone { border: 1px dashed var(--color-border-strong); border-radius: var(--radius-md); padding: var(--space-3); }
+.portal-dropzone.is-dragging { background: var(--color-primary-soft); }
+
+.portal-thread { grid-column: 2; min-width: 0; }
+@media (max-width: 800px) {
+  .portal-thread { grid-column: 1; }
+}
+
+.portal-order-columns { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.portal-order-columns .portal-queues a[aria-current="page"] { background: var(--color-primary-soft); }
+@media (max-width: 950px) {
+  .portal-order-columns { grid-template-columns: minmax(0, 1fr); }
+  .portal-order-columns > [data-order-index] { order: 1; }
 }

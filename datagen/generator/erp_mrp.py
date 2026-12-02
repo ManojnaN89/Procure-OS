@@ -48,6 +48,7 @@ REFERENCE = REPO / "data" / "reference"
 HOLIDAY_FILES = {
     "holidays_central_2024_2025.csv": None,
     "holidays_2026_central_gazetted.csv": None,
+    "holidays_2027_central_gazetted.csv": None,
     "holidays_state_MH_GJ_KA_2024_2026.csv": "state_code",
 }
 

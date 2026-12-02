@@ -15,7 +15,7 @@ UI_ROOT = Path(__file__).resolve().parents[2]
 ORIGIN = "https://portal.test"
 PREFIX = "/api/supplier-portal"
 EMAIL = "portal@supplier.example"
-TOKEN = "synthetic-supplier-session"
+TOKEN = "synthetic-supplier-session"  # noqa: S105 - intercepted browser fixture
 
 RFQ_LINE = {
     "line_no": 1, "item_code": "ITEM-01", "description": "Valve body",
@@ -120,7 +120,7 @@ class SyntheticPortal:
             return json_reply(route, {"token": TOKEN, "expires_at": "2026-12-09T09:00:00+00:00"})
 
         assert headers.get("authorization") == f"Bearer {TOKEN}", (method, path)
-        if method != "GET" and not path.endswith(("/viewed", "/read", "/search")):
+        if method != "GET" and not path.endswith(("/viewed", "/read", "/search", "/quote-preview")):
             assert key, (method, path)
         if self.expired:
             return json_reply(route, {"detail": "Invalid or expired supplier session", "code": "invalid_session"}, 401)
@@ -157,9 +157,16 @@ class SyntheticPortal:
                 "delivery_place": {"name": "Sample Plant", "address": "1 Test Street"},
                 "terms": {"quote_by": "2026-12-04", "payment": "Net 30", "delivery": "To Gate 2"},
             })
+        elif path.endswith("/quote-preview"):
+            prices = [line for line in body["lines"] if line["unit_price"] and line["gst_rate"] is not None
+                      and line["price_includes_gst"] is not None]
+            amounts = {"81.50": ("652.00", "117.36", "769.36"), "79.25": ("634.00", "114.12", "748.12")}
+            base, gst, total = amounts.get(prices[0]["unit_price"], (None, None, None)) if prices else (None, None, None)
+            json_reply(route, {"lines": [{"line_no": 1, "amount": base}] if base else [],
+                               "taxable": base, "gst": gst, "total": total})
         elif path == "/rfqs/RFQ-101/quotes":
             assert body == {"rfq_revision": 1, "lines": [{
-                "line_no": 1, "qty": "8.0000", "unit_price": "81.50", "currency": "INR",
+                "line_no": 1, "qty": "8", "unit_price": "81.50", "currency": "INR",
                 "gst_rate": "18", "price_includes_gst": False, "delivery_on": "2026-12-10",
             }], "valid_until": "2026-12-31", "remarks": "Packed in crates."}
             if not self.write_key:
@@ -211,6 +218,11 @@ class SyntheticPortal:
                 self.answer(route, order, number, body)
         elif path == "/payments":
             json_reply(route, page_of() if self.empty else page_of(PAYMENT))
+        elif path == "/payments/summary":
+            json_reply(route, {"fy": "2026-27", "on_hold": 0, "next_date": None,
+                               "next_amount": None, "paid_this_year": "500.00"})
+        elif path == "/messages/1/thread":
+            json_reply(route, [])
         elif path == "/messages":
             json_reply(route, {"items": [{
                 "id": 1, "subject": "Order PO-101", "from_addr": "buyer@company.example",
@@ -300,7 +312,7 @@ def sign_in(page: Page) -> None:
 
 
 def exercise_dashboard(page: Page) -> None:
-    expect(page.get_by_role("heading", name="Needs You Now")).to_be_visible()
+    expect(page.get_by_role("heading", name="Needs your attention")).to_be_visible()
     expect(page.get_by_role("link", name="Quote RFQ-101")).to_have_attribute("href", "#/rfqs/RFQ-101")
     expect(page.get_by_role("link", name="Review changes PO-102")).to_have_attribute("href", "#/orders/PO-102")
     expect(page.get_by_text("₹1,25,500", exact=False)).to_be_visible()
@@ -327,10 +339,8 @@ def exercise_rfqs(page: Page, upload: dict) -> None:
     expect(page.get_by_role("button", name=re.compile(r"RFQ-90$"))).to_be_visible()
     page.locator('[data-rfq-filter="open"]').click()
     rfq.click()
-    panel = page.get_by_role("dialog")
-    expect(panel.get_by_text("Valve body", exact=False).first).to_be_visible()
-    expect(panel.get_by_role("button", name="Prepare quote")).to_be_visible()
-    panel.get_by_role("link", name="Open full page").click()
+    expect(page).to_have_url(ORIGIN + "/portal.html#/rfqs/RFQ-101")
+    expect(page.get_by_role("button", name="Prepare quote")).to_be_visible()
     expect(page.get_by_text("Quote cutoff", exact=False)).to_be_visible()
     expect(page.get_by_text("Valve body", exact=False).first).to_be_visible()
     for term in ("Net 30", "To Gate 2", "12 Dec 2026"):
@@ -342,6 +352,8 @@ def exercise_rfqs(page: Page, upload: dict) -> None:
     page.get_by_label("Delivery date", exact=True).fill("2026-12-10")
     page.get_by_label("Valid until").fill("2026-12-31")
     page.get_by_label("Remarks").fill("Packed in crates.")
+    expect(page.locator("[data-quote-total]")).to_contain_text("₹769.36")
+    no_sideways_scroll(page)
     page.get_by_role("button", name="Save draft").click()
     expect(page.get_by_text("The connection was interrupted")).to_be_visible()
     page.get_by_role("button", name="Save draft").click()
@@ -403,7 +415,7 @@ def exercise_account(page: Page, upload: dict) -> None:
     expect(page.get_by_text("Part paid")).to_be_visible()
     expect(page.get_by_text("₹1,200", exact=True)).to_be_visible()
     page.locator('[data-payment-list] [data-row-open]').filter(has_text="INV-033").click()
-    expect(page.get_by_role("dialog").get_by_text("₹1,200.00", exact=True)).to_be_visible()
+    expect(page.get_by_role("dialog").get_by_text("₹1,200", exact=True)).to_be_visible()
     expect(page.get_by_role("dialog").get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()
     page.get_by_role("link", name="Open full page").click()
     expect(page.get_by_text("SYNTHETIC-UTR", exact=True)).to_be_visible()

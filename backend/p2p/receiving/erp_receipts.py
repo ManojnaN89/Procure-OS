@@ -21,12 +21,19 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
 from p2p.formulas.words import count
-from p2p.masters.importer import ImportReport, Problem, read_table
+from p2p.masters.importer import (
+    FileColumns,
+    ImportReport,
+    MappingError,
+    Problem,
+    match_file,
+    parse_rows,
+    record_file_mapping,
+)
 from p2p.masters.schema import Table
 from p2p.platform import audit
-from p2p.platform.sod import Actor
+from p2p.platform.sod import Actor, user
 from p2p.receiving import goods, reversal
-from p2p.requests import demand
 from p2p.requests.demand_files import ERP_RECEIPT
 
 KIND = "goods_receipt"
@@ -38,6 +45,7 @@ class ReceiptReport(ImportReport):
     changed_rows: list[str] = field(default_factory=list)  # "already loaded; changed: ..."
     reversed: int = 0
     mapping_version: int = 0
+    column_matching: FileColumns | None = None
     outcomes: dict[int, str] = field(default_factory=dict)
 
     @property
@@ -138,6 +146,8 @@ def import_receipts(
     actor: Actor = audit.SYSTEM,
     dry_run: bool = False,
     user_id: int = 0,
+    confirmed: dict[str, str] | None = None,
+    source_name: str | None = None,
 ) -> ReceiptReport:
     """Read the ERP's receipt file (or a dataset folder's inputs/) and post what is new. Commits unless dry."""
     started = time.monotonic()
@@ -146,10 +156,27 @@ def import_receipts(
     if path is None:
         report.rejected.append(Problem(KIND, 0, f"no receipt file in {source} (looked for {KIND}.csv or .xlsx)"))
         return report
-    version, mapping = demand.current_mapping(db, KIND)
-    report.mapping_version = version
-    rows = read_table(path, spec(), report, rename=mapping)
-    apply_rows(db, tenant, rows, report, actor=actor, source=path.name, user_id=user_id)
+    try:
+        columns = match_file(db, path, spec(), KIND, ERP_RECEIPT.receipt_columns, confirmed=confirmed)
+    except MappingError as exc:
+        if source_name is not None:
+            raise
+        report.rejected.append(Problem(KIND, 1, str(exc)))
+        return report
+    report.column_matching = columns
+    if columns.blocked:
+        review = " Open Demand imports and choose Goods receipts to review the mapping." if source_name is None else ""
+        report.rejected.append(Problem(KIND, 1, columns.reason + review))
+        return report
+    rows = parse_rows(columns.rows(), spec(), report, first_line=2)
+    if not dry_run and columns.status in ("automatic", "confirmed"):
+        record_file_mapping(
+            db, user(user_id) if actor == audit.SYSTEM and user_id else actor, KIND, columns, dry_run=False
+        )
+        # Receipt posting and reversal commit or roll back per document.
+        db.commit()
+    report.mapping_version = columns.version
+    apply_rows(db, tenant, rows, report, actor=actor, source=source_name or path.name, user_id=user_id)
     report.seconds = round(time.monotonic() - started, 2)
     return report
 

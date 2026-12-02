@@ -193,9 +193,10 @@ class _Comparison:
         name, key = self.spec.name, key_text(self.spec, row)
         columns = [
             c
-            for c, _ in self.spec.columns
+            for c, sql_type in self.spec.columns
             if not (c in self.absent and row[c] is None)
             and not (self.spec.name == "item" and c == "shelf_life_days" and row[c] is None)
+            and not (sql_type == "boolean" and row[c] is None)  # a blank yes/no cell keeps what is stored
         ]
         diff = [c for c in columns if _norm(old[c]) != _norm(row[c])]
         if not diff:
@@ -299,9 +300,24 @@ def apply(
     db.commit()
 
 
+def _defaulted(db: Session, name: str) -> set[str]:
+    """Columns that may not be empty but have a default: a blank cell in a file keeps that default."""
+    return set(
+        db.execute(
+            text(
+                "select column_name from information_schema.columns where table_schema = current_schema() "
+                "and table_name = :t and is_nullable = 'NO' and column_default is not null"
+            ),
+            {"t": name},
+        ).scalars()
+    )
+
+
 def _write(db: Session, table: _Table) -> None:
     name = table.spec.name
+    defaulted = _defaulted(db, name)
     for row in table.inserts:
+        row = {c: v for c, v in row.items() if not (v is None and c in defaulted)}
         cols = list(row)
         db.execute(
             text(f"insert into {name} ({', '.join(cols)}) values ({', '.join(':' + c for c in cols)})"),  # noqa: S608 - names from the schema file
@@ -309,7 +325,10 @@ def _write(db: Session, table: _Table) -> None:
         )
     keys = rules.key_columns(table.spec)
     where = " and ".join(f"{k} is not distinct from :k_{k}" for k in keys)
-    for old, values in table.updates:
+    for old, changed in table.updates:
+        values = {c: v for c, v in changed.items() if not (v is None and c in defaulted)}
+        if not values:
+            continue
         sets = ", ".join(f"{c} = :v_{c}" for c in values)
         db.execute(
             text(f"update {name} set {sets} where {where}"),  # noqa: S608 - names from the schema file

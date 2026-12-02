@@ -4,8 +4,9 @@ demand plan), the saved column mapping per kind of file, and the material still 
 Each production order loaded gets a material request (requests/material.py) with a line per component; so does each
 MRP plan per location, and each joiner plan per department.
 
-A file is read with the company's column mapping for its kind (the latest version), every row is checked and a row that
-fails is listed with its line and reason. A row is known by its ERP document number and line: one already loaded with
+A file is read with the template, the company's saved mapping or a high-confidence match. Uncertain matches wait for
+confirmation. Every row is checked and a row that fails is listed with its line and reason. A row is known by its ERP
+document number and line: one already loaded with
 the same values is counted and skipped, so loading the same file again loads nothing; one already loaded with other
 values (or `status` cancelled) is a change the ERP made, applied by requests/demand_changes.py (rule Q21) and listed
 with what it did. A dry run checks everything, lists the changes and writes nothing.
@@ -29,7 +30,18 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_now
-from p2p.masters.importer import ImportReport, Problem, read_table
+from p2p.masters.importer import (
+    FileColumns,
+    ImportReport,
+    Problem,
+    match_file,
+    parse_rows,
+    record_file_mapping,
+    save_column_mapping,
+)
+from p2p.masters.importer import (
+    current_mapping as current_mapping,
+)
 from p2p.platform import audit, company_state, tenants
 from p2p.platform.sod import Actor
 from p2p.requests import demand_list, material, reservation
@@ -45,6 +57,7 @@ class DemandError(Exception):
 class DemandReport(ImportReport):
     already: dict[str, int] = field(default_factory=dict)  # kind -> rows loaded before and unchanged
     mappings: dict[str, int] = field(default_factory=dict)  # kind -> column mapping version used (0: our template)
+    column_matches: dict[str, FileColumns] = field(default_factory=dict)
     import_id: int | None = None
     material_requests: list[str] = field(default_factory=list)  # made or added to for the production orders loaded
     changed: dict[str, int] = field(default_factory=dict)  # kind -> rows that changed what was loaded
@@ -63,14 +76,6 @@ class DemandReport(ImportReport):
 # ---- the column mapping per kind of file --------------------------------------------------------
 
 
-def current_mapping(db: Session, kind: str) -> tuple[int, dict[str, str]]:
-    """(version, {our column: the client's column}) for a kind of file; version 0 and no mapping when none is saved."""
-    row = db.execute(
-        text("select version, columns from erp_column_map where kind = :k order by version desc limit 1"), {"k": kind}
-    ).first()
-    return (int(row[0]), dict(row[1])) if row else (0, {})
-
-
 def save_mapping(db: Session, actor: Actor, kind: str, columns: dict[str, str]) -> int:
     """Save a new version of the column mapping of a kind of file; earlier versions stay. Returns the new version."""
     spec = TEMPLATES.get(kind)
@@ -85,13 +90,8 @@ def save_mapping(db: Session, actor: Actor, kind: str, columns: dict[str, str]) 
         raise DemandError("every mapped column needs the client's column name")
     if len(set(theirs)) != len(theirs):
         raise DemandError("two of our columns are mapped to the same client column")
-    version = current_mapping(db, kind)[0] + 1
     clean = dict(zip(columns, theirs, strict=True))
-    db.execute(
-        text("insert into erp_column_map (kind, version, columns, created_by) values (:k, :v, cast(:c as jsonb), :by)"),
-        {"k": kind, "v": version, "c": json.dumps(clean), "by": actor.identity},
-    )
-    audit.record(db, actor, "demand.mapping", "erp_column_map", f"{kind} v{version}", after=clean)
+    version = save_column_mapping(db, actor, kind, clean)
     db.commit()
     return version
 
@@ -245,6 +245,7 @@ def import_demand(
     kind: str | None = None,
     tenant: str | None = None,
     source_name: str | None = None,
+    confirmed: dict[str, str] | None = None,
 ) -> DemandReport:
     """Load the ERP demand in `source` (one file, or a dataset folder with an inputs/ folder) and report what happened.
 
@@ -258,6 +259,17 @@ def import_demand(
         files = _files(source, kind)
     except DemandError as exc:
         report.rejected.append(Problem("demand", 0, str(exc)))
+        return report
+    paused: set[str] = set()  # files whose columns need a person: listed, while the other files still load
+    for f, path in files:
+        columns = match_file(db, path, f.spec(), f.kind, f.required, confirmed=confirmed)
+        report.column_matches[f.kind] = columns
+        if columns.blocked:
+            report.rejected.append(Problem(f.kind, 1, columns.reason))
+            report.loaded[f.kind] = 0
+            paused.add(f.kind)
+    files = [(f, path) for f, path in files if f.kind not in paused]
+    if not files:
         return report
     tenant = tenant or tenants.slug_of(str(db.get_bind().engine.url.database or ""))
     import_id = None
@@ -274,13 +286,13 @@ def import_demand(
     applier = Applier(db, tenant, actor, import_id) if import_id is not None else None
     per_file: dict[str, dict[str, Any]] = {}
     line_orders: set[str] = set()
-    for f, path in files:
-        version, mapping = current_mapping(db, f.kind)
+    for f, _ in files:
+        columns = report.column_matches[f.kind]
+        record_file_mapping(db, actor, f.kind, columns, dry_run=dry_run)
+        version = columns.version
         report.mappings[f.kind] = version
         rejected_before = len(report.rejected)
-        rows = read_table(
-            path, f.spec(), report, rename={theirs: ours for ours, theirs in mapping.items()}, optional=f.optional
-        )
+        rows = parse_rows(columns.rows(), f.spec(), report, first_line=2)
         got = _check_rows(db, f, rows, ref, report)
         line_orders |= got.docs
         if import_id is not None and applier is not None:
@@ -341,8 +353,12 @@ def import_demand(
         if check_nos or applier.to_check:
             # the check runs by itself on new demand (D-3); it is a proposal the storekeeper confirms (D-4)
             material.store_check(
-                db, audit.SYSTEM, tenant=tenant, places=sorted(applier.to_check),
-                mr_nos=check_nos, trigger="import",
+                db,
+                audit.SYSTEM,
+                tenant=tenant,
+                places=sorted(applier.to_check),
+                mr_nos=check_nos,
+                trigger="import",
             )
     report.seconds = round(time.monotonic() - started, 2)
     return report
@@ -457,6 +473,8 @@ def requirement_links(db: Session, *, source_kind: str | None = None) -> list[Re
 
 def summary(report: DemandReport) -> str:
     """One line for a person: what loaded, what changed, what was there already, what was left out."""
+    if any(columns.blocked for columns in report.column_matches.values()):
+        return "Confirm column matching before loading."
     verb = "would load" if report.dry_run else "loaded"
     if report.rows_loaded == 0 and not report.rows_changed and report.already_loaded and not report.rejected:
         return f"nothing new: all {report.already_loaded} rows were loaded before"
