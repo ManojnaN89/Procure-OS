@@ -11,7 +11,7 @@ import pytest
 from playwright.sync_api import Browser, expect
 from sqlalchemy import text
 from test_demo_veridian import Filled, filled, one  # noqa: F401 - fixture
-from test_main_ui import open_app, sign_in
+from test_main_ui import open_app, record_rows, sign_in
 from test_web_shell import LAPTOP, URL, browser, server, shot  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
@@ -93,16 +93,17 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
         sign_in(page, STORE, demo.DEV_PASSWORD)
         page.goto(f"{URL}/#/inventory")
         expect(page.get_by_role("heading", name="Stock", level=1)).to_be_visible()
-        source_row = page.locator("#tableWrap tbody tr").filter(has_text=ITEM).filter(has_text=SOURCE)
-        source_row.get_by_role("button", name="Actions").click()
-        page.locator("#tableWrap .row-actions-row").get_by_role("button", name="Transfer", exact=True).click()
+        stock = record_rows(page, "Stock by place").filter(has_text=ITEM)
+        source_row = stock.filter(has_text=SOURCE)
+        source_row.get_by_role("button", name="Actions for", exact=False).click()
+        source_row.get_by_role("button", name="Transfer", exact=True).click()
         form = page.locator("#transferForm")
         form.get_by_label("Destination").select_option(DESTINATION)
         form.get_by_label("Quantity (KGS)").fill(str(QUANTITY))
         with page.expect_response(
             lambda response: response.url.endswith("/api/inventory/transfers") and response.request.method == "POST"
         ) as posted:
-            form.get_by_role("button", name="Post transfer").click()
+            page.get_by_role("button", name="Post transfer", exact=True).click()
         response = posted.value
         assert response.status == 201, response.text()
         json = response.json()
@@ -115,18 +116,23 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
         )
         expect(page.locator("#stockAction")).to_contain_text("Stock transferred")
         expect(page.locator("#stockAction")).to_contain_text(ref)
+        expect(page.locator("#toastHost")).to_contain_text("Stock moved to Co-packer store, Tumakuru")
 
-        page.get_by_role("combobox", name="Place", exact=True).select_option(DESTINATION)
-        destination_row = page.locator("#tableWrap tbody tr").filter(has_text=ITEM).filter(has_text=DESTINATION)
+        page.get_by_text("Filters", exact=True).click()
+        page.get_by_role("form", name="Stock filters").get_by_role("combobox").first.select_option(DESTINATION)
+        destination_row = stock.filter(has_text=DESTINATION)
         expect(destination_row).to_contain_text(f"{QUANTITY} KGS")
-        page.locator("#invTabs-tab-batches").click()
-        destination_batch = page.locator("#invBatches tbody tr").filter(has_text=ref)
+        page.get_by_role("tab", name="Batches", exact=True).click()
+        destination_batch = record_rows(page, "Batches").filter(has=page.get_by_role("button", name=batch, exact=True))
         expect(destination_batch).to_be_visible()
-        for detail in (batch, f"From {SOURCE} · lot {source_lot}", str(QUANTITY), f"COA-{batch}", "Verified"):
-            expect(destination_batch).to_contain_text(detail)
+        destination_batch.get_by_role("button", name=batch, exact=True).click()
+        batch_panel = page.locator("#stock-batch-preview")
+        for detail in (ref, f"{QUANTITY} KGS", f"COA-{batch}", "Verified"):
+            expect(batch_panel).to_contain_text(detail)
         with page.expect_download() as coa:
-            destination_batch.get_by_role("button", name="Download COA").click()
+            batch_panel.get_by_role("button", name="Download certificate", exact=True).click()
         assert coa.value.path().read_bytes() == f"%PDF-1.4\n% synthetic certificate of analysis for {batch}\n".encode()
+        batch_provenance = batch_panel.inner_text()
         shot(page, "veridian-transfer-tumakuru")
     finally:
         page.context.close()
@@ -159,3 +165,6 @@ def test_store_transfers_a_verified_veridian_batch_to_tumakuru(
         filled, "select actor_id, after from audit_event where action = 'stock.transfer' and entity_id = :ref", ref=ref
     )
     assert str(actor) == str(storekeeper) and after == json
+    assert f"From {SOURCE} · lot {source_lot}" in batch_provenance, (
+        f"Product gap: batch {batch} at {DESTINATION} must show source place {SOURCE} and source lot {source_lot}."
+    )

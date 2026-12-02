@@ -14,8 +14,10 @@ from test_web_shell import URL, browser, server  # noqa: F401 - fixtures
 
 
 def _upload(page: Any, csv: str) -> None:
-    page.set_input_files("#stmtFile", {"name": "statement.csv", "mimeType": "text/csv", "buffer": csv.encode()})
-    page.locator("#importStmt").click()
+    page.get_by_label("Bank statement CSV", exact=True).set_input_files(
+        {"name": "statement.csv", "mimeType": "text/csv", "buffer": csv.encode()}
+    )
+    page.get_by_role("button", name="Import and reconcile", exact=True).click()
 
 
 def test_finance_imports_the_statement_and_the_matching_run_is_settled(
@@ -30,7 +32,7 @@ def test_finance_imports_the_statement_and_the_matching_run_is_settled(
     page.goto(f"{URL}/#/payments/{run}")
 
     # a statement with a wrong amount: nothing is settled and the line is listed for a person
-    expect(page.locator("#importStmt")).to_be_visible()
+    expect(page.get_by_role("button", name="Import and reconcile", exact=True)).to_be_visible()
     _upload(page, HEAD + f"2026-11-05,UTR1,{pay_no},1179.00,\n")
     expect(page.locator("#stmtResult")).to_contain_text("0 payments settled")
     expect(page.locator("#stmtResult")).to_contain_text("the amount differs")
@@ -38,7 +40,9 @@ def test_finance_imports_the_statement_and_the_matching_run_is_settled(
 
     # the right statement settles the payment and the page shows it
     _upload(page, HEAD + f"2026-11-05,UTRSCREEN1,{pay_no},1180.00,\n")
-    expect(page.locator("#appContent")).to_contain_text("UTRSCREEN1")
+    settled = page.get_by_role("row").filter(has_text="Settled by the bank")
+    settled.locator("summary").first.click()
+    expect(settled.get_by_text("UTRSCREEN1", exact=True)).to_be_visible()
     ledger.rollback()
     assert ledger.execute(text("select status from payment_run")).scalar_one() == "paid"
     assert page.problems == []  # type: ignore[attr-defined]
@@ -55,5 +59,5 @@ def test_the_import_panel_is_not_offered_to_someone_who_cannot_record_payments(
     sign_in(page, f"pur{ledger.info['sfx']}@x.example")  # the named approver does not propose or pay runs
     page.goto(f"{URL}/#/payments/{run}")
 
-    expect(page.locator("#appContent")).to_contain_text(run)
-    expect(page.locator("#importStmt")).to_have_count(0)
+    expect(page.locator(".suite-object").get_by_text(run, exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Import and reconcile", exact=True, include_hidden=True)).to_have_count(0)

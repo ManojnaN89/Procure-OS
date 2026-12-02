@@ -1,5 +1,6 @@
 """Acceptance: drive a fresh simulated ERP plan to a purchase order in Chromium."""
 
+import re
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -160,12 +161,15 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     menu = admin.get_by_role("navigation", name="Main menu")
     menu.get_by_role("link", name="Integrations", exact=True).click()
     expect(menu.locator('#nav-integrations [data-nav-tab="erp"]')).to_have_attribute("aria-current", "page")
-    admin.get_by_role("link", name="Connection and sync", exact=True).click()
-    admin.get_by_role("button", name="SAP S/4HANA (simulated): Working", exact=True).click()
     check = click_post(admin, "Test connection", "/api/erp/connections/1/test")
     assert check["ok"] and check["system"] == "SAP S/4HANA (simulated)"
+    admin.get_by_role("link", name=re.compile(r"^ERP connection verified\b")).click()
+    admin.get_by_role("button", name="SAP S/4HANA (simulated): Working", exact=True).click()
     sync = click_post(admin, "Sync now", "/api/erp/sync")
-    assert sync["status"] == "done"
+    assert sync["status"] == "done", (
+        f"The simulated ERP sync must complete after a successful connection test. "
+        f"Run {sync['run_id']} was {sync['status']}. {sync.get('note') or ''} {sync.get('entities') or ''}"
+    )
     assert {e: tuple(counts[k] for k in ("loaded", "updated", "rejected")) for e, counts in sync["counts"].items()} == {
         "item_master": (0, 44, 0),
         "bom": (84, 0, 0),
@@ -173,9 +177,11 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
         "open_po": (3, 0, 0),
         "production_plan": (4, 0, 0),
     }
-    admin.get_by_role("link", name="Open the run").click()
-    expect(admin.get_by_role("row").filter(has_text="qty must not be negative")).to_contain_text("RM-SUGAR@PLT-BLR")
-    expect(admin.get_by_role("row").filter(has_text="MTS")).to_contain_text("RM-MAIDA@PLT-BLR")
+    expect(admin.locator("#toastHost")).to_contain_text("ERP sync finished")
+    admin.get_by_role("link", name="Open the run", exact=True).click()
+    records = admin.get_by_role("table").filter(has=admin.get_by_role("columnheader", name="Record", exact=True))
+    expect(records.get_by_role("row").filter(has_text="qty must not be negative")).to_contain_text("RM-SUGAR@PLT-BLR")
+    expect(records.get_by_role("row").filter(has_text="MTS")).to_contain_text("RM-MAIDA@PLT-BLR")
 
     planner = sign_in(browser, "planner", writes)
     planner.goto(f"{URL}/#/mrp")
@@ -191,8 +197,9 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
         Decimal(156),
         Decimal(1000),
     )
-    planner.locator("#mrpReleaseBtn").click()
-    released = click_post(planner, planner.locator("#mrpReleaseGo"), f"/api/mrp/runs/{no}/release")
+    planner.get_by_role("button", name=re.compile(r"^Release \d+ buy items?$")).click()
+    release = planner.get_by_role("button", name=re.compile(r"^Yes, release \d+ buy items?$"))
+    released = click_post(planner, release, f"/api/mrp/runs/{no}/release")
     (mr,) = released["material_requests"]
     (store_check,) = released["checks"]
 
@@ -201,12 +208,13 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     expect(store.get_by_role("heading", name="Stock check", exact=True)).to_be_visible()
     expect(store.locator("#scBody")).to_contain_text(mr)
     store.once("dialog", lambda dialog: dialog.accept())
-    confirmed = click_post(store, "Confirm: set this aside", f"/api/store-checks/{store_check}/confirm")
+    confirmed = click_post(store, "Confirm and set aside", f"/api/store-checks/{store_check}/confirm")
     (pr,) = confirmed["requests"]
     assert confirmed["status"] == "confirmed" and not confirmed["set_aside"] and not confirmed["incoming_pegged"]
     request = store.locator("#scNote").get_by_role("link", name=f"Request {pr}", exact=True)
     expect(request).to_be_visible()
     expect(request).to_have_attribute("href", f"#/track/{pr}")
+    expect(store.locator("#toastHost")).to_contain_text("Ready to submit")
 
     planner.goto(f"{URL}/#/requisitions/{pr}")
     submitted = click_post(planner, "Submit for approval", f"/api/requisitions/{pr}/submit")
@@ -214,7 +222,10 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     cfo = sign_in(browser, "cfo", writes)
     cfo.goto(f"{URL}/#/requisitions/{pr}")
     cfo.get_by_role("button", name="Approve", exact=True).click()  # asks "Are you sure?" in place
-    approved = click_post(cfo, cfo.locator("#approveBtnYes"), f"/api/requisitions/{pr}/approve")
+    approve = cfo.get_by_role("group", name=re.compile(rf"^Approve {re.escape(pr)}\b")).get_by_role(
+        "button", name="Yes"
+    )
+    approved = click_post(cfo, approve, f"/api/requisitions/{pr}/approve")
     assert approved["status"] == "approved"
 
     amount = db.execute(text("select total_value from request where no = :pr"), {"pr": pr}).scalar_one()
@@ -227,10 +238,13 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     po = assert_maida_order(db, no, mr, store_check, pr)
     buyer = sign_in(browser, "rmbuyer", writes)
     buyer.goto(f"{URL}/#/purchase-orders/{po}")
-    order_header = buyer.locator(".suite-object").filter(has_text=po)
-    expect(order_header.get_by_text(po, exact=True)).to_be_visible()
+    heading = buyer.get_by_role("heading", name=re.compile(rf"^Purchase order {re.escape(po)}\b"), level=1)
+    expect(heading).to_be_visible()
+    order_header = buyer.locator(".suite-object").filter(has=heading)
     issued_by = order_header.locator("dl > div").filter(has=buyer.get_by_text("Issued by", exact=True))
     expect(issued_by.get_by_text("Autopilot", exact=True)).to_be_visible()
+    totals = buyer.get_by_role("tabpanel", name="Items", exact=True).locator(".totals")
+    expect(totals.locator("dd.grand")).to_have_text("₹40,425.00")
     assert [path for path, _ in writes] == [
         "/api/erp/connections/1/test",
         "/api/erp/sync",

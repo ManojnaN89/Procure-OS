@@ -4,12 +4,20 @@
 import re
 from typing import Any
 
-from playwright.sync_api import expect
+from playwright.sync_api import Page, expect
 from sqlalchemy import text
 from test_main_ui import LAPTOP, clear_stock_and_approvals, open_app, seed_stock_and_approvals, sign_in
 from test_web_shell import URL, Company, browser, company, server  # noqa: F401 - fixtures
 
 from p2p.orders import versions
+
+
+def order_action(page: Page, name: str) -> None:
+    action = page.get_by_role("button", name=name, exact=True)
+    overflow = page.locator("#poMoreActions")
+    if overflow.count() and not action.is_visible():
+        overflow.get_by_text("More", exact=True).click()
+    action.click()
 
 
 def _order(company: Company, no: str, status: str, received: int) -> None:
@@ -85,16 +93,16 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         # the document and the version are on the page; nothing has been received, so cancelling is offered, closing is not
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-1")
         panel = buyer.locator("#poChangesBox")
-        expect(buyer.get_by_role("tab", name="Versions")).to_be_visible()
+        buyer.get_by_role("tab", name="Versions", exact=True).click()
         expect(panel).to_contain_text("Version 1")
         expect(buyer.locator("#poCancelOpen")).to_have_count(1)
         expect(buyer.locator("#poCloseOpen")).to_have_count(0)
         with buyer.expect_response(re.compile(r"/api/purchase-orders/PO-OC-1/pdf$")) as opened:
-            buyer.locator("#poPdf").click()
+            buyer.get_by_role("button", name="Download PDF", exact=True).click()
         assert opened.value.status == 200 and opened.value.headers["content-type"] == "application/pdf"
 
         # a smaller quantity is a new version with a lower total; the reason is asked for
-        buyer.locator("#poReviseOpen").click()
+        order_action(buyer, "Revise order")
         expect(buyer.locator("#poChangeForm")).to_contain_text("go for approval again")
         buyer.locator('#poChangeForm tr[data-line="1"] .rev-qty').fill("8")
         buyer.locator("#poRevGo").click()
@@ -103,47 +111,55 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         buyer.locator("#poRevGo").click()
         expect(buyer.locator("#poChangesBox")).to_contain_text("Version 2")
         expect(buyer.locator("#poChangesBox")).to_contain_text("Production plan cut")
-        expect(buyer.locator("#appContent")).to_contain_text("₹944")  # 8 x 100 plus 18%
         # the versions panel compares the two versions side by side (block 7)
         expect(buyer.locator("#poVersionsBox")).to_contain_text("Version 1")
         expect(buyer.locator("#poCmpOut")).to_contain_text("Quantity")
+        buyer.get_by_role("tab", name="Items", exact=True).click()
+        totals = buyer.get_by_role("tabpanel", name="Items", exact=True).locator(".totals")
+        expect(totals.locator("dt")).to_have_text(["Taxable", "IGST", "Total"])
+        expect(totals.locator("dd")).to_have_text(["₹800.00", "₹144.00", "₹944.00"])
 
         # cancelling needs a reason too, and ends the order
-        buyer.locator("#poCancelOpen").click()
+        order_action(buyer, "Cancel order")
         buyer.locator("#poCancelGo").click()
         expect(buyer.locator("#poChangeNote")).to_contain_text("reason is needed")
         buyer.locator("#poChangeReason").fill("The plant no longer needs it")
         buyer.locator("#poCancelGo").click()
-        expect(buyer.locator(".suite-heading")).to_contain_text(re.compile("cancelled", re.I))
+        order_header = buyer.locator(".suite-object").filter(has=buyer.get_by_role("heading", level=1))
+        expect(order_header.get_by_text("Cancelled", exact=True)).to_be_visible()
+        expect(buyer.locator("#toastHost")).to_contain_text("View order activity")
         expect(buyer.locator("#poCancelOpen")).to_have_count(0)
         expect(buyer.locator("#appContent")).to_contain_text("The plant no longer needs it")
 
         # part of the other order has arrived: it cannot be cancelled, what is still to come can be closed
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-2")
+        expect(buyer.get_by_role("button", name="Download PDF", exact=True)).to_be_visible()
         expect(buyer.locator("#poCancelOpen")).to_have_count(0)
-        buyer.locator("#poCloseOpen").click()
+        order_action(buyer, "Close balance")
         buyer.locator("#poChangeReason").fill("The supplier stopped making it")
         buyer.locator("#poCloseGo").click()
         expect(buyer.locator("#toastHost")).to_contain_text("balance closed")
         buyer.get_by_role("tab", name="Receipts").click()
-        expect(buyer.locator("#poTabs-panel-delivery")).to_contain_text("Nothing to come")
+        expect(buyer.get_by_role("tabpanel", name="Receipts", exact=True)).to_contain_text("Nothing to come")
         assert db.execute(text("select short_closed_qty from po_line where po_no = 'PO-OC-2'")).scalar_one() == 6
 
         # an approver sees the versions and compares them before deciding, like anyone who opens the order (block 7)
         approver = open_app(browser, LAPTOP)
         sign_in(approver, company.emails["Approver"])
         approver.goto(f"{URL}/#/purchase-orders/PO-OC-2")
-        expect(approver.locator("#poVersionsBox .panel-title")).to_have_text("Versions")
-        expect(approver.locator("#poCmpGo")).to_have_count(1)
+        approver.get_by_role("tab", name="Versions", exact=True).click()
+        version_panel = approver.get_by_role("tabpanel", name="Versions", exact=True)
+        expect(version_panel.get_by_role("heading", name="Versions", exact=True)).to_be_visible()
+        expect(version_panel.get_by_role("button", name="Compare", exact=True)).to_be_visible()
         expect(approver.locator("#poCmpOut")).to_contain_text("nothing to compare yet")  # one version so far
 
         # a store person may open the document but is offered no change
         store = open_app(browser, LAPTOP)
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/PO-OC-2")
-        expect(store.locator("#poPdf")).to_have_count(1)
-        for control in ("poReviseOpen", "poCancelOpen", "poCloseOpen"):
-            expect(store.locator(f"#{control}")).to_have_count(0)
+        expect(store.get_by_role("button", name="Download PDF", exact=True)).to_be_visible()
+        for action in ("Revise order", "Cancel order", "Close balance"):
+            expect(store.get_by_role("button", name=action, exact=True, include_hidden=True)).to_have_count(0)
         # the refusals asked for above (a missing reason) are the only failed requests
         assert [x for x in buyer.problems if "409" not in x] == [] and store.problems == []  # type: ignore[attr-defined]
         assert approver.problems == []  # type: ignore[attr-defined]

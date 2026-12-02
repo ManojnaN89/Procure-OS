@@ -109,19 +109,21 @@ def _enter_sugar_invoice(ap: Page, run: _Run, po: str) -> str:
     )
     number = "VER-SUGAR-BROWSER-01"
     ap.goto("#/invoices")
-    ap.get_by_role("button", name="Enter an invoice").click()
+    ap.get_by_role("button", name="Enter manually", exact=True).click()
     ap.locator("#invSupplier").select_option(supplier)
-    ap.locator("#invNo").fill(number)
-    ap.locator("#invDate").fill(run.day())
+    ap.get_by_label("Purchase order", exact=True).select_option(po)
+    ap.get_by_label("Supplier's invoice number", exact=True).fill(number)
+    ap.get_by_label("Invoice date", exact=True).fill(run.day())
     if needs_irn:
         ap.locator("#invIrn").fill(hashlib.sha256(f"{supplier}|{number}".encode()).hexdigest().upper())
     line = ap.locator(f'#invLines tr[data-po="{po}"][data-line="1"]')
     expect(line).to_contain_text("RM-SUGAR")
-    line.locator(".il-qty").fill("1000")
-    line.locator(".il-price").fill("46.00")
+    line.get_by_label(re.compile(r"^Quantity for")).fill("1000")
+    line.get_by_label(re.compile(r"^Price for")).fill("46.00")
     invoice = str(_post(ap, "#invSave", "/api/invoices")["invoice"])
     expect(ap.locator("#appContent")).to_contain_text(number)
-    expect(ap.locator("#appContent")).to_contain_text("Approved for payment")
+    expect(ap.locator(".suite-object").get_by_text("Approved for payment", exact=True)).to_be_visible()
+    expect(ap.get_by_text("₹48,300.00", exact=True).filter(visible=True).first).to_be_visible()
     assert run.q(
         "select i.status, i.total, l.po_no, l.qty, l.unit_price "
         "from invoice i join invoice_line l on l.invoice_no = i.no where i.no = :i",
@@ -132,8 +134,9 @@ def _enter_sugar_invoice(ap: Page, run: _Run, po: str) -> str:
 
 def _approve_run(cfo: Page, run_no: str, outbox: list[tuple[str, str, str]]) -> None:
     cfo.goto(f"#/payments/{run_no}")
-    expect(cfo.locator("#code")).to_be_visible()
-    cfo.locator("#approveRun").click()
+    code = cfo.get_by_label("One-time code from your email", exact=True)
+    expect(code).to_be_visible()
+    cfo.get_by_role("button", name="Approve run", exact=True).click()
     expect(cfo.locator("#runNote")).to_have_text("Enter the one-time code from your email.")
     _post(cfo, "#sendCode", f"/api/payment-runs/{run_no}/code")
     (body,) = [
@@ -143,10 +146,11 @@ def _approve_run(cfo: Page, run_no: str, outbox: list[tuple[str, str, str]]) -> 
     ]
     match = re.search(r"Your one-time code is (\d{6})\.", body)
     assert match is not None, "the approval email did not contain a six-digit code"
-    cfo.locator("#code").fill(match[1])
+    code.fill(match[1])
     result = _post(cfo, "#approveRun", f"/api/payment-runs/{run_no}/approve")
     assert result["status"] == "approved"
-    expect(cfo.locator("#code")).to_have_count(0)
+    expect(cfo.locator("#toastHost")).to_contain_text("Ready for Finance to prepare the bank file")
+    expect(code).to_have_count(0)
 
 
 def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
@@ -160,14 +164,19 @@ def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
         with _signed_in(browser, base_url, "finance") as finance:
             calendar = reference.calendar_for(run.db)
             day = run.today if calendar.is_working_day(run.today) else calendar.next_working_day(run.today)
-            finance.goto("#/payments")
-            finance.locator("#runDate").fill(day.isoformat())
-            finance.locator("#runWindow").fill("120")
-            finance.locator("#runAdvances").uncheck()
-            finance.locator("#previewRun").click()
-            expect(finance.locator("#duePreview").get_by_role("link", name=invoice, exact=True)).to_be_visible()
+            finance.goto("#/payments/due")
+            finance.get_by_label("Run date", exact=True).fill(day.isoformat())
+            finance.get_by_label("Days ahead", exact=True).fill("120")
+            finance.get_by_role("checkbox", name="Include approved advances", exact=True).uncheck()
+            due = (
+                finance.get_by_role("table", name="Due for payment", exact=True)
+                .get_by_role("row")
+                .filter(has_text=invoice)
+            )
+            expect(due.get_by_text(invoice, exact=True)).to_be_visible()
             run_no = str(_post(finance, "#planRun", "/api/payment-runs")["run"])
-            expect(finance.get_by_role("heading", name=run_no, exact=True)).to_be_visible()
+            expect(finance.get_by_role("heading", name="Payment run", exact=True, level=1)).to_be_visible()
+            expect(finance.locator(".suite-object").get_by_text(run_no, exact=True)).to_be_visible()
             expect(finance.locator("#approveRun")).to_have_count(0)
             expect(finance.locator("#makeFile")).to_have_count(0)
 
@@ -176,9 +185,10 @@ def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
 
             finance.reload()
             _post(finance, "#makeFile", f"/api/payment-runs/{run_no}/file")
-            expect(finance.locator("#appContent")).to_contain_text("In the bank file")
+            payments = finance.get_by_role("table", name="Payments in this run", exact=True)
+            expect(payments.get_by_role("cell", name="In the bank file", exact=True)).to_be_visible()
             with finance.expect_download() as downloaded:
-                finance.locator("#downloadFile").click()
+                finance.get_by_role("button", name="Download bank file", exact=True).click()
             assert downloaded.value.suggested_filename == f"{run_no}-bank-file.csv"
             with downloaded.value.path().open(encoding="utf-8", newline="") as file:
                 (instruction,) = list(csv.DictReader(file))
@@ -197,7 +207,7 @@ def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
             # The downloaded instruction never leaves this test. Simulate the bank's debit on the run date.
             utr = "SYNTHVERIDIAN0001"
             pin_today(day)
-            finance.locator("#stmtFile").set_input_files(
+            finance.get_by_label("Bank statement CSV", exact=True).set_input_files(
                 {
                     "name": "synthetic-veridian-statement.csv",
                     "mimeType": "text/csv",
@@ -208,7 +218,7 @@ def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
             assert [line["payment"] for line in result["settled"]] == [pay_no]
             assert result["runs_paid"] == [run_no]
             assert result["for_a_person"] == []
-            expect(finance.locator("#appContent")).to_contain_text("Settled by the bank")
+            expect(payments.get_by_role("cell", name="Settled by the bank", exact=True)).to_be_visible()
 
     assert run.q(
         "select r.status, p.status, i.status, b.status, b.direction, b.utr, b.amount "

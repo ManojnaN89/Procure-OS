@@ -88,17 +88,21 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     buyer_page = browser.new_page(viewport={"width": 1366, "height": 800})
     sign_in(buyer_page, "pmbuyer@veridian.example")
     buyer_page.goto(f"{URL}/#/rfqs/{veridian.packaging_rfq}")
-    expect(buyer_page.get_by_role("heading", name=veridian.packaging_rfq)).to_be_visible()
-    expect(buyer_page.get_by_role("heading", name="The letter each supplier gets")).to_be_visible()
-    buyer_page.get_by_role("button", name="Preview the letter").click()
+    header = buyer_page.locator(".suite-object").filter(has=buyer_page.get_by_role("heading", level=1))
+    expect(header.get_by_text(veridian.packaging_rfq, exact=True)).to_be_visible()
+    buyer_page.get_by_role("tab", name="Suppliers", exact=False).click()
+    expect(buyer_page.get_by_role("heading", name="Draft letter", exact=True)).to_be_visible()
+    buyer_page.get_by_role("button", name="Preview letter", exact=True).click()
     expect(buyer_page.locator("#rfqPreview")).to_contain_text(veridian.packaging_rfq)
     buyer_page.get_by_role("button", name="Confirm and send", exact=True).click()
-    buyer_page.locator("#confirmOneYes").click()  # the inline "Are you sure?" answer
+    buyer_page.get_by_role("group", name=f"Send {veridian.packaging_rfq} to its suppliers?").get_by_role(
+        "button", name="Yes", exact=True
+    ).click()
     expect(buyer_page.locator("#confirmOne")).to_have_count(0)
-    expect(buyer_page.locator(".page-header")).to_contain_text("Sent")
-    buyer_page.locator('#rfqTabs button[data-tab="suppliers"]').click()
-    expect(buyer_page.get_by_role("heading", name="The letter the suppliers got")).to_be_visible()
-    buyer_page.locator('#rfqTabs button[data-tab="quotes"]').click()
+    expect(header.get_by_text("Sent", exact=True)).to_be_visible()
+    expect(buyer_page.locator("#toastHost")).to_contain_text("Awaiting replies from invited suppliers")
+    expect(buyer_page.get_by_role("heading", name="Sent letter", exact=True)).to_be_visible()
+    buyer_page.get_by_role("tab", name="Quotes", exact=False).click()
     expect(buyer_page.locator("#addQuoteBtn")).to_be_visible()
 
     for supplier in veridian.invited:
@@ -121,7 +125,8 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     buyer_page.locator(f'input[name="pick-1"][value="{selected_supplier}"]').check()
     buyer_page.get_by_role("button", name="Select these suppliers").click()
     buyer_page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
-    expect(buyer_page.locator(".page-header .badge-awarded")).to_be_visible()
+    expect(header.get_by_text("Awarded", exact=True)).to_be_visible()
+    expect(buyer_page.locator("#toastHost")).to_contain_text("Moves to purchase orders")
     buyer_page.close()
 
     db = veridian.db
@@ -180,9 +185,10 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     expect(planner_page.get_by_role("heading", name="Confirm services")).to_be_visible()
     card = planner_page.locator(f'[data-po="{veridian.service_po}"]')
     expect(card).to_contain_text("800")
-    card.locator(".svc-basis").select_option("qty")
-    card.locator(".svc-value").fill("800")
+    card.get_by_label("How you measure it", exact=True).select_option("qty")
+    card.get_by_label("How much was done", exact=True).fill("800")
     card.get_by_role("button", name="Confirm service").click()
+    expect(planner_page.locator("#toastHost")).to_contain_text(veridian.service_po)
     planner_page.get_by_role("tab", name="Your confirmations").click()
     expect(planner_page.locator("#svcDone")).to_contain_text(veridian.service_po)
     planner_page.close()

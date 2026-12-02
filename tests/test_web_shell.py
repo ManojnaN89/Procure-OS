@@ -108,9 +108,8 @@ class Company:
             if role == "Finance":
                 users.set_limit(self.slug, uid, "payment_run", Decimal("50000000"))
         # the second administrator who approves the first one's changes to the controls (D-22)
-        self.ids["Admin2"] = users.create_user(
-            self.slug, f"admin2{uuid.uuid4().hex[:5]}@example.com", PASSWORD, "Second Admin", "Admin"
-        )
+        self.emails["Admin2"] = f"admin2{uuid.uuid4().hex[:5]}@example.com"
+        self.ids["Admin2"] = users.create_user(self.slug, self.emails["Admin2"], PASSWORD, "Second Admin", "Admin")
         from test_rules_engine import approval_table  # noqa: PLC0415
 
         admin = Actor("user", "1")
@@ -233,16 +232,18 @@ def test_the_main_shell_keeps_the_role_union_when_the_work_view_changes(company:
     page = open_page(browser, LAPTOP)
 
     page.goto(URL)
-    page.get_by_label("Email").fill(email)
-    page.get_by_label("Password").fill(PASSWORD)
-    page.get_by_role("button", name="Sign in").click()
+    login = page.locator("#loginOverlay")
+    login.get_by_label("Email", exact=True).fill(email)
+    login.get_by_label("Password", exact=True).fill(PASSWORD)
+    login.get_by_role("button", name="Sign in", exact=True).click()
 
-    menu = page.locator("#navGroups").get_by_role("link")
+    menu = page.get_by_role("navigation", name="Main menu", exact=True).locator("#navGroups a[data-route]")
     names = [
         "Dashboard",
         "Purchase Requisitions",
         "Purchasing Workbench",
         "Supplier Management",
+        "Exceptions",
     ]
     expect(menu).to_have_text(names)
     page.locator("#userMenuBtn").click()
@@ -338,13 +339,40 @@ def _row(page: Page, text_in_row: str) -> Any:
 
 
 def _second_admin_approves(page: Page, company: Company) -> None:
-    """A change to the controls waits for a second administrator (D-22): the page lists it, and the second
-    administrator approves it (through the API: the page is the first administrator's)."""
+    """The first administrator's change waits for the second administrator in the main app's Approval Inbox."""
     expect(page.get_by_text("Changes waiting for a second administrator")).to_be_visible()
     h = {"Authorization": f"Bearer {create_access_token(company.ids['Admin2'], company.slug, 'Admin')}"}
-    for change in httpx.get(f"{URL}/api/setup/pending", headers=h).json():
-        done = httpx.post(f"{URL}/api/admin/proposals/{change['proposal_id']}/approve", json={}, headers=h)
-        assert done.status_code == 200 and done.json()["execution"] == "ok", done.text
+    pending = httpx.get(f"{URL}/api/setup/pending", headers=h).json()
+    assert pending, "The setup change must still need a second administrator's approval."
+    browser = page.context.browser
+    assert browser is not None
+    reviewer = open_page(browser, LAPTOP)
+    try:
+        reviewer.goto(URL)
+        reviewer.get_by_label("Email", exact=True).fill(company.emails["Admin2"])
+        reviewer.get_by_label("Password", exact=True).fill(PASSWORD)
+        reviewer.get_by_role("button", name="Sign in", exact=True).click()
+        expect(reviewer.locator(".user-badge .who")).to_have_text("Second Admin")
+        reviewer.goto(f"{URL}/#/decisions")
+        inbox = reviewer.get_by_role("table", name="Approval Inbox", exact=True)
+        panel = reviewer.locator("#decision-panel")
+        for change in pending:
+            proposal = change["proposal_id"]
+            row = inbox.locator(f'tr[data-row-key$=":{proposal}"]')
+            row.get_by_role("button", name="Open", exact=True).click()
+            panel.get_by_role("button", name="Approve", exact=True).click()
+            target = f"{URL}/api/admin/proposals/{proposal}/approve"
+            with reviewer.expect_response(
+                lambda r, url=target: r.url == url and r.request.method == "POST"
+            ) as approved:
+                panel.get_by_role("button", name="Yes, approve", exact=True).click()
+            done = approved.value
+            assert done.ok and done.json()["execution"] == "ok", done.text()
+            expect(reviewer.locator("#toastHost")).to_contain_text(f"Proposal #{proposal} approved · Proposal applied")
+            expect(row).to_have_count(0)
+            panel.get_by_role("button", name="Close panel", exact=True).click()
+    finally:
+        reviewer.context.close()
     expect(page.get_by_text("Changes waiting for a second administrator")).to_be_hidden()  # the list follows
 
 

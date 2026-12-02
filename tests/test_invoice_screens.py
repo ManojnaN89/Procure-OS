@@ -1,10 +1,11 @@
 """The Invoices screen in a browser: the blocked list is the matching exceptions screen, with the reason and the next action."""
 
+import re
 from typing import Any
 
 from playwright.sync_api import expect
 from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixtures
-from test_main_ui import LAPTOP, open_app, sign_in
+from test_main_ui import LAPTOP, open_app, record_rows, sign_in
 from test_orders import shop  # noqa: F401 - fixtures
 from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
@@ -33,9 +34,12 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     page = open_app(browser, LAPTOP)
     sign_in(page, ap)
     page.goto(f"{URL}/#/invoices")
-    page.locator('#invFilter [data-s="blocked"]').click()
+    views = page.get_by_role("group", name="Invoice views")
+    expect(views.locator(":scope > button")).to_have_count(5)
+    expect(views.get_by_text("More", exact=True)).to_be_visible()
+    views.get_by_role("button", name=re.compile(r"^Blocked\b")).click()
 
-    row = page.locator("tr[data-id]")
+    row = record_rows(page, "Invoices")
     expect(row).to_have_count(1)
     expect(row).to_contain_text(blocked.no)
     expect(row).to_contain_text("Blocked")
@@ -44,9 +48,10 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     expect(why).to_contain_text("Ask the supplier for a corrected invoice")
     expect(page.locator("#tableWrap")).not_to_contain_text(clean.no)
     # opening it shows why, with the match result per line
-    row.click()
-    expect(page.locator("#appContent")).to_contain_text("Payment blocked")
-    expect(page.locator("#appContent")).to_contain_text("Price above the order price")
+    row.get_by_role("button").click()
+    page.locator("#invoice-preview").get_by_role("link", name="Open full page", exact=True).click()
+    expect(page.get_by_role("alert").filter(has_text="Payment blocked")).to_be_visible()
+    expect(page.get_by_text("Price above the order price", exact=False).first).to_be_visible()
     assert page.problems == []  # type: ignore[attr-defined]
 
 
