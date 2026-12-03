@@ -1,0 +1,342 @@
+"""The Buyer board: approved demand to buy, quotes to award, orders the supplier has not accepted, supply at risk."""
+
+from collections import defaultdict
+from datetime import timedelta
+from decimal import Decimal
+from typing import Any
+
+from p2p.formulas import boards as rules
+from p2p.formulas.kpis import working_days_between
+from p2p.formulas.words import count
+from p2p.orders import contracts
+from p2p.platform.boards import supply
+from p2p.platform.boards.common import SUPPLIER, Env, Row, day, inr, joined, kpi, rec, supplier_name
+from p2p.platform.permissions import can
+from p2p.platform.rows import rows as _rows
+
+RFQS = "#/purchasing-workbench/rfqs"
+ORDERS = "#/purchasing-workbench/purchase-orders"
+TO_BUY = "#/purchasing-workbench/requisitions"
+SUPPLY_WEEKS = 5
+RENEWAL_DAYS = 60
+CENT = Decimal("0.01")
+
+
+def lines_to_buy(env: Env) -> list[dict[str, Any]]:
+    """Approved request lines no one has sourced yet, at places this buyer buys for, with how urgent each is."""
+    rows = _rows(
+        env.db,
+        """
+        select l.request_no, l.line_no, coalesce(i.name, l.free_text, l.item_code) as name, l.qty * l.est_price as value,
+               coalesce(l.need_by, r.need_by) as need_by, i.default_lead_days, r.ship_to_location, r.department_code,
+               r.decided_at
+        from request_line l join request r on r.no = l.request_no left join item i on i.code = l.item_code
+        where r.status = 'approved' and l.status = 'open' and not exists (
+            select 1 from sourcing_decision d where d.request_no = l.request_no and d.line_no = l.line_no)
+        order by coalesce(l.need_by, r.need_by), l.request_no, l.line_no
+        """,
+    )
+    out = []
+    for r in rows:
+        if any(can(env.db, env.uid, right, location=r["ship_to_location"], department=r["department_code"])
+               for right in ("rfq.create", "po.create")):  # fmt: skip
+            r["tone"] = rules.request_tone(r["need_by"], r["default_lead_days"], env.today, env.calendar)
+            out.append(r)
+    return out
+
+
+def open_rfqs(env: Env) -> list[dict[str, Any]]:
+    """Sent quotation requests with no award yet: suppliers asked, quotes in, reply date, the first need-by and value."""
+    return _rows(
+        env.db,
+        f"""
+        select f.no, f.due_date, f.sent_at, f.min_quotes,
+               (select count(*) from rfq_supplier s where s.rfq_no = f.no) as asked,
+               (select count(*) from rfq_supplier s where s.rfq_no = f.no
+                  and (s.responded_at is not null or s.declined)) as answered,
+               (select count(distinct q.supplier_code) from quote q where q.rfq_no = f.no) as quotes,
+               (select min(q.valid_until) from quote q where q.rfq_no = f.no) as first_expiry,
+               (select array_agg({supplier_name("sp")} order by sp.code) from rfq_supplier s
+                  join supplier sp on sp.code = s.supplier_code where s.rfq_no = f.no) as suppliers,
+               (select min(l.need_by) from rfq_line l where l.rfq_no = f.no) as need_by,
+               (select string_agg(l.description, ', ' order by l.line_no) from rfq_line l where l.rfq_no = f.no) as items,
+               (select count(*) from rfq_line l where l.rfq_no = f.no) as line_count,
+               (select coalesce(sum(rl.qty * rl.est_price), 0) from rfq_line l join request_line rl
+                  on rl.request_no = l.request_no and rl.line_no = l.request_line_no where l.rfq_no = f.no) as value,
+               (select string_agg(distinct l.request_no, ', ') from rfq_line l where l.rfq_no = f.no) as requests
+        from rfq f
+        where f.status = 'sent' and not exists (select 1 from award a where a.rfq_no = f.no and a.lapsed_at is null)
+        order by f.due_date, f.no
+        """,  # noqa: S608 - a fixed fragment
+    )
+
+
+def ready_to_award(env: Env, rfq: dict[str, Any]) -> bool:
+    past = bool(rfq["due_date"] and rfq["due_date"] < env.today)
+    return bool(rfq["quotes"] > 0 and (rfq["answered"] >= rfq["asked"] or past))
+
+
+def unconfirmed_orders(env: Env) -> list[dict[str, Any]]:
+    """Sent orders the supplier has not accepted, or with a change the buyer has to decide."""
+    rows = _rows(
+        env.db,
+        f"""
+        select p.no, p.total, p.sent_at, {SUPPLIER} as supplier,
+               (select count(*) from po_line l where l.po_no = p.no) as line_count,
+               (select count(*) from po_change c where c.po_no = p.no and c.status = 'proposed') as changes
+        from po p join supplier s on s.code = p.supplier_code
+        where p.status = 'sent' or exists (select 1 from po_change c where c.po_no = p.no and c.status = 'proposed')
+        order by p.sent_at nulls last, p.no
+        """,  # noqa: S608 - a fixed fragment
+    )
+    for r in rows:
+        days = working_days_between(r["sent_at"].date(), env.today, env.calendar) if r["sent_at"] else 0
+        r["days"] = days
+        r["tone"] = rules.RED if r["changes"] else rules.age_tone(days, 1, 2)
+    return rows
+
+
+# ---- the key figures ------------------------------------------------------------------------------------------------
+
+
+def to_buy_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
+    value = sum((r["value"] or Decimal(0) for r in lines), Decimal(0))
+    if lines:
+        sub = f"first needed {day(lines[0]['need_by'], env.today)}" if lines[0]["need_by"] else "no need-by given"
+    else:
+        sub = "all approved lines are ordered or in an RFQ"
+    shown = f"{len(lines)} · {inr(value)}" if lines else "0"
+    return kpi("requests-to-buy", "Requests to buy", shown, sub, rules.worst(*(r["tone"] for r in lines)), TO_BUY)
+
+
+def award_figure(env: Env, rfqs: list[dict[str, Any]]) -> dict[str, str]:
+    ready = [r for r in rfqs if ready_to_award(env, r)]
+    tones = []
+    for r in ready:
+        if r["first_expiry"] and r["first_expiry"] <= env.today + timedelta(days=3):
+            tones.append(rules.RED)
+        elif r["due_date"] and working_days_between(r["due_date"], env.today, env.calendar) > 2:
+            tones.append(rules.AMBER)
+    if ready:
+        sub = f"oldest reply date {day(min(r['due_date'] for r in ready if r['due_date']), env.today)}" if any(
+            r["due_date"] for r in ready) else "compare and choose the supplier"  # fmt: skip
+    elif rfqs:
+        due = min((r["due_date"] for r in rfqs if r["due_date"]), default=None)
+        sub = f"{count(len(rfqs), 'RFQ')} open" + (f" · replies due {day(due, env.today)}" if due else "")
+    else:
+        sub = "no RFQ is open"
+    return kpi("quotes-to-award", "Quotes ready to award", str(len(ready)), sub, rules.worst(*tones),
+               f"{RFQS}?filter=compare")  # fmt: skip
+
+
+def orders_figure(env: Env, orders: list[dict[str, Any]]) -> dict[str, str]:
+    value = sum((r["total"] or Decimal(0) for r in orders), Decimal(0))
+    if orders:
+        first = orders[0]
+        when = "sent today" if first["days"] == 0 else f"waiting {count(first['days'], 'working day')}"
+        sub = f"{first['supplier']} · " + ("asks for a change" if first["changes"] else when)
+    else:
+        sub = "every sent order is accepted"
+    shown = f"{len(orders)} · {inr(value)}" if orders else "0"
+    return kpi("orders-not-confirmed", "Orders not confirmed", shown, sub, rules.worst(*(r["tone"] for r in orders)),
+               f"{ORDERS}?filter=supplier")  # fmt: skip
+
+
+# ---- the queue ------------------------------------------------------------------------------------------------------
+
+
+def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], orders: list[dict[str, Any]],
+             risky: list[dict[str, Any]]) -> list[Row]:  # fmt: skip
+    out: list[Row] = []
+    for o in orders:
+        out.append(Row(
+            title=f"{o['supplier']} " + ("asks to change the order" if o["changes"] else "has not accepted the order"),
+            record=o["no"], href=f"#/purchase-orders/{o['no']}", detail=count(o["line_count"], "line"),
+            reason="Change asked" if o["changes"] else "Supplier to answer", tone=o["tone"], amount=o["total"],
+            note="sent " + ("today" if o["days"] == 0 else f"{count(o['days'], 'working day')} ago"),
+            action="Decide" if o["changes"] else "Open order", icon="send", since=o["sent_at"].date() if o["sent_at"] else None,
+        ))  # fmt: skip
+    for r in risky:
+        late = bool(r["due"] and r["due"] < env.today)
+        out.append(Row(
+            title=f"{'Late' if late else 'Promised late'}: {r['description'] or r['item_code']}", record=r["po_no"],
+            href=f"#/purchase-orders/{r['po_no']}", detail=f"{r['supplier']} · needed {day(r['need_by'], env.today)}",
+            reason="Overdue" if late else "After need-by", tone=rules.RED if supply.feeds_build_soon(env, r) else rules.AMBER,
+            amount=r["value"], note=f"due {day(r['due'], env.today)}", action="Chase", icon="truck-delivery", since=r["due"],
+        ))  # fmt: skip
+    by_request: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for line in lines:
+        by_request[line["request_no"]].append(line)
+    for no, group in by_request.items():
+        out.append(Row(
+            title=f"Buy: {joined([g['name'] for g in group], 2)}", record=no, href=f"#/requisitions/{no}",
+            detail=count(len(group), "line") + " approved, not sourced", reason="To source",
+            tone=rules.worst(*(g["tone"] for g in group)), amount=sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
+            note=f"need-by {day(min(g['need_by'] for g in group if g['need_by']), env.today)}"
+            if any(g["need_by"] for g in group) else "", action="Source", icon="file-text",
+            since=group[0]["decided_at"].date() if group[0]["decided_at"] else None,
+        ))  # fmt: skip
+    for f in rfqs:
+        ready = ready_to_award(env, f)
+        past = bool(f["due_date"] and f["due_date"] < env.today)
+        short = f["asked"] < (f["min_quotes"] or 0)
+        first = (f["items"] or "").split(", ")[0]
+        what = first + (f" and {count(f['line_count'] - 1, 'more line')}" if f["line_count"] > 1 else "")
+        state = (
+            "quotes in"
+            if ready
+            else "no quotes back"
+            if past and not f["quotes"]
+            else "no quotes yet"
+            if not f["quotes"]
+            else "waiting for quotes"
+        )
+        out.append(Row(
+            title=f"{what}: {state}", record=f["no"], href=f"#/rfqs/{f['no']}",
+            detail=" · ".join(x for x in (joined(list(f["suppliers"] or [])), f"for {f['requests']}" if f["requests"] else "") if x),
+            reason=f"Short of {count(f['min_quotes'] - f['asked'], 'supplier')}" if short else f"{f['quotes']} of {f['asked']} quotes",
+            tone=rules.AMBER if past and not ready else "", when=day(f["due_date"], env.today), note="replies due",
+            action="Compare" if ready else "Add supplier" if short else "Remind" if past else "Open",
+            icon="file-text", since=f["sent_at"].date() if f["sent_at"] else None,
+        ))  # fmt: skip
+    return out
+
+
+# ---- recommendations and the chart -------------------------------------------------------------------------------
+
+
+def recommendations(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]]) -> list[dict[str, str]]:
+    out = []
+    urgent = [r for r in lines if r["tone"] == rules.RED]
+    if urgent:
+        out.append(rec("Urgent buying", f"{count(len(urgent), 'line')} · {inr(sum((r['value'] or Decimal(0) for r in urgent), Decimal(0)))}",
+                       f"Needed within {count(rules.URGENT_WORKING_DAYS, 'working day')} or already late: "
+                       f"{joined(sorted({r['request_no'] for r in urgent}))}.", "Source them now", TO_BUY))  # fmt: skip
+    silent = [r for r in rfqs if r["due_date"] and r["due_date"] < env.today and r["answered"] < r["asked"]]
+    if silent:
+        missing = sum(r["asked"] - r["answered"] for r in silent)
+        out.append(rec("Silent suppliers", f"{count(missing, 'supplier')} not answered",
+                       f"Past the reply date on {joined([r['no'] for r in silent])}.", "Send reminders", RFQS))  # fmt: skip
+    out += combine(env)
+    ending = _rows(
+        env.db,
+        f"select c.code, c.valid_to, {SUPPLIER} as supplier from contract c "  # noqa: S608 - a fixed fragment
+        "join supplier s on s.code = c.supplier_code where c.status = 'active' and c.valid_to between :t and :e "
+        "order by c.valid_to, c.code",
+        t=env.today,
+        e=env.today + timedelta(days=RENEWAL_DAYS),
+    )
+    for c in ending[:2]:
+        use = contracts.usage(env.db, c["code"])
+        used = f"{use.pct_used}% used · " if use.pct_used is not None else ""
+        out.append(rec("Contract renewal", f"{used}ends {day(c['valid_to'], env.today)}",
+                       f"{c['code']} with {c['supplier']}. Start a period RFQ before it ends.", "Start a period RFQ",
+                       f"#/contracts/{c['code']}"))  # fmt: skip
+    return out[:4]
+
+
+def combine(env: Env) -> list[dict[str, str]]:
+    """Items that two or more open requests (waiting for approval or for a buyer) both ask for: one RFQ can buy them."""
+    shared = _rows(
+        env.db,
+        """
+        select l.item_code, coalesce(i.name, l.item_code) as name, sum(l.qty * coalesce(l.est_price, 0)) as value,
+               array_agg(distinct l.request_no order by l.request_no) as requests, bool_and(r.status = 'submitted') as waiting
+        from request_line l join request r on r.no = l.request_no left join item i on i.code = l.item_code
+        where r.status in ('submitted', 'approved') and l.status = 'open' and l.item_code is not null
+          and not exists (select 1 from sourcing_decision d where d.request_no = l.request_no and d.line_no = l.line_no)
+        group by 1, 2 having count(distinct l.request_no) > 1
+        order by 1
+        """,
+    )
+    if not shared:
+        return []
+    by_set: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
+    for row in shared:
+        by_set[tuple(row["requests"])].append(row)
+    requests, items = max(by_set.items(), key=lambda kv: (len(kv[1]), kv[0]))
+    value = sum((r["value"] for r in items), Decimal(0))
+    waiting = " Both wait for approval." if all(r["waiting"] for r in items) and len(requests) == 2 else ""
+    who = " and ".join(requests) + " both" if len(requests) == 2 else joined(list(requests)) + " all"
+    return [rec("Combine", f"{count(len(items), 'shared item')} · {inr(value)}",
+                f"{who} ask for {joined([r['name'] for r in items])}.{waiting}",
+                f"Open {requests[0]}", f"#/requisitions/{requests[0]}")]  # fmt: skip
+
+
+def supply_chart(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]]) -> dict[str, Any]:
+    weeks = rules.weeks_from(env.today, SUPPLY_WEEKS)
+    first, last = weeks[0], weeks[-1] + timedelta(days=6)
+    slots: dict[str, dict[str, Decimal]] = {w.isoformat(): {"ordered": Decimal(0), "rfq": Decimal(0)} for w in weeks}
+
+    def slot(d: Any) -> str | None:
+        if d is None or d > last:
+            return None
+        return rules.week_start(max(d, first)).isoformat()
+
+    for line in lines:
+        key = slot(line["due"])
+        if key:
+            slots[key]["ordered"] += line["value"] or Decimal(0)
+    for f in rfqs:
+        key = slot(f["need_by"])
+        if key:
+            slots[key]["rfq"] += f["value"] or Decimal(0)
+    bars = [
+        {"week": key, "label": inr(v["ordered"] + v["rfq"]), "caption": "",
+         "values": {"ordered": str(v["ordered"].quantize(CENT)), "rfq": str(v["rfq"].quantize(CENT))}}
+        for key, v in slots.items() if v["ordered"] or v["rfq"]
+    ]  # fmt: skip
+    return {
+        "key": "incoming", "kind": "weeks", "title": "Incoming supply by week",
+        "sub": f"by value, next {SUPPLY_WEEKS} weeks (late lines in this week)", "unit": "Rs",
+        "weeks": [w.isoformat() for w in weeks],
+        "series": [
+            {"key": "ordered", "label": "ordered", "color": "#2F64A8"},
+            {"key": "rfq", "label": "still in RFQs (by need-by)", "color": "#9DB8DD"},
+        ],
+        "bars": bars, "empty": "" if bars else "Nothing is due in the next 5 weeks.",
+    }  # fmt: skip
+
+
+def headline(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], orders: list[dict[str, Any]],
+             risky: list[dict[str, Any]]) -> str:  # fmt: skip
+    parts = []
+    if risky:
+        parts.append(f"{count(len(risky), 'delivery', 'deliveries')} at risk.")
+    if lines:
+        parts.append(
+            f"{count(len(lines), 'approved line')} to buy, {inr(sum((r['value'] or Decimal(0) for r in lines), Decimal(0)))}."
+        )
+    ready = [r for r in rfqs if ready_to_award(env, r)]
+    if ready:
+        parts.append(f"{count(len(ready), 'RFQ')} ready to award.")
+    elif rfqs:
+        back = sum(1 for r in rfqs if r["quotes"])
+        parts.append(f"{count(len(rfqs), 'RFQ')} out for quotes, {back or 'none'} back yet.")
+    first_need = min((r["need_by"] for r in rfqs if r["need_by"]), default=None)
+    if first_need and not ready:
+        parts.append(f"The first of them is needed by {day(first_need, env.today)}.")
+    if orders and len(parts) < 3:
+        parts.append(f"{count(len(orders), 'order')} not confirmed by the supplier.")
+    return " ".join(parts) or "Nothing waits for buying today."
+
+
+def board(env: Env) -> dict[str, Any]:
+    lines = lines_to_buy(env)
+    rfqs = open_rfqs(env) if env.may_read("quotations") else []
+    orders = unconfirmed_orders(env) if env.may_read("orders") else []
+    open_lines = supply.open_lines(env) if env.may_read("orders") else []
+    risky = supply.at_risk(env, open_lines)
+    return {
+        "headline": headline(env, lines, rfqs, orders, risky),
+        "action": {"label": "Open RFQs", "href": RFQS},
+        "kpis": [
+            to_buy_figure(env, lines),
+            award_figure(env, rfqs),
+            orders_figure(env, orders),
+            supply.risk_figure(env, open_lines, label="Deliveries at risk"),
+        ],
+        "rows": own_rows(env, lines, rfqs, orders, risky),
+        "recommendations": recommendations(env, lines, rfqs),
+        "charts": [supply_chart(env, open_lines, rfqs)],
+    }

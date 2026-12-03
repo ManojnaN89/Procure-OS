@@ -126,12 +126,12 @@ const FlowStrip = {
    * The plan-to-RFQ strip: seven stages from ERP sync to the RFQ, each opening its record. `note` is the sentence
    * under it (who it waits on); `trace` adds the "Full trace" link for a record on the chain.
    */
-  plan({ stages = [], title = "", note = "", current = "", trace = null, label = "Plan to RFQ", bare = false } = {}) {
+  plan({ stages = [], title = "", note = "", current = "", trace = null, label = "Plan tracker", bare = false } = {}) {
     const items = (stages || []).map((st, i) => this.planStage({ ...st, current: st.current || (st.key || st.kind) === current }, i)).join("");
     return `
       <div class="plan-strip${bare ? " plan-strip-bare" : ""}">
         ${title ? `<div class="pfs-head"><span>${escapeHtml(label)} · <strong>${escapeHtml(title)}</strong></span></div>` : ""}
-        <ol class="pfs-stages" aria-label="Plan to RFQ">${items}</ol>
+        <ol class="pfs-stages" aria-label="Plan tracker">${items}</ol>
         ${note || trace
           ? `<div class="pfs-note"><strong>Now:</strong> ${escapeHtml(this.sentence(note))}${trace ? ` <a href="#" class="trace-link" data-trace-kind="${escapeHtml(trace.kind)}" data-trace-no="${escapeHtml(trace.no)}">Full trace</a>` : ""}</div>`
           : ""}

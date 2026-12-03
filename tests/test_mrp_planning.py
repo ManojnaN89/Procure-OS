@@ -140,6 +140,37 @@ def test_firm_on_time_supply_is_reused_without_a_new_order():
     assert first.lines[0]["firm_refs"] == ["PO-1/1"]
 
 
+def test_on_hand_keeps_stock_the_run_did_not_use():
+    data = snapshot(qty="285.6")
+    data["stock"] = [{"item": "X", "on_hand": D(460), "usable": D(400), "safety": D(30)}]
+
+    (line,) = mrp.plan_with_details(data).lines
+
+    assert (line["usable_on_hand"], line["on_hand"], line["safety"], line["net"]) == (D(460), D("315.6"), D(30), D(0))
+
+
+def test_a_component_retains_the_earlier_need_even_when_the_first_shortage_is_later():
+    jan, feb = date(2027, 1, 12), date(2027, 2, 10)
+    data = snapshot(qty="3", need=jan)
+    assembly(data)
+    parent, component = data["items"]
+    parent["lead_days"] = 2
+    data["items"].append({**parent, "code": "APFC"})
+    data["demands"].append({**data["demands"][0], "ref": "D2", "item": "APFC", "qty": D(4), "need_on": feb})
+    data["boms"] = [bom(1, "Y", "1"), {**bom(1, "Y", "1"), "parent": "APFC"}]
+    data["stock"] = [{"item": component["code"], "on_hand": D(3), "usable": D(3), "safety": D(0)}]
+
+    line = next(line for line in mrp.plan_with_details(data).lines if line["item_code"] == "Y")
+
+    assert (line["first_need_on"], line["need_on"]) == (date(2027, 1, 8), date(2027, 2, 8))
+    assert [(c["demand_ref"], c["parent"], c["parent_due"], c["parent_lead_days"]) for c in line["claims"]] == [
+        ("D1", "X", jan, 2),
+        ("D2", "APFC", feb, 2),
+    ]
+    (shortage,) = line["pegs"]
+    assert (shortage["demand_ref"], shortage["need_on"], shortage["qty"]) == ("D2", date(2027, 2, 8), D(4))
+
+
 @pytest.mark.parametrize(
     ("due", "qty", "tolerance", "expected"),
     [

@@ -51,6 +51,25 @@ def test_the_quotes_a_quotation_needs_follow_the_value_bands(value: Decimal | No
     assert br.quotes_needed(value, RULE) == quotes
 
 
+def test_a_service_in_the_first_value_band_still_uses_the_company_rfq_minimum(db: Session) -> None:
+    rule = route.rule_for(db, "SRV", TODAY)
+    choice = br.choose(facts(window_value=D("6000.00"), on_time=None), rule)
+    assert (choice.route, choice.min_quotes) == ("rfq", 1)
+
+    line = service.LineOutcome(
+        1,
+        "SV-01",
+        "Calibration service",
+        D("0.5"),
+        "OTH",
+        "rfq",
+        choice.reason,
+        min_quotes=choice.min_quotes,
+        route_rule=rule.version,
+    )
+    assert service.quotation_count(db, "SRV", None, [({}, line)]) == (2, "setting min_quotes_default")
+
+
 @pytest.mark.parametrize(("days", "route"), [(89, "reorder"), (90, "reorder"), (91, "rfq")])
 def test_a_safe_reorder_needs_a_purchase_within_ninety_days(days: int, route: str) -> None:
     assert br.choose(facts(days_since_last=days), RULE).route == route

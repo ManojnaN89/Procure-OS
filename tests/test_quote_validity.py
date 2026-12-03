@@ -28,7 +28,9 @@ def _three(db: Session, rfq: str, valid: str = "2026-11-10") -> None:
 
 def test_an_expired_quote_is_refused_even_with_a_reason(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _, rfq = _sent_rfq(shop, outbox)
-    _three(shop, rfq, valid="2026-11-05")
+    _three(shop, rfq)  # entered while valid: a past valid-until is refused at entry
+    shop.execute(text("update quote set valid_until = '2026-11-05' where supplier_code = 'S1'"))
+    shop.commit()
 
     with pytest.raises(quotes.QuoteError, match="S1's quote expired on 05 Nov 2026: ask for a renewed price before "
                                                 "selecting it"):  # fmt: skip
@@ -104,11 +106,13 @@ def test_an_awarded_rfq_is_shown_as_decided_not_dropped_later_for_a_need_by_date
     shop: Session,  # noqa: F811
     outbox: Outbox,  # noqa: F811
 ) -> None:
-    """A quote that delivers 5 days after the award is in time for the 20 Nov need-by on 9 Nov. Read on 18 Nov it would
-    fail the delivery must-have, and the awarded RFQ would say "0 qualifying" beside its award; the page reads an awarded
-    RFQ as of its award day, and an RFQ still out as of the day it is read."""
+    """Quotes valid to 15 Nov are good on the 9 Nov award day. Read on 18 Nov they would fail the validity must-have, and
+    the awarded RFQ would say "0 qualifying" beside its award; the page reads an awarded RFQ as of its award day, and an
+    RFQ still out as of the day it is read."""
     _, rfq = _sent_rfq(shop, outbox, lines=[("B", "5", None, "C1")])
-    _three(shop, rfq, valid="2026-12-31")
+    _quote(shop, rfq, "S1", "180", valid="2026-11-15")
+    _quote(shop, rfq, "S2", "190", valid="2026-11-15")
+    _quote(shop, rfq, "S3", "195", valid="2026-11-15")
     on_18th = date(2026, 11, 18)
     assert quotes.comparison_as_shown(shop, rfq, on_18th).lines[0].recommended is None  # out: read as of today
 
@@ -116,6 +120,6 @@ def test_an_awarded_rfq_is_shown_as_decided_not_dropped_later_for_a_need_by_date
 
     plain = quotes.comparison(shop, rfq, on_18th).lines[0]
     shown = quotes.comparison_as_shown(shop, rfq, on_18th).lines[0]
-    assert plain.recommended is None and plain.qualifying == 0  # the delivery must-have fails on the 18th
+    assert plain.recommended is None and plain.qualifying == 0  # every quote has expired by the 18th
     assert shown.awarded == "S1" and shown.recommended == "S1" and shown.qualifying == 3
     assert shown.why.startswith("Lowest total cost among 3 qualifying offers")

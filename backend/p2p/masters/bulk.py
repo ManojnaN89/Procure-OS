@@ -4,7 +4,6 @@ import csv
 import stat
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
 from decimal import InvalidOperation
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -22,9 +21,9 @@ from p2p.erp import ownership
 from p2p.erp.base import FILES as ERP_FILES
 from p2p.formulas import column_match
 from p2p.invoices import bank_statement, vendor_statement
-from p2p.masters import bom_import, importer, upsert
-from p2p.masters.report import ImportReport, Problem
-from p2p.masters.schema import TABLES, Table
+from p2p.masters import importer, upsert
+from p2p.masters.report import ImportReport
+from p2p.masters.schema import TABLES, Table, upload_title
 from p2p.platform import company_state, files
 from p2p.platform.sod import Actor
 from p2p.receiving.stock import HELD, LOTS, MOVEMENT
@@ -127,6 +126,16 @@ def _member_name(member: ZipInfo) -> str:
     return name
 
 
+def _excel_twins(names: Sequence[str]) -> set[str]:
+    """The same file as CSV and Excel in one folder: the CSV loads, the Excel copy is listed, not loaded twice."""
+
+    def stem(name: str) -> str:
+        return str(PurePosixPath(name.replace("\\", "/")).with_suffix("")).lower()
+
+    csv_stems = {stem(n) for n in names if n.lower().endswith(".csv")}
+    return {n for n in names if n.lower().endswith(".xlsx") and stem(n) in csv_stems}
+
+
 def _archive(folder: Path, body: bytes) -> list[Source]:
     try:
         with ZipFile(BytesIO(body)) as archive:
@@ -140,15 +149,8 @@ def _archive(folder: Path, body: bytes) -> list[Source]:
                     continue
                 # a readme, PDF or picture beside the data is listed as not loaded, never read
                 (members if PurePosixPath(name).suffix.lower() in _SHEETS else others).append((member, name))
-            # the same file as CSV and Excel in one folder: the CSV loads, the Excel copy is listed, not loaded twice
-            csv_stems = {
-                str(PurePosixPath(n).with_suffix("")).lower() for _, n in members if n.lower().endswith(".csv")
-            }
-            twins = [
-                (m, n)
-                for m, n in members
-                if n.lower().endswith(".xlsx") and str(PurePosixPath(n).with_suffix("")).lower() in csv_stems
-            ]
+            twin_names = _excel_twins([n for _, n in members])
+            twins = [(m, n) for m, n in members if n in twin_names]
             members = [pair for pair in members if pair not in twins]
             others += twins
             if not members:
@@ -172,7 +174,9 @@ def stage(folder: Path, uploads: Sequence[tuple[str, BinaryIO]]) -> list[Source]
         raise BulkError(f"Choose between 1 and {MAX_FILES} files, or one ZIP.")
     sources = []
     total = 0
+    twins = _excel_twins([name for name, _ in uploads])
     for index, (name, handle) in enumerate(uploads):
+        skip = name in twins
         name = name.replace("\\", "/")
         body = handle.read(min(files.MAX_BYTES, MAX_TOTAL - total) + 1)
         total += len(body)
@@ -182,7 +186,7 @@ def stage(folder: Path, uploads: Sequence[tuple[str, BinaryIO]]) -> list[Source]
             if len(uploads) != 1:
                 raise BulkError("Choose one ZIP on its own, or choose the files it contains.")
             return _archive(folder, body)
-        sources.append(_save(folder, index, name or "Unnamed file", body))
+        sources.append(_save(folder, index, name or "Unnamed file", b"" if skip else body, skip=skip))
     return sources
 
 
@@ -297,7 +301,10 @@ class PlanFile:
             else self.rows
             if self.status in {"failed", "skipped", "paused", "choose_table", "other"}
             else 0,
-            "rejected": [{"line": problem.line, "reason": problem.reason} for problem in report.rejected]
+            "rejected": [
+                {"line": problem.line, "reason": problem.reason}
+                for problem in sorted(report.rejected, key=lambda p: p.line)
+            ]
             if report
             else [],
             "warnings": [{"line": problem.line, "reason": problem.reason} for problem in report.warnings]
@@ -362,6 +369,9 @@ def _plan_file(db: Session, source: Source, index: int, kind: str | None, confir
         return plan
 
     plan.rows = len(data.raw_rows)
+    if data.empty_reason:
+        plan.status, plan.reason = "empty", data.empty_reason
+        return plan
     if plan.destination is None and named is None:
         plan.destination = _other_by_headers(data)
     if plan.destination:
@@ -376,7 +386,15 @@ def _plan_file(db: Session, source: Source, index: int, kind: str | None, confir
     spec = plan.spec
     try:
         plan.columns = importer.match_data(
-            db, data, spec, f"masters:{spec.name}", _required_columns(spec), confirmed=confirmed
+            db,
+            data,
+            spec,
+            f"masters:{spec.name}",
+            _required_columns(spec),
+            confirmed=confirmed,
+            alternatives=((table, upload_title(table.name)) for table in importer.UPLOAD_TABLES.values())
+            if kind
+            else (),
         )
     except importer.MappingError as exc:
         plan.status, plan.reason = "paused", str(exc)
@@ -384,10 +402,11 @@ def _plan_file(db: Session, source: Source, index: int, kind: str | None, confir
         plan.references = _references(spec, plan.columns)
         return plan
     plan.references = _references(spec, plan.columns)
-    if plan.columns.blocked:
+    if plan.columns.status == "invalid_file":
+        plan.status, plan.reason = "failed", plan.columns.reason
+        plan.columns = None
+    elif plan.columns.blocked:
         plan.status, plan.reason = "paused", plan.columns.reason
-    elif not plan.rows:
-        plan.status, plan.reason = "empty", "The file has no data rows."
     else:
         plan.status = "ready"
         _defer_heads(db, spec, plan)
@@ -505,13 +524,21 @@ def _check(db: Session, plan: list[PlanFile], actor: Actor) -> None:
     for entry, spec, columns in ready:
         assert spec is not None and columns is not None
         if spec == importer.BOM_SPEC:
-            entry.report, _ = _check_bom(db, columns, {row["code"] for row in company.rows["item"]})
+            entry.report = ImportReport(dry_run=True, mode="update")
+            importer._import_bom_file(
+                db,
+                actor,
+                columns.rows(),
+                columns.lines,
+                entry.report,
+                items={row["code"]: row["base_uom"] for row in company.rows["item"]},
+            )
             continue
         report = ImportReport(dry_run=True, mode="update")
         parsed: dict[str, upsert.Lines] = {table.name: [] for table in TABLES}
         parsed[spec.name] = importer.parse_rows(columns.rows(), spec, report, source_lines=columns.lines)
         accepted = importer._validate_masters(db, parsed, set(), company, report)
-        absent = set(importer.OPTIONAL.get(spec.name, ())) - columns.mapping.keys()
+        absent = {c for c, _ in spec.columns} - columns.mapping.keys()
         compared = upsert._Comparison(
             spec, company, absent, report, actor, locks.get(spec.name), live=bool(locks), erp=erp_fields.get(spec.name)
         ).run(accepted[spec.name])
@@ -552,21 +579,12 @@ def _load(db: Session, plan: list[PlanFile], satisfied: set[str], actor: Actor) 
             satisfied.add(entry.spec.name)
 
 
-def _saving_problem(exc: Exception) -> str:
-    """The database's own words for why a row could not be saved (which value, which rule), without the SQL."""
-    diag = getattr(getattr(exc, "orig", None), "diag", None)
-    words = " ".join(
-        part for part in (getattr(diag, "message_primary", None), getattr(diag, "message_detail", None)) if part
-    )
-    return (words or "a value does not fit the company's records") + ". Correct the file and load it again."
-
-
 def _load_file(db: Session, entry: PlanFile, spec: Table, columns: importer.FileColumns, actor: Actor) -> None:
     try:
         report = _apply_file(db, spec, columns, actor=actor, dry_run=False, source_name=entry.name)
-    except (DataError, IntegrityError, InvalidOperation) as exc:
+    except (DataError, IntegrityError, InvalidOperation):
         db.rollback()
-        entry.status, entry.reason = "failed", f"The file could not be saved: {_saving_problem(exc)}"
+        entry.status, entry.reason = "failed", f"{entry.name} could not be saved. Check the values and try again."
         return
     entry.report = report
     if report.rejected and not report.loaded.get(spec.name, 0):
@@ -586,10 +604,21 @@ def upload_file(
     confirmed: dict[str, str] | None,
 ) -> tuple[ImportReport, importer.FileColumns]:
     company_state.require_state(db, "masters")
-    columns = importer.match_file(
-        db, path, spec, f"masters:{spec.name}", importer._required_columns(spec), confirmed=confirmed
+    data = _read(Source(source_name, path))
+    columns = importer.match_data(
+        db,
+        data,
+        spec,
+        f"masters:{spec.name}",
+        _required_columns(spec),
+        confirmed=confirmed,
+        alternatives=((table, upload_title(table.name)) for table in importer.UPLOAD_TABLES.values()),
     )
-    report = _apply_file(db, spec, columns, actor=actor, dry_run=dry_run, source_name=source_name)
+    try:
+        report = _apply_file(db, spec, columns, actor=actor, dry_run=dry_run, source_name=source_name)
+    except (DataError, IntegrityError, InvalidOperation):
+        db.rollback()
+        raise BulkError(f"{source_name} could not be saved. Check the values and try again.") from None
     return report, columns
 
 
@@ -603,14 +632,9 @@ def _apply_file(
         return importer.apply_master_file(db, spec, columns, actor=actor, source_name=source_name, dry_run=dry_run)
     if not dry_run:
         db.execute(text("select pg_advisory_xact_lock(hashtext('masters_upload'))"))
-    unchanged_lines: set[int] = set()
-    if spec == importer.BOM_SPEC:
-        if not dry_run:
-            db.execute(text("select pg_advisory_xact_lock(hashtext('mrp_run'))"))
-        items = set(db.scalars(text("select code from item")))
-        checked, unchanged_lines = _check_bom(db, columns, items)
-    else:
-        checked = importer.apply_master_file(db, spec, columns, actor=actor, source_name=source_name, dry_run=True)
+    if spec == importer.BOM_SPEC and not dry_run:
+        db.execute(text("select pg_advisory_xact_lock(hashtext('mrp_run'))"))
+    checked = importer.apply_master_file(db, spec, columns, actor=actor, source_name=source_name, dry_run=True)
     if dry_run:
         return checked
     if checked.unchanged.get(kind, 0) and not (
@@ -626,78 +650,4 @@ def _apply_file(
         checked.dry_run = False
         db.commit()
         return checked
-    report = importer.apply_master_file(db, spec, columns, actor=actor, source_name=source_name, dry_run=False)
-    if unchanged_lines:
-        accepted_unchanged = unchanged_lines - {problem.line for problem in report.rejected}
-        unchanged = min(len(accepted_unchanged), report.changed[kind])
-        report.changed[kind] -= unchanged
-        report.unchanged[kind] = unchanged
-    return report
-
-
-def _check_bom(db: Session, columns: importer.FileColumns, items: set[str]) -> tuple[ImportReport, set[int]]:
-    """Compare BOM headers and components by key. The BOM service checks effective cycles on load."""
-    kind = importer.BOM_SPEC.name
-    report = ImportReport(dry_run=True, mode="update", loaded={kind: 0}, added={kind: 0}, changed={kind: 0})
-    unchanged: set[int] = set()
-    source = columns.rows()
-    parents = {row["parent_item_code"].strip() for row in source}
-    existing = {
-        (row["parent_item_code"], row["version"], row["line_no"]): dict(row)
-        for row in db.execute(
-            text("""
-                select b.parent_item_code, b.version, b.effective_from, b.effective_to, b.status,
-                       b.bom_type, b.batch_qty, b.yield_pct, b.source, l.line_no,
-                       l.component_item_code, l.qty_per, l.uom, l.scrap_pct
-                from bom b join bom_line l on l.bom_id = b.id where b.parent_item_code = any(:parents)
-            """),
-            {"parents": list(parents)},
-        ).mappings()
-    }
-    headers: dict[tuple[str, int], tuple[Any, ...]] = {}
-    for index, row in zip(columns.lines, source, strict=True):
-        try:
-            parent, version, start, status, bom_type, batch, yield_pct = bom_import._header(row)
-            line = bom_import._line(row, index)
-            end = date.fromisoformat(end_value) if (end_value := bom_import._text(row, "effective_to")) else None
-            if end is not None and end < start:
-                raise ValueError("effective_to must be on or after effective_from")
-            if parent not in items or line.component not in items:
-                raise ValueError(f"{parent if parent not in items else line.component} is not an item")
-            header = (start, status, bom_type, batch, yield_pct, end)
-            if headers.setdefault((parent, version), header) != header:
-                raise ValueError(f"The lines of {parent} v{version} disagree on the bill's header.")
-        except (ValueError, InvalidOperation) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else "A quantity is too large."
-            report.rejected.append(Problem(kind, index, reason))
-            continue
-        report.loaded[kind] += 1
-        key = (parent, version, line.line_no)
-        old = existing.get(key)
-        supplied = {
-            "effective_from": start,
-            "status": status,
-            "bom_type": bom_type,
-            "batch_qty": batch,
-            "yield_pct": yield_pct,
-            "component_item_code": line.component,
-            "qty_per": line.qty_per,
-            "uom": line.uom,
-            "scrap_pct": line.scrap_pct,
-            "source": bom_import.SOURCE,
-        }
-        if "effective_to" in row:
-            supplied["effective_to"] = end
-        if old is None:
-            report.added[kind] += 1
-        elif any(old.get(field) != value for field, value in supplied.items()):
-            report.changed[kind] += 1
-        else:
-            unchanged.add(index)
-        existing[key] = {**(old or {}), **supplied}
-    report.unchanged[kind] = len(unchanged)
-    if report.added[kind] or report.changed[kind]:
-        report.warnings.append(
-            Problem(kind, 0, "The effective bills and any cycles are checked when the file is loaded.")
-        )
-    return report, unchanged
+    return importer.apply_master_file(db, spec, columns, actor=actor, source_name=source_name, dry_run=False)

@@ -22,12 +22,13 @@ from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import round_money
 from p2p.platform import audit, numbering, permissions, tasks
 from p2p.platform.sod import Actor, user
+from p2p.requests import demand_sources
 
 CANCELLABLE = ("draft", "returned", "submitted", "approved")
 
 
 class LifecycleError(Exception):
-    """The action is not allowed now (wrong status, not the requester, already being bought...)."""
+    """The request's current state does not allow the action."""
 
 
 @dataclass(frozen=True)
@@ -59,12 +60,15 @@ def _check_owner(db: Session, req: dict[str, Any], user_id: int, tenant: str | N
             if tenant and deputies.acting_for(db, tenant, user_id, str(req["requester"]), deputies.DRAFT_REQUESTS):
                 on_behalf = str(req["requester"])
             else:
-                raise LifecycleError("only the person who raised the request can do this")
+                raise permissions.Refused(
+                    "Only the person who raised this request or their deputy can withdraw or cancel it.",
+                    "request.cancel_own",
+                )
         elif not permissions.can_anywhere(db, user_id, "request.cancel_own"):
-            raise permissions.PermissionDenied("this role may not withdraw or cancel requests")
+            raise permissions.refused("request.cancel_own", what="withdraw or cancel your requests")
         return Who(me or f"user {user_id}", on_behalf)
     if not permissions.can_anywhere(db, user_id, "replenishment.run"):
-        raise permissions.PermissionDenied("only a buyer may cancel an automatic restock request")
+        raise permissions.Refused("Only a buyer can cancel an automatic restock request.", "replenishment.run")
     return Who(me or f"user {user_id}")
 
 
@@ -115,7 +119,7 @@ def allowed(db: Session, no: str, user_id: int, tenant: str | None = None) -> di
         return out
     try:
         _check_owner(db, dict(req), user_id, tenant)
-    except (LifecycleError, permissions.PermissionDenied):
+    except permissions.Refused:
         return out
     out["withdraw"] = req["status"] == "submitted"
     out["cancel"] = req["status"] in CANCELLABLE and not (req["status"] == "approved" and _started(db, no))
@@ -125,9 +129,9 @@ def allowed(db: Session, no: str, user_id: int, tenant: str | None = None) -> di
 def withdraw(db: Session, tenant: str, no: str, user_id: int) -> str:
     """The requester takes a request back from approval. It is a draft again, to be changed and submitted again."""
     req = _locked(db, no)
+    me = _check_owner(db, req, user_id, tenant)
     if req["status"] != "submitted":
         raise LifecycleError(f"request {no} is {req['status']}; only a request waiting for approval can be withdrawn")
-    me = _check_owner(db, req, user_id, tenant)
     waiting = _close_open_steps(
         db, no, int(req["approval_round"]), user_id,
         "withdrawn by the requester" if not me.on_behalf_of else f"withdrawn by {me.code} for the requester",
@@ -163,12 +167,12 @@ def _check_again(db: Session, tenant: str, no: str, why: str) -> None:
 
 def cancel(db: Session, tenant: str, no: str, user_id: int, reason: str | None) -> str:
     """Stop a request for good. A request already being bought (quotations asked, ordered) is stopped by the buyer instead."""
+    req = _locked(db, no)
+    me = _check_owner(db, req, user_id, tenant)
     if not reason or not reason.strip():
         raise LifecycleError("a reason is required")
-    req = _locked(db, no)
     if req["status"] not in CANCELLABLE:
         raise LifecycleError(f"request {no} is {req['status']} and cannot be cancelled")
-    me = _check_owner(db, req, user_id, tenant)
     if req["status"] == "approved" and _started(db, no):
         raise LifecycleError(f"request {no} is already being bought: ask the buyer to stop it")
     waiting = _close_open_steps(db, no, int(req["approval_round"]), user_id, "the request was cancelled")
@@ -254,6 +258,9 @@ def copy(db: Session, user_id: int, no: str, need_by: date | None = None, *, tod
     )
     if not lines:
         raise LifecycleError(f"request {no} has no lines left to copy")
+    refusals = demand_sources.purchase_refusals(db, [r["item_code"] for r in lines if r["item_code"]])
+    if refusals:
+        raise LifecycleError(" ".join(refusals.values()))
     if db.execute(
         text("select 1 from pr_line_allocation where request_no = :n and line_no = any(:lines) limit 1"),
         {"n": no, "lines": [r["line_no"] for r in lines]},

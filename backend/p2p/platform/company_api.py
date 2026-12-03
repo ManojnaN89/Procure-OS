@@ -104,7 +104,14 @@ def readiness_findings(check: dict[str, Any]) -> list[dict[str, str]]:
         message = problem[0].upper() + problem[1:]
         href = ""
         if code == "masters":
-            if problem == "no active supplier":
+            if check["title"] == "Draft contracts":
+                owner, step, label, href = (
+                    "Contract activator",
+                    "contracts",
+                    "Review draft contracts",
+                    "#/contracts?tab=draft",
+                )
+            elif problem == "no active supplier":
                 owner, step, label = "Supplier activation role", "supplier-checks", "Supplier checks"
                 message = "0 active suppliers. Complete identity and document checks, then activate a supplier."
             elif problem == "no items":
@@ -120,6 +127,8 @@ def readiness_findings(check: dict[str, Any]) -> list[dict[str, str]]:
             href, label = "#/budgets-period-close/prices", "Standard prices"
         elif code == "company_bank":
             message = "0 company bank accounts. Add a bank account for payments."
+        elif code == "supplier_bank":
+            href, label = "#/supplier-checks?tab=bank", "Review bank accounts"
         elif code == "duties":
             message = "Assign five different people to request, approve, receive stock, approve invoices and pay."
         elif problem == "the open documents have not been loaded yet":
@@ -242,7 +251,8 @@ def _go_live(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply
         raise HTTPException(409, f"the company is {current}; only a company in cutover goes live")
     result = readiness.check(db, slug)
     if not result.ready:
-        raise HTTPException(422, f"not ready: {', '.join(result.blockers)}")
+        titles = [check.title for check in result.checks if not check.ok and check.severity == "blocker"]
+        raise HTTPException(422, f"Clear the go-live blockers first. Review {', '.join(titles)}.")
     change = Change(area="company", key="state", old="cutover", new="live", result={"state": "live"})
     if not apply:
         return change

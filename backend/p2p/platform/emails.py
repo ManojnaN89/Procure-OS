@@ -10,15 +10,17 @@ import json
 import re
 from datetime import datetime, timedelta
 from email.utils import getaddresses, parseaddr
+from hashlib import sha256
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
 from p2p.formulas import sender_auth
 from p2p.formulas.calendar import business_today
-from p2p.platform import audit, cases, crypto, email_layout, events, files, mail, outbox, users, worker
+from p2p.platform import audit, cases, crypto, email_layout, events, files, mail, outbox, tenants, users, worker
+from p2p.platform.control_models import AppUser, Tenant
 from p2p.platform.mailbox import ImapMailbox, IncomingMail, Mailbox, MailpitMailbox
 from p2p.platform.sod import Actor
 
@@ -28,15 +30,37 @@ MAILER = Actor("service", "mailbox")
 _QUEUED = "linked_mail_queued"  # Message-IDs queued in a session and not yet tried
 
 
-def plus_address(kind: str, ref: str) -> str:
+def plus_address(kind: str, ref: str, *, tenant: str | None = None) -> str:
     """The address replies should go to: rfq+RFQ-0045@domain."""
-    return f"{kind.lower()}+{ref}@{get_settings().mail_domain}"
+    scope = f"+{sha256(tenant.encode()).hexdigest()[:16]}" if tenant else ""
+    return f"{kind.lower()}+{ref}{scope}@{get_settings().mail_domain}"
 
 
 def parse_plus_tag(address: str) -> str | None:
     local = address.split("@", 1)[0]
-    _, _, tag = local.partition("+")
-    return tag if tag and TAG.match(tag) else None
+    _, _, rest = local.partition("+")
+    tag = rest.split("+", 1)[0]
+    return tag if TAG.fullmatch(tag) else None
+
+
+def approval_link(db: Session, address: str, tenant: str) -> tuple[str, str, str] | None:
+    """A reply to an approval email by its plus address (approval+po.PO-1.1.1.2+<company>@domain): linked type
+    'approval' and the step, as the approval email we sent named it. Only this company's address of a mail we sent
+    counts, so a reply never reaches another company, and a mail server that lowercases the address changes nothing."""
+    addr = parseaddr(address)[1].strip().lower()
+    local = addr.split("@", 1)[0]
+    kind, _, rest = local.partition("+")
+    ref = rest.split("+", 1)[0]
+    if kind != "approval" or not ref or addr != plus_address("approval", ref, tenant=tenant).lower():
+        return None
+    named = db.execute(
+        text(
+            "select linked_id from email_message where direction = 'out' and linked_type = 'approval' "
+            "and lower(reply_to) = :a order by id limit 1"
+        ),
+        {"a": addr},
+    ).scalar()
+    return ("approval", str(named), str(named)) if named else None
 
 
 def _link_from_tag(tag: str | None) -> tuple[str | None, str | None]:
@@ -74,7 +98,7 @@ def send_linked_email(
         case_id=case_id,
         supplier_code=supplier_code,
         attachments=attachments,
-        reply_to=plus_address(linked_type, linked_ref),
+        reply_to=plus_address(linked_type, linked_ref, tenant=outbox.tenant_of(db)),
         document_ids=document_ids,
     )
     db.info.setdefault(_QUEUED, []).append(message_id)
@@ -204,23 +228,35 @@ def sender_check(db: Session, incoming: IncomingMail) -> dict[str, Any]:
     return sender_auth.read(headers, str(trusted or ""), incoming.from_addr)
 
 
-def ingest(db: Session, tenant: str, incoming: IncomingMail) -> int | None:
+def _thread(db: Session, incoming: IncomingMail) -> tuple[str | None, str | None, str | None] | None:
+    refs = list(dict.fromkeys(incoming.thread_ids()))
+    if not refs:
+        return None
+    row = db.execute(
+        text(
+            "select linked_type, linked_id, plus_tag from email_message "
+            "where direction = 'out' and message_id = any(:r) order by array_position(:r, message_id) limit 1"
+        ),
+        {"r": refs},
+    ).first()
+    return (row[0], row[1], row[2]) if row else None
+
+
+def ingest(
+    db: Session,
+    tenant: str,
+    incoming: IncomingMail,
+    *,
+    link: tuple[str | None, str | None, str | None] | None = None,
+) -> int | None:
     """Store one incoming message, its attachments and the raw copy; link it. Returns None if already stored."""
     if db.execute(text("select 1 from email_message where message_id = :m"), {"m": incoming.message_id}).first():
         return None
-    tag = next((t for t in map(parse_plus_tag, incoming.to_addrs) if t), None)
-    linked_type, linked_id = _link_from_tag(tag)
-    if linked_id is None:  # no tag: follow the thread back to a message we sent
-        refs = [r for r in [incoming.in_reply_to, *reversed(incoming.references)] if r]
-        if refs:
-            row = db.execute(
-                text(
-                    "select linked_type, linked_id, plus_tag from email_message where direction = 'out' and message_id = any(:r)"
-                ),
-                {"r": refs},
-            ).first()
-            if row:
-                linked_type, linked_id, tag = row[0], row[1], row[2]
+    if link is None:
+        approval = next((a for a in (approval_link(db, t, tenant) for t in incoming.to_addrs) if a), None)
+        tag = next((t for t in map(parse_plus_tag, incoming.to_addrs) if t), None)
+        link = approval or ((*_link_from_tag(tag), tag) if tag else _thread(db, incoming))
+    linked_type, linked_id, tag = link or (None, None, None)
     case_id = None
     if linked_id:
         case_id = db.execute(text("select id from purchase_case where ref = :r"), {"r": linked_id}).scalar()
@@ -315,6 +351,8 @@ def _route_email(db: Session, tenant: str, ev: events.EventRow) -> None:
         from p2p.sourcing import replies  # noqa: PLC0415
 
         kind = "read_counter_offer_reply" if replies.is_counter_offer_reply(db, email_id) else "read_supplier_reply"
+    elif linked_type == "approval":
+        kind = "approval_reply"  # an approver's answer to an approval email (approvals/email_reply.py)
     elif linked_type == "po":
         kind = "supplier_message"  # a supplier's mail about an order: the supplier communication agent reads it
     elif linked_type is None and _to_invoice_mailbox(db, to_addrs):
@@ -339,9 +377,53 @@ def _to_request_mailbox(db: Session, to_addrs: list[str]) -> bool:
     return str(box).strip().lower() in {parseaddr(a)[1].strip().lower() for a in to_addrs}
 
 
+def _mailpit_link(
+    db: Session, tenant: str, incoming: IncomingMail, inboxes: set[str]
+) -> tuple[str | None, str | None, str | None] | None:
+    """Mailpit is shared. Ownership must come from a local thread or a tenant address."""
+    if (thread := _thread(db, incoming)) is not None:
+        return thread
+    recipients = {parseaddr(a)[1].strip().lower() for a in incoming.to_addrs}
+    for address in recipients:
+        if (approval := approval_link(db, address, tenant)) is not None:
+            return approval
+        tag = parse_plus_tag(address)
+        linked_type, _ = _link_from_tag(tag)
+        if not tag or not linked_type or address != plus_address(linked_type, tag, tenant=tenant).lower():
+            continue
+        row = db.execute(
+            text(
+                "select linked_type, linked_id, plus_tag from email_message where direction = 'out' "
+                "and lower(reply_to) = :address and status = 'sent' limit 1"
+            ),
+            {"address": address},
+        ).first()
+        if row:
+            return row[0], row[1], row[2]
+    return (None, None, None) if recipients & inboxes else None
+
+
 def poll(db: Session, tenant: str, mailbox: Mailbox) -> int:
-    """Read the mailbox and store what is new. Returns how many messages were new."""
-    return sum(1 for m in mailbox.fetch_new() if ingest(db, tenant, m) is not None)
+    """Store new mail for this company. An IMAP mailbox already has its own folder and login."""
+    incoming = mailbox.fetch_new()
+    if not isinstance(mailbox, MailpitMailbox):
+        return sum(1 for message in incoming if ingest(db, tenant, message) is not None)
+    inboxes = set(
+        db.execute(
+            text(
+                "select lower(trim(value)) from org_setting where key in ('request_mailbox', 'invoice_receipt_mailbox') "
+                "and value <> '' union select lower(trim(email)) from org_user where email is not null and active is not false"
+            )
+        ).scalars()
+    )
+    with Session(tenants.control_engine()) as control:
+        inboxes.update(control.scalars(select(AppUser.email).join(Tenant).where(Tenant.slug == tenant, AppUser.active)))
+    return sum(
+        1
+        for message in incoming
+        if (link := _mailpit_link(db, tenant, message, inboxes)) is not None
+        and ingest(db, tenant, message, link=link) is not None
+    )
 
 
 def configured_mailbox() -> Mailbox:

@@ -29,6 +29,7 @@ type PolicyRow = {
 type ToleranceRow = {
 	key: string;
 	label: string;
+	default?: string | null;
 	values: { category: string; value: string; last_change: LastChange }[];
 };
 type ToleranceVersion = Version & {
@@ -64,7 +65,7 @@ const TOPICS: [string, RegExp][] = [
 	["Payments and tax", /^(payment_run_|tds_|rtgs_|msme_)/],
 	[
 		"Stock and planning",
-		/^(combine_|auto_replenish|receiving_buffer|stock_freshness|late_supply|case_due|auto_store|store_check|inventory_owner)/,
+		/^(combine_|auto_replenish|receiving_buffer|stock_freshness|late_supply|case_due|auto_store|store_check|inventory_owner|count_auto)/,
 	],
 	["Mail and AI", /(_mailbox$|mail_authserv|^ai_)/],
 ];
@@ -303,7 +304,9 @@ export function Policies(shared: Shared) {
 															: {v.value}
 														</button>
 													))
-												: "not set"}
+												: t.default != null
+													? `${t.default}% (default)`
+													: "not set"}
 										</Td>
 									</tr>
 								))}

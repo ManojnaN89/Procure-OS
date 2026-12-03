@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.platform import plan_tracker, routing
+from p2p.platform import plan_progress, plan_tracker, routing
 from p2p.platform.permissions import reads
 
 router = APIRouter(prefix="/api/trace", tags=["trace"])
@@ -22,9 +22,22 @@ Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 
 @router.get("/plan", dependencies=[reads("plan")])
 def plan_tracker_lines(db: Db, ctx: Ctx, plan_no: str | None = None) -> dict[str, Any]:
-    """One row per open plan line: the seven stages, the record of each, and who it waits on."""
+    """One row per open plan line: the seven stages, the record of each, and who it waits on; `progress` adds where its
+    bought parts stand (status, bar, next step; one order adds its trail and parts), and `cards` the four figures for all
+    plants and for each plant."""
     rows = plan_tracker.lines(db, plan_no=plan_no)
-    return {"lines": rows, "count": len(rows), "as_of": business_today().isoformat()}
+    progress = plan_progress.orders(db, plan_no=plan_no)
+    by_no = {p["plan_no"]: p for p in progress}
+    for row in rows:
+        row["progress"] = by_no.get(row["plan_no"])
+    plants = {p["location_code"]: [q for q in progress if q["location_code"] == p["location_code"]] for p in progress}
+    return {
+        "lines": rows,
+        "count": len(rows),
+        "as_of": business_today().isoformat(),
+        "cards": plan_progress.cards(progress),
+        "cards_by_plant": {code: plan_progress.cards(orders) for code, orders in plants.items()},
+    }
 
 
 @router.get("/chain/{kind}/{no}", dependencies=[reads("trace")])

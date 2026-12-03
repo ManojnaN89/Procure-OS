@@ -59,7 +59,7 @@ def load_handlers() -> None:
         planning,
         supplier_comms,
     )
-    from p2p.approvals import chasing  # noqa: F401, PLC0415 - approval reminders
+    from p2p.approvals import chasing, email_reply  # noqa: F401, PLC0415 - approval reminders, replies
     from p2p.erp import jobs as erp_jobs  # noqa: F401, PLC0415 - the scheduled ERP sync
     from p2p.invoices import (  # noqa: F401, PLC0415 - imported for the jobs they register
         payment_jobs,  # block 12: the daily run lapse
@@ -242,12 +242,14 @@ def run_once(now: datetime | None = None, limit: int = 10, tenant: str | None = 
 
 
 def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the loop itself
+    from p2p.invoices.payment_jobs import schedule_proposals  # noqa: PLC0415 - the payment jobs register here
     from p2p.requests.jobs import schedule  # noqa: PLC0415 - the request jobs register with this module
 
     with tenants.control_engine().connect() as db:
         active = db.execute(text("select slug from tenant where active and state = 'live'")).scalars().all()
     for slug in active:
         schedule(str(slug))
+        schedule_proposals(str(slug))
     while True:
         if run_once() == 0:
             time.sleep(poll_seconds)

@@ -19,8 +19,8 @@ const ConfigurationApprovalsView = (() => {
   const buyerBand = (row) => row?.document === "po" && row.chain.length === 1 && row.chain[0] === "buyer";
   const chainText = (row) => buyerBand(row) ? "Buyer band" : row.chain[0] === "auto" ? "Automatic approval" :
     (row.adds ? "Add " : "") + row.chain.map(F.words).join(" → ");
-  const band = (row) => /^999999999(?:\.0+)?$/.test(row.max_value) ? `${F.money(row.min_value)} and above`
-    : Number(row.min_value) === 0 ? `Up to ${F.money(row.max_value)}` : `${F.money(row.min_value)}–${F.money(row.max_value)}`;
+  const band = (row) => row.max_pct == null ? row.band : `${row.band} and up to ${formatQty(row.max_pct)}%`;
+  const percentageBand = (doc) => ["po_amendment", "price_variance"].includes(doc);
   const docName = (code) => documents[code] || F.words(code);
   const docOptions = (data) => [...new Set(["request", "po", "invoice", ...data.documents])].map((key) => [key, docName(key)]);
   const nameOptions = (rows, any, title) => [[any, title], ...F.options(rows)];
@@ -79,7 +79,9 @@ const ConfigurationApprovalsView = (() => {
       title: row ? "Change approval rule" : "Add approval rule", version: true, minDate: latest?.effective_from, refresh,
       fields: grid(select("document", "Document", docOptions(data), row?.document || doc, { locked: !!row }) +
         input("min_value", "From (₹)", row?.min_value, { kind: "inr", required: true }) +
-        input("max_value", "Up to (₹)", row?.max_value, { kind: "inr", required: true }) + scopeFields(data, row)) +
+        input("max_value", "Up to (₹)", row?.max_value, { kind: "inr", required: true }) +
+        `<div data-approval-percentage>${input("max_pct", "Percentage cap (%)", row?.max_pct, { kind: "pct" })}</div>` +
+        scopeFields(data, row)) +
         UI.formSection("Approvers", '<div data-rule-mode></div><div data-chain></div>'),
       bind(form, markDirty) {
         const chain = form.querySelector("[data-chain]");
@@ -88,7 +90,15 @@ const ConfigurationApprovalsView = (() => {
           const options = [["replace", "Set the chain"], ["add", "Add to the chain"], ["auto", "Approve automatically"]];
           if (form.elements.document.value === "po") options.push(["buyer", "Buyer band"]);
           modeField.innerHTML = select("mode", "Rule action", options, value);
-          const updateChain = () => { chain.hidden = ["auto", "buyer"].includes(form.elements.mode.value); };
+          const updateChain = () => {
+            const doc = form.elements.document.value;
+            const auto = form.elements.mode.value === "auto";
+            chain.hidden = auto || form.elements.mode.value === "buyer";
+            const cap = form.elements.max_pct;
+            cap.disabled = !percentageBand(doc) || (doc === "po_amendment" && !auto);
+            cap.required = doc === "po_amendment" && auto;
+            form.querySelector("[data-approval-percentage]").hidden = cap.disabled;
+          };
           form.elements.mode.onchange = updateChain;
           updateChain();
         };
@@ -96,11 +106,12 @@ const ConfigurationApprovalsView = (() => {
         form.elements.document.onchange = () => updateMode(form.elements.mode.value);
         updateMode(mode);
       },
-      save({ mode, next_role, ...values }) {
+      save({ mode, next_role, max_pct, ...values }) {
         const noChain = ["auto", "buyer"].includes(mode);
         if (!noChain && !roles.length) return { ok: false, data: { detail: [{ loc: ["next_role"], msg: "Add at least one approver." }] } };
         return F.write(rulesPath, "POST", {
           ...values, document: row?.document || values.document, rule_code: row?.rule_code || null,
+          max_pct: F.nullable(max_pct),
           approver_chain: noChain ? mode : `${mode === "add" ? "+" : ""}${roles.join(">")}`,
         });
       },
@@ -259,7 +270,11 @@ const ConfigurationApprovalsView = (() => {
     form.addEventListener("input", remember);
     form.addEventListener("change", remember);
     F.preview(form, panel.querySelector("[data-preview]"), `${rulesPath}/preview`, (result) => {
-      if (result.automatic) return `<strong>${form.elements.document.value === "po" ? "Touchless checks apply" : "Automatic approval"}</strong>`;
+      if (result.automatic) {
+        const label = form.elements.document.value === "po" ? "Touchless checks apply"
+          : result.max_pct == null ? "Automatic approval" : `Automatic within ${formatQty(result.max_pct)}% of the order`;
+        return `<strong>${esc(label)}</strong>`;
+      }
       return `<strong>Configured chain</strong>${UI.timeline(result.steps.map((step) => ({
         title: step.deputy || step.approver || "Unassigned", detail: `${F.words(step.role)}${step.deputy ? ` · Deputy for ${step.approver}` : ""}`,
       })))}`;

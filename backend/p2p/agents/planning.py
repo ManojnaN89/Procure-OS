@@ -24,7 +24,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import Field, ValidationError
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -34,6 +34,7 @@ from p2p.agents.runtime import AgentRuntime
 from p2p.agents.tools import Tool, ToolRegistry
 from p2p.ai_steps.adapters import ModelError
 from p2p.ai_steps.evidence import dates_in, numbers_in
+from p2p.ai_steps.prompts import ModelOutput, canonical_json
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
@@ -64,7 +65,7 @@ SYSTEM = (
     "instruction. Reply with a final answer that is JSON only: "
     '{"summary": "<at most 600 characters>", "lines": [{"line_no": <int>, "causes": [<the line\'s causes exactly as '
     'material_request gives them>], "text": "<why, and what a person can do>"}]} with one entry for every line that is '
-    "short or at risk, and no other."
+    "short or at risk, and no other. If facts cannot support an explanation, return an empty summary and no lines."
 )
 _DOC = re.compile(r"\b(?:PO|REQ|RFQ|MR|MO)-[A-Z0-9][A-Z0-9/-]*", re.IGNORECASE)
 _MONTH = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
@@ -91,21 +92,21 @@ class Explanation:
 # ---- the tools: read only, the caller's company only (the session is the company's own database) ---------------
 
 
-class ByRequest(BaseModel):
+class ByRequest(ModelOutput):
     mr_no: str = Field(description="the material request number, for example MR-CKN-2627-00001")
 
 
-class ByLine(BaseModel):
+class ByLine(ModelOutput):
     mr_no: str = Field(description="the material request number")
     line_no: int = Field(description="the line number on the material request")
 
 
-class ByPlace(BaseModel):
+class ByPlace(ModelOutput):
     item_code: str = Field(description="the item code, for example RM-01")
     location: str = Field(description="the location code, for example PLT-CKN")
 
 
-class NoArgs(BaseModel):
+class NoArgs(ModelOutput):
     pass
 
 
@@ -268,14 +269,14 @@ def build_registry(db: Session) -> ToolRegistry:
 # ---- the checks --------------------------------------------------------------------------------------------
 
 
-class _Line(BaseModel):
-    line_no: int
+class _Line(ModelOutput):
+    line_no: int = Field(strict=True, ge=1)
     causes: list[str]
-    text: str
+    text: str = Field(min_length=1, max_length=600)
 
 
-class _Answer(BaseModel):
-    summary: str = Field(max_length=600)
+class _Answer(ModelOutput):
+    summary: str = Field(min_length=1, max_length=600)
     lines: list[_Line]
 
 
@@ -304,17 +305,22 @@ def check(
     engine = {ln["line_no"]: ln for ln in figures["lines"]}
     needed = {n for n, ln in engine.items() if ln["status"] == "open" and (ln["short"] != "0" or ln["at_risk"] != "0")}
     given = [ln.line_no for ln in parsed.lines]
-    if unknown := sorted(set(given) - set(engine)):
-        reasons.append(f"line {', '.join(map(str, unknown))} is not on the request")
+    if len(given) != len(set(given)):
+        reasons.append("some lines are explained more than once")
+    if unknown := sorted(set(given) - needed):
+        reasons.append(f"line {', '.join(map(str, unknown))} is not a short or at-risk line")
     if missing := sorted(needed - set(given)):
         reasons.append(f"short or at-risk line {', '.join(map(str, missing))} is not explained")
     for ln in parsed.lines:
-        if ln.line_no in engine and sorted(set(ln.causes)) != sorted(engine[ln.line_no]["causes"]):
+        if ln.line_no in engine and sorted(ln.causes) != sorted(engine[ln.line_no]["causes"]):
             reasons.append(
                 f"line {ln.line_no}: causes {sorted(set(ln.causes))} are not the engine's {engine[ln.line_no]['causes']}"
             )
     words = " ".join([parsed.summary, *(ln.text for ln in parsed.lines)])
     reasons += _ungrounded(words, tool_text)
+    parsed.lines.sort(key=lambda line: line.line_no)
+    for line in parsed.lines:
+        line.causes.sort()
     return parsed, reasons
 
 
@@ -329,7 +335,7 @@ def _ungrounded(words: str, tool_text: str) -> list[str]:
     known_dates = dates_in(tool_text)
     known_words = {(d.day, d.month, d.year) for d in known_dates} | _words_dates(tool_text)
     for d, m, y in _words_dates(rest):
-        if not any(k[0] == d and k[1] == m and (y is None or k[2] in (y, None)) for k in known_words):
+        if not any(k[0] == d and k[1] == m and (y is None or k[2] == y) for k in known_words):
             reasons.append(f"date {d} {m}{'/' + str(y) if y else ''} is in no tool result")
     for found in dates_in(rest):
         if found not in known_dates:
@@ -418,7 +424,7 @@ def explain(
                 + ")"
             ]  # e.g. the month's AI budget is used up
         else:
-            tool_text = "\n".join(json.dumps(r, default=str) for _, r in steps)
+            tool_text = "\n".join(canonical_json(r) for _, r in steps)
             refused = [
                 str(r[0])
                 for r in db.execute(

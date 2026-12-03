@@ -22,14 +22,29 @@ _UNITS = {
     "k": Decimal(1000),
 }
 _NUMBER = re.compile(
-    r"(?<![\w.])(\d{1,3}(?:,\d{2,3})+|\d+)(?:\.(\d+))?(?:\s*(lakhs?|lacs?|crores?|cr|thousand|k)\b)?", re.IGNORECASE
+    r"(?:(?<![\w.])|(?<=[Rr]s\.))(\d{1,3}(?:,\d{2,3})+|\d+)(?:\.(\d+))?(?:\s*(lakhs?|lacs?|crores?|cr|thousand|k)\b)?",
+    re.IGNORECASE,
 )
 _ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 _DMY = re.compile(r"\b(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})\b")
 _NAMED = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s*([A-Za-z]{3,9})\.?,?\s*(\d{4})\b")
-_MONTHS = {
-    m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)
-}
+_MONTH_FIRST = re.compile(r"\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b")
+_MONTH_NAMES = (
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+)
+_MONTHS = {form: i for i, name in enumerate(_MONTH_NAMES, 1) for form in (name, name[:3])}
+_MONTHS["sept"] = 9
 
 
 @dataclass(frozen=True)
@@ -57,29 +72,70 @@ def numbers_in(source: str) -> set[Decimal]:
 
 
 def date_spans(source: str) -> Iterator[tuple[int, int, date]]:
-    for pattern in (_ISO, _DMY, _NAMED):
-        for match in pattern.finditer(source):
-            for value in dates_in(match.group()):
-                yield match.start(), match.end(), value
+    for pattern in (_ISO, _DMY, _NAMED, _MONTH_FIRST):
+        for m in pattern.finditer(source):
+            if pattern is _ISO:
+                y, mo, d = map(int, m.groups())
+            elif pattern is _DMY:
+                d, mo, y = map(int, m.groups())
+            else:
+                d_text, name, y_text = m.groups() if pattern is _NAMED else (m[2], m[1], m[3])
+                d, mo, y = int(d_text), _MONTHS.get(name.lower(), 0), int(y_text)
+            try:
+                value = date(y, mo, d)
+            except ValueError:
+                continue
+            yield m.start(), m.end(), value
 
 
 def dates_in(source: str) -> set[date]:
-    found: set[date] = set()
-    for y, mo, d in _ISO.findall(source):
-        _add(found, int(y), int(mo), int(d))
-    for d, mo, y in _DMY.findall(source):
-        _add(found, int(y), int(mo), int(d))
-    for d, name, y in _NAMED.findall(source):
-        if (month := _MONTHS.get(name[:3].lower())) is not None:
-            _add(found, int(y), month, int(d))
-    return found
+    return {value for _, _, value in date_spans(source)}
 
 
-def _add(found: set[date], y: int, m: int, d: int) -> None:
-    try:
-        found.add(date(y, m, d))
-    except ValueError:
-        pass
+def literal_numbers(source: str) -> Iterator[tuple[int, int, Decimal]]:
+    """Numbers outside dates and identifiers, with their source positions and signs."""
+    dates = [(start, end) for start, end, _ in date_spans(source)]
+    for start, end, value in number_spans(source):
+        if any(start < last and end > first for first, last in dates):
+            continue
+        before, after = source[:start], source[end:]
+        if re.search(r"(?:\w[-/]|\d[.,])$", before) or re.match(r"(?:[-/]\d|[.,]\d)", after):
+            continue
+        if before.endswith(("-", "−")):
+            start -= 1
+            value = -value
+        elif re.search(r"[-−]\s*(?:₹|\b(?:INR|Rs\.?))\s*$", before, re.I):
+            value = -value
+        yield start, end, value
+
+
+def contains_text(source: str, value: str) -> bool:
+    needle = normalise_text(value)
+    return bool(needle) and f" {needle} " in f" {normalise_text(source)} "
+
+
+_UNIT_NAMES = {
+    "ea": "each", "nos": "each", "no": "each", "pcs": "each", "pc": "each", "piece": "each", "pieces": "each",
+    "unit": "each", "units": "each", "number": "each", "numbers": "each", "kgs": "kg", "kilogram": "kg",
+    "kilograms": "kg", "mtr": "metre", "mtrs": "metre", "meter": "metre", "meters": "metre", "metres": "metre",
+    "ltr": "litre", "ltrs": "litre", "litres": "litre", "mt": "tonne", "tonnes": "tonne",
+    "boxes": "box", "sets": "set", "packs": "pack", "pairs": "pair",
+}  # fmt: skip
+
+
+def canonical_unit(value: str) -> str:
+    """Combine aliases for one unit. Unit conversion belongs to the item master."""
+    word = normalise_text(value)
+    return _UNIT_NAMES.get(word, word)
+
+
+def read_unit(text: str) -> str | None:
+    word = re.match(r"\s*([A-Za-z]+)\b", text)
+    if word:
+        unit = canonical_unit(word[1])
+        if unit in _UNIT_NAMES.values():
+            return unit
+    return None
 
 
 def _values(obj: Any, path: str) -> list[tuple[str, Any]]:
@@ -106,6 +162,7 @@ def check_evidence(extracted: Any, source: str, paths: list[str]) -> list[Eviden
     """Return the values at the given paths that cannot be found in the source text."""
     norm_source = normalise_text(source)
     nums, dts = numbers_in(source), dates_in(source)
+    nums.update(value for _, _, value in literal_numbers(source) if value < 0)
     failures: list[EvidenceFailure] = []
     for path in paths:
         for where, value in _values(extracted, path):
@@ -119,7 +176,7 @@ def check_evidence(extracted: Any, source: str, paths: list[str]) -> list[Eviden
                 ok, kind = Decimal(str(value)) in nums, "number"
             else:
                 text_value = normalise_text(str(value))
-                ok, kind = bool(text_value) and text_value in norm_source, "text"
+                ok, kind = bool(text_value) and f" {text_value} " in f" {norm_source} ", "text"
             if not ok:
                 failures.append(EvidenceFailure(where, value, f"{kind} not found in the source"))
     return failures

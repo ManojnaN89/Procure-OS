@@ -1,22 +1,17 @@
-"""The page behind a supplier's link: answer an order (accept, decline, ask for a change) or record a dispatch.
+"""Emailed supplier links, dispatch forms, and the buyer's supplier response controls.
 
-No sign-in: the signed link is the key (orders/supplier_links.py), and an answer also needs the one-time code we email
-to the address the link was sent to (D53), so a forwarded link decides nothing. Opening the page or asking for a code
-changes nothing on the order; the answer is a separate button and the link works once. Accepting gives a delivery date
-per line. A link of an older version says which version is current and can have it emailed to the supplier's contact. The page offers the document of the version the link was mailed with, exactly
-as it was stored (orders/versions.py). Supplier changes follow the confirmation policy (orders/confirmation.py).
-A dispatch is stored against the order for the store
-(orders/dispatch_notes.py). A link that was altered, has expired, was used, or is for an order that has moved on says so
-and does nothing. Wrong links are counted per address, so guessing is stopped.
+A current response link opens the supplier portal. Its email code grants access to that sent order version. Used links
+show the answer and time. Stale links explain the revision, and dispatch links still take shipments for the store.
 """
 
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from html import escape
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import BaseModel, Field, PositiveInt
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -24,11 +19,75 @@ from starlette.concurrency import run_in_threadpool
 from p2p.agents import autopilot_policy
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty
-from p2p.orders import autopilot_followup, changes, confirmation, dispatch, dispatch_notes, supplier_links, versions
-from p2p.platform import routing
-from p2p.platform.link_pages import Refused, bad_link, guard, open_company, page, refuse
+from p2p.orders import (
+    autopilot_followup,
+    changes,
+    confirmation,
+    dispatch,
+    dispatch_notes,
+    document,
+    supplier_links,
+    versions,
+)
+from p2p.platform import permissions, routing
+from p2p.platform.link_pages import (
+    HEADERS,
+    Refused,
+    bad_link,
+    guard,
+    open_company,
+    page,
+    refuse,
+    supplier_acceptance_fields,
+)
+from p2p.platform.supplier_portal_auth import PortalError, order_link_code
 
 router = APIRouter(tags=["supplier links"])
+Db = Annotated[Session, Depends(routing.tenant_session)]
+Sender = Annotated[routing.TenantContext, Depends(permissions.require("po.send"))]
+
+
+class Reopen(BaseModel):
+    version: PositiveInt
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/api/supplier-order-stages", dependencies=[permissions.reads("orders_read")])
+def supplier_stages(db: Db, order: str | None = None) -> dict[str, Any]:
+    return supplier_links.stages(db, [order] if order else None)
+
+
+@router.post("/api/purchase-orders/{no}/reopen-answer")
+def reopen_answer(no: str, body: Reopen, db: Db, ctx: Sender) -> dict[str, Any]:
+    try:
+        return confirmation.reopen_answer(db, ctx.slug, no, ctx.user_id, body.version, body.reason)
+    except confirmation.ConfirmationError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+def supplier_page(title: str, body: str, status: int = 200, company: str = "") -> HTMLResponse:
+    return page(title, body, status, company, supplier=True)
+
+
+def supplier_refusal(error: Refused) -> HTMLResponse:
+    return refuse(error, supplier=True)
+
+
+def _answered(error: supplier_links.AnsweredLink) -> HTMLResponse:
+    at = error.at.astimezone(IST)
+    action = {"accept": "Accepted", "change": "Change asked", "decline": "Declined"}.get(error.kind, "Recorded")
+    extra = (
+        "<p>This order has changed since this link was sent. Use the latest email.</p>"
+        if error.superseded
+        else "<p>Ask the buyer to reopen the answer if you need to correct it.</p>"
+    )
+    return supplier_page(
+        "Answer recorded",
+        f"<p class=done>You answered on {at.day} {at:%b %H:%M}: {action}</p>"
+        f"<p>This link has already been used. It works once.</p>{extra}",
+        409,
+    )
 
 
 def _link(token: str, request: Request) -> supplier_links.Link:
@@ -52,6 +111,8 @@ class Stale(Exception):
 def _order(db: Session, link: supplier_links.Link) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     try:
         row = supplier_links.check(db, link)
+    except supplier_links.AnsweredLink:
+        raise
     except supplier_links.StaleLink as exc:
         raise Stale(str(exc), supplier_links.stale_facts(db, link, exc.link_version)) from None
     except supplier_links.LinkError as exc:
@@ -79,6 +140,8 @@ def _order(db: Session, link: supplier_links.Link) -> tuple[dict[str, Any], list
         ).mappings()
     ]
     po["masked"] = supplier_links.mask(row.get("sent_to"))
+    if link.purpose == "respond":
+        po.update(document.payment_offer(db, link.po_no, int(row["po_version"])))
     return po, lines
 
 
@@ -118,7 +181,8 @@ def _line_inputs(prefix: str, lines: list[dict[str, Any]], fields: list[tuple[st
 
 
 def _respond_form(
-    token: str, po: dict[str, Any], lines: list[dict[str, Any]], note: str = "", *, slip_days: int = 3,
+    token: str, po: dict[str, Any], lines: list[dict[str, Any]], note: str = "", *,
+    slip_days: int = 3, autopilot_enabled: bool = False,
 ) -> str:  # fmt: skip
     items = "".join(
         f"<li><b>{escape(ln['description'])}</b><br>{escape(format_qty(ln['qty']))} {escape(ln['uom'] or '')} at "
@@ -133,6 +197,11 @@ def _respond_form(
     )
     code = _code_box(token, po["masked"])
     action = f"/supplier/{escape(token)}"
+    late_date = (
+        f"A slip of {slip_days + 1} working days or more goes to the buyer."
+        if autopilot_enabled
+        else f"For a slip of {slip_days + 1} working days or more, choose Ask for a change."
+    )
     return (
         (f"<p class=note>{escape(note)}</p>" if note else "")
         + f"<p>{escape(po['company'])} placed order {escape(po['no'])} with you"
@@ -142,10 +211,10 @@ def _respond_form(
         f"<p><a href='/supplier/{escape(token)}/pdf'>This version of the order (PDF)</a></p>"
         "<h2>What would you like to do?</h2>"
         f"<details class=choice id=accept open><summary>Accept the order</summary><div><form method=post action='{action}'>"
-        f"<p class=muted>A delivery slip of up to {slip_days} calendar days can be accepted automatically. "
-        f"A slip of {slip_days + 1} calendar days or more goes to the buyer. Choose a working day at the delivery "
-        "location.</p>"
+        f"<p class=muted>A delivery slip of up to {slip_days} working days can be accepted automatically. "
+        f"{late_date} Choose a working day at the delivery location.</p>"
         + _line_inputs("accept", lines, [("date", "Delivery date", "", True)])
+        + supplier_acceptance_fields(po["payment_terms"], po["msme_agreement"])
         + "<label for=note>A note for the buyer (optional)</label><input id=note name=note maxlength=300>"
         f"{code}<button class=ok name=action value=accept>Accept the order</button></form></div></details>"
         f"<details class=choice id=change><summary>Ask for a change</summary><div><form method=post action='{action}'>"
@@ -216,7 +285,7 @@ def _stale_page(token: str, error: Stale, note: str = "", status: int = 409) -> 
         + (f"<h2>What changed</h2><ul>{changed}</ul>" if changed else "")
         + button
     )
-    return page("This link cannot be used", body, status)
+    return supplier_page("This link cannot be used", body, status)
 
 
 def _on(value: datetime | None) -> date | None:
@@ -241,20 +310,42 @@ def _form(token: str, link: supplier_links.Link, note: str = "", status: int = 2
             po, lines = _order(db, link)
         except Stale as error:
             return _stale_page(token, error)
-        slip_days = dispatch.date_slip(db, business_today()) if link.purpose == "respond" else 0
-    if link.purpose == "dispatch":
-        return page(f"Dispatch against order {po['no']}", _dispatch_form(token, po, lines, note), status, po["company"])
-    return page(
-        f"Purchase order {po['no']}", _respond_form(token, po, lines, note, slip_days=slip_days), status, po["company"]
+        except supplier_links.AnsweredLink as error:
+            return _answered(error)
+        if link.purpose == "respond":
+            today = business_today()
+            return supplier_page(
+                f"Purchase order {po['no']}",
+                _respond_form(
+                    token, po, lines, note,
+                    slip_days=dispatch.date_slip(db, today),
+                    autopilot_enabled=autopilot_policy.policy_in_force(db, today).enabled,
+                ),
+                status,
+                po["company"],
+            )  # fmt: skip
+    return supplier_page(
+        f"Dispatch against order {po['no']}", _dispatch_form(token, po, lines, note), status, po["company"]
     )
 
 
 @router.get("/supplier/{token}", response_class=HTMLResponse)
-def show(token: str, request: Request) -> HTMLResponse:
+def show(token: str, request: Request) -> Response:
     try:
-        return _form(token, _link(token, request))
+        link = _link(token, request)
+        if link.purpose == "respond":
+            with Session(routing.engine_for(link.tenant)) as db:
+                supplier_links.check(db, link)
+            return RedirectResponse(f"/portal.html#/order-link/{token}", status_code=303, headers=HEADERS)
+        return _form(token, link)
+    except supplier_links.AnsweredLink as error:
+        return _answered(error)
+    except supplier_links.StaleLink:
+        return _form(token, link)
+    except supplier_links.LinkError as error:
+        return supplier_refusal(Refused(409, str(error)))
     except Refused as error:
-        return refuse(error)
+        return supplier_refusal(error)
 
 
 @router.post("/supplier/{token}/code", response_class=HTMLResponse)
@@ -262,19 +353,21 @@ def send_code(token: str, request: Request) -> HTMLResponse:
     """Email a one-time code to the address the link was sent to; the form again to type it in. Nothing else changes."""
     try:
         link = _link(token, request)
-        with Session(routing.engine_for(link.tenant)) as db:
-            try:
-                address = supplier_links.send_code(db, link)
-            except supplier_links.StaleLink:
-                return _form(token, link)
-            except supplier_links.LinkError as exc:
-                if str(exc).startswith("this link") or str(exc).startswith("order "):
-                    raise Refused(409, str(exc)) from None
-                return _form(token, link, str(exc), 409)
-        masked = supplier_links.mask(address)
-        return _form(token, link, f"A code was sent to {masked}. It works once and expires in 10 minutes.")
+        if link.purpose != "respond":
+            raise Refused(409, "this link needs no code")
+        try:
+            masked = order_link_code(link, request.client.host if request.client else "")
+        except supplier_links.AnsweredLink as error:
+            return _answered(error)
+        except supplier_links.StaleLink:
+            return _form(token, link)
+        except supplier_links.LinkError as exc:
+            return _form(token, link, str(exc), 409)
+        except PortalError as exc:
+            raise Refused(exc.status, str(exc)) from None
+        return _form(token, link, f"A code was sent to {masked}. It works once.")
     except Refused as error:
-        return refuse(error)
+        return supplier_refusal(error)
 
 
 @router.post("/supplier/{token}/current", response_class=HTMLResponse)
@@ -288,10 +381,10 @@ def email_current(token: str, request: Request) -> HTMLResponse:
             except supplier_links.LinkError as exc:
                 status = 429 if "a moment ago" in str(exc) else 409
                 raise Refused(status, str(exc)) from None
-        return page("The current version is on its way", f"<p class=done>We have emailed version {version} to "
+        return supplier_page("The current version is on its way", f"<p class=done>We have emailed version {version} to "
                     f"{escape(masked)}.</p><p class=muted>You can close this page.</p>")  # fmt: skip
     except Refused as error:
-        return refuse(error)
+        return supplier_refusal(error)
 
 
 @router.get("/supplier/{token}/pdf", response_model=None)
@@ -313,7 +406,7 @@ def version_document(token: str, request: Request) -> Response | HTMLResponse:
             headers={"Content-Disposition": f'inline; filename="{link.po_no}-v{row["po_version"]}.pdf"'},
         )
     except Refused as error:
-        return refuse(error)
+        return supplier_refusal(error)
 
 
 def _date(value: str | None, what: str) -> date | None:
@@ -353,7 +446,15 @@ def _line_dates(form: dict[str, str]) -> dict[int, date | None]:
 def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTMLResponse:
     action = form.get("action", "")
     code = form.get("code", "").strip()[:12] or None
+    acceptance = {
+        "name": form.get("acceptor_name"),
+        "designation": form.get("acceptor_designation"),
+        "payment_terms": form.get("payment_terms_text") if form.get("payment_terms") == "on" else None,
+        "msme_agreement": form.get("msme_agreement_text") if form.get("msme_agreement") == "on" else None,
+    }
     with Session(routing.engine_for(link.tenant)) as db:
+        if link.purpose == "respond":
+            supplier_links.check(db, link)
         if (
             action in ("accept", "change", "decline")
             and link.purpose == "respond"
@@ -361,6 +462,7 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
         ):
             payload = {
                 "kind": action,
+                "acceptance": acceptance if action == "accept" else None,
                 "reason": form.get("reason") or form.get("note"),
                 "promised_dates": [{"line_no": n, "date": d} for n, d in _line_dates(form).items() if d]
                 if action == "accept"
@@ -372,9 +474,11 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
             result, replayed = confirmation.answer_authenticated_link(db, link.tenant, link, payload, code)
             if result["status"] in ("to_buyer", "to_purchase_manager", "declined"):
                 reviewer = "purchase manager" if result["status"] == "to_purchase_manager" else "buyer"
-                return page(f"Order {link.po_no}", f"<p>Thank you. The {reviewer} will review your answer.</p>")
+                return supplier_page(
+                    f"Order {link.po_no}", f"<p>Thank you. The {reviewer} will review your answer.</p>"
+                )
             if replayed:
-                return page(f"Order {link.po_no}", "<p>Your answer has already been recorded.</p>")
+                return supplier_page(f"Order {link.po_no}", "<p>Your answer has already been recorded.</p>")
             dispatch_token = supplier_links.issue(db, link.tenant, link.po_no, "dispatch")
             po = dict(db.execute(text("select * from po where no = :p"), {"p": link.po_no}).mappings().one())
             changes.tell_supplier(
@@ -384,18 +488,16 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
                 f"Thank you. Please record any shipments here: {supplier_links.url(dispatch_token)}",
             )
             db.commit()
-            return page(
+            return supplier_page(
                 f"Order {link.po_no} accepted",
                 f"<p>Thank you. When you ship, <a href='/supplier/{escape(dispatch_token)}'>record a dispatch</a>.</p>",
             )
         if action == "accept" and link.purpose == "respond":
             legacy_dispatch_token, warnings = confirmation.accept_by_link(
-                db, link.tenant, link, _line_dates(form), form.get("note"), code
+                db, link.tenant, link, _line_dates(form), form.get("note"), code, acceptance=acceptance
             )
-            if legacy_dispatch_token is None:
-                return page(f"Order {link.po_no}", "<p>Thank you. The buyer will review your delivery dates.</p>")
             late = f"<p class=note>Noted: {escape('; '.join(warnings))}.</p>" if warnings else ""
-            return page(
+            return supplier_page(
                 f"Order {link.po_no} accepted",
                 f"<p>Thank you. The buyer has been told.</p>{late}<p>When you ship, record the dispatch here (we have "
                 f"emailed you this link too): <a href='/supplier/{escape(legacy_dispatch_token)}'>record a dispatch</a>.</p>",
@@ -407,7 +509,7 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
             ids = confirmation.answer_by_link(db, link.tenant, link, asked, form.get("reason"), code)
             buyer_waits = any(confirmation._change(db, change_id)["status"] == "proposed" for change_id in ids)
             reviewer = "buyer" if buyer_waits else "purchase manager"
-            return page(
+            return supplier_page(
                 f"Order {link.po_no}",
                 f"<p>Thank you. The {reviewer} will review your answer.</p>",
             )
@@ -440,7 +542,7 @@ def _record_dispatch(db: Session, link: supplier_links.Link, form: dict[str, str
             f"{supplier_links.url(token)}",
         )  # fmt: skip
         rest = f"<p>Part of the order is still to ship. Record it later here (also emailed): <a href='/supplier/{escape(token)}'>the next dispatch</a>.</p>"
-    return page(f"Dispatch recorded: {link.po_no}", f"<p>Thank you. Our store now expects it.</p>{rest}")
+    return supplier_page(f"Dispatch recorded: {link.po_no}", f"<p>Thank you. Our store now expects it.</p>{rest}")
 
 
 def _refusal_of_code(message: str) -> bool:
@@ -456,6 +558,8 @@ async def answer(token: str, request: Request) -> HTMLResponse:
             link = _link(token, request)
             try:
                 return _answer(token, link, form)
+            except supplier_links.AnsweredLink as error:
+                return _answered(error)
             except supplier_links.StaleLink:
                 return _form(token, link)
             except supplier_links.LinkError as exc:
@@ -468,6 +572,6 @@ async def answer(token: str, request: Request) -> HTMLResponse:
                         return _form(token, link, str(exc), 409)
                 raise Refused(exc.status, str(exc)) from None
         except Refused as error:
-            return refuse(error)
+            return supplier_refusal(error)
 
     return await run_in_threadpool(work)

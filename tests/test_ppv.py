@@ -43,6 +43,7 @@ def test_given_a_standard_and_an_invoice_at_a_higher_price_when_recorded_then_pp
 
     assert done["added"]["ppv"] == 0
     assert again["added"]["ppv"] == 0
+    assert price_measures.measures(ledger, measure="ppv")["ppv"]["label"] == "Price vs standard (PPV)"
 
 
 def test_the_ppv_row_exists_as_soon_as_the_invoice_is_booked(ledger: Session) -> None:  # noqa: F811

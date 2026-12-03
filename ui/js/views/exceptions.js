@@ -32,7 +32,7 @@ const ExceptionsView = {
     ].join("");
     container.innerHTML = ConfigUI.header(this.failedJobs ? "Background jobs" : "Exceptions",
       actions, this.failedJobs ? "Audit & jobs" : "") + `
-      <div data-exception-summary></div>
+      ${this.failedJobs ? '<div data-exception-summary></div>' : ""}
       ${this.failedJobs ? '<div data-job-schedule class="u-mt-3"></div>' : ""}
       ${this.approvalsPage ? `<div class="dash-kit" data-approval-exceptions>${UI.skeletonRows(2, "Loading decisions")}</div>` : ""}
       <section class="u-mt-3" id="excCard" aria-label="${this.failedJobs ? "Jobs needing review" : "Open cases"}">
@@ -125,7 +125,7 @@ const ExceptionsView = {
     const box = document.getElementById("excList");
     if (!box) return;
     const scoped = this.mine ? this.all.filter((row) => row.mine) : this.all;
-    this.tiles(scoped);
+    if (this.failedJobs) this.jobTiles(scoped);
     this.kindChips(scoped);
     this.rows = scoped.filter((row) => !this.kind || row.kind === this.kind)
       .sort((a, b) => this.order(a, b));
@@ -182,26 +182,14 @@ const ExceptionsView = {
     return date ? UI.tableText(UI.date(date)) : "&mdash;";
   },
 
-  tiles(rows) {
+  jobTiles(rows) {
     const summary = document.querySelector("[data-exception-summary]");
-    if (this.failedJobs) {
-      const failed = rows.filter((row) => !row.case?.job || row.case.job.status === "failed").length;
-      const queued = rows.filter((row) => row.case?.job?.status === "queued").length;
-      summary.innerHTML = UI.kpiRow([
-        { label: "Failed", value: failed },
-        { label: "Queued for retry", value: queued },
-      ], "Job counts");
-    } else {
-      summary.innerHTML = UI.kpiRow([
-        { label: "Blocking work", value: rows.filter((row) => this.severity(row) === "blocking").length, tone: "red",
-          sub: "Blocked or overdue" },
-        { label: "Waiting on a decision", value: rows.filter((row) => this.severity(row) === "decision").length, tone: "amber",
-          sub: "Needs someone to act" },
-        { label: "Watch", value: rows.filter((row) => this.severity(row) === "watch").length, tone: "blue",
-          sub: "Open cases to monitor" },
-        { label: "Assigned to you", value: rows.filter((row) => row.mine).length, tone: "teal" },
-      ], "Exception counts");
-    }
+    const failed = rows.filter((row) => !row.case?.job || row.case.job.status === "failed").length;
+    const queued = rows.filter((row) => row.case?.job?.status === "queued").length;
+    summary.innerHTML = UI.kpiRow([
+      { label: "Failed", value: failed },
+      { label: "Queued for retry", value: queued },
+    ], "Job counts");
   },
 
   async jobSchedule(container) {
@@ -315,7 +303,7 @@ const ExceptionsView = {
       key: index,
       values: { case: row.reason || row.kind_title, age: row.age_days },
       cells: {
-        case: UI.recordButton(row.case?.job?.title || row.kind_title, row.ref)
+            case: UI.recordButton(row.case?.job?.title || row.title || row.kind_title, row.ref)
           + (this.reason(row) ? `<div class="cell-muted">${UI.documentText(UI.displayText(this.reason(row), { wholeMoney: true }))}</div>` : "")
           + (this.caseInsight(row) ? UI.insight({ summary: this.caseInsight(row) }) : "")
           + `<div class="case-row-status">${this.status(row)}</div>`,
@@ -360,7 +348,7 @@ const ExceptionsView = {
       button("reassign", "Reassign"),
     ].filter(Boolean).join("") : "";
     return {
-      id: "excRecord", title: job?.title || row.kind_title, number: row.ref,
+      id: "excRecord", title: job?.title || row.title || row.kind_title, number: row.ref,
       href: isJob ? "" : this.recordLink(row),
       owner: result?.owner || this.owner(row), amount: row.amount == null ? "" : UI.money(row.amount, true),
       nextStep: result?.message || UI.displayText(row.next_step),
@@ -504,8 +492,8 @@ const ExceptionsView = {
     }
     const dialog = button.closest(".suite-side");
     const host = dialog.querySelector("[data-exc-form]");
-    const footer = dialog.querySelector(".suite-side-foot");
-    const original = footer.querySelector(".decision-bar");
+    const actions = dialog.querySelector(".suite-side-actions");
+    const original = actions.querySelector(".decision-bar");
     const words = {
       reduced: "Order reduced", cancelled: "Order cancelled", kept_for_stock: "Kept for stock",
       expedited: "Supplier asked to deliver earlier", not_possible: "Earlier delivery unavailable", returned_to_stock: "Returned to stock",
@@ -515,7 +503,7 @@ const ExceptionsView = {
     const options = (row.case.note_needed || []).map((key) => words[key] || key.replaceAll("_", " ").toLowerCase());
     const fields = reassign ? `<label>Person<select name="person" id="excTo">${candidates.map((person) =>
       `<option value="${this.esc(person.user_id)}">${this.esc(person.name)}</option>`).join("")}</select></label>` : email ? "" :
-      `<label>Outcome<select name="outcome" id="excOutcome">${row.case.outcomes.map((key) =>
+      `<label><span id="excOutcomeLabel">Outcome</span><select name="outcome" id="excOutcome" aria-labelledby="excOutcomeLabel">${row.case.outcomes.map((key) =>
         `<option value="${this.esc(key)}">${this.esc(words[key] || key.replaceAll("_", " "))}</option>`).join("")}</select></label>`;
     host.innerHTML = UI.formSection(label, `<form id="excActionForm" class="form-grid">
       ${fields}<label>${reassign ? "Reason" : email ? "How was the email handled?" : "Note"}
@@ -523,11 +511,11 @@ const ExceptionsView = {
       ${options.length ? `<small>Note required for ${this.esc(options.join(", "))}.</small>` : ""}
       <div class="u-danger u-text-sm" role="status"></div></form>`);
     original.hidden = true;
-    footer.insertAdjacentHTML("afterbegin", `<div data-exc-actions>${UI.formActions({
+    actions.insertAdjacentHTML("afterbegin", `<div data-exc-actions>${UI.formActions({
       primary: `<button type="submit" form="excActionForm" class="btn btn-primary">${label}</button>`,
       secondary: '<button type="button" class="btn" data-case-cancel>Cancel</button>',
     })}</div>`);
-    const controls = footer.querySelector("[data-exc-actions]");
+    const controls = actions.querySelector("[data-exc-actions]");
     const form = host.querySelector("form");
     controls.querySelector("[data-case-cancel]").onclick = () => {
       host.replaceChildren();

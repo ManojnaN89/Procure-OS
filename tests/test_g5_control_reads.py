@@ -33,12 +33,18 @@ def test_place_calendars_list_only_current_year_closures_for_company_locations(
 ) -> None:
     monkeypatch.setattr(setup_api, "business_today", lambda: DAY)
     s.db.execute(
-        text("insert into location (code, name, state_code, address) values ('PLT-A', 'Plant A', 'MH', 'Gate 2')")
+        text(
+            "insert into location (code, name, state_code, address) values "
+            "('PLT-A', 'Plant A', 'MH', 'Gate 2'), ('PLT-B', 'Plant B', 'GJ', 'Gate 3')"
+        )
     )
     s.db.execute(
         text("""
         insert into ref_holiday (holiday_date, name, kind, scope) values
         ('2026-12-25', 'National holiday', 'closed', 'central'), ('2027-03-01', 'State holiday', 'closed', 'MH'),
+        ('2026-12-25', 'Other name for the national holiday', 'closed', 'MH'),
+        ('2027-03-01', 'Another state holiday', 'closed', 'GJ'),
+        ('2027-03-01', 'Earlier alphabetically', 'closed', 'KA'),
         ('2027-03-02', 'Other state', 'closed', 'KA'), ('2027-03-03', 'Optional day', 'optional', 'MH'),
         ('2027-04-02', 'Next year', 'closed', 'central')
     """)
@@ -47,8 +53,12 @@ def test_place_calendars_list_only_current_year_closures_for_company_locations(
 
     response = client.get("/api/setup/place-calendars", headers=s.a)
     assert response.status_code == 200
-    assert [row["name"] for row in response.json()["holidays"]] == ["National holiday", "State holiday"]
-    assert next(row for row in response.json()["places"] if row["code"] == "PLT-A")["address"] == "Gate 2"
+    calendar = response.json()
+    assert [row["name"] for row in calendar["holidays"]] == ["National holiday", "Another state holiday"]
+    places = {row["code"]: row for row in calendar["places"]}
+    assert places["PLT-A"]["address"] == "Gate 2"
+    assert [row["name"] for row in places["PLT-A"]["holidays"]] == ["National holiday", "State holiday"]
+    assert [row["name"] for row in places["PLT-B"]["holidays"]] == ["National holiday", "Another state holiday"]
 
 
 def test_buying_route_usage_counts_recorded_decisions_inside_the_90_day_window(

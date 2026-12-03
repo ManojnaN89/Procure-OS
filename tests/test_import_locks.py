@@ -120,10 +120,10 @@ def test_a_live_company_keeps_its_opening_stock_and_bank_accounts(apex: Apex, tm
     _rewrite(copy / "master" / "supplier_bank_account.csv", new_account)
     with Session(routing.engine_for(apex.slug)) as db:
         report = import_masters(db, copy)
-        assert report.mode == "update" and not report.rejected
+        assert report.mode == "update" and {p.table for p in report.rejected} == {"stock_opening", "supplier_bank_account"}
         assert sorted(map(str, db.execute(text("select * from stock_opening")).all())) == opening
         assert sorted(map(str, db.execute(text("select * from supplier_bank_account")).all())) == banks
-    said = [p.reason for p in report.warnings]
-    assert any(free in w and LIVE_LOCKS["stock_opening"] in w for w in said)
-    assert any("opening stock is loaded once" in w for w in said)  # the changed quantity: kept, as in update mode
-    assert any(w.startswith("SUP-003/") and LIVE_LOCKS["supplier_bank_account"] in w for w in said)
+    refused = [p.reason for p in report.rejected]
+    assert any(free in w and LIVE_LOCKS["stock_opening"] in w for w in refused)
+    assert any("opening stock is loaded once" in p.reason for p in report.warnings)
+    assert any(w.startswith("SUP-003/") and LIVE_LOCKS["supplier_bank_account"] in w for w in refused)

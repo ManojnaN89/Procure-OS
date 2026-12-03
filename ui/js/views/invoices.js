@@ -10,9 +10,9 @@
  * The record shows the match, approval, activity and related documents. Tax and source documents expand on demand.
  */
 const FinanceDisplay = {
-  dateField({ label, id, name = id, value, optional = false, min, cls = "" }) {
+  dateField({ label, id, name = id, value, optional = false, min, max, cls = "" }) {
     const field = UI.filterDateField({ label, name, value });
-    return field.replace("<input ", `<input${id ? ` id="${escapeHtml(id)}"` : ""}${cls ? ` class="${escapeHtml(cls)}"` : ""} ${min ? `data-min-date="${escapeHtml(min)}" ` : ""}`)
+    return field.replace("<input ", `<input${id ? ` id="${escapeHtml(id)}"` : ""}${cls ? ` class="${escapeHtml(cls)}"` : ""} ${min ? `data-min-date="${escapeHtml(min)}" ` : ""}${max ? `data-max-date="${escapeHtml(max)}" ` : ""}`)
       .replace('value="—"', 'value=""').replace(/ required(?=>)/, optional ? "" : " required");
   },
 
@@ -122,8 +122,9 @@ const FinanceDisplay = {
   readDate(input) {
     const text = input.value.trim();
     const date = UI.filterDate(text);
-    const min = input.dataset.minDate;
+    const { minDate: min, maxDate: max } = input.dataset;
     const message = !date && (text || input.required) ? "Use a date like 1 Dec 2026."
+      : date && max && date > max ? `Choose ${UI.filterDateText(max)} or earlier.`
       : date && min && date < min ? `Choose ${UI.filterDateText(min)} or later.` : "";
     UI.fieldError(input, message);
     if (message) return null;
@@ -159,6 +160,7 @@ const InvoicesView = {
     service_not_confirmed: "The service is not confirmed",
     irn_missing: "No IRN on an e-invoice",
     gstin_mismatch: "GSTIN does not match",
+    gstin_missing: "GSTIN missing",
     tax_not_allowed: "GST charged by a supplier who cannot",
     tax_head: "The tax split does not match the place of supply",
     gst_mismatch: "The GST rate or split does not match the order",
@@ -410,7 +412,7 @@ const InvoicesView = {
       values: { supplier: r.supplier, date: r.date, due: r.due_date, received: r.received_on,
         orders: (r.orders || []).join(" "), total: r.total, status: cause || r.status },
       cells: {
-        supplier: UI.recordButton(r.supplier || "Supplier") +
+        supplier: UI.recordButton(r.supplier && r.supplier !== r.supplier_code ? r.supplier : this.supplierWord(), r.supplier_code) +
           `<div class="cell-muted">${this.docNo(r.id)} · ${this.esc(r.number)}${kind && kind !== "Invoice" ? ` · ${this.esc(kind)}` : ""}</div>
           <div class="cell-muted">${this.esc(this.invoiceSource(r))}</div>`,
         orders: (r.orders || []).map((no) => this.orderLink(no)).join("<br>") +
@@ -460,7 +462,10 @@ const InvoicesView = {
     const panel = UI.openPreview(host, options, { opener, onClose: () => { if (changed) void reload?.(); } });
     const refresh = async () => {
       try {
-        const record = await API.getJSON(`/api/invoices/${encodeURIComponent(invoice.id)}`);
+        const [record, ppv] = await Promise.all([
+          API.getJSON(`/api/invoices/${encodeURIComponent(invoice.id)}`), PriceVariance.read("invoices", invoice.id),
+        ]);
+        record.ppv = ppv;
         if (!panel.isConnected) return;
         if (changed) onUpdate?.(record);
         const actions = this.detailActions(record, { header: true });
@@ -475,11 +480,16 @@ const InvoicesView = {
           body: `${this.invoiceFigures(record, true)}<div id="invAdvice">${this.recordInsight(record)}</div>
             ${record.status === "blocked" && !record.pending_release && !record.release?.allowed && record.release?.why_not ?
               UI.callout("warning", "Why release is blocked", UI.documentText(record.release.why_not)) : ""}
+            ${record.status === "blocked" && !record.pending_release && record.release?.options?.length ? `<div class="card card-body" data-variance-options>
+              <label class="field">Reason, or what to tell the supplier<textarea id="invVarianceNote" rows="2"></textarea></label>
+              <div class="btn-row"><button type="button" class="btn btn-primary btn-sm" id="invAmendPo">Amend PO</button>
+              <button type="button" class="btn btn-sm" id="invAskSupplier">Ask the supplier for a corrected invoice or credit note</button></div></div>` : ""}
             ${record.documents?.length ? `<details class="card card-body"><summary>Supplier documents</summary>${this.documentTab(record)}</details>` : ""}
             ${actions ? this.detailActions(record, { fieldsOnly: true }) : ""}
-            <div id="invNote" class="field-error" role="status"></div>`,
+            <div id="invNote" class="field-error" role="status"></div><div data-record-activity></div>`,
           footer: actions,
         });
+        void UI.activity(panel.querySelector("[data-record-activity]"), { type: "invoice", id: record.id });
         panel.querySelector(".suite-side-head").append(panel.querySelector("[data-invoice-facts]"));
         this.bindMatch(panel);
         void this.fillMatchOrders(panel, record);
@@ -712,11 +722,14 @@ const InvoicesView = {
       actions: `<button type="button" class="btn btn-sm" data-finance-file="${this.esc(fileId)}" data-filename="${this.esc(fileTitle)}">Download</button>`,
       body: '<div data-draft-file>Loading document…</div>',
     }) : UI.card({ title: "Supplier document", body: UI.recordEmpty("No source file is attached to this draft.") });
-    const readSource = draft.path === "qr" ? "From QR" : draft.path === "model" ? "Read by the assistant" : "Check manually";
+    const readSource = draft.path === "qr" ? "From QR" : draft.read_by === "text" ? "Read from the document text" : draft.path === "model" ? "Read by the assistant" : "Check manually";
+    // a partial reading keeps only values that passed their check: an empty field is the one to check
+    const partial = Boolean(draft.read_by);
     const provenance = (value, qr = false) => {
       if (value == null || value === "") return UI.statusChip("Check", "waiting");
       if (qr && draft.path === "qr") return UI.statusChip("From QR", "done");
-      return UI.statusChip(draft.problems.length ? "Check" : "Read from document", draft.problems.length ? "waiting" : "info");
+      const doubt = draft.problems.length && !partial;
+      return UI.statusChip(doubt ? "Check" : "Read from document", doubt ? "waiting" : "info");
     };
     const sourceChip = (html) => `<span data-draft-source>${html}</span>`;
     const chip = (value, qr = false) => sourceChip(provenance(value, qr));
@@ -742,7 +755,7 @@ const InvoicesView = {
             <td class="num">${UI.money(line.taxable, true)}</td>
             <td><input class="dr-gst" data-pos="${pos}" type="number" min="0" step="any" aria-label="Line ${pos + 1} GST rate" value="${this.esc(line.gst_rate || "")}"></td></tr>`).join("")}
         </tbody></table></div>
-        ${UI.card({ title: "Totals", body: this.docTotals([["Document total", draft.total]]) + chip(draft.total, true) })}
+        ${UI.card({ title: "Totals", body: this.docTotals([["Taxable", draft.taxable], ["CGST", draft.cgst], ["SGST", draft.sgst], ["IGST", draft.igst], ["Document total", draft.total]].filter(([, v], i, all) => i === all.length - 1 || v != null)) + chip(draft.total, true) })}
         ${draft.problems.length || draft.assumptions?.length ? UI.insight({
           summary: draft.problems.find((problem) => /total.*qr code/i.test(problem)) || draft.assumptions?.[0] || draft.problems[0],
           details: (draft.assumptions || []).map((hint) => `<p>${UI.documentText(hint)}</p>`).join(""),
@@ -882,7 +895,7 @@ const InvoicesView = {
           <label>Goods receipt<select id="invReceipt" aria-describedby="invReceiptHelp"></select>
             <span id="invReceiptHelp" class="cell-muted">Filters order items by receipt.</span></label>
           <label>Supplier's invoice number<input id="invNo" required autocomplete="off"></label>
-          ${FinanceDisplay.dateField({ label: "Invoice date", id: "invDate", value: this.today() })}
+          ${FinanceDisplay.dateField({ label: "Invoice date", id: "invDate", value: this.today(), max: this.today(), min: AppConfig.inputPolicy.earliest_invoice_date })}
           <label>IRN (e-invoice)<input id="invIrn" autocomplete="off"></label>
           <label>Place of supply<input id="invPlace" readonly aria-describedby="invPlaceHelp">
             <span id="invPlaceHelp" class="cell-muted">From the buyer GSTIN in Tax and document details.</span></label>
@@ -985,7 +998,7 @@ const InvoicesView = {
           <td>${this.orderLink(row.po_no)}</td><td>${this.esc(row.name)}<div class="cell-muted text-xs">${this.esc(row.item_code)}</div></td>
           <td class="num">${Master.qty(row.ordered, row.uom)}</td><td class="num">${Master.qty(row.received, row.uom)}</td>
           <td>${Master.qty(row.available, row.uom)}</td>
-          <td><input class="il-qty u-w-input-sm" type="number" min="0" step="any" aria-label="Quantity for ${this.esc(row.name)}"></td>
+          <td><input class="il-qty u-w-input-sm" type="number" min="${row.whole_quantity ? "1" : "0.0001"}" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" data-unit="${this.esc(row.uom)}" step="${row.whole_quantity ? "1" : "0.0001"}" aria-label="Quantity for ${this.esc(row.name)}"></td>
           <td><input class="il-price u-w-input-md" type="number" min="0" step="any" data-exact-price="${this.esc(row.unit_price)}"
             value="${this.esc(this.entryPrice(row.unit_price))}" aria-label="Price for ${this.esc(row.name)}"></td>
           <td class="num">${this.rate(row.gst_rate)}</td><td class="num" data-line-amount>—</td></tr>`).join("")}</tbody></table></div>`;
@@ -997,6 +1010,7 @@ const InvoicesView = {
     document.getElementById("invOrder").addEventListener("change", paint);
     box.querySelector("#invReceipt").addEventListener("change", paint);
     box.querySelector("#orderInvoiceForm").addEventListener("input", ({ target }) => {
+      if (target.matches(".il-qty") && target.hasAttribute("aria-invalid")) quantityError(target, { unit: target.dataset.unit, optional: true });
       if (target.matches(".il-qty, .il-price, #invBG")) previewTotals();
     });
     document.getElementById("invType").addEventListener("change", (event) => {
@@ -1008,7 +1022,10 @@ const InvoicesView = {
       const note = document.getElementById("invNote");
       const save = document.getElementById("invSave");
       const date = FinanceDisplay.readDate(document.getElementById("invDate"));
-      if (!date) { document.getElementById("invDate").reportValidity(); return; }
+      if (!date) { document.getElementById("invDate").focus(); return; }
+      const invalid = [...box.querySelectorAll("#invLines tr:not([hidden]) .il-qty")].find((input) =>
+        quantityError(input, { unit: input.dataset.unit, optional: true }));
+      if (invalid) { invalid.focus(); return; }
       const lines = selectedLines();
       if (!lines.length) { note.textContent = "Enter the quantity on at least one line."; return; }
       note.textContent = "";
@@ -1056,14 +1073,14 @@ const InvoicesView = {
     let vendors = [];
     try { vendors = (await API.getJSON("/api/vendors?status=active")).map((vendor) => [vendor.code || vendor.id, vendor.name || vendor.legal_name]); }
     catch { box.innerHTML = UI.errorState({ title: "Suppliers could not load", text: "Reload the page; if it still fails, tell your administrator." }); return; }
-    const line = () => `<tr><td><input class="bl-desc" placeholder="What was supplied" aria-label="Line description"></td><td><input class="bl-qty" type="number" min="0" step="any" value="1" aria-label="Line quantity"></td><td><input class="bl-price" type="number" min="0" step="any" aria-label="Line unit price"></td><td><input class="bl-rate" type="number" min="0" step="any" placeholder="GST %" aria-label="Line GST rate"></td><td><button type="button" class="icon-btn" data-remove-bill-line aria-label="Remove item" title="Remove item"><i class="ti ti-trash" aria-hidden="true"></i></button></td></tr>`;
+    const line = () => `<tr><td><input class="bl-desc" placeholder="What was supplied" aria-label="Line description"></td><td><input class="bl-qty" type="number" min="0.0001" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" step="0.0001" value="1" aria-label="Line quantity"></td><td><input class="bl-price" type="number" min="0" step="any" aria-label="Line unit price"></td><td><input class="bl-rate" type="number" min="0" step="any" placeholder="GST %" aria-label="Line GST rate"></td><td><button type="button" class="icon-btn" data-remove-bill-line aria-label="Remove item" title="Remove item"><i class="ti ti-trash" aria-hidden="true"></i></button></td></tr>`;
     box.innerHTML = UI.card({
       title: "Bill Without a Purchase Order",
       body: `<form id="billInvoiceForm">
         <div class="form-grid">
           <label>${this.supplierWord()}<select id="blSupplier">${vendors.map(([code, name]) => `<option value="${this.esc(code)}">${this.esc(name)}</option>`).join("")}</select></label>
           <label>Supplier's bill number<input id="blNo" required></label>
-          ${FinanceDisplay.dateField({ label: "Bill date", id: "blDate", value: this.today() })}
+          ${FinanceDisplay.dateField({ label: "Bill date", id: "blDate", value: this.today(), max: this.today(), min: AppConfig.inputPolicy.earliest_invoice_date })}
           <label>Category<select id="blCategory"></select></label>
           <label>${UI.label("cost_centre", "Cost centre")}<input id="blCC"></label>
           <label>GL account<input id="blGL"></label>
@@ -1123,7 +1140,9 @@ const InvoicesView = {
       const note = document.getElementById("blNote");
       const button = document.getElementById("blSave");
       const date = FinanceDisplay.readDate(document.getElementById("blDate"));
-      if (!date) { document.getElementById("blDate").reportValidity(); return; }
+      if (!date) { document.getElementById("blDate").focus(); return; }
+      const invalid = [...box.querySelectorAll(".bl-qty")].find((input) => quantityError(input, { optional: true }));
+      if (invalid) { invalid.focus(); return; }
       note.textContent = "";
       const copyInput = document.getElementById("blCopy");
       const supportInput = document.getElementById("blSupport");
@@ -1261,7 +1280,10 @@ const InvoicesView = {
     container.innerHTML = `<div class="page-header">${back}<h1>${this.docNo(id)}</h1></div>${UI.loadingState(4, "Loading invoice")}`;
     let i;
     try {
-      i = await API.getJSON(`/api/invoices/${encodeURIComponent(id)}`);
+      const [record, ppv] = await Promise.all([
+        API.getJSON(`/api/invoices/${encodeURIComponent(id)}`), PriceVariance.read("invoices", id),
+      ]);
+      i = { ...record, ppv };
     } catch (error) {
       if (container.isConnected && turn === Router.turn) container.innerHTML = `<div class="page-header">${back}<h1>${this.docNo(id)}</h1></div>${error && error.status === 403
         ? UI.noAccess({ what: "this invoice" })
@@ -1412,12 +1434,13 @@ const InvoicesView = {
         </div>
         <div class="doc-side">
           ${this.invoiceFigures(i)}
-          ${this.approvalAndBudget(i)}
+          ${this.approvalAndBudget(i)}<div data-record-activity></div>
           ${UI.card({ title: "Activity", body: UI.timeline(this.activity(i)) + '<div data-autopilot-activity></div><div id="invoiceAudit"></div>' })}
           ${Auth.can("track.view") ? '<div id="invoiceTrace"></div>' : ""}
         </div>
       </div>`;
     this.wireDetail(container, i);
+    void UI.activity(container.querySelector("[data-record-activity]"), { type: "invoice", id: i.id });
     this.bindMatch(container);
     FinanceDisplay.bindDownloads(container, `#/invoices/${encodeURIComponent(id)}`);
     this.loadInvoiceTds(id);
@@ -1440,11 +1463,14 @@ const InvoicesView = {
         const res = await API.postJSON(`/api/invoices/${encodeURIComponent(id)}/${verb}`, body || {});
         if (res.ok) {
           const outcomes = { approve: "Approved", reject: "Rejected", authorise: "Authorised",
-            release: "Release requested", rematch: "Match recorded", cancel: "Cancelled" };
+            release: "Release requested", rematch: "Match recorded", cancel: "Cancelled",
+            "amend-po": res.data.status === "applied" ? "Amendment approved automatically" : "Amendment sent for approval",
+            "ask-supplier": "Supplier asked" };
           const next = { approve: this.nextStep(res.data.status) || "Decision recorded on the invoice",
             reject: "Rejection recorded on the invoice", authorise: this.nextStep(res.data.status) || "Awaiting invoice approval",
             release: "Waiting for release approval", rematch: this.nextStep(res.data.status) || "See the updated match",
-            cancel: "Cancellation recorded on the invoice" }[verb];
+            cancel: "Cancellation recorded on the invoice", "amend-po": res.data.reason || "Waiting for the order amendment to be approved",
+            "ask-supplier": "Held until the corrected invoice or credit note arrives" }[verb];
           if (onDecision) onDecision(outcomes[verb], res.data, next);
           else {
             UI.actionToast({ number: id, outcome: outcomes[verb], next: res.data.next || { message: next },
@@ -1483,6 +1509,12 @@ const InvoicesView = {
       } catch { fail("The explanation did not arrive. Try again."); }
     }));
     on("invRematch", (button) => post(button, "rematch"));
+    const varianceNote = () => (field("invVarianceNote")?.value || "").trim();
+    on("invAmendPo", (button) => {
+      if (!varianceNote()) { fail("Give a reason for the amendment."); field("invVarianceNote")?.focus(); return; }
+      return post(button, "amend-po", { reason: varianceNote() });
+    });
+    on("invAskSupplier", (button) => post(button, "ask-supplier", { note: varianceNote() }));
     on("invRelease", () => {
       const strip = field("invWhyConfirm");
       if (strip) strip.hidden = false;
@@ -1490,7 +1522,19 @@ const InvoicesView = {
       if (reason) reason.focus();
     });
     on("invWhyNo", () => { const strip = field("invWhyConfirm"); if (strip) strip.hidden = true; });
-    on("invWhyOk", (button) => post(button, "release", { reason: reasonText() }));
+    on("invWhyOk", (button) => {
+      const reason = reasonText();
+      const fieldReason = field("invReason");
+      const minimum = Number(AppConfig.inputPolicy.invoice_release_reason_min || 0);
+      const letters = reason.match(/\p{L}/gu) || [];
+      if (minimum && (letters.length < minimum || new Set(letters.map((letter) => letter.toLowerCase())).size < 2)) {
+        UI.fieldError(fieldReason, `Give a reason with at least ${minimum} letters.`);
+        fieldReason.focus();
+        return;
+      }
+      UI.fieldError(fieldReason);
+      return post(button, "release", { reason });
+    });
     on("invCancel", (button) => {
       if (!needReason("A reason is needed to cancel the invoice.")) return;
       if (this.armed(button, `Cancel ${id} (${total})? Click again`)) post(button, "cancel", { reason: reasonText() });
@@ -1679,6 +1723,7 @@ const InvoicesView = {
     ] : [{ key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true },
       { key: "price", label: "Unit price", numeric: true }, { key: "taxable", label: "Taxable", numeric: true },
       { key: "status", label: compact ? "Result" : "Match" }];
+    if (i.lines.some((line) => line.po_no)) columns.push({ key: "ppv", label: "PPV vs standard", numeric: true, sort: false });
     return `<div data-invoice-match>${UI.dataTable({
       label: threeWay ? "Three-way match" : "Invoice items", minWidth: threeWay ? 505 : 470, columns,
       rows: i.lines.map((line) => this.matchLine(i, line)),
@@ -1748,6 +1793,7 @@ const InvoicesView = {
         billed: `${this.esc(formatQty(line.qty))}<div class="cell-muted u-nowrap">${UI.wholeMoney(line.unit_price)} / unit</div>`,
         qty: `${this.esc(formatQty(line.qty))} <span class="cell-muted">${this.esc(UI.unit(line.uom))}</span>`,
         price: UI.money(line.unit_price, true), taxable: UI.money(line.taxable, true),
+        ppv: PriceVariance.figure(i.ppv?.[line.line_no], "invoiced"),
         status: match.result ? UI.pill(Terms.plain(match.result), match.result === "blocked" ? "blocked" : "done") : "?",
       },
     };

@@ -129,4 +129,5 @@ def test_an_attachment_that_cannot_be_read_does_not_stop_the_email_being_read(sh
 
     draft_id = _read(shop, email_id, gw)
 
-    assert draft_id is not None and _draft(shop, draft_id)["status"] == "pending"
+    # the draft is still made from the readable attachment, but the unread one sends it to a person
+    assert draft_id is not None and _draft(shop, draft_id)["status"] == "needs_person"

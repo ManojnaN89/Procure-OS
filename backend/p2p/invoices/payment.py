@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import budget_ledger
 from p2p.formulas import budget as budget_rules
+from p2p.formulas import matching
 from p2p.formulas import payment as rules
 from p2p.formulas.calendar import IST, business_today
 from p2p.platform import notifications, reference
@@ -140,6 +141,64 @@ def _booked_on(db: Session, event: date) -> date:
     return today
 
 
+def _invoice_due(
+    inv: dict[str, Any], sup: dict[str, Any], terms: dict[str, Any] | None, accepted: date, limits: rules.MsmeLimits
+) -> date:
+    return rules.due_date(
+        baseline=terms["baseline"] if terms else "invoice_date",
+        days=int(terms["days"]) if terms else 30,
+        invoice_date=inv["invoice_date"],
+        accepted_on=accepted,
+        msme_category=sup["msme_category"],
+        msme_agreement=bool(sup["msme_agreement"]),
+        agreed_days=sup["agreed_payment_days"],
+        limits=limits,
+    )
+
+
+def automatic_candidates(db: Session, on: date, through: date) -> list[dict[str, Any]]:
+    """Invoices due by the cutoff, including unbooked bills for the record of what was held back."""
+    calendar = reference.calendar_for(db)
+    limits = msme_limits(db)
+    rows = (
+        db.execute(
+            text(
+                "select i.*, s.msme_category, s.msme_agreement, s.agreed_payment_days, t.baseline, t.days, "
+                "exists (select 1 from match_result m where m.invoice_no = i.no and m.result = 'blocked' "
+                "and m.resolved_at is null and :price = any(coalesce(m.reasons, array[m.reason_codes]))) as price_block "
+                "from invoice i join supplier s on s.code = i.supplier_code "
+                "left join payment_terms t on t.code = s.payment_terms_code "
+                "where i.type = 'invoice' and i.status not in ('paid', 'cancelled') and i.received_on <= :on "
+                "and (coalesce(i.pay_by, i.due_date) is null or coalesce(i.pay_by, i.due_date) <= :through) "
+                "order by i.no for update of i"
+            ),
+            {"on": on, "through": through, "price": matching.PRICE},
+        )
+        .mappings()
+        .all()
+    )
+    candidates: list[dict[str, Any]] = []
+    for row in rows:
+        inv = dict(row)
+        small = inv["msme_category"] in rules.MSME_CATEGORIES
+        pay_by = inv["pay_by"] or inv["due_date"]
+        deadline = None
+        if small or pay_by is None:
+            accepted = accepted_on(db, inv)
+            if small:
+                deadline = rules.msme_deadline(
+                    accepted, bool(inv["msme_agreement"]), inv["agreed_payment_days"], limits
+                )
+            if pay_by is None:
+                due = _invoice_due(inv, inv, inv if inv["days"] is not None else None, accepted, limits)
+                pay_by = rules.pay_by(due, calendar)
+        if pay_by <= through:
+            candidates.append({**inv, "pay_by": pay_by, "msme_deadline": deadline})
+    return sorted(
+        candidates, key=lambda row: rules.payment_run_priority(row["pay_by"], row["msme_deadline"], row["no"])
+    )
+
+
 def book_invoice(db: Session, no: str) -> None:
     """Work out the due date and pay-by day, take off any settled advance, and propose the tax to hold back, once."""
     inv = db.execute(text("select * from invoice where no = :n for update"), {"n": no}).mappings().one()
@@ -147,16 +206,7 @@ def book_invoice(db: Session, no: str) -> None:
         return
     sup = db.execute(text("select * from supplier where code = :c"), {"c": inv["supplier_code"]}).mappings().one()
     terms = _terms(db, sup["payment_terms_code"])
-    due = rules.due_date(
-        baseline=terms["baseline"] if terms else "invoice_date",
-        days=int(terms["days"]) if terms else 30,
-        invoice_date=inv["invoice_date"],
-        accepted_on=accepted_on(db, dict(inv)),
-        msme_category=sup["msme_category"],
-        msme_agreement=bool(sup["msme_agreement"]),
-        agreed_days=sup["agreed_payment_days"],
-        limits=msme_limits(db),
-    )
+    due = _invoice_due(dict(inv), dict(sup), terms, accepted_on(db, dict(inv)), msme_limits(db))
     used_g, used_t = _use_advances(db, dict(inv))
     booked_on = _booked_on(db, inv["invoice_date"])
     booked_at = datetime.combine(booked_on, time(12, 0), tzinfo=IST).astimezone(UTC)
@@ -222,7 +272,7 @@ def _approved_notes(db: Session, supplier: str, linked_to: set[str]) -> list[tup
     return [(str(r[0]), D(r[1])) for r in rows]
 
 
-def payable(db: Session, no: str, on: date) -> Payable:
+def payable(db: Session, no: str, on: date, *, preview_tds: bool = False) -> Payable:
     """What is paid for an invoice on a date: its total less the confirmed tax, the notes used against it, the advance
     already settled on its order and the early-payment discount if it is earned; plus interest when a micro or small
     supplier is paid after the MSMED Act's deadline counted from acceptance (paid on top, as its own amount)."""
@@ -257,11 +307,19 @@ def payable(db: Session, no: str, on: date) -> Payable:
         window_end = rules.discount_window_end(baseline, days) if pct > 0 and days > 0 else None
     # the notes an earlier run already used on this invoice are behind offset_used; only the rest can be used now
     notes = _approved_notes(db, inv["supplier_code"], {no})
-    cash = max(D(inv["total"]) - D(inv["tds_amount"]) - D(inv["advance_used"]) - discount, D(0))
+    withholding = D(inv["tds_amount"])
+    if preview_tds:
+        withholding += D(
+            db.execute(
+                text("select coalesce(sum(amount), 0) from tds_entry where invoice_no = :n and status = 'proposed'"),
+                {"n": no},
+            ).scalar_one()
+        )
+    cash = max(D(inv["total"]) - withholding - D(inv["advance_used"]) - discount, D(0))
     used, left = rules.offset(cash, notes)
     credit = sum((amount for _, amount in used), D(0))
     return Payable(
-        no, D(inv["total"]), D(inv["tds_amount"]), credit, interest, inv["due_date"],
+        no, D(inv["total"]), withholding, credit, interest, inv["due_date"],
         [ref for ref, _ in used], D(inv["advance_used"]), discount, window_end,
         sup["msme_category"] in rules.MSME_CATEGORIES,
     )  # fmt: skip

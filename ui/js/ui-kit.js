@@ -121,7 +121,8 @@ const UI = {
     return tidyMoney(value)
       .replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w-])/g, (date) => this.date(date))
       .replace(/\b0([1-9]) (?=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec) \d{4}\b)/g, "$1 ")
-      .replace(/\bSept(?= \d{4}\b)/g, "Sep");
+      .replace(/\bSept(?= \d{4}\b)/g, "Sep")
+      .replace(/(\d\s+)(NOS|OTH|KGS|LTR|MTR)\b/g, (_, quantity, unit) => quantity + this.unit(unit));
   },
 
   sentenceCase(value) {
@@ -134,7 +135,10 @@ const UI = {
       index && /^[A-Z][a-z]+$/.test(word) && word !== "Autopilot" ? word.toLowerCase() : word);
   },
 
-  unit(value) { return String(value ?? "").trim().toUpperCase(); },
+  unit(value) {
+    const code = String(value ?? "").trim().toUpperCase();
+    return ({ NOS: "pcs", PCS: "pcs", OTH: "other", OTHER: "other", KGS: "kg", KG: "kg", LTR: "litre", LITRE: "litre", MTR: "m", M: "m" })[code] || code;
+  },
 
   quantity(value, unit, decimals) {
     const qty = formatQty(value, unit, decimals);
@@ -180,6 +184,53 @@ const UI = {
     RTV: ["Return to supplier", "arrow-back-up"], RTN: ["Supplier return", "arrow-back-up"],
     RCL: ["Recovery claim", "receipt-refund"], CNT: ["Contract", "file-certificate"], FB: ["Forward buy", "calendar-dollar"],
     HOLD: ["Stock hold", "package"], JOB: ["Background job", "clock"],
+  },
+
+  /** A link to one record's own page ("#/requisitions/REQ-..."), not to a list: rows open these as full pages. */
+  recordPage(href) {
+    const path = String(href || "").split("?")[0];
+    return /^#\/[\w-]+(?:\/[\w-]+)*\/[A-Z][A-Z0-9]*-[A-Z0-9-]*\d[A-Z0-9-]*$/.test(path) ? href : "";
+  },
+
+  /** A page's own stylesheets, added once (the record pages bring css/record-page.css and their own). */
+  loadStyles(...hrefs) {
+    for (const href of hrefs) {
+      if (document.querySelector(`link[href="${href}"]`)) continue;
+      const sheet = document.createElement("link");
+      sheet.rel = "stylesheet";
+      sheet.href = href;
+      document.head.append(sheet);
+    }
+  },
+
+  /**
+   * The trail of a full record page (css/record-page.css): one circle per step, done ticked, the current one ringed.
+   * Each step is { name, href, done, who: [[label, tone]], lines: [html] }; `now` is the current step's index (-1 for
+   * none). Names and chips are escaped here; `lines` are HTML the page has already escaped.
+   */
+  recordTrail({ title, sub = "", label, steps, now }) {
+    const esc = escapeHtml;
+    const items = steps.map((step, index) => {
+      const state = step.done ? "done" : index === now ? "now" : "todo";
+      const name = step.href ? `<a class="rec-step-name" href="${esc(step.href)}">${esc(step.name)}</a>`
+        : `<span class="rec-step-name">${esc(step.name)}</span>`;
+      const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
+        `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${esc(chip)}</span>`).join("");
+      const lines = (step.lines || []).filter(Boolean).join("<br>");
+      return `<li class="is-${state}"${state === "now" ? ' aria-current="step"' : ""}>
+        <span class="rec-step-mark" aria-hidden="true">${state === "done" ? "✓" : index + 1}</span>
+        ${name}<span class="sr-only"> (${state === "done" ? "done" : state === "now" ? "now" : "to come"})</span>${who}
+        ${lines ? `<span class="rec-step-lines">${lines}</span>` : ""}
+      </li>`;
+    }).join("");
+    return `<div class="card-head"><h2 class="card-title">${esc(title)}</h2>${sub ? `<span class="card-sub">${esc(sub)}</span>` : ""}</div>
+      <ol class="rec-train" style="--rec-steps: ${steps.length}" aria-label="${esc(label)}">${items}</ol>`;
+  },
+
+  /** One small figure card of a record page: label, value (HTML) and a quiet line (HTML). */
+  recordFigure(label, value, sub, tone = "") {
+    return `<div class="card rec-fig${tone ? ` is-${tone}` : ""}"><div class="rec-fig-label">${escapeHtml(label)}</div>
+      <div class="rec-fig-value">${value}</div><div class="rec-fig-sub">${sub}</div></div>`;
   },
 
   documentPattern() {
@@ -284,7 +335,6 @@ const UI = {
       host = document.createElement("div");
       host.id = "toastHost";
       host.className = "toast-host";
-      host.setAttribute("role", "status");
       host.setAttribute("aria-live", "polite");
       document.body.appendChild(host);
     }
@@ -313,21 +363,25 @@ const UI = {
     if (host) document.body.appendChild(host);
   },
 
-  confirmAction({ title, message = "", confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false }) {
+  confirmAction({ title, message = "", links = [], confirmLabel = "Confirm", cancelLabel = "Cancel", danger = false }) {
     if (document.querySelector(".suite-confirm[open]")) return Promise.resolve(false);
     const opener = document.activeElement;
     const dialog = document.createElement("dialog");
     dialog.className = "suite-confirm";
     dialog.setAttribute("aria-labelledby", "suite-confirm-title");
     if (message) dialog.setAttribute("aria-describedby", "suite-confirm-message");
+    const records = links.filter(({ href }) => href.startsWith("#/")).map(({ href, label, detail }) =>
+      `<li><a href="${escapeHtml(href)}">${escapeHtml(label)}</a>${detail ? ` · ${escapeHtml(detail)}` : ""}</li>`);
     dialog.innerHTML = `<div class="suite-confirm-body">
       <h2 id="suite-confirm-title">${escapeHtml(title)}</h2>
       ${message ? `<p id="suite-confirm-message">${this.documentText(message)}</p>` : ""}
+      ${records.length ? `<ul class="u-list">${records.join("")}</ul>` : ""}
       <div class="btn-row suite-confirm-actions">
         <button type="button" class="btn" autofocus>${escapeHtml(cancelLabel)}</button>
         <button type="button" class="btn ${danger ? "btn-danger" : "btn-primary"}">${escapeHtml(confirmLabel)}</button>
       </div></div>`;
     const [cancel, confirm] = dialog.querySelectorAll("button");
+    const recordLinks = [...dialog.querySelectorAll("a")];
     return new Promise((resolve) => {
       const finish = (accepted) => {
         if (!dialog.isConnected) return;
@@ -339,16 +393,25 @@ const UI = {
       };
       cancel.onclick = () => finish(false);
       confirm.onclick = () => finish(true);
+      recordLinks.forEach((link) => link.addEventListener("click", (event) => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        const href = link.hash;
+        finish(false);
+        window.location.hash = href;
+      }));
       dialog.addEventListener("close", () => finish(false));
       dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(false); });
       dialog.addEventListener("keydown", (event) => {
         if (!["Escape", "Enter", "Tab"].includes(event.key)) return;
+        if (event.key === "Enter" && event.target.matches("a")) return;
         event.preventDefault();
         event.stopPropagation();
         if (event.key === "Tab") {
-          const next = event.shiftKey ? (event.target === cancel ? confirm : cancel)
-            : (event.target === confirm ? cancel : confirm);
-          next.focus();
+          const focusable = [...recordLinks, cancel, confirm];
+          const offset = event.shiftKey ? -1 : 1;
+          const index = focusable.indexOf(event.target);
+          focusable[(index + offset + focusable.length) % focusable.length].focus();
         } else if (!event.repeat) finish(event.key === "Enter");
       });
       let pressedOutside = false;
@@ -659,7 +722,13 @@ const UI = {
     const detail = kind || (secondary && secondary !== label) ? documentLabel : "";
     const supporting = [detail, context].filter(Boolean).join(" · ");
     const tooltip = contextTitle ? [detail, contextTitle].filter(Boolean).join(" · ") : supporting;
-    return this.tableText(name, "suite-record-name") + (supporting ? this.tableText(supporting, "suite-record-context", tooltip) : "");
+    const headline = this.tableText(name, "suite-record-name");
+    if (no && detail && context) {
+      return headline + `<span class="suite-cell-text suite-record-context" title="${escapeHtml(tooltip)}">` +
+        `<span class="suite-record-reference">${escapeHtml(detail)}</span>` +
+        `<span class="suite-cell-text suite-record-extra">&nbsp;· ${escapeHtml(context)}</span></span>`;
+    }
+    return headline + (supporting ? this.tableText(supporting, `suite-record-context${no && detail ? " suite-record-reference" : ""}`, tooltip) : "");
   },
 
   recordButton(label, secondary = "", context = "", options) {
@@ -696,7 +765,7 @@ const UI = {
     if (!cell.includes("suite-record-name") || cell.includes("suite-record-context") || cell.includes("document-number")) return cell;
     const doc = this.documentInfo(key);
     return doc && !cell.includes(doc.no) ? cell.replace("</button>", () =>
-      this.tableText(`${doc.type} ${doc.no}`, "suite-record-context") + "</button>") : cell;
+      this.tableText(`${doc.type} ${doc.no}`, "suite-record-context suite-record-reference") + "</button>") : cell;
   },
 
   dataTable({ label, columns, rows, minWidth, select = false, open = false, empty = "No records", emptyActions = "" }) {
@@ -716,8 +785,9 @@ const UI = {
       const status = this.isStatusColumn(key, label);
       const date = this.isDateColumn(key, label);
       const numeric = column.numeric || this.MONEY_COLUMN.test(label);
+      const sized = Number.isFinite(width) && width > 0;
       const classes = [numeric && "num", status && "table-status", date && "table-date",
-        key === recordKey && !width && "table-record-fill"].filter(Boolean).join(" ");
+        sized && !numeric && !date && "table-sized", key === recordKey && !sized && "table-record-fill"].filter(Boolean).join(" ");
       const layout = (classes ? ` class="${classes}"` : "") +
         (status && width > 0 ? ` style="--table-status-width:${Number(width)}px"` : "");
       return { ...column, numeric, layout, date };
@@ -774,6 +844,10 @@ const UI = {
 
   bindTable(root, { onOpen, onSelection } = {}) {
     const table = root.querySelector("[data-suite-table]");
+    const secondary = 'td[data-column="answer"] > div, td > .suite-record + .cell-muted:has(.document-number)';
+    for (const detail of table.querySelectorAll(secondary)) {
+      if (!detail.title) detail.title = detail.textContent.trim();
+    }
     const body = table.tBodies[0];
     const rows = [...body.rows];
     const hasGroups = rows.some((row) => row.dataset.group);
@@ -1147,13 +1221,10 @@ const UI = {
       `<li>${this.documentText(item)}</li>`).join("")}</ul>` : "";
     const allNotes = [...new Set([...notes, ...otherNotes])].filter((line) => line !== headline);
     const preview = allNotes.slice(0, 3);
-    const clip = (text) => text.length > 110 ? (text.slice(0, 107).replace(/\s+\S*$/, "") + "…") : text;
-    const overflow = [...preview.filter((line) => line.length > 110), ...allNotes.slice(3)];
     const allRows = [...new Map([...figures, ...otherFigures].map((row) => [JSON.stringify(row), row])).values()];
-    const more = (headline.length > 60 ? `<strong>${this.documentText(headline)}</strong>` : "") +
-      bulletList(overflow) + this.insightTable(allRows.slice(4)) + evidence.html;
+    const more = bulletList(allNotes.slice(3)) + this.insightTable(allRows.slice(4)) + evidence.html;
     return `<div class="${card ? "ai-card-head" : "suite-insight-summary"} suite-insight-headline" title="${escapeHtml(headline)}"><strong>${this.documentText(headline)}</strong></div>
-      ${card && preview.length ? `<div class="ai-card-text">${bulletList(preview.map(clip))}</div>` : bulletList(preview.map(clip))}
+      ${card && preview.length ? `<div class="ai-card-text">${bulletList(preview)}</div>` : bulletList(preview)}
       ${this.insightTable(allRows.slice(0, 4))}${this.insightMore(more)}`;
   },
 
@@ -1189,17 +1260,17 @@ const UI = {
     const mrp = new RegExp(`^The MRP run found a net need of (${quantity}) from a gross need of (${quantity})[.!?]?$`, "i").exec(line);
     if (mrp) {
       rows.push(["Net need", mrp[1]], ["Gross need", mrp[2]]);
-      return "Material requirements from MRP";
+      return line;
     }
     const ordered = new RegExp(`^(${quantity}) ordered at (${this.INSIGHT_MONEY}) per unit[.!?]?$`, "i").exec(line);
     if (ordered) {
       rows.push(["Ordered", ordered[1]], ["Price per unit", ordered[2]]);
-      return "";
+      return line;
     }
     const onHand = new RegExp(`^(.+?) has (${quantity}) free at the selected location[.!?]?$`, "i").exec(line);
     if (onHand) {
       rows.push([`On hand · ${onHand[1]}`, onHand[2]]);
-      return "Stock available at the selected location";
+      return line;
     }
     const named = new RegExp(`^(price(?: per unit)?|unit price|market price|estimated saving|saving|days|lead time)(?:\\s*:\\s*|\\s+)(${this.INSIGHT_MONEY}|${this.INSIGHT_DAYS}|${this.INSIGHT_NUMBER})[.!?]?$`, "i").exec(line);
     if (named) {
@@ -1209,7 +1280,7 @@ const UI = {
     const waited = new RegExp(`^The oldest has waited (${this.INSIGHT_DAYS})[.!?]?$`, "i").exec(line);
     if (waited) {
       rows.push(["Time waiting", waited[1]]);
-      return "";
+      return line;
     }
     const moneyAtStart = new RegExp(`^(${this.INSIGHT_MONEY}) (per unit above market|actual|committed|budget)[.!?]?$`, "i").exec(line);
     if (moneyAtStart) {
@@ -1220,21 +1291,8 @@ const UI = {
     const discount = new RegExp(`^(Pay by .+?) to receive a discount of (${this.INSIGHT_MONEY})[.!?]?$`, "i").exec(line);
     if (discount) {
       rows.push(["Discount", discount[2]]);
-      return discount[1];
     }
-    const embedded = new RegExp(`${this.INSIGHT_MONEY}|${this.INSIGHT_DAYS}|${this.INSIGHT_NUMBER}%(?=\\s+(?:above|below|saving|discount))`, "gi");
-    return line.replace(embedded,
-      (value, index, sentence) => {
-        const before = sentence.slice(0, index);
-        const after = sentence.slice(index + value.length);
-        const days = /days?$/i.test(value);
-        const label = days ? /wait/i.test(before) ? "Time waiting" : /lead|deliver/i.test(before) ? "Delivery time" : "Days"
-          : /%$/.test(value) ? "Difference" : /saving|saves|saved/i.test(before.slice(-30) + after.slice(0, 28)) ? "Saving"
-            : /last price paid/i.test(before.slice(-30)) ? "Last price paid" : /market price/i.test(before.slice(-20)) ? "Market price"
-              : /per unit/i.test(after.slice(0, 12)) ? "Price per unit" : /price|quote/i.test(before.slice(-25)) ? "Price" : "Amount";
-        rows.push([label, value]);
-        return days ? "the time shown" : label === "Difference" ? "the percentage shown" : "the amount shown";
-      });
+    return line;
   },
 
   insightPlainText(node) {
@@ -1510,7 +1568,10 @@ const UI = {
    * focus goes back to the button. Both answers are off while `onYes` runs; if it throws, the message is shown in words
    * beside the pair and the pair stays for another try. Call it from the button's click handler.
    */
-  confirmInline(button, { question = "Are you sure?", yesLabel = "Yes", noLabel = "Not yet", yesId = "", noId = "", onYes } = {}) {
+  confirmInline(button, { question = "Are you sure?", yesLabel = "Confirm", noLabel = "Cancel", yesId = "", noId = "", onYes } = {}) {
+    // the owner's wording everywhere: Confirm or Cancel, never Yes / Not yet
+    if (/^yes/i.test(yesLabel)) yesLabel = "Confirm";
+    if (/^(no|not yet)$/i.test(noLabel)) noLabel = "Cancel";
     if (!button || button.dataset.confirming) return null;
     button.dataset.confirming = "1";
     // ids for tests and scripts: the button's own id plus Yes / No

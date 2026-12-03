@@ -88,8 +88,10 @@ def record(db: Session, po_no: str, *, made_by: str, reason: str | None = None) 
     now = approved_versions.snapshot(db, po_no)
     db.execute(
         text(
-            "insert into po_version (po_no, version, made_at, made_by, reason, snapshot) "
-            "values (:p, :v, :at, :by, :r, cast(:s as jsonb))"
+            "insert into po_version (po_no, version, made_at, made_by, reason, snapshot, promised_dates) "
+            "values (:p, :v, :at, :by, :r, cast(:s as jsonb), "
+            "(select coalesce(jsonb_object_agg(line_no, promised_date), '{}'::jsonb) "
+            "from po_line where po_no = :p and status <> 'cancelled' and promised_date is not null))"
         ),
         {"p": po_no, "v": now.version, "at": _made_at(), "by": made_by, "r": reason, "s": _json(now)},
     )
@@ -131,6 +133,8 @@ def issue_document(db: Session, tenant: str, po_no: str) -> Issued | None:
     if row and row["document_id"]:
         return Issued(int(row["document_id"]), str(row["sha256"]))
     try:
+        if row and row["payment_offer"] is None:
+            _freeze_payment_offer(db, po_no, version)
         pdf = document.order_document(db, po_no)
     except Exception as exc:  # noqa: BLE001 - the order still goes out as text; a fault in the document must not stop it
         log.warning("the document of %s version %s could not be made", po_no, version, exc_info=True)
@@ -156,9 +160,23 @@ def issue_document(db: Session, tenant: str, po_no: str) -> Issued | None:
     return Issued(saved.id, saved.sha256)
 
 
+def _freeze_payment_offer(db: Session, po_no: str, version: int) -> None:
+    db.execute(
+        text("update po_version set payment_offer = cast(:offer as jsonb) "
+             "where po_no = :n and version = :v and payment_offer is null"),
+        {"n": po_no, "v": version, "offer": json.dumps(document.current_payment_offer(db, po_no))},
+    )  # fmt: skip
+
+
 def mark_sent(db: Session, po_no: str, version: int, to: str) -> None:
     """The version went to the supplier at this address, on the business date (the caller commits)."""
     _ensure(db, po_no, version)
+    if db.execute(
+        text("select 1 from po p join po_version v on (v.po_no, v.version) = (p.no, p.version) "
+             "where p.no = :n and v.version = :v and v.payment_offer is null and v.sent_at is null"),
+        {"n": po_no, "v": version},
+    ).scalar():  # fmt: skip
+        _freeze_payment_offer(db, po_no, version)
     db.execute(
         text("update po_version set sent_at = :at, sent_to = :t where po_no = :p and version = :v"),
         {"at": _made_at(), "t": to, "p": po_no, "v": version},

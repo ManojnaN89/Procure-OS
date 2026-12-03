@@ -4,6 +4,7 @@ mailed has no document and its PDF is a draft; the versions are listed and any t
 the stored document of its link's version; another company sees none of it."""
 
 import uuid
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -82,10 +83,93 @@ def test_a_minor_revision_with_the_supplier_is_issued_with_its_own_document_and_
     assert v2["sent_to"] == "s1@supplier.example"
     page = _pdf_text(attachment(outbox))
     assert f"PURCHASE ORDER {po_no}, version 2" in page and "This version:" in page and "944.00" in page
+    assert "Version 2 supersedes version 1" in page and "Changes in this revision" in page
+    assert "Line 1 · Quantity: 10.0000 to 8.0000" in page
     (link,) = rows(
         shop, "select po_version from supplier_link where id = :i", i=supplier_links.read(_token(mail["body"])).id
     )
     assert link["po_version"] == 2  # a link for the version mailed (R24)
+
+
+def test_the_pdf_uses_stored_bookkeeping_amounts_and_identifies_both_parties(shop: Session, outbox: Outbox) -> None:
+    po_no, _, _ = sent_order(shop, outbox)
+    shop.execute(text("update company set pan = 'BBBBB0000B'"))
+    shop.execute(text("update location set gstin = '27BBBBB0000B1ZP', address = '12 Synthetic Road'"))
+    shop.execute(text("insert into ref_gst_state values ('29', 'Karnataka') on conflict do nothing"))
+    shop.execute(
+        text(
+            "update supplier set pan = 'AAAAA0000A', msme_category = 'small', udyam_no = 'UDYAM-SYNTHETIC', "
+            "tds_section_default = '194Q' where code = 'S1'"
+        )
+    )
+    shop.execute(text("update item set hsn_sac = '8482' where code = 'A'"))
+    shop.execute(
+        text(
+            "update po set buyer_gstin = '27BBBBB0000B1ZP', reverse_charge = true, cgst = 90.01, sgst = 90.02, "
+            "igst = 0, cess = 5.28, round_off = -0.01, total = 1185.30 where no = :n"
+        ),
+        {"n": po_no},
+    )
+    shop.execute(
+        text(
+            "update po_line set cgst = 90.01, sgst = 90.02, igst = 0, cess = 5.28, cess_rate = 0.5, "
+            "need_by = :day, unit_price = 100.125 where po_no = :n"
+        ),
+        {"n": po_no, "day": date(2026, 11, 20)},
+    )
+    shop.execute(text("update po_version set payment_offer = null where po_no = :n"), {"n": po_no})
+    page = " ".join(_pdf_text(document.order_document(shop, po_no)).split())
+    for expected in (
+        "Bill to",
+        "CBC Private Limited",
+        "27BBBBB0000B1ZP",
+        "PAN BBBBB0000B",
+        "PAN AAAAA0000A",
+        "Place of supply: Karnataka (29)",
+        "Udyam UDYAM-SYNTHETIC",
+        "8482",
+        "10 NOS",
+        "Rs 100.125",
+        "CGST 9%: Rs 90.01",
+        "SGST 9%: Rs 90.02",
+        "CESS 0.5%: Rs 5.28",
+        "Round-off -Rs 0.01",
+        "One thousand one hundred eighty-five rupees and thirty paise only",
+        "Reverse charge applicable: Yes",
+        "194Q",
+        "12 Synthetic Road",
+        "20 Nov 2026",
+        "45 days from invoice",
+        "MSME payment agreement",
+        "section 16",
+        "Buyer contact",
+        "Procure Vikram, Head - Procurement, digitally approved in ProcureOS on",
+        "Page 1 of 2",  # the approval block runs onto a second page
+    ):
+        assert expected in page, expected
+
+
+def test_a_revision_lists_a_changed_confirmed_delivery_date(shop: Session, outbox: Outbox) -> None:
+    po_no, logins, _ = sent_order(shop, outbox)
+    due = shop.execute(text("select need_by from po_line where po_no = :n"), {"n": po_no}).scalar_one()
+    changes.revise(
+        shop, shop.info["slug"], po_no, logins["buyer"], "Supplier confirmed delivery",
+        [changes.LineChange(1, need_by=due, promised_date=date(2026, 11, 23))],
+    )  # fmt: skip
+
+    page = " ".join(_pdf_text(document.order_document(shop, po_no)).split())
+    assert "Line 1 · Confirmed delivery: — to 2026-11-23" in page
+
+
+def test_po_footer_counts_all_pages_and_words_use_crore_lakh_and_paise(shop: Session) -> None:
+    doc = document._OrderPdf(shop, "PO-SYNTHETIC")  # noqa: SLF001 - exercise the PDF layout without issued rows
+    for n in range(100):
+        doc.add(doc.p(f"Delivery line {n + 1}"))
+    page = _pdf_text(doc.build("Purchase order PO-SYNTHETIC"))
+    assert "Page 1 of 3" in page and "Page 2 of 3" in page and "Page 3 of 3" in page
+    assert document._amount_in_words(D("12345678.01")) == (  # noqa: SLF001 - test the document's rendering helper
+        "One crore twenty-three lakh forty-five thousand six hundred seventy-eight rupees and one paisa only"
+    )
 
 
 def test_a_version_waiting_for_approval_has_no_document_and_its_pdf_is_a_draft_until_sent(
@@ -175,8 +259,8 @@ def test_the_supplier_page_offers_the_stored_document_of_its_links_version(shop:
     po_no, logins, token = sent_order(shop, outbox)
     mailed = attachment(outbox)
 
-    page = client.get(f"/supplier/{token}")
-    assert "This version of the order (PDF)" in page.text and f"/supplier/{token}/pdf" in page.text
+    page = client.get(f"/supplier/{token}", follow_redirects=False)
+    assert page.status_code == 303 and page.headers["location"] == f"/portal.html#/order-link/{token}"
     got = client.get(f"/supplier/{token}/pdf")
     assert got.status_code == 200 and got.content == mailed
 

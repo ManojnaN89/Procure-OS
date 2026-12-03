@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 
 from sqlalchemy import text
-from test_supplier_portal import PATH, PROOF, START, _invite, _login, client
+from test_supplier_portal import PATH, PROOF, QUOTE_TERMS, START, _invite, _login, client
 from test_supplier_portal import (
     portal_world as portal_world,  # noqa: PLC0414 - expose pytest fixture
 )
@@ -145,7 +145,7 @@ def test_rfq_stays_on_dashboard_until_this_supplier_submits_a_quote(portal_world
         json={"rfq_revision": 1, "lines": [{
             "line_no": 1, "qty": "10", "unit_price": "118.00", "currency": "INR",
             "gst_rate": "18", "price_includes_gst": True, "delivery_on": "2026-11-15",
-        }]},
+        }], **QUOTE_TERMS},
     )
     assert draft.status_code == 201, draft.text
     assert _get("/dashboard", b)["counts"]["quotes"] == 1

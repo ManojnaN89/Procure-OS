@@ -36,6 +36,7 @@ const MasterBulkUpload = {
     const processed = new Map();
     let chosenFiles = [];
     let selections = {};
+    const leftOut = new Set();
     let entries = [];
     let busy = false;
     const openResults = () => status.focus();
@@ -47,7 +48,7 @@ const MasterBulkUpload = {
       const body = new FormData();
       for (const file of chosenFiles) body.append("files", file, file.webkitRelativePath || file.name);
       const submitted = { ...choices };
-      for (const index of processed.keys()) submitted[index] = { ...submitted[index], skip: true };
+      for (const index of [...processed.keys(), ...leftOut]) submitted[index] = { ...submitted[index], skip: true };
       body.append("selections", JSON.stringify(submitted));
       const controls = [...plan.querySelectorAll("button, select")];
       controls.forEach((control) => { control.disabled = true; });
@@ -82,7 +83,7 @@ const MasterBulkUpload = {
       const tables = new Map(result.data.tables.map(({ kind, title }) => [kind, title]));
       done?.();
       plan.innerHTML = this.table(entries, tables, dryRun);
-      load.hidden = !entries.some((entry) => entry.status === "ready");
+      load.hidden = !entries.some((entry) => entry.status === "ready" && !this.notLoaded(entry));
       loadDone.hidden = dryRun || !processed.size;
       more.hidden = dryRun;
       const review = entries.some((entry) => ["paused", "choose_table", "failed", "skipped"].includes(entry.status) || entry.rejected.length);
@@ -96,7 +97,7 @@ const MasterBulkUpload = {
         else if (result.data.files.some((entry) => this.unchanged(entry))) {
           UI.toast("Already loaded — unchanged", "info", openResults);
         } else UI.toast("Review load results", "info", openResults);
-        status.focus({ preventScroll: true });
+        openResults();
         onLoad?.(result.data);
       }
       return true;
@@ -107,6 +108,7 @@ const MasterBulkUpload = {
       if (input !== files) files.value = "";
       chosenFiles = input ? [...input.files] : [];
       selections = {};
+      leftOut.clear();
       entries = [];
       processed.clear();
       error.textContent = status.textContent = plan.innerHTML = "";
@@ -135,6 +137,19 @@ const MasterBulkUpload = {
     });
 
     plan.addEventListener("change", async (event) => {
+      const include = event.target.closest("[data-bulk-include]");
+      if (include) {
+        const index = Number(include.dataset.bulkInclude);
+        if (include.checked) leftOut.delete(index);
+        else leftOut.add(index);
+        if (await send(true)) plan.querySelector(`[data-bulk-include="${index}"]`)?.focus();
+        else {
+          include.checked = !include.checked;
+          if (include.checked) leftOut.delete(index);
+          else leftOut.add(index);
+        }
+        return;
+      }
       const select = event.target.closest("[data-bulk-kind]");
       if (!select || !select.value) return;
       const index = Number(select.dataset.bulkKind);
@@ -172,7 +187,8 @@ const MasterBulkUpload = {
       !entry.rejected.length && !entry.warnings.some(({ reason }) => /not added:|locked after go-live/i.test(reason));
   },
 
-  rowCounts(entry) {
+  rowCounts(entry, dryRun = false) {
+    if (dryRun) return `Will load ${entry.added} · Will change ${entry.changed} · ${entry.already_loaded} unchanged`;
     return `${entry.added} new · ${entry.changed} changed · ${entry.already_loaded} unchanged`;
   },
 
@@ -190,15 +206,26 @@ const MasterBulkUpload = {
     const notLoaded = entries.filter((entry) => this.notLoaded(entry));
     const problems = count((entry) => !this.notLoaded(entry) && entry.rejected.length);
     const processed = count((entry) => entry.status === "processed");
+    const omitted = count((entry) => entry.status === "omitted");
     const total = dryRun ? entries.length : processed;
     const tiles = [
       [total, `${total === 1 ? "file" : "files"} ${dryRun ? "checked" : "processed"}`, "total"],
       [ready, "ready", "ready"], [after, "will load after dependencies", "dependencies"],
-      [notLoaded.length, "not loaded", "skipped"], [confirmation, "need confirmation", "confirm"],
+      [notLoaded.length, "not loaded", "skipped"], [omitted, "left out by you", "total"], [confirmation, "need confirmation", "confirm"],
       [problems, problems === 1 ? "problem" : "problems", "problems"],
       [dryRun ? processed : 0, "processed", "ready"],
     ];
-    return `<div class="master-upload-summary"><div class="master-upload-tiles">
+    const completed = entries.filter((entry) => entry.status === "processed");
+    const tables = new Set(completed.map((entry) => entry.kind).filter(Boolean)).size;
+    const loaded = completed.reduce((sum, entry) => sum + entry.added + entry.changed, 0);
+    const refused = entries.reduce((sum, entry) => sum + (entry.left_out || 0), 0);
+    const next = confirmation ? "Confirm the marked files, then select Load all again."
+      : refused || notLoaded.length ? "Review the file results below and fix any refused rows before loading again."
+        : ready || after ? "Select Load all again to finish the remaining files."
+          : "Check onboarding readiness and continue with the next open step.";
+    const loadSummary = `<p><strong>${plural(tables, "table")} processed · ${plural(loaded, "row")} loaded ·
+      ${plural(refused, "row")} refused</strong></p><p>${next}</p>`;
+    return `<div class="master-upload-summary">${dryRun ? "" : loadSummary}<div class="master-upload-tiles">
       ${tiles.filter(([value], index) => value || index === 0 || (dryRun && index < 4))
         .map(([value, label, tone]) => {
           const text = `<strong>${value}</strong> ${label}`;
@@ -217,10 +244,14 @@ const MasterBulkUpload = {
     const esc = UploadColumns.escape;
     return `<div class="table-wrap u-mt-3"><table class="data-table">
       <caption class="sr-only">Master upload plan</caption>
-      <thead><tr><th scope="col">File</th><th scope="col">Table</th><th scope="col">Rows</th>
+      <thead><tr><th scope="col">Load</th><th scope="col">File</th><th scope="col">Table</th><th scope="col">Rows</th>
         <th scope="col">Column match</th><th scope="col">Depends on</th><th scope="col">Result</th></tr></thead>
       <tbody>${entries.map((entry) => {
-        const editable = !["not_loaded", "other", "processed"].includes(entry.status)
+        const omitted = entry.status === "omitted";
+        const choosable = dryRun && !["not_loaded", "other", "processed"].includes(entry.status);
+        const include = choosable ? `<input type="checkbox" data-bulk-include="${entry.index}"${omitted ? "" : " checked"}
+          aria-label="Load ${esc(entry.name)}">` : "";
+        const editable = !["not_loaded", "other", "processed", "omitted"].includes(entry.status)
           && (entry.status !== "failed" || entry.column_matching);
         const matching = entry.column_matching;
         const table = editable ? `<select data-bulk-kind="${entry.index}" aria-label="Table for ${esc(entry.name)}">
@@ -232,8 +263,8 @@ const MasterBulkUpload = {
               aria-label="Review columns for ${esc(entry.name)}">Review columns</button>` : "";
         const dependencies = entry.depends_on.map((kind) =>
           `${tables.get(kind) || kind}${entry.existing_dependencies.includes(kind) ? " (already in company)" : ""}`).join(", ");
-        return `<tr${this.notLoaded(entry) ? ' class="cell-muted"' : ""}>
-          <th scope="row">${esc(entry.name)}</th>
+        return `<tr${this.notLoaded(entry) || omitted ? ' class="cell-muted"' : ""}>
+          <td>${include}</td><th scope="row">${esc(entry.name)}</th>
           <td>${table}</td><td>${entry.rows}</td>
           <td>${this.columnStatus(entry)}${review}</td>
           <td>${esc(dependencies || "—")}</td>
@@ -263,12 +294,13 @@ const MasterBulkUpload = {
     if (entry.destination) notes.push(`<a href="${esc(entry.destination)}">Open import screen</a>`);
     if (this.unchanged(entry)) notes.push("Already loaded — unchanged");
     if (entry.counted) {
-      notes.push(this.rowCounts(entry));
+      notes.push(this.rowCounts(entry, dryRun));
       if (entry.left_out) notes.push(`${plural(entry.left_out, "row")} left out`);
       if (entry.mapping_version) notes.push(`Mapping version ${entry.mapping_version}`);
     } else if (!dryRun && entry.left_out) {
       notes.push(`${plural(entry.left_out, "row")} left out`);
     }
+    if (entry.status === "omitted") return "Left out: tick Load to include it";
     if (!notes.length) return entry.status === "ready" ? "Ready to load" : "—";
     return notes.map((note) => `<div>${note}</div>`).join("")
       + DemandView.rowReasons("Refused rows", entry.rejected)

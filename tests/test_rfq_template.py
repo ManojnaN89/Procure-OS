@@ -1,5 +1,7 @@
 """The wording of the quotation request email is the company's own, and a template with a mistake never reaches a supplier."""
 
+from datetime import date
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import text
@@ -72,6 +74,8 @@ def test_the_supplier_gets_the_companys_own_wording(db: Session, outbox: Outbox)
         "Hello Contact S1,\nCBC wants prices for   1. Seal (B) - 5 NOS - needed by 20 Nov 2026"
     )
     assert "Ref RFQ-2627-00001, by 13 Nov 2026, to Bengaluru store." in first["body"]
+    assert "Quote by: 13 Nov 2026, 17:00 IST" in first["body"]
+    assert "Incoterms 2020: DAP Bengaluru store" in first["body"]
     assert first["subject"] == "Request for quotation RFQ-2627-00001: Spares"  # the subject and reply address stay ours
 
 
@@ -112,7 +116,23 @@ def test_every_request_carries_an_excel_form_with_the_items_that_reads_back_as_a
     assert ws is not None
     rows = [[c.value for c in r] for r in ws.iter_rows()]
     assert rows[3][:5] == ["Line", "Item", "Quantity", "Unit", "Needed by"]
-    assert rows[3][5:] == ["Unit price (Rs)", "Discount %", "GST %", "Delivery days", "Minimum order", "Remarks"]
+    assert rows[3][5:11] == [
+        "Unit price (Rs)",
+        "Discount %",
+        "GST %",
+        "Estimated delivery date",
+        "Minimum order",
+        "Remarks",
+    ]
+    assert rows[3][11:] == [
+        "Max quantity you can supply",
+        "HSN",
+        "Make / model",
+        "Supplier quotation number",
+        "Quotation date",
+        "Supplier GSTIN",
+        "Udyam number",
+    ]
     assert [r[1] for r in rows[4:6]] == ["Seal (B)", "Special gasket"]
     assert [r[2] for r in rows[4:6]] == ["5", "2.5"]
     assert all(v is None for r in rows[4:6] for v in r[5:])  # the supplier fills in the price columns
@@ -122,3 +142,25 @@ def test_every_request_carries_an_excel_form_with_the_items_that_reads_back_as_a
 
 def test_the_standard_wording_tells_the_supplier_about_the_form() -> None:
     assert "An Excel form is attached" in templates.DEFAULT_RFQ_TEMPLATE
+
+
+@pytest.mark.parametrize(
+    ("delivery_terms", "expected"),
+    [
+        ("FCA Supplier Gate 2, Pune", "FCA Supplier Gate 2, Pune"),
+        ("CIP (Incoterms 2020) Bengaluru Airport", "CIP Bengaluru Airport"),
+        ("freight included", "DAP Bengaluru store"),
+        ("freight not included", "EXW Pune"),
+        ("ex_works", "EXW Pune"),
+        (None, "DAP Bengaluru store"),
+    ],
+)
+def test_incoterms_use_the_named_place_or_freight_basis(delivery_terms: str | None, expected: str) -> None:
+    header = templates.quote_header(
+        {"due_date": date(2026, 11, 13), "delivery_terms": delivery_terms},
+        place="Bengaluru store",
+        city="Pune",
+        close_time="15:30",
+    )
+    assert header.incoterms == expected
+    assert header.closing == "13 Nov 2026, 15:30 IST"

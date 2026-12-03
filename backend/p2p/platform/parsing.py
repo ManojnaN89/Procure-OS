@@ -53,10 +53,9 @@ def _parse_docling(data: bytes, filename: str) -> ParsedDocument:
     doc = result.document
     pages: dict[int, list[str]] = {}
     for item, _level in doc.iterate_items():
-        label = getattr(item, "label", None)
         text = getattr(item, "text", None)
         prov = getattr(item, "prov", None)
-        if text and prov and str(label) != "DocItemLabel.TABLE":
+        if text and prov:
             pages.setdefault(prov[0].page_no, []).append(text)
     tables = []
     for table in doc.tables:
@@ -64,6 +63,8 @@ def _parse_docling(data: bytes, filename: str) -> ParsedDocument:
         rows = [[str(c) for c in frame.columns], *[[str(c) for c in row] for row in frame.values.tolist()]]
         page = table.prov[0].page_no if table.prov else None
         tables.append(ParsedTable(rows=rows, page=page))
+        if page is not None:
+            pages.setdefault(page, []).extend(" | ".join(row) for row in rows)
     return ParsedDocument(
         text=doc.export_to_markdown(),
         tables=tables,
@@ -75,12 +76,15 @@ def _parse_docling(data: bytes, filename: str) -> ParsedDocument:
 def _parse_xlsx(data: bytes) -> ParsedDocument:
     wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     tables, parts = [], []
-    for ws in wb.worksheets:
-        rows = [["" if c is None else str(c) for c in row] for row in ws.iter_rows(values_only=True)]
-        rows = [r for r in rows if any(c.strip() for c in r)]
-        if rows:
-            tables.append(ParsedTable(rows=rows, sheet=ws.title))
-            parts.append(f"## {ws.title}\n" + "\n".join(" | ".join(r) for r in rows))
+    try:
+        for ws in wb.worksheets:
+            rows = [["" if c is None else str(c) for c in row] for row in ws.iter_rows(values_only=True)]
+            rows = [r for r in rows if any(c.strip() for c in r)]
+            if rows:
+                tables.append(ParsedTable(rows=rows, sheet=ws.title))
+                parts.append(f"## {ws.title}\n" + "\n".join(" | ".join(r) for r in rows))
+    finally:
+        wb.close()
     return ParsedDocument(text="\n\n".join(parts), tables=tables, engine="openpyxl")
 
 

@@ -1,15 +1,15 @@
 """When a change a supplier asks for is small enough to accept without a person, or a price change small enough for a
 buyer alone. Plain rules on dates, quantities and prices.
 
-The limits come from the company's tolerance table ('supplier_date_days', 'supplier_change_pct', 'supplier_price_pct').
-A price change is never applied without a person: judge_price only says whether the buyer may accept it or the purchase
-manager has to.
+The limits come from the company's versioned tolerances. Dates use the delivery location's working calendar.
 """
 
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
+from p2p.formulas.calendar import BusinessCalendar
+from p2p.formulas.kpis import working_days_between
 from p2p.formulas.words import count
 
 IN_TOLERANCE = "in_tolerance"
@@ -35,23 +35,22 @@ def requested_date(current: date | None, new_date: date | None, delay_days: int 
     return None
 
 
-def judge_date(current: date | None, requested: date | None, tolerance_days: int) -> Verdict:
-    """A later date is accepted if it is no more than the tolerance (in calendar days, the last day included) after the
-    date now promised; an earlier date is always acceptable. With no promised date or no requested date there is nothing to compare."""
+def judge_date(
+    current: date | None, requested: date | None, tolerance_days: int, calendar: BusinessCalendar
+) -> Verdict:
+    """Check the working-day limit, including its last day."""
     if requested is None:
         return Verdict(OUT, "the email gives no date and no number of days")
     if current is None:
         return Verdict(OUT, "there is no promised date on the order to compare with")
-    slip = (requested - current).days
+    if requested <= current:
+        return Verdict(IN_TOLERANCE, f"{requested:%d %b %Y} meets the promised date of {current:%d %b %Y}")
+    slip = working_days_between(current, requested, calendar)
+    shift = f"{requested:%d %b %Y} is {count(slip, 'working day')} after {current:%d %b %Y}"
+    limit = count(tolerance_days, "working day")
     if slip <= tolerance_days:
-        return Verdict(
-            IN_TOLERANCE,
-            f"{requested:%d %b %Y} is {count(slip, 'day')} after the promised {current:%d %b %Y}, within {tolerance_days}",
-        )
-    return Verdict(
-        OUT,
-        f"{requested:%d %b %Y} is {count(slip, 'day')} after the promised {current:%d %b %Y}, more than the {tolerance_days} accepted",
-    )
+        return Verdict(IN_TOLERANCE, f"{shift}, within the {limit} allowed")
+    return Verdict(OUT, f"{shift}, above the {limit} allowed")
 
 
 def judge_quantity(ordered: Decimal, offered: Decimal, tolerance_pct: Decimal) -> Verdict:

@@ -2,6 +2,49 @@ const PortalSignIn = {
   identity: null,
   awaitingCode: false,
 
+  renderOrderLink(host, token) {
+    const masked = this.orderLink?.token === token ? this.orderLink.masked : "";
+    host.innerHTML = UI.card({ cls: "portal-login", body: `
+      ${PortalUI.heading("Open your purchase order")}
+      <form class="portal-form" id="portalSignIn">
+        <p class="muted">${masked ? `Enter the code sent to <strong>${escapeHtml(masked)}</strong>.`
+          : "We’ll send a code to the address that received this order."}</p>
+        <label>Email code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]+" maxlength="32" required></label>
+        <div class="btn-row">
+          <button class="btn${masked ? " btn-primary" : ""}" type="submit" value="verify">Open order</button>
+          <button class="btn${masked ? "" : " btn-primary"}" type="submit" value="resend" formnovalidate
+            >${masked ? "Send a new code" : "Email me a code"}</button>
+        </div>
+        ${PortalUI.notice()}
+      </form>` });
+    const form = host.querySelector("form");
+    PortalUI.bind(form, async (data, button, notice) => {
+      if (button?.value !== "resend") {
+        const response = await PortalAPI.json("/auth/order-link/verify", {
+          method: "POST", body: { token, code: data.get("code").trim() }, anonymous: true,
+        });
+        if (!form.isConnected) return;
+        PortalAPI.remember({ email: masked || "Order contact", order: response.order }, response);
+        this.reset();
+        history.replaceState(history.state, "", `#/orders/${encodeURIComponent(response.order)}`);
+        PortalApp.show();
+        return;
+      }
+      const response = await PortalAPI.json("/auth/order-link/code", {
+        method: "POST", body: { token }, anonymous: true,
+      });
+      if (!form.isConnected) return;
+      this.orderLink = { token, masked: response.sent_to };
+      if (masked) {
+        form.reset();
+        PortalUI.message(notice, "Check your email for the latest code.");
+      } else {
+        this.renderOrderLink(host, token);
+      }
+      formFocus(host, "code");
+    });
+  },
+
   render(host, message) {
     const signin = this.awaitingCode && this.identity;
     host.innerHTML = UI.card({ cls: "portal-login", body: `
@@ -77,6 +120,7 @@ const PortalSignIn = {
   reset() {
     this.identity = null;
     this.awaitingCode = false;
+    this.orderLink = null;
   },
 };
 

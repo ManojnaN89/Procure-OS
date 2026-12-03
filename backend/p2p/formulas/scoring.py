@@ -11,7 +11,7 @@ ONE = Decimal(1)
 NEUTRAL = Decimal("0.7")  # what a supplier with no history is assumed to be worth, on each of delivery and quality
 NEUTRAL_PRICE = Decimal("0.8")  # a supplier with no price to compare
 PRIOR_OBSERVATIONS = Decimal(3)  # the weight of that assumption, in observations
-ON_TIME_SHARE_OF_DELIVERY = Decimal("0.8")  # delivery is 80% on-time receipts and 20% quick acknowledgement of orders
+ON_TIME_SHARE_OF_DELIVERY = Decimal("0.8")  # delivery is 80% on-time receipts and 20% on-time acceptance of orders
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ def price_score(best_price: Decimal, price: Decimal) -> Decimal:
 
 
 def delivery_score(on_time: int, receipts: int, quick_acks: int, acks: int) -> Decimal:
-    """Receipts on or before the promised date, and orders acknowledged within the allowed working days."""
+    """Receipts by the promised date and order versions accepted within the allowed working days."""
     on_time_part = smoothed(Decimal(on_time), Decimal(receipts))
     ack_part = smoothed(Decimal(quick_acks), Decimal(acks))
     return ON_TIME_SHARE_OF_DELIVERY * on_time_part + (ONE - ON_TIME_SHARE_OF_DELIVERY) * ack_part

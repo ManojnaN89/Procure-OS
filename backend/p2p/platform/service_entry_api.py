@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals.email_links import LinkError
 from p2p.approvals.workflow import org_code_of
+from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
 from p2p.platform import notifications, permissions, proposals, ratelimit, routing
@@ -31,12 +32,9 @@ WINDOW, MAX_BAD = 600.0, 30
 
 def _number(value: Any, name: str) -> Decimal:
     try:
-        number = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        raise HTTPException(422, f"{name} must be a number") from None
-    if not number.is_finite():
-        raise HTTPException(422, f"{name} must be a number")
-    return number
+        return input_rules.number(value, name.replace("_", " ").capitalize())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 def _day(value: Any, name: str) -> date | None:
@@ -71,6 +69,7 @@ def _line_json(r: dict[str, Any]) -> dict[str, Any]:
         "supplier": r["supplier"],
         "ordered": format_qty(r["qty"]),
         "uom": r["uom"],
+        "whole_quantity": r["whole_quantity"],
         "unit_price": str(r["unit_price"]),
         "amount": str(r["amount"]),
         "confirmed": format_qty(r["received_qty"]),

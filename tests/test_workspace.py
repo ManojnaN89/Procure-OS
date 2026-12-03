@@ -581,6 +581,8 @@ def test_the_inbox_names_a_supplier_change_and_a_service_but_never_own_proposals
     assert (
         approver["items"][0]["what"].startswith("Block: Alpha Traders") and approver["items"][0]["link"] == "#/vendors"
     )
+    assert approver["items"][0]["title"] == "Alpha Traders"
+    assert approver["items"][0]["supplier_code"] == "S1"
 
     boss = _inbox(store, admin, "Admin")
     assert boss["items"] == []  # a setup change applies at once (D60): nothing waits for an administrator
@@ -630,6 +632,7 @@ def test_every_stage_places_its_cases_by_age_and_location_and_can_be_drilled_int
         and stages["po_sent"]["oldest_days"] == 26
     )
     assert tower["locations"] == ["WH-BLR"] and stages["awaiting_receipt"]["count"] == 0
+    assert tower["location_names"] == {"WH-BLR": "Store"}
     assert client.get("/api/control-tower?location=NOPE", headers=h).json()["stages"][5]["count"] == 0
     drill = client.get("/api/control-tower/po_sent?bucket=15%2B&location=WH-BLR", headers=h).json()
     assert drill["rows"] == [
@@ -710,6 +713,7 @@ def test_the_key_figures_are_worked_out_from_the_cases(ledger: Session, outbox: 
         "total",
     }
     assert body["cycle_time"]["total"]["cases"] == 0  # nothing has been paid yet
+    assert body["cycle_time"]["approval"]["label"] == "Request raised to request approved"
     assert client.get("/api/kpis").status_code == 401
 
 

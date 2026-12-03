@@ -24,7 +24,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.money import format_inr
+from p2p.formulas.money import PAISE, format_inr
 from p2p.platform import settings
 
 # dimension -> column of approval_rule
@@ -35,12 +35,16 @@ DIMENSIONS = {
     "spend_type": "spend_type",
 }
 DEFAULT_PRECEDENCE = "category>department>location>spend_type"
-BUYER_BAND_ERROR = "a buyer-only chain is allowed only in the lowest purchase order band"
+BUYER_BAND_ERROR = "a buyer-only chain is allowed only in the lowest purchase order band, or in a price variance band"
+# A price variance band whose chain is 'amend' is not accepted on the invoice: the order is amended or the supplier
+# corrects the invoice (owner decision 3 Dec).
+AMEND = "amend"
 
 
 def buyer_band(document: str, min_value: Decimal) -> bool:
-    """The first band covers zero or starts at the smallest positive amount."""
-    return document == "po" and Decimal(0) <= min_value <= Decimal("0.01")
+    """The first purchase order band (it covers zero or starts at the smallest positive amount), or any price variance
+    band: there the buyer accepts a small variance on the invoice (owner decision 3 Dec)."""
+    return document == "price_variance" or (document == "po" and Decimal(0) <= min_value <= Decimal("0.01"))
 
 
 class ApprovalRuleError(Exception):
@@ -65,6 +69,8 @@ class ApprovalRule:
     min_value: Decimal
     max_value: Decimal
     sources: tuple[Source, ...] = ()  # one per role, in the same order
+    chain: str = ""  # as stored: 'auto', 'buyer', 'amend' or roles
+    max_pct: Decimal | None = None  # an optional percentage cap alongside the value band
 
     @property
     def is_automatic(self) -> bool:
@@ -101,16 +107,33 @@ def chain_roles(chain: str) -> tuple[bool, tuple[str, ...]]:
     raw = chain.strip()
     adds = raw.startswith("+")
     roles = tuple(p.strip() for p in raw.lstrip("+").split(">") if p.strip())
-    return adds, () if roles in (("auto",), ("buyer",)) else roles
+    return adds, () if roles in (("auto",), ("buyer",), (AMEND,)) else roles
+
+
+def band_words(minimum: Decimal, maximum: Decimal) -> str:
+    """Say the band in words. The lower bound is inclusive to the paisa."""
+    upper = (
+        "" if maximum == Decimal("999999999.00") else f"up to ₹{format_inr(maximum, symbol=False).removesuffix('.00')}"
+    )
+    if not minimum:
+        return upper.capitalize() if upper else "Any amount"
+    lower = format_inr(minimum - PAISE, symbol=False).removesuffix(".00")
+    return f"Above ₹{lower}" + (f" {upper}" if upper else "")
 
 
 def _why(r: dict[str, Any], value: Decimal, adds: bool) -> str:
     scope = ", ".join(
         f"{dim.replace('_', ' ')} {r[col]}" for dim, col in DIMENSIONS.items() if r[col] not in (None, "ANY")
     )
-    band = f"{format_inr(r['min_value'])} to {format_inr(r['max_value'])}"
-    head = f"rule {r['rule_code']} v{r['version']}" + (" adds an approver" if adds else "")
-    return f"{head}: {format_inr(value)} is in the band {band}" + (f" for {scope}" if scope else "")
+    band = band_words(r["min_value"], r["max_value"])
+    action = "adds an approval step" if adds else "sets this approval step"
+    document = {"request": "purchase request", "po": "purchase order"}.get(
+        r["document"], r["document"].replace("_", " ")
+    )
+    return (
+        f"company approval rule {r['rule_code']} v{r['version']} {action} for this {document} of {format_inr(value)} "
+        f"({band})" + (f" for {scope}" if scope else "")
+    )
 
 
 def band_label(db: Session, document: str, code: str | None, version: int | None) -> str | None:
@@ -124,7 +147,7 @@ def band_label(db: Session, document: str, code: str | None, version: int | None
         ),
         {"doc": document, "code": code, "version": version},
     ).first()
-    return f"{format_inr(band[0])} to {format_inr(band[1])}" if band else None
+    return band_words(*band) if band else None
 
 
 def find_rule(
@@ -143,7 +166,8 @@ def find_rule(
         dict(r)
         for r in db.execute(
             text(
-                "select id, rule_code, version, approver_chain, min_value, max_value, category_code, department_code, "
+                "select id, document, rule_code, version, approver_chain, min_value, max_value, max_pct, category_code, "
+                "department_code, "
                 "coalesce(location_code, 'ANY') as location_code, spend_type from approval_rule "
                 "where document = :doc and :v between min_value and max_value "
                 "and effective_from <= :d and (effective_to is null or effective_to >= :d) "
@@ -180,6 +204,7 @@ def find_rule(
         not roles
         and chain.strip() != "auto"
         and not (chain.strip() == "buyer" and buyer_band(document, base["min_value"]))
+        and not (chain.strip() == AMEND and document == "price_variance")
     ):
         raise ApprovalRuleError(f"{base['rule_code']}: {BUYER_BAND_ERROR}")
     sources = [Source(int(base["id"]), base["rule_code"], int(base["version"]), _why(base, value, False))] * len(roles)
@@ -198,8 +223,9 @@ def find_rule(
                 roles.append(role)
                 sources.append(Source(int(r["id"]), r["rule_code"], int(r["version"]), _why(r, value, True)))
     return ApprovalRule(
-        base["rule_code"], int(base["version"]), tuple(roles), base["min_value"], base["max_value"], tuple(sources)
-    )
+        base["rule_code"], int(base["version"]), tuple(roles), base["min_value"], base["max_value"], tuple(sources),
+        chain.strip(), base["max_pct"],
+    )  # fmt: skip
 
 
 def _one(db: Session, sql: str, **params: Any) -> str | None:
@@ -213,6 +239,35 @@ def human_rule(db: Session, document: str, value: Decimal, on_date: date, **scop
     while rule.is_automatic:
         rule = find_rule(db, document, rule.max_value + Decimal("0.01"), on_date, **scope)
     return rule
+
+
+def amendment_rule(
+    db: Session,
+    document: str,
+    increase: Decimal,
+    base: Decimal,
+    on: date,
+    *,
+    require_person: bool = False,
+) -> ApprovalRule:
+    """An automatic amendment must meet both caps. Otherwise use the next band that names a person."""
+    rule = find_rule(db, document, increase, on)
+    if not rule.is_automatic or document != "po_amendment":
+        return rule
+    if not require_person and rule.max_pct is not None and base > 0 and increase * 100 <= base * rule.max_pct:
+        return rule
+    return human_rule(db, document, rule.max_value + PAISE, on)
+
+
+def automatic_amendment_reason(rule: ApprovalRule, increase: Decimal, base: Decimal) -> str:
+    pct = (increase * 100 / base).quantize(PAISE)
+    return (
+        f"Amendment +{format_inr(increase)} ({pct.normalize():f}%) is within "
+        f"{rule.max_pct.normalize():f}% and {format_inr(rule.max_value)}. "
+        f"Approved automatically (rule {rule.code} v{rule.version})."
+        if rule.max_pct is not None
+        else f"Amendment approved automatically (rule {rule.code} v{rule.version})."
+    )
 
 
 def role_configured(db: Session, role: str) -> bool:

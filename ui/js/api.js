@@ -170,8 +170,6 @@ const API = {
     return res.json();
   },
 
-  search(q) { return this.getJSON(`/api/search?q=${encodeURIComponent(q)}`); },
-
   getTrail(params = {}) {
     const qs = new URLSearchParams(params).toString();
     return this.getJSON(`/api/trail${qs ? "?" + qs : ""}`);
@@ -181,12 +179,12 @@ const API = {
    * Streams an assistant reply over SSE. Callbacks fire as chunks arrive.
    * This is the single write path: every domain action goes through here.
    */
-  async sendMessage(sessionId, message, { onSession, onToken, onChart, onExtras, onSuggestions, onDone, onError }, agent = null) {
+  async sendMessage(sessionId, message, { onSession, onToken, onRecords, onChart, onExtras, onSuggestions, onDone, onError }, agent = null, currentRecord = "") {
     try {
       const res = await Auth.fetch(`${this.base}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(agent ? { session_id: sessionId, message, agent } : { session_id: sessionId, message }),
+        body: JSON.stringify({ session_id: sessionId, message, agent: agent || undefined, current_record: currentRecord || undefined }),
       });
       if (!res.ok || !res.body) throw new Error(`Server returned ${res.status}`);
 
@@ -211,6 +209,7 @@ const API = {
 
           if (evt.type === "session") onSession && onSession(evt.session_id, evt.category);
           if (evt.type === "token") onToken && onToken(evt.content);
+          if (evt.type === "records") onRecords?.(evt.links, evt.open);
           if (evt.type === "chart") onChart && onChart(evt.chart);
           if (evt.type === "extras") onExtras && onExtras(evt.extras);
           if (evt.type === "suggestions") onSuggestions && onSuggestions(evt.suggestions);

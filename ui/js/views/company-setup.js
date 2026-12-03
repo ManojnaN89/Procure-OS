@@ -18,7 +18,7 @@ const CompanySetupView = {
       kind: "stock_opening", preview: "stock", checks: ["stock_position"] },
     { key: "suppliers", label: "Suppliers", help: "Load suppliers after setting up the people who will check and activate them.",
       kind: "supplier", preview: "suppliers" },
-    { key: "supplier-checks", label: "Supplier checks", help: "An independent verifier checks identities and documents. The purchase manager activates suppliers that pass." },
+    { key: "supplier-checks", label: "Supplier checks", help: "Check identities and documents before activation. Finance checks bank accounts before payment." },
     { key: "contracts", label: "Contracts and prices", help: "After loading suppliers, add contracts and agreed prices if you use them.",
       kind: "contract", preview: "contracts", optional: true },
   ],
@@ -108,7 +108,7 @@ const CompanySetupView = {
     const missingPoints = data?.planning?.without_reorder_point;
     if (missingPoints) warnings.push(this.planningFinding(missingPoints));
     return UI.card({
-      title: !data ? "Readiness unavailable" : blockers.length ? `Go-live blockers · ${blockers.length}` : "Readiness checks passed",
+      title: !data ? "Readiness unavailable" : data.counts.blockers ? `Go-live blockers · ${data.counts.blockers}` : "Readiness checks passed",
       sub: data ? `${data.counts.done} of ${data.counts.areas} readiness areas complete` : "",
       cls: "onboarding-readiness",
       actions: `<button type="button" class="btn btn-sm" data-onboarding-refresh>Check again</button>
@@ -150,9 +150,8 @@ const CompanySetupView = {
       }) : Auth.can("admin.erp") ? `<p><a href="#/integrations/erp?tab=master-data">Maintain master data in ERP</a></p>` : ""}
       <div class="u-stack" data-company-setup-steps>${this.steps.map((step, index) => this.card(step, index, canImport)).join("")}</div>
       <section class="u-stack" aria-labelledby="companySetupGoLive" data-onboarding-step="go-live">
-        <h2 class="section-title" id="companySetupGoLive">11. Go live</h2>
-        <div data-cutover-request hidden></div>
-        <div data-go-live></div>
+        ${UI.card({ title: '<span id="companySetupGoLive">11. Go live</span>', body: `
+          <div data-cutover-request hidden></div><div data-go-live></div>` })}
       </section>`;
     const readiness = host.querySelector("[data-go-live]");
     const check = SetupView.mount(container, readiness, params, { embedded: true, onChecklist: (data, current) => {
@@ -205,9 +204,10 @@ const CompanySetupView = {
     const blockers = data.areas.flatMap(({ checks }) => checks.filter((check) =>
       check.group === "setup" && check.severity === "blocker" && !check.ok));
     const problems = blockers.flatMap((check) => (check.findings?.length ? check.findings : [{ message: check.title }]));
-    host.innerHTML = UI.card({ title: "Request cutover",
+    host.innerHTML = UI.card({ title: "Platform team cutover",
       actions: '<button type="button" class="btn btn-sm" data-check-cutover>Check again</button>',
-      body: `${blockers.length ? `<p>Resolve the setup readiness blockers before cutover.</p>
+      body: `<p>The platform team starts cutover and archives the setup workspace. While you wait, finish supplier and contract checks and prepare your open orders, receipts and invoices. Your administrator can go live after those documents pass the cutover checks.</p>
+        ${blockers.length ? `<p>Resolve the setup readiness blockers before cutover.</p>
         ${this.findingList(problems, data.supplier_checks, "blocker")}` : ""}
         <div data-request-status role="status"></div>`,
     });
@@ -224,7 +224,7 @@ const CompanySetupView = {
     const status = host.querySelector("[data-request-status]");
     const requestPath = "/api/company/request-cutover";
     const showRequested = (request) => {
-      status.textContent = `Cutover requested on ${UI.date(request.requested_on)} by ${request.requested_by}`;
+      status.textContent = `Cutover requested on ${UI.date(request.requested_on)} by ${request.requested_by}. Waiting for the platform team.`;
     };
     try {
       const { request } = await API.getJSON(requestPath);
@@ -308,14 +308,25 @@ const CompanySetupView = {
       }
       if (key === "suppliers" && work) details = this.supplierSummary(count, work);
       if (key === "supplier-checks" && work) details = this.supplierChecks(records, work);
-      if (key === "contracts") details = '<p>Finance maintains standard prices in <a href="#/budgets-period-close/prices">Price variance</a>.</p>';
+      if (key === "contracts") details = `${records.draft_contracts ? `<p>${plural(records.draft_contracts, "draft contract")} loaded, not active yet.
+        <a href="#/contracts?tab=draft">Review draft contracts</a></p>` : ""}
+        <p>Finance maintains standard prices in <a href="#/budgets-period-close/prices">Price variance</a>.</p>`;
       const findings = checks.flatMap((check) => check.findings || []);
-      const label = ok ? (["company", "people", "rules", "supplier-checks"].includes(key) ? "Complete" : "Loaded")
-        : optional && !loaded ? "Optional" : loaded || key === "supplier-checks" ? "Needs review" : "To do";
-      const tone = ok ? "done" : optional && !loaded ? "info" : "waiting";
-      host.querySelector(`[data-step-status="${key}"]`).innerHTML = UI.pill(count ? `${label} · ${count}` : label, tone);
+      const draftContracts = key === "contracts" && records.draft_contracts;
+      const label = draftContracts ? "Loaded, not active yet" : ok ? (["company", "people", "rules", "supplier-checks"].includes(key) ? "Complete" : "Loaded")
+        : optional && !loaded ? "Optional" : loaded || key === "supplier-checks" && records.suppliers ? "Needs review" : "To do";
+      const tone = draftContracts ? "waiting" : ok ? "done" : optional && !loaded ? "info" : "waiting";
+      const figure = draftContracts || count;
+      host.querySelector(`[data-step-status="${key}"]`).innerHTML = UI.pill(figure ? `${label} · ${figure}` : label, tone);
       host.querySelector(`[data-step-findings="${key}"]`).innerHTML = details +
         this.findingList(findings, work);
+    });
+    const bankCount = host.querySelector("[data-onboarding-bank-count]");
+    if (bankCount) void API.getJSON("/api/supplier-checks/bank-summary").then(({ count, loaded, missing }) => {
+      if (bankCount.isConnected) bankCount.textContent = [loaded ? `${plural(count, "bank account")} to verify` : "No bank accounts loaded",
+        missing ? `${plural(missing, "supplier")} ${missing === 1 ? "has" : "have"} no bank account` : ""].filter(Boolean).join(" · ");
+    }).catch(() => {
+      if (bankCount.isConnected) bankCount.textContent = "Bank account count unavailable";
     });
   },
 
@@ -341,11 +352,13 @@ const CompanySetupView = {
     return `<p><strong>${records.suppliers} loaded · ${records.checked_suppliers} identity checked · ${records.active_suppliers} active</strong></p>
       ${records.suppliers ? "" : `<p><a href="${this.href("suppliers")}">Load suppliers</a> to start the checks.</p>`}
       <ul class="u-list">
-        ${task("verify", "Identity check", work.verifiers, work.to_verify)}
+        ${task("verify", "Identity and document verification", work.verifiers, work.to_verify)}
         ${task("activate", "Activation", work.activators, work.ready_to_activate)}
       </ul>
       <p>${work.to_verify} waiting for an identity check · ${work.ready_to_activate} ready to activate
         ${work.waiting_for_documents ? ` · ${work.waiting_for_documents} waiting for valid documents` : ""}</p>
+      <p><strong>Finance</strong> · <span data-onboarding-bank-count>Checking bank accounts</span>
+        · <a href="#/supplier-checks?tab=bank">Bank account checks</a></p>
       <p>Verifiers can open <a href="${escapeHtml(work.checks_href)}">Supplier checks</a> or the
         <a href="${escapeHtml(work.verify_href)}">Approval Inbox</a>. Activators can use
         <a href="${escapeHtml(work.href)}">Supplier Management → Suppliers</a>.

@@ -4,6 +4,7 @@ from decimal import ROUND_FLOOR, Decimal
 
 from p2p.formulas.money import ceil_to_multiple
 from p2p.formulas.moq import moq_round
+from p2p.mrp.quantities import round_purchase
 
 QTY = Decimal("0.001")
 USAGE_DAYS = 90
@@ -31,7 +32,9 @@ def shortfall(policy: str | None, position: Decimal, *, max_qty: Decimal | None,
     return max(need, Decimal(0))
 
 
-def purchase_quantity(need_base: Decimal, *, base_per_purchase_unit: Decimal, moq: Decimal) -> Decimal:
+def purchase_quantity(
+    need_base: Decimal, *, base_per_purchase_unit: Decimal, moq: Decimal, whole: bool = False, whole_purchase: bool = False
+) -> Decimal:
     """The quantity to put on the request, in the unit the item is bought in.
 
     The need (stock unit) is turned into purchase units and rounded up: to whole packs when the item is bought in a pack
@@ -42,9 +45,9 @@ def purchase_quantity(need_base: Decimal, *, base_per_purchase_unit: Decimal, mo
         return Decimal(0)
     if base_per_purchase_unit <= 0:
         raise ValueError("a purchase unit must contain a positive number of stock units")
-    step = QTY if base_per_purchase_unit == 1 else Decimal(1)
+    step = QTY if base_per_purchase_unit == 1 and not whole_purchase else Decimal(1)
     units = ceil_to_multiple(need_base / base_per_purchase_unit, step)
-    return moq_round(units, moq, step)
+    return round_purchase(moq_round(units, moq, step), base_per_purchase_unit, whole, step=step)
 
 
 def capped_purchase_quantity(

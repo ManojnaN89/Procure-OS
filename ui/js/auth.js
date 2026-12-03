@@ -196,8 +196,10 @@ const Auth = {
       passwordToggle.onclick = () => {
         const revealPassword = password.type === "password";
         password.type = revealPassword ? "text" : "password";
-        passwordToggle.textContent = revealPassword ? "Hide" : "Show";
-        passwordToggle.setAttribute("aria-label", `${passwordToggle.textContent} password`);
+        const word = revealPassword ? "Hide" : "Show";
+        passwordToggle.innerHTML = `<i class="ti ti-eye${revealPassword ? "-off" : ""}" aria-hidden="true"></i>`;
+        passwordToggle.title = `${word} password`;
+        passwordToggle.setAttribute("aria-label", `${word} password`);
       };
       overlay.classList.add("open");
       document.getElementById("app")?.setAttribute("inert", "");

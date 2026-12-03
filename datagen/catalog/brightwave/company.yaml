@@ -59,6 +59,7 @@ company_bank_account: {bank_code: ICICI, account_no: "000000000301", ifsc: ICIC0
 opening_stock_date: "2026-11-01"
 price_list_dates: ["2026-10-01", "2026-12-30"]  # last prices paid: the date paid, and 90 days on
 replenishment_department: ADM  # office supplies are planned for Admin and Facilities
+supplier_activation_role: cfo
 
 # code, name, head
 departments:

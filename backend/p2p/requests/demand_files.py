@@ -8,14 +8,18 @@ identifies it across every source (`demand_key`), and whether the ERP had alread
 
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, ClassVar
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.masters.schema import Table
+from p2p.formulas.calendar import business_today
+from p2p.formulas.quantities import Policy, number
+from p2p.masters.schema import Table, label
+from p2p.mrp import quantities
+from p2p.platform import input_policy, settings
 
 QTY_PLACES = Decimal("0.0001")  # quantities are kept to four decimals
 _PERIOD = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
@@ -45,10 +49,17 @@ class Reference:
     departments: set[str] = field(default_factory=set)
     kits: dict[str, list[tuple[str, Decimal]]] = field(default_factory=dict)  # kit -> (item, base quantity per joiner)
     projects: set[str] = field(default_factory=set)
+    item_attributes: dict[str, str | None] = field(default_factory=dict)
+    make_items: set[str] = field(default_factory=set)
+    policy: Policy | None = None
+    today: date = field(default_factory=business_today)
+    late_warning_days: int = 0
 
     @classmethod
     def load(cls, db: Session) -> "Reference":
-        items = {r[0]: (bool(r[1]), r[2]) for r in db.execute(text("select code, active, base_uom from item"))}
+        catalogue = db.execute(text("select code, active, base_uom, attributes, make_or_buy from item")).all()
+        items = {r[0]: (bool(r[1]), r[2]) for r in catalogue}
+        attributes = {r[0]: r[3] for r in catalogue if r[3]}
         factors = {
             (r[0], r[1]): Decimal(r[3])
             for r in db.execute(text("select item_code, from_uom, to_uom, factor from uom_conversion"))
@@ -68,7 +79,20 @@ class Reference:
             kits.setdefault(kit, []).append((item, Decimal(base)))
         # a row that names no location goes to the main one: the first stock location
         projects = set(db.scalars(text("select code from project where lower(status) = 'active'")))
-        return cls(items, factors, set(locations), stock[0] if stock else None, orders, departments, kits, projects)
+        return cls(
+            items,
+            factors,
+            set(locations),
+            stock[0] if stock else None,
+            orders,
+            departments,
+            kits,
+            projects,
+            attributes,
+            {r[0] for r in catalogue if r[4] == "make"},
+            input_policy.load(db),
+            late_warning_days=int(settings.number(db, "import_need_by_warning_days", "7")),
+        )
 
     def location(self, row: dict[str, Any]) -> str | None:
         """The row's location: the one it names, or the company's main stock location."""
@@ -77,16 +101,16 @@ class Reference:
     def check_location(self, row: dict[str, Any]) -> str | None:
         code = row.get("location_code")
         if code and code not in self.locations:
-            return f"location_code '{code}' is not a location of the company"
+            return f"Location code '{code}' is not a location of the company."
         if not code and self.default_location is None:
-            return "location_code is required: the company has no location yet"
+            return "Location code is required. Add a location to the company first."
         return None
 
     def check_material(self, row: dict[str, Any]) -> str | None:
         """An item line: a known, active item in its own unit or one with a conversion."""
         code = row["item_code"]
         if code not in self.items:
-            return f"item_code '{code}' is not in the item master"
+            return f"Item code '{code}' is not in the item master."
         active, base = self.items[code]
         if not active:
             return f"item {code} is inactive"
@@ -95,9 +119,44 @@ class Reference:
             return f"unit '{unit}' is not {code}'s unit ({base}) and no conversion from it is set"
         return None
 
+    def check_quantity(self, row: dict[str, Any], qty_column: str) -> None:
+        """Check the entered quantity and its equivalent in the stock unit."""
+        assert self.policy is not None
+        code = str(row.get("product_code") or row.get("item_code") or "")
+        item = self.items.get(code)
+        base = item[1] if item else None
+        unit = str(row["unit"]) if row.get("unit") else base
+        qty = self.policy.quantity(
+            row[qty_column],
+            unit,
+            label(qty_column),
+            attributes=self.item_attributes.get(code) if unit == base else None,
+        )
+        if base and unit and unit != base and (code, unit) in self.factors:
+            self.policy.stock_quantity(
+                qty * self.factors[code, unit], base, "Quantity in the stock unit", self.item_attributes.get(code)
+            )
+
+    def check_need_date(self, row: dict[str, Any]) -> str | None:
+        """Allow recently overdue demand with a warning."""
+        assert self.policy is not None
+        if status_of(row) == "cancelled":
+            return None
+        needed = row.get("need_by") or row.get("need_date") or row.get("start_date")
+        if needed is None and (head := self.orders.get(str(row.get("order_no") or ""))) is not None:
+            needed = head.need_by
+        if needed is None:
+            return None
+        if self.today - timedelta(days=self.late_warning_days) <= needed < self.today:
+            return f"Needed by {needed:%d %b %Y} has passed. Confirm the date before loading."
+        self.policy.need_by(needed, self.today)
+        return None
+
     def base_qty(self, item: str, unit: str, qty: Decimal) -> Decimal:
         base = self.items[item][1]
-        return qty if unit == base else (qty * self.factors[(item, unit)]).quantize(QTY_PLACES)
+        whole = quantities.whole_numbers_only(base, self.item_attributes.get(item))
+        converted = qty if unit == base else qty * self.factors[(item, unit)]
+        return quantities.round_up(converted, whole).quantize(QTY_PLACES)
 
 
 def status_of(row: dict[str, Any]) -> str:
@@ -114,11 +173,13 @@ def check_status(row: dict[str, Any]) -> str | None:
 
 
 def check_qty(qty: Decimal, column: str = "qty") -> str | None:
-    if qty <= 0:
-        return f"{column} {qty} must be above zero"
-    if qty != qty.quantize(QTY_PLACES):
-        return f"{column} {qty} has more than four decimals"
-    return None
+    """Check a stored ERP observation before it can be matched to a demand row."""
+    field = label(column)
+    try:
+        number(qty, field, maximum=quantities.STORED_QTY_LIMIT - QTY_PLACES)
+    except ValueError as exc:
+        return str(exc)
+    return f"{field} must be more than zero." if qty <= 0 else None
 
 
 class DemandFile:
@@ -197,6 +258,11 @@ class ProductionOrders(DemandFile):
         project = (row.get("project_code") or "").strip()
         if project and project not in ref.projects:
             return f"There is no active project {project}."
+        if status_of(row) != "cancelled":
+            if reason := ref.check_material({"item_code": row["product_code"]}):
+                return reason
+            if row["product_code"] not in ref.make_items:
+                return f"Production orders need an item marked Make. {row['product_code']} is marked Buy."
         return check_status(row) or ref.check_location(row)
 
     def doc(self, row: dict[str, Any]) -> tuple[str, str | None]:
@@ -572,7 +638,7 @@ class JoinerPlans(DemandFile):
                 "item_code": item,
                 "qty": per_joiner * row["count"],
                 "unit": ref.items[item][1],
-                "base_qty": per_joiner * row["count"],
+                "base_qty": ref.base_qty(item, ref.items[item][1], per_joiner * row["count"]),
                 "need_by": row["start_date"],
                 "location_code": ref.location(row),
                 "department_code": row["department"],

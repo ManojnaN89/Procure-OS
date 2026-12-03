@@ -2,7 +2,11 @@
 
 A price variance is accepted only by the person the `price_variance` approval rule names for its value on the business
 date, never by an order maker, the person who entered the invoice, the person who asked, a requester or the person who
-received the goods. A quantity or service hold is never released: a receipt, a service confirmation or a corrected
+received the goods. The rule is banded (owner decision 3 Dec): a band whose chain is `buyer` (with a percentage cap,
+`max_pct`) is accepted by the order's buyer, who then holds the invoice approver duty and so never pays it; a band whose
+chain is `amend`, or a variance above the cap, is not accepted on the invoice at all: the order is amended
+(orders/invoice_price.py) or the supplier is asked for a corrected invoice or a credit note. Each decision is said in
+words in the audit log (`invoice.variance_band`). A quantity or service hold is never released: a receipt, a service confirmation or a corrected
 invoice clears it. A release that would put the invoiced quantity above what was accepted fails at execution, with the
 reason, and the invoice stays as it was (DF-11, AT-05).
 """
@@ -22,11 +26,121 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
 from p2p.invoices import service as invoices
 from p2p.orders import workflow as po_workflow
-from p2p.platform import audit, notifications, permissions, proposals
+from p2p.platform import audit, input_policy, notifications, permissions, proposals
 from p2p.platform.sod import Actor, user
 
 ACTION = "invoice.release_block"
 D = Decimal
+
+
+AMEND_WORDS = "amend the order or ask the supplier for a corrected invoice or credit note"
+OPTIONS = ("amend_po", "ask_supplier")
+
+
+@dataclass(frozen=True)
+class Band:
+    """Which band of the price variance rule decides this invoice, and why, in words."""
+
+    kind: str  # buyer, people (the roles of the rule) or amend (not accepted on the invoice)
+    variance: Decimal
+    pct: Decimal
+    words: str
+    rule: approval_rules.ApprovalRule | None
+
+    @property
+    def rule_label(self) -> str | None:
+        return f"{self.rule.code} v{self.rule.version}" if self.rule else None
+
+
+def _pct(value: Decimal) -> str:
+    return f"{value.quantize(D('0.1')).normalize():f}"
+
+
+def variance_band(db: Session, no: str, on: date | None = None) -> Band | None:
+    """The band of the price variance rule for the invoice's blocked price lines (None: no price block)."""
+    rows = _price_lines(db, no)
+    if not rows:
+        return None
+    variance = _variance(db, no)
+    base = sum((D(r["order_price"]) * D(r["qty"]) for r in rows), D(0))
+    pct = variance * 100 / base if base > 0 else D(0)
+    orders = ", ".join(sorted({str(r["po_no"]) for r in rows}))
+    head = f"Invoice price {_pct(pct)}% ({format_inr(variance)}) above {orders}"
+    try:
+        rule = approval_rules.find_rule(db, "price_variance", variance, on or business_today())
+    except approval_rules.ApprovalRuleError:
+        return Band("amend", variance, pct, f"{head}: no price variance rule covers it, so {AMEND_WORDS}.", None)
+    label = f"rule {rule.code} v{rule.version}"
+    band = approval_rules.band_words(rule.min_value, rule.max_value).lower()
+    if rule.chain == approval_rules.AMEND:
+        words = f"{head}: {band} cannot be accepted on the invoice, so {AMEND_WORDS} ({label})."
+        return Band("amend", variance, pct, words, rule)
+    if rule.max_pct is not None and pct > rule.max_pct:
+        words = (
+            f"{head}: more than the {_pct(rule.max_pct)}% that may be accepted on the invoice, so {AMEND_WORDS} "
+            f"({label})."
+        )
+        return Band("amend", variance, pct, words, rule)
+    within = f"within {_pct(rule.max_pct)}% and {band}" if rule.max_pct is not None else f"within {band}"
+    if rule.chain == "buyer":
+        tolerance = _tolerance_pct(db, no)
+        above = f"above the {_pct(tolerance)}% tolerance and " if tolerance is not None else ""
+        return Band("buyer", variance, pct, f"{head}: {above}{within}, so the Buyer decides ({label}).", rule)
+    who = " then ".join(r.replace("_", " ") for r in rule.roles) or "a person"
+    return Band("people", variance, pct, f"{head}: {within}, so the {who} decides ({label}).", rule)
+
+
+def _tolerance_pct(db: Session, no: str) -> Decimal | None:
+    inv = (
+        db.execute(text("select tolerance_version, received_on from invoice where no = :n"), {"n": no})
+        .mappings()
+        .first()
+    )
+    if inv is None:
+        return None
+    value = invoices._tolerances(db, inv).value("price_pct")  # noqa: SLF001 - the version the invoice is judged under
+    return D(value) if value is not None else None
+
+
+def _buyer_step(db: Session, no: str, exclude: frozenset[str], on: date | None) -> approval_rules.Step:
+    """The order's buyer accepts a variance in the buyer band; another buyer when that one may not (rule 7)."""
+    po_no = _po_of(db, no)
+    buyer = db.execute(text("select buyer from po where no = :n"), {"n": po_no}).scalar() if po_no else None
+    if buyer and str(buyer) not in exclude:
+        return approval_rules.Step("buyer", str(buyer))
+    try:
+        steps = approval_rules.resolve_chain(
+            db, ("buyer",), requester=None, department=None, on_date=on or business_today(), exclude=exclude
+        )
+    except approval_rules.ApprovalRuleError:
+        steps = []
+    if not steps:
+        raise invoices.InvoiceError("no buyer may accept this price: the buyer asked for, received or entered it")
+    return steps[0]
+
+
+def decider(
+    db: Session, no: str, band: Band, entered_by: str | None, asker: int, on: date | None = None
+) -> approval_rules.Step:
+    """Who accepts the variance for its band, or why nobody may (the band says amend or ask the supplier)."""
+    if band.kind == "amend":
+        raise invoices.InvoiceError(band.words)
+    if band.kind == "buyer":
+        return _buyer_step(db, no, _refused_people(db, no, entered_by, asker, False), on)
+    return price_approver(db, band.variance, exclude=_refused_people(db, no, entered_by, asker, True), on=on)
+
+
+def record_band(db: Session, actor: Actor, no: str) -> Band | None:
+    """Say in the audit log which band decides the invoice's price block and why (the decision trail shows it)."""
+    band = variance_band(db, no)
+    if band is not None:
+        audit.record(
+            db, actor, "invoice.variance_band", "invoice", no,
+            after={"band": band.kind, "variance": str(band.variance), "pct": _pct(band.pct),
+                   "options": list(OPTIONS) if band.kind == "amend" else []},
+            reason=band.words, rule_version=band.rule_label,
+        )  # fmt: skip
+    return band
 
 
 @dataclass(frozen=True)
@@ -202,9 +316,14 @@ def release_view(db: Session, no: str) -> dict[str, Any]:
             "approver_name": None,
         }
     if rules.PRICE in reasons:
-        variance = _variance(db, no)
+        band = variance_band(db, no)
+        variance = band.variance if band else _variance(db, no)
+        said = {"band": band.kind if band else None, "decision": band.words if band else None,
+                "rule": band.rule_label if band else None}  # fmt: skip
         try:
-            step = price_approver(db, variance, exclude=_refused_people(db, no, inv["entered_by"], 0, True))
+            if band is None:
+                raise invoices.InvoiceError("the price lines could not be read")
+            step = decider(db, no, band, inv["entered_by"], 0)
         except invoices.InvoiceError as exc:
             return {
                 "allowed": False,
@@ -212,6 +331,8 @@ def release_view(db: Session, no: str) -> dict[str, Any]:
                 "kind": "price",
                 "variance": str(variance),
                 "approver_name": None,
+                "options": list(OPTIONS) if band and band.kind == "amend" else [],
+                **said,
             }
         person = _person(db, step.approver)
         return {
@@ -221,7 +342,9 @@ def release_view(db: Session, no: str) -> dict[str, Any]:
             "variance": str(variance),
             "approver_name": person[0] if person else name_of(db, step.approver),
             "approver": step.approver,
-            "role": person[1] if person else None,
+            "role": "Buyer" if band.kind == "buyer" else person[1] if person else None,
+            "options": [],
+            **said,
         }
     return {"allowed": True, "why_not": None, "kind": "other", "variance": None, "approver_name": None}
 
@@ -246,6 +369,7 @@ def _reason_word(reason: str) -> str:
         rules.ARITH: "the invoice does not add up",
         rules.IRN: "no IRN",
         rules.GSTIN: "the GSTIN does not match",
+        rules.GSTIN_MISSING: "GSTIN missing",
         rules.TAX: "GST is not allowed",
         rules.TAX_HEAD: "the tax heads do not match",
     }.get(reason, reason.replace("_", " "))
@@ -253,8 +377,6 @@ def _reason_word(reason: str) -> str:
 
 def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: str | None = None) -> int:
     """Ask for a blocked invoice to be paid anyway. Nothing is paid until the right person approves (rule 5)."""
-    if not reason.strip():
-        raise invoices.InvoiceError("a reason is needed")
     inv = (
         db.execute(
             text(
@@ -294,8 +416,9 @@ def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: 
     payload: dict[str, Any] = {"invoice": no, "reason": reason.strip(), "asked_by": str(user_id)}
     if tenant:
         payload["tenant"] = tenant
-    if price:
-        step = price_approver(db, variance, exclude=_refused_people(db, no, inv["entered_by"], user_id, True))
+    band = variance_band(db, no) if price else None
+    if price and band is not None:
+        step = decider(db, no, band, inv["entered_by"], user_id)
         payload.update(
             {
                 "kind": "price",
@@ -303,10 +426,17 @@ def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: 
                 "delegate": step.delegate,
                 "variance": str(variance),
                 "lines": [int(r["invoice_line_no"]) for r in price],
+                "band": band.kind,
+                "rule": band.rule_label,
+                "decision": band.words,
             }
         )
     else:
         payload.update({"kind": "other"})
+    try:
+        input_policy.load(db).release_reason(reason)
+    except ValueError as exc:
+        raise invoices.InvoiceInputError(str(exc)) from None
     summary = _summary(db, no, reason.strip(), price, variance)
     try:
         pid = proposals.propose(
@@ -315,7 +445,8 @@ def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: 
             action=ACTION,
             summary=summary,
             payload=payload,
-            required_permission="invoice.approve",
+            # the buyer band is the buyer's to accept (owner decision 3 Dec); every other release is an invoice approver's
+            required_permission="po.create" if band is not None and band.kind == "buyer" else "invoice.approve",
             risk="medium",
             value=variance if price else None,
         )
@@ -390,7 +521,7 @@ def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
         raise permissions.PermissionDenied(
             "segregation of duties: the person who received or inspected the goods cannot also approve the invoice"
         )
-    if payload.get("kind") == "price":
+    if payload.get("kind") == "price" and payload.get("band") != "buyer":
         po_no = _po_of(db, no)
         if po_no:
             po = dict(db.execute(text("select * from po where no = :n"), {"n": po_no}).mappings().one())
@@ -398,8 +529,11 @@ def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
                 raise permissions.PermissionDenied(
                     "segregation of duties: a person who made the order cannot accept its price variance"
                 )
-        if me not in {str(payload.get("approver") or ""), str(payload.get("delegate") or "")}:
-            raise permissions.PermissionDenied("only the person the price variance rule names may accept this price")
+    if payload.get("kind") == "price" and me not in {
+        str(payload.get("approver") or ""),
+        str(payload.get("delegate") or ""),
+    }:
+        raise permissions.PermissionDenied("only the person the price variance rule names may accept this price")
 
 
 def _took_goods(db: Session, po_no: str, line_no: int, no: str) -> str | None:
@@ -488,8 +622,9 @@ def _release(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, An
     if variance > 0:
         audit.record(
             db, actor, "invoice.variance_accepted", "invoice", no,
-            after={"variance": str(variance), "lines": sorted(price_lines)},
-            rule_version="VAR-01 v1",
+            after={"variance": str(variance), "lines": sorted(price_lines), "band": payload.get("band")},
+            reason=payload.get("decision"),
+            rule_version=payload.get("rule") or "VAR-01 v1",
         )  # fmt: skip
     return {"invoice": no, "status": "approved", "variance": str(variance)}
 

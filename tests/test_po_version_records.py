@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from po_versions_support import audits, order, rows, sent_order, versions
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from supplier_answer_support import service_code
+from supplier_answer_support import acceptance_for, service_code
 from test_dispatch import _approved_order
 from test_orders import _headers, _logins, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
@@ -71,7 +71,10 @@ def test_an_acknowledgement_is_of_one_version_and_a_revision_voids_it(shop: Sess
     # given an order sent with its link (version 1) and accepted from it
     po_no, logins, token = sent_order(shop, outbox)
     code = service_code(shop, outbox.sent, token)  # D53: the code the contact got
-    confirmation.accept_by_link(shop, shop.info["slug"], supplier_links.read(token), None, None, code)
+    confirmation.accept_by_link(
+        shop, shop.info["slug"], supplier_links.read(token), None, None, code,
+        acceptance=acceptance_for(shop, po_no),
+    )  # fmt: skip
     assert order(shop, po_no)["acknowledged_version"] == 1
     v1 = versions(shop, po_no)[0]
     assert (v1["ack_via"], v1["acknowledged_by"], v1["acknowledged_at"] is not None) == (
@@ -99,7 +102,8 @@ def test_an_acknowledgement_is_of_one_version_and_a_revision_voids_it(shop: Sess
 
     # and the link already used for version 1 says the order changed, and that it was used (R23, P1)
     old = client.get(f"/supplier/{token}")
-    assert old.status_code == 409 and "has changed since this link was sent" in old.text and "used already" in old.text
+    assert old.status_code == 409 and "has changed since this link was sent" in old.text
+    assert "You answered on" in old.text and "Accepted" in old.text
 
     # and the buyer recording version 2 in the app binds it to version 2
     head = _headers(shop.info["slug"], logins["buyer"], "Buyer")

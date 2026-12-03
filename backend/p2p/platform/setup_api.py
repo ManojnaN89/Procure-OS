@@ -22,18 +22,22 @@ from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autonomy, planning
+from p2p.agents import autonomy, autopilot_policy, planning
 from p2p.approvals import deputies
 from p2p.approvals import rules as approval_rules
-from p2p.approvals.rules import BUYER_BAND_ERROR, buyer_band, chain_roles
+from p2p.approvals.rules import AMEND, BUYER_BAND_ERROR, buyer_band, chain_roles
 from p2p.formulas.calendar import business_today
+from p2p.formulas.money import round_money
+from p2p.formulas.payment import DEFAULT_PAYMENT_RUN_DAY, PAYMENT_RUN_DAYS
 from p2p.invoices import tolerances as tolerance_versions
 from p2p.masters import prospects, supplier_status, suppliers
-from p2p.orders import document
+from p2p.mrp import release_guard
+from p2p.orders import confirmation, document
 from p2p.platform import (
     audit,
     checklist,
     company_state,
+    input_policy,
     invites,
     mail,
     notifications,
@@ -54,6 +58,7 @@ from p2p.platform.rows import rows as _rows
 from p2p.platform.setting_changes import Change
 from p2p.platform.sod import Actor
 from p2p.platform.sod import user as user_actor
+from p2p.receiving.stock import COUNT_AUTO_DEFAULT
 from p2p.requests import jobs as request_jobs
 from p2p.requests import material
 from p2p.sourcing import templates
@@ -147,6 +152,7 @@ APPROVER_SOURCES = ("requester_manager", "department_head", "department_head_of"
 # Only settings that some code reads are offered here: a setting that nothing reads would be a control that does nothing.
 # key -> (where it is stored, kind, label, help, default, low, high, choices)
 POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, tuple[str, ...]]] = {
+    **release_guard.POLICIES,
     "ai_monthly_cost_cap_usd": (
         "org",
         "decimal",
@@ -334,9 +340,9 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "org",
         "text",
         "Terms printed on the purchase order",
-        "The terms block of every order document from now on (a document already sent keeps the terms it had). "
+        "Standard terms printed after the order lines. Changes appear in policy history. Sent orders keep their terms. "
         "Fields filled in for each order: {{ po_no }}, {{ payment_terms }}, {{ delivery_terms }}, {{ ack_days }}. "
-        "Empty: the standard terms",
+        "Clear this field to use the standard terms.",
         document.DEFAULT_TERMS,
         None,
         None,
@@ -389,11 +395,21 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
     "supplier_date_days": (
         "org",
         "int",
-        "Late delivery date accepted",
-        "Days a supplier's promised date may be later than needed",
+        "Late delivery date accepted (working days)",
+        "Working days a supplier's promised date may be later than needed",
         "3",
         0,
         60,
+        (),
+    ),
+    "count_auto_value": (
+        "org",
+        "decimal",
+        "Automatic stock count limit (Rs)",
+        "A count within this value posts automatically. A larger difference needs a second person",
+        COUNT_AUTO_DEFAULT,
+        0,
+        None,
         (),
     ),
     "delivery_reminder_before_days": (
@@ -530,6 +546,97 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         None,
         (),
     ),
+    "max_input_quantity": (
+        "org",
+        "decimal",
+        "Maximum line quantity",
+        "",
+        input_policy.DEFAULTS["max_input_quantity"],
+        1,
+        1_000_000_000,
+        (),
+    ),
+    "max_input_line_value": (
+        "org",
+        "decimal",
+        "Maximum line value (rupees)",
+        "",
+        input_policy.DEFAULTS["max_input_line_value"],
+        1,
+        1_000_000_000_000,
+        (),
+    ),
+    "max_need_by_days": (
+        "org",
+        "int",
+        "Furthest needed-by date (days)",
+        "",
+        input_policy.DEFAULTS["max_need_by_days"],
+        7,
+        3650,
+        (),
+    ),
+    "max_invoice_age_days": (
+        "org",
+        "int",
+        "Oldest invoice accepted (days)",
+        "",
+        input_policy.DEFAULTS["max_invoice_age_days"],
+        0,
+        3650,
+        (),
+    ),
+    "clean_match_approver": (
+        "org",
+        "choice",
+        "Who approves a clean three-way match",
+        "rule: an invoice that matches the order and the receipt within the tolerance is approved by the match rule, so "
+        "the person who entered it may still pay it; entered_by: the person who entered it approves it",
+        "entered_by",
+        None,
+        None,
+        ("entered_by", "rule"),
+    ),
+    "invoice_release_reason_min": (
+        "org",
+        "int",
+        "Minimum letters in an invoice release reason",
+        "",
+        input_policy.DEFAULTS["invoice_release_reason_min"],
+        2,
+        200,
+        (),
+    ),
+    "whole_number_units": (
+        "org",
+        "list",
+        "Units that take whole numbers",
+        "Comma-separated unit codes",
+        input_policy.DEFAULTS["whole_number_units"],
+        None,
+        None,
+        (),
+    ),
+    "auto_payment_run": (
+        "org",
+        "bool",
+        "Propose payment runs automatically",
+        "Finance reviews the run and sends it for sign-off",
+        "false",
+        None,
+        None,
+        (),
+    ),
+    "payment_run_day": (
+        "org",
+        "choice",
+        "Payment run day",
+        "Day of the week to propose the run",
+        DEFAULT_PAYMENT_RUN_DAY,
+        None,
+        None,
+        PAYMENT_RUN_DAYS,
+    ),
     "payment_run_window_days": (
         "org",
         "int",
@@ -537,7 +644,7 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "Invoices due within this many days of the run date go in the run",
         "7",
         0,
-        60,
+        input_policy.PAYMENT_WINDOW_MAX,
         (),
     ),
     "msme_max_days": (
@@ -684,6 +791,17 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         None,
         (),
     ),
+    material.AUTO_SUBMIT_STOCK_CHECK_REQUESTS: (
+        "org",
+        "bool",
+        "Send new stock-check requests to a person for approval",
+        "When Stores confirms a stock check, send each new purchase request to its approver. "
+        "Stores can still choose to save a draft.",
+        "false",
+        None,
+        None,
+        (),
+    ),
     "inventory_owner": (
         "org",
         "choice",
@@ -704,8 +822,9 @@ TOLERANCES: dict[str, tuple[str, str, float | None, float | None]] = {
     "receipt_over_pct": ("Goods received above the quantity ordered (%)", "decimal", 0, 100),
     "small_diff_abs": ("Small invoice difference accepted (rupees)", "decimal", 0, None),
     "supplier_change_pct": ("Supplier's quantity change noted by the agent (%)", "decimal", 0, 100),
-    "supplier_price_pct": ("Supplier's price rise a buyer may accept (%)", "decimal", 0, 100),
-    "supplier_date_days": ("Supplier's later delivery date accepted (days)", "int", 0, 365),
+    "supplier_price_pct": ("Automatic supplier price rise (%)", "decimal", 0, 100),
+    "supplier_price_buyer_pct": ("Supplier price rise the buyer can approve (%)", "decimal", 0, 100),
+    "supplier_date_days": ("Supplier delivery date slip (working days)", "int", 0, 365),
 }
 
 # decision type -> (label, what it does, how its level is stored)
@@ -716,8 +835,7 @@ _HELP = {
     "po.issue": "Issues and sends a contract or safe-reorder order within the buyer's tier and the touchless limit, "
     "with no buyer",
     "invoice.read": "Enters a clean reading of a supplier's invoice without AP",
-    "supplier.change": "Moves a promised date within the accepted days; quantities are only noted, prices always go to "
-    "a buyer",
+    "supplier.change": "Applies eligible delivery dates and small price rises, and records quantity commitments",
     "supplier.remind": "Reminds a supplier that has not acknowledged an order, or still owes part of a delivery",
     "planning.explain": "Writes a plain-words explanation of a material request's shortages from the engine's figures "
     "(Act within the limits turns it on; it never changes stock, requests or orders)",
@@ -1435,7 +1553,7 @@ def _chain(db: Session, chain: str) -> str:
     adds, roles = chain_roles(chain)
     parts = list(roles)
     if not parts:
-        if adds or chain.strip() not in ("auto", "buyer"):
+        if adds or chain.strip() not in ("auto", "buyer", AMEND):
             raise _422("a chain needs at least one step, or 'auto'")
         return chain.strip()
     known = {r[0] for r in db.execute(text("select role from approver_role"))}
@@ -1483,6 +1601,7 @@ def _rule_json(r: dict[str, Any], today: date) -> dict[str, Any]:
         "document": r["document"],
         "min_value": str(r["min_value"]),
         "max_value": str(r["max_value"]),
+        "band": approval_rules.band_words(r["min_value"], r["max_value"]),
         "category": r["category_code"],
         "department": r["department_code"],
         "location": r.get("location_code") or "ANY",
@@ -1490,6 +1609,7 @@ def _rule_json(r: dict[str, Any], today: date) -> dict[str, Any]:
         "adds": chain_roles(str(r["approver_chain"]))[0],
         "chain": list(chain_roles(str(r["approver_chain"]))[1]) or [str(r["approver_chain"]).strip()],
         "version": r["version"],
+        "max_pct": str(r["max_pct"]) if r.get("max_pct") is not None else None,
         "effective_from": _iso(r["effective_from"]),
         "effective_to": _iso(r["effective_to"]),
         "in_force": r["effective_from"] <= today and (r["effective_to"] is None or r["effective_to"] >= today),
@@ -1564,6 +1684,7 @@ def preview_approval_rule(
     return {
         "version": rule.version,
         "automatic": rule.is_automatic,
+        **({"max_pct": str(rule.max_pct)} if rule.max_pct is not None else {}),
         "steps": [
             {"role": step.role, "approver": people.get(step.approver), "deputy": people.get(step.delegate or "")}
             for step in steps
@@ -1603,6 +1724,8 @@ class RuleVersion(BaseModel):
     approver_chain: str
     effective_from: date
     reason: str | None = None
+    # The band may also cap the change as a percentage of the order value.
+    max_pct: Decimal | None = None
 
 
 @router.post("/approval-rules")
@@ -1625,6 +1748,14 @@ def _approval_rule(db: Session, actor: Actor, args: dict[str, Any], reason: str,
     chain = _chain(db, body.approver_chain)
     if chain == "buyer" and not buyer_band(body.document, body.min_value):
         raise _422(BUYER_BAND_ERROR)
+    if chain == AMEND and body.document != "price_variance":
+        raise _422("'amend' (not accepted on the invoice) is a price variance band only")
+    if body.max_pct is not None:
+        if body.document not in ("price_variance", "po_amendment"):
+            raise _422("A percentage cap is for a price variance or order amendment band.")
+        if not 0 < body.max_pct <= 100 or body.max_pct != body.max_pct.quantize(D("0.0001")):
+            raise _422("Enter a percentage above 0 and at most 100, with up to four decimal places.")
+    max_pct = body.max_pct
     code = body.rule_code
     old: dict[str, Any] | None = None
     if code:
@@ -1654,6 +1785,8 @@ def _approval_rule(db: Session, actor: Actor, args: dict[str, Any], reason: str,
         )
         if old_row is not None:
             old = _rule_json(dict(old_row), today)
+            if max_pct is None and (body.document != "po_amendment" or chain == "auto"):
+                max_pct = old_row["max_pct"]
             db.execute(
                 text("update approval_rule set effective_to = :t where id = :i"),
                 {"t": body.effective_from - timedelta(days=1), "i": old_row["id"]},
@@ -1675,16 +1808,18 @@ def _approval_rule(db: Session, actor: Actor, args: dict[str, Any], reason: str,
         ]
         number = max((int(c.split("-")[1]) for c in taken if c.split("-")[1].isdigit()), default=0) + 1
         code, version = f"{prefix}-{number:02d}", 1
+    if body.document == "po_amendment" and chain == "auto" and max_pct is None:
+        raise _422("Enter a percentage cap for an automatic order amendment.")
     new_id = db.execute(
         text(
             "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, spend_type, "
-            "location_code, approver_chain, version, effective_from) values (:c, :d, :lo, :hi, :cat, :dep, :sp, :loc, :ch, "
-            ":v, :f) returning id"
+            "location_code, approver_chain, version, effective_from, max_pct) values (:c, :d, :lo, :hi, :cat, :dep, :sp, "
+            ":loc, :ch, :v, :f, :pct) returning id"
         ),
         {
             "c": code, "d": body.document, "lo": body.min_value, "hi": body.max_value, "cat": body.category_code,
             "dep": body.department_code, "sp": body.spend_type, "loc": body.location_code or "ANY", "ch": chain, "v": version,
-            "f": body.effective_from,
+            "f": body.effective_from, "pct": max_pct,
         },
     ).scalar_one()  # fmt: skip
     problems = coverage_problems(db, body.document, body.effective_from)
@@ -1797,6 +1932,8 @@ def _activation_roles(db: Session) -> tuple[str, ...]:
 def list_policies(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     settings = []
     for key, (store, kind, label, help_, default, low, high, choices) in POLICIES.items():
+        if key == release_guard.AUTO:
+            default = release_guard.default(db, key)
         if key == supplier_status.ACTIVATION_ROLE:
             choices = _activation_roles(db)
         value = _stored(db, store, key)
@@ -1814,11 +1951,14 @@ def list_policies(db: Db, ctx: SettingsAdmin) -> dict[str, Any]:
     tolerances = [
         {
             "key": key, "label": label, "min": low, "max": high,
+            "default": str(confirmation.buyer_price_tolerance(current)) if key == "supplier_price_buyer_pct" else None,
             "values": [{"category": r["category_code"], "value": r["value"], "last_change": _last_change(db, "tolerance", f"{key}:{r['category_code']}")} for r in rows if r["key"] == key],
         }
         for key, (label, _, low, high) in TOLERANCES.items()
     ]  # fmt: skip
-    category_names = dict(db.execute(text("select code, name from item_category order by code")).tuples().all())
+    category_names: dict[str, str] = dict(
+        db.execute(text("select code, name from item_category order by code")).tuples().all()
+    )
     return {
         "settings": settings,
         "tolerances": tolerances,
@@ -1854,12 +1994,16 @@ def _policy(db: Session, actor: Actor, args: dict[str, Any], reason: str, apply:
     if spec is None:
         raise HTTPException(404, f"there is no policy '{key}'")
     store, kind, label, _, default, low, high, choices = spec
+    if key == release_guard.AUTO:
+        default = release_guard.default(db, key)
     if key == supplier_status.ACTIVATION_ROLE:
         choices = _activation_roles(db)
     optional = default == "" and not str(body.value).strip()  # a setting whose default is empty can be emptied again
     check = TEXT_CHECKS.get(key, templates.problems)
     validation_kind = "domain_list" if key == "public_mail_domains" else kind
     value = "" if optional else _validate(validation_kind, body.value, low, high, choices, label, check)
+    if key in (release_guard.VALUE, "count_auto_value") and D(value) != round_money(value):
+        raise _422(f"{label} accepts amounts in whole paise.")
     if key == "replenishment_owner" and value:
         from p2p.agents.capabilities import active_people  # noqa: PLC0415
         from p2p.requests.reorder_cards import ACTIONS  # noqa: PLC0415
@@ -1898,6 +2042,8 @@ def _after_policy(db: Session, key: str, value: str) -> None:
 def _write_policy(
     db: Session, actor: Actor, key: str, store: str, value: str, default: str, reason: str, apply: bool
 ) -> Change:
+    if apply and key in release_guard.POLICIES:
+        autopilot_policy.lock_switch(db, exclusive=True)
     old = _stored(db, store, key)
     old = old if old is not None else default
     spec = POLICIES.get(key)
@@ -2299,16 +2445,27 @@ def place_calendars(db: Db, ctx: CalendarReader) -> dict[str, Any]:
         "l.receiving_hours, l.holiday_scope, person.name as head_name "
         "from location l left join org_user person on person.code = l.head_user order by l.name, l.code",
     )
-    holidays = _rows(
+    scopes = {"central", *(place["state_code"] for place in places if place["state_code"])}
+    scoped_holidays = _rows(
         db,
         "select holiday_date, name, kind, scope from ref_holiday "
-        "where holiday_date >= :start and holiday_date < :end and kind = 'closed' "
-        "order by holiday_date, name",
+        "where holiday_date >= :start and holiday_date < :end and kind = 'closed' and scope = any(:scopes) "
+        "order by holiday_date, (scope = 'central') desc, name, scope",
         start=date(year, 4, 1),
         end=date(year + 1, 4, 1),
+        scopes=sorted(scopes),
     )
-    scopes = {"central", *(place["state_code"] for place in places)}
-    return {"places": places, "holidays": [row for row in holidays if row["scope"] in scopes]}
+    holidays: dict[date, dict[str, Any]] = {}
+    by_scope: dict[str, dict[date, dict[str, Any]]] = {}
+    for row in scoped_holidays:
+        holiday_date, scope = row["holiday_date"], row["scope"]
+        holidays.setdefault(holiday_date, row)
+        by_scope.setdefault(scope, {}).setdefault(holiday_date, row)
+    central = by_scope.get("central", {})
+    for place in places:
+        local = by_scope.get(place["state_code"], {}) | central
+        place["holidays"] = [local[day] for day in sorted(local)]
+    return {"places": places, "holidays": list(holidays.values())}
 
 
 @router.get("/buying-route-usage")
@@ -2414,6 +2571,8 @@ def get_checklist(db: Db, ctx: SetupReader, group: str = "all", include_steps: b
                 (select count(*) from supplier where status = 'active') as active_suppliers,
                 (select count(*) from contract) + (select count(*) from price_record)
                     + (select count(*) from item_standard_price) as contracts,
+                (select count(*) from contract where status = 'draft') as draft_contracts,
+                (select count(*) from contract where status = 'active') as active_contracts,
                 (select count(*) from bom) as boms,
                 (select count(*) from stock_opening) as stock,
                 (select count(*) from approval_rule where effective_from <= :on
@@ -2481,7 +2640,7 @@ def _supplier_onboarding(
         "waiting_for_documents": len(pending) - len(to_verify) - ready,
         "documents_to_verify": documents_to_verify,
         "href": SUPPLIER_ONBOARDING_LINK,
-        "verify_href": "#/approvals/decisions",
+        "verify_href": "#/supplier-checks",
         "checks_href": "#/supplier-checks",
     }
 

@@ -13,29 +13,33 @@ masters in one transaction. Every later import matches rows by key and changes o
 import csv
 import json
 import time
-from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
+from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas import column_match
+from p2p.formulas import column_match, quantities
+from p2p.formulas.calendar import business_today
 from p2p.formulas.gstin import is_valid_gstin, is_valid_pan, state_of_gstin
+from p2p.formulas.suppliers import LABELS as DOCUMENT_LABELS
 from p2p.masters import bom_import, upsert
 from p2p.masters.report import ImportReport, Problem, RowChange
-from p2p.masters.schema import TABLES, Table
-from p2p.platform import audit, company_state
+from p2p.masters.schema import TABLES, Table, label, upload_title
+from p2p.platform import audit, company_state, input_policy, reference, settings
 from p2p.platform.sod import Actor
 
 __all__ = ["ImportReport", "Problem", "RowChange", "import_masters", "read_table"]
 
 
-def _cast(value: str, sql_type: str) -> Any:
+def _cast(value: str, sql_type: str, field: str = "Value") -> Any:
     value = value.strip()
     if value == "":
         return None
@@ -45,44 +49,46 @@ def _cast(value: str, sql_type: str) -> Any:
     if base == "boolean":  # client files often say Yes/No, Y/N or 1/0
         word = value.lower()
         if word not in ("true", "false", "yes", "no", "y", "n", "1", "0"):
-            raise ValueError(f"'{value}' is not yes or no")
+            raise ValueError(f"{field} must be yes or no.")
         return word in ("true", "yes", "y", "1")
     if base in ("integer", "bigint"):
-        return int(value)
+        maximum = 2**31 - 1 if base == "integer" else 2**63 - 1
+        return quantities.integer(value, field, minimum=-maximum, maximum=maximum)
     if base == "numeric":
-        try:
-            number = Decimal(value)
-        except InvalidOperation:
-            raise ValueError(f"'{value}' is not a number") from None
-        if not number.is_finite():
-            raise ValueError(f"'{value}' is not a number")
-        return number
+        precision, places = (
+            map(int, sql_type.removeprefix("numeric(").removesuffix(")").split(",")) if "(" in sql_type else (18, 4)
+        )
+        return quantities.number(
+            value, field, places=places, maximum=Decimal(10) ** (precision - places) - Decimal(1).scaleb(-places)
+        )
     if base == "date":
-        try:
-            return date.fromisoformat(value)
-        except ValueError:
-            raise ValueError(f"'{value}' is not a date like 2026-12-05") from None
+        return quantities.day(value, field)
     if base == "timestamptz":
-        return datetime.fromisoformat(value)
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            raise ValueError(f"{field} must be a date and time in ISO format.") from None
     raise ValueError(f"unknown column type {sql_type}")
 
 
 # ---- business checks, per table: return a reason to reject the row, or None -----------------
 
 
-def _check_gstin(value: str | None, who: str) -> str | None:
+def _check_gstin(row: dict[str, Any]) -> str | None:
+    value, expected = row.get("gstin"), row.get("state_code")
+    state = state_of_gstin(value or "")
+    if len(state) == 2 and state.isdecimal() and expected and expected != state:
+        return f"State code {expected} does not match the GSTIN state {state}."
     if value and not is_valid_gstin(value):
-        return f"{who} '{value}' is not a valid GSTIN"
+        return f"'{value}' is not a valid GSTIN. Check the number on the GST certificate."
     return None
 
 
 def _check_supplier(r: dict[str, Any]) -> str | None:
-    if reason := _check_gstin(r.get("gstin"), "gstin"):
+    if reason := _check_gstin(r):
         return reason
-    if r.get("gstin") and r.get("state_code") and state_of_gstin(r["gstin"]) != r["state_code"]:
-        return f"state_code {r['state_code']} does not match the GSTIN state {state_of_gstin(r['gstin'])}"
     if r.get("pan") and not is_valid_pan(r["pan"]):
-        return f"pan '{r['pan']}' is not a valid PAN"
+        return f"'{r['pan']}' is not a valid PAN. Check the number on the PAN card."
     if r.get("status") and r["status"] not in SUPPLIER_STATUSES:
         return f"status '{r['status']}' must be one of {', '.join(SUPPLIER_STATUSES)}"
     return None
@@ -90,7 +96,7 @@ def _check_supplier(r: dict[str, Any]) -> str | None:
 
 def _check_dates(r: dict[str, Any], start: str, end: str) -> str | None:
     if r.get(start) and r.get(end) and r[end] < r[start]:
-        return f"{end} {r[end]} is before {start} {r[start]}"
+        return f"{label(end)} {r[end]} is before {label(start).lower()} {r[start]}"
     return None
 
 
@@ -100,7 +106,7 @@ def _check_contract(row: dict[str, Any]) -> str | None:
     if row.get("type") not in TYPES:
         return f"contract type must be one of {', '.join(TYPES)}"
     if not row.get("supplier_code") or not row.get("valid_from"):
-        return "contract requires supplier_code and valid_from"
+        return "A contract needs a supplier code and a start date."
     if row.get("max_value") is not None and row["max_value"] <= 0:
         return "contract ceiling must be above zero"
     return _check_dates(row, "valid_from", "valid_to")
@@ -132,13 +138,30 @@ def _check_item(r: dict[str, Any]) -> str | None:
     stays empty, so the datasets written before they existed still load."""
     r["make_or_buy"] = r.get("make_or_buy") or "buy"
     if r["make_or_buy"] not in ("make", "buy"):
-        return f"make_or_buy '{r['make_or_buy']}' must be make or buy"
-    for col in ("low_level_code", "lot_size_min"):
+        return f"Make or buy must be Make or Buy. The file has '{r['make_or_buy']}'."
+    if r.get("kind") and r["kind"] not in {"goods", "service"}:
+        return f"Item kind '{r['kind']}' must be Goods or Service."
+    for col in ("low_level_code", "lot_size_min", "moq", "standard_price"):
         if r.get(col) is not None and r[col] < 0:
-            return f"{col} must not be negative"
+            return f"{label(col)} must be zero or more."
     if r.get("shelf_life_days") is not None and r["shelf_life_days"] < 0:
-        return "shelf_life_days must not be negative"
+        return "Shelf life days must be zero or more."
     return None
+
+
+def _check_document(row: dict[str, Any]) -> str | None:
+    if row.get("doc_type") not in DOCUMENT_LABELS:
+        return f"Document type '{row['doc_type']}' is not accepted. Use {', '.join(DOCUMENT_LABELS.values())}."
+    return _check_dates(row, "issued_on", "expires_on")
+
+
+def _check_standard_price(row: dict[str, Any]) -> str | None:
+    row["status"] = row.get("status") or "active"
+    if row["status"] != "active":
+        return "Upload an active opening standard price. Use Standard prices for later versions."
+    if row["price"] is not None and row["price"] < 0:
+        return "Standard price must be zero or more."
+    return _check_dates(row, "effective_from", "effective_to")
 
 
 def _check_pincode(r: dict[str, Any]) -> str | None:
@@ -172,14 +195,6 @@ def _check_benchmark(r: dict[str, Any]) -> str | None:
     return None
 
 
-# columns a file may leave out: a price list without versions loads as version 1, in force, for everywhere
-OPTIONAL: dict[str, frozenset[str]] = {
-    "price_record": frozenset({"version", "status", "location_code", "region_code"}),
-    "tolerance": frozenset({"version"}),
-    "location": frozenset({"region_code"}),
-    "supplier": frozenset({"registered_by"}),
-    "item": frozenset({"make_or_buy", "low_level_code", "lot_size_min", "shelf_life_days"}),
-}
 # files a dataset may leave out: the table then keeps what it has (tolerance version 1 and the price threshold rule
 # from setting up the company; no regions, scopes, flags or benchmarks)
 OPTIONAL_FILES = frozenset(
@@ -199,9 +214,11 @@ SUPPLIER_STATUSES = ("draft", "active", "blocked", "prospect")
 CHECKS: dict[str, Callable[[dict[str, Any]], str | None]] = {
     "item": _check_item,
     "supplier": _check_supplier,
-    "location": lambda r: _check_gstin(r.get("gstin"), "gstin") or _check_pincode(r),
-    "supplier_address": lambda r: _check_gstin(r.get("gstin"), "gstin") or _check_pincode(r),
-    "gst_registration": lambda r: _check_gstin(r.get("gstin"), "gstin"),
+    "supplier_document": _check_document,
+    "item_standard_price": _check_standard_price,
+    "location": lambda r: _check_gstin(r) or _check_pincode(r),
+    "supplier_address": lambda r: _check_gstin(r) or _check_pincode(r),
+    "gst_registration": _check_gstin,
     "price_record": _check_price_record,
     "contract": _check_contract,
     "tolerance": _check_tolerance,
@@ -216,7 +233,6 @@ CHECKS: dict[str, Callable[[dict[str, Any]], str | None]] = {
         if (r.get("cost_centre_code") is None) == (r.get("location_code") is None)
         else None
     ),
-    "stock_opening": lambda r: "qty must not be negative" if r.get("qty") is not None and r["qty"] < 0 else None,
 }
 
 
@@ -278,6 +294,8 @@ def _read_csv(
             raise MappingError("A spreadsheet can have at most 256 columns.")
         body: list[dict[str, str]] = []
         for row in reader:
+            if not any((row.get(name) or "").strip() for name in names):
+                continue
             if max_rows is not None and len(body) >= max_rows:
                 raise MappingError(f"A spreadsheet can have at most {max_rows:,} data rows.")
             if max_rows is not None:
@@ -304,6 +322,12 @@ class FileData:
     lines: list[int]
     file_name: str
 
+    @property
+    def empty_reason(self) -> str:
+        if self.raw_rows:
+            return ""
+        return f"{self.file_name} has no data rows." if self.headers else f"{self.file_name} is empty."
+
 
 @dataclass
 class FileColumns(FileData):
@@ -312,6 +336,7 @@ class FileColumns(FileData):
     matches: list[column_match.Match]
     status: str  # exact, saved, automatic, confirmation_required, confirmed
     version: int
+    file_issue: str = ""
 
     @property
     def mapping(self) -> dict[str, str]:
@@ -319,14 +344,15 @@ class FileColumns(FileData):
 
     @property
     def blocked(self) -> bool:
-        return self.status == "confirmation_required"
+        return self.status in {"confirmation_required", "invalid_file"}
 
     @property
     def reason(self) -> str:
+        if self.file_issue:
+            return self.file_issue
         missing = self.missing
         if missing:
-            where = f" in {self.file_name}" if self.file_name else ""
-            return f"{'column' if len(missing) == 1 else 'columns'} missing{where}: {', '.join(missing)}"
+            return f"{self.file_name}: missing {'column' if len(missing) == 1 else 'columns'} {', '.join(map(label, missing))}."
         return "Review the suggested column matches before loading."
 
     @property
@@ -424,7 +450,7 @@ def _resolve_matches(
         if len(set(confirmed.values())) != len(confirmed):
             raise MappingError("Two of our columns cannot use the same file column.")
         if missing := sorted(required - confirmed.keys()):
-            raise MappingError(f"Select a file column for {', '.join(missing)}.")
+            raise MappingError(f"Select a file column for {', '.join(map(label, missing))}.")
         return "confirmed", _selected_matches(columns, confirmed, "confirmed")
     exact = {c.name: c.name for c in columns if c.name in headers}
     if required <= exact.keys() and set(headers) <= names:
@@ -449,8 +475,18 @@ def match_file(
     required: Iterable[str],
     *,
     confirmed: dict[str, str] | None = None,
+    file_name: str | None = None,
+    alternatives: Iterable[tuple[Table, str]] = (),
 ) -> FileColumns:
-    return match_data(db, read_file_data(path), spec, kind, required, confirmed=confirmed)
+    return match_data(
+        db,
+        read_file_data(path, file_name=file_name),
+        spec,
+        kind,
+        required,
+        confirmed=confirmed,
+        alternatives=alternatives,
+    )
 
 
 def read_file_data(path: Path, *, file_name: str | None = None, max_rows: int | None = None) -> FileData:
@@ -458,23 +494,46 @@ def read_file_data(path: Path, *, file_name: str | None = None, max_rows: int | 
         path = path.with_suffix(".xlsx")
     lines: list[int] = []
     read = _read_xlsx if path.suffix.lower() == ".xlsx" else _read_csv
-    headers, raw_rows = read(path, lines=lines, max_rows=max_rows)
+    file_name = file_name or path.name
+    try:
+        headers, raw_rows = read(path, lines=lines, max_rows=max_rows)
+    except MappingError as exc:
+        raise MappingError(f"{file_name}: {exc}") from None
+    except (BadZipFile, InvalidFileException, ParseError, ValueError, KeyError, IndexError, csv.Error):
+        raise MappingError(
+            f"{file_name} could not be read. Export it as UTF-8 CSV or a valid Excel workbook."
+        ) from None
     headers = [h for h in headers if h.strip()]
     if max_rows is not None and (len(headers) > 256 or any(len(h) > 240 for h in headers)):
-        raise MappingError("Use up to 256 file columns with names up to 240 characters each.")
+        raise MappingError(f"{file_name}: use up to 256 file columns with names up to 240 characters each.")
     if len(headers) != len(set(headers)):
-        raise MappingError("File column names must be unique. Rename the duplicate headers and upload it again.")
+        raise MappingError(f"{file_name}: rename the duplicate column headers and upload it again.")
     samples: dict[str, list[str]] = {h: [] for h in headers}
     for row in raw_rows[:20]:
         for h in headers:
             if (value := (row.get(h) or "").strip()) and len(samples[h]) < 5:
                 samples[h].append(value[:120])
-    return FileData(headers, raw_rows, samples, lines, file_name or path.name)
+    return FileData(headers, raw_rows, samples, lines, file_name)
 
 
 def matching_columns(spec: Table, required: Iterable[str]) -> list[column_match.Column]:
     names = set(required)
-    return [column_match.Column(c, c.replace("_", " ").capitalize(), t, c in names) for c, t in spec.columns]
+    return [column_match.Column(c, label(c), t, c in names) for c, t in spec.columns]
+
+
+def wrong_table(data: FileData, spec: Table, alternatives: Iterable[tuple[Table, str]]) -> str:
+    """Recognise a canonical file by the headers that distinguish its table from the one selected."""
+    headers = {column_match.normalise(name) for name in data.headers}
+    wanted = {column_match.normalise(name) for name, _ in spec.columns}
+    candidates = []
+    for other, title in alternatives:
+        names = {column_match.normalise(name) for name, _ in other.columns}
+        if other != spec and len(headers & (names - wanted)) >= 2 and len(headers & names) > len(headers & wanted):
+            if headers <= names:
+                candidates.append(title)
+    if len(candidates) == 1:
+        return f"{data.file_name} looks like a {candidates[0]} file. Choose that table and check it again."
+    return ""
 
 
 def match_data(
@@ -485,7 +544,13 @@ def match_data(
     required: Iterable[str],
     *,
     confirmed: dict[str, str] | None = None,
+    alternatives: Iterable[tuple[Table, str]] = (),
 ) -> FileColumns:
+    issue = data.empty_reason or (wrong_table(data, spec, alternatives) if confirmed is None else "")
+    if issue:
+        return FileColumns(
+            data.headers, data.raw_rows, data.samples, data.lines, data.file_name, [], "invalid_file", 0, issue
+        )
     columns = matching_columns(spec, required)
     version, previous = current_mapping(db, kind)
     status, matches = _resolve_matches(columns, data.headers, data.samples, kind, previous, confirmed)
@@ -543,7 +608,7 @@ def read_table(
             Problem(
                 spec.name,
                 1,
-                f"{'column' if len(missing) == 1 else 'columns'} missing in {path.name}: {', '.join(missing)}",
+                f"{path.name}: missing {'column' if len(missing) == 1 else 'columns'} {', '.join(map(label, missing))}.",
             )
         )
         return []
@@ -570,9 +635,9 @@ def parse_rows(
         try:
             for col, sql_type in spec.columns:
                 value = raw.get(col)
-                row[col] = _cast("" if value is None else str(value), sql_type)
+                row[col] = _cast("" if value is None else str(value), sql_type, label(col))
         except (ValueError, InvalidOperation) as exc:
-            report.rejected.append(Problem(spec.name, line, f"{col}: {exc}"))
+            report.rejected.append(Problem(spec.name, line, str(exc)))
             continue
         out.append((line, row))
     return out
@@ -602,14 +667,18 @@ def import_masters(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM, d
             report.rejected.append(Problem(spec.name, 0, f"file {path.name} is missing"))
             parsed[spec.name] = []
             continue
-        columns = match_file(db, path, spec, f"masters:{spec.name}", _required_columns(spec))
+        data = read_file_data(path)
+        if data.headers and not data.raw_rows:
+            parsed[spec.name] = []  # an optional empty table in a complete dataset
+            continue
+        columns = match_data(db, data, spec, f"masters:{spec.name}", _required_columns(spec))
         matched[spec.name] = columns
         if columns.blocked:
             report.rejected.append(Problem(spec.name, 1, columns.reason))
             report.loaded[spec.name] = 0
             continue
-        parsed[spec.name] = parse_rows(columns.rows(), spec, report, first_line=2)
-        absent[spec.name] = set(OPTIONAL.get(spec.name, ())) - columns.mapping.keys()
+        parsed[spec.name] = parse_rows(columns.rows(), spec, report, source_lines=columns.lines)
+        absent[spec.name] = {c for c, _ in spec.columns} - columns.mapping.keys()
     if any(columns.blocked for columns in matched.values()):
         return report
     for name, columns in matched.items():
@@ -650,6 +719,7 @@ def import_masters(db: Session, dataset: Path, *, actor: Actor = audit.SYSTEM, d
             )
             db.commit()
     report.seconds = round(time.monotonic() - started, 2)
+    report.rejected.sort(key=lambda p: (p.table, p.line))
     return report
 
 
@@ -681,7 +751,20 @@ UPLOAD_TABLES = {s.name: s for s in (*TABLES, BOM_SPEC)}
 def _required_columns(spec: Table) -> tuple[str, ...]:
     if spec == BOM_SPEC:
         return _BOM_REQUIRED
-    return tuple(c for c, _ in spec.columns if c not in OPTIONAL.get(spec.name, ()))
+    extra = {
+        "item": ("name", "base_uom"),
+        "location": ("name",),
+        "region": ("name",),
+        "supplier": ("legal_name",),
+        "supplier_bank_account": ("supplier_code", "account_no", "ifsc"),
+        "supplier_status_history": ("supplier_code", "at", "to_status"),
+        "supplier_document": ("supplier_code", "doc_type"),
+        "contract": ("supplier_code", "type", "valid_from"),
+        "price_record": ("supplier_code", "item_code", "price", "valid_from"),
+        "stock_opening": ("qty", "as_of"),
+        "item_standard_price": ("price", "effective_from"),
+    }
+    return (*(spec.pk or ()), *extra.get(spec.name, ()))
 
 
 def import_master_file(
@@ -697,7 +780,16 @@ def import_master_file(
     """Upload one master table by key using the normal master checks and write policies."""
     company_state.require_state(db, "masters")
     kind = f"masters:{spec.name}"
-    columns = match_file(db, path, spec, kind, _required_columns(spec), confirmed=confirmed)
+    columns = match_file(
+        db,
+        path,
+        spec,
+        kind,
+        _required_columns(spec),
+        confirmed=confirmed,
+        file_name=source_name,
+        alternatives=((s, upload_title(s.name)) for s in UPLOAD_TABLES.values()),
+    )
     report = apply_master_file(db, spec, columns, actor=actor, dry_run=dry_run, source_name=source_name)
     return report, columns
 
@@ -720,7 +812,7 @@ def apply_master_file(
 
     parsed: dict[str, Lines] = {s.name: [] for s in TABLES}
     parsed[spec.name] = parse_rows(rows, spec, report, source_lines=columns.lines)
-    absent = {spec.name: set(OPTIONAL.get(spec.name, ())) - columns.mapping.keys()}
+    absent = {spec.name: {c for c, _ in spec.columns} - columns.mapping.keys()}
     company = upsert.load(db, set())
     accepted = _validate_masters(db, parsed, set(), company, report)
     upsert.apply(
@@ -735,60 +827,33 @@ def apply_master_file(
         dataset=source_name,
         locked=upsert.LIVE_LOCKS if company_state.state_here(db) == "live" else {},
     )
+    report.rejected.sort(key=lambda p: p.line)
     return report
 
 
 def _import_bom_file(
-    db: Session, actor: Actor, rows: list[dict[str, str]], lines: list[int], report: ImportReport
+    db: Session,
+    actor: Actor,
+    rows: list[dict[str, str]],
+    lines: list[int],
+    report: ImportReport,
+    *,
+    items: dict[str, str | None] | None = None,
 ) -> None:
-    # The BOM service checks the effective graph and writes each audited version on load.
-    if not report.dry_run:
-        result = bom_import.import_bom(db, actor, list(rows))
-        report.loaded["bom"] = result.loaded + result.updated
-        report.added["bom"], report.changed["bom"] = result.loaded, result.updated
-        if rejected := result.rejected:
-            report.rejected.extend(_bom_problems(rejected, rows, lines))
-        return
-    items = set(db.scalars(text("select code from item")))
-    valid = 0
-    for line, row in zip(lines, rows, strict=True):
-        try:
-            parent, _, start, *_ = bom_import._header(row)
-            component = bom_import._line(row, line).component
-            if (end := row.get("effective_to")) and date.fromisoformat(end) < start:
-                raise ValueError("effective_to must be on or after effective_from")
-            if parent not in items or component not in items:
-                raise ValueError(f"{parent if parent not in items else component} is not an item")
-        except ValueError as exc:
-            report.rejected.append(Problem("bom", line, str(exc)))
-        else:
-            valid += 1
-    report.loaded["bom"] = valid
-    report.warnings.append(Problem("bom", 0, "The effective bills and any cycles are checked when the file is loaded."))
-
-
-def _bom_problems(rejected: list[tuple[str, str]], rows: list[dict[str, str]], lines: list[int]) -> Iterable[Problem]:
-    """Resolve the BOM service's parent and component keys back to spreadsheet lines."""
-    by_key: dict[str, deque[int]] = defaultdict(deque)
-    by_reason: dict[tuple[str, str], deque[int]] = defaultdict(deque)
-    for index, (line, row) in enumerate(zip(lines, rows, strict=True), start=2):
-        parent = bom_import._text(row, "parent_item_code")
-        key = parent or f"row {index}"
-        by_key[key].append(line)
-        try:
-            _, _, start, *_ = bom_import._header(row)
-            part = bom_import._line(row, index)
-            if (end := bom_import._text(row, "effective_to")) and date.fromisoformat(end) < start:
-                raise ValueError("effective_to must be on or after effective_from")
-        except ValueError as exc:
-            by_reason[key, str(exc)].append(line)
-        else:
-            by_key[part.key].append(line)
-            by_reason[key, f"parent {parent} is not an item"].append(line)
-            by_reason[key, f"component {part.component} is not an item"].append(line)
-    for key, reason in rejected:
-        candidates = by_reason.get((key, reason)) or by_key[key]
-        yield Problem("bom", candidates.popleft() if candidates else 0, f"{key}: {reason}")
+    result = bom_import.import_bom(db, actor, list(rows), source_lines=lines, dry_run=report.dry_run, items=items)
+    report.added["bom"], report.changed["bom"] = result.loaded, result.updated
+    report.unchanged["bom"] = sum(outcome == "unchanged" for _, outcome, _ in result.rows)
+    report.loaded["bom"] = result.loaded + result.updated + report.unchanged["bom"]
+    report.rejected.extend(
+        sorted(
+            (
+                Problem("bom", line, reason or "")
+                for line, (_, outcome, reason) in zip(result.lines, result.rows, strict=True)
+                if outcome == "rejected"
+            ),
+            key=lambda problem: problem.line,
+        )
+    )
 
 
 def _first_import(db: Session) -> bool:
@@ -829,6 +894,10 @@ def _accept(
             keys.setdefault(spec.name, {})[col] = {r[col] for r in values if r.get(col) is not None}
 
     accepted: dict[str, Lines] = {}
+    today = business_today()
+    policy = input_policy.load(db)
+    item_rules = _item_rules(db, policy, today) if parsed["item"] else None
+    items: dict[str, dict[str, Any]] = {}
     locked = {str(r[0]) for r in db.execute(text("select period from budget_period_lock"))}  # before this import
     for spec in TABLES:
         if spec.name in kept_as_is:
@@ -838,12 +907,12 @@ def _accept(
         for line, row in parsed[spec.name]:
             natural = spec.pk or tuple(c for c, _ in spec.columns)
             key = tuple(row[c] for c in natural)
-            if spec.pk and any(v is None for v in key):
+            if missing := [label(c) for c in _required_columns(spec) if row.get(c) is None]:
                 report.rejected.append(
                     Problem(
                         spec.name,
                         line,
-                        f"key {'column' if len(spec.pk) == 1 else 'columns'} {', '.join(spec.pk)} must not be empty",
+                        f"Fill in {', '.join(missing)}.",
                     )
                 )
                 continue
@@ -852,7 +921,7 @@ def _accept(
                     Problem(
                         spec.name,
                         line,
-                        f"duplicate of line {seen[key]} (same {', '.join(natural) if spec.pk else 'values'})",
+                        f"Duplicate of line {seen[key]} (same {', '.join(map(label, natural)) if spec.pk else 'values'}).",
                     )
                 )
                 continue
@@ -860,9 +929,22 @@ def _accept(
             if check and (reason := check(row)):
                 report.rejected.append(Problem(spec.name, line, reason))
                 continue
+            try:
+                if spec.name == "item" and item_rules is not None:
+                    _item_fields(row, *item_rules)
+                elif spec.name == "stock_opening":
+                    item = items.get(row["item_code"], {})
+                    policy.quantity(row["qty"], item.get("base_uom"), attributes=item.get("attributes"), zero=True)
+                    if row["as_of"] > today:
+                        raise ValueError(f"As-of date cannot be after {today:%d %b %Y}.")
+                    if row.get("unit_cost") is not None and row["unit_cost"] < 0:
+                        raise ValueError("Unit cost must be zero or more.")
+            except ValueError as exc:
+                report.rejected.append(Problem(spec.name, line, str(exc)))
+                continue
             bad_ref = next(
                 (
-                    f"{col} '{row[col]}' not found in {ref_table}"
+                    f"{label(col)} '{row[col]}' is not in {label(ref_table).lower()}."
                     for col, ref_table, ref_col in spec.foreign_keys
                     if row[col] is not None and row[col] not in keys.get(ref_table, {}).get(ref_col, set())
                 ),
@@ -880,11 +962,35 @@ def _accept(
             seen[key] = line
             rows.append((line, row))
         accepted[spec.name] = rows
+        if spec.name == "item":
+            items = {r["code"]: r for r in [*outside[spec.name], *(r for _, r in rows)]}
         # a parent row that was rejected must not stay known to its children
         for col in keys.get(spec.name, {}):
             values = [r for _, r in rows] + outside[spec.name]
             keys[spec.name][col] = {r[col] for r in values if r.get(col) is not None}
     return accepted
+
+
+def _item_rules(db: Session, policy: quantities.Policy, today: date) -> tuple[set[str], list[Decimal], int]:
+    return (
+        reference.uom_codes(db) | set(policy.counted_units),
+        input_policy.gst_rates(db, today),
+        int(settings.number(db, "max_import_item_code_length", "64")),
+    )
+
+
+def _item_fields(row: dict[str, Any], units: set[str], rates: list[Decimal], code_limit: int) -> None:
+    code = row.get("code")
+    if not code:
+        raise ValueError("Item code is required.")
+    if len(code) > code_limit:
+        raise ValueError(f"Item code can have at most {code_limit} characters.")
+    for col in ("base_uom", "purchase_uom"):
+        if row.get(col) and row[col] not in units:
+            raise ValueError(f"{label(col)} '{row[col]}' is not in the unit master.")
+    for col in ("gst_rate_before", "gst_rate_after", "gst_rate_alt_before", "gst_rate_alt_after"):
+        if row.get(col) is not None:
+            quantities.gst_rate(row[col], rates, label(col))
 
 
 def _known(company: upsert.Company | None, spec: Table, row: dict[str, Any]) -> bool:
@@ -964,9 +1070,7 @@ def _warn_gst_rate_differs(db: Session, items: list[dict[str, Any]], report: Imp
     """An item whose GST rate today is not the rate the notified rate table gives for its HSN or SAC code is flagged, so
     a wrong rate in the item master is seen when it is loaded and not when an order is priced. A code the table is unsure
     about (needs review) is not compared. The item's rate stays as given: it is the buyer's master data."""
-    from p2p.formulas.calendar import business_today
     from p2p.formulas.orders import current_gst_rate
-    from p2p.platform import reference
 
     today = business_today()
     for i, item in enumerate(items, start=1):
@@ -976,7 +1080,8 @@ def _warn_gst_rate_differs(db: Session, items: list[dict[str, Any]], report: Imp
         mine = current_gst_rate(
             item.get("gst_rate_before"), item.get("gst_rate_after"), item.get("gst_rate_change_date"), today
         )
-        listed = reference.gst_rate_for(db, str(code), today)
+        description = " ".join(str(item.get(field) or "") for field in ("name", "description"))
+        listed = reference.gst_rate_for(db, str(code), today, description=description)
         if mine is None or listed is None or listed.needs_review or mine == listed.igst:
             continue
         report.warnings.append(
@@ -1003,6 +1108,11 @@ def apply_erp_master(db: Session, actor: Actor, spec: Table, supplied: dict[str,
         return "rejected", reason
     if (check := CHECKS.get(spec.name)) and (reason := check(row)):
         return "rejected", reason
+    if spec.name == "item":
+        try:
+            _item_fields(row, *_item_rules(db, input_policy.load(db), business_today()))
+        except ValueError as exc:
+            return "rejected", str(exc)
     for column, table, key in spec.foreign_keys:
         if (
             row[column] is not None

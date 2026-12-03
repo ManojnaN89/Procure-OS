@@ -372,9 +372,9 @@ const UnorderedView = {
       return;
     }
     body.innerHTML = `<section class="card"><div class="card-head"><h2 class="card-title">New unordered receipt</h2></div>
-      <form id="unorderedNewForm" class="card-body">${UI.decisionBar({
+      <form id="unorderedNewForm" class="card-body" novalidate>${UI.decisionBar({
         note: "Stock updates after receipt. Enter one serial number per unit if required.",
-        fields: `<label class="field">Supplier code<input id="unoSupplier" class="doc-no" autocomplete="off"></label><label class="field">Item code<input id="unoItem" class="doc-no" autocomplete="off"></label><label class="field">Quantity<input id="unoQty" type="number" min="0.0001" step="any" required></label><label class="field">${Labels.term("location")} code<input id="unoLocation" class="doc-no" autocomplete="off"></label><label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label><label class="field">Reason for receiving without an order<input id="unoReason" autocomplete="off"></label><label class="field">Serial numbers (optional)<textarea id="unoSerials" rows="2"></textarea></label>`,
+        fields: `<label class="field">Supplier code<input id="unoSupplier" class="doc-no" autocomplete="off"></label><label class="field">Item code<input id="unoItem" class="doc-no" autocomplete="off"></label><label class="field">Quantity<input id="unoQty" type="number" min="0.0001" step="0.0001" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" required></label><label class="field">${Labels.term("location")} code<input id="unoLocation" class="doc-no" autocomplete="off"></label><label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label><label class="field">Reason for receiving without an order<input id="unoReason" autocomplete="off"></label><label class="field">Serial numbers (optional)<textarea id="unoSerials" rows="2"></textarea></label>`,
         label: "Record goods without an order",
       })}<div id="unoNote" class="field-error" role="alert"></div>${UI.formActions({
         primary: '<button type="submit" class="btn btn-primary" id="unoRecord">Record goods</button>',
@@ -420,12 +420,10 @@ const UnorderedView = {
     const qty = value("unoQty");
     const location = value("unoLocation");
     const reason = value("unoReason");
-    if (!supplier || !item || !qty || !location || !reason) {
-      this.note("unoNote", "Supplier, item, quantity, location and the reason are needed.");
-      return;
-    }
-    if (!(Number(qty) > 0)) {
-      this.note("unoNote", "The quantity must be more than zero.");
+    const quantity = document.getElementById("unoQty");
+    if (quantityError(quantity)) { quantity.focus(); return; }
+    if (!supplier || !item || !location || !reason) {
+      this.note("unoNote", "Supplier, item, location and the reason are needed.");
       return;
     }
     const button = document.getElementById("unoRecord");
@@ -448,7 +446,11 @@ const UnorderedView = {
       button.disabled = false;
     }
     if (!result.ok) {
-      this.note("unoNote", result.data.detail || "The exception was not recorded.");
+      const detail = result.data.detail || "The exception was not recorded.";
+      if (result.status === 422 && /^Quantity received/.test(detail)) {
+        UI.fieldError(quantity, detail);
+        quantity.focus();
+      } else this.note("unoNote", detail);
       return;
     }
     UI.actionToast({ number: result.data.receipt, outcome: "recorded", next: { message: "Purchase manager to decide" },

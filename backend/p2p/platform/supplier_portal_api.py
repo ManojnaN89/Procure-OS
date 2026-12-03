@@ -22,11 +22,12 @@ from p2p.formulas.fy import financial_year
 from p2p.formulas.money import round_money
 from p2p.invoices import runs
 from p2p.masters import suppliers
-from p2p.orders import quotes
+from p2p.orders import confirmation, dispatch, document, quotes, supplier_links
 from p2p.platform import (
     crypto,
     email_inbox,
     files,
+    input_policy,
     notifications,
     otp,
     permissions,
@@ -36,9 +37,12 @@ from p2p.platform import (
     signing,
 )
 from p2p.platform.email_inbox_api import Before, Search
+from p2p.platform.link_pages import Refused as LinkRefused
+from p2p.platform.link_pages import bad_link, guard
 from p2p.platform.sod import user
 from p2p.platform.supplier_portal_auth import (
     Issued,
+    OrderSession,
     PolicyVersion,
     PortalContext,
     PortalError,
@@ -47,11 +51,12 @@ from p2p.platform.supplier_portal_auth import (
     count_upload,
     issue_code,
     logout,
+    order_link_code,
     policy_for,
     verify_code,
 )
 from p2p.sourcing import negotiations, quote_sheet, quote_sources, rfq_document
-from p2p.suppliers import portal, portal_dashboard, portal_details, portal_quotes, scoring
+from p2p.suppliers import portal, portal_dashboard, portal_details, portal_invoices, portal_quotes, scoring
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -103,6 +108,14 @@ class Verify(Credentials):
     code: str = Field(max_length=128)
 
 
+class OrderLinkCode(BaseModel):
+    token: str = Field(min_length=1, max_length=2000)
+
+
+class OrderLinkVerify(OrderLinkCode):
+    code: str = Field(min_length=1, max_length=32)
+
+
 def _ip(request: Request) -> str:
     return request.client.host if request.client else ""
 
@@ -115,6 +128,34 @@ def send_code(body: Credentials, request: Request) -> Issued:
 @external.post("/auth/verify")
 def confirm_code(body: Verify, request: Request) -> PortalSession:
     return verify_code(body.company, body.supplier_code, body.email, body.code, ip=_ip(request), now=business_now())
+
+
+def _order_link_code(body: OrderLinkCode, request: Request, code: str | None) -> str | OrderSession:
+    try:
+        key = guard(request, "supplier-link")
+        try:
+            link = supplier_links.read(body.token)
+        except supplier_links.LinkError as exc:
+            raise bad_link(key, str(exc)) from None
+        return order_link_code(link, _ip(request), code)
+    except LinkRefused as exc:
+        raise PortalError(exc.status, "order_link_refused", exc.message) from None
+    except supplier_links.LinkError as exc:
+        raise PortalError(409, "order_link_refused", str(exc)) from None
+
+
+@external.post("/auth/order-link/code", status_code=202)
+def send_order_link_code(body: OrderLinkCode, request: Request) -> dict[str, str]:
+    masked = _order_link_code(body, request, None)
+    assert isinstance(masked, str)
+    return {"sent_to": masked}
+
+
+@external.post("/auth/order-link/verify")
+def verify_order_link_code(body: OrderLinkVerify, request: Request) -> OrderSession:
+    result = _order_link_code(body, request, body.code)
+    assert isinstance(result, OrderSession)
+    return result
 
 
 @external.post("/auth/logout", status_code=204)
@@ -227,8 +268,12 @@ def rfqs(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, A
 def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
     now = business_now()
     detail = portal.rfq(ctx, no, now)
-    offers = negotiations.history(ctx.db, no, now.date(), supplier=ctx.supplier)
-    return {**detail, "quote": portal_quotes.for_rfq(ctx, no), "counter_offers": offers}
+    on = now.astimezone(IST).date()
+    offers = negotiations.history(ctx.db, no, on, supplier=ctx.supplier)
+    return {
+        **detail, "quote": portal_quotes.for_rfq(ctx, no), "counter_offers": offers,
+        "business_date": on.isoformat(), "gst_rates": [str(rate) for rate in input_policy.gst_rates(ctx.db, on)],
+    }
 
 
 @external.get("/rfqs/{no}/quote-form")
@@ -237,7 +282,7 @@ def quote_form(no: str, ctx: Ctx) -> Response:
     invitation = dict(portal.rfq_row(ctx, no))
     data = quote_sheet.build(
         invitation,
-        rfq_document.lines(ctx.db, no, now.astimezone(IST).date()),
+        rfq_document.lines(ctx.db, no, now.astimezone(IST).date(), ctx.supplier),
         notifications.company_name(ctx.db),
         {"code": ctx.supplier},
     )
@@ -295,6 +340,10 @@ def respond_to_counter_offer(
             )
         except negotiations.NegotiationError as exc:
             raise HTTPException(exc.status, str(exc)) from None
+        except quotes.QuoteInputError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except quotes.QuoteError as exc:
+            raise HTTPException(409, str(exc)) from None
         return {"quote_no": quote_no, "response": body.action}
 
     result = portal.replay(
@@ -340,7 +389,7 @@ def quote_preview(no: str, body: NewQuote, ctx: Ctx) -> dict[str, Any]:
     """Price complete offer lines for display using the quote submission's paisa rounding."""
     now = business_now()
     portal.require_open(portal.rfq_row(ctx, no), body.rfq_revision, now)
-    portal_quotes._validate(body.lines, portal_quotes._invited(ctx, no))
+    portal_quotes.validate_offer(ctx, no, body.lines, now.astimezone(IST).date(), body.model_dump())
     complete = [
         line
         for line in body.lines
@@ -486,8 +535,21 @@ def orders(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str,
 
 @external.get("/orders/{no}")
 def order(no: str, ctx: Ctx) -> dict[str, Any]:
+    if ctx.order_link is not None:
+        try:
+            supplier_links.check(ctx.db, ctx.order_link)
+        except supplier_links.AnsweredLink as exc:
+            return {"no": no, "answer_receipt": {"kind": exc.kind, "at": exc.at}, "order_link_only": True}
+        except supplier_links.LinkError as exc:
+            raise PortalError(409, "order_refused", str(exc)) from None
     result = portal.order(ctx, no)
+    if ctx.order_link is not None:
+        if result["version"] != ctx.order_version:
+            raise portal.stale()
+        result.update(order_link_only=True, answer_status="unanswered")
     _order_facts(ctx, [result])
+    if result["answer_status"] == "unanswered":
+        result.update(document.payment_offer(ctx.db, no, result["version"]))
     return result
 
 
@@ -509,15 +571,70 @@ class LineChange(BaseModel):
     value: str
 
 
+class PromisedDate(BaseModel):
+    line_no: PositiveInt
+    date: date
+
+
+class Acceptance(BaseModel):
+    name: str = Field(max_length=150)
+    designation: str = Field(max_length=150)
+    payment_terms: str = Field(max_length=500)
+    msme_agreement: str | None = Field(default=None, max_length=500)
+
+
 class Answer(BaseModel):
     po_version: PositiveInt
     answer: Literal["accept", "decline", "change"]
     changes: list[LineChange] = Field(default_factory=list)
+    promised_dates: list[PromisedDate] = Field(default_factory=list)
     reason: str | None = Field(default=None, max_length=500)
+    acceptance: Acceptance | None = None
 
 
 @external.post("/orders/{no}/answer")
 def answer_order(no: str, body: Answer, ctx: Ctx, key: Key) -> dict[str, Any]:
+    acceptance = body.acceptance.model_dump() if body.acceptance is not None else None
+    if body.answer != "accept" and acceptance is not None:
+        raise portal.invalid("Only accept the payment terms when accepting the order.")
+    if ctx.order_link is not None:
+        if (body.answer != "accept" and body.promised_dates) or (body.answer != "change" and body.changes):
+            raise portal.invalid("Only include the fields for your chosen answer.")
+        if body.answer != "accept" and not (body.reason or "").strip():
+            raise portal.invalid("A reason is required.")
+        answer: dict[str, Any] = {
+            "kind": body.answer,
+            "promised_dates": [line.model_dump() for line in body.promised_dates],
+            "changes": [
+                {
+                    "line_no": line.line_no,
+                    "kind": {"delivery_on": "date", "qty": "qty", "unit_price": "price"}[line.field],
+                    "value": line.value,
+                }
+                for line in body.changes
+            ],
+            "reason": (body.reason or "").strip() or None,
+        }
+        if acceptance is not None:
+            answer["acceptance"] = acceptance
+        try:
+            result = confirmation.answer_from_portal_link(ctx.db, ctx, body.po_version, answer, business_now(), key)
+        except (dispatch.DispatchError, confirmation.ConfirmationError) as exc:
+            raise PortalError(exc.status, "order_refused", str(exc)) from None
+        except supplier_links.LinkError as exc:
+            raise PortalError(409, "order_refused", str(exc)) from None
+        return {
+            "po_no": no,
+            "po_version": result["version"],
+            "case_id": result["task_id"],
+            "status": {
+                "to_buyer": "change_pending",
+                "to_purchase_manager": "change_pending",
+                "commitment_recorded": "change_applied",
+            }.get(result["status"], result["status"]),
+        }
+    if body.answer != "accept" and body.promised_dates:
+        raise portal.invalid("Only include the fields for your chosen answer.")
     return portal.answer_order(
         ctx,
         no,
@@ -525,8 +642,30 @@ def answer_order(no: str, body: Answer, ctx: Ctx, key: Key) -> dict[str, Any]:
         answer=body.answer,
         changes=[change.model_dump() for change in body.changes],
         reason=body.reason,
+        acceptance=acceptance,
+        promised_dates=[line.model_dump() for line in body.promised_dates],
         key=key,
         now=business_now(),
+    )
+
+
+@external.get("/orders/{no}/invoices")
+def order_invoices(no: str, ctx: Ctx) -> list[dict[str, Any]]:
+    return portal_invoices.for_order(ctx, no)
+
+
+@external.post("/orders/{no}/invoices", status_code=201)
+async def send_invoice(no: str, request: Request, ctx: Ctx, key: Key) -> dict[str, Any]:
+    """The supplier sends its invoice for an order; AP checks the draft it is read into before it is booked."""
+    from p2p.platform import ui_api  # noqa: PLC0415 - the shared model gateway, so its rate limits are shared
+
+    now = business_now()
+    await run_in_threadpool(portal.order, ctx, no)
+    await run_in_threadpool(count_upload, ctx, now)
+    async with request.form(max_files=1) as form:
+        file = await _upload(form, ctx.policy.max_upload_bytes)
+    return await run_in_threadpool(
+        portal_invoices.send, ctx, no, file, key=key, now=now, gateway=ui_api.assistant_gateway()
     )
 
 

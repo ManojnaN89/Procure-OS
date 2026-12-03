@@ -22,6 +22,7 @@ const MaterialRequestsView = {
 
   async render(container, params = {}) {
     this.record = params.id ? decodeURIComponent(params.id) : null;
+    this.startAction = this.record && ["issue", "part", "cancel"].includes(params.act) ? params.act : "";
     this.filter = "open";
     this.page = 1;
     container.innerHTML = `
@@ -85,6 +86,10 @@ const MaterialRequestsView = {
       list.innerHTML = row ? Master.recordBack("#/material-requests", "Material requests") + this.card(row, this.requests.indexOf(row), this.canManage) :
         UI.emptyState({ title: "Material request unavailable", compact: true });
       this.wireRecord(list, row);
+      // the list's Issue button lands here with the issue form already open, on this page
+      const start = this.startAction;
+      this.startAction = "";
+      if (row && start && this.canManage && row.status === "open") this.act(start, row, list.querySelector("[data-mr-form]"));
       return;
     }
     const open = this.requests.filter((row) => row.status === "open");
@@ -101,7 +106,7 @@ const MaterialRequestsView = {
     list.innerHTML = '<div class="filter-bar c3-worklist-filters"><label class="table-search"><span class="sr-only">Search material requests</span>' +
       '<input id="mrSearch" type="search" placeholder="Search requests or orders" autocomplete="off"></label>' + UI.filterChips({ label: "Request status",
       items: views.map((view) => ({ ...view, active: view.key === this.filter })),
-    }) + '</div><div data-mr-results></div><div data-mr-preview></div>';
+    }) + '</div><div data-mr-results></div>';
     let search = "";
     const draw = () => {
       const matches = views.find((view) => view.key === this.filter).test;
@@ -219,23 +224,10 @@ const MaterialRequestsView = {
     const table = UI.bindTable(box.querySelector("[data-mr-table]"), {
       onOpen: (key, opener) => {
         const row = rows.find((entry) => entry.no === key);
-        const host = list.querySelector("[data-mr-preview]");
-        const index = this.requests.indexOf(row);
-        const panel = UI.openPreview(host, {
-          id: "mr-preview", title: this.orderLabel(row) === "—" ? "Material request" : this.orderLabel(row), number: row.no,
-          href: "#/material-requests/" + encodeURIComponent(row.no),
-          facets: [["Need by", UI.date(row.need_by)], ["Order", UI.documentNumber(this.orderRef(row))],
-            [Labels.term("department"), this.esc(row.department_name || row.department || "")],
-            ["Asked by", this.esc(row.requester_name)]],
-          status: this.workStatus(row),
-          owner: "Store team", nextStep: this.statusLine(row, this.setAside(row)),
-          items: this.recordItems(row, index, this.canManage),
-          insight: RequisitionsView.insight(row, true), activity: this.recordActivity(row),
-          body: RequisitionsView.materialRelated(row) + this.planningExplanation(row, index) + '<div data-mr-form></div>',
-          footer: this.recordActions(row, index, this.canManage),
-        }, { opener });
-        this.wireRecord(panel, row);
-        if (opener?.matches("[data-mr-issue]")) this.act("issue", row, panel.querySelector("[data-mr-form]"));
+        if (!row) return;
+        // a request opens as its full page; Issue opens it with the issue form ready
+        const href = "#/material-requests/" + encodeURIComponent(row.no);
+        window.location.hash = opener?.matches("[data-mr-issue]") ? `${href}?act=issue` : href;
       },
       onSelection: (keys) => { if (bulkButton) bulkButton.disabled = !keys.length; },
     });
@@ -254,6 +246,7 @@ const MaterialRequestsView = {
 
   wireRecord(root, row) {
     if (!row) return;
+    void UI.activity(root.querySelector("[data-record-activity]"), { type: "material_request", id: row.no });
     root.querySelector("[data-mr-items]")?.addEventListener("click", (event) => {
       const tr = event.target.closest("[data-mr-item]");
       if (!tr || event.target.closest("a, button, input, select, textarea") && !event.target.closest("[data-mr-item-open]")) return;
@@ -332,11 +325,13 @@ const MaterialRequestsView = {
     });
     return `${header}<div class="doc-layout req-object-layout">
       <div class="doc-main">
+        <div data-mr-form></div>
         ${UI.card({ title: "Items", body: this.recordItems(r, i, canManage) })}
         ${r.at_risk ? UI.callout("warning", "Supply at risk", "Some quantities are due after they are needed.") : ""}
         ${r.cancel_reason ? UI.callout("info", "Request cancelled", this.esc(r.cancel_reason)) : ""}
       </div>
       <aside class="doc-side">${RequisitionsView.insight(r, true)}
+        <div data-record-activity></div>
         ${UI.card({ title: "Activity", body: UI.timeline(this.recordActivity(r).reverse()) })}
         ${RequisitionsView.materialRelated(r)}${this.planningExplanation(r, i)}
       </aside>
@@ -549,13 +544,13 @@ const MaterialRequestsView = {
       if (issue) {
         const fields = [...box.querySelectorAll("[data-issue-qty]")];
         if (partial) {
-          const invalid = fields.find((input) => !input.validity.valid);
-          if (invalid) { invalid.reportValidity(); return; }
+          const invalid = fields.find((input) => quantityError(input, { unit: input.dataset.unit, optional: true }));
+          if (invalid) { invalid.focus(); return; }
           quantities = Object.fromEntries(fields.filter((input) => Number(input.value) > 0).map((input) => [input.dataset.issueQty, input.value]));
           if (!Object.keys(quantities).length) { err.textContent = "Enter a quantity to issue."; return; }
         }
-        const setAside = r.lines.filter((l) => Number(partial ? quantities[l.line_no] : l.reserved_qty) > 0)
-          .map((l) => `${UI.quantity(partial ? quantities[l.line_no] : l.reserved_qty, l.uom)} ${l.item_name}`).join(", ");
+        const setAside = r.lines.filter((l) => Number(partial ? quantities[l.line_no] : l.issuable_qty ?? l.reserved_qty) > 0)
+          .map((l) => `${UI.quantity(partial ? quantities[l.line_no] : l.issuable_qty ?? l.reserved_qty, l.uom)} ${l.item_name}`).join(", ");
         if (!await UI.confirmAction({ title: `Issue stock to ${r.order_no}?`,
           message: `Move ${setAside || "the set-aside stock"} out of Stores.`, confirmLabel: "Issue stock" })) return;
       } else {
@@ -602,7 +597,7 @@ const MaterialRequestsView = {
   partialFields(row) {
     return UI.formSection("Issue quantities", row.lines.filter((line) => line.status === "open" && Number(line.reserved_qty) > 0).map((line) => `
       <label class="field">${this.esc(line.item_name)} · ${this.esc(UI.quantity(line.reserved_qty, line.uom))} set aside
-        <input type="number" min="0" max="${this.esc(line.reserved_qty)}" step="0.0001" data-issue-qty="${this.esc(line.line_no)}" value="${this.esc(line.reserved_qty)}">
+        <input type="number" min="0" max="${this.esc(line.reserved_qty)}" step="${line.whole_quantity ? "1" : "0.0001"}" data-unit="${this.esc(line.uom)}" data-issue-qty="${this.esc(line.line_no)}" value="${this.esc(line.issuable_qty ?? line.reserved_qty)}">
       </label>`).join(""));
   },
 

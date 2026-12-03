@@ -1,7 +1,7 @@
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 
 import httpx
@@ -10,7 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.platform import cases, emails, mail, routing, tenants, worker
-from p2p.platform.mailbox import ImapMailbox, MailpitMailbox, parse_rfc822
+from p2p.platform.mailbox import ImapMailbox, IncomingMail, MailpitMailbox, parse_rfc822
 from p2p.platform.sod import Actor
 
 
@@ -93,8 +93,12 @@ def test_a_reply_to_an_rfq_is_stored_linked_to_the_rfq_and_adds_a_case_event(db:
     rfq = ref()
     case_id = cases.create_case(db, rfq, Actor("service", "t"), title="Bearings RFQ")
     subject = f"Reply {rfq}"
+    emails.send_linked_email(
+        db, "sales@steel.example", f"Ask {rfq}", "Please quote.", linked_type="rfq", linked_ref=rfq
+    )
+    emails.commit_and_send(db)
     mail.send_email(
-        f"rfq+{rfq}@cbcpl.example",
+        emails.plus_address("rfq", rfq, tenant=db.info["slug"]),
         subject,
         "We can supply at Rs 120.",
         sender="sales@steel.example",
@@ -133,7 +137,8 @@ def test_a_reply_to_an_rfq_is_stored_linked_to_the_rfq_and_adds_a_case_event(db:
 def test_reading_the_same_mail_twice_stores_it_once(db: Session) -> None:
     rfq = ref()
     subject = f"Once {rfq}"
-    mail.send_email(f"rfq+{rfq}@cbcpl.example", subject, "hello")
+    address = _request_inbox(db)
+    mail.send_email(address, subject, "hello")
     wait_for(subject)
 
     emails.poll(db, db.info["slug"], MailpitMailbox())
@@ -154,7 +159,7 @@ def test_our_outgoing_mail_carries_the_reply_address_and_a_reply_without_a_tag_i
     sent = httpx.get("http://127.0.0.1:8025/api/v1/search", params={"query": f"subject:{rfq}"}, timeout=5).json()[
         "messages"
     ][0]
-    assert sent["ReplyTo"][0]["Address"] == f"rfq+{rfq}@cbcpl.example"
+    assert sent["ReplyTo"][0]["Address"] == emails.plus_address("rfq", rfq, tenant=db.info["slug"])
 
     # the supplier replies to a plain address, with no tag, but with In-Reply-To pointing at our message
     reply = f"Re: Please quote {rfq}"
@@ -185,7 +190,7 @@ def test_the_poll_job_stores_mail_and_schedules_the_next_poll(db: Session) -> No
         c.execute(text("delete from job"))
     rfq = ref()
     subject = f"Job {rfq}"
-    mail.send_email(f"rfq+{rfq}@cbcpl.example", subject, "hello")
+    mail.send_email(_request_inbox(db), subject, "hello")
     wait_for(subject)
 
     first = worker.enqueue(db.info["slug"], "mailbox_poll", {"every": 30})
@@ -196,6 +201,65 @@ def test_the_poll_job_stores_mail_and_schedules_the_next_poll(db: Session) -> No
         rows = c.execute(text("select id, status from job where kind = 'mailbox_poll' order by id")).all()
     engine.dispose()
     assert [r[1] for r in rows] == ["done", "queued"] and rows[0][0] == first  # exactly one follow-up poll is waiting
+
+
+def _request_inbox(db: Session) -> str:
+    address = f"requests@{db.info['slug']}.example"
+    db.execute(
+        text(
+            "insert into org_setting (key, value) values ('request_mailbox', :a) on conflict (key) do update set value = :a"
+        ),
+        {"a": address},
+    )
+    db.commit()
+    return address
+
+
+def test_mailpit_keeps_only_this_tenants_addresses_and_threads(db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    address = _request_inbox(db)
+    reply_address = emails.plus_address("rfq", "RFQ-00001", tenant=db.info["slug"])
+    elsewhere = emails.plus_address("rfq", "RFQ-00001", tenant="different_company")
+    db.execute(
+        text(
+            "insert into email_message (message_id, direction, to_addr, subject, body_text, "
+            "linked_type, linked_id, reply_to, status) values ('<ours@example.example>', 'out', 'sales@steel.example', "
+            "'Invitation', 'Please quote', 'rfq', 'RFQ-00001', :address, 'sent')"
+        ),
+        {"address": reply_address},
+    )
+    db.commit()
+
+    def message(key: str, to: str, references: list[str] | None = None) -> IncomingMail:
+        return IncomingMail(
+            f"<{key}@example.example>",
+            "sales@steel.example",
+            [to],
+            key,
+            "Quotation",
+            datetime(2026, 12, 2, tzinfo=UTC),
+            references=references or [],
+        )
+
+    mailpit = MailpitMailbox()
+    monkeypatch.setattr(
+        mailpit,
+        "fetch_new",
+        lambda: [
+            message("direct", address.upper()),
+            message("tag", reply_address),
+            message("thread", elsewhere, ["<older@example.example>", "<ours@example.example>"]),
+            message("foreign-number-collision", elsewhere),
+            message("unknown-thread", "other@example.example", ["<foreign@example.example>"]),
+            message("unqualified", emails.plus_address("rfq", "RFQ-00001")),
+            message("supplier-mail", "sales@steel.example"),
+        ],
+    )
+
+    assert emails.poll(db, db.info["slug"], mailpit) == 3
+    assert emails.poll(db, db.info["slug"], mailpit) == 0
+    assert db.execute(
+        text("select subject, linked_id from email_message where direction = 'in' order by subject")
+    ).all() == [("direct", None), ("tag", "RFQ-00001"), ("thread", "RFQ-00001")]
 
 
 # ---- a real mailbox over IMAP (with a fake server) -------------------------------------------

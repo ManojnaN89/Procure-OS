@@ -75,6 +75,7 @@ class MeOut(BaseModel):
     tenant: str
     tenant_name: str
     role: str
+    roles: list[str]
     display_name: str
     permissions: list[str]
     company_state: str
@@ -264,6 +265,7 @@ def me(
         tenant=ctx.slug,
         tenant_name=tenant_name,
         role=ctx.role,
+        roles=sorted(scopes),
         display_name=profile.display_name,
         permissions=permissions.granted(db, ctx.user_id),
         company_state=state,

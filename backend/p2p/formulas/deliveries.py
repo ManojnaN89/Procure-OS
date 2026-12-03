@@ -3,7 +3,7 @@ goods go to. Plain date rules, no database.
 
 * A line's due date is the date the supplier promised, else the date it is needed by (`line_due`).
 * A date the supplier gives for a line when accepting (`check_promised`) may not be in the past, must be a working day
-  where the goods are delivered (OP-7), and may be at most 'supplier_date_days' calendar days after the date ordered;
+  where the goods are delivered (OP-7), and may be at most 'supplier_date_days' working days after the date ordered;
   anything later is a change the buyer decides (OP-6).
 * Before: on the working day that is 'delivery_reminder_before_days' working days before the promised date (a weekend or
   holiday in between does not count), or on any later day up to the promised date if the job did not run that day.
@@ -11,10 +11,12 @@ goods go to. Plain date rules, no database.
   'delivery_overdue_every_days' working days, at most 'delivery_overdue_max' times.
 """
 
+from collections.abc import Iterable
 from datetime import date, timedelta
+from typing import Any
 
+from p2p.formulas import supplier_changes
 from p2p.formulas.calendar import BusinessCalendar
-from p2p.formulas.words import count
 
 
 def line_due(promised: date | None, need_by: date | None) -> tuple[date | None, str | None]:
@@ -24,6 +26,16 @@ def line_due(promised: date | None, need_by: date | None) -> tuple[date | None, 
     if need_by is not None:
         return need_by, "need_by"
     return None, None
+
+
+def next_due(lines: Iterable[dict[str, Any]]) -> date | None:
+    """Earliest delivery date among the order lines that still have something due."""
+    dates = (
+        line_due(line["promised_date"], line["need_by"])[0]
+        for line in lines
+        if line["status"] != "cancelled" and line["received_qty"] + line["short_closed_qty"] < line["qty"]
+    )
+    return min((day for day in dates if day is not None), default=None)
 
 
 def check_promised(
@@ -43,11 +55,10 @@ def check_promised(
         return f"line {line_no}: {promised:%d %b %Y} is in the past"
     if not closed_ok and not calendar.is_working_day(promised):
         return f"line {line_no}: {promised:%d %b %Y} is not a working day at {place}"
-    if ordered is not None and (promised - ordered).days > tolerance_days:
-        return (
-            f"line {line_no}: {promised:%d %b %Y} is {count((promised - ordered).days, 'day')} after the date ordered "
-            f"({ordered:%d %b %Y}), more than the {tolerance_days} accepted: ask for a change instead"
-        )
+    if ordered is not None:
+        verdict = supplier_changes.judge_date(ordered, promised, tolerance_days, calendar)
+        if not verdict.ok:
+            return f"line {line_no}: {verdict.detail}. Ask for a change instead."
     return None
 
 

@@ -144,7 +144,9 @@ def _missing_target(line: StockLine, *, measured: bool = False) -> str | None:
     return None
 
 
-def recent_usage(db: Session, as_of: date, locations: set[str]) -> dict[tuple[str, str], Decimal]:
+def recent_usage(
+    db: Session, as_of: date, locations: set[str], *, start: date | None = None
+) -> dict[tuple[str, str], Decimal]:
     """Net issues before the business date, excluding transfers and returns of the same issue."""
     rows = db.execute(
         text("""
@@ -161,7 +163,7 @@ def recent_usage(db: Session, as_of: date, locations: set[str]) -> dict[tuple[st
           and i.date >= :start and i.date < :day
         group by i.item_code, i.location_code
         """),
-        {"start": as_of - timedelta(days=USAGE_DAYS), "day": as_of, "places": sorted(locations)},
+        {"start": start or as_of - timedelta(days=USAGE_DAYS), "day": as_of, "places": sorted(locations)},
     )
     return {(r[0], r[1]): r[2] for r in rows}
 

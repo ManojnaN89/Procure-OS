@@ -208,17 +208,13 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
   .cx-detail .decision-bar .field { min-width: 0; width: 100%; }
 }
 
-/* ---------- Ask ProcureOS ---------- */
-.cx-ask {
-  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
-  color: var(--color-primary-text); background: var(--color-primary-soft); font-weight: var(--weight-semibold);
-}
-.cx-ask:hover { background: var(--color-primary-soft); border-color: var(--color-primary); color: var(--color-primary-text); }
-.cx-ask kbd { font: inherit; font-size: var(--text-xs); color: var(--color-text-muted); }
-
 /* ---------- Quiet shell: menu items are rounded rows, no coloured stripes on cards ---------- */
 .nav-item { margin: 0 var(--space-2); padding: 0 10px; border-radius: 6px; }
 .nav-item.active { color: var(--sidebar-accent); }
+button.nav-item[data-route="supplier-checks"] { flex: 1; background: transparent; border: 0; text-align: start; }
+button.nav-item[data-route="supplier-checks"]:is(:hover, .active) { background: var(--sidebar-bg-hover); }
+button.nav-item [data-nav-disclosure] { margin-inline-start: auto; }
+.sidebar-collapsed button.nav-item [data-nav-disclosure] { display: none; }
 .cx-step { border-left: 1px solid var(--color-border); }
 .cx-kpi, .cx-kpi.is-attention, .cx-kpi.is-risk, .cx-kpi.is-good { border-top: 1px solid var(--color-border); }
 .cx-kpi.is-attention .cx-kpi-value { color: var(--color-warning-text); }
@@ -262,7 +258,7 @@ a.cx-kpi:hover { border-top-color: var(--color-border-strong); }
 .entity-chip { color: var(--color-link); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font-weight: var(--weight-medium); }
 @media (max-width: 900px) { .u-grid-2 { grid-template-columns: minmax(0, 1fr); } }
 
-/* ---------- Plan to RFQ strip (FlowStrip.plan): the tracker and every record in the chain ---------- */
+/* ---------- Plan tracker strip (FlowStrip.plan) ---------- */
 .plan-strip {
   margin: 0 0 var(--space-4); background: var(--color-surface); border: 1px solid var(--color-border);
   border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); overflow: hidden;
@@ -338,11 +334,14 @@ a.cx-kpi:hover { border-top-color: var(--color-border-strong); }
 @media (min-width: 1080px) {
   .control-columns { grid-template-columns: minmax(0, 2fr) minmax(17rem, 1fr); }
 }
+@media (max-width: 1450px) {
+  .control-columns:has([data-approval-rows]), [data-go-live] .control-columns,
+  [data-month-inline] .doc-layout { grid-template-columns: minmax(0, 1fr); }
+}
 .control-row-actions { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 .control-row-actions .btn { flex: none; }
-[data-policy-groups] .suite-table td[data-column="value"] .suite-cell-text,
-[data-people-filter] ~ .suite-table-scroll .suite-cell-text,
-.control-wrap-table .suite-cell-text { white-space: normal; overflow-wrap: anywhere; }
+:is([data-policy-groups] .suite-table td[data-column="value"], [data-people-filter] ~ .suite-table-scroll, .control-wrap-table)
+  .suite-cell-text:not(.suite-record-reference, .doc-no) { white-space: normal; overflow-wrap: break-word; }
 [data-policy-groups] .suite-table td[data-column="actions"] { min-inline-size: 10.5rem; }
 [data-approval-panel], [data-buying-panel] { display: grid; gap: var(--space-4); min-width: 0; }
 #configuration-editor form > .suite-form-actions,

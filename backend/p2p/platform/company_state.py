@@ -169,9 +169,11 @@ def move(
             )
             ts.commit()
     if to == "live":
+        from p2p.invoices.payment_jobs import schedule_proposals  # noqa: PLC0415 - schedule at go-live
         from p2p.requests.jobs import schedule  # noqa: PLC0415 - schedule when the company starts work
 
         schedule(slug)
+        schedule_proposals(slug)
     return StateChange(slug, state, to, now)
 
 

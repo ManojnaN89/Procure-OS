@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from p2p.agents import ai_feed, autopilot, autopilot_policy, autopilot_visibility, capabilities
+from p2p.agents import ai_feed, autopilot, autopilot_activity, autopilot_policy, autopilot_visibility, capabilities
 from p2p.formulas.calendar import business_now, business_today
 from p2p.invoices import service as invoices
 from p2p.platform import audit, payment_api, permissions, routing, sod
@@ -78,6 +78,14 @@ def get_log(
 @router.get("/api/autopilot/dashboard", dependencies=[Depends(PANEL_READ)])
 def get_dashboard(db: Db, ctx: Ctx, plant: str | None = None) -> dict[str, Any]:
     return autopilot_visibility.dashboard(db, ctx.user_id, business_now(), plant)
+
+
+@router.get("/api/autopilot/activity", dependencies=[Depends(LOG_READ)])
+def get_autopilot_activity(
+    db: Db, ctx: Ctx, period: autopilot_activity.Period = "today", plant: str | None = None
+) -> dict[str, Any]:
+    """The Autopilot activity page: done by itself, handed to a person and checks only, for today, the week or month."""
+    return autopilot_activity.activity(db, ctx.user_id, business_now(), period, plant or None)
 
 
 @router.get("/api/records/{kind}/{no:path}/activity")

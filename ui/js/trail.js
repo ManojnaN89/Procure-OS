@@ -84,7 +84,7 @@ const Trace = {
         <div class="trace-panel-body">
           <div class="cell-muted" style="font-size:12px;margin-bottom:6px;">Plan line ${escapeHtml(chain.plan_no)}</div>
           ${rows}
-          <div style="margin-top:12px;"><a class="btn btn-sm" href="#/plan-tracker">Open plan to RFQ</a></div>
+          <div style="margin-top:12px;"><a class="btn btn-sm" href="#/plan-tracker">Open Plan tracker</a></div>
         </div>`;
       panel.querySelector("[data-trace-close]").addEventListener("click", () => this.close());
       panel.querySelectorAll(".trace-row").forEach((a) => a.addEventListener("click", () => this.close()));

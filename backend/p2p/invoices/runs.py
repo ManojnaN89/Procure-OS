@@ -1,6 +1,7 @@
 """Payment runs: what is due, one live run per item, the approver the rule names, the code, and the bank file (2.2, 2.7).
 
-A run is planned by Finance. The items are taken under a transaction lock, so two runs at once never take the same
+A run is planned by Finance or proposed by the system for Finance to review. The items are taken under a transaction
+lock, so two runs at once never take the same
 invoice or advance. The approval rule for a `payment_run` of the run's total names the people who decide it, in order;
 each of them needs the one-time code the setting asks for, and none of them may be the requester, the invoice's
 approver, the service's confirmer or the advance's requester of an item they would pay (segregation of duties). An
@@ -27,7 +28,18 @@ from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.invoices import payment
 from p2p.invoices.service import InvoiceError
-from p2p.platform import audit, numbering, otp, proposals, reference, settings, tasks
+from p2p.platform import (
+    audit,
+    input_policy,
+    notifications,
+    numbering,
+    otp,
+    permissions,
+    proposals,
+    reference,
+    settings,
+    tasks,
+)
 from p2p.platform.sod import Actor, user
 
 D = Decimal
@@ -36,6 +48,12 @@ OPEN_RUN = ("proposed", "approved", "file_generated")
 ADVANCE_OPEN = ("requested", "approved", "in_run", "paid", "recovering")
 FILE_HEADER = ["payment_no", "beneficiary", "account_no", "ifsc", "amount", "mode", "reference"]
 PAYER_WORDS = "segregation of duties: {who} approved this run"
+AUTOMATIC = Actor("service", "automatic_payment_run")
+REVIEW_TITLE = "Review the payment run proposed today"
+
+
+class NothingDue(InvoiceError):
+    pass
 
 
 def _bad_date_words(db: Session, day: date) -> str:
@@ -85,15 +103,16 @@ def invoice_problem(
     *,
     ignore_window: bool = False,
     ignore_run: str | None = None,
+    allow_unconfirmed_tds: bool = False,
 ) -> str | None:
     """Why an invoice may not be paid in a run on this date, or None when it may (12.2.2)."""
     inv = db.execute(text("select * from invoice where no = :n"), {"n": invoice_no}).mappings().first()
     if inv is None or inv["type"] != "invoice":
         return "not an invoice"
-    if inv["status"] != "approved":
-        return f"invoice {inv['status']}"
     if inv["payment_block"] != "none":
         return f"blocked: {inv['block_reason'] or inv['payment_block']}"
+    if inv["status"] != "approved":
+        return f"invoice {inv['status']}"
     if inv["booked_at"] is None:
         return "not booked"
     if inv["in_run"] is not None and inv["in_run"] != ignore_run:
@@ -103,9 +122,7 @@ def invoice_problem(
         return "no due date"
     if not ignore_window and due > run_date + timedelta(days=window_days):
         return "not due yet"
-    if db.execute(
-        text("select 1 from tds_entry where invoice_no = :n and status = 'proposed' limit 1"), {"n": invoice_no}
-    ).first():
+    if not allow_unconfirmed_tds and pending_tds(db, [invoice_no]):
         return "TDS to confirm"
     ok, why = _bank_ok(db, str(inv["supplier_code"]))
     if not ok:
@@ -120,6 +137,18 @@ def invoice_problem(
     if pending_advance:
         return f"advance on {pending_advance} not settled"
     return None
+
+
+def pending_tds(db: Session, invoices: list[str]) -> list[str]:
+    return list(
+        db.execute(
+            text(
+                "select distinct invoice_no from tds_entry where invoice_no = any(:invoices) "
+                "and status = 'proposed' order by invoice_no"
+            ),
+            {"invoices": invoices},
+        ).scalars()
+    )
 
 
 def advance_problem(db: Session, request_id: int, *, allow_in_run: bool = False) -> str | None:
@@ -370,7 +399,14 @@ def _insert_advance_payment(
 
 
 def _insert_supplier_payment(
-    db: Session, supplier: str, invoices: list[str], run_no: str, run_date: date, rtgs_from: Decimal
+    db: Session,
+    supplier: str,
+    invoices: list[str],
+    run_no: str,
+    run_date: date,
+    rtgs_from: Decimal,
+    *,
+    preview_tds: bool = False,
 ) -> tuple[str, Decimal] | None:
     """One payment for a supplier: its invoices, the notes against them (oldest first, never more than is due)."""
     cash = D(0)
@@ -378,7 +414,7 @@ def _insert_supplier_payment(
     interest = D(0)
     parts: list[dict[str, Any]] = []
     for no in invoices:
-        p = payment.payable(db, no, run_date)
+        p = payment.payable(db, no, run_date, preview_tds=preview_tds)
         line = {
             "no": no, "total": p.total, "tds": p.tds, "advance": p.advance, "discount": p.discount,
             "interest": p.interest, "cash": max(p.total - p.tds - p.advance - p.discount, D(0)),
@@ -419,22 +455,42 @@ def _insert_supplier_payment(
 def propose_run(
     db: Session,
     run_date: date,
-    user_id: int,
+    user_id: int | None,
     *,
     window_days: int | None = None,
     include_advances: bool = True,
     advances_only: bool = False,
     po_nos: list[str] | None = None,
     tenant: str | None = None,
+    automatic_on: date | None = None,
 ) -> dict[str, Any]:
-    """Group what is due into a run and send it for approval by the people the rule names. Nothing is paid yet."""
+    """Prepare a run for Finance review when made by the system, or for sign-off when made by Finance."""
+    automatic = user_id is None
+    if automatic != (automatic_on is not None):
+        raise ValueError("an automatic payment run needs its payment day and the service actor")
+    actor = AUTOMATIC if user_id is None else user(user_id)
     check_run_date(db, run_date)
     window = window_days if window_days is not None else int(settings.value(db, "payment_run_window_days", "7"))
+    if not 0 <= window <= input_policy.PAYMENT_WINDOW_MAX:
+        raise InvoiceError(f"Payment window days must be between 0 and {input_policy.PAYMENT_WINDOW_MAX}.")
     db.execute(text("select pg_advisory_xact_lock(hashtext('payment_run'))"))
-    due = [] if advances_only else due_invoices(db, run_date, window)
-    advances = due_advances(db, po_nos) if (include_advances or advances_only) else []
+    left_out: list[dict[str, str]] = []
+    if automatic_on is not None:
+        if db.execute(
+            text(
+                "select 1 from audit_event where action = 'payment_run.propose' and entity = 'payment_run' "
+                "and after->>'automatic_on' = :d limit 1"
+            ),
+            {"d": automatic_on.isoformat()},
+        ).first():
+            return {}
+        due, left_out = _automatic_selection(db, automatic_on, window)
+        advances: list[dict[str, Any]] = []
+    else:
+        due = [] if advances_only else due_invoices(db, run_date, window)
+        advances = due_advances(db, po_nos) if (include_advances or advances_only) else []
     if not due and not advances:
-        raise InvoiceError("nothing is due: no approved invoice or advance falls in this window")
+        raise NothingDue("nothing is due: no approved invoice or advance falls in this window")
     run_no = numbering.next_number(db, "payment_run", run_date)
     account = db.execute(
         text(
@@ -443,39 +499,227 @@ def propose_run(
     ).scalar()
     db.execute(
         text("insert into payment_run (no, run_date, company_bank_account, proposed_by, status) values (:n, :d, :a, :u, 'proposed')"),
-        {"n": run_no, "d": run_date, "a": account, "u": str(user_id)},
+        {"n": run_no, "d": run_date, "a": account, "u": actor.id},
     )  # fmt: skip
     invoices, request_ids = _take(db, run_no, due, advances)
     by_id = {int(a["id"]): a for a in advances}
     rtgs_from = settings.number(db, "rtgs_from", "200000.00")
     total = D(0)
-    advance_pay: dict[int, str] = {}
     for request_id in request_ids:
-        pay_no, amount = _insert_advance_payment(db, by_id[request_id], run_no, run_date, rtgs_from)
-        advance_pay[request_id] = pay_no
+        _, amount = _insert_advance_payment(db, by_id[request_id], run_no, run_date, rtgs_from)
         total += amount
     by_supplier: dict[str, list[str]] = {}
     for row in due:
         if row["no"] in invoices:
             by_supplier.setdefault(str(row["supplier_code"]), []).append(str(row["no"]))
     for supplier, numbers in by_supplier.items():
-        made = _insert_supplier_payment(db, supplier, numbers, run_no, run_date, rtgs_from)
+        made = _insert_supplier_payment(db, supplier, numbers, run_no, run_date, rtgs_from, preview_tds=automatic)
         if made:
             total += made[1]
-    proposer = org_code_of(db, user_id)
+    proposer = org_code_of(db, user_id) if user_id is not None else None
+    if automatic_on is not None:
+        rule, steps, total, conflicts = _automatic_chain(db, run_no, run_date, total, actor, preview_tds=True)
+    else:
+        rule, steps = _resolve_run_chain(db, run_date, total, proposer)
+        conflicts = _leave_out_conflicts(db, run_no, steps, actor)
+        total = _run_total(db, run_no)
+    left_out.extend(conflicts)
+    _require_items(db, run_no)
+    evidence: dict[str, Any] = {}
+    if automatic_on is not None:
+        kept = set(run_invoices(db, run_no))
+        included = [row for row in due if row["no"] in kept]
+        evidence = _automatic_evidence(db, automatic_on, window, total, included, left_out)
+        db.execute(text("update payment_run set total = :t where no = :n"), {"t": total, "n": run_no})
+        if tenant:
+            _notify_finance(db, tenant, run_no, evidence["decisions"][0])
+    else:
+        _send_for_approval(db, run_no, run_date, total, actor, rule, steps, left_out)
+    audit.record(
+        db, actor, "payment_run.propose", "payment_run", run_no,
+        after={
+            "total": total, "rule": f"{rule.code} v{rule.version}",
+            "approvers": [s.approver for s in steps], "left_out": left_out,
+            "invoices": len(run_invoices(db, run_no)), "advances": len(request_ids), **evidence,
+        },
+    )  # fmt: skip
+    if left_out and user_id is not None:
+        _left_out_task(db, tenant, run_no, user_id, left_out)
+    db.commit()
+    return {"run": run_no, "status": "proposed", "total": total, "left_out": left_out, **evidence}
+
+
+def _resolve_run_chain(
+    db: Session, run_date: date, total: Decimal, requester: str | None
+) -> tuple[approval_rules.ApprovalRule, list[approval_rules.Step]]:
     try:
         rule = approval_rules.find_rule(db, "payment_run", total, run_date)
         steps = approval_rules.resolve_chain(
-            db, rule.roles, requester=proposer, department=None, on_date=run_date, sources=rule.sources
+            db, rule.roles, requester=requester, department=None, on_date=run_date, sources=rule.sources
         )
     except approval_rules.ApprovalRuleError as exc:
         raise InvoiceError(_closed_words(total) if "no approval rule" in str(exc) else str(exc)) from None
-    left_out = _leave_out_conflicts(db, run_no, steps, user_id)
-    total = D(
+    if not steps:
+        raise InvoiceError(_closed_words(total))
+    return rule, steps
+
+
+def _run_total(db: Session, run_no: str) -> Decimal:
+    return D(
         db.execute(text("select coalesce(sum(amount), 0) from payment where run_no = :r"), {"r": run_no}).scalar_one()
     )
+
+
+def _require_items(db: Session, run_no: str) -> None:
     if not db.execute(text("select 1 from payment where run_no = :r limit 1"), {"r": run_no}).first():
-        raise InvoiceError("nothing is due: every item waits for someone else to approve it")
+        raise NothingDue("nothing is due: every item waits for someone else to approve it")
+
+
+def _automatic_selection(db: Session, on: date, window: int) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    due = []
+    left_out = []
+    for row in payment.automatic_candidates(db, on, on + timedelta(days=window)):
+        no = str(row["no"])
+        why = invoice_problem(db, no, on, window, ignore_window=True, allow_unconfirmed_tds=True)
+        if why:
+            if row["price_block"] and row["status"] == "blocked":
+                why = "blocked (price difference with the Buyer)"
+            elif row["status"] in ("received", "matched", "awaiting_authorisation", "awaiting_approval"):
+                why = "not yet approved (" + str(row["status"]).replace("_", " ") + ")"
+            left_out.append({"item": no, "reason": why})
+        else:
+            due.append(row)
+    return due, left_out
+
+
+def _invoice_allocations(db: Session, run_no: str) -> list[tuple[str, str]]:
+    return [
+        (str(row[0]), str(row[1]))
+        for row in db.execute(
+            text(
+                "select p.no, a.invoice_no from payment p join payment_allocation a on a.payment_no = p.no "
+                "join invoice i on i.no = a.invoice_no where p.run_no = :r and i.type = 'invoice' "
+                "order by p.no, a.invoice_no"
+            ),
+            {"r": run_no},
+        )
+    ]
+
+
+def run_invoices(db: Session, run_no: str) -> list[str]:
+    return [no for _, no in _invoice_allocations(db, run_no)]
+
+
+def _automatic_chain(
+    db: Session, run_no: str, run_date: date, total: Decimal, actor: Actor, *, preview_tds: bool = False
+) -> tuple[approval_rules.ApprovalRule, list[approval_rules.Step], Decimal, list[dict[str, str]]]:
+    """A changed total can move a run to a different approval band. Recheck until the chain can pay every item."""
+    left_out: list[dict[str, str]] = []
+    while True:
+        rule, steps = _resolve_run_chain(db, run_date, total, None)
+        payers = sorted({s.approver for s in steps} | {s.delegate for s in steps if s.delegate})
+        changed = set()
+        for pay_no, invoice_no in _invoice_allocations(db, run_no):
+            people = _item_people(db, invoice_no=invoice_no)
+            why = next((w for payer in payers if (w := _why_left_out(db, people, payer))), None)
+            if why:
+                _remove_invoice(db, run_no, pay_no, invoice_no, why, actor)
+                left_out.append({"item": invoice_no, "reason": why})
+                changed.add(pay_no)
+        if not changed:
+            return rule, steps, total, left_out
+        for pay_no in sorted(changed):
+            _rebuild_payment(db, run_no, pay_no, actor, preview_tds=preview_tds)
+        _require_items(db, run_no)
+        total = _run_total(db, run_no)
+
+
+def _automatic_evidence(
+    db: Session, on: date, window: int, total: Decimal, due: list[dict[str, Any]], left_out: list[dict[str, str]]
+) -> dict[str, Any]:
+    through = on + timedelta(days=window)
+    words = [
+        f"Proposed automatically on {on:%a} {on.day} {on:%b}: {count(len(due), 'invoice')} "
+        f"due by {through.day} {through:%b}, Rs {format_inr(total, symbol=False)}"
+    ]
+    small = [row for row in due if row["msme_deadline"] is not None]
+    if small:
+        first = small[0]["msme_deadline"]
+        suppliers = {row["supplier_code"] for row in small}
+        words.append(f"MSME first ({count(len(suppliers), 'supplier')}, earliest deadline {first.day} {first:%b})")
+    pending = pending_tds(db, [str(row["no"]) for row in due])
+    if pending:
+        words.append(f"TDS worked out for {count(len(pending), 'invoice')}. Finance must confirm it before sign-off")
+    for item in left_out:
+        words.append(f"Left out {item['item']}: {item['reason']}")
+    return {
+        "automatic_on": on, "due_through": through, "window_days": window, "decisions": words,
+        "selection": [{"invoice": row["no"], "msme_deadline": row["msme_deadline"]} for row in due],
+    }  # fmt: skip
+
+
+def _notify_finance(db: Session, tenant: str, run_no: str, summary: str) -> None:
+    from p2p.agents.capabilities import active_people  # noqa: PLC0415 - active logins in the control database
+
+    for uid in active_people(tenant):
+        if permissions.can_anywhere(db, uid, "payment.propose"):
+            notifications.notify(
+                db, tenant, uid, "payment_run_review", REVIEW_TITLE, summary,
+                link=f"#/payments/{run_no}", email=False, commit=False,
+            )  # fmt: skip
+
+
+def awaiting_review(run: dict[str, Any]) -> bool:
+    return run["proposed_by"] == AUTOMATIC.id and run["status"] == "proposed" and run["proposal_id"] is None
+
+
+def submit_review(db: Session, run_no: str, user_id: int, tenant: str) -> dict[str, Any]:
+    """Finance submits the reviewed run. The Manager can request a code only after this step."""
+    row = db.execute(text("select * from payment_run where no = :n for update"), {"n": run_no}).mappings().first()
+    if row is None:
+        raise InvoiceError(f"{run_no} does not exist")
+    if not awaiting_review(dict(row)):
+        raise InvoiceError("only an automatic run waiting for Finance review can be submitted")
+    check_run_date(db, row["run_date"])
+    if not permissions.can_anywhere(db, user_id, "payment.propose"):
+        raise InvoiceError("only a person who prepares runs can submit this review")
+    pending = pending_tds(db, run_invoices(db, run_no))
+    if pending:
+        raise InvoiceError(f"Confirm TDS for {', '.join(pending)} before sending the run for sign-off.")
+    actor = user(user_id)
+    left_out = recheck(db, run_no, actor)
+    _require_items(db, run_no)
+    for pay_no in dict.fromkeys(pay_no for pay_no, _ in _invoice_allocations(db, run_no)):
+        _rebuild_payment(db, run_no, pay_no, actor)
+    rule, steps, total, conflicts = _automatic_chain(db, run_no, row["run_date"], _run_total(db, run_no), actor)
+    if org_code_of(db, user_id) in {code for step in steps for code in (step.approver, step.delegate) if code}:
+        raise InvoiceError("segregation of duties: someone other than the signer must review and submit this run")
+    left_out.extend(conflicts)
+    _send_for_approval(db, run_no, row["run_date"], total, AUTOMATIC, rule, steps, left_out)
+    audit.record(
+        db, actor, "payment_run.submit_review", "payment_run", run_no, after={"total": total, "left_out": left_out}
+    )
+    first = steps[0]
+    for person in {first.approver, first.delegate}:
+        if (uid := notifications.login_of(db, tenant, person)) is not None:
+            notifications.notify(
+                db, tenant, uid, "payment_run_signoff", f"Sign off payment run {run_no}", format_inr(total),
+                link=f"#/payments/{run_no}", email=False, commit=False,
+            )  # fmt: skip
+    db.commit()
+    return {"run": run_no, "status": "proposed", "total": total, "left_out": left_out}
+
+
+def _send_for_approval(
+    db: Session,
+    run_no: str,
+    run_date: date,
+    total: Decimal,
+    maker: Actor,
+    rule: approval_rules.ApprovalRule,
+    steps: list[approval_rules.Step],
+    left_out: list[dict[str, str]],
+) -> None:
     for n, step in enumerate(steps, start=1):
         db.execute(
             text(
@@ -497,7 +741,7 @@ def propose_run(
     )
     pid = proposals.propose(
         db,
-        user(user_id),
+        maker,
         action="payment_run.approve",
         summary=f"Pay {what}, {format_inr(total)} in all, on {run_date:%d %b %Y}"
         + (f", saving {format_inr(saving)} in early-payment discount" if saving else "")
@@ -508,23 +752,12 @@ def propose_run(
         document="payment_run",
         value=total,
         expires_at=expires,
+        commit=False,
     )
     db.execute(
         text("update payment_run set total = :t, proposal_id = :p, rule_code = :rc, rule_version = :rv where no = :n"),
         {"t": total, "p": pid, "rc": rule.code, "rv": rule.version, "n": run_no},
     )
-    if left_out:
-        _left_out_task(db, tenant, run_no, user_id, left_out)
-    audit.record(
-        db, user(user_id), "payment_run.propose", "payment_run", run_no,
-        after={
-            "total": total, "rule": f"{rule.code} v{rule.version}",
-            "approvers": [s.approver for s in steps], "left_out": left_out,
-            "invoices": len(invoices), "advances": len(request_ids),
-        },
-    )  # fmt: skip
-    db.commit()
-    return {"run": run_no, "status": "proposed", "total": total, "left_out": left_out}
 
 
 def payment_what(db: Session, run_no: str) -> str:
@@ -548,7 +781,7 @@ def payment_what(db: Session, run_no: str) -> str:
 
 
 def _leave_out_conflicts(
-    db: Session, run_no: str, steps: list[approval_rules.Step], user_id: int
+    db: Session, run_no: str, steps: list[approval_rules.Step], actor: Actor
 ) -> list[dict[str, str]]:
     """Items whose requester, confirmer, invoice approver or advance requester is one of this run's payers (12.1.4)."""
     payers = {s.approver for s in steps} | {s.delegate for s in steps if s.delegate}
@@ -584,7 +817,7 @@ def _leave_out_conflicts(
         )
         if why:
             item = str(p["po_no"] or p["no"])
-            _remove_payment(db, run_no, str(p["no"]), why, user(user_id))
+            _remove_payment(db, run_no, str(p["no"]), why, actor)
             out.append({"item": item, "reason": why})
     return out
 
@@ -760,7 +993,7 @@ def recheck(db: Session, run_no: str, actor: Actor) -> list[dict[str, str]]:
             for r in db.execute(
                 text(
                     "select a.invoice_no from payment_allocation a join invoice i on i.no = a.invoice_no "
-                    "where a.payment_no = :p and a.amount > 0 and i.type = 'invoice'"
+                    "where a.payment_no = :p and i.type = 'invoice'"
                 ),
                 {"p": p["no"]},
             )
@@ -770,25 +1003,28 @@ def recheck(db: Session, run_no: str, actor: Actor) -> list[dict[str, str]]:
                 gone.append((invoice_no, why))
         if gone:
             for invoice_no, why in gone:
-                db.execute(
-                    text("delete from payment_allocation where payment_no = :p and invoice_no = :i"),
-                    {"p": p["no"], "i": invoice_no},
-                )
-                db.execute(
-                    text("update invoice set in_run = null where no = :n and in_run = :r"),
-                    {"n": invoice_no, "r": run_no},
-                )
-                audit.record(
-                    db, actor, "payment_run.item_removed", "payment_run", run_no,
-                    after={"item": invoice_no, "reason": why},
-                )  # fmt: skip
+                _remove_invoice(db, run_no, str(p["no"]), invoice_no, why, actor)
                 removed.append({"item": invoice_no, "reason": why})
             _rebuild_payment(db, run_no, str(p["no"]), actor)
     _after_shrink(db, run_no, actor)
     return removed
 
 
-def _rebuild_payment(db: Session, run_no: str, pay_no: str, actor: Actor) -> None:
+def _remove_invoice(db: Session, run_no: str, pay_no: str, invoice_no: str, why: str, actor: Actor) -> None:
+    db.execute(
+        text("delete from payment_allocation where payment_no = :p and invoice_no = :i"),
+        {"p": pay_no, "i": invoice_no},
+    )
+    db.execute(
+        text("update invoice set in_run = null where no = :n and in_run = :r"),
+        {"n": invoice_no, "r": run_no},
+    )
+    audit.record(
+        db, actor, "payment_run.item_removed", "payment_run", run_no, after={"item": invoice_no, "reason": why}
+    )
+
+
+def _rebuild_payment(db: Session, run_no: str, pay_no: str, actor: Actor, *, preview_tds: bool = False) -> None:
     pay = db.execute(text("select * from payment where no = :p"), {"p": pay_no}).mappings().first()
     if pay is None:
         return
@@ -797,7 +1033,7 @@ def _rebuild_payment(db: Session, run_no: str, pay_no: str, actor: Actor) -> Non
         for r in db.execute(
             text(
                 "select a.invoice_no from payment_allocation a join invoice i on i.no = a.invoice_no "
-                "where a.payment_no = :p and a.amount > 0 and i.type = 'invoice' order by a.invoice_no"
+                "where a.payment_no = :p and i.type = 'invoice' order by a.invoice_no"
             ),
             {"p": pay_no},
         )
@@ -811,7 +1047,7 @@ def _rebuild_payment(db: Session, run_no: str, pay_no: str, actor: Actor) -> Non
     tds_total = D(0)
     interest = D(0)
     for no in invoices:
-        p = payment.payable(db, no, run["run_date"])
+        p = payment.payable(db, no, run["run_date"], preview_tds=preview_tds)
         cash_part = max(p.total - p.tds - p.advance - p.discount, D(0))
         db.execute(
             text("insert into payment_allocation (payment_no, invoice_no, amount, discount) values (:p, :i, :a, :d)"),
@@ -920,6 +1156,8 @@ def send_code(db: Session, run_no: str, user_id: int) -> str:
         raise InvoiceError(f"{run_no} does not exist")
     if run["status"] != "proposed":
         raise InvoiceError(f"{run_no} is {run['status']}, not waiting for approval")
+    if awaiting_review(dict(run)):
+        raise InvoiceError("this run waits for Finance to review it and send it for sign-off")
     step = _current_step(db, run_no)
     if step is None:
         raise InvoiceError(f"{run_no} has no step waiting for a decision")
@@ -940,6 +1178,10 @@ def _code_ref(run_no: str, step: int, total: Decimal) -> str:
     return f"{run_no}:{step}:{int((total * 100).to_integral_value())}"
 
 
+def needs_signoff_code(db: Session, run: dict[str, Any]) -> bool:
+    return run["proposed_by"] == AUTOMATIC.id or otp.needed(db, D(run["total"]), "payment_run_otp_above")
+
+
 def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note: str | None = None) -> dict[str, Any]:
     """The person the rule names for the current step approves it, with the code when the setting asks for one."""
     run = db.execute(text("select * from payment_run where no = :r for update"), {"r": run_no}).mappings().first()
@@ -947,6 +1189,8 @@ def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note:
         raise InvoiceError(f"{run_no} does not exist")
     if run["status"] != "proposed":
         raise InvoiceError(f"{run_no} is {run['status']}, not waiting for approval")
+    if awaiting_review(dict(run)):
+        raise InvoiceError("this run waits for Finance to review it and send it for sign-off")
     if run["run_date"] < business_today():
         raise InvoiceError("a run cannot be approved after its date; plan it again")
     step = _current_step(db, run_no)
@@ -960,7 +1204,7 @@ def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note:
         raise InvoiceError(f"{run_no} is cancelled: nothing was left to pay")
     _sod_at_approval(db, run_no)
     code_id = None
-    if otp.needed(db, D(run["total"]), "payment_run_otp_above"):
+    if needs_signoff_code(db, dict(run)):
         ref = _code_ref(run_no, int(step["step"]), D(run["total"]))
         try:
             otp.OneTimeCodes("payment_run").verify(db, ref, user_id, code)
@@ -1025,7 +1269,7 @@ def _sod_at_approval(db: Session, run_no: str) -> None:
             for row in db.execute(
                 text(
                     "select a.invoice_no from payment_allocation a join invoice i on i.no = a.invoice_no "
-                    "where a.payment_no = :p and a.amount > 0 and i.type = 'invoice'"
+                    "where a.payment_no = :p and i.type = 'invoice'"
                 ),
                 {"p": p["no"]},
             ):

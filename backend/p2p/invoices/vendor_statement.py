@@ -203,6 +203,9 @@ def import_statement(
         return {**_summary(db, int(earlier)), "already_imported": True, "unreadable": []}
     theirs, bad = parse(data, filename)
     if not theirs:
+        if bad:
+            first = bad[0]
+            raise InvoiceError(f"{filename}, line {first['row']}: {first['why']}.")
         raise InvoiceError("no line of the statement could be read")
     start = period_from or min(t.on for t in theirs if t.on)
     end = period_to or max(t.on for t in theirs if t.on)

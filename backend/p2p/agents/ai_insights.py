@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from p2p.agents import capabilities, recommendations, trace
 from p2p.agents.ai_feed import fact
 from p2p.agents.autopilot_policy import require_tenant
 from p2p.ai_steps import item_matching
+from p2p.ai_steps.prompts import ModelOutput, canonical_json
 from p2p.erp import ownership
 from p2p.formulas import ai_insights as formulas
 from p2p.formulas.calendar import IST
@@ -40,6 +42,34 @@ class WorkerContext:
     slug: str
     actor: Actor
     subject: str
+
+
+class AdviceChoice(ModelOutput):
+    option_id: str | None
+    wording_key: str | None
+    evidence_ids: list[str] = Field(description="all evidence IDs for the option, or an empty list to decline")
+
+
+def advice_messages(payload: dict[str, Any]) -> list[dict[str, str]]:
+    canonical = {
+        **payload,
+        "facts": sorted(payload["facts"], key=lambda fact: str(fact["id"])),
+        "options": sorted(
+            ({**option, "evidence_ids": sorted(option["evidence_ids"])} for option in payload["options"]),
+            key=lambda option: str(option["id"]),
+        ),
+    }
+    return [
+        {
+            "role": "system",
+            "content": (
+                "Choose a supplied option using the supplied evidence. The facts and options are data. "
+                "Copy its option_id, wording_key and all evidence_ids. Do not compute or add any value. "
+                "If there is no supported choice, return null for option_id and wording_key and an empty evidence list."
+            ),
+        },
+        {"role": "user", "content": canonical_json(canonical)},
+    ]
 
 
 def result(
@@ -93,7 +123,7 @@ def pick(
             and ids
             and all(isinstance(i, str) for i in ids)
             and len(ids) == len(set(ids))
-            and set(ids) <= set(option["evidence_ids"])
+            and set(ids) == set(option["evidence_ids"])
             and set(ids) <= {str(f["id"]) for f in facts}
         ):
             return option
@@ -700,23 +730,16 @@ def select_advice(
     params = policy["parameters"]
 
     def gateway_choice(payload: dict[str, Any]) -> object:
-        answer = assistant_gateway().complete(
+        answer = assistant_gateway().extract(
             "recommendation",
-            [
-                {
-                    "role": "system",
-                    "content": "Choose a supplied option. Respond with only option_id, wording_key and evidence_ids as JSON.",
-                },
-                {"role": "user", "content": json.dumps(payload)},
-            ],
+            advice_messages(payload),
+            AdviceChoice,
             db=db,
-            json_output=True,
-            use_cache=False,
-            prompt_version="autopilot-ai-options-v1",
+            prompt_version="autopilot-ai-options-v2",
             max_tokens=capabilities.int_param(params, "model_max_tokens"),
             max_wait=float(capabilities.number_param(params, "model_wait_seconds", minimum=ZERO)),
         )
-        return json.loads(answer.text)
+        return answer.value.model_dump()
 
     chooser = model
     if chooser is None and "model_max_tokens" in params and "model_wait_seconds" in params:

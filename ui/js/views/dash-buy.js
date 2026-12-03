@@ -12,7 +12,7 @@
     attention: "Purchases Needing Attention", drafts: "Quotes to Check", orders: "Orders to Follow Up",
     requisitions: "Requisitions and Stock to Source", awaiting: "Waiting for you", overdue: "Overdue decisions",
     urgent: "Urgent plant requests", inbox: "Approval Inbox", urgentList: "Plant requests by urgency", needBy: "Plant requests by need-by date",
-    recent: "Decided by me", flagged: "Commercial reviews", supplier: "Supplier reviews",
+    recent: "My decisions", flagged: "Commercial reviews", supplier: "Supplier reviews",
     flags: "Orders by review reason", flaggedList: "Commercial reviews", suppliers: "Supplier reviews",
     value: "Order and award value", delayed: "Delayed approvals", gaps: "Approval routing gaps",
     issues: "Approval coverage", plantValue: "Order and award value by plant", pipeline: "Cross-plant pipeline",
@@ -288,7 +288,7 @@
     const { rows, error } = work[active];
     return DashKit.workList({ rows: rows.map((row) => ({
       ...row, primary: row.urgency < 2 || ["Open sourcing", "Review send"].includes(row.action),
-    })), error, preview: true, limit: 5, empty: "No work in this queue",
+    })), error, preview: true, limit: 5, empty: "No work in this queue", showReason: true,
       viewAllHref: drill(ctx, "work", { work: active }) });
   }
 
@@ -327,6 +327,68 @@
         limit: 5, viewAllHref: drill(ctx, "requisitions"), empty: "No requisitions or stock need sourcing." }) });
     return cards;
   }
+
+  window.BuyerHome = async ({ get, read: readWork, tile, link, section, inScope, exceptions }) => {
+    const [requests, quotes, orders, mismatches, drafts] = await Promise.all([
+      tile("requests-to-buy", "Requests to buy", "Approved requests with lines still waiting for sourcing.", "Find a supplier", async () =>
+        section("to_source", "Find suppliers").map((row) => ({ ...row, pending: true }))),
+      tile("quotes-to-compare", "Quotes ready to compare", "Sent RFQs with quotes and an award still to make.", "Compare quotes and choose a supplier", async () => {
+        const candidates = (await get("/api/rfqs")).filter((row) => row.status === "sent" && row.quote_count > 0);
+        const docs = await Promise.all(candidates.map((row) => get(`/api/rfqs/${encodeURIComponent(row.id)}`)));
+        return docs.flatMap((doc, index) => {
+          const row = candidates[index];
+          if (!inScope(["rfq.create", "rfq.send"], doc.delivery_location) || AutomatedReportView.rfqWork(row, doc) !== "Compare and award") return [];
+          return [{ record: doc.id, item: doc.items?.join(", "), since: row.sent_at, due: row.due_date,
+            href: link("rfqs", doc.id), action: "Compare quotes", pending: true }];
+        });
+      }),
+      tile("orders-to-accept", "Orders awaiting supplier acceptance", "Sent orders whose current version still needs the supplier’s answer.", "Follow up with suppliers", async () =>
+        (await get("/api/purchase-orders")).filter((row) => inScope(["po.send", "po.create"], row.ship_to) && row.answer?.days_waiting != null)
+          .map((row) => ({ record: row.id, item: row.supplier, since: row.answer.sent, due: row.delivery?.due,
+            href: link("purchase-orders", row.id), action: "Follow up", pending: true }))),
+      tile("invoice-mismatches", "Invoice mismatches to decide", "Blocked invoice match cases assigned to you for a decision.", "Review the invoice difference", async () =>
+        exceptions.filter((row) => row.kind === "invoice").map((row) => ({
+          record: row.ref, reason: row.reason, since: row.since, href: row.link, action: "Review mismatch", pending: true,
+        }))),
+      readWork("/api/purchase-orders", []).then((rows) =>
+        rows.filter((row) => row.status === "draft" && !row.held && row.mine && inScope(["po.create"], row.ship_to))
+          .map((row) => ({ record: row.id, item: row.supplier, since: row.created_at,
+            href: link("purchase-orders", row.id), action: "Review draft order" }))),
+    ]);
+    return { tiles: [requests, quotes, orders, mismatches], pending: drafts };
+  };
+
+  window.ManagerHome = async ({ get, tile, link, today, approvalRows }) => {
+    const start = today.slice(0, 7) + "-01";
+    const period = new URLSearchParams({ start, end: today });
+    const sum = (rows, key) => rows.reduce((total, row) => total + (DashKit.paise(row[key]) ?? 0n), 0n);
+    const [approvals, spend, savings, automatic] = await Promise.all([
+      tile("approvals", "Waiting for my approval", "Decisions waiting for you and their recorded values.", "Review the oldest approval first",
+        async () => approvalRows, { value: (rows) => `${rows.length} · ${DashKit.inr(sum(rows, "value"))}` }),
+      tile("budget", "Spend this month vs budget", "Posted spend compared with the budget for this month.", "Review budget overruns", async () =>
+        (await get("/api/workspace/monthly-budget")).rows.map((row) => ({ ...row,
+          record: row.gl_code, item: UI.placeName(row.location), reason: row.cost_centre_code,
+          amount: `${UI.money(row.spent)} of ${UI.money(row.budget)}`,
+          href: link("report-spend", "", { start, end: today }), action: "Review spend" })), {
+        value: (rows) => rows.length ? `${DashKit.inr(sum(rows, "spent"))} / ${DashKit.inr(sum(rows, "budget"))}` : "No budget set",
+        bad: (rows) => rows.some((row) => sum([row], "spent") > sum([row], "budget")),
+      }),
+      tile("quote-savings", "Savings from quotes this month", "Difference between suppliers’ first quotes and the prices agreed this month.", "Review quote savings", async () =>
+        (await get(`/api/reports/savings?${period}`)).rows.filter((row) => row.basis === "Negotiated vs. First Quote")
+          .map((row) => ({ record: row.month, item: plural(row.lines, "line"), amount: UI.money(row.amount),
+            quoteSaving: row.amount, href: link("report-savings", "", { start, end: today }), action: "Review savings" })), {
+        value: (rows) => DashKit.inr(sum(rows, "quoteSaving")), bad: (rows) => sum(rows, "quoteSaving") < 0n,
+      }),
+      tile("automatic", "Orders sent automatically", "Share of orders this month that the system sent to the supplier.",
+        "Review orders that needed people", async () => {
+          const { rows, share } = await get(`/api/workspace/purchasing-figures?${period}&automatic_orders=true`);
+          return rows.map((row) => ({ share, record: row.no, item: row.trade_name || row.legal_name,
+            reason: row.automatic ? "Automatic dispatch" : "Reviewed by a person",
+            href: link("purchase-orders", row.no), action: "Open order" }));
+        }, { value: (rows) => rows[0]?.share != null ? `${rows[0].share}%` : "No orders", bad: () => false }),
+    ]);
+    return { tiles: [approvals, spend, savings, automatic] };
+  };
 
   async function purchaseFigures(ctx, director = false) {
     const date = ctx.today;
@@ -396,7 +458,7 @@
     const title = queue === "work" ? "Needs you now" : labels[queue] || "Work list";
     const context = queue === "work" ? workFilters.find(([key]) => key === active)?.[1] : filter;
     return DashKit.section({ title, context, controls: link(drill(ctx, "", { work: active }), "Back to dashboard", "dash-text-link") + dashboardFilters(ctx),
-      body: DashKit.workList({ rows: rows.map((row) => buyerRow(ctx, row)), error: list?.error }) });
+      body: DashKit.workList({ rows: rows.map((row) => buyerRow(ctx, row)), error: list?.error, showReason: queue === "work" }) });
   }
 
   function bindDashboardFilters(host, ctx, grid, update, place) {
@@ -488,7 +550,7 @@
   }
 
   const approvalRoutes = { request_approval: "requisitions", order_approval: "purchase-orders", award: "rfqs" };
-  const supplierKinds = new Set(["supplier.set_status", "supplier.set_bank", "supplier.approve_category"]);
+  const supplierKinds = new Set(["supplier.set_status", "supplier.set_bank", "supplier.approve_category", "supplier.check", "supplier.activate"]);
   const commercialKinds = new Set(["po.accept_variance", "po.supplier_price", "po.reduce_source", "invoice.release_block"]);
   function workingDecision(item, doc, reminder) {
     const request = item.kind === "request_approval";
@@ -496,7 +558,7 @@
     const pending = doc?.approval?.steps?.find((step) => step.status === "pending");
     const line = doc?.lines?.filter((line) => !["cancelled", "rejected", "closed"].includes(line.status))
       .sort((a, b) => dated(a.need_by, b.need_by))[0];
-    return { id: item.identity, decisionId: item.identity, record: item.record, kind: item.kind_label, key: item.kind,
+    return { id: item.identity, decisionId: item.identity, record: item.supplier_code || item.record, kind: item.kind_label, key: item.kind,
       href: item.link?.startsWith("#/") ? item.link : linkTo("decisions"),
       request, order, award: item.kind === "award", doc, version: doc?.version ?? doc?.award_decision?.round,
       selectable: DecisionsView.canBulk(item),
@@ -504,7 +566,7 @@
         ["invoice_approve", "payment_run.approve"].includes(item.kind) && doc?.can_approve === true,
       plant: doc?.ship_to || doc?.delivery_location, amount: item.value, age: item.age_days,
       due: dayKey(reminder?.case?.due_at || item.due), overdue: Boolean(reminder?.case?.overdue), needBy: line?.need_by || doc?.need_by,
-      item: line?.name || doc?.title || doc?.items?.join(", "), counterparty: doc?.supplier,
+      item: item.title || line?.name || doc?.title || doc?.items?.join(", "), counterparty: item.supplier_name || doc?.supplier,
       basis: request ? "Estimated value" : item.kind === "payment_run.approve" ? "Net payable" :
         approvalRoutes[item.kind] || ["invoice_authorise", "invoice_approve"].includes(item.kind) ? "Including GST" : "",
       reason: pending?.why || doc?.hold_reason || doc?.award_decision?.reason || item.detail || item.what,
@@ -621,14 +683,15 @@
       record: item.record, href: item.link?.startsWith("#/") ? item.link : linkTo("decisions"), badge: item.kind_label, tone: "info",
       reason: item.what, owner: item.detail, ageDays: item.age_days, action: "Review supplier" }));
     const supplierDecisions = [...supplier];
-    for (const vendor of (vendors.data || []).filter((row) => ["draft", "prospect"].includes(row.status))) {
+    const reviewsOnboarding = Auth.can("supplier.activate", "supplier.verify_docs");
+    for (const vendor of (reviewsOnboarding ? [] : vendors.data || []).filter((row) => ["draft", "prospect"].includes(row.status))) {
       const state = !vendor.identity_checked && vendor.status === "prospect" ? "Identity check pending" : "Onboarding review";
       supplier.push(buyerRow(ctx, { id: vendor.id, record: vendor.id, item: vendor.name, href: linkTo("vendors", { id: vendor.id }),
         badge: state, tone: vendor.open_flags ? "warning" : "info",
         reason: vendor.open_flags ? plural(vendor.open_flags, "open flag") : state, action: "Review supplier" }));
     }
     const error = queue.orderError || controls.find((result) => result.error)?.error;
-    const supplierError = vendors.error || queue.decisionError;
+    const supplierError = queue.decisionError || (!reviewsOnboarding && vendors.error);
     model.tiles.push(countFigure(ctx, "flagged", reviews, "flaggedList", error),
       countFigure(ctx, "supplier", supplier, "suppliers", supplierError));
     model.lists.flaggedList = { rows: reviews, error,
@@ -785,7 +848,7 @@
   }
 
   function approverWork(ctx, model, group, full) {
-    return DashKit.workList({ rows: sortedWork(group[2]).map((row) => pendingRow(ctx, row)), error: group[3] || model.workError, preview: !full,
+    return DashKit.workList({ rows: sortedWork(group[2]).map((row) => pendingRow(ctx, row)), error: group[3] || model.workError, preview: !full, showReason: true,
       viewAllHref: full ? "" : drill(ctx, "work", { work: group[0] }), empty: "No work in this queue." });
   }
 
@@ -898,7 +961,7 @@
         const tile = countFigure(ctx, "awaiting", queue.rows, "inbox", queue.error);
         grid.innerHTML = slot("awaiting", 3, DashKit.figure(tile)) +
           slot("work", 12, DashKit.section({ title: "Needs you now", emphasis: true,
-            body: DashKit.workList({ rows: queue.rows.map((row) => pendingRow(ctx, approvalRow(ctx, row))), preview: true, error: queue.error,
+            body: DashKit.workList({ rows: queue.rows.map((row) => pendingRow(ctx, approvalRow(ctx, row))), preview: true, error: queue.error, showReason: true,
               viewAllHref: drill(ctx, "inbox"), empty: "No decisions are waiting for you" }) }));
       });
       if (!current()) return;
@@ -916,7 +979,7 @@
       const figures = (tiles) => DashKit.figures(tiles.map((tile) =>
         `<div data-buy-cell="${tile.key || "summary"}">${DashKit.figure(tile)}</div>`), "Approval queues");
       const periodLabel = periods[ctx.period] + (ctx.plant ? " · All places" : "");
-      const recentTile = { key: "decided", label: "Decided by me", value: "—",
+      const recentTile = { key: "decided", label: "My decisions", value: "—",
         sub: periodLabel, tone: "teal", href: DecisionsView.historyHref };
       const canHistory = DecisionsView.canReadHistory();
       const baseTiles = ctx.role !== "director" && canHistory ? [

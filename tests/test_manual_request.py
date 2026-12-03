@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from stock_check_support import confirm_all
 from test_intake_agent import gateway, reading
-from test_material_requests import Apex, apex, company  # noqa: F401 - fixtures
+from test_material_requests import Apex, _orders, apex, company  # noqa: F401 - fixtures
 
 from p2p.agents import intake
 from p2p.approvals import workflow
@@ -25,7 +25,7 @@ from p2p.platform import audit, demo, routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
 from p2p.receiving.stock import post_count
-from p2p.requests import demand, demand_sources, material
+from p2p.requests import demand, demand_sources, material, stock_check
 
 client = TestClient(app)
 D = Decimal
@@ -202,6 +202,67 @@ def test_the_cost_centre_and_account_reach_the_purchase_request(apex: Apex) -> N
     assert made.material_request_nos == [head["no"]]
 
 
+@pytest.mark.parametrize(("setting", "expected"), [("true", "approved"), ("false", "draft")])
+def test_manual_shortfall_follows_store_check_submit_and_notifies_the_requester(
+    apex: Apex, setting: str, expected: str
+) -> None:
+    today = business_today()
+    requester, store = apex.uid("production"), apex.uid("store")
+    for key, value in (("store_check_submit", setting), (material.AUTO_SUBMIT_STOCK_CHECK_REQUESTS, "false")):
+        apex.db.execute(
+            text(
+                "insert into org_setting (key, value) values (:key, :value) on conflict (key) do update set value = :value"
+            ),
+            {"key": key, "value": value},
+        )
+    apex.db.commit()
+    post_count(apex.db, store, "RM-07", PLANT, D(0), "No seals on the shelf")
+    made = intake.create_from_form(
+        apex.db, requester, [("RM-07", D(20))], today + timedelta(days=7), PLANT, "Seals for repairs", today=today
+    )
+    (mr,) = made.material_request_nos
+    assert _bought(apex) == []
+
+    confirm_all(apex.db, user(store), tenant=apex.slug)
+
+    (bought,) = _bought(apex)
+    no = bought["request_no"]
+    assert bought["status"] == expected
+    title = apex.db.scalar(
+        text("select title from notification where user_id = :uid and kind = 'stock_check_request' and link = :link"),
+        {"uid": requester, "link": f"#/requisitions/{no}"},
+    )
+    assert title and no in title
+    owner = apex.headers("production", "Requester")
+    (need,) = client.get("/api/material-requests/mine?worklist=true", headers=owner).json()["requests"]
+    (linked,) = need["purchases"]
+    assert need["no"] == mr and (linked["id"], linked["status"], linked["can_open"]) == (no, expected, True)
+
+
+def test_a_manual_stock_check_leaves_confirmed_production_reservations_alone(apex: Apex) -> None:
+    today = business_today()
+    need = today + timedelta(days=7)
+    store = apex.uid("store")
+    apex.db.execute(
+        text("update item_location set safety_stock = 0 where item_code = 'RM-07' and location_code = :l"), {"l": PLANT}
+    )
+    apex.db.commit()
+    post_count(apex.db, store, "RM-07", PLANT, D(50), "Usable seals")
+    _orders(apex, {"PROD-STOCK": (need.isoformat(), [("RM-07", "20")])})
+    material.store_check(apex.db, user(store), tenant=apex.slug)
+    confirm_all(apex.db, user(store), tenant=apex.slug)
+
+    made = intake.create_from_form(
+        apex.db, apex.uid("production"), [("RM-07", D(40))], need, PLANT, "Seals for repairs", today=today
+    )
+    (mr,) = made.material_request_nos
+    (check,) = stock_check.pending(apex.db, mr_no=mr)
+    (line,) = check["lines"]
+
+    assert line["basis"] != "net"
+    assert [D(line[key]) for key in ("usable", "free", "from_stock", "uncovered")] == [D(50), D(30), D(30), D(10)]
+
+
 def test_the_requester_can_open_and_track_a_purchase_automatically_approved_for_their_material_need(apex: Apex) -> None:
     today = business_today()
     requester = apex.uid("production")
@@ -222,6 +283,7 @@ def test_the_requester_can_open_and_track_a_purchase_automatically_approved_for_
     (purchase,) = worklist.json()
     assert (purchase["id"], purchase["status"], purchase["stage"]) == (no, "approved", "sourcing")
     assert "Mechanical seal" in purchase["title"]
+    assert purchase["personal_shortfall"] is True
 
     material_worklist = client.get("/api/material-requests/mine?worklist=true", headers=owner)
     (need,) = material_worklist.json()["requests"]
@@ -231,6 +293,7 @@ def test_the_requester_can_open_and_track_a_purchase_automatically_approved_for_
 
     material_detail = client.get(f"/api/material-requests/mine/{mr}", headers=owner)
     assert material_detail.status_code == 200
+    assert material_detail.json()["amount"] == need["amount"]
     (line,) = material_detail.json()["lines"]
     assert (line["entered_qty"], line["reserved_qty"], line["buy_qty"]) == ("20", "0", "20")
     assert line["stock"]["on_hand"] == "0"
@@ -399,10 +462,13 @@ def test_a_service_named_in_plain_words_records_the_same_raised_need(apex: Apex)
 
 
 def test_a_mixed_request_records_a_stock_need_and_the_raised_needs_beside_it(apex: Apex) -> None:
+    # a bought item the store does not keep (a pump made in-house is refused: Planning asks for it)
+    apex.db.execute(text("update item set stocked = false where code = 'SP-03'"))
+    apex.db.commit()
     made = intake.create_from_form(
         apex.db,
         apex.uid("production"),
-        [("RM-01", D(5)), ("SV-01", D(1)), ("PMP-100", D(1))],
+        [("RM-01", D(5)), ("SV-01", D(1)), ("SP-03", D(1))],
         NEED,
         PLANT,
         "eval: the overhaul",
@@ -412,7 +478,7 @@ def test_a_mixed_request_records_a_stock_need_and_the_raised_needs_beside_it(ape
     # one material request for what the store can supply, purchase requests for the rest
     assert len(made.material_request_nos) == 1 and len(made.request_nos) == 2
     kinds = {(need.requirement_kind, need.item_code) for need in demand.requirement_links(apex.db)}
-    assert kinds == {("stock", "RM-01"), ("service", "SV-01"), ("non_stock", "PMP-100")}
+    assert kinds == {("stock", "RM-01"), ("service", "SV-01"), ("non_stock", "SP-03")}
     # only the stock need reaches the store's own reader; the two bought ones are raised and never covered
     assert {need.item_code for need in demand.open_requirements(apex.db)} == {"RM-01"}
     asked = {str(r[0]) for r in apex.db.execute(text("select item_code from material_request_line"))}
@@ -425,7 +491,7 @@ def test_a_mixed_request_records_a_stock_need_and_the_raised_needs_beside_it(ape
         for need in demand.requirement_links(apex.db)
     }  # fmt: skip
     assert keys["RM-01"] == f"manual:{made.material_request_nos[0]}:RM-01"
-    assert sorted(keys) == ["PMP-100", "RM-01", "SV-01"]
+    assert sorted(keys) == ["RM-01", "SP-03", "SV-01"]
     assert len(set(keys.values())) == 3
 
 
@@ -469,3 +535,29 @@ def test_a_file_uploaded_with_the_request_is_kept_on_what_the_store_was_asked(ap
         headers=headers,
     )
     assert again.status_code == 422 and "not one of your files" in again.json()["detail"]
+
+
+def test_a_manual_request_is_submitted_at_once_when_autopilot_is_on(apex: Apex) -> None:
+    # given Autopilot on (it plans ERP demand, not a person's typed request), when a person asks for material,
+    # then it is submitted at once (need check, stock set aside, shortfall bought), not left waiting for nobody
+    apex.db.execute(
+        text("update autopilot_policy_version set enabled = true, trial_mode = false, request_mode = 'local'")
+    )
+    apex.db.commit()
+    today = business_today()
+    made = intake.create_from_form(
+        apex.db,
+        apex.uid("production"),
+        [("RM-07", D(2))],
+        today + timedelta(days=7),
+        PLANT,
+        "Seals",
+        today=today,
+        tenant=apex.slug,
+    )
+    (mr,) = made.material_request_nos
+
+    status = apex.db.scalar(
+        text("select status from autopilot_demand_line where source_ref = :n and source_kind = 'manual'"), {"n": mr}
+    )
+    assert status in ("submitted", "held")

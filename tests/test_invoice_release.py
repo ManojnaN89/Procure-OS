@@ -60,7 +60,7 @@ def test_an_order_maker_cannot_accept_the_price_of_their_own_order(ledger: Sessi
     ledger.execute(text("update po set buyer = 'U2' where no = :p"), {"p": po_no})  # the CFO made it
     ap = _ap(ledger)
     held = _invoice(ledger, po_no, "10", "1060", number="P-2", user=ap)
-    pid = invoices.request_release(ledger, held.no, "agreed", ap)
+    pid = invoices.request_release(ledger, held.no, "Supplier agreed in writing", ap)
 
     with pytest.raises(permissions.PermissionDenied, match="made the order"):
         proposals.approve(ledger, pid, logins["cfo"])
@@ -78,7 +78,7 @@ def test_the_named_approvers_deputy_may_decide(ledger: Session, outbox: Outbox) 
     ledger.commit()
     ap = _ap(ledger)
     held = _invoice(ledger, po_no, "10", "1060", number="P-3", user=ap)
-    pid = invoices.request_release(ledger, held.no, "agreed", ap)
+    pid = invoices.request_release(ledger, held.no, "Supplier agreed in writing", ap)
 
     proposals.approve(ledger, pid, logins["cfo"])
 
@@ -92,8 +92,8 @@ def test_a_release_whose_goods_were_taken_meanwhile_fails_and_the_invoice_stays_
     ap = _ap(ledger)
     first = _invoice(ledger, po_no, "10", "1060", number="P-4", user=ap)
     second = _invoice(ledger, po_no, "10", "1060", number="P-5", user=ap)
-    one = invoices.request_release(ledger, first.no, "agreed", ap)
-    two = invoices.request_release(ledger, second.no, "agreed too", ap)
+    one = invoices.request_release(ledger, first.no, "Supplier agreed in writing", ap)
+    two = invoices.request_release(ledger, second.no, "Supplier confirmed the second invoice as well", ap)
     proposals.approve(ledger, one, logins["procurement"])  # books all 10 accepted
 
     proposals.approve(ledger, two, logins["procurement"])
@@ -112,7 +112,7 @@ def test_the_asker_is_told_the_outcome(ledger: Session, outbox: Outbox) -> None:
     po_no, logins = _goods(ledger, qty="10", price="1000")
     ap = _ap(ledger)
     held = _invoice(ledger, po_no, "10", "1060", number="P-6", user=ap)
-    pid = invoices.request_release(ledger, held.no, "agreed", ap)
+    pid = invoices.request_release(ledger, held.no, "Supplier agreed in writing", ap)
     proposals.approve(ledger, pid, logins["procurement"])
 
     told = ledger.execute(
@@ -126,7 +126,7 @@ def test_a_second_release_for_one_invoice_is_refused(ledger: Session, outbox: Ou
     po_no, _ = _goods(ledger, qty="10", price="1000")
     ap = _ap(ledger)
     held = _invoice(ledger, po_no, "10", "1060", number="P-7", user=ap)
-    invoices.request_release(ledger, held.no, "agreed", ap)
+    invoices.request_release(ledger, held.no, "Supplier agreed in writing", ap)
 
     with pytest.raises(invoices.InvoiceError, match="already waiting"):
         invoices.request_release(ledger, held.no, "again", ap)
@@ -152,7 +152,9 @@ def test_the_api_reports_the_variance_and_the_named_approver(ledger: Session, ou
     )
     assert detail["release"]["approver_name"] == "Procure Vikram"
     assert detail["match"][0]["variance_value"] == "600.00" and detail["match"][0]["rules"] == 2
-    asked = client.post(f"/api/invoices/{held.no}/release", json={"reason": "agreed"}, headers=h_ap).json()
+    asked = client.post(
+        f"/api/invoices/{held.no}/release", json={"reason": "agreed with the supplier"}, headers=h_ap
+    ).json()
     assert (asked["kind"], asked["variance"], asked["approver"]) == (
         "price",
         "600.00",

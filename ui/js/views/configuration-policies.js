@@ -1,14 +1,17 @@
 const ConfigurationPolicies = {
   areas: {
-    Requests: ["combine_window_days", "demand_change_case_days", "duplicate_window_days", "auto_replenishment", "store_check_submit"],
+    Requests: ["combine_window_days", "demand_change_case_days", "duplicate_window_days", "auto_replenishment", "store_check_submit",
+      "auto_submit_stock_check_requests", "max_input_quantity", "max_input_line_value", "max_need_by_days", "whole_number_units"],
     Sourcing: ["identity_check_methods", "prospect_qualification_days", "public_mail_domains", "default_rfq_response_days",
       "rfq_supplier_count", "min_quotes_default", "low_price_flag_pct", "score_weight_price", "score_weight_delivery",
       "score_weight_quality", "supplier_activation_role", "bank_verification_methods"],
     Orders: ["po_terms_template", "supplier_ack_due_days", "supplier_date_days", "po_send_requires_confirmation",
-      "price_band_pct", "approval_otp_above", "supplier_change_pct", "supplier_price_pct"],
-    Receiving: ["receiving_buffer_days", "stock_freshness_days", "auto_store_check", "inventory_owner", "receipt_over_pct"],
-    Invoices: ["tds_auto_confirm_zero", "tds_applicable_on_goods", "price_pct", "price_abs", "qty_pct", "tax_line_abs", "small_diff_abs"],
-    Payments: ["payment_run_otp_above", "payment_run_window_days", "rtgs_from", "msme_max_days", "msme_no_agreement_days"],
+      "price_band_pct", "approval_otp_above", "supplier_change_pct", "supplier_price_pct", "supplier_price_buyer_pct"],
+    Receiving: ["receiving_buffer_days", "stock_freshness_days", "auto_store_check", "inventory_owner", "receipt_over_pct",
+      "count_auto_value"],
+    Invoices: ["tds_auto_confirm_zero", "tds_applicable_on_goods", "price_pct", "price_abs", "qty_pct", "tax_line_abs", "small_diff_abs", "max_invoice_age_days", "invoice_release_reason_min"],
+    Payments: ["auto_payment_run", "payment_run_day", "payment_run_window_days", "payment_run_otp_above",
+      "rtgs_from", "msme_max_days", "msme_no_agreement_days"],
     Budget: ["budget_policy", "auto_approve_requires_budget", "budget_warn_pct", "budget_block_pct", "ai_monthly_cost_cap_usd"],
     Notifications: ["ai_cost_warn_pct", "rfq_reminder_after_days", "rfq_max_reminders", "mail_authserv_id", "rfq_email_template",
       "delivery_reminder_before_days", "delivery_overdue_after_days", "delivery_overdue_every_days", "delivery_overdue_max",
@@ -24,8 +27,9 @@ const ConfigurationPolicies = {
     receipt_over_pct: "Receipt quantity above order",
     small_diff_abs: "Small invoice difference",
     supplier_change_pct: "Supplier quantity change",
-    supplier_price_pct: "Supplier price increase",
-    supplier_date_days: "Supplier delivery date slip",
+    supplier_price_pct: "Automatic supplier price rise",
+    supplier_price_buyer_pct: "Supplier price rise the buyer can approve",
+    supplier_date_days: "Supplier delivery date limit",
   },
 
   valueLabels: {
@@ -60,7 +64,7 @@ const ConfigurationPolicies = {
     if (row.spec.kind === "text") {
       return text.replace(/\{\{?\s*(\w+)\s*\}\}?/g, (_, name) => `[${this.words(name)}]`).trim();
     }
-    if (key.endsWith("_abs") || key.endsWith("_otp_above") || key === "rtgs_from") return UI.money(text);
+    if (key.endsWith("_abs") || key.endsWith("_otp_above") || ["rtgs_from", "count_auto_value"].includes(key)) return UI.money(text);
     if (key.endsWith("_pct")) return text + "%";
     if (key === "ai_monthly_cost_cap_usd") return "US$" + text;
     const unit = key.endsWith("_hours") ? "hour"
@@ -81,7 +85,7 @@ const ConfigurationPolicies = {
       })),
       ...data.tolerances.flatMap((spec) => {
         const values = spec.values.some((entry) => entry.category === "ANY") ? spec.values
-          : [{ category: "ANY", value: null }, ...spec.values];
+          : [{ category: "ANY", value: spec.default ?? null }, ...spec.values];
         return values.map(({ category, value }) => ({
           id: `tolerance/${spec.key}/${category}`, spec, label: this.toleranceLabels[spec.key] || this.label(spec.label),
           area: this.area(spec.key),
@@ -186,7 +190,7 @@ const ConfigurationPolicies = {
     const panel = ConfigUI.open(root, {
       title: row.label, opener, action: "Save version", success: "Tolerance version saved",
       fields: `${UI.filterSelect({ label: "Category", name: "category", options, value: row.category })}
-        <label class="field">New value (${key.endsWith("_abs") ? "₹" : key.endsWith("_days") ? "days" : "%"})
+        <label class="field">New value (${key.endsWith("_abs") ? "₹" : key === "supplier_date_days" ? "working days" : key.endsWith("_days") ? "days" : "%"})
           <input name="value" inputmode="decimal" value="${escapeHtml(initial)}" required>
         </label>
         ${FinanceDisplay.dateField({ label: "New version from", name: "effective_from", value: start, min: start })}`,

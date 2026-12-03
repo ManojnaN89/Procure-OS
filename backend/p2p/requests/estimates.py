@@ -5,9 +5,11 @@ raised (the form, the plain-words intake, replenishment, the store check) asks h
 from datetime import date
 from decimal import Decimal
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.estimate import Estimate, estimated_price
+from p2p.formulas.money import round_money
 from p2p.formulas.sourcing import pick_contract_price
 from p2p.masters import standard_prices
 from p2p.orders.quotes import last_paid
@@ -33,3 +35,25 @@ def for_item(
         last_paid(db, [item_code]).get(item_code),
         versioned if versioned is not None else standard,
     )
+
+
+def material_values(db: Session, numbers: list[str], as_of: date) -> dict[str, Decimal | None]:
+    """Estimate each manual material need at the quantity entered, before stock or orders cover any of it."""
+    if not numbers:
+        return {}
+    rows = db.execute(
+        text("""
+            select l.mr_no, l.item_code, l.location_code, r.qty, r.unit, i.standard_price
+            from material_request_line l join material_requirement r on r.id = l.requirement_id
+            join item i on i.code = l.item_code
+            where l.mr_no = any(:numbers) and r.source_kind = 'manual'
+        """),
+        {"numbers": numbers},
+    ).all()
+    totals: dict[str, Decimal | None] = {}
+    for no, code, place, qty, unit, standard in rows:
+        total = totals.get(no, Decimal(0))
+        if total is not None:
+            estimate = for_item(db, code, unit, qty, as_of, standard, place)
+            totals[no] = total + round_money(qty * estimate.price) if estimate else None
+    return totals

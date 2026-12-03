@@ -1,7 +1,7 @@
 """Quotes, comparison, award and purchase orders: the money arithmetic, the rules for comparing and awarding, the order
 that follows from an award or a contract, and the screens' data."""
 
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -13,6 +13,8 @@ from test_approvals import _make_logins, _org
 from test_sourcing import Outbox, _auto_send, _price, _request, _source, db, outbox  # noqa: F401 - fixtures
 
 from p2p.agents import autonomy
+from p2p.approvals import order_evidence
+from p2p.formulas.calendar import IST
 from p2p.formulas.contracts import ContractUse, ceiling_breach
 from p2p.formulas.gst import Registration
 from p2p.formulas.orders import (
@@ -264,6 +266,7 @@ def _quote(
             ],
         ),
         sod.user(1),
+        now=datetime.combine(TODAY, time(12), IST),
     )
 
 
@@ -307,13 +310,13 @@ def test_a_quote_is_stored_as_a_revision_and_marks_the_supplier_as_replied(shop:
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"price": "0"}, "the price must be above zero"),
-        ({"price": "-5"}, "the price must be above zero"),
-        ({"discount": "100.5"}, "discount must be between 0 and 100"),
-        ({"gst": "101"}, "GST rate must be between 0 and 100"),
-        ({"gst": "-1"}, "GST rate must be between 0 and 100"),
-        ({"days": -2}, "delivery days must not be negative"),
-        ({"freight": "-1"}, "must not be negative"),
+        ({"price": "0"}, "Line 1 price must be above zero"),
+        ({"price": "-5"}, "Line 1 price must be above zero"),
+        ({"discount": "100.5"}, "Line 1 discount must be between 0% and 100%"),
+        ({"gst": "101"}, "Line 1 GST rate must be one of 0%, .*18%"),  # only a reference GST rate
+        ({"gst": "-1"}, "Line 1 GST rate must be one of 0%, .*18%"),
+        ({"days": -2}, "Line 1 delivery days must be at least 0"),
+        ({"freight": "-1"}, "Freight and packing charges must be zero or more"),
         ({"line": 9}, "line 9 is not on"),
     ],
 )
@@ -397,7 +400,16 @@ def test_each_reason_an_offer_does_not_comply_is_named(
     shop: Session, outbox: Outbox, kwargs: dict[str, Any], flag: str
 ) -> None:
     _, rfq = _sent_rfq(shop, outbox)
-    _quote(shop, rfq, "S1", "100", **kwargs)
+    if "valid" in kwargs:
+        with pytest.raises(quotes.QuoteInputError, match="Valid until must be"):
+            _quote(shop, rfq, "S1", "100", **kwargs)
+        quote = _quote(shop, rfq, "S1", "100")
+        shop.execute(
+            text("update quote set valid_until = :d where no = :n"),
+            {"d": date.fromisoformat(kwargs["valid"]), "n": quote},
+        )
+    else:
+        _quote(shop, rfq, "S1", "100", **kwargs)
 
     (line,) = _comp(shop, rfq).lines
 
@@ -588,6 +600,39 @@ def _ordered(shop: Session, outbox: Outbox) -> tuple[str, str, service.OrderResu
     shop.commit()
     quotes.award(shop, rfq, {1: "S1"}, sod.user(7), as_of=TODAY)
     return request, rfq, service.order_request(shop, shop.info["slug"], request, as_of=TODAY)
+
+
+@pytest.mark.parametrize("days", [5, None])
+def test_an_awarded_delivery_date_is_kept_on_the_po_alongside_the_original_need(
+    shop: Session, outbox: Outbox, days: int | None
+) -> None:
+    slug = shop.info["slug"]
+    buyer = _headers(slug, _logins(shop)["buyer"], "Buyer")
+    request, rfq = _sent_rfq(shop, outbox)
+    quote = _quote(shop, rfq, "S1", "180", days=days)
+    _quote(shop, rfq, "S2", "250")
+    received = TODAY - timedelta(days=1)
+    shop.execute(text("update quote set received_on = :day where no = :n"), {"day": received, "n": quote})
+    shop.commit()
+    quotes.award(shop, rfq, {1: "S1"}, sod.user(7), as_of=TODAY)
+
+    made = service.order_request(shop, slug, request, as_of=TODAY + timedelta(days=2))
+
+    po_no, scheduled, requested = shop.execute(
+        text("""
+            select l.po_no, l.need_by, s.need_by from po_line l join po_line_source s
+            on (s.po_no, s.po_line_no) = (l.po_no, l.line_no) where l.source_ref = :quote and l.po_no = any(:orders)
+            """),
+        {"quote": quote, "orders": made.pos},
+    ).one()
+    assert requested == date(2026, 11, 20)
+    expected = received + timedelta(days=days) if days is not None else requested
+    assert scheduled == expected
+
+    response = client.get(f"/api/purchase-orders/{po_no}", headers=buyer)
+    assert response.status_code == 200, response.text
+    (line,) = [line for line in response.json()["lines"] if line["source_ref"] == quote]
+    assert line["due"] == expected.isoformat()
 
 
 def test_one_order_per_supplier_carries_contract_and_awarded_lines_with_gst_worked_out_by_hand(
@@ -1107,7 +1152,7 @@ def test_a_buyer_enters_a_quote_and_awards_over_the_api_and_a_requester_cannot(s
         json={**body, "lines": [{"rfq_line_no": 1, "unit_price": "abc", "gst_rate": "18"}]},
         headers=buyer,
     )
-    assert bad.status_code == 422 and "not a number" in bad.json()["detail"]
+    assert bad.status_code == 422 and bad.json()["detail"] == "Unit price must be a number."
     refused = client.post(f"/api/rfqs/{rfq}/quotes", json={**body, "supplier_code": "S4"}, headers=buyer)
     assert refused.status_code == 409 and "was not asked" in refused.json()["detail"]
 
@@ -1142,7 +1187,7 @@ def test_the_purchase_order_pages_show_lines_gst_charges_and_the_approval_trail(
         ("packing_forwarding", "25.50", "4.59"),
     ]
     assert po["approval"]["can_act"] is True and po["approval"]["rule_code"] == "PO-01"
-    assert po["approval"]["band"] == "₹ 0.00 to ₹ 5,00,000.00"
+    assert po["approval"]["band"] == "Up to ₹5,00,000"
     (award_why,) = po["supplier_recommendations"]
     assert award_why["recorded"] and award_why["rfq_no"] == rfq and award_why["supplier_code"] == "S1"
     assert award_why["explanation"]["recommended"] == ["S1"]
@@ -1154,13 +1199,59 @@ def test_the_purchase_order_pages_show_lines_gst_charges_and_the_approval_trail(
     assert client.post(f"/api/purchase-orders/{po_no}/approve", json={}, headers=buyer).status_code == 403
     early = client.post(f"/api/purchase-orders/{po_no}/reject", json={}, headers=approver)
     assert early.status_code == 409 and "reason" in early.json()["detail"]
-    assert client.post(f"/api/purchase-orders/{po_no}/approve", json={"comment": "ok"}, headers=approver).json() == {
-        "status": "approved"
-    }
+    approved = client.post(f"/api/purchase-orders/{po_no}/approve", json={"comment": "ok"}, headers=approver)
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["next"]["stage"] == "dispatch"
     assert client.get(f"/api/requisitions/{_}", headers=buyer).json()["purchase_order"] == {
         "id": po_no,
         "status": "approved",
     }
+
+
+def test_an_approver_sees_late_order_delivery_and_payment_terms_that_differ_from_the_award(
+    shop: Session, outbox: Outbox
+) -> None:
+    logins = _logins(shop)
+    _, _, made = _ordered(shop, outbox)
+    po = made.pos[0]
+    shop.execute(text("update po set payment_terms_code = 'NET30' where no = :n"), {"n": po})
+    shop.execute(
+        text("update po_line set need_by = :needed, promised_date = :promised where po_no = :n and source = 'award'"),
+        {"n": po, "needed": TODAY, "promised": TODAY + timedelta(days=14)},
+    )
+    shop.commit()
+
+    headers = _headers(shop.info["slug"], logins["procurement"], "Approver")
+    record = client.get(f"/api/purchase-orders/{po}", headers=headers).json()
+    (award,) = record["supplier_recommendations"]
+    assert "Payment terms differ from the quote (Net 45 quoted, Net 30 on the order)" in award["approval_risks"]
+    assert record["approval"]["delivery_risks"] == ["Seal · Order promises delivery 14 days after need-by"]
+
+
+def test_awarded_quote_risks_compare_only_full_eligible_alternatives_at_exact_cost() -> None:
+    chosen = dict(
+        quote="chosen",
+        name="Chosen",
+        rank=None,
+        partial=False,
+        cost="450.11",
+        delivery="Delivers 14 days after need-by",
+        dropped=["No safety certificate"],
+        risks=["Price above last paid"],
+    )
+    eligible = dict(quote="eligible", name="Eligible Co", rank=1, partial=False, cost="450.10", dropped=[])
+    dropped = dict(eligible, quote="dropped", cost="400.00", rank=None, dropped=["Delivery too late"])
+    partial = dict(eligible, quote="partial", cost="350.00", partial=True)
+    offers = [chosen, eligible, dropped, partial]
+
+    assert order_evidence.quote_risks(offers, "chosen") == [
+        "Must-have not met · No safety certificate",
+        "Delivers 14 days after need-by",
+        "₹ 0.01 dearer than Eligible Co for the full line",
+        "Price above last paid",
+    ]
+    assert not any("dearer" in risk for risk in order_evidence.quote_risks(offers, "chosen", split=True))
+    assert order_evidence.quote_risks(offers, "missing") == []
 
 
 def test_exactly_the_minimum_number_of_quotes_is_enough_without_a_reason(shop: Session, outbox: Outbox) -> None:
@@ -1277,3 +1368,12 @@ def test_the_contract_pages_show_the_ceiling_what_is_used_and_the_orders(shop: S
     assert "Payment terms: NET45" in detail["terms"] and "Delivery: for_destination" in detail["terms"]
     assert client.get("/api/contracts/NOPE", headers=h).status_code == 404
     assert client.get("/api/contracts").status_code == 401
+
+
+def test_a_rate_outside_the_reference_slabs_cannot_be_saved(shop: Session, outbox: Outbox) -> None:
+    _, rfq = _sent_rfq(shop, outbox)
+
+    with pytest.raises(quotes.QuoteInputError, match="GST rate must be one of"):
+        _quote(shop, rfq, "S1", "100", gst="47")
+
+    assert shop.execute(text("select count(*) from quote where rfq_no = :r"), {"r": rfq}).scalar_one() == 0

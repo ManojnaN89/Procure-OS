@@ -3,9 +3,9 @@
 A receipt is posted by a store person who is not the buyer, an approver or the requester of that order (segregation of
 duties). An item that needs inspection (its item or its category says so) waits: a stocked one goes into stock as
 quarantine (receiving/quality.py), but nothing counts for the order until an inspection by someone else says how much was
-accepted; then the accepted part becomes usable and the rejected part blocked. Goods above what the order may still take
-(the tolerance version in force) are not refused: they are held in quarantine as excess (`receipt_excess`) for the buyer,
-who accepts them by revising the order or returns them (`receiving/excess.py`). Units rejected at the gate go back with a
+accepted; then the accepted part becomes usable and the rejected part blocked. New receipts must fit the order's remaining
+tolerance. Excess held on earlier receipts can still be accepted by revising the order or returned
+(`receiving/excess.py`). Units rejected at the gate go back with a
 return challan (`receiving/returns.py`). What is accepted raises the received quantity of the order line (which the invoice
 match uses later) and, for stocked items, the usable stock.
 A service line is not received here: the requester confirms it (receiving/services.py). A serialised item needs one serial
@@ -30,9 +30,10 @@ from p2p.approvals.workflow import org_code_of
 from p2p.formulas import receiving as rules
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_qty
+from p2p.formulas.quantities import Policy, ReceiptLimit
 from p2p.invoices import tolerances
 from p2p.orders import sources as po_sources
-from p2p.platform import audit, notifications, numbering, reference, tasks
+from p2p.platform import audit, input_policy, notifications, numbering, reference, settings, tasks
 from p2p.platform.sod import Actor, user
 from p2p.receiving import batches, quality
 from p2p.receiving.kinds import service_lines
@@ -100,9 +101,16 @@ def over_pct(db: Session, category: str | None, on: date | None = None) -> Decim
     return tolerances.in_force(db, on or business_today()).decimal("receipt_over_pct", "0", category)
 
 
-def conflict_of(db: Session, po: dict[str, Any], user_id: int, *, requester_may: bool = False) -> str | None:
+BUYER_MAY_RECEIVE = "buyer_may_receive"
+
+
+def conflict_of(
+    db: Session, po: dict[str, Any], user_id: int, *, requester_may: bool = False, receiving: bool = False
+) -> str | None:
     """Why this person may not receive this order, or None. The receiver differs from the buyer, the approvers and the
-    requester (`requester_may`: a service is confirmed by the person who asked for it, so that is their duty)."""
+    requester (`requester_may`: a service is confirmed by the person who asked for it, so that is their duty).
+    `receiving`: the question is about booking (or reversing) a receipt. A small team may let the order's buyer do that
+    (setting `buyer_may_receive`), since the buyer holds none of the five duties of segregation; never an inspection."""
     me = org_code_of(db, user_id)
     if me is None:
         return None  # a login with no place in the organisation holds none of those duties
@@ -115,7 +123,7 @@ def conflict_of(db: Session, po: dict[str, Any], user_id: int, *, requester_may:
     requester = db.execute(
         text("select coalesce(requester, owner_code) from request where no = :r"), {"r": po["request_no"]}
     ).scalar()
-    if me == po["buyer"]:
+    if me == po["buyer"] and not (receiving and settings.value(db, BUYER_MAY_RECEIVE, "false") == "true"):
         return "the buyer who ordered cannot also receive the goods"
     if me in approvers:
         return "an approver of the order cannot also receive the goods"
@@ -124,23 +132,10 @@ def conflict_of(db: Session, po: dict[str, Any], user_id: int, *, requester_may:
     return None
 
 
-def _counted(db: Session, po_no: str, line_no: int) -> Decimal:
-    """Accepted so far against the order line: what was accepted at the gate or the inspection, less excess held."""
-    return Decimal(
-        db.execute(
-            text(
-                "select coalesce(sum(coalesce(g.qty_accepted, 0) - coalesce(g.qty_excess, 0)), 0) from gr_line g "
-                "where g.po_no = :p and g.po_line_no = :l"
-            ),
-            {"p": po_no, "l": line_no},
-        ).scalar_one()
-    )
-
-
 def _item(db: Session, item_code: str | None) -> dict[str, Any]:
     none = {
         "stocked": False, "inspection_required": False, "category_inspection": False, "serialised": False,
-        "batch_controlled": False, "certificate_required": False, "category_code": None, "name": None, "uom": None,
+        "batch_controlled": False, "certificate_required": False, "category_code": None, "name": None, "uom": None, "base_uom": None, "attributes": None,
     }  # fmt: skip
     if not item_code:
         return none
@@ -149,7 +144,7 @@ def _item(db: Session, item_code: str | None) -> dict[str, Any]:
             text(
                 "select i.stocked, i.inspection_required, coalesce(c.inspection_required, false) as category_inspection, "
                 "coalesce(c.certificate_required, false) as certificate_required, i.batch_controlled, i.serialised, "
-                "i.category_code, i.name, coalesce(i.purchase_uom, i.base_uom) as uom "
+                "i.category_code, i.name, coalesce(i.purchase_uom, i.base_uom) as uom, i.base_uom, i.attributes "
                 "from item i left join item_category c on c.code = i.category_code where i.code = :c"
             ),
             {"c": item_code},
@@ -191,11 +186,42 @@ def _ratio(line: dict[str, Any]) -> Decimal:
     return Decimal(line["base_qty"]) / Decimal(line["qty"]) if line["base_qty"] else Decimal(1)
 
 
-def room_for(db: Session, po_no: str, line_no: int, item_code: str | None, ordered: Decimal, as_of: date) -> Decimal:
-    """What may still be received against a line on a date, from the tolerance version in force (the ERP import asks
-    before it posts; a receipt computes it itself)."""
-    item = _item(db, item_code)
-    return rules.room_left(ordered, _counted(db, po_no, line_no), over_pct(db, item["category_code"], as_of))
+def receipt_limit(
+    db: Session, po_no: str, line: dict[str, Any], item: dict[str, Any], as_of: date, policy: Policy, *,
+    include_pending: bool = True,
+) -> ReceiptLimit:
+    pending = db.scalar(
+        text(
+            "select coalesce(sum(g.qty_received), 0) from gr_line g join goods_receipt h on h.no = g.gr_no "
+            "where g.po_no = :p and g.po_line_no = :l and g.qty_accepted is null and h.status = 'posted'"
+        ),
+        {"p": po_no, "l": line["line_no"]},
+    ) if include_pending else 0
+    unit = line["uom"]
+    whole = item["serialised"] or policy.whole(unit, item["attributes"] if unit == item["base_uom"] else None)
+    received = Decimal(line["received_qty"]) + Decimal(pending or 0)
+    return ReceiptLimit(Decimal(line["qty"]), received, over_pct(db, item["category_code"], as_of), unit, whole)
+
+
+def check_arrival(
+    db: Session, po_no: str, line: dict[str, Any], received: LineIn, as_of: date, policy: Policy,
+) -> tuple[dict[str, Any], rules.SplitResult]:
+    """Check a delivery against the same remaining allowance used by the form and the ERP import."""
+    item = _item(db, line["item_code"])
+    limit = receipt_limit(db, po_no, line, item, as_of, policy)
+    try:
+        if received.qty_received.is_finite() and received.qty_received > limit.maximum:
+            raise ValueError(limit.words)
+        policy.quantity(received.qty_received, line["uom"], "Quantity received", whole=limit.whole)
+        policy.quantity(received.qty_rejected or Decimal(0), line["uom"], "Quantity rejected", whole=limit.whole, zero=True)
+        arriving = rules.split(received.qty_received, received.qty_rejected)
+        if item["stocked"]:
+            policy.stock_quantity(
+                received.qty_received * _ratio(line), item["base_uom"], "Stock quantity received", item["attributes"]
+            )
+        return item, arriving
+    except ValueError as exc:
+        raise ReceiptError(f"Line {received.po_line_no}. {exc}", status=422) from None
 
 
 def count_accepted(
@@ -430,7 +456,7 @@ def post_receipt(
     if len({ln.po_line_no for ln in lines}) != len(lines):
         raise ReceiptError("a line appears twice in the receipt")
     if not skip_conflict:
-        conflict = conflict_of(db, po, user_id)
+        conflict = conflict_of(db, po, user_id, receiving=True)
         if conflict:
             raise ReceiptError(f"segregation of duties: {conflict}")
     order_lines = {
@@ -440,12 +466,13 @@ def post_receipt(
         ).mappings()
     }
     plan: list[
-        tuple[LineIn, dict[str, Any], dict[str, Any], rules.SplitResult | None, rules.ExcessSplit, tuple[str, date | None, date | None]]
+        tuple[LineIn, dict[str, Any], dict[str, Any], rules.SplitResult | None, tuple[str, date | None, date | None]]
     ] = []  # fmt: skip
     result: rules.SplitResult | None
     services = service_lines(db, po_no)
     serials: dict[int, list[str]] = {}
     rejected_serials: dict[int, list[str]] = {}
+    policy = input_policy.load(db)
     for ln in lines:
         row = order_lines.get(ln.po_line_no)
         if row is None or row["status"] not in ("open", "part_received"):
@@ -454,7 +481,7 @@ def post_receipt(
             raise ReceiptError(
                 f"line {ln.po_line_no} ({row['description']}) is a service: the person who asked for it confirms it"
             )
-        item = _item(db, row["item_code"])
+        item, arriving = check_arrival(db, po_no, row, ln, as_of, policy)
         if item["serialised"]:
             serials[ln.po_line_no] = _serials(db, row["item_code"], ln, as_of=as_of)
         batch = batch_of(ln, item)
@@ -462,14 +489,9 @@ def post_receipt(
         if waiting:
             if ln.qty_rejected:
                 raise ReceiptError(f"line {ln.po_line_no} needs inspection: the inspection decides what is rejected")
-            if ln.qty_received <= 0:
-                raise ReceiptError("the quantity received must be more than zero")
-            plan.append((ln, row, item, None, rules.ExcessSplit(Decimal(0), Decimal(0)), batch))
+            plan.append((ln, row, item, None, batch))
             continue
-        try:
-            result = rules.split(ln.qty_received, ln.qty_rejected)
-        except ValueError as exc:
-            raise ReceiptError(f"line {ln.po_line_no}: {exc}") from None
+        result = arriving
         if result.rejected > 0 and not (ln.reject_reason or "").strip():
             raise ReceiptError(f"line {ln.po_line_no}: a reason is needed for the rejected quantity")
         if item["serialised"] and result.rejected > 0:
@@ -479,21 +501,9 @@ def post_receipt(
                 )
             except ValueError as exc:
                 raise ReceiptError(str(exc), status=422) from None
-        room = rules.room_left(
-            Decimal(row["qty"]), _counted(db, po_no, ln.po_line_no), over_pct(db, item["category_code"], as_of)
-        )
-        if item["serialised"] and result.accepted > room:
-            raise ReceiptError(
-                f"line {ln.po_line_no} ({row['description']}): {result.accepted} is more than the {room} that may still be received"
-            )  # fmt: skip
-        split = rules.split_excess(result.accepted, room)
-        if erp and split.excess > 0:  # a row above the order is left out before it gets here (OP-18)
-            raise ReceiptError(
-                f"line {ln.po_line_no} ({row['description']}): {result.accepted} is more than the {room} that may still be received"
-            )
-        plan.append((ln, row, item, result, split, batch))
+        plan.append((ln, row, item, result, batch))
 
-    pending = [ln.po_line_no for ln, _, _, res, _, _ in plan if res is None]
+    pending = [ln.po_line_no for ln, _, _, res, _ in plan if res is None]
     me = org_code_of(db, user_id) or f"user:{user_id}"
     by = received_by or me
     gr_no = numbering.next_number(db, "goods_receipt", as_of, location_code=po["ship_to_location"])
@@ -545,7 +555,7 @@ def post_receipt(
     quarantined: dict[int, str] = {}
     gate: list[dict[str, Any]] = []
     lots_made: dict[int, str] = {}
-    for ln, row, item, result, split, batch in plan:
+    for ln, row, item, result, batch in plan:
         batch_no, mfg_date, expiry_date = batch
         lot_id = None
         if batch_no:
@@ -575,7 +585,7 @@ def post_receipt(
                 "a": None if result is None else result.accepted,
                 "x": None if result is None else result.rejected,
                 "why": (ln.reject_reason or "").strip() or None,
-                "e": split.excess if result is not None else Decimal(0),
+                "e": Decimal(0),
                 "ext": (external_lines or {}).get(ln.po_line_no),
                 "b": batch_no or None,
                 "m": mfg_date,
@@ -603,37 +613,12 @@ def post_receipt(
                     "serials": rejected_serials.get(ln.po_line_no, []),
                 }
             )
-        if split.counted <= 0:
-            continue
-        accepted_by_line[ln.po_line_no] = split.counted
+        accepted_by_line[ln.po_line_no] = result.accepted
+        excess_by_line[ln.po_line_no] = Decimal(0)
         count_accepted(
-            db, gr_no, po, row, split.counted, as_of, in_stock=False, move_stock=move_stock, actor=user(user_id),
+            db, gr_no, po, row, result.accepted, as_of, in_stock=False, move_stock=move_stock, actor=user(user_id),
             lot_id=lot_id,
         )  # fmt: skip
-        if split.excess > 0:
-            excess_by_line[ln.po_line_no] = split.excess
-            hold_id = None
-            if item["stocked"] and row["item_code"]:
-                qty = (split.excess * _ratio(row)).quantize(rules.QTY)
-                cost = rules.stock_unit_cost(Decimal(row["unit_price"]), Decimal(row["qty"]), row["base_qty"])
-                hold_id = quality.receive_excess(
-                    db, gr_no, ln.po_line_no, row["item_code"], po["ship_to_location"], qty, cost, me, as_of,
-                    lot_id=lot_id,
-                )  # fmt: skip
-            excess_id = open_excess(db, gr_no, ln.po_line_no, split.excess, row["uom"], hold_id)
-            if tenant:
-                excess_task(
-                    db,
-                    tenant,
-                    gr_no,
-                    po,
-                    row,
-                    excess_id,
-                    split.excess,
-                    row["uom"],
-                    row["description"],
-                    po["ship_to_location"],
-                )
     return_no = _gate_return(db, tenant, user_id, po, gr_no, gate, as_of)
     status = refresh_order(db, po_no)
     if gate:
@@ -668,7 +653,7 @@ def post_receipt(
 
     autopilot_receipts.queue(db, po_no, gr_no, "post", on=as_of)
     db.commit()
-    rematched = _rematch_accepted(db, po_no, list(accepted_by_line), gr_no)
+    rematched = _rematch_accepted(db, po_no, [line for line, qty in accepted_by_line.items() if qty > 0], gr_no)
     return Posted(gr_no, po_no, status, pending, accepted_by_line, excess_by_line, return_no, rematched)
 
 
@@ -684,7 +669,13 @@ def inspect(
         raise ReceiptError(f"{gr_no} is not waiting for inspection")
     me = org_code_of(db, user_id) or f"user:{user_id}"
     if me == gr["received_by"] or str(user_id) == str(gr["posted_by"]):
-        raise ReceiptError("segregation of duties: the person who received the goods cannot also inspect them")
+        # a small company with one store and quality person may allow it (setting receiver_may_inspect)
+        if settings.value(db, "receiver_may_inspect", "false").strip().lower() != "true":
+            raise ReceiptError("segregation of duties: the person who received the goods cannot also inspect them")
+        audit.record(
+            db, user(user_id), "grn.inspect_by_receiver", "goods_receipt", gr_no,
+            reason="the company allows the person who received the goods to inspect them (receiver_may_inspect)",
+        )  # fmt: skip
     po = dict(db.execute(text("select * from po where no = :n for update"), {"n": gr["po_no"]}).mappings().one())
     conflict = conflict_of(db, po, user_id)
     if conflict:
@@ -718,6 +709,7 @@ def inspect(
         if d.qty_rejected > 0 and not (d.reason or "").strip():
             raise ReceiptError(f"line {line_no}: a reason is needed for the rejected quantity")
     total_rejected = Decimal(0)
+    policy = input_policy.load(db)
     accepted_by_line: dict[int, Decimal] = {}
     excess_by_line: dict[int, Decimal] = {}
     blocked: dict[int, int] = {}
@@ -740,9 +732,15 @@ def inspect(
                 raise ReceiptError(str(exc)) from None
         else:
             numbers = []
-        room = rules.room_left(
-            Decimal(row["qty"]), _counted(db, po["no"], line_no), over_pct(db, item["category_code"], as_of)
-        )
+        limit = receipt_limit(db, po["no"], row, item, as_of, policy, include_pending=False)
+        # A receipt entered before whole-unit validation may already carry a fractional arrival.
+        legacy_fraction = limit.whole and Decimal(waiting[line_no]["qty_received"]) % 1 != 0
+        try:
+            policy.quantity(d.qty_accepted, row["uom"], "Quantity accepted", zero=True, whole=limit.whole and not legacy_fraction)
+            policy.quantity(d.qty_rejected, row["uom"], "Quantity rejected", zero=True, whole=limit.whole and not legacy_fraction)
+        except ValueError as exc:
+            raise ReceiptError(f"Line {line_no}. {exc}", status=422) from None
+        room = limit.maximum
         if item["serialised"] and d.qty_accepted > room:
             raise ReceiptError(
                 f"line {line_no} ({row['description']}): {d.qty_accepted} is more than the {room} that may still be received"

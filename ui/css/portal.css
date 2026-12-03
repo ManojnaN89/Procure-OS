@@ -1,3 +1,33 @@
+.supplier-link {
+  --brand: var(--color-primary);
+  --brand-hover: var(--color-primary-hover);
+  --brand-soft: var(--color-primary-soft);
+  --text: var(--color-text);
+  --text-2: var(--color-text-secondary);
+  --muted: var(--color-text-muted);
+  --border: var(--color-border);
+  --border-strong: var(--color-border-strong);
+  --canvas: var(--color-bg);
+  --surface: var(--color-surface);
+  --surface-muted: var(--color-surface-sunken);
+  --hover: var(--color-hover);
+  --link: var(--color-link);
+  --ring: color-mix(in srgb, var(--color-focus) 28%, transparent);
+  --placeholder: var(--color-placeholder);
+  --success: var(--color-success);
+  --success-soft: var(--color-success-soft);
+  --success-dark: var(--color-success-text);
+  --warning: var(--color-warning);
+  --warning-soft: var(--color-warning-soft);
+  --warning-text: var(--color-warning-text);
+  --danger: var(--color-danger);
+  --danger-dark: var(--color-danger-text);
+}
+.supplier-link header { min-height: 60px; }
+.supplier-link header .brand { padding: 0; border: 0; }
+.supplier-link button.ok { background: var(--brand); border-color: var(--brand); }
+.supplier-link button.ok:hover { background: var(--brand-hover); }
+
 .portal-header {
   background: var(--color-surface);
   border-bottom: 1px solid var(--color-border);
@@ -53,6 +83,7 @@
 .portal-page .page-header h1 { font-size: var(--type-h1); }
 .portal-login { max-width: 440px; margin: clamp(var(--space-4), 8vh, 80px) auto 0; }
 .portal-login .card-body { padding: clamp(var(--space-4), 5vw, var(--space-8)); }
+.portal-login .page-header { margin-block-end: var(--space-4); }
 .portal-stack, .portal-form, .portal-columns { display: grid; gap: var(--space-4); min-width: 0; align-content: start; }
 .portal-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: var(--space-6); }
 .portal-home-columns { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
@@ -65,6 +96,7 @@
   align-items: end;
 }
 .portal-form label { display: grid; gap: var(--space-1); min-width: 0; }
+.portal-form [data-freight-amount][hidden] { display: none; }
 .portal-form label.portal-check { display: flex; align-items: center; gap: var(--space-2); }
 .portal-form :is(input, select, textarea) { min-width: 0; max-width: 100%; min-height: 44px; }
 .portal-line .portal-fields > * { min-width: 0; }
@@ -107,6 +139,10 @@
   grid-template-areas: "document content action" "time status action"; }
 .portal-worklist .dash-row:not(:has(.dash-row-doc)) { grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr) auto;
   grid-template-areas: "content status action" "time time action"; }
+.portal-worklist .dash-row { grid-template-rows: auto; row-gap: var(--space-1); }
+/* Supplier work rows carry no amount: the shared row's amount slot would show a lone dash above the date. */
+.portal-worklist .dash-row-amount { display: none; }
+.portal-worklist .dash-row-meta { grid-template-rows: auto; }
 .portal-worklist .dash-row-time { text-align: start; white-space: normal; }
 .portal-worklist .dash-row-action { white-space: normal; }
 .portal-page .doc-side, .portal-page .doc-main { min-width: 0; }
@@ -115,6 +151,9 @@
 .portal-page .suite-table .suite-cell-text { white-space: normal; }
 .portal-list-card .card-body { padding: 0; }
 .portal-page .portal-row-detail, .portal-profile-list small, .portal-queues small { display: block; color: var(--color-text-muted); font-size: var(--text-sm); }
+.portal-payment-hold { margin: var(--space-2) 0 0; white-space: normal; }
+.portal-payment-hold span { display: block; color: var(--color-text-muted); }
+.suite-table .portal-payment-hold { min-inline-size: 12rem; max-inline-size: 24rem; font-size: var(--text-sm); }
 .portal-page .portal-danger { color: var(--color-danger-text); }
 
 .portal-dashboard-figures { display: grid; gap: 16px; }
@@ -179,7 +218,9 @@
   .portal-thread { grid-column: 1; }
 }
 
-.portal-order-columns { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+.portal-order-columns { grid-template-columns: minmax(15rem, 1fr) minmax(0, 3fr); }
+/* Beside the order list the record has no room for its own side column: activity goes under the schedule. */
+.portal-order-columns .doc-layout { grid-template-columns: minmax(0, 1fr); }
 .portal-order-columns .portal-queues a[aria-current="page"] { background: var(--color-primary-soft); }
 @media (max-width: 950px) {
   .portal-order-columns { grid-template-columns: minmax(0, 1fr); }

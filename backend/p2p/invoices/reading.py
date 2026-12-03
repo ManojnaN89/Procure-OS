@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from p2p.ai_steps import invoice_reading as step
 from p2p.ai_steps.gateway import Gateway
-from p2p.ai_steps.invoice_reading import InvoiceReading
+from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
 from p2p.ai_steps.quote_reading import RfqLine, match_line
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import matching
@@ -65,6 +65,7 @@ def extract_text(data: bytes, filename: str) -> str:
             finally:
                 pdf.close()
             found = found.replace("\r\n", "\n")
+            found = re.sub(r"(\.\d{2})(?=\d{1,3},\d)", r"\1 ", found)  # two amounts a narrow cell ran together
             if len(found.strip()) >= MIN_TEXT:
                 return found
         except Exception:  # noqa: BLE001, S110 - no text layer: fall back to the full parser
@@ -96,6 +97,7 @@ _SKIP = re.compile(
     re.I,
 )
 _CHARGE = re.compile(r"^\s*(freight|packing)", re.I)
+_HSN_END = re.compile(r"\s\d{4}(?:\d{2}){0,2}$")  # the HSN code printed between a wrapped description and its quantity
 
 
 @dataclass
@@ -119,8 +121,14 @@ def parse_rows(source: str, po_numbers: list[str]) -> tuple[list[TextLine], dict
     make the arithmetic work is not a row."""
     rows: list[TextLine] = []
     charges: dict[str, tuple[Decimal, Decimal | None]] = {}
-    for raw in source.splitlines():
+    lines = source.splitlines()
+    headers = step.header_rates(lines)
+    last_row = -1
+    hsn_column = False
+    for at, raw in enumerate(lines):
         row = raw.strip()
+        if step.is_header(row):
+            hsn_column = bool(re.search(r"\b(?:hsn|sac)\b", row, re.I))
         if len(row) < 6:
             continue
         po_no: str | None = None
@@ -156,11 +164,119 @@ def parse_rows(source: str, po_numbers: list[str]) -> tuple[list[TextLine], dict
             continue
         i, j, k = found
         description = row[: nums[i][1]].strip(" |:-,;")
+        above, serial_row = _wrapped_description(lines, at, last_row)
+        if serial_row or len(re.findall(r"[A-Za-z]", description)) < 2:  # a description the PDF wrapped in its cell
+            description = f"{above} {description}".strip(" |:-,;")
+        if hsn_column:
+            description = _HSN_END.sub("", description)
         if len(re.findall(r"[A-Za-z]", description)) < 2:
             continue
         rate = next((v for idx, (v, _) in enumerate(nums) if idx > j and idx != k and v in RATES), None)
+        head = headers[at]
+        if rate is None and head and step.tax_fits(nums[k][0], head[0], head[1], [v for v, _ in nums[k + 1 :]]):
+            rate = head[0]  # the rate the column headings print ('CGST 9%  SGST 9%'), the row's tax agreeing
         rows.append(TextLine(description, nums[i][0], nums[j][0], nums[k][0], rate, po_no, po_line))
+        last_row = at
     return rows, charges
+
+
+def _wrapped_description(lines: list[str], at: int, last_row: int) -> tuple[str, bool]:
+    """The description a PDF wrapped above a row of numbers: up to three rows of words since the last item row, stopping
+    at the serial number, a column heading or a total. True when a row with only the serial number starts the item."""
+    found: list[str] = []
+    serial_row = False
+    for k in range(at - 1, max(last_row, at - 4), -1):
+        text_row = lines[k].strip()
+        serial_row = bool(re.fullmatch(r"\d{1,3}[.)]?", text_row))
+        if not text_row or serial_row or _SKIP.match(text_row) or step.is_header(text_row):
+            break
+        found.append(text_row)
+    words = " ".join(reversed(found))
+    return (words if serial_row else _SERIAL.sub("", words)).strip(" |:-,;"), serial_row  # '125 A' is not serial 125
+
+
+# ---- the whole document by code, when the model's reading cannot be used ----------------------
+
+_INVOICE_NO = re.compile(
+    r"\b(?:tax[ \t]+)?inv(?:oice)?\.?[ \t]*(?:no\b|number\b|#)\.?[ \t]*[:#.-]?[ \t]*([A-Z0-9][A-Z0-9/_.-]*[A-Z0-9])",
+    re.I,
+)
+_GSTIN_ANY = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z]\d[A-Z\d][A-Z\d]\b", re.I)
+_BUYER_LABEL = re.compile(  # 'Original for recipient' is the copy's name, not the buyer's label
+    r"\b(?:buyer|(?<!for )(?:recipient|receiver)|bill(?:ed)?\s+to|ship(?:ped)?\s+to|consignee)\b", re.I
+)
+_FILLABLE = (
+    "supplier_gstin", "buyer_gstin", "invoice_number", "invoice_date", "freight", "packing_forwarding",
+    "taxable_total", "cgst", "sgst", "igst", "total",
+)  # fmt: skip
+
+
+def reading_from_text(source: str, pool: list["Candidate"]) -> InvoiceReading:
+    """What the text of a document says, read by code alone: its heading, invoice number and date, the GSTINs (the
+    supplier's above the buyer's label, ours below it), the orders named, the item rows by their arithmetic and the
+    totals printed without doubt. A value code cannot read for sure is left empty."""
+    number = next((m[1] for m in _INVOICE_NO.finditer(source) if re.search(r"\d", m[1])), None)
+    dates = step.invoice_dates(source.splitlines())
+    label = _BUYER_LABEL.search(source)
+    cut = label.start() if label else len(source)
+    gstins = [(m.start(), m.group().upper()) for m in _GSTIN_ANY.finditer(source)]
+    supplier_gstin = next((g for at, g in gstins if at < cut), None)
+    buyer_gstin = next((g for at, g in gstins if at > cut and g != supplier_gstin), None)
+    po_numbers = _po_numbers_in(source, pool)
+    rows, charges = parse_rows(source, po_numbers)
+    totals = step.printed_totals(source)
+    return InvoiceReading(
+        document_type=step.printed_type(source) or "invoice",
+        supplier_gstin=supplier_gstin,
+        buyer_gstin=buyer_gstin,
+        invoice_number=number,
+        invoice_date=next(iter(dates)) if len(dates) == 1 else None,
+        po_numbers=po_numbers,
+        lines=[
+            ReadLine(
+                description=r.description,
+                po_no=r.po_no,
+                qty=r.qty,
+                unit_price=r.unit_price,
+                gst_rate=r.gst_rate,
+                taxable=r.taxable,
+            )
+            for r in rows
+        ],  # fmt: skip
+        freight=charges["freight"][0] if "freight" in charges else totals.get("freight"),
+        packing_forwarding=charges["packing_forwarding"][0] if "packing_forwarding" in charges else None,
+        taxable_total=totals.get("taxable_total"),
+        cgst=totals.get("cgst"),
+        sgst=totals.get("sgst"),
+        igst=totals.get("igst"),
+        total=totals.get("total"),
+        confidence=1.0,
+    )
+
+
+def merge_reading(
+    answer: InvoiceReading | None, source: str, pool: list["Candidate"]
+) -> tuple[InvoiceReading, dict[str, str]]:
+    """What to draft from when the model's reading was refused, or there was none: every value of the model's reading that
+    passed its check, the rest read from the text by code, and what is still to check (field: why, in words)."""
+    by_code = reading_from_text(source, pool)
+    if answer is None:
+        return by_code, {}
+    kept, checks = step.keep_checked(answer, source)
+    if step.printed_type(source):  # the heading printed decided the document type
+        checks.pop("document_type", None)
+    update: dict[str, Any] = {}
+    for key in _FILLABLE:
+        if getattr(kept, key) is None and getattr(by_code, key) is not None:
+            update[key] = getattr(by_code, key)
+            checks.pop(key, None)
+    line_failed = any(k.startswith("lines[") for k in checks)
+    if (line_failed or not kept.lines) and by_code.lines and len(by_code.lines) >= len(answer.lines):
+        update["lines"] = by_code.lines  # every row of the table, each found by its own arithmetic
+        checks = {k: v for k, v in checks.items() if not k.startswith("lines[")}
+    if not kept.po_numbers:
+        update["po_numbers"] = by_code.po_numbers
+    return kept.model_copy(update=update), checks
 
 
 # ---- the draft --------------------------------------------------------------------------------
@@ -202,6 +318,8 @@ class Draft:
     charges: list[dict[str, Any]] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     assumptions: list[str] = field(default_factory=list)
+    checks: dict[str, str] = field(default_factory=dict)  # a field a person must read from the document, and why
+    read_by: str | None = None  # 'text' when code read the document's text because the model's reading was not used
 
 
 def _json(value: Any) -> str:
@@ -809,13 +927,19 @@ def read_document(
         )  # fmt: skip
         model = f"{outcome.completion.provider}/{outcome.completion.model}" if outcome.completion else None
         if outcome.status != "ok" or not isinstance(outcome.value, InvoiceReading):
-            return finish(
-                supplier=supplier, status="needs_person", path="model", qr=qr, problems=outcome.failures, model=model,
-                reading=outcome.value if isinstance(outcome.value, InvoiceReading) else None,
-            )  # fmt: skip
-        reading, path = outcome.value, "model"
-        confidence = reading.confidence
-        draft = draft_from_reading(db, supplier, reading, qr, source_text, pool)
+            # Never nothing: keep what passed its check and read the rest from the text by code; a person checks it all.
+            answer = outcome.value if isinstance(outcome.value, InvoiceReading) else None
+            reading = answer
+            if draft is None:
+                merged, checks = merge_reading(answer, source_text[: step.MAX_SOURCE_CHARS], pool)
+                draft = draft_from_reading(db, supplier, merged, qr, source_text, pool)
+                draft.checks, draft.read_by = checks, "model" if answer else "text"
+                path, confidence = ("model" if answer else "none"), answer.confidence if answer else None
+            draft.problems[:0] = [_not_reliable(answer, draft), *draft.checks.values()]
+        else:
+            reading, path = outcome.value, "model"
+            confidence = reading.confidence
+            draft = draft_from_reading(db, supplier, reading, qr, source_text, pool)
     else:
         confidence = 1.0
     if sender and source == "email" and verdict == "none":
@@ -834,6 +958,14 @@ def read_document(
         model=model,
         kind=draft.kind,
     )
+
+
+def _not_reliable(answer: InvoiceReading | None, draft: Draft) -> str:
+    if answer is None:
+        return "the assistant did not read this document: the fields shown were read from its text by code; check them"
+    if draft.checks:
+        return "the assistant's reading did not pass every check: read the fields marked Check from the document"
+    return "the assistant's reading was not reliable enough to use as it is: check the fields against the document"
 
 
 def _ap_user(db: Session) -> int:

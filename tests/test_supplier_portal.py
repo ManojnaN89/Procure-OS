@@ -23,6 +23,7 @@ PATH = "/api/supplier-portal"
 START = datetime(2026, 11, 6, 11, tzinfo=UTC)
 CONTACT = "shop@supplier.example"
 PROOF = ("synthetic.pdf", b"%PDF-1.4\nsynthetic proof\n%%EOF", "application/pdf")
+QUOTE_TERMS = {"payment_days": 30, "freight_included": True, "warranty_months": 0, "valid_until": "2026-12-10"}
 app = FastAPI()
 app.include_router(supplier_portal_api.router)
 app.include_router(master_api.router)
@@ -111,6 +112,7 @@ def portal_world(control_db, tmp_path, monkeypatch):
             ),
             {"e": CONTACT},
         )
+        db.execute(text("insert into payment_terms (code, name, days) values ('NET30', 'Net 30', 30)"))
         db.commit()
         return Company(slug, db, *identities)
 
@@ -198,7 +200,8 @@ def test_supplier_messages_are_isolated_even_when_suppliers_share_an_address(por
     )
     apex.db.commit()
     registered = client.put(
-        "/api/vendors/A/portal-users", headers=apex.headers("Buyer", "dispatch-contact"),
+        "/api/vendors/A/portal-users",
+        headers=apex.headers("Buyer", "dispatch-contact"),
         json={"email": address, "enabled": True, "expected_revision": None, "reason": "Synthetic contact"},
     )
     assert registered.status_code == 200
@@ -211,13 +214,20 @@ def test_supplier_messages_are_isolated_even_when_suppliers_share_an_address(por
     # When the platform sends mail through the outbox to the different suppliers
     def send(company, supplier, subject, recipient=CONTACT):
         wire_id = outbox.queue_email(
-            company.db, to=recipient, subject=subject, body="https://app.example/supplier/signed-example",
-            linked_type="po", linked_ref="PO-1", supplier_code=supplier,
+            company.db,
+            to=recipient,
+            subject=subject,
+            body="https://app.example/supplier/signed-example",
+            linked_type="po",
+            linked_ref="PO-1",
+            supplier_code=supplier,
             attachments=[("order.txt", "text/plain", b"Supplier order")],
         )
         company.db.commit()
         assert outbox.deliver(company.db, wire_id, now=START + timedelta(minutes=1)) == "sent"
-        return company.db.execute(text("select id from email_message where message_id = :m"), {"m": wire_id}).scalar_one()
+        return company.db.execute(
+            text("select id from email_message where message_id = :m"), {"m": wire_id}
+        ).scalar_one()
 
     send(apex, "B", "Order for B")
     order = send(apex, "A", "Order for A", address)
@@ -228,10 +238,12 @@ def test_supplier_messages_are_isolated_even_when_suppliers_share_an_address(por
     rows = client.get(path, headers=owner).json()["items"]
     assert [row["subject"] for row in rows] == ["Order for A", "Supplier portal sign-in"]
     assert [row["subject"] for row in client.get(path, headers=other).json()["items"]] == [
-        "Order for B", "Supplier portal sign-in",
+        "Order for B",
+        "Supplier portal sign-in",
     ]
     assert [row["subject"] for row in client.get(path, headers=foreign).json()["items"]] == [
-        "Order in Birch", "Supplier portal sign-in",
+        "Order in Birch",
+        "Supplier portal sign-in",
     ]
     signin = f"{path}/{rows[1]['id']}"
     assert owner_code in client.get(signin, headers=owner).json()["body_text"]
@@ -390,6 +402,7 @@ def test_quote_review_canonical_submission_replay_and_cutoff(portal_world):
             "gst_rate": "18",
             "currency": "INR",
             "price_includes_gst": True,
+            "delivery_on": "2026-11-15",
         }
     ]
     drafts = []
@@ -397,7 +410,7 @@ def test_quote_review_canonical_submission_replay_and_cutoff(portal_world):
         answer = client.post(
             f"{PATH}/rfqs/{rfq}/quotes",
             headers={**headers, "Idempotency-Key": rfq},
-            json={"rfq_revision": 1, "lines": lines},
+            json={"rfq_revision": 1, "lines": lines, **QUOTE_TERMS},
         )
         assert answer.status_code == 201, answer.text
         drafts.append(answer.json()["id"])
@@ -607,6 +620,12 @@ def test_current_sent_order_answers_reuse_domain_history_and_replay(portal_world
         "reason": "Synthetic supplier response",
         "changes": ([{"line_no": 1, "field": "unit_price", "value": "101.00"}] if answer == "change" else []),
     }
+    if answer == "accept":
+        body["acceptance"] = {
+            "name": "Synthetic Supplier",
+            "designation": "Order Manager",
+            "payment_terms": "As agreed",
+        }
     assert (
         client.post(path, json={**body, "po_version": 1}, headers={**headers, "Idempotency-Key": "stale"}).status_code
         == 409
@@ -752,7 +771,7 @@ def test_rejected_bank_submission_keeps_the_live_account_and_missing_proof_is_re
     detail = pending.json()
     bank = client.get(f"{PATH}/details", headers=headers).json()["bank"]
     assert bank["live_masked_account"] == "****1111"
-    assert bank["pending"] == detail
+    assert bank["pending"] == {**detail, "ifsc": "ABCD0123456", "masked_account": "****9999"}  # what was sent, masked
 
     rejection = client.post(
         f"/api/vendors/A/bank-submissions/{detail['id']}/decide",
@@ -771,7 +790,7 @@ def test_rejected_bank_submission_keeps_the_live_account_and_missing_proof_is_re
     }
     assert rejection.json() == latest
     bank = client.get(f"{PATH}/details", headers=headers).json()["bank"]
-    assert bank == {"live_masked_account": "****1111", "pending": None, "latest": latest}
+    assert bank == {"live_masked_account": "****1111", "live_ifsc": "ABCD0123456", "pending": None, "latest": latest}
     assert co.db.execute(
         text("select account_no, verified from supplier_bank_account where supplier_code = 'A'")
     ).one() == ("111122221111", True)

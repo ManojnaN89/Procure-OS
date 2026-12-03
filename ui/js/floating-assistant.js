@@ -22,7 +22,7 @@ const FloatingAssistant = {
 
     Conversation.subscribe((messages) => {
       if (this.panel.classList.contains("open")) {
-        Assistant.renderThread(this.body, messages, { compact: true });
+        this.render(messages);
         this.sendBtn.disabled = !!messages.at(-1)?.pending;
       }
     });
@@ -47,9 +47,14 @@ const FloatingAssistant = {
     this.updateContext();
     const draft = Prefill.consume();
     if (draft) this.input.value = draft;
-    Assistant.renderThread(this.body, Conversation.messages, { compact: true });
+    this.render(Conversation.messages);
     this.sendBtn.disabled = !!Conversation.messages.at(-1)?.pending;
     this.input.focus();
+  },
+
+  render(messages) {
+    Assistant.renderThread(this.body, messages);
+    Assistant.renderStarterQuestions(this.body, messages, this.input, () => this.submit());
   },
 
   close() {
@@ -66,7 +71,6 @@ const FloatingAssistant = {
     const text = this.input.value.trim();
     if (!text || this.sendBtn.disabled) return;
     this.input.value = "";
-    const record = Assistant.currentRecord();
-    Conversation.send(record ? `${text}\n\n(Current record: ${record})` : text);
+    Conversation.send(text, { currentRecord: Assistant.currentRecord() });
   },
 };

@@ -11,16 +11,56 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.money import round_money
 from p2p.formulas.scope import Scope
 from p2p.formulas.scope import label as scope_label
 from p2p.masters import regions
 from p2p.orders.quotes import last_paid
+from p2p.platform.rows import rows
 from p2p.sourcing import benchmarks, price_review
-from p2p.sourcing.service import contract_options
+from p2p.sourcing.service import active_price_records, contract_options
+
+VIEW_PERMISSION = "price.view"
 
 
 def _money(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+def supplier_comparison(db: Session, item: str, uom: str, location: str | None, on: date) -> dict[str, Any]:
+    """Compare unit prices on file and the last price on a purchase order for each active supplier."""
+    prices = active_price_records(db, item, uom, on, location)
+    for row in prices:
+        row["source"] = "contract" if row["contract_code"] else "price record"
+    prices += rows(
+        db,
+        """
+        select distinct on (p.supplier_code) p.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier,
+            l.unit_price as price, p.no as order_no, p.ship_to_location as location_code,
+            (p.created_at at time zone 'Asia/Kolkata')::date as ordered_on, 'last price paid' as source
+        from po_line l join po p on p.no = l.po_no join supplier s on s.code = p.supplier_code
+        where l.item_code = :item and l.uom = :uom and l.unit_price is not null
+            and p.status not in ('draft', 'cancelled') and l.status <> 'cancelled' and s.status = 'active'
+            and (cast(:loc as text) is null or p.ship_to_location = :loc)
+            and (p.created_at at time zone 'Asia/Kolkata')::date <= :on
+        order by p.supplier_code, p.created_at desc, p.no desc, l.line_no desc
+        """,
+        item=item,
+        uom=uom,
+        loc=location,
+        on=on,
+    )
+    prices.sort(key=lambda row: (row["price"], row["supplier_code"], row["source"], row.get("id", 0)))
+    if not prices:
+        return {"prices": []}
+    best = prices[0]
+    next_supplier = next((row for row in prices if row["supplier_code"] != best["supplier_code"]), None)
+    return {
+        "lowest_price": best,
+        "next_supplier": next_supplier,
+        "difference_per_unit": round_money(next_supplier["price"] - best["price"]) if next_supplier else None,
+        "prices": prices,
+    }
 
 
 def for_item(db: Session, item: str, location: str | None, on: date) -> dict[str, Any] | None:
@@ -101,9 +141,9 @@ def for_item(db: Session, item: str, location: str | None, on: date) -> dict[str
         )
     ]
     rule = price_review.rule_for(db, found["category_code"], on)
-    rows = benchmarks.records(db, item=item)
+    benchmark_rows = benchmarks.records(db, item=item)
     bench = benchmarks.described(
-        db, rows, on=on, max_age_days=rule.evidence_max_age_days, scope=Scope.of([location]),
+        db, benchmark_rows, on=on, max_age_days=rule.evidence_max_age_days, scope=Scope.of([location]),
         uom=found["base_uom"],
     )  # fmt: skip
     return {

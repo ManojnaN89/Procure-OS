@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO
 from typing import Annotated, Any
+from urllib.parse import quote
 
 import openpyxl
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -19,11 +20,16 @@ from sqlalchemy.orm import Session
 from p2p.agents import autonomy
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.calendar import business_today
-from p2p.formulas.kpis import BUCKETS, working_days_between
-from p2p.formulas.money import format_inr
+from p2p.formulas.kpis import BUCKETS, share, working_days_between
+from p2p.formulas.money import format_inr, round_money
 from p2p.formulas.words import count
-from p2p.invoices import runs
+from p2p.invoices import price_measures, runs
+from p2p.invoices.track import Reader
+from p2p.masters import documents_and_contracts, supplier_status
+from p2p.orders import quotes, selection_rule
+from p2p.orders.spend import placed_lines
 from p2p.platform import (
+    activity_api,
     alerts,
     control_tower,
     decision_followup,
@@ -35,15 +41,25 @@ from p2p.platform import (
     reports,
     routing,
 )
-from p2p.platform.permissions import can, can_anywhere, reads, refused, require, require_any
+from p2p.platform.permissions import (
+    CONTRACTS,
+    INVOICES,
+    QUOTATIONS,
+    can,
+    can_anywhere,
+    reads,
+    refused,
+    require,
+    require_any,
+)
 from p2p.platform.rows import rows as _rows
-from p2p.requests import drafts, replenishment
+from p2p.requests import drafts, replenishment, supply_cases
 from p2p.suppliers import workspace as supplier_workspace
 
 router = APIRouter(prefix="/api", tags=["workspace"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
-SHOWN = 8  # rows listed per section; the count is always the whole number
+SHOWN = 8  # compact workspace previews
 
 
 def _section(key: str, title: str, link: str, rows: list[dict[str, Any]], total: int | None = None) -> dict[str, Any]:
@@ -52,12 +68,12 @@ def _section(key: str, title: str, link: str, rows: list[dict[str, Any]], total:
         "title": title,
         "link": link,
         "count": total if total is not None else len(rows),
-        "rows": rows[:SHOWN],
+        "rows": rows,
     }
 
 
-def _row(id_: str, label: str, link: str, sub: str = "") -> dict[str, Any]:
-    return {"id": id_, "label": label, "sub": sub, "link": link}
+def _row(id_: str, label: str, link: str, sub: str = "", *, since: Any = None) -> dict[str, Any]:
+    return {"id": id_, "label": label, "sub": sub, "link": link, "since": since}
 
 
 # ---- the sections each role sees --------------------------------------------------------------
@@ -73,7 +89,8 @@ def _requester(db: Session, org: str | None) -> list[dict[str, Any]]:
     ):
         rows = _rows(
             db,
-            "select no, total_value from request where requester = :o and status = :s order by created_at desc",
+            "select no, total_value, coalesce(decided_at, created_at) as since from request "
+            "where requester = :o and status = :s order by created_at desc",
             o=org,
             s=status,
         )
@@ -82,7 +99,10 @@ def _requester(db: Session, org: str | None) -> list[dict[str, Any]]:
                 key,
                 title,
                 "#/requisitions",
-                [_row(r["no"], r["no"], f"#/requisitions/{r['no']}", format_inr(r["total_value"])) for r in rows],
+                [
+                    _row(r["no"], r["no"], f"#/requisitions/{r['no']}", format_inr(r["total_value"]), since=r["since"])
+                    for r in rows
+                ],
             )
         )
     return out
@@ -91,7 +111,8 @@ def _requester(db: Session, org: str | None) -> list[dict[str, Any]]:
 def _stock_shortfall_drafts(db: Session, user_id: int, org: str) -> dict[str, Any]:
     rows = _rows(
         db,
-        f"select r.no, r.total_value, r.status, r.owner_code, r.department_code, r.ship_to_location "  # noqa: S608
+        "select r.no, r.total_value, r.status, r.owner_code, r.department_code, r.ship_to_location, "  # noqa: S608
+        "coalesce(r.decided_at, r.created_at) as since "
         f"from request r where r.owner_code = :o and r.status in ('draft', 'returned') and {drafts.STOCK_SHORTFALL} "
         "order by r.created_at desc",
         o=org,
@@ -101,7 +122,13 @@ def _stock_shortfall_drafts(db: Session, user_id: int, org: str) -> dict[str, An
         "Shortfall requests to submit",
         "#/requisitions",
         [
-            _row(r["no"], f"Submit {r['no']}", f"#/requisitions/{r['no']}", format_inr(r["total_value"]))
+            _row(
+                r["no"],
+                f"Submit {r['no']}",
+                f"#/requisitions/{r['no']}",
+                format_inr(r["total_value"]),
+                since=r["since"],
+            )
             for r in rows
             if drafts.can_submit(db, user_id, r, is_owner=True)
         ],
@@ -202,8 +229,7 @@ def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]
 
 
 def _awards_and_contracts(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]]:
-    """Block 5: the period awards waiting for this person by name, and the contracts from awards that the supplier has
-    accepted and this person may activate (not its maker, not its award's approver)."""
+    """Period awards and draft contracts waiting for this person."""
     out = []
     if org is not None:
         rows = _rows(
@@ -220,14 +246,9 @@ def _awards_and_contracts(db: Session, user_id: int, org: str | None) -> list[di
                 [_row(r["rfq_no"], r["rfq_no"], f"#/rfqs/{r['rfq_no']}", format_inr(r["value_total"])) for r in rows],
             )
         )
-    rows = _rows(
-        db,
-        "select c.code, c.max_value from contract c left join award_decision d on d.id = c.award_decision_id "
-        "where c.status = 'draft' and c.supplier_accepted_at is not null and c.created_by is distinct from :u "
-        "and d.decided_by is distinct from :u and exists (select 1 from user_role ur join role_permission rp "
-        "on rp.role = ur.role where ur.user_id = cast(:u as int) and rp.action = 'contract.activate') order by c.code",
-        u=str(user_id),
-    )
+    if not can_anywhere(db, user_id, "contract.activate"):
+        return out
+    rows = documents_and_contracts.awaiting_activation(db, user_id, business_today())
     out.append(
         _section(
             "contracts_to_activate",
@@ -239,11 +260,12 @@ def _awards_and_contracts(db: Session, user_id: int, org: str | None) -> list[di
     return out
 
 
-def _buyer(db: Session) -> list[dict[str, Any]]:
+def _buyer(db: Session, user_id: int) -> list[dict[str, Any]]:
     out = []
     rows = _rows(
         db,
-        "select r.no, r.total_value from request r where r.status = 'approved' and exists (select 1 from request_line l where l.request_no = r.no "
+        "select r.no, r.total_value, r.decided_at, r.ship_to_location, r.department_code from request r "
+        "where r.status = 'approved' and exists (select 1 from request_line l where l.request_no = r.no "
         "and l.status = 'open' and not exists (select 1 from sourcing_decision d where d.request_no = l.request_no and d.line_no = l.line_no)) order by r.decided_at nulls last",
     )
     out.append(
@@ -251,7 +273,14 @@ def _buyer(db: Session) -> list[dict[str, Any]]:
             "to_source",
             "Approved requests to source",
             "#/requisitions",
-            [_row(r["no"], r["no"], f"#/requisitions/{r['no']}", format_inr(r["total_value"])) for r in rows],
+            [
+                _row(r["no"], r["no"], f"#/requisitions/{r['no']}", format_inr(r["total_value"]), since=r["decided_at"])
+                for r in rows
+                if any(
+                    can(db, user_id, right, location=r["ship_to_location"], department=r["department_code"])
+                    for right in ("rfq.create", "po.create")
+                )
+            ],
         )
     )
     for key, title, quoted in (
@@ -260,32 +289,46 @@ def _buyer(db: Session) -> list[dict[str, Any]]:
     ):
         rows = _rows(
             db,
-            "select f.no from rfq f where f.status = 'sent' and "  # noqa: S608 - fixed fragments only
+            "select f.no, f.sent_at from rfq f where f.status = 'sent' and "  # noqa: S608 - fixed fragments only
             + ("exists" if quoted else "not exists")
             + " (select 1 from quote q where q.rfq_no = f.no) order by f.sent_at",
         )
-        out.append(_section(key, title, "#/rfqs", [_row(r["no"], r["no"], f"#/rfqs/{r['no']}") for r in rows]))
-    rows = _rows(db, "select no, total from po where status = 'approved' and hold_reason is null order by approved_at")
+        out.append(_section(key, title, "#/rfqs", [
+            _row(r["no"], r["no"], f"#/rfqs/{r['no']}", since=r["sent_at"]) for r in rows
+        ]))  # fmt: skip
+    rows = _rows(
+        db,
+        "select no, total, approved_at, ship_to_location from po "
+        "where status = 'approved' and hold_reason is null order by approved_at",
+    )
     out.append(
         _section(
             "to_send",
             "Approved orders to send to the supplier",
             "#/purchase-orders",
-            [_row(r["no"], r["no"], f"#/purchase-orders/{r['no']}", format_inr(r["total"])) for r in rows],
+            [
+                _row(r["no"], r["no"], f"#/purchase-orders/{r['no']}", format_inr(r["total"]), since=r["approved_at"])
+                for r in rows
+                if can(db, user_id, "po.send", location=r["ship_to_location"])
+            ],
         )
     )
-    rows = _rows(db, "select no, total from po where status = 'sent' order by sent_at")
+    rows = _rows(db, "select no, total, sent_at from po where status = 'sent' order by sent_at")
     out.append(
         _section(
             "to_acknowledge",
             "Sent orders waiting for the supplier's acknowledgement",
             "#/purchase-orders",
-            [_row(r["no"], r["no"], f"#/purchase-orders/{r['no']}", format_inr(r["total"])) for r in rows],
+            [
+                _row(r["no"], r["no"], f"#/purchase-orders/{r['no']}", format_inr(r["total"]), since=r["sent_at"])
+                for r in rows
+            ],
         )
     )
     rows = _rows(
         db,
-        "select d.id, d.rfq_no, d.status from quote_draft d where d.status in ('pending', 'needs_person') order by d.id",
+        "select d.id, d.rfq_no, d.status, d.created_at from quote_draft d "
+        "where d.status in ('pending', 'needs_person') order by d.id",
     )
     out.append(
         _section(
@@ -293,7 +336,12 @@ def _buyer(db: Session) -> list[dict[str, Any]]:
             "Supplier replies to check",
             "#/rfqs",
             [
-                _row(str(r["id"]), f"{r['rfq_no']}: {r['status'].replace('_', ' ')}", f"#/rfqs/{r['rfq_no']}")
+                _row(
+                    str(r["id"]),
+                    f"{r['rfq_no']}: {r['status'].replace('_', ' ')}",
+                    f"#/rfqs/{r['rfq_no']}",
+                    since=r["created_at"],
+                )
                 for r in rows
             ],
         )
@@ -301,9 +349,9 @@ def _buyer(db: Session) -> list[dict[str, Any]]:
     # what a supplier wrote about an order or a quotation request that the agent left for a person
     rows = _rows(
         db,
-        "select m.id, m.linked_type, m.linked_ref, e.subject from supplier_message m join email_message e on e.id = m.email_id "
+        "select m.id, m.linked_type, m.linked_ref, m.created_at, e.subject from supplier_message m join email_message e on e.id = m.email_id "
         "left join task t on t.id = m.task_id where m.status in ('needs_person', 'task') "
-        "and (m.task_id is null or t.status in ('open', 'overdue')) order by m.id desc limit 50",
+        "and (m.task_id is null or t.status in ('open', 'overdue')) order by m.id desc",
     )
     out.append(
         _section(
@@ -317,6 +365,7 @@ def _buyer(db: Session) -> list[dict[str, Any]]:
                     f"#/rfqs/{r['linked_ref']}"
                     if r["linked_type"] == "rfq"
                     else f"#/purchase-orders/{r['linked_ref']}",
+                    since=r["created_at"],
                 )
                 for r in rows
             ],
@@ -403,7 +452,8 @@ def _store(db: Session) -> list[dict[str, Any]]:
 def _ap(db: Session) -> list[dict[str, Any]]:
     rows = _rows(
         db,
-        "select l.po_no, count(*) as lines from po_line l join po on po.no = l.po_no where l.received_qty > l.invoiced_qty and l.status <> 'cancelled' "
+        "select l.po_no, count(*) as lines, (select min(g.created_at) from goods_receipt g where g.po_no = l.po_no) as since "
+        "from po_line l join po on po.no = l.po_no where l.received_qty > l.invoiced_qty and l.status <> 'cancelled' "
         "and po.status not in ('draft', 'submitted', 'cancelled') "
         "and not exists (select 1 from invoice_line il join invoice i on i.no = il.invoice_no where il.po_no = po.no "
         "and i.type = 'invoice' and i.status = 'blocked' and i.payment_block <> 'duplicate') "
@@ -414,7 +464,7 @@ def _ap(db: Session) -> list[dict[str, Any]]:
             "to_invoice",
             "Goods received, waiting for an invoice",
             "#/invoices/new",
-            [_row(r["po_no"], r["po_no"], "#/invoices/new", count(r["lines"], "line")) for r in rows],
+            [_row(r["po_no"], r["po_no"], "#/invoices/new", count(r["lines"], "line"), since=r["since"]) for r in rows],
         )
     ]
     rows = _rows(
@@ -478,7 +528,7 @@ def _restock(db: Session, today: date) -> dict[str, Any]:
     return _section("restock", "Stock to reorder, nothing requested yet", "#/requisitions", rows)
 
 
-def _admin(db: Session, today: date) -> list[dict[str, Any]]:
+def _admin(db: Session, today: date, user_id: int) -> list[dict[str, Any]]:
     """Everything in the flow at once, read only: every approval that is waiting and on whom, then each stage in order."""
     out = [_restock(db, today)]
     rows = _rows(
@@ -556,7 +606,7 @@ def _admin(db: Session, today: date) -> list[dict[str, Any]]:
                 ],
             )
         )
-    out += _buyer(db)
+    out += _buyer(db, user_id)
     out += _store(db)
     out += _ap(db)
     out += _finance(db, today)
@@ -572,7 +622,7 @@ def _bill_tasks(db: Session, user_id: int) -> list[dict[str, Any]]:
     ):
         rows = _rows(
             db,
-            "select id, title, payload from task where kind = :k and assignee = :u and status in ('open', 'overdue') "
+            "select id, title, payload, created_at from task where kind = :k and assignee = :u and status in ('open', 'overdue') "
             "order by due_at",
             k=kind,
             u=user_id,
@@ -587,6 +637,7 @@ def _bill_tasks(db: Session, user_id: int) -> list[dict[str, Any]]:
                         str(r["id"]),
                         r["title"][:90],
                         f"#/invoices/{(r['payload'] or {}).get('invoice_no', '')}",
+                        since=r["created_at"],
                     )
                     for r in rows
                 ],
@@ -623,8 +674,30 @@ def _roles(db: Session, user_id: int) -> list[str]:
     ]
 
 
+def _work_scopes(db: Session, user_id: int) -> dict[str, list[dict[str, Any]]]:
+    scopes: dict[str, list[dict[str, Any]]] = {}
+    for row in _rows(
+        db,
+        "select distinct p.action, r.scope_location as location, r.scope_department as department "
+        "from user_role r join role_permission p on p.role = r.role where r.user_id = :u and p.action = any(:actions)",
+        u=user_id,
+        actions=[
+            "stock.view",
+            "material.manage",
+            "grn.create",
+            "grn.inspect",
+            "rfq.create",
+            "rfq.send",
+            "po.create",
+            "po.send",
+        ],
+    ):
+        scopes.setdefault(row["action"], []).append({"location": row["location"], "department": row["department"]})
+    return scopes
+
+
 @router.get("/workspace")
-def workspace(db: Db, ctx: Ctx) -> dict[str, Any]:
+def workspace(db: Db, ctx: Ctx, full: bool = False) -> dict[str, Any]:
     """What needs this person's action, by role, and the open alerts for their roles. Sections with nothing in them are left out."""
     roles = _roles(db, ctx.user_id)
     org = org_code_of(db, ctx.user_id)
@@ -638,10 +711,15 @@ def workspace(db: Db, ctx: Ctx) -> dict[str, Any]:
     if "Approver" in roles:
         sections += _approver(db, ctx.user_id, org)
     if "Admin" in roles and not {"Approver", "Buyer", "Finance"} & set(roles):
-        sections += _admin(db, today)
+        sections += _admin(db, today, ctx.user_id)
     if "Buyer" in roles:
         sections.append(_restock(db, today))
-        sections += _buyer(db)
+        buying = _buyer(db, ctx.user_id)
+        if "Requester" in roles:
+            for section in buying:
+                if section["key"] == "drafts":
+                    section["key"] = "supplier_replies"
+        sections += buying
         sections += _approver_proposals_only(db, ctx.user_id, "Buyer", roles)
     if "Store" in roles:
         sections += _store(db)
@@ -650,12 +728,33 @@ def workspace(db: Db, ctx: Ctx) -> dict[str, Any]:
     if "Finance" in roles:
         sections += _finance(db, today)
         sections += _approver_proposals_only(db, ctx.user_id, "Finance", roles)
+    if "Approver" not in roles and can_anywhere(db, ctx.user_id, "contract.activate"):
+        sections += _awards_and_contracts(db, ctx.user_id, None)
+    supplier_work = supplier_status.onboarding_queue(db, ctx.user_id, today)
+    for key, title, rows in (
+        ("supplier_checks", "Supplier checks", supplier_work["to_verify"]),
+        (
+            "supplier_activation",
+            "Suppliers to activate",
+            [row for row in supplier_work["to_activate"] if row["ready_to_activate"]],
+        ),
+    ):
+        sections.append(
+            _section(
+                key,
+                title,
+                "#/supplier-checks",
+                [_row(row["id"], row["name"] or row["id"], f"#/supplier-checks?supplier={row['id']}") for row in rows],
+            )
+        )
     seen: set[str] = set()
     unique = []
     for s in sections:
         if s["key"] in seen:
             continue
         seen.add(s["key"])
+        if not full:
+            s["rows"] = s["rows"][:SHOWN]
         unique.append(s)
     shown = [s for s in unique if s["count"] > 0]
     mine = alerts.open_alerts(db, roles)
@@ -666,7 +765,13 @@ def workspace(db: Db, ctx: Ctx) -> dict[str, Any]:
         "flow": flow,
         "roles": roles,
         "as_of": today.isoformat(),
+        **(
+            {"monthly_ppv": _monthly_ppv(db, today)}
+            if full and {"Approver", "Finance"}.intersection(roles) and can_anywhere(db, ctx.user_id, "price.view")
+            else {}
+        ),
         "sections": shown,
+        **({"scopes": _work_scopes(db, ctx.user_id)} if full else {}),
         "total": sum(s["count"] for s in shown),
         "alerts": [
             {
@@ -680,6 +785,67 @@ def workspace(db: Db, ctx: Ctx) -> dict[str, Any]:
             }
             for a in mine
         ],
+    }
+
+
+@router.get("/workspace/price-variance", dependencies=[Depends(require("price.view"))])
+def workspace_price_variance(db: Db, ctx: Ctx) -> dict[str, Any]:
+    return _monthly_ppv(db, business_today())
+
+
+def _monthly_ppv(db: Session, today: date) -> dict[str, Any]:
+    figure = price_measures.monthly_ppv(db, today)
+    has_data = db.execute(
+        text(
+            "select exists (select 1 from price_measure where measure = 'ppv' and period = :period and on_date <= :today)"
+        ),
+        {"period": today.strftime("%Y-%m"), "today": today},
+    ).scalar_one()
+    return {**figure, "has_data": has_data}
+
+
+@router.get("/purchase-orders/{no}/price-variance", dependencies=[reads("orders_read")])
+def order_price_variance(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
+    if not Reader(db, ctx.user_id).can_read("po", no):
+        raise refused("po.create", "po.approve")
+    return price_measures.order_preview(db, no)
+
+
+@router.get("/invoices/{no}/price-variance", dependencies=[Depends(require_any(*INVOICES))])
+def invoice_price_variance(no: str, db: Db, ctx: Ctx) -> dict[int, price_measures.Variance]:
+    return price_measures.invoice_preview(db, no, business_today())
+
+
+@router.get("/rfqs/{no}/selection-explanation", dependencies=[reads("quotations")])
+def rfq_selection_explanation(no: str, db: Db, ctx: Ctx) -> dict[int, dict[str, Any]]:
+    if not Reader(db, ctx.user_id).has("rfq", no, *QUOTATIONS, *CONTRACTS):
+        raise refused(*QUOTATIONS)
+    try:
+        comparison = quotes.comparison_as_shown(db, no, business_today(), explain=True)
+    except quotes.QuoteError as exc:
+        raise HTTPException(404, str(exc)) from None
+    return selection_rule.shown_explanations(db, comparison)
+
+
+@router.get("/rfqs/{no}/award-orders", dependencies=[reads("quotations"), reads("orders_read")])
+def rfq_award_orders(no: str, db: Db, ctx: Ctx, line: Annotated[list[int], Query()]) -> dict[str, Any]:
+    reader = Reader(db, ctx.user_id)
+    if not reader.has("rfq", no, *QUOTATIONS, *CONTRACTS):
+        raise refused(*QUOTATIONS)
+    rows = _rows(
+        db,
+        "select a.id, s.po_no from award a join rfq_line l on l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no "
+        "left join po_line_source s on s.source_ref = a.quote_no and s.request_no = l.request_no "
+        "and s.request_line_no = l.request_line_no and s.status <> 'cancelled' "
+        "where a.rfq_no = :no and a.rfq_line_no = any(:lines) and a.status = 'final' and a.lapsed_at is null "
+        "and not a.conditional "
+        "order by a.id, s.po_no",
+        no=no, lines=line,
+    )  # fmt: skip
+    numbers = dict.fromkeys(row["po_no"] for row in rows if row["po_no"] and reader.can_read("po", row["po_no"]))
+    return {
+        "ready": bool(rows) and all(row["po_no"] in numbers for row in rows),
+        "orders": [decision_followup.order_next(db, number) for number in numbers],
     }
 
 
@@ -697,7 +863,212 @@ def _approver_proposals_only(db: Session, user_id: int, role: str, roles: list[s
 @router.get("/decisions")
 def decisions_inbox(db: Db, ctx: Ctx) -> dict[str, Any]:
     """Everything waiting for a decision from this person, oldest first: approvals, proposals, awards, checks, services."""
-    return decisions.inbox(db, ctx.user_id, business_today(), reference.calendar_for(db))
+    data = decisions.inbox(db, ctx.user_id, business_today(), reference.calendar_for(db))
+    # These work items need the store's grant at the request's place and department.
+    checks = {item["record"] for item in data["items"] if item["kind"] == "store_check"}
+    if checks:
+        allowed = {
+            row["no"]
+            for row in _rows(
+                db,
+                "select c.no, m.location_code, m.department_code from stock_check c "
+                "join material_request m on m.no = c.mr_no where c.no = any(:checks)",
+                checks=sorted(checks),
+            )
+            if can(db, ctx.user_id, "material.manage", location=row["location_code"], department=row["department_code"])
+        }
+        data["items"] = [
+            item for item in data["items"] if item["record"] not in checks - allowed or item["kind"] != "store_check"
+        ]
+        data["total"] = len(data["items"])
+        for group in data["by_kind"]:
+            if group["kind"] == "store_check":
+                group["count"] = len(allowed)
+        data["by_kind"] = sorted(
+            (group for group in data["by_kind"] if group["count"]),
+            key=lambda group: (-group["count"], group["kind_label"]),
+        )
+    _decision_documents(db, ctx.user_id, data["items"])
+    return data
+
+
+def _decision_documents(db: Session, uid: int, items: list[dict[str, Any]]) -> None:
+    proposals = {
+        int(item["record"].removeprefix("proposal ")): item
+        for item in items
+        if item["kind"] in {"invoice.release_block", "rfq.send"} and item["record"].startswith("proposal ")
+    }
+    if not proposals:
+        return
+    reader = Reader(db, uid)
+    for row in _rows(
+        db,
+        """
+        select p.id, i.no as invoice, i.total, coalesce(p.payload->>'rfq_no', p.payload->>'rfq') as rfq
+        from proposal p left join invoice i on p.action = 'invoice.release_block' and i.no = p.payload->>'invoice'
+        where p.id = any(:ids)
+        """,
+        ids=list(proposals),
+    ):
+        item = proposals[row["id"]]
+        if item["kind"] == "invoice.release_block":
+            if row["total"] is not None and reader.can_read("invoice", row["invoice"]):
+                item["value"] = str(round_money(row["total"]))
+        elif row["rfq"] and reader.has("rfq", row["rfq"], "rfq.send"):
+            item["link"] = f"#/rfqs/{quote(row['rfq'], safe='')}"
+
+
+@router.get(
+    "/workspace/monthly-budget", dependencies=[Depends(require_any("budget.view", "budget.manage", "reports.view"))]
+)
+def monthly_budget(db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Posted actuals against the current month's budget, limited to the places the viewer covers."""
+    actions = ("budget.view", "budget.manage")
+    if any(can(db, ctx.user_id, action) for action in actions):
+        places = None
+    elif any(can_anywhere(db, ctx.user_id, action) for action in actions):
+        places = sorted(_figure_places(db, ctx.user_id, actions, None))
+    else:
+        places = observation.manager_locations(db, ctx.user_id, "reports.view")
+    rows = _rows(
+        db,
+        """
+        with limits as (
+            select b.cost_centre_code, b.gl_code, coalesce(b.location_code, c.location_code) as location,
+                   coalesce(sum(b.amount), 0) as budget
+            from budget b left join cost_centre c on c.code = b.cost_centre_code
+            where b.period = :period and (cast(:places as text[]) is null
+                or coalesce(b.location_code, c.location_code) = any(:places))
+            group by 1, 2, 3
+        ), actual as (
+            select gl_code, location_code, cost_centre_code, sum(amount) as spent
+            from budget_use where part = 'spent' and period = :period
+                and (cast(:places as text[]) is null or location_code = any(:places))
+            group by 1, 2, 3
+        )
+        select b.location, b.cost_centre_code, b.gl_code, b.budget, coalesce(sum(a.spent), 0) as spent
+        from limits b left join actual a on a.gl_code = b.gl_code
+            and a.location_code is not distinct from b.location
+            and (b.cost_centre_code is null or a.cost_centre_code = b.cost_centre_code)
+        where b.cost_centre_code is null or not exists (
+            select 1 from limits l where l.cost_centre_code is null and l.gl_code = b.gl_code
+                and l.location is not distinct from b.location
+        )
+        group by 1, 2, 3, 4
+        union all
+        select a.location_code, a.cost_centre_code, a.gl_code, 0, a.spent
+        from actual a where not exists (
+            select 1 from limits b where b.gl_code = a.gl_code and b.location is not distinct from a.location_code
+                and (b.cost_centre_code is null or b.cost_centre_code = a.cost_centre_code)
+        )
+        order by 1, 2, 3
+        """,
+        places=places,
+        period=business_today().strftime("%Y-%m"),
+    )
+    return {
+        "rows": [{**r, "spent": str(round_money(r["spent"])), "budget": str(round_money(r["budget"]))} for r in rows]
+    }
+
+
+@router.get(
+    "/workspace/delivery-risks",
+    dependencies=[reads("orders_read"), Depends(require_any("reports.view", "po.approve"))],
+)
+def workspace_delivery_risks(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    """One entry per visible order with overdue goods or a late-supply case."""
+    uid = ctx.user_id
+    if can_anywhere(db, uid, "reports.view"):
+        places = observation.manager_locations(db, uid, "reports.view")
+    else:
+        places = None if can(db, uid, "po.approve") else sorted(_figure_places(db, uid, ("po.approve",), None))
+    today = business_today()
+    overdue = {
+        finding.subject_id: finding.title
+        for finding in alerts.late_deliveries(alerts.Context(db, today, reference.calendar_for(db)))
+    }
+    promised_late: dict[str, str] = {}
+    for case in supply_cases.listing(db):
+        if places is None or case["location_code"] in places:
+            promised_late.setdefault(case["po_no"], case["title"])
+    risks = overdue | promised_late
+    if not risks:
+        return []
+    return [
+        {"no": row["no"], "supplier": row["supplier"], "reason": risks[row["no"]]}
+        for row in _rows(
+            db,
+            """
+            select p.no, coalesce(s.trade_name, s.legal_name) as supplier
+            from po p join supplier s on s.code = p.supplier_code
+            where p.no = any(:numbers) and (cast(:places as text[]) is null or p.ship_to_location = any(:places))
+            order by p.no
+            """,
+            numbers=list(risks),
+            places=places,
+        )
+    ]
+
+
+@router.get("/workspace/automatic/{kind}/{ref:path}", dependencies=[Depends(activity_api.ACTIVITY_READ)])
+def automatic_activity(kind: str, ref: str, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    """Show stored reasons for automatic actions on this readable record."""
+    kind = activity_api.ALIASES.get(kind, kind)
+    record = activity_api._record(db, kind, ref) if kind in activity_api.RECORDS else None  # noqa: SLF001
+    if record is None:
+        raise HTTPException(404, "Record not found")
+    if not activity_api._can_read(Reader(db, ctx.user_id), ctx, record):  # noqa: SLF001
+        raise refused(*activity_api.RECORDS[kind].access)
+    reasons = _rows(
+        db,
+        """
+        select a.at, a.action, a.reason, case when a.action = 'po.touchless_check'
+            then a.after->'checks' end as checks from audit_event a
+        where nullif(trim(a.reason), '') is not null
+          and (
+              (a.entity = :kind and a.entity_id = :ref and a.action = any(:actions))
+              or (:kind = 'stock_check' and a.entity = 'material_request'
+                  and a.action = 'stock_check.confirm' and a.after->>'check' = :ref)
+              or (:kind = 'po' and a.entity = 'po' and a.entity_id = :ref and a.action = 'po.touchless_check'
+                  and a.after->>'touchless' = 'true' and exists (
+                      select 1 from autonomy_outcome o where o.ref = :ref and o.auto and o.decision_type = 'po.issue'
+                  ))
+          )
+          and (a.actor_type in ('rule', 'agent')
+              or (a.actor_type = 'service' and a.actor_id in ('autopilot', 'touchless', 'supplier-comms')))
+        union all
+        select distinct on (l.id, p.phase) p.occurred_at as at, l.action || '.' || p.phase, l.reason_text, l.checks
+        from autopilot_log l
+        join autopilot_log p on p.case_key = l.case_key and p.action = l.action
+          and (p.evidence->>'decision_log_id' = l.id::text or p.attempt_key = 'phase:' || l.id::text || ':' || p.phase)
+        where l.subject_type = :kind and l.subject_ref = :ref and l.phase = 'decision' and l.decision = 'allow'
+          and p.phase in ('queued', 'committed', 'sent') and nullif(trim(l.reason_text), '') is not null
+        """,
+        kind=kind,
+        ref=ref,
+        actions=[*activity_api.EVENTS, "po.promised_date_change", "po.commitment", "po.supplier_amendment"],
+    )
+    for reason in reasons:
+        facts = []
+        for check in reason.pop("checks") or []:
+            if check.get("passed") and check.get("test") in {
+                "touchless.value",
+                "touchless.contract",
+                "touchless.budget",
+            }:
+                facts.append(check["detail"])
+            if check.get("status") != "pass":
+                continue
+            evidence = check["evidence"]
+            if check["code"] in {"over_limit_po", "over_limit_request"} and evidence.get("limit") is not None:
+                facts.append(f"Within the {format_inr(Decimal(evidence['limit']))} limit")
+            if check["code"] == "contract_no_room":
+                facts.extend(f"contract {row['ref']}" for row in evidence.get("contract", []) if row.get("ref"))
+            if check["code"] == "duplicate":
+                facts.append("duplicate check clear")
+        if facts:
+            reason["reason"] = ", ".join(facts)
+    return sorted(reasons, key=lambda row: (row["at"], row["action"]))
 
 
 @router.get("/decisions/mine", dependencies=[Depends(require("track.view"))])
@@ -765,10 +1136,17 @@ def _figure_places(db: Session, uid: int, actions: tuple[str, ...], location: st
 
 
 @router.get(
-    "/workspace/purchasing-figures", dependencies=[Depends(require_any("reports.view", "po.create", "po.send"))]
+    "/workspace/purchasing-figures",
+    dependencies=[Depends(require_any("reports.view", "po.create", "po.send", "po.approve"))],
 )
 def workspace_purchasing_figures(
-    db: Db, ctx: Ctx, start: date, end: date, location: str | None = None, top_suppliers: bool = False
+    db: Db,
+    ctx: Ctx,
+    start: date,
+    end: date,
+    location: str | None = None,
+    top_suppliers: bool = False,
+    automatic_orders: bool = False,
 ) -> dict[str, Any]:
     if start > end:
         raise HTTPException(422, "Start date must be on or before the end date")
@@ -778,12 +1156,30 @@ def workspace_purchasing_figures(
         if location is not None:
             places = [location] if places is None or location in places else []
     else:
-        actions = ("po.create", "po.send")
+        actions = ("po.create", "po.send", "po.approve")
         places = (
             None
             if not location and any(can(db, ctx.user_id, action) for action in actions)
             else sorted(_figure_places(db, ctx.user_id, actions, location))
         )
+    if automatic_orders:
+        numbers = sorted({row["no"] for row in placed_lines(db, places, start, end)})
+        rows = _rows(
+            db,
+            """
+            select p.no, s.trade_name, s.legal_name, p.sent_at,
+                exists (
+                    select 1 from audit_event a where a.entity = 'po' and a.entity_id = p.no
+                      and a.action = 'po.send' and (a.actor_type = 'rule'
+                          or (a.actor_type = 'service' and a.actor_id = 'autopilot'))
+                ) as automatic
+            from po p join supplier s on s.code = p.supplier_code where p.no = any(:numbers)
+            order by p.sent_at desc nulls last, p.no
+            """,
+            numbers=numbers,
+        )
+        ratio = share(sum(row["automatic"] for row in rows), len(rows))
+        return {"rows": rows, "share": str(ratio) if ratio is not None else None}
     return control_tower.purchasing_figures(
         db, places, start, end, top_suppliers=top_suppliers and reporting, breakdown=reporting
     )

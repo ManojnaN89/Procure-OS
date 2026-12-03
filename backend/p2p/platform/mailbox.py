@@ -5,6 +5,7 @@ read with imaplib and an app password. Both hand back the same IncomingMail, par
 """
 
 import imaplib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -29,13 +30,16 @@ class IncomingMail:
     attachments: list[tuple[str, str, bytes]] = field(default_factory=list)  # filename, content type, bytes
     raw: bytes = b""
 
+    def thread_ids(self) -> list[str]:
+        return [value for value in [*_ids(self.in_reply_to), *reversed(self.references)] if value]
+
 
 class Mailbox(Protocol):
     def fetch_new(self) -> list[IncomingMail]: ...
 
 
 def _ids(value: str | None) -> list[str]:
-    return [p for p in (value or "").replace("\n", " ").split() if p.startswith("<")]
+    return re.findall(r"<[^<>\s]+>", value or "")
 
 
 def parse_rfc822(raw: bytes) -> IncomingMail:
@@ -80,7 +84,13 @@ class MailpitMailbox:
         out = []
         for item in listing.get("messages", []):
             raw = self.client.get(f"{self.base}/api/v1/message/{item['ID']}/raw").content
-            out.append(parse_rfc822(raw))
+            message = parse_rfc822(raw)
+            # Mailpit has the SMTP envelope, including blind copies that are absent from the raw message.
+            for recipient in item.get("Bcc") or []:
+                address = recipient.get("Address")
+                if address and address not in message.to_addrs:
+                    message.to_addrs.append(address)
+            out.append(message)
         return out
 
 

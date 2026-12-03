@@ -179,7 +179,7 @@ def test_a_blocked_supplier_and_its_changed_bank_account_stay_as_people_left_the
         == bank
     )
     assert "SUP-001: status stays blocked; an import does not change it" in _warned(report)
-    assert "SUP-002: bank details kept; change them through a bank change" in _warned(report)
+    assert "SUP-002: bank details kept; change them through a bank change" in {row.reason for row in report.rejected}
     assert report.changed.get("supplier_bank_account", 0) == report.added.get("supplier_bank_account", 0) == 0
 
 
@@ -276,7 +276,7 @@ def test_an_active_suppliers_identity_stays_and_a_drafts_changes(
 
     assert _one(db, "select gstin from supplier where code = 'SUP-004'") == "27WESCW0000P1Z5"
     assert (
-        "SUP-004: gstin stays 27WESCW0000P1Z5 while the supplier is active; put it under review to change it "
+        "SUP-004: GSTIN stays 27WESCW0000P1Z5 while the supplier is active; put it under review to change it "
         "(another person approves)" in _warned(report)
     )
     assert _one(db, "select gstin from supplier where code = 'SUP-006'") == g6
@@ -353,7 +353,7 @@ def test_policies_and_approval_rules_are_never_changed_by_a_later_import(
     assert _one(db, "select max_value from approval_rule where rule_code = 'REQ-01'") == Decimal("10000.00")
     assert _one(db, "select count(*) from approval_rule where rule_code = 'REQ-02'") == 1
     setup = "after the first import (another administrator approves)"
-    assert set(_warned(report)) == {
+    assert set(_warned(report)) | {row.reason for row in report.rejected} == {
         f"budget_policy: not changed: policies are changed on the setup screen {setup}",
         f"new_policy: not added: policies are changed on the setup screen {setup}",
         f"REQ-01/1: not changed: approval rules are changed on the setup screen {setup}",
@@ -372,7 +372,7 @@ def test_a_department_head_stays_while_its_name_changes(db: Session, dataset: Pa
         "U01",
     )
     assert _warned(report) == [
-        "PRD: head_user stays U01; who approves is changed on the setup screen (another administrator approves)"
+        "PRD: Head user stays U01; who approves is changed on the setup screen (another administrator approves)"
     ]
 
 
@@ -405,9 +405,9 @@ def test_an_item_name_changes_only_when_the_platform_owns_it(
         ).one()
     ) == ("Pump shaft", "Stainless steel pump shaft", Decimal("180.00"), 18)
     assert set(_warned(first)) == {
-        "RM-05: name stays as the ERP keeps it; an import does not change what the ERP owns",
-        "RM-05: description stays as the ERP keeps it; an import does not change what the ERP owns",
-        "RM-05: standard_price stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: Name stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: Description stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: Standard price stays as the ERP keeps it; an import does not change what the ERP owns",
     }
     assert _audit(db, "masters.row_change") == [("item", "RM-05", {"gst_rate_before": 12}, {"gst_rate_before": 18})]
 
@@ -428,8 +428,8 @@ def test_an_item_name_changes_only_when_the_platform_owns_it(
         ).one()
     ) == ("Pump shaft E66", "Stainless steel pump shaft", Decimal("180.00"), 18)
     assert set(_warned(second)) == {
-        "RM-05: description stays as the ERP keeps it; an import does not change what the ERP owns",
-        "RM-05: standard_price stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: Description stays as the ERP keeps it; an import does not change what the ERP owns",
+        "RM-05: Standard price stays as the ERP keeps it; an import does not change what the ERP owns",
     }
     assert _audit(db, "masters.row_change") == [
         ("item", "RM-05", {"gst_rate_before": 12}, {"gst_rate_before": 18}),
@@ -482,14 +482,14 @@ def test_shelf_life_updates_only_when_supplied_and_respects_ownership(
     db.commit()
     held = import_masters(db, _variant(dataset, tmp_path, item=_set("RM-05", shelf_life_days="30")))
     assert _one(db, "select shelf_life_days from item where code = 'RM-05'") == 90
-    assert any("shelf_life_days stays as the ERP keeps it" in p.reason for p in held.warnings)
+    assert any("Shelf life days stays as the ERP keeps it" in p.reason for p in held.warnings)
 
 
 def test_negative_shelf_life_is_rejected(db: Session, dataset: Path, tmp_path: Path) -> None:
     report = import_masters(db, _variant(dataset, tmp_path, item=_set("RM-05", shelf_life_days="-1")), dry_run=True)
 
     assert [(p.table, p.reason) for p in report.rejected if p.table == "item"] == [
-        ("item", "shelf_life_days must not be negative")
+        ("item", "Shelf life days must be zero or more.")
     ]
 
 
@@ -602,7 +602,9 @@ def test_documents_benchmarks_history_and_flags_follow_their_rules(
     reasons = _warned(report)
     assert "SUP-001/iso_cert/ISO-1: added unverified; verify it on the supplier page" in reasons
     assert any(r.endswith(": added unverified; verify it on the benchmarks page") for r in reasons)
-    assert "SUP-001: not added: the status history of an existing supplier is written by its status changes" in reasons
+    assert "SUP-001: not added: the status history of an existing supplier is written by its status changes" in {
+        row.reason for row in report.rejected
+    }
 
 
 def test_a_key_the_company_holds_twice_is_left_out(db: Session, dataset: Path, tmp_path: Path) -> None:  # noqa: F811

@@ -9,7 +9,17 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_dispatch import _approved_order
-from test_orders import TODAY, _headers, _logins, _price, _request, _sent_rfq, _source, _three_quotes, shop  # noqa: F401
+from test_orders import (  # noqa: F401
+    TODAY,
+    _headers,
+    _logins,
+    _price,
+    _request,
+    _sent_rfq,
+    _source,
+    _three_quotes,
+    shop,
+)
 from test_receiving import _receive, _sent, store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
@@ -92,7 +102,8 @@ def test_the_order_document_has_the_order_its_lines_its_tax_and_its_terms(shop: 
         "Payment terms: 45 days from invoice",
     ):
         assert expected in page, expected
-    assert "version" not in page.lower().split("purchase order")[1][:60]  # a first version says nothing about a version
+    assert f"PURCHASE ORDER {po_no}, version 1" in page
+    assert "IGST 18%: Rs 180.00" in " ".join(page.split())
 
 
 def test_the_terms_come_from_the_companys_template_and_a_broken_one_falls_back(shop: Session) -> None:  # noqa: F811

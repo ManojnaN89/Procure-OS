@@ -274,7 +274,7 @@ const InventoryView = {
 
   /** A count on a tab says how much work sits behind it; the hot one is what needs a decision now. */
   tabCounts() {
-    this.setTabCount("reorder", (this.allLines || []).filter((l) => this.REORDER_STATUSES.includes(l.status)).length, true);
+    this.setTabCount("reorder", this.reorderRows(this.allLines).length, true);
     this.setTabCount("held", (this.holds || []).length);
     this.setTabCount("batches", (this.batches || []).length);
   },
@@ -529,6 +529,10 @@ const InventoryView = {
     return this.restockItems.get(this.restockKey(line.item_code, line.location_code));
   },
 
+  reorderRows(lines = []) {
+    return lines.filter((line) => this.REORDER_STATUSES.includes(line.status));
+  },
+
   reorderPanel() {
     const box = document.getElementById("invReorder");
     if (!box) return;
@@ -541,8 +545,7 @@ const InventoryView = {
       box.innerHTML = UI.errorState({ title: "Restock quantities unavailable", text: this.restockError.detail || "Reload the page to try again." });
       return;
     }
-    const rows = (this.allLines || [])
-      .filter((l) => this.REORDER_STATUSES.includes(l.status))
+    const rows = this.reorderRows(this.allLines)
       .sort((a, b) => this.ORDER.indexOf(a.status) - this.ORDER.indexOf(b.status) || a.item_code.localeCompare(b.item_code));
     const byLabel = new Map(rows.map((line) => [
       `${line.item_name || line.item_code} (${line.item_code}) at ${line.location_name || line.location_code} (${line.location_code})`, line,
@@ -852,12 +855,17 @@ const InventoryView = {
         note.textContent = res.data.detail || "That did not work.";
         return;
       }
-      UI.actionToast({ outcome: issue ? "Stock issued" : "Stock count saved",
-        detail: line.item_name, next: { message: issue ? "Issued to " + why : "Inventory count updated" },
+      const outcome = issue ? "Stock issued" : ({
+        posted: "Stock count posted automatically", pending: "Stock count sent to a second person",
+        unchanged: "Books already match the count",
+      }[res.data.status] || "Stock count saved");
+      const message = issue ? "Issued to " + why : res.data.reason;
+      UI.actionToast({ outcome,
+        detail: line.item_name, next: { message },
         href: "#/inventory?tab=stock&location=" + encodeURIComponent(line.location_code) + "&search=" + encodeURIComponent(line.item_code) });
-      box.innerHTML = UI.callout("success", issue ? "Stock issued." : res.data.movement
-        ? "The books now match the count." : "The books already matched the count.",
-        `<p>${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)} · ${this.esc(formatQty(qty))} ${this.esc(UI.unit(line.uom))}</p>`);
+      box.innerHTML = UI.callout(res.data.status === "pending" ? "info" : "success", outcome,
+        `<p>${this.esc(line.item_name)} at ${this.esc(line.location_name || line.location_code)} · ${this.esc(formatQty(qty))} ${this.esc(UI.unit(line.uom))}</p>` +
+        (issue || !message ? "" : `<p>${this.esc(message)}</p>`));
       await this.refresh();
     });
   },

@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 from common import Calendar
@@ -19,6 +19,7 @@ from p2p.formulas.gstin import is_valid_gstin
 from p2p.invoices import bank_statement, vendor_statement
 from p2p.masters import bom_import, importer
 from p2p.masters.schema import TABLES
+from p2p.platform import input_policy
 from p2p.receiving import erp_receipts, stock
 from p2p.requests import demand
 from p2p.requests.demand_files import ERP_RECEIPT, KINDS, Reference
@@ -44,14 +45,14 @@ MONEY_FIELDS = {
     "min_net_saving_inr",
 }
 CHECKS = {
-    "unknown-and-negative": ("production_order_line", ("is not in the item master", "must be above zero")),
-    "impossible-date": ("production_order", ("is not a date",)),
+    "unknown-and-negative": ("production_order_line", ("is not in the item master", "must be more than zero")),
+    "impossible-date": ("production_order", ("must be a date",)),
     "duplicate-key": ("production_order", ("duplicate of line 2",)),
-    "missing-column": ("production_order", ("column missing",)),
+    "missing-column": ("production_order", ("missing column",)),
     "bom-cycle": ("bom", ("bill of materials loops",)),
     "bank-invalid": ("bank_statement", ("cannot be read",)),
     "supplier-invalid": ("supplier_statement", ("is not invoice",)),
-    "receipt-invalid": ("goods_receipt", ("is not a date",)),
+    "receipt-invalid": ("goods_receipt", ("must be a date",)),
 }
 
 
@@ -63,6 +64,10 @@ def parse(path, spec, *, mapping=None, optional=frozenset()):
     report = importer.ImportReport(dry_run=True)
     rows = importer.read_table(path, spec, report, rename=mapping, optional=optional)
     return rows, [problem.reason for problem in report.rejected]
+
+
+def optional_columns(spec):
+    return frozenset(name for name, _ in spec.columns) - set(importer._required_columns(spec))
 
 
 def checked_keys(rows, fields, *, key_required=True):
@@ -78,7 +83,7 @@ class Pack:
         for spec in TABLES:
             directory = "02-stock" if spec.csv == "stock_opening" else "01-masters"
             path = root / directory / "master" / f"{spec.csv}.csv"
-            rows, problems = parse(path, spec, optional=importer.OPTIONAL.get(spec.name, frozenset()))
+            rows, problems = parse(path, spec, optional=optional_columns(spec))
             assert not problems, (path, problems)
             self.masters[spec.name] = [row for _, row in rows]
         self.items = {row["code"]: row for row in self.masters["item"]}
@@ -92,19 +97,24 @@ class Pack:
                 if row.get("type") in ("closed", "closed_additional"):
                     self.calendar.hol.setdefault(scope, set()).add(date.fromisoformat(row["date"]))
         self.bom_rows = table(root / "01-masters" / "erp" / "bom.csv")[1]
+        policy_db = Mock()
+        policy_db.execute.return_value.tuples.return_value.all.return_value = []
         self.ref = Reference(
             items={code: (item["active"], item["base_uom"]) for code, item in self.items.items()},
             factors={},
             locations=set(self.locations),
             default_location=PLANT,
             departments={row["code"] for row in self.masters["department"]},
+            make_items={code for code, item in self.items.items() if item["make_or_buy"] == "make"},
+            policy=input_policy.load(policy_db),
+            today=date(2026, 12, 2),
         )
 
     def day(self, day, location=PLANT):
         assert isinstance(day, date) and self.calendar.is_working(day, location), (day, location)
 
     def master(self, path, spec, mapping):
-        parsed, problems = parse(path, spec, mapping=mapping, optional=importer.OPTIONAL.get(spec.name, frozenset()))
+        parsed, problems = parse(path, spec, mapping=mapping, optional=optional_columns(spec))
         assert not problems, problems
         checked_keys(parsed, spec.pk or tuple(name for name, _ in spec.columns), key_required=spec.pk is not None)
         for _, row in parsed:

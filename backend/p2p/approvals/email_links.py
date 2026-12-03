@@ -46,6 +46,10 @@ class Link:
     expires: int
 
     @property
+    def no(self) -> str:
+        return self.request_no
+
+    @property
     def ref(self) -> str:
         """What a one-time code for this link is tied to: one step of one round of one request."""
         return f"{self.request_no}:{self.round_no}:{self.step}"

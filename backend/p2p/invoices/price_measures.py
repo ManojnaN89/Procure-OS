@@ -6,14 +6,18 @@ measure, part and source line: a second run adds nothing.
 """
 
 import json
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
-from typing import Any
+from decimal import ROUND_HALF_UP, Decimal
+from typing import Any, TypedDict
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.erp import uom as erp_uom
 from p2p.formulas import ppv as rules
+from p2p.formulas.benchmarks import factor_to
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.price_gap import gap_pct
 from p2p.masters import standard_prices
@@ -21,11 +25,18 @@ from p2p.platform import audit, routing, settings, worker
 from p2p.platform.sod import Actor
 
 LABELS = {
-    "ppv": "Accounting PPV",
-    "contract_variance": "Contract variance",
-    "market_gap": "Market gap",
-    "saving_potential": "Saving, potential",
-    "saving_realised": "Saving, realised",
+    "ppv": "Price vs standard (PPV)",
+    "contract_variance": "Price difference vs contract",
+    "market_gap": "Contract price vs market",
+    "saving_potential": "Expected savings",
+    "saving_realised": "Actual savings",
+}
+MEANINGS = {
+    "ppv": "What we paid above or below standard prices, recorded at receipt, invoice booking, or both.",
+    "contract_variance": "What the order or invoice price adds to or saves against the agreed contract price.",
+    "market_gap": "How far the contract price is above or below the lowest verified market price per unit.",
+    "saving_potential": "What the selected quote saves against the estimate made before buying.",
+    "saving_realised": "What the invoice price saves against the estimate made before buying.",
 }
 
 
@@ -351,6 +362,13 @@ def market_gap(db: Session, period_end: date, actor: Actor | None = None, *, com
     return {"market_gap": added}
 
 
+def _by(rows: list[dict[str, Any]], column: str) -> list[dict[str, Any]]:
+    amounts: dict[str, Decimal] = defaultdict(Decimal)
+    for row in rows:
+        amounts[row[column] or ""] += Decimal(row["amount"])
+    return [{"code": code, "total": str(amount)} for code, amount in sorted(amounts.items())]
+
+
 def measures(db: Session, *, measure: str | None = None, on_from: date | None = None, on_to: date | None = None,
              item: str | None = None, supplier: str | None = None) -> dict[str, Any]:  # fmt: skip
     """Each measure in its own list with its own total; never one sum (R6.3)."""
@@ -374,10 +392,126 @@ def measures(db: Session, *, measure: str | None = None, on_from: date | None = 
         ]
         out[name] = {
             "label": label,
+            "meaning": MEANINGS[name],
             "rows": rows,
             "total": str(sum((Decimal(r["amount"]) for r in rows), Decimal("0.00"))),
         }
+        if name == "ppv":
+            out[name].update(by_item=_by(rows, "item_code"), by_supplier=_by(rows, "supplier_code"))
     return out
+
+
+class Variance(TypedDict):
+    amount: str
+    pct: str | None
+    standard: str
+    version: int | None
+    actual: str
+    uom: str
+
+
+def _pct(amount: Decimal, baseline: Decimal) -> str | None:
+    if not baseline:
+        return None
+    return str((amount * 100 / baseline).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+@dataclass(frozen=True)
+class Standard:
+    price: Decimal  # per unit shown on the document
+    version: int | None
+    uom: str
+
+    def compare(self, qty: Decimal, actual: Decimal) -> Variance:
+        return {
+            "amount": str(rules.ppv(qty, actual, self.price)),
+            "pct": _pct(actual - self.price, self.price),
+            "standard": format(self.price, "f"),
+            "version": self.version,
+            "actual": format(actual, "f"),
+            "uom": self.uom,
+        }
+
+
+def standard_for(db: Session, item: str | None, uom: str | None, on: date) -> Standard | None:
+    """Read the standard effective on the document date and express it in the document's unit."""
+    if not item:
+        return None
+    base = db.execute(text("select base_uom from item where code = :i"), {"i": item}).scalar()
+    price = standard_prices.in_force(db, item, on)
+    if not base or price is None:
+        return None
+    unit = uom or base
+    factor = erp_uom.factor(db, item, unit, base)
+    if factor is None:
+        conversions = db.execute(
+            text("select from_uom, to_uom, factor from uom_conversion where item_code = :i"), {"i": item}
+        )
+        factor = factor_to(unit, base, {(frm, to): value for frm, to, value in conversions})
+    if not factor or factor < 0:
+        return None
+    return Standard(price * factor, _version(db, item, on), unit)
+
+
+def order_preview(db: Session, no: str) -> dict[str, Any]:
+    lines = {}
+    amount = baseline = Decimal("0.00")
+    missing = 0
+    for row in db.execute(
+        text(
+            "select l.line_no, l.item_code, l.uom, l.qty, l.taxable, "
+            "timezone('Asia/Kolkata', p.created_at)::date as on_date "
+            "from po_line l join po p on p.no = l.po_no where p.no = :n and l.status <> 'cancelled' "
+            "order by l.line_no"
+        ),
+        {"n": no},
+    ).mappings():
+        qty = row["qty"]
+        standard = standard_for(db, row["item_code"], row["uom"], row["on_date"]) if qty else None
+        if standard is None:
+            missing += 1
+            continue
+        variance = standard.compare(qty, rules.unit(qty, row["taxable"]))
+        lines[row["line_no"]] = variance
+        amount += Decimal(variance["amount"])
+        baseline += standard.price * qty
+    return {"lines": lines, "total": {"amount": str(amount), "pct": _pct(amount, baseline)} if lines else None,
+            "missing": missing}  # fmt: skip
+
+
+def invoice_preview(db: Session, no: str, today: date) -> dict[int, Variance]:
+    """Full variance at the invoice price, including a match before the invoice is booked."""
+    lines = {}
+    for row in db.execute(
+        text(
+            "select l.line_no, pl.item_code, pl.uom, l.qty, l.taxable, "
+            "timezone('Asia/Kolkata', i.booked_at)::date as booked_on "
+            "from invoice i join invoice_line l on l.invoice_no = i.no "
+            "join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
+            "where i.no = :n and i.type = 'invoice'"
+        ),
+        {"n": no},
+    ).mappings():
+        qty = row["qty"]
+        if qty and (standard := standard_for(db, row["item_code"], row["uom"], row["booked_on"] or today)):
+            lines[row["line_no"]] = standard.compare(qty, rules.unit(qty, row["taxable"]))
+    return lines
+
+
+def monthly_ppv(db: Session, today: date) -> dict[str, Any]:
+    amount, above = db.execute(
+        text(
+            "select coalesce(sum(m.amount), 0), count(*) filter (where m.qty > 0 "
+            "and m.unit_price > case when m.part = 'true_up' then coalesce(v.price, i.standard_price) "
+            "else m.reference_price end) "
+            "from price_measure m left join item i on i.code = m.item_code "
+            "left join item_standard_price v on v.item_code = m.item_code "
+            "and v.version::text = m.basis->>'standard_version' "
+            "where m.measure = 'ppv' and m.period = :period and m.on_date <= :today"
+        ),
+        {"period": _period(today), "today": today},
+    ).one()
+    return {"amount": str(Decimal(amount).quantize(rules.PAISE)), "above": above, "as_of": today.isoformat()}
 
 
 def kpis(db: Session) -> dict[str, Any]:

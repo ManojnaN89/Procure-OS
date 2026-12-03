@@ -119,10 +119,12 @@ const AppConfig = {
   currencyPreset: "INR",
   launchInFocusMode: false,
   asOf: null,
+  inputPolicy: {},
   async load() {
     try {
       const settings = await API.getSettings();
       this.asOf = settings.as_of || null;
+      this.inputPolicy = settings;
       const preset = settings.currency_preset === "INR" ? CURRENCY_PRESETS.INR : null;
       if (preset) {
         this.currencyPreset = settings.currency_preset;
@@ -155,13 +157,15 @@ function formatRupees(value, withPaise = false) {
 function formatCurrency(n) { return formatRupees(n); }
 function formatMoney(n) { return formatRupees(n); }
 
-/** Display INR already embedded in server text. */
+/** Group INR in prose without rounding away any of the supplied digits. */
 function tidyMoney(text) {
   return String(text ?? "").replace(/([−-]?)(?:₹|\bRs\.?(?=[\s\d]))\s*([−-]?)(\d+(?:,\d+)*(?:\.\d+)?)/gi,
     (currency, before, after, raw, index, sentence) => {
       const sign = before || after ? "−" : "";
       if (/^\s*(?:K|L|Cr|lakhs?|crores?)\b/i.test(sentence.slice(index + currency.length))) return sign + "₹" + raw;
-      return formatRupees((sign ? "-" : "") + raw.replaceAll(",", ""));
+      const [whole, fraction = ""] = raw.replaceAll(",", "").split(".");
+      const rupees = rupeeDigits.format(BigInt(whole));
+      return `${sign}₹${rupees}${/[1-9]/.test(fraction) ? "." + fraction : ""}`;
     });
 }
 
@@ -179,6 +183,21 @@ function businessDate(days = 0) {
   const [y, m, d] = businessToday().split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + Number(days)));
   return dt.toISOString().slice(0, 10);
+}
+
+/** Show the field error and return its message so actions can stop before review. */
+function quantityError(input, { unit = "", maxMessage = "", optional = false, field = "quantity" } = {}) {
+  const v = input.validity;
+  const min = input.min;
+  const label = UI.unit(unit);
+  const message = v.badInput ? "Enter a number."
+    : !input.value ? (optional ? "" : `Enter the ${field}.`)
+    : input.step === "1" && input.valueAsNumber > 0 && !Number.isInteger(input.valueAsNumber) ? `Enter a whole number${label ? " in " + label : ""}.`
+    : v.rangeUnderflow ? (min === "0" ? "Enter zero or more." : `Enter a ${field} above zero.`)
+    : v.rangeOverflow ? (UI.displayText(maxMessage) || `Enter at most ${formatQty(input.max)}${label ? " " + label : ""}.`)
+    : v.stepMismatch ? `Use at most ${input.step.split(".")[1]?.length || 0} decimal places.` : "";
+  UI.fieldError(input, message);
+  return message;
 }
 
 function formatDate(iso) {

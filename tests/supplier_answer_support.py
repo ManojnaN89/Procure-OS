@@ -2,6 +2,7 @@
 it from the mail it went to, and send the answer with it. Nothing here goes around the code check."""
 
 import re
+from html import unescape
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -9,6 +10,28 @@ from httpx import Response
 
 CODE = re.compile(r"one-time code is (\d{6})")
 _codes: dict[str, str] = {}  # token -> the code mailed for it and not yet used
+_fields: dict[str, dict[str, str]] = {}
+
+
+def acceptance_for(db: Any, po_no: str, version: int = 1) -> dict[str, str | None]:
+    from p2p.orders import document  # noqa: PLC0415
+
+    offer = document.payment_offer(db, po_no, version)
+    return {
+        "name": "Synthetic Supplier",
+        "designation": "Order Manager",
+        "payment_terms": offer["payment_terms"],
+        "msme_agreement": offer["msme_agreement"],
+    }
+
+
+def acceptance_form(shown: Response) -> dict[str, str]:
+    fields = {"acceptor_name": "Synthetic Supplier", "acceptor_designation": "Order Manager"}
+    for name in ("payment_terms", "msme_agreement"):
+        match = re.search(rf"name={name}_text value='([^']*)'", shown.text)
+        if match:
+            fields.update({name: "on", f"{name}_text": unescape(match[1])})
+    return fields
 
 
 def code_mail(sent: list[dict[str, Any]], to: str | None = None) -> dict[str, Any]:
@@ -38,9 +61,12 @@ def answer(client: TestClient, sent: list[dict[str, Any]], token: str, data: dic
             return client.post(f"/supplier/{token}", data=data)
         assert asked.status_code == 200, asked.text
         _codes[token] = code_from(sent[before:])
-    got = client.post(f"/supplier/{token}", data={**data, "code": _codes[token]})
+        _fields[token] = acceptance_form(asked)
+    fields = _fields[token] if data.get("action") == "accept" else {}
+    got = client.post(f"/supplier/{token}", data={**fields, **data, "code": _codes[token]})
     if got.status_code == 200:
         _codes.pop(token, None)  # used with the answer
+        _fields.pop(token, None)
     return got
 
 

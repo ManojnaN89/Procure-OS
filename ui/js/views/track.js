@@ -217,9 +217,11 @@ const TrackView = {
     const steps = stages.map(({ title, items, restricted }, index) => {
       const item = items.find(({ status }) => blocked.has(status) || waiting.has(status)) || items.at(-1);
       const when = item?.date ? UI.date(item.date) : "";
+      // what happened at the step in a few words (the record and its status), never a bare tick
+      const what = item ? [item.no, String(item.status || "").replace(/_/g, " ")].filter(Boolean).join(" ") : "";
       return {
         name: title,
-        meta: !item && restricted ? "Restricted" : [item?.who, when].filter(Boolean).join(" · "),
+        meta: !item && restricted ? "Restricted" : !item ? "Not started" : [what, item.who, when].filter(Boolean).join(" · "),
         state: !item ? "todo" : index === active && blocked.has(item.status) ? "blocked" : index === active ? "current" :
           index < active ? "done" : "waiting",
         current: index === active,

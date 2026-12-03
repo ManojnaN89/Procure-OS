@@ -9,7 +9,7 @@ are always kept.
 
 from dataclasses import dataclass
 
-from p2p.masters.schema import Table
+from p2p.masters.schema import Table, label
 
 # keys of the tables without a natural primary key; an add-only table is keyed by all its columns (None)
 NATURAL_KEYS: dict[str, tuple[str, ...] | None] = {
@@ -125,16 +125,17 @@ def shown(value: object) -> str:
 
 
 def protected_reason(table: str, column: str, old: object, status: str | None = None) -> str:
+    field = label(column)
     if table == "supplier":
         if column == "status":
             return f"status stays {shown(old)}; an import does not change it"
         if column in LOWER_TDS:
-            return f"{column} stays {shown(old)}; a lower deduction certificate is entered on the supplier page"
+            return f"{field} stays {shown(old)}; a lower deduction certificate is entered on the supplier page"
         return (
-            f"{column} stays {shown(old)} while the supplier is {status}; put it under review to change it "
+            f"{field} stays {shown(old)} while the supplier is {status}; put it under review to change it "
             "(another person approves)"
         )
-    return f"{column} stays {shown(old)}; {policy(table).why}"
+    return f"{field} stays {shown(old)}; {policy(table).why}"
 
 
 def control_reason(table: str, new: bool) -> str:

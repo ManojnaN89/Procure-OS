@@ -30,6 +30,8 @@ python -m p2p.cli remind <tenant> [--dry-run] [--schedule]
         reminds suppliers who have not answered a quotation request; --schedule queues the daily morning run
 python -m p2p.cli order <tenant> [--request NO]
         makes purchase orders from the lines that are ready (contract prices and awarded quotations) and sends them for approval
+python -m p2p.cli payment-run <tenant> --propose [--on DATE]
+        checks the automatic payment run for the date and prepares it for Finance review
 python -m p2p.cli confirm-services <tenant> [--dry-run]
         at the end of a period: emails each person who asked for a service still to confirm, one signed link per service
 python -m p2p.cli demo reset apex|brightwave|veridian [--dataset DIR]
@@ -88,6 +90,7 @@ import getpass
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -350,6 +353,13 @@ def main(argv: list[str] | None = None) -> int:
     ordr = sub.add_parser("order")
     ordr.add_argument("tenant")
     ordr.add_argument("--request")
+    payrun = sub.add_parser("payment-run")
+    payrun.add_argument("tenant")
+    payrun.add_argument("--propose", action="store_true", required=True)
+    payrun.add_argument("--on", type=date.fromisoformat, metavar="DATE")
+    again = sub.add_parser("approval-email", help="send the approval email again to whoever a document waits for")
+    again.add_argument("tenant")
+    again.add_argument("no", help="the request or purchase order number")
     ask = sub.add_parser("confirm-services")
     ask.add_argument("tenant")
     ask.add_argument("--dry-run", action="store_true")
@@ -630,6 +640,43 @@ def main(argv: list[str] | None = None) -> int:
         for rfq_no, supplier in reminded.failed:
             print(f"  could not reach {supplier} about {rfq_no}")
         print(count(len(reminded.sent), "reminder"))
+        return 0
+    if args.group == "payment-run":
+        from sqlalchemy.orm import Session
+
+        from p2p.invoices import payment_jobs
+        from p2p.invoices.service import InvoiceError
+        from p2p.platform import company_state
+
+        if company_state.state_of(args.tenant) in ("cutover", "suspended"):
+            print("Payment runs wait until the company is ready to work.")
+            return 2
+        on = args.on or business_today()
+        try:
+            with Session(routing.engine_for(args.tenant)) as db:
+                payment_run = payment_jobs.propose_on(db, args.tenant, on)
+        except InvoiceError as exc:
+            print(str(exc))
+            return 1
+        if payment_run:
+            print(f"{payment_run['run']} is ready for Finance review.")
+            for line in payment_run["decisions"]:
+                print(line)
+        else:
+            print(f"No automatic payment run proposed for {on:%d %b %Y}.")
+        return 0
+    if args.group == "approval-email":
+        from sqlalchemy.orm import Session
+
+        from p2p.approvals import approval_email
+
+        with Session(routing.engine_for(args.tenant)) as db:
+            try:
+                to = approval_email.resend(db, args.tenant, args.no)
+            except approval_email.ResendError as exc:
+                print(f"not sent: {exc}")
+                return 1
+        print(f"approval email for {args.no} sent to {to}")
         return 0
     if args.group == "confirm-services":
         from sqlalchemy.orm import Session

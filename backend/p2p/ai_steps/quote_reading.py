@@ -12,16 +12,18 @@ its own: the output is a schema, every value must be found in the email, and the
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from p2p.ai_steps.evidence import date_spans
 from p2p.ai_steps.runner import AiStep
+from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.money import to_decimal
 
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 
 # A quoted price outside this range of our estimate is not taken on trust: a person has to look at it. It also stops a
 # hostile email from getting a nonsense price accepted just because the number appears in the text.
@@ -36,7 +38,14 @@ class ReadLine(BaseModel):
     )
     discount_pct: Decimal | None = Field(default=None, description="discount in percent if stated")
     gst_rate: Decimal | None = Field(default=None, description="GST rate in percent if stated")
-    delivery_days: int | None = Field(default=None, description="delivery time in days if stated")
+    delivery_on: date | None = Field(default=None, description="explicit estimated delivery date, without calculation")
+    delivery_duration: int | None = Field(default=None, ge=0, le=3650, description="number in the delivery promise")
+    delivery_unit: Literal["days", "weeks", "working_days"] | None = Field(
+        default=None, description="unit stated with delivery duration"
+    )
+    delivery_days: int | None = Field(
+        default=None, ge=0, le=3650, description="legacy field for explicitly stated days"
+    )
     price_includes_gst: bool | None = Field(
         default=None, description="true only if the supplier says the price includes GST"
     )
@@ -46,6 +55,10 @@ class QuoteReading(BaseModel):
     intent: Literal["quote", "decline", "question", "other"]
     lines: list[ReadLine] = []
     valid_until: date | None = Field(default=None, description="until when the prices are valid, if stated")
+    valid_days: int | None = Field(default=None, ge=0, le=3650, description="number of days the offer stays valid")
+    payment_days: int | None = Field(default=None, ge=0, le=3650, description="days of payment credit, if stated")
+    warranty_months: int | None = Field(default=None, ge=0, le=1200, description="warranty as stated in months")
+    freight_included: bool | None = Field(default=None, description="true only if freight is included in the price")
     freight: Decimal | None = Field(default=None, description="freight charge in rupees if stated separately")
     packing_forwarding: Decimal | None = Field(
         default=None, description="packing and forwarding charge in rupees if stated"
@@ -63,11 +76,18 @@ SYSTEM = (
     "leave unit_price empty. Copy names, reasons and questions word for word. "
     'Reply with JSON only, in this shape: {"intent": "quote" | "decline" | "question" | "other", '
     '"lines": [{"item": str, "unit_price": number|null, "discount_pct": number|null, "gst_rate": number|null, '
-    '"delivery_days": integer|null, "price_includes_gst": boolean|null}], "valid_until": "YYYY-MM-DD"|null, '
+    '"delivery_on": "YYYY-MM-DD"|null, "delivery_duration": integer|null, '
+    '"delivery_unit": "days"|"weeks"|"working_days"|null, '
+    '"price_includes_gst": boolean|null}], "valid_until": "YYYY-MM-DD"|null, "valid_days": integer|null, '
+    '"payment_days": integer|null, "warranty_months": integer|null, "freight_included": boolean|null, '
     '"freight": number|null, "packing_forwarding": number|null, "decline_reason": str|null, "question": str|null, '
     '"confidence": number between 0 and 1}. '
     "intent is 'quote' when prices are given, 'decline' when the supplier says it will not quote, 'question' when it asks "
-    "something before quoting, otherwise 'other'."
+    "something before quoting, otherwise 'other'. Use the supplier's offered delivery date, not the requested date. "
+    "Apply a delivery promise to each item it explicitly covers. For '7 weeks', return duration 7 and unit weeks. "
+    "Copy supported units exactly (calendar days, working/business days, or weeks). Do not turn a date into a duration. "
+    "Read 'valid 60 days' as valid_days, 'NET 45' as payment_days, and 'freight included' as freight_included true. "
+    "Do not treat freight included as a separate freight charge. Read warranty months only when stated in months."
 )
 
 STEP = AiStep(
@@ -82,7 +102,11 @@ STEP = AiStep(
         "lines[].discount_pct",
         "lines[].gst_rate",
         "lines[].delivery_days",
+        "lines[].delivery_on",
+        "lines[].delivery_duration",
         "valid_until",
+        "valid_days",
+        "warranty_months",
         "freight",
         "packing_forwarding",
         "decline_reason",
@@ -90,6 +114,123 @@ STEP = AiStep(
     ],
     min_confidence=0.6,
 )
+
+
+# A bare number can occur in an item code, a date or another term. Match the unit and the commercial field together.
+_TERM = re.compile(
+    r"\b(?P<delivery>deliver(?:y|ed)?|lead[\s-]*time|arrival|ready stock|made to order|supply\s+by)"
+    r"(?=\W|$)|\b(?P<payment>payment|credit|net)(?=\W|\d|$)"
+    r"|\b(?P<validity>valid(?:ity)?|expires?)\b|\b(?P<warranty>warranty|guarantee)\b"
+    r"|\b(?P<other>need(?:ed)?[\s-]+by|required by|reply by|quote by|freight|packing|discount|gst|invoice date"
+    r"|dispatch|ship(?:ment|ping)?)\b",
+    re.IGNORECASE,
+)
+_DURATION = re.compile(
+    r"(?<![\w.,/+-])(\d{1,4})[\s-]*(?:(calendar|working|business)\s+)?(days?|weeks?|months?)\b",
+    re.IGNORECASE,
+)
+_NET = re.compile(r"\bnet\s*[-:]?\s*(\d{1,4})(?![\d/%]|[.,]\d)", re.IGNORECASE)
+_INCLUDED_FREIGHT = re.compile(
+    r"\b(?:freight\s*(?::|is)?\s*included|includ(?:es|ing)\s+freight|inclusive\s+of\s+freight)\b",
+    re.IGNORECASE,
+)
+_RANGE_PREFIX = re.compile(r"\d+\s*(?:[-–—]|to)\s*$", re.IGNORECASE)
+
+
+def _term_at(source: str, start: int, end: int) -> str | None:
+    before = re.split(r"[\n;!?|]|\.\s", source[max(0, start - 80) : start])[-1]
+    after = re.split(r"[\n;!?|,]|\.\s", source[end : end + 45])[0]
+    labels = list(_TERM.finditer(before))
+    if labels:
+        return labels[-1].lastgroup
+    suffix = _TERM.search(after)
+    if suffix and after[: suffix.start()].strip(" ()-").lower() in {"", "from"}:
+        return suffix.lastgroup
+    return None
+
+
+def _delivery_evidence(
+    source: str,
+) -> tuple[list[tuple[str | None, int, str, int]], list[tuple[str | None, date, int]]]:
+    durations = []
+    for match in _DURATION.finditer(source):
+        if _RANGE_PREFIX.search(source[max(0, match.start() - 16) : match.start()]):
+            continue
+        unit = match[3].lower().rstrip("s")
+        if (match[2] or "").lower() in ("working", "business"):
+            unit = "working_day" if unit == "day" else ""
+        durations.append((_term_at(source, *match.span()), int(match[1]), unit, match.start()))
+    return durations, [(_term_at(source, start, end), value, start) for start, end, value in date_spans(source)]
+
+
+def _item_ranges(source: str, lines: list[ReadLine]) -> list[tuple[int, str]]:
+    return sorted(
+        (match.start(), line.item)
+        for line in lines
+        if line.item.strip()
+        for match in re.finditer(r"\s+".join(map(re.escape, line.item.split())), source, re.IGNORECASE)
+    )
+
+
+def evidence_problems(reading: QuoteReading, source: str) -> list[str]:
+    """Check term, number and unit before any reading can become a quote."""
+    durations, explicit_dates = _delivery_evidence(source)
+    item_ranges = _item_ranges(source, reading.lines)
+    delivery_dates = {value for term, value, _ in explicit_dates if term == "delivery"}
+    delivery_lengths = {(value, unit) for term, value, unit, _ in durations if term == "delivery"}
+
+    def attributed(item: str, pos: int, distinct: int) -> bool:
+        if len(reading.lines) == 1:
+            return True
+        line_start = source.rfind("\n", 0, pos) + 1
+        local = [name for start, name in item_ranges if line_start <= start <= pos]
+        if local:
+            return item in local if distinct <= 1 else item == local[-1]
+        if distinct <= 1:
+            return True
+        earlier = [name for start, name in item_ranges if start <= pos]
+        return bool(earlier and earlier[-1] == item)
+
+    net_days = {int(match[1]) for match in _NET.finditer(source)}
+    problems = []
+    for line in reading.lines:
+        dates = {
+            value
+            for term, value, pos in explicit_dates
+            if term == "delivery" and attributed(line.item, pos, len(delivery_dates))
+        }
+        leads = {
+            (value, unit)
+            for term, value, unit, pos in durations
+            if term == "delivery" and attributed(line.item, pos, len(delivery_lengths))
+        }
+        if line.delivery_on is not None and line.delivery_on not in dates:
+            problems.append(f"{line.item}: the estimated delivery date needs a matching delivery date in the reply")
+        if line.delivery_days is not None and (line.delivery_days, "day") not in leads:
+            problems.append(f"{line.item}: {line.delivery_days} delivery days were not stated")
+        if line.delivery_duration is not None or line.delivery_unit is not None:
+            if not line.delivery_unit or (line.delivery_duration, line.delivery_unit.rstrip("s")) not in leads:
+                problems.append(f"{line.item}: the delivery duration and its unit need to match the reply")
+    terms = {(term, value, unit) for term, value, unit, _ in durations}
+    for term, value, unit in (
+        ("validity", reading.valid_days, "day"),
+        ("payment", reading.payment_days, "day"),
+        ("warranty", reading.warranty_months, "month"),
+    ):
+        if value is not None and (term, value, unit) not in terms and not (term == "payment" and value in net_days):
+            problems.append(f"{term.title()}: {value} {unit}s were not stated for this term")
+    if reading.valid_until is not None and not any(
+        term == "validity" and value == reading.valid_until for term, value, _ in explicit_dates
+    ):
+        problems.append("The offer needs a matching validity date in the reply")
+    if reading.freight_included and not any(
+        not re.search(r"\b(?:not|never)\s*$", source[max(0, match.start() - 15) : match.start()], re.I)
+        for match in _INCLUDED_FREIGHT.finditer(source)
+    ):
+        problems.append("The reply needs to say freight is included")
+    if reading.freight_included and reading.freight:
+        problems.append("The reply was read as both freight included and a separate freight charge")
+    return problems
 
 
 # ---- matching the supplier's lines to the RFQ's lines -----------------------------------------
@@ -168,6 +309,7 @@ class ProposedLine:
     discount_pct: Decimal = Decimal(0)
     delivery_days: int | None = None
     notes: list[str] = field(default_factory=list)
+    delivery_on: date | None = None
 
 
 @dataclass
@@ -178,6 +320,9 @@ class Proposal:
     packing_forwarding: Decimal = Decimal(0)
     problems: list[str] = field(default_factory=list)  # the draft cannot be applied as it stands
     assumptions: list[str] = field(default_factory=list)  # applied, but a person should know
+    payment_days: int | None = None
+    warranty_months: int | None = None
+    freight_included: bool | None = None
 
 
 def exclusive_price(price: Decimal, gst_rate: Decimal) -> Decimal:
@@ -185,16 +330,32 @@ def exclusive_price(price: Decimal, gst_rate: Decimal) -> Decimal:
     return (price * 100 / (100 + gst_rate)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
-def build_proposal(reading: QuoteReading, rfq_lines: list[RfqLine]) -> Proposal:
+def build_proposal(
+    reading: QuoteReading,
+    rfq_lines: list[RfqLine],
+    *,
+    received_on: date | None = None,
+    calendar: BusinessCalendar | None = None,
+    line_numbers: list[int] | None = None,
+) -> Proposal:
     """Turn what the model read into a quote proposal: match lines, convert prices, say what is missing or assumed."""
     out = Proposal(
-        valid_until=reading.valid_until,
-        freight=to_decimal(reading.freight or 0),
+        valid_until=reading.valid_until
+        or (
+            received_on + timedelta(days=reading.valid_days)
+            if received_on is not None and reading.valid_days is not None
+            else None
+        ),
+        freight=to_decimal(0 if reading.freight_included else (reading.freight or 0)),
         packing_forwarding=to_decimal(reading.packing_forwarding or 0),
+        payment_days=reading.payment_days,
+        warranty_months=reading.warranty_months,
+        freight_included=reading.freight_included,
     )
     seen: dict[int, str] = {}
-    for line in reading.lines:
-        target = match_line(line.item, rfq_lines)
+    by_number = {line.line_no: line for line in rfq_lines}
+    for index, line in enumerate(reading.lines):
+        target = by_number.get(line_numbers[index]) if line_numbers is not None else match_line(line.item, rfq_lines)
         if target is None:
             out.problems.append(f"could not tell which requested item '{line.item}' is")
             continue
@@ -206,6 +367,23 @@ def build_proposal(reading: QuoteReading, rfq_lines: list[RfqLine]) -> Proposal:
             continue
         seen[target.line_no] = line.item
         notes: list[str] = []
+        lead = line.delivery_days
+        delivery_on = line.delivery_on
+        if line.delivery_duration is not None and line.delivery_unit:
+            if line.delivery_unit == "working_days":
+                if delivery_on is None and calendar is not None and received_on is not None:
+                    delivery_on = calendar.add_working_days(received_on, line.delivery_duration)
+                elif delivery_on is None:
+                    out.problems.append(f"{target.name}: use the delivery place's calendar to check the date")
+            else:
+                lead = line.delivery_duration * (7 if line.delivery_unit == "weeks" else 1)
+        if received_on is not None:
+            if delivery_on is not None:
+                lead = (delivery_on - received_on).days
+                if lead < 0:
+                    out.problems.append(f"{target.name}: the offered delivery date is before the reply was received")
+            elif lead is not None:
+                delivery_on = received_on + timedelta(days=lead)
         rate = line.gst_rate
         if rate is None:
             if target.expected_gst_rate is None:
@@ -224,6 +402,8 @@ def build_proposal(reading: QuoteReading, rfq_lines: list[RfqLine]) -> Proposal:
             )
             continue
         out.assumptions.extend(f"{target.name}: {n}" for n in notes)
+        if delivery_on is not None:
+            notes.append(f"Estimated delivery date: {delivery_on.isoformat()}")
         out.lines.append(
             ProposedLine(
                 rfq_line_no=target.line_no,
@@ -231,8 +411,9 @@ def build_proposal(reading: QuoteReading, rfq_lines: list[RfqLine]) -> Proposal:
                 unit_price=price,
                 gst_rate=rate,
                 discount_pct=line.discount_pct or Decimal(0),
-                delivery_days=line.delivery_days,
+                delivery_days=lead,
                 notes=notes,
+                delivery_on=delivery_on,
             )
         )
     if reading.intent == "quote" and not out.lines:

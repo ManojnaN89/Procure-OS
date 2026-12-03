@@ -3,7 +3,7 @@ decisions on a bill without an order (authorise, approve, reject)."""
 
 from collections.abc import Callable
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -14,6 +14,7 @@ from p2p.agents import invoice_exceptions
 from p2p.approvals import budget
 from p2p.approvals.rules import band_label
 from p2p.approvals.workflow import name_of
+from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.matching import judge_line, tolerance_for
 from p2p.formulas.money import format_qty, round_money
@@ -21,7 +22,8 @@ from p2p.formulas.orders import LineAmounts, order_totals, variance_pct
 from p2p.invoices import non_po, payment, tds, tolerances
 from p2p.invoices import release as releases
 from p2p.invoices import service as invoices
-from p2p.platform import routing
+from p2p.orders import invoice_price
+from p2p.platform import input_policy, routing
 from p2p.platform.permissions import INVOICES, can_anywhere, reads, refused, require
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import kinds
@@ -36,24 +38,19 @@ def _money(value: Any) -> str | None:
 
 
 def _num(value: Any, field: str, default: Decimal | None = None) -> Decimal:
-    if value in (None, ""):
-        if default is None:
-            raise HTTPException(422, f"{field} is required")
+    if value in (None, "") and default is not None:
         return default
     try:
-        number = Decimal(str(value))
-    except InvalidOperation:
-        raise HTTPException(422, f"{field} is not a number") from None
-    if not number.is_finite():
-        raise HTTPException(422, f"{field} is not a number")
-    return number
+        return input_rules.number(value, field.replace("_", " ").capitalize())
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 def _date(value: Any, field: str) -> date:
     try:
-        return date.fromisoformat(str(value))
-    except ValueError:
-        raise HTTPException(422, f"{field} must be a date like 2026-11-20") from None
+        return input_rules.day(value, field)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @router.get("/invoicing/ready", dependencies=[reads("invoices")])
@@ -61,11 +58,12 @@ def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict
     """Order lines with goods accepted that have not been invoiced yet, which is what an invoice can be entered against.
     A service line can be invoiced as soon as the order is with the supplier: the supplier bills before the requester has
     confirmed, and the match holds the invoice until the service is confirmed (two-way match)."""
+    policy = input_policy.load(db)
     rows = _rows(
         db,
         "select l.po_no, l.line_no, l.description, l.item_code, l.uom, l.unit_price, l.gst_rate, l.qty, l.received_qty, "  # noqa: S608 - fixed fragments only
         f"case when {kinds.IS_SERVICE} then greatest(l.qty, l.received_qty) else l.received_qty end as billable, "
-        f"coalesce({kinds.IS_SERVICE}, false) as service, i.category_code as item_category, "
+        f"coalesce({kinds.IS_SERVICE}, false) as service, i.category_code as item_category, i.base_uom, i.attributes, "
         "l.invoiced_qty, po.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, po.buyer_gstin, po.supplier_gstin, "
         "array(select distinct g.no from gr_line gl join goods_receipt g on g.no = gl.gr_no "
         "where gl.po_no = l.po_no and gl.po_line_no = l.line_no and g.status = 'posted' "
@@ -84,6 +82,7 @@ def ready_to_invoice(db: Db, ctx: Ctx, supplier: str | None = None) -> list[dict
             "name": r["description"],
             "item_code": r["item_code"],
             "uom": r["uom"],
+            "whole_quantity": policy.whole(r["uom"], r["attributes"] if r["uom"] == r["base_uom"] else None),
             "supplier_code": r["supplier_code"],
             "supplier": r["supplier"],
             "unit_price": _money(r["unit_price"]),
@@ -114,6 +113,7 @@ def preview_order_invoice(
 ) -> dict[str, Any]:
     """Calculate a manual invoice's totals against the selected order lines without entering an invoice."""
     eligible = {(row["po_no"], row["line_no"]): row for row in ready_to_invoice(db, ctx, supplier)}
+    policy = input_policy.load(db)
     supplier_rows = _rows(db, "select gstin, state_code, gst_reg_type from supplier where code = :s", s=supplier)
     if not supplier_rows:
         raise HTTPException(404, "Supplier not found")
@@ -133,8 +133,13 @@ def preview_order_invoice(
         except (KeyError, ValueError):
             raise HTTPException(422, "Choose an eligible order line for this supplier") from None
         qty, price = _num(qty_text, "quantity"), _num(price_text, "unit price")
-        if qty <= 0 or price < 0 or qty > Decimal("999999999999") or price > Decimal("999999999999"):
-            raise HTTPException(422, "Check the quantity and unit price")
+        try:
+            policy.quantity(qty, candidate["uom"], whole=candidate["whole_quantity"])
+            if price < 0:
+                raise ValueError("Unit price must be zero or more.")
+            policy.line_value(qty * price)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         if not amounts and place is None:
             place = candidate["place_of_supply"]
         taxable = (qty * price).quantize(Decimal("0.01"))
@@ -192,6 +197,10 @@ def _block_why(db: Session, invoice: dict[str, Any]) -> dict[str, str | None] | 
         action = invoice_exceptions.NEXT_ACTION.get(found.fix) if found else None
         if found:
             cause = found.cause.replace("_", " ").capitalize()
+    if invoice["block_reason"] == "GSTIN missing":
+        cause = "GSTIN missing"
+    elif cause in {"Wrong gstin", "Gstin mismatch"}:
+        cause = "GSTIN does not match"
     return {"cause": cause, "next_action": action, "detail": invoice["block_reason"]}
 
 
@@ -527,7 +536,7 @@ def enter_invoice(
                 invoices.InvLine(
                     po_no=(str(raw["po_no"]) if raw.get("po_no") else None),
                     po_line_no=(int(raw["po_line_no"]) if raw.get("po_line_no") else None),
-                    qty=_num(raw.get("qty"), "qty"),
+                    qty=_num(raw.get("qty"), "quantity"),
                     unit_price=_num(raw.get("unit_price"), "unit_price"),
                     discount=_num(raw.get("discount"), "discount", Decimal(0)),
                     gst_rate=_num(raw["gst_rate"], "gst_rate") if raw.get("gst_rate") not in (None, "") else None,
@@ -537,6 +546,7 @@ def enter_invoice(
                     igst=_num(raw["igst"], "igst") if raw.get("igst") not in (None, "") else None,
                     description=raw.get("description") or None,
                     hsn_sac=raw.get("hsn_sac") or None,
+                    uom=raw.get("uom") or None,
                 )
                 for raw in raw_lines
             ],
@@ -547,7 +557,7 @@ def enter_invoice(
                 for c in payload.get("charges") or []
             ],
         )
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         raise HTTPException(
             422,
             "an invoice needs supplier_code, number, date and lines with qty and unit_price "
@@ -668,6 +678,32 @@ def release(
         }
 
     return _error(ask)
+
+
+@router.post("/invoices/{no}/amend-po")
+def amend_po(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Amend the order at the invoiced price or send it to the named approver."""
+
+    def ask() -> dict[str, Any]:
+        result = invoice_price.request_amendment(db, ctx.slug, no, ctx.user_id, str(payload.get("reason") or ""))
+        if isinstance(result, dict):
+            return {**result, "reason": result["decision"], "proposal_id": None, "approver": None}
+        body = db.execute(text("select payload from proposal where id = :i"), {"i": result}).scalar_one() or {}
+        return {
+            "proposal_id": result,
+            "status": "pending",
+            "decision": body.get("decision"),
+            "reason": body.get("decision"),
+            "approver": body.get("approver"),
+        }
+
+    return _error(ask)
+
+
+@router.post("/invoices/{no}/ask-supplier")
+def ask_supplier(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Ask the supplier for a corrected invoice or a credit note; the invoice stays held with that reason."""
+    return _error(lambda: invoice_price.ask_supplier(db, ctx.slug, no, ctx.user_id, str(payload.get("note") or "")))
 
 
 @router.post("/invoices/{no}/query")

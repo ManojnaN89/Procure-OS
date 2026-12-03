@@ -75,6 +75,7 @@ SIGNED_IN = {  # any signed-in person: their own things, labels and reference da
     "/api/me/deputies": "the person's own deputies (its own guard: only those who approve may name one)",
     "/api/search": "finds only document numbers and suppliers the caller may read",
     "/api/workspace": "what needs this person, built from their own roles",
+    "/api/workspace/board/{board}": "the person's home board; each figure only where their own permissions reach",
     "/api/decisions": "what waits for this person's decision",
     "/api/exceptions": "stuck things, narrowed to what the person's permissions reach",
     "/api/alerts": "the open alerts for the person's own roles",

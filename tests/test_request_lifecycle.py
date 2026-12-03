@@ -7,7 +7,17 @@ from fastapi.testclient import TestClient
 from outbox_support import queued_mails
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_approvals import Logins, _audit, _headers, _queued_for_sourcing, _request, _row, _submit, db, logins  # noqa: F401 - fixtures
+from test_approvals import (  # noqa: F401 - fixtures
+    Logins,
+    _audit,
+    _headers,
+    _queued_for_sourcing,
+    _request,
+    _row,
+    _submit,
+    db,
+    logins,
+)
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
@@ -94,10 +104,11 @@ def test_nobody_but_the_requester_withdraws_or_cancels_a_request(db: Session, lo
     no = _mine(db, "R-W4")
     _submit(db, no)
 
-    with pytest.raises(lifecycle.LifecycleError, match="only the person who raised"):
+    with pytest.raises(permissions.Refused) as withdrawn:
         lifecycle.withdraw(db, db.info["slug"], no, logins.stores)
-    with pytest.raises(lifecycle.LifecycleError, match="only the person who raised"):
+    with pytest.raises(permissions.Refused) as cancelled:
         lifecycle.cancel(db, db.info["slug"], no, logins.director, "not needed")
+    assert withdrawn.value.permission == cancelled.value.permission == "request.cancel_own"
     assert _row(db, no)["status"] == "submitted"
 
 
@@ -178,8 +189,9 @@ def test_a_cancelled_request_frees_its_items_for_the_next_restock_run(db: Sessio
 def test_a_restock_request_nobody_raised_is_cancelled_by_a_buyer_only(db: Session, logins: Logins) -> None:  # noqa: F811
     no = _request(db, "R-C6", "1000.00", requester=None)
 
-    with pytest.raises(permissions.PermissionDenied, match="only a buyer"):
+    with pytest.raises(permissions.Refused) as denied:
         lifecycle.cancel(db, db.info["slug"], no, logins.keeper, "Not needed")
+    assert denied.value.permission == "replenishment.run"
 
 
 # ---- copy -------------------------------------------------------------------------------------
@@ -322,9 +334,13 @@ def test_the_request_page_offers_withdraw_cancel_and_copy_only_to_those_who_may_
     assert (page["can_withdraw"], page["can_cancel"], page["can_copy"]) == (True, True, True)
     other = client.get(f"/api/requisitions/{mine}", headers=stores).json()["approval"]
     assert (other["can_withdraw"], other["can_cancel"]) == (False, False)
-    assert client.post(f"/api/requisitions/{mine}/withdraw", headers=stores).status_code == 409
+    for action in ("withdraw", "cancel"):
+        refused = client.post(f"/api/requisitions/{mine}/{action}", headers=stores, json={})
+        assert refused.status_code == 403 and refused.json()["permission"] == "request.cancel_own"
 
     assert client.post(f"/api/requisitions/{mine}/withdraw", headers=keeper).json() == {"status": "draft"}
+    refused = client.post(f"/api/requisitions/{mine}/withdraw", headers=stores)
+    assert refused.status_code == 403 and refused.json()["permission"] == "request.cancel_own"
     assert client.post(f"/api/requisitions/{mine}/cancel", json={}, headers=keeper).status_code == 409  # no reason
     assert client.post(f"/api/requisitions/{mine}/cancel", json={"reason": "Not needed"}, headers=keeper).json() == {
         "status": "cancelled"

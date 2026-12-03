@@ -234,11 +234,13 @@ def test_the_menu_follows_the_role(company: Company, browser: Any) -> None:
 
     admin = open_page(browser, LAPTOP)
     sign_in(admin, company.emails["Admin"])
-    expect(_nav(admin)).to_have_text(["Dashboard", "Exceptions", "Configuration", "Integrations", "Audit & Jobs"])
+    expect(_nav(admin)).to_have_text(
+        ["Dashboard", "Master Data", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"]
+    )
     shot(admin, "laptop_home_admin")
 
 
-def test_the_main_shell_keeps_the_role_union_when_the_work_view_changes(company: Company, browser: Any) -> None:
+def test_the_main_shell_keeps_one_dashboard_and_the_role_union(company: Company, browser: Any) -> None:
     email = f"multirole{uuid.uuid4().hex[:5]}@example.com"
     uid = users.create_user(company.slug, email, PASSWORD, "Multi-role Person", "Buyer")
     users.grant_role(company.slug, uid, "Requester")
@@ -246,22 +248,66 @@ def test_the_main_shell_keeps_the_role_union_when_the_work_view_changes(company:
     sign_in(page, email)
 
     menu = _nav(page)
-    names = ["Dashboard", "Purchase Requisitions", "Purchasing Workbench", "Supplier Management", "Exceptions"]
+    names = ["Dashboard", "Purchase Requisitions", "Purchasing Workbench", "Suppliers", "Exceptions"]
     expect(menu).to_have_text(names)
+    expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
+    expect(page.locator(".suite-kpi-row .kpi")).to_have_count(4)
     page.locator("#userMenuBtn").click()
-    buyer = page.get_by_role("menuitemradio", name="Buyer", exact=True)
-    requester = page.get_by_role("menuitemradio", name="Requester", exact=True)
-    expect(buyer).to_have_attribute("aria-checked", "true")
-    requester.click()
-
-    expect(menu).to_have_text(names)
-    page.locator("#userMenuBtn").click()
-    expect(requester).to_have_attribute("aria-checked", "true")
+    expect(page.locator("#workViewOptions")).to_be_hidden()
     page.keyboard.press("Escape")
     page.keyboard.press("Control+k")
-    expect(page.get_by_role("dialog", name="Ask ProcureOS")).to_be_visible()
+    expect(page.get_by_role("dialog", name="Assistant", exact=True)).to_be_visible()
     expect(page.locator("#floatingInput")).to_be_focused()
+    expect(page.get_by_role("button", name="Which quotes are ready to compare?")).to_be_visible()
     assert page.errors == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("role", "questions"),
+    [
+        (
+            "Buyer",
+            ["Which quotes are ready to compare?", "Which POs are not accepted yet?", "Cheapest supplier for <item>?"],
+        ),
+        (
+            "Approver",
+            ["What is waiting for my approval?", "Which deliveries are at risk?", "Price variance this month?"],
+        ),
+        (
+            "Finance",
+            [
+                "What do I pay this week?",
+                "Which small suppliers are near their legal deadline?",
+                "Which invoices are blocked and why?",
+            ],
+        ),
+        (
+            "Planner",
+            ["What is short for next week's production?", "What is below reorder point?", "What arrives this week?"],
+        ),
+        ("Admin", ["What is switched to automatic?", "Is the company ready to go live?", "Is the emergency stop on?"]),
+    ],
+)
+def test_ask_procureos_shows_starter_questions_for_the_signed_in_role(
+    company: Company, browser: Any, role: str, questions: list[str]
+) -> None:
+    page = open_page(browser, LAPTOP)
+    sign_in(page, company.emails[role])
+    page.get_by_role("button", name="Ask ProcureOS").click()
+    starters = page.get_by_role("dialog", name="Assistant", exact=True).get_by_role("group", name="Example questions")
+    expect(starters.get_by_role("button")).to_have_text(questions)
+
+
+def test_finance_can_open_the_bank_account_checks_from_the_sidebar(company: Company, browser: Any) -> None:
+    page = open_page(browser, LAPTOP)
+    sign_in(page, company.emails["Finance"])
+
+    menu = page.get_by_role("navigation", name="Main menu", exact=True)
+    menu.get_by_role("button", name="Supplier checks", exact=True).click()
+    menu.get_by_role("link", name="Bank account checks", exact=True).click()
+
+    expect(page.get_by_role("heading", name="Bank account checks", exact=True)).to_be_visible()
+    expect(page.get_by_role("table", name="Bank accounts to verify")).to_be_visible()
 
 
 def test_a_finance_user_sees_the_amount_in_lakh_and_can_approve(company: Company, browser: Any) -> None:
@@ -300,7 +346,8 @@ def test_the_audit_page_shows_the_trail(company: Company, browser: Any) -> None:
     sign_in(page, company.emails["Admin"])
     rows = _audit(page, "rule.publish")
     rows.get_by_role("button", name="Rule · Publish", exact=True).click()
-    expect(page.locator("#audit-preview").get_by_text("approval@1", exact=True)).to_be_visible()
+    header = page.locator("#audit-preview .suite-side-head")
+    expect(header.get_by_text("approval@1", exact=True)).to_be_visible()
 
 
 def test_the_decision_table_editor_opens(company: Company, browser: Any) -> None:
@@ -397,7 +444,6 @@ def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: 
     submenu = page.locator("#nav-configuration")
     expect(submenu.locator("a > span:first-child")).to_have_text(
         [
-            "Company",
             "Users and roles",
             "Approval rules",
             "Buying rules",
@@ -406,7 +452,6 @@ def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: 
             "AI models",
             "Email",
             "Go-live",
-            "Help Centre",
         ]
     )
 
@@ -425,11 +470,16 @@ def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: 
         expect(link).to_have_attribute("aria-current", "page")
         expect(page.get_by_role("button", name=probe, exact=True).first).to_be_visible()
 
+    _open(page, "company-setup", "Company onboarding")
+    expect(page.get_by_role("button", name="Check again", exact=True).first).to_be_visible()
+
     _open(page, "configuration/people-roles", "Users and roles")
     expect(_row(page, "Finance Person")).to_be_visible()
     page.get_by_role("tab", name="Role permissions", exact=True).click()
     expect(
-        page.get_by_role("tabpanel", name="Role permissions", exact=True).get_by_text("Admin", exact=True).first
+        page.get_by_role("tabpanel", name="Role permissions", exact=True).get_by_role(
+            "columnheader", name="Administrator", exact=True
+        )
     ).to_be_visible()
 
     _open(page, "configuration/approvals", "Approval rules")
@@ -521,26 +571,30 @@ def test_a_new_touchless_version_takes_effect_and_the_old_one_stays_in_the_histo
     expect(
         editor.get_by_role("alert").filter(has_text=re.compile(r"weights must add up to 100.*110", re.I))
     ).to_be_visible()
-    page.once("dialog", lambda dialog: dialog.accept())
     editor.get_by_role("button", name="Cancel", exact=True).click()
+    page.get_by_role("dialog", name="Discard this change?", exact=True).get_by_role(
+        "button", name="Discard", exact=True
+    ).click()
 
     page.get_by_role("tab", name="Touchless orders", exact=True).click()
     touchless = page.get_by_role("tabpanel", name="Touchless orders", exact=True)
     expect(touchless.get_by_text(re.compile(r"In force from .*Version 1"))).to_be_visible()
-    expect(touchless.get_by_text("Buyer approval band", exact=False)).to_be_visible()
+    in_force = touchless.get_by_role("table", name="Rule in force", exact=True)
+    expect(in_force.get_by_text("Buyer approval band", exact=False)).to_be_visible()
     touchless.get_by_role("button", name="New version", exact=True).click()
     editor.get_by_label("Order limit (₹)", exact=True).fill("50000")
     editor.get_by_label("Reason", exact=True).fill(note)
     save.click()
 
     expect(touchless.get_by_text(re.compile(r"In force from .*Version 2"))).to_be_visible()
-    in_force = touchless.get_by_role("table", name="Rule in force", exact=True)
     expect(in_force.get_by_role("row").filter(has_text="Order limit")).to_contain_text("₹50,000")
     expect(in_force.get_by_role("row").filter(has_text="Price tolerance")).to_contain_text(re.compile(r"2(?:\.0+)?%"))
     touchless.get_by_text("Change history", exact=True).click()
     versions = touchless.get_by_role("table", name="Rule versions", exact=True)
     expect(versions.get_by_role("row").filter(has_text="2 · In force")).to_contain_text(note)
-    old = versions.get_by_role("row").filter(has_text=re.compile(r"\b1 · (Earlier|Superseded)\b"))
+    old = versions.get_by_role("row").filter(
+        has=page.get_by_role("cell", name=re.compile(r"^1 · (Earlier|Superseded)$"))
+    )
     expect(old).to_contain_text("Set up with the company")
     expect(old).not_to_contain_text("In force")
     with Session(routing.engine_for(company.slug)) as s:
@@ -567,16 +621,15 @@ def test_a_person_is_added_from_company_setup_with_a_reason(company: Company, br
     editor = page.locator("#configuration-editor")
     editor.get_by_label("Work email", exact=True).fill(f"new{uuid.uuid4().hex[:5]}@example.com")
     editor.get_by_label("Full name", exact=True).fill("New Joiner")
-    editor.get_by_label("Temporary password", exact=True).fill(PASSWORD)
 
-    add = editor.get_by_role("button", name="Add person", exact=True)
+    add = editor.get_by_role("button", name="Send invite", exact=True)
     reason = editor.locator('[name="reason"]')
     add.click()
     _invalid(reason)
     reason.fill("new store assistant joined")
     add.click()
 
-    expect(_row(page, "New Joiner")).to_be_visible()
+    expect(_row(page, "New Joiner")).to_contain_text("Invited")
     page.get_by_role("combobox", name="Person", exact=True).select_option(label="New Joiner")
     expect(page.get_by_role("cell", name="new store assistant joined", exact=True)).to_be_visible()
 
@@ -587,6 +640,8 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
     _open(page, "configuration/automation", "Automation")
+    levels_summary = page.get_by_text("Decision levels, AI capabilities and usage", exact=True)
+    levels_summary.click()
     levels = page.get_by_role("table", name="Decision levels", exact=True)
     expect(levels.get_by_text("Person only", exact=True)).to_have_count(6)
     for locked in (
@@ -600,9 +655,11 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
         row = levels.get_by_role("row").filter(has_text=locked)
         expect(row.get_by_text("Person only", exact=True)).to_be_visible()
         expect(row.get_by_role("combobox")).to_have_count(0)
-        expect(row.get_by_role("button", name=re.compile(r"^Change"))).to_have_count(0)
+        expect(row.locator("[data-automation-change]")).to_have_count(0)
 
     quote = levels.get_by_role("row").filter(has_text="Accept a quote read from an email")
+    # a row with more than one action keeps them in its Actions menu
+    quote.get_by_role("button", name="Actions", exact=True).click()
     quote.get_by_role("button", name=re.compile(r"^Change")).click()
     editor = page.locator("#automation-editor")
     level = editor.get_by_role("combobox", name="Level", exact=True)
@@ -615,6 +672,8 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
     save.click()
     expect(editor).to_be_hidden()
     page.reload()
+    levels_summary.click()
+    quote.get_by_role("button", name="Actions", exact=True).click()
     quote.get_by_role("button", name=re.compile(r"^Change")).click()
     expect(level).to_have_value("off")
 

@@ -11,11 +11,11 @@ from fastapi.testclient import TestClient
 from outbox_support import sent_mail
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from supplier_answer_support import answer
+from supplier_answer_support import acceptance_form, answer, code_from
 from test_dispatch import _approved_order
 from test_orders import PASSWORD, _headers, _logins, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
-from test_supplier_agent import _handle, _placed, _reading
+from test_supplier_agent import _delivery_holiday, _handle, _placed, _reading
 
 from p2p.formulas import supplier_changes as judge
 from p2p.formulas.calendar import BusinessCalendar
@@ -106,8 +106,8 @@ def test_the_supplier_accepts_from_the_link_once_and_gets_a_link_for_the_dispatc
 ) -> None:  # noqa: F811
     # given an order sent with its link
     po_no, _, token = _sent(shop, outbox)
-    shown = client.get(f"/supplier/{token}")
-    assert shown.status_code == 200 and po_no in shown.text and "Bearing" in shown.text
+    shown = client.get(f"/supplier/{token}", follow_redirects=False)
+    assert shown.status_code == 303 and shown.headers["location"] == f"/portal.html#/order-link/{token}"
     assert _audit(shop, "po.acknowledge") == 0  # opening the page changes nothing
 
     # when the supplier accepts with a date
@@ -124,27 +124,41 @@ def test_the_supplier_accepts_from_the_link_once_and_gets_a_link_for_the_dispatc
     assert "record what you sent" in outbox.sent[-1]["body"] and "/supplier/" in outbox.sent[-1]["body"]
 
 
-@pytest.mark.parametrize(("slip", "message"), [(3, "accepted"), (4, "buyer will review")])
-def test_the_signed_link_explains_and_applies_the_three_calendar_day_boundary(
-    shop: Session, outbox: Outbox, slip: int, message: str,
+@pytest.mark.parametrize("slip", [3, 4])
+def test_the_signed_link_skips_weekends_and_holidays_for_the_three_working_day_limit(
+    shop: Session, outbox: Outbox, slip: int,
 ) -> None:  # fmt: skip
-    # Given a sent order due on a Monday, with Thursday and Friday open for receiving.
-    _, _, token = _sent(shop, outbox)
-    due = date(2026, 11, 16)
+    # Given a sent order due on Friday and a delivery location closed on Monday.
+    po_no, _, token = _sent(shop, outbox)
+    due = date(2026, 11, 20)
     shop.execute(text("update po_line set need_by = :due, promised_date = null"), {"due": due})
-    shop.commit()
-    shown = client.get(f"/supplier/{token}")
-    assert "up to 3 calendar days" in shown.text and "4 calendar days or more goes to the buyer" in shown.text
+    _delivery_holiday(shop, po_no)
+    shown = client.post(f"/supplier/{token}/code")
+    assert "up to 3 working days" in shown.text and "4 working days or more, choose Ask for a change" in shown.text
 
     # When the supplier enters a date in the acceptance form.
-    target = due + timedelta(days=slip)
-    done = answer(client, outbox.sent, token, {"action": "accept", "date_1": target.isoformat()})
+    target = date(2026, 11, 23 + slip)
+    code = code_from(outbox.sent)
+    done = client.post(
+        f"/supplier/{token}",
+        data={**acceptance_form(shown), "action": "accept", "date_1": target.isoformat(), "code": code},
+    )
 
-    # Then the outcome and order state agree with the rule on the page.
-    assert done.status_code == 200 and message in done.text
+    # Then day three can be accepted. On day four the same code can submit a change for review.
+    if slip == 3:
+        assert done.status_code == 200 and "accepted" in done.text
+    else:
+        assert done.status_code == 409 and "ask for a change instead" in done.text.lower()
+        proposed = client.post(
+            f"/supplier/{token}",
+            data={"action": "change", "date_1": target.isoformat(), "code": code, "reason": "Stock arrives later"},
+        )
+        assert proposed.status_code == 200 and "buyer will review" in proposed.text
     shop.rollback()
     assert shop.execute(text("select status from po")).scalar_one() == ("acknowledged" if slip == 3 else "sent")
     assert shop.execute(text("select kind from po_change")).scalar() == ("date" if slip == 4 else None)
+    if slip == 3:
+        assert shop.execute(text("select promised_date from po_line")).scalar_one() == target
 
 
 def test_a_link_altered_expired_or_for_another_suppliers_order_is_refused(shop: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -270,7 +284,7 @@ def test_a_rejected_change_leaves_the_order_and_gives_the_supplier_a_new_link(sh
     assert shop.execute(text("select qty from po_line")).scalar_one() == D(10)
     told = outbox.sent[-1]
     assert "change not accepted" in told["subject"] and "we need all ten" in told["body"]
-    assert client.get(f"/supplier/{_token(told['body'])}").status_code == 200  # a fresh link to answer
+    assert client.get(f"/supplier/{_token(told['body'])}", follow_redirects=False).status_code == 303
     assert _audit(shop, "po.change_rejected") == 1
 
 

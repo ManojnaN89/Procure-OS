@@ -14,10 +14,11 @@ from sqlalchemy.orm import Session
 
 from p2p.agents.capabilities import active_people
 from p2p.erp import ownership
+from p2p.formulas import matching
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import round_money
 from p2p.orders import confirmation, dispatch, versions
-from p2p.platform import audit, company_state, emails, permissions, setting_changes, storage
+from p2p.platform import audit, company_state, emails, input_policy, permissions, setting_changes, storage
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import (
     Policy,
@@ -28,7 +29,7 @@ from p2p.platform.supplier_portal_auth import (
     keyed_hash,
     policy_for,
 )
-from p2p.sourcing import autopilot_buying, rfq_document
+from p2p.sourcing import autopilot_buying, line_scope, rfq_document
 
 
 def missing() -> PortalError:
@@ -197,6 +198,48 @@ def set_membership(
     return replay(db, actor, f"membership/{supplier}", key, [email, enabled, expected_revision, reason.strip()], write)
 
 
+PORTAL_ON_ACTIVATION = "supplier_portal_on_activation"
+
+
+def open_on_activation(db: Session, supplier: str, actor: Actor, now: datetime) -> int | None:
+    """When the company says so (setting `supplier_portal_on_activation`), a newly active supplier's primary contact may
+    sign in to the portal. Nothing changes for a supplier that already has a membership (a buyer may have turned it
+    off) or no primary contact with an email. Returns the membership id it made. The caller commits."""
+    from p2p.platform import settings  # noqa: PLC0415 - one setting read
+
+    if settings.value(db, PORTAL_ON_ACTIVATION, "false") != "true" or actor.kind != "user":
+        return None
+    if db.execute(text("select 1 from supplier_portal_user where supplier_code = :s"), {"s": supplier}).first():
+        return None
+    contact = db.execute(
+        text(
+            "select id, email from supplier_contact where supplier_code = :s and is_primary "
+            "and nullif(trim(email), '') is not null order by id limit 1"
+        ),
+        {"s": supplier},
+    ).first()
+    if contact is None:
+        return None
+    email = canonical_email(str(contact.email))
+    membership_id = int(
+        db.execute(
+            text(
+                "insert into supplier_portal_user "
+                "(supplier_code, contact_id, canonical_email, enabled, revision, created_by, created_at) "
+                "values (:s, :c, :e, true, 1, :u, :n) on conflict (supplier_code, canonical_email) do nothing "
+                "returning id"
+            ),
+            {"s": supplier, "c": contact.id, "e": email, "u": int(actor.id), "n": now},
+        ).scalar_one()
+    )
+    audit.record(
+        db, actor, "supplier_portal.membership", "supplier_portal_user", membership_id,
+        after={"supplier": supplier, "enabled": True, "revision": 1},
+        reason="the supplier was activated; the company opens the portal to its primary contact",
+    )  # fmt: skip
+    return membership_id
+
+
 def page_limit(ctx: PortalContext, limit: int | None) -> int:
     limit = ctx.policy.page_default if limit is None else limit
     if not 0 < limit <= ctx.policy.page_max:
@@ -257,10 +300,13 @@ def require_open(row: Any, revision: int, now: datetime) -> None:
 
 def _rfq(ctx: PortalContext, row: Any, now: datetime) -> dict[str, Any]:
     cutoff = autopilot_buying.cutoff_of(row).astimezone(UTC)
-    lines = ctx.db.execute(
-        text("select line_no, item_code, description, qty, uom, need_by from rfq_line where rfq_no = :no order by line_no"),
-        {"no": row["no"]},
-    ).mappings()
+    lines = line_scope.for_supplier(
+        ctx.db, row["no"], ctx.supplier,
+        [dict(r) for r in ctx.db.execute(
+            text("select line_no, item_code, description, qty, uom, need_by from rfq_line where rfq_no = :no order by line_no"),
+            {"no": row["no"]},
+        ).mappings()],
+    )  # fmt: skip
     is_open = _rfq_open(row, now)
     return {
         "id": row["id"],
@@ -274,9 +320,22 @@ def _rfq(ctx: PortalContext, row: Any, now: datetime) -> dict[str, Any]:
 
 def rfq(ctx: PortalContext, no: str, now: datetime) -> dict[str, Any]:
     row = rfq_row(ctx, no)
+    detail = _rfq(ctx, row, now)
     name, address, _ = rfq_document.delivery_place(ctx.db, row)
+    policy = input_policy.load(ctx.db)
+    items = {
+        r["code"]: r for r in ctx.db.execute(
+            text("select code, base_uom, attributes from item where code = any(:codes)"),
+            {"codes": [line["item_code"] for line in detail["lines"] if line["item_code"]]},
+        ).mappings()
+    }
+    for line in detail["lines"]:
+        item = items.get(line["item_code"])
+        attrs = item["attributes"] if item and line["uom"] == item["base_uom"] else None
+        line["whole_quantity"] = policy.whole(line["uom"], attrs)
+        line["max_quantity"] = str(min(policy.max_qty, Decimal(line["qty"])))
     return {
-        **_rfq(ctx, row, now),
+        **detail,
         "delivery_place": {"name": name, "address": address},
         "terms": {
             "payment": row["payment_terms_proposed"] or rfq_document.payment_terms(ctx.db, ctx.supplier),
@@ -304,7 +363,7 @@ def rfqs_to_quote(ctx: PortalContext, now: datetime) -> list[dict[str, Any]]:
         {"s": ctx.supplier},
     ).mappings()
     return [
-        {"id": row["id"], "no": row["no"], "due_at": autopilot_buying.cutoff_of(row).isoformat()}
+        {"id": row["id"], "no": row["no"], "due_at": autopilot_buying.cutoff_of(dict(row)).isoformat()}
         for row in rows if _rfq_open(row, now)
     ]
 
@@ -337,7 +396,8 @@ def order_answer_status(row: Any) -> str:
 
 
 def _order(row: Any) -> dict[str, Any]:
-    status = row["status"] if row["status"] in ("closed", "cancelled") else "sent"
+    # The supplier sees whether goods arrived, not the buyer's internal approval and acknowledgement states.
+    status = row["status"] if row["status"] in ("closed", "cancelled", "received", "part_received") else "sent"
     lines = [
         {
             "line_no": line["line_no"],
@@ -422,9 +482,15 @@ def answer_order(
     reason: str | None,
     key: str,
     now: datetime,
+    acceptance: dict[str, Any] | None = None,
+    promised_dates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """The signed-in supplier's answer. Accepting may promise a delivery date per line: one inside the tolerance is
+    recorded, a later one goes to the buyer like a change (the same rules as the order email's link)."""
     db = ctx.db
     order(ctx, po_no)
+    promised = sorted(promised_dates or [], key=lambda line: line["line_no"])
+    dates = [{"line_no": line["line_no"], "date": line["date"].isoformat()} for line in promised]
     reason = (reason or "").strip() or None
     changes = sorted(changes, key=lambda change: (change["line_no"], change["field"]))
 
@@ -439,6 +505,8 @@ def answer_order(
         ]
         if answer != "change" and mapped:
             raise invalid("Line changes require a change answer")
+        if answer != "accept" and promised:
+            raise invalid("Promised dates go with an acceptance")
         if answer in ("decline", "change") and not (reason or "").strip():
             raise invalid("A reason is required")
         if len({(c["line_no"], c["kind"]) for c in mapped}) != len(mapped):
@@ -457,11 +525,15 @@ def answer_order(
                     },
                     source="portal",
                     source_ref=keyed_hash(key),
-                    answer={"kind": answer, "changes": mapped, "reason": reason, "promised_dates": []},
+                    answer={
+                        "kind": answer, "changes": mapped, "reason": reason,
+                        "promised_dates": dates,
+                        "acceptance": acceptance,
+                    },  # fmt: skip
                     now=now,
                     portal=ctx,
                 )
-                if answer == "accept":
+                if answer == "accept" and result["status"] == "accepted":  # a later promised date is a change task
                     confirmation._tell_buyer(domain, ctx.tenant, po_no, f"{po_no} was accepted by the supplier", "")
                 domain.commit()
         except dispatch.DispatchError as exc:
@@ -496,7 +568,9 @@ def answer_order(
         ctx.actor,
         f"answer/{po_no}",
         key,
-        [po_version, answer, changes, reason],
+        [po_version, answer, changes, reason]
+        + ([acceptance] if acceptance is not None else [])
+        + ([dates] if dates else []),
         write,
         policy_revision=ctx.policy_version.revision,
     )
@@ -600,13 +674,60 @@ def _erp_transfers(ctx: PortalContext, invoice_no: str) -> list[dict[str, Any]]:
     ]
 
 
-def payment_items(ctx: PortalContext, after: int = 0, count: int | None = None) -> Iterator[dict[str, Any]]:
+_MATCH_HOLDS = {
+    matching.PRICE: ("The invoice price is higher than the order price.", "Check the price against the order."),
+    matching.QTY: (
+        "The invoice quantity is higher than the quantity confirmed as received.",
+        "Check the quantity and share your delivery proof with the buyer.",
+    ),
+    matching.SERVICE: ("The billed service is awaiting confirmation.", "Share your completion proof with the buyer."),
+    matching.ARITH: ("The invoice amounts do not add up.", "Check the line amounts, tax and total with Accounts."),
+    matching.IRN: ("The invoice is missing its Invoice Reference Number.", "Send Accounts the e-invoice with its IRN."),
+    matching.GSTIN: (
+        "The GST number does not match the order or supplier record.",
+        "Check the GST numbers with Accounts.",
+    ),
+    matching.GSTIN_MISSING: ("The invoice is missing a GST number.", "Check the GST numbers with Accounts."),
+    matching.TAX: ("The invoice includes GST that needs review.", "Check the GST charged with Accounts."),
+    matching.TAX_HEAD: ("The invoice uses a different type of GST than expected.", "Check the GST split with Accounts."),
+    matching.GST: ("The invoice GST differs from the order.", "Check the GST rate and amount with Accounts."),
+}
+_OTHER_HOLDS = {
+    "duplicate": ("This invoice may already be on file.", "Ask Accounts to check the invoice number before resending."),
+    "tax": ("Accounts needs to check the invoice tax details.", "Check the GST details with Accounts."),
+    "match": (
+        "Accounts needs to check the invoice against the order or delivery.",
+        "Have the order and delivery proof ready when contacting Accounts.",
+    ),
+}
+
+
+def _payment_holds(row: Any) -> list[dict[str, str]]:
+    messages = [_MATCH_HOLDS[code] for code in row["hold_codes"] if code in _MATCH_HOLDS]
+    if not messages:
+        messages = [
+            _OTHER_HOLDS.get(
+                row["payment_block"],
+                ("Accounts is reviewing the invoice.", "Ask Accounts for an update and give them your invoice number."),
+            )
+        ]
+    return [{"reason": reason, "next_step": step} for reason, step in messages]
+
+
+def payment_items(
+    ctx: PortalContext, after: int = 0, count: int | None = None, *, include_held: bool = False
+) -> Iterator[dict[str, Any]]:
     erp = ownership.owner_of(ctx.db, "payment_status", "status") == "erp"
     # With ERP ownership, count the page only after omitting invoices with no visible status.
     rows = ctx.db.execute(
         text(
             "select i.portal_id, i.no, i.supplier_invoice_no, i.status, "
             "i.invoice_date, i.total, i.tds_amount, i.due_date, i.paid_on, "
+            "i.payment_block, case when i.status = 'blocked' then array("
+            "select distinct r.code from match_result m "
+            "cross join lateral unnest(array_append(m.reasons, m.reason_codes)) as r(code) "
+            "where m.invoice_no = i.no and m.result = 'blocked' and m.resolved_at is null order by r.code"
+            ") end as hold_codes, "
             "exists (select 1 from payment_allocation a join payment p on p.no = a.payment_no "
             "where a.invoice_no = i.no and p.supplier_code = i.supplier_code and p.status = 'settled' "
             "and a.amount > 0) as has_settlement, "
@@ -616,15 +737,20 @@ def payment_items(ctx: PortalContext, after: int = 0, count: int | None = None) 
             "where b.invoice_no = i.no and q.supplier_code = i.supplier_code and q.status = 'settled' "
             "and q.settled_at > p.failed_at), 0) < a.amount) as issue "
             "from invoice i where i.supplier_code = :s and i.portal_id > :after "
-            "and i.type = 'invoice' and i.status in ('approved', 'part_paid', 'paid') "
+            "and i.type = 'invoice' and (i.status in ('approved', 'part_paid', 'paid') "
+            "or (:held and i.status = 'blocked')) "
             "order by i.portal_id limit :size"
         ),
-        {"s": ctx.supplier, "after": after, "size": None if erp else count},
+        {"s": ctx.supplier, "after": after, "size": None if erp else count, "held": include_held},
     ).mappings()
     found = 0
     for row in rows:
         number, status = row["supplier_invoice_no"], row["status"]
-        if erp:
+        held = status == "blocked"
+        visible: str | None
+        if held:
+            visible = "on_hold"
+        elif erp:
             visible = _erp_payment_status(ctx.db, ctx.supplier, number)
         elif status == "paid":
             visible = "paid"
@@ -634,7 +760,9 @@ def payment_items(ctx: PortalContext, after: int = 0, count: int | None = None) 
             visible = "part_paid" if status == "part_paid" or row["has_settlement"] else "awaiting_payment"
         if visible is None:
             continue
-        transfers = _erp_transfers(ctx, number) if erp else _local_transfers(ctx, row["no"])
+        transfers = []
+        if not held:
+            transfers = _erp_transfers(ctx, number) if erp else _local_transfers(ctx, row["no"])
         net = None
         if transfers and all(p["net_paid"] is not None and p["currency"] == "INR" for p in transfers):
             net = sum((Decimal(p["net_paid"]) for p in transfers), Decimal(0))
@@ -654,6 +782,7 @@ def payment_items(ctx: PortalContext, after: int = 0, count: int | None = None) 
             "due_date": row["due_date"],
             "paid_date": max(paid_dates, default=paid_on.isoformat() if paid_on else None),
             "payments": transfers,
+            **({"holds": _payment_holds(row)} if held else {}),
         }
         found += 1
         if count is not None and found >= count:
@@ -662,7 +791,7 @@ def payment_items(ctx: PortalContext, after: int = 0, count: int | None = None) 
 
 def payments(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
     size = page_limit(ctx, limit)
-    return page(list(payment_items(ctx, after, size + 1)), size)
+    return page(list(payment_items(ctx, after, size + 1, include_held=True)), size)
 
 
 class PolicyEdit(Policy):

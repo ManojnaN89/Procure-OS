@@ -1,4 +1,4 @@
-"""The supplier's links: a page with no login where a supplier answers an order or records a dispatch.
+"""The supplier's links to answer an order in the portal or record a dispatch.
 
 A link names one order, one supplier and one purpose ('respond': accept, decline or ask for a change; 'dispatch': record
 what was shipped). It is signed (platform/signing.py, its own key), expires, and works once: the row in supplier_link is
@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_now
 from p2p.masters import suppliers as supplier_records
 from p2p.platform import audit, company_state, otp, public_url, ratelimit
 from p2p.platform.signing import SignatureError, Signer
@@ -35,9 +36,33 @@ CODES = otp.OneTimeCodes("po_answer")
 NO_CODE = "We cannot send a code for this link: please ask the buyer to send the order again"
 RESEND_GAP = 600  # seconds: the current version is emailed at most once per stale link in this time
 _CHECK = (
-    "select l.id, l.po_no, l.supplier_code, l.purpose, l.po_version, l.used_at, l.sent_to, p.status, p.version, "
+    "select l.id, l.po_no, l.supplier_code, l.purpose, l.po_version, l.used_at, l.used_for, l.sent_to, "
+    "l.issued_at, l.expires_at, p.status, p.version, "
     "p.supplier_code as po_supplier from supplier_link l join po p on p.no = l.po_no where l.id = :i"
 )
+ANSWER_EVENTS = """
+            select a.result ->> 'kind' as kind, cast(a.result ->> 'answered_at' as timestamptz) as answered_at,
+                   a.result ->> 'reason' as reason, null::text as change_status, null::text as new_value,
+                   null::timestamptz as decided_at, null::text as change_kind, null::integer as line_no, 2 as priority
+            from autopilot_supplier_answer a where a.po_no = v.po_no and a.po_version = v.version
+              and a.result ? 'answered_at'
+            union all
+            select case when c.kind = 'decline' then 'decline' else 'change' end, c.created_at, c.reason,
+                   c.status, c.new_value, c.decided_at, c.kind, c.po_line_no, 3
+            from po_change c where c.po_no = v.po_no and c.po_version = v.version
+            union all
+            select 'accept', v.acknowledged_at, v.ack_note, null, null, null, null, null, 1
+            where v.acknowledged_at is not null
+"""
+ANSWER_JOIN = f"""
+    left join lateral (
+        select kind, answered_at, reason, change_status, new_value, decided_at, change_kind, line_no
+        from ({ANSWER_EVENTS}) answers
+        order by case when change_status in ('proposed', 'waiting_approval') then 0 else 1 end,
+                 answered_at desc, priority desc
+        limit 1
+    ) response on true
+"""  # noqa: S608 - fixed query fragment
 
 
 class LinkError(Exception):
@@ -50,6 +75,12 @@ class StaleLink(LinkError):
     def __init__(self, message: str, link_version: int) -> None:
         super().__init__(message)
         self.link_version = link_version
+
+
+class AnsweredLink(LinkError):
+    def __init__(self, kind: str, at: datetime, *, superseded: bool) -> None:
+        super().__init__("this link has already been used: it works once")
+        self.kind, self.at, self.superseded = kind, at, superseded
 
 
 @dataclass(frozen=True)
@@ -108,6 +139,7 @@ def check(
     *,
     lock: bool = False,
     allow_recorded: bool = False,
+    require_open: bool = True,
 ) -> dict[str, Any]:
     """The order, if the link may still be used for it. With `lock` the link row is held until the caller commits."""
     row = (
@@ -126,8 +158,14 @@ def check(
         raise LinkError("this link is not valid")
     if row["po_supplier"] != link.supplier_code:
         raise LinkError(f"order {link.po_no} is not placed with you")
+    if row["expires_at"] <= datetime.now(UTC):
+        raise LinkError("this link has expired: please reply to the order email instead")
+    if not require_open:
+        return dict(row)
     if allow_recorded and row["used_at"] is not None:
         return dict(row)
+    if link.purpose == "respond" and row["used_at"] is not None:
+        raise AnsweredLink(row["used_for"], row["used_at"], superseded=row["po_version"] != row["version"])
     # the version first: after a revision an older version's link always says the order changed (R23), never the state
     # the order is in for us now; a link of that version already used says so too
     if row["po_version"] != row["version"]:
@@ -138,14 +176,64 @@ def check(
         )
     if row["used_at"] is not None:
         raise LinkError("this link has already been used: it works once")
+    if link.purpose == "respond" and (answered := answer_for_version(db, link.po_no, row["po_version"])):
+        fresh_after_rejection = (
+            answered["change_status"] == "rejected"
+            and answered["decided_at"]
+            and row["issued_at"] >= answered["decided_at"]
+        )
+        if not fresh_after_rejection:
+            raise AnsweredLink(answered["kind"], answered["answered_at"], superseded=False)
     if row["status"] not in OPEN_FOR[link.purpose]:
         raise LinkError(f"order {link.po_no} is {str(row['status']).replace('_', ' ')}: nothing more can be done here")
     return dict(row)
 
 
+def answer_for_version(db: Session, po_no: str, version: int) -> dict[str, Any] | None:
+    row = (
+        db.execute(
+            text(f"""
+            select response.* from po_version v {ANSWER_JOIN}
+            where v.po_no = :n and v.version = :v and response.answered_at is not null
+        """),  # noqa: S608 - fixed query fragment
+            {"n": po_no, "v": version},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(row) if row else None
+
+
+def stages(db: Session, orders: list[str] | None = None) -> dict[str, Any]:
+    rows = db.execute(
+        text(f"""
+            select p.no, p.status, v.version, coalesce(v.sent_at, p.sent_at) as sent_at,
+                   response.kind, response.answered_at, response.reason, response.change_status, response.new_value,
+                   response.change_kind, response.line_no,
+                   (select max(l.promised_date) from po_line l where l.po_no = p.no
+                    and l.status <> 'cancelled') as promised_date,
+                   (p.status in ('sent', 'acknowledged') and p.hold_reason is null and response.kind is not null
+                    and not exists (select 1 from dispatch_note d where d.po_no = p.no)
+                    and not exists (select 1 from invoice_line il join invoice i on i.no = il.invoice_no
+                                    where il.po_no = p.no and i.status <> 'cancelled')
+                    and not exists (select 1 from po_line l where l.po_no = p.no and l.received_qty > 0)) as can_reopen
+            from po p join po_version v on v.po_no = p.no and v.version = p.version
+            {ANSWER_JOIN}
+            where (cast(:orders as text[]) is null or p.no = any(:orders))
+              and (v.sent_at is not null or p.sent_at is not null)
+            order by p.created_at desc, p.no desc limit 500
+        """),  # noqa: S608 - fixed query fragment
+        {"orders": orders},
+    ).mappings()
+    return {row["no"]: dict(row) for row in rows}
+
+
 def use(db: Session, link: Link, what: str) -> None:
     """Mark the link used (the caller commits with the answer it carried)."""
-    db.execute(text("update supplier_link set used_at = now(), used_for = :w where id = :i"), {"w": what, "i": link.id})
+    db.execute(
+        text("update supplier_link set used_at = :at, used_for = :w where id = :i"),
+        {"at": business_now(), "w": what, "i": link.id},
+    )
 
 
 # ---- the one-time code on the supplier's answer (D53) -----------------------------------------------------------------
@@ -172,17 +260,16 @@ def code_address(db: Session, link: Link, row: dict[str, Any]) -> str:
     return str(address)
 
 
-def send_code(db: Session, link: Link) -> str:
+def send_code(db: Session, link: Link, *, codes: otp.OneTimeCodes = CODES, rule_version: str | None = None) -> str:
     """Email a one-time code for this link to the address it was mailed to and return that address. Nothing on the
     order changes."""
     if link.purpose != "respond":
         raise LinkError("this link needs no code")
-    address = code_address(db, link, check(db, link))
-    db.rollback()
+    address = code_address(db, link, check(db, link, lock=True))
     try:
-        return CODES.issue_to(
+        return codes.issue_to(
             db, code_ref(link), address, subject=f"Your code to answer purchase order {link.po_no}",
-            supplier_code=link.supplier_code,
+            supplier_code=link.supplier_code, rule_version=rule_version,
         )  # fmt: skip
     except otp.CodeError as exc:
         raise LinkError(str(exc)) from None
@@ -193,7 +280,9 @@ def _require_respond_link(db: Session, link: Link) -> None:
         raise LinkError("this link is not valid")
 
 
-def verify(db: Session, link: Link, code: str | None) -> dict[str, Any]:
+def verify(
+    db: Session, link: Link, code: str | None, *, codes: otp.OneTimeCodes = CODES, rule_version: str | None = None
+) -> dict[str, Any]:
     """Let an answer through with the right code. A wrong, expired or locked code is refused (otp commits that and
     nothing else). The link is locked and checked again once the code is accepted; the code is used in the caller's
     transaction, so it commits with the answer. Returns the link's row with `code_id` and `address`."""
@@ -201,7 +290,7 @@ def verify(db: Session, link: Link, code: str | None) -> dict[str, Any]:
     row = check(db, link, lock=True)
     address = code_address(db, link, row)
     try:
-        CODES.verify_address(db, code_ref(link), address, code)
+        codes.verify_address(db, code_ref(link), address, code, rule_version=rule_version)
     except otp.CodeError as exc:
         db.rollback()
         raise LinkError(str(exc)) from None
@@ -326,7 +415,7 @@ def mail_current(
     changes.tell_supplier(
         db, po, f"Purchase order {po_no}{label}",
         f"Here is purchase order {po_no}{label} as it stands (attached). Please accept it, or tell us what you can do, "
-        f"here (the link works once and asks for a code we email to you):\n{url(token)}",
+        f"in the supplier portal. We email you a code to sign in:\n{url(token)}",
         document_ids=[issued.document_id] if issued else None, po_version=version,
     )  # fmt: skip
     return contact[0], version

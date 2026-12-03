@@ -7,7 +7,9 @@ evaluated.
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
+from typing import Any
 
 FIELDS = {
     "contact": "the supplier contact's name",
@@ -25,16 +27,65 @@ DEFAULT_RFQ_TEMPLATE = (
     "Dear {contact},\n\n"
     "{company} invites you to quote for the items below.\n\n"
     "Reference: {reference}\n"
-    "Please reply by: {due_date}\n"
-    "Deliver to: {deliver_to}\n\n"
-    "{items}\n\n"
-    "Please reply to this email, keeping the subject line, with for each item: the unit price, the GST rate, "
-    "the delivery time in days, how long your price is valid, and your payment terms. "
-    "An Excel form is attached: fill it in and send it back, or attach your own quotation. "
-    "The same request is attached as a PDF, with the terms and the conditions. "
-    "Prices must stay valid for at least {validity} days.\n\n"
+    "\n{items}\n\n"
+    "An Excel form is attached. Quote each item's unit price, GST rate and estimated delivery date. "
+    "Include payment days, warranty months, how long the offer is valid and whether freight is included. "
+    "You can also attach your own quotation.\n\n"
     "Regards,\nProcurement, {company}\n"
 )
+
+REPLY = "Reply to this email with the filled quote sheet and keep the subject line, or submit through {link}."
+VALIDITY = "Quote validity asked: at least {days} days from the date of your quotation."
+STANDARD_TERMS = (
+    "Prices: quote in INR excluding GST. Show GST separately. Mark freight, packing and insurance as included or extra.",
+    "Packing: {packing}.",
+    "Warranty: {warranty}.",
+    "Inspection and rejection: goods will be checked against the order. Nonconforming goods may be rejected.",
+    "Late delivery: any agreed delay damages will be stated in the purchase order.",
+    "Governing law and jurisdiction: see the terms of the purchase order.",
+)
+
+# An explicit rule and named place take precedence over domestic delivery wording.
+_INCOTERM = re.compile(
+    r"^(?:Incoterms(?:®)?(?: 2020)?\s*[:\-]?\s*)?(EXW|FCA|CPT|CIP|DAP|DPU|DDP|FAS|FOB|CFR|CIF)\b", re.I
+)
+_FREIGHT_EXCLUDED = re.compile(
+    r"\b(?:ex[\s_-]*works|freight[\s_-]+(?:is[\s_-]+)?(?:extra|excluded|separate|not[\s_-]+included|collect)"
+    r"|exclud(?:e|es|ing)[\s_-]+freight|buyer[\s_-]+(?:collects|pays[\s_-]+freight))\b",
+    re.I,
+)
+DEFAULT_CLOSE_TIME = "17:00"
+
+
+@dataclass(frozen=True)
+class QuoteHeader:
+    revision: int
+    closing: str
+    incoterms: str
+
+
+def quote_header(
+    rfq: Mapping[str, Any], *, place: str | None = None, city: str | None = None, close_time: str = DEFAULT_CLOSE_TIME
+) -> QuoteHeader:
+    terms = str(rfq.get("delivery_terms") or "").strip()
+    destination = place or rfq.get("delivery_location") or "delivery location to be confirmed"
+    origin = city or "supplier pickup location to be confirmed"
+    if match := _INCOTERM.match(terms):
+        code = match[1].upper()
+        named = re.sub(r"^\s*\(?(?:Incoterms(?:®)?\s*)?2020\b\)?", "", terms[match.end() :]).strip(" ,:-–—()")
+        if not named:
+            if code in {"FAS", "FOB", "CFR", "CIF"}:
+                named = "port to be confirmed"
+            else:
+                named = origin if code in {"EXW", "FCA"} else destination
+    elif rfq.get("freight_included") is False or _FREIGHT_EXCLUDED.search(terms):
+        code, named = "EXW", origin
+    else:
+        code, named = "DAP", destination
+    return QuoteHeader(
+        int(rfq.get("revision") or 1), f"{rfq['due_date']:%d %b %Y}, {close_time} IST", f"{code} {named}"
+    )
+
 
 # What a buyer is offered as a start when a supplier asks a question: the question, a promise of an answer, and the
 # facts of the request that most questions are about. It is a draft; nobody sends it but the buyer.
@@ -112,7 +163,7 @@ REGRET_NOTE = (
 # The closing date moved (block 6): fixed words to every invited supplier that has not declined; no model writes them.
 EXTENSION = (
     "Dear {contact},\n\n"
-    "the closing date of our request for quotation {reference} is now {due_date}. If you have not quoted yet, please "
-    "reply by then. A quote you have sent stands unless you revise it.\n\n"
+    "The closing date of our request for quotation {reference} has changed. Please use the revised deadline below. "
+    "A quote you have sent stands unless you revise it.\n\n"
     "Regards,\nProcurement, {company}\n"
 )

@@ -112,8 +112,11 @@ const ControlTowerView = {
     if (first) {
       const sel = document.getElementById("ctLocation");
       if (sel) {
-        sel.innerHTML = `<option value="">All places</option>` +
-          (t.locations || []).map((place) => `<option value="${this.esc(place)}" data-place-code="${this.esc(place)}">${this.esc(UI.placeName(place))}</option>`).join("");
+        sel.innerHTML = `<option value="">All places</option>` + (t.locations || []).flatMap((code) => {
+          const name = UI.placeName(code, t.location_names?.[code]);
+          return name && name !== code ? [`<option value="${this.esc(code)}">${this.esc(name)}</option>`] : [];
+        }).join("");
+        this.locations = t.location_names || {};
         sel.value = this.location;
       }
     }
@@ -194,7 +197,7 @@ const ControlTowerView = {
     }
     if (!current()) return;
     const rows = (d.rows || []).map((row) => ({
-      record: row.label, item: UI.placeName(row.location, row.location_name),
+      record: row.label, item: UI.placeName(row.location, row.location_name || this.locations?.[row.location]),
       amount: row.value == null ? "" : UI.money(row.value, true), time: plural(row.age_days, "working day"),
       href: Auth.can("track.view") && UI.documentInfo(row.id) ? TrackView.href(row.id, true) : "",
       reason: `Open since ${UI.date(row.since)}`, badge: "Open", action: "Track document",
@@ -204,7 +207,7 @@ const ControlTowerView = {
         <div class="card-head">
           <div>
             <h2 class="card-title">${this.esc(d.title)}</h2>
-            <p class="card-sub">${plural(rows.length, "case")} · ${this.esc(this.BUCKET_LABEL[bucket])}${this.location ? ` · ${UI.placeText(this.location)}` : ""}</p>
+            <p class="card-sub">${plural(rows.length, "case")} · ${this.esc(this.BUCKET_LABEL[bucket])}${this.location ? ` · ${UI.placeText(this.location, this.locations?.[this.location])}` : ""}</p>
           </div>
           <div class="card-actions"><button type="button" class="btn btn-sm" id="ctDrillClose">Close</button></div>
         </div>
@@ -280,6 +283,10 @@ const ControlTowerView = {
 
   // ---------------------------------------------------------------- budgets (a finance person only, read only)
 
+  accountName(row) {
+    return [row.gl_code, row.gl_name].filter(Boolean).join(" · ") || "GL account";
+  },
+
   budgetTable(label, rows, holder) {
     const figures = [["budget", "Budget"], ["spent", "Spent"], ["committed", "Committed"], ["left", "Available"]];
     return UI.dataTable({
@@ -290,8 +297,7 @@ const ControlTowerView = {
       rows: rows.map((row, index) => ({
         key: index, values: Object.fromEntries(figures.map(([key]) => [key, row[key]])),
         cells: {
-          holder: UI.recordButton(holder(row)), account: row.gl_name
-            ? UI.tableText(row.gl_name) : this.esc(row.gl_code || "GL account"),
+          holder: UI.recordButton(holder(row)), account: UI.tableText(this.accountName(row)),
           status: UI.statusChip(row.over ? "Over budget" : "Within budget", row.over ? "blocked" : "done"),
           ...Object.fromEntries(figures.map(([key]) => [key, UI.wholeMoney(row[key])])),
         },
@@ -343,7 +349,7 @@ const ControlTowerView = {
       ] })}
       <div data-budget-tables class="u-stack"></div>
       ${(b.unassigned || []).length ? UI.card({ title: "Commitments without a cost centre", body: UI.facets(
-        b.unassigned.map((entry) => [`${place(entry)} · ${entry.gl_code}`, UI.money(entry.committed, true)])) }) : ""}
+        b.unassigned.map((entry) => [`${place(entry)} · ${this.accountName(entry)}`, UI.money(entry.committed, true)])) }) : ""}
       ${p ? `<details class="card card-body"><summary>Financial year periods</summary><div class="filter-bar u-mt-2">
         ${p.periods.map((period) => UI.pill(`${period.label} · ${({ locked: "Locked", open: "Open", future: "Upcoming", closed: "Closed" })[period.status] || "Open"}`,
           period.status === "locked" || period.status === "closed" ? "done" : "draft")).join(" ")}</div></details>` : ""}
@@ -364,7 +370,7 @@ const ControlTowerView = {
           id: "budget-preview", title: group.holder(budget),
           status: UI.pill(budget.over ? "Over budget" : "Within budget", budget.over ? "blocked" : "done"),
           owner: "Finance", amount: UI.money(budget.budget, true), nextStep: budget.over ? "Review commitments and spending" : "",
-          facets: [["Account", this.esc(budget.gl_name || budget.gl_code || "GL account")], ["Available", UI.money(budget.left, true)]],
+          facets: [["Account", this.esc(this.accountName(budget))], ["Available", UI.money(budget.left, true)]],
           items: UI.facts([["Held by requests", UI.money(budget.held_by_requests, true)],
             ["Held by orders", UI.money(budget.held_by_orders, true)], ["Spent", UI.money(budget.spent, true)]]),
           href: Auth.can("payment.view") ? "#/budgets-period-close/period-close" : "",

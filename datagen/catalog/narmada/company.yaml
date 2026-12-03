@@ -19,109 +19,118 @@ company:
   currency: INR
   email_domain: narmadaswitchgear.example
 location: {code: NSW-VAD, name: Vadodara fabrication plant and stores, type: plant, address: 'Unit V-17, Synthetic Switchgear Estate',
-  city: Vadodara, state_code: '24', pincode: '391350', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: VAD, head: U27,
+  city: Vadodara, state_code: '24', pincode: '391350', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: VAD, head: U23,
   stock: true}
 locations:
 - {code: NSW-HSR, name: Hosur assembly unit and stores, type: plant, address: 'Unit H-08, Synthetic Assembly Estate', city: Hosur, state_code: '33',
-  pincode: '635126', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: HSR, head: U28, stock: true}
+  pincode: '635126', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: HSR, head: U23, stock: true}
 - {code: NSW-HQ, name: Vadodara head office, type: office, address: 'Suite N-12, Synthetic Grid House', city: Vadodara, state_code: '24',
-  pincode: '390007', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: NHQ, head: U30, stock: false}
+  pincode: '390007', working_days: Mon-Fri, receiving_hours: '08:30-17:30', loc_short: NHQ, head: U23, stock: false}
 company_bank_account: {bank_code: SBI, account_no: 000000000097, ifsc: SBIN0999097}
 company_bank_ledger: SBI Narmada operating account 0097
 opening_stock_date: '2025-12-01'
 price_list_dates: ['2026-11-02', '2027-03-31']
-replenishment_department: NS-FAB
+replenishment_department: NS-STR  # the Operations person's department; its head (the Manager) answers for automatic requests
+# A team of five, one login per role (display name = role). One person holds several jobs (`combined_jobs`); the
+# platform keeps the five duties of a purchase (requester, approver, receiver, invoice approver, payer) apart per case.
+combined_jobs: true
+supplier_activation_role: manager  # the Manager checks a supplier's identity and documents and activates it
+# A small team's role permissions, as data. The Buyer books a receipt when Operations may not (Operations asked for
+# the goods, or inspects them); the Manager may inspect when Operations received (a second inspector).
+role_permissions:
+  Buyer: [grn.create]
+  Approver: [grn.inspect]
+# The Manager checks and activates what the Buyer prepares, so the Manager does not prepare it too (supplier changes,
+# documents, contracts, benchmarks: each two-person control keeps a second person). The administrator configures and
+# takes no part in a purchase (not even reviewing an Autopilot receipt case).
+role_permissions_revoked:
+  Approver: [supplier.propose, supplier.documents, contract.manage, benchmark.enter]
+  Admin: [receipt.reconcile]
 regions:
 - {code: NS-GJ, name: Gujarat operations, locations: [NSW-VAD, NSW-HQ]}
 - {code: NS-TN, name: Tamil Nadu operations, locations: [NSW-HSR]}
 departments:
-- [NS-FAB, Fabrication and busbar shop, U21]
-- [NS-ASM, Panel assembly and wiring, U22]
+- [NS-FAB, Fabrication and busbar shop, U23]
+- [NS-ASM, Panel assembly and wiring, U23]
 - [NS-STR, Materials and logistics, U23]
-- [NS-SCM, Strategic procurement, U29]
-- [NS-QA, Electrical testing and quality, U32]
-- [NS-FIN, Accounts and treasury, U25]
-- [NS-ENG, Engineering and production planning, U31]
-- [NS-ADM, Corporate services, U30]
+- [NS-SCM, Strategic procurement, U23]
+- [NS-QA, Electrical testing and quality, U23]
+- [NS-FIN, Accounts and treasury, U23]
+- [NS-ENG, Engineering and production planning, U23]
+- [NS-ADM, Corporate services, U23]
 people:
-- {code: U21, name: Aditi Vora, designation: Fabrication Lead, department: NS-FAB, manager: U27, limit: '0.00', login: aditi, roles: [
-    requester], location: NSW-VAD}
-- {code: U22, name: Naveen Krishnamurthy, designation: Assembly Lead, department: NS-ASM, manager: U28, limit: '0.00', login: naveen,
-  roles: [requester], location: NSW-HSR}
-- {code: U23, name: Hiral Parmar, designation: Stores Supervisor, department: NS-STR, manager: U27, limit: '0.00', login: hiral, roles: [
-    requester, store], location: NSW-VAD}
-- {code: U24, name: Lalitha Selvam, designation: Accounts Payable Analyst, department: NS-FIN, manager: U25, limit: '0.00', login: lalitha,
-  roles: [requester, ap], location: NSW-HQ}
-- {code: U25, name: Dinesh Gohil, designation: Finance Manager, department: NS-FIN, manager: U30, limit: '0.00', login: dinesh, roles: [
-    requester, finance], location: NSW-HQ}
-- {code: U26, name: Farah Merchant, designation: Systems Administrator, department: NS-ADM, manager: U30, limit: '0.00', login: farah,
-  roles: [requester, admin], location: NSW-HQ}
-- {code: U27, name: Bhavesh Barot, designation: Vadodara Plant Head, department: NS-FAB, manager: U30, limit: '150000.00', login: bhavesh,
-  roles: [requester, approver], location: NSW-VAD}
-- {code: U28, name: Uma Venkatesan, designation: Hosur Plant Head, department: NS-ASM, manager: U30, limit: '150000.00', login: uma, roles: [
-    requester, approver], location: NSW-HSR}
-- {code: U29, name: Harmeet Saini, designation: Purchase Manager, department: NS-SCM, manager: U30, limit: '600000.00', login: harmeet,
-  roles: [requester, approver], location: NSW-HQ}
-- {code: U30, name: Chandrika Raval, designation: Director, department: NS-ADM, manager: '', limit: '999999999.00', login: chandrika,
-  roles: [requester, approver], location: NSW-HQ}
-- {code: U31, name: Irfan Shaikh, designation: Production Planner, department: NS-ENG, manager: U27, limit: '0.00', login: irfan, roles: [
-    requester, planner], location: NSW-VAD}
-- {code: U32, name: Keerthana Rajan, designation: Electrical Quality Inspector, department: NS-QA, manager: U28, limit: '0.00', login: keerthana,
-  roles: [requester, quality], location: NSW-HSR}
-- {code: U33, name: Pranav Kamat, designation: Treasury Executive, department: NS-FIN, manager: U25, limit: '0.00', login: pranav, roles: [
-    requester, payment_preparer], location: NSW-HQ}
-- {code: U34, name: Manasi Trivedi, designation: Buyer, department: NS-SCM, manager: U29, limit: '0.00', login: manasi, roles: [requester,
-    buyer], location: NSW-VAD}
-- {code: U35, name: Suresh Muthu, designation: Assembly Stores Officer, department: NS-STR, manager: U28, limit: '0.00', login: suresh,
-  roles: [requester, store], location: NSW-HSR}
+- {code: U21, name: Operations, designation: Operations, department: NS-STR, manager: U23, limit: '0.00', login: operations,
+  roles: [requester, planner, store, quality], location: NSW-VAD}
+- {code: U22, name: Buyer, designation: Buyer, department: NS-SCM, manager: U23, limit: '0.00', login: buyer, roles: [buyer, requester],
+  location: NSW-VAD}
+- {code: U23, name: Manager, designation: Manager, department: NS-ADM, manager: '', limit: '999999999.00', login: manager,
+  roles: [approver], location: NSW-HQ}
+- {code: U24, name: Finance, designation: Finance, department: NS-FIN, manager: U23, limit: '0.00', login: finance,
+  roles: [finance, ap, payment_preparer], location: NSW-HQ}
+- {code: U25, name: Admin, designation: Admin, department: NS-ADM, manager: U23, limit: '0.00', login: admin, roles: [admin],
+  location: NSW-HQ}
 cost_centres:
 - [NSCC-FAB, Sheet metal and busbar fabrication, NS-FAB, U21]
-- [NSCC-ASM, Hosur panel assembly, NS-ASM, U22]
-- [NSCC-STR, Materials handling, NS-STR, U23]
-- [NSCC-SCM, Procurement operations, NS-SCM, U29]
-- [NSCC-QA, Electrical testing, NS-QA, U32]
-- [NSCC-FIN, Accounts and treasury, NS-FIN, U25]
-- [NSCC-ENG, Design and production control, NS-ENG, U31]
-- [NSCC-ADM, People and shared services, NS-ADM, U30]
+- [NSCC-ASM, Hosur panel assembly, NS-ASM, U21]
+- [NSCC-STR, Materials handling, NS-STR, U21]
+- [NSCC-SCM, Procurement operations, NS-SCM, U22]
+- [NSCC-QA, Electrical testing, NS-QA, U21]
+- [NSCC-FIN, Accounts and treasury, NS-FIN, U23]
+- [NSCC-ENG, Design and production control, NS-ENG, U21]
+- [NSCC-ADM, People and shared services, NS-ADM, U23]
 cost_centre_locations: {NSCC-FAB: NSW-VAD, NSCC-ASM: NSW-HSR, NSCC-STR: NSW-VAD, NSCC-SCM: NSW-VAD, NSCC-QA: NSW-HSR, NSCC-FIN: NSW-HQ,
   NSCC-ENG: NSW-VAD, NSCC-ADM: NSW-HQ}
+# one approval level: the Manager. The other names resolve to the same person, for screens and defaults that use them.
 approver_roles:
-- [plant_head, location_head, null]
-- [purchase_manager, designation, Purchase Manager]
-- [director, designation, Director]
-- [finance_manager, designation, Finance Manager]
+- [manager, designation, Manager]
+- [purchase_manager, designation, Manager]
+- [director, designation, Manager]
 - [buyer, designation, Buyer]
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
-  NS-REQUEST-1,request,0.00,7500.00,ANY,ANY,ANY,ANY,auto,1,2025-12-01,
-  NS-REQUEST-2,request,7500.01,150000.00,ANY,ANY,ANY,ANY,plant_head,1,2025-12-01,
-  NS-REQUEST-3,request,150000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
-  NS-PO-1,po,0.00,120000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
-  NS-PO-2,po,120000.01,600000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
-  NS-PO-3,po,600000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
-  NS-PO_AMENDMENT-1,po_amendment,0.00,600000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
-  NS-PO_AMENDMENT-2,po_amendment,600000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
-  NS-PRICE_VARIANCE-1,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
-  NS-PAYMENT_RUN-1,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
-  NS-SHORT_CLOSE-1,short_close,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
-  NS-SUPPLIER_ACTIVATION-1,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
-  NS-ADVANCE-1,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-12-01,
-  NS-FORWARD_BUY-1,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-12-01,
-  NS-NON_PO_INVOICE-1,non_po_invoice,0.00,999999999.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-12-01,
+  NS-REQUEST-1,request,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-12-01,
+  NS-REQUEST-2,request,50000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-PO-1,po,0.00,50000.00,ANY,ANY,ANY,ANY,buyer,1,2025-12-01,
+  NS-PO-2,po,50000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-PO_AMENDMENT-1,po_amendment,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-PRICE_VARIANCE-1,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-PAYMENT_RUN-1,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-SHORT_CLOSE-1,short_close,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-SUPPLIER_ACTIVATION-1,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-ADVANCE-1,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-FORWARD_BUY-1,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-NON_PO_INVOICE-1,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-12-01,
+  NS-NON_PO_INVOICE-2,non_po_invoice,50000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+# the autonomy gate (set by the reset). rfq.send and stock_check.confirm are not here: the platform lets only a live
+# Autopilot policy decide those without a person (agents/autonomy.py AUTOPILOT_ONLY)
+autonomy:
+  po.issue: auto
+  po.send: auto
+  supplier.change: auto
+  supplier.remind: auto
+  planning.trigger: auto
+  quote.read: propose
+  rfq.award: propose
+# touchless orders (contract and safe-reorder lines) up to Rs 50,000 with GST, within 2% of the estimate
+touchless_rule: {effective_from: '2025-12-01', value_limit: '50000.00', price_pct: '2', note: Narmada touchless limit}
 settings:
+- [auto_payment_run, 'true', Propose the weekly payment run for Finance review]
 - [budget_policy, warn, Show budget exceptions to the approver]
-- [auto_store_check, 'false', Run stock checks on demand for this exercise]
-- [store_check_submit, 'false', Leave shortfalls as drafts]
-- [auto_replenishment, 'false', Run replenishment on demand]
+- [auto_store_check, 'true', Propose the store check as soon as demand arrives]
+- [store_check_submit, 'true', A confirmed store check submits the shortfall requests]
+- [auto_replenishment, 'true', The daily run raises requests for stock at its reorder point]
 - [tds_applicable_on_goods, 'false', Synthetic buyer turnover below the goods TDS threshold]
 - [tds_auto_confirm_zero, 'true', Confirm zero withholding automatically]
 - [payment_run_otp_above, '0.00', Require a code for each nonzero payment run]
-- [po_send_requires_confirmation, 'true', Buyer confirms each dispatch]
+- [po_send_requires_confirmation, 'false', Approved orders are sent without a separate confirmation]
 - [receiving_buffer_days, '1', One working day between receipt and demand]
 - [min_quotes_default, '2', Use at least two qualified bids by default]
 - [purchase_mailbox, buying@narmadaswitchgear.example, Purchase communications]
 - [invoice_receipt_mailbox, accounts@narmadaswitchgear.example, Supplier bills]
 - [request_mailbox, material@narmadaswitchgear.example, Staff requisitions]
+- [buyer_may_receive, 'true', The buyer may book a receipt when Operations asked for the goods or inspects them (never inspect)]
+- [clean_match_approver, rule, 'A clean three-way match is approved by the match rule, so Finance may enter and pay it']
+- [supplier_portal_on_activation, 'true', An activated supplier's primary contact may sign in to the supplier portal]
 tolerances:
 - version: 1
   effective_from: '2025-12-01'
@@ -187,7 +196,7 @@ items:
 - {code: NSW-GI-SHEET, name: Galvanised sheet for gland plates 1.6 mm, description: Galvanised sheet for gland plates 1.6 mm, category: NS-MTL,
   unit: KGS, hsn: '72104900', gst: ['18', '18'], price: '96.00', lead: 5, on_hand: '140', stock_by_location: {NSW-HSR: {on_hand: '110'}}}
 - {code: NSW-CU-TAPE, name: Annealed copper earthing strip, description: Annealed copper earthing strip, category: NS-MTL, unit: KGS,
-  hsn: '74091100', gst: ['18', '18'], price: '880.00', lead: 5, on_hand: '93', stock_by_location: {NSW-HSR: {on_hand: '55'}}}
+  hsn: '74091100', gst: ['18', '18'], price: '880.00', lead: 5, on_hand: '10', stock_by_location: {NSW-HSR: {on_hand: '55'}}}
 - {code: NSW-AL-ALT, name: Aluminium 6101 busbar flat 100 x 8 mm, description: Aluminium 6101 busbar flat 100 x 8 mm, category: NS-MTL,
   unit: KGS, hsn: '76042990', gst: ['18', '18'], price: '382.00', lead: 5, on_hand: '38', stock_by_location: {NSW-HSR: {on_hand: '20'}}}
 - {code: NSW-MCCB-250, name: 250 A four-pole moulded case breaker 36 kA, description: 250 A four-pole moulded case breaker 36 kA, category: NS-PRT,

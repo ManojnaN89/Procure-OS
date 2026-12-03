@@ -17,6 +17,7 @@ from p2p.erp import freshness
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import round_money
 from p2p.formulas.words import count
+from p2p.mrp import quantities
 from p2p.platform import audit, notifications, permissions, tasks, workflows
 from p2p.platform.sod import Actor, user
 from p2p.requests import drafts, estimates, lifecycle, need_check
@@ -797,19 +798,24 @@ def _make_direct_request(db: Session, row: dict[str, Any], today: date) -> None:
     if _documents(db, [row["id"]]) != ([], []):
         return
     item = drafts.item_info(db, [row["item_code"]])[row["item_code"]]
-    quote = estimates.for_item(
-        db, item["code"], row["uom"], row["qty"], today, item["standard_price"], row["location_code"]
-    )
+    attributes = db.scalar(text("select attributes from item where code = :item"), {"item": item["code"]})
+    unit, base_unit = row["uom"], item["base_uom"]
+    qty = quantities.round_up(Decimal(row["qty"]), quantities.whole_numbers_only(unit, attributes if unit == base_unit else None))
+    base = need_check.base_quantity(db, item, unit, qty)
+    rounded_base = quantities.round_up(base, quantities.whole_numbers_only(base_unit, attributes))
+    if rounded_base != base:
+        qty, unit, base = rounded_base, base_unit, rounded_base
+    if not 0 < base < quantities.STORED_QTY_LIMIT or qty >= quantities.STORED_QTY_LIMIT:
+        raise NeedError(f"Enter a quantity within the stock limits for {item['code']}.")
+    quote = estimates.for_item(db, item["code"], unit, qty, today, item["standard_price"], row["location_code"])
     if quote is None or quote.price <= 0:
         raise NeedError("The item needs a usable estimate.")
-    qty = Decimal(row["qty"])
-    base = need_check.base_quantity(db, item, row["uom"], qty)
     dept = row["department_code"] or drafts.planning_department(db)
     line = drafts.DraftLine(
         item["code"],
         item["name"],
         qty,
-        row["uom"],
+        unit,
         base,
         quote.price,
         round_money(qty * quote.price),
@@ -1205,7 +1211,9 @@ def withdraw_held(db: Session, tenant: str, demand_id: int, user_id: int, *, now
         )
         for row in rows
     ):
-        raise NeedError("Only the scoped requester can withdraw this group.", 403)
+        raise permissions.Refused(
+            "Only the requester with access to this place and department can withdraw this group.", "request.submit"
+        )
     from p2p.requests import material  # noqa: PLC0415 - cancel through the domain workflow
 
     requests, material_requests = _documents(db, [r["id"] for r in rows])

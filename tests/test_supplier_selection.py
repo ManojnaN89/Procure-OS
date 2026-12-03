@@ -217,6 +217,88 @@ def test_failing_quotes_are_dropped_with_reasons_and_the_rest_ranked_on_total_co
     assert line.why.startswith("Lowest total cost among 1 qualifying offer: ₹ 550.00 (price and freight; GST is")
 
 
+@pytest.mark.parametrize("header_only", [False, True])
+def test_saved_need_by_excludes_a_late_quote_until_the_buyer_records_an_override(
+    shop: Session, outbox: Outbox, header_only: bool
+) -> None:
+    # Given an older RFQ with no need-by on its line, and the request's date on the line or header.
+    request, rfq = _one_line(shop, outbox)
+    shop.execute(text("update rfq_line set need_by = null where rfq_no = :n"), {"n": rfq})
+    if header_only:
+        shop.execute(text("update request_line set need_by = null where request_no = :n"), {"n": request})
+        shop.execute(text("update request set need_by = :d where no = :n"), {"n": request, "d": NEED_BY})
+    shop.commit()
+    _quote(shop, rfq, "S1", "100", days=14)
+    _quote(shop, rfq, "S2", "90", days=15)
+    _quote(shop, rfq, "S3", "110", days=13)
+
+    # When comparison is opened the next day, the delivery dates quoted yesterday have not moved.
+    (line,) = _comp(shop, rfq, TODAY + timedelta(days=1)).lines
+    offers = {o.supplier_code: o for o in line.offers}
+    assert line.need_by == NEED_BY
+    assert (offers["S1"].delivery_date, offers["S1"].flags) == (NEED_BY, [])
+    assert offers["S2"].flags == ["delivers 1 day after it is needed"]
+    assert (line.recommended, line.qualifying) == ("S1", 2)
+
+    # Then a blank reason or a service cannot select the late quote, and the buyer's reason is kept.
+    with pytest.raises(quotes.QuoteError, match="line 1: .* delivers 1 day late"):
+        quotes.award(shop, rfq, {1: "S2"}, BUYER, reason="  ", as_of=TODAY)
+    with pytest.raises(quotes.QuoteError, match="required from the buyer"):
+        quotes.award(shop, rfq, {1: "S2"}, quotes.SERVICE, reason="Use the cheaper supplier", as_of=TODAY)
+    assert shop.execute(text("select count(*) from award")).scalar_one() == 0
+    reason = "The store confirmed that existing stock covers the extra day"
+    saved = quotes.award(shop, rfq, {1: "S2"}, BUYER, reason=reason, as_of=TODAY)
+    assert saved.overridden == [1]
+    assert shop.execute(text("select reason, overridden from award")).one() == (reason, True)
+
+
+def test_quote_screen_has_the_company_weights_and_the_inputs_for_trials(shop: Session, outbox: Outbox) -> None:
+    _, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "100", days=14)
+    _quote(shop, rfq, "S2", "110", days=5)
+    _quote(shop, rfq, "S3", "90", days=15)
+
+    (line,) = quotes.comparison_as_shown(shop, rfq, TODAY, explain=True).lines
+
+    explanation = line.explanation
+    assert isinstance(explanation, dict) and explanation["method"] == "total_cost"
+    trial = explanation["trial"]  # type: ignore[typeddict-item]
+    assert trial["weights"] == {"price": "40.00", "delivery": "30.00", "quality": "20.00", "payment_terms": "10.00"}
+    assert D(trial["offers"][f"{rfq}-S1-R1"]["score_parts"]["price"]) == 1
+    late = trial["offers"][f"{rfq}-S3-R1"]
+    assert late["late_by"] == 1 and late["score_parts"] == {}
+    assert late["delivery_date"] == (NEED_BY + timedelta(days=1)).isoformat()
+
+
+def test_order_uses_terms_and_freight_from_the_awarded_quote_revision(shop: Session, outbox: Outbox) -> None:
+    request, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "110", freight="99")
+    awarded = quotes.enter_quote(
+        shop,
+        rfq,
+        quotes.QuoteInput(
+            supplier_code="S1",
+            payment_terms_code="NET45",
+            delivery_terms="for_destination",
+            freight=D("48.30"),
+            lines=[quotes.QuoteLineInput(1, D("100"), D("18"), delivery_days=14)],
+        ),
+        BUYER,
+    )
+    _quote(shop, rfq, "S2", "125", freight="99")
+
+    assert quotes.award(shop, rfq, {1: "S1"}, BUYER, as_of=TODAY).complete
+    (po_no,) = service.order_request(shop, shop.info["slug"], request, as_of=TODAY, consolidate=False).pos
+    assert shop.execute(
+        text("select payment_terms_code, delivery_terms from po where no = :n"), {"n": po_no}
+    ).one() == (
+        "NET45",
+        "for_destination",
+    )
+    assert shop.execute(text("select source_ref from po_line where po_no = :n"), {"n": po_no}).scalar_one() == awarded
+    assert shop.execute(text("select amount from po_charge where po_no = :n"), {"n": po_no}).scalar_one() == D("48.30")
+
+
 def test_without_a_gst_registration_the_gst_is_part_of_the_cost(shop: Session, outbox: Outbox) -> None:
     shop.execute(text("update location set gstin = null"))
     shop.commit()

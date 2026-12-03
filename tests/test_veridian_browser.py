@@ -44,19 +44,20 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
 
             store = actor("store", "receiving")
             row = store.locator("#waitingWrap").get_by_role("row").filter(has_text=po)
-            row.get_by_role("button", name="Receive goods", exact=True).click()
-            card = store.get_by_role("dialog", name=re.compile(r"^Receive goods\b"))
-            card.get_by_label(re.compile(r"^Arrived now:")).fill("1000")
+            row.locator("[data-row-open]").first.click()  # the order's receive page, a full page
+            card = store.locator("[data-receive-entry]")
+            card.get_by_label(re.compile(r"^Received now:")).fill("1000")
             card.get_by_label("Delivery challan", exact=True).fill("DEMO-BROWSER-01")
             card.get_by_label("Batch number", exact=True).fill(batch)
             card.get_by_label("Manufactured on", exact=True).fill((today - timedelta(days=1)).isoformat())
             card.get_by_label("Expiry date", exact=True).fill((today + timedelta(days=120)).isoformat())
-            card.get_by_role("button", name="Review receipt", exact=True).click()
-            receipt = _post(store, f"/api/purchase-orders/{po}/receive", "#recvPost").json()["receipt"]
+            card.get_by_role("button", name="Post receipt", exact=True).click()
+            confirm = "dialog.suite-confirm .btn-primary"
+            receipt = _post(store, f"/api/purchase-orders/{po}/receive", confirm).json()["receipt"]
             expect(store.locator("#toastHost")).to_contain_text("Waiting for quality inspection")
             expect(store.locator(".suite-object").get_by_text(receipt, exact=True)).to_be_visible()
             expect(store.get_by_role("link", name=f"Purchase order {po}", exact=True).first).to_be_visible()
-            expect(store.get_by_role("button", name="Record inspection", include_hidden=True)).to_have_count(0)
+            expect(store.get_by_role("button", name="Inspect now", include_hidden=True)).to_have_count(0)
             lot = run.lot_of(batch)
             assert run.q("select status, certificate_verified_at from stock_lot where id=:i", i=lot) == [
                 ("quarantine", None)
@@ -81,10 +82,12 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
             _post(qa, f"{path}/verify", "#coaVerify")
             expect(qa_row.get_by_text("Verified", exact=True)).to_be_visible()
             qa.goto(f"{URL}/#/receiving/{receipt}")
+            qa.get_by_role("button", name="Inspect now", exact=True).click()
             qa.get_by_label(re.compile(r"^Accepted:")).fill("1000")
-            _post(qa, f"/api/receipts/{receipt}/inspect", "#inspectBtn")
+            qa.get_by_role("button", name="Confirm inspection", exact=True).click()
+            _post(qa, f"/api/receipts/{receipt}/inspect", confirm)
             expect(qa.locator("#appContent")).to_contain_text("Inspection passed")
-            expect(qa.locator("#toastHost")).to_contain_text("Accepted items released to stock")
+            expect(qa.locator("#toastHost")).to_contain_text("Accepted goods released to stock")
             assert run.q("select status, certificate_verified_at is not null from stock_lot where id=:i", i=lot) == [
                 ("released", True)
             ]

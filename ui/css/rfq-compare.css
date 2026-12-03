@@ -1,0 +1,139 @@
+.rfq-compare-panel.suite-side-modal {
+  width: min(96vw, 72rem);
+  max-width: 100%;
+}
+
+.rfq-compare-controls,
+.rfq-compare-controls fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: .75rem;
+}
+
+.rfq-compare-controls fieldset[hidden] {
+  display: none;
+}
+
+.rfq-compare-controls label {
+  display: grid;
+  gap: .25rem;
+}
+
+.rfq-compare-controls fieldset input {
+  width: 7rem;
+}
+
+.rfq-compare-controls .rfq-compare-toggle {
+  display: flex;
+  align-items: center;
+}
+
+.rfq-compare-controls small {
+  flex-basis: 100%;
+}
+
+.rfq-compare-method {
+  padding-inline-start: 1.25rem;
+}
+
+.rfq-compare-line {
+  margin-block: 1.25rem;
+}
+
+.rfq-compare-scroll {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+}
+
+.rfq-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.rfq-compare-table th,
+.rfq-compare-table td {
+  min-width: 9.5rem;
+  padding: .55rem .75rem;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid var(--border);
+}
+
+.rfq-compare-table th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--surface);
+}
+
+.rfq-compare-table thead th,
+.rfq-compare-table thead th:first-child {
+  background: var(--surface-2, var(--surface));
+}
+
+.rfq-compare-risk,
+.price-variance-over {
+  color: var(--color-danger-text, var(--danger));
+  font-weight: 600;
+}
+
+.price-variance-under {
+  color: var(--color-success-text, var(--success));
+  font-weight: 600;
+}
+
+.rfq-selection-reasons {
+  min-width: 13rem;
+  margin-block: .35rem;
+}
+
+.rfq-selection-reasons ul {
+  margin-block: .3rem 0;
+  padding-inline-start: 1.1rem;
+}
+
+.rfq-selection-reasons li + li {
+  margin-block-start: .3rem;
+}
+
+.rfq-compare-chart {
+  margin: .8rem 0;
+}
+
+.rfq-compare-chart figcaption {
+  margin-bottom: .35rem;
+  font-weight: 650;
+}
+
+.rfq-compare-bar {
+  display: grid;
+  grid-template-columns: minmax(5rem, 11rem) minmax(3rem, 1fr) auto;
+  align-items: center;
+  gap: .75rem;
+}
+
+.rfq-compare-bar meter {
+  width: 100%;
+  height: .85rem;
+  accent-color: var(--accent);
+}
+
+.rfq-buying-explanation summary {
+  color: var(--link, var(--accent));
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rfq-buying-explanation p {
+  margin: .45rem 0;
+}
+
+.rfq-route-link {
+  max-width: 100%;
+  min-height: 0;
+  padding: .15rem .35rem;
+  text-align: start;
+  white-space: normal;
+}

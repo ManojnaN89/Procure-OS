@@ -41,6 +41,22 @@ const ServicesView = {
       input.addEventListener("change", () => this.reverseAction(data.entries.find((entry) => String(entry.id) === input.value)));
     });
     this.reverseAction(null);
+    const entries = new Map(data.entries.map((entry) => [String(entry.id), entry]));
+    body.querySelectorAll("[data-service-activity]").forEach((button) => {
+      button.onclick = () => this.openActivity(body, entries.get(button.dataset.serviceActivity), button);
+    });
+    if (params?.entry && entries.has(params.entry)) this.openActivity(body, entries.get(params.entry));
+  },
+
+  openActivity(host, entry, opener) {
+    const panel = UI.openPreview(host, {
+      id: "service-activity-preview", title: entry.name || "Service confirmation", number: entry.id,
+      status: statusBadge(entry.status),
+      href: Auth.can("track.view") ? TrackView.href(entry.id) : "", openLabel: "Track service confirmation",
+      facets: [["Order", UI.documentNumber(entry.po_no)], ["Confirmed", UI.date(entry.on)]],
+      body: '<div data-record-activity></div>',
+    }, { opener });
+    void UI.activity(panel.querySelector("[data-record-activity]"), { type: "service_entry", id: entry.id });
   },
 
   toConfirm(data) {
@@ -66,7 +82,7 @@ const ServicesView = {
           { label: "Confirmed so far", value: `${formatQty(line.confirmed)} ${UI.unit(line.uom)}`.trim() },
           { label: "Left to confirm", value: `${formatQty(line.left)} ${UI.unit(line.uom)}`.trim() },
         ], "Service quantities")}
-        ${this.confirmFields()}
+        ${this.confirmFields(line)}
         ${this.confirmButton(only)}
     </section>`;
   },
@@ -80,10 +96,10 @@ const ServicesView = {
     return state ? UI.statusChip(...state) : "";
   },
 
-  confirmFields() {
+  confirmFields(line) {
     return `<div class="form-grid u-mt-3">
       <label>How you measure it<select class="svc-basis"><option value="pct">Percent of the order</option><option value="qty">Quantity</option><option value="amount">Amount in rupees</option></select></label>
-      <label>How much was done<input class="svc-value" type="number" inputmode="decimal" min="0" step="any"></label>
+      <label>How much was done<input class="svc-value" type="number" inputmode="decimal" min="0.0001" step="0.0001" data-whole="${Boolean(line?.whole_quantity)}" data-unit="${this.esc(line?.uom)}"></label>
       </div><details class="u-mt-2"><summary>Period and remarks (optional)</summary>
         <div class="form-grid u-mt-2">
           <label>Period from<input class="svc-from" type="date"></label>
@@ -102,11 +118,15 @@ const ServicesView = {
     if (!box) return;
     const note = box.querySelector(".svc-note");
     const basis = box.querySelector(".svc-basis");
-    const value = box.querySelector(".svc-value").value;
-    if (value === "" || Number(value) <= 0) {
-      note.textContent = "Say how much of the service was done.";
+    const field = box.querySelector(".svc-value");
+    const whole = basis.value === "qty" && field.dataset.whole === "true";
+    field.step = whole ? "1" : "0.0001";
+    field.min = whole ? "1" : "0.0001";
+    if (quantityError(field, { field: "amount completed", unit: basis.value === "qty" ? field.dataset.unit : "" })) {
+      field.focus();
       return;
     }
+    const value = field.value;
     note.textContent = "";
     const button = box.querySelector(".svc-send");
     button.disabled = true;
@@ -132,7 +152,7 @@ const ServicesView = {
     }
     if (onDecision) onDecision(result.data);
     else {
-      const href = Auth.can("track.view") ? TrackView.href(result.data.entry) : "#/services?tab=done";
+      const href = `#/services?tab=done&entry=${encodeURIComponent(result.data.entry)}`;
       UI.actionToast({ number: result.data.entry, outcome: "confirmed", detail: UI.money(result.data.amount),
         next: { message: result.data.rematched ? "Invoices checked again" : "Recorded against the purchase order", documents: [{ no: box.dataset.po }] }, href });
       this.render(document.getElementById("appContent"));
@@ -144,7 +164,7 @@ const ServicesView = {
       ? `<section class="card"><div class="card-head"><div><h2 class="card-title">Your Confirmations</h2>
       <p class="card-sub">${plural(data.entries.length, "confirmation")}</p></div></div>
       <div class="table-wrap"><table class="data-table"><thead><tr><th><span class="sr-only">Select</span></th><th>Entry</th><th>Order</th><th>Service</th><th class="num">Confirmed</th><th class="num">Amount</th><th>On</th><th>How</th><th>Status</th></tr></thead>
-      <tbody>${data.entries.map((entry) => `<tr><td>${entry.can_reverse ? `<input type="radio" name="serviceEntry" value="${this.esc(entry.id)}" aria-label="Reverse ${this.esc(entry.id)}">` : `<span class="cell-muted text-xs">Cannot be reversed</span>`}</td><td class="doc-no">${this.esc(entry.id)}</td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(entry.po_no)}">${this.esc(entry.po_no)}</a> line ${this.esc(entry.line_no)}</td><td>${this.esc(entry.name)}<div class="cell-muted">${this.esc(entry.supplier)}</div></td><td class="num">${this.esc(formatQty(entry.qty))} ${this.esc(entry.uom || "")}</td><td class="num">${UI.money(entry.amount)}</td><td>${UI.date(entry.on)}</td><td>${this.via(entry)}${entry.period_from || entry.period_to ? `<div class="cell-muted">${entry.period_from ? UI.date(entry.period_from) : "—"} to ${entry.period_to ? UI.date(entry.period_to) : "—"}</div>` : ""}</td><td>${statusBadge(entry.status)}${entry.reversed_on ? `<div class="cell-muted">reversed ${UI.date(entry.reversed_on)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
+      <tbody>${data.entries.map((entry) => `<tr><td>${entry.can_reverse ? `<input type="radio" name="serviceEntry" value="${this.esc(entry.id)}" aria-label="Reverse ${this.esc(entry.id)}">` : `<span class="cell-muted text-xs">Cannot be reversed</span>`}</td><td class="doc-no"><button type="button" class="btn btn-sm" data-service-activity="${this.esc(entry.id)}">${this.esc(entry.id)}</button></td><td><a class="doc-no" href="#/purchase-orders/${encodeURIComponent(entry.po_no)}">${this.esc(entry.po_no)}</a> line ${this.esc(entry.line_no)}</td><td>${this.esc(entry.name)}<div class="cell-muted">${this.esc(entry.supplier)}</div></td><td class="num">${this.esc(formatQty(entry.qty))} ${this.esc(entry.uom || "")}</td><td class="num">${UI.money(entry.amount)}</td><td>${UI.date(entry.on)}</td><td>${this.via(entry)}${entry.period_from || entry.period_to ? `<div class="cell-muted">${entry.period_from ? UI.date(entry.period_from) : "—"} to ${entry.period_to ? UI.date(entry.period_to) : "—"}</div>` : ""}</td><td>${statusBadge(entry.status)}${entry.reversed_on ? `<div class="cell-muted">reversed ${UI.date(entry.reversed_on)}</div>` : ""}</td></tr>`).join("")}</tbody></table></div>
       ${data.entries.length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : ""}</section><div id="serviceReverseAction"></div>`
       : UI.emptyState({ title: "You have not confirmed a service yet", text: "Confirm a service on the To confirm tab and it will appear here.", icon: "ti-history" });
     return `<div id="svcDone">${list}</div>`;
@@ -199,8 +219,9 @@ const ServicesView = {
         this.reverseNote(result.data.detail || "The confirmation was not reversed.");
         return;
       }
-      if (result.data.proposal_id) UI.toast(`Reversal proposed for approval (proposal ${result.data.proposal_id}).`, "success");
-      else UI.toast("Service confirmation reversed.", "success");
+      const href = `#/services?tab=done&entry=${encodeURIComponent(entry.id)}`;
+      if (result.data.proposal_id) UI.toast(`${entry.id} reversal proposed · Waiting for approval`, "success", href);
+      else UI.toast(`${entry.id} reversed · Accounts reviews the invoice hold`, "success", href);
       this.render(document.getElementById("appContent"), null, "done");
     });
   },

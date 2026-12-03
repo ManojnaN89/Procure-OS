@@ -22,6 +22,7 @@ PRICE = "price_variance"
 QTY = "qty_over_received"
 IRN = "irn_missing"
 GSTIN = "gstin_mismatch"
+GSTIN_MISSING = "gstin_missing"
 TAX = "tax_not_allowed"
 TAX_HEAD = "tax_head"  # block 10's header check: IGST where CGST and SGST are due, or the reverse
 GST = "gst_mismatch"
@@ -34,6 +35,7 @@ BLOCK_KIND = {
     ARITH: "match",
     IRN: "tax",
     GSTIN: "tax",
+    GSTIN_MISSING: "tax",
     TAX: "tax",
     TAX_HEAD: "tax",
     GST: "tax",
@@ -165,6 +167,8 @@ def header_problem(h: Header) -> str | None:
         and not (h.irn or "").strip()
     ):
         return IRN
+    if h.valid_supplier_gstins and not (h.invoice_supplier_gstin or "").strip():
+        return GSTIN_MISSING
     if h.order_buyer_gstin and h.invoice_buyer_gstin != h.order_buyer_gstin:
         return GSTIN
     if h.valid_supplier_gstins and h.invoice_supplier_gstin not in h.valid_supplier_gstins:

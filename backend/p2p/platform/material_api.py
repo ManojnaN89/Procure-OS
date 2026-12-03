@@ -13,13 +13,15 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import planning
 from p2p.approvals.workflow import org_code_of
+from p2p.formulas import quantities as input_rules
+from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
 from p2p.invoices.track import Reader
-from p2p.platform import decision_followup, ratelimit, routing
+from p2p.platform import decision_followup, input_policy, ratelimit, routing
 from p2p.platform.permissions import can, can_any, can_anywhere, require, require_any
 from p2p.platform.sod import user
 from p2p.receiving.stock import StockError
-from p2p.requests import demand_list, material, stock_check
+from p2p.requests import demand_list, estimates, material, progress, stock_check
 
 router = APIRouter(prefix="/api/material-requests", tags=["material requests"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -31,6 +33,7 @@ QTY_FIELDS = (
     "entered_qty",
     "reserved_qty",
     "issued_qty",
+    "issuable_qty",
     "requested_qty",
     "buy_qty",
     "short",
@@ -136,22 +139,23 @@ def my_material_requests(db: Db, ctx: Requester, worklist: bool = False) -> dict
                 }
             )
     if worklist:
-        purchases = _related_purchases(db, ctx.user_id, list(requests))
+        summaries = _purchase_work(db, ctx.user_id, list(requests))
         for no, entry in requests.items():
-            entry["purchases"] = purchases.get(no, [])
+            entry.update(summaries[no])
     return {"requests": list(requests.values())}
 
 
-def _related_purchases(db: Session, user_id: int, numbers: list[str]) -> dict[str, list[dict[str, Any]]]:
+def _purchase_work(db: Session, user_id: int, numbers: list[str]) -> dict[str, dict[str, Any]]:
     """The live stage of purchasing for these material lines, including shared purchases."""
     if not numbers:
         return {}
     reader = Reader(db, user_id)
-    result: dict[str, list[dict[str, Any]]] = {}
     readable: dict[str, bool] = {}
-    for row in db.execute(
-        text("""
+    rows = (
+        db.execute(
+            text("""
             select m.mr_no, r.no, r.status, r.created_at,
+                   array_agg(distinct p.line_no) filter (where p.status <> 'cancelled' and m.status <> 'cancelled') as lines,
                    bool_or(p.status = 'ordered') as ordered, bool_or(q.status <> 'cancelled') as quoted,
                    (select u.name from approval_step s join org_user u on u.code = coalesce(s.delegate, s.approver)
                     where s.request_no = r.no and s.round = r.approval_round and s.status = 'pending'
@@ -164,22 +168,43 @@ def _related_purchases(db: Session, user_id: int, numbers: list[str]) -> dict[st
             where m.mr_no = any(:numbers)
             group by m.mr_no, r.no order by r.created_at desc, r.no desc
         """),
-        {"numbers": numbers},
-    ).mappings():
+            {"numbers": numbers},
+        )
+        .mappings()
+        .all()
+    )
+    orders = progress.by_request(db, list({row["no"] for row in rows}))
+    amounts = estimates.material_values(db, numbers, business_today())
+    result: dict[str, dict[str, Any]] = {
+        no: {"amount": str(amounts[no]) if amounts.get(no) is not None else None, "purchases": []} for no in numbers
+    }
+    material_parts: dict[str, list[progress.Progress]] = {}
+    for row in rows:
         no = row["no"]
         if no not in readable:
             readable[no] = reader.can_read("request", no)
-        stage = "order" if row["ordered"] else "quotation" if row["quoted"] else None
-        result.setdefault(row["mr_no"], []).append(
+        parts = [part for line in row["lines"] or [] for part in orders.get(no, {}).get(line, [])]
+        order = progress.summarize(parts)
+        stage = "order" if order or row["ordered"] else "quotation" if row["quoted"] else None
+        status = order.status if order else row["status"]
+        if order is None and status == "closed" and row["ordered"]:
+            status = "ordered"
+        if row["status"] not in ("cancelled", "rejected"):
+            material_parts.setdefault(row["mr_no"], []).extend(parts)
+        result[row["mr_no"]]["purchases"].append(
             {
                 "id": no,
-                "status": row["status"],
+                "status": status,
                 "stage": stage,
+                "order_due": order.due.isoformat() if order and order.due else None,
                 "waiting_for": row["waiting_for"],
                 "created_at": row["created_at"].isoformat(),
                 "can_open": readable[no],
             }
         )
+    for no, parts in material_parts.items():
+        if order := progress.summarize(parts):
+            result[no].update(order_status=order.status, order_due=order.due.isoformat() if order.due else None)
     return result
 
 
@@ -210,7 +235,7 @@ def my_material_request(no: str, db: Db, ctx: Requester) -> dict[str, Any]:
     for line in shown["lines"]:
         for part in line["supply"]:
             part.pop("supplier", None)
-    return {**shown, **dict(mine), "purchases": _related_purchases(db, ctx.user_id, [no]).get(no, [])}
+    return {**shown, **dict(mine), **_purchase_work(db, ctx.user_id, [no])[no]}
 
 
 @router.post("/make")
@@ -281,12 +306,10 @@ def _quantities(payload: dict[str, Any]) -> dict[int, Decimal] | None:
     if not isinstance(given, dict):
         raise HTTPException(422, "lines must map line numbers to quantities")
     try:
-        out = {int(k): Decimal(str(v)) for k, v in given.items()}
-    except (ValueError, InvalidOperation):
-        raise HTTPException(422, "lines must map line numbers to quantities") from None
-    if not all(q.is_finite() for q in out.values()):
-        raise HTTPException(422, "quantities must be numbers")
-    return out
+        return {input_rules.integer(k, "Line number", minimum=1): input_rules.number(v, f"Line {k} quantity")
+                for k, v in given.items()}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @router.post("/{no}/issue")
@@ -294,6 +317,8 @@ def issue(no: str, db: Db, ctx: Store, payload: dict[str, Any] | None = None) ->
     """Production starts: issue what is set aside (all of it, or {"lines": {line_no: qty}})."""
     try:
         issued = material.issue(db, ctx.user_id, no, _quantities(payload or {}))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     except (material.MaterialError, StockError) as exc:
         raise HTTPException(404 if "there is no" in str(exc) else 409, str(exc)) from None
     return {"issued": {k: format_qty(v) for k, v in issued.items()}}
@@ -383,11 +408,15 @@ def stock_check_record(no: str, db: Db, ctx: CheckViewer) -> dict[str, Any]:
         raise HTTPException(404, "There is no such stock check")
     check["can_resend"] = can_plan and check["status"] == "sent_back" and not check["replacement"]
     if check["can_resend"]:
+        policy = input_policy.load(db)
+        check["latest_need_by"] = policy.latest_need(business_today()).isoformat()
+        check["max_quantity"] = format_qty(policy.max_qty)
         check["planner_lines"] = [
             {
                 "id": line["mr_line_id"],
                 "item": line["item_name"],
                 "unit": line["unit"],
+                "whole_quantity": policy.whole(line["unit"], line["attributes"] if line["unit"] == line["base_uom"] else None),
                 "qty": format_qty(line["qty"]),
                 "need_by": line["need_by"].isoformat(),
             }
@@ -444,6 +473,9 @@ def resend_check(no: str, payload: CheckResend, db: Db, ctx: Planner) -> dict[st
             tenant=ctx.slug,
             edits={line_id: (edit.qty, edit.need_by) for line_id, edit in payload.lines.items()},
         )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from None
     except stock_check.StockCheckError as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from None

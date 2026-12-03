@@ -27,7 +27,7 @@ from p2p.agents.autopilot_policy import (
 from p2p.erp import freshness
 from p2p.formulas.calendar import business_now
 from p2p.formulas.contracts import ceiling_breach
-from p2p.formulas.money import to_decimal
+from p2p.formulas.money import format_qty, to_decimal
 from p2p.platform import audit, events, outbox, permissions, reference, settings, sod, tasks, tenants, workflows
 from p2p.platform.rows import rows
 
@@ -77,6 +77,7 @@ CHECK_OWNERS = {
     **dict.fromkeys(autopilot_owners.BUYER_STOPS, "po.create"),
     "over_limit_request": "request.approve",
     "over_limit_po": "po.approve",
+    "stock_on_hold": "material.manage",
 }
 ACTION_OWNERS = {
     "mrp.run": "mrp.run",
@@ -91,7 +92,8 @@ EVIDENCE_FIELDS = {
     "freshness": ("entity", "required", "stale", "last_synced_at", "threshold_hours", "rule_version"),
     "duplicates": ("ref", "version", "decision", "decision_candidate_version", "decision_ref"),
     "budget": ("ref", "available", "taxable", "locked", "rule_version"),
-    "supplier": ("code", "active", "eligible", "documents_valid"),
+    "supplier": ("code", "active", "eligible", "documents_valid", "why"),
+    "stock": ("item", "location", "need", "free", "quality_hold", "reserved", "safety", "short"),
     "contract": ("ref", "remaining_qty", "remaining_value", "draw_qty", "draw_value", "rule_version"),
     "price": ("line_no", "baseline_unit_price", "proposed_unit_price", "baseline_source", "rule_version"),
     "quotes": ("line_no", "qualifying_count", "required_count", "rule_version"),
@@ -258,14 +260,26 @@ def _supplier_ok(row: Any) -> bool:
 
 
 def _supplier_result(action: str, value: Any) -> bool:
-    suppliers = _entries(value)
-    results = [_supplier_ok(row) for row in suppliers]
-    return any(results) if action == "rfq.send" else bool(results) and all(results)
+    # every invitee too for an RFQ (owner decision 3 Dec): a new or flagged supplier goes to the Buyer first
+    results = [_supplier_ok(row) for row in _entries(value)]
+    return bool(results) and all(results)
+
+
+def _supplier_words(value: Any) -> str:
+    """Which suppliers need the Buyer, and why, in words."""
+    problems = [
+        f"{row.get('code')}: {row.get('why') or ('not active' if row.get('active') is False else 'not eligible')}"
+        for row in (value if isinstance(value, list) else [])
+        if isinstance(row, Mapping) and not _supplier_ok(row)
+    ]
+    return "; ".join(problems) or "no supplier is invited"
 
 
 def _supplier_reason(value: Any) -> str:
     if not isinstance(value, list) or not value:
         return "no_supplier"
+    if any(isinstance(row, Mapping) and row.get("new") is True for row in value):
+        return "supplier_new"
     if any(isinstance(row, Mapping) and row.get("active") is False for row in value):
         return "supplier_inactive"
     if any(isinstance(row, Mapping) and row.get("documents_valid") is False for row in value):
@@ -278,6 +292,49 @@ def _quote_fits(row: Any) -> bool:
         row["line_no"] is not None
         and row["rule_version"] is not None
         and _count(row["qualifying_count"]) >= _count(row["required_count"])
+    )
+
+
+def _enough_suppliers(facts: Facts) -> Check:
+    """An RFQ goes by itself only to as many suppliers as the buying rule needs (owner decision 3 Dec)."""
+    invited, needed = len(_entries(facts.get("supplier") or [])), _count(facts["invitees_required"])
+    evidence = {"invited": invited, "required": needed, "rule": _field(facts.get("invitees_rule"))}
+    if invited >= needed:
+        return Check("too_few_suppliers", "pass", f"{invited} of the {needed} suppliers the rule needs are invited",
+                     evidence)  # fmt: skip
+    return Check(
+        "too_few_suppliers",
+        "fail",
+        f"Only {invited} supplier{'s' if invited != 1 else ''} invited and the buying rule needs {needed}: "
+        "the Buyer adds suppliers or decides",
+        evidence,
+    )
+
+
+def _stock_safe(value: Any) -> Check:
+    """A stock check is confirmed by itself only when it uses usable stock: nothing on quality hold is needed to cover
+    it. Reservations for production and safety stock are never taken by the store check (requests/reservation.py), so
+    the check also says they are kept."""
+    rows = [row for row in _entries(value) if isinstance(row, Mapping)]
+    evidence = {"stock": _field(rows, *EVIDENCE_FIELDS["stock"])}
+    held = [row for row in rows if _decimal(row.get("short") or 0) > 0 and _decimal(row.get("quality_hold") or 0) > 0]
+    if held:
+        words = "; ".join(
+            f"{row['item']}: {format_qty(_decimal(row['short']))} short while {format_qty(_decimal(row['quality_hold']))} "
+            "is on quality hold"
+            for row in held
+        )
+        return Check(
+            "stock_on_hold",
+            "fail",
+            f"Stock on quality hold could cover this ({words}): Operations decides whether to wait for inspection or buy",
+            evidence,
+        )
+    return Check(
+        "stock_on_hold",
+        "pass",
+        "Only usable stock is used: nothing on quality hold, no production reservation touched, safety stock kept",
+        evidence,
     )
 
 
@@ -317,6 +374,9 @@ def _checks(action: str, policy: Policy, facts: Facts, cap: Check | None) -> lis
     )
     if supplier.status == "fail":
         supplier.evidence["supplier_reason"] = _supplier_reason(supplier.evidence["supplier"])
+        if action == "rfq.send":
+            words = _supplier_words(facts.get("supplier"))
+            supplier = replace(supplier, detail=f"A supplier needs the Buyer before the RFQ goes ({words})")
     elif supplier.status == "pass" and action == "rfq.send":
         supplier.evidence["eligible_invitees"] = [row["code"] for row in facts["supplier"] if _supplier_ok(row)]
     check_contract = action in PRICED and "contract" in route_set
@@ -395,6 +455,10 @@ def _checks(action: str, policy: Policy, facts: Facts, cap: Check | None) -> lis
         checks[-1] = Check(
             "unclear_rule", "fail", "The request source is missing or unknown", {"source_kind": _field(source)}
         )
+    if action == "rfq.send" and "invitees_required" in facts:
+        checks.append(_enough_suppliers(facts))
+    if action == "stock_check.confirm" and "stock" in facts:
+        checks.append(_stock_safe(facts["stock"]))
     if action == "request.approve":
         checks.append(_limit(policy, facts.get("request_taxable"), "over_limit_request"))
     if action in RELEASE:
@@ -732,6 +796,12 @@ def _prerequisite(
             if mode == "erp"
             else ("disabled", "stage_disabled", "This stage is switched off")
         )
+    if action in policy.person_actions:
+        return (
+            "stop",
+            "kept_for_person",
+            f"The company's Autopilot policy (revision {policy.revision}) keeps “{autonomy.label(action)}” with a person",
+        )
     case_actors = facts.get("case_actors")
     if case_actors is not None:
         try:
@@ -828,12 +898,7 @@ def may_do(
             now,
         )
         evidence.update(assignment)
-    if (
-        outcome == "allow"
-        and stop
-        and stop["task_id"] is not None
-        and not stop["evidence"].get("grouped_demand_task")
-    ):
+    if outcome == "allow" and stop and stop["task_id"] is not None and not stop["evidence"].get("grouped_demand_task"):
         with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
             tasks.complete_task(task_db, stop["task_id"], None, now=now)
     actor = facts.get("actor", ACTOR)
@@ -856,9 +921,15 @@ def may_do(
         evidence=evidence,
         actor=actor,
     )
-    if outcome == "stop" and subject["type"] in {"request", "po", "rfq"} and (
-        not stop or stop["reason_code"] != code or stop["assignee_id"] != assignee
-        or not _same_version(_subject(stop), subject)
+    if (
+        outcome == "stop"
+        and subject["type"] in {"request", "po", "rfq"}
+        and (
+            not stop
+            or stop["reason_code"] != code
+            or stop["assignee_id"] != assignee
+            or not _same_version(_subject(stop), subject)
+        )
     ):
         from p2p.agents import autopilot_feedback
 

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from p2p.erp import ownership
 from p2p.masters import import_rules as rules
 from p2p.masters.report import ImportReport, Problem, RowChange
-from p2p.masters.schema import TABLES, Table
+from p2p.masters.schema import TABLES, Table, label
 from p2p.masters.suppliers import _duplicate_of, mask
 from p2p.platform import audit
 from p2p.platform.sod import Actor
@@ -39,6 +39,12 @@ def key_text(spec: Table, row: Row) -> str:
         mask(row[c]) if c == "account_no" and row.get(c) is not None else rules.shown(row.get(c))
         for c in rules.key_columns(spec)
     )
+
+
+def _warning_key(spec: Table, row: Row) -> str:
+    if spec.name == "price_record":
+        return ", ".join(f"{label(c)} {rules.shown(row[c])}" for c in rules.key_columns(spec) if row.get(c) is not None)
+    return key_text(spec, row)
 
 
 @dataclass
@@ -86,6 +92,10 @@ def refusal(db: Session, spec: Table, row: Row, company: Company, parsed: dict[s
         for data in ({"gstin": row.get("gstin"), "pan": row.get("pan")}, *({"account_no": a} for a in accounts)):
             if dup := _duplicate_of(db, data, own=code):
                 return f"possible duplicate: {dup}"
+    if spec.name == "supplier_bank_account" and not found:
+        duplicate = _duplicate_of(db, {"account_no": row["account_no"]}, own=row["supplier_code"])
+        if duplicate:
+            return f"Possible duplicate bank account: {duplicate}"
     return None
 
 
@@ -123,7 +133,6 @@ class _Comparison:
         self.spec, self.company, self.absent, self.report, self.actor = spec, company, absent, report, actor
         self.policy = rules.policy(spec.name)
         self.out = _Table(spec)
-        self._warned: set[str] = set()  # suppliers already warned about (bank details, status history)
         self.lock = lock  # live: the table takes no new row, and says why (0c already keeps the existing ones)
         self.live = live
         self.erp = erp or set()  # fields the ERP owns: an import may not change them (WP12, the ownership matrix)
@@ -133,56 +142,74 @@ class _Comparison:
         for line, row in rows:
             old = index.get(key_of(self.spec, row))
             if self.lock and old is None:  # an existing row is kept by the table's policy, with its own warning
-                self._warn(line, key_text(self.spec, row), self.lock)
-                kind = "unchanged"
+                kind = self._refuse(line, key_text(self.spec, row), self.lock)
             else:
                 kind = self._new(line, row) if old is None else self._existing(line, row, old[0])
-            self.out.counts[kind] += 1
+            if kind != "rejected":
+                self.out.counts[kind] += 1
+        self.report.loaded[self.spec.name] = sum(self.out.counts.values())
         return self.out
 
     def _warn(self, line: int, key: str, reason: str) -> None:
         self.report.warnings.append(Problem(self.spec.name, line, f"{key}: {reason}"))
 
-    def _warn_supplier(self, line: int, code: str, reason: str) -> None:
-        if code not in self._warned:
-            self._warned.add(code)
-            self._warn(line, code, reason)
+    def _refuse(self, line: int, key: str, reason: str) -> str:
+        self.report.rejected.append(Problem(self.spec.name, line, f"{key}: {reason}"))
+        return "rejected"
 
     def _new(self, line: int, row: Row) -> str:
         name, key = self.spec.name, key_text(self.spec, row)
-        existing = self.company.suppliers
-        if self.policy.kind == "C":
-            self._warn(line, key, rules.control_reason(name, new=True))
-            return "unchanged"
-        if name == "supplier_status_history" and row["supplier_code"] in existing:
-            self._warn_supplier(line, row["supplier_code"], rules.HISTORY_NOT_ADDED)
-            return "unchanged"
-        if name == "supplier_bank_account" and row["supplier_code"] in existing:
-            self._warn_supplier(line, row["supplier_code"], rules.BANK_KEPT)
-            return "unchanged"
-        row = self._second_person(line, key, dict(row))
+        if self.policy.kind == "C" and not (name == "item_standard_price" and self._initial_price(row)):
+            return self._refuse(line, key, rules.control_reason(name, new=True))
+        if name in {"supplier_status_history", "supplier_bank_account"}:
+            code = row["supplier_code"]
+            supplier = self.company.index.get("supplier", {}).get((code,), [])
+            status = supplier[0]["status"] if supplier else "draft"
+            if name == "supplier_status_history" and supplier and (self.live or status not in {"draft", "prospect"}):
+                return self._refuse(line, code, rules.HISTORY_NOT_ADDED)
+            if (
+                name == "supplier_bank_account"
+                and status == "active"
+                and any(bank["supplier_code"] == code for bank in (*self.company.rows.get(name, []), *self.out.inserts))
+            ):
+                return self._refuse(line, code, rules.BANK_KEPT)
+        row = self._second_person(line, _warning_key(self.spec, row), dict(row))
         self.out.inserts.append(row)
         self.report.changes.append(RowChange(name, key, "added", {}, _shown_row(row)))
         return "added"
 
+    def _initial_price(self, row: Row) -> bool:
+        return (
+            not self.live
+            and row["version"] == 1
+            and not any(
+                price["item_code"] == row["item_code"] for price in self.company.rows.get("item_standard_price", [])
+            )
+        )
+
     def _second_person(self, line: int, key: str, row: Row) -> Row:
         """A new row arrives in the state a second person moves on (2P), and the report says so."""
         name = self.spec.name
-        if name == "supplier" and row.get("status") == "active":
+        if name == "item" and row.get("active") is None:
+            row["active"] = True
+        elif name == "supplier" and row.get("status") in {None, "active"}:
             row["status"] = "draft"
             self._warn(line, key, rules.DRAFT_SUPPLIER)
         elif name == "supplier_bank_account":
-            if row.get("verified"):
-                self._warn(line, key, rules.UNVERIFIED_BANK)
+            self._warn(line, key, rules.UNVERIFIED_BANK)
             row.update(verified=False, verified_on=None, submitted_by=self.actor.id)
         elif name == "supplier_document" and row.get("verified"):
             row["verified"] = False
             self._warn(line, key, rules.UNVERIFIED_DOCUMENT)
-        elif name == "contract" and row.get("status") == "active":
+        elif name == "contract" and row.get("status") in {None, "draft", "active"}:
             row["status"] = "draft"
+            if self.actor.kind == "user":
+                row["created_by"] = str(self.actor.id)
             self._warn(line, key, rules.DRAFT_CONTRACT)
-        elif name == "price_record" and row.get("contract_code") and row.get("status") == "active":
+        elif name == "price_record" and row.get("contract_code") and row.get("status") in {"draft", "active"}:
             row["status"] = "draft"
+            if self.actor.kind == "user":
+                row["created_by"] = str(self.actor.id)
             self._warn(line, key, rules.DRAFT_PRICE)
         elif name == "market_benchmark" and row.get("status") != "unverified":
             row.update(status="unverified", verified_by=None, verified_at=None, verify_note=None)
@@ -190,11 +217,11 @@ class _Comparison:
         return row
 
     def _existing(self, line: int, row: Row, old: Row) -> str:
-        name, key = self.spec.name, key_text(self.spec, row)
+        name, key = self.spec.name, _warning_key(self.spec, row)
         columns = [
             c
             for c, sql_type in self.spec.columns
-            if not (c in self.absent and row[c] is None)
+            if c not in self.absent
             and not (self.spec.name == "item" and c == "shelf_life_days" and row[c] is None)
             and not (sql_type == "boolean" and row[c] is None)  # a blank yes/no cell keeps what is stored
         ]
@@ -204,7 +231,9 @@ class _Comparison:
         if self.policy.kind == "C":
             self._warn(line, key, rules.control_reason(name, new=False))
         elif name == "supplier_bank_account":
-            self._warn_supplier(line, row["supplier_code"], rules.BANK_KEPT)
+            self._warn(
+                line, row["supplier_code"], "this account is on file; its verification is done in Supplier checks"
+            )
         elif self.policy.kind in ("K", "A"):
             self._warn(line, key, self.policy.why)
         else:
@@ -216,10 +245,10 @@ class _Comparison:
         if self.spec.name == "supplier" and old["status"] != "draft":
             protected |= set(rules.SUPPLIER_FROZEN)
         if self.live and self.spec.name == "item" and "standard_price" in diff:
-            self._warn(line, key, "standard_price stays: change it on Standard prices")
+            self._warn(line, key, "Standard price stays. Change it on Standard prices.")
             diff = [c for c in diff if c != "standard_price"]
         for column in (c for c in diff if c in self.erp):
-            self._warn(line, key, rules.ERP_KEPT.format(field=column))
+            self._warn(line, key, rules.ERP_KEPT.format(field=label(column)))
         for column in (c for c in diff if c in protected and c not in self.erp):
             reason = rules.protected_reason(self.spec.name, column, old[column], old.get("status"))
             self._warn(line, key, reason)
@@ -228,7 +257,7 @@ class _Comparison:
             return "unchanged"
         self.out.updates.append((old, {c: row[c] for c in applied}))
         before, after = _shown_row({c: old[c] for c in applied}), _shown_row({c: row[c] for c in applied})
-        self.report.changes.append(RowChange(self.spec.name, key, "changed", before, after))
+        self.report.changes.append(RowChange(self.spec.name, key_text(self.spec, row), "changed", before, after))
         return "changed"
 
 
@@ -275,6 +304,7 @@ def apply(
             getattr(report, kind)[spec.name] = n
         tables.append(compared)
     if dry_run:
+        report.rejected.sort(key=lambda p: (p.table, p.line))
         return
     for table in tables:
         _write(db, table)

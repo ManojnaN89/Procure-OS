@@ -20,7 +20,11 @@ const ConfigUI = {
   holidays(rows) {
     if (!rows?.length) return UI.recordEmpty("No data yet");
     return `<dl class="u-stack-sm">${rows.map((row) =>
-      `<div class="page-header-row"><dt>${escapeHtml(row.name)}</dt><dd class="cell-muted u-m-0">${UI.date(row.holiday_date)}</dd></div>`).join("")}</dl>`;
+      `<div class="page-header-row" style="flex-wrap:nowrap"><dt>${escapeHtml(row.name)}</dt><dd class="cell-muted u-m-0 u-nowrap">${UI.date(row.holiday_date)}</dd></div>`).join("")}</dl>`;
+  },
+
+  effectiveDate(date, prefix = "From ") {
+    return !date || date === "0001-01-01" || date === "2000-01-01" ? "Since setup" : prefix + UI.date(date);
   },
 
   saveNote(version = false, notifyDirector = false) {

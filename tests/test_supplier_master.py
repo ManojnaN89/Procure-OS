@@ -4,16 +4,15 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-from test_sourcing import PASSWORD, _headers, db  # noqa: F401 - fixture
-
 from p2p.formulas import supplier_master as rules
 from p2p.formulas.gstin import gstin_check_char
 from p2p.main import app
 from p2p.masters import suppliers
 from p2p.platform import proposals, tenants, users
 from p2p.platform.sod import user
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from test_sourcing import PASSWORD, _headers, db  # noqa: F401 - fixture
 
 client = TestClient(app)
 
@@ -460,6 +459,61 @@ def test_the_ways_to_verify_are_a_setting(world: Session) -> None:
     with pytest.raises(suppliers.SupplierError, match="must be one of video_call, bank_letter"):
         suppliers.verify_bank(world, code, account, "penny_drop", _proof(world), finance)
     assert suppliers.verify_bank(world, code, account, "video_call", _proof(world), finance)["verified"] is True
+
+
+def test_bulk_bank_verification_keeps_independence_and_checks_account_revisions(world: Session) -> None:
+    buyer, _, _ = _people(world)
+    finance = _finance(world)
+    code = suppliers.create_supplier(world, GOOD, buyer)
+    world.execute(
+        text("""
+        insert into supplier_bank_account (supplier_code, bank_code, account_no, ifsc, verified, submitted_by)
+        values ('S1', 'HDFC', '000100000111', 'HDFC0001234', false, :finance),
+               ('S2', 'HDFC', '000100000222', 'HDFC0001234', false, :buyer)
+        """),
+        {"finance": f"user:{finance}", "buyer": str(buyer)},
+    )
+    world.commit()
+    slug = world.info["slug"]
+    path = "/api/supplier-checks"
+    finance_headers = _headers(slug, finance, "Finance")
+    buyer_headers = _headers(slug, buyer, "Buyer")
+
+    assert client.get(f"{path}/bank-accounts", headers=buyer_headers).status_code == 403
+    queue = client.get(f"{path}/bank-accounts", headers=finance_headers)
+    assert queue.status_code == 200, queue.text
+    accounts = {entry["code"]: entry for entry in queue.json()["accounts"]}
+    assert accounts["S1"]["can_verify"] is False
+    assert accounts[code]["account"] == "****6789"
+    assert "000123456789" not in queue.text
+    before = client.get(f"{path}/bank-summary", headers=finance_headers).json()["count"]
+
+    # Finance selected an account whose details then changed before verification.
+    world.execute(text("update supplier_bank_account set ifsc = 'HDFC0005678' where supplier_code = 'S2'"))
+    world.commit()
+    chosen = [accounts[key] for key in (code, "S1", "S2")]
+    data = {
+        "method": "bank_letter",
+        "note": "Checked against the originals",
+        "codes": [entry["code"] for entry in chosen],
+        "account_ids": [str(entry["id"]) for entry in chosen],
+        "revisions": [entry["revision"] for entry in chosen],
+    }
+    proofs = [("proofs", (f"proof-{entry['id']}.pdf", _proof(world).data, "application/pdf")) for entry in chosen]
+    assert client.post(f"{path}/verify-banks", headers=finance_headers, data=data, files=proofs[:1]).status_code == 422
+    answer = client.post(f"{path}/verify-banks", headers=finance_headers, data=data, files=proofs)
+
+    assert answer.status_code == 200, answer.text
+    result = {entry["code"]: entry for entry in answer.json()}
+    assert result[code]["verified"] is True
+    assert "segregation of duties" in result["S1"]["reason"]
+    assert "changed" in result["S2"]["reason"]
+    assert client.get(f"{path}/bank-summary", headers=finance_headers).json()["count"] == before - 1
+    assert world.execute(
+        text("select entity_id, reason from audit_event where action = 'supplier.bank_verify'")
+    ).all() == [(code, "Checked against the originals")]
+    retry = client.post(f"{path}/verify-banks", headers=finance_headers, data=data, files=proofs)
+    assert not any(entry["verified"] for entry in retry.json())
 
 
 def test_a_bank_candidate_keeps_the_verified_account_and_whoever_entered_it_cannot_make_it_live(

@@ -15,6 +15,7 @@ from p2p.agents import autopilot
 from p2p.agents.autopilot_policy import business_date, policy_in_force, require_tenant
 from p2p.formulas.calendar import IST
 from p2p.formulas.orders import current_gst_rate
+from p2p.masters import supplier_status
 from p2p.orders import autopilot_release, quotes
 from p2p.platform import audit, events, permissions, routing, worker
 from p2p.platform.rows import rows
@@ -263,9 +264,15 @@ def _send(db: Session, tenant: str, rfq: dict[str, Any], now: datetime, attempt_
                     "active": row["status"] == "active",
                     "eligible": row["supplier_code"] not in refused,
                     "documents_valid": row["supplier_code"] not in refused,
+                    "new": row["status"] in supplier_status.NEW,
+                    "why": refused.get(row["supplier_code"])
+                    or (f"new supplier ({row['status']})" if row["status"] != "active" else None),
                 }
                 for row in invitees
-            ]
+            ],
+            # how many suppliers the buying rule needs, as the RFQ was made (D37)
+            "invitees_required": int(rfq["min_quotes"] or quotes._min_quotes(db, rfq["category_code"])),  # noqa: SLF001
+            "invitees_rule": rfq["min_quotes_rule"],
         },
         now=now,
         attempt_key=attempt_key if attempt_key.startswith("retry:") else f"{attempt_key}:{no}",

@@ -248,9 +248,29 @@ def test_lines_with_no_budget_set_are_said_to_be_unchecked(db: Session) -> None:
     no = _ask(db, "R-1", "15000", gl="G2")  # G2 has no budget
     no2 = _ask(db, "R-2", "15000", gl=None)  # no GL account at all
 
-    assert "No budget was checked" in _submit(db, no).reason
-    assert "No budget was checked" in _submit(db, no2).reason
+    assert "No budget set for this cost centre" in _submit(db, no).reason
+    assert "No budget set for this cost centre" in _submit(db, no2).reason
     assert _row(db, no)["budget_check"][0]["status"] == "unchecked"
+
+
+def test_a_draft_estimate_uses_the_cost_centre_budget_without_saving_an_approval_decision(db: Session) -> None:  # noqa: F811
+    _budgets(db)
+    no = _ask(db, "R-PREVIEW", "44000", cc="CC1")
+    assert _row(db, no)["budget_check"] is None
+
+    (shown,), preview = budget.request_display(db, no, "draft", None, TODAY)
+
+    assert preview
+    assert (shown["gl_code"], shown["cost_centres"], shown["budget"], shown["requested"]) == (
+        "G1",
+        ["CC1"],
+        "800000.00",
+        "44000.00",
+    )
+    assert _row(db, no)["budget_check"] is None
+    _submit(db, no)
+    saved = _row(db, no)["budget_check"]
+    assert budget.request_display(db, no, "submitted", saved, date(2026, 12, 3)) == (saved, False)
 
 
 def test_the_request_page_shows_the_budget_check(db: Session) -> None:  # noqa: F811
@@ -344,26 +364,33 @@ def test_the_variance_shows_budget_held_and_spent_for_each_cost_centre_and_accou
     assert got["unassigned"] == [{"gl_code": "G1", "location": "WH-BLR", "committed": "5000.00"}]
 
 
-def test_only_those_who_may_see_budgets_get_the_variance_over_the_api(db: Session) -> None:  # noqa: F811
+def test_only_those_who_may_see_budgets_get_the_variance_over_the_api(
+    db: Session,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from fastapi.testclient import TestClient
+    from httpx import Response
 
     from p2p.main import app
-    from p2p.platform import users
+    from p2p.platform import ui_api, users
     from p2p.platform.tokens import create_access_token
 
     _budgets(db)
+    monkeypatch.setattr(ui_api, "business_today", lambda: TODAY)
     slug, sfx = db.info["slug"], db.info["sfx"]
     finance = users.create_user(slug, f"f{sfx}@x.example", "correct horse battery", "Finance", "Finance")
     buyer = users.create_user(slug, f"b{sfx}@x.example", "correct horse battery", "Buyer", "Buyer")
     client = TestClient(app)
 
-    def get(uid: int, role: str) -> int:
+    def get(uid: int, role: str) -> Response:
         return client.get(
             "/api/budgets/variance", headers={"Authorization": f"Bearer {create_access_token(uid, slug, role)}"}
-        ).status_code
+        )
 
-    assert get(finance, "Finance") == 200
-    assert get(buyer, "Buyer") == 403
+    result = get(finance, "Finance")
+    assert result.status_code == 200
+    assert {(row["gl_code"], row["gl_name"]) for row in result.json()["rows"]} == {("G1", "Materials")}
+    assert get(buyer, "Buyer").status_code == 403
 
 
 # ---- budget per location, per department, and on approval (P1-31) -------------------------------

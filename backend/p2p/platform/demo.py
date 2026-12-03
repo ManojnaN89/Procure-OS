@@ -215,6 +215,17 @@ def login_role(held: set[str]) -> str:
     return next((login for org, login in ROLE_ORDER if org in held), "Requester")
 
 
+def extra_roles(held: set[str], *, combined: bool = False) -> list[str]:
+    """The other login roles of a person who holds several jobs (a small team: one person plans, stores and inspects),
+    or of anyone in a company whose profile says `combined_jobs` (every job held is a role, requester included). A
+    person with one job besides requester elsewhere keeps today's single role, so the larger demo companies do not
+    change."""
+    jobs = [login for org, login in ROLE_ORDER if org in held]
+    if not jobs or (len(jobs) < 2 and not combined):
+        return []
+    return jobs[1:] + (["Requester"] if "requester" in held else [])
+
+
 def configure_payment_preparer(db: Session) -> None:
     actions = ("payment.view", "payment.propose", "payment.record")
     db.execute(
@@ -267,6 +278,28 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         audit.record(
             db, audit.SYSTEM, "demo.configure", "org_setting", ACTIVATION_ROLE, after={"value": activation_role}
         )
+    for role, actions in sorted((demo.data.get("role_permissions") or {}).items()):
+        # a small team's extra permissions (the buyer who books a receipt when the store person may not), as data
+        db.execute(
+            text("insert into role_permission (role, action) values (:role, :action) on conflict do nothing"),
+            [{"role": role, "action": action} for action in actions],
+        )
+        audit.record(db, audit.SYSTEM, "demo.configure", "role_permission", role, after={"actions": list(actions)})
+    for role, actions in sorted((demo.data.get("role_permissions_revoked") or {}).items()):
+        # and what a role must not do there (an administrator who takes no part in a purchase)
+        db.execute(
+            text("delete from role_permission where role = :role and action = any(:actions)"),
+            {"role": role, "actions": list(actions)},
+        )
+        audit.record(db, audit.SYSTEM, "demo.configure", "role_permission", role, before={"actions": list(actions)})
+    if rule := demo.data.get("touchless_rule"):  # the company's own touchless limit, from the profile's start date
+        from p2p.orders import touchless  # noqa: PLC0415 - only a profile that sets it needs it
+
+        touchless.save_rule(
+            db, audit.SYSTEM, effective_from=date.fromisoformat(str(rule["effective_from"])),
+            value_limit=Decimal(str(rule["value_limit"])), price_pct=Decimal(str(rule.get("price_pct", "2"))),
+            note=rule.get("note"),
+        )  # fmt: skip
     _buyer_band(db, slug)
     # the operating profile decides what this company must set up before go-live (WP2); the master data import does not
     # carry it, because it is a control the company chooses, not a master row
@@ -425,8 +458,11 @@ def reset_company(
         role = login_role(jobs)
         password = DEV_PASSWORD
         user_id = users.create_user(slug, email, password, name, role)
-        if role in ("Planner", users.PAYMENT_PREPARER) and "requester" in jobs:
+        extras = extra_roles(jobs, combined=bool(demo.data.get("combined_jobs")))
+        if role in ("Planner", users.PAYMENT_PREPARER) and "requester" in jobs and not extras:
             users.grant_role(slug, user_id, "Requester")
+        for extra in extras:
+            users.grant_role(slug, user_id, extra)
         written.append((email, password, role, designation))
         result.logins.append((email, role, designation))
     with Session(routing.engine_for(slug)) as db:

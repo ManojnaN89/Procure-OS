@@ -34,8 +34,10 @@ def test_a_working_day_commitment_at_the_configured_boundary(limit: int, move: i
     assert (problem is None) is fits
 
 
-@pytest.mark.parametrize(("days", "status"), [(3, "accepted"), (4, "to_buyer")], ids=["plus-3", "plus-4"])
-def test_a_supplier_delivery_slip_moves_to_the_buyer_after_three_calendar_days(
+@pytest.mark.parametrize(
+    ("days", "status"), [(4, "accepted"), (5, "to_buyer")], ids=["3-working-days", "4-working-days"]
+)
+def test_a_supplier_delivery_slip_moves_to_the_buyer_after_three_working_days(
     shop: Session, outbox: Outbox, days: int, status: str,
 ) -> None:  # fmt: skip
     # Given a sent order now due on Friday and Autopilot enabled.
@@ -46,7 +48,7 @@ def test_a_supplier_delivery_slip_moves_to_the_buyer_after_three_calendar_days(
     shop.commit()
     target = original + timedelta(days=days)
 
-    # When the supplier offers Monday or Tuesday, the three-day window includes Sunday.
+    # The plant works Saturday. Tuesday and Wednesday are three and four working days from Friday.
     result = confirmation.supplier_answer(
         shop, shop.info["slug"], po_no, 1,
         principal={"supplier_code": "S1", "channel": "replay", "auth_ref": "verified-fixture"},
@@ -55,7 +57,7 @@ def test_a_supplier_delivery_slip_moves_to_the_buyer_after_three_calendar_days(
         now=datetime(2026, 11, 23, 10, tzinfo=IST),
     )  # fmt: skip
 
-    # Then +3 updates the order and +4 leaves the order with the buyer.
+    # Then the third working day updates the order and the fourth goes to the buyer.
     assert result["status"] == status
     assert result["version"] == (2 if status == "accepted" else 1)
     assert (result["task_id"] is not None) == (status == "to_buyer")

@@ -62,7 +62,8 @@ const PurchaseOrdersView = {
   VIEWS: [
     { key: "all", label: "All", test: () => true },
     { key: "late", label: "Late", test: (r) => r.deliveryLate, emptyTitle: "No late deliveries" },
-    { key: "answer", label: "Supplier to answer", test: (r) => r.answer?.days_waiting != null },
+    { key: "answer", label: "Supplier to answer", test: (r) =>
+      r.answer?.days_waiting != null && !r.supplierStage?.kind && !r.answer?.change },
     { key: "autopilot", label: "By Autopilot", test: (r) => r.touchless || !!r.autopilot_release },
     {
       key: "approve", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
@@ -126,25 +127,53 @@ const PurchaseOrdersView = {
       if (this.rows) this.drawRows();
     };
     await this.loadRegister();
+    const table = container.querySelector("#tableWrap");
+    if (table) this.watchSupplierStages(table, () => this.loadRegister(), () => this.supplierStages(),
+      () => this.registerStages, () => Boolean(document.querySelector("#poListPanel[open], .suite-confirm[open]")));
+  },
+
+  supplierStages(no) {
+    const query = no ? `?order=${encodeURIComponent(no)}` : "";
+    return API.getJSON(`/api/supplier-order-stages${query}`).catch(() => null);
+  },
+
+  watchSupplierStages(root, refresh, read, current, busy = () => false) {
+    const turn = Router.turn;
+    const check = async () => {
+      if (Router.turn !== turn || !root.isConnected) return;
+      if (!document.hidden && !busy()) {
+        const stages = await read();
+        if (stages && root.isConnected && Router.turn === turn && !busy()
+            && JSON.stringify(stages) !== JSON.stringify(current())) {
+          await refresh();
+          if (!root.isConnected || Router.turn !== turn) return;
+        }
+      }
+      setTimeout(check, 30000);
+    };
+    setTimeout(check, 30000);
   },
 
   async loadRegister() {
     const wrap = document.getElementById("tableWrap");
     if (!wrap) return;
     try {
-      const [orders, inbound] = await Promise.all([
+      const [orders, inbound, stages] = await Promise.all([
         API.listPurchaseOrders(),
         Auth.can("grn.create", "po.create", "grn.inspect")
           ? API.getJSON("/api/receiving/waiting").catch(() => null) : null,
+        this.supplierStages(),
       ]);
       if (!wrap.isConnected) return;
       const deliveries = new Map((inbound || []).map((order) => [order.id, order]));
       this.lateAvailable = Array.isArray(inbound) || orders.some((order) => order.delivery);
+      this.registerStages = stages;
       this.rows = orders.map((order) => {
         const delivery = deliveries.get(order.id);
         const dates = (delivery?.lines || []).map((line) => line.due).filter(Boolean).sort();
         return {
           ...order,
+          supplierStage: stages?.[order.id],
           deliveryLate: Boolean(order.delivery?.days_late || delivery?.lines.some((line) => line.late)),
           deliveryDue: order.delivery?.due || dates[0],
           dispatchReported: Boolean(order.delivery?.dispatched || delivery?.dispatches?.length),
@@ -189,8 +218,8 @@ const PurchaseOrdersView = {
         { key: "date", label: "Placed", width: 108 },
         { key: "place", label: "Deliver to", width: 150 },
         ...(this.lateAvailable ? [{ key: "due", label: "Next due", width: 115 }] : []),
-        { key: "status", label: "Status", width: 150 },
-        { key: "answer", label: "Supplier's answer", width: 125, sort: false },
+        { key: "status", label: "Status", width: 192 },
+        { key: "answer", label: "Supplier's answer", width: 230, sort: false },
         { key: "delivery", label: "Delivery", width: 125, sort: false },
         { key: "amount", label: "Total incl. GST", numeric: true, width: 145 },
       ],
@@ -199,12 +228,12 @@ const PurchaseOrdersView = {
         values: { amount: r.amount, order: r.supplier, status: r.status, date: r.created_at, due: r.deliveryDue },
         cells: {
           order: UI.recordButton(this.listTitle(r, this.itemDetails?.get(r.id)), r.id) + this.autopilotLine(r), date: UI.date(r.created_at),
-          answer: this.supplierAnswerChip(r.answer),
+          answer: this.supplierStageMarkup(r),
           delivery: this.deliveryChip(r),
           place: UI.tableText(r.ship_to_name || "—"),
           due: UI.date(r.deliveryDue),
           amount: UI.wholeMoney(r.amount),
-          status: `${r.held ? UI.statusChip("On hold", "held") : statusBadge(r.status)}
+          status: `${this.orderStatusChip(r)}
             ${r.waiting_for ? `<div class="cell-muted">${this.esc(r.waiting_for)}</div>` : ""}
             ${r.deliveryLate ? `<div>${UI.statusChip("Delivery late", "waiting")}</div>`
               : r.dispatchReported ? '<div class="cell-muted">Dispatch reported</div>' : ""}`,
@@ -252,6 +281,28 @@ const PurchaseOrdersView = {
     return UI.statusChip(answer.days_waiting ? `No answer · ${plural(answer.days_waiting, "day")}` : "Not answered yet", "waiting");
   },
 
+  supplierStageMarkup(order) {
+    const stage = order.supplierStage;
+    if (!stage) return this.supplierAnswerChip(order.answer);
+    const when = UI.dateTime(stage.answered_at || stage.sent_at);
+    const change = stage.new_value && {
+      date: `Delivery on ${UI.date(stage.new_value)}`,
+      qty: `Quantity ${formatQty(stage.new_value)}`,
+      price: `Unit price ${UI.money(stage.new_value, true)}`,
+    }[stage.change_kind];
+    const detail = [change && `Line ${stage.line_no} · ${change}`, stage.reason,
+      stage.change_status === "rejected" && stage.status === "sent" && "Waiting for a fresh answer"].filter(Boolean).join(" · ");
+    const promise = stage.promised_date ? ` (delivery ${UI.date(stage.promised_date)})` : "";
+    const summary = {
+      accept: `Accepted by supplier ${when}${promise}`,
+      change: `Change asked ${when}`,
+      decline: `Declined ${when}`,
+    }[stage.kind] || `Sent to ${order.supplier || "supplier"} ${when}`;
+    const next = !stage.kind && stage.status === "sent" ? "Waiting for the supplier to accept" : detail;
+    return `<div class="${["change", "decline"].includes(stage.kind) ? "u-danger" : ""}">${this.esc(summary)}</div>
+      ${next ? `<div class="cell-muted">${this.esc(next)}</div>` : ""}`;
+  },
+
   deliveryChip(order) {
     const d = order.delivery;
     if (!d) return UI.tableText("No data yet", "cell-muted");
@@ -293,6 +344,12 @@ const PurchaseOrdersView = {
 
   listNextStep(r) {
     if (r.held) return "Review price hold";
+    const stage = r.supplierStage;
+    if (stage?.kind === "decline" && stage.change_status === "accepted"
+        && this.displayStatus(r) === "cancelled") return "Choose another supplier";
+    if (stage?.change_status === "proposed") return "Buyer reviews the supplier's answer";
+    if (stage?.change_status === "waiting_approval") return "Purchase manager reviews the change";
+    if (this.displayStatus(r) === "sent" && stage?.kind && stage.change_status !== "rejected") return "Buyer follows up";
     return ({
       draft: "Prepare order",
       pending: "Approve order", submitted: "Approve order", approved: "Send to supplier",
@@ -303,6 +360,9 @@ const PurchaseOrdersView = {
   owner(po) {
     const status = this.displayStatus(po);
     if (po.held || po.hold_reason) return po.waiting_for || po.buyer_name || "Buyer";
+    if (po.supplierStage?.change_status === "waiting_approval") return "Purchase manager";
+    if (po.supplierStage?.change_status === "proposed") return po.buyer_name || "Buyer";
+    if (status === "sent" && po.supplierStage?.kind && po.supplierStage.change_status !== "rejected") return po.buyer_name || "Buyer";
     if (status === "sent") return po.supplier;
     if (["acknowledged", "part_received"].includes(status)) return "Stores";
     return po.waiting_for || po.buyer_name || po.approver || "Buyer";
@@ -332,7 +392,7 @@ const PurchaseOrdersView = {
     table?.select(key);
     const options = {
       id: "poListPanel", title: row.supplier || "Purchase order", number: key,
-      status: row.held ? UI.statusChip("On hold", "held") : statusBadge(row.status),
+      status: this.orderStatusChip(row),
       href: this.href(row), owner: this.owner(row), nextStep: this.listNextStep(row), amount: UI.money(row.amount, true),
       body: UI.skeletonRows(3, "Loading order"),
     };
@@ -340,19 +400,24 @@ const PurchaseOrdersView = {
     const draw = async () => {
       try {
         const id = encodeURIComponent(key);
-        const [po, controls] = await Promise.all([API.getPurchaseOrder(id), this.controls(key)]);
+        const [po, controls, stages, ppv] = await Promise.all([
+          API.getPurchaseOrder(id), this.controls(key), this.supplierStages(key), PriceVariance.read("purchase-orders", key),
+        ]);
+        po.ppv = ppv;
+        po.supplierStage = stages?.[po.id];
         if (!panel.isConnected) return;
         const actions = this.decisionParts(po, controls, true);
         UI.refreshPanel(panel, {
           ...options, status: this.orderStatusChip(po), owner: this.owner(po), nextStep: this.listNextStep(po),
           amount: UI.money(po.total, true), facets: this.orderFacets(po, controls),
           items: this.linesCard(po, true), insight: this.orderInsight(po), activity: this.activity(po),
-          body: `${actions.fields}${this.actionAreas(po, controls, true)}
-            <div id="poAnswerBox"></div>${this.relatedCard(po)}`,
+          body: `<div class="note-line">${this.supplierStageMarkup(po)}</div>${actions.fields}${this.actionAreas(po, controls, true)}
+            <div id="poAnswerBox"></div>${this.relatedCard(po)}<div data-record-activity></div>`,
           footer: `<div class="btn-row">${actions.primary}${actions.secondary}
             <button type="button" class="btn btn-sm" id="poPdf">Order document</button>
             <span id="poPreviewActions" class="btn-row"></span></div>`,
         });
+        void UI.activity(panel.querySelector("[data-record-activity]"), { type: "po", id: po.id });
         const refresh = async () => {
           const current = panel.isConnected ? await draw() : null;
           if (host.isConnected) {
@@ -429,7 +494,12 @@ const PurchaseOrdersView = {
     let po;
     let controls = null;
     try {
-      [po, controls] = await Promise.all([API.getPurchaseOrder(id), this.controls(id)]);
+      let stages, ppv;
+      [po, controls, stages, ppv] = await Promise.all([
+        API.getPurchaseOrder(id), this.controls(id), this.supplierStages(id), PriceVariance.read("purchase-orders", id),
+      ]);
+      po.ppv = ppv;
+      po.supplierStage = stages?.[po.id];
     } catch (error) {
       if (!container.isConnected || routeTurn !== Router.turn) return;
       container.innerHTML = `
@@ -441,6 +511,11 @@ const PurchaseOrdersView = {
     }
     if (!container.isConnected || routeTurn !== Router.turn) return;
     container.innerHTML = this.document(po, controls);
+    const page = container.querySelector(".suite-object");
+    if (page) this.watchSupplierStages(page, () => this.renderDetail(container, id, true), () => this.supplierStages(po.id),
+      () => po.supplierStage ? { [po.id]: po.supplierStage } : {},
+      () => Boolean(document.querySelector("dialog[open]") || container.querySelector("#poReopenForm:not([hidden]), #poConfirmationForm:not([hidden]), #poChangeForm:not([hidden])")
+        || container.contains(document.activeElement) && document.activeElement.matches("input, textarea, select")));
     this.wireUndo(container.querySelector("[data-po-undo]"), po, () => {
       if (routeTurn === Router.turn) return this.renderDetail(container, id, true);
     });
@@ -448,6 +523,11 @@ const PurchaseOrdersView = {
       if (routeTurn === Router.turn) return this.renderDetail(container, id, true);
     });
     this.mountActivity(container, po);
+    const params = Router.context?.params || {};
+    void DecisionTrail.mount(container.querySelector("[data-po-decision-trail]"), {
+      type: "po", id: po.id, version: params.trailVersion, reveal: params.trail === "1",
+    });
+    void UI.activity(container.querySelector("[data-record-activity]"), { type: "po", id: po.id, decisionTrail: false });
     this.mountAdvance(po);
     this.mountVersions(po, controls);
     this.mountSupplierAnswer(po, container, () => {
@@ -497,6 +577,7 @@ const PurchaseOrdersView = {
       <div id="poNoteHome"><div id="poChangeNote" class="cell-muted u-warning" role="status" hidden></div></div>
       ${this.actionAreas(po, c)}
       <div id="poCurrentSupplierChanges"></div>
+      <div data-po-decision-trail></div>
       ${UI.tabs("poTabs", tabs, remembered || (tabs.some((tab) => tab.key === requested) ? requested : "order"))}`;
   },
 
@@ -521,7 +602,7 @@ const PurchaseOrdersView = {
           ["Approved", po.approved_version ? `Version ${this.esc(po.approved_version)}` : ""],
           ["Supplier confirmed", po.acknowledged_version ? `Version ${this.esc(po.acknowledged_version)}` : ""]]),
           actions: '<button type="button" class="btn btn-sm" data-po-show-versions>See versions</button>' })}
-        ${UI.card({ title: "Activity", body: `<div data-autopilot-activity>${TrackView.activityLines(this.activity(po))}</div>
+        <div data-record-activity></div>${UI.card({ title: "Activity", body: `<div data-autopilot-activity>${TrackView.activityLines(this.activity(po))}</div>
           <p class="cell-muted" data-po-activity-status role="status"></p><button type="button" class="btn btn-sm" data-po-activity-more hidden>Load more</button>` })}
         ${this.relatedCard(po)}
         <details class="more"><summary>Order details</summary>${UI.facts(this.orderFacets(po, controls))}</details>
@@ -537,6 +618,12 @@ const PurchaseOrdersView = {
   /** Where delivery stands: the confirmation, what arrived, and the invoices the order trace already lists. */
   actionAreas(po, controls, compact = false) {
     return `<div id="poChangeForm" hidden></div><div id="poConfirmationForm" hidden>${this.acknowledgeCard(po)}</div>
+      ${this.canReopen(po) ? `<div id="poReopenForm" class="card" hidden><div class="card-body">
+        <label for="poReopenReason">Reason for reopening</label>
+        <textarea id="poReopenReason" rows="2" maxlength="500" required></textarea>
+        <div class="btn-row"><button type="button" class="btn btn-primary" id="poReopenSend">Reopen and email supplier</button>
+        <button type="button" class="btn" id="poReopenCancel">Cancel</button></div>
+      </div></div>` : ""}
       ${compact ? `<div id="poNoteHome"><div id="poChangeNote" class="field-error" role="alert" hidden></div></div>
         ${po.closure?.short_closes?.some((row) => row.can_withdraw) ? this.finishedCard(po, controls) : ""}
         ${this.advanceCard(po)}` : ""}`;
@@ -574,7 +661,30 @@ const PurchaseOrdersView = {
   },
 
   orderStatusChip(po) {
-    return po.held ? UI.statusChip("On hold", "held") : statusBadge(this.displayStatus(po));
+    if (po.held) return UI.statusChip("On hold", "held");
+    const status = this.displayStatus(po);
+    const stage = po.supplierStage;
+    const due = po.deliveryDue || this.openLines(po).map((line) => line.promised_date || line.need_by).filter(Boolean).sort()[0];
+    if (status === "cancelled" && stage?.kind === "decline" && stage.change_status === "accepted") {
+      return UI.statusChip("Supplier declined · Back to sourcing", "blocked");
+    }
+    if (status === "part_received" || po.delivery?.part_received && !["received", "closed", "cancelled"].includes(status)) {
+      return UI.statusChip("Partly received", "waiting");
+    }
+    if (status === "acknowledged") {
+      return UI.statusChip(`Waiting for delivery${due ? ` · Due ${UI.date(due)}` : ""}`, "waiting");
+    }
+    if (status === "sent" && stage?.change_status === "proposed") return UI.statusChip("Waiting for buyer review", "waiting");
+    if (status === "sent" && stage?.change_status === "waiting_approval") return UI.statusChip("Waiting for manager review", "waiting");
+    if (status === "sent" && stage?.kind && stage.change_status !== "rejected") return UI.statusChip("Buyer to follow up", "waiting");
+    if (status === "sent") return UI.statusChip("Waiting for supplier answer", "waiting");
+    if (status === "approved") return UI.statusChip("Ready to send to supplier", "info");
+    if (["submitted", "pending"].includes(status)) return UI.statusChip("Waiting for approval", "waiting");
+    return statusBadge(status);
+  },
+
+  canReopen(po) {
+    return Boolean(po.supplierStage?.can_reopen && Auth.can("po.send"));
   },
 
   mountActivity(container, po) {
@@ -634,7 +744,10 @@ const PurchaseOrdersView = {
       </div>
       <div class="page-header-row" style="align-items:baseline;flex-wrap:wrap">
         <div class="u-row">${this.orderStatusChip(po)}
-          <span class="cell-muted" id="poNextStep">${this.esc(this.listNextStep(po))}</span></div>
+          <span class="cell-muted" id="poNextStep">${this.listNextStep(po) === "Choose another supplier" &&
+            po.request_no && Auth.can("rfq.create", "po.create")
+              ? `<a href="#/requisitions/${encodeURIComponent(po.request_no)}">Choose another supplier</a>`
+              : this.esc(this.listNextStep(po))}</span></div>
         <div><strong class="num" style="font-size:var(--text-2xl)">${UI.wholeMoney(po.total)}</strong>
           <span class="cell-muted">incl. GST</span></div>
       </div>
@@ -642,12 +755,18 @@ const PurchaseOrdersView = {
         ["Supplier", this.esc(po.supplier)],
         ...this.orderFacets(po, controls).slice(0, 2),
         ["Issued by", po.touchless ? "Autopilot" : ""],
-      ])}${this.autopilotLine(po)}</section>`;
+      ])}${po.supplierStage ? `<div class="note-line">${this.supplierStageMarkup(po)}</div>` : ""}
+      ${this.autopilotLine(po)}</section>`;
   },
 
   /** One sentence: who acts next, or what happened last. Plain text; the flow strip escapes it. */
   nowNote(po) {
     const s = this.displayStatus(po);
+    if (s === "sent" && po.supplierStage?.change_status === "proposed") return "The buyer reviews the supplier’s answer.";
+    if (s === "sent" && po.supplierStage?.change_status === "waiting_approval") return "The purchase manager reviews the supplier’s change.";
+    if (s === "cancelled" && po.supplierStage?.kind === "decline" && po.supplierStage.change_status === "accepted") {
+      return "The supplier declined. The buyer chooses another supplier.";
+    }
     // a stopped strip already says "Cancelled" or "Rejected"; it adds only what the person does not know yet
     if (s === "cancelled") return "";
     if (s === "rejected") return "no supplier was sent it.";
@@ -675,7 +794,6 @@ const PurchaseOrdersView = {
     const a = po.approval || {};
     return {
       approve: !!a.can_act,
-      needsCode: !!a.needs_code,
       send: !!po.can_send,
       acknowledge: !!po.can_acknowledge,
       receive: !!po.can_receive,
@@ -706,17 +824,9 @@ const PurchaseOrdersView = {
     ].filter(Boolean);
     const more = !compact && extra.length >= 3 ? `<details class="suite-overflow" id="poMoreActions"><summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
       <div class="suite-overflow-body">${extra.join("")}</div></details>` : extra.join("");
-    const fields = may.approve ? `<div class="suite-po-fields card">
-      <details id="poReasonBox"><summary>Decision note</summary><label class="field">Reason
-        <textarea id="poReason" rows="2" placeholder="Required to reject"></textarea></label></details>
-      ${may.needsCode ? `<div class="field"><label for="poCode">One-time code <span class="cell-muted">Above ${UI.money(po.approval.code_above, true)}</span></label>
-        <div class="btn-row">
-          <input id="poCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" size="6" placeholder="Six-digit code">
-          <button type="button" class="btn btn-sm" id="poCodeAsk">Email me a code</button>
-          <span id="poCodeSent" class="cell-muted" role="status"></span>
-        </div></div>` : ""}
-    </div>` : "";
-    return { primary, secondary: choices.join("") + more, fields };
+    const fields = may.approve ? `<div class="suite-po-fields card">${DecisionsView.orderDecisionFields(po, "po")}</div>` : "";
+    return { primary, secondary: choices.join("") + (this.canReopen(po)
+      ? btn("poReopen", "Reopen supplier answer", "ti-arrow-back-up") : "") + more, fields };
   },
 
   // ------------------------------------------------------------------ the panels
@@ -735,6 +845,7 @@ const PurchaseOrdersView = {
       { key: "rate", label: "Rate", numeric: true, width: compact ? undefined : 112 }, { key: "gst", label: "GST", numeric: true, width: compact ? undefined : 64 },
       { key: "received", label: "Received", numeric: true },
       { key: "amount", label: "Amount", numeric: true, width: compact ? undefined : 112 },
+      { key: "ppv", label: "PPV vs standard", numeric: true },
     ].map((column) => ({ ...column, sort: false }));
     const rows = (po.lines || []).map((line, i) => {
       const status = String(line.status || "open").toLowerCase();
@@ -757,6 +868,7 @@ const PurchaseOrdersView = {
           rate: `${UI.wholeMoney(line.unit_price)}${line.est_price && line.est_price !== line.unit_price ? `<div class="cell-muted">Estimate ${UI.wholeMoney(line.est_price)}</div>` : ""}`,
           gst: `${this.esc(formatQty(line.gst_rate))}%`, amount: UI.wholeMoney(line.taxable),
           received: this.esc(UI.quantity(line.received_qty, line.uom)),
+          ppv: PriceVariance.figure(po.ppv?.lines[line.line_no], "ordered"),
         },
       };
     });
@@ -768,7 +880,14 @@ const PurchaseOrdersView = {
     }));
     const table = UI.dataTable({ label: "Items", columns: compact ? columns.filter(({ key }) => key !== "gst") : columns,
       rows, minWidth: compact ? undefined : 470, empty: "No items recorded." });
-    if (compact) return table;
+    const basis = (po.lines || []).flatMap((line) => {
+      const price = po.ppv?.lines[line.line_no];
+      return price ? [`${line.name}: ${PriceVariance.basis(price, "ordered")}`] : [];
+    }).join("\n");
+    const total = po.ppv?.total ? `<div class="${compact ? "u-mt-2" : "card-body"}" data-po-ppv-total>
+      PPV vs standard · ${PriceVariance.figure(po.ppv.total, "ordered", basis)}${po.ppv.missing
+        ? ` <small class="cell-muted">(${plural(po.ppv.missing, "line")} without a comparable standard)</small>` : ""}</div>` : "";
+    if (compact) return table + total;
     return `<section class="card">
       <div class="card-head">
         <div><h2 class="card-title">Items</h2></div>
@@ -778,6 +897,7 @@ const PurchaseOrdersView = {
       <div class="card-foot">
         ${this.totals([["Taxable", po.taxable], ["IGST", po.igst], ["CGST", po.cgst], ["SGST", po.sgst], ["Total", po.total]])}
       </div>
+      ${total}
     </section>`;
   },
 
@@ -961,13 +1081,14 @@ const PurchaseOrdersView = {
     const triggered = [po.touchless ? "Autopilot" : po.buyer_name, po.created_at && UI.date(po.created_at)].filter(Boolean).join(" · ");
     const policyChecks = (decision?.checks || []).map(({ code, status }) =>
       [Terms.plain(code), this.esc({ pass: "Passed", fail: "Not met", skip: "Skipped" }[status] || Terms.plain(status))]);
-    const recommendation = Why.awards(po.supplier_recommendations);
+    const canApprove = po.approval?.can_act;
+    const recommendation = canApprove ? "" : Why.awards(po.supplier_recommendations);
     return UI.insight({ summary: UI.displayText(summary),
       details: UI.facts([["Checked by", this.esc(triggered)], ["Rule", this.esc(rule)],
         ["Policy version", this.esc(decision?.policy_revision)], ...policyChecks])
         + checks.map(({ detail, passed }) => `<p>${UI.documentText(detail)} · ${passed ? "Passed" : "Not met"}</p>`).join("")
         + (recommendation ? `<details class="more"><summary>Supplier recommendation</summary>${recommendation}</details>` : ""),
-    });
+    }) + (canApprove ? DecisionsView.orderEvidence(po) : "");
   },
 
   /**
@@ -990,7 +1111,7 @@ const PurchaseOrdersView = {
 
   advanceForm() {
     return `<div class="form-grid">
-        <label>Percentage<input id="advancePct" type="number" min="1" max="100" value="30"></label>
+        <label>Percentage<input id="advancePct" type="number" min="0.0001" max="100" step="0.0001" value="30"></label>
         <label>Reason<input id="advanceReason" placeholder="Reason for the advance"></label>
       </div>
       <p class="cell-muted u-mt-2 u-mb-0">Only up to the percentage the payment terms carry; the purchase manager approves it, then a run pays it.</p>
@@ -1039,7 +1160,9 @@ const PurchaseOrdersView = {
       actions.append(open);
     }
     button.addEventListener("click", () => this.run(button, "advanceNote", async () => {
-      const pct = find("advancePct").value;
+      const percentage = find("advancePct");
+      if (quantityError(percentage, { field: "advance percentage", unit: "%" })) { percentage.focus(); return; }
+      const pct = percentage.value;
       if (!await UI.confirmAction({
         title: "Request an advance?", confirmLabel: "Request advance",
         message: `Ask for an advance of ${pct}% on ${po.id} (${UI.money(po.total, true)}). The purchase manager approves it before it is paid.`,
@@ -1165,24 +1288,13 @@ const PurchaseOrdersView = {
   wire(po, controls, root, refresh) {
     root.querySelector("[data-po-show-versions]")?.addEventListener("click", () => this.openTab(po, "versions"));
     const find = (id) => root.querySelector(`#${CSS.escape(id)}`);
-    const note = (text) => this.note(text, root);
     root.querySelectorAll("#poAckCard [data-filter-date]").forEach((field) => {
       field.required = false;
       if (field.value === "—") field.value = "";
     });
     const id = encodeURIComponent(po.id);
     const url = (verb) => `/api/purchase-orders/${id}/${verb}`;
-    // an action in the bar: the button waits for the answer; the page is drawn again when it is done
     const run = (button, noteId, fn) => this.run(button, noteId, fn, root);
-    const act = (button, verb, body, fallback) => run(button, "poChangeNote", async () => {
-      const res = await API.postJSON(url(verb), body);
-      if (!res.ok) throw new Error(this.detail(res.data, fallback));
-      const outcome = { approve: "approved", reject: "rejected", send: "sent" }[verb];
-      if (outcome) UI.actionToast({ number: po.id, outcome,
-        next: res.data.next || (verb === "send" ? { message: "Waiting for supplier acknowledgement", next_owner: po.supplier } : null),
-        href: Auth.can("track.view") ? TrackView.href(po.id) : `#/purchase-orders/${id}` });
-      await refresh();
-    });
     const on = (elementId, fn) => {
       const el = find(elementId);
       if (el) el.addEventListener("click", () => fn(el));
@@ -1195,50 +1307,47 @@ const PurchaseOrdersView = {
 
     on("poPdf", (button) => this.openPdf(button, url("pdf"), "poChangeNote", root));
 
-    // the approver says which version they saw: a revision since then is refused, never approved unseen
-    on("poApprove", (button) => {
-      const code = find("poCode");
-      const reason = find("poReason");
-      const body = { version: po.version };
-      if (code && code.value.trim()) body.code = code.value.trim();
-      if (reason && reason.value.trim()) body.comment = reason.value.trim();
-      UI.confirmInline(button, {
-        question: `Approve ${po.id}, version ${po.version}, for ${UI.money(po.total, true)}?`,
-        onYes: () => act(button, "approve", body, "The order was not approved."),
-      });
+    DecisionsView.wireOrderDecision(root, po, "po", async (verb, result) => {
+      UI.actionToast({ number: po.id, outcome: verb === "approve" ? "approved" : "rejected", next: result.next,
+        href: Auth.can("track.view") ? TrackView.href(po.id) : this.href(po) });
+      await refresh();
     });
-    on("poReject", async (button) => {
-      const more = find("poMoreActions");
-      if (more) more.open = false;
-      const reason = find("poReason");
-      const why = reason ? reason.value.trim() : "";
-      if (!why) {
-        note("A reason is needed to reject this order. Write it in the box, then reject.");
-        if (reason) { reason.closest("details").open = true; reason.focus(); }
-        return;
-      }
-      if (!await UI.confirmAction({
-        title: "Reject this order?", confirmLabel: "Reject order", danger: true,
-        message: `Reject ${po.id}, version ${po.version}, for ${UI.money(po.total, true)}? No supplier is sent it.`,
-      })) return;
-      act(button, "reject", { version: po.version, reason: why }, "The order was not rejected.");
-    });
-    on("poCodeAsk", (button) => run(button, "poCodeSent", async () => {
-      const res = await API.postJSON(url("approval-code"), {});
-      if (!res.ok) throw new Error(this.detail(res.data, "The code could not be sent."));
-      const sent = find("poCodeSent");
-      if (sent) sent.textContent = `Sent to ${res.data.sent_to}. It works once and expires in ${res.data.expires_minutes} minutes.`;
-      UI.actionToast({ number: po.id, outcome: "approval code sent", detail: res.data.sent_to, href: this.href(po) });
-    }));
 
     on("poSend", (button) => UI.confirmInline(button, {
       question: `Send ${po.id} to the supplier?`,
-      onYes: () => act(button, "send", {}, "The order was not sent."),
+      onYes: () => run(button, "poChangeNote", async () => {
+        const res = await API.postJSON(url("send"), {});
+        if (!res.ok) throw new Error(this.detail(res.data, "The order was not sent."));
+        UI.actionToast({ number: po.id, outcome: "sent",
+          next: res.data.next || { message: "Waiting for supplier acknowledgement", next_owner: po.supplier },
+          href: Auth.can("track.view") ? TrackView.href(po.id) : this.href(po) });
+        await refresh();
+      }),
     }));
     on("poResend", (button) => run(button, "poChangeNote", async () => {
       const res = await API.postJSON(url("resend-link"), {});
       if (!res.ok) throw new Error(this.detail(res.data, "The order was not sent again."));
       UI.actionToast({ number: po.id, outcome: `version ${res.data.version} resent`, next: { message: "Waiting for supplier acknowledgement" }, detail: res.data.sent_to, href: this.href(po) });
+      await refresh();
+    }));
+    on("poReopen", () => {
+      find("poReopenForm").hidden = false;
+      find("poReopenReason").focus();
+    });
+    on("poReopenCancel", () => {
+      find("poReopenForm").hidden = true;
+      find("poReopen").focus();
+    });
+    on("poReopenSend", (button) => run(button, "poChangeNote", async () => {
+      const field = find("poReopenReason");
+      const reason = field.value.trim();
+      UI.fieldError(field, reason ? "" : "Enter a reason for reopening the answer.");
+      if (!reason) { field.reportValidity(); return; }
+      if (!await UI.confirmAction({ title: "Reopen supplier answer?",
+        message: `Email ${po.supplier} your reason and a new link to answer ${po.id}.`, confirmLabel: "Reopen and email" })) return;
+      const res = await API.postJSON(url("reopen-answer"), { version: po.version, reason });
+      if (!res.ok) throw new Error(this.detail(res.data, "The answer could not be reopened."));
+      UI.toast(`${po.id} reopened · Waiting for ${po.supplier} to answer again`, "success", this.href(po));
       await refresh();
     }));
 
@@ -1475,10 +1584,10 @@ const PurchaseOrdersView = {
         throw new Error(this.detail(res.data, "That did not work."));
       }
       const outcome = verb === "cancel" ? "cancelled"
-        : verb === "close-balance" ? (res.data.status === "waiting" ? "balance closure requested" : "balance closed")
+        : verb === "close-balance" ? (res.data.status === "waiting_approval" ? "balance closure requested" : "balance closed")
           : `version ${res.data.version} created`;
       const destination = verb === "cancel" ? (body.reorder ? "Buyer to review replacement demand" : "View order activity")
-        : verb === "close-balance" && res.data.status === "waiting" ? "Waiting for approval"
+        : verb === "close-balance" && res.data.status === "waiting_approval" ? "Waiting for approval"
           : verb === "revise" && res.data.reapproval ? "Waiting for order approval"
           : verb === "revise" && res.data.supplier_told ? "Waiting for supplier confirmation"
             : res.data.outcome || "Review the updated order";
@@ -1528,7 +1637,7 @@ const PurchaseOrdersView = {
     list.innerHTML = `<div class="table-wrap"><table class="data-table">
       <colgroup><col style="width:110px"><col><col style="width:170px"><col style="width:130px"><col style="width:26%"></colgroup>
       <thead><tr><th>Version</th><th>What changed</th><th>By</th><th>Approved</th><th>With the supplier</th></tr></thead>
-      <tbody>${rows.map((v, i) => this.versionRow(v, changes.get(String(v.version)), i === rows.length - 1)).join("")}</tbody>
+      <tbody>${rows.map((v, i) => this.versionRow(v, changes.get(String(v.version)), i === rows.length - 1, po.id)).join("")}</tbody>
     </table></div>`;
     box.querySelectorAll(".po-ver-pdf").forEach((button) => button.addEventListener("click", () =>
       this.openPdf(button, `/api/purchase-orders/${encodeURIComponent(po.id)}/versions/${encodeURIComponent(button.dataset.version)}/pdf`)));
@@ -1548,7 +1657,7 @@ const PurchaseOrdersView = {
   },
 
   /** One version: the version, what it changed, who made it, its approval, and what the supplier has of it. */
-  versionRow(v, change, first = false) {
+  versionRow(v, change, first = false, poId = "") {
     const h = change || {};
     const said = (h.said || []).length ? `<div>${this.esc(h.said.join("; "))}</div>` : "";
     const reason = h.reason || v.reason;
@@ -1565,7 +1674,9 @@ const PurchaseOrdersView = {
       : v.sent_at ? `Sent ${UI.date(v.sent_at)} to ${this.esc(v.sent_to)} · not acknowledged` : "Not sent";
     return `<tr>
       <td><strong>Version ${this.esc(v.version)}</strong>${v.current ? ` ${UI.pill("Current", "done")}` : ""}
-        ${v.document ? `<div><button type="button" class="btn btn-ghost btn-sm po-ver-pdf" data-version="${this.esc(v.version)}" aria-label="Open the PDF of version ${this.esc(v.version)}">PDF</button></div>` : ""}</td>
+        ${v.document ? `<div><button type="button" class="btn btn-ghost btn-sm po-ver-pdf" data-version="${this.esc(v.version)}" aria-label="Open the PDF of version ${this.esc(v.version)}">PDF</button></div>` : ""}
+        ${poId ? `<a class="dash-text-link" aria-label="Decision trail for version ${this.esc(v.version)}"
+          href="#/purchase-orders/${encodeURIComponent(poId)}?${new URLSearchParams({ tab: "versions", trail: "1", trailVersion: v.version })}">Decision trail</a>` : ""}</td>
       <td>${what}</td>
       <td>${this.esc(v.made_by_name)}<div class="cell-muted">${UI.date(v.made_at)}</div></td>
       <td>${v.approval ? this.esc(this.APPROVAL_LABEL[v.approval] || v.approval) : "—"}</td>

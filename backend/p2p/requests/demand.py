@@ -42,11 +42,13 @@ from p2p.masters.importer import (
 from p2p.masters.importer import (
     current_mapping as current_mapping,
 )
+from p2p.masters.schema import label
+from p2p.mrp.quantities import STORED_QTY_LIMIT
 from p2p.platform import audit, company_state, tenants
 from p2p.platform.sod import Actor
 from p2p.requests import demand_list, material, reservation
 from p2p.requests.demand_changes import Applier, Change, classify
-from p2p.requests.demand_files import KINDS, TEMPLATES, DemandFile, Reference, check_qty, status_of
+from p2p.requests.demand_files import KINDS, TEMPLATES, DemandFile, Reference, status_of
 
 
 class DemandError(Exception):
@@ -161,6 +163,7 @@ class Checked:
     changes: list[Change] = field(default_factory=list)
     docs: set[str] = field(default_factory=set)
     outcomes: dict[int, str] = field(default_factory=dict)
+    duplicate_orders: set[str] = field(default_factory=set)
 
 
 def _check_rows(
@@ -170,15 +173,17 @@ def _check_rows(
     before or listed with its reason. A row that becomes several records (a joiner plan) is taken or left out whole."""
     existing = _existing(db, f)
     seen: dict[tuple[Any, ...], int] = {}
+    seen_production: set[tuple[Any, ...]] = set()
     out = Checked()
     report.already[f.kind] = 0
     for line, row in rows:
         missing = [c for c in f.required if row.get(c) is None]
-        reason = (
-            f"{', '.join(missing)} is required"
-            if missing
-            else check_qty(row[f.qty_column], f.qty_column) or f.check(row, ref)
-        )
+        reason = f"Fill in {', '.join(map(label, missing))}." if missing else f.check(row, ref)
+        if reason is None:
+            try:
+                ref.check_quantity(row, f.qty_column)
+            except ValueError as exc:
+                reason = str(exc)
         if not missing and f.kind == "production_order_line":
             out.docs.add(row["order_no"])
         new: list[dict[str, Any]] = []
@@ -186,7 +191,14 @@ def _check_rows(
         change = None
         if reason is None:
             for rec in f.records(row, ref):
+                if "base_qty" in rec and not 0 < rec["base_qty"] < STORED_QTY_LIMIT:
+                    reason = f"{rec['item_code']}: quantity in the stock unit is outside the supported range"
+                    break
                 key = tuple(rec[c] for c in f.key)
+                if f.kind in {"production_order", "production_order_line"}:
+                    if key in seen_production:
+                        out.duplicate_orders.add(row["order_no"])
+                    seen_production.add(key)
                 if key in seen:
                     reason = f"duplicate of line {seen[key]} (same ERP document and line)"
                     break
@@ -203,6 +215,12 @@ def _check_rows(
                 out.outcomes[line] = "unchanged"
                 report.skipped_rows.append({"kind": f.kind, "line": line, "reason": "Already loaded and unchanged."})
                 continue
+        if reason is None:
+            try:
+                if warning := ref.check_need_date(row):
+                    report.warnings.append(Problem(f.kind, line, f"Line {line}: {warning}"))
+            except ValueError as exc:
+                reason = str(exc)
         if reason is not None:
             report.rejected.append(Problem(f.kind, line, reason))
             continue
@@ -262,7 +280,16 @@ def import_demand(
         return report
     paused: set[str] = set()  # files whose columns need a person: listed, while the other files still load
     for f, path in files:
-        columns = match_file(db, path, f.spec(), f.kind, f.required, confirmed=confirmed)
+        columns = match_file(
+            db,
+            path,
+            f.spec(),
+            f.kind,
+            f.required,
+            confirmed=confirmed,
+            file_name=source_name if source.is_file() else None,
+            alternatives=((other.spec(), other.title.split(" (", 1)[0]) for other in TEMPLATES.values()),
+        )
         report.column_matches[f.kind] = columns
         if columns.blocked:
             report.rejected.append(Problem(f.kind, 1, columns.reason))
@@ -292,8 +319,9 @@ def import_demand(
         version = columns.version
         report.mappings[f.kind] = version
         rejected_before = len(report.rejected)
-        rows = parse_rows(columns.rows(), f.spec(), report, first_line=2)
+        rows = parse_rows(columns.rows(), f.spec(), report, source_lines=columns.lines)
         got = _check_rows(db, f, rows, ref, report)
+        report.rejected[rejected_before:] = sorted(report.rejected[rejected_before:], key=lambda p: p.line)
         line_orders |= got.docs
         if import_id is not None and applier is not None:
             _apply_checked(db, f, got, applier, import_id)
@@ -313,6 +341,8 @@ def import_demand(
                 {"line": row["line"], "reason": row["reason"]} for row in report.skipped_rows if row["kind"] == f.kind
             ],
         }
+        if got.duplicate_orders:
+            per_file[f.kind]["duplicate_orders"] = sorted(got.duplicate_orders)
     for change in report.changes:  # the ERP explodes the bill of materials: a header's quantity alone moves no line
         if "header_qty" in change.what and change.doc_no not in line_orders:
             report.warnings.append(
@@ -380,8 +410,15 @@ def import_rows(
     ref = reference_for_import(db)
     report = DemandReport(dry_run=False)
     got = _check_rows(db, f, rows, ref, report)
-    if not got.records and not got.changes:
+    if not (got.records or got.changes or got.duplicate_orders):
         return got.outcomes, report.rejected
+    file_summary: int | dict[str, Any] = len(rows)
+    if got.duplicate_orders:
+        file_summary = {
+            "loaded": got.rows,
+            "changed": len(got.changes),
+            "duplicate_orders": sorted(got.duplicate_orders),
+        }
     import_id = db.execute(
         text(
             "insert into demand_import (source, files, loaded, changed, already_loaded, rejected, imported_by) "
@@ -389,7 +426,7 @@ def import_rows(
         ),
         {
             "s": source,
-            "files": json.dumps({kind: len(rows)}),
+            "files": json.dumps({kind: file_summary}),
             "l": got.rows,
             "c": len(got.changes),
             "a": report.already[kind],

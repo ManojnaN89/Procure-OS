@@ -188,7 +188,6 @@ const ContractsView = {
         </div>
       </div>
       <div id="contractForm"></div>
-      <div id="contractSummary" class="u-mb-3" role="status"></div>
       <div id="contractRecommendations" class="u-mb-3" hidden></div>
       <div class="buying-list-tools"><div id="contractFilters"></div>
         <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search contracts</span>
@@ -217,11 +216,12 @@ const ContractsView = {
       const markets = new Map();
       const comparisons = rows.filter((row) => row.status === "active");
       let table;
-      const draw = () => {
+      const drawSummary = () => {
         const groups = views.map(([key, label, matches]) => ({ key, label, count: rows.filter(matches).length, active: key === current }));
         chips.innerHTML = UI.filterChips({ label: "Contract status", items: groups });
-        container.querySelector("#contractSummary").innerHTML = UI.statStrip(groups.slice(0, 3).map(({ key, label, count }) =>
-          ({ label: key === "expiring" ? "Expire within 90 days" : label, value: count })), "Contract summary");
+      };
+      const draw = () => {
+        drawSummary();
         const shown = rows.filter(views.find(([key]) => key === current)[2]);
         wrap.innerHTML = UI.dataTable({
           label: "Contracts", open: true, minWidth: 665,
@@ -250,7 +250,7 @@ const ContractsView = {
           empty: "No contracts in this view",
         });
         table = UI.bindTable(wrap, {
-          onOpen: (key, opener) => this.previewContract(rows.find((row) => row.id === key), opener, table, draw),
+          onOpen: (key, opener) => this.previewContract(rows.find((row) => row.id === key), opener, table, draw, drawSummary),
         });
         table.search(searchInput.value);
       };
@@ -316,7 +316,7 @@ const ContractsView = {
     });
   },
 
-  async previewContract(contract, opener, table, redraw) {
+  async previewContract(contract, opener, table, redraw, refreshSummary) {
     const host = document.getElementById("contractPreview");
     if (!contract || !host || host.firstElementChild) return;
     const href = this.href(contract.id);
@@ -355,6 +355,7 @@ const ContractsView = {
           Object.assign(contract, latest);
           changed = true;
           row.querySelector('[data-column="status"]').innerHTML = this.statusPill(latest.status);
+          refreshSummary?.();
         };
         this.decision(panel.querySelector("#contractDecision"), now.id, now, refresh);
         panel.querySelector("#openContractPrice")?.addEventListener("click", () => {
@@ -1203,6 +1204,7 @@ const ContractsView = {
 const ForwardBuysView = Object.assign(Object.create(RequisitionsView), {
   forecast(f) {
     const points = (f.months || []).map((row) => ({ label: UI.month(row.month), value: row.expected_price }));
+    if (!points.length) return "";
     return UI.card({ title: "Price forecast",
       sub: f.benchmark?.source_name ? `Based on ${f.benchmark.source_name}` : "",
       body: Charts.line({ title: "Expected prices by demand month", points, format: (value) => UI.wholeMoney(value) }) });
@@ -1211,7 +1213,7 @@ const ForwardBuysView = Object.assign(Object.create(RequisitionsView), {
   risks(f) {
     const limits = { budget: "Budget available", shelf_life: "Shelf life", storage: "Storage capacity",
       max_cover_months: "Maximum demand cover", need: "Net demand after available stock", holding: "Holding cost" };
-    return UI.card({ title: "Risks", body: limits[f.limit] ? UI.facts([["Limiting factor", limits[f.limit]]]) : UI.recordEmpty("No data yet") });
+    return limits[f.limit] ? UI.card({ title: "Risks", body: UI.facts([["Limiting factor", limits[f.limit]]]) }) : "";
   },
 
   forwardItems(f) {
@@ -1226,6 +1228,7 @@ const ForwardBuysView = Object.assign(Object.create(RequisitionsView), {
     if (!table) return;
     const host = document.createElement("div");
     host.className = "u-mb-3";
+    host.hidden = true;
     table.before(host);
     let featured;
     const show = async () => {
@@ -1235,14 +1238,16 @@ const ForwardBuysView = Object.assign(Object.create(RequisitionsView), {
       if (signature === featured) return;
       featured = signature;
       if (!key) {
-        host.innerHTML = UI.card({ title: "Forward-buy proposal", body: UI.recordEmpty("No data yet") });
+        host.hidden = true;
+        host.replaceChildren();
         return;
       }
+      host.hidden = false;
       host.innerHTML = UI.loadingState(3, "Loading forward-buy proposal");
       const f = await API.getJSON(`/api/forward-buys/${encodeURIComponent(key)}`).catch(() => null);
       if (!host.isConnected || featured !== signature || turn !== Router.turn) return;
       if (!f) {
-        host.innerHTML = UI.card({ title: "Forward-buy proposal", body: UI.recordEmpty("No data yet") });
+        host.innerHTML = '<p class="cell-muted" role="status">The forward-buy proposal could not load.</p>';
         return;
       }
       const stats = [

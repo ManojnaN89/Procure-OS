@@ -5,7 +5,7 @@ hands the buy lines to the store check as net requirements (retries return the o
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,17 +14,18 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from stock_check_support import copy_demo_with_login_domain
 
 from p2p.agents import autopilot
 from p2p.formulas import mrp
 from p2p.formulas.calendar import business_today
 from p2p.main import app
-from p2p.mrp import service
-from p2p.platform import demo, mrp_setup_api, routing, tenants, users
+from p2p.mrp import release_guard, service
+from p2p.platform import audit, demo, mrp_setup_api, routing, tenants, users
 from p2p.platform.sod import Actor, user
 from p2p.platform.tokens import create_access_token
 from p2p.receiving.stock import post_count
-from p2p.requests import stock_check
+from p2p.requests import demand, demand_sources, material, stock_check
 
 ROOT = Path(__file__).resolve().parents[1]
 APEX = ROOT / "data" / "datasets" / "apex-v1"
@@ -40,9 +41,10 @@ ORDER = "MO-T1"
 class World:
     slug: str
     db: Session
+    login_domain: str
 
     def uid(self, login: str) -> int:
-        found = users.user_id_by_email(self.slug, f"{login}@apexpumps.example")
+        found = users.user_id_by_email(self.slug, f"{login}@{self.login_domain}")
         assert found is not None
         return found
 
@@ -52,14 +54,19 @@ class World:
 
 
 @pytest.fixture
-def company(control_db: str) -> Iterator[World]:
+def company(control_db: str, tmp_path: Path) -> Iterator[World]:
     slug = "mrp" + uuid.uuid4().hex[:8]
+    profile = demo.company("apex")
+    dataset = tmp_path / "apex-dataset"
+    login_domain = copy_demo_with_login_domain(profile, APEX, dataset, slug)
     # made in setup: MRP does not depend on the company having gone live, and go-live readiness is another step's business
-    demo.reset_company(demo.company("apex"), APEX, credentials=None, slug=slug, state="setup")
-    with Session(routing.engine_for(slug)) as session:
-        yield World(slug, session)
-    routing.clear_engine_cache()
-    tenants.drop_tenant(slug)
+    try:
+        demo.reset_company(profile, dataset, credentials=None, slug=slug, state="setup")
+        with Session(routing.engine_for(slug)) as session:
+            yield World(slug, session, login_domain)
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)
 
 
 def _clear(db: Session) -> None:
@@ -289,6 +296,142 @@ def test_a_shared_component_is_one_line_netted_on_usable_stock(world: World) -> 
     assert line["level"] == 2 and line["pegged_parent"] == PUMP and line["make_or_buy"] == "buy"
 
 
+def test_mrp_uses_the_purchase_minimum_for_a_fractional_shortage(world: World) -> None:
+    world.db.execute(text("update item set base_uom = 'KGS', purchase_uom = 'KGS' where code = :i"), {"i": SHARED})
+    world.db.execute(text("update bom_line set uom = 'KGS' where component_item_code = :i"), {"i": SHARED})
+    world.db.commit()
+    post_count(world.db, world.uid("store"), SHARED, LOC, D("34.5"), "Usable stock for the minimum lot test")
+
+    line = _line(_run(world)["lines"], SHARED)  # type: ignore[arg-type]
+
+    assert D(str(line["usable_on_hand"])) == D("34.5")
+    assert D(str(line["net"])) == D("0.5")
+    assert D(str(line["planned_qty"])) == D(1)
+    assert D(str(line["minimum_lot_applied"])) == D(1)
+
+
+def test_a_manual_request_can_take_unreserved_stock_counted_by_an_mrp_run(world: World) -> None:
+    run = _run(world)
+    today = business_today()
+    world.db.execute(text("update item set stocked = true where code = :c"), {"c": SHARED})  # the store keeps it
+    manual = demand_sources.manual(
+        world.db, user(world.uid("production")), person_code="U01", department_code="PRD", location_code=LOC,
+        need_by=today + timedelta(days=7), lines=[demand_sources.ManualLine(SHARED, D(1), "NOS", D(1))],
+        source="Test manual need after MRP", today=today,
+    )  # fmt: skip
+    material.store_check(world.db, audit.SYSTEM, only_mr=manual.no, today=today)
+    check_id = world.db.scalar(text("select id from stock_check where mr_no = :no"), {"no": manual.no})
+
+    done = stock_check.confirm(world.db, user(world.uid("store")), check_id, tenant=world.slug, today=today)
+
+    assert D(done["set_aside"][SHARED]) == D(1) and not done["requests"]
+    assert (
+        world.db.scalar(
+            text(
+                "select title from notification where user_id = :uid and kind = 'stock_check_request' and link = :link"
+            ),
+            {"uid": world.uid("production"), "link": f"#/requisitions/{manual.no}?kind=material"},
+        )
+        == f"Stock set aside for {manual.no}"
+    )
+    with pytest.raises(service.Conflict, match="Planning inputs changed"):
+        service.release(world.db, str(run["no"]), world.actor)
+
+
+def test_the_bom_tree_keeps_shared_parts_under_both_parents(world: World) -> None:
+    # Given a pump with a component used both directly and in a sub-assembly
+    done = service.run(world.db, world.actor)
+    # When the planner opens its saved run
+    graph = service.run_detail(world.db, str(done["no"]))["bom_tree"]
+    # Then both BOM paths lead to the same calculated item line
+    assert graph["roots"] == [PUMP]
+    assert graph["items"][PUMP]["children"] == [SUBS, SHARED]
+    assert graph["items"][SUBS]["children"] == [PART_A, PART_B, SHARED]
+    assert graph["items"][SHARED]["line_no"] == _line(done["lines"], SHARED)["line_no"]
+
+
+def test_a_place_run_nets_all_open_orders_there_and_refuses_outside_scope(world: World) -> None:
+    # Given two open orders at the planner's place and one at a second plant
+    db = world.db
+    other = db.execute(
+        text("select code from location where code <> :loc order by code limit 1"), {"loc": LOC}
+    ).scalar_one()
+    db.execute(
+        text("update org_user set location_code = :loc where email = :email"),
+        {"loc": LOC, "email": f"planner@{world.login_domain}"},
+    )
+    db.execute(
+        text("""
+        insert into production_order (order_no, product_code, qty, need_by, location_code, status, import_id)
+        select v.no, p.product_code, p.qty, p.need_by, v.loc, v.status, p.import_id
+        from production_order p cross join (values ('MO-T2', :loc, 'open'), ('MO-T3', :other, 'open'),
+            ('MO-T4', :loc, 'cancelled')) v(no, loc, status) where p.order_no = :original
+        """),
+        {"loc": LOC, "other": other, "original": ORDER},
+    )
+    db.commit()
+    planner = {"Authorization": f"Bearer {create_access_token(world.uid('planner'), world.slug, 'Planner')}"}
+    client = TestClient(app)
+
+    # When the planner selects their place or one order
+    options = client.get("/api/mrp/run-options", headers=planner).json()
+    assert options["default_location"] == LOC
+    assert {row["order_no"] for row in options["orders"]} == {ORDER, "MO-T2", "MO-T3"}
+    blocked = client.post("/api/mrp/run", headers=planner, json={})
+    assert blocked.status_code == 422 and "Choose a place or one production order" in blocked.json()["detail"]
+    missing = client.post("/api/mrp/run", headers=planner, json={"location": "UNKNOWN-PLANT"})
+    assert missing.status_code == 422 and "no place called UNKNOWN-PLANT" in missing.json()["detail"]
+    assert client.post("/api/mrp/run", headers=planner, json={"location": LOC, "plan": ORDER}).status_code == 422
+    run = client.post("/api/mrp/run", headers=planner, json={"location": LOC})
+    assert run.status_code == 200, run.text
+    detail = client.get(f"/api/mrp/runs/{run.json()['no']}", headers=planner).json()
+    assert {row["order_no"] for row in detail["parameters"]["orders"]} == {ORDER, "MO-T2"}
+    assert detail["parameters"]["location"] == LOC
+    one = client.post("/api/mrp/run", headers=planner, json={"plan": "MO-T3"})
+    assert one.status_code == 200, one.text
+    detail = client.get(f"/api/mrp/runs/{one.json()['no']}", headers=planner).json()
+    assert [row["order_no"] for row in detail["parameters"]["orders"]] == ["MO-T3"]
+
+    # Then a grant for their own place hides the other plant and refuses a forged selection
+    db.execute(
+        text("update user_role set scope_location = :loc where user_id = :uid and role = 'Planner'"),
+        {"loc": LOC, "uid": world.uid("planner")},
+    )
+    db.commit()
+    scoped = client.get("/api/mrp/run-options", headers=planner).json()
+    assert [place["code"] for place in scoped["locations"]] == [LOC]
+    assert {row["order_no"] for row in scoped["orders"]} == {ORDER, "MO-T2"}
+    refused = client.post("/api/mrp/run", headers=planner, json={"location": other})
+    assert refused.status_code == 403 and other in refused.json()["detail"]
+
+
+def test_mrp_sizes_counted_lots_up_and_keeps_meter_stock_fractional(world: World) -> None:
+    # Given a fractional component need in each type of unit
+    db = world.db
+    db.execute(text("update item set base_uom = 'MTR' where code = :item"), {"item": PART_A})
+    db.execute(text("update item set base_uom = 'SET' where code = :item"), {"item": PART_B})
+    db.execute(
+        text("update bom_line set qty_per = 1.236, uom = 'MTR' where component_item_code = :item"), {"item": PART_A}
+    )
+    db.execute(
+        text("update bom_line set qty_per = 1.236, uom = 'SET' where component_item_code = :item"), {"item": PART_B}
+    )
+    db.execute(
+        text("update po set status = 'sent' where no in (:a, :b)"), {"a": f"PO-T-{PART_A}", "b": f"PO-T-{PART_B}"}
+    )
+    db.commit()
+
+    # When MRP plans and releases them, then the physical purchase quantities follow each unit
+    done = service.run(db, world.actor)
+    lines = {line["item_code"]: line for line in done["lines"]}
+    assert D(lines[PART_A]["release_qty"]) == D("12.36")
+    assert D(lines[PART_B]["release_qty"]) == D("13")
+    service.release(db, done["no"], world.actor)
+    stored = db.execute(text("select item_code, sum(base_qty) from material_requirement group by item_code")).all()
+    assert dict(stored)[PART_A] == D("12.36")
+    assert dict(stored)[PART_B] == D("13")
+
+
 def test_an_acknowledged_order_counts_only_when_it_is_promised_in_time(world: World) -> None:
     lines = _run(world)["lines"]
 
@@ -358,6 +501,20 @@ def test_release_writes_net_requirements_asks_for_the_request_and_proposes_the_c
     per_line = {ln["item_code"]: (ln["request_no"], ln["check_no"]) for ln in detail["lines"]}  # type: ignore[index,union-attr]
     assert per_line[PART_A] == (mr, out["checks"][0])  # type: ignore[index]
     assert per_line[PUMP] == (None, None)  # a make line became nothing
+
+
+def test_the_person_who_releases_a_plan_may_confirm_its_stock_check(world: World) -> None:
+    # given one login that plans and runs the store (a small company), when it releases the MRP plan,
+    # then it may confirm the store check: the quantities come from the production orders, not from its own ask
+    run = _run(world)
+    store = user(world.uid("store"))
+    out = service.release(world.db, str(run["no"]), store)
+    check_id = world.db.scalar(text("select id from stock_check where no = :no"), {"no": out["checks"][0]})  # type: ignore[index]
+
+    head, _ = stock_check._load(world.db, int(check_id))  # type: ignore[arg-type]
+
+    # the segregation-of-duties guard lets the releaser answer (it raised "was raised by you" before)
+    assert stock_check._answer_permission(world.db, store, head, world.slug, business_today()) is None
 
 
 def test_a_second_release_returns_the_original_references(world: World) -> None:
@@ -698,7 +855,7 @@ def test_projects_survive_a_manual_shortage_and_purchase_request_copy(world: Wor
     assert db.execute(sensitive_writes).scalar_one() == before
 
 
-def test_bom_import_rejects_a_cycle_only_while_it_is_effective(world: World) -> None:
+def test_bom_import_rejects_a_cycle_in_active_and_draft_versions(world: World) -> None:
     from p2p.masters import bom_import
 
     # Given a proposed reverse edge to a currently selected pump BOM
@@ -716,13 +873,16 @@ def test_bom_import_rejects_a_cycle_only_while_it_is_effective(world: World) -> 
     # When the active version would close a cycle during that interval
     rejected = bom_import.import_bom(world.db, world.actor, [base])
 
-    # Then active dates reject the change, while a draft of the same graph is safe
+    # Then both statuses are checked before the cyclic version can be stored
     assert len(rejected.rejected) == 1 and "loops" in rejected.rejected[0][1]
     draft = bom_import.import_bom(world.db, world.actor, [{**base, "status": "draft"}])
-    assert draft.loaded == 1
-    assert world.db.execute(
-        text("select effective_to from bom where parent_item_code = :item and version = 2"), {"item": SUBS}
-    ).scalar_one() == date(2026, 11, 25)
+    assert len(draft.rejected) == 1 and "loops" in draft.rejected[0][1]
+    assert (
+        world.db.execute(
+            text("select effective_to from bom where parent_item_code = :item and version = 2"), {"item": SUBS}
+        ).scalar_one_or_none()
+        is None
+    )
 
 
 def test_versioned_supplier_shares_can_be_resolved_disabled_and_checked(world: World) -> None:
@@ -787,3 +947,161 @@ def test_a_run_and_its_exceptions_are_hidden_outside_planner_location(world: Wor
     assert client.get(path, headers=headers).status_code == 404
     assert client.get(f"{path}/exceptions", headers=headers).status_code == 404
     assert client.post(f"{path}/release", headers=headers).status_code == 404
+
+
+def _guard_setting(world: World, key: str = release_guard.AUTO, value: str = "true") -> None:
+    world.db.execute(
+        text(
+            "insert into app_setting (key, value) values (:key, :value) on conflict (key) do update set value = :value"
+        ),
+        {"key": key, "value": value},
+    )
+    world.db.commit()
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["operations", "background"])
+def test_a_clean_run_releases_itself_and_creates_the_material_request(world: World, background: bool) -> None:
+    # Given a clean plan with no past issues for its new items
+    _guard_setting(world)
+
+    # When Operations or the background planning job calls the MRP service
+    run = service.run(world.db, audit.SYSTEM if background else world.actor)
+
+    # Then the release has the same links as a manual release and records one reason for the trail
+    assert run["status"] == "released"
+    assert "no usage history" in run["release_guard"]["reason"]
+    detail = service.run_detail(world.db, run["no"])
+    assert detail["released_by"] == {"kind": "autopilot", "name": "Autopilot"}
+    assert len(detail["material_requests"]) == 1 and detail["checks"]
+    retry = service.release(world.db, run["no"], world.actor, idempotent=True)
+    assert retry["material_requests"] == detail["material_requests"] == run["material_requests"]
+    reasons = (
+        world.db.execute(
+            text("select reason from audit_event where entity_id = :n and action = :action"),
+            {"n": run["no"], "action": release_guard.ACTION},
+        )
+        .scalars()
+        .all()
+    )
+    assert reasons == [detail["release_guard"]["reason"]]
+
+
+def test_a_run_above_the_value_limit_is_held_and_operations_can_release_by_hand(world: World) -> None:
+    # Given a buy value above the default Rs 5,00,000 limit (the shared part: never ordered, so its standard price counts)
+    _guard_setting(world)
+    db = world.db
+    db.execute(text("update item set standard_price = 25000 where code = :code"), {"code": SHARED})
+    db.commit()
+
+    # When the plan completes
+    run = service.run(db, world.actor)
+
+    # Then it has no material request, shows the reason, and can be released by Operations
+    assert run["release_guard"]["status"] == "held"
+    reason = run["release_guard"]["reason"]
+    assert "above the Rs 5,00,000 limit" in reason
+    assert run["material_requests"] == []
+    assert db.execute(text("select count(*) from material_request")).scalar_one() == 0
+    assert service.release(db, run["no"], world.actor)["material_requests"]
+    detail = service.run_detail(db, run["no"])
+    assert detail["status"] == "released" and detail["release_guard"]["reason"] == reason
+
+
+def test_a_quantity_spike_is_held_against_six_months_of_usage(world: World) -> None:
+    # Given one unit used recently and a much larger issue outside the six-month window
+    _guard_setting(world)
+    for movement, age, qty in (("SM-SPIKE-RECENT", 10, 1), ("SM-SPIKE-OLD", 200, 1000)):
+        world.db.execute(
+            text("""
+            insert into stock_movement (id, item_code, location_code, date, type, qty, source)
+            values (:id, :item, :loc, :day, 'issue', :qty, 'platform')
+            """),
+            {"id": movement, "item": PART_A, "loc": LOC, "day": business_today() - timedelta(days=age), "qty": qty},
+        )
+    world.db.commit()
+
+    # When the plan asks for far more than three times the average month
+    run = service.run(world.db, world.actor)
+
+    # Then the excess quantity and item are recorded as the hold reason
+    assert run["release_guard"]["status"] == "held"
+    assert PART_A in run["release_guard"]["reason"] and "3× its average monthly use" in run["release_guard"]["reason"]
+
+
+@pytest.mark.parametrize("duplicate", [False, True], ids=["changed", "duplicate"])
+def test_a_changed_or_duplicated_production_order_is_held(world: World, duplicate: bool) -> None:
+    # Given a previous run and a new import that changes or duplicates its production order
+    service.run(world.db, world.actor)
+    _guard_setting(world)
+    row = {
+        "order_no": ORDER,
+        "product_code": PUMP,
+        "qty": D(10 if duplicate else 11),
+        "need_by": date(2026, 12, 14),
+        "location_code": LOC,
+    }
+    outcomes, problems = demand.import_rows(
+        world.db,
+        world.actor,
+        "production_order",
+        [(1, row), (2, row)] if duplicate else [(1, row)],
+        source="synthetic plan update",
+        tenant=world.slug,
+    )
+    assert outcomes[1] == ("unchanged" if duplicate else "updated")
+    assert not problems
+
+    # When the next run is completed
+    run = service.run(world.db, audit.SYSTEM)
+
+    # Then the demand evidence keeps it with Operations
+    assert run["release_guard"]["status"] == "held"
+    expected = "has a duplicate" if duplicate else "changed since the previous run"
+    assert f"production order {ORDER} {expected}" in run["release_guard"]["reason"]
+    assert run["checks"] == []
+
+
+def test_switching_off_mrp_auto_release_leaves_every_run_for_the_click(world: World) -> None:
+    # Given an explicitly disabled setting
+    _guard_setting(world, value="false")
+
+    # When Operations and the background job both run the plan
+    for actor in (world.actor, audit.SYSTEM):
+        run = service.run(world.db, actor)
+
+        # Then each run waits for a manual release
+        assert run["status"] == "done" and run["release_guard"]["status"] == "manual"
+        assert run["material_requests"] == []
+    assert service.release(world.db, run["no"], world.actor)["material_requests"]
+
+
+def test_a_shortage_inside_supplier_lead_time_is_held(world: World) -> None:
+    # Given a buy item with a long lead time
+    _guard_setting(world)
+    world.db.execute(text("update item set default_lead_days = 99 where code = :code"), {"code": PART_A})
+    world.db.commit()
+
+    # When the plan runs
+    run = service.run(world.db, world.actor)
+
+    # Then Operations can see which shortage needs a buyer
+    assert run["release_guard"]["status"] == "held"
+    assert PART_A in run["release_guard"]["reason"] and "supplier lead time 99" in run["release_guard"]["reason"]
+
+
+def test_a_bom_error_leaves_a_reviewable_run_without_a_release(world: World) -> None:
+    # Given a made item without a bill in force
+    _guard_setting(world)
+    world.db.execute(text("update bom set status = 'draft' where parent_item_code = :code"), {"code": SUBS})
+    world.db.commit()
+
+    # When its bill cannot be exploded
+    run = service.run(world.db, world.actor)
+
+    # Then Operations can open the run and see what to fix before running it again
+    detail = service.run_detail(world.db, run["no"])
+    assert detail["parameters"]["planning_failed"] and detail["release_guard"]["status"] == "held"
+    assert "has no bill of materials in force" in detail["release_guard"]["reason"]
+    assert detail["material_requests"] == []
+    with pytest.raises(service.Conflict, match="Fix the planning data"):
+        service.release(world.db, run["no"], world.actor)

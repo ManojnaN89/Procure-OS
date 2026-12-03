@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.kpis import working_days_between
+from p2p.invoices.track import Reader
+from p2p.masters import documents_and_contracts, supplier_status
 from p2p.platform import permissions
 from p2p.platform.rows import rows
 from p2p.requests import drafts
@@ -127,10 +129,13 @@ def _awards(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[d
             today=today,
             calendar=cal,
         )
+        | ({"supplier_name": r["suppliers"]} if r["suppliers"] else {})
         for r in rows(
             db,
-            "select rfq_no, value_total, proposed_at from award_decision where status = 'waiting' "
-            "and (approver = :o or delegate = :o) order by proposed_at",
+            "select d.rfq_no, d.value_total, d.proposed_at, (select string_agg(distinct coalesce(nullif(s.trade_name, ''), "
+            "s.legal_name), ' · ') from award a join supplier s on s.code = a.supplier_code where a.decision_id = d.id) "
+            "as suppliers from award_decision d where d.status = 'waiting' "
+            "and (d.approver = :o or d.delegate = :o) order by d.proposed_at",
             o=org,
         )
     ]
@@ -139,7 +144,7 @@ def _awards(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[d
 # what each proposal action is called on the list, and the screen that decides it
 PROPOSALS = {
     "rfq.send": ("RFQ to send", "#/rfqs"),
-    "rfq.award_approve": ("Award", "#/rfqs"),
+    "rfq.award_approve": ("Award", "#/rfqs"),  # both open their RFQ: _award_row
     "rfq.award_short": ("Award with too few quotes", "#/rfqs"),
     "sourcing.agree_direct": ("Direct buy", "#/rfqs"),
     "sourcing.loosen_route": ("Looser buying route", "#/rfqs"),
@@ -151,6 +156,8 @@ PROPOSALS = {
     "po.accept_variance": ("Order variance", "#/purchase-orders"),
     "po.reduce_source": ("Reduce an order line", "#/purchase-orders"),
     "po.supplier_price": ("Supplier price change", "#/purchase-orders"),
+    "po.invoice_price": ("Order amendment to the invoiced price", "#/purchase-orders"),
+    "po.short_close": ("Close an order balance", "#/purchase-orders"),
     "contract.price_version": ("Contract price change", "#/contracts"),
     "receipt.unordered": ("Goods without an order", "#/receive-without-order"),
     "stock.safety_override": ("Use safety stock", "#/inventory"),
@@ -160,17 +167,43 @@ PROPOSALS = {
 }
 
 
+AWARD_PROPOSALS = ("rfq.award_short", "rfq.award_approve")
+
+
+def _award_row(db: Session, p: dict[str, Any], today: date) -> dict[str, Any]:
+    """An award proposal names its RFQ (the row opens it), the suppliers it awards and their value before tax."""
+    from p2p.orders import short_award  # noqa: PLC0415 - orders build on the platform, kept out of its import
+
+    payload = dict(p["payload"] or {})
+    rfq_no = str(payload.get("rfq") or payload.get("rfq_no") or "")
+    if not rfq_no:
+        return {}
+    got: dict[str, Any] = {"link": f"#/rfqs/{rfq_no}", "rfq_no": rfq_no}
+    if p["action"] == short_award.ACTION:
+        try:
+            shown = short_award.summary(db, payload, today)
+        except Exception:  # noqa: BLE001 - the row still shows; the figures are a help, not the decision
+            return got
+        got.update(supplier_name=shown["suppliers"], reason=payload.get("reason"))
+        if p["value"] is None:
+            got["value"] = str(shown["value"].quantize(Decimal("0.01")))
+    return got
+
+
 def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) -> list[dict[str, Any]]:
     """A proposal waits for anyone who holds the permission it needs, never for the person who made it."""
     out = []
+    reader = Reader(db, user_id)
     for p in rows(
         db,
-        "select p.id, p.action, p.summary, p.value, p.created_at, "
+        "select p.id, p.action, p.summary, p.value, p.created_at, p.payload, i.no as invoice_no, "
+        "s.code as supplier_code, coalesce(nullif(s.trade_name, ''), s.legal_name) as supplier_name, "
         "case when p.proposed_by_type = 'user' then coalesce(o.name, u.display_name) else 'an agent' end as asked_by "
         "from proposal p left join org_user o on p.proposed_by_type = 'user' and o.code = p.proposed_by_id "
         "left join user_profile u on p.proposed_by_type = 'user' "
         "and u.user_id = case when p.proposed_by_id ~ '^[0-9]{1,9}$' then cast(p.proposed_by_id as integer) end "
         "left join invoice i on p.action = 'invoice.release_block' and i.no = p.payload->>'invoice' "
+        "left join supplier s on s.code = coalesce(i.supplier_code, p.payload->>'supplier') "
         "where p.status = 'pending' "
         "and (p.proposed_by_type <> 'user' or p.proposed_by_id is distinct from cast(:u as text)) "
         "and i.entered_by is distinct from cast(:u as text) "
@@ -181,20 +214,27 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
     ):
         label, link = PROPOSALS.get(p["action"], ("Proposal", "#/decisions"))
         asked_by = p["asked_by"]
-        out.append(
-            _item(
-                p["action"],
-                label,
-                what=p["summary"][:120],
-                record=f"proposal {p['id']}",
-                link=link,
-                detail=f"asked by {asked_by}" if asked_by else "",
-                value=p["value"],
-                since=p["created_at"],
-                today=today,
-                calendar=cal,
-            )
+        item = _item(
+            p["action"],
+            label,
+            what=p["summary"][:120],
+            record=f"proposal {p['id']}",
+            link=link,
+            detail=f"asked by {asked_by}" if asked_by else "",
+            value=p["value"],
+            since=p["created_at"],
+            today=today,
+            calendar=cal,
         )
+        if p["action"] == "invoice.release_block":
+            item["title"] = "Release blocked invoice"
+            if p["invoice_no"] and reader.can_read("invoice", p["invoice_no"]):
+                item.update(link=f"#/invoices/{p['invoice_no']}", supplier_name=p["supplier_name"])
+        elif p["action"].startswith("supplier.") and p["supplier_name"]:
+            item.update(title=p["supplier_name"], supplier_code=p["supplier_code"])
+        elif p["action"] in AWARD_PROPOSALS:
+            item.update(_award_row(db, p, today))
+        out.append(item)
     return out
 
 
@@ -264,6 +304,42 @@ def inbox(db: Session, user_id: int, today: date, calendar: BusinessCalendar) ->
         items += _awards(db, org, today, calendar)
         items += _services(db, org, today, calendar)
     items += _proposals(db, user_id, today, calendar)
+    for contract in documents_and_contracts.awaiting_activation(db, user_id, today):
+        code = contract["code"]
+        items.append(
+            _item(
+                "contract.activate",
+                "Contract activation",
+                what="Review draft contract",
+                record=code,
+                link=f"#/contracts/{code}",
+                detail=contract["supplier_name"] or "",
+                value=contract["max_value"],
+                since=None,
+                today=today,
+                calendar=calendar,
+            )
+        )
+    supplier_work = supplier_status.onboarding_queue(db, user_id, today)
+    for key, kind, title in (
+        ("to_verify", "supplier.check", "Supplier checks"),
+        ("to_activate", "supplier.activate", "Supplier activation"),
+    ):
+        for supplier in supplier_work[key]:
+            if key == "to_activate" and not supplier["ready_to_activate"]:
+                continue
+            items.append(
+                _item(
+                    kind,
+                    title,
+                    what=supplier["name"] or supplier["id"],
+                    record=supplier["id"],
+                    link=f"#/supplier-checks?supplier={supplier['id']}",
+                    since=None,
+                    today=today,
+                    calendar=calendar,
+                )
+            )
     if permissions.can_anywhere(db, user_id, "material.manage"):  # only the store decides a check
         items += _store_checks(db, today, calendar)
     items.sort(key=lambda i: (-int(i["age_days"]), str(i["kind"]), str(i["record"])))

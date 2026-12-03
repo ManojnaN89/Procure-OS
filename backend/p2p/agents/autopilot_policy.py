@@ -54,6 +54,8 @@ class PolicyValues(BaseModel):
     po_mode: Mode
     receipt_mode: Mode
     invoice_mode: Mode
+    # steps of a local stage the company keeps with a person (None on an edit: keep the published list)
+    person_actions: tuple[str, ...] | None = None
 
     @field_validator("autopilot_limit", "daily_cap_value", mode="before")
     @classmethod
@@ -86,6 +88,7 @@ class PolicyEdit(PolicyValues):
 
 
 class Policy(PolicyValues):
+    person_actions: tuple[str, ...] = ()
     id: int
     revision: int
     effective_from: date
@@ -153,6 +156,21 @@ def listing(db: Session, on: date) -> dict[str, Any]:
     }
 
 
+def _person_actions(db: Session, given: tuple[str, ...] | None, latest: int) -> list[str]:
+    """The steps kept with a person: as given (each one an Autopilot step), or as the latest revision has them."""
+    if given is None:
+        kept = db.execute(
+            text("select person_actions from autopilot_policy_version where revision = :r"), {"r": latest}
+        ).scalar_one()
+        return list(kept or [])
+    from p2p.agents.autopilot import STAGES  # noqa: PLC0415 - the steps live with the Autopilot gate
+
+    unknown = sorted(set(given) - STAGES.keys())
+    if unknown:
+        raise HTTPException(422, f"these are not Autopilot steps: {', '.join(unknown)}")
+    return sorted(set(given))
+
+
 def publish(db: Session, tenant: str, actor: Actor, edit: PolicyEdit, *, now: datetime) -> dict[str, Any]:
     """Validate and publish a complete version in the caller's transaction."""
     require_tenant(db, tenant)
@@ -165,17 +183,18 @@ def publish(db: Session, tenant: str, actor: Actor, edit: PolicyEdit, *, now: da
         raise HTTPException(409, "reload the latest Autopilot policy revision before editing")
     previous = policy_in_force(db, edit.effective_from)
     values = edit.model_dump(exclude={"expected_revision", "effective_from", "reason"})
+    values["person_actions"] = _person_actions(db, edit.person_actions, latest)
     revision = latest + 1
     db.execute(
         text("""
             insert into autopilot_policy_version (
                 revision, effective_from, created_at, created_by, reason, enabled, trial_mode, autopilot_limit,
                 daily_cap_count, daily_cap_value, undo_minutes, price_check_pct, duplicate_window_days,
-                mrp_mode, request_mode, po_mode, receipt_mode, invoice_mode
+                mrp_mode, request_mode, po_mode, receipt_mode, invoice_mode, person_actions
             ) values (
                 :revision, :effective_from, :created_at, :created_by, :reason, :enabled, :trial_mode, :autopilot_limit,
                 :daily_cap_count, :daily_cap_value, :undo_minutes, :price_check_pct, :duplicate_window_days,
-                :mrp_mode, :request_mode, :po_mode, :receipt_mode, :invoice_mode
+                :mrp_mode, :request_mode, :po_mode, :receipt_mode, :invoice_mode, :person_actions
             )
         """),
         {

@@ -17,7 +17,7 @@ import json
 import logging
 import re
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -31,14 +31,16 @@ from p2p.formulas.buying_route import Check, is_tighter, quotes_needed
 from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.contracts import ceiling_breach
 from p2p.formulas.money import format_inr, format_qty
-from p2p.formulas.sourcing import PriceOption, cap_reply_due, first_send_due, pick_contract_price
+from p2p.formulas.sourcing import PriceOption, cap_reply_due, first_send_due, line_scope, pick_contract_price
 from p2p.formulas.words import count
 from p2p.masters import regions
 from p2p.mrp import policy as mrp_policy
 from p2p.orders import contracts as contract_usage
 from p2p.platform import audit, email_layout, emails, numbering, outbox, permissions, proposals, reference, worker
+from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents, mrp_shares, notes, quote_sheet, rfq_document, route, templates
+from p2p.sourcing import line_scope as scope
 from p2p.suppliers import scoring
 
 log = logging.getLogger(__name__)
@@ -89,6 +91,7 @@ class SourcingResult:
     proposals: list[int] = field(default_factory=list)  # RFQs waiting for a buyer to approve sending
     notes: list[str] = field(default_factory=list)
     autopilot_decision: autopilot.Decision | None = None
+    quotation_groups: list[dict[str, Any]] = field(default_factory=list)
 
     def count(self, method: str) -> int:
         return sum(1 for line in self.lines if line.method == method)
@@ -101,6 +104,7 @@ class Invitee:
     email: str
     contact: str | None
     history: int  # price records this supplier already has for the items asked about
+    line_nos: tuple[int, ...] | None = None  # the RFQ lines it is asked for (line_scope); None means every line
 
 
 # ---- settings ---------------------------------------------------------------------------------
@@ -168,25 +172,35 @@ def _sourcing_mode(db: Session) -> str:
     return mode if mode in ("compare", "best_vendor") else "compare"
 
 
+def active_price_records(
+    db: Session, item: str, uom: str | None, as_of: date, location: str | None
+) -> list[dict[str, Any]]:
+    """Price lists and contract rates in force for an active supplier, in the requested unit and scope."""
+    return _rows(
+        db,
+        "select p.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, "  # noqa: S608
+        "p.contract_code, p.price, coalesce(p.min_qty, 0) as min_qty, p.id, p.valid_to, p.location_code, p.region_code "
+        "from price_record p join supplier s on s.code = p.supplier_code left join contract c on c.code = p.contract_code "
+        "where p.item_code = :i and p.uom is not distinct from :u and p.status = 'active' and p.valid_from <= :d "
+        "and p.price is not null and (p.valid_to is null or p.valid_to >= :d) and s.status = 'active' "
+        "and (p.contract_code is null or (c.status = 'active' and c.valid_from <= :d and (c.valid_to is null or c.valid_to >= :d))) "
+        f"and {regions.price_in_scope('p')}",
+        i=item,
+        u=uom,
+        d=as_of,
+        loc=location,
+    )
+
+
 def _best_vendor(db: Session, line: dict[str, Any], as_of: date, base: dict[str, Any]) -> LineOutcome | None:
     """In best-vendor mode a line whose item has prices on file goes straight to the best-scored supplier, without a quotation
     request: price against the others on offer, delivery and quality from the supplier's own record. The supplier must be
     one that could be asked (not sanctioned, has an email address, good documents) and a contract's ceiling must have room.
     Returns None when nobody qualifies, and the line is then sourced the usual way."""
     qty = Decimal(line["qty"])
-    rows = db.execute(
-        text(
-            "select p.supplier_code, p.contract_code, p.price, coalesce(p.min_qty, 0) as min_qty, p.id "  # noqa: S608
-            "from price_record p join supplier s on s.code = p.supplier_code left join contract c on c.code = p.contract_code "
-            "where p.item_code = :i and p.uom is not distinct from :u and p.status = 'active' and p.valid_from <= :d "
-            "and (p.valid_to is null or p.valid_to >= :d) and s.status = 'active' "
-            "and (p.contract_code is null or (c.status = 'active' and c.valid_from <= :d and (c.valid_to is null or c.valid_to >= :d))) "
-            f"and {regions.price_in_scope('p')}"
-        ),
-        {"i": line["item_code"], "u": line["uom"], "d": as_of, "loc": line.get("delivery_location")},
-    ).mappings()
+    records = active_price_records(db, line["item_code"], line["uom"], as_of, line.get("delivery_location"))
     per_supplier: dict[str, dict[str, Any]] = {}
-    for r in rows:
+    for r in records:
         if r["min_qty"] > qty:
             continue  # the quantity does not reach this price break
         held = per_supplier.get(r["supplier_code"])
@@ -774,14 +788,15 @@ def write_rfq(
         )  # fmt: skip
     for s in suppliers:
         db.execute(
-            text("insert into rfq_supplier (rfq_no, supplier_code, email) values (:r, :s, :e)"),
-            {"r": no, "s": s.code, "e": s.email},
+            text("insert into rfq_supplier (rfq_no, supplier_code, email, line_nos) values (:r, :s, :e, :l)"),
+            {"r": no, "s": s.code, "e": s.email, "l": list(s.line_nos) if s.line_nos else None},
         )
+    scoped = {s.code: list(s.line_nos) for s in suppliers if s.line_nos}
     audit.record(
         db, actor, "rfq.create", "rfq", no,
         after={
             **(after or {}), "category": category, "lines": len(lines),
-            "suppliers": [s.code for s in suppliers], "due_date": due,
+            "suppliers": [s.code for s in suppliers], "due_date": due, **({"lines_asked": scoped} if scoped else {}),
         },
     )  # fmt: skip
 
@@ -854,7 +869,10 @@ def _quotation(
         # a registered prospect of the category can still be invited (D-03 R1): the RFQ waits for the buyer to do so
         note = f"{none_approved}: invite a prospect"
         result.notes.append(note)
-    invited = sorted(suppliers, key=lambda supplier: supplier.code not in required)[: max(wanted, len(required))]
+    invited = _asked_lines(
+        db, sorted(suppliers, key=lambda supplier: supplier.code not in required), max(wanted, len(required)),
+        group, min_quotes,
+    )  # fmt: skip
 
     rfq_no = numbering.next_number(db, "rfq", as_of)
     response_days = _response_days(db, as_of, _rfq_revision(db, as_of, req["no"]))
@@ -882,6 +900,30 @@ def _quotation(
         )
         outcome.reason = f"{outcome.reason}; quotes asked from {len(invited)} suppliers in {rfq_no}"
     result.rfqs.append(rfq_no)
+    result.quotation_groups.append(
+        {
+            "no": rfq_no,
+            "category": cat[0] if cat else category,
+            "location": regions.names(db).get(location, location) if location else None,
+            "suppliers": [s.name for s in invited],
+        }
+    )
+
+
+def _asked_lines(
+    db: Session, pool: list[Invitee], invited: int, group: list[tuple[dict[str, Any], LineOutcome]], min_quotes: int
+) -> list[Invitee]:
+    """The suppliers asked and the RFQ lines each is asked for (line_scope): only the items it can supply, every line
+    when it has no record for any. Lines are numbered as `write_rfq` numbers them; an MRP share counts as a record."""
+    numbered = [(n, line["item_code"]) for n, (line, _) in enumerate(group, start=1)]
+    records = scope.can_supply(db, [s.code for s in pool], numbered)
+    for n, (_, outcome) in enumerate(group, start=1):
+        for part in (outcome.supplier_allocation or {}).get("parts", []):
+            if part["supplier_code"] in records:
+                records[part["supplier_code"]] |= {n}
+    chosen = line_scope([n for n, _ in numbered], [(s.code, records[s.code]) for s in pool], invited, min_quotes)
+    by_code = {s.code: s for s in pool}
+    return [replace(by_code[code], line_nos=nos) for code, nos in chosen.items()]
 
 
 def _has_prospects(db: Session, category: str) -> bool:
@@ -915,14 +957,15 @@ def quotation_count(
 
 
 def quotation_reason(reason: str | None, minimum: int | None) -> str | None:
-    """Use the RFQ's effective minimum in buying-route wording, including older stored reasons."""
+    """Distinguish the buying band from the effective RFQ minimum, including on older decisions."""
     if reason and minimum:
-        return re.sub(
-            r"(quotation: [^;]*? in \d+ days) needs \d+ quotes?\b",
-            rf"\1 needs {count(minimum, 'quote')}",
-            reason,
-            count=1,
-        )
+        band = re.search(r"(quotation: [^;]*? in \d+ days) needs (\d+) quotes?\b", reason, flags=re.I)
+        if band and int(band[2]) != minimum and "; company or category minimum:" not in reason:
+            return (
+                f"{reason[: band.start()]}{band[0]}; company or category minimum: {count(minimum, 'quote')}"
+                f"{reason[band.end() :]}"
+            )
+        return reason
     return reason
 
 
@@ -1187,6 +1230,13 @@ def _take_off_rfq(db: Session, rfq_no: str, request_no: str, line_no: int, actor
         text("delete from rfq_line where rfq_no = :r and request_no = :n and request_line_no = :l"),
         {"r": rfq_no, "n": request_no, "l": line_no},
     )
+    db.execute(  # a supplier asked only for lines no longer on the RFQ is not asked at all (line_scope)
+        text(
+            "delete from rfq_supplier s where s.rfq_no = :r and s.invited_at is null and s.line_nos is not null "
+            "and not exists (select 1 from rfq_line l where l.rfq_no = s.rfq_no and l.line_no = any(s.line_nos))"
+        ),
+        {"r": rfq_no},
+    )
     if db.execute(text("select count(*) from rfq_line where rfq_no = :r"), {"r": rfq_no}).scalar_one() == 0:
         db.execute(text("update rfq set status = 'cancelled' where no = :r"), {"r": rfq_no})
         audit.record(db, actor, "rfq.cancel", "rfq", rfq_no, reason="its only line is bought directly")
@@ -1293,7 +1343,7 @@ def _dispatch(db: Session, rfq_no: str, value: Decimal, actor: Actor, result: So
 
 def item_lines(lines: list[dict[str, Any]]) -> str:
     return "\n".join(
-        f"{n:>3}. {ln['description']}"
+        f"{ln.get('line_no', n):>3}. {ln['description']}"
         + (f" ({ln['item_code']})" if ln["item_code"] else "")
         + f" - {format_qty(ln['qty'])} {ln['uom'] or ''}".rstrip()
         + (f" - needed by {ln['need_by']:%d %b %Y}" if ln["need_by"] else "")
@@ -1375,20 +1425,37 @@ def rfq_template(db: Session) -> str:
 
 def _body(
     template: str, rfq: dict[str, Any], lines: list[dict[str, Any]], contact: str | None, company: str,
-    deliver_to: str, validity: str,
+    details: rfq_document.Invitation,
 ) -> str:  # fmt: skip
-    return templates.render(
+    header, place = details.header, details.delivery
+    wording = templates.render(
         template,
         {
             "contact": contact or "Sir or Madam",
             "company": company,
             "reference": str(rfq["no"]),
             "due_date": f"{rfq['due_date']:%d %b %Y}",
-            "deliver_to": deliver_to,
+            "deliver_to": place.name,
             "items": items_text(rfq, lines),
-            "validity": validity,
+            "validity": details.validity_days,
         },
     )
+    facts = [
+        f"Revision: {header.revision}",
+        f"Quote by: {header.closing}",
+        f"Incoterms 2020: {header.incoterms}",
+        f"Buyer GSTIN: {place.gstin or details.company_gstin or 'To be confirmed'}",
+        f"Place of supply: {place.state}",
+        "Delivery address: " + ", ".join(filter(None, (place.name, place.address))),
+        f"Payment terms: {details.payment}. Confirm or state your proposed terms.",
+        templates.VALIDITY.format(days=details.validity_days),
+        f"Our contact: {details.contact}",
+    ]
+    if rfq.get("delivery_terms"):
+        facts.insert(3, f"Delivery terms: {rfq['delivery_terms']}")
+    return "\n".join([
+        wording.rstrip(), "", *facts, "", "Standard purchase terms", *details.terms, "", details.reply, "",
+    ])  # fmt: skip
 
 
 def form_name(rfq_no: str) -> str:
@@ -1430,41 +1497,51 @@ class Mail:
     body: str
     form: bytes
     pdf: bytes | None  # None when the page could not be made: the supplier still gets the form and the text
+    revision: int
 
     def attachments(self) -> list[tuple[str, str, bytes]]:
         """The files in the order the mail carries them: this supplier's page, then the Excel form."""
         files: list[tuple[str, str, bytes]] = []
         if self.pdf:
-            files.append(
-                (rfq_document.filename(self.rfq_no, self.supplier_code), rfq_document.PDF_CONTENT_TYPE, self.pdf)
-            )
+            name = rfq_document.filename(self.rfq_no, self.supplier_code, self.revision)
+            files.append((name, rfq_document.PDF_CONTENT_TYPE, self.pdf))
         return [*files, (form_name(self.rfq_no), quote_sheet.CONTENT_TYPE, self.form)]
 
     def preview(self) -> Preview:
         return Preview(self.subject, self.body, [Attachment(n, c, len(b)) for n, c, b in self.attachments()])
 
 
-def _mail(
+def invitation_mail(
     db: Session, rfq: dict[str, Any], lines: list[dict[str, Any]], supplier_code: str, contact: str | None,
-    *, company: str, place: str, category: str | None,
+    *, company: str, category: str | None = None, extended: bool = False,
 ) -> Mail:  # fmt: skip
-    """One supplier's mail: the same words for every supplier, each one's own page (the supplier block differs) and the
-    shared Excel form. The words come from sourcing/templates.py and the form from sourcing/quote_sheet.py."""
+    """One supplier's invitation or closing-date extension, with matching details in both attachments. It lists only
+    the lines the supplier is asked for (line_scope)."""
+    rfq_no = str(rfq["no"])
+    lines = scope.for_supplier(db, rfq_no, supplier_code, lines)
+    details = rfq_document.invitation(db, rfq, supplier_code)
     try:
-        pdf: bytes | None = rfq_document.rfq_document(db, str(rfq["no"]), supplier_code)
+        pdf: bytes | None = rfq_document.rfq_document(db, rfq_no, supplier_code, rfq=rfq, details=details)
     except Exception:  # noqa: BLE001 - a fault in the page must not stop the request reaching the supplier
         log.warning("the request for %s with %s could not be drawn", rfq["no"], supplier_code, exc_info=True)
         pdf = None
+    subject = (
+        f"Closing date extended: request for quotation {rfq_no}"
+        if extended
+        else templates.request_subject(rfq_no, category)
+    )
+    wording = templates.EXTENSION if extended else rfq_template(db)
     return Mail(
-        rfq_no=str(rfq["no"]),
+        rfq_no=rfq_no,
         supplier_code=supplier_code,
-        subject=templates.request_subject(str(rfq["no"]), category),
-        body=_body(
-            rfq_template(db), rfq, lines, contact, company, place,
-            _org_setting(db, "rfq_quote_validity_days", "30"),
+        subject=subject,
+        body=_body(wording, rfq, lines, contact, company, details),
+        form=quote_sheet.build(
+            rfq, lines, company, {"code": supplier_code, "name": _supplier_name(db, supplier_code)},
+            header=details.header,
         ),
-        form=quote_sheet.build(rfq, lines, company, {"code": supplier_code, "name": _supplier_name(db, supplier_code)}),
         pdf=pdf,
+        revision=details.header.revision,
     )  # fmt: skip
 
 
@@ -1528,9 +1605,9 @@ def preview_mail(db: Session, rfq_no: str, supplier_code: str) -> Preview:
         raise SourcingError(f"{supplier_code} was not asked to quote on {rfq_no}")
     rfq["due_date"] = reply_due(db, rfq, pending=invited["invited_at"] is None)
     category = db.execute(text("select name from item_category where code = :c"), {"c": rfq["category_code"]}).scalar()
-    return _mail(
+    return invitation_mail(
         db, rfq, rfq_document.lines(db, rfq_no, business_today()), supplier_code, invited["contact"],
-        company=company_name(db), place=deliver_to(db, rfq), category=str(category) if category else None,
+        company=company_name(db), category=str(category) if category else None,
     ).preview()  # fmt: skip
 
 
@@ -1570,7 +1647,6 @@ def send_rfq(
     due_before = rfq["due_date"]
     company = company_name(db)
     category = db.execute(text("select name from item_category where code = :c"), {"c": rfq["category_code"]}).scalar()
-    place = deliver_to(db, dict(rfq))
     pending = db.execute(
         text(
             "select rs.supplier_code, rs.email, (select c.name from supplier_contact c where c.supplier_code = rs.supplier_code "
@@ -1603,11 +1679,11 @@ def send_rfq(
     queued: list[str] = []
     kept = 0
     for code, email, contact in pending:
-        mail = _mail(
+        mail = invitation_mail(
             db, rfq, lines, str(code), contact,
-            company=str(company), place=str(place), category=str(category) if category else None,
+            company=str(company), category=str(category) if category else None,
         )  # fmt: skip
-        pdf_id = rfq_document.keep(db, rfq_no, str(code), mail.pdf)  # kept, so a reprint is what the supplier got
+        pdf_id = rfq_document.keep(db, rfq_no, str(code), mail.pdf, version=mail.revision)
         kept += 1 if pdf_id else 0
         message_id = outbox.queue_email(
             db,
@@ -1620,7 +1696,7 @@ def send_rfq(
             supplier_code=str(code),
             attachments=[(form_name(rfq_no), quote_sheet.CONTENT_TYPE, mail.form)],
             document_ids=[pdf_id] if pdf_id else [],
-            reply_to=emails.plus_address("rfq", rfq_no),
+            reply_to=emails.plus_address("rfq", rfq_no, tenant=outbox.tenant_of(db)),
         )
         db.execute(
             text(
@@ -1790,8 +1866,33 @@ def sweep(
     return [source_request(db, tenant, no, actor, as_of=as_of, dispatch=dispatch) for no in numbers]
 
 
+def quotation_groups_for_request(db: Session, request_no: str) -> list[dict[str, Any]]:
+    """Read the current groups and invitees, including RFQs made before the split summary existed."""
+    locations = regions.names(db)
+    return [
+        {
+            "no": no,
+            "category": category,
+            "location": locations.get(location, location) if location else None,
+            "suppliers": suppliers,
+        }
+        for no, category, location, suppliers in db.execute(
+            text("""
+                select q.no, coalesce(c.name, q.category_code), q.delivery_location, array(
+                    select coalesce(s.trade_name, s.legal_name) from rfq_supplier i
+                    join supplier s on s.code = i.supplier_code where i.rfq_no = q.no order by s.code
+                ) from rfq q left join item_category c on c.code = q.category_code
+                where q.status <> 'cancelled' and (q.request_no = :no or exists (
+                    select 1 from rfq_line l where l.rfq_no = q.no and l.request_no = :no
+                )) order by q.created_at, q.no
+                """),
+            {"no": request_no},
+        )
+    ]
+
+
 def summary(result: SourcingResult) -> dict[str, Any]:
-    return {
+    response = {
         "request": result.request_no,
         "contract": result.count("contract"),
         "direct": result.count("direct"),
@@ -1801,4 +1902,21 @@ def summary(result: SourcingResult) -> dict[str, Any]:
         "emails_sent": result.sent,
         "proposals": result.proposals,
         "notes": result.notes,
+        "quotation_groups": result.quotation_groups,
     }
+    if result.quotation_groups:
+        groups = result.quotation_groups
+        destinations = "; ".join(
+            f"{g['category']}{' at ' + g['location'] if g['location'] else ''} → "
+            f"{', '.join(g['suppliers']) or 'buyer to invite suppliers'}"
+            for g in groups
+        )
+        split = (
+            " because different categories or delivery locations need their own suppliers" if len(groups) > 1 else ""
+        )
+        response["next"] = {
+            "message": f"{count(len(groups), 'quotation request')} created{split}. {destinations}. Review and send.",
+            "documents": [{"no": no, "href": f"#/rfqs/{no}"} for no in result.rfqs],
+            "href": f"#/rfqs/{result.rfqs[0]}",
+        }
+    return response

@@ -13,7 +13,7 @@ from confirmation_support import audits, count, link_of, send_p, token_in
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from supplier_answer_support import ask_code, code_from, code_mail, service_code
+from supplier_answer_support import acceptance_for, acceptance_form, ask_code, code_from, code_mail, service_code
 from test_orders import PASSWORD, _headers, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
@@ -50,7 +50,7 @@ def test_direct_supplier_answer_requires_the_signed_link_and_its_code(shop: Sess
         "principal": {"supplier_code": "S1", "channel": "link", "auth_ref": str(link_of(token).id)},
         "source": "link",
         "source_ref": "caller-supplied",
-        "answer": {"kind": "accept"},
+        "answer": {"kind": "accept", "acceptance": acceptance_for(shop, po_no)},
         "now": business_now(),
     }
 
@@ -66,6 +66,7 @@ def test_direct_supplier_answer_requires_the_signed_link_and_its_code(shop: Sess
     again = confirmation.supplier_answer(shop, shop.info["slug"], po_no, 1, link_token=token, code=code, **args)
     assert first == again and first["acknowledged_version"] == 1
     assert len(audits(shop, "po.acknowledge")) == 1
+    assert count(shop, "select count(*) from po_supplier_acceptance where msme_days is null") == 1
 
 
 def test_a_forwarded_link_decides_nothing_until_the_contacts_own_code(shop: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -76,8 +77,8 @@ def test_a_forwarded_link_decides_nothing_until_the_contacts_own_code(shop: Sess
         {"e": "orders@supplier.example"},
     )
     shop.commit()
-    page = client.get(f"/supplier/{token}")
-    assert page.status_code == 200 and "s****@supplier.example" in page.text and "Email me a code" in page.text
+    page = client.get(f"/supplier/{token}", follow_redirects=False)
+    assert page.status_code == 303 and page.headers["location"] == f"/portal.html#/order-link/{token}"
 
     # when someone holding the link accepts without a code, then with a code before any was sent
     without = client.post(f"/supplier/{token}", data={"action": "accept"})
@@ -98,7 +99,7 @@ def test_a_forwarded_link_decides_nothing_until_the_contacts_own_code(shop: Sess
     _nothing_written(shop, po_no)
 
     # then with the real code it is version 1's acknowledgement by link, with the address and the code
-    done = client.post(f"/supplier/{token}", data={"action": "accept", "code": code})
+    done = client.post(f"/supplier/{token}", data={**acceptance_form(asked), "action": "accept", "code": code})
     assert done.status_code == 200
     shop.rollback()
     assert shop.execute(text("select status, acknowledged_version from po")).one() == ("acknowledged", 1)
@@ -162,14 +163,17 @@ def test_a_code_works_only_on_the_link_it_was_asked_from(shop: Session, outbox: 
     supplier_links.mail_current(shop, shop.info["slug"], po_no, why="test")
     second = token_in(outbox.sent[-1]["body"])
     assert link_of(second).id != link_of(first).id
-    ask_code(client, first)
+    shown = ask_code(client, first)
     code = code_from(outbox.sent)
 
     got = client.post(f"/supplier/{second}", data={"action": "accept", "code": code})
 
     assert got.status_code == 409 and "this needs a one-time code" in got.text
     _nothing_written(shop, po_no)
-    assert client.post(f"/supplier/{first}", data={"action": "accept", "code": code}).status_code == 200
+    assert (
+        client.post(f"/supplier/{first}", data={**acceptance_form(shown), "action": "accept", "code": code}).status_code
+        == 200
+    )
 
 
 def test_no_code_goes_to_a_contact_removed_or_for_a_supplier_not_active(shop: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -204,21 +208,95 @@ def test_a_refused_date_after_a_right_code_writes_nothing_and_leaves_the_code_op
 ) -> None:
     # the code and the answer commit together: a failure after the code leaves the code open
     po_no, _, token = send_p(shop, outbox)
-    ask_code(client, token)
+    shown = ask_code(client, token)
     code = code_from(outbox.sent)
 
-    late = client.post(f"/supplier/{token}", data={"action": "accept", "code": code, "date_2": "2026-12-11"})
+    data = {**acceptance_form(shown), "action": "accept", "code": code}
+    late = client.post(f"/supplier/{token}", data={**data, "date_2": "2026-12-11"})
 
-    assert late.status_code == 409 and "line 2: 11 Dec 2026 is 4 days after the date ordered" in late.text
+    assert late.status_code == 409 and "11 Dec 2026 is 4 working days after 07 Dec 2026" in late.text
     assert _code_row(shop) == ("open", 0)
     _nothing_written(shop, po_no)
-    assert client.post(f"/supplier/{token}", data={"action": "accept", "code": code}).status_code == 200
+    assert client.post(f"/supplier/{token}", data=data).status_code == 200
+
+
+def test_a_refused_date_leaves_the_order_portal_session_usable(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, _, token = send_p(shop, outbox)
+    auth = "/api/supplier-portal/auth/order-link"
+    assert client.post(f"{auth}/code", json={"token": token}).status_code == 202
+    login = client.post(f"{auth}/verify", json={"token": token, "code": code_from(outbox.sent)})
+    assert login.status_code == 200, login.text
+
+    url = f"/api/supplier-portal/orders/{po_no}/answer"
+    headers = {"Authorization": f"Bearer {login.json()['token']}", "Idempotency-Key": "answer"}
+    body = {"answer": "accept", "po_version": 1, "acceptance": acceptance_for(shop, po_no)}
+    audit_count = count(shop, "select count(*) from audit_event")
+    late = client.post(url, headers=headers, json={**body, "promised_dates": [{"line_no": 2, "date": "2026-12-11"}]})
+
+    assert (
+        late.status_code == 409 and "Line 2: 11 Dec 2026 is 4 working days after 07 Dec 2026" in late.json()["detail"]
+    )
+    _nothing_written(shop, po_no)
+    assert count(shop, "select count(*) from audit_event") == audit_count
+    assert count(shop, "select count(*) from autopilot_supplier_answer") == 0
+    accepted = client.post(url, headers=headers, json=body)
+    assert accepted.status_code == 200 and accepted.json()["status"] == "accepted"
+
+
+def test_small_supplier_accepts_the_issued_payment_terms_and_msme_agreement(shop: Session, outbox: Outbox) -> None:
+    shop.execute(text("update supplier set msme_category = 'small' where code = 'S1'"))
+    shop.execute(
+        text(
+            "insert into supplier_document (supplier_code, doc_type, number, verified) "
+            "values ('S1', 'udyam', 'UDYAM-SYNTHETIC', true)"
+        )
+    )
+    shop.execute(text("update payment_terms set days = 60 where code = 'NET45'"))
+    shop.commit()
+    po_no, _, token = send_p(shop, outbox)
+    # A later master change cannot change what this version offered.
+    shop.execute(text("update payment_terms set days = 30 where code = 'NET45'"))
+    shop.commit()
+
+    auth = "/api/supplier-portal/auth/order-link"
+    assert client.post(f"{auth}/code", json={"token": token}).status_code == 202
+    login = client.post(f"{auth}/verify", json={"token": token, "code": code_from(outbox.sent)})
+    assert login.status_code == 200, login.text
+    headers = {"Authorization": f"Bearer {login.json()['token']}", "Idempotency-Key": "written-acceptance"}
+    url = f"/api/supplier-portal/orders/{po_no}"
+    offer = client.get(url, headers=headers).json()
+    assert (offer["payment_days"], offer["msme_days"]) == (60, 45)
+    assert "Payment within 45 calendar days of acceptance or deemed acceptance" in offer["msme_agreement"]
+    assert "section 16" in offer["msme_agreement"]
+    evidence = {
+        "name": "  Synthetic Supplier  ",
+        "designation": "Order Manager",
+        "payment_terms": offer["payment_terms"],
+    }
+    body = {"answer": "accept", "po_version": 1, "acceptance": evidence}
+    refused = client.post(f"{url}/answer", headers=headers, json=body)
+    assert refused.status_code == 422 and "MSME payment agreement" in refused.json()["detail"]
+    assert count(shop, "select count(*) from po_supplier_acceptance") == 0
+    _nothing_written(shop, po_no)
+
+    evidence["msme_agreement"] = offer["msme_agreement"]
+    accepted = client.post(f"{url}/answer", headers=headers, json=body)
+    assert accepted.status_code == 200, accepted.text
+    shop.rollback()
+    row = shop.execute(text("select * from po_supplier_acceptance")).mappings().one()
+    assert (row["po_no"], row["po_version"], row["source"]) == (po_no, 1, "portal")
+    assert (row["acceptor_name"], row["acceptor_designation"]) == ("Synthetic Supplier", "Order Manager")
+    assert (row["payment_days"], row["msme_days"], row["msme_agreement"]) == (60, 45, offer["msme_agreement"])
+    assert row["accepted_at"].date() == business_now().date()
+    assert len(audits(shop, "po.supplier_acceptance")) == 1
 
 
 def test_the_dispatch_link_needs_no_code(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _, token = send_p(shop, outbox)
-    ask_code(client, token)
-    client.post(f"/supplier/{token}", data={"action": "accept", "code": code_from(outbox.sent)})
+    shown = ask_code(client, token)
+    client.post(
+        f"/supplier/{token}", data={**acceptance_form(shown), "action": "accept", "code": code_from(outbox.sent)}
+    )
     dispatch_token = token_in(outbox.sent[-1]["body"])
 
     page = client.get(f"/supplier/{dispatch_token}")

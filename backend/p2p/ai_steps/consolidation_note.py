@@ -7,26 +7,26 @@ stated cause is in that evidence. Anything else is refused; the template already
 
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from p2p.agents import trace
 from p2p.ai_steps import grounded_note
-from p2p.ai_steps.evidence import normalise_text, numbers_in
+from p2p.ai_steps.evidence import contains_text, normalise_text
+from p2p.ai_steps.prompts import ModelOutput
 from p2p.platform.sod import Actor
 
 NAME = "consolidation_note"
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 ACTOR = Actor("service", NAME)
 ENTITY = "consolidation_proposal"
 
 
-class Note(BaseModel):
+class Note(ModelOutput):
     note: str = Field(max_length=600, description="two or three plain sentences, naming the option and rule version")
-    option: str = Field(description="the recommended option letter, exactly as given")
+    option: Literal["A", "B", "C", "D", "X"] | None = Field(description="the recommended letter, or null if unclear")
     causes: list[str] = Field(default_factory=list, max_length=3, description="causes copied from the figures or notes")
 
 
@@ -45,7 +45,7 @@ SYSTEM = (
     "Name the recommended option by its letter and the consolidation rule with its version exactly as given. Give "
     "at most three causes, each copied word for word from the notes or figures. Use only numbers and dates that "
     "appear in what you are given, written the same way; never work out a new number, never rank the options, never "
-    "change a cost, a price, an option or a supplier. Reply with JSON only: "
+    "change a cost, a price, an option or a supplier. If the evidence is unclear, return null for option. Reply with JSON only: "
     '{"note": str, "option": str, "causes": [str]}.'
 )
 
@@ -55,24 +55,18 @@ def source_text(template: str, figures: dict[str, Any]) -> str:
 
 
 def problems(note: Note, source: str, recommended: str | None, rule: str, causes: list[str]) -> list[str]:
-    said = " ".join([note.note, *note.causes])
     reasons = grounded_note.invented([note.note, *note.causes], source)
-    if Decimal(0) in numbers_in(said) and Decimal(0) not in numbers_in(source):
-        reasons.append("number 0")
     text = note.note.strip()
     if not text:
         reasons.append("an empty note")
-    if recommended is None or note.option.strip().upper() != recommended:
+    mentioned = {code.upper() for code in re.findall(r"\boption\s+([A-DX])\b", text, re.IGNORECASE)}
+    if recommended is None or note.option != recommended:
         reasons.append(f"option {note.option!r} is not the engine's recommendation {recommended!r}")
-    elif re.search(rf"\boption\s+{re.escape(recommended)}\b", text, re.IGNORECASE) is None:
+    elif recommended not in mentioned:
         reasons.append(f"the note does not name option {recommended}")
-    else:
-        other = sorted(
-            {code.upper() for code in re.findall(r"\boption\s+([A-DX])\b", text, re.IGNORECASE)} - {recommended}
-        )
-        if other:
-            reasons.append(f"the note names other options {', '.join(other)} instead of only {recommended}")
-    if rule and normalise_text(rule) not in normalise_text(text):
+    elif other := sorted(mentioned - {recommended}):
+        reasons.append(f"the note names other options {', '.join(other)} instead of only {recommended}")
+    if rule and not contains_text(text, rule):
         reasons.append(f"the note does not cite consolidation rule {rule}")
     known = {normalise_text(cause) for cause in causes if cause.strip()}
     for cause in note.causes:
@@ -100,7 +94,7 @@ def reword(
 ) -> Reworded:
     """Ask once and check the answer. Model failures propagate to the service's template fallback."""
     source = source_text(template, figures)
-    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"<<<\n{source}\n>>>"}]
+    messages = grounded_note.note_messages(SYSTEM, source)
     with trace.span(capability="sourcing", entity=ENTITY, entity_id=str(proposal_id)):
         got = gateway.extract(NAME, messages, Note, db=db, prompt_version=PROMPT_VERSION)
     note = got.value

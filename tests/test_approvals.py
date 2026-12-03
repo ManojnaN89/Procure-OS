@@ -1,13 +1,16 @@
 """Approval of requests by the rule tables: which rule applies (at every edge), who the chain turns into, and the life of
 a request through submit, approve, reject and return."""
 
+import csv
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -125,6 +128,56 @@ def test_the_rule_is_chosen_by_value_and_by_the_version_in_force_on_the_date(
     rule = _find(db, value, on)
 
     assert (rule.code, rule.version, rule.roles) == (code, version, roles)
+
+
+@pytest.mark.parametrize(
+    ("minimum", "maximum", "label"),
+    [
+        ("0.00", "150000.00", "Up to ₹1,50,000"),
+        ("150000.01", "600000.00", "Above ₹1,50,000 up to ₹6,00,000"),
+        ("600000.01", "999999999.00", "Above ₹6,00,000"),
+        ("0.00", "999999999.00", "Any amount"),
+        ("0.01", "600000.00", "Above ₹0 up to ₹6,00,000"),
+        ("600000.57", "800000.25", "Above ₹6,00,000.56 up to ₹8,00,000.25"),
+    ],
+)
+def test_bands_read_in_words_at_whole_rupee_and_paisa_boundaries(minimum: str, maximum: str, label: str) -> None:
+    assert rules.band_words(D(minimum), D(maximum)) == label
+
+
+def test_narmada_routes_a_481195_request_to_its_director_and_a_po_to_the_purchase_manager(
+    db: Session, logins: "Logins"
+) -> None:
+    catalog = Path(__file__).resolve().parents[1] / "datagen" / "catalog" / "narmada" / "company.yaml"
+    rows = csv.DictReader(yaml.safe_load(catalog.read_text(encoding="utf-8"))["approval_rules"].splitlines())
+    db.execute(text("delete from approval_rule where document in ('request', 'po')"))
+    db.execute(
+        text("""
+            insert into approval_rule
+                (rule_code, document, min_value, max_value, category_code, department_code, location_code,
+                 spend_type, approver_chain, version, effective_from)
+            values (:rule_code, :document, :min_value, :max_value, :category_code, :department_code, :location_code,
+                    :spend_type, :approver_chain, :version, :effective_from)
+            """),
+        [row for row in rows if row["document"] in {"request", "po"}],
+    )
+    db.execute(text("update org_user set name = 'Chandrika Raval' where code = 'U1'"))
+    no = _request(db, "REQ-VAD-2627-00001", "481195.00")
+    assert _submit(db, no).approvers == ["U1"]
+    steps = workflow.steps_of(db, no)
+    assert workflow.current_route(db, steps, "NS-REQUEST-3", 1) == (
+        "With Chandrika Raval because company approval rule NS-REQUEST-3 v1 sets this approval step "
+        "for this purchase request of ₹ 4,81,195.00 (Above ₹1,50,000)."
+    )
+    steps[0]["route_reason"] = "rule NS-REQUEST-3 v1: old wording"
+    assert workflow.current_route(db, steps, "NS-REQUEST-3", 1) == (
+        "With Chandrika Raval because company approval rule NS-REQUEST-3 v1 set this approval step "
+        "for purchase requests (Above ₹1,50,000)."
+    )
+    for value in ("481195.00", "600000.00"):
+        po_rule = rules.find_rule(db, "po", D(value), TODAY)
+        assert (po_rule.code, po_rule.roles) == ("NS-PO-2", ("purchase_manager",))
+    assert rules.find_rule(db, "po", D("600000.01"), TODAY).roles == ("director",)
 
 
 def test_a_capex_request_follows_the_capex_rule_not_the_opex_ones(db: Session) -> None:
@@ -313,7 +366,7 @@ def test_a_small_request_approves_itself_and_says_why(db: Session, logins: Login
     assert row["status"] == "approved" and row["decided_at"] is not None
     assert (row["rule_code"], row["rule_version"]) == ("REQ-01", 2)
     assert "Auto-approved under rule REQ-01 v2" in row["decision_reason"]
-    assert "No budget was checked" in row["decision_reason"]  # honest about what was not checked
+    assert "No budget set for this cost centre" in row["decision_reason"]
     (auto,) = _audit(db, "request.auto_approve", no)
     assert auto["actor_type"] == "rule" and auto["actor_id"] == "REQ-01" and auto["rule_version"] == "REQ-01:v2"
     assert len(_audit(db, "request.submit", no)) == 1
@@ -338,9 +391,10 @@ def test_a_request_just_over_the_limit_waits_for_the_person_the_rule_names(db: S
 
 
 def test_request_api_shows_the_completed_policy_or_person_approval(db: Session, logins: Logins) -> None:
-    # Given two requests that fall on opposite sides of the automatic approval limit
-    automatic = _request(db, "R-AUTO", "15000.00")
-    human = _request(db, "R-HUMAN", "15000.01")
+    # Given two requests the storekeeper raised that fall on opposite sides of the automatic approval limit
+    # (a Requester reads only their own requests)
+    automatic = _request(db, "R-AUTO", "15000.00", requester="U4")
+    human = _request(db, "R-HUMAN", "15000.01", requester="U4")
     headers = _headers(db.info["slug"], logins.keeper, "Requester")
     # When the requests are submitted
     _submit(db, automatic)
@@ -606,7 +660,8 @@ def _headers(slug: str, user_id: int, role: str) -> dict[str, str]:
 
 def test_the_requisition_page_data_shows_the_trail_and_who_may_act(db: Session, logins: Logins) -> None:
     slug = db.info["slug"]
-    no = _request(db, "R-20", "600000.00")
+    assert _find(db, "500000.00").code == "REQ-03"
+    no = _request(db, "R-20", "500000.01")
     _submit(db, no)
     stores, director = _headers(slug, logins.stores, "Approver"), _headers(slug, logins.director, "Approver")
 
@@ -614,8 +669,8 @@ def test_the_requisition_page_data_shows_the_trail_and_who_may_act(db: Session, 
     assert listed[0]["status"] == "pending" and listed[0]["waiting_for"] == "Stores Prakash"
     detail = client.get(f"/api/requisitions/{no}", headers=stores).json()
     assert detail["approval"]["rule_code"] == "REQ-04" and detail["approval"]["rule_version"] == 1
-    assert "5,00,000.01" in detail["approval"]["band"]
-    assert "band" in detail["approval"]["steps"][0]["why"]
+    assert detail["approval"]["band"] == "Above ₹5,00,000"
+    assert "₹ 5,00,000.01 (Above ₹5,00,000)" in detail["approval"]["steps"][0]["why"]
     assert [(s["name"], s["status"]) for s in detail["approval"]["steps"]] == [
         ("Stores Prakash", "pending"),
         ("Dir Rajesh", "waiting"),
@@ -636,22 +691,28 @@ def test_approving_over_the_api_checks_the_turn_the_role_and_the_reason(db: Sess
     )  # no such permission
     early = client.post(f"/api/requisitions/{no}/approve", json={}, headers=director)
     assert early.status_code == 409 and "not your turn" in early.json()["detail"]
-    assert client.post(f"/api/requisitions/{no}/approve", json={"comment": "fine"}, headers=stores).json() == {
-        "status": "submitted"
-    }
+    approved = client.post(f"/api/requisitions/{no}/approve", json={"comment": "fine"}, headers=stores)
+    assert approved.status_code == 200
+    outcome = approved.json()
+    assert outcome["status"] == "submitted"
+    assert outcome["next"]["stage"] == "approval"
+    assert outcome["next"]["next_owner"] == "Dir Rajesh"
+    assert outcome["next"]["href"] == f"#/track/{no}"
     assert (
         client.post(f"/api/requisitions/{no}/reject", json={}, headers=director).status_code == 409
     )  # a reason is needed
-    assert client.post(f"/api/requisitions/{no}/reject", json={"reason": "No budget"}, headers=director).json() == {
-        "status": "rejected"
-    }
+    rejected = client.post(f"/api/requisitions/{no}/reject", json={"reason": "No budget"}, headers=director)
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+    assert rejected.json()["next"]["stage"] == "rejected"
     assert client.post(f"/api/requisitions/{no}/approve", json={}, headers=stores).status_code == 409
     assert client.post(f"/api/requisitions/{no}/approve", json={}).status_code == 401
 
 
 def test_a_draft_can_be_submitted_over_the_api_by_someone_allowed_to(db: Session, logins: Logins) -> None:
     slug = db.info["slug"]
-    no = _request(db, "R-22", "9000.00")
+    # the storekeeper's own draft: a Requester reads only their own requests
+    no = _request(db, "R-22", "9000.00", requester="U4")
     keeper = _headers(slug, logins.keeper, "Requester")  # a Requester may submit
     other = _headers(slug, logins.cfo, "Approver")  # an Approver may not
 

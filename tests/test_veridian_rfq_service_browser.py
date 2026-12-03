@@ -94,9 +94,9 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     expect(buyer_page.get_by_role("heading", name="Draft letter", exact=True)).to_be_visible()
     buyer_page.get_by_role("button", name="Preview letter", exact=True).click()
     expect(buyer_page.locator("#rfqPreview")).to_contain_text(veridian.packaging_rfq)
-    buyer_page.get_by_role("button", name="Confirm and send", exact=True).click()
-    buyer_page.get_by_role("group", name=f"Send {veridian.packaging_rfq} to its suppliers?").get_by_role(
-        "button", name="Yes", exact=True
+    buyer_page.locator("#confirmOne").click()
+    buyer_page.get_by_role("dialog", name=f"Send {veridian.packaging_rfq}?").get_by_role(
+        "button", name="Confirm and send", exact=True
     ).click()
     expect(buyer_page.locator("#confirmOne")).to_have_count(0)
     expect(header.get_by_text("Sent", exact=True)).to_be_visible()
@@ -106,9 +106,9 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     expect(buyer_page.locator("#addQuoteBtn")).to_be_visible()
 
     for supplier in veridian.invited:
-        buyer_page.locator("#addQuoteBtn").click()
+        buyer_page.locator(f'[data-record-quote="{supplier}"]').first.click()
         expect(buyer_page.locator("#quoteForm")).to_be_visible()
-        buyer_page.locator("#qSupplier").select_option(supplier)
+        expect(buyer_page.locator("#qSupplier")).to_have_value(supplier)
         buyer_page.locator("#qValid").fill("2026-12-06")
         buyer_page.locator("#qFreight").fill("0")
         buyer_page.locator("#qPacking").fill("0")
@@ -116,7 +116,7 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
         buyer_page.locator(".qPrice").fill(price)
         buyer_page.locator(".qDisc").fill("0")
         buyer_page.locator(".qGst").fill("18")
-        buyer_page.locator(".qDays").fill("7")
+        buyer_page.locator(".qDays").fill(buyer_page.evaluate("businessDate(7)"))
         buyer_page.get_by_role("button", name="Save the quote").click()
         expect(buyer_page.locator("#quoteForm")).to_be_hidden()
         expect(buyer_page.locator("#addQuoteBtn")).to_be_visible()

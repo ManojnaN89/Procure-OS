@@ -1,3 +1,49 @@
+const PriceVariance = {
+  report: "#/budgets-period-close/prices",
+
+  async read(register, no) {
+    return API.getJSON(`/api/${register}/${encodeURIComponent(no)}/price-variance`).catch(() => null);
+  },
+
+  signed(amount) {
+    const paise = DashKit.paise(amount);
+    const sign = paise < 0n ? "−" : paise > 0n ? "+" : "";
+    const absolute = String(amount).replace(/^[+-]/, "");
+    return `${sign}${UI.money(absolute, !absolute.endsWith(".00"))}`;
+  },
+
+  className(amount) {
+    const value = DashKit.paise(amount);
+    return value > 0n ? "price-variance-over" : value < 0n ? "price-variance-under" : "";
+  },
+
+  basis(value, verb) {
+    const perUnit = (price) => `${tidyMoney(`Rs ${formatQty(price)}`)}/${value.uom}`;
+    return `Standard price${value.version == null ? "" : ` v${value.version}`} ${perUnit(value.standard)}, ${verb} at ${perUnit(value.actual)}`;
+  },
+
+  figure(value, verb, description = "") {
+    if (!value) return "—";
+    const esc = escapeHtml;
+    const basis = value.standard == null ? description : this.basis(value, verb);
+    const pct = Number(value.pct);
+    return `<span class="${this.className(value.amount)}"${basis ? ` title="${esc(basis)}"` : ""}>${esc(this.signed(value.amount))}${
+      value.pct == null ? "" : ` (${pct > 0 ? "+" : ""}${esc(String(pct))}%)`}</span>`;
+  },
+
+  tile(data) {
+    return { label: "Price variance this month", value: this.signed(data.amount),
+      sub: plural(data.above, "line") + " above standard", href: this.report,
+      tone: DashKit.paise(data.amount) > 0n ? "danger" : DashKit.paise(data.amount) < 0n ? "success" : "" };
+  },
+
+  monthlyLink(data) {
+    if (!data?.has_data) return "";
+    const { label, value, sub } = this.tile(data);
+    return `<div class="card-body"><a href="${this.report}">${label} · <strong class="${this.className(data.amount)}">${escapeHtml(value)}</strong> (${escapeHtml(sub)})</a></div>`;
+  },
+};
+
 const WorkspaceView = {
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -18,7 +64,7 @@ const WorkspaceView = {
   // What to suggest when nothing is waiting: the usual first move of each role.
   NEXT: {
     Requester: { text: "raise a request for something you need", label: "New request", link: "#/requisitions/new" },
-    Planner: { text: "see where every plan line stands, from the ERP sync to the RFQ", label: "Open plan to RFQ", link: "#/plan-tracker" },
+    Planner: { text: "see where every plan line stands, from the ERP sync to the RFQ", label: "Open Plan tracker", link: "#/plan-tracker" },
     Buyer: { text: "check which stock is at its reorder point", label: "Check stock levels", link: "#/requisitions" },
     Store: { text: "receive goods when an order arrives", label: "Open goods receipt", link: "#/receiving" },
     AP: { text: "enter a supplier invoice", label: "Open invoices", link: "#/invoices" },
@@ -46,6 +92,7 @@ const WorkspaceView = {
   // `drafts` is the request-drafts key for a requester and the quote-drafts key for a buyer. Follow the link
   // the record really came from, never the shared key: a supplier reply opens an RFQ; only a request can be submitted.
   isReply(section) {
+    if (section.key === "supplier_replies") return true;
     if (section.key !== "drafts") return false;
     return section.title === "Supplier replies to check"
       || (section.rows || []).some((row) => /^#\/rfqs\//.test(row.link || ""));
@@ -99,8 +146,12 @@ const WorkspaceView = {
     return null;
   },
 
-  /** A supplier's reply row: the server's label is "RFQ-x: needs person"; say it as a reply to open. */
+  /** Keep the subject or document number in the heading and the explanation in the row details. */
   rowLabel(section, row) {
+    if (section.key === "releases") {
+      const invoice = String(row.label || "").match(/\b(?:PI|INV)-[A-Z0-9-]+\b/)?.[0];
+      return invoice ? `Release blocked invoice ${invoice}` : "Release blocked invoice";
+    }
     if (!this.isReply(section)) return row.label;
     const [no, status] = String(row.label || "").split(": ");
     return status ? `Reply to ${no}` : row.label;
@@ -227,7 +278,7 @@ const WorkspaceView = {
         if (!document.body.contains(container)) return;
         for (const row of mine || []) requestTitles.set(row.id, row.title);
         const sections = (w.sections || []).slice();
-        const drafts = sections.find((s) => s.key === "drafts");
+        const drafts = sections.find((s) => s.key === "drafts" && !this.isReply(s));
         const seen = new Set(sections.flatMap((s) => s.rows.map((r) => String(r.id))));
         const extra = (mine || []).filter((r) => r.status === "draft" && r.mine && !seen.has(String(r.id)));
         if (drafts || extra.length) {
@@ -326,7 +377,7 @@ const WorkspaceView = {
       const title = heading ? `<h2 class="section-title">${viewing ? "Everything in the flow" : "My work"}</h2>` : "";
       if (dashboard) {
         container.classList.add("dash-kit", "dashboard-stack");
-        const work = DashKit.workList({ empty: "No work waiting", preview: true, rows: rows.map(({ s, r }, index) => {
+        const work = DashKit.workList({ empty: "No work waiting", preview: true, showReason: true, rows: rows.map(({ s, r }, index) => {
             const { value, note } = this.rowFacts(r.sub);
             const age = this.ageOf(s, r, ages);
             const href = this.href(r.link);
@@ -335,7 +386,7 @@ const WorkspaceView = {
             const [rfq, replyStatus] = reply ? String(r.label || "").split(": ") : [];
             const record = UI.documentInfo(rfq) ? rfq : r.id;
             const item = decision?.doc?.lines?.[0]?.name || decision?.doc?.title || requestTitles.get(r.id) ||
-              (reply ? "Supplier reply" : String(r.label || "").replace(/^Submit (?=REQ-)/, ""));
+              (reply ? "Supplier reply" : String(this.rowLabel(s, r) || "").replace(/^Submit (?=REQ-)/, ""));
             return { record, item, badge: s.title, reason: [replyStatus, note].filter(Boolean).join(" · "),
               counterparty: decision?.doc?.supplier, amount: value, href,
               due: r.due || r.need_by || r.due_date || decision?.due, dueLabel: !r.due && r.need_by ? "Need by" : "Due",
@@ -345,11 +396,14 @@ const WorkspaceView = {
             };
           }) });
         const figures = open.map((s) => ({ label: s.title, value: s.count, href: this.href(s.link) }));
-        container.innerHTML = `${figures.length ? DashKit.figures(figures, "Key figures") : ""}${DashKit.section({
+        const workSection = DashKit.section({
           title: "Needs you now", info: plural(total, "item"), emphasis: true,
           controls: decisions && Number(decisions.total) > 0 ? '<a class="btn btn-sm" href="#/decisions">All decisions</a>' : "",
           body: `<div class="dash-kit" data-workspace-table>${work}</div>`,
-        })}${DashKit.secondary("flow", "Procurement flow", strip)}
+        });
+        container.innerHTML = `${figures.length ? DashKit.figures(figures, "Key figures") : ""}
+          <div class="suite-buyer-columns">${workSection}<div class="suite-buyer-side"><div data-dashboard-recommendations></div></div></div>
+          ${DashKit.secondary("flow", "Procurement flow", strip)}
           ${DashKit.secondary("plan", "Plan lines waiting for you", planHtml)}
           ${noticeRows ? DashKit.section({ title: "Notifications", info: `${plural(w.alerts.length, "notification")} · Nothing here needs a click`,
             secondary: "notifications", body: noticeBody }) : ""}
@@ -357,7 +411,7 @@ const WorkspaceView = {
         container.onclick = (event) => DashKit.preview(event, container);
         const history = container.querySelector("[data-workspace-history]");
         if (history) {
-          history.innerHTML = DashKit.section({ title: "Decided by me", secondary: "history", body: "<div data-decided-dashboard></div>" });
+          history.innerHTML = DashKit.section({ title: "My decisions", secondary: "history", body: "<div data-decided-dashboard></div>" });
           const update = () => void DecisionsView.mountHistory(history.querySelector("[data-decided-dashboard]"), { compact: true });
           const events = new AbortController();
           container.historyEvents?.abort();
@@ -399,12 +453,206 @@ const WorkspaceView = {
 /** The home page: the person's own work (the dashboard's figures are at #/dashboard). */
 const WorkspacePage = {
   render(container, { dashboard = false } = {}) {
-    container.innerHTML = `
-      <div class="page-header">
-        <h1>${dashboard ? "Dashboard" : "My Work"}</h1>
-      </div>
-      <div id="myWorkPane"></div>`;
+    const header = dashboard ? DashKit.homeHeader(WorkViews.active() || "work", businessToday())
+      : '<div class="page-header"><h1>My Work</h1></div>';
+    container.innerHTML = `${header}<div id="myWorkPane"></div>`;
     return WorkspaceView.mount(document.getElementById("myWorkPane"), { heading: false, dashboard });
+  },
+};
+
+/** The shared home for a login with more than one work role. */
+const WorkspaceHome = {
+  link(route, id = "", params = {}) {
+    const query = new URLSearchParams(params);
+    return `#/${route}${id ? `/${encodeURIComponent(id)}` : ""}${query.size ? `?${query}` : ""}`;
+  },
+
+  async tile(key, label, info, next, task, {
+    href, value = (rows) => rows.length, bad = (rows) => rows.length > 0,
+  } = {}) {
+    const base = { key, label, info, href: href || this.link("dashboard", "", { queue: key }) };
+    try {
+      const rows = await task();
+      const attention = bad(rows);
+      return { ...base, rows, value: value(rows), tone: attention ? "danger" : "", sub: attention ? next : "" };
+    } catch (error) {
+      return { ...base, rows: [], value: "Unavailable", sub: "Open the list to retry", error };
+    }
+  },
+
+  sectionRows(sections, key, action) {
+    return sections.filter((section) => section.key === key).flatMap((section) => section.rows.map((row) => {
+      const { value, note } = WorkspaceView.rowFacts(row.sub);
+      const reply = WorkspaceView.isReply(section);
+      return { record: reply ? row.link.split("/").at(-1) : row.id, item: WorkspaceView.rowLabel(section, row),
+        badge: section.title, amount: value, reason: note, since: row.since, href: row.link, action };
+    }));
+  },
+
+  decisionRows(items) {
+    return items.map((item) => ({
+      record: item.supplier_code || item.record, item: item.title || (item.kind === "invoice.release_block" ? "Release blocked invoice" : item.what),
+      counterparty: item.supplier_name, reason: item.detail, badge: item.kind_label, since: item.since,
+      due: item.due, ageDays: item.age_days,
+      amount: item.value == null ? "" : UI.money(item.value, (DashKit.paise(item.value) ?? 0n) % 100n !== 0n), value: item.value,
+      href: item.link, action: { "contract.activate": "Activate contract", store_check: "Confirm stock check" }[item.kind] || "Review",
+      decisionId: item.identity, proposalId: item.proposal_id, linkOnly: item.kind === "contract.activate",
+    }));
+  },
+
+  async managerTiles({ get, tile, link, approvalRows, monthlyPPV }) {
+    const paise = (value) => DashKit.paise(value) ?? 0n;
+    const [approvals, cases, deliveries, budgets] = await Promise.all([
+      tile("approvals", "Waiting for my approval", "Decisions waiting for you and the total of their known values.",
+        "Review the oldest approval", async () => approvalRows, {
+          value: (rows) => {
+            const amounts = rows.map((row) => paise(row.value)).filter((amount) => amount !== 0n);
+            if (!amounts.length) return rows.length;
+            const total = amounts.reduce((sum, amount) => sum + amount, 0n);
+            const digits = (total < 0n ? -total : total).toString().padStart(3, "0");
+            const rupees = `${total < 0n ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+            return `${rows.length} · ${UI.money(rupees, total % 100n !== 0n)}`;
+          },
+          bad: () => false,
+        }),
+      tile("aged-cases", "Cases stuck over 7 working days", "Open cases you can see that have waited more than seven working days.",
+        "Review the oldest cases", async () => {
+          const { rows } = await get("/api/exceptions");
+          const seen = new Set();
+          return rows.filter((row) => {
+            if (!(row.age_days > 7)) return false;
+            const key = row.task_id ?? `${row.kind}:${row.ref}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          }).map((row) => ({ record: row.ref, reason: row.reason, badge: row.kind_title, since: row.since,
+            due: row.case?.due_at, href: row.link, action: "Review case" }));
+        }),
+      tile("delivery-risks", "Deliveries at risk", "Open orders with overdue goods or supply expected after it is needed.",
+        "Review deliveries", async () => (await get("/api/workspace/delivery-risks")).map((row) => ({
+          record: row.no, item: row.supplier, reason: row.reason,
+          href: link("purchase-orders", row.no), action: "Open order",
+        }))),
+      get("/api/workspace/monthly-budget").catch((error) => ({ error })),
+    ]);
+    const oldest = Math.max(0, ...approvalRows.map((row) => row.ageDays || 0));
+    if (approvalRows.length) approvals.sub = oldest ? `Oldest: ${plural(oldest, "working day")}` : "Oldest: today";
+    const hasBudget = budgets.rows?.some((row) => paise(row.budget) > 0n);
+    if (!hasBudget && monthlyPPV?.has_data) {
+      return { tiles: [approvals, cases, deliveries, { ...PriceVariance.tile(monthlyPPV), key: "ppv", rows: [] }] };
+    }
+    const over = await tile("budget", "Budgets above 90%", "Current-month budgets with posted spend above 90% of the limit.",
+      "Review budgets", async () => {
+        if (budgets.error) throw budgets.error;
+        return budgets.rows.filter((row) => paise(row.budget) > 0n && paise(row.spent) * 10n > paise(row.budget) * 9n)
+          .map((row) => ({ record: row.gl_code, item: UI.placeName(row.location), reason: row.cost_centre_code,
+            amount: `${UI.money(row.spent, true)} of ${UI.money(row.budget, true)}`,
+            href: Auth.can("budget.view") ? link("budgets-period-close/budgets") : "", action: "Open budgets" }));
+      });
+    if (!budgets.error && !hasBudget) over.sub = "No budget set";
+    return { tiles: [approvals, cases, deliveries, over] };
+  },
+
+  workRows(sections, decisions, exceptions, model) {
+    const actions = {
+      drafts: "Submit request", stock_shortfall_drafts: "Submit request", returned: "Update request",
+      supplier_replies: "Check supplier reply", supplier_messages: "Read supplier message",
+      to_send: "Send order", to_invoice: "Enter invoice",
+    };
+    const plain = Object.entries(actions).flatMap(([key, action]) => {
+      if (key !== "drafts") return this.sectionRows(sections, key, action);
+      return this.sectionRows(sections.filter((section) => !WorkspaceView.isReply(section)), key, action)
+        .concat(this.sectionRows(sections.filter((section) => WorkspaceView.isReply(section)), key, "Check supplier reply"));
+    });
+    const proposalIds = new Set(decisions.map((row) => row.proposalId).filter(Boolean).map(String));
+    const cases = exceptions.filter((row) => row.kind !== "proposal" || !proposalIds.has(row.ref.replace(/^proposal\s+/i, "")))
+      .map((row) => ({ record: row.ref, item: row.title, reason: UI.displayText(row.reason), badge: row.kind_title,
+        since: row.since, due: row.case?.due_at, href: row.link, action: row.next_step || "Review case" }));
+    const items = [
+      ...decisions, ...(model.pending || []),
+      ...model.tiles.flatMap((tile) => tile.rows.filter((row) => row.pending)),
+      ...plain, ...cases,
+    ];
+    const unique = new Map();
+    for (const item of items) {
+      const key = item.decisionId || item.href + ":" + item.record;
+      if (unique.has(key)) continue;
+      if (!item.decisionId && decisions.some((row) => row.record === item.record && row.href === item.href)) continue;
+      unique.set(key, item);
+    }
+    const at = (value) => Date.parse(value?.length === 10 ? value + "T00:00:00+05:30" : value) || Infinity;
+    return [...unique.values()].sort((a, b) =>
+      at(a.since) - at(b.since)
+      || String(a.record).localeCompare(String(b.record), "en", { numeric: true }));
+  },
+
+  async render(container, profile, queue) {
+    const host = document.createElement("div");
+    host.className = "dash-kit dashboard-stack role-dashboard";
+    container.replaceChildren(host);
+    host.innerHTML = UI.loadingState(4, "Loading your work…");
+    const reads = new Map();
+    const failures = new Set();
+    const get = (path) => {
+      if (!reads.has(path)) reads.set(path, API.getJSON(path));
+      return reads.get(path);
+    };
+    const read = (path, fallback) => get(path).catch((error) => {
+      failures.add(error);
+      return fallback;
+    });
+    const fullWorkspace = "/api/workspace?full=true";
+    const [workspace, inbox, cases] = await Promise.all([
+      read(fullWorkspace, { sections: [] }),
+      DashKit.approvals({ getJSON: (path) => path === "/api/payment-runs?mine=true"
+        && !Auth.can("payment.approve") ? Promise.resolve([]) : get(path === "/api/workspace" ? fullWorkspace : path) }),
+      read("/api/exceptions?mine=true", { rows: [] }),
+    ]);
+    if (!host.isConnected) return;
+    if (inbox.error) failures.add(inbox.error);
+    const today = workspace.as_of || inbox.as_of || businessToday();
+    const week = new Date(today + "T00:00:00Z");
+    week.setUTCDate(week.getUTCDate() - (week.getUTCDay() + 6) % 7);
+    const weekStart = week.toISOString().slice(0, 10);
+    week.setUTCDate(week.getUTCDate() + 6);
+    const weekEnd = week.toISOString().slice(0, 10);
+    const decisions = this.decisionRows(inbox.items);
+    const modelFor = { operations: window.OperationsHome, buyer: window.BuyerHome,
+      manager: this.managerTiles.bind(this), finance: window.FinanceHome };
+    const approvalRows = decisions.filter((_, i) => !["store_check", "service_confirmation", "supplier.check", "rfq.send"].includes(inbox.items[i].kind));
+    const options = {
+      get, read, tile: this.tile.bind(this), link: this.link, today, weekStart, weekEnd,
+      section: (key, action) => this.sectionRows(workspace.sections, key, action),
+      approvalRows, exceptions: cases.rows, monthlyPPV: workspace.monthly_ppv,
+      inScope: (rights, location, department) => rights.some((right) =>
+        (workspace.scopes?.[right] || []).some((scope) => (!scope.location || scope.location === location)
+          && (!scope.department || !department || scope.department === department))),
+    };
+    const model = modelFor[profile] ? await modelFor[profile](options) : { tiles: [] };
+    if (!host.isConnected) return;
+    const work = this.workRows(workspace.sections, decisions, cases.rows, model);
+    const selected = model.tiles.find((tile) => tile.key === queue);
+    const rows = (items) => items.map((row) => ({ ...row, linkOnly: !row.decisionId || row.linkOnly,
+      time: row.since ? UI.date(row.since) : "" }));
+    if (selected) {
+      host.innerHTML = UI.backLink("#/dashboard", "Dashboard") + UI.pageHeader({ title: selected.label }) + DashKit.section({
+        title: selected.info, body: DashKit.workList({ rows: rows(selected.rows), error: selected.error, empty: "No matching records" }),
+      });
+    } else {
+      const ppvSlot = profile === "finance" ? "payment-runs" : null;
+      const figures = model.tiles.map((tile) => DashKit.tile(workspace.monthly_ppv?.has_data && tile.key === ppvSlot
+        ? PriceVariance.tile(workspace.monthly_ppv) : tile));
+      const needsYouNow = DashKit.section({
+        title: "Needs you now", info: plural(work.length, "action"), emphasis: true,
+        body: `<div data-workspace-table>${DashKit.workList({ rows: rows(work), error: failures.values().next().value,
+          empty: "No work waiting", showReason: true })}</div>`,
+      });
+      host.innerHTML = DashKit.homeHeader(profile, today) + DashKit.figures(figures, "Key figures") +
+        `<div class="suite-buyer-columns">${needsYouNow}<div class="suite-buyer-side"><div data-dashboard-recommendations></div></div></div>`;
+      WorkRecommendations.attachDashboard(host);
+    }
+    host.onclick = (event) => DashKit.preview(event, host, { decisions: inbox.items,
+      onDecision: () => void this.render(container, profile, queue) });
   },
 };
 

@@ -105,3 +105,8 @@
     min-block-size: 44px;
   }
 }
+/* Requests to buy: the buying route and the next step are read in full, wrapping to two lines at most */
+.req-list .suite-table td:is([data-column="route"], [data-column="next"]) .suite-cell-text {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+  white-space: normal; overflow-wrap: break-word; line-height: 1.3;
+}

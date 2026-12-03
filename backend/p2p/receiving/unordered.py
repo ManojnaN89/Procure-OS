@@ -21,11 +21,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import org_code_of
+from p2p.formulas import quantities as input_rules
 from p2p.formulas import receiving as rules
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.orders import current_gst_rate
 from p2p.orders import service as ordering
-from p2p.platform import audit, numbering, proposals
+from p2p.platform import audit, input_policy, numbering, proposals
 from p2p.platform.sod import Actor, user
 from p2p.receiving import goods
 
@@ -36,6 +37,10 @@ OPEN = ("pending", "approved", "rejected", "ordered")  # still needs someone to 
 
 class UnorderedError(Exception):
     pass
+
+
+class UnorderedInputError(UnorderedError):
+    status = 422
 
 
 @dataclass
@@ -61,7 +66,7 @@ def _item(db: Session, code: str) -> dict[str, Any]:
         db.execute(
             text(
                 "select i.code, i.name, i.serialised, i.category_code, coalesce(i.purchase_uom, i.base_uom) as uom, "
-                "i.standard_price, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date, "
+                "i.standard_price, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date, i.base_uom, i.attributes, "
                 "coalesce(i.default_gl, c.default_gl) as gl from item i left join item_category c on c.code = i.category_code "
                 "where i.code = :c"
             ),
@@ -77,8 +82,6 @@ def _item(db: Session, code: str) -> dict[str, Any]:
 
 def record(db: Session, data: UnorderedIn, user_id: int, *, as_of: date) -> str:
     """The store takes the goods in as an exception and asks the purchase manager. Returns the receipt number."""
-    if data.qty <= 0:
-        raise UnorderedError("the quantity received must be more than zero")
     reason = (data.reason or "").strip()
     if not reason:
         raise UnorderedError("a reason is needed: why did goods come without an order?")
@@ -90,6 +93,15 @@ def record(db: Session, data: UnorderedIn, user_id: int, *, as_of: date) -> str:
     if not db.execute(text("select 1 from location where code = :c"), {"c": data.location_code}).first():
         raise UnorderedError(f"location {data.location_code} does not exist")
     item = _item(db, data.item_code)
+    policy = input_policy.load(db)
+    unit = item["uom"]
+    try:
+        whole = item["serialised"] or policy.whole(unit, item["attributes"] if unit == item["base_uom"] else None)
+        policy.quantity(data.qty, unit, "Quantity received", whole=whole)
+        value = round_money(data.qty * Decimal(item["standard_price"] or 0))
+        policy.line_value(value, "Estimated line value")
+    except ValueError as exc:
+        raise UnorderedInputError(str(exc)) from None
     serials: list[str] = []
     if item["serialised"]:
         try:
@@ -124,7 +136,6 @@ def record(db: Session, data: UnorderedIn, user_id: int, *, as_of: date) -> str:
         db, user(user_id), "unordered.record", "unordered_receipt", no,
         after={"supplier": data.supplier_code, "item": data.item_code, "qty": str(data.qty), "reason": reason},
     )  # fmt: skip
-    value = round_money(data.qty * Decimal(item["standard_price"] or 0))
     pid = proposals.propose(
         db,
         user(user_id),
@@ -252,8 +263,6 @@ def raise_order(db: Session, tenant: str, no: str, user_id: int, unit_price: Dec
     row = _row(db, no)
     if row["status"] != "approved":
         raise UnorderedError(f"{no} is {row['status']}: an order is raised once the purchase manager has approved")
-    if unit_price <= 0:
-        raise UnorderedError("the price must be more than zero")
     if org_code_of(db, user_id) == row["received_by"]:
         raise UnorderedError("segregation of duties: the person who received the goods cannot also order them")
     item = _item(db, row["item_code"])
@@ -261,6 +270,13 @@ def raise_order(db: Session, tenant: str, no: str, user_id: int, unit_price: Dec
     if rate is None:
         raise UnorderedError(f"item {item['code']} has no GST rate, so it cannot be ordered")
     qty = Decimal(row["qty"])
+    try:
+        input_rules.number(unit_price, "Unit price")
+        if unit_price <= 0:
+            raise ValueError("Unit price must be more than zero.")
+        input_policy.load(db).line_value(qty * unit_price)
+    except ValueError as exc:
+        raise UnorderedInputError(str(exc)) from None
     request_no = numbering.next_number(db, "request", as_of, location_code=row["location_code"])
     db.execute(
         text(

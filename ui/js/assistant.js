@@ -27,9 +27,9 @@ const BUBBLE_SIGNAL_ACTION_LABELS = {
  */
 function renderMarkdownSafe(text) {
   const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const inlineFormat = (s) => InteractiveElements.linkifyEntities(escapeHtml(s)
+  const inlineFormat = (s) => escapeHtml(s)
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, "<em>$1</em>"));
+    .replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, "<em>$1</em>");
 
   const lines = text.split("\n");
   let html = "";
@@ -72,6 +72,94 @@ function renderMarkdownSafe(text) {
 }
 
 const Assistant = {
+  questions: {
+    buyer: ["Which quotes are ready to compare?", "Which POs are not accepted yet?", "Cheapest supplier for <item>?"],
+    manager: ["What is waiting for my approval?", "Which deliveries are at risk?", "Price variance this month?"],
+    finance: ["What do I pay this week?", "Which small suppliers are near their legal deadline?", "Which invoices are blocked and why?"],
+    operations: ["What is short for next week's production?", "What is below reorder point?", "What arrives this week?"],
+    admin: ["What is switched to automatic?", "Is the company ready to go live?", "Is the emergency stop on?"],
+    general: ["What is waiting for me?", "Where is my last purchase request?", "What is in stock?"],
+  },
+
+  starterQuestions() {
+    const groups = {
+      approver: "manager", plant_head: "manager", purchase_manager: "manager", director: "manager",
+      ap: "finance", payment_preparer: "finance",
+      planner: "operations", storekeeper: "operations", quality: "operations",
+    };
+    const categories = [...new Set(WorkViews.keys().map((role) => groups[role] || role))]
+      .filter((role) => role !== "general" && Object.hasOwn(this.questions, role));
+    if (!categories.length) return this.questions.general;
+    return [0, 1, 2].flatMap((n) => categories.map((role) => this.questions[role][n])).slice(0, 4);
+  },
+
+  renderStarterQuestions(host, messages, input, submit) {
+    if (messages.some((message) => message.role === "user")) return;
+    const group = document.createElement("div");
+    group.className = "suggestion-row assistant-starters";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Example questions");
+    for (const question of this.starterQuestions()) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "suggestion-chip";
+      chip.textContent = question;
+      chip.addEventListener("click", () => {
+        const needsItem = question.includes("<item>");
+        input.value = needsItem ? question.replace("<item>?", "") : question;
+        if (needsItem) input.focus();
+        else submit();
+      });
+      group.appendChild(chip);
+    }
+    host.appendChild(group);
+  },
+
+  openRecord(href) {
+    FloatingAssistant.close();
+    InteractiveElements.navigateTo(href);
+  },
+
+  linkRecords(container, links = []) {
+    const routes = new Map(links.filter(({label, href}) => label && href.startsWith("#/"))
+      .map(({label, href}) => [label.toLowerCase(), href]));
+    if (!routes.size) return;
+    const escapePattern = (label) => label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const labels = [...routes.keys()].sort((a, b) => b.length - a.length).map(escapePattern);
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${labels.join("|")})(?![\\p{L}\\p{N}_-])`, "giu");
+    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      if (node.parentElement.closest("a")) continue;
+      const value = node.textContent;
+      if (!pattern.test(value)) continue;
+      pattern.lastIndex = 0;
+      const fragment = document.createDocumentFragment();
+      let end = 0;
+      for (const match of value.matchAll(pattern)) {
+        const label = match[0];
+        const href = routes.get(label.toLowerCase());
+        if (!href) continue;
+        const link = document.createElement("a");
+        link.href = href;
+        link.className = "assistant-record-link";
+        link.textContent = label;
+        const doc = UI.documentInfo(label);
+        if (doc) link.title = doc.title || doc.type;
+        link.addEventListener("click", (event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          this.openRecord(href);
+        });
+        fragment.append(value.slice(end, match.index), link);
+        end = match.index + label.length;
+      }
+      fragment.append(value.slice(end));
+      node.replaceWith(fragment);
+    }
+  },
+
   currentRecord() {
     const { route, id } = Router.context || {};
     const names = {
@@ -87,20 +175,8 @@ const Assistant = {
     } catch { return ""; }
   },
 
-  renderThread(container, messages, { compact = false } = {}) {
+  renderThread(container, messages) {
     container.innerHTML = "";
-    if (messages.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "empty-state";
-      const requester = typeof Auth !== "undefined" && Auth.can("request.create");
-      empty.textContent = compact
-        ? "Ask where something stands, or say what you need."
-        : requester
-          ? "Try: \"I need 10 ball bearings 6205 by next Friday\" or \"Where is my last request?\""
-          : "Try: \"What is waiting for me?\" or \"Which invoices are blocked, and why?\"";
-      container.appendChild(empty);
-      return;
-    }
 
     messages.forEach((m, i) => {
       const row = document.createElement("div");
@@ -141,7 +217,7 @@ const Assistant = {
           textEl.className = "chat-bubble-text";
           textEl.innerHTML = renderMarkdownSafe(m.content);
           bubble.appendChild(textEl);
-          InteractiveElements.wireEntityChips(textEl);
+          if (m.role === "assistant") this.linkRecords(textEl, m.links);
         }
         if (m.extras && m.extras.length) {
           InteractiveElements.renderExtras(bubble, m.extras, "bubble");
@@ -220,8 +296,8 @@ const Assistant = {
         m.suggestions.forEach((s) => {
           const chip = document.createElement("button");
           chip.className = "suggestion-chip";
-          chip.textContent = s.label;
-          chip.addEventListener("click", () => Conversation.send(s.prompt));
+          chip.textContent = s.label || s;
+          chip.addEventListener("click", () => Conversation.send(s.prompt || s));
           chipRow.appendChild(chip);
         });
         container.appendChild(chipRow);

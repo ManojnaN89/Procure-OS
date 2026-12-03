@@ -66,7 +66,8 @@ def test_p1_the_buyer_proposes_and_the_director_is_named_for_the_value_with_no_o
     task = apex.one("select title from task where kind = 'award_approval' and status = 'open'")
     assert task is not None and rfq in task[0]
     # while it waits, no new quote and no new award
-    assert apex.award(rfq, {1: "SUP-003"}, reason="x").status_code == 409
+    again = apex.award(rfq, {1: "SUP-003"}, reason="x")
+    assert again.status_code == 409 and f"{rfq} already has an award waiting for " in again.json()["detail"]
     assert apex.call("buyer", "POST", f"/api/rfqs/{rfq}/quotes", {"supplier_code": "SUP-001", "lines": [
         {"rfq_line_no": 1, "unit_price": "1", "gst_rate": "18"}]}).status_code == 409  # fmt: skip
 

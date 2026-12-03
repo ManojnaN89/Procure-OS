@@ -18,15 +18,17 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents.assistant import _clean, _plain_facts, _tool_steps, ungrounded_numbers
+from p2p.agents.assistant import _clean, _plain_facts, _tool_steps
 from p2p.agents.decider import GatewayDecider
 from p2p.agents.runtime import AgentRuntime
 from p2p.agents.tools import Tool, ToolRegistry
+from p2p.ai_steps import grounded_note
 from p2p.ai_steps.adapters import ModelError
+from p2p.ai_steps.prompts import ModelOutput
 from p2p.formulas.money import format_qty
 from p2p.platform import audit
 from p2p.platform.rows import rows as _rows
@@ -48,7 +50,7 @@ NEXT_ACTION = {
     "request_release": "Ask for a release",
 }  # what a person does next, in the words the Invoices screen uses
 BY_REASON = {
-    "tax_not_allowed": "composition_tax", "irn_missing": "e_invoice_missing", "gstin_mismatch": "wrong_gstin",
+    "tax_not_allowed": "composition_tax", "irn_missing": "e_invoice_missing", "gstin_mismatch": "wrong_gstin", "gstin_missing": "wrong_gstin",
     "tax_head": "gst_mismatch", "price_variance": "price_mismatch", "gst_mismatch": "gst_mismatch",
     "service_not_confirmed": "service_not_confirmed",
 }  # fmt: skip
@@ -58,20 +60,21 @@ SYSTEM = (
     "at the invoice, its match results, the purchase order, the goods receipts, the other invoices on the same order and "
     "the supplier's recent emails. Then write the explanation for a person in accounts: two to four plain sentences saying "
     "what is wrong and why, naming the order and the receipts involved. Copy every number and document number exactly as "
-    "the tools give them; never add up, subtract or estimate. Do not say the invoice is released or approved: only a person "
+    "the tools give them, with its units; never add up, subtract or estimate. Report the match engine's cause. If the "
+    "tools do not establish the cause, say that it could not be verified. Do not say the invoice is released or approved: only a person "
     "can do that. End with one last line in exactly this form: 'Cause: <one of {causes}>'."
 ).format(causes=", ".join(CAUSES))
 
 
-class InvoiceNo(BaseModel):
+class InvoiceNo(ModelOutput):
     no: str = Field(description="our invoice number, for example PI-2627-000011")
 
 
-class OrderNo(BaseModel):
+class OrderNo(ModelOutput):
     no: str = Field(description="the purchase order number, for example PO-BLR-2627-00001")
 
 
-class SupplierCode(BaseModel):
+class SupplierCode(ModelOutput):
     code: str = Field(description="the supplier code")
 
 
@@ -477,7 +480,7 @@ def explain(db: Session, tenant: str, user_id: int, invoice_no: str, gateway: An
         said = next(iter(reversed(list(_CAUSE_LINE.finditer(answer)))), None)
         body = _CAUSE_LINE.sub("", answer).strip()
         facts_text = _plain_facts([s for s in steps if s[0] not in UNTRUSTED_TOOLS])
-        bad = ungrounded_numbers(body, facts_text)
+        bad = grounded_note.invented([body], facts_text)
         links = [m for m in _LINK.findall(body) if m.lower() not in facts_text.lower()]
         claims = [m.group(0) for m in _CLAIM.finditer(body)]
         if said and said.group(1).lower() == base.cause and body and not bad and not links and not claims:

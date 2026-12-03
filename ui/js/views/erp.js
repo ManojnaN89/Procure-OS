@@ -55,7 +55,10 @@ const ErpView = {
       key: "api", name: "REST API", kind: "api",
       line: "One endpoint per entity, fields mapped in configuration.",
     },
-    { key: "dynamics", name: "Microsoft Dynamics 365", line: "Not implemented in this release.", planned: true },
+    {
+      key: "dynamics", name: "Microsoft Dynamics 365", kind: "api",
+      line: "Reads purchasing data and sends approved orders. Ask the platform team to set up the connection.",
+    },
     { key: "netsuite", name: "NetSuite", line: "Not implemented in this release.", planned: true },
     { key: "epicor", name: "Epicor Kinetic", line: "Not implemented in this release.", planned: true },
     { key: "sage", name: "Sage X3", line: "Not implemented in this release.", planned: true },
@@ -688,9 +691,10 @@ const ErpView = {
       const title = unchanged ? "Already loaded — unchanged" : dryRun ? "File checked" : changed ? "File loaded" : "Review load results";
       result.innerHTML = UI.formSection(title,
         UploadColumns.result(data.column_matching, dryRun)
+        + `<p>${this.esc(data.file_name || file.files[0]?.name)}</p>`
         + (data.reason ? `<p class="help">${this.esc(data.reason)}</p>` : "")
         + `<p>${plural(data.loaded, "row")} ${dryRun ? "checked" : "accepted"} · ${plural(data.rejected.length, "row")} left out</p>`
-        + `<p>${MasterBulkUpload.rowCounts(data)}</p>`
+        + `<p>${MasterBulkUpload.rowCounts(data, dryRun)}</p>`
         + (data.mapping_version ? `<p class="help">Column mapping version ${this.esc(data.mapping_version)}</p>` : "")
         + DemandView.rowReasons("Refused rows", data.rejected)
         + (data.warnings.length ? `<ul class="u-list">${data.warnings.map((w) => `<li>${this.esc(w)}</li>`).join("")}</ul>` : ""));
@@ -1553,6 +1557,9 @@ const ErpView = {
 
   // a stored word as a person reads it: item_master → Item master, retry → Retry
   word(value) {
+    const labels = { abc_class: "ABC class", gl_account: "GL account", gstin: "GSTIN", hsn_sac: "HSN/SAC",
+      moq: "MOQ", non_po_rule: "Non-PO rule", org_user: "Person", org_user_role: "Person's role" };
+    if (Object.hasOwn(labels, value)) return labels[value];
     const words = String(value ?? "").replace(/_/g, " ").trim();
     return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";
   },

@@ -43,7 +43,7 @@ const PortalAPI = {
       const error = await response.json().catch(() => ({}));
       if (response.status === 401 && !anonymous && session && this.session === session) {
         this.clear();
-        this.onExpired?.();
+        this.onExpired?.(session);
       }
       throw Object.assign(new Error(typeof error.detail === "string" ? error.detail : "The request could not be completed."), {
         status: response.status, code: error.code, retryAfter: response.headers.get("Retry-After"),

@@ -23,14 +23,18 @@ from p2p.platform.reference import parse_hsn_prefixes
         ("2515 [Except 2515 12 20, 2515 12 90] or 6802", ["2515", "6802"], True),
     ],
 )
-def test_hsn_text_from_the_notifications_becomes_code_prefixes(raw: str, prefixes: list[str], review: bool) -> None:
+def test_hsn_text_from_the_notifications_becomes_code_prefixes(
+    raw: str, prefixes: list[str], review: bool
+) -> None:
     assert parse_hsn_prefixes(raw) == (prefixes, review)
 
 
 @pytest.fixture(scope="module")
 def tenant_db(control_db: str) -> Session:
     slug = "t" + uuid.uuid4().hex[:8]
-    result = tenants.create_tenant(slug)  # loads the reference data as part of creating the tenant
+    result = tenants.create_tenant(
+        slug
+    )  # loads the reference data as part of creating the tenant
     assert result.ok
     db = Session(routing.engine_for(slug))
     yield db
@@ -51,7 +55,9 @@ def test_a_new_tenant_comes_with_the_reference_data_loaded(tenant_db: Session) -
     assert _count(tenant_db, "ref_load") == 1
 
 
-def test_loading_again_replaces_the_data_instead_of_doubling_it(tenant_db: Session) -> None:
+def test_loading_again_replaces_the_data_instead_of_doubling_it(
+    tenant_db: Session,
+) -> None:
     before = _count(tenant_db, "ref_gst_rate")
     reference.load_reference(tenant_db)
     assert _count(tenant_db, "ref_gst_rate") == before
@@ -59,9 +65,15 @@ def test_loading_again_replaces_the_data_instead_of_doubling_it(tenant_db: Sessi
 
 def test_the_gst_rate_depends_on_the_date(tenant_db: Session) -> None:
     # HSN 2807 (sulphuric acid): 18% until 21 Sep 2025, 5% from 22 Sep 2025 (rate cut in the catalogue)
-    assert reference.gst_rate_for(tenant_db, "28070010", date(2025, 9, 21)).igst == Decimal("18")  # type: ignore[union-attr]
+    assert reference.gst_rate_for(
+        tenant_db, "28070010", date(2025, 9, 21)
+    ).igst == Decimal("18")  # type: ignore[union-attr]
     after = reference.gst_rate_for(tenant_db, "28070010", date(2025, 9, 22))
-    assert after is not None and after.igst == Decimal("5") and after.cgst == Decimal("2.5")
+    assert (
+        after is not None
+        and after.igst == Decimal("5")
+        and after.cgst == Decimal("2.5")
+    )
 
 
 def test_the_longest_matching_code_wins(tenant_db: Session) -> None:
@@ -70,28 +82,63 @@ def test_the_longest_matching_code_wins(tenant_db: Session) -> None:
     assert reference.gst_rate_for(tenant_db, "0000", date(2026, 1, 1)) is None
 
 
+@pytest.mark.parametrize(
+    ("hsn", "description", "rate"),
+    [
+        ("74198030", "M32 brass cable gland with locknut", "18"),
+        ("74198030", "Brass kerosene pressure stove", "5"),
+        ("40151900", "Class 0 electrical insulating gloves pair", "18"),
+        ("40151900", "Nitrile examination gloves M", "5"),
+    ],
+)
+def test_gst_uses_the_goods_description_where_one_code_has_two_rates(
+    tenant_db: Session, hsn: str, description: str, rate: str
+) -> None:
+    on = date(2026, 12, 3)
+    matched = reference.gst_rate_for(tenant_db, hsn, on, description=description)
+    assert (
+        matched is not None
+        and matched.igst == Decimal(rate)
+        and not matched.needs_review
+    )
+    ambiguous = reference.gst_rate_for(tenant_db, hsn, on)
+    assert ambiguous is not None and ambiguous.needs_review
+
+
 def test_a_service_rate_is_found_by_sac(tenant_db: Session) -> None:
     gta = reference.gst_rate_for(tenant_db, "996511", date(2026, 1, 1), kind="services")
     assert gta is not None and gta.reverse_charge is not None
 
 
-def test_central_and_state_holidays_feed_the_business_calendar(tenant_db: Session) -> None:
+def test_central_and_state_holidays_feed_the_business_calendar(
+    tenant_db: Session,
+) -> None:
     cal = reference.calendar_for(tenant_db, "24")  # Gujarat
     assert not cal.is_working_day(date(2026, 1, 26))  # Republic Day
     assert cal.is_working_day(date(2026, 1, 27))
     # an SLA that would end on Republic Day moves to the next working day
-    due = sla_due(datetime(2026, 1, 23, 17, tzinfo=IST), 8, cal)  # Friday evening; Monday 26th is a holiday
+    due = sla_due(
+        datetime(2026, 1, 23, 17, tzinfo=IST), 8, cal
+    )  # Friday evening; Monday 26th is a holiday
     assert due.date() == date(2026, 1, 27)
 
 
 def test_tds_sections_are_loaded_with_their_rates(tenant_db: Session) -> None:
     row = tenant_db.execute(
-        text("select rate_pct, rate_no_pan_pct, threshold_annual from ref_tds_section where section = '194Q' limit 1")
+        text(
+            "select rate_pct, rate_no_pan_pct, threshold_annual from ref_tds_section where section = '194Q' limit 1"
+        )
     ).one()
-    assert (row[0], row[1], row[2]) == (Decimal("0.100"), Decimal("5.000"), Decimal("5000000.00"))
+    assert (row[0], row[1], row[2]) == (
+        Decimal("0.100"),
+        Decimal("5.000"),
+        Decimal("5000000.00"),
+    )
 
 
-def test_an_item_whose_rate_differs_from_the_rate_table_is_flagged_when_it_is_imported(tenant_db: Session) -> None:
+def test_an_item_whose_rate_differs_from_the_rate_table_is_flagged_when_it_is_imported(
+    tenant_db: Session,
+) -> None:
     from p2p.masters import importer
 
     report = importer.ImportReport()
@@ -112,7 +159,13 @@ def test_an_item_whose_rate_differs_from_the_rate_table_is_flagged_when_it_is_im
             "gst_rate_after": None,
             "gst_rate_change_date": None,
         },
-        {"code": "NOHSN", "hsn_sac": None, "gst_rate_before": 18, "gst_rate_after": None, "gst_rate_change_date": None},
+        {
+            "code": "NOHSN",
+            "hsn_sac": None,
+            "gst_rate_before": 18,
+            "gst_rate_after": None,
+            "gst_rate_change_date": None,
+        },
         {
             "code": "UNKNOWN",
             "hsn_sac": "0000",

@@ -31,18 +31,9 @@ const ProcurementOverviewView = (() => {
       .overview-flow-step small { color: var(--dash-muted); line-height: 1.25; }
       .overview-flow-step .overview-flow-stuck { color: var(--color-danger-text); }
       .overview-flow-step .dashboard-coverage { margin: 0; }
-      .overview-summary, .overview-share { padding: 0 var(--dash-inset) var(--dash-inset); }
+      .overview-summary { padding: 0 var(--dash-inset) var(--dash-inset); }
       .overview-summary > strong { display: block; margin-block-end: var(--space-2); font-size: var(--text-xl); }
       .overview-summary .dashboard-coverage { margin-block-start: 0; }
-      .overview-share { display: flex; align-items: center; gap: var(--space-3); }
-      .overview-share-ring {
-        position: relative; display: grid; place-items: center; flex: 0 0 4.75rem; width: 4.75rem; height: 4.75rem;
-        border-radius: 50%; background: conic-gradient(var(--color-primary) var(--overview-share), var(--color-border) 0);
-      }
-      .overview-share-ring::before {
-        content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--color-surface);
-      }
-      .overview-share-ring strong { position: relative; }
       .overview-cycle .dashboard-bars > * { display: grid; grid-template-columns: minmax(9rem, 2fr) minmax(4rem, 3fr) 4rem; align-items: center; }
       .overview-cycle-value { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
       .overview-title-actions { align-items: baseline; }
@@ -157,8 +148,8 @@ const ProcurementOverviewView = (() => {
 
   function coverageGroups(coverage, names) {
     const own = coverage.personal.map((item) => ({
-      record: item.record, href: item.link?.startsWith("#/") ? item.link : "#/decisions",
-      item: item.doc?.lines?.[0]?.name || item.doc?.title || item.doc?.items?.join(", "), counterparty: item.doc?.supplier,
+      record: item.supplier_code || item.record, href: item.link?.startsWith("#/") ? item.link : "#/decisions",
+      item: item.title || item.doc?.lines?.[0]?.name || item.doc?.title || item.doc?.items?.join(", "), counterparty: item.supplier_name || item.doc?.supplier,
       badge: item.kind_label, decisionId: item.identity, reason: item.detail || item.what, owner: item.owner,
       amount: item.value == null ? "" : DashKit.inr(DashKit.paise(item.value)),
       due: item.due, time: item.age_days ? plural(item.age_days, "working day") : "", action: "Review decision",
@@ -271,23 +262,12 @@ const ProcurementOverviewView = (() => {
       }));
       return DashKit.section({ title: "Needs you now", info: "Stuck items", emphasis: true,
         controls: link("#/approvals/exceptions?mine=false", "Open exceptions"),
-        body: DashKit.workList({ rows, empty: "No open exceptions.", preview: true }) });
+        body: DashKit.workList({ rows, empty: "No open exceptions.", preview: true, showReason: true }) });
     }
     const rows = coverageGroups(coverage, names)[1][2].filter((row) => row.delayed || row.routing);
     return DashKit.section({ title: "Needs you now", info: "Stuck approvals", emphasis: true,
       controls: link(href({ plant: location, view: "coverage" }), "Approval coverage"),
-      body: DashKit.workList({ rows, error: coverage.error, empty: "No approval reminders or routing gaps.", preview: true }) });
-  }
-
-  function orderShare(orders, location, locations, start, end) {
-    if (!orders) return null;
-    const rows = orders.filter((row) => {
-      const day = AutomatedReportView.dayKey(row.created_at);
-      return day >= start && day <= end && (location ? row.ship_to === location : !locations.length || locations.includes(row.ship_to)) &&
-        !["draft", "pending", "cancelled", "rejected"].includes(row.status);
-    });
-    const partial = orders.length === 500 && AutomatedReportView.dayKey(orders.at(-1).created_at) >= start;
-    return { count: rows.length, touchless: rows.filter((row) => row.touchless).length, partial };
+      body: DashKit.workList({ rows, error: coverage.error, empty: "No approval reminders or routing gaps.", preview: true, showReason: true }) });
   }
 
   function cycleCard(rows, context, target) {
@@ -303,7 +283,7 @@ const ProcurementOverviewView = (() => {
         '<p class="dash-empty">No cycle time data for this period.</p>' });
   }
 
-  function metricsCards({ spend, share, tower, period, context, reportQuery, canReadReports }) {
+  function metricsCards({ spend, tower, period, context, reportQuery, canReadReports }) {
     const total = spend?.rows && ReportsView.spendTotal(spend.rows);
     const spendLink = "#/report-spend?" + reportQuery;
     const colors = ["primary", "info", "warning"];
@@ -323,18 +303,12 @@ const ProcurementOverviewView = (() => {
         `<div class="overview-summary"><strong>${esc(DashKit.inr(total, false))}</strong>
           ${segments.length ? Dashboard.coverage(segments, 100) : ""}</div>`,
     });
-    const percent = share?.count ? Math.round(share.touchless * 100 / share.count) : null;
-    const shareCard = DashKit.section({ title: "Autopilot share",
-      info: (share?.partial ? "Recent orders only. " : "") + "Orders created in the selected period that reached approval.",
-      body: percent == null ? '<p class="dash-empty">No order data for this period.</p>' :
-        `<div class="overview-share"><div class="overview-share-ring" style="--overview-share:${percent}%"><strong>${percent}%</strong></div>
-        <span>${esc(`${share.touchless} of ${plural(share.count, "order")} approved automatically`)}</span></div>` });
     const oldest = (tower.data?.stages || []).filter((stage) => stage.count > 0 && stage.oldest_days > 2)
       .sort((a, b) => b.oldest_days - a.oldest_days)[0];
     const insight = oldest
       ? `${UI.sentenceCase(oldest.title)}. The oldest has waited ${plural(oldest.oldest_days, "working day")}.`
       : tower.data ? "No open stage has a wait longer than two working days." : "No current flow data.";
-    return spendCard + shareCard + UI.aiCard({ label: "AI insight", title: "Longest open wait", text: esc(insight) });
+    return spendCard + UI.aiCard({ label: "AI insight", title: "Longest open wait", text: esc(insight) });
   }
 
   function open(params, target) {
@@ -410,8 +384,6 @@ const ProcurementOverviewView = (() => {
       const cycleRead = (overview || !query.view) && canReadReports ? read(api, "/api/reports/cycle-times?" + reportQuery) : Promise.resolve({});
       const coverageRead = overview || query.view === "coverage" ? coverageFor(api, scopes).catch((error) =>
         ({ rows: [], personal: [], error, personalError: error })) : Promise.resolve(null);
-      const ordersRead = overview && Auth.can("po.approve", "po.create", "po.send", "invoice.view", "audit.view")
-        ? read(api, "/api/purchase-orders") : Promise.resolve({});
       const [tower, places] = await Promise.all([towerRead, placeRead]);
       if (!current()) return;
       const names = new Map((places.data || []).map(({ code, name }) => [code, name]));
@@ -458,11 +430,10 @@ const ProcurementOverviewView = (() => {
         void Promise.all([coverageRead, exceptionsRead]).then(([coverage, exceptions]) => {
           if (current()) panel.querySelector("[data-overview-stuck]").innerHTML = stuckItems(coverage, location, exceptions.data, names);
         });
-        void Promise.all([spendRead, ordersRead]).then(([spend, orders]) => {
+        void spendRead.then((spend) => {
           if (!current()) return;
-          const share = orderShare(orders.data, location, locations, period.start, today);
           panel.querySelector("[data-overview-metrics]").innerHTML = metricsCards({
-            spend: spend.data, share, tower, period, context: reportContext, reportQuery, canReadReports,
+            spend: spend.data, tower, period, context: reportContext, reportQuery, canReadReports,
           });
         });
       }

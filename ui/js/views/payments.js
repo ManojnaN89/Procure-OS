@@ -85,7 +85,7 @@ const PaymentsView = {
           <form id="runPlanForm" class="filter-bar suite-filter-fields payment-run-plan u-mb-3" aria-label="Payment window">
           ${FinanceDisplay.dateField({ label: "Run date", id: "runDate", name: "on", value: params.on || businessToday() })}
           ${UI.filterSelect({ label: "Window", name: "preset", value: "", options: [["", "Custom"], ["week", "This week"]] })}
-          <label>Days ahead<input id="runWindow" name="window" type="number" min="0" value="${this.esc(params.window ?? 7)}" required></label>
+          <label>Days ahead<input id="runWindow" name="window" type="number" min="0" max="${this.esc(AppConfig.inputPolicy.payment_window_max || "")}" step="1" value="${this.esc(params.window ?? 7)}" required></label>
           <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" name="advances" type="checkbox" checked> Include approved advances</label>
         </form>
         <div id="planNote" class="field-error text-sm" role="status"></div>
@@ -119,8 +119,9 @@ const PaymentsView = {
         read: () => {
           const selection = this.planSelection(planForm);
           UI.fieldError(date, selection.run_date ? "" : "Use a date like 1 Dec 2026.");
+          const daysError = quantityError(days, { field: "payment window in days" });
           if (selection.run_date) date.value = UI.filterDateText(selection.run_date);
-          return selection.run_date && planForm.checkValidity() ? selection : null;
+          return selection.run_date && !daysError && planForm.checkValidity() ? selection : null;
         },
         onChange: (values, { isCurrent }) => {
           Router.rememberFilters({ on: values.run_date, window: values.window_days });
@@ -246,7 +247,7 @@ const PaymentsView = {
       body: rows.length
         ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>For</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Total</th><th>TDS</th><th>To pay</th></tr></thead><tbody>
             ${rows.map((row) => `<tr><td>Advance on ${InvoicesView.orderLink(row.po_no)}</td>
-              <td>${this.esc(row.supplier)}</td><td>${row.pay_by ? UI.date(row.pay_by) : "—"}</td>
+              <td>${UI.nameAndCode(this.heldSupplier(row), row.supplier_code)}</td><td>${row.pay_by ? UI.date(row.pay_by) : "—"}</td>
               <td>${UI.wholeMoney(row.total)}</td><td>${row.tds ? UI.wholeMoney(row.tds) : "—"}</td><td>${UI.wholeMoney(row.net)}</td></tr>`).join("")}
           </tbody></table></div>`
         : UI.emptyState({ title: "Nothing is left out by choice", text: "Approved advances are in Selected. Untick “Include approved advances” above and preview again to see them here first.", icon: "ti-square-check", compact: true }),
@@ -339,20 +340,22 @@ const PaymentsView = {
       ];
       const overdue = selected.filter((row) => row.pay_by && row.pay_by < selection.run_date);
       const discounts = selected.filter((row) => Number(row.discount));
-      box.innerHTML = UI.kpiRow([
+      box.innerHTML = (due.length || held.length ? UI.kpiRow([
         { label: "Overdue", value: this.dueMoney(overdue, "net"), sub: this.previewCounts(overdue), tone: "red" },
         { label: "Due in this window", value: this.dueMoney(selected, "net"), sub: this.previewCounts(selected), tone: "amber" },
         { label: "Discounts available", value: this.dueMoney(discounts, "discount"), sub: this.previewCounts(discounts), tone: "teal" },
         { label: "On hold", value: this.dueMoney(held, "amount"), sub: plural(held.length, "invoice"), tone: "blue" },
-      ], "Payment position") + `<div class="doc-layout u-mt-3">
+      ], "Payment position") : "") + `<div class="${selected.length ? "doc-layout " : ""}u-mt-3">
         <div class="doc-main"><div data-due-results></div>${leftOut.length ? this.notSelectedBand(leftOut) : ""}</div>
-        <aside class="doc-side u-stack">${this.selectedSummary(selected)}${this.dueRecommendations(overdue, discounts)}
-          ${UI.card({ title: "Bank balance after run", body: UI.recordEmpty("No data yet") })}</aside></div><div data-due-record></div>`;
+        ${selected.length ? `<aside class="doc-side u-stack">${this.selectedSummary(selected)}${this.dueRecommendations(overdue, discounts)}</aside>` : ""}
+        </div><div data-due-record></div>`;
       const results = box.querySelector("[data-due-results]");
       const draw = (key) => {
         const shown = selected.filter((row) => key === "due" || key === "msme" && row.msme || key === "discount" && Number(row.discount));
         const chips = UI.filterChips({ label: "Filter payments", items: groups.map((item) => ({ ...item, active: item.key === key })) });
-        results.innerHTML = key === "held" ? this.heldBand(held, chips) : this.selectedBand(shown, chips);
+        const records = key === "held" ? held : shown;
+        results.innerHTML = records.length ? (key === "held" ? this.heldBand(held, chips) : this.selectedBand(shown, chips)) :
+          chips + `<p class="cell-muted u-mt-2" role="status">${key === "held" ? "No payments on hold." : "Nothing due in this view."}</p>`;
         const table = results.querySelector("[data-due-list]");
         const record = box.querySelector("[data-due-record]");
         if (table) UI.bindTable(table, { onOpen: (index, opener) => this.dueDetails(record, shown[Number(index)], opener) });
@@ -385,31 +388,34 @@ const PaymentsView = {
         `${row.supplier} offers a ${UI.wholeMoney(row.discount)} discount${row.discount_until ? ` if paid by ${UI.date(row.discount_until)}` : ""}.`),
     ];
     return notes.length ? UI.insight({ summary: notes[0], details: notes.slice(1).map((note) => `<p>${this.esc(note)}</p>`).join(""),
-      recommendation: true }) : UI.card({ title: "Recommendations", body: UI.recordEmpty("No data yet") });
+      recommendation: true }) : "";
   },
 
   // ------------------------------------------------------------------ tab: runs
 
-  runNext(status, approver) {
+  runNext(status, approver, awaitingReview) {
+    if (awaitingReview) return "Finance reviews the run";
     if (status === "proposed") return approver ? `Waiting for ${approver} to approve` : "Waiting for approval";
     return ({ approved: "Make bank file", file_generated: "Reconcile payments" })[status] || "—";
+  },
+
+  runStatus(run) {
+    return run.awaiting_review ? UI.pill("Waiting for Finance review", "waiting") : this.status(run.status);
   },
 
   async listRuns(filter = "") {
     const body = document.getElementById("paymentBody");
     if (!body) return;
-    const filters = [["all", "All"], ["open", "Open"], ["proposed", "Waiting for approval"], ["approved", "Approved"], ["finished", "Run history"]];
+    const filters = [["all", "All"], ["open", "Open"], ["review", "Finance review"], ["proposed", "Waiting for approval"], ["approved", "Approved"], ["finished", "Run history"]];
     const initial = filters.some(([key]) => key === filter) ? filter : "all";
     body.innerHTML = `<form class="filter-bar" data-run-filters>
       <input type="hidden" name="status" value="${initial}">
       <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search runs</span>
         <input type="search" name="search" id="listSearch" placeholder="Run number"></label>
       <label class="check-field"><input type="checkbox" name="mine"> Mine</label>
-      </form><div data-run-advance></div><div class="doc-layout"><div class="doc-main u-stack">
+      </form><div data-run-advance></div><div data-run-layout><div class="doc-main u-stack">
         <div data-run-chips></div><div id="tableWrap">${UI.loadingState(4, "Loading payment runs")}</div><div data-run-preview></div>
-        </div><aside class="doc-side u-stack" data-run-side></aside></div>
-      ${UI.card({ title: "Related work", body: `<div class="btn-row"><a class="btn btn-sm" href="#/payments/advances">Advances</a>
-        ${Auth.can("payment.propose", "tds.confirm") ? '<a class="btn btn-sm" href="#/payments/tds">Tax at source</a>' : ""}</div>` })}`;
+        </div><aside class="doc-side u-stack" data-run-side hidden></aside></div>`;
     const wrap = body.querySelector("#tableWrap");
     this.wireNewAdvance(body);
     try {
@@ -432,14 +438,15 @@ const PaymentsView = {
       };
       const render = ({ status, search, mine: onlyMine }) => {
         const owners = new Map(mine.map((row) => [row.id, row.owner]));
-        const filterRows = (key) => rows.filter((row) => (!onlyMine || owners.has(row.id)) && (key === "all" ||
+        const filterRows = (key) => rows.filter((row) => (!onlyMine || owners.has(row.id) || (row.awaiting_review && this.canPropose())) && (key === "all" ||
           (key === "finished" ? ["paid", "cancelled", "file_generated"].includes(row.status)
-            : key === "open" ? !["paid", "cancelled"].includes(row.status) : row.status === key)));
+            : key === "open" ? !["paid", "cancelled"].includes(row.status)
+              : key === "review" ? row.awaiting_review : row.status === key && !row.awaiting_review)));
         const shown = filterRows(status);
         const chips = body.querySelector("[data-run-chips]");
         chips.innerHTML = UI.filterChips({ label: "Payment run status", items: filters.map(([key, label]) =>
           ({ key, label, count: filterRows(key).length, active: key === status })) });
-        wrap.innerHTML = UI.dataTable({
+        wrap.innerHTML = shown.length ? UI.dataTable({
           label: "Payment runs", open: true, empty: "No payment runs", minWidth: 670,
           columns: [{ key: "run", label: "Run", width: 186 }, { key: "date", label: "Pay date", width: 112 },
             { key: "payments", label: "Payments", numeric: true, width: 96 }, { key: "total", label: "Amount", numeric: true, width: 112 },
@@ -447,17 +454,17 @@ const PaymentsView = {
           rows: shown.map((row) => ({
             key: row.id, values: { date: row.run_date, total: row.total },
             cells: { run: UI.recordButton(row.id) + `<div class="cell-muted">${row.approved_at ? "Approved " + UI.date(row.approved_at)
-                : row.created_at ? "Proposed " + UI.date(row.created_at) : ""}</div>`,
+                : row.created_at ? (row.automatic ? "Proposed automatically " : "Proposed ") + UI.date(row.created_at) : ""}</div>`,
               date: UI.date(row.run_date), payments: this.esc(row.payments ?? "—"),
-              total: UI.wholeMoney(row.total), status: this.status(row.status) + (["proposed", "approved", "file_generated"].includes(row.status)
-                ? `<div class="cell-muted">${this.esc(this.runNext(row.status, row.next_approver || owners.get(row.id)))}</div>` : "")
+              total: UI.wholeMoney(row.total), status: this.runStatus(row) + (["proposed", "approved", "file_generated"].includes(row.status)
+                ? `<div class="cell-muted">${this.esc(this.runNext(row.status, row.next_approver || owners.get(row.id), row.awaiting_review))}</div>` : "")
                 + (row.status === "file_generated" ? `<div class="cell-muted">${row.bank_matched} of ${row.payments} in the bank statement</div>` : ""),
               actions: this.canPropose() && row.status === "approved"
                 ? `<button type="button" class="btn btn-sm" data-file-run="${this.esc(row.id)}">Make bank file</button>`
                 : `<a class="btn btn-sm" href="${this.runHref(row.id)}">${row.status === "file_generated" ? "Reconcile payments" : "Open run"}</a>` },
           })),
-        });
-        UI.bindTable(wrap, { onOpen: (id, opener) => {
+        }) : '<p class="cell-muted" role="status">No payment runs in this view.</p>';
+        if (shown.length) UI.bindTable(wrap, { onOpen: (id, opener) => {
           const row = shown.find((entry) => entry.id === id);
           if (row) this.previewRun(body.querySelector("[data-run-preview]"), row, opener, update);
         } }).search(search);
@@ -527,16 +534,18 @@ const PaymentsView = {
       !["rejected", "recovered", "used", "cancelled"].includes(row.status)) : [];
     const tax = tds.status === "fulfilled" ? tds.value : null;
     const inBank = runs.find((run) => run.status === "file_generated" && run.bank_matched < run.payments);
-    host.innerHTML = UI.card({ title: "Advances", actions: '<a href="#/payments/advances">All advances</a>',
-      body: open.length ? UI.facts(open.slice(0, 3).map((row) =>
-        [`${row.supplier || row.po_no} · ${row.po_no}`, UI.wholeMoney(row.unused ?? row.gross)])) : UI.recordEmpty("No data yet") })
-      + UI.card({ title: tax ? `Tax at source · ${UI.month(tax.month)}` : "Tax at source",
-        body: tax?.sections.length ? UI.facts([
+    host.innerHTML = (open.length ? UI.card({ title: "Advances", actions: '<a href="#/payments/advances">All advances</a>',
+      body: UI.facts(open.slice(0, 3).map((row) =>
+        [`${row.supplier || row.po_no} · ${row.po_no}`, UI.wholeMoney(row.unused ?? row.gross)])) }) : "")
+      + (tax?.sections.length ? UI.card({ title: `Tax at source · ${UI.month(tax.month)}`,
+        body: UI.facts([
           ...tax.sections.map((row) => [`${row.section_code || row.section} · ${formatQty(row.rate)}%`, UI.wholeMoney(row.amount)]),
           ["Confirmed deductions", UI.wholeMoney(tax.total)],
-        ]) + '<button type="button" class="btn btn-sm" data-challan-download>Download challan data</button>' : UI.recordEmpty("No data yet") })
+        ]) + '<button type="button" class="btn btn-sm" data-challan-download>Download challan data</button>' }) : "")
       + (inBank ? UI.insight({ summary: `${inBank.bank_matched} of ${inBank.payments} payments from ${inBank.id} are matched to the bank statement.` })
-        : UI.card({ title: "AI insight", body: UI.recordEmpty("No data yet") }));
+        : "");
+    host.hidden = !host.firstElementChild;
+    host.closest("[data-run-layout]").classList.toggle("doc-layout", !host.hidden);
     host.querySelector("[data-challan-download]")?.addEventListener("click", async () => {
       try {
         const response = await Auth.fetch("/api/tds/monthly?download=true");
@@ -1040,6 +1049,7 @@ const PaymentsView = {
   },
 
   runOwner(run) {
+    if (run.automatic) return this.pendingApprover(run) || "Finance";
     return this.pendingApprover(run) || UI.person(run.proposed_by, "", "Finance");
   },
 
@@ -1067,6 +1077,13 @@ const PaymentsView = {
   runControls(run) {
     const actions = [];
     const fields = [];
+    if (run.can_submit_review) {
+      if (run.pending_tds_invoices.length && Auth.can("tds.confirm")) {
+        actions.push('<a class="btn btn-primary" href="#/payments/tds">Confirm TDS</a>');
+      } else if (!run.pending_tds_invoices.length) {
+        actions.push('<button type="button" class="btn btn-primary" id="submitRunReview">Send for sign-off</button>');
+      }
+    }
     if (run.can_approve) {
       const approval = this.approvalControls(run);
       actions.push(approval.approve, approval.code, '<button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>');
@@ -1088,7 +1105,8 @@ const PaymentsView = {
     const settled = (run.payments || []).filter((payment) => payment.status === "settled");
     const allAdvised = settled.length && settled.every((payment) => payment.remittance_sent || !Number(payment.amount));
     const current = run.status === "paid" && allAdvised ? 5 : (phases[run.status] ?? -1);
-    const approval = [this.pendingApprover(run), run.needs_code ? "One-time code by email" : ""].filter(Boolean).join(" · ");
+    const approval = run.awaiting_review ? "After Finance review" :
+      [this.pendingApprover(run), run.needs_code ? "One-time code by email" : ""].filter(Boolean).join(" · ");
     const notes = [run.created_at ? UI.date(run.created_at) : "", approval, "After approval", "Bank statement", "Remittance advice recorded"];
     return UI.stageStrip({
       label: "Payment run progress",
@@ -1128,14 +1146,13 @@ const PaymentsView = {
       ["Invoices", UI.wholeMoney(run.totals?.invoice_total)],
       ["Discount taken", UI.wholeMoney(run.totals?.discount)],
       ["Tax at source", UI.wholeMoney(run.totals?.tds)],
-      ["Run total", UI.wholeMoney(run.total)],
-      ["Bank balance after run", "No data yet"],
+      [run.awaiting_review ? "Estimated run total" : "Run total", UI.wholeMoney(run.total)],
     ]) });
   },
 
   async previewRun(host, row, opener, reloadList) {
     const base = { id: "payment-run-preview", title: "Payment run", number: row.id, href: this.runHref(row.id),
-      status: this.status(row.status), amount: UI.wholeMoney(row.total), facets: [["Run date", UI.date(row.run_date)]] };
+      status: this.runStatus(row), amount: UI.wholeMoney(row.total), facets: [["Run date", UI.date(row.run_date)]] };
     let changed = false;
     const panel = UI.openPreview(host, { ...base, body: UI.skeletonRows(4, "Loading the run") }, { opener, onClose: () => {
       if (changed) reloadList().catch(() => UI.toast("The payment runs could not refresh. Reload to see the latest statuses.", "warning"));
@@ -1146,15 +1163,17 @@ const PaymentsView = {
         if (!panel.open) return;
         const controls = this.runControls(run);
         UI.refreshPanel(panel, {
-          ...base, status: this.status(run.status), amount: UI.wholeMoney(run.total),
-          owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run)),
+          ...base, status: this.runStatus(run), amount: UI.wholeMoney(run.total),
+          owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review),
           items: this.runPayments(run, { includeActions: false }), insight: this.runInsight(run), activity: this.runActivity(run),
-          body: this.runStage(run) + this.runTotals(run) + this.bankFilePanel(run),
+          body: this.runStage(run) + this.runTaxHold(run) + this.runTotals(run) + this.bankFilePanel(run)
+            + '<div data-payment-decisions></div><div data-record-activity></div>',
           footer: UI.decisionBar({ label: "Payment run actions", ...controls })
             + this.statementImport(run.can_import_statement)
             + (run.payments || []).map((payment) => this.paymentForms(payment, run)).join("")
             + '<div id="runNote" class="field-error" role="status"></div>',
         });
+        this.mountRunActivity(panel, run);
         UI.bindTable(panel.querySelector("[data-run-items]"));
         const update = async () => { changed = true; await refresh(); };
         const note = panel.querySelector("#runNote");
@@ -1171,10 +1190,28 @@ const PaymentsView = {
     await refresh();
   },
 
+  runTaxHold(run) {
+    const pending = run.pending_tds_invoices || [];
+    return pending.length ? UI.callout("warning", "TDS needs confirmation",
+      pending.map((id) => this.invoiceLink(id)).join(", ")) : "";
+  },
+
+  mountRunActivity(container, run) {
+    const decisions = run.proposal_decisions || [];
+    const record = { type: "payment_run", id: run.id };
+    void UI.activity(container.querySelector("[data-record-activity]"), { ...record, decisionTrail: !decisions.length });
+    if (!decisions.length) return;
+    const first = decisions.map((action) => ({ action }));
+    const data = DecisionTrail.read(record.type, record.id).catch(() => ({ steps: [] })).then((trail) => ({
+      ...trail, steps: [...first, ...trail.steps],
+      ...(run.awaiting_review ? { current: { who: "Finance", action: "Review the payment run" } } : {}),
+    }));
+    void DecisionTrail.mount(container.querySelector("[data-payment-decisions]"), { ...record, data, expanded: true });
+  },
+
   bankFilePanel(run) {
-    const note = run.bank_preview ? "Account numbers are masked" : "No data yet";
-    return `<div id="runFilePanel">${UI.card({ title: "Bank file preview", sub: note,
-      body: `<pre id="fileText" class="bank-file"${run.bank_preview ? "" : " hidden"}>${this.esc(run.bank_preview || "")}</pre>` })}</div>`;
+    return `<div id="runFilePanel"${run.bank_preview ? "" : " hidden"}>${UI.card({ title: "Bank file preview",
+      sub: "Account numbers are masked", body: `<pre id="fileText" class="bank-file">${this.esc(run.bank_preview || "")}</pre>` })}</div>`;
   },
 
   statementImport(allowed) {
@@ -1203,11 +1240,12 @@ const PaymentsView = {
     container.innerHTML = `
       ${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}
       ${UI.objectHeader({
-        title: "Payment run", number: id, status: this.status(run.status), actions: controls.actions,
-        amount: UI.wholeMoney(run.total), owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run)),
+        title: "Payment run", number: id, status: this.runStatus(run), actions: controls.actions,
+        amount: UI.wholeMoney(run.total), owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review),
         facets: [["Run date", UI.date(run.run_date)]],
       })}
       ${this.runStage(run)}
+      ${this.runTaxHold(run)}
       ${decisionBar}
       <div id="runNote" class="field-error text-sm" role="status"></div>
       ${run.cancel_reason ? UI.callout("warning", "Run cancelled",
@@ -1222,12 +1260,13 @@ const PaymentsView = {
         </div>
         <div class="doc-side">
           ${this.runTotals(run)}
-          ${this.runInsight(run)}
+          ${this.runInsight(run)}<div data-payment-decisions></div><div data-record-activity></div>
           ${UI.card({ title: "Activity", body: UI.timeline(this.runActivity(run)) + '<div data-autopilot-activity></div><div id="runAudit"></div>' })}
           ${canOpenReconciliation ? `<a class="btn btn-sm" href="#/reconciliation">Open reconciliation</a>` : ""}
         </div>
       </div>`;
     const note = container.querySelector("#runNote");
+    this.mountRunActivity(container, run);
     this.wireRun(container, run, note, reload);
     this.wirePaymentActions(container, run, note, reload);
     this.loadRunAudit(container, id);
@@ -1250,6 +1289,12 @@ const PaymentsView = {
       const element = field(elementId);
       if (element) element.addEventListener("click", () => this.guarded(element, note, handler));
     };
+    on("submitRunReview", async () => {
+      if (!await UI.confirmAction({ title: "Send this run for sign-off?", confirmLabel: "Send for sign-off" })) return;
+      const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/submit`, {});
+      if (res.ok) { done("Sent for sign-off", res.data, "Waiting for the payment approver"); return; }
+      note.textContent = res.data.detail || "The run could not be sent for sign-off.";
+    });
     on("sendCode", async () => {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/code`, {});
       if (res.ok) UI.actionToast({ number: id, outcome: "approval code sent", next: { message: "Check your email" }, href: this.runHref(id) });

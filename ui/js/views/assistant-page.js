@@ -10,13 +10,6 @@ const AssistantPageView = {
   unsubscribe: null,
   unsubscribeTrail: null,
 
-  PROMPTS: [
-    "What is waiting for me?",
-    "Which invoices are blocked, and why?",
-    "Where is my last purchase request?",
-    "Which stock is below its reorder level?",
-  ],
-
   async render(container) {
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -31,9 +24,9 @@ const AssistantPageView = {
         <div class="card assistant-conversation">
           <div class="card-body">
             <div class="chat-thread" id="assistantThread" aria-label="Conversation"></div>
-            <div id="assistantPrompts" class="filter-bar" role="group" aria-label="Example questions"></div>
+            <div id="assistantPrompts"></div>
             <div class="chat-composer">
-              <input type="text" id="assistantInput" placeholder="Ask a question" autocomplete="off" aria-label="Ask the assistant">
+              <input type="text" id="assistantInput" placeholder="Ask or type a document number…" autocomplete="off" aria-label="Ask the assistant">
               <button type="button" class="btn btn-primary" id="assistantSendBtn" aria-label="Send">Ask</button>
             </div>
             <p class="assistant-permissions">Answers use the records your role may see.</p>
@@ -54,6 +47,7 @@ const AssistantPageView = {
     const input = document.getElementById("assistantInput");
     const sendBtn = document.getElementById("assistantSendBtn");
     const statusPill = document.getElementById("statusPill");
+    const prompts = document.getElementById("assistantPrompts");
     const miniTrail = document.getElementById("miniTrailList");
 
     const prefill = Prefill.consume();
@@ -65,23 +59,20 @@ const AssistantPageView = {
       input.value = "";
       sendBtn.disabled = true;
       Conversation.send(text);
-      document.getElementById("assistantPrompts").innerHTML = "";
     };
     sendBtn.addEventListener("click", submit);
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) submit(); });
     input.focus();
 
-    this.prompts(sendBtn);
     Assistant.renderThread(thread, Conversation.messages);
+    Assistant.renderStarterQuestions(prompts, Conversation.messages, input, submit);
+    sendBtn.disabled = Boolean(Conversation.messages.at(-1)?.pending);
 
     this.unsubscribe = Conversation.subscribe((messages, category) => {
       Assistant.renderThread(thread, messages);
       statusPill.innerHTML = `<span class="dot" aria-hidden="true"></span>${Assistant.statusLabel(category)}`;
       sendBtn.disabled = Boolean(messages.at(-1)?.pending);
-      if (messages.length) {
-        const box = document.getElementById("assistantPrompts");
-        if (box) box.innerHTML = "";
-      }
+      if (messages.some((message) => message.role === "user")) prompts.replaceChildren();
     });
 
     const renderMiniTrail = () => {
@@ -101,18 +92,6 @@ const AssistantPageView = {
     };
     renderMiniTrail();
     this.unsubscribeTrail = Trail.subscribe(renderMiniTrail);
-  },
-
-  /** Example questions only, never an answer: a person still has to ask. */
-  prompts(sendBtn) {
-    const box = document.getElementById("assistantPrompts");
-    if (!box || Conversation.messages.length) return;
-    box.innerHTML = this.PROMPTS.map((p) => `<button type="button" class="chip" data-prompt="${escapeHtml(p)}">${escapeHtml(p)}</button>`).join("");
-    box.querySelectorAll("[data-prompt]").forEach((chip) => chip.addEventListener("click", () => {
-      Conversation.send(chip.dataset.prompt);
-      sendBtn.disabled = true;
-      box.innerHTML = "";
-    }));
   },
 
   unmount() {

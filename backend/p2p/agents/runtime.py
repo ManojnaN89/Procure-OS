@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, TypedDict
+from typing import Any, Self, TypedDict
 
 import psycopg
 from langchain_core.runnables import RunnableConfig
@@ -20,16 +20,18 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from langgraph.types import interrupt as lg_interrupt
 from psycopg.rows import dict_row
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy, recommendations, trace
 from p2p.agents.tools import Tool, ToolRegistry
+from p2p.ai_steps.prompts import ModelOutput
 from p2p.platform import audit, proposals, tenants
 from p2p.platform.sod import Actor
 
 Message = dict[str, Any]
+STEP_LIMIT_RESULT = "Stopped: the agent used too many steps without finishing."
 
 # The capability (D49) each agent belongs to, for a caller that does not say.
 CAPABILITY_OF = {
@@ -47,13 +49,13 @@ def _capability_on(db: Session, code: str) -> bool:
     return capabilities.is_on(db, code)
 
 
-class Decision(BaseModel):
+class Decision(ModelOutput):
     """What the model decided for one turn: a final answer, or one tool to call."""
 
-    final: str | None = None
-    tool: str | None = None
+    final: str | None = Field(default=None, min_length=1)
+    tool: str | None = Field(default=None, min_length=1)
     args: dict[str, Any] = Field(default_factory=dict)
-    confidence: float = 1.0
+    confidence: float = Field(default=1.0, strict=True, ge=0, le=1)
     reason: str = ""
 
     @field_validator("args", mode="before", json_schema_input_type=str)
@@ -61,6 +63,12 @@ class Decision(BaseModel):
     def parse_args(cls, value: Any) -> Any:
         # Strict model schemas need known object properties. Tool arguments use their own schema after decoding.
         return json.loads(value) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def one_action(self) -> Self:
+        if (self.final is None) == (self.tool is None) or (self.final is not None and self.args):
+            raise ValueError("Give either a final answer or a single tool with its arguments.")
+        return self
 
 
 Decider = Callable[[list[Message], list[dict[str, Any]]], Decision]
@@ -238,7 +246,7 @@ class AgentRuntime:
         steps = state.get("steps", 0) + 1
         if steps > self.max_steps:
             return {
-                "result": "Stopped: the agent used too many steps without finishing.",
+                "result": STEP_LIMIT_RESULT,
                 "steps": steps,
                 "pending": None,
             }

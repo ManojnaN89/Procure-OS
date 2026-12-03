@@ -72,7 +72,7 @@ The figures below are those a company reset on Wed 25 November 2026 showed; the 
 | 8 | store@ | **Confirm: set this aside** | Nothing was reserved before this click; the request follows. **Shortages** now lists the 13 lines, earliest need-by first |
 | 9 | production@ | **Requests** → **REQ-CKN-2627-00002** (₹4,51,562.80, 13 lines, CC-PRD, raised for Rahul Deshmukh) → **Submit for approval** | Rule REQ-03 sends it to the **Director** (above ₹1,00,000) |
 | 10 | director@ | **Requests → Needs my decision** → **Approve** | Approved by Meera Iyer |
-| 11 | planner@ | **Plan to RFQ** (`#/plan-tracker`) | One row per plan line with the seven stages, the record at each, when, and who it waits on |
+| 11 | planner@ | **Plan tracker** (`#/plan-tracker`) | One row per plan line with the seven stages, the record at each, when, and who it waits on |
 | 12 | buyer@ | **Quotations** (`#/rfqs`) | **RFQ-2627-00002** (9 lines, 3 suppliers) and **RFQ-2627-00003** (the carton, its one supplier), both in draft: **3 lines went by contract**. Open one: route, why, rule version, source on each line |
 | 13 | buyer@ | **Preview** a supplier | The subject, the letter and both attachments — **RFQ (PDF)** and the **Excel quote form** — exactly what Send will mail |
 | 14 | buyer@ | **Confirm and send** (or stop here) | One mail per supplier with both files, held by Mailpit; the flow is at "RFQ ready" |

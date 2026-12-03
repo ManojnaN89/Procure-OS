@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import autonomy, autopilot
 from p2p.formulas import deliveries
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
+from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
 from p2p.invoices import tolerances
@@ -108,8 +109,8 @@ def _body(
         f"Order total: {format_inr(po['total'])}\n\n"
         "Please acknowledge this order by replying to this email, keeping the subject line, with the date you will deliver.\n\n"
         + (
-            "To accept it, decline it or ask for a change, open the order (the link works once and asks for a code we "
-            f"email to you):\n{link}\n\n"
+            "To accept it, decline it or ask for a change, open the order in the supplier portal. We email you a code "
+            f"to sign in. The link takes one answer:\n{link}\n\n"
             if link
             else ""
         )
@@ -259,10 +260,10 @@ def send_po(
     return str(contact[0])
 
 
-def date_slip(db: Session, on: date) -> int:
-    """The later delivery date accepted with an acceptance, in calendar days: the tolerance version in force."""
+def date_slip(db: Session, on: date, category: str | None = None) -> int:
+    """The working-day delivery limit from the tolerance version in force."""
     try:
-        return int(tolerances.in_force(db, on).decimal("supplier_date_days", "3"))
+        return int(tolerances.in_force(db, on).decimal("supplier_date_days", "3", category))
     except tolerances.ToleranceError:
         return int(_setting(db, "supplier_date_days", "3"))
 
@@ -283,8 +284,9 @@ def line_dates(
     closed day), in words."""
     lines = db.execute(
         text(
-            "select line_no, description, need_by, promised_date from po_line where po_no = :n "
-            "and status in ('open', 'part_received') order by line_no"
+            "select l.line_no, l.description, l.need_by, l.promised_date, i.category_code "
+            "from po_line l left join item i on i.code = l.item_code where l.po_no = :n "
+            "and l.status in ('open', 'part_received') order by l.line_no"
         ),
         {"n": po_no},
     ).all()
@@ -293,16 +295,16 @@ def line_dates(
     if unknown:
         raise DispatchError(f"line {unknown[0]} is not an open line of {po_no}", 422)
     calendar, place = ship_to_calendar(db, po_no)
-    slip = date_slip(db, today)
     dates: dict[int, date | None] = {}
     refused: list[str] = []
     later: list[str] = []
-    for line_no, description, need_by, was in lines:
+    for line_no, description, need_by, was, category in lines:
         ordered, _ = deliveries.line_due(was, need_by)
         day = given.get(int(line_no)) or ordered
         dates[int(line_no)] = day
         if day is None or day == ordered:  # the date we ordered is ours to keep, whatever day it falls on
             continue
+        slip = date_slip(db, today, category)
         problem = deliveries.check_promised(
             int(line_no), ordered, day, slip, today, calendar, place, closed_ok=by_buyer
         )
@@ -313,7 +315,8 @@ def line_dates(
             later.append(f"line {line_no} ({description}): {day:%d %b %Y} is not a working day at {place}")
         if ordered is not None and day > ordered:
             later.append(
-                f"line {line_no} ({description}): {day:%d %b %Y}, {count((day - ordered).days, 'day')} later than "
+                f"line {line_no} ({description}): {day:%d %b %Y}, "
+                f"{count(working_days_between(ordered, day, calendar), 'working day')} later than "
                 f"ordered ({ordered:%d %b %Y})"
             )
     if refused:
@@ -396,7 +399,7 @@ def acknowledge(
             "code": detail.code_id, "email": detail.email_id, "lines": {str(k): v for k, v in dates.items()},
             "warnings": later, "changes": list(detail.change_ids),
         },
-        reason=note,
+        reason=" ".join([*([note] if note else []), *later]) or "The supplier confirmed the delivery dates.",
     )  # fmt: skip
     db.commit()
     from p2p.requests import material  # noqa: PLC0415 - material requests sit above orders

@@ -40,10 +40,12 @@ const ReturnsView = {
     const body = document.getElementById("returnBody");
     if (!body || !document.body.contains(body)) return;
     this.places = places;
-    this.holdsRows = (holds.rows && holds.rows.holds) || []; // /api/inventory/holds wraps the rows in { holds }
+    const allHolds = (holds.rows && holds.rows.holds) || []; // /api/inventory/holds wraps the rows in { holds }
+    this.holdsRows = allHolds.filter((row) => row.source !== "receipt");
+    this.waitingInspection = allHolds.length - this.holdsRows.length;
     this.excessRows = (excess.rows || []).filter((row) => row.status === "waiting");
     // the job the person came for: the store and quality decide held stock, a buyer decides goods above the order
-    const holdRecord = params?.view === "holds" && this.holdsRows.find((row) => String(row.id) === params.hold);
+    const holdRecord = params?.view === "holds" && allHolds.find((row) => String(row.id) === params.hold);
     if (params?.view === "holds" && !holdRecord) {
       body.innerHTML = Master.recordBack("#/returns?tab=holds", "Quality holds") +
         UI.recordEmpty(holds.reason || "This hold is closed or unavailable.");
@@ -131,13 +133,10 @@ const ReturnsView = {
   },
 
   holdsPanel(result) {
-    const rows = result.rows?.holds || [];
-    const summary = result.rows ? UI.kpiRow([
-      { label: "On hold", value: plural(rows.length, "lot"), tone: "warning" },
-      { label: "Waiting for inspection", value: rows.filter((hold) => hold.source === "receipt").length, tone: "info" },
-      { label: "Blocked lots", value: rows.filter((hold) => hold.quality === "blocked").length, tone: "danger" },
-    ], "Quality holds") : "";
-    return '<div data-hold-list>' + summary + UI.dataTable({
+    const rows = this.holdsRows || [];
+    const waiting = this.waitingInspection && Auth.can("grn.inspect")
+      ? `<p class="cell-muted">Goods waiting for inspection are on <a href="#/quality-inspection/pending">Pending inspections</a>.</p>` : "";
+    return '<div data-hold-list>' + waiting + UI.dataTable({
       label: "Quality holds", open: true, empty: result.reason || "No stock held",
       columns: [
         { key: "item", label: "Item and receipt" }, { key: "left", label: "Held", numeric: true },
@@ -160,9 +159,9 @@ const ReturnsView = {
 
   wireHolds(rows) {
     const host = document.querySelector("[data-hold-list]");
-    const open = (key, opener) => {
+    const open = (key) => {
       const hold = rows.find((entry) => String(entry.id) === key);
-      if (hold) this.previewHold(host, hold, opener);
+      if (hold) window.location.hash = this.holdHref(hold);  // a hold opens as its full page, where it is decided
     };
     UI.bindTable(host, { onOpen: open });
     const wanted = Router.context?.params?.view === "holds" ? "" : Router.context?.params?.hold;
@@ -174,12 +173,15 @@ const ReturnsView = {
     }
   },
 
-  previewHold(host, hold, opener, onUpdate) {
-    UI.openPreview(host, {
-      id: "hold-preview", ...this.holdRecord(hold),
-      footer: this.holdReviewLink(hold) || (this.holdChoices(hold).length ? '<div id="holdAction"></div>' : ""),
-    }, { opener });
-    this.holdAction(hold, opener?.dataset.holdKind, onUpdate);
+  /** Every screen that offers a hold opens its full page; the decision is taken there. */
+  previewHold(host, hold) {
+    window.location.hash = this.holdHref(hold);
+  },
+
+  /** The hold's own page, in the Quality Holds menu when the person has it. */
+  holdHref(hold) {
+    const base = Nav.visible?.some((area) => area.key === "quality-holds") ? "#/quality-holds/holds" : "#/returns";
+    return `${base}?view=holds&hold=${encodeURIComponent(hold.id)}`;
   },
 
   holdRecord(hold) {
@@ -190,7 +192,7 @@ const ReturnsView = {
       title: hold.item_name, number: hold.item_code, status: ReceivingView.qualityPill(hold.quality),
       owner: hold.source === "excess" ? "Buyer" : "Quality / Stores",
       nextStep: { receipt: "Inspect receipt", excess: "Decide goods above the order" }[hold.source] || "Decide held stock",
-      href: "#/returns?view=holds&hold=" + encodeURIComponent(hold.id),
+      href: this.holdHref(hold),
       facets: [["Location", this.esc(this.place(hold.location_code, hold.location_name))], ["Receipt", receipt]],
       items: this.holdFacts(hold),
       activity: [{ title: "Stock held", detail: hold.reason, date: hold.held_at }],
@@ -311,7 +313,12 @@ const ReturnsView = {
         if (!box.isConnected) return;
         const latest = current.rows?.holds.find((entry) => String(entry.id) === String(hold.id));
         if (latest) await this.render(document.getElementById("appContent"), Router.context.params);
-        else box.innerHTML = UI.recordEmpty(current.reason || "This hold is closed.");
+        else {
+          document.querySelector("[data-open-hold-action]")?.remove();
+          box.innerHTML = UI.callout("success", "Hold closed", this.esc(current.reason || `${
+            { return: "A return to the supplier was drafted", scrap: "The stock was scrapped", usable: "The stock was released to usable stock",
+              blocked: "The stock was moved to blocked stock" }[kind]}: ${formatQty(qty)} of ${hold.item_name}.`));
+        }
       } else await this.refresh("holds");
     };
     box.querySelectorAll("[data-hold-action]").forEach((button) => {

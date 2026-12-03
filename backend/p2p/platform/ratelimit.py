@@ -61,9 +61,9 @@ def retry_after(key: str, window: float) -> int:
 
 
 def _refuse(key: str, window: float, what: str) -> HTTPException:
-    return HTTPException(
-        429, f"Too many {what}; try again in a little while", headers={"Retry-After": str(retry_after(key, window))}
-    )
+    seconds = retry_after(key, window)
+    wait = f"{seconds} {'second' if seconds == 1 else 'seconds'}"
+    return HTTPException(429, f"Too many {what}. Try again in {wait}.", headers={"Retry-After": str(seconds)})
 
 
 # ---- failed logins --------------------------------------------------------------------------------

@@ -269,29 +269,28 @@ def test_a_part_receipt_leaves_the_order_open_for_the_rest(store: Session, outbo
         _receive(store, po_no, "1")  # nothing more is expected against a complete order
 
 
-def test_goods_up_to_the_tolerance_are_counted_and_what_is_above_waits_in_quarantine(
-    store: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_goods_above_the_tolerance_are_refused_before_receipt_or_stock_changes(store: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, logins = _sent(store)  # item A, category C1: the ANY tolerance of 5%
 
-    over = _receive(store, po_no, "10.5001")
-    assert over.accepted == {1: D("10.5")} and over.excess == {1: D("0.0001")}
-    assert _line(store) == (D("10.5"), "received")
-    assert _on_hand(store) == D("10.5")
+    with pytest.raises(ReceiptError, match=r"At most 10 NOS can be received.*5% tolerance") as refusal:
+        _receive(store, po_no, "100000")
+    assert refusal.value.status == 422
+    assert _line(store) == (D(0), "open") and _on_hand(store) == 0
+    assert store.execute(text("select count(*) from goods_receipt")).scalar_one() == 0
 
     po2, _ = _sent(store, qty="20", logins=logins)
     at_limit = _receive(store, po2, "21")
-    assert at_limit.accepted == {1: D("21")} and at_limit.excess == {}
+    assert at_limit.accepted == {1: D("21")} and at_limit.excess == {1: D(0)}
 
 
 def test_a_category_with_its_own_tolerance_uses_it(store: Session, outbox: Outbox) -> None:  # noqa: F811
     store.execute(text("update item set category_code = 'C2' where code = 'D'"))
     store.commit()
-    po_no, _ = _sent(store, item="D", qty="4", price="40", cat="C2")  # packaging: 10%
+    po_no, _ = _sent(store, item="D", qty="20", price="40", cat="C2")  # packaging: 10%
 
-    over = _receive(store, po_no, "4.4001")
-    assert over.accepted == {1: D("4.4")} and over.excess == {1: D("0.0001")}
-    assert _line(store) == (D("4.4"), "received")
+    with pytest.raises(ReceiptError, match=r"At most 22 .*10% tolerance"):
+        _receive(store, po_no, "23")
+    assert _receive(store, po_no, "22").accepted == {1: D(22)}
 
 
 def test_what_is_received_in_parts_counts_together_against_the_tolerance(store: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -302,8 +301,9 @@ def test_what_is_received_in_parts_counts_together_against_the_tolerance(store: 
 
     po2, _ = _sent(store, qty="20", logins=logins)
     _receive(store, po2, "12", line=1)
-    over = _receive(store, po2, "9.5", line=1)  # 12 + 9.5 = 21.5 against the room of 21
-    assert over.accepted == {1: D("9")} and over.excess == {1: D("0.5")}
+    with pytest.raises(ReceiptError, match="At most 9 NOS can be received.*12 received so far"):
+        _receive(store, po2, "10")
+    assert _receive(store, po2, "9").accepted == {1: D(9)}
 
 
 def test_rejected_goods_need_a_reason_stay_out_of_stock_and_leave_the_line_open_for_a_replacement(
@@ -333,7 +333,8 @@ def test_rejected_goods_need_a_reason_stay_out_of_stock_and_leave_the_line_open_
         ({"qty": "0"}, "must be more than zero"),
         ({"qty": "-1"}, "must be more than zero"),
         ({"qty": "5", "rejected": "6", "reason": "x"}, "between zero and the quantity received"),
-        ({"qty": "5", "rejected": "-1", "reason": "x"}, "between zero and the quantity received"),
+        ({"qty": "5", "rejected": "-1", "reason": "x"}, "must be zero or more"),
+        ({"qty": "1.5"}, "must be a whole number in NOS"),
         ({"qty": "5", "line": 9}, "line 9 is not open"),
     ],
 )
@@ -411,11 +412,9 @@ def test_an_item_that_needs_inspection_waits_and_nothing_counts_until_it_is_insp
     assert done.pending_inspection == [1] and done.po_status == "sent"
     assert (_line(store), _on_hand(store)) == ((D("0"), "open"), D("0"))
     assert store.execute(text("select inspection_status, accepted_on from goods_receipt")).one() == ("pending", None)
-    # a second delivery while the first waits for inspection is taken into quarantine too: nothing counts until then
-    second = _receive(store, po_no, "1")
-    assert second.pending_inspection == [1] and _line(store) == (D("0"), "open")
-    with pytest.raises(ReceiptError, match="decides what is rejected"):
-        _receive(store, po_no, "0.5", rejected="0.1", reason="x")
+    with pytest.raises(ReceiptError, match="At most 0 NOS can be received.*10 received so far"):
+        _receive(store, po_no, "1")
+    assert store.execute(text("select count(*) from goods_receipt")).scalar_one() == 1
 
     with pytest.raises(ReceiptError, match="add up to the 10.0000 received"):
         goods.inspect(store, done.no, [Decision(1, D("9"), D("0"))], logins["director"], as_of=TODAY)
@@ -511,6 +510,13 @@ def test_the_api_lets_a_store_person_receive_and_nobody_else(store: Session, out
 
     waiting = client.get("/api/receiving/waiting", headers=h_store).json()
     assert [(w["id"], w["lines"][0]["ordered"], w["lines"][0]["received"]) for w in waiting] == [(po_no, "10", "0")]
+    assert waiting[0]["lines"][0]["still_due"] == waiting[0]["lines"][0]["max_receivable"] == "10"
+    refused = client.post(
+        f"/api/purchase-orders/{po_no}/receive",
+        json={"lines": [{"line_no": 1, "qty_received": "100000"}]},
+        headers=h_store,
+    )
+    assert refused.status_code == 422 and "At most 10 NOS can be received" in refused.json()["detail"]
 
     done = client.post(f"/api/purchase-orders/{po_no}/receive", json=body, headers=h_store)
     assert done.status_code == 200 and done.json()["receipt"] == "GRN-BLR-2627-00001"
@@ -587,7 +593,7 @@ def test_the_waiting_lines_say_which_goods_need_a_batch_and_a_certificate(
         ({"lines": [{"line_no": 1, "qty_received": "NaN"}]}, 422),
         ({"lines": [{"line_no": 1, "qty_received": "Infinity"}]}, 422),
         ({"lines": [{"qty_received": "1"}]}, 422),
-        ({"lines": [{"line_no": 1, "qty_received": "0"}]}, 409),
+        ({"lines": [{"line_no": 1, "qty_received": "0"}]}, 422),  # the shared input rule: more than zero
         ({"lines": [{"line_no": 1, "qty_received": "5", "qty_rejected": "1"}]}, 409),
     ],
 )
@@ -740,16 +746,16 @@ def test_two_receipts_at_the_same_moment_together_counted_never_take_in_more_tha
     for t in threads:
         t.join()
 
-    # both go on: the room is taken by the first, the rest of the second waits as excess, so counted never passes 10.5
-    assert sorted(outcomes) == ["ok", "ok"]
+    # The first takes seven. The second rechecks under the order lock and is refused.
+    assert sorted(outcomes) == ["ok", "refused"]
     counted = store.execute(
         text("select coalesce(sum(qty_accepted - qty_excess), 0) from gr_line where po_no = :p"), {"p": po_no}
     ).scalar_one()
     excess = store.execute(
         text("select coalesce(sum(qty_excess), 0) from gr_line where po_no = :p"), {"p": po_no}
     ).scalar_one()
-    assert counted == D("10.5") and excess == D("3.5")
-    assert _line(store)[0] == D("10.5") and store.execute(text("select count(*) from goods_receipt")).scalar_one() == 2
+    assert counted == D(7) and excess == D(0)
+    assert _line(store)[0] == D(7) and store.execute(text("select count(*) from goods_receipt")).scalar_one() == 1
 
 
 # ---- block 2: goods waiting for inspection are in the store as quarantine (task 4.1) ------------------------------

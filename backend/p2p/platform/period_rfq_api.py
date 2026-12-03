@@ -12,6 +12,8 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
+from p2p.orders import short_award
+from p2p.orders.quotes import QuoteError
 from p2p.platform import decision_followup, routing
 from p2p.platform.permissions import PermissionDenied, require
 from p2p.platform.sod import user
@@ -161,5 +163,14 @@ def reject_award(no: str, payload: dict[str, Any], db: Db, ctx: Approver) -> dic
 
 @router.post("/rfqs/{no}/award/withdraw")
 def withdraw_award(no: str, payload: dict[str, Any], db: Db, ctx: Buyer) -> dict[str, str]:
-    _decide(lambda: award_approval.withdraw(db, no, ctx.user_id, str(payload.get("reason") or "")))
+    reason = str(payload.get("reason") or "")
+    if award_approval.waiting(db, no) is None and short_award.pending(db, no):  # an award with too few quotes
+        try:
+            short_award.withdraw(db, no, ctx.user_id, reason)
+        except QuoteError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except PermissionDenied as exc:
+            raise HTTPException(403, str(exc)) from None
+        return {"status": "withdrawn"}
+    _decide(lambda: award_approval.withdraw(db, no, ctx.user_id, reason))
     return {"status": "withdrawn"}

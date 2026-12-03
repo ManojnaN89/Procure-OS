@@ -14,9 +14,12 @@ from sqlalchemy.orm import Session
 from p2p.formulas import stock as rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.material import earmarked, free_stock
+from p2p.formulas.money import format_inr, format_qty, round_money
+from p2p.formulas.quantities import STORAGE_MAX
+from p2p.masters import standard_prices
 from p2p.masters.importer import ImportReport, Problem, read_table
 from p2p.masters.schema import Table
-from p2p.platform import audit, company_state
+from p2p.platform import audit, company_state, settings
 from p2p.platform.sod import Actor, user
 from p2p.receiving import batches
 
@@ -38,6 +41,12 @@ MOVEMENT = Table(
     (("item_code", "item", "code"), ("location_code", "location", "code")),
 )
 TYPES = {"receipt", "issue", "return", "adjust", "transfer_in", "transfer_out"}
+COUNT_AUTO_DEFAULT = "5000"
+
+
+def count_auto_limit(db: Session) -> Decimal:
+    return settings.number(db, "count_auto_value", COUNT_AUTO_DEFAULT)
+
 
 _LEVELS = """
     select l.item_code, i.name as item_name, i.base_uom as uom, c.name as category,
@@ -720,29 +729,127 @@ def post_issue(
     return movement
 
 
-def post_count(
-    db: Session, user_id: int, item: str, location: str, counted: Decimal, reason: str, *, today: date | None = None
-) -> str | None:
-    """After a stock count: make the books say what is on the shelf. The difference is worked out here, never typed.
-    Returns the movement, or None when the books already agree."""
-    today = today or business_today()
-    counted = Decimal(counted).quantize(rules.QTY)
+def _counted(db: Session, item: str, location: str, counted: Decimal, reason: str) -> tuple[Decimal, Decimal]:
+    counted = Decimal(counted)
+    if not counted.is_finite():
+        raise StockError("enter the counted quantity as a number")
     if counted < 0:
         raise StockError("a count cannot be below zero")
+    if counted > STORAGE_MAX:
+        raise StockError(f"enter a count of at most {format_qty(STORAGE_MAX)}")
+    counted = counted.quantize(rules.QTY)
     if not reason or not reason.strip():
         raise StockError("say why the books are being corrected")
     check_place(db, item, location)
-    have = on_hand(db, item, location)
-    delta = rules.count_difference(counted, have)
-    if delta == 0:
-        db.rollback()
-        return None
-    movement = post_movement(db, "adjust", item, location, delta, today, "stock count",
-                             unit_cost=last_cost(db, item, location))  # fmt: skip
+    return counted, on_hand(db, item, location)
+
+
+def _count_movement(
+    db: Session, actor: Actor, item: str, location: str, counted: Decimal, books: Decimal, today: date, reason: str,
+    *, valuation: dict[str, str] | None = None,
+) -> str:  # fmt: skip
+    delta = rules.count_difference(counted, books)
+    movement = post_movement(
+        db, "adjust", item, location, delta, today, "stock count", unit_cost=last_cost(db, item, location)
+    )
     audit.record(
-        db, user(user_id), "stock.adjust", "stock", f"{item}@{location}",
-        before={"on_hand": str(have)}, after={"movement": movement, "counted": str(counted), "difference": str(delta)},
-        reason=reason.strip(),
+        db, actor, "stock.adjust", "stock", f"{item}@{location}",
+        before={"on_hand": str(books)},
+        after={"movement": movement, "counted": str(counted), "difference": str(delta), **(valuation or {})},
+        reason=reason,
     )  # fmt: skip
+    return movement
+
+
+def apply_count(
+    db: Session, actor: Actor, item: str, location: str, counted: Decimal, reason: str,
+    *, today: date | None = None, expected_books: Decimal | None = None,
+) -> str | None:  # fmt: skip
+    """Post an already authorised count in the caller's transaction."""
+    counted, books = _counted(db, item, location, counted, reason)
+    if expected_books is not None and books != expected_books:
+        raise StockError("Stock moved since this count was proposed. Count the shelf again.")
+    if counted == books:
+        return None
+    return _count_movement(db, actor, item, location, counted, books, today or business_today(), reason.strip())
+
+
+@dataclass(frozen=True)
+class CountDecision:
+    reason: str
+    movement: str | None = None
+    proposal_id: int | None = None
+
+
+def assess_count(
+    db: Session, actor: Actor, item: str, location: str, counted: Decimal, reason: str,
+    *, today: date, check_id: int | None = None, mr_no: str | None = None, mr_line_id: int | None = None,
+) -> CountDecision:  # fmt: skip
+    """Value the difference under the stock lock and record the decision with its reason."""
+    counted, books = _counted(db, item, location, counted, reason)
+    delta = rules.count_difference(counted, books)
+    if not delta:
+        return CountDecision("The books already match the count.")
+    limit = count_auto_limit(db)
+    cost = standard_prices.in_force(db, item, today)
+    value = round_money(abs(delta) * cost) if cost is not None and cost > 0 else None
+    valuation = {"count_auto_value": str(limit), "unit_cost": str(cost), "difference_value": str(value)}
+    if value is not None and limit.is_finite() and value <= limit:
+        decision = (
+            f"Count difference of {format_qty(abs(delta))} at {format_inr(cost)} is {format_inr(value)}, "
+            f"within the {format_inr(limit)} automatic limit."
+        )
+        movement = _count_movement(
+            db, actor, item, location, counted, books, today,
+            f"{decision} Posted automatically. {reason.strip()}", valuation=valuation,
+        )  # fmt: skip
+        return CountDecision(decision, movement=movement)
+
+    proposal_id = db.execute(
+        text(
+            "insert into stock_count_proposal (check_id, mr_no, mr_line_id, item_code, location_code, uom, books_qty, "
+            "counted_qty, difference, reason, proposed_by) values (:check, :mr, :line, :item, :place, "
+            "(select base_uom from item where code = :item), :books, :counted, :delta, :reason, :actor) "
+            "on conflict (item_code, location_code) where status = 'proposed' do update set check_id = excluded.check_id, "
+            "mr_no = excluded.mr_no, mr_line_id = excluded.mr_line_id, books_qty = excluded.books_qty, "
+            "counted_qty = excluded.counted_qty, difference = excluded.difference, reason = excluded.reason, "
+            "proposed_by = excluded.proposed_by, proposed_at = now() returning id"
+        ),
+        {
+            "check": check_id, "mr": mr_no, "line": mr_line_id, "item": item, "place": location,
+            "books": books, "counted": counted, "delta": delta, "reason": reason.strip(), "actor": actor.identity,
+        },
+    ).scalar_one()  # fmt: skip
+    difference = (
+        f"The count difference is {format_inr(value)}, above the {format_inr(limit)} limit."
+        if value is not None and limit.is_finite()
+        else "A standard cost and a valid automatic limit are needed to value the count."
+    )
+    audit.record(
+        db, actor, "stock.count_proposed", "stock", f"{item}@{location}",
+        before={"books": str(books)},
+        after={"counted": str(counted), "difference": str(delta), "proposal": proposal_id, **valuation},
+        reason=f"{difference} A second person decides. {reason.strip()}",
+    )  # fmt: skip
+    return CountDecision(difference, proposal_id=int(proposal_id))
+
+
+def request_count(
+    db: Session, user_id: int, item: str, location: str, counted: Decimal, reason: str, *, today: date | None = None
+) -> CountDecision:
+    """Record a store count and commit its movement or second-person proposal."""
+    result = assess_count(db, user(user_id), item, location, counted, reason, today=today or business_today())
     db.commit()
+    return result
+
+
+def post_count(
+    db: Session, user_id: int, item: str, location: str, counted: Decimal, reason: str, *, today: date | None = None
+) -> str | None:
+    """Post an authorised count and commit its movement."""
+    movement = apply_count(db, user(user_id), item, location, counted, reason, today=today)
+    if movement is None:
+        db.rollback()
+    else:
+        db.commit()
     return movement

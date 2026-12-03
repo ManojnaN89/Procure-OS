@@ -18,8 +18,8 @@ const ShortagesView = {
     return typeof Auth !== "undefined" && Auth.can("material.manage");
   },
 
-  async render(container) {
-    this.filter = "uncovered";
+  async render(container, params = {}) {
+    this.filter = ["uncovered", "covered", "all", "raised", "waiting"].includes(params.filter) ? params.filter : "uncovered";
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -35,11 +35,13 @@ const ShortagesView = {
       <div id="shBody">${UI.loadingState(4, "Loading the shortages…")}</div>`;
     try {
       const host = document.getElementById("shBody");
-      const [rows, centres, levels] = await Promise.all([API.getJSON("/api/shortages"), Master.costCentreNames(),
+      const [rows, centres, places, levels] = await Promise.all([API.getJSON("/api/shortages"), Master.costCentreNames(),
+        Master.placeNames(),
         Auth.can("stock.issue") ? API.getJSON("/api/inventory").catch(() => null) : null]);
       if (!host?.isConnected) return;
-      this.rows = rows;
+      this.rows = params.location ? rows.filter((row) => row.location_code === params.location) : rows;
       this.centres = centres;
+      this.places = places;
       this.levels = levels?.lines || [];
     } catch (error) {
       const box = document.getElementById("shBody");
@@ -64,7 +66,7 @@ const ShortagesView = {
       return;
     }
     this.kpis();
-    this.skeleton();
+    this.skeleton(params.search || params.item || "");
   },
 
   kpis() {
@@ -85,14 +87,11 @@ const ShortagesView = {
     ], "Shortage summary");
   },
 
-  skeleton() {
+  skeleton(search) {
     const box = document.getElementById("shBody");
     if (!box) return;
     if (!this.rows.length) {
-      box.innerHTML = `<div class="card">${UI.emptyState({
-        title: "No shortages",
-        icon: "ti-circle-check",
-      })}</div>`;
+      box.innerHTML = '<p class="cell-muted" role="status">No material shortages.</p>';
       return;
     }
     box.innerHTML = UI.card({
@@ -101,17 +100,16 @@ const ShortagesView = {
       body: `
         <div class="filter-bar" role="group" aria-label="Filter the shortages">
           <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the shortages</span>
-            <input id="shSearch" type="search" placeholder="Order, item or request number" autocomplete="off"></label>
+            <input id="shSearch" type="search" placeholder="Order, item or request number" value="${this.esc(search)}" autocomplete="off"></label>
           ${UI.filterChips({ label: "Shortage status", items: [
-            { key: "uncovered", label: "Not covered", count: this.rows.filter((row) => !row.covered).length, active: true },
+            { key: "uncovered", label: "Not covered", count: this.rows.filter((row) => !row.covered).length },
             { key: "covered", label: "Covered", count: this.rows.filter((row) => row.covered).length },
             { key: "all", label: "All", count: this.rows.length },
             { key: "raised", label: "Requested", count: this.rows.filter((row) => row.request_no).length },
-            { key: "waiting", label: "Without request", count: this.rows.filter((row) => !row.request_no).length },
-          ] })}
+            { key: "waiting", label: "Without request", count: this.rows.filter((row) => !row.covered && !row.request_no).length },
+          ].map((item) => ({ ...item, active: item.key === this.filter })) })}
         </div>
-        <div id="shOptions" class="u-stack u-mb-3"></div>
-        <details open><summary>Shortage register</summary><div id="shTable"></div></details>`,
+        <div id="shTable"></div>`,
     });
     UI.bindSearch(document.getElementById("shSearch"), () => this.table());
     UI.bindFilterChips(box, (key) => {
@@ -153,74 +151,65 @@ const ShortagesView = {
       if (this.filter === "uncovered" && r.covered) return false;
       if (this.filter === "covered" && !r.covered) return false;
       if (this.filter === "raised" && !r.request_no) return false;
-      if (this.filter === "waiting" && r.request_no) return false;
+      if (this.filter === "waiting" && (r.covered || r.request_no)) return false;
       if (!needle) return true;
       return [r.order_no, r.mr_no, r.item_code, r.item_name, r.request_no, r.cost_centre_code, this.centres?.get(r.cost_centre_code)]
         .some((value) => String(value || "").toLowerCase().includes(needle));
     });
   },
 
-  optionsCard(row) {
-    const due = Number(row.days_left);
-    const timing = row.days_left == null ? "No data yet" : due < 0 ? `${plural(-due, "day")} overdue`
-      : due === 0 ? "Needed today" : `${plural(due, "day")} left`;
-    const qty = UI.quantity(row.short_qty, row.uom);
+  rowActions(row) {
+    if (row.covered) return "";
     const buy = row.request_no ? this.requestHref(row) : Auth.can("request.create") && row.uom === row.purchase_uom
       ? `#/requisitions/new?item=${encodeURIComponent(row.item_code)}&qty=${encodeURIComponent(row.short_qty)}&location=${encodeURIComponent(row.location_code)}&need=${encodeURIComponent(row.need_by)}` : "";
     const transfers = this.levels.filter((stock) => stock.item_code === row.item_code && stock.location_code !== row.location_code &&
       stock.uom === row.uom && UI.compareValues(String(stock.available ?? "0"), "0", true) > 0);
-    const options = [
-      ["Expedite", (row.late_orders || []).length ? (row.late_orders || []).map((order) =>
+    const expedite = (row.late_orders || []).map((order) =>
         `<div>${UI.documentNumber(order.no, { href: Auth.can("po.create", "po.send", "po.approve", "audit.view") ?
           `#/purchase-orders/${encodeURIComponent(order.no)}?tab=supplier` : "" })}
-          ${UI.tableText([order.supplier, UI.quantity(order.qty, row.uom), "Due " + UI.date(order.due)].filter(Boolean).join(" · "), "cell-muted")}</div>`).join("") : ""],
-      ["Transfer", transfers.length ? transfers.map((stock) => `<div>${UI.tableText(`${stock.location_name || stock.location_code} · ${UI.quantity(stock.available, stock.uom)} free`)}
-        <a href="#/inventory/stock?location=${encodeURIComponent(stock.location_code)}">Open source stock</a></div>`).join("") : ""],
-      ["Buy", buy ? `<a class="btn btn-sm" href="${buy}">${row.request_no ? "Follow request" : "Create request"}</a>
-        ${row.request_no ? UI.tableText(row.request_no, "cell-muted") + (row.request_status ? statusBadge(row.request_status) : "") : UI.tableText(qty, "cell-muted")}` : ""],
-    ];
-    const context = [row.order_no, row.need_by ? `Need by ${UI.date(row.need_by)}` : "",
-      row.cost_centre_name || this.centres?.get(row.cost_centre_code)].filter(Boolean).join(" · ");
-    return UI.card({ title: this.esc(`${row.item_name} · ${qty} short at check`), sub: this.esc(context),
-      actions: UI.statusChip(row.covered ? "Covered" : timing, row.covered ? "done" : due <= 0 ? "blocked" : "waiting"),
-      body: row.covered ? "" : `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:var(--space-2)">${options.map(([title, body]) =>
-        UI.card({ title, body: body || UI.recordEmpty("No data yet") })).join("")}</div>`,
-    });
+          ${UI.tableText([order.supplier, UI.quantity(order.qty, row.uom), "Due " + UI.date(order.due)].filter(Boolean).join(" · "), "cell-muted")}</div>`).join("");
+    const transfer = transfers.map((stock) => `<div>
+      <a href="#/inventory/stock?location=${encodeURIComponent(stock.location_code)}&amp;item=${encodeURIComponent(stock.item_code)}">
+        ${this.esc(stock.location_name || stock.location_code)}</a>
+      ${UI.tableText(`${UI.quantity(stock.available, stock.uom)} free`, "cell-muted")}</div>`).join("");
+    return (expedite ? `<details><summary>Expedite</summary>${expedite}</details>` : "")
+      + (transfer ? `<details><summary>Transfer</summary>${transfer}</details>` : "")
+      + (buy ? `<a class="btn btn-sm" href="${buy}">${row.request_no ? "Follow request" : "Create request"}</a>` : "");
   },
 
   table() {
     const box = document.getElementById("shTable");
     if (!box) return;
     const rows = this.matching().sort((a, b) => (a.need_by || "9999-12-31").localeCompare(b.need_by || "9999-12-31"));
-    const options = document.getElementById("shOptions");
-    if (options) options.innerHTML = rows.map((row) => this.optionsCard(row)).join("") +
-      (rows.length ? UI.insight({ summary: `${plural(rows.filter((row) => !row.covered).length, "line")} still need cover after the latest stock check.` }) : "");
     const summary = document.getElementById("shSummary");
     if (summary) {
       summary.textContent = rows.length === this.rows.length
         ? `${plural(rows.length, "line")}`
         : `${plural(rows.length, "line")} shown · ${this.rows.length} total`;
     }
-    box.innerHTML = UI.dataTable({
+    box.innerHTML = (rows.length ? UI.dataTable({
       label: "Material shortages", open: true, empty: "No matching shortages",
       columns: [
-        { key: "item", label: "Item and source" },
-        { key: "needed", label: "Needed", numeric: true }, { key: "short", label: "Short", numeric: true },
-        { key: "date", label: "Need by" }, { key: "centre", label: "Cost centre" }, { key: "request", label: "Request" },
+        { key: "item", label: "Item" }, { key: "place", label: "Place" }, { key: "short", label: "Short by", numeric: true },
+        { key: "date", label: "Need by" }, { key: "cover", label: "Cover" }, { key: "actions", label: "Action", sort: false },
       ],
       rows: rows.map((row, index) => ({
-        key: index, values: { item: row.item_name, needed: row.need_qty,
-          short: row.short_qty, date: row.need_by, centre: row.cost_centre_name || this.centres?.get(row.cost_centre_code), request: row.request_no },
+        key: index, values: { item: row.item_name, short: row.short_qty, date: row.need_by,
+          place: this.places?.get(row.location_code), cover: row.covered ? "Covered" : row.request_status },
         cells: {
           item: UI.recordButton(row.item_name, row.item_code) + `<div class="cell-muted">${UI.documentNumber(row.order_no)}</div>`,
-          needed: this.esc(UI.quantity(row.need_qty, row.uom)), short: this.esc(formatQty(row.short_qty, row.uom)),
-          date: UI.date(row.need_by), centre: UI.tableText(row.cost_centre_name || this.centres?.get(row.cost_centre_code) || "—"),
-          request: row.request_no ? UI.documentNumber(row.request_no, { href: this.requestHref(row) }) +
-            (row.request_status ? " " + statusBadge(row.request_status) : "") : UI.statusChip("Open", "waiting"),
+          place: UI.tableText(this.places?.get(row.location_code) || row.location_code),
+          short: this.esc(UI.quantity(row.short_qty, row.uom)),
+          date: UI.date(row.need_by) + (row.days_left < 0 ? UI.tableText(`${plural(-row.days_left, "day")} overdue`, "cell-muted") :
+            row.days_left === 0 ? UI.tableText("Needed today", "cell-muted") : ""),
+          cover: (row.covered ? UI.statusChip("Covered", "done") : row.request_status ? statusBadge(row.request_status) :
+            UI.statusChip(row.request_no ? "Request raised" : "Without request", "waiting"))
+            + (row.request_no ? `<div>${UI.documentNumber(row.request_no, { href: this.requestHref(row) })}</div>` : ""),
+          actions: this.rowActions(row),
         },
       })),
-    }) + '<div data-shortage-panel></div>';
-    UI.bindTable(box, { onOpen: (key, opener) => {
+    }) : '<p class="cell-muted" role="status">No matching shortages.</p>') + '<div data-shortage-panel></div>';
+    if (rows.length) UI.bindTable(box, { onOpen: (key, opener) => {
       const row = rows[Number(key)];
       const host = box.querySelector("[data-shortage-panel]");
       UI.openPreview(host, { id: "shortage-preview", ...this.record(row),

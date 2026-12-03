@@ -111,7 +111,7 @@ const Master = {
     const rows = Array.isArray(payload) ? payload : (payload && (payload.items || payload.boms || payload.locations)) || [];
     const first = Array.isArray(rows) ? rows.find((row) => row?.source) : null;
     const source = payload?.source || first?.source || "ERP";
-    return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${this.esc(source)}</span>`;
+    return `<span class="src-tag"><span class="dot" aria-hidden="true"></span>${this.esc(source === "erp" ? "ERP" : source)}</span>`;
   },
 
 
@@ -398,7 +398,7 @@ const ItemsView = {
         key: item.code, values: { ...item, category: this.category(item) },
         cells: {
           name: UI.recordButton(Master.name(item.name, item.code, "Item"), item.code),
-          category: UI.tableText(this.category(item)) + (item.category_code ? UI.tableText(item.category_code, "cell-muted doc-no") : ""),
+          category: UI.tableText(this.category(item)),
           make_or_buy: Master.badge(item.make_or_buy),
           lead_days: item.lead_days == null ? "—" : UI.tableText(plural(item.lead_days, "day")),
           on_hand: this.measured(item.on_hand, item.base_uom),
@@ -673,7 +673,7 @@ const ItemsView = {
     return UI.facts([
         ["Item code", `<span class="doc-no">${Master.esc(item.code || "")}</span>`],
         ["Name", Master.esc(item.name || "")],
-        ["Category", Master.esc(this.category(item)) + (item.category_code ? " " + UI.tableText(item.category_code, "cell-muted doc-no") : "")],
+        ["Category", Master.esc(this.category(item))],
         ["Kind", Master.dash(item.kind, (word) => Master.esc(word.charAt(0).toUpperCase() + word.slice(1)))],
         ["Base unit", Master.dash(UI.unit(item.base_uom))],
         ["Purchase unit", Master.dash(UI.unit(item.purchase_uom))],

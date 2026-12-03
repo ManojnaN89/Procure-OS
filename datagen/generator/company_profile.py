@@ -904,13 +904,16 @@ def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
     held: dict[str, set[str]] = defaultdict(set)
     for r in t["user_role"]:
         held[r["user_code"]].add(r["role"])
+    # a small team (profile `combined_jobs`) lets one person hold several jobs: the duties are then kept apart per case
+    # by the platform's checks, not by giving every job to a different person
+    combined = bool(profile and profile.data.get("combined_jobs"))
     for code, roles in held.items():
-        if len(roles & set(JOBS)) > 1:
+        if len(roles & set(JOBS)) > 1 and not combined:
             problems.append(f"{code} holds {sorted(roles & set(JOBS))}: one person, one job")
     for job in ("approver", "store", "ap", "finance", "buyer"):
         if not any(job in roles for roles in held.values()):
             problems.append(f"nobody holds the job '{job}'")
-    if not any(roles == {"requester"} for roles in held.values()):
+    if not combined and not any(roles == {"requester"} for roles in held.values()):
         problems.append("nobody is only a requester")
 
     # approval bands: for each document and scope, from zero to the top with no gap and no overlap

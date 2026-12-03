@@ -86,14 +86,25 @@ const Router = {
   },
 
   resolve(hash) {
-    const [path, query] = (hash.replace(/^#\//, "") || "dashboard").split("?");
+    const [path, query] = (hash.replace(/^#\//, "") || Nav.home()).split("?");
     const [key, part, record] = path.split("/");
     const params = Object.fromEntries(new URLSearchParams(query));
+    const movedTab = part || params.tab;
+    const newArea = Object.hasOwn(MOVED_NAV_TABS[key] || {}, movedTab) ? MOVED_NAV_TABS[key][movedTab] : null;
+    if (newArea) {
+      const area = Nav.visible?.find((entry) => entry.key === newArea);
+      const tab = area?.tabs.find((entry) => entry.key === movedTab);
+      if (!part) delete params.tab;
+      return tab ? this.areaContext(area, tab, record, params) : { restricted: true, params };
+    }
     const menu = Nav.visible?.find((area) => area.key === key);
     const oldConfiguration = {
       setup: "go-live", "roles-permissions": "people-roles", "configuration/setup": "go-live",
       "configuration/roles-permissions": "people-roles",
     }[part ? `${key}/${part}` : key];
+    if (key === "configuration" && ["company-setup", "help"].includes(part)) {
+      return this.resolve(`#/${part}${query ? `?${query}` : ""}`);
+    }
     const oldSettings = key === "settings" || key === "configuration" && part === "settings";
     const configTab = oldConfiguration || (oldSettings && (params.tab === "automation" ? "automation"
       : params.tab === "company" || part && !params.tab ? "company" : null));
@@ -264,7 +275,9 @@ const Router = {
       TopBar.businessDate(workspace);
       if (this.turn !== turn) return;
       const overview = route === "procurement-overview";
-      const mayReport = Auth.can("admin.settings", "rfq.create", "po.create", "po.send") ||
+      // whoever may read the Autopilot log (autopilot_api.LOG_READ) opens its activity page from the dashboard
+      const mayReport = Auth.can("admin.settings", "admin.rules", "rfq.create", "rfq.send", "po.create", "po.send", "mrp.run",
+        "material.manage", "request.approve", "grn.create", "budget.manage") ||
         Auth.can("po.approve") && WorkViews.keys().some((key) => ["director", "purchase_manager"].includes(key));
       if (restricted || overview && !menu || route === "automated-report" && !menu && !mayReport) {
         container.innerHTML = UI.noAccess({ what: "this work area" });
@@ -285,7 +298,7 @@ const Router = {
         await RequisitionsView.renderForwardBuys(container, { ...params, id });
       } else if (["automated-report", "procurement-overview", "demand-forecast"].includes(route)) {
         const titles = {
-          "automated-report": "Automated Purchasing Report", "procurement-overview": "Procurement Overview",
+          "automated-report": "Autopilot activity", "procurement-overview": "Procurement Overview",
           "demand-forecast": "Demand Forecast",
         };
         const text = route === "demand-forecast" ? "Demand forecast data is not available yet." : "This view is currently unavailable.";

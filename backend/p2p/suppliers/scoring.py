@@ -1,7 +1,8 @@
 """Supplier scores from our own orders, receipts and prices, and the ranking used to pick the best vendor.
 
-Delivery: each goods receipt line is judged against the date the supplier promised, and each sent order against how fast
-the supplier acknowledged it. Quality: the share of each delivery that was accepted. Price: how close the supplier's
+Delivery: each receipt line is judged against the supplier's promise. Each sent order version is judged against its
+answer due date, with declines and changes recorded as adverse answers. Quality: the share of each delivery accepted.
+Price: how close the supplier's
 price is to the lowest on offer for the same item. The weights are company settings; nothing here is a model's opinion.
 """
 
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas import scoring as rules
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_qty
+from p2p.orders.supplier_links import ANSWER_EVENTS
 from p2p.platform import reference
 
 D = Decimal
@@ -52,6 +54,7 @@ class History:
     received_qty: Decimal = D(0)
     rejected_qty: Decimal = D(0)
     orders: int = 0
+    answer_issues: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -87,6 +90,7 @@ class SupplierScore:
             else "0",
             "acknowledged": h.acks,
             "acknowledged_quickly": h.quick_acks,
+            "answer_issues": h.answer_issues,
             "receipt_lines": h.receipt_lines,
             "received_qty": format_qty(h.received_qty),
             "rejected_qty": format_qty(h.rejected_qty),
@@ -145,43 +149,65 @@ def histories(
         {"tz": TZ_NAME, "f": start or date.min, "c": cutoff, "locations": locations},
     ):
         out.setdefault(supplier, History()).orders += 1
-    for supplier, counted, quick in _ack_versions(db, as_of or business_today(), start=start, locations=locations):
+    for supplier, quick, issue in _ack_versions(db, as_of or business_today(), start=start, locations=locations):
         h = out.setdefault(supplier, History())
-        h.acks += counted
+        h.acks += 1
         h.quick_acks += quick
+        if issue:
+            h.answer_issues.append(issue)
     return out
 
 
 def _ack_versions(
     db: Session, as_of: date, *, start: date | None = None, locations: list[str] | None = None
-) -> list[tuple[str, int, int]]:
-    """Acknowledgement timeliness per sent version (8.8.7, OP-21): a version counts when it was acknowledged, or when its
-    due day (`supplier_ack_due_days` working days after its sending, delivery place's calendar) passed before a newer
-    version replaced it (or before `as_of`); it is quick when acknowledged on or before that day. A version replaced
-    before its due day without an answer is left out: the supplier had no fair chance. (supplier, counted, quick)."""
+) -> list[tuple[str, int, dict[str, Any] | None]]:
+    """One response observation per sent version. Only accepting by the configured due day counts as a good response."""
     ack_days = int(_setting(db, "supplier_ack_due_days", "2"))
     calendars: dict[str, Any] = {}
     out = []
-    for supplier, place, sent, acked, replaced in db.execute(
-        text(
-            "select p.supplier_code, p.ship_to_location, v.sent_at, v.acknowledged_at, "
-            "(select n.made_at from po_version n where n.po_no = v.po_no and n.version = v.version + 1) "
-            "from po_version v join po p on p.no = v.po_no where v.sent_at is not null "
-            "and (v.sent_at at time zone :tz)::date between :f and :c "
-            "and (cast(:locations as text[]) is null or p.ship_to_location = any(:locations))"
-        ),
+    for supplier, place, po_no, version, sent, replaced, kind, answered_at, reason in db.execute(
+        text(f"""
+            select coalesce(v.snapshot ->> 'supplier_code', p.supplier_code),
+                   coalesce(v.snapshot ->> 'ship_to_location', p.ship_to_location), v.po_no, v.version, v.sent_at,
+                   (select n.made_at from po_version n where n.po_no = v.po_no and n.version = v.version + 1),
+                   response.kind, response.answered_at, response.reason
+            from po_version v join po p on p.no = v.po_no
+            left join lateral (
+                select kind, answered_at, reason from ({ANSWER_EVENTS}) answers
+                where (answered_at at time zone :tz)::date <= :c
+                order by answered_at, priority desc limit 1
+            ) response on true
+            where v.sent_at is not null and (v.sent_at at time zone :tz)::date between :f and :c
+              and (cast(:locations as text[]) is null
+                   or coalesce(v.snapshot ->> 'ship_to_location', p.ship_to_location) = any(:locations))
+            order by v.sent_at desc, v.po_no, v.version desc
+        """),  # noqa: S608 - fixed query fragment
         {"tz": TZ_NAME, "f": start or date.min, "c": as_of, "locations": locations},
     ):
         if place not in calendars:
             calendars[place] = reference.calendar_for_location(db, place)
         due = calendars[place].add_working_days(sent.astimezone(IST).date(), ack_days)
-        answered = acked.astimezone(IST).date() if acked is not None else None
-        if answered is not None and answered > as_of:
-            answered = None
-        ended = replaced.astimezone(IST).date() if replaced is not None else as_of
+        answered = answered_at.astimezone(IST).date() if answered_at is not None else None
+        ended = min(as_of, replaced.astimezone(IST).date()) if replaced is not None else as_of
         if answered is None and ended <= due:
             continue  # replaced (or still open) before it fell due, unanswered: not counted
-        out.append((str(supplier), 1, int(answered is not None and answered <= due)))
+        quick = kind == "accept" and answered is not None and answered <= due
+        issue = (
+            None
+            if quick
+            else {
+                "po_no": po_no,
+                "version": version,
+                "outcome": {"decline": "Declined", "change": "Change requested", "accept": "Accepted late"}.get(
+                    kind, "No answer by due date"
+                ),
+                "reason": reason,
+                "answered_on": answered.isoformat() if answered else None,
+                "due_on": due.isoformat(),
+                "late": answered is None or answered > due,
+            }
+        )
+        out.append((str(supplier), int(quick), issue))
     return out
 
 

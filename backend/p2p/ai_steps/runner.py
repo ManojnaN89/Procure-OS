@@ -6,6 +6,7 @@ created for a person with everything the model said and why it was rejected. A s
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -14,9 +15,10 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from p2p.agents import trace
-from p2p.ai_steps.adapters import InvalidOutput, ModelError
+from p2p.ai_steps.adapters import Messages, ModelError, ModelRefusal
 from p2p.ai_steps.evidence import EvidenceFailure, check_evidence
 from p2p.ai_steps.gateway import Completion, Gateway
+from p2p.ai_steps.prompts import canonical_json
 from p2p.platform import audit, tasks
 from p2p.platform.sod import Actor
 
@@ -50,6 +52,7 @@ class AiStep:
     schema: type[BaseModel]
     evidence_paths: list[str] = field(default_factory=list)  # fields whose values must appear in the source text
     min_confidence: float | None = None  # needs a `confidence` field (0 to 1) on the schema
+    evidence_check: Callable[[Any, str], list[str]] | None = None
 
 
 @dataclass
@@ -64,6 +67,8 @@ class StepResult:
 
 def _problems(step: AiStep, value: BaseModel, source: str) -> list[str]:
     problems = [f"{f.path}={f.value!r}: {f.reason}" for f in _evidence(step, value, source)]
+    if step.evidence_check is not None:
+        problems.extend(step.evidence_check(value, source))
     if step.min_confidence is not None:
         confidence = getattr(value, "confidence", None)
         if confidence is None:
@@ -75,6 +80,14 @@ def _problems(step: AiStep, value: BaseModel, source: str) -> list[str]:
 
 def _evidence(step: AiStep, value: BaseModel, source: str) -> list[EvidenceFailure]:
     return check_evidence(value, source, step.evidence_paths)
+
+
+def step_messages(step: AiStep, source: str, inputs: dict[str, Any] | None = None) -> Messages:
+    fields = {k: canonical_json(v) if isinstance(v, (dict, list)) else v for k, v in (inputs or {}).items()}
+    return [
+        {"role": "system", "content": step.system},
+        {"role": "user", "content": step.user_template.format(source=source, **fields)},
+    ]
 
 
 def run_step(
@@ -118,16 +131,17 @@ def _run(
     review_sla_hours: Decimal | int,
     case_id: int | None,
 ) -> StepResult:
-    messages = [
-        {"role": "system", "content": step.system},
-        {"role": "user", "content": step.user_template.format(source=source, **(inputs or {}))},
-    ]
+    messages = step_messages(step, source, inputs)
     failures: list[str] = []
     last: tuple[BaseModel, Completion] | None = None
     for attempt, route_name in enumerate((step.name, f"{step.name}.strong")):
         try:
             got = gateway.extract(route_name, messages, step.schema, db=db, prompt_version=step.prompt_version)
-        except (InvalidOutput, ModelError) as exc:
+        except ModelRefusal:
+            last = None
+            failures = [f"{route_name}: the model declined to read this source"]
+            break
+        except ModelError as exc:
             failures = [f"{route_name}: {type(exc).__name__}: {str(exc)[:200]}"]
             continue
         last = (got.value, got.completion)

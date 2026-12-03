@@ -23,7 +23,7 @@ from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import pin_today
-from p2p.invoices import advances, bank_statement, runs, tds
+from p2p.invoices import advances, bank_statement, runs, settlement, tds
 from p2p.platform import proposals
 
 D = Decimal
@@ -98,6 +98,41 @@ def test_a_section_is_changed_only_with_a_reason_and_the_amount_is_worked_out_ag
 
 
 # ---- runs, the lock, the re-check -------------------------------------------------------------
+
+
+def test_payment_advice_lists_the_confirmed_tds_and_net_payment_for_the_invoice(
+    ledger: Session, outbox: Outbox
+) -> None:
+    _earlier_purchase(ledger, "4999900")
+    finance, approver, _ = _people(ledger)
+    ledger.execute(text("update company set tan = 'ABCD00000A'"))
+    ledger.commit()
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    inv = _invoice(ledger, po_no, "10", "100", number="SYNTHETIC-1")
+    (entry_id, booked_date) = ledger.execute(
+        text("select e.id, i.invoice_date from tds_entry e join invoice i on i.no = e.invoice_no where i.no = :n"),
+        {"n": inv.no},
+    ).one()
+    tds.confirm(ledger, [entry_id], finance)
+    _due_on(ledger, inv.no, TODAY)
+    pin_today(TODAY)
+    run_no = _propose(ledger, finance, TODAY)
+    _file(ledger, outbox, run_no, finance, approver)
+    pay_no = ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one()
+
+    settlement.record(ledger, pay_no, finance, utr="SYNTHETIC123", value_date=TODAY, evidence=None)
+
+    (advice,) = [m["body"] for m in outbox.sent if m["subject"] == f"Payment advice {pay_no}"]
+    for expected in (
+        "UTR: SYNTHETIC123",
+        f"on {TODAY:%d %b %Y}",
+        "Payer TAN: ABCD00000A",
+        f"SYNTHETIC-1 dated {booked_date:%d %b %Y}: gross ₹ 1,180.00",
+        "TDS s.393(1) Table Sl. 8(ii) [194Q], rate 0.1%, base ₹ 900.00, amount ₹ 0.90",
+        "net paid ₹ 1,179.10",
+        "The TDS certificate for the quarter will follow.",
+    ):
+        assert expected in advice, expected
 
 
 def test_an_approved_advance_is_paid_first_in_a_run_and_its_tax_is_booked_when_the_bank_settles_it(

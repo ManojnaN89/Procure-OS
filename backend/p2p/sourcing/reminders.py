@@ -19,7 +19,7 @@ from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.sourcing import reminder_due
 from p2p.platform import audit, emails, reference, routing, worker
 from p2p.platform.sod import Actor
-from p2p.sourcing import service
+from p2p.sourcing import line_scope, service
 
 log = logging.getLogger(__name__)
 JOB = "rfq_reminders"
@@ -124,12 +124,12 @@ def run(
             result.sent.append(key)
             continue
         rfq = {"no": row["rfq_no"], "due_date": row["due_date"]}
-        lines = [
-            dict(r)
-            for r in db.execute(
+        lines = line_scope.for_supplier(
+            db, row["rfq_no"], row["supplier_code"],
+            [dict(r) for r in db.execute(
                 text("select * from rfq_line where rfq_no = :n order by line_no"), {"n": row["rfq_no"]}
-            ).mappings()
-        ]
+            ).mappings()],
+        )  # fmt: skip
         category = db.execute(
             text("select name from item_category where code = :c"), {"c": row["category_code"]}
         ).scalar()

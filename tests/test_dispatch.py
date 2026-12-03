@@ -140,15 +140,17 @@ def test_the_supplier_acknowledges_with_a_date_and_a_late_promise_is_flagged(sho
     with pytest.raises(dispatch.DispatchError, match="does not exist"):
         dispatch.acknowledge(shop, "NOPE", sod.user(1), promised=None, note=None)
 
-    # the line is needed by 20 Nov; 23 Nov is within the 3 days the company accepts (flagged), 24 Nov is not (refused)
-    with pytest.raises(dispatch.DispatchError, match="24 Nov 2026 is 4 days after the date ordered"):
-        dispatch.acknowledge(shop, po_no, sod.user(logins["buyer"]), promised={1: date(2026, 11, 24)}, note="x")
+    # The line is due on Friday. Monday is the first working day and Thursday is the fourth.
+    shop.execute(text("update location set working_days = 'Mon-Fri' where code = 'WH-BLR'"))
+    shop.commit()
+    with pytest.raises(dispatch.DispatchError, match="26 Nov 2026 is 4 working days after 20 Nov 2026"):
+        dispatch.acknowledge(shop, po_no, sod.user(logins["buyer"]), promised={1: date(2026, 11, 26)}, note="x")
     assert shop.execute(text("select status from po")).scalar_one() == "sent"  # nothing written
     warnings = dispatch.acknowledge(
         shop, po_no, sod.user(logins["buyer"]), promised={1: date(2026, 11, 23)}, note="Dispatch Monday"
     )
 
-    assert warnings == ["line 1 (Bearing): 23 Nov 2026, 3 days later than ordered (20 Nov 2026)"]
+    assert warnings == ["line 1 (Bearing): 23 Nov 2026, 1 working day later than ordered (20 Nov 2026)"]
     assert shop.execute(text("select status, ack_note, acknowledged_at is not null from po")).one() == (
         "acknowledged",
         "Dispatch Monday",

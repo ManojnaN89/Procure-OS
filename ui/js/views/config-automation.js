@@ -36,12 +36,13 @@ const ConfigurationAutomationView = {
     const content = host.firstElementChild;
     const refresh = async (focusKey) => {
       const read = (path, allowed = true) => allowed ? API.getJSON(this.base + path) : null;
-      const [policy, automation, capabilities, cost, handover, freshness, policyHistory] = await Promise.allSettled([
+      const [policy, automation, capabilities, cost, handover, freshness, policyHistory, policies] = await Promise.allSettled([
         read("/autopilot", canEdit), read("/automation", canEdit), read("/capabilities"), read("/ai-cost"),
         SettingsView.mayAny(["po.create", "grn.create", "grn.unordered_approve", "invoice.match",
           "invoice.approve", "payment.approve", "request.approve", "audit.view"]) ? API.getJSON("/api/exceptions?kind=ai_handover") : null,
         canEdit && Auth.can("admin.erp") ? API.getJSON("/api/erp/freshness") : null,
         read("/changes?area=autopilot&key=policy&limit=6", canAudit),
+        read("/policies", canEdit),
       ]);
       if (!content.isConnected) return;
       const editors = new Map();
@@ -67,6 +68,8 @@ const ConfigurationAutomationView = {
         ? `<div class="control-columns"><div class="u-stack">
           ${heading ? "" : toggle}${this.policyCard(policy, automation.value?.kill_switch, addAction, canAudit)}
           ${this.freshnessCard(freshness, addAction)}
+          ${this.mrpGuardCard(policies, addAction, canAudit)}
+          ${this.paymentRunCard(policies, addAction, canAudit)}
           ${this.behaviourCard(automation.value, addAction)}</div>
           <aside class="u-stack">${this.stopCard(automation, addAction, canAudit)}
           ${this.policySummary(policy.value, automation.value, addAction, canAudit, policyHistory.value)}</aside></div>`
@@ -95,6 +98,40 @@ const ConfigurationAutomationView = {
     };
     content.innerHTML = UI.skeletonRows(8, "Loading automation");
     await refresh();
+  },
+
+  mrpGuardCard(result, action, canAudit) {
+    if (result.status !== "fulfilled") return SettingsView.failedCard("MRP release", result);
+    const rows = (result.value?.settings || []).filter(({ key }) => key === "mrp_auto_release" || key.startsWith("mrp_guard_"));
+    return UI.card({ title: "MRP release", body: this.policyRows(rows.map((row) => {
+      const toggle = row.kind === "bool";
+      const on = row.value === "true";
+      const value = toggle ? (on ? "On" : "Off") : row.key === "mrp_guard_buy_limit" ? UI.money(row.value, true) : `${row.value}×`;
+      const editor = {
+        title: row.label, path: `/policies/${encodeURIComponent(row.key)}`,
+        body: toggle ? UI.filterSelect({ label: "Setting", name: "value", options: this.switches, value: String(!on) })
+          : this.numberField(row.label, "value", row.value, { max: row.max, step: row.key === "mrp_guard_buy_limit" ? ".01" : "any" }),
+        payload: ({ value }) => ({ value }),
+        success: "MRP release setting saved",
+      };
+      return [`<strong>${escapeHtml(row.label)}</strong><div class="cell-muted">${escapeHtml(row.help)}</div>`,
+        action(row.key, editor, canAudit ? { area: "policy", key: row.key } : null, value, "", row.label, toggle ? on : null)];
+    })) });
+  },
+
+  paymentRunCard(result, action, canAudit) {
+    const row = result.value?.settings.find(({ key }) => key === "auto_payment_run");
+    if (!row) return "";
+    const on = row.value === "true";
+    const edit = {
+      title: row.label, path: "/policies/auto_payment_run",
+      body: UI.filterSelect({ label: "Setting", name: "value", options: this.switches, value: String(!on) }),
+      payload: ({ value }) => ({ value }), success: "Payment run setting saved",
+    };
+    return UI.card({ title: "Payment runs", body: this.policyRows([
+      [escapeHtml(row.label), action(row.key, edit, canAudit ? { area: "policy", key: row.key } : null,
+        on ? "On" : "Off", "", row.label, on)],
+    ]) });
   },
 
   freshnessCard(result, action) {
@@ -139,7 +176,7 @@ const ConfigurationAutomationView = {
       const records = new Map(changes.map((row) => [Number(row.new_value?.revision), row]));
       return versions.map((version) => ({
         ...version, ...records.get(Number(version.revision)), at: version.created_at,
-        label: `Version ${version.revision} · From ${UI.date(version.effective_from)}`,
+        label: `Version ${version.revision} · ${ConfigUI.effectiveDate(version.effective_from)}`,
       }));
     };
     const history = canAudit ? { area: "autopilot", key: "policy", merge: versionRows } : { fallback: versionRows() };
@@ -148,7 +185,7 @@ const ConfigurationAutomationView = {
     return UI.card({
       title: "Autopilot policy",
       actions: action("policy", null, history, "", "", "Autopilot policy"),
-      sub: `Version ${escapeHtml(revision)} · In force from ${UI.date(policy.effective_from)}`,
+      sub: `Version ${escapeHtml(revision)} · ${ConfigUI.effectiveDate(policy.effective_from, "In force from ")}`,
       body: `<div class="u-stack">
         <div>${UI.statusChip(...status)}</div>
         <form class="u-stack" data-automation-edit data-autopilot-policy="${escapeHtml(latest)}">
@@ -235,7 +272,7 @@ const ConfigurationAutomationView = {
         : policy.trial_mode ? "Autopilot is in trial mode. It checks orders without issuing them."
           : `Autopilot can issue qualifying orders up to ${UI.wholeMoney(policy.autopilot_limit)} before GST.`;
     const changes = versions.slice(0, 4).map((row) => ({
-      title: `Policy version ${row.revision}`, date: row.created_at, detail: row.reason || `From ${UI.date(row.effective_from)}`,
+      title: `Policy version ${row.revision}`, date: row.created_at, detail: row.reason || ConfigUI.effectiveDate(row.effective_from),
     }));
     const fields = [["enabled", "Autopilot"], ["trial_mode", "Mode"], ...this.limits, ...this.stages];
     const show = (key, value) => {

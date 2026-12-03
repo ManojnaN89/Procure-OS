@@ -51,9 +51,9 @@ def _approve(db: Session, po: str, user_id: int, **body: Any) -> Any:
     )
 
 
-def _ask(db: Session, po: str, user_id: int) -> Any:
+def _ask(db: Session, po: str, user_id: int, **body: Any) -> Any:
     return client.post(
-        f"/api/purchase-orders/{po}/approval-code", json={}, headers=_headers(db.info["slug"], user_id, "Approver")
+        f"/api/purchase-orders/{po}/approval-code", json=body, headers=_headers(db.info["slug"], user_id, "Approver")
     )
 
 
@@ -116,10 +116,13 @@ def test_a_code_for_one_version_does_not_approve_the_next(
     # the buyer cuts it to 700 while it waits: version 2, still the director's band
     changes.revise(tiers, tiers.info["slug"], po, logins["buyer"], "Fewer", [changes.LineChange(1, qty=D("700"))])
 
+    refused = _ask(tiers, po, logins["director"], version=1)
+    assert refused.status_code == 409 and "now version 2" in refused.json()["detail"]
+    assert len(codes) == 1
     stale = _approve(tiers, po, logins["director"], version=2, code=old)
 
     assert stale.status_code == 409 and "ask for one" in stale.json()["detail"]
-    assert _ask(tiers, po, logins["director"]).status_code == 200
+    assert _ask(tiers, po, logins["director"], version=2).status_code == 200
     assert _approve(tiers, po, logins["director"], version=2, code=_code(codes)).status_code == 200
 
 

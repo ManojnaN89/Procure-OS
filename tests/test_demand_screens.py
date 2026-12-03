@@ -39,12 +39,12 @@ def _non_stock(company: Company) -> None:
 
 
 def _status(page: Page) -> Locator:
-    return page.locator(".suite-object .suite-heading")
+    return page.locator(".rec-head-title .pill")
 
 
 def _request_action(page: Page, name: str) -> None:
     action = page.get_by_role("button", name=name, exact=True)
-    overflow = page.locator(".suite-object .suite-overflow")
+    overflow = page.locator(".rec-head .suite-overflow")
     if overflow.count() and not action.is_visible():
         overflow.get_by_text("More", exact=True).click()
     action.click()
@@ -80,7 +80,8 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
         page.get_by_label("Quantity", exact=True).fill("200")
         saved = _post(page, "/api/requisitions", page.locator("#reqSave")).json()
         request_no = saved["id"]
-        expect(page.locator("#appContent h1")).to_contain_text("Bearing")
+        expect(page.locator("#appContent h1")).to_contain_text("Purchase request")
+        expect(page.get_by_role("table", name="Items")).to_contain_text("Bearing")
         expect(_status(page)).to_contain_text(re.compile("draft", re.I))
         expect(page.locator("#withdrawBtn")).to_have_count(0)  # nothing to take back from approval yet
         expect(page.locator("#cancelReqBtn")).to_have_count(1)
@@ -95,25 +96,26 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
         expect(draft).to_have_attribute("aria-current", "true")
         page.goto(f"{URL}/#/requisitions")
         expect(draft).to_be_visible()
-        draft.get_by_role("button", name=re.compile(r"Bearing")).click()
-        page.locator("#requestPreviewPanel").get_by_role("link", name="Open full page", exact=True).click()
+        draft.get_by_role("button", name=re.compile(r"Bearing")).click()  # opens the full page, never a panel
+        expect(page).to_have_url(re.compile(rf"#/requisitions/{re.escape(request_no)}$"))
+        expect(page.locator("#reqTrail")).to_contain_text("to submit")
 
         # submit, change your mind, take it back, submit again
         page.locator("#submitBtn").click()
-        expect(_status(page)).to_contain_text(re.compile(r"Pending|Submitted"))
+        expect(_status(page)).to_contain_text(re.compile(r"Pending|Submitted|Waiting"))
         expect(page.locator("#withdrawBtn")).to_have_count(1)
         expect(page.locator("#submitBtn")).to_have_count(0)
         _request_action(page, "Withdraw")
         expect(_status(page)).to_contain_text(re.compile("draft", re.I))
         page.locator("#submitBtn").click()
-        expect(_status(page)).to_contain_text(re.compile(r"Pending|Submitted"))
+        expect(_status(page)).to_contain_text(re.compile(r"Pending|Submitted|Waiting"))
 
         # the stores head sees the decision waiting, and sees no way to withdraw or cancel someone else's request
         head = open_app(browser, LAPTOP)
         sign_in(head, company.emails["Approver"])
         head.goto(f"{URL}/#/requisitions")
         record_rows(head, "Purchase requisitions").get_by_role("button", name=re.compile(r"Bearing")).click()
-        review = head.locator("#requestPreviewPanel")
+        review = head.locator("#appContent")
         expect(review.get_by_role("button", name="Approve", exact=True)).to_be_visible()
         expect(review.locator("#withdrawBtn")).to_have_count(0)
         expect(review.locator("#cancelReqBtn")).to_have_count(0)
@@ -131,10 +133,11 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
         _request_action(page, "Copy request")
         expect(page).to_have_url(re.compile(rf"#/requisitions/(?!{re.escape(request_no)}$)REQ-[^/?]+$"))
         copy_no = page.url.rsplit("/", 1)[1]
-        expect(page.locator("#appContent h1")).to_contain_text("Bearing")
+        expect(page.locator("#appContent h1")).to_contain_text("Purchase request")
+        expect(page.get_by_role("table", name="Items")).to_contain_text("Bearing")
         expect(_status(page)).to_contain_text(re.compile("draft", re.I))
         expect(page.locator("#appContent")).to_contain_text("Copy of")
-        expect(page.get_by_role("table", name="Items", exact=True).get_by_role("cell", name="200 NOS")).to_be_visible()
+        expect(page.get_by_role("table", name="Items", exact=True).get_by_role("cell", name="200 pcs")).to_be_visible()
 
         # the list can be exported: a file with a name, a header and both requests, as exact text
         page.goto(f"{URL}/#/requisitions")
@@ -185,7 +188,7 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         store.locator("#stockWhy").fill("Press 3 repair")
         store.locator("#stockSave").click()
         expect(store.locator("#stockAction")).to_contain_text("Stock issued")
-        expect(row.locator('[data-column="on_hand"]')).to_have_text("3 NOS")
+        expect(row.locator('[data-column="on_hand"]')).to_have_text("3 pcs")
 
         # count the shelf: 7 on it, the books are made to say 7 and the reason is kept
         stock_item.click()
@@ -196,7 +199,7 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         store.locator("#stockWhy").fill("Found a box behind the rack")
         store.locator("#stockSave").click()
         expect(store.locator("#stockAction")).to_contain_text("now match the count")
-        expect(row.locator('[data-column="on_hand"]')).to_have_text("7 NOS")
+        expect(row.locator('[data-column="on_hand"]')).to_have_text("7 pcs")
         company.db.rollback()
         assert (
             company.db.execute(text("select reason from audit_event where action = 'stock.adjust'")).scalar_one()
@@ -208,7 +211,7 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         sign_in(requester, company.emails["Requester"])
         requester.goto(f"{URL}/#/inventory")
         requester_row = record_rows(requester, "Stock by place")
-        expect(requester_row.locator('[data-column="on_hand"]')).to_have_text("7 NOS")
+        expect(requester_row.locator('[data-column="on_hand"]')).to_have_text("7 pcs")
         expect(
             requester_row.get_by_role("button", name=re.compile(r"^Actions for"), include_hidden=True)
         ).to_have_count(0)
@@ -223,6 +226,23 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         company.db.execute(text("delete from stock_movement"))
         company.db.commit()
         clear_stock_and_approvals(company)
+
+
+def test_a_planner_can_open_the_upload_with_a_stale_sign_in_profile(company: Company, browser: Any) -> None:
+    page = open_app(browser, LAPTOP)
+    sign_in(page, company.emails["Planner"])
+    planning_pages = page.get_by_role("button", name="Material Planning pages", exact=True)
+    if planning_pages.get_attribute("aria-expanded") == "false":
+        planning_pages.click()
+    imports = page.locator("#nav-material-planning").get_by_role("link", name="Demand Imports", exact=True)
+    expect(imports).to_be_visible()
+    page.evaluate("Auth.me.permissions = Auth.me.permissions.filter((action) => action !== 'demand.import')")
+    imports.click()
+
+    page.get_by_role("button", name="Load from the ERP", exact=True).click()
+    page.locator('#dmBody select[name="kind"]').select_option("production_order")
+    page.locator("#dmContinue").click()
+    expect(page.locator("#dmFile")).to_be_visible()
 
 
 def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_rest(
@@ -314,10 +334,12 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside")
         expect(confirmer.locator("#scNote")).to_contain_text("5 NOS")
         expect(confirmer.locator("#scNote")).to_contain_text("3 NOS")
-        expect(confirmer.locator("#scNote")).to_contain_text("Ready to submit")
+        draft = confirmed["draft_handoffs"][request_no]
+        next_step = f"Waiting for {draft['owner']} to submit" if draft["owner"] else "A requester needs to be assigned"
+        expect(confirmer.locator("#scNote")).to_contain_text(next_step)
         toast = confirmer.locator(f"#toastHost a[href='#/requisitions?highlight={request_no}']")
         expect(toast).to_contain_text("Set aside 1 item")
-        expect(toast).to_contain_text("Ready to submit")
+        expect(toast).to_contain_text(next_step)
         draft_link = confirmer.locator("#scNote").get_by_role("link", name=f"Request {request_no}", exact=True)
         expect(draft_link).to_have_attribute("href", f"#/requisitions/{request_no}")
         company.db.rollback()
@@ -330,6 +352,8 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         sign_in(submitter, company.emails["Buyer"])
         submitter.goto(f"{URL}/#/requisitions/{request_no}")
         expect(_status(submitter)).to_contain_text(re.compile("draft", re.I))
+        expect(submitter.locator("#appContent")).to_contain_text(check_no)
+        expect(submitter.locator("#appContent")).to_contain_text("Standard price")
         submitter.locator("#submitBtn").click()
         expect(_status(submitter)).to_contain_text(re.compile("approved", re.I))
 
@@ -367,9 +391,15 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(row).to_contain_text("issued too many")
         row.get_by_role("button", name="Review change", exact=True).click()
         case = store.locator("#excRecord")
-        case.locator('[data-case-action="close"]').click()
-        case.get_by_label("Outcome", exact=True).select_option("returned_to_stock")
-        case.locator('button[form="excActionForm"]').click()
+        close = case.locator('[data-case-action="close"]')
+        outcome = case.get_by_label("Outcome", exact=True)
+        close.click()
+        expect(outcome).to_be_visible()
+        case.get_by_role("button", name="Cancel", exact=True).click()
+        expect(outcome).to_have_count(0)
+        close.click()
+        outcome.select_option("returned_to_stock")
+        case.locator('footer button[form="excActionForm"]').click()
         expect(row).to_have_count(0)
         company.db.rollback()
         assert company.db.execute(text("select outcome from demand_change_case")).scalar_one() == "returned_to_stock"
@@ -422,7 +452,7 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         page.get_by_label("Quantity", exact=True).fill("200")
         first = _post(page, "/api/requisitions", page.locator("#reqSave")).json()["id"]
         _post(page, f"/api/requisitions/{first}/submit", page.locator("#submitBtn"))
-        expect(_status(page)).to_contain_text(re.compile(r"Pending|Submitted"))
+        expect(_status(page)).to_contain_text(re.compile(r"Pending|Submitted|Waiting"))
         bulk_requests = [{"no": "R-2", "item": "Spanner set"}, {"no": "R-3", "item": "Hand drill"}]
         company.db.execute(
             text(
@@ -463,15 +493,13 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         head.locator("#lowerBtn").click()
         head.locator(".lowerQty").fill("120")
         approval = f"/api/requisitions/{first}/approve"
-        _post(head, approval, head.locator("#lowerOk"), status=409)
-        expect(head.locator("#actionNote")).to_contain_text("reason")
+        head.locator("#lowerOk").click()  # no reason: asked for on the screen, nothing is sent
+        expect(head.locator("#lowerBox")).to_contain_text("Give a reason")
         head.locator("#lowerReason").fill("We still hold stock")
         _post(head, approval, head.locator("#lowerOk"))
         expect(_status(head)).to_contain_text(re.compile("approved", re.I))
-        estimate = head.locator(".suite-object .suite-facets > div").filter(
-            has=head.get_by_text("Estimate", exact=True)
-        )
-        expect(estimate.locator("dd")).to_have_text("₹12,000")
+        estimate = head.locator(".rec-fig").filter(has=head.get_by_text("Estimated value", exact=True))
+        expect(estimate.locator(".rec-fig-value")).to_have_text("₹12,000")
 
         # Select the other two in the inbox and confirm the bulk action there.
         head.goto(f"{URL}/#/approvals/decisions")
@@ -487,7 +515,7 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         bulk.click()
         confirm = bar.get_by_role("group", name=re.compile(r"^Approve "))
         approved = _post(
-            head, "/api/requisitions/bulk-approve", confirm.get_by_role("button", name="Yes", exact=True)
+            head, "/api/requisitions/bulk-approve", confirm.get_by_role("button", name="Confirm", exact=True)
         ).json()
         assert set(approved["approved"]) == set(bulk_nos)
         toast = head.locator("#toastHost .toast").filter(has_text="2 requests approved")

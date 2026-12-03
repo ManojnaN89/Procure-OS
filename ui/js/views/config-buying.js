@@ -149,7 +149,7 @@ const ConfigurationBuyingView = (() => {
     return F.history(table("Rule versions", [["version", "Version"], ["start", "From"], ["end", "Through"],
       ["by", "Changed by"], ["at", "Changed on"], ["why", "Reason"], ["value", "Rule"], ["actions", ""]],
     versions.map((row) => ({
-      version: `${row.version} · ${versionTitle(row)}`, start: esc(UI.date(row.effective_from)),
+      version: `${row.version} · ${versionTitle(row)}`, start: esc(ConfigUI.effectiveDate(row.effective_from, "")),
       end: esc(row.never_used ? "—" : row.effective_to ? UI.date(row.effective_to) : "Open"),
       by: esc(/^user:\d+$/.test(row.by || "") ? "Administrator" : row.by || "—"),
       at: esc(UI.dateTime(row.at)), why: esc(row.note || "—"),
@@ -231,7 +231,7 @@ const ConfigurationBuyingView = (() => {
       const current = versions.find((row) => row.in_force);
       const descriptions = current ? spec.describe(current, data) : [];
       const wider = spec.company === false || company(state) ? null : data.versions.find((row) => row.in_force && matches(row, emptyScope));
-      const status = current ? `In force from ${UI.date(current.effective_from)} · Version ${current.version}` :
+      const status = current ? `${ConfigUI.effectiveDate(current.effective_from, "In force from ")} · Version ${current.version}` :
         spec.company === false ? "Bills without a PO blocked" : company(state) ? "No rule in force" : "Uses the wider rule";
       results.innerHTML = `<div class="suite-form-section"><div class="btn-row"><strong>${esc(status)}</strong>${
         button("version", versions.length ? "New version" : "Set rule", "", true)}</div>${

@@ -23,7 +23,7 @@ from p2p.sourcing import benchmarks, notes, price_review, price_view
 
 router = APIRouter(prefix="/api", tags=["prices"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
-Viewer = Annotated[routing.TenantContext, Depends(require("price.view"))]
+Viewer = Annotated[routing.TenantContext, Depends(require(price_view.VIEW_PERMISSION))]
 Enterer = Annotated[routing.TenantContext, Depends(require("benchmark.enter"))]
 Verifier = Annotated[routing.TenantContext, Depends(require("benchmark.verify"))]
 Buyer = Annotated[routing.TenantContext, Depends(require("rfq.create"))]

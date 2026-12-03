@@ -46,6 +46,7 @@ class LineAmounts:
     cgst: Decimal
     sgst: Decimal
     igst: Decimal
+    buyer_gst: Decimal = Decimal("0.00")
 
     @property
     def tax(self) -> Decimal:
@@ -63,11 +64,24 @@ def line_amounts(
     supplier_state: str,
     place_of_supply_state: str,
     registration: Registration = Registration.REGULAR,
+    *,
+    reverse_charge: bool = False,
 ) -> LineAmounts:
-    """Taxable value is quantity times the net price, rounded to paise. The tax follows the states and the registration."""
+    """Keep the buyer's reverse-charge GST outside the amounts payable to the supplier."""
     taxable = round_money(to_decimal(qty) * to_decimal(unit_price))
-    split: GstSplit = gst_split(taxable, rate_pct, supplier_state, place_of_supply_state, registration)
+    split: GstSplit = gst_split(
+        taxable, rate_pct, supplier_state, place_of_supply_state,
+        Registration.REGULAR if reverse_charge else registration,
+        reverse_charge=reverse_charge,
+    )  # fmt: skip
+    if reverse_charge:
+        return LineAmounts(taxable, split.charged, split.charged, split.charged, buyer_gst=split.reverse_charge)
     return LineAmounts(taxable, split.cgst, split.sgst, split.igst)
+
+
+def reverse_charge_marked(*flags: str | bool | None) -> bool:
+    """Read the affirmative flags stored on supplier, item and category masters."""
+    return any(str(flag).strip().lower() in {"yes", "true", "y", "1"} for flag in flags)
 
 
 def charge_rate(line_rates: Sequence[Decimal]) -> Decimal:
@@ -81,6 +95,7 @@ class OrderTotals:
     cgst: Decimal
     sgst: Decimal
     igst: Decimal
+    buyer_gst: Decimal = Decimal("0.00")
 
     @property
     def total(self) -> Decimal:
@@ -95,6 +110,7 @@ def order_totals(parts: Sequence[LineAmounts]) -> OrderTotals:
         cgst=sum((p.cgst for p in parts), zero),
         sgst=sum((p.sgst for p in parts), zero),
         igst=sum((p.igst for p in parts), zero),
+        buyer_gst=sum((p.buyer_gst for p in parts), zero),
     )
 
 

@@ -28,7 +28,7 @@ from p2p.formulas.scope import label as scope_label
 from p2p.formulas.suppliers import LABELS
 from p2p.formulas.words import count
 from p2p.masters import regions
-from p2p.platform import audit, proposals
+from p2p.platform import audit, permissions, proposals
 from p2p.platform.sod import Actor, user
 from p2p.sourcing import documents
 
@@ -402,6 +402,32 @@ def activate(db: Session, contract: str, user_id: int, *, today: date) -> None:
         after={"status": "active", **done},
     )
     db.commit()
+
+
+def awaiting_activation(db: Session, user_id: int, today: date) -> list[dict[str, Any]]:
+    """Draft contracts this person can review, including drafts imported with no award."""
+    if not permissions.can_anywhere(db, user_id, "contract.activate"):
+        return []
+    return [
+        dict(row)
+        for row in db.execute(
+            text("""
+        select c.code, c.max_value, coalesce(s.trade_name, s.legal_name) as supplier_name
+        from contract c left join award_decision d on d.id = c.award_decision_id
+        left join supplier s on s.code = c.supplier_code
+        where c.status = 'draft' and (c.valid_to is null or c.valid_to >= :today)
+          and (c.award_decision_id is null or c.supplier_accepted_at is not null)
+          and c.created_by is distinct from :user_id and d.decided_by is distinct from :user_id
+          and not exists (
+            select 1 from price_record p where p.contract_code = c.code and p.created_by = :user_id
+              and p.version = (select max(v.version) from price_record v
+                               where v.contract_code = c.code and v.status = 'draft')
+          )
+        order by c.code
+        """),
+            {"user_id": str(user_id), "today": today},
+        ).mappings()
+    ]
 
 
 class AwardActivationRefused(MasterError):

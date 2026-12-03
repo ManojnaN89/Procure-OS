@@ -185,6 +185,72 @@ def picture(lines: list[str], qr: np.ndarray | None = None, *, fmt: str = "PNG")
     return buf.getvalue()
 
 
+def inr(x: Decimal) -> str:
+    """An amount in Indian digit grouping: 7,44,839.60."""
+    whole, frac = f"{x.quantize(PAISE, rounding=ROUND_HALF_UP):.2f}".split(".")
+    head, tail = whole[:-3], whole[-3:]
+    groups = []
+    while len(head) > 2:
+        groups.insert(0, head[-2:])
+        head = head[:-2]
+    return ",".join([head, *groups, tail] if head else [*groups, tail]) + "." + frac
+
+
+def table_pdf(spec: Spec, *, tax: str = "split", wide: bool = False) -> bytes:
+    """A tax invoice laid out the way most Indian billing software prints one (reportlab): the description wraps inside
+    its cell, the HSN code and unit stand between the description and the price, GST is two columns 'CGST 9%' and
+    'SGST 9%' (tax='split'), one 'IGST 18%' (tax='igst') or one 'GST 18%' (tax='gst') with the tax on every row, and the
+    totals are a 'Total' row of the table and a sentence below it. Narrow columns (the default) run two amounts
+    together in the text and put the part code on the row of numbers; wide ones (the demo's samples) do not."""
+    from reportlab.lib.pagesizes import A4  # noqa: PLC0415 - only these tests draw a table invoice
+    from reportlab.lib.styles import getSampleStyleSheet  # noqa: PLC0415
+    from reportlab.lib.units import mm  # noqa: PLC0415
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Table  # noqa: PLC0415
+
+    rate = spec.rows[0].rate
+    columns = {"split": [f"CGST {rate / 2:g}%", f"SGST {rate / 2:g}%"], "igst": [f"IGST {rate:g}%"], "gst": [f"GST {rate:g}%"]}
+    small = getSampleStyleSheet()["BodyText"].clone("small", fontSize=8, leading=10)
+    out = io.BytesIO()
+    head = [
+        "TAX INVOICE", "Original for recipient", spec.supplier_name, f"GSTIN {spec.gstin}", f"Invoice no: {spec.number}",
+        f"Invoice date: {spec.on:%d %b %Y}", f"Your PO: {spec.po_no}", "Bill to / Ship to", "Narmada Switchgear Private Limited",
+        f"GSTIN {spec.buyer_gstin}", "Due date: 30 days from the invoice date",
+    ]  # fmt: skip
+    table = [["#", "Description", "HSN", "Qty", "Unit", "Rate (Rs)", "Taxable (Rs)", *columns[tax], "Amount (Rs)"]]
+    sums = [D(0)] * (len(columns[tax]) + 2)
+    for no, row in enumerate(spec.rows, 1):
+        taxable = (row.qty * row.price).quantize(PAISE)
+        taxes = [(taxable * row.rate / 100 / len(columns[tax])).quantize(PAISE, rounding=ROUND_HALF_UP)] * len(columns[tax])
+        amounts = [taxable, *taxes, taxable + sum(taxes)]
+        sums = [a + b for a, b in zip(sums, amounts, strict=True)]
+        table.append([str(no), Paragraph(row.description, small), "8536", f"{row.qty:g}", "NOS", inr(row.price), *map(inr, amounts)])
+    table.append(["", "Total", "", "", "", "", *map(inr, sums)])
+    words = " + ".join(f"{name.split()[0]} Rs {inr(v)}" for name, v in zip(columns[tax], sums[1:-1], strict=True))
+    story = [Paragraph(text, small) for text in head]
+    story.append(Table(table, colWidths=[6 * mm, (52 if wide else 40) * mm, 11 * mm, 9 * mm, 10 * mm, (20 if wide else 18) * mm, (23 if wide else 21) * mm]
+        + [(19 if wide else 17) * mm] * len(columns[tax]) + [(23 if wide else 21) * mm]))
+    story.append(Paragraph(f"Invoice total: Rs {inr(sums[-1])} (taxable Rs {inr(sums[0])} + {words})", small))
+    story.append(Paragraph("Freight included. Warranty one year from delivery. Subject to Vadodara jurisdiction.", small))
+    SimpleDocTemplate(out, pagesize=A4, leftMargin=12 * mm, rightMargin=12 * mm).build(story)
+    return out.getvalue()
+
+
+AAROHI = {
+    "supplier_name": "Aarohi Circuit Protection Private Limited", "gstin": "24NSDCN0000X1ZZ", "buyer_gstin": "24NMSCN0000Z1ZS",
+    "on": date(2026, 12, 4), "po_no": "PO-VAD-2627-00003",
+}  # fmt: skip
+
+
+def aarohi(fuses: int = 16, **over: object) -> Spec:
+    """The demo's Aarohi invoice for PO-VAD-2627-00003: five air circuit breakers and a number of fuse links."""
+    fields: dict[str, object] = {
+        **AAROHI, "number": "AAR/2627/0912" if fuses == 16 else "AAR/2627/0913",
+        "rows": [Row("1600 A drawout air circuit breaker (NSW-ACB-1600)", D(5), D(124500)),
+                 Row("125 A NH fuse link (NSW-FUSE-125)", D(fuses), D(545))],
+    }  # fmt: skip
+    return Spec(**{**fields, **over})  # type: ignore[arg-type]
+
+
 def make(spec: Spec, *, qr: bool = False, kind: str = "pdf") -> bytes:
     """The invoice document. With qr=True it carries the e-invoice QR code (and prints the IRN)."""
     lines = text_lines(spec, irn=spec.irn_value if qr else None)

@@ -3,6 +3,49 @@
 from dataclasses import dataclass
 
 
+def label(name: str) -> str:
+    words = {
+        "abc": "ABC",
+        "bom": "BOM",
+        "erp": "ERP",
+        "gl": "GL",
+        "gst": "GST",
+        "gstin": "GSTIN",
+        "hsn_sac": "HSN/SAC",
+        "ifsc": "IFSC",
+        "moq": "MOQ",
+        "non_po": "Non-PO",
+        "org_user": "Person",
+        "pan": "PAN",
+        "qty": "Quantity",
+        "qty_per": "Quantity per",
+        "uom": "Unit",
+        "as_of": "As-of date",
+        "need_by": "Needed by",
+        "base_uom": "Base unit",
+        "purchase_uom": "Purchase unit",
+    }
+    if name in words:
+        return words[name]
+    first, *rest = name.split("_")
+    return " ".join([words.get(first, first.capitalize()), *(words.get(word, word) for word in rest)])
+
+
+def upload_title(name: str) -> str:
+    return {
+        "item": "Items",
+        "bom": "Bills of materials",
+        "supplier": "Suppliers",
+        "location": "Locations",
+        "contract": "Contracts",
+        "price_record": "Price lists and contract prices",
+        "stock_opening": "Opening stock",
+        "item_location": "Item planning by location",
+        "uom_conversion": "Unit conversions",
+        "item_standard_price": "Standard prices",
+    }.get(name, label(name))
+
+
 @dataclass(frozen=True)
 class Table:
     csv: str  # file name in the dataset's master folder

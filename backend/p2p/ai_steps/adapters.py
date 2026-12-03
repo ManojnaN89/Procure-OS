@@ -67,6 +67,7 @@ class RawResponse:
 
 
 Messages = list[dict[str, str]]
+FIXED_SEED = 42
 
 
 class Adapter(Protocol):
@@ -96,8 +97,17 @@ def _retry_after(headers: Any) -> float | None:
 
 class OpenAICompatAdapter:
     def __init__(
-        self, base_url: str, api_key: str, http_client: httpx2.Client | None = None, timeout: float = 120.0
+        self,
+        base_url: str,
+        api_key: str,
+        http_client: httpx2.Client | None = None,
+        timeout: float = 120.0,
+        *,
+        supports_seed: bool = False,
+        seeded_models: frozenset[str] = frozenset(),
     ) -> None:
+        self.supports_seed = supports_seed
+        self.seeded_models = seeded_models
         self.client = openai.OpenAI(
             base_url=base_url, api_key=api_key or "none", max_retries=0, http_client=http_client, timeout=timeout
         )
@@ -119,7 +129,9 @@ class OpenAICompatAdapter:
         if json_output:
             kwargs["response_format"] = {"type": "json_object"}
         if extra:
-            kwargs["extra_body"] = extra  # provider-specific settings, for example reasoning_effort
+            kwargs["extra_body"] = {k: v for k, v in extra.items() if k not in {"temperature", "seed"}}
+        if temperature == 0 and (self.supports_seed or model in self.seeded_models):
+            kwargs["seed"] = FIXED_SEED
         try:
             raw = self.client.chat.completions.with_raw_response.create(
                 model=model,

@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,13 @@ _EXCEPTION = re.compile(r"other than|except|\bany\b|\[|\(", re.IGNORECASE)
 def reference_dir() -> Path:
     configured = get_settings().reference_dir
     return Path(configured) if configured else REPO_ROOT / "data" / "reference"
+
+
+def uom_codes(db: Session) -> set[str]:
+    """Use the tenant's unit reference, or its source data before reference tables are seeded."""
+    return set(db.scalars(text("select code from ref_uom"))) or {
+        row["code"] for row in _rows(reference_dir() / "gst_uqc_units.csv")
+    }
 
 
 def _rows(path: Path) -> list[dict[str, str]]:
@@ -137,36 +145,8 @@ def load_tds_sections(db: Session, directory: Path | None = None) -> int:
     return _load_tds(db, tds)
 
 
-def load_reference(db: Session, directory: Path | None = None) -> dict[str, int]:
-    """Replace the reference tables of one tenant database with the contents of the reference files."""
-    d = directory or reference_dir()
-    counts: dict[str, int] = {}
-    for table in (
-        "ref_gst_state",
-        "ref_uom",
-        "ref_hsn_sac",
-        "ref_gst_rate",
-        "ref_holiday",
-        "ref_rbi_bank_rate",
-    ):
-        db.execute(text(f"delete from {table}"))  # noqa: S608 - fixed table names
-
-    def insert(table: str, cols: list[str], rows: list[dict[str, Any]]) -> None:
-        if rows:
-            names = ", ".join(cols)
-            values = ", ".join(f":{c}" for c in cols)
-            db.execute(text(f"insert into {table} ({names}) values ({values})"), rows)  # noqa: S608 - fixed names
-        counts[table] = len(rows)
-
-    insert("ref_gst_state", ["code", "name"], _rows(d / "gst_state_codes.csv"))
-    insert("ref_uom", ["code", "name"], _rows(d / "gst_uqc_units.csv"))
-    hsn = {(r["code"], r["kind"]): r for r in _rows(d / "hsn_sac_codes.csv")}
-    insert(
-        "ref_hsn_sac",
-        ["code", "kind", "level", "description"],
-        [{k: r[k] for k in ("code", "kind", "level", "description")} for r in hsn.values()],
-    )
-
+def gst_rate_rows(d: Path) -> list[dict[str, Any]]:
+    """GST rates as supplied by the reference files."""
     rates: list[dict[str, Any]] = []
     for r in _rows(d / "gst_goods_rates_2025-09-22.csv"):
         igst = _dec(r["igst_rate"])
@@ -249,6 +229,40 @@ def load_reference(db: Session, directory: Path | None = None) -> dict[str, int]
                 source=r["source"][:200],
             )
         )
+    return rates
+
+
+def load_reference(db: Session, directory: Path | None = None) -> dict[str, int]:
+    """Replace the reference tables of one tenant database with the contents of the reference files."""
+    d = directory or reference_dir()
+    counts: dict[str, int] = {}
+    for table in (
+        "ref_gst_state",
+        "ref_uom",
+        "ref_hsn_sac",
+        "ref_gst_rate",
+        "ref_holiday",
+        "ref_rbi_bank_rate",
+    ):
+        db.execute(text(f"delete from {table}"))  # noqa: S608 - fixed table names
+
+    def insert(table: str, cols: list[str], rows: list[dict[str, Any]]) -> None:
+        if rows:
+            names = ", ".join(cols)
+            values = ", ".join(f":{c}" for c in cols)
+            db.execute(text(f"insert into {table} ({names}) values ({values})"), rows)  # noqa: S608 - fixed names
+        counts[table] = len(rows)
+
+    insert("ref_gst_state", ["code", "name"], _rows(d / "gst_state_codes.csv"))
+    insert("ref_uom", ["code", "name"], _rows(d / "gst_uqc_units.csv"))
+    hsn = {(r["code"], r["kind"]): r for r in _rows(d / "hsn_sac_codes.csv")}
+    insert(
+        "ref_hsn_sac",
+        ["code", "kind", "level", "description"],
+        [{k: r[k] for k in ("code", "kind", "level", "description")} for r in hsn.values()],
+    )
+
+    rates = gst_rate_rows(d)
     insert(
         "ref_gst_rate",
         [
@@ -308,21 +322,50 @@ class RateLookup:
     code_prefix: str
 
 
-def gst_rate_for(db: Session, code: str, on: date, kind: str | None = None) -> RateLookup | None:
-    """The rate for an HSN or SAC code on a date: the longest matching prefix wins, then the latest start date."""
+@lru_cache
+def _gst_applicability(directory: Path) -> tuple[tuple[str, date, str, str], ...]:
+    path = directory / "gst_hsn_applicability.csv"
+    if not path.is_file():
+        return ()
+    return tuple(
+        (row["hsn_prefix"], date.fromisoformat(row["effective_from"]), row["item_phrase"], row["reference_phrase"])
+        for row in _rows(path)
+    )
+
+
+def gst_rate_for(
+    db: Session, code: str, on: date, kind: str | None = None, *, description: str = ""
+) -> RateLookup | None:
+    """Choose the applicable notified rate, using the item description where the tariff code alone is ambiguous."""
+    conditions = [
+        (item, ref)
+        for prefix, start, item, ref in _gst_applicability(reference_dir())
+        if kind != "services" and code.startswith(prefix) and start <= on
+    ]
+    description = " ".join(description.casefold().split())
+    matched = {ref for item, ref in conditions if item in description}
+    scope = next(iter(matched)) if len(matched) == 1 else None
     row = db.execute(
         text(
             "select igst, cgst, sgst, reverse_charge, needs_review, code_prefix from ref_gst_rate "
             "where :code like code_prefix || '%' and effective_from <= :d "
             "and (effective_to is null or effective_to >= :d) "
             "and (cast(:k as text) is null or kind = :k) "
+            "and (cast(:scope as text) is null or lower(description) like :scope || '%') "
             "order by length(code_prefix) desc, needs_review asc, effective_from desc limit 1"
         ),
-        {"code": code, "d": on, "k": kind},
+        {"code": code, "d": on, "k": kind, "scope": scope},
     ).first()
     if row is None:
         return None
-    return RateLookup(Decimal(row[0]), Decimal(row[1]), Decimal(row[2]), bool(row[3]), bool(row[4]), str(row[5]))
+    return RateLookup(
+        Decimal(row[0]),
+        Decimal(row[1]),
+        Decimal(row[2]),
+        bool(row[3]),
+        bool(row[4] or (conditions and scope is None)),
+        str(row[5]),
+    )
 
 
 def holidays_for(db: Session, state_code: str | None = None) -> set[date]:

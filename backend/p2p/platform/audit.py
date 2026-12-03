@@ -126,7 +126,7 @@ def _activity_actor(row: dict[str, Any]) -> str:
         return row["person_name"] or "Former user"
     if kind in {"service", "rule"} and actor_id.split(".")[0] == "autopilot":
         return "Autopilot"
-    return "Supplier" if kind == "supplier" else "System"
+    return "Supplier" if kind == "service" and actor_id.startswith("supplier-link:") else "System"
 
 
 def activity(

@@ -23,7 +23,7 @@ from p2p.formulas import allocations as formula
 from p2p.formulas.allocations import AllocationError, Part
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
-from p2p.platform import audit
+from p2p.platform import audit, permissions
 from p2p.platform.sod import Actor
 
 OPEN_FOR_CHANGES = ("draft", "returned")
@@ -269,6 +269,41 @@ def spoken(db: Session, request_no: str) -> str:
 
 
 # ---- where a line is charged when nobody said -------------------------------------------------
+
+
+def form_cost_centres(db: Session, user_id: int, department: str | None) -> list[dict[str, Any]]:
+    """The active centres in the requester's department, within their request scope."""
+    if not department:
+        return []
+    rows = db.execute(
+        text("""
+            select code, name, department_code, location_code from cost_centre
+            where active and department_code = :department
+            order by (code = :own) desc, code
+        """),
+        {"department": department, "own": f"CC-{department}"},
+    ).mappings()
+    by_place: dict[str, bool] = {}
+    centres = []
+    for row in rows:
+        place = row["location_code"]
+        if place not in by_place:
+            by_place[place] = permissions.can(db, user_id, "request.create", location=place, department=department)
+        if by_place[place]:
+            centres.append(dict(row))
+    return centres
+
+
+def form_cost_centre(centres: list[dict[str, Any]], place: str, chosen: str | None) -> str | None:
+    """Use the chosen centre, or prefer the department's centre at the delivery place."""
+    if chosen:
+        if any(row["code"] == chosen for row in centres):
+            return chosen
+        raise StructureError(
+            f"There is no active cost centre {chosen} that you can use in your department. Choose one from the list."
+        )
+    default = next((row for row in centres if row["location_code"] == place), centres[0] if centres else None)
+    return str(default["code"]) if default else None
 
 
 def derived_cost_centre(db: Session, request_no: str, line_no: int) -> str | None:

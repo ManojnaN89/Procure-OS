@@ -21,7 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents.autopilot_policy import business_date, policy_in_force
-from p2p.erp import external_ref
+from p2p.erp import dynamics365, external_ref
 from p2p.erp.base import Document, ErpConnector, PostingUnsupported
 from p2p.erp.sap import SapErp
 from p2p.erp.sap_posting import PostingReview, VerifiedOrder
@@ -136,9 +136,17 @@ def _postable(db: Session, po_no: str, head: dict[str, Any] | None, version: int
     return number, release is not None
 
 
-def _odoo_approval(head: dict[str, Any] | None, number: int) -> None:
+def _mirror_approval(head: dict[str, Any] | None, number: int, system: str) -> None:
     if head is None or head["approved_version"] != number:
-        raise PostingError("Only the current approved platform order version can be mirrored to Odoo.")
+        raise PostingError(f"Only the current approved platform order version can be mirrored to {system}.")
+
+
+def _mirror_system(source: str) -> str | None:
+    if source.startswith("erp:odoo:"):
+        return "Odoo"
+    if source.startswith(dynamics365.SOURCE_PREFIX):
+        return "Dynamics"
+    return None
 
 
 def _associate(
@@ -173,8 +181,9 @@ def submit(
     head = _locked_head(db, po_no)
     number, has_release = _postable(db, po_no, head, version)
     connection = _connection(db)
-    if connection["config"].get("driver") == "odoo":
-        _odoo_approval(head, number)
+    source = external_system(connection)
+    if system := _mirror_system(source):
+        _mirror_approval(head, number, system)
     versions.snapshot_of(db, po_no, number)
     params = {"c": connection["id"], "e": ENTITY, "d": po_no, "v": number, "k": key_of(po_no, number)}
 
@@ -200,7 +209,7 @@ def submit(
                 "insert into erp_posting (connection_id, entity, document_no, version, idempotency_key, status, system) "
                 "values (:c, :e, :d, :v, :k, 'pending', :s) on conflict do nothing returning id"
             ),
-            {**params, "s": external_system(connection)},
+            {**params, "s": source},
         ).scalar_one_or_none()
         if made is None:
             posting = existing_posting()
@@ -264,8 +273,9 @@ def _attempt(
             f"{posting.next_attempt_at.isoformat(timespec='minutes')} after {posting.attempts} failed attempts"
         )
     number, has_release = _postable(db, po_no, head, posting.version)
-    if posting.system.startswith("erp:odoo:"):
-        _odoo_approval(head, number)
+    mirror_system = _mirror_system(posting.system)
+    if mirror_system:
+        _mirror_approval(head, number, mirror_system)
     entry = _associate(db, posting.id, cases, po_no, number, has_release)
 
     def claim_handoff() -> bool:
@@ -316,7 +326,13 @@ def _attempt(
                 ENTITY,
                 posting.document_no,
                 posting.version,
-                _payload(db, posting.document_no, posting.version, odoo=posting.system.startswith("erp:odoo:")),
+                _payload(
+                    db,
+                    posting.document_no,
+                    posting.version,
+                    odoo=posting.system.startswith("erp:odoo:"),
+                    approved=posting.system.startswith(dynamics365.SOURCE_PREFIX),
+                ),
             )
             if claim_handoff():
                 db.commit()
@@ -328,8 +344,8 @@ def _attempt(
                     return _shown(latest)
                 _local_stage(db, now)
                 _postable(db, po_no, current_head, number)
-                if posting.system.startswith("erp:odoo:"):
-                    _odoo_approval(current_head, number)
+                if mirror_system:
+                    _mirror_approval(current_head, number, mirror_system)
             erp_number = connector.post(document)
             _posted(db, actor, posting, erp_number, tenant=tenant)
         db.commit()
@@ -354,6 +370,16 @@ def _attempt(
         return _shown(_again(db, posting.id))
 
 
+def _approved_snapshot(db: Session, po_no: str, version: int) -> dict[str, Any]:
+    snapshot = db.execute(
+        text("select snapshot from po_approved_version where po_no = :no and version = :version"),
+        {"no": po_no, "version": version},
+    ).scalar()
+    if not isinstance(snapshot, dict) or not snapshot:
+        raise PostingReview("Post an immutable purchase order version that was explicitly approved.")
+    return snapshot
+
+
 def _post_sap(
     db: Session, actor: Actor, posting: Posting, connector: SapErp, *, claim_handoff: Callable[[], bool]
 ) -> VerifiedOrder:
@@ -362,11 +388,7 @@ def _post_sap(
     if posting.system != connector.source:
         raise PostingReview("The SAP source changed. Reconcile the posting with the source that accepted it.")
     params = {"no": posting.document_no, "version": posting.version, "source": posting.system}
-    approval = db.execute(
-        text("select snapshot from po_approved_version where po_no = :no and version = :version"), params
-    ).scalar()
-    if not approval:
-        raise PostingReview("Post an immutable purchase order version that was explicitly approved.")
+    approval = _approved_snapshot(db, posting.document_no, posting.version)
     if db.execute(
         text(
             "select 1 from erp_posting where document_no = :no and system = :source and version <> :version "
@@ -432,8 +454,10 @@ def _connector(db: Session, connection_id: int, expected_system: str) -> ErpConn
     return syncing._connector(db, connection)  # noqa: SLF001
 
 
-def _payload(db: Session, po_no: str, version: int, *, odoo: bool = False) -> dict[str, Any]:
+def _payload(db: Session, po_no: str, version: int, *, odoo: bool = False, approved: bool = False) -> dict[str, Any]:
     """What the ERP is given: the order as that version says it, from the version's own snapshot."""
+    if approved:
+        return {"document": _approved_snapshot(db, po_no, version)}
     snapshot = versions.snapshot_of(db, po_no, version)
     document = snapshot.as_json()
     if odoo:

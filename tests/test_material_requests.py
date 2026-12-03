@@ -74,7 +74,13 @@ def apex_company(folder: Path, *, separate_logins: bool = False) -> Iterator[Ape
 
 @pytest.fixture(scope="module")
 def company(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Apex]:
-    with apex_company(tmp_path_factory.mktemp("erp")) as seeded:
+    with apex_company(tmp_path_factory.mktemp("erp"), separate_logins=True) as seeded:
+        yield seeded
+
+
+@pytest.fixture
+def isolated_company(control_db: str, tmp_path: Path) -> Iterator[Apex]:
+    with apex_company(tmp_path, separate_logins=True) as seeded:
         yield seeded
 
 

@@ -469,8 +469,10 @@ def test_rfq_reply_date_respects_earliest_need_and_every_view_uses_the_effective
     assert date.fromisoformat(quote["due_date"]).strftime("%d %b %Y") in service.preview_mail(db, rfq, "S1").body
     source = client.get(f"/api/requisitions/{req}", headers=headers).json()["lines"][0]["source"]
     assert source["min_quotes"] == quote["min_quotes"] == 3
-    assert "needs 3 quotes" in source["reason"]
-    assert "needs 3 quotes" in quote["lines"][0]["reason"]
+    for reason in (source["reason"], quote["lines"][0]["reason"]):
+        assert "needs 1 quote" in reason
+        assert "company or category minimum: 3 quotes" in reason
+        assert reason.count("company or category minimum") == 1
 
 
 def test_fewer_approved_suppliers_than_the_category_wants_is_flagged_on_the_rfq(db: Session) -> None:
@@ -556,14 +558,16 @@ def test_once_a_buyer_confirms_the_emails_go_out_at_once_and_say_what_is_wanted(
     assert result.sent == 3 and result.proposals == []
     first = next(m for m in outbox.sent if m["to"] == "s1@supplier.example")
     assert first["subject"] == "Request for quotation RFQ-2627-00001: Spares"
-    assert first["reply_to"].startswith("rfq+RFQ-2627-00001@")  # replies come back tagged with the RFQ
+    assert first["reply_to"].startswith("rfq+RFQ-2627-00001+")  # the reply address also identifies the company
     body = first["body"]
     assert "Dear Contact S1," in body and "CBC invites you to quote" in body
     assert (
         "Reference: RFQ-2627-00001" in body
-        and "Please reply by: 13 Nov 2026" in body
-        and "Deliver to: Bengaluru store" in body
+        and "Quote by: 13 Nov 2026, 17:00 IST" in body
+        and "Delivery address: Bengaluru store" in body
     )
+    assert "Reply to this email with the filled quote sheet and keep the subject line" in body
+    assert "/portal.html?" in body and "#/rfqs/RFQ-2627-00001" in body  # or submit through the supplier portal
     assert "1. Seal (B) - 5 NOS - needed by 20 Nov 2026" in body
     assert "2. Special gasket - 2.5 NOS" in body
     assert db.execute(text("select status, sent_at is not null from rfq")).one() == ("sent", True)
@@ -735,6 +739,31 @@ def test_the_pages_show_the_sourcing_of_each_line_and_the_rfq_with_its_suppliers
     assert client.get("/api/rfqs").status_code == 401
 
 
+def test_the_request_keeps_each_quotation_group_and_its_current_invitees(db: Session, outbox: Outbox) -> None:
+    slug, sfx = db.info["slug"], db.info["sfx"]
+    buyer = _headers(slug, users.create_user(slug, f"b{sfx}@x.example", PASSWORD, "Buyer", "Buyer"), "Buyer")
+    request = _request(db, "R-SPLIT", [("B", "5", None, "C1"), ("D", "5", None, "C2")])
+    path = f"/api/requisitions/{request}"
+
+    result = client.post(f"{path}/source", headers=buyer)
+    assert result.status_code == 200, result.text
+    made = result.json()
+    assert "2 quotation requests created" in made["next"]["message"]
+    groups = client.get(path, headers=buyer).json()["quotation_groups"]
+    assert {group["no"] for group in groups} == set(made["rfqs"])
+    assert {group["category"]: set(group["suppliers"]) for group in groups} == {
+        "Spares": {"Alpha Traders", "Bravo Supplies", "Charlie Works"},
+        "Packaging": {"Alpha Traders", "Bravo Supplies"},
+    }
+    assert {group["location"] for group in groups} == {"Bengaluru store"}
+
+    cancelled = next(group["no"] for group in groups if group["category"] == "Spares")
+    db.execute(text("update rfq set status = 'cancelled' where no = :n"), {"n": cancelled})
+    db.commit()
+    remaining = client.get(path, headers=buyer).json()["quotation_groups"]
+    assert remaining == [group for group in groups if group["no"] != cancelled]
+
+
 def test_who_may_source_a_request_and_when(db: Session, outbox: Outbox) -> None:
     slug, sfx = db.info["slug"], db.info["sfx"]
     buyer = _headers(slug, users.create_user(slug, f"b{sfx}@x.example", PASSWORD, "Buyer", "Buyer"), "Buyer")
@@ -743,7 +772,10 @@ def test_who_may_source_a_request_and_when(db: Session, outbox: Outbox) -> None:
     draft = _request(db, "R-32", [("B", "5", None, "C1")], status="draft")
 
     assert client.get(f"/api/requisitions/{approved}", headers=buyer).json()["approval"]["can_source"] is True
-    assert client.get(f"/api/requisitions/{approved}", headers=other).json()["approval"]["can_source"] is False
+    # an approver can read the request but may not source it; a requester who did not raise it cannot even open it
+    reader = _headers(slug, users.create_user(slug, f"a{sfx}@x.example", PASSWORD, "Appr", "Approver"), "Approver")
+    assert client.get(f"/api/requisitions/{approved}", headers=reader).json()["approval"]["can_source"] is False
+    assert client.get(f"/api/requisitions/{approved}", headers=other).status_code == 404
     assert client.post(f"/api/requisitions/{approved}/source", headers=other).status_code == 403
     refused = client.post(f"/api/requisitions/{draft}/source", headers=buyer)
     assert refused.status_code == 409 and "only an approved request" in refused.json()["detail"]
@@ -879,7 +911,7 @@ def test_suppliers_who_stay_silent_are_reminded_twice_and_then_left_alone(db: Se
     assert sorted(s for _, s in first.sent) == ["S1", "S2", "S3"]
     mail_one = next(m for m in outbox.sent if m["to"] == "s1@supplier.example")
     assert mail_one["subject"].startswith(f"Reminder: request for quotation {rfq}")
-    assert mail_one["reply_to"].startswith(f"rfq+{rfq}@")  # a reply still comes back tagged with the RFQ
+    assert mail_one["reply_to"].startswith(f"rfq+{rfq}+")  # a reply still comes back tagged with the RFQ
     assert "reminder 1" in mail_one["body"] and "Please reply by: 13 Nov 2026" in mail_one["body"]
     assert "1. Seal (B) - 5 NOS" in mail_one["body"]
     assert _remind(db, TUE).sent == []  # the same day again sends nothing

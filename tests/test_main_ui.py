@@ -4,6 +4,7 @@ import json
 import re
 import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -207,13 +208,12 @@ def test_veridian_operator_saves_a_direct_purchase_split_hidden_from_another_req
     (no,) = result["request_nos"]
     assert result["material_request_nos"] == []
     page.wait_for_url(f"{URL}/#/requisitions/{no}")
-    page.get_by_role("table", name="Items", exact=True).get_by_role("button", name=re.compile(r"\S")).click()
-    expect(page.get_by_text("Price basis", exact=True)).to_be_visible()
-    page.get_by_text("Accounts and allocations", exact=True).click()
-    breakdown = page.get_by_text(re.compile("Cost-centre split:.*CC-PRD.*CC-MNT"))
+    items = page.get_by_role("table", name="Items", exact=True)
+    items.get_by_role("button", name=re.compile(r"^Why this quantity of ")).click()
+    expect(items.locator("tr.rec-work").first).to_be_visible()
+    breakdown = items.locator("tfoot").get_by_text(re.compile("Cost-centre split:.*CC-PRD.*CC-MNT"))
     expect(breakdown).to_be_visible()
     page.reload()
-    page.get_by_text("Accounts and allocations", exact=True).click()
     expect(breakdown).to_be_visible()
 
     other = open_app(browser, LAPTOP)
@@ -257,16 +257,17 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": ["Dashboard", "Exceptions", "Configuration", "Integrations", "Audit & Jobs"],
+    "Admin": ["Dashboard", "Master Data", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
     "Requester": ["Dashboard", "Purchase Requisitions"],
     "Buyer": ["Dashboard", "Purchasing Workbench", "Supplier Management", "Exceptions"],
     "Store": ["Dashboard", "Goods Receipt", "Inventory", "Material Requests", "Exceptions"],
     "Quality": ["Dashboard", "Quality Inspection", "Quality Holds"],
     "Planner": ["Dashboard", "Material Planning", "Master Data"],
-    "Approver": ["Dashboard", "Approvals", "Exceptions"],
+    "Approver": ["Dashboard", "Supplier Management", "Supplier checks", "Approvals", "Exceptions"],
     "AP": ["Dashboard", "Exceptions", "Invoices", "Reconciliation"],
     "Finance": [
         "Dashboard",
+        "Supplier checks",
         "Exceptions",
         "Reports",
         "Reconciliation",
@@ -281,7 +282,7 @@ MENUS = {
 def test_each_role_sees_its_work_areas_once_in_the_agreed_order(company: Company, browser: Any, role: str) -> None:
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails[role])
-    assert page.url in (f"{URL}/", f"{URL}/#/dashboard")
+    assert page.url in (f"{URL}/", f"{URL}/#/dashboard", f"{URL}/#/configuration")
 
     links = page.locator("#navGroups .nav-item[data-route]")
     expect(links).to_have_text(MENUS[role])
@@ -301,10 +302,9 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     expect(submenu).to_be_visible()
     expect(submenu.locator("a > span:first-child")).to_have_text(
         [
-            "Requisitions to Source",
             "RFQs & Quotations",
             "Purchase Orders",
-            "Automated Purchasing Report",
+            "Autopilot activity",
         ]
     )
     expect(page.locator("#appContent h1")).to_have_text("Requests to buy")
@@ -316,14 +316,10 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     expect(page.locator("#navGroups [data-route][aria-current=page]")).to_have_text("Purchasing Workbench")
 
     menu.get_by_role("link", name="Dashboard", exact=True).click()
-    stops = page.get_by_role("group", name="Filter work").get_by_role("button", name=re.compile(r"^Stops\b"))
-    stops.click()
-    expect(stops).to_have_attribute("aria-pressed", "true")
-    expect(page.locator("[data-buyer-work]")).to_contain_text("No work in this queue")
-    attention = page.get_by_role("link", name=re.compile(r"^Buying stops\b"))
-    expect(attention, "The buyer dashboard must link to the buying stops list when it is empty.").to_be_visible()
-    attention.click()
-    expect(page.get_by_role("heading", name="Purchases Needing Attention", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
+    page.get_by_role("link", name=re.compile(r"^Requests to buy\b")).click()  # a key figure opens the list behind it
+    expect(page).to_have_url(f"{URL}/#/purchasing-workbench/requisitions")
+    expect(page.get_by_role("heading", name="Requests to buy", exact=True)).to_be_visible()
 
 
 def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, browser: Any) -> None:
@@ -338,13 +334,42 @@ def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, 
     for selector in (
         "#companyName",
         "#topbarSync",
-        "#searchInput",
         "#askBtn",
         "#notificationBellBtn",
         "#userMenuBtn",
     ):
         box = page.locator(selector).bounding_box()
         assert box and abs(box["y"] + box["height"] / 2 - (bar["y"] + bar["height"] / 2)) <= 2, selector
+    expect(page.get_by_role("searchbox", name="Search by document number or supplier")).to_have_count(0)
+    page.get_by_role("button", name="Ask ProcureOS").click()
+    expect(
+        page.get_by_placeholder("Ask or type a document number…").and_(page.locator("#floatingInput"))
+    ).to_be_focused()
+
+
+def test_ask_procureos_opens_a_supplier_from_the_header(company: Company, browser: Any) -> None:
+    code = "SUP-ASK-1"
+    company.db.execute(
+        text("insert into supplier (code, legal_name, status) values (:code, 'Assistant Test Supplier', 'active')"),
+        {"code": code},
+    )
+    company.db.commit()
+    try:
+        page = open_app(browser, LAPTOP)
+        sign_in(page, company.emails["Buyer"])
+        page.get_by_role("button", name="Ask ProcureOS").click()
+        field = page.locator("#floatingInput")
+        field.fill(f"Open {code}")
+        field.press("Enter")
+        expect(page).to_have_url(re.compile(r"#/vendors/SUP-ASK-1$"))
+        expect(page.get_by_text("Opened Assistant Test Supplier", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Ask ProcureOS").click()
+        expect(page.locator("#floatingPanel").get_by_role("link", name="Assistant Test Supplier")).to_have_attribute(
+            "href", "#/vendors/SUP-ASK-1"
+        )
+    finally:
+        company.db.execute(text("delete from supplier where code = :code"), {"code": code})
+        company.db.commit()
 
 
 @pytest.mark.parametrize("width", [1280, 1440])
@@ -538,10 +563,12 @@ def test_the_agent_trail_shows_what_an_agent_did(company: Company, browser: Any)
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails["Admin"])
     page.goto(f"{URL}/#/trail")
+    steps_tab = page.get_by_role("tab", name="Steps 1", exact=True)
+    steps_tab.click()
     steps = page.get_by_role("table", name="Agent steps", exact=True)
     step = steps.get_by_role("button", name="Lookup invoice", exact=True)
     expect(step).to_be_visible()
-    expect(page.get_by_role("tab", name="Steps 1", exact=True)).to_have_attribute("aria-selected", "true")
+    expect(steps_tab).to_have_attribute("aria-selected", "true")
     step.click()
     details = page.get_by_role("dialog", name="Lookup invoice", exact=True)
     expect(details.get_by_role("link", name="Invoice INV-9", exact=True)).to_be_visible()
@@ -787,16 +814,28 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(row).to_have_count(1)
         expect(row).to_contain_text("Approved")
         expect(row.get_by_role("cell", name="₹9,500", exact=True)).to_be_visible()
-        row.get_by_role("button").click()
-        preview = page.locator("#requestPreviewPanel")
-        expect(preview).to_contain_text("Auto-approved")
-        expect(preview).to_contain_text("R-LOW, version 1")
-        expect(preview).to_contain_text("<i>Bearing</i>")  # shown as typed
-        expect(preview.get_by_role("table", name="Items").get_by_role("cell", name="95 NOS")).to_be_visible()
-        expect(preview.locator("i:not(.ti)")).to_have_count(0)
-        expect(preview.locator("#approveBtn")).to_have_count(0)
+        row.get_by_role("button").click()  # a request opens as its full page, never a side panel
+        expect(page).to_have_url(re.compile(r"/#/requisitions/REQ-"))
+        document = page.locator("#appContent")
+        expect(page.locator(".suite-side-modal, #requestPreviewPanel")).to_have_count(0)
+        expect(document.locator("#reqTrail")).to_contain_text("approved automatically")
+        # after the order: goods received, the quality check and what was accepted into stock
+        expect(document.locator("#reqTrail li")).to_have_count(8)
+        expect(document.locator("#reqTrail li").nth(6)).to_contain_text("Quality check")
+        expect(document.locator("#reqTrail li").nth(7)).to_contain_text("Accepted into stock")
+        expect(document).to_contain_text("Approved automatically")  # the history
+        expect(document).to_contain_text("R-LOW v1")
+        expect(document).to_contain_text("<i>Bearing</i>")  # shown as typed
+        items = document.get_by_role("table", name="Items")
+        expect(items.get_by_role("cell", name="95 pcs")).to_be_visible()
+        expect(items.locator(".req-route .pill").first).to_be_visible()  # how it will be bought
+        expect(document.locator("i:not(.ti)")).to_have_count(0)
+        expect(document.locator("#approveBtn")).to_have_count(0)
+        expect(document.get_by_role("link", name="Track", exact=True)).to_have_count(0)
 
-        preview.get_by_role("button", name="Close panel").click()
+        page.goto(f"{URL}/#/requisitions")
+        # a request always opens its full page: the list has no "Open records full page" choice any more
+        expect(page.get_by_role("checkbox", name="Open records full page")).to_have_count(0)
         page.locator("#replenishBtn").click()
         expect(panel).to_contain_text("Nothing needs ordering right now")
         expect(panel).to_contain_text("Already requested")
@@ -829,31 +868,34 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
         no = row.get_attribute("data-row-key")
         assert no
         row.get_by_role("button").click()
-        buyer_preview = buyer.locator("#requestPreviewPanel")
-        expect(buyer_preview).to_contain_text("Prakash Stores")
-        expect(buyer_preview.locator("#approveBtn")).to_have_count(0)
+        buyer_page = buyer.locator("#appContent")
+        expect(buyer_page.locator(".rec-head")).to_contain_text("Waiting for Prakash Stores")
+        expect(buyer_page.locator("#approveBtn")).to_have_count(0)
 
         approver = open_app(browser, LAPTOP)
         sign_in(approver, company.emails["Approver"])
         approver.goto(f"{URL}/#/approvals/decisions")
         pending = record_rows(approver, "Approval Inbox").filter(has_text=no)
         pending.get_by_role("button", name=f"Reject {no}", exact=True).click()
-        preview = approver.locator("#decision-panel")
-        preview.locator("#decReqConfirm").click()  # no reason given
-        expect(preview.locator("#decReqNote")).to_have_text("A reason is required.")
-        expect(pending).to_be_visible()
+        expect(approver).to_have_url(re.compile(rf"#/requisitions/{no}$"))  # the inbox opens the request's own page
+        approver.locator("#rejectBtn").click()
+        approver.locator("#reasonOk").click()  # no reason given
+        expect(approver.locator("#actionNote")).to_contain_text("A reason is required.")
+        approver.locator("#reasonCancel").click()
 
-        preview.get_by_role("button", name="Approve request", exact=True).click()
+        approver.locator("#approveBtn").click()
         with approver.expect_response(
             lambda r: r.url.endswith(f"/api/requisitions/{no}/approve") and r.request.method == "POST"
         ) as decided:
-            preview.get_by_role("button", name="Yes, approve", exact=True).click()
+            approver.locator("#approveBtnYes").click()
         assert decided.value.ok and decided.value.json()["status"] == "approved", decided.value.text()
+        approver.goto(f"{URL}/#/approvals/decisions")
         expect(pending).to_have_count(0)
         approver.goto(f"{URL}/#/requisitions/{no}")
         document = approver.locator("#appContent")
         expect(document).to_contain_text("Approved by Prakash Stores")
-        expect(document).to_contain_text("R-MID, version 1")
+        expect(document).to_contain_text("R-MID v1")
+        expect(document.locator("#reqTrail")).to_contain_text("approved by Prakash Stores")
         expect(document.locator("#approveBtn")).to_have_count(0)
         approver.goto(f"{URL}/#/requisitions")
         expect(record_rows(approver, "Purchase requisitions")).to_contain_text("Approved")
@@ -895,35 +937,47 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         expect(page.locator("#replenishPanel")).to_contain_text("1 approved automatically")
 
         record_rows(page, "Purchase requisitions").get_by_role("button").click()
-        request = page.locator("#requestPreviewPanel")
-        expect(request.get_by_text("Approved", exact=True).first).to_be_visible()
+        request = page.locator("#appContent")
+        expect(request.locator(".rec-head-title").get_by_text("Approved", exact=True)).to_be_visible()
         request.get_by_role("button", name="Find suppliers", exact=True).click()
-        expect(page.locator("#toastHost")).to_contain_text("Buyer to review the quotation requests")
+        page.get_by_role("dialog", name=re.compile(r"^Choose how to buy")).get_by_role(
+            "button", name="Choose how to buy", exact=True
+        ).click()
+        expect(page.locator("#toastHost")).to_contain_text("quotation request")
         expect(request.get_by_role("button", name="Find suppliers", include_hidden=True)).to_have_count(0)
+        expect(request.get_by_role("button", name="Send 1 RFQ", exact=True)).to_be_visible()
+        expect(request.get_by_text("Change buying route", exact=True)).to_be_visible()
         link = request.get_by_role("link", name=re.compile(r"RFQ-"))
-        expect(link.first).to_be_visible()  # the number may appear in both the line and the flow strip
+        expect(link.first).to_be_visible()  # the number is on the line and on the trail
         destinations = {href.split("?")[0] for href in link.evaluate_all("(links) => links.map(link => link.hash)")}
         direct = next(href for href in destinations if href.startswith("#/rfqs/"))
-        rfq_no = direct.rsplit("/", 1)[1]
-        assert destinations == {direct, f"#/track/{rfq_no}"}
+        assert destinations == {direct}  # each opens the RFQ itself, no Track link
+
+        # Requests to buy: one short line for the route and the next step in words, no chips
+        page.get_by_role("navigation", name="Main menu", exact=True).get_by_role(
+            "link", name="Purchasing Workbench", exact=True
+        ).click()
+        listed = record_rows(page, "Purchase requisitions")
+        expect(listed.locator('[data-column="route"]')).to_have_text("1 by RFQ")
+        expect(listed.locator('[data-column="next"]')).to_have_text("Send 1 RFQ")
+        expect(listed.locator('[data-column="route"] .pill, [data-column="route"] button')).to_have_count(0)
 
         page.goto(f"{URL}/#/rfqs")
         row = page.locator("#tableWrap tbody tr[data-row-key]")
         expect(row).to_have_count(1)
-        expect(row.get_by_role("cell", name="0 of 3", exact=True)).to_be_visible()
+        expect(row.locator('[data-column="quotes"]')).to_have_text("0 of 3")
         expect(row.get_by_text("Confirm send", exact=True)).to_be_visible()  # D42
-        row.get_by_role("button", name="Send", exact=True).click()
+        row.locator('[data-column="rfq"] button[data-row-open]').click()
         preview = page.locator("#rfqListPanel")
-        expect(preview.get_by_role("button", name="Send", exact=True)).to_be_visible()
+        expect(preview.get_by_role("button", name="Review and send", exact=True)).to_be_visible()
         preview.get_by_role("link", name="Open full page").click()
         expect(page).to_have_url(f"{URL}/{direct}")
-        expect(page.get_by_role("button", name="Send RFQ", exact=True)).to_be_visible()
-        page.get_by_role("tab", name=re.compile(r"^Suppliers\b")).click()
+        expect(page.get_by_role("button", name="Confirm and send", exact=True)).to_be_enabled()
         suppliers = page.get_by_role("table", name="Invited suppliers", exact=True)
         names = suppliers.locator("tbody tr")
         expect(names).to_have_count(3)
         expect(names.first).to_contain_text("Alpha <b>Traders</b>")  # shown as typed
-        expect(names.first.locator('[data-column="status"]')).to_have_text("To send")
+        expect(names.first.locator('[data-column="state"]')).to_have_text("To send")
         expect(suppliers.locator("b")).to_have_count(0)
         assert page.problems == []  # type: ignore[attr-defined]
     finally:
@@ -1024,14 +1078,14 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(quotes.get_by_text("No quotes received yet", exact=True)).to_be_visible()
 
         def enter(supplier: str, price: str, discount: str, days: str) -> None:
-            quotes.get_by_role("button", name=re.compile(r"^Enter (?:a|another) quote$")).click()
+            quotes.locator("#addQuoteBtn").click()
             form = buyer.locator("#quoteForm")
             form.locator("#qSupplier").select_option(supplier)
             row = form.get_by_role("row").filter(has_text="Bearing")
             row.locator(".qPrice").fill(price)
             row.locator(".qDisc").fill(discount)
             row.locator(".qGst").fill("18")
-            row.locator(".qDays").fill(days)
+            row.locator(".qDays").fill(buyer.evaluate("(days) => businessDate(Number(days))", days))
             form.get_by_role("button", name="Save the quote", exact=True).click()
 
         enter("S1", "120", "10", "5")  # net 108
@@ -1041,12 +1095,13 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(buyer.get_by_text(re.compile(r"2 replies · 2 invited"))).to_be_visible()
         recommended = quotes.get_by_role("row").filter(has=buyer.get_by_text("Recommended", exact=True))
         expect(recommended).to_contain_text("Alpha Traders")  # 108 beats 110
-        expect(recommended).to_contain_text("₹108.00 per unit")
+        expect(recommended.locator('[data-column="rate"]')).to_have_text("₹108.00")
         selected = recommended.get_by_role("radio", name="Select Alpha Traders", exact=True)
         expect(selected).to_be_checked()
         expect(selected).to_have_attribute("value", "S1")
         assert buyer.locator("#appContent i:not(.ti)").count() == 0  # the item name is shown as typed
-        recommended.get_by_role("button", name="Preview quotation · Alpha Traders", exact=True).click()
+        recommended.get_by_role("button", name="Details for Alpha Traders", exact=True).click()
+        quotes.get_by_role("button", name="Preview quotation · Alpha Traders", exact=True).click()
         source = buyer.locator("#rfqQuoteSource")
         expect(source.get_by_role("columnheader", name="Unit price (INR)")).to_be_visible()
         expect(source.get_by_role("columnheader", name="Discount %")).to_be_visible()
@@ -1056,9 +1111,10 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         source.get_by_role("button", name="Close panel").click()
 
         quotes.get_by_role("button", name="Select these suppliers", exact=True).click()
-        buyer.get_by_role("group", name="Award RFQ-UI-1 as selected?").get_by_role("button", name="Yes").click()
-        expect(buyer.locator("#toastHost")).to_contain_text("Moves to purchase orders")
-        expect(quotes.get_by_text(re.compile(r"^Awarded\s+Alpha Traders\b"))).to_be_visible()
+        award = buyer.get_by_role("dialog", name="Award RFQ-UI-1 as selected?")
+        award.get_by_role("button", name="Yes", exact=True).click()
+        expect(buyer.locator("#toastHost")).to_contain_text("suppliers selected · Purchasing to create the orders")
+        expect(quotes.get_by_text(re.compile(r"^\s*Awarded\s+Alpha Traders\b"))).to_be_visible()
         assert company.db.execute(text("select status from rfq where no = 'RFQ-UI-1'")).scalar_one() == "awarded"
 
         made = orders.order_request(db, company.slug, "REQ-UI-1", as_of=today)  # what the worker does after an award
@@ -1067,9 +1123,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         store = open_app(browser, LAPTOP)
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/{made.waiting[0]}")
-        expect(
-            store.get_by_role("heading", level=1, name=f"Purchase order {made.waiting[0]} · Alpha Traders")
-        ).to_be_visible()
+        expect(store.get_by_role("heading", level=1, name=f"{made.waiting[0]} · Alpha Traders")).to_be_visible()
         expect(store.locator("#advancePanel")).to_have_count(0)
         store.wait_for_load_state("networkidle")
         assert store.problems == []  # type: ignore[attr-defined]
@@ -1078,11 +1132,13 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         row = record_rows(buyer, "Purchase orders")
         expect(row).to_have_count(1)
         expect(row).to_contain_text("Alpha Traders")
-        expect(row).to_contain_text("Pending")
+        expect(row).to_contain_text("Waiting for approval")
         expect(row.get_by_role("cell", name="₹1,274", exact=True)).to_be_visible()
         row.get_by_role("button", name=re.compile(r"^Alpha Traders")).click()
         preview = buyer.locator("#poListPanel")
         expect(preview).to_contain_text("Vikram Procure")
+        # actions past the first two sit under More
+        preview.locator(".suite-side-foot .suite-overflow > summary").click()
         expect(preview.get_by_role("button", name="Order document", exact=True)).to_be_visible()
         expect(preview.get_by_role("button", name="Approve", exact=True, include_hidden=True)).to_have_count(0)
         preview.get_by_role("button", name="Close panel").click()
@@ -1097,7 +1153,9 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(totals.locator("dt")).to_have_text(["Taxable", "IGST", "Total"])  # inter-state, so no CGST
         expect(totals.locator("dd")).to_have_text(["₹1,080.00", "₹194.40", "₹1,274.40"])
         admin.get_by_role("button", name="Approve", exact=True).click()
-        admin.get_by_role("group", name=re.compile(r"^Approve .*version 1")).get_by_role("button", name="Yes").click()
+        order_decision = admin.locator("#poDecision")
+        expect(order_decision.get_by_role("button", name="Send code", exact=True)).to_have_count(0)
+        order_decision.get_by_role("button", name="Approve order", exact=True).click()
         expect(document).to_contain_text("Approved by Vikram Procure under rule PO-01 v1")
         po_no = made.waiting[0]
         db.execute(
@@ -1155,19 +1213,35 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         panel.get_by_role("button", name="Chase suppliers now", exact=True).click()
         expect(buyer.locator("#chaseNote")).to_contain_text(re.compile(r"\d+ reminders? emailed"))
 
-        store = open_app(browser, LAPTOP)  # a store person receives the goods
+        db.execute(text("update item set inspection_required = true where code = 'A'"))  # quality checks it first
+        db.commit()
+        store = open_app(browser, LAPTOP)  # a store person receives the goods, on full pages only
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/goods-receipt/inbound")
         row = store.locator("#waitingWrap").get_by_role("row").filter(has_text=po_no)
-        row.get_by_role("button", name="Receive goods", exact=True).click()
-        card = store.get_by_role("dialog").filter(has=store.locator(".recv-qty"))
-        card.get_by_label(re.compile(r"^Arrived now:")).fill("10")
-        card.get_by_label("Delivery challan", exact=True).fill("DC/9")
-        card.get_by_role("button", name="Review receipt", exact=True).click()
-        card.get_by_role("button", name="Post receipt", exact=True).click()
+        expect(row.get_by_role("button", name="Receive goods", exact=True)).to_have_count(0)  # the row is the action
+        row.locator("[data-row-open]").first.click()
+        expect(store).to_have_url(re.compile(rf"#/goods-receipt/inbound/{po_no}$"))
+        receive = store.locator("[data-receive-entry]")
+        expect(receive.get_by_label(re.compile(r"^Received now:"))).not_to_have_value(
+            ""
+        )  # filled with what is still to come
+        receive.get_by_label(re.compile(r"^Received now:")).fill("10")
+        receive.get_by_label("Delivery challan", exact=True).fill("DC/9")
+        receive.get_by_role("button", name="Post receipt", exact=True).click()
+        confirm = store.locator("dialog.suite-confirm")
+        expect(confirm).to_contain_text("10 NOS received")
+        confirm.get_by_role("button", name="Post receipt", exact=True).click()
         expect(store.locator("#appContent")).to_contain_text("GRN-BLR-")
+        expect(store.locator(".suite-side-modal")).to_have_count(0)  # no half-page panel anywhere in the flow
+        # the receiver may not inspect: the page says so plainly instead of offering a dead link
+        expect(store.locator(".doc-main .callout")).to_contain_text(
+            "You received these goods, so someone else must inspect them."
+        )
+        expect(store.get_by_role("button", name="Inspect now", exact=True)).to_have_count(0)
         store.get_by_text("Receipt details", exact=True).click()
-        expect(store.get_by_text("DC/9", exact=True)).to_be_visible()
+        details = store.locator("details").filter(has=store.get_by_text("Receipt details", exact=True))
+        expect(details.get_by_text("DC/9", exact=True)).to_be_visible()
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
         store.get_by_role("tab", name=re.compile(r"^Supplier's answer\b")).click()
@@ -1180,22 +1254,48 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             db.execute(text("select coalesce(sum(qty), 0) from stock_movement where source = 'platform'")).scalar_one()
             == 10
         )
+        quality = open_app(browser, LAPTOP)  # quality inspects on the receipt's own page
+        sign_in(quality, company.emails["Quality"])
+        quality.goto(f"{URL}/#/quality-inspection/pending")
+        quality.locator("[data-receipt-results]").get_by_role("row").filter(has_text=po_no).locator(
+            "[data-row-open]"
+        ).first.click()
+        expect(quality).to_have_url(re.compile(r"#/quality-inspection/pending/GRN-BLR-"))
+        quality.get_by_role("button", name="Inspect now", exact=True).click()
+        form = quality.locator("#inspectionForm")
+        form.get_by_label(re.compile(r"^Rejected:")).fill("1")
+        expect(form.get_by_label(re.compile(r"^Accepted:"))).to_have_value("9")  # the other figure follows
+        expect(form.locator(".insp-check")).to_contain_text("Adds up")
+        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        expect(form.locator("#inspectNote")).to_contain_text("Give the reason")  # a rejection needs its reason
+        form.get_by_label(re.compile(r"^Rejection reason:")).fill("Cracked race")
+        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        verdict = quality.locator("dialog.suite-confirm")
+        expect(verdict).to_contain_text("accept 9 NOS, reject 1 NOS (Cracked race)")
+        verdict.get_by_role("button", name="Confirm inspection", exact=True).click()
+        expect(quality.locator(".doc-main .callout").first).to_contain_text("Inspection recorded: some goods rejected")
+        expect(quality.locator(".suite-side-modal")).to_have_count(0)
+        assert db.execute(
+            text("select qty_accepted, qty_rejected from gr_line where po_no = :p"), {"p": po_no}
+        ).one() == (9, 1)
         admin.goto(f"{URL}/#/requisitions/REQ-UI-1")
-        expect(admin.get_by_role("table", name="Items", exact=True).get_by_text("Ordered", exact=True)).to_be_visible()
-        assert admin.problems == [] and buyer.problems == [] and store.problems == []  # type: ignore[attr-defined]
+        expect(admin.get_by_role("table", name="Items", exact=True)).to_contain_text(po_no)
+        expect(admin.locator("#reqTrail")).to_contain_text(po_no)
+        problems = admin.problems + buyer.problems + store.problems + quality.problems  # type: ignore[attr-defined]
+        assert problems == []
     finally:
         clear_stock_and_approvals(company)
 
 
+@pytest.mark.parametrize("legacy_delivery", [False, True], ids=["dated-reply", "older-draft"])
 def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirms_it(
-    company: Company, browser: Any
+    company: Company, browser: Any, legacy_delivery: bool
 ) -> None:
-    import json
-
     seed_stock_and_approvals(company, price=100)
     db = company.db
     today = business_today()
-    later = today.replace(year=today.year + 1)
+    later = today + timedelta(days=365)
+    promised = (today + timedelta(days=4)).isoformat()
     db.execute(text("insert into supplier (code, legal_name, status) values ('S1', 'Alpha <b>Traders</b>', 'active')"))
     db.execute(
         text("insert into supplier_category (supplier_code, category_code) values ('S1', 'C1') on conflict do nothing")
@@ -1231,9 +1331,10 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
     )
     email_id = db.execute(
         text(
-            "insert into email_message (message_id, direction, from_addr, to_addr, subject, body_text, sent_at, linked_type, linked_id) "
-            "values ('<ui-draft@x>', 'in', 's1@supplier.example', 'rfq+RFQ-D@cbcpl.example', 'Re: quote <i>now</i>', 'Bearing Rs 95, GST 18%', now(), 'rfq', 'RFQ-D') returning id"
-        )
+            "insert into email_message (message_id, direction, from_addr, to_addr, subject, body_text, sent_at, received_on, linked_type, linked_id) "
+            "values ('<ui-draft@x>', 'in', 's1@supplier.example', 'rfq+RFQ-D@cbcpl.example', 'Re: quote <i>now</i>', :body, now(), :received, 'rfq', 'RFQ-D') returning id"
+        ),
+        {"body": f"Bearing Rs 95. Estimated delivery: {promised}.", "received": today},
     ).scalar_one()
     proposal = {
         "lines": [
@@ -1244,6 +1345,7 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
                 "gst_rate": "18",
                 "discount_pct": "0",
                 "delivery_days": 4,
+                **({} if legacy_delivery else {"delivery_on": promised}),
                 "notes": [],
             }
         ],
@@ -1280,12 +1382,19 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
         expect(price).to_have_value("95")
 
         price.fill("92.5")  # the buyer corrects the price
+        delivery = panel.get_by_label("Estimated delivery date for Bearing", exact=True)
+        if legacy_delivery:
+            expect(delivery).to_have_value("")
+            expect(panel.get_by_text("Check the supplier’s reply and enter the date.", exact=True)).to_be_visible()
+            delivery.fill(promised)
+        else:
+            expect(delivery).to_have_value(promised)
         panel.get_by_role("button", name="Confirm this quote", exact=True).click()
         expect(buyer.locator("#appContent")).not_to_contain_text("Replies read from email")  # nothing left to look at
         expect(buyer.get_by_text(re.compile(r"1 reply · 1 invited"))).to_be_visible()
         recommended = record_rows(buyer, "Bearing").filter(has=buyer.get_by_text("Recommended", exact=True))
-        expect(recommended.locator('[data-column="cost"]')).to_contain_text("₹92.50 per unit")
-        assert db.execute(text("select unit_price from quote_line")).scalar_one() == Decimal("92.50")
+        expect(recommended.locator('[data-column="rate"]')).to_have_text("₹92.50")
+        assert db.execute(text("select unit_price, delivery_days from quote_line")).one() == (Decimal("92.50"), 4)
         assert buyer.problems == []  # type: ignore[attr-defined]
     finally:
         clear_stock_and_approvals(company)  # the quote first: block 6 keeps the mail it came from (quote.email_id)
@@ -1454,8 +1563,8 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
         expect(buyer.locator("#excList").get_by_role("row").filter(has_text=f"Proposal {pid}")).to_have_count(0)
 
         page.goto(f"{URL}/#/approvals/decisions")
-        proposal_row = record_rows(page, "Approval Inbox").filter(has_text=re.compile(rf"\bproposal {pid}\b", re.I))
-        proposal_row.get_by_role("button", name="Open", exact=True).click()
+        proposal_row = record_rows(page, "Approval Inbox").and_(page.locator(f'[data-row-key="e2e.decide:{pid}"]'))
+        proposal_row.locator('[data-column="document"] button[data-row-open]').click()
         expect(decision.locator("footer")).to_have_count(1)
         decision.get_by_role("button", name="Reject", exact=True).click()
         note = decision.get_by_role("textbox", name=re.compile(r"^Decision note \(required to reject\)"))
@@ -1490,9 +1599,7 @@ def mrp_company(control_db: str, server: Any) -> Iterator[Company]:
 def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_line_it_came_from(
     mrp_company: Company, browser: Any
 ) -> None:
-    """MRP, Plan to RFQ and Shortages on real payloads: one production order, one run, and the rule named beside the net."""
-    from datetime import timedelta
-
+    """MRP, Plan tracker and Shortages on real payloads: one production order, one run, and the rule named beside the net."""
     from p2p.mrp import service as mrp  # noqa: PLC0415
     from p2p.platform.sod import user  # noqa: PLC0415
 
@@ -1520,51 +1627,158 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     page.goto(f"{URL}/#/mrp/{no}")
     expect(page.locator("#appContent h1")).to_contain_text("MRP run")
     expect(page.locator("#mrpMeta")).to_contain_text(no)
-    # the four figures of the summary strip (no quantity is added up in the browser)
-    summary = page.locator("#mrpSummary .kpi")
-    expect(summary).to_have_count(4)
-    buy = summary.filter(has=page.get_by_text("Buy", exact=True))
-    expect(buy.locator(".kpi-value")).to_have_text("1")
-    expect(buy.get_by_text("to buy", exact=True)).to_be_visible()
-    page.get_by_role("tab", name=re.compile(r"^All\b")).click()
-    line = page.locator("#mrpTable tbody tr")
+    expect(page.locator("#mrpMeta")).to_contain_text("by hand")
+    # four small figures about buying (worked out on the server), then one table of the parts to buy
+    expect(page.locator("#mrpSummary .rec-fig")).to_have_count(4)
+    line = page.locator(".mrp-buy tbody tr[data-mrp-buy]")
     expect(line).to_have_count(1)
-    expect(line).to_contain_text("Buy")
-    line.get_by_role("button", name=re.compile(r"Bearing")).click()
-    expect(page.locator("[data-mrp-line-detail]")).to_contain_text("MO-UI-1")
-    page.get_by_text("Calculation details", exact=True).click()
-    calculation = page.locator("#mrpAside details.card")
-    expect(calculation).to_contain_text(re.compile(r"MRP rule, version \d+"))
-    expect(page.locator("#mrpPlanUsed")).to_contain_text("MO-UI-1")
+    expect(line).to_contain_text("Bearing")
+    expect(line).to_contain_text("MO-UI-1")
+    expect(page.locator(".mrp-buy tr.mrp-group")).to_contain_text("RFQ to")
+    # the chevron opens how the quantity was worked out, in the row: no side panel
+    line.get_by_role("button", name=re.compile(r"How the quantity of .* was worked out")).click()
+    expect(page.locator(".mrp-buy tr.rec-work").first).to_contain_text("safety stock")
+    expect(page.locator(".suite-side-modal")).to_have_count(0)
+    # removed from the page: the big figure tiles, the tabs and the calculation card
+    expect(page.locator("#mrpTabs, #mrpAside, #mrpPlanUsed")).to_have_count(0)
     said = page.locator("#appContent").inner_text().lower()
-    assert "confidence" not in said and "% sure" not in said
-    # a planner may run and release; read-only people are told who may
-    expect(page.locator("#mrpRunBtn")).to_have_count(1)
-    # the stage strip names the run, and the plan card names the production order it answered
-    expect(page.get_by_role("group", name=f"Stages of MRP run {no}").locator(".stage")).to_have_count(7)
+    assert "confidence" not in said and "% sure" not in said and "ai summary" not in said
+    # a planner may run and release
+    expect(page.locator("#mrpRunBtn")).to_have_text("Run again")
+    expect(page.locator("#mrpReleaseBtn")).to_contain_text("to buy")
+    # the trail from the ERP file to stock: eight steps, each a link, ending with the quality check and stock
+    trail = page.get_by_role("list", name=f"Steps of MRP run {no}")
+    expect(trail.locator("li")).to_have_count(8)
+    expect(trail.locator("li").nth(6)).to_contain_text("Received and checked")
+    expect(trail.locator("li").nth(7)).to_contain_text("Accepted into stock")
+    expect(trail.locator("li a.rec-step-name").first).to_have_attribute("href", "#/demand")
     assert page.problems == []  # type: ignore[attr-defined]
 
     page.goto(f"{URL}/#/plan-tracker")
-    expect(page.locator("#appContent h1")).to_contain_text("Plan to RFQ")
-    expect(page.locator("#ptSummary")).to_contain_text("1 plan line")
-    expect(page.locator("#ptBody")).to_contain_text("MO-UI-1")
-    page.locator("#ptTable tbody tr").get_by_role("button").click()
-    plan = page.locator("#plan-preview")
-    expect(plan).to_contain_text(no)
-    expect(plan.get_by_role("progressbar")).to_have_attribute("max", "7")
+    expect(page.locator("#appContent h1")).to_contain_text("Plan tracker")
+    expect(page.locator('#navList [data-nav-tab="plan-tracker"]')).to_have_text("Plan tracker")
+    # four cards, then one row per production order: the run is not released, so the order is not planned yet
+    expect(page.locator("#ptCards .rec-fig")).to_have_count(4)
+    order = page.locator('#ptTable tbody tr[data-plan="MO-UI-1"]')
+    expect(order).to_contain_text("Not planned")
+    expect(order).to_contain_text(re.compile(r"release the .+ MRP run"))
+    # the order opens its own page (no side panel): the eight-step trail, the MRP run the current step
+    order.get_by_role("link", name="MO-UI-1").click()
+    expect(page).to_have_url(re.compile(r"#/plan-tracker\?plan=MO-UI-1$"))
+    trail = page.get_by_role("list", name="Steps of production order MO-UI-1")
+    expect(trail.locator("li")).to_have_count(8)
+    expect(trail.locator("li").nth(5)).to_contain_text("Quality check")
+    expect(trail.locator('li[aria-current="step"] .rec-step-name')).to_have_text("MRP run")
+    expect(trail.locator('li[aria-current="step"]')).to_contain_text(no)
+    expect(page.locator(".suite-side-modal")).to_have_count(0)
     assert page.problems == []  # type: ignore[attr-defined]
 
     store = open_app(browser, LAPTOP)  # nothing is short until a check is confirmed: an honest empty list
     sign_in(store, mrp_company.emails["Store"])
     store.goto(f"{URL}/#/shortages")
     expect(store.locator("#appContent h1")).to_have_text("Material Shortages")
-    expect(store.locator("#shBody")).to_contain_text("No shortages")
+    expect(store.locator("#shBody")).to_contain_text("No material shortages")
     assert "critical" not in store.locator("#appContent").inner_text().lower()
     assert "confidence" not in store.locator("#appContent").inner_text().lower()
     assert store.problems == []  # type: ignore[attr-defined]
 
-    # The full calculation stays available when this run is reopened.
-    page.goto(f"{URL}/#/mrp/{no}")
-    page.get_by_text("Calculation details", exact=True).click()
-    expect(calculation).to_contain_text("D-5")
-    expect(calculation).to_contain_text("max(0, gross + safety")
+    # The MRP list opens a run's own page, never a side panel.
+    page.goto(f"{URL}/#/mrp")
+    page.locator("#tableWrap tbody tr").first.get_by_role("link", name="Net requirements").click()
+    expect(page).to_have_url(re.compile(rf"#/mrp/{no}$"))
+    expect(page.locator(".mrp-buy")).to_be_visible()
+
+
+def test_the_store_receives_on_the_order_page_and_quality_inspects_on_the_receipt_page(
+    control_db: str, server: Any, browser: Any, monkeypatch: Any
+) -> None:
+    """Given an Apex order with two lines that both need inspection, when the store opens it from Inbound deliveries,
+    then the receive page (never a side panel) shows both lines filled with what is still to come and posts both;
+    the receiver is told plainly that someone else must inspect, and quality inspects on the receipt's own page."""
+    from p2p.platform import demo_cases, mail  # noqa: PLC0415 - only this test drives the demo company
+
+    monkeypatch.setattr(mail, "send_email", lambda to, subject, body, **kw: str(kw.get("message_id")))
+    slug = f"rc{uuid.uuid4().hex[:8]}"
+    demo.reset_company(demo.company("apex"), credentials=None, slug=slug)
+    run = demo_cases._Run(slug)  # noqa: SLF001 - the demo's own API driver
+    try:
+        run.db.execute(text("update item set inspection_required = true where code in ('RM-03', 'RM-04')"))
+        run.db.commit()
+        request = run.stocked_request([("RM-03", 10), ("RM-04", 20)], "Impellers for the receive page test")
+        run.approve_request(request)
+        run.work()
+        (po,) = run.orders_of(request)
+        run.approve_order(po)
+        if run.q("select status from po where no = :n", n=po)[0][0] == "approved":
+            run.send_order(po)
+        password = demo.DEV_PASSWORD
+
+        store = open_app(browser, LAPTOP)
+        sign_in(store, "store@apexpumps.example", password)
+        store.goto(f"{URL}/#/goods-receipt/inbound")
+        rows = store.locator("#waitingWrap").get_by_role("row").filter(has_text=po)
+        expect(rows).to_have_count(2)
+        expect(store.get_by_role("button", name="Receive goods", exact=True)).to_have_count(0)  # the row is the action
+        rows.first.locator("[data-row-open]").first.click()
+        expect(store).to_have_url(re.compile(rf"#/goods-receipt/inbound/{po}$"))
+        page = store.locator("[data-receive-entry]")
+        received_now = page.get_by_label(re.compile(r"^Received now:"))
+        expect(received_now).to_have_count(2)
+        expect(received_now.nth(0)).to_have_value("10")  # what is still to come, ready to change
+        expect(received_now.nth(1)).to_have_value("20")
+        page.get_by_label("Delivery challan", exact=True).fill("DC/77")
+        page.get_by_label("Vehicle number", exact=True).fill("MH12AB0000")
+        page.get_by_role("button", name="Post receipt", exact=True).click()
+        confirm = store.locator("dialog.suite-confirm")
+        expect(confirm).to_contain_text("10 pcs received")
+        expect(confirm).to_contain_text("20 pcs received")
+        confirm.get_by_role("button", name="Post receipt", exact=True).click()
+        expect(store).to_have_url(re.compile(r"#/goods-receipt/receipts/GRN-"))
+        expect(store.locator(".doc-main .callout")).to_contain_text(
+            "You received these goods, so someone else must inspect them."
+        )
+        expect(store.get_by_role("button", name="Inspect now", exact=True)).to_have_count(0)
+        expect(store.locator(".suite-side-modal")).to_have_count(0)  # no half-page panel anywhere in the flow
+        receipt = store.url.rsplit("/", 1)[1]
+
+        quality = open_app(browser, LAPTOP)
+        sign_in(quality, "quality@apexpumps.example", password)
+        quality.goto(f"{URL}/#/quality-holds/holds")  # goods waiting for a check are not a hold to decide
+        expect(quality.locator("[data-hold-list]")).not_to_contain_text(receipt)
+        quality.goto(f"{URL}/#/quality-inspection/pending")
+        quality.locator("[data-receipt-results]").get_by_role("row").filter(has_text=receipt).locator(
+            "[data-row-open]"
+        ).first.click()
+        expect(quality).to_have_url(re.compile(rf"#/quality-inspection/pending/{receipt}$"))
+        quality.get_by_role("button", name="Inspect now", exact=True).click()
+        form = quality.locator("#inspectionForm")
+        form.get_by_label(re.compile(r"^Rejected: Impeller 0.5 HP")).fill("2")
+        expect(form.get_by_label(re.compile(r"^Accepted: Impeller 0.5 HP"))).to_have_value("18")  # the other follows
+        form.get_by_label(re.compile(r"^Accepted: Impeller 1 HP")).fill("7")
+        expect(form.locator(".insp-check").first).to_contain_text("Adds up")
+        form.get_by_label(re.compile(r"^Rejected: Impeller 1 HP")).fill("")
+        expect(form.locator(".insp-check").first).to_contain_text("Must add up to 10 pcs")
+        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        expect(form.locator("#inspectNote")).to_contain_text("must add up to 10 pcs")
+        form.get_by_label(re.compile(r"^Rejected: Impeller 1 HP")).fill("3")
+        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        expect(form.locator("#inspectNote")).to_contain_text("Give the reason")
+        for name in ("Impeller 1 HP", "Impeller 0.5 HP"):
+            form.get_by_label(f"Rejection reason: {name}", exact=True).fill("Cracked vane")
+        form.get_by_role("button", name="Confirm inspection", exact=True).click()
+        verdict = quality.locator("dialog.suite-confirm")
+        expect(verdict).to_contain_text("Impeller 1 HP: accept 7 pcs, reject 3 pcs (Cracked vane)")
+        verdict.get_by_role("button", name="Confirm inspection", exact=True).click()
+        expect(quality.locator(".doc-main .callout").first).to_contain_text("Inspection recorded: some goods rejected")
+        expect(quality.locator("#receiptHolds")).to_contain_text("Cracked vane")
+        assert run.q(
+            "select po_line_no, qty_accepted, qty_rejected from gr_line where gr_no = :g order by 1", g=receipt
+        ) == [
+            (1, Decimal("7"), Decimal("3")),
+            (2, Decimal("18"), Decimal("2")),
+        ]
+        assert store.problems == [] and quality.problems == []  # type: ignore[attr-defined]
+    finally:
+        run.db.close()
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)

@@ -4,12 +4,15 @@ revalidates it; a correction may only lower a line; and one company never sees a
 import uuid
 from datetime import timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_material_requests import APEX, MO1, Apex, _orders, apex, company  # noqa: F401 - fixtures
+from stock_check_support import copy_demo_with_login_domain
+from test_material_requests import APEX, MO1, Apex, _orders, _set_stock, apex  # noqa: F401 - fixtures
+from test_material_requests import isolated_company as company  # noqa: F401 - fixture
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
@@ -70,9 +73,85 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
         apex.db.execute(text("select status from request where no = :n"), {"n": done["requests"][0]}).scalar()
         == "draft"
     )
+    (no,) = done["requests"]
+    owner, department = apex.db.execute(
+        text("select u.name, d.name from request r join org_user u on u.code = r.owner_code "
+             "join department d on d.code = r.department_code where r.no = :n"),
+        {"n": no},
+    ).one()  # fmt: skip
+    handoff = done["draft_handoffs"][no]
+    assert handoff["owner"] == owner and handoff["department"] == department
+    assert handoff["approver"]
+    buyer = apex.headers("buyer", "Buyer")
+    register = client.get("/api/requisitions", headers=buyer)
+    assert register.status_code == 200, register.text
+    row = next(item for item in register.json() if item["id"] == no)
+    assert row["stock_check_no"] == check["no"]
+    assert row["requested_by"] == f"Stock check {check['no']} · {owner}"
+    notice = apex.db.scalar(
+        text("select body from notification where user_id = :uid and link = :link order by id desc limit 1"),
+        {"uid": apex.uid("production"), "link": f"#/requisitions/{no}"},
+    )
+    assert f"Stock check {check['no']}" in notice and "Review and submit" in notice
+    reopened = stock_check.detail(apex.db, str(check["no"]))
+    assert reopened and reopened["result"]["draft_handoffs"][no] == handoff
     assert stock_check.pending(apex.db) == []
     audited = set(apex.db.execute(text("select action from audit_event")).scalars())
     assert {"stock_check.propose", "stock_check.confirm"} <= audited
+
+
+def test_a_counted_shortfall_buys_whole_units_and_keeps_the_exact_stock_allocation(apex: Apex) -> None:
+    _set_stock(apex, "RM-01", "0.5")
+    _orders(apex, {"MO-1": ("2026-12-05", [("RM-01", "50")])})
+    (check,) = _propose(apex)
+    done = stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
+    (no,) = done["created_requests"]
+    assert D(done["set_aside"]["RM-01"]) == D("0.5")
+    bought = apex.db.execute(text("select qty, base_qty from request_line where request_no = :n"), {"n": no}).one()
+    assert bought == (D(50), D(50))
+    assert apex.db.scalar(text("select qty from material_request_buy where request_no = :n"), {"n": no}) == D("49.5")
+
+
+@pytest.mark.parametrize(
+    ("enabled", "explicit", "expected"),
+    [
+        ("true", None, "submitted"),
+        ("true", True, "submitted"),
+        ("false", None, "draft"),
+        ("true", False, "draft"),
+    ],
+)
+def test_the_company_can_send_new_shortfalls_straight_to_a_person_for_approval(
+    apex: Apex, enabled: str, explicit: bool | None, expected: str
+) -> None:
+    key = material.AUTO_SUBMIT_STOCK_CHECK_REQUESTS
+    params = {"k": key, "v": enabled}
+    apex.db.execute(text("insert into org_setting (key, value) values (:k, :v)"), params)
+    apex.db.commit()
+    try:
+        # Even a small shortage goes to a person when enabled. The ordinary value band would auto-approve it.
+        _orders(apex, {"MO-1": ("2026-12-05", [("PK-01", "50")])})
+        store = user(apex.uid("store"))
+        material.store_check(apex.db, store, tenant=apex.slug, submit=explicit)
+        (check,) = stock_check.pending(apex.db)
+
+        done = stock_check.confirm(apex.db, store, _id(apex, str(check["no"])), tenant=apex.slug)
+
+        (no,) = done["created_requests"]
+        assert apex.db.scalar(text("select status from request where no = :n"), {"n": no}) == expected
+        assert apex.db.scalar(text("select total_value from request where no = :n"), {"n": no}) < D("10000")
+        assert done["submitted_requests"] == ({no: "submitted"} if expected == "submitted" else {})
+        assert not done["submission_errors"]
+        if expected == "submitted":
+            (first, *_) = workflow.steps_of(apex.db, no)
+            assert first["status"] == "pending" and first["approver_name"]
+            assert workflow.org_code_of(apex.db, apex.uid("store")) not in (first["approver"], first["delegate"])
+        else:
+            assert done["draft_handoffs"][no]["owner"]
+    finally:
+        apex.db.rollback()
+        apex.db.execute(text("delete from org_setting where key = :k"), params)
+        apex.db.commit()
 
 
 @pytest.mark.parametrize(("action", "status"), [("send-back", "sent_back"), ("reject", "rejected")])
@@ -266,8 +345,8 @@ def test_final_approval_queues_one_notice_per_linked_manual_requester(apex: Apex
         params,
     ).all()
     assert [(mail.to_addr, mail.status) for mail in mails] == [
-        ("planner@apexpumps.example", "queued"),
-        ("quality@apexpumps.example", "queued"),
+        (f"planner@{apex.login_domain}", "queued"),
+        (f"quality@{apex.login_domain}", "queued"),
     ]
     safe_body = "The purchase request for your material shortfall was approved."
     assert mails[1].body_text == safe_body
@@ -346,12 +425,15 @@ def test_a_correction_lowers_the_line_and_can_never_raise_it(apex: Apex) -> None
     assert D(bought) == D(70)
 
 
-def test_another_company_never_sees_these_checks(apex: Apex) -> None:
+def test_another_company_never_sees_these_checks(apex: Apex, tmp_path: Path) -> None:
     _orders(apex, {"MO-1": ("2026-12-05", MO1)})
     _propose(apex)
     other = "sc" + uuid.uuid4().hex[:8]
-    demo.reset_company(demo.company("brightwave"), None, credentials=None, slug=other)
+    profile = demo.company("brightwave")
+    dataset = tmp_path / "brightwave-dataset"
+    copy_demo_with_login_domain(profile, profile.dataset, dataset, other)
     try:
+        demo.reset_company(profile, dataset, credentials=None, slug=other)
         with Session(routing.engine_for(other)) as db:
             theirs = stock_check.pending(db)
             ours = {(r["mr_no"], r["no"]) for r in stocks_of(apex)}

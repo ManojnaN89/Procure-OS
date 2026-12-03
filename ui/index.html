@@ -41,6 +41,7 @@
 <link rel="stylesheet" href="css/dashboard.css" />
 <link rel="stylesheet" href="css/buying.css" />
 <link rel="stylesheet" href="css/autopilot.css" />
+<link rel="stylesheet" href="css/activity.css" />
 <link rel="stylesheet" href="css/recs.css" />
 </head>
 <body>
@@ -50,7 +51,7 @@
     <div class="login-intro-inner">
       <div class="brand login-brand"><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span><span class="wordmark">Procure<span>OS</span></span></div>
       <div class="login-intro-copy">
-        <h2>Procure-to-pay, <span>run with AI</span></h2>
+        <h2>Procure to Pay <span>Powered by AI</span></h2>
         <p>From purchase request to supplier payment in one flow — AI drafts, compares and matches; your team approves.</p>
       </div>
       <img class="login-illustration" src="img/login/supply-chain.svg" width="640" height="258"
@@ -58,7 +59,7 @@
       <ul class="login-benefits">
         <li><i class="ti ti-files" aria-hidden="true"></i>Requests, RFQs and purchase orders in one place</li>
         <li><i class="ti ti-sparkles" aria-hidden="true"></i>AI reads quotes and invoices and checks every figure</li>
-        <li><i class="ti ti-receipt-tax" aria-hidden="true"></i>Built for India: GST, TDS and MSME payment rules</li>
+        <li><i class="ti ti-user-check" aria-hidden="true"></i>Routine work automated, every decision stays with your team</li>
       </ul>
     </div>
   </section>
@@ -67,12 +68,12 @@
       <h1>Sign in to ProcureOS</h1>
       <p>Access your company’s workspace.</p>
       <form id="loginForm">
-        <label for="loginEmail">Work email</label>
+        <label for="loginEmail">Email</label>
         <input id="loginEmail" name="email" type="email" autocomplete="username" required />
         <label for="loginPassword">Password</label>
         <div class="login-password">
           <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
-          <button type="button" id="loginPasswordToggle" aria-controls="loginPassword" aria-label="Show password">Show</button>
+          <button type="button" id="loginPasswordToggle" aria-controls="loginPassword" aria-label="Show password" title="Show password"><i class="ti ti-eye" aria-hidden="true"></i></button>
         </div>
         <div class="login-error" id="loginError" role="alert"></div>
         <button type="submit" id="loginButton">Sign in</button>
@@ -101,14 +102,12 @@
         <span class="topbar-sync" id="topbarSync" hidden></span>
       </div>
 
-      <div class="search-box" id="searchBox" role="search">
-        <i class="ti ti-search" aria-hidden="true"></i>
-        <input type="search" id="searchInput" placeholder="Search documents, suppliers…" aria-label="Search by document number or supplier" aria-controls="searchResults" autocomplete="off" />
-        <div class="search-results" id="searchResults"></div>
-      </div>
+      <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS (Ctrl+K)" aria-expanded="false" aria-controls="floatingPanel" aria-keyshortcuts="Control+K Meta+K">
+        <i class="ti ti-sparkles" aria-hidden="true"></i><span>Ask ProcureOS</span>
+        <span class="ask-hint" aria-hidden="true">Ask or type a document number…</span><kbd aria-hidden="true">Ctrl+K</kbd>
+      </button>
 
       <div class="topbar-actions">
-        <button type="button" class="btn btn-sm cx-ask" id="askBtn" aria-label="Ask ProcureOS" title="Ask ProcureOS (Ctrl+K)" aria-expanded="false" aria-controls="floatingPanel" aria-keyshortcuts="Control+K Meta+K"><i class="ti ti-sparkles" aria-hidden="true"></i><span class="cx-ask-label">Ask ProcureOS</span><span class="suite-ask-short" aria-hidden="true">Ask</span></button>
         <button type="button" class="icon-btn topbar-quiet" id="focusModeToggle" title="Focus mode" aria-label="Focus mode"><i class="ti ti-focus-2" aria-hidden="true"></i></button>
         <button type="button" class="icon-btn topbar-quiet" id="trailBellBtn" title="Agent trail" aria-label="Agent trail">
           <i class="ti ti-history" aria-hidden="true"></i>
@@ -224,7 +223,7 @@
   <div class="fm-pulse-rail" id="fmPulseRail"></div>
   <div class="fm-story" id="fmStory"></div>
   <div class="fm-composer">
-    <input type="text" id="fmInput" placeholder="Ask anything…" aria-label="Ask a question" autocomplete="off" />
+    <input type="text" id="fmInput" placeholder="Ask or type a document number…" aria-label="Ask a question" autocomplete="off" />
     <button type="button" class="fm-send-btn" id="fmSendBtn" aria-label="Send" title="Send"><i class="ti ti-arrow-right" aria-hidden="true"></i></button>
   </div>
   <div class="fm-hint">Press <span>Esc</span> for the full dashboard</div>
@@ -271,7 +270,7 @@
   </div>
   <div class="floating-panel-body" id="floatingPanelBody"></div>
   <div class="floating-panel-composer">
-    <input type="text" id="floatingInput" placeholder="Ask a question" aria-label="Ask the assistant" autocomplete="off" />
+    <input type="text" id="floatingInput" placeholder="Ask or type a document number…" aria-label="Ask the assistant" autocomplete="off" />
     <button type="button" class="btn btn-primary" id="floatingSendBtn" aria-label="Send" title="Send">Ask</button>
   </div>
   <p class="assistant-permissions">Answers use the records your role may see.</p>
@@ -288,6 +287,8 @@
 <script src="js/export-list.js"></script>
 <script src="js/why.js"></script>
 <script src="js/ui-kit.js"></script>
+<script src="js/decision-trail.js"></script>
+<script src="js/activity.js"></script>
 <script src="js/interactive-elements.js"></script>
 <script src="js/state.js"></script>
 <script src="js/trail.js"></script>
@@ -296,10 +297,10 @@
 <script src="js/floating-assistant.js"></script>
 <script src="js/focus-mode.js"></script>
 <script src="js/notifications.js"></script>
-<script src="js/search.js"></script>
 <script src="js/role-dashboards.js"></script>
 <script src="js/charts.js"></script>
 <script src="js/views/dashboard.js"></script>
+<script src="js/views/home-board.js"></script>
 <script src="js/views/workspace.js"></script>
 <script src="js/views/decisions.js"></script>
 <script src="js/views/control-tower.js"></script>

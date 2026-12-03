@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import business_today
 from p2p.formulas.combining import combined_quantity, within_window
 from p2p.formulas.money import format_qty
-from p2p.platform import audit
+from p2p.platform import audit, input_policy
 from p2p.platform.sod import Actor
 from p2p.requests import drafts
 
@@ -119,11 +119,14 @@ def _resize(db: Session, request_no: str, line_no: int, *, may_grow: bool) -> tu
         text(_LINKED.format(where="and b.request_no = :n and b.request_line_no = :l")), {"n": request_no, "l": line_no}
     ).first()
     item = drafts.item_info(db, [line["item_code"]])[line["item_code"]]
-    _, factor = drafts.purchase_unit(item)
+    unit, factor = drafts.purchase_unit(item)
+    policy = input_policy.load(db)
     qty = combined_quantity(
         [Decimal(line["stock_qty"]), Decimal(linked.qty) if linked else Decimal(0)],
         base_per_purchase_unit=factor,
         moq=Decimal(item["moq"] or 0),
+        whole=policy.whole(item["base_uom"], item["attributes"]),
+        whole_purchase=policy.whole(unit),
     )
     old = Decimal(line["qty"])
     if not may_grow:

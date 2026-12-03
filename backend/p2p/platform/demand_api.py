@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.masters.importer import MappingError
-from p2p.platform import files, ratelimit, routing
+from p2p.platform import company_state, files, ratelimit, routing
 from p2p.platform.permissions import SCREENS, can, need_any, reads, require
 from p2p.platform.sod import user
 from p2p.receiving import erp_receipts
@@ -117,6 +117,8 @@ async def uploaded_table(file: UploadFile) -> AsyncIterator[tuple[Path, str]]:
     if len(data) > files.MAX_BYTES:
         raise HTTPException(413, "File is too large")
     uploaded = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()[:200] or f"upload{suffix}"
+    if not data:
+        raise HTTPException(422, f"{uploaded} is empty.")
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / f"upload{suffix}"
         path.write_bytes(data)
@@ -126,7 +128,7 @@ async def uploaded_table(file: UploadFile) -> AsyncIterator[tuple[Path, str]]:
             raise HTTPException(422, str(exc)) from None
         except (BadZipFile, UnicodeError, csv.Error) as exc:
             raise HTTPException(
-                422, "The file could not be read. Export it as UTF-8 CSV or a valid Excel workbook."
+                422, f"{uploaded} could not be read. Export it as UTF-8 CSV or a valid Excel workbook."
             ) from exc
 
 
@@ -141,13 +143,20 @@ async def import_file(
 ) -> dict[str, Any]:
     """Check or load one ERP file, or return a mapping proposal for confirmation."""
     _demand_kind(kind)
-    confirmed = confirmed_columns(columns, dry_run=dry_run)
+    if not dry_run and company_state.state_of(ctx.slug) == "setup":
+        raise HTTPException(409, "You can check demand files during setup. Load them during cutover or after go-live.")
+    confirmed = confirmed_columns(columns, dry_run=False)
     async with uploaded_table(file) as (path, uploaded):
         if kind != "erp_pr" and path.suffix == ".csv":
             with path.open(encoding="utf-8-sig", newline="") as handle:
-                headers = set(next(csv.reader(handle), []))
-            if {"pr_no", "line_no", "item_code"} <= headers:
-                raise HTTPException(422, "Choose ERP purchase requisitions as the file kind and check this file again.")
+                reader = csv.reader(handle)
+                headers = set(next(reader, []))
+                if {"pr_no", "line_no", "item_code"} <= headers and any(
+                    any(cell.strip() for cell in row) for row in reader
+                ):
+                    raise HTTPException(
+                        422, f"{uploaded} looks like an ERP purchase requisitions file. Choose that file kind."
+                    )
         report = demand.import_demand(
             db,
             path,
@@ -159,6 +168,8 @@ async def import_file(
             confirmed=confirmed,
         )
     matching = report.column_matches.get(kind)
+    if matching and matching.status == "invalid_file":
+        raise HTTPException(422, matching.reason)
     if matching is None and dry_run and not (report.rows_loaded or report.rows_changed or report.already_loaded):
         if problem := next((p for p in report.rejected if p.line <= 1), None):
             raise HTTPException(422, f"The file does not match {KINDS[kind].title}. {problem.reason}")

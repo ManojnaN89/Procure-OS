@@ -5,6 +5,7 @@ people, each step is a person's decision, every change writes an audit row. A re
 go back to being ready, so a buyer can order them again.
 """
 
+import logging
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -21,6 +22,7 @@ from p2p.platform import audit, otp, permissions, proposals, settings, tasks, us
 from p2p.platform.sod import Actor
 
 DEFAULT_SLA_HOURS = 24
+log = logging.getLogger(__name__)
 
 
 def _locked(db: Session, po_no: str) -> dict[str, Any]:
@@ -371,6 +373,10 @@ def _hold_for_budget(db: Session, tenant: str, po_no: str, summary: str, actor: 
 
 
 def _open_step(db: Session, tenant: str, po_no: str, total: Decimal, step: int, round_no: int) -> None:
+    """Hand the step to the person whose turn it is: a task in the app and the approval email with its signed links
+    (approvals/approval_email.py), which also carries the order, so the task sends no email of its own."""
+    from p2p.approvals import approval_email  # noqa: PLC0415 - the email module reads this one
+
     row = db.execute(
         text("select approver, delegate from po_approval_step where po_no = :p and round = :r and step = :s"),
         {"p": po_no, "r": round_no, "s": step},
@@ -388,12 +394,18 @@ def _open_step(db: Session, tenant: str, po_no: str, total: Decimal, step: int, 
         assignee=user_id,
         sla_hours=_sla_hours(db),
         payload={"po_no": po_no, "step": step},
+        email=False,  # the approval email below carries the order and the links
     )
     db.execute(
         text("update po_approval_step set task_id = :t where po_no = :p and round = :r and step = :s"),
         {"t": task_id, "p": po_no, "r": round_no, "s": step},
     )
     db.commit()
+    try:
+        approval_email.send_po(db, tenant, po_no, round_no, step, user_id)
+    except Exception:  # noqa: BLE001 - the step is open either way; the task shows it in the app
+        db.rollback()
+        log.warning("approval email for %s step %s not queued", po_no, step, exc_info=True)
 
 
 def _acting(
@@ -450,9 +462,11 @@ def approve(
     *,
     version: int | None = None,
     code: str | None = None,
+    via: str | None = None,
 ) -> str:
     """Approve the open step of the version the person saw (`version`; omitted: the current one, recorded). Above the
-    code limit the person's one-time code for this version and step is needed first; it is used up with the approval."""
+    code limit the person's one-time code for this version and step is needed first; it is used up with the approval.
+    `via` says how the decision came in when it was not the screen (an emailed link, an email reply)."""
     from p2p.orders import autopilot_release
 
     autopilot_release.lock_cases(db, autopilot_release.po_cases(db, po_no))
@@ -484,6 +498,7 @@ def approve(
             "approver": me,
             "on_behalf_of": step["approver"] if me != step["approver"] else None,
             "with_code": with_code,
+            "via": via,
         },
         reason=comment,
         rule_version=f"{po['rule_code']}:v{po['rule_version']}",
@@ -534,7 +549,9 @@ def approve(
     return "submitted" if following is not None else "approved"
 
 
-def reject(db: Session, po_no: str, user_id: int, reason: str | None, *, version: int | None = None) -> str:
+def reject(
+    db: Session, po_no: str, user_id: int, reason: str | None, *, version: int | None = None, via: str | None = None
+) -> str:
     """Refuse the order (the version the person saw). It is cancelled and its lines are ready to be ordered again. No
     code: rejecting commits no money."""
     if not reason or not reason.strip():
@@ -558,7 +575,7 @@ def reject(db: Session, po_no: str, user_id: int, reason: str | None, *, version
         "po",
         po_no,
         before={"status": "submitted"},
-        after={"status": "cancelled", "step": step["step"], "approver": me},
+        after={"status": "cancelled", "step": step["step"], "approver": me, "via": via},
         reason=reason,
         rule_version=f"{po['rule_code']}:v{po['rule_version']}",
     )
@@ -566,6 +583,50 @@ def reject(db: Session, po_no: str, user_id: int, reason: str | None, *, version
     if step["task_id"]:
         tasks.complete_task(db, int(step["task_id"]), user_id)
     return "cancelled"
+
+
+def send_back(
+    db: Session,
+    tenant: str | None,
+    po_no: str,
+    user_id: int,
+    reason: str | None,
+    *,
+    version: int | None = None,
+    via: str | None = None,
+) -> str:
+    """Send the order back to its buyer for changes (the version the person saw): it is a draft again, nothing is
+    cancelled, and the buyer changes it and submits it again (a new round). No code: it commits no money."""
+    if not reason or not reason.strip():
+        raise ApprovalError("a reason is required")
+    po, step, me = _acting(db, po_no, user_id, version)
+    db.execute(
+        text(
+            "update po_approval_step set status = 'cancelled', acted_by = :me, acted_at = now(), comment = :c "
+            "where id = :i"
+        ),
+        {"me": me, "c": f"Sent back: {reason}", "i": step["id"]},
+    )
+    db.execute(
+        text("update po_approval_step set status = 'cancelled' where po_no = :p and round = :r and status = 'waiting'"),
+        {"p": po_no, "r": po["approval_round"]},
+    )
+    why = f"Sent back for changes by {name_of(db, me)}: {reason}"
+    db.execute(text("update po set status = 'draft', decision_reason = :why where no = :n"), {"why": why, "n": po_no})
+    audit.record(
+        db, Actor("user", str(user_id)), "po.return", "po", po_no, before={"status": "submitted"},
+        after={"status": "draft", "step": step["step"], "approver": me, "via": via}, reason=reason,
+        rule_version=f"{po['rule_code']}:v{po['rule_version']}",
+    )  # fmt: skip
+    db.commit()
+    if step["task_id"]:
+        tasks.complete_task(db, int(step["task_id"]), user_id)
+    if po["buyer"]:
+        notify_person(
+            db, tenant, po["buyer"], "po", f"{po_no} was sent back for changes", why, link=f"#/purchase-orders/{po_no}"
+        )
+        db.commit()
+    return "draft"
 
 
 def cancel_order(db: Session, po_no: str, reason: str) -> None:
@@ -626,7 +687,7 @@ def code_limit(db: Session) -> Decimal:
     return settings.number(db, "approval_otp_above", otp.DEFAULT_LIMIT)
 
 
-def _code_ref(po: dict[str, Any], step: dict[str, Any]) -> str:
+def code_ref(po: dict[str, Any], step: dict[str, Any]) -> str:
     """A code is for one person at one step of one round of one version: a revision makes it useless."""
     return f"{po['no']}:{po['version']}:{po['approval_round']}:{step['step']}"
 
@@ -635,19 +696,19 @@ def _check_code(db: Session, po: dict[str, Any], step: dict[str, Any], user_id: 
     if not (code or "").strip():
         raise ApprovalError(NEED_CODE)
     try:
-        CODES.verify(db, _code_ref(po, step), user_id, code)
+        CODES.verify(db, code_ref(po, step), user_id, code)
     except otp.CodeError as exc:
         raise ApprovalError(str(exc)) from None
 
 
-def send_code(db: Session, po_no: str, user_id: int) -> str:
+def send_code(db: Session, po_no: str, user_id: int, *, version: int | None = None) -> str:
     """Email the person whose turn it is a code to approve this version of the order. Returns the address."""
-    po, step, _ = _acting(db, po_no, user_id)
+    po, step, _ = _acting(db, po_no, user_id, version)
     if not needs_code(db, po):
         db.rollback()
         raise ApprovalError(f"{po_no} needs no code: it is not above {format_inr(code_limit(db))}")
     try:
-        return CODES.issue(db, _code_ref(po, step), user_id, subject=f"Your code to approve purchase order {po_no}")
+        return CODES.issue(db, code_ref(po, step), user_id, subject=f"Your code to approve purchase order {po_no}")
     except otp.CodeError as exc:
         db.rollback()
         raise ApprovalError(str(exc)) from None

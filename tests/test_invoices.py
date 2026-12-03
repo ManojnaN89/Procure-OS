@@ -1,6 +1,6 @@
 """Supplier invoices: taking them in, the three-way match, duplicates, credit notes, blocks and who releases them."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -531,7 +531,7 @@ def test_a_block_is_released_only_by_the_price_rule_person_through_a_proposal(le
     done = _invoice(ledger, po_no, "10", "1060", user=ap)
     assert done.status == "blocked"
 
-    with pytest.raises(invoices.InvoiceError, match="reason is needed"):
+    with pytest.raises(invoices.InvoiceError, match="at least 10 letters"):
         invoices.request_release(ledger, done.no, " ", ap)
     pid = invoices.request_release(ledger, done.no, "The supplier agreed the new price in writing", ap)
     with pytest.raises(invoices.InvoiceError, match="already waiting"):
@@ -572,7 +572,9 @@ def test_an_invoice_entered_by_the_rule_person_has_nobody_who_may_accept_its_pri
     done = _invoice(ledger, po_no, "10", "1060", user=logins["procurement"])  # entered by the rule's person
 
     with pytest.raises(invoices.InvoiceError, match="names nobody who may accept this price"):
-        invoices.request_release(ledger, done.no, "agreed", other)  # the enterer is never the approver (rule 7)
+        invoices.request_release(
+            ledger, done.no, "Supplier agreed in writing", other
+        )  # the enterer is never the approver (rule 7)
 
     assert _row(ledger, done.no)["status"] == "blocked"
     assert ledger.execute(text("select count(*) from proposal")).scalar_one() == 0
@@ -585,7 +587,7 @@ def test_the_person_who_asked_cannot_approve_and_someone_without_the_right_canno
     slug, sfx = ledger.info["slug"], ledger.info["sfx"]
     ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "An AP", "AP")
     done = _invoice(ledger, po_no, "10", "1060", user=ap)
-    pid = invoices.request_release(ledger, done.no, "agreed", ap)
+    pid = invoices.request_release(ledger, done.no, "Supplier agreed in writing", ap)
 
     with pytest.raises(permissions.PermissionDenied):
         proposals.approve(ledger, pid, ap)  # an AP person may ask but not approve
@@ -705,15 +707,38 @@ def test_ap_works_a_blocked_invoice_over_the_api_and_the_price_rule_person_appro
         client.get(f"/api/invoices/{no}", headers=h_boss).json()["can_act"] is False
     )  # finance approves, AP works the block
 
-    assert client.post(f"/api/invoices/{no}/release", json={"reason": " "}, headers=h_ap).status_code == 409
+    blank = client.post(f"/api/invoices/{no}/release", json={"reason": " "}, headers=h_ap)
+    assert blank.status_code == 422 and "Give a reason with at least" in blank.json()["detail"]
     asked = client.post(f"/api/invoices/{no}/release", json={"reason": "agreed in writing"}, headers=h_ap)
     assert asked.status_code == 200
     assert (
         client.get(f"/api/invoices/{no}", headers=h_ap).json()["pending_release"]["id"] == asked.json()["proposal_id"]
     )
+    inbox = client.get("/api/decisions", headers=h_boss).json()["items"]
+    pending = next(item for item in inbox if item["kind"] == "invoice.release_block")
+    assert (pending["title"], pending["supplier_name"], pending["link"]) == (
+        "Release blocked invoice", "Alpha Traders", f"#/invoices/{no}",
+    )  # fmt: skip
     assert client.post(f"/api/invoices/{no}/cancel", json={"reason": "x"}, headers=h_boss).status_code == 403
 
     proposals.approve(ledger, asked.json()["proposal_id"], boss)
 
     assert client.get(f"/api/invoices/{no}", headers=h_ap).json()["status"] == "approved"
     assert [i["id"] for i in client.get("/api/invoices?status=blocked", headers=h_ap).json()] == []
+
+
+def test_invoice_dates_are_checked_and_missing_gstin_gets_its_own_reason(ledger: Session) -> None:
+    po_no, _ = _goods(ledger, qty="10")
+    data = invoices.InvoiceIn("S1", "W2-INPUT", TODAY, [_line(po_no, "1", "100")], buyer_gstin=BUYER_GSTIN)
+    for invoice_date, message in [
+        (TODAY + timedelta(days=1), "cannot be after"),
+        (TODAY - timedelta(days=366), "cannot be before"),
+    ]:
+        data.invoice_date = invoice_date
+        with pytest.raises(invoices.InvoiceInputError, match=message):
+            invoices.enter_invoice(ledger, data, 1, as_of=TODAY)
+    assert ledger.execute(text("select count(*) from invoice")).scalar_one() == 0
+    data.invoice_date = TODAY
+    done = invoices.enter_invoice(ledger, data, 1, as_of=TODAY)
+    assert done.reasons == ["gstin_missing"]
+    assert _row(ledger, done.no)["block_reason"] == "GSTIN missing"

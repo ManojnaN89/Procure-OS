@@ -1,13 +1,14 @@
 """Supplier-facing fields and ownership at the portal API boundary."""
 
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
-from test_supplier_portal import PATH, START, _invite, _login, client
+from test_supplier_portal import PATH, QUOTE_TERMS, START, _invite, _login, client
 from test_supplier_portal import portal_world as portal_world
 
-from p2p.orders import document, versions
+from p2p.orders import document, quotes, versions
 
 OFFER = {
     "line_no": 1, "qty": "10", "unit_price": "118.00", "currency": "INR",
@@ -55,24 +56,25 @@ def test_invited_supplier_sees_rfq_need_by_delivery_place_and_terms(portal_world
     assert client.get(f"{PATH}/rfqs/RFQ-TERMS", headers=b).status_code == 404
 
 
-def test_quote_validity_and_remarks_survive_edit_submission_and_new_session(portal_world):
+def test_portal_quote_terms_survive_edit_and_reach_the_buyers_comparison(portal_world):
     # Given a supplier drafts an offer, including the commercial terms.
     make, clock, sent = portal_world
     co = make()
     _invite(co, "RFQ-QUOTE", "A")
     a = _login(co, sent)
     path = "/rfqs/RFQ-QUOTE"
-    initial = {"valid_until": "2026-12-10", "remarks": "  Includes packing.  "}
+    initial = {**QUOTE_TERMS, "freight_included": False, "freight": "125.75", "remarks": "  Includes packing.  "}
     first = _quote(path + "/quotes", a, "draft", {"rfq_revision": 1, "lines": [OFFER], **initial}, status=201)
     assert first["valid_until"] == "2026-12-10" and first["remarks"] == "Includes packing."
     assert _get(path, a)["quote"] == first
 
     # When the supplier edits the draft and signs in again without knowing its ID.
     draft_path = f"/quotes/{first['id']}"
-    terms = {"valid_until": "2026-12-20", "remarks": "Packed in reusable crates."}
+    terms = {"valid_until": "2026-12-20", "remarks": "Packed in reusable crates.", "warranty_months": 12}
     updated = _quote(draft_path, a, "edit", {"revision": 1, "lines": [OFFER], **terms}, method="PUT")
     assert updated == _get(draft_path, a)
     assert updated["revision"] == 2
+    terms = {**initial, **terms}
     clock[0] += timedelta(seconds=31)
     another_session = _login(co, sent)
     assert _get(path, another_session)["quote"] == updated
@@ -85,12 +87,56 @@ def test_quote_validity_and_remarks_survive_edit_submission_and_new_session(port
     submitted = _get(path, a)["quote"]
     assert submitted["status"] == "submitted" and submitted["quote_id"] == result["quote_id"]
     assert {key: submitted[key] for key in terms} == terms
-    saved = co.db.execute(text("select valid_until, remarks from quote where no = :q"), {"q": result["quote_id"]}).one()
-    assert (saved.valid_until.isoformat(), saved.remarks) == tuple(terms.values())
+    saved = co.db.execute(
+        text("select valid_until, remarks from quote where no = :q"), {"q": result["quote_id"]}
+    ).one()
+    assert (saved.valid_until.isoformat(), saved.remarks) == (terms["valid_until"], terms["remarks"])
+    comparison = quotes.comparison_as_shown(co.db, "RFQ-QUOTE", START.date(), explain=True)
+    line, = comparison.lines
+    offer, = line.offers
+    assert offer.quote_no == result["quote_id"]
+    assert (offer.payment_days, offer.charges) == (30, Decimal("125.75"))
+    assert offer.delivery_date.isoformat() == OFFER["delivery_on"]
+    displayed_terms = line.explanation["trial"]["offers"][offer.quote_no]
+    assert displayed_terms["payment_terms_code"] == "NET30"
+    assert displayed_terms["warranty_months"] == terms["warranty_months"]
     assert co.db.execute(
         text("select count(*) from audit_event where action = 'supplier_portal.quote_draft' and entity_id = :draft"),
         {"draft": str(first["id"])},
     ).scalar_one() == 3
+
+
+@pytest.mark.parametrize(
+    "omission, message",
+    [
+        ("payment_days", "Enter payment terms in days."),
+        ("freight_included", "Choose whether freight is included or charged separately."),
+        ("freight", "Enter the freight amount when it is charged separately."),
+        ("warranty_months", "Enter warranty in months."),
+        ("valid_until", "Enter a valid-until date."),
+        ("delivery_on", "Enter a delivery date for line 1."),
+    ],
+)
+def test_draft_can_be_saved_but_a_required_term_must_be_set_before_submission(portal_world, omission, message):
+    # Given an offered line and the standard RFQ terms, with one answer left blank.
+    make, _, sent = portal_world
+    co = make()
+    _invite(co, "RFQ-REQUIRED", "A")
+    headers = _login(co, sent)
+    terms = {key: value for key, value in QUOTE_TERMS.items() if key != omission}
+    if omission == "freight":
+        terms["freight_included"] = False
+    line = {key: value for key, value in OFFER.items() if key != omission}
+    draft = _quote(
+        "/rfqs/RFQ-REQUIRED/quotes", headers, "draft", {"rfq_revision": 1, "lines": [line], **terms}, status=201
+    )
+    assert omission in {issue["field"] for issue in draft["issues"]}
+
+    # When submitted, the portal explains what to enter and leaves the draft open for editing.
+    refused = _quote(f"/quotes/{draft['id']}/submit", headers, "submit", {"revision": 1}, status=422)
+    assert refused["detail"] == message
+    assert _get(f"/quotes/{draft['id']}", headers)["status"] == "needs_review"
+    assert co.db.execute(text("select count(*) from quote where rfq_no = 'RFQ-REQUIRED'")).scalar_one() == 0
 
 
 def test_shared_rfq_never_exposes_another_suppliers_quote(portal_world):
@@ -105,7 +151,8 @@ def test_shared_rfq_never_exposes_another_suppliers_quote(portal_world):
     a, b = _login(co, sent), _login(co, sent, "B")
     rfq_path = "/rfqs/RFQ-SHARED"
     draft = _quote(
-        rfq_path + "/quotes", b, "draft-b", {"rfq_revision": 1, "lines": [OFFER], "remarks": "B-only"}, status=201
+        rfq_path + "/quotes", b, "draft-b", {"rfq_revision": 1, "lines": [OFFER], **QUOTE_TERMS, "remarks": "B-only"},
+        status=201,
     )
     _quote(f"/quotes/{draft['id']}/submit", b, "submit-b", {"revision": 1})
 
@@ -164,6 +211,39 @@ def _invoice_pair(db):
                ('INV-B', 'B', 'SHARED', 'b', '2026-10-30', '2026-27',
                 '2026-11-01', 300, 354, 30, '2026-11-28', 'paid')
     """))
+
+
+def test_held_invoices_show_the_signed_in_supplier_what_to_do(portal_world):
+    # Given held invoices for two suppliers and an internal match note.
+    make, _, sent = portal_world
+    co = make()
+    _invoice_pair(co.db)
+    co.db.execute(text("""
+        update invoice set status = 'blocked', payment_block = 'match', block_reason = 'Internal review notes',
+            supplier_invoice_no = no || '-SUPPLIER'
+        where no in ('INV-A', 'INV-B')
+    """))
+    co.db.execute(text("""
+        insert into match_result (invoice_no, result, reasons)
+        values ('INV-A', 'blocked', array['qty_over_received']), ('INV-B', 'blocked', array['service_not_confirmed'])
+    """))
+    co.db.commit()
+    a, b = _login(co, sent), _login(co, sent, "B")
+
+    # When each opens Payments, the list and count only include their own holds.
+    for headers, number, day, amount, reason, step in (
+        (a, "INV-A-SUPPLIER", "2026-10-31", "118.00",
+         "The invoice quantity is higher than the quantity confirmed as received.",
+         "Check the quantity and share your delivery proof with the buyer."),
+        (b, "INV-B-SUPPLIER", "2026-10-30", "354.00", "The billed service is awaiting confirmation.",
+         "Share your completion proof with the buyer."),
+    ):
+        invoice, = _get("/payments?limit=1", headers)["items"]
+        assert (invoice["invoice_no"], invoice["invoice_date"], invoice["gross_amount"]) == (number, day, amount)
+        assert invoice["status"] == "on_hold"
+        assert invoice["holds"] == [{"reason": reason, "next_step": step}]
+        assert "Internal review notes" not in str(invoice)
+        assert _get("/payments/summary", headers)["on_hold"] == 1
 
 
 def test_local_invoice_and_payment_amounts_dates_and_references_stay_supplier_scoped(portal_world):

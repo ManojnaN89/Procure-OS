@@ -136,6 +136,7 @@ autonomy:
   po.issue: auto
 
 settings:
+  - [auto_payment_run, "true", Propose the weekly payment run for Finance review]
   - [budget_policy, block, Budget check result when a request exceeds the available budget (warn or block)]
   - [budget_warn_pct, "90", A request that brings the budget used to this percent or more carries a warning (decision D36)]
   - [budget_block_pct, "100", A request that brings the budget used above this percent is over budget and follows budget_policy (decision D36)]
@@ -677,7 +678,7 @@ demo_order:
   note: The supplier confirmed the date on the phone
   valid_until: "2026-12-31"
   quotes:  # supplier: [price, delivery days from today]
-    SUP-002: ["95.00", 14]
+    SUP-002: ["95.00", 32]  # quoted for 8 Dec from the pinned 6 Nov, the date it then promises
     SUP-003: ["98.50", 12]
     SUP-001: ["105.00", 18]
 

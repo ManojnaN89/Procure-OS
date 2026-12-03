@@ -322,7 +322,7 @@ def reverse_receipt(
     if gr["source"] != "platform" and not erp:
         raise ReversalError(409, f"{no} came from the ERP: reverse it there; the reversal comes with the next import")
     po = _lock_order(db, gr)
-    conflict = goods.conflict_of(db, po, user_id)
+    conflict = goods.conflict_of(db, po, user_id, receiving=True)
     if conflict:
         raise ReversalError(
             409, f"segregation of duties: {conflict.replace('receive the goods', 'reverse the receipt')}"

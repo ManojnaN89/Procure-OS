@@ -336,8 +336,11 @@ def open_signals(db: Session) -> list[dict[str, Any]]:
         dict(r)
         for r in db.execute(
             text(
-                "select id, case_key, title, assignee, payload, due_at, created_at from task "
-                "where kind = :k and status in ('open', 'overdue') order by due_at, id"
+                "select t.id, t.case_key, t.title, t.assignee, t.payload, t.due_at, t.created_at, "
+                "i.name as item_name, l.name as location_name from task t "
+                "left join item i on i.code = t.payload->>'item_code' "
+                "left join location l on l.code = t.payload->>'location' "
+                "where t.kind = :k and t.status in ('open', 'overdue') order by t.due_at, t.id"
             ),
             {"k": KIND},
         ).mappings()

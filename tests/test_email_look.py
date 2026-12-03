@@ -177,9 +177,12 @@ def _facts(lines: int) -> dict[str, Any]:
 
 
 def test_the_approval_email_shows_the_facts_the_first_lines_and_one_button() -> None:
-    f = _facts(27)
-    shown = f["lines"][: approval_email.SHOWN_LINES]
-    html = approval_email._html(f, "new", "REQ-1", "http://127.0.0.1:8000/approve/tok", shown, 22, "")
+    f = {**_facts(27), "otp": False}
+    doc = approval_email.Doc(
+        noun="request", no="REQ-1", facts=f, rows=(("Estimated total", ""), ("Budget", f["budget"])),
+        total_label="Estimated total", review_url="http://127.0.0.1:8000/approve/tok", buttons=False, reply=True,
+    )  # fmt: skip
+    html = approval_email.render(doc, "new").html
 
     assert html.count('class="em-btn"') == 1 and ">Review and decide<" in html
     assert "?do=" not in html and ">Approve<" not in html and ">Reject<" not in html

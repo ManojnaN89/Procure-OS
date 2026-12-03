@@ -18,7 +18,7 @@ a time per company, so two people pressing at once cannot set aside the same sto
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from typing import Any
 
 from sqlalchemy import text
@@ -29,7 +29,7 @@ from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.replenishment import purchase_quantity
 from p2p.formulas.words import count
-from p2p.platform import audit, numbering, settings, tenants
+from p2p.platform import audit, input_policy, numbering, settings, tenants
 from p2p.platform.sod import Actor, user
 from p2p.receiving import stock
 from p2p.requests import (
@@ -229,7 +229,12 @@ def _for(ln: dict[str, Any]) -> str:
 
 
 def _shortfall_request(
-    db: Session, checked: Checked, short: list[tuple[dict[str, Any], Decimal]], as_of: date, department: str | None
+    db: Session,
+    checked: Checked,
+    short: list[tuple[dict[str, Any], Decimal]],
+    as_of: date,
+    department: str | None,
+    requester: str | None,
 ) -> list[list[BuyLink]]:
     """The draft purchase request for what a material request lacks (in memory), and per line the material request
     line it buys for and how much of it. Items with no price at all are left out and listed."""
@@ -249,6 +254,7 @@ def _shortfall_request(
         groups.setdefault(key, []).append((ln, qty_short))
     lines: list[drafts.DraftLine] = []
     links: list[list[BuyLink]] = []
+    policy = input_policy.load(db)
     for group in groups.values():
         ln = group[0][0]
         qty_short = sum((qty for _, qty in group), Decimal(0))
@@ -256,7 +262,13 @@ def _shortfall_request(
         item = info[ln["item_code"]]
         mr_cost_centre, mr_gl = accounts.get(ln["mr_no"], (None, None))
         unit, factor = drafts.purchase_unit(item)
-        qty = purchase_quantity(qty_short, base_per_purchase_unit=factor, moq=Decimal(item["moq"] or 0))
+        qty = purchase_quantity(
+            qty_short,
+            base_per_purchase_unit=factor,
+            moq=Decimal(item["moq"] or 0),
+            whole=policy.whole(item["base_uom"], item["attributes"]),
+            whole_purchase=policy.whole(unit),
+        )
         estimate = estimates.for_item(
             db, ln["item_code"], unit, qty, as_of, item["standard_price"], ln["location_code"]
         )
@@ -296,6 +308,7 @@ def _shortfall_request(
             lines=lines,
             department=department,
             owner_code=drafts.department_head(db, department),
+            requester=requester,
         )
         drafts.route(db, checked.request, as_of)
     return links
@@ -348,6 +361,7 @@ def _reserve_and_buy(
     demand_mrs: set[str] | None = None,
     line_ids: set[int] | None = None,
     pending_cuts: list[reservation.Cut] | None = None,
+    submitting_requester: str | None = None,
 ) -> CheckResult:
     """Set stock aside and buy shortfalls when a storekeeper confirms a check or Autopilot admits demand.
 
@@ -408,8 +422,12 @@ def _reserve_and_buy(
     grown: set[str] = set()  # requests written in this check that later lines were combined into
     for mr_no, checked in by_request.items():
         dept = checked.department or department
-        links = _shortfall_request(db, checked, short[mr_no], as_of, dept) if mr_no in short else []
-        links = _combine(db, actor, checked, links, window, as_of)
+        links = (
+            _shortfall_request(db, checked, short[mr_no], as_of, dept, submitting_requester) if mr_no in short else []
+        )
+        # A personal submission covers only this person's shortfall and keeps them out of its approval chain.
+        if not submitting_requester:
+            links = _combine(db, actor, checked, links, window, as_of)
         grown |= set(checked.combined.values()) & set(written)
         if checked.request is not None:
             no = drafts.write(
@@ -524,6 +542,7 @@ def store_check(
     )
     if tenant:
         _after_check(db, tenant, result, None if only_mr else places, as_of)
+        stock_check.confirm_by_autopilot(db, tenant, [str(c["no"]) for c in result.checks], now=now)
     return result
 
 
@@ -540,6 +559,9 @@ def _after_check(
     from p2p.agents import planning  # noqa: PLC0415 - the agent reads this module's results
 
     planning.queue_changed(db, tenant, [c.mr_no for c in result.requests])
+
+
+AUTO_SUBMIT_STOCK_CHECK_REQUESTS = "auto_submit_stock_check_requests"
 
 
 def submit_setting(db: Session) -> bool:
@@ -623,8 +645,10 @@ def _head(db: Session, mr_no: str) -> dict[str, Any]:
 def _open_lines(db: Session, mr_no: str) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
-            "select id, line_no, item_code, location_code, need_qty, reserved_qty, issued_qty, requirement_id "
-            "from material_request_line where mr_no = :n and status = 'open' order by line_no for update"
+            "select l.id, l.line_no, l.item_code, l.location_code, l.need_qty, l.reserved_qty, l.issued_qty, "
+            "l.requirement_id, l.uom, i.base_uom, i.attributes from material_request_line l "
+            "left join item i on i.code = l.item_code where l.mr_no = :n and l.status = 'open' "
+            "order by l.line_no for update of l"
         ),
         {"n": mr_no},
     ).mappings()
@@ -675,18 +699,25 @@ def issue(
         raise MaterialError(f"{mr_no} has no open line {', '.join(map(str, unknown))}")
     actor = user(user_id)
     issued: dict[str, Decimal] = {}
+    policy = input_policy.load(db)
     try:
         for ln in lines:
             if quantities is not None and ln["line_no"] not in quantities:
                 continue
-            qty = Decimal(quantities[ln["line_no"]] if quantities is not None else ln["reserved_qty"]).quantize(QTY)
+            qty = Decimal(quantities[ln["line_no"]] if quantities is not None else ln["reserved_qty"])
             if quantities is None and qty == 0:
                 continue  # nothing set aside for this line yet
+            attrs = ln["attributes"] if ln["uom"] == ln["base_uom"] else None
+            if quantities is None and policy.whole(ln["uom"], attrs):
+                qty = qty.to_integral_value(rounding=ROUND_FLOOR)
+                if not qty:
+                    continue
+            policy.quantity(qty, ln["uom"], f"Line {ln['line_no']} quantity to issue", attributes=attrs)
             _issue_line(db, actor, mr_no, ln, qty, today)
             issued[ln["item_code"]] = qty
         if not issued:
             raise MaterialError(f"nothing is set aside for {mr_no} yet; run the store check first")
-    except (MaterialError, stock.StockError):
+    except (MaterialError, stock.StockError, ValueError):
         db.rollback()
         raise
     left = db.execute(
@@ -817,9 +848,10 @@ def listing(db: Session, *, status: str | None = None, no: str | None = None) ->
         buys.setdefault(line_id, []).append((request_no, est_source, raised_qty))
     by_no: dict[str, list[dict[str, Any]]] = {}
     figured = shortfall.figures(db, nos)
+    policy = input_policy.load(db)
     for ln in db.execute(
         text(
-            "select c.id, c.mr_no, c.line_no, c.item_code, c.location_code, i.name as item_name, c.uom, "
+            "select c.id, c.mr_no, c.line_no, c.item_code, c.location_code, i.name as item_name, c.uom, i.attributes, "
             "c.need_qty, c.reserved_qty, "
             "c.issued_qty, c.requested_qty, c.need_by, c.status, q.basis, q.qty as entered_qty, "
             "q.unit as entered_uom from material_request_cover c "
@@ -829,6 +861,10 @@ def listing(db: Session, *, status: str | None = None, no: str | None = None) ->
         {"n": nos},
     ).mappings():
         row = dict(ln)
+        row["whole_quantity"] = policy.whole(row["uom"], row.pop("attributes"))
+        row["issuable_qty"] = (
+            row["reserved_qty"].to_integral_value(rounding=ROUND_FLOOR) if row["whole_quantity"] else row["reserved_qty"]
+        )
         # lacking: what issue and stock do not cover; short (rule Q17, spec 4.1): what nothing covers, in time or late
         row["lacking_qty"] = max(row["need_qty"] - row["issued_qty"] - row["reserved_qty"], Decimal(0))
         found = figured.get(row["id"])

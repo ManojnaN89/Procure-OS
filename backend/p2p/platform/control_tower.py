@@ -214,8 +214,13 @@ def tower(db: Session, today: date, calendar: BusinessCalendar, location: str | 
                 },
             }
         )
-    locations = [r["code"] for r in _rows(db, "select code from location order by code")]
-    return {"as_of": today.isoformat(), "locations": locations, "stages": stages}
+    location_names = {r["code"]: r["name"] for r in _rows(db, "select code, name from location order by code")}
+    return {
+        "as_of": today.isoformat(),
+        "locations": list(location_names),
+        "location_names": location_names,
+        "stages": stages,
+    }
 
 
 def drill(
@@ -285,14 +290,14 @@ def approval_summaries(db: Session, stage: str, user_id: int, numbers: list[str]
 # ---- the KPIs ---------------------------------------------------------------------------------
 
 CYCLE_STAGES = [
-    ("approval", "request raised to approved"),
-    ("ordering", "approved to order made"),
-    ("po_approval", "order made to order approved"),
-    ("dispatch", "order approved to sent"),
-    ("delivery", "sent to goods received"),
-    ("invoicing", "goods received to invoice received"),
-    ("payment", "invoice received to paid"),
-    ("total", "request raised to paid"),
+    ("approval", "Request raised to request approved"),
+    ("ordering", "Request approved to order created"),
+    ("po_approval", "Order created to order approved"),
+    ("dispatch", "Order approved to order sent"),
+    ("delivery", "Order sent to goods received"),
+    ("invoicing", "Goods received to invoice received"),
+    ("payment", "Invoice received to payment"),
+    ("total", "Request raised to payment"),
 ]
 
 

@@ -54,6 +54,12 @@ def _row(d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
             "supplier_gstin": proposal.get("supplier_gstin"),
             "buyer_gstin": proposal.get("buyer_gstin"),
             "irn": proposal.get("irn"),
+            "taxable": proposal.get("taxable"),
+            "cgst": proposal.get("cgst"),
+            "sgst": proposal.get("sgst"),
+            "igst": proposal.get("igst"),
+            "checks": proposal.get("checks") or {},  # field -> why a person must read it from the document
+            "read_by": proposal.get("read_by"),
             "qr": d["qr"],
             "model": d["model"],
             "decided_by": d["decided_by"],

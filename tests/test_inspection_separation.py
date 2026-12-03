@@ -41,6 +41,28 @@ def test_given_a_receipt_waiting_for_inspection_when_the_receiver_inspects_it_th
     assert store.execute(text("select inspection_status from goods_receipt")).scalar_one() == "pending"
 
 
+def test_given_a_company_that_lets_the_receiver_inspect_when_the_receiver_inspects_then_it_is_accepted_and_audited(
+    store: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    store.execute(text("update item set inspection_required = true where code = 'A'"))
+    store.execute(
+        text(
+            "insert into org_setting (key, value) values ('receiver_may_inspect', 'true') "
+            "on conflict (key) do update set value = excluded.value"
+        )
+    )
+    store.commit()
+    po_no, logins = _sent(store)
+    gr = _receive(store, po_no, "10", user=logins["stores"]).no
+
+    done = goods.inspect(store, gr, [goods.Decision(1, D("10"), D("0"))], logins["stores"], as_of=TODAY)
+
+    assert done.accepted == {1: D("10")}
+    assert store.execute(
+        text("select count(*) from audit_event where action = 'grn.inspect_by_receiver' and entity_id = :g"), {"g": gr}
+    ).scalar_one() == 1
+
+
 def test_given_the_same_order_when_its_buyer_or_requester_inspects_then_the_duties_are_refused(
     store: Session, outbox: Outbox
 ) -> None:  # noqa: F811

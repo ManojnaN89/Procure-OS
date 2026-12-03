@@ -22,6 +22,7 @@ from p2p.formulas.orders import current_gst_rate
 from p2p.masters import bulk, categories, prospects, supplier_status, suppliers
 from p2p.masters import documents_and_contracts as masters
 from p2p.masters.importer import UPLOAD_TABLES
+from p2p.masters.schema import upload_title
 from p2p.platform import audit, files, ratelimit, routing
 from p2p.platform.demand_api import confirmed_columns, uploaded_table
 from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require, require_any
@@ -36,21 +37,7 @@ MasterImporter = Annotated[routing.TenantContext, Depends(require("admin.erp"))]
 
 @router.get("/masters/imports/kinds")
 def master_import_kinds(ctx: MasterImporter) -> list[dict[str, str]]:
-    titles = {
-        "item": "Items",
-        "bom": "Bills of materials",
-        "supplier": "Suppliers",
-        "location": "Locations",
-        "contract": "Contracts",
-        "price_record": "Price lists and contract prices",
-        "item_location": "Item planning by location",
-        "stock_opening": "Opening stock",
-        "uom_conversion": "Unit conversions",
-    }
-    return [
-        {"kind": s.name, "title": titles.get(s.name, s.name.replace("_", " ").capitalize())}
-        for s in UPLOAD_TABLES.values()
-    ]
+    return [{"kind": s.name, "title": upload_title(s.name)} for s in UPLOAD_TABLES.values()]
 
 
 _BULK_SELECTIONS = TypeAdapter(dict[int, bulk.Selection])
@@ -99,16 +86,21 @@ async def upload_master_file(
         raise HTTPException(404, "Choose a master table from the list.")
     confirmed = confirmed_columns(columns, dry_run=dry_run)
     async with uploaded_table(file) as (path, uploaded):
-        report, matching = await run_in_threadpool(
-            bulk.upload_file,
-            db,
-            path,
-            spec,
-            actor=user_actor(ctx.user_id),
-            dry_run=dry_run,
-            source_name=uploaded,
-            confirmed=confirmed,
-        )
+        try:
+            report, matching = await run_in_threadpool(
+                bulk.upload_file,
+                db,
+                path,
+                spec,
+                actor=user_actor(ctx.user_id),
+                dry_run=dry_run,
+                source_name=uploaded,
+                confirmed=confirmed,
+            )
+        except bulk.BulkError as exc:
+            raise HTTPException(exc.status, str(exc)) from None
+    if matching.status == "invalid_file":
+        raise HTTPException(422, matching.reason)
     return {
         "dry_run": dry_run,
         "file_name": uploaded,
@@ -341,17 +333,7 @@ class SupplierActivations(SupplierSelection):
 
 @router.get("/supplier-onboarding/queue")
 def supplier_onboarding_queue(db: Db, ctx: SupplierOnboarding, include_suppliers: bool = True) -> dict[str, Any]:
-    can_verify = can_anywhere(db, ctx.user_id, prospects.VERIFY)
-    can_activate = supplier_status.can_activate(db, ctx.user_id)
-    rows = supplier_status.new_suppliers(db) if include_suppliers and (can_verify or can_activate) else []
-    excluded = prospects.verification_exclusions(db, ctx.user_id) if rows and can_verify else set()
-    today = business_today()
-    return {
-        "can_verify": can_verify,
-        "can_activate": can_activate,
-        "to_verify": [row for row in rows if can_verify and not row["identity_checked"] and row["id"] not in excluded],
-        "to_activate": [row for row in rows if can_activate and supplier_status.ready_to_activate(db, row, today)],
-    }
+    return supplier_status.onboarding_queue(db, ctx.user_id, business_today(), include_suppliers=include_suppliers)
 
 
 @router.post("/supplier-onboarding/verify")
@@ -621,7 +603,7 @@ PlacesView = Annotated[
 ]
 
 _ITEM_FIELDS = (
-    "i.code, i.name, i.description, i.category_code, i.kind, i.base_uom, i.purchase_uom, i.moq, "
+    "i.code, i.name, i.description, i.category_code, c.name as category_name, i.kind, i.base_uom, i.purchase_uom, i.moq, "
     "i.standard_price, i.make_or_buy, i.hsn_sac, i.abc_class, i.gst_rate_before, i.gst_rate_after, "
     "i.gst_rate_change_date, i.low_level_code, i.lot_size_min, "
     "coalesce(il.lead_days_override, i.default_lead_days) as lead_days, "
@@ -654,6 +636,7 @@ def _marked(row: Any, source: str | None, synced_at: str | None, today: date) ->
         "name": row["name"],
         "description": row["description"],
         "category_code": row["category_code"],
+        "category_name": row["category_name"],
         "kind": row["kind"],
         "base_uom": row["base_uom"],
         "purchase_uom": row["purchase_uom"],

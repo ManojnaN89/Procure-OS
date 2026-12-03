@@ -8,18 +8,19 @@ would and proves that a reading made from those cells becomes the right quote li
 import io
 import uuid
 from collections.abc import Iterator
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from unittest.mock import MagicMock
 
 import openpyxl
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.ai_steps.quote_reading import QuoteReading, ReadLine, RfqLine, build_proposal, match_line
+from p2p.ai_steps.quote_reading import QuoteReading, ReadLine, RfqLine, build_proposal, evidence_problems, match_line
 from p2p.formulas.money import format_qty
-from p2p.platform import parsing, routing, tenants
-from p2p.sourcing import quote_sheet, rfq_document, service
+from p2p.platform import parsing, routing, storage, tenants
+from p2p.sourcing import quote_sheet, replies, rfq_document, service
 
 TODAY = date(2026, 11, 6)  # a Friday
 LINES = [("RM-06", "10"), ("RM-08", "25.5"), ("SEAL-1", "4")]
@@ -117,7 +118,7 @@ def _table(sheet: bytes, name: str) -> list[list[str]]:
 
 
 def _fill(sheet: bytes, prices: dict[int, str]) -> bytes:
-    """A supplier fills in the yellow columns: unit price, discount, GST rate and delivery days for each line."""
+    """A supplier fills in unit price, discount, GST rate and the estimated delivery date for each line."""
     wb = openpyxl.load_workbook(io.BytesIO(sheet))
     ws = wb.active
     assert ws is not None
@@ -127,7 +128,7 @@ def _fill(sheet: bytes, prices: dict[int, str]) -> bytes:
         ws.cell(row=row + offset, column=6).value = price  # Unit price (Rs)
         ws.cell(row=row + offset, column=7).value = 2  # Discount %
         ws.cell(row=row + offset, column=8).value = 18  # GST %
-        ws.cell(row=row + offset, column=9).value = 5  # Delivery days
+        ws.cell(row=row + offset, column=9).value = TODAY + timedelta(days=5)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
@@ -167,13 +168,14 @@ def test_a_filled_in_form_becomes_the_right_quote_lines_through_the_reader(db: S
                 unit_price=Decimal(row[5]),
                 discount_pct=Decimal(row[6]),
                 gst_rate=Decimal(row[7]),
-                delivery_days=int(row[8]),
+                delivery_on=datetime.fromisoformat(row[8]).date(),
             )
             for row in rows[heading + 1 : heading + 1 + len(lines)]
         ],
     )
 
-    proposal = build_proposal(reading, asked)
+    assert evidence_problems(reading, replies._quote_table(rows)) == []
+    proposal = build_proposal(reading, asked, received_on=TODAY)
 
     assert proposal.problems == []
     assert [(p.rfq_line_no, p.unit_price, p.gst_rate, p.discount_pct, p.delivery_days) for p in proposal.lines] == [
@@ -195,3 +197,91 @@ def test_the_sheet_carries_no_formula_and_no_macro(db: Session) -> None:
         for cell in row
     )
     assert not wb.vba_archive  # a plain workbook, as the reply reader expects
+
+
+@pytest.mark.parametrize("new_layout", [False, True])
+def test_the_attachment_reader_accepts_legacy_and_optional_columns(
+    monkeypatch: pytest.MonkeyPatch, new_layout: bool
+) -> None:
+    if new_layout:
+        rfq = {"no": "RFQ-TEST-1", "due_date": date(2026, 11, 13), "delivery_terms": "EXW Pune", "revision": 2}
+        line = {
+            "line_no": 1,
+            "description": "Bearing",
+            "item_code": "RM-06",
+            "qty": Decimal("10"),
+            "uom": "NOS",
+            "need_by": date(2026, 11, 20),
+        }
+        wb = openpyxl.load_workbook(io.BytesIO(quote_sheet.build(rfq, [line], "Example Works")))
+        ws = wb.active
+        assert ws is not None
+        assert ws["A3"].value == "Revision: 2 | Incoterms 2020: EXW Pune"
+        assert "13 Nov 2026, 17:00 IST" in ws["A2"].value
+        filled = {
+            "F5": "1850.5",
+            "G5": 2,
+            "H5": 18,
+            "I5": date(2026, 11, 11),
+            "J5": 2,
+            "K5": "Ready",
+            "L5": "7.5",
+            "M5": "012345",
+            "N5": "Example B-6206",
+            "O5": "QUO-001",
+            "P5": date(2026, 11, 6),
+            "Q5": "27AAAAX0000X1Z0",
+            "R5": "UDYAM-MH-00-0000000",
+        }
+        for coordinate, value in filled.items():
+            ws[coordinate] = value
+    else:
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.append(
+            [
+                "Line",
+                "Item",
+                "Quantity",
+                "Unit",
+                "Needed by",
+                "Unit price (Rs)",
+                "Discount %",
+                "GST %",
+                "Delivery days",
+                "Minimum order",
+                "Remarks",
+            ]
+        )
+        ws.append([1, "Bearing (RM-06)", "10", "NOS", "20 Nov 2026", "1850.5", 2, 18, 5, 2, "Ready"])
+    workbook = io.BytesIO()
+    wb.save(workbook)
+    db = MagicMock()
+    db.execute.return_value.first.return_value = ("quote.xlsx", "storage-key")
+    monkeypatch.setattr(storage, "get_storage", lambda: MagicMock(get=lambda *_: workbook.getvalue()))
+
+    notes: list[str] = []
+    excerpts, optional = replies._attachment_text(db, "example", [7], notes)
+
+    assert not notes
+    assert "1850.5 | 2 | 18" in excerpts[7] and "2 | Ready | Estimated delivery:" in excerpts[7]
+    if new_layout:
+        assert "Estimated delivery: 2026-11-11" in excerpts[7]
+        assert "QUO-001" not in excerpts[7]
+        assert optional == {
+            7: {
+                "1": {
+                    "max_qty": "7.5",
+                    "hsn": "012345",
+                    "make_model": "Example B-6206",
+                    "quotation_no": "QUO-001",
+                    "quotation_date": "2026-11-06 00:00:00",
+                    "supplier_gstin": "27AAAAX0000X1Z0",
+                    "udyam_number": "UDYAM-MH-00-0000000",
+                }
+            }
+        }
+    else:
+        assert "Estimated delivery: 5 days" in excerpts[7]
+        assert optional == {}

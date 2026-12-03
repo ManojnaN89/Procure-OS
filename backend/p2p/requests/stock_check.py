@@ -13,11 +13,11 @@ check never count the same incoming twice.
 
 Three guards apply to a confirmation. Stock that is older than the company's `stock_freshness_days` blocks it, naming the
 age and the threshold. The person who asked for the material (its creator, or the head of the department it is planned
-for) cannot confirm it: segregation of duties, as on an approval.
+for) cannot confirm it: segregation of duties, as on an approval. Demand from production orders, joiner plans and
+released MRP plans is nobody's own ask, so whoever released it may confirm it.
 
-A correction may only lower the usable quantity, with a reason (the owner's decision O-6); a higher figure is a stock
-count, never this screen. Lowering it opens a discrepancy case and a count proposal that a second person approves; only
-`receiving.stock.post_count` (through that approval) ever changes the balance.
+A correction may only lower the usable quantity, with a reason (the owner's decision O-6). The count service posts a
+small difference automatically and sends larger differences to a second person.
 """
 
 import logging
@@ -30,13 +30,14 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import ai_jobs
-from p2p.approvals import deputies
+from p2p.approvals import deputies, workflow
 from p2p.approvals.rules import ApprovalRuleError
 from p2p.approvals.workflow import ApprovalError, org_code_of
 from p2p.formulas import material as rules
 from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.money import format_qty
-from p2p.platform import audit, notifications, permissions, settings, tasks, tenants
+from p2p.invoices.track import Reader
+from p2p.platform import audit, input_policy, notifications, permissions, settings, tasks, tenants
 from p2p.platform.sod import Actor
 from p2p.receiving import batches
 from p2p.requests import demand_changes, demand_sources, drafts, material, reservation, supply_dates
@@ -604,9 +605,8 @@ def _answer_permission(db: Session, actor: Actor, head: dict[str, Any], tenant: 
         db.execute(
             text(
                 "select m.created_by, m.requested_by, m.department_code, "
-                "(m.source_kind in ('production_order', 'joiner') or (m.source_kind = 'mrp' and not exists ("
-                "select 1 from material_request_line l join material_requirement q on q.id = l.requirement_id "
-                "where l.mr_no = m.no and q.mrp_run_id is not null))) as external_demand "
+                # a released MRP plan is demand from the production orders, not the releaser's own ask
+                "(m.source_kind in ('production_order', 'joiner', 'mrp')) as external_demand "
                 "from material_request m where m.no = :m"
             ),
             {"m": mr_no},
@@ -723,7 +723,7 @@ def planner_lines(db: Session, mr_no: str) -> list[dict[str, Any]]:
         dict(row)
         for row in db.execute(
             text("""
-                select q.*, l.id as mr_line_id, i.name as item_name
+                select q.*, l.id as mr_line_id, i.name as item_name, i.base_uom, i.attributes
                 from material_request_line l join material_requirement q on q.id = l.requirement_id
                 join material_request m on m.no = l.mr_no
                 join item i on i.code = q.item_code
@@ -740,6 +740,7 @@ def _correct_demand(
     actor: Actor,
     mr_no: str,
     edits: dict[int, tuple[Decimal | None, date | None]],
+    today: date,
 ) -> demand_changes.Applier | None:
     if not edits:
         return None
@@ -748,6 +749,7 @@ def _correct_demand(
     reservation.lock(db, [{**row, "id": row["mr_line_id"]} for row in planner_lines(db, mr_no)])
     lines = {line["mr_line_id"]: line for line in planner_lines(db, mr_no)}
     ref = reference_for_import(db)
+    policy = input_policy.load(db)
     changes = []
     for line_id, (qty, need_by) in edits.items():
         if line_id not in lines:
@@ -761,12 +763,14 @@ def _correct_demand(
             problem = ref.check_material(old)
             if problem:
                 raise StockCheckError(problem)
+            attrs = old["attributes"] if unit == old["base_uom"] else None
+            policy.quantity(qty, unit, f"Quantity of {old['item_name']}", attributes=attrs)
             base = ref.base_qty(item, unit, qty)
-            if not 0 < base < Decimal("1e14"):
-                raise StockCheckError(f"Enter a quantity within the stock limits for {item}.")
+            policy.stock_quantity(base, old["base_uom"], f"Stock quantity of {old['item_name']}", old["attributes"])
             new.update(qty=qty, base_qty=base)
             what.append("qty_up" if qty > old["qty"] else "qty_down")
         if need_by is not None and need_by != old["need_by"]:
+            policy.need_by(need_by, today)
             new["need_by"] = need_by
             what.append("earlier" if need_by < old["need_by"] else "later")
         if what:
@@ -819,7 +823,7 @@ def resend(
     )
     if not available:
         raise StockCheckError(f"{no} is no longer waiting for the planner.")
-    changes = _correct_demand(db, tenant, actor, mr_no, edits)
+    changes = _correct_demand(db, tenant, actor, mr_no, edits, today or business_today())
     result = propose(
         db,
         actor,
@@ -913,10 +917,16 @@ def _confirmed(
             replacement,
         )
     places = sorted({(r["item_code"], r["location_code"]) for r in rows})
+    explicit = submit if submit is not None else head["submit_after"]
+    policy = settings.value(db, material.AUTO_SUBMIT_STOCK_CHECK_REQUESTS, "")
+    auto_to_approval = explicit is not False and policy == "true"
+    manual_requester = db.scalar(
+        text("select requested_by from material_request where no = :no and source_kind = 'manual'"), {"no": mr_no}
+    )
     submit_setting = (
-        submit
-        if submit is not None
-        else (bool(head["submit_after"]) if head["submit_after"] is not None else material.submit_setting(db))
+        explicit
+        if explicit is not None
+        else auto_to_approval or ((manual_requester is not None or policy == "") and material.submit_setting(db))
     )
     cuts: list[reservation.Cut] = []
     result = material._reserve_and_buy(  # noqa: SLF001 - the one service that sets stock aside and buys
@@ -930,6 +940,7 @@ def _confirmed(
         line_ids=wanted_ids,
         caps=caps or None,
         pending_cuts=cuts,
+        submitting_requester=manual_requester if submit_setting else None,
         # a check the system proposed does not buy again what a person rejected; a person who pressed the button may
         automatic=head["trigger"] != "manual",
     )
@@ -988,6 +999,7 @@ def _confirmed(
             "created_requests": sorted(new_requests),
             "purchases": purchases,
             "automatic": automatic,
+            "auto_submit_stock_check_requests": auto_to_approval,
             **({"on_behalf_of": on_behalf} if on_behalf else {}),
         },
     )
@@ -999,32 +1011,50 @@ def _confirmed(
     submitted_requests: dict[str, str] = {}
     if tenant and submit_setting:
         now = datetime.combine(as_of, business_now().astimezone(IST).timetz())
-        for no in requests_made:
+        # A pre-existing draft may include a restock or another check's need.
+        for no in sorted(new_requests) if auto_to_approval or manual_requester else requests_made:
             try:
-                submitted_requests[no] = drafts.submit_shortfall(db, tenant, no, audit.SYSTEM, now=now)
+                if manual_requester:
+                    submitted_requests[no] = workflow.submit(
+                        db, tenant, no, audit.SYSTEM, today=as_of, now=now, require_human=auto_to_approval
+                    ).status
+                else:
+                    submitted_requests[no] = drafts.submit_shortfall(
+                        db, tenant, no, audit.SYSTEM, now=now, require_human=auto_to_approval
+                    )
             except (ApprovalError, ApprovalRuleError) as exc:
                 db.rollback()
-                submission_errors[no] = str(exc)
+                current = db.scalar(text("select status from request where no = :n"), {"n": no})
+                if current in ("draft", "returned"):
+                    submission_errors[no] = str(exc)
     if status == "corrected":
         ai_jobs.monitor_after(db, head["as_of"], discrepancy=True)
-    if tenant and requests_made:
-        for no in requests_made:
-            owner = db.execute(
-                text("select owner_code, total_value from request where no = :n and status = 'draft'"), {"n": no}
-            ).first()
-            if owner and owner[0]:
-                user_id = notifications.login_of(db, tenant, str(owner[0]))
-                if user_id:
-                    notifications.notify(
-                        db,
-                        tenant,
-                        user_id,
-                        "request",
-                        f"{no} is ready to submit",
-                        f"The store confirmed {mr_no}. {no} buys what the stock does not cover: {owner[1]}.",
-                        link=f"#/requisitions/{no}",
-                        email=False,
-                    )
+    handoffs = drafts.draft_handoffs(db, requests_made, as_of)
+    if tenant:
+        _notify_draft_owners(db, tenant, head["no"], mr_no, handoffs, submission_errors, manual_requester)
+        if manual_requester and (login := notifications.login_of(db, tenant, manual_requester)) is not None:
+            reader = Reader(db, login)
+            for no in requests_made:
+                if no in handoffs and handoffs[no]["owner_code"] == manual_requester:
+                    continue  # The draft owner already got the linked handoff.
+                status_words = {"submitted": "sent for approval", "approved": "approved"}
+                outcome = status_words.get(submitted_requests.get(no, ""), "ready to review")
+                href = (
+                    f"#/requisitions/{no}"
+                    if reader.can_read("request", no)
+                    else f"#/requisitions/{mr_no}?kind=material"
+                )
+                notifications.notify(
+                    db, tenant, login, "stock_check_request", f"Request {no} {outcome}",
+                    f"Stock check {head['no']} confirmed the shortage on {mr_no}.",
+                    link=href, email=False,
+                )  # fmt: skip
+            if not requests_made and any(taken.values()):
+                notifications.notify(
+                    db, tenant, login, "stock_check_request", f"Stock set aside for {mr_no}",
+                    f"Stores confirmed stock check {head['no']}.",
+                    link=f"#/requisitions/{mr_no}?kind=material", email=False,
+                )  # fmt: skip
     return {
         "check": head["no"],
         "mr_no": mr_no,
@@ -1034,10 +1064,43 @@ def _confirmed(
         "purchases": purchases,
         "submitted_requests": submitted_requests,
         "submission_errors": submission_errors,
+        "draft_handoffs": _public_handoffs(handoffs),
         "set_aside": {k: str(v) for k, v in taken.items() if v},
         **({"on_behalf_of": on_behalf} if on_behalf else {}),
         "incoming_pegged": {k: str(v) for k, v in pegged.items() if v},
     }
+
+
+def _public_handoffs(handoffs: dict[str, dict[str, str | None]]) -> dict[str, dict[str, str | None]]:
+    return {
+        no: {key: value for key, value in draft.items() if key not in {"owner_code", "estimate"}}
+        for no, draft in handoffs.items()
+    }
+
+
+def _notify_draft_owners(
+    db: Session,
+    tenant: str,
+    check_no: str,
+    mr_no: str,
+    handoffs: dict[str, dict[str, str | None]],
+    errors: dict[str, str],
+    requester: str | None,
+) -> None:
+    for no, draft in handoffs.items():
+        user_id = notifications.login_of(db, tenant, draft["owner_code"])
+        if user_id is None:
+            continue
+        department = f" You handle requests for {draft['department']}." if draft["department"] else ""
+        approver = f" Approval goes to {draft['approver']}." if draft.get("approver") else ""
+        action = "Review and submit it for approval." if no not in errors else f"Review the draft. {errors[no]}"
+        notifications.notify(
+            db, tenant, user_id, "stock_check_request" if draft["owner_code"] == requester else "request",
+            f"Request {no} needs your review",
+            f"Stock check {check_no} confirmed a shortage on {mr_no}. Purchase estimate {draft['estimate']}."
+            f"{department} {action}{approver}",
+            link=f"#/requisitions/{no}", email=False,
+        )  # fmt: skip
 
 
 def correct(
@@ -1052,14 +1115,16 @@ def correct(
     today: date | None = None,
 ) -> dict[str, Any]:
     """Correct a proposal line downwards, with a reason. The rest of the check is worked out again for that line only.
-    A correction opens a discrepancy case for the buyer and a stock count proposal that a second person approves; the
-    balance is not touched here."""
+    The count service posts or proposes the adjustment using the same limit as a standalone count."""
+    from p2p.receiving import stock  # noqa: PLC0415 - shared count service
+
     if not reason.strip():
         raise StockCheckError("a correction needs a reason")
     head, lines = _load(db, check_id)
     if head["status"] != "proposed":
         raise StockCheckError(f"{head['no']} is {head['status']}, not waiting for a person")
-    on_behalf = _store_may_answer(db, actor, head, tenant, today or business_today())
+    as_of = today or business_today()
+    on_behalf = _store_may_answer(db, actor, head, tenant, as_of)
     line = next((ln for ln in lines if int(ln["mr_line_id"]) == mr_line_id), None)
     if line is None:
         raise StockCheckError("that line is not on this check")
@@ -1073,6 +1138,18 @@ def correct(
         )
     if counted > current:
         raise StockCheckError(f"this line is already counted at {format_qty(current)}: a correction only lowers it")
+    item, location = str(line["item_code"]), str(line["location_code"])
+    stock.lock_place(db, item, location)
+    if stock.on_hand(db, item, location) not in (usable, current):
+        raise StockCheckError("Stock changed since this check. Open a fresh check and count the shelf again.")
+    try:
+        count = stock.assess_count(
+            db, actor, item, location, counted, reason, today=as_of,
+            check_id=check_id, mr_no=str(head["mr_no"]), mr_line_id=mr_line_id,
+        )  # fmt: skip
+    except stock.StockError as exc:
+        raise StockCheckError(str(exc)) from None
+    proposal = count.proposal_id
     before = Decimal(line["from_stock"])
     ceiling = max(counted - Decimal(line["reserved_qty"]) - Decimal(line["safety"]), ZERO)
     after = min(before, ceiling)
@@ -1088,7 +1165,6 @@ def correct(
         text("update stock_check set correction_reason = :r, status = 'proposed' where id = :i"),
         {"r": reason, "i": check_id},
     )
-    proposal = _propose_count(db, actor, head, line, counted, usable, reason)
     audit.record(
         db,
         actor,
@@ -1106,7 +1182,7 @@ def correct(
     )
     db.commit()
     site = _tenant_of(db, tenant)
-    case_id = _open_discrepancy(db, site, actor, head, line, counted, usable, reason) if site else None
+    case_id = _open_discrepancy(db, site, actor, head, line, counted, usable, reason) if site and proposal else None
     return {
         "check": head["no"],
         "line": mr_line_id,
@@ -1114,37 +1190,10 @@ def correct(
         "from_stock": str(after),
         "uncovered": str(uncovered),
         "count_proposal": proposal,
+        "movement": count.movement,
         "case": case_id,
         **({"on_behalf_of": on_behalf} if on_behalf else {}),
     }
-
-
-def _propose_count(
-    db: Session, actor: Actor, head: dict[str, Any], line: dict[str, Any], counted: Decimal, books: Decimal,
-    reason: str,
-) -> int | None:  # fmt: skip
-    """Ask a second person to make the books say what the storekeeper counted: a proposal, never a write to the balance.
-    One waits per item and location; a second correction of the same shelf updates it."""
-    difference = counted - books
-    found = db.execute(
-        text(
-            "insert into stock_count_proposal (check_id, mr_no, mr_line_id, item_code, location_code, uom, books_qty, "
-            "counted_qty, difference, reason, proposed_by) values (:c, :m, :l, :i, :loc, :u, :b, :counted, :d, :r, "
-            ":by) on conflict (item_code, location_code) where status = 'proposed' do update set check_id = :c, "
-            "counted_qty = :counted, difference = :d, reason = :r, proposed_by = :by, proposed_at = now() returning id"
-        ),
-        {
-            "c": head["id"], "m": head["mr_no"], "l": line["mr_line_id"], "i": line["item_code"],
-            "loc": line["location_code"], "u": line["uom"], "b": books, "counted": counted, "d": difference,
-            "r": reason, "by": actor.identity,
-        },
-    ).scalar()  # fmt: skip
-    audit.record(
-        db, actor, "stock.count_proposed", "stock", f"{line['item_code']}@{line['location_code']}",
-        before={"books": str(books)}, after={"counted": str(counted), "difference": str(difference), "proposal": found},
-        reason=reason,
-    )  # fmt: skip
-    return int(found) if found is not None else None
 
 
 def _open_discrepancy(
@@ -1212,12 +1261,18 @@ def count_proposals(db: Session, *, status: str = "proposed") -> list[dict[str, 
 
 
 def decide_count(
-    db: Session, actor: Actor, proposal_id: int, decision: str, note: str | None = None, *, today: date | None = None
-) -> dict[str, Any]:
-    """A second person approves or refuses a count proposal. Only approval changes the balance, through
-    `receiving.stock.post_count`; the person who proposed the count may not decide it."""
-    from p2p.receiving.stock import post_count  # noqa: PLC0415 - the one writer of a counted balance
+    db: Session, actor: Actor, proposal_id: int, decision: str, note: str | None = None,
+    *, today: date | None = None, tenant: str | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """A second person decides a count proposal. Approval and the movement commit together."""
+    from p2p.receiving import stock  # noqa: PLC0415 - shared count service
 
+    place = db.execute(
+        text("select item_code, location_code from stock_count_proposal where id = :i"), {"i": proposal_id}
+    ).first()
+    if place is None:
+        raise StockCheckError(f"there is no stock count proposal {proposal_id}")
+    stock.lock_place(db, place.item_code, place.location_code)
     row = (
         db.execute(text("select * from stock_count_proposal where id = :i for update"), {"i": proposal_id})
         .mappings()
@@ -1231,13 +1286,16 @@ def decide_count(
         raise StockCheckError("the person who counted the shelf cannot approve it: a second person decides")
     if actor.kind != "user" or not actor.id.isdigit():
         raise StockCheckError("only a person can decide a stock count")
+    item, location = str(row["item_code"]), str(row["location_code"])
+    if tenant is not None:
+        permissions.need(db, int(actor.id), "material.manage", location=location)
     if decision not in ("approve", "reject"):
         raise StockCheckError("say whether the count is approved or rejected")
     movement = None
     if decision == "approve":
-        movement = post_count(
-            db, int(actor.id), str(row["item_code"]), str(row["location_code"]), Decimal(row["counted_qty"]),
-            str(row["reason"]), today=today,
+        movement = stock.apply_count(
+            db, actor, item, location, Decimal(row["counted_qty"]),
+            str(row["reason"]), today=today, expected_books=Decimal(row["books_qty"]),
         )  # fmt: skip
     status = "approved" if decision == "approve" else "rejected"
     db.execute(
@@ -1253,6 +1311,8 @@ def decide_count(
         after={"counted": str(row["counted_qty"]), "movement": movement, "proposal": proposal_id}, reason=note,
     )  # fmt: skip
     db.commit()
+    if tenant and movement and row["check_id"] is None:
+        reservation.stock_rose(db, tenant, [(item, location)], why=f"Approved stock count of {item} at {location}")
     return {"id": proposal_id, "status": status, "movement": movement}
 
 
@@ -1280,6 +1340,76 @@ def confirm_without_person(db: Session, check_id: int, *, today: date | None = N
     return "allowed"
 
 
+def _stock_facts(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """What a stock check's lines say about the shelf, for the Autopilot decision."""
+    zero = Decimal(0)
+    return [
+        {
+            "item": line["item_code"],
+            "location": line["location_code"],
+            "need": Decimal(line["need_qty"]),
+            "free": Decimal(line["free"] or zero),
+            "quality_hold": Decimal(line["quarantine"] or zero) + Decimal(line["blocked"] or zero),
+            "reserved": max(
+                Decimal(line["usable"] or zero) - Decimal(line["safety"] or zero) - Decimal(line["free"] or zero), zero
+            ),
+            "safety": Decimal(line["safety"] or zero),
+            "short": Decimal(line["uncovered"] or zero),
+        }
+        for line in lines
+    ]
+
+
+def confirm_by_autopilot(
+    db: Session, tenant: str, check_nos: list[str], *, now: datetime | None = None
+) -> dict[str, str]:
+    """Confirm proposed checks without a person when the company's Autopilot runs this step (owner decision 3 Dec):
+    only usable stock is used (nothing on quality hold is needed to cover it); the store check itself never takes a
+    production reservation or safety stock. Anything else stays with Operations, with the reason, as a task. Every
+    decision is in `autopilot_log` (reason_text). Returns each check's outcome in words."""
+    from p2p.agents import autopilot, autopilot_policy  # noqa: PLC0415 - Autopilot builds on the request services
+
+    now = now or business_now()
+    policy = autopilot_policy.policy_in_force(db, autopilot_policy.business_date(now))
+    if (
+        not policy.enabled
+        or policy.trial_mode
+        or policy.request_mode != "local"
+        or "stock_check.confirm" in policy.person_actions
+    ):
+        return {}
+    outcome: dict[str, str] = {}
+    for no in check_nos:
+        found = db.execute(text("select id, status from stock_check where no = :n"), {"n": no}).first()
+        if found is None or found[1] != "proposed":
+            continue
+        head, lines = _load(db, int(found[0]))
+        if not lines:
+            db.rollback()
+            continue
+        facts = {
+            "requires_erp": False,
+            "rules": [{"ref": "stock_check", "version": head["rule_version"] or "1", "resolved": True}],
+            "stock": _stock_facts(lines),
+        }
+        decision = autopilot.may_do(
+            db, tenant, "stock_check.confirm", f"material_request:{head['mr_no']}",
+            subject={"type": "stock_check", "ref": no, "version": 1, "location": lines[0]["location_code"]},
+            facts=facts, now=now, attempt_key=f"check:{no}",
+        )  # fmt: skip
+        db.commit()
+        if not decision.allowed:
+            outcome[no] = decision.reason
+            continue
+        try:
+            confirm(db, autopilot.ACTOR, int(found[0]), tenant=tenant, automatic=True)
+            outcome[no] = decision.reason
+        except StockCheckError as exc:  # moved or stale: it stays with the store
+            db.rollback()
+            outcome[no] = str(exc)
+    return outcome
+
+
 def pending(db: Session, *, mr_no: str | None = None, mine: str | None = None) -> list[dict[str, Any]]:
     """The proposals waiting for a storekeeper, with every figure the screen shows."""
     return _shown_checks(db, mr_no=mr_no)
@@ -1301,7 +1431,13 @@ def detail(db: Session, no: str) -> dict[str, Any] | None:
             {"mr_no": check["mr_no"], "no": no},
         )
         if stored is not None:
-            check["result"] = {**stored, "status": check["status"], "mr_no": check["mr_no"]}
+            handoffs = drafts.draft_handoffs(db, stored.get("requests", []), business_today())
+            check["result"] = {
+                **stored,
+                "status": check["status"],
+                "mr_no": check["mr_no"],
+                "draft_handoffs": _public_handoffs(handoffs),
+            }
     return check
 
 
@@ -1341,8 +1477,9 @@ def _shown_checks(
             dict(r)
             for r in db.execute(
                 text(
-                    "select l.*, i.name as item_name from stock_check_line l "
-                    "join item i on i.code = l.item_code where l.check_id = "
+                    "select l.*, i.name as item_name, q.basis from stock_check_line l "
+                    "join item i on i.code = l.item_code join material_request_line ml on ml.id = l.mr_line_id "
+                    "join material_requirement q on q.id = ml.requirement_id where l.check_id = "
                     "(select id from stock_check where no = :n) order by l.need_by, l.id"
                 ),
                 {"n": head["no"]},

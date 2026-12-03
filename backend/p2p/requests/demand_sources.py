@@ -26,7 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.money import format_qty
-from p2p.platform import audit, numbering
+from p2p.platform import audit, input_policy, numbering
 from p2p.platform.sod import Actor
 
 KINDS = ("stock", "non_stock", "service", "replenishment")
@@ -63,6 +63,22 @@ def item_kinds(db: Session, codes: list[str]) -> dict[str, str]:
         else:
             found[str(row["code"])] = "non_stock"
     return found
+
+
+def purchase_refusals(db: Session, codes: list[str]) -> dict[str, str]:
+    """Items made in-house go through planning, including older masters that classify them as finished goods."""
+    rows = db.execute(
+        text("""
+            select i.code, i.name from item i left join item_category c on c.code = i.category_code
+            where i.code = any(:codes) and (
+                i.make_or_buy = 'make' or c.code = 'FGM'
+                or regexp_replace(lower(coalesce(i.kind, '')), '[ _-]+', '', 'g') in ('make', 'finishedgood', 'finishedgoods')
+                or regexp_replace(lower(coalesce(c.kind, '')), '[ _-]+', '', 'g') in ('make', 'finishedgood', 'finishedgoods')
+            )
+        """),
+        {"codes": codes},
+    )
+    return {code: f"{name} ({code}) is made in-house. Ask Planning for it." for code, name in rows}
 
 
 # ---- one requirement -----------------------------------------------------------------------------
@@ -190,7 +206,7 @@ def manual(
     store is asked. `source` is where it came from, in words ("Manual request from A. Sharma on the Requests screen").
     The cost centre and account it is charged to, its urgency and the person's reason are kept here, so the purchase
     request the store check raises for the shortfall carries them. The caller commits and then runs the store check, which
-    is a proposal until a storekeeper confirms it."""
+    is a proposal until a storekeeper confirms it. Each input line keeps its rounded stock quantity for origin links."""
     if not lines:
         raise DemandSourceError("a manual request needs at least one item")
     kinds = item_kinds(db, [line.item_code for line in lines])
@@ -202,14 +218,24 @@ def manual(
         raise DemandSourceError(
             f"{', '.join(sorted(set(not_stock)))} is not a stock item: it is never asked of the store"
         )
-    import_id = opening(db, actor, source, rows=len(lines))
-    no = numbering.next_number(db, "material_request", today, location_code=location_code)
+    policy = input_policy.load(db)
     base = {
-        str(r[0]): str(r[1])
-        for r in db.execute(
-            text("select code, base_uom from item where code = any(:c)"), {"c": [line.item_code for line in lines]}
+        code: (unit, attributes)
+        for code, unit, attributes in db.execute(
+            text("select code, base_uom, attributes from item where code = any(:c)"),
+            {"c": [line.item_code for line in lines]},
         )
     }
+    try:
+        policy.need_by(need_by, today)
+        for line in lines:
+            unit, attrs = base[line.item_code]
+            policy.quantity(line.qty, line.unit, f"Quantity of {line.item_code}", attributes=attrs if line.unit == unit else None)
+            line.base_qty = policy.stock_quantity(line.base_qty, unit, f"Stock quantity of {line.item_code}", attrs)
+    except ValueError as exc:
+        raise DemandSourceError(str(exc)) from None
+    import_id = opening(db, actor, source, rows=len(lines))
+    no = numbering.next_number(db, "material_request", today, location_code=location_code)
     db.execute(
         text(
             "insert into material_request (no, production_order_id, order_no, product_code, location_code, need_by, "
@@ -232,7 +258,7 @@ def manual(
     result = ManualResult(no)
     item_counts = Counter(line.item_code for line in lines)
     for n, line in enumerate(lines, start=1):
-        unit = base[line.item_code]
+        unit, _ = base[line.item_code]
         result.requirement_ids.append(
             record(
                 db,

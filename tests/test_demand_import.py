@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from p2p.main import app
 from p2p.masters.importer import import_masters
-from p2p.platform import routing, tenants, users
+from p2p.platform import company_state, routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
 from p2p.requests import demand
@@ -29,8 +29,20 @@ APEX = ROOT / "data" / "datasets" / "apex-v1"
 BRIGHTWAVE = ROOT / "data" / "datasets" / "brightwave-v1"
 DEMAND_TABLES = (
     *("demand_change_case", "demand_change"),  # what changes the ERP sent did
-    *("material_request_buy", "stock_check", "material_request_line", "material_request"),  # made from the demand
-    *("material_requirement", "production_order", "product_demand", "joiner_kit", "demand_import", "erp_column_map"),
+    *(
+        "material_request_buy",
+        "stock_check",
+        "material_request_line",
+        "material_request",
+    ),  # made from the demand
+    *(
+        "material_requirement",
+        "production_order",
+        "product_demand",
+        "joiner_kit",
+        "demand_import",
+        "erp_column_map",
+    ),
 )
 client = TestClient(app)
 D = Decimal
@@ -40,7 +52,14 @@ D = Decimal
 def dataset() -> Path:
     if not (APEX / "manifest.json").is_file():
         subprocess.run(
-            [sys.executable, "-I", str(ROOT / "datagen/generator/company_profile.py"), "apex"], check=True, cwd=ROOT
+            [
+                sys.executable,
+                "-I",
+                str(ROOT / "datagen/generator/company_profile.py"),
+                "apex",
+            ],
+            check=True,
+            cwd=ROOT,
         )
     return APEX
 
@@ -89,7 +108,9 @@ def _reasons(report: demand.DemandReport) -> dict[tuple[str, int], str]:
     return {(p.table, p.line): p.reason for p in report.rejected}
 
 
-def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Path) -> None:
+def test_apex_input_files_load_every_order_and_material(
+    db: Session, dataset: Path
+) -> None:
     # given Apex's ERP files; when they are imported
     report = demand.import_demand(db, dataset)
 
@@ -110,17 +131,32 @@ def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Pa
         )
     ).one()
     assert (wire.qty, wire.need_by.isoformat()) == (D(216), "2027-01-10")
-    mo1 = db.execute(text("select id, qty, need_by, location_code from production_order where order_no = 'MO-1'")).one()
-    assert (mo1.qty, mo1.need_by.isoformat(), mo1.location_code) == (D(50), "2026-12-05", "PLT-CKN")
+    mo1 = db.execute(
+        text(
+            "select id, qty, need_by, location_code from production_order where order_no = 'MO-1'"
+        )
+    ).one()
+    assert (mo1.qty, mo1.need_by.isoformat(), mo1.location_code) == (
+        D(50),
+        "2026-12-05",
+        "PLT-CKN",
+    )
     wire = db.execute(
         text(
             "select qty, unit, base_qty, production_order_id from material_requirement "
             "where source_doc_no = 'MO-1' and item_code = 'RM-08'"
         )
     ).one()
-    assert (wire.qty, wire.unit, wire.base_qty, wire.production_order_id) == (D(90), "KGS", D(90), mo1.id)
+    assert (wire.qty, wire.unit, wire.base_qty, wire.production_order_id) == (
+        D(90),
+        "KGS",
+        D(90),
+        mo1.id,
+    )
     bearings = db.execute(
-        text("select qty from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-06'")
+        text(
+            "select qty from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-06'"
+        )
     ).scalar_one()
     assert bearings == 2 * 50
 
@@ -133,7 +169,13 @@ def test_bad_rows_are_listed_with_their_reasons(db: Session, tmp_path: Path) -> 
         ["order_no", "product_code", "qty", "need_by", "reason"],
         [
             ["MO-7", "FG-01", "10", "2026-12-20", ""],  # line 2: good
-            ["MO-8", "FG-01", "10", "20/12/2026", ""],  # line 3: a date the wrong way round
+            [
+                "MO-8",
+                "FG-01",
+                "10",
+                "20/12/2026",
+                "",
+            ],  # line 3: a date the wrong way round
             ["MO-9", "FG-01", "0", "2026-12-20", ""],  # line 4: nothing to make
             ["", "FG-01", "5", "2026-12-20", ""],  # line 5: no order number
             ["MO-7", "FG-01", "10", "2026-12-20", ""],  # line 6: the same order twice
@@ -145,41 +187,76 @@ def test_bad_rows_are_listed_with_their_reasons(db: Session, tmp_path: Path) -> 
         [
             ["MO-7", "RM-01", "10", "NOS", "2026-12-20"],  # line 2: good
             ["MO-7", "XX-99", "10", "NOS", "2026-12-20"],  # line 3: no such item
-            ["MO-7", "RM-08", "18", "BOX", "2026-12-20"],  # line 4: a unit with no conversion
+            [
+                "MO-7",
+                "RM-08",
+                "18",
+                "BOX",
+                "2026-12-20",
+            ],  # line 4: a unit with no conversion
             ["MO-7", "RM-03", "-1", "NOS", "2026-12-20"],  # line 5: negative quantity
-            ["MO-8", "RM-01", "10", "NOS", "2026-12-20"],  # line 6: its order was left out
+            [
+                "MO-8",
+                "RM-01",
+                "10",
+                "NOS",
+                "2026-12-20",
+            ],  # line 6: its order was left out
             ["MO-7", "RM-05", "ten", "NOS", "2026-12-20"],  # line 7: not a number
             ["MO-7", "RM-06", "1.23456", "NOS", ""],  # line 8: more decimals than kept
         ],
     )
-    _write(folder / "demand_plan.csv", ["plan_no", "product_code", "qty"], [["DP-1", "FG-01", "5"]])  # no period column
+    _write(
+        folder / "demand_plan.csv",
+        ["plan_no", "product_code", "qty"],
+        [["DP-1", "FG-01", "5"]],
+    )  # no period column
 
     # when they are imported
     report = demand.import_demand(db, folder)
 
     # then the good rows load and every bad one is listed with its line and reason
-    assert report.loaded == {"production_order": 1, "production_order_line": 1, "demand_plan": 0}
+    assert report.loaded == {
+        "production_order": 1,
+        "production_order_line": 1,
+        "demand_plan": 0,
+    }
     reasons = _reasons(report)
-    assert reasons[("production_order", 3)] == "need_by: '20/12/2026' is not a date like 2026-12-05"
-    assert reasons[("production_order", 4)] == "qty 0 must be above zero"
-    assert reasons[("production_order", 5)] == "order_no is required"
-    assert reasons[("production_order", 6)] == "duplicate of line 2 (same ERP document and line)"
-    assert reasons[("production_order_line", 3)] == "item_code 'XX-99' is not in the item master"
+    assert reasons[("production_order", 3)].startswith("Needed by must be a date")
+    assert reasons[("production_order", 4)] == "Quantity must be more than zero."
+    assert reasons[("production_order", 5)] == "Fill in Order no."
     assert (
-        reasons[("production_order_line", 4)] == "unit 'BOX' is not RM-08's unit (KGS) and no conversion from it is set"
+        reasons[("production_order", 6)]
+        == "duplicate of line 2 (same ERP document and line)"
     )
-    assert reasons[("production_order_line", 5)] == "qty -1 must be above zero"
+    assert (
+        reasons[("production_order_line", 3)]
+        == "Item code 'XX-99' is not in the item master."
+    )
+    assert (
+        reasons[("production_order_line", 4)]
+        == "unit 'BOX' is not RM-08's unit (KGS) and no conversion from it is set"
+    )
+    assert reasons[("production_order_line", 5)] == "Quantity must be more than zero."
     assert "MO-8 has no header" in reasons[("production_order_line", 6)]
-    assert reasons[("production_order_line", 7)] == "qty: 'ten' is not a number"
-    assert reasons[("production_order_line", 8)] == "qty 1.23456 has more than four decimals"
-    assert reasons[("demand_plan", 1)] == "column missing in demand_plan.csv: period"
+    assert reasons[("production_order_line", 7)] == "Quantity must be a number."
+    assert (
+        reasons[("production_order_line", 8)]
+        == "Quantity may have at most 4 decimal places."
+    )
+    assert reasons[("demand_plan", 1)] == "demand_plan.csv: missing column Period."
     assert len(report.rejected) == 11
 
 
-def test_a_second_import_of_the_same_files_loads_nothing_and_says_so(db: Session, dataset: Path) -> None:
+def test_a_second_import_of_the_same_files_loads_nothing_and_says_so(
+    db: Session, dataset: Path
+) -> None:
     # given Apex's files already loaded
     first = demand.import_demand(db, dataset)
-    before = {t: _count(db, t) for t in ("production_order", "material_requirement", "product_demand")}
+    before = {
+        t: _count(db, t)
+        for t in ("production_order", "material_requirement", "product_demand")
+    }
 
     # when the same files are imported again
     second = demand.import_demand(db, dataset)
@@ -187,42 +264,76 @@ def test_a_second_import_of_the_same_files_loads_nothing_and_says_so(db: Session
     # then nothing new is loaded, every row is counted as loaded before, and the person is told
     assert second.rows_loaded == 0 and second.rejected == []
     assert second.already_loaded == first.rows_loaded
-    assert demand.summary(second) == f"nothing new: all {first.rows_loaded} rows were loaded before"
+    assert (
+        demand.summary(second)
+        == f"nothing new: all {first.rows_loaded} rows were loaded before"
+    )
     assert {t: _count(db, t) for t in before} == before
     assert _count(db, "demand_import") == 2  # both runs are on record
 
 
-def test_a_changed_order_is_applied_and_listed_with_what_changed(db: Session, dataset: Path, tmp_path: Path) -> None:
+def test_a_changed_order_is_applied_and_listed_with_what_changed(
+    db: Session, dataset: Path, tmp_path: Path
+) -> None:
     # given MO-1 loaded for 50 pumps
     demand.import_demand(db, dataset)
     rows = _rows(dataset / "inputs" / "production_order.csv")
     rows[0]["qty"], rows[0]["need_by"] = "60", "2026-12-08"
-    path = _write(tmp_path / "production_order.csv", list(rows[0]), [list(r.values()) for r in rows])
+    path = _write(
+        tmp_path / "production_order.csv",
+        list(rows[0]),
+        [list(r.values()) for r in rows],
+    )
 
     # when the ERP sends MO-1 again for 60 pumps three days later (Q21, decided 20 Nov: the change propagates)
     report = demand.import_demand(db, path)
 
     # then it is applied and listed with what changed; its lines (not in this file) keep their quantities
-    assert report.rows_loaded == 0 and report.rows_changed == 1 and report.already_loaded == 1 and report.rejected == []
+    assert (
+        report.rows_loaded == 0
+        and report.rows_changed == 1
+        and report.already_loaded == 1
+        and report.rejected == []
+    )
     change = report.changes[0]
     assert (change.doc_no, change.what) == ("MO-1", ["header_qty", "later"])
-    assert (change.before["qty"], change.after["qty"], change.after["need_by"]) == ("50", "60", "2026-12-08")
+    assert (change.before["qty"], change.after["qty"], change.after["need_by"]) == (
+        "50",
+        "60",
+        "2026-12-08",
+    )
     assert [p.reason for p in report.warnings] == [
         "MO-1: quantity 50 -> 60; its components were not in this import, so its material request is unchanged"
     ]
-    order = db.execute(text("select qty, need_by from production_order where order_no = 'MO-1'")).one()
+    order = db.execute(
+        text("select qty, need_by from production_order where order_no = 'MO-1'")
+    ).one()
     assert (order.qty, order.need_by.isoformat()) == (60, "2026-12-08")
     line = db.execute(
-        text("select base_qty, need_by from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-01'")
+        text(
+            "select base_qty, need_by from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-01'"
+        )
     ).one()
-    assert (line.base_qty, line.need_by.isoformat()) == (50, "2026-12-08")  # the date moved with the order
-    assert demand.summary(report) == "loaded 0 rows; 1 changed; 1 loaded before and unchanged; 0 left out"
+    assert (line.base_qty, line.need_by.isoformat()) == (
+        50,
+        "2026-12-08",
+    )  # the date moved with the order
+    assert (
+        demand.summary(report)
+        == "loaded 0 rows; 1 changed; 1 loaded before and unchanged; 0 left out"
+    )
 
 
-def test_a_new_line_of_a_loaded_order_attaches_to_it(db: Session, dataset: Path, tmp_path: Path) -> None:
+def test_a_new_line_of_a_loaded_order_attaches_to_it(
+    db: Session, dataset: Path, tmp_path: Path
+) -> None:
     # given MO-1 loaded; when the ERP adds a spare part line to it in a file of lines alone
     demand.import_demand(db, dataset)
-    path = _write(tmp_path / "lines.csv", ["order_no", "item_code", "qty"], [["MO-1", "SP-01", "5"]])
+    path = _write(
+        tmp_path / "lines.csv",
+        ["order_no", "item_code", "qty"],
+        [["MO-1", "SP-01", "5"]],
+    )
     report = demand.import_demand(db, path, kind="production_order_line")
 
     # then it loads under MO-1 with the order's date and location
@@ -242,14 +353,22 @@ def test_a_new_line_of_a_loaded_order_attaches_to_it(db: Session, dataset: Path,
 
 
 def test_a_dry_run_reports_but_writes_nothing(db: Session, dataset: Path) -> None:
-    audits = int(db.execute(text("select count(*) from audit_event where action = 'demand.import'")).scalar_one())
+    audits = int(
+        db.execute(
+            text("select count(*) from audit_event where action = 'demand.import'")
+        ).scalar_one()
+    )
 
     report = demand.import_demand(db, dataset, dry_run=True)
 
     assert report.dry_run and report.rows_loaded > 0 and report.rejected == []
     for table in DEMAND_TABLES:
         assert _count(db, table) == 0, table
-    after = int(db.execute(text("select count(*) from audit_event where action = 'demand.import'")).scalar_one())
+    after = int(
+        db.execute(
+            text("select count(*) from audit_event where action = 'demand.import'")
+        ).scalar_one()
+    )
     assert after == audits
 
 
@@ -257,26 +376,55 @@ def test_every_import_is_audited_with_its_counts(db: Session, dataset: Path) -> 
     report = demand.import_demand(db, dataset, actor=user(42))
 
     row = db.execute(
-        text("select actor_type, actor_id, after from audit_event where action = 'demand.import' and entity_id = :i"),
+        text(
+            "select actor_type, actor_id, after from audit_event where action = 'demand.import' and entity_id = :i"
+        ),
         {"i": str(report.import_id)},
     ).one()
     assert (row.actor_type, row.actor_id) == ("user", "42")
     assert row.after["loaded"] == report.rows_loaded and row.after["rejected"] == 0
-    files = db.execute(text("select files from demand_import where id = :i"), {"i": report.import_id}).scalar_one()
-    assert files["production_order_line"]["loaded"] == report.loaded["production_order_line"]
+    files = db.execute(
+        text("select files from demand_import where id = :i"), {"i": report.import_id}
+    ).scalar_one()
+    assert (
+        files["production_order_line"]["loaded"]
+        == report.loaded["production_order_line"]
+    )
 
 
-def test_a_client_s_column_names_load_through_the_saved_mapping(db: Session, tmp_path: Path) -> None:
+def test_a_client_s_column_names_load_through_the_saved_mapping(
+    db: Session, tmp_path: Path
+) -> None:
     # given a client whose ERP calls the columns differently, and units in boxes of 10
     db.execute(
-        text("insert into uom_conversion (item_code, from_uom, to_uom, factor) values ('PK-01', 'BOX', 'NOS', 10)")
+        text(
+            "insert into uom_conversion (item_code, from_uom, to_uom, factor) values ('PK-01', 'BOX', 'NOS', 10)"
+        )
     )
     db.commit()
-    names = {"order_no": "Order", "product_code": "Material", "qty": "Order Qty", "need_by": "Finish Date"}
-    assert demand.save_mapping(db, user(1), "production_order", {"order_no": "Ord"}) == 1
-    assert demand.save_mapping(db, user(1), "production_order", names) == 2  # the latest version is used
-    demand.save_mapping(db, user(1), "production_order_line", {"order_no": "Order", "item_code": "Component"})
-    _write(tmp_path / "production_order.csv", list(names.values()), [["SAP-100", "FG-01", "20", "2026-12-22"]])
+    names = {
+        "order_no": "Order",
+        "product_code": "Material",
+        "qty": "Order Qty",
+        "need_by": "Finish Date",
+    }
+    assert (
+        demand.save_mapping(db, user(1), "production_order", {"order_no": "Ord"}) == 1
+    )
+    assert (
+        demand.save_mapping(db, user(1), "production_order", names) == 2
+    )  # the latest version is used
+    demand.save_mapping(
+        db,
+        user(1),
+        "production_order_line",
+        {"order_no": "Order", "item_code": "Component"},
+    )
+    _write(
+        tmp_path / "production_order.csv",
+        list(names.values()),
+        [["SAP-100", "FG-01", "20", "2026-12-22"]],
+    )
     book = openpyxl.Workbook()
     sheet = book.active
     assert sheet is not None
@@ -291,7 +439,9 @@ def test_a_client_s_column_names_load_through_the_saved_mapping(db: Session, tmp
     assert report.rejected == []
     assert report.mappings == {"production_order": 2, "production_order_line": 1}
     assert db.execute(
-        text("select base_qty from material_requirement where source_doc_no = 'SAP-100'")
+        text(
+            "select base_qty from material_requirement where source_doc_no = 'SAP-100'"
+        )
     ).scalar_one() == D(20)
 
 
@@ -299,13 +449,17 @@ def test_a_mapping_to_a_column_we_do_not_have_is_refused(db: Session) -> None:
     with pytest.raises(demand.DemandError, match="colour is not a column"):
         demand.save_mapping(db, user(1), "production_order", {"colour": "Farbe"})
     with pytest.raises(demand.DemandError, match="same client column"):
-        demand.save_mapping(db, user(1), "production_order", {"order_no": "X", "product_code": "X"})
+        demand.save_mapping(
+            db, user(1), "production_order", {"order_no": "X", "product_code": "X"}
+        )
 
 
 def test_every_template_loads_as_it_is(db: Session, tmp_path: Path) -> None:
     # given our template of every kind, with its example row; when they are imported together
     for kind in KINDS:
-        (tmp_path / f"{kind}.csv").write_text(demand.template_csv(kind), encoding="utf-8")
+        (tmp_path / f"{kind}.csv").write_text(
+            demand.template_csv(kind), encoding="utf-8"
+        )
     report = demand.import_demand(db, tmp_path)
 
     # then each example row loads
@@ -313,7 +467,9 @@ def test_every_template_loads_as_it_is(db: Session, tmp_path: Path) -> None:
     assert report.loaded == dict.fromkeys(KINDS, 1)
 
 
-def test_open_requirements_come_earliest_need_by_first(db: Session, dataset: Path, tmp_path: Path) -> None:
+def test_open_requirements_come_earliest_need_by_first(
+    db: Session, dataset: Path, tmp_path: Path
+) -> None:
     demand.import_demand(db, dataset)
     _write(
         tmp_path / "mrp_result.csv",
@@ -337,13 +493,28 @@ def test_open_requirements_come_earliest_need_by_first(db: Session, dataset: Pat
 
 
 def _headers(slug: str, role: str) -> dict[str, str]:
-    uid = users.create_user(slug, f"u{uuid.uuid4().hex[:6]}@example.com", "correct horse battery", "Person", role)
+    uid = users.create_user(
+        slug,
+        f"u{uuid.uuid4().hex[:6]}@example.com",
+        "correct horse battery",
+        "Person",
+        role,
+    )
     return {"Authorization": f"Bearer {create_access_token(uid, slug, role)}"}
 
 
-def test_an_upload_loads_for_its_own_company_only(company: tuple[str, Session], db: Session, dataset: Path) -> None:
+def test_an_upload_loads_for_its_own_company_only(
+    company: tuple[str, Session],
+    db: Session,
+    dataset: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # given two companies; when the store of the first uploads its production orders
     slug, _ = company
+    state = company_state.state_of
+    monkeypatch.setattr(
+        company_state, "state_of", lambda name: "live" if name == slug else state(name)
+    )
     other = "do" + uuid.uuid4().hex[:8]
     assert tenants.create_tenant(other, load_reference=False).ok
     store = _headers(slug, "Store")
@@ -354,25 +525,46 @@ def test_an_upload_loads_for_its_own_company_only(company: tuple[str, Session], 
         headers=store,
     )
     loaded = client.post(
-        "/api/demand/import/production_order", files={"file": ("orders.csv", body, "text/csv")}, headers=store
+        "/api/demand/import/production_order",
+        files={"file": ("orders.csv", body, "text/csv")},
+        headers=store,
     )
 
     # then the check writes nothing, the load does, and only the first company sees it
     assert checked.status_code == 200 and checked.json()["import_id"] is None
-    assert loaded.status_code == 200 and loaded.json()["loaded"] == 2 and loaded.json()["rejected"] == []
-    assert [i["id"] for i in client.get("/api/demand/imports", headers=store).json()] == [loaded.json()["import_id"]]
-    assert client.get("/api/demand/imports", headers=_headers(other, "Store")).json() == []
+    assert (
+        loaded.status_code == 200
+        and loaded.json()["loaded"] == 2
+        and loaded.json()["rejected"] == []
+    )
+    assert [
+        i["id"] for i in client.get("/api/demand/imports", headers=store).json()
+    ] == [loaded.json()["import_id"]]
+    assert (
+        client.get("/api/demand/imports", headers=_headers(other, "Store")).json() == []
+    )
     with Session(routing.engine_for(other)) as other_db:
         assert _count(other_db, "production_order") == 0
 
 
-def test_the_store_may_import_and_the_administrator_does_setup_only(company: tuple[str, Session], db: Session) -> None:
+def test_the_store_may_import_and_the_administrator_does_setup_only(
+    company: tuple[str, Session], db: Session
+) -> None:
     # the store loads the ERP's files, the administrator does setup only (0051); nobody else does
     slug, _ = company
-    for role, allowed in (("Store", True), ("Admin", False), ("Requester", False), ("Buyer", False)):
-        resp = client.get("/api/demand/templates/production_order", headers=_headers(slug, role))
+    for role, allowed in (
+        ("Store", True),
+        ("Admin", False),
+        ("Requester", False),
+        ("Buyer", False),
+    ):
+        resp = client.get(
+            "/api/demand/templates/production_order", headers=_headers(slug, role)
+        )
         assert (resp.status_code == 200) == allowed, role
-    resp = client.get("/api/demand/templates/production_order", headers=_headers(slug, "Store"))
+    resp = client.get(
+        "/api/demand/templates/production_order", headers=_headers(slug, "Store")
+    )
     assert (
         resp.text.lstrip("﻿").splitlines()[0]
         == "order_no,product_code,qty,need_by,reason,location_code,status,project_code"
@@ -386,7 +578,12 @@ def test_the_store_may_import_and_the_administrator_does_setup_only(company: tup
 def brightwave(control_db: str) -> Iterator[Session]:
     if not (BRIGHTWAVE / "manifest.json").is_file():
         subprocess.run(
-            [sys.executable, "-I", str(ROOT / "datagen/generator/company_profile.py"), "brightwave"],
+            [
+                sys.executable,
+                "-I",
+                str(ROOT / "datagen/generator/company_profile.py"),
+                "brightwave",
+            ],
             check=True,
             cwd=ROOT,
         )
@@ -398,7 +595,9 @@ def brightwave(control_db: str) -> Iterator[Session]:
     db.close()
 
 
-def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(brightwave: Session) -> None:
+def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(
+    brightwave: Session,
+) -> None:
     # given Brightwave's input files: two kits, and 4 developers (ENG) and 2 standard joiners (ADM) on 1 December
     kits = _rows(BRIGHTWAVE / "inputs" / "joiner_kit.csv")
     plan = _rows(BRIGHTWAVE / "inputs" / "joiner_plan.csv")
@@ -412,9 +611,15 @@ def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(
 
     # and each joiner row is its kit's items times the joiners, by the start date, for the joiner's department
     got = {
-        (r.source_doc_no, r.item_code): (r.qty, r.need_by.isoformat(), r.department_code)
+        (r.source_doc_no, r.item_code): (
+            r.qty,
+            r.need_by.isoformat(),
+            r.department_code,
+        )
         for r in brightwave.execute(
-            text("select * from material_requirement where source_kind = 'joiner' and status = 'open'")
+            text(
+                "select * from material_requirement where source_kind = 'joiner' and status = 'open'"
+            )
         )
     }
     want = {
@@ -429,7 +634,9 @@ def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(
 
     # and each plan and department has one material request, raised for that department
     made = brightwave.execute(
-        text("select order_no, department_code, source_kind, product_code from material_request order by order_no")
+        text(
+            "select order_no, department_code, source_kind, product_code from material_request order by order_no"
+        )
     ).all()
     assert [tuple(r) for r in made] == [
         ("JP-2026-12/ADM", "ADM", "joiner", "standard"),
@@ -439,7 +646,11 @@ def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(
 
     # and a second import loads nothing
     again = demand.import_demand(brightwave, BRIGHTWAVE)
-    assert again.rows_loaded == 0 and again.rejected == [] and again.already_loaded == len(kits) + len(plan)
+    assert (
+        again.rows_loaded == 0
+        and again.rejected == []
+        and again.already_loaded == len(kits) + len(plan)
+    )
 
 
 def test_a_joiner_plan_with_an_unknown_kit_department_or_part_person_is_left_out(
@@ -463,5 +674,5 @@ def test_a_joiner_plan_with_an_unknown_kit_department_or_part_person_is_left_out
         "kit 'intern' is not in joiner_kit: load the kits first",
         "department 'XYZ' is not a department of the company",
         "count 1.5 must be a whole number of people",
-        "count 0 must be above zero",
+        "Count must be more than zero.",
     ]

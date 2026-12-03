@@ -87,11 +87,18 @@ class OfferFacts:
     location_name: str | None = None  # where the goods go, for the words
 
 
+def delivery_date(quoted_on: date, delivery_days: int | None) -> date | None:
+    """Restore the promised date from the lead days recorded when the quote arrived."""
+    if delivery_days is None or delivery_days > (date.max - quoted_on).days:
+        return None
+    return quoted_on + timedelta(days=delivery_days)
+
+
 def days_late(as_of: date, delivery_days: int | None, need_by: date | None) -> int:
     """How many days after the need-by date the goods would arrive (0 when on time or unknown)."""
     if delivery_days is None or need_by is None:
         return 0
-    return max(0, (as_of + timedelta(days=delivery_days) - need_by).days)
+    return max(0, delivery_days - (need_by - as_of).days)
 
 
 def must_haves(f: OfferFacts) -> list[str]:
@@ -199,6 +206,27 @@ def tie_reason(ranked: Sequence[Candidate], rule: SelectionRule) -> str | None:
             words = "earlier delivery" if name == "delivery" else "higher vendor score"
             return f"tied with {b.supplier_code}, decided by {words}"
     return f"tied with {b.supplier_code}, decided by supplier code"
+
+
+def delivery_comparison(promised: date, need_by: date, label: str) -> str:
+    delta = (promised - need_by).days
+    return f"{count(abs(delta), 'day')} {'after' if delta > 0 else 'before'} {label}" if delta else f"on {label}"
+
+
+def lower_rank_reason(winner: Candidate, other: Candidate, rule: SelectionRule) -> str | None:
+    """Explain the first difference in the ranking that already placed the winner ahead."""
+    if rule.method == "total_cost" and other.cost > winner.cost:
+        return f"{format_inr(other.cost - winner.cost)} dearer than the recommended quote"
+    if (
+        rule.method == "weighted"
+        and winner.score is not None
+        and other.score is not None
+        and winner.score > other.score
+    ):
+        return f"Weighted score {other.score}/100 vs {winner.score}/100"
+    if tie := tie_reason([winner, other], rule):
+        return f"Tied with the recommended quote, decided by {tie.split('decided by ', 1)[1]}"
+    return None
 
 
 # ---- splitting one line between suppliers ------------------------------------------------------

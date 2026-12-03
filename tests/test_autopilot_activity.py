@@ -1,0 +1,283 @@
+"""The Autopilot activity page: what Autopilot did by itself, what it handed to a person, and its checks."""
+
+import json
+from datetime import date, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from test_autopilot_policy import NOW
+from test_sourcing import db as db
+
+from p2p.agents import autopilot_activity
+from p2p.agents.autopilot_policy import business_date
+from p2p.main import app
+from p2p.platform import autopilot_api, users
+from p2p.platform.tokens import create_access_token
+
+client = TestClient(app)
+ACTIVITY = "/api/autopilot/activity"
+
+
+def _row(id_: int, action: str, decision: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": id_,
+        "case_key": extra.pop("case_key", f"case:{id_}"),
+        "action": action,
+        "decision": decision,
+        "phase": "decision",
+        "attempt_key": f"attempt:{id_}",
+        "subject_type": "po",
+        "subject_ref": f"PO-{id_}",
+        "subject_version": "1",
+        "occurred_at": NOW + timedelta(minutes=id_),
+        "evidence": {},
+        "reason_code": "allowed",
+        "reason_text": "The applicable Autopilot checks passed",
+        "checks": [],
+        "policy_revision": 3,
+        **extra,
+    }
+
+
+def test_each_log_row_lands_in_its_group() -> None:
+    # Given a day of Autopilot rows: finished steps, a stop, and steps that only checked
+    log = [
+        _row(1, "request.approve", "allow", subject_type="request", subject_ref="PR-1"),
+        _row(2, "request.approve", "allow", subject_type="request", subject_ref="PR-2"),  # allowed, not approved
+        _row(3, "po.issue", "allow", subject_ref="PO-9"),
+        _row(
+            4,
+            "po.issue",
+            "allow",
+            subject_ref="PO-9",
+            phase="sent",
+            attempt_key="phase:3:sent",
+        ),
+        _row(5, "po.send", "allow", subject_ref="PO-9"),
+        _row(
+            13,
+            "po.send",
+            "allow",
+            subject_ref="PO-9",
+            phase="sent",
+            attempt_key="phase:5:sent",
+        ),
+        _row(6, "supplier.remind", "allow"),
+        _row(
+            7,
+            "rfq.send",
+            "stop",
+            subject_type="rfq",
+            subject_ref="RFQ-1",
+            reason_code="too_few_suppliers",
+        ),
+        _row(
+            8,
+            "rfq.send",
+            "stop",
+            subject_type="rfq",
+            subject_ref="RFQ-1",
+            reason_code="too_few_suppliers",
+        ),
+        _row(9, "po.issue", "trial", evidence={"would_outcome": "allow"}),
+        _row(10, "source.route", "allow"),
+        _row(11, "po.issue", "allow", subject_ref="PO-11"),  # in the undo window: not sent yet
+        _row(
+            12,
+            "po.issue",
+            "allow",
+            subject_ref="PO-11",
+            phase="queued",
+            attempt_key="phase:11:queued",
+        ),
+    ]
+
+    # When they are grouped, with the audit log showing only PR-1 approved by Autopilot
+    grouped = autopilot_activity.group(log, {("request.approve", "PR-1")})
+
+    # Then done holds the approval, the order once (issued, then sent) and the reminder, newest first
+    assert [(row["action"], row["subject_ref"]) for row in grouped["done"]] == [
+        ("supplier.remind", "PO-6"),
+        ("po.issue", "PO-9"),
+        ("request.approve", "PR-1"),
+    ]
+    assert grouped["done"][1]["done_at"] == NOW + timedelta(minutes=4)
+    # And the two stops on one RFQ are one handover, since its first stop
+    assert len(grouped["handed"]) == 1
+    assert grouped["handed"][0]["first_at"] == NOW + timedelta(minutes=7)
+    assert grouped["handed"][0]["resolved"] is False
+    # And the rest are checks only: an approval no audit row confirms, a trial, a route choice, an order not yet sent
+    assert sorted((row["action"], row["subject_ref"]) for row in grouped["checks"]) == [
+        ("po.issue", "PO-11"),
+        ("po.issue", "PO-9"),
+        ("request.approve", "PR-2"),
+        ("source.route", "PO-10"),
+    ]
+
+
+def test_a_stop_cleared_later_by_autopilot_is_closed() -> None:
+    # Given a stop and, later, an allowed decision on the same step and record
+    log = [
+        _row(1, "supplier.change", "stop", reason_code="price_jump"),
+        _row(2, "supplier.change", "allow", subject_ref="PO-1"),
+    ]
+
+    # When grouped, then the handover is resolved and the change counts as done
+    grouped = autopilot_activity.group(log, set())
+    assert grouped["handed"][0]["resolved"] is True
+    assert [row["id"] for row in grouped["done"]] == [2]
+
+
+def test_reasons_are_words_from_the_recorded_checks() -> None:
+    # Given an order sent at a contract price within the limit, and a request stopped above the limit
+    limit = {"code": "over_limit_po", "status": "pass", "evidence": {"limit": "50000.00", "taxable": "48000.00"}}
+    route = {"code": "unclear_rule", "status": "pass", "evidence": {"buying_route": ["contract"]}}
+    sent = _row(1, "po.issue", "allow", checks=[limit, route])
+    over = {"code": "over_limit_request", "status": "fail", "evidence": {"limit": "50000.00", "taxable": "50000.01"}}
+    stopped = _row(2, "request.approve", "stop", reason_code="over_limit_request", checks=[over])
+
+    # When they are put in words, then the reason names the route and the limit, never a code
+    assert autopilot_activity._done_reason(sent) == "Contract price, within ₹ 50,000.00"
+    assert autopilot_activity._stop_reason(stopped) == "Above the Autopilot limit of ₹ 50,000.00"
+
+
+def test_the_period_starts_today_on_monday_or_on_the_first() -> None:
+    wednesday = date(2026, 12, 2)
+    assert autopilot_activity.period_range("today", wednesday) == (wednesday, wednesday)
+    assert autopilot_activity.period_range("week", wednesday) == (
+        date(2026, 11, 30),
+        wednesday,
+    )
+    assert autopilot_activity.period_range("month", wednesday) == (
+        date(2026, 12, 1),
+        wednesday,
+    )
+    monday, first = date(2026, 11, 30), date(2026, 12, 1)
+    assert autopilot_activity.period_range("week", monday) == (monday, monday)
+    assert autopilot_activity.period_range("month", first) == (first, first)
+
+
+def _log(db: Session, action: str, decision: str, ref: str, at: datetime, **extra: Any) -> None:
+    db.execute(
+        text("""
+            insert into autopilot_log
+              (case_key, action, attempt_key, subject_type, subject_ref, subject_version, location_code,
+               occurred_at, business_date, actor, policy_revision, related_rule_versions, decision, checks,
+               reason_code, reason_text, assignee_id, evidence, phase)
+            values (:case, :action, :attempt, :type, :ref, '1', :location, :at, :day, 'service:autopilot', 3, '[]',
+                    :decision, cast(:checks as jsonb), :code, :reason, :assignee, cast(:evidence as jsonb), 'decision')
+        """),
+        {
+            "case": extra.get("case", f"case:{ref}"),
+            "action": action,
+            "attempt": uuid4().hex,
+            "type": extra.get("type", "po"),
+            "ref": ref,
+            "location": extra.get("location", "WH-BLR"),
+            "at": at,
+            "day": business_date(at),
+            "decision": decision,
+            "checks": json.dumps(extra.get("checks", [])),
+            "code": extra.get("code", "allowed"),
+            "reason": extra.get("reason", "The applicable Autopilot checks passed"),
+            "assignee": extra.get("assignee"),
+            "evidence": json.dumps(extra.get("evidence", {})),
+        },
+    )
+
+
+def test_the_page_groups_the_period_in_words(db: Session, monkeypatch) -> None:
+    # Given a buyer, a reminder Autopilot sent, a step the company keeps with a person, a trial check, and a
+    # reminder from yesterday
+    slug = db.info["slug"]
+    buyer = users.create_user(
+        slug,
+        f"apa-{uuid4().hex[:8]}@x.example",
+        "correct horse battery",
+        "Asha Buyer",
+        "Buyer",
+    )
+    headers = {"Authorization": f"Bearer {create_access_token(buyer, slug, 'Buyer')}"}
+    _log(db, "supplier.remind", "allow", "PO-REM-1", NOW)
+    _log(
+        db,
+        "rfq.send",
+        "stop",
+        "RFQ-KEEP-1",
+        NOW + timedelta(minutes=5),
+        type="rfq",
+        code="kept_for_person",
+        reason="The company's Autopilot policy (revision 3) keeps “Send a request for quotation” with a person",
+        assignee=buyer,
+    )
+    _log(
+        db,
+        "po.issue",
+        "trial",
+        "PO-TRIAL-1",
+        NOW + timedelta(minutes=9),
+        evidence={"would_outcome": "stop"},
+    )
+    _log(db, "supplier.remind", "allow", "PO-OLD-1", NOW - timedelta(days=1))
+    db.commit()
+    monkeypatch.setattr(autopilot_api, "business_now", lambda: NOW + timedelta(minutes=30))
+
+    # When the buyer opens today's activity
+    response = client.get(ACTIVITY, headers=headers)
+    assert response.status_code == 200, response.text
+    page = response.json()
+
+    # Then each row is in its group, with the reason in words and no internal code or policy revision
+    assert page["summary"] == {
+        "done": 1,
+        "done_value": "0.00",
+        "handed": 1,
+        "open": 1,
+        "checks": 1,
+    }
+    done = page["done"][0]
+    assert (done["what"], done["record"]["ref"], done["value"]) == (
+        "Supplier reminded",
+        "PO-REM-1",
+        None,
+    )
+    handed = page["handed"][0]
+    assert handed["what"] == "Send the RFQ"
+    assert handed["why"] == "The company keeps this step with a person"
+    assert handed["owner"] == "Asha Buyer"
+    assert handed["record"] == {"kind": "rfq", "ref": "RFQ-KEEP-1", "version": None}
+    assert "revision 3" in handed["details"]
+    check = page["checks"][0]
+    assert (check["what"], check["result"]) == ("Issue the PO", "Trial: would stop")
+    assert page["strip"]["orders"] == 0
+
+    # And the week includes yesterday's reminder when yesterday is in the same week
+    week = client.get(ACTIVITY, headers=headers, params={"period": "week"}).json()
+    same_week = business_date(NOW).weekday() > 0
+    assert week["summary"]["done"] == (2 if same_week else 1)
+
+    # And a plant filter for another place shows nothing
+    other = client.get(ACTIVITY, headers=headers, params={"plant": "WH-ELSEWHERE"}).json()
+    assert other["summary"] == {
+        "done": 0,
+        "done_value": "0.00",
+        "handed": 0,
+        "open": 0,
+        "checks": 0,
+    }
+
+
+def test_an_unknown_period_is_refused(db: Session) -> None:
+    slug = db.info["slug"]
+    buyer = users.create_user(
+        slug,
+        f"apa-{uuid4().hex[:8]}@x.example",
+        "correct horse battery",
+        "Ravi Buyer",
+        "Buyer",
+    )
+    headers = {"Authorization": f"Bearer {create_access_token(buyer, slug, 'Buyer')}"}
+    assert client.get(ACTIVITY, headers=headers, params={"period": "year"}).status_code == 422

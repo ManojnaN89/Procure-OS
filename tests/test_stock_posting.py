@@ -182,6 +182,8 @@ def test_the_store_issues_and_counts_over_the_api_and_nobody_else_may(control_db
     )
 
     count = {"item_code": "A", "location": "WH", "counted_qty": "80", "reason": "Shelf count"}
+    db.execute(text("update item set standard_price = 100 where code = 'A'"))
+    db.commit()
     assert client.post("/api/inventory/count", json=count, headers=requester).status_code == 403
     assert client.post("/api/inventory/count", json=count, headers=store).status_code == 200
     assert client.post("/api/inventory/count", json={**count, "reason": ""}, headers=store).status_code == 409

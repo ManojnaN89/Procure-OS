@@ -20,9 +20,11 @@ from p2p.approvals import rules as approval_rules
 from p2p.erp import ownership
 from p2p.main import app
 from p2p.platform import permissions, routing, sod, tenants, users
+from p2p.platform.settings import value as company_setting
 from p2p.platform.setup_api import ADMIN_REQUIRED, PERMISSIONS, policy_value_on
 from p2p.platform.tokens import create_access_token
 from p2p.receiving import goods
+from p2p.requests.material import AUTO_SUBMIT_STOCK_CHECK_REQUESTS
 
 client = TestClient(app)
 D = Decimal
@@ -679,6 +681,17 @@ def test_a_policy_value_that_makes_no_sense_is_refused(s: Setup, key: str, value
 
     assert r.status_code == 422, r.text
     assert s.changes("policy") == []
+
+
+def test_configuration_sets_the_company_policy_for_new_stock_check_requests(s: Setup) -> None:
+    key = AUTO_SUBMIT_STOCK_CHECK_REQUESTS
+    listed = {row["key"]: row for row in client.get("/api/setup/policies", headers=s.a).json()["settings"]}
+    assert (listed[key]["kind"], listed[key]["value"]) == ("bool", "false")
+    response = s.put(f"/api/setup/policies/{key}", json={"value": "true", "reason": "Send shortfalls for approval"})
+    assert response.status_code == 200, response.text
+    assert company_setting(s.db, key, "") == "true"
+    (record,) = s.changes("policy", key)
+    assert record["new_value"] == {"value": "true"}
 
 
 def test_a_policy_change_is_stored_logged_and_read_back_by_the_code_that_uses_it(s: Setup) -> None:

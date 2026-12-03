@@ -124,7 +124,9 @@ def test_the_buyers_record_needs_the_current_version_a_note_and_good_dates(shop:
 
     assert no_note.status_code == 422 and "note" in no_note.json()["detail"]
     assert old.status_code == 409 and "it is now version 2" in old.json()["detail"]
-    assert late.status_code == 422 and "line 3: 18 Dec 2026 is 4 days after the date ordered" in late.json()["detail"]
+    assert (
+        late.status_code == 422 and "line 3: 18 Dec 2026 is 4 working days after 14 Dec 2026" in late.json()["detail"]
+    )
     assert unknown.status_code == 422 and store.status_code == 403
     assert audits(shop, "po.acknowledge") == []
 
@@ -137,7 +139,7 @@ def test_the_buyers_record_needs_the_current_version_a_note_and_good_dates(shop:
     # the buyer records what the supplier said: a day the place is closed is recorded and said back (not refused)
     assert done.status_code == 200
     assert done.json()["warnings"] == [
-        "line 2 (Seal): 09 Dec 2026, 2 days later than ordered (07 Dec 2026)",
+        "line 2 (Seal): 09 Dec 2026, 2 working days later than ordered (07 Dec 2026)",
         "line 3 (Carton): 13 Dec 2026 is not a working day at Bengaluru store",
     ]
     shop.rollback()

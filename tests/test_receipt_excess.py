@@ -10,7 +10,7 @@ from test_receiving import _on_hand, _receive, _sent, store  # noqa: F401 - fixt
 from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.platform import permissions, proposals, users
-from p2p.receiving import excess, goods
+from p2p.receiving import excess, goods, quality
 
 D = Decimal
 TODAY = __import__("test_receiving").TODAY
@@ -42,9 +42,16 @@ def _quarantine(shop: Session, item: str = "A") -> Decimal:
 
 
 def _over(shop: Session) -> tuple[str, dict[str, int]]:
-    po_no, logins = _sent(shop)  # order A: 10 at 100, tolerance 5% (room 10.5)
-    done = _receive(shop, po_no, "12")
-    assert done.accepted == {1: D("10.5")} and done.excess == {1: D("1.5")}
+    po_no, logins = _sent(shop)
+    done = _receive(shop, po_no, "10")
+    # Seed an older receipt that admitted two excess units, for the buyer's existing workflows.
+    shop.execute(
+        text("update gr_line set qty_received = 12, qty_accepted = 12, qty_excess = 2 where gr_no = :g"),
+        {"g": done.no},
+    )
+    hold = quality.receive_excess(shop, done.no, 1, "A", "WH-BLR", D(2), D(100), "store", TODAY)
+    goods.open_excess(shop, done.no, 1, D(2), "NOS", hold)
+    shop.commit()
     return po_no, logins
 
 
@@ -54,14 +61,14 @@ def test_given_goods_above_the_order_when_the_store_receives_them_then_they_wait
     po_no, _ = _over(store)
 
     row = _row(store, po_no)
-    assert (row["status"], D(row["qty"]), row["uom"]) == ("waiting", D("1.5"), "NOS")
+    assert (row["status"], D(row["qty"]), row["uom"]) == ("waiting", D(2), "NOS")
     hold = store.execute(
         text("select quality, left_qty, source from stock_hold where id = :i"), {"i": row["hold_id"]}
     ).one()
-    assert (hold[0], D(hold[1]), hold[2]) == ("quarantine", D("1.5"), "excess")
-    assert _on_hand(store) == D("10.5") and _quarantine(store) == D("1.5")
+    assert (hold[0], D(hold[1]), hold[2]) == ("quarantine", D(2), "excess")
+    assert _on_hand(store) == D(10) and _quarantine(store) == D(2)
     # held excess is never set aside, issued or invoiceable: it is not usable stock
-    assert _on_hand(store) == D("10.5")
+    assert _on_hand(store) == D(10)
 
 
 def test_given_an_order_whose_room_is_exactly_met_when_one_more_unit_arrives_then_only_that_unit_is_above_it(
@@ -69,11 +76,11 @@ def test_given_an_order_whose_room_is_exactly_met_when_one_more_unit_arrives_the
 ) -> None:  # noqa: F811
     po_no, logins = _sent(store, qty="20")
     at_room = _receive(store, po_no, "21")  # 20 + 5% exactly
-    assert at_room.excess == {} and at_room.accepted == {1: D("21")}
+    assert at_room.excess == {1: D(0)} and at_room.accepted == {1: D("21")}
 
     over, _ = _sent(store, qty="10", logins=logins)
-    one_more = _receive(store, over, "10.5001")
-    assert one_more.accepted == {1: D("10.5")} and one_more.excess == {1: D("0.0001")}
+    with pytest.raises(goods.ReceiptError, match="At most 10 NOS can be received"):
+        _receive(store, over, "11")
 
 
 def test_given_a_serialised_item_when_it_arrives_above_the_room_then_it_is_refused(
@@ -83,7 +90,7 @@ def test_given_a_serialised_item_when_it_arrives_above_the_room_then_it_is_refus
     store.commit()
     po_no, _ = _sent(store)
 
-    with pytest.raises(goods.ReceiptError, match="11 is more than the 10.5000 that may still be received"):
+    with pytest.raises(goods.ReceiptError, match="At most 10 NOS can be received"):
         goods.post_receipt(
             store,
             po_no,
@@ -168,5 +175,5 @@ def test_given_an_excess_when_the_buyer_returns_it_then_a_draft_return_names_it(
     line = store.execute(
         text("select quality, qty, counted from supplier_return_line where return_no = :r"), {"r": made["return_no"]}
     ).one()
-    assert (line[0], D(line[1]), line[2]) == ("quarantine", D("1.5"), False)
-    assert _on_hand(store) == D("10.5")  # still in quarantine until the return is dispatched
+    assert (line[0], D(line[1]), line[2]) == ("quarantine", D(2), False)
+    assert _on_hand(store) == D(10)  # still in quarantine until the return is dispatched

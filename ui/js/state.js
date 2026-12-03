@@ -29,8 +29,9 @@ const Conversation = {
 
   /** Sends a message and streams the reply into shared state; every
    *  subscriber (full page + floating panel) re-renders as tokens arrive. */
-  send(text, { agent = null } = {}) {
+  send(text, { agent = null, currentRecord = "" } = {}) {
     if (!text || !text.trim()) return;
+    const actor = Auth.me;
     this.messages.push({ role: "user", content: text });
     const assistantMsg = { role: "assistant", content: "", pending: true, charts: [], extras: [], suggestions: [] };
     this.messages.push(assistantMsg);
@@ -44,6 +45,11 @@ const Conversation = {
       },
       onToken: (token) => {
         assistantMsg.content += token;
+        this.notify();
+      },
+      onRecords: (links, open) => {
+        assistantMsg.links = links;
+        assistantMsg.open = open;
         this.notify();
       },
       onChart: (chart) => {
@@ -61,6 +67,10 @@ const Conversation = {
       onDone: () => {
         assistantMsg.pending = false;
         this.notify();
+        if (assistantMsg.open && Auth.me === actor) {
+          Assistant.openRecord(assistantMsg.open);
+          UI.toast(assistantMsg.content, "success", assistantMsg.open);
+        }
         if (typeof Dashboard !== "undefined" && Dashboard.refreshIfMounted) {
           Dashboard.refreshIfMounted();
         }
@@ -73,7 +83,7 @@ const Conversation = {
         assistantMsg.pending = false;
         this.notify();
       },
-    }, agent);
+    }, agent, currentRecord);
   },
 };
 

@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy
 from p2p.ai_steps import supplier_message as step
+from p2p.ai_steps.evidence import canonical_unit
+from p2p.ai_steps.quote_reading import _mentions_code
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import deliveries, sender_auth
 from p2p.formulas import material as material_rules
@@ -122,19 +124,25 @@ def _norm(value: str) -> str:
 
 
 def _line_for(order: dict[str, Any], item: str | None) -> dict[str, Any] | None:
-    """The order line a message is about: the only open line, or the one whose name or code the message mentions."""
-    open_lines = [ln for ln in order["lines"] if ln["status"] in ("open", "part_received")]
-    if len(open_lines) == 1:
-        only: dict[str, Any] = open_lines[0]
-        return only
-    if item:
-        wanted = _norm(item)
-        for ln in open_lines:
-            name, code = _norm(ln["description"] or ""), _norm(ln["item_code"] or "")
-            if wanted and (wanted in name or name in wanted or (code and code == wanted)):
-                found: dict[str, Any] = ln
-                return found
-    return None
+    """Match the evidence against open order lines, preferring an explicit code."""
+    open_lines = _open_lines(order)
+    if not item:
+        return open_lines[0] if len(open_lines) == 1 else None
+    wanted = _norm(item)
+    codes = [
+        line for line in open_lines
+        if (code := line["item_code"]) and (
+            wanted == _norm(code) or _mentions_code(item, code) or f"({_norm(code)})" in item.casefold()
+        )
+    ]
+    if codes:
+        return codes[0] if len(codes) == 1 else None
+    names = [
+        line for line in open_lines
+        if (name := _norm(line["description"] or "")) and wanted
+        and (f" {wanted} " in f" {name} " or f" {name} " in f" {wanted} ")
+    ]
+    return names[0] if len(names) == 1 else None
 
 
 def _supplier_of(db: Session, linked_type: str, ref: str, from_addr: str) -> tuple[str | None, str | None]:
@@ -509,6 +517,15 @@ def _on_order(
             {"po_no": po_no, "email_id": int(mail["id"])},
         )  # fmt: skip
         return Handled("task", kind, f"the order is {order['status']}, so nothing was changed", task)
+    if reading.qty is not None and (line := _line_for(order, reading.item)) is not None:
+        units = step.quantity_units(reading, f"{mail['subject'] or ''}\n{mail['body_text'] or ''}")
+        if units - {canonical_unit(str(line["uom"]))}:
+            why = f"the reply gives a different quantity unit from the order ({line['uom']})"
+            task = _task(
+                db, tenant, "supplier_change", f"Check the quantity unit in the reply to {po_no}", ("Buyer",), 24,
+                {"po_no": po_no, "email_id": int(mail["id"]), "reason": why},
+            )
+            return Handled("task", kind, why, task)
     if kind in ("ack", "date_change", "delay", "partial_dispatch", "qty_change", "dispatch") and _CONDITION.search(
         f"{mail['subject'] or ''} {mail['body_text'] or ''}"
     ):
@@ -541,13 +558,13 @@ def _on_order(
     if kind == "ack" and date_to_judge(order, reading):
         if legacy:
             return _dated_ack(db, tenant, order, supplier, contact_name, reading, mail, as_of)
-        return _date(db, tenant, order, supplier, contact_name, reading, mail, automate=False)
+        return _date(db, tenant, order, supplier, contact_name, reading, mail, on=as_of, automate=False)
     if kind == "ack":
         return _ack(db, tenant, order, supplier, reading, mail, as_of)
     if kind == "dispatch":
         return _dispatched(db, tenant, order, supplier, reading, mail, as_of)
     if kind in ("date_change", "delay", "partial_dispatch"):
-        handled = _date(db, tenant, order, supplier, contact_name, reading, mail, automate=legacy)
+        handled = _date(db, tenant, order, supplier, contact_name, reading, mail, on=as_of, automate=legacy)
         if kind == "partial_dispatch" and reading.qty is not None and _line_for(order, reading.item) is not None:
             handled.notes.append(_note_dispatch(db, tenant, order, reading, mail, as_of, whole=False)[1])
         return handled
@@ -738,7 +755,9 @@ def _dated_ack(
     """An acknowledgement that gives another delivery date is a date change first (date_to_judge): a named line moves
     within the tolerance with no stock effect, else a proposal; no line named on an order of several, a proposal per
     line. Only when the date was applied is a waiting order's acknowledgement then recorded, with the lines' dates."""
-    handled = _date(db, tenant, order, supplier, contact, reading.model_copy(update={"type": "date_change"}), mail)
+    handled = _date(
+        db, tenant, order, supplier, contact, reading.model_copy(update={"type": "date_change"}), mail, on=as_of
+    )
     handled.kind = "ack"
     if handled.status == "applied" and order["status"] == "sent":
         now = _order(db, order["no"])
@@ -789,13 +808,19 @@ def _date(
     reading: step.SupplierMessage,
     mail: Any,
     *,
+    on: date,
     automate: bool = True,
 ) -> Handled:
     """A new delivery date, judged against the due date of the one line it is about (DF-27)."""
     po_no = order["no"]
-    date_days, _ = _tolerance(db)
     open_lines = _open_lines(order)
     line = _line_for(order, reading.item)
+    category = db.scalar(
+        text("select category_code from item where code = :item"), {"item": line["item_code"]}
+    ) if line else None  # fmt: skip
+    rule = tolerances.in_force(db, on)
+    date_days = int(rule.decimal("supplier_date_days", "3", category))
+    calendar, place = dispatch.ship_to_calendar(db, po_no)
     asked = reading.new_date or reading.balance_date
     current = _due(line) if line else None
     requested = rules.requested_date(current, asked, reading.delay_days) if line else asked
@@ -804,7 +829,11 @@ def _date(
             rules.OUT, f"the email names no line of the {count(len(open_lines), 'line')} on the order"
         )
     else:
-        verdict = rules.judge_date(current, requested, date_days)
+        verdict = rules.judge_date(current, requested, date_days, calendar)
+        if verdict.ok and requested is not None:
+            problem = deliveries.check_promised(int(line["line_no"]), None, requested, 0, on, calendar, place)
+            if problem:
+                verdict = rules.Verdict(rules.OUT, problem)
     why = verdict.detail
     if verdict.ok and line is not None and requested is not None:
         late = _stock_effect(db, order, line, requested)
@@ -814,12 +843,12 @@ def _date(
             else autonomy.GateDecision(False, "the supplier change requires buyer review")
         )
         if late is None and allowed.allowed:
-            return _apply_date(db, order, supplier, contact, line, requested, current, verdict.detail, mail)
+            return _apply_date(db, order, supplier, contact, line, requested, current, verdict.detail, mail, rule.label)
         why = (
             f"within tolerance, but {late}" if late
             else f"within tolerance, but not applied automatically: {allowed.reason}"
         )  # fmt: skip
-    latest = current + timedelta(days=date_days) if current else None
+    latest = calendar.add_working_days(current, date_days) if current else None
     draft = (
         _draft_date_noted(db, po_no, contact, requested)
         if verdict.ok and requested
@@ -871,6 +900,7 @@ def _apply_date(
     current: date | None,
     detail: str,
     mail: Any,
+    rule_label: str,
 ) -> Handled:
     """Move the promised date of that one line, and keep it as a commitment of the order's version."""
     po_no, line_no = order["no"], int(line["line_no"])
@@ -888,7 +918,8 @@ def _apply_date(
     audit.record(
         db, AGENT, "po.promised_date_change", "po", po_no,
         before={"line": line_no, "promised_date": current},
-        after={"line": line_no, "promised_date": requested, "version": order["version"]}, reason=detail,
+        after={"line": line_no, "promised_date": requested, "version": order["version"]},
+        reason=detail, rule_version=rule_label,
     )  # fmt: skip
     autonomy.record_outcome(db, DECISION_CHANGE, auto=True, ref=f"po:{po_no}")
     from p2p.requests import material  # noqa: PLC0415 - material requests sit above orders

@@ -50,12 +50,15 @@ const VendorsView = {
     return this.list(container, onboarding, params?.search);
   },
 
-  async list(container, onboarding, search = "") {
-    const canOnboard = this.may("supplier.propose");
-    const statuses = onboarding
+  listStatuses(onboarding) {
+    return onboarding
       ? [["", "In progress"], ["draft", "Under review"], ["prospect", "Prospects"]]
       : [["", "All"], ["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"],
-        ["blocked", "Blocked"], ["msme", "MSME"], ["documents", "Documents expiring"]];
+        ["blocked", "Blocked"], ["msme", "MSME"], ["documents", "Documents expiring"], ["flags", "With open flags"]];
+  },
+
+  async list(container, onboarding, search = "") {
+    const canOnboard = this.may("supplier.propose");
     const initial = onboarding ? "" : this.status;
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -64,11 +67,10 @@ const VendorsView = {
           ? '<a class="btn" href="#/supplier-checks">Verify supplier documents</a>' : ""}${canOnboard
           ? '<button type="button" class="btn btn-primary" id="newSupplierBtn">Add supplier</button>' : ""}</div>` : ""}
       </div>
-      <div id="supplierFigures" class="u-mb-3"></div>
       <div class="buying-list-tools">
       <div id="vendorFilters">${UI.filterChips({
         label: "Supplier status",
-        items: statuses.map(([key, label]) => ({ key, label, active: key === initial })),
+        items: this.listStatuses(onboarding).map(([key, label]) => ({ key, label, active: key === initial })),
       })}</div>
       <div class="table-toolbar"><label class="table-search"><span class="sr-only">Search suppliers</span>
         <input id="listSearch" type="search" placeholder="Search suppliers" value="${this.esc(search)}"></label></div></div>
@@ -97,31 +99,30 @@ const VendorsView = {
     wrap.setAttribute("aria-busy", "true");
     wrap.setAttribute("data-filter-refresh", "");
     try {
-      const special = ["msme", "documents"].includes(status);
+      const special = ["msme", "documents", "flags"].includes(status);
       const canVerify = this.may("supplier.verify_docs");
       const [suppliers, directory, health, access] = await Promise.all([
         API.getJSON(`/api/vendors${status && !special ? `?status=${encodeURIComponent(status)}` : ""}`),
-        !onboarding && status && !special ? API.getJSON("/api/vendors").catch(() => null) : null,
+        status && !special ? API.getJSON("/api/vendors").catch(() => null) : null,
         !onboarding ? API.getJSON("/api/workspace/supplier-figures").catch(() => null) : null,
         this.may("supplier.activate") ? API.getJSON("/api/supplier-onboarding/queue?include_suppliers=false").catch(() => null) : null,
       ]);
       if (!wrap.isConnected || request !== this.listRequest) return;
       const facts = new Map((health?.suppliers || []).map((row) => [row.id, row]));
-      const rows = suppliers.filter((row) => onboarding ? ["draft", "prospect"].includes(row.status) :
-        status === "msme" ? Boolean(this.msmeBadge(facts.get(row.id)?.msme)) :
-        status === "documents" ? facts.get(row.id)?.documents === "expiring" : true);
+      const matches = (row, key) => {
+        if (!key) return !onboarding || ["draft", "prospect"].includes(row.status);
+        if (key === "msme") return Boolean(this.msmeBadge(facts.get(row.id)?.msme));
+        if (key === "documents") return facts.get(row.id)?.documents === "expiring";
+        if (key === "flags") return row.open_flags > 0;
+        return row.status === key;
+      };
+      const rows = suppliers.filter((row) => matches(row, status));
       const all = status && !special ? directory : suppliers;
-      const figures = document.getElementById("supplierFigures");
-      if (figures && !onboarding && all) {
-        figures.innerHTML = UI.kpiRow([
-          { label: "Active", value: all.filter((row) => row.status === "active").length, tone: "teal" },
-          { label: "Documents expiring", value: health ? health.suppliers.filter((row) => row.documents === "expiring").length : "No data yet",
-            sub: "Within 30 days", tone: "amber" },
-          { label: "Onboarding", value: all.filter((row) => ["draft", "prospect"].includes(row.status)).length, tone: "blue" },
-          { label: "Blocked", value: all.filter((row) => row.status === "blocked").length, tone: "red" },
-          ...(all.some((row) => row.open_flags != null) ? [{ label: "With open flags", value: all.filter((row) => row.open_flags > 0).length, tone: "red" }] : []),
-        ], "Supplier directory");
-      }
+      document.getElementById("vendorFilters").innerHTML = UI.filterChips({ label: "Supplier status",
+        items: this.listStatuses(onboarding).filter(([key]) => key !== "flags" || status === key || all?.some((row) => row.open_flags != null))
+          .map(([key, label]) => ({ key, label, active: key === status,
+            count: all && (health || !["msme", "documents"].includes(key)) ? all.filter((row) => matches(row, key)).length : null })),
+      });
       document.getElementById("supplierSummary").textContent = plural(rows.length, "supplier");
       const canActivate = access?.can_activate;
       const selectable = (row) => this.isNew(row) && (canActivate || canVerify && !row.identity_checked);
@@ -214,9 +215,9 @@ const VendorsView = {
     const verifying = action === "verify";
     const title = verifying ? "Check identity for selected" : "Activate selected";
     const panel = UI.openPreview(host, {
-      id: "supplierBatchPanel", title, body: `<form class="form-grid">
+      id: "supplierBatchPanel", title, body: `<form novalidate>
         <p>${plural(selected.length, "supplier")} selected.</p>
-        ${verifying ? this.identityFields() : '<label>Reason<input name="reason" required></label>'}
+        <div class="form-grid">${verifying ? this.identityFields() : '<label>Reason<input name="reason" required></label>'}</div>
         ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary">${title}</button>` })}
         <div class="field-error" role="alert"></div>
       </form><div data-supplier-batch-results role="status"></div>`,
@@ -248,7 +249,35 @@ const VendorsView = {
         form.hidden = true;
         resultsBox.innerHTML = `<h3>Results</h3><ul class="u-stack-sm">${results.map((row) =>
           `<li><strong>${this.esc(names.get(row.supplier_code) || row.supplier_code)}</strong> · ${this.esc(outcomes[row.status] || row.reason)}</li>`).join("")}</ul>`;
-        void refresh();
+        const done = results.filter((row) => row.status === (verifying ? "checked" : "active")).length;
+        if (done) UI.toast(`${verifying ? "Checked identity for" : "Activated"} ${plural(done, "supplier")}`, "success", "#/supplier-checks");
+        if (verifying) {
+          form.reset();
+          void refresh();
+          return;
+        }
+        form.removeAttribute("aria-busy");
+        panel.querySelector("[data-close-panel]").click();
+        resultsBox.classList.add("card", "u-mt-3");
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "btn btn-sm";
+        close.textContent = "Close results";
+        const dismiss = () => {
+          resultsBox.remove();
+          host.parentElement?.querySelector("[data-activate-supplier], [data-supplier-bulk=activate]:enabled")?.focus();
+        };
+        close.onclick = dismiss;
+        resultsBox.onkeydown = (event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          dismiss();
+        };
+        resultsBox.append(close);
+        host.replaceChildren(resultsBox);
+        close.focus({ preventScroll: true });
+        try { await refresh(); }
+        catch { resultsBox.insertAdjacentHTML("beforeend", "<p>Reload the page to refresh the supplier list.</p>"); }
       } catch (error) {
         alert.textContent = error.message || "The server could not be reached.";
         send.disabled = false;
@@ -926,7 +955,7 @@ const VendorsView = {
           <td>${this.esc(String(flag.kind).replace(/_/g, " "))}</td><td>${this.esc(flag.other_ref || "—")}</td><td>${this.esc(flag.detail || "—")}</td>
           <td>${flag.cleared_at ? `Cleared by ${this.esc(flag.cleared_by)}: ${this.esc(flag.clear_reason || "")}` : supplier.can_check_identity ? `<label class="field"><span>Reason for clearing the flag</span><input class="flag-reason" data-id="${flag.id}" required></label><button type="button" class="btn btn-sm flag-clear" data-id="${flag.id}">Clear flag</button>` : UI.pill("Open", "blocked")}</td>
         </tr>`).join("")}</tbody></table></div>` : ""}
-        ${canCheck ? `<form id="identityCheckForm" class="form-grid" style="margin-top:var(--space-3);">
+        ${canCheck ? `<form id="identityCheckForm" class="form-grid" novalidate style="margin-top:var(--space-3);">
           ${this.identityFields(methods.length ? "supplierIdentityMethods" : "")}
           ${methods.length ? `<datalist id="supplierIdentityMethods">${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(String(method).replace(/_/g, " "))}</option>`).join("")}</datalist>` : ""}
           ${proofs.length ? `<fieldset class="field"><legend>Proof used (optional)</legend>${proofs.map((document) => `<label><input type="checkbox" name="proof" value="${files[String(document.id)].id}"> ${this.esc(document.type)}</label>`).join("")}</fieldset>` : ""}
@@ -946,6 +975,11 @@ const VendorsView = {
     const form = box.querySelector("#identityCheckForm");
     if (form) form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      for (const field of [form.elements.method, form.elements.note]) {
+        const empty = !field.value.trim();
+        UI.fieldError(field, empty ? "Fill in this field." : "");
+        if (empty) { field.focus(); return; }
+      }
       const send = form.querySelector("#recordIdentityCheck");
       send.disabled = true;
       note("");

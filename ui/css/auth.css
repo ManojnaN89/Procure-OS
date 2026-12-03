@@ -30,12 +30,12 @@ body:has(> .login-overlay.open) { overflow: hidden; }
 .login-intro .wordmark > span { color: var(--color-primary-text); }
 .login-intro-copy h2 {
   margin: 0 0 var(--space-3);
-  font-size: clamp(2rem, 4.3vw, 4rem);
+  font-size: clamp(1.5rem, 2.6vw, 2.5rem);
   font-weight: 700;
   line-height: 1.02;
   letter-spacing: -.055em;
 }
-.login-intro-copy h2 span { display: block; color: var(--color-primary-text); }
+.login-intro-copy h2 span { display: block; margin-top: var(--space-1); color: var(--color-primary-text); font-size: .42em; font-weight: 600; letter-spacing: -.01em; }
 .login-intro-copy p {
   max-inline-size: 34rem;
   margin: 0;
@@ -133,7 +133,7 @@ body:has(> .login-overlay.open) { overflow: hidden; }
 .login-card .login-password input:focus { z-index: 1; outline-offset: 0; }
 .login-password input::-ms-reveal { display: none; }
 .login-password button {
-  min-inline-size: 64px;
+  min-inline-size: 44px; font-size: 1.15rem;
   padding: 0 var(--space-2);
   border: 0;
   border-radius: 0 calc(var(--radius-md) - 1px) calc(var(--radius-md) - 1px) 0;
@@ -173,7 +173,7 @@ body:has(> .login-overlay.open) { overflow: hidden; }
   .login-intro { padding: var(--space-5) var(--space-5) var(--space-6); border-inline-end: 0; border-block-end: 1px solid var(--color-border); }
   .login-intro-inner { gap: var(--space-3); max-inline-size: 27rem; }
   .login-intro-copy h2 { margin-bottom: var(--space-2); font-size: clamp(1.5rem, 6.5vw, 2rem); }
-  .login-intro-copy h2 span { display: inline; }
+  .login-intro-copy h2 span { display: block; }
   .login-intro-copy p { font-size: var(--text-base); }
   .login-illustration, .login-benefits { display: none; }
   .login-workspace { place-items: start center; padding: var(--space-6) var(--space-5); }

@@ -32,6 +32,7 @@ from p2p.platform import settings
 
 CENTS = Decimal("0.01")
 PARTS = ("request", "order", "spent")
+NO_BUDGET = "No budget set for this cost centre."
 
 # the cost centres a line is charged to (aliases: a the line's allocation, l the line, r its request, cc a cost centre)
 _CHARGED_TO = """(cc.code = coalesce(a.cost_centre_code, l.cost_centre_code)
@@ -219,6 +220,15 @@ def check_request(db: Session, request_no: str, today: date, *, final_prices: bo
     With `final_prices` a line that has been ordered is valued at the order's price instead of the estimate: that is the
     check an order makes on its final amount."""
     return _check(db, [request_no], today, final_prices=final_prices)
+
+
+def request_display(
+    db: Session, request_no: str, status: str, saved: list[dict[str, Any]] | None, today: date
+) -> tuple[list[dict[str, Any]], bool]:
+    """Price an editable estimate against today's budgets. Keep the actual decision on submitted requests."""
+    if status in ("draft", "returned"):
+        return [check.as_json() for check in check_request(db, request_no, today)], True
+    return saved or [], False
 
 
 def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: bool = False) -> list[GroupCheck]:
@@ -420,7 +430,7 @@ def blocked(checks: list[GroupCheck]) -> bool:
 def summary(checks: list[GroupCheck]) -> str:
     """One plain sentence for the decision reason: which budget (whose, which account, which months) was hit."""
     if not checks or all(c.check.status == "unchecked" for c in checks):
-        return "No budget was checked: no budget is set for these lines."
+        return NO_BUDGET
     over = [c for c in checks if c.check.status == "over"]
     if over:
         parts = "; ".join(f"GL {c.gl_code} by {format_inr(c.check.over_by)} ({c.holder}, {c.period})" for c in over)

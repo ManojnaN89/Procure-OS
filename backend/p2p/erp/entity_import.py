@@ -151,6 +151,8 @@ def key_for(entity: str, row: dict[str, Any]) -> str:
 
 def open_po_line_key(row: dict[str, Any]) -> str:
     """Keep separate lines of one order in the observation store."""
+    if row.get("source_line"):
+        return external_ref.po_line_key(key_for("open_po", row), row["source_line"])
     item = str(row["item_code"]).strip().replace("%", "%25").replace("/", "%2F")
     return f"{key_for('open_po', row)}/{item}"
 
@@ -167,6 +169,9 @@ class ImportContext:
 def _typed_rows(
     entity: str, rows: list[dict[str, Any]], ctx: ImportContext, db: Session
 ) -> tuple[list[tuple[int, dict[str, Any]]], dict[int, str], dict[int, dict[str, str]]]:
+    from p2p.erp.dynamics365 import SOURCE_PREFIX
+
+    dynamics = ctx.system.startswith(SOURCE_PREFIX)
     projected: list[dict[str, Any]] = rows
     refusals: dict[int, dict[str, str]] = {}
     if entity in MASTERS:
@@ -202,26 +207,34 @@ def _typed_rows(
         if entity in {"goods_receipts", "invoices"} and row.get("po_no"):
             external = row["po_no"]
             linked = external_ref.resolve(db, "po", ctx.system, external)
-            if (
-                entity == "goods_receipts"
-                and ctx.system.startswith("erp:odoo:")
-                and ctx.modes["receipt"] == "erp"
-                and linked is None
+            if linked is None and (
+                dynamics
+                or (entity == "goods_receipts" and ctx.system.startswith("erp:odoo:") and ctx.modes["receipt"] == "erp")
             ):
-                errors[index] = "import the Odoo purchase order before receiving against its source line"
+                errors[index] = (
+                    "Link the Dynamics purchase order before importing a related document."
+                    if dynamics
+                    else "import the Odoo purchase order before receiving against its source line"
+                )
                 continue
             row["po_no"] = linked or external
         if entity == "open_po" and ctx.system.startswith("erp:odoo:"):
             row["ordered_qty"] = rows[index - 1].get("ordered_qty")
+        if entity == "open_po" and dynamics:
+            row["source_line"] = rows[index - 1].get("source_line")
+            if not row["source_line"]:
+                errors[index] = "The Dynamics purchase order line number must be a positive whole number."
+                continue
         if entity == "planned_orders" and ctx.system.startswith("erp:odoo:"):
             for key in ("proposal_no", "proposal_line", "orderpoint_ref"):
                 row[key] = rows[index - 1].get(key)
-        if entity == "goods_receipts" and ctx.system.startswith("sap:"):
+        if entity == "goods_receipts" and (dynamics or ctx.system.startswith("sap:")):
+            source_name = "Dynamics" if dynamics else "SAP"
             row["receipt_uom"] = rows[index - 1].get("receipt_uom")
             row["reverses_line"] = rows[index - 1].get("reverses_line")
             if ctx.modes["receipt"] == "erp":
                 if linked is None or external is None or row.get("po_line_no") is None:
-                    errors[index] = "Link the SAP purchase order before importing its receipt."
+                    errors[index] = f"Link the {source_name} purchase order and its line before importing its receipt."
                     continue
                 try:
                     row["po_line_no"] = external_ref.resolve_po_line(
@@ -240,12 +253,16 @@ def _typed_rows(
                     or not order_line.uom
                     or row["qty_received"] is None
                 ):
-                    errors[index] = "Map the SAP receipt and its purchase order item to known units."
+                    errors[index] = f"Map the {source_name} receipt and its purchase order item to known units."
                     continue
                 try:
                     row["qty_received"] = uom.convert(
                         db, order_line.item_code, row["qty_received"], row["receipt_uom"], order_line.uom
                     )
+                    if dynamics and row["qty_rejected"]:
+                        row["qty_rejected"] = uom.convert(
+                            db, order_line.item_code, row["qty_rejected"], row["receipt_uom"], order_line.uom
+                        )
                 except ValueError as exc:
                     errors[index] = str(exc)
                     continue

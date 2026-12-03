@@ -125,7 +125,8 @@ const FocusMode = {
       // just show the fallback directly, so a later successful launch
       // isn't stuck with a stale failure message in permanent history
       if (Conversation.messages.length === 0) {
-        this.story.innerHTML = `<div class="fm-answer"><p>Ask about spend, an auction, a requisition, a vendor \u2014 anything. This view stays out of the way until you need it.</p></div>`;
+        this.story.replaceChildren();
+        Assistant.renderStarterQuestions(this.story, Conversation.messages, this.input, () => this.submit());
       }
       return;
     }
@@ -175,6 +176,7 @@ const FocusMode = {
       intro.className = "fm-answer";
       intro.innerHTML = `<div class="fm-thinking"><span class="dot"></span><span class="dot" style="animation-delay:.2s"></span><span class="dot" style="animation-delay:.4s"></span>&nbsp;preparing your briefing</div>`;
       this.story.appendChild(intro);
+      Assistant.renderStarterQuestions(this.story, messages, this.input, () => this.submit());
       this.loadBriefingIntoConversation(); // fetch-once; notify() re-triggers this render with the real message
       return;
     }
@@ -202,6 +204,7 @@ const FocusMode = {
         answer.innerHTML = `<div class="fm-thinking"><span class="dot"></span><span class="dot" style="animation-delay:.2s"></span><span class="dot" style="animation-delay:.4s"></span>&nbsp;thinking</div>`;
       } else {
         this._renderAnswerContent(answer, m.content || "", m.charts || [], i);
+        Assistant.linkRecords(answer, m.links);
       }
       turn.appendChild(answer);
 
@@ -241,8 +244,8 @@ const FocusMode = {
           }
           const link = document.createElement("span");
           link.className = "fm-suggestion";
-          link.textContent = s.label;
-          link.addEventListener("click", () => Conversation.send(s.prompt));
+          link.textContent = s.label || s;
+          link.addEventListener("click", () => Conversation.send(s.prompt || s));
           sline.appendChild(link);
         });
         turn.appendChild(sline);
@@ -251,6 +254,7 @@ const FocusMode = {
       this.story.appendChild(turn);
     }
 
+    Assistant.renderStarterQuestions(this.story, messages, this.input, () => this.submit());
     this.story.scrollTop = this.story.scrollHeight;
   },
 
@@ -291,7 +295,6 @@ const FocusMode = {
 
     if (total === 0 && charts.length) {
       appendChartsAt(charts);
-      InteractiveElements.wireEntityChips(container);
       return;
     }
 
@@ -302,8 +305,6 @@ const FocusMode = {
       container.appendChild(wrapper);
       appendChartsAt(chartPositions.get(bi + 1));
     });
-
-    InteractiveElements.wireEntityChips(container);
   },
 
   /**
@@ -323,10 +324,7 @@ const FocusMode = {
     const inlineBasic = (s) => escapeHtml(s)
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, "<strong>$1</strong>");
-    // full formatting (with number pop + clickable entity references) for
-    // prose; table cells stay plain so a row doesn't get thrown out of
-    // alignment by oversized numbers or chip padding
-    const inlineFormat = (s) => InteractiveElements.linkifyEntities(highlightNumbers(inlineBasic(s)));
+    const inlineFormat = (s) => highlightNumbers(inlineBasic(s));
 
     const isTableRow = (line) => /^\s*\|.*\|\s*$/.test(line);
     const isTableSep = (line) => /^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.includes("-");

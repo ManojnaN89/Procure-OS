@@ -101,7 +101,12 @@ class _Line:
 
 
 def record(
-    db: Session, actor: Actor, rows: list[dict[str, Any]], *, system: str = external_ref.DEFAULT_SYSTEM
+    db: Session,
+    actor: Actor,
+    rows: list[dict[str, Any]],
+    *,
+    system: str = external_ref.DEFAULT_SYSTEM,
+    native_lines: bool = False,
 ) -> OrderCounts:
     """Write the ERP's acknowledged orders. Commits; returns what it did and every row it refused, with the reason."""
     counts = OrderCounts()
@@ -117,14 +122,20 @@ def record(
 
     for po_no, lines in orders.items():
         # the ERP's own number may already be ours (an order posted from here comes back with the number it was given)
-        ours = external_ref.resolve(db, "po", system, po_no) or po_no
+        linked = external_ref.resolve(db, "po", system, po_no)
+        ours = linked or po_no
         if _exists(db, ours):
+            if native_lines and linked is None:
+                counts.rows.extend(
+                    (po_no, "rejected", "link this ERP order to the existing platform order first") for _ in lines
+                )
+                continue
             counts.rows.extend(
                 (po_no, "updated", "an order with this number is already here; nothing was changed") for _ in lines
             )
             continue
         try:
-            _write(db, actor, ours, lines, system)
+            _write(db, actor, ours, lines, system, native_lines=native_lines)
             external_ref.remember(
                 db, actor, entity="po", system=system, external_key=po_no, internal_id=ours, label=po_no
             )
@@ -265,7 +276,9 @@ def _exists(db: Session, po_no: str) -> bool:
     return db.execute(text("select 1 from po where no = :n"), {"n": po_no}).first() is not None
 
 
-def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], system: str) -> None:
+def _write(
+    db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], system: str, *, native_lines: bool = False
+) -> None:
     """One acknowledged order: the ERP's number, its supplier and delivery place, its lines and their tax."""
     supplier = _supplier(db, _text(rows[0], "supplier_code"))
     location = _text(rows[0], "location_code")
@@ -293,8 +306,8 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], sy
     lines = [_line(db, row) for row in rows]
     odoo = system.startswith("erp:odoo:")
     sap = system.startswith("sap:")
-    # Odoo and SAP keep their own line identities, which their receipts refer to.
-    if odoo:
+    # Odoo, SAP and Dynamics keep the line identities their receipts refer to.
+    if odoo or native_lines:
         line_numbers = [int(row["source_line"]) for row in rows]
     elif sap:
         line_numbers = [external_ref.sap_po_line_number(row.get("po_line_no")) for row in rows]
@@ -302,7 +315,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], sy
         line_numbers = list(range(1, len(rows) + 1))
     if len(set(line_numbers)) != len(line_numbers):
         raise ValueError("The ERP order repeats a purchase order item number.")
-    source = system if odoo or sap else SOURCE_REF
+    source = system if odoo or sap or native_lines else SOURCE_REF
     amounts: list[LineAmounts] = []
     rates: list[Decimal] = []
     for line in lines:
@@ -376,7 +389,7 @@ def _write(db: Session, actor: Actor, po_no: str, rows: list[dict[str, Any]], sy
             {"po": po_no, "n": line_no, "q": line.qty, "need": line.promised, "ref": source},
         )
     # the order's version, so its document and history read like any other order's
-    versions.record(db, po_no, made_by=system if odoo else MADE_BY, reason=NOTE)
+    versions.record(db, po_no, made_by=system if odoo or native_lines else MADE_BY, reason=NOTE)
     # the platform's own series never issues the ERP's number again
     numbering.keep_above(db, "po", po_no)
     audit.record(

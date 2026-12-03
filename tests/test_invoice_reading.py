@@ -314,9 +314,11 @@ def test_a_value_the_model_made_up_is_refused_by_the_evidence_check_and_goes_to_
 
     draft = _draft(ledger, draft_id)
     assert provider.calls == ["cheap", "strong"]  # the stronger model was tried and was no better
-    assert draft["status"] == "needs_person" and draft["proposal"] is None
-    assert any("lines[0].qty" in p for p in draft["problems"])
-    with pytest.raises(reading.ReadingError, match="nothing was read"):
+    assert draft["status"] == "needs_person" and draft["problems"][0].startswith("the assistant's reading was not reliable")
+    proposal = draft["proposal"]  # the invented line is not kept: the row printed is read by code, and a person checks
+    assert (proposal["invoice_number"], proposal["read_by"]) == (spec.number, "model")
+    assert [(ln["qty"], ln["unit_price"]) for ln in proposal["lines"]] == [("10", "100.00")]
+    with pytest.raises(reading.ReadingError, match="problems"):
         reading.confirm_draft(ledger, draft_id, 1, as_of=TODAY)
     assert ledger.execute(text("select count(*) from task where kind = 'ai_review'")).scalar_one() >= 1
 
@@ -906,3 +908,22 @@ def test_a_bill_with_no_order_is_read_by_code_and_by_the_model_into_a_bill_draft
     assert provider2.calls == ["cheap"]
     assert (by_model["kind"], by_model["proposal"]["category_code"]) == ("non_po", "UTL")
     assert by_model["proposal"]["lines"][0]["po_no"] is None
+
+
+@pytest.mark.parametrize("hsn", ["7409", "740911", "74091100"])
+def test_an_hsn_code_between_the_description_and_the_quantity_does_not_hide_the_item_row(hsn: str) -> None:
+    # given a GST invoice row in the usual order (description, HSN, quantity, rate, GST, taxable),
+    # when the model's line is checked against the text, then the HSN code is not taken for the quantity
+    line = ReadLine(description="Annealed copper earthing strip", qty=D(30), unit_price=D(880), taxable=D(26400))
+    row = f"1 Annealed copper earthing strip NSW-CU-TAPE {hsn} 30 KGS Rs 880.00 18% Rs 26,400.00"
+    assert ir_row(line, row)
+    # a quantity that really is a 4-digit number is still the quantity
+    big = ReadLine(description="Feed-through terminal", qty=D(1000), unit_price=D(58), taxable=D(58000))
+    assert ir_row(big, "1 Feed-through terminal 1000 NOS 58.00 58,000.00")
+    assert not ir_row(line, "1 Annealed copper earthing strip 74091100 31 KGS 880.00 26,400.00")
+
+
+def ir_row(line: ReadLine, row: str) -> bool:
+    from p2p.ai_steps.invoice_reading import _row_has_values  # noqa: PLC0415 - the row check on its own
+
+    return _row_has_values(line, row)

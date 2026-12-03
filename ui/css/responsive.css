@@ -5,7 +5,6 @@
 
 @media (max-width: 1100px) {
   .topbar-place { display: none; }
-  .search-box { width: 240px; flex-basis: 240px; }
 }
 
 @media (max-width: 900px) {
@@ -22,9 +21,7 @@
   .nav-item { min-height: 40px; font-size: var(--text-base); }
 
   .topbar { padding: 0 var(--space-2); gap: var(--space-1); }
-  .topbar .search-box { width: auto; flex: 1 1 auto; min-width: 0; }
   .topbar-sync { display: none; }
-  .search-results { position: fixed; top: calc(var(--topbar-h) + 4px); left: 8px; right: 8px; width: auto; }
   .topbar-actions { gap: 2px; }
   .user-badge { padding-left: var(--space-2); margin-left: 0; gap: 4px; border-left: 0; }
   .user-badge .meta, .user-menu-btn .chev { display: none; }
@@ -126,7 +123,6 @@
 
 /* ---------- Phone: the top bar keeps its icons, the page keeps its width ---------- */
 @media (max-width: 600px) {
-  .cx-ask kbd { display: none; }
   #askBtn { padding: 0 10px; }
   .cx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .cx-kpi { padding: var(--space-3); }
@@ -146,8 +142,6 @@
   .table-search { min-height: 44px; }
   .table-search input { min-height: 40px !important; }
   .user-menu-btn { min-width: 44px; min-height: 44px; justify-content: center; }
-  .search-box { height: 44px; }
-  .search-box input { min-height: 40px; }
   .page input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]), .page select, .field input, .field select { min-height: 44px; }
   .page input[type="checkbox"], .page input[type="radio"] { width: 20px; height: 20px; }
   .cx-tabs button, .cx-tabs a, .tabs .tab { min-height: 44px; display: inline-flex; align-items: center; }
@@ -157,7 +151,7 @@
   .data-table td a:not(.btn), .cx-table td a:not(.btn), .todo-row a:not(.btn), .page td a:not(.btn) {
     display: inline-flex; align-items: center; min-height: 44px; padding: 0; margin: 0;
   }
-  .user-menu-item, .search-result-item { min-height: 44px; }
+  .user-menu-item { min-height: 44px; }
   .dev-switch select { min-height: 44px; }
   .drawer-close, .fm-chart-modal-close { width: 44px; height: 44px; }
   .floating-panel-composer .send-btn { width: 44px; height: 44px; }

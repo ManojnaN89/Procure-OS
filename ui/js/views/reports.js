@@ -1,4 +1,4 @@
-/** One date filter, chart and exportable table for each management report. */
+/** Date filters and exportable tables for the management reports. */
 const ReportsView = {
   counts: new Intl.NumberFormat("en-IN"),
   specs: {
@@ -8,10 +8,8 @@ const ReportsView = {
     },
     "supplier-performance": {
       title: "Supplier Performance",
-      columns: [["Supplier", "supplier"], ["On Time", "on_time", "percent"], ["Quality", "quality", "percent"],
+      columns: [["Supplier", "supplier"], ["On time", "on_time", "percent"], ["Quality", "quality", "percent"],
         ["Price Stability", "price_stability", "percent"]],
-      charts: [["On Time", "supplier", "on_time", "percent", "%"], ["Quality", "supplier", "quality", "percent", "%"],
-        ["Price Stability", "supplier", "price_stability", "percent", "%", "Share of repeat orders with an unchanged unit price."]],
     },
     "cycle-times": {
       title: "Cycle Times", columns: [["Stage", "stage"], ["Completed", "completed"], ["Median Days", "median_days"], ["90th Percentile", "p90_days"]],
@@ -43,7 +41,11 @@ const ReportsView = {
     const data = await API.getJSON(`/api/reports/${name}?${query}`);
     if (Router.turn !== turn || refresh?.isCurrent() === false) return;
     const columns = spec.columns;
-    const charts = spec.charts.map(([title, label, measure, kind, axis, info]) => DashKit.chart({
+    const rates = (row) => [row.on_time, row.quality, row.price_stability].filter((value) => value != null).map(Number);
+    const lowest = (row) => Math.min(...rates(row));
+    const rows = name === "supplier-performance" ? data.rows.slice().sort((a, b) =>
+      lowest(a) - lowest(b) || a.supplier.localeCompare(b.supplier)) : data.rows;
+    const charts = (spec.charts || []).map(([title, label, measure, kind, axis, info]) => DashKit.chart({
       title, axis, info,
       points: data.rows.filter((row) => row[measure] != null).map((row) => ({
         label: row[label],
@@ -57,9 +59,9 @@ const ReportsView = {
         ${UI.filterDateField({ label: "To", name: "end", value: data.end })}
       </form>`;
     const results =
-      (data.rows.length ? `<div class="dash-kit u-mb-3">${charts.join("")}</div>` : "") +
-      UI.card({ body: this.table(spec.title, columns, data.rows) });
-    this.paint(container, name, spec.title, data, filters, results, refresh, [{ title: spec.title, columns, rows: data.rows }]);
+      (charts.length && rows.length ? `<div class="dash-kit u-mb-3">${charts.join("")}</div>` : "") +
+      UI.card({ body: this.table(spec.title, columns, rows) });
+    this.paint(container, name, spec.title, data, filters, results, refresh, [{ title: spec.title, columns, rows }]);
   },
 
   async renderOverview(container, params, refresh) {
@@ -72,15 +74,16 @@ const ReportsView = {
     const end = params.end || today;
     const dates = new URLSearchParams({ start, end });
     const report = (name, options = "") => API.getJSON(`/api/reports/${name}?${dates}${options}`);
-    const [category, savings, cycle, figures] = await Promise.all([
+    const [category, savings, cycle, figures, automatic, ppv] = await Promise.all([
       report("spend"), report("savings"), report("cycle-times"),
       API.getJSON(`/api/workspace/purchasing-figures?${dates}&top_suppliers=true`),
+      API.getJSON(`/api/workspace/purchasing-figures?${dates}&automatic_orders=true`).catch(() => null),
+      Auth.can("price.view") ? API.getJSON("/api/workspace/price-variance").catch(() => null) : null,
     ]);
     if (Router.turn !== turn || refresh?.isCurrent() === false) return;
     const money = (value) => value == null ? "No data yet" : UI.wholeMoney(value);
     const metric = (value, suffix) => value == null ? "No data yet" : this.count(value) + suffix;
     const open = (path, label) => `<a class="btn btn-sm" href="#/${path}?${dates}">${label}</a>`;
-    const order = cycle.rows.find((row) => row.stage === "Need to PO");
     const realised = savings.rows.filter((row) => row.basis === "Realised Savings");
     const top = figures.top_suppliers || [];
     const points = (rows, category) => rows.map((row) => ({ label: this.groupName(row.label, category), value: row.amount }));
@@ -88,38 +91,40 @@ const ReportsView = {
       { label: "Spend", value: money(figures.spend), sub: "Before GST", tone: "teal", href: `#/reports/spend?${dates}` },
       { label: "Savings", value: realised.length ? DashKit.inr(this.spendTotal(realised), false) : "No data yet",
         sub: "Realised savings", tone: "teal", href: `#/reports/savings?${dates}` },
-      { label: "Request to order", value: metric(order?.median_days, " days"), sub: "Median working days", tone: "blue",
-        href: `#/reports/cycle-times?${dates}` },
-      { label: "Hands-off orders", value: metric(figures.touchless_pct, "%"), tone: "violet",
-        sub: figures.orders ? `${figures.touchless} of ${plural(figures.orders, "order")}` : "" },
+      { label: "Orders sent automatically", value: automatic ? automatic.share == null ? "No orders" : metric(automatic.share, "%") : "Unavailable",
+        tone: "violet", sub: automatic?.rows.length ? `${automatic.rows.filter((row) => row.automatic).length} of ${plural(automatic.rows.length, "order")}` : "",
+        href: `#/automated-report?from=${start}&to=${end}` },
       { label: "On-time delivery", value: metric(figures.on_time_pct, "%"), tone: "amber",
         sub: figures.judged_deliveries ? plural(figures.judged_deliveries, "delivery line") : "",
         href: `#/reports/supplier-performance?${dates}` },
     ];
     const columns = [["Supplier", "label"], ["Spend", "amount", "money"], ["On time", "on_time", "percent"], ["Score / 100", "score"]];
-    const bases = this.savingsTotals(savings.rows);
+    const cycleColumns = [["Stage", "stage"], ["Median working days", "median_days"]];
+    const savingsColumns = [["Compared with", "basis"], ["Savings", "amount", "money"]];
+    const bases = [...this.savingsTotals(savings.rows)].map(([basis, row]) => ({ basis, amount: row.value }));
     const body = `<div class="dash-kit u-stack">
       ${UI.kpiRow(tiles, "Reports summary")}
+      ${PriceVariance.monthlyLink(ppv)}
       <div class="suite-report-grid">
         ${UI.card({ title: "Spend by category", actions: open("reports/spend", "Open report"),
           body: Charts.hbar({ title: "Spend by category", points: points(category.rows, "category"), format: money }) })}
         ${UI.card({ title: "Top suppliers", actions: open("reports/supplier-performance", "Supplier performance"),
           body: top.length ? this.table("Top suppliers", columns, top) : UI.recordEmpty("No data yet") })}
       </div>
-      <div class="dash-grid">
-        <div class="dash-slot" data-dash-span="4" style="--dash-span:4">${AutomatedReportView.summaryCard(figures, dates)}</div>
-        <div class="dash-slot" data-dash-span="4" style="--dash-span:4">${UI.card({ title: "Cycle time, days",
-          body: Charts.hbar({ title: "Median working days", points: cycle.rows.map((row) => ({ label: row.stage, value: row.median_days })) }) })}</div>
-        <div class="dash-slot" data-dash-span="4" style="--dash-span:4">${UI.card({ title: "Savings by source",
-          body: Charts.hbar({ title: "Savings by comparison basis", points: [...bases].map(([label, row]) =>
-            ({ label, value: row.value, tone: row.amount < 0n ? "danger" : "" })), format: money }) })}</div>
+      <div class="suite-report-grid">
+        ${AutomatedReportView.summaryCard(figures, dates)}
+        ${cycle.rows.length ? UI.card({ title: "Cycle time", body: this.table("Cycle time", cycleColumns, cycle.rows) }) : ""}
+        ${bases.length ? UI.card({ title: "Savings by source", body: this.table("Savings by source", savingsColumns, bases) }) : ""}
       </div></div>`;
     const filters = `<form class="filter-bar suite-filter-fields u-mb-3" data-report-filters>
       <div data-overview-periods>${UI.filterChips({ label: "Report period", items: [...periods, { key: "custom", label: "Custom" }] })}</div>
       ${UI.filterDateField({ label: "From", name: "start", value: start })}
       ${UI.filterDateField({ label: "To", name: "end", value: end })}</form>`;
-    this.paint(container, "overview", "Reports", { start, end, group: "category" }, filters, body, refresh,
-      top.length ? [{ title: "Top suppliers", columns, rows: top, group: "supplier" }] : []);
+    this.paint(container, "overview", "Reports", { start, end, group: "category" }, filters, body, refresh, [
+      ...(top.length ? [{ title: "Top suppliers", columns, rows: top, group: "supplier" }] : []),
+      ...(cycle.rows.length ? [{ report: "cycle-times", title: "Cycle time", columns: cycleColumns, rows: cycle.rows }] : []),
+      ...(bases.length ? [{ report: "savings", title: "Savings by source", columns: savingsColumns, rows: bases }] : []),
+    ]);
     const form = container.querySelector("[data-report-filters]");
     const chips = form.querySelector("[data-overview-periods]");
     const active = end === today && (periods.find((period) => period.key === chips.dataset.preferred && period.start === start)
@@ -189,7 +194,7 @@ const ReportsView = {
     </form>`;
     const totals = this.savingsTotals(data.rows);
     const tiles = [...totals].map(([label, { amount, lines }]) => ({
-      label, value: DashKit.inr(amount, false), sub: plural(lines, "item"),
+      label, value: DashKit.inr(amount, false), sub: plural(lines, "item"), tone: amount < 0n ? "danger" : "",
     }));
     const chart = DashKit.chart({
       title: "Savings by month and comparison", axis: "₹",
@@ -207,26 +212,29 @@ const ReportsView = {
     }));
     const byBuyer = figures?.realised?.buyer || [];
     const buyerColumns = [["Buyer", "label"], ["Realised savings", "amount", "money"]];
+    const summary = [
+      realised && { label: "Total realised savings", value: UI.wholeMoney(realised.value), tone: realised.amount < 0n ? "danger" : "teal" },
+      negotiated && { label: "Negotiated vs. first quote", value: UI.wholeMoney(negotiated.value), tone: negotiated.amount < 0n ? "danger" : "violet" },
+      figures?.contract_pct != null && { label: "Bought on contract", value: this.count(figures.contract_pct) + "%", tone: "blue",
+        sub: "Share of issued spend before GST" },
+    ].filter(Boolean);
+    const byMonth = chartPoints("month");
+    const byCategory = chartPoints("category");
+    const breakdowns = [
+      byMonth.length && UI.card({ title: "Savings by month", body: Charts.bar({ title: "Realised savings by month",
+        points: byMonth, format: (value) => UI.wholeMoney(value) }) }),
+      byCategory.length && UI.card({ title: "By category", body: Charts.hbar({ title: "Realised savings by category",
+        points: byCategory, format: (value) => UI.wholeMoney(value) }) }),
+      byBuyer.length && UI.card({ title: "By buyer", body: this.table("Realised savings by buyer", buyerColumns, byBuyer) }),
+      realised && UI.card({ title: "AI insight", body: UI.insight({ summary: `${UI.wholeMoney(realised.value)} in realised savings recorded across ${plural(realised.lines, "price measure")}.` }) }),
+    ].filter(Boolean);
     const results = `<div class="suite-report u-stack">
-      ${UI.kpiRow([
-        { label: "Total realised savings", value: realised ? UI.wholeMoney(realised.value) : "No data yet", tone: "teal" },
-        { label: "Negotiated vs. first quote", value: negotiated ? UI.wholeMoney(negotiated.value) : "No data yet", tone: "violet" },
-        { label: "Bought on contract", value: figures?.contract_pct == null ? "No data yet" : this.count(figures.contract_pct) + "%", tone: "blue",
-          sub: "Share of issued spend before GST" },
-      ], "Savings summary")}
-      <div class="suite-report-grid">
-        ${UI.card({ title: "Savings by month", body: Charts.bar({ title: "Realised savings by month",
-          points: chartPoints("month"), format: (value) => UI.wholeMoney(value) }) })}
-        ${UI.card({ title: "By category", body: Charts.hbar({ title: "Realised savings by category",
-          points: chartPoints("category"), format: (value) => UI.wholeMoney(value) }) })}
-        ${UI.card({ title: "By buyer", body: byBuyer.length ? this.table("Realised savings by buyer", buyerColumns, byBuyer)
-          : UI.recordEmpty("No data yet") })}
-        ${UI.card({ title: "AI insight", body: realised ? UI.insight({ summary: `${UI.wholeMoney(realised.value)} in realised savings recorded across ${plural(realised.lines, "price measure")}.` })
-          : UI.recordEmpty("No data yet") })}
-      </div>
-      ${tiles.length ? UI.kpiRow(tiles, "Savings by comparison") : ""}
-      <div${tiles.length ? ' class="suite-report-grid"' : ""}>${tiles.length ? `<div class="dash-kit">${chart}</div>` : ""}
-        ${UI.card({ title: "Comparison details", body: this.table(title, columns, data.rows) })}</div></div>`;
+      ${summary.length ? UI.kpiRow(summary, "Savings summary") : ""}
+      ${tiles.length && !realised && !negotiated ? '<p class="cell-muted">No realised or negotiated savings recorded in this date range.</p>' : ""}
+      ${breakdowns.length ? `<div class="suite-report-grid">${breakdowns.join("")}</div>` : ""}
+      ${tiles.length ? UI.kpiRow(tiles, "Savings by comparison") + `<div class="suite-report-grid">
+        <div class="dash-kit">${chart}</div>${UI.card({ title: "Comparison details", body: this.table(title, columns, data.rows) })}</div>`
+        : '<p class="cell-muted" role="status">No savings recorded in this date range.</p>'}</div>`;
     this.paint(container, "savings", title, data, filters, results, refresh,
       [...(byBuyer.length ? [{ title: "By buyer", columns: buyerColumns, rows: byBuyer }] : []), { title, columns, rows: data.rows }]);
     const form = container.querySelector("[data-report-filters]");
@@ -392,7 +400,7 @@ const ReportsView = {
     const panel = container.querySelector("[data-report-results]");
     panel.innerHTML = results;
     panel.querySelectorAll("[data-report-table]").forEach((table, index) => {
-      const { title, columns, rows, group = data.group } = tables[index];
+      const { title, columns, rows, group = data.group, report = name === "overview" ? "spend" : name } = tables[index];
       UI.bindTable(table, { onOpen: (key, opener) => {
         const row = rows[Number(key)];
         if (!row) return;
@@ -405,7 +413,7 @@ const ReportsView = {
           footer: '<div class="suite-side-open"><button type="button" class="btn btn-sm" data-report-export><i class="ti ti-download" aria-hidden="true"></i>Export</button></div>',
         }, { opener });
         const button = preview.querySelector("[data-report-export]");
-        button.onclick = () => ExportList.download("report-" + (name === "overview" ? "spend" : name), button, query.toString());
+        button.onclick = () => ExportList.download("report-" + report, button, query.toString());
       } });
     });
     container.querySelector(".page-header").dataset.exportQuery = new URLSearchParams({
@@ -421,38 +429,7 @@ const ReportsView = {
       },
     });
   },
-
-  async placeNames() {
-    const [master, organisation, orders] = await Promise.all([
-      Master.placeNames().catch(() => new Map()),
-      Auth.can("admin.users", "admin.rules", "admin.settings", "audit.view")
-        ? API.getJSON("/api/setup/company-organisation").catch(() => null) : null,
-      Auth.can("payment.view", "invoice.view", "invoice.approve", "budget.manage", "po.view")
-        ? API.listPurchaseOrders().catch(() => []) : [],
-    ]);
-    return new Map([
-      ...orders.filter((row) => row.ship_to && row.ship_to_name).map((row) => [row.ship_to, row.ship_to_name]),
-      ...(organisation?.locations || []).map((row) => [row.code, row.name]),
-      ...master,
-    ]);
-  },
 };
-
-document.addEventListener("DOMContentLoaded", () => {
-  const view = Router.routes["control-tower"];
-  Router.register("control-tower", {
-    async render(container, params) {
-      const turn = Router.turn;
-      if (Router.context?.menu?.key !== "reports" || params.workSection !== "stages") return view.render(container, params);
-      const [, names] = await Promise.all([view.render(container, params), ReportsView.placeNames()]);
-      if (Router.turn !== turn) return;
-      for (const option of container.querySelectorAll("#ctLocation [data-place-code]")) {
-        const place = names.get(option.value) || UI.placeName(option.value);
-        option.textContent = place && place !== option.value ? place : "Place name unavailable";
-      }
-    },
-  });
-}, { once: true });
 
 // Register the overview before the navigation is rendered. The existing report tabs retain their routes.
 Nav.menus.find((menu) => menu.key === "reports").tabs.unshift(

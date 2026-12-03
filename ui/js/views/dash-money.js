@@ -1,7 +1,9 @@
 /* Accounts payable, Finance and Administration dashboards. */
 (function () {
   const esc = escapeHtml;
-  const TITLES = { ap: "Accounts Payable Dashboard", finance: "Finance Dashboard", admin: "Administration Dashboard" };
+  const TITLES = { ap: "Accounts Payable Dashboard", finance: "Finance Dashboard",
+    payment_preparer: "Payment Preparer Dashboard", admin: "Administration Dashboard" };
+  const handlesPayments = (role) => role === "finance" || role === "payment_preparer";
   const INR = new Intl.NumberFormat("en-IN");
   const dateText = (day) => DashKit.date(day);
   const monthText = (month) => UI.month(month);
@@ -83,11 +85,11 @@
       error: groups.some((group) => group.error), none: "No work in this queue" }, ...groups];
   }
 
-  function queueList(queue, href, { limit, viewAllHref, preview = false } = {}) {
+  function queueList(queue, href, { limit, viewAllHref, preview = false, showReason = false } = {}) {
     const rows = (queue.rows || []).map((row) => ({
       ...row, href: href(row.route || queue.route, { ...queue.params, ...row.params }),
     }));
-    return DashKit.workList({ rows, error: queue.error, empty: queue.none || "No work in this queue", limit, viewAllHref, preview,
+    return DashKit.workList({ rows, error: queue.error, empty: queue.none || "No work in this queue", limit, viewAllHref, preview, showReason,
       viewAllLabel: `View all (${INR.format(rows.length)})` });
   }
 
@@ -151,8 +153,9 @@
     const actions = role === "ap" && allowed("invoice.book") ? UI.pageActions(
       '<a class="btn btn-primary" href="#/invoices?tab=drafts">Upload invoices</a>',
       '<a class="btn" href="#/invoices/new">Enter manually</a>') :
-      role === "finance" ? UI.pageActions(allowed("payment.propose") ? '<a class="btn btn-primary" href="#/payments/due">Propose payment run</a>' : "",
-        allowed("payment.view", "payment.propose") ? '<a class="btn" href="#/payments/runs" data-dash-bank-import>Payment runs</a>' : "") : "";
+      handlesPayments(role) ? UI.pageActions(allowed("payment.propose") ? '<a class="btn btn-primary" href="#/payments/due">Propose payment run</a>' : "",
+        allowed("payment.view", "payment.propose") ? '<a class="btn" href="#/payments/runs" data-dash-bank-import>Payment runs</a>' : "",
+        allowed("supplier.verify_bank") ? '<a class="btn" href="#/supplier-checks?tab=bank">Verify bank accounts</a>' : "") : "";
     return `<header class="dash-header page-header">${role === "admin" ? `<h1>${UI.sentenceCase(TITLES[role])}</h1>` :
       Dashboard.heading(me, today, TITLES[role], null, state.plant || (locations.length === 1 ? locations[0] : ""))}${actions}</header>`;
   }
@@ -167,7 +170,7 @@
       ? select("Work view", "workView", workViews.map((key) => [key, WorkViews.label(key)]), role) : "";
     const plant = locations.length > 1 && role !== "admin" ? select("Plant", "plant",
       [["", "All plants"], ...locations.map((place) => [place, place])], state.plant) : "";
-    const dates = role === "finance" ? `${UI.filterDateField({ label: "Payment run date", name: "runDate", value: state.runDate })}
+    const dates = handlesPayments(role) ? `${UI.filterDateField({ label: "Payment run date", name: "runDate", value: state.runDate })}
       ${allowed("payment.view") ? select("Close through month", "month", months, state.month) : ""}
       ${allowed("budget.view") && !locations.length ? select("Budget dimension", "dimension",
         [["cost_centre", "Cost centres"], ["location", "Sites"]], state.dimension) : ""}` : "";
@@ -175,7 +178,7 @@
     const connections = role === "admin" && allowed("admin.erp")
       ? '<div hidden data-money-connections><label>Connection<select name="connection"></select></label></div>' : "";
     const fields = workView + plant + dates + receipts + connections;
-    return fields || role === "finance" ? Dashboard.filters(fields + (role === "finance" ? '<div data-money-breakdowns></div>' : ""),
+    return fields || handlesPayments(role) ? Dashboard.filters(fields + (handlesPayments(role) ? '<div data-money-breakdowns></div>' : ""),
       "data-money-filters") : "";
   }
 
@@ -237,10 +240,10 @@
       if (key.startsWith("money_chart_")) selections[key.slice("money_chart_".length)] = value;
     }
     const remember = () => remembered.set(identity, { day: today, filters: { ...state }, active, selections: { ...selections }, scroll: window.scrollY });
-    const featured = role === "ap" ? ["drafts"] : role === "finance" ? ["cash"] : [];
-    const aside = role === "ap" ? ["reasons"] : role === "finance" ? ["invoice-status", "budget"] : [];
+    const featured = role === "ap" ? ["drafts"] : [];
+    const aside = role === "ap" ? ["reasons"] : role === "finance" ? ["budget"] : [];
     const moved = [...featured, ...aside];
-    const secondary = (key) => !featured.includes(key) && key !== "invoice-status" && key;
+    const secondary = (key) => !featured.includes(key) && key;
     const related = fullQueue ? [] : [...layout.charts.filter((key) => !moved.includes(key)).map((id) => [id, 6]),
       ...layout.support.filter((key) => !moved.includes(key)).map((id) => [id, layout.support.length === 1 ? 12 : 6])];
     const slot = ([id, span]) => `<div class="dash-slot" data-dash-span="${span}" data-money-card="${id}"
@@ -253,7 +256,7 @@
     const supporting = related.map(slot).join("");
     host.innerHTML = header(role, today, locations, state, allowed, workViews, ctx.me) +
       `<div class="dash-grid">${fullQueue ? work : `<div class="dash-slot" data-money-figures>${UI.skeletonRows(2)}</div>
-        ${columns}${role === "finance" ? supporting : DashKit.related(supporting)}`}</div>`;
+        ${columns}${handlesPayments(role) ? supporting : DashKit.related(supporting)}`}</div>`;
     ctx.mountInsights?.();
     const slots = new Map([...host.querySelectorAll("[data-money-card]")].map((slot) => [slot.dataset.moneyCard, slot]));
     const filterMarkup = document.createElement("template");
@@ -306,8 +309,9 @@
           if (activeBlock) shown = { ...group, rows: reasons.get(activeBlock) };
         }
       }
-      work.querySelector("[data-money-work]").innerHTML = queueList(shown, href, fullQueue ? {} : {
-        preview: true, viewAllHref: href("dashboard", { money_work: active, money_block: activeBlock || undefined }),
+      work.querySelector("[data-money-work]").innerHTML = queueList(shown, href, {
+        showReason: true, preview: !fullQueue,
+        viewAllHref: fullQueue ? "" : href("dashboard", { money_work: active, money_block: activeBlock || undefined }),
       });
       if (fullQueue) {
         work.querySelector("[data-money-work-register]").innerHTML = group.route
@@ -355,8 +359,11 @@
       paintWork();
       if (fullQueue) return;
 
-      host.querySelector("[data-money-figures]").innerHTML = DashKit.figures(layout.tiles.filter((key) => model[key]).map((key) =>
-        `<div data-money-card="${key}">${figureCard(model[key], href, layout.tones?.[key])}</div>`));
+      host.querySelector("[data-money-figures]").innerHTML = DashKit.figures(layout.tiles.filter((key) => model[key]).map((key) => {
+        const ppv = role === "finance" && key === "kpi-runs" && model.ppv?.has_data;
+        const figure = ppv ? DashKit.tile(PriceVariance.tile(model.ppv)) : figureCard(model[key], href, layout.tones?.[key]);
+        return `<div data-money-card="${key}">${figure}</div>`;
+      }));
       const heading = host.querySelector(".dash-identity");
       if (heading) heading.outerHTML = Dashboard.heading(ctx.me, today, TITLES[role], null, selected.plant || (locations.length === 1 ? locations[0] : ""));
       const importAction = host.querySelector("[data-dash-bank-import]");
@@ -370,7 +377,7 @@
         const chart = model[key];
         slot.hidden = !chart;
         if (!chart) continue;
-        slot.innerHTML = chartCard(key, chart, href, selections, role !== "finance", secondary(key));
+        slot.innerHTML = chartCard(key, chart, href, selections, !handlesPayments(role), secondary(key));
         const group = slot.querySelector("[data-money-chart]");
         const plot = slot.querySelector("[data-money-plot]");
         if (group) UI.bindFilters(group, {
@@ -437,7 +444,7 @@
         ctx.openRoute("dashboard", {});
         return;
       }
-      if (role === "finance" && key.startsWith("chart_")) {
+      if (handlesPayments(role) && key.startsWith("chart_")) {
         const chartKey = key.slice(6);
         const chart = model?.[chartKey];
         if (!chart?.series?.some((entry) => entry.key === value)) return;
@@ -702,8 +709,14 @@
     tiles: ["kpi-through", "kpi-runs", "kpi-msme", "kpi-bank-lines"],
     tones: { "kpi-through": "blue", "kpi-runs": "amber", "kpi-msme": "red", "kpi-bank-lines": "teal" },
     work: [["runs", "Runs"], ["bank", "Bank details"], ["bank-lines", "Bank lines"], ["over", "Budget overages"], ["close", "Close"]],
-    charts: ["cash", "invoice-status", "daily-cash", "budget"],
+    charts: ["daily-cash", "budget"],
     support: ["over", "close"],
+  };
+  const PAYMENT_PREPARER_LAYOUT = {
+    tiles: ["kpi-invoices-due", "kpi-through", "kpi-runs", "kpi-bank-lines"],
+    tones: { ...FINANCE_LAYOUT.tones, "kpi-invoices-due": "blue" },
+    work: FINANCE_LAYOUT.work.filter(([key]) => key === "runs" || key === "bank-lines"),
+    charts: ["daily-cash"], support: [],
   };
   const CASH_LABELS = ["Micro and small supplier invoices", "Other invoices", "Advances"];
   const CASH_SERIES = ["msme", "other", "advance"];
@@ -748,33 +761,12 @@
     };
   }
 
-  function weeklyCash(rows, route, params) {
-    const weeks = Array.from({ length: 4 }, (_, index) => ({
-      start: shift(params.on, 7 * index), end: shift(params.on, 7 * index + 6), net: 0n,
-    }));
-    let hasDue = false;
-    for (const row of rows) {
-      if (!row.pay_by) continue;
-      const week = weeks.find(({ start, end }) => row.pay_by >= start && row.pay_by <= end);
-      if (!week) continue;
-      week.net += paise(row.net);
-      hasDue = true;
-    }
-    const weekDate = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" });
-    const shortDay = (day) => weekDate.format(new Date(day));
-    return {
-      title: "Payments due, next 4 weeks", route, params: { ...params, window: 27 }, weekly: true,
-      points: () => !hasDue ? [] : weeks.map(({ start, end, net }) => ({
-        label: start === params.on ? "This week" : shortDay(start),
-        fullLabel: `${dateText(start)} – ${dateText(end)}`, size: Number(net < 0n ? -net : net) / 100,
-        value: inr(net).replace(/[^0-9.−-]/g, "").replace("−", "-"), text: inr(net), href: false,
-      })),
-      info: "Net payable by pay-by date. Overdue payments are shown in Cash due by payment date.",
-    };
-  }
-
   function runAction(run, tools) {
     const { today, allowed } = tools;
+    if (run.awaiting_review) {
+      return run.can_submit_review ? { state: "Finance review", owner: "Finance",
+        next: "Review the payment run proposed today" } : null;
+    }
     if (run.status === "proposed") {
       const step = run.steps.find((candidate) => !candidate.approved_at);
       const name = step?.name !== (step?.delegate || step?.approver) ? personName(step?.name) : "";
@@ -793,6 +785,58 @@
     }
     return null;
   }
+
+  window.FinanceHome = async ({ get, read, tile, link, today, weekStart, weekEnd }) => {
+    const amount = (rows) => DashKit.inr(rows.reduce((sum, row) => sum + (DashKit.paise(row.net) ?? 0n), 0n));
+    const [due, blocked, msme, runs, bank, drafts, matches, bankLines] = await Promise.all([
+      tile("invoices-due", "Invoices due this week", "Net payable on invoices due Monday to Sunday.", "Plan a payment run", async () =>
+        (await get(`/api/payment-runs/due?on=${today}&window=7`)).due
+          .filter((row) => row.kind === "invoice" && row.pay_by >= weekStart && row.pay_by <= weekEnd)
+          .map((row) => ({ record: row.invoice, item: row.supplier, amount: UI.money(row.net), net: row.net,
+            due: row.pay_by, href: link("payments/due", "", { due_through: weekEnd }),
+            action: "Plan payment", pending: true })), { value: amount, bad: (rows) => rows.some((row) => row.due <= today) }),
+      tile("blocked", "Blocked invoices", "Invoices held from payment while a problem is resolved.", "Review the invoice holds", async () =>
+        (await get("/api/invoices?status=blocked")).filter((row) => row.type === "invoice")
+          .map((row) => ({ record: row.id, item: row.supplier, reason: row.reason || INVOICE_REASONS[row.block],
+            amount: UI.money(row.total), since: row.received_on || row.date, href: link("invoices", row.id),
+            action: "Review hold", pending: true }))),
+      tile("small-suppliers", "Small suppliers near deadline", "Micro and small suppliers with unpaid invoices near or past the legal deadline.",
+        "Review the earliest deadlines", async () =>
+          (await get("/api/reconciliation/msme")).invoices.map((row) => ({ record: row.invoice, item: row.supplier,
+            supplier: row.supplier_code, amount: UI.money(row.total), since: row.accepted_on, due: row.deadline,
+            href: link("reconciliation/msme"), action: "Review supplier dues", pending: true })),
+        { value: (rows) => new Set(rows.map((row) => row.supplier)).size }),
+      tile("payment-runs", "Payment runs waiting", "Runs awaiting sign-off, a bank file or settlement.", "Check the next step in each run", async () => {
+        const candidates = (await get("/api/payment-runs")).filter((row) => ["proposed", "approved", "file_generated"].includes(row.status));
+        const runs = await details(candidates, (row) => get(`/api/payment-runs/${encodeURIComponent(row.id)}`));
+        return runs.flatMap((run) => {
+          const step = runAction(run, { today, allowed: (...rights) => Auth.can(...rights) });
+          if (!step) return [];
+          return [{ record: run.id, reason: step.next, owner: step.owner, amount: UI.money(run.total),
+            since: run.approved_at || run.created_at, due: run.run_date, href: link("payments/runs", run.id),
+            action: "Open run", pending: run.can_submit_review || run.can_approve || Boolean(run.can_file && Auth.can("payment.propose")) ||
+              ["Import the bank statement", "Review payment recording"].includes(step.next) }];
+        });
+      }),
+      Auth.can("supplier.verify_bank") ? read(SupplierChecks.path + "/bank-accounts", { accounts: [] }).then(({ accounts }) =>
+        accounts.filter((row) => row.can_verify).map((row) => ({ record: row.code, item: row.name, reason: row.account,
+          href: link("supplier-checks/bank", "", { supplier: row.code }), action: "Verify bank account" }))) : [],
+      Auth.can("invoice.book") ? read("/api/invoice-drafts", []).then((rows) =>
+        rows.map((row) => ({ record: row.number || row.filename || `Draft ${row.id}`, item: row.supplier,
+            since: row.received_on || row.created_at, href: link("invoices", "", { tab: "drafts", draftId: row.id }),
+            action: "Check invoice draft" }))) : [],
+      Auth.can("invoice.match") ? read("/api/invoices", []).then((rows) =>
+        rows.filter((row) => row.type === "invoice" && row.status === "received").map((row) => ({
+          record: row.id, item: row.supplier, since: row.received_on, href: link("invoices", row.id), action: "Match invoice",
+        }))) : [],
+      Auth.can("payment.propose", "payment.record") ? read("/api/reconciliation/bank-lines", []).then((rows) =>
+        rows.filter((row) => row.suggestions?.length).map((row) => ({
+          record: row.reference || row.id, since: row.date, amount: UI.money(row.amount),
+          href: link("reconciliation/bank"), action: "Confirm bank match",
+        }))) : [],
+    ]);
+    return { tiles: [due, blocked, msme, runs], pending: [...bank, ...drafts, ...matches, ...bankLines] };
+  };
 
   function budgetChart(rows, dimension, params) {
     const grouped = new Map();
@@ -863,6 +907,11 @@
     };
 
     return {
+      "kpi-invoices-due": source("Invoices due this week", PAYMENT_READ, async () => {
+        const invoices = (await paymentRows()).filter((row) => row.kind === "invoice" && row.pay_by && row.pay_by <= through);
+        return metric("Invoices due this week", invoices.length, dueRoute,
+          { ...due, pay_bucket: "through", due_through: through }, { info: "Includes overdue invoices." });
+      }),
       "kpi-through": source("Due this week", PAYMENT_READ, async () => {
         const amounts = await paymentBuckets();
         const total = amounts.filter((row) => row.inWeek).reduce((sum, row) => sum + row.total, 0n);
@@ -878,6 +927,7 @@
       }),
       "kpi-bank-lines": source("Bank lines to confirm", BANK_LINES_READ, async () =>
         metric("Bank lines to confirm", (await bankLines()).filter((row) => row.suggestions.length).length, "reconciliation/bank", {})),
+      ppv: source("Price variance this month", ["price.view"], () => get("/api/workspace/price-variance")),
       runs: source("Payment Runs Needing Action", PAYMENT_READ, async () => {
         const runs = await actionable();
         return { route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
@@ -903,18 +953,6 @@
         return { route: "reconciliation/bank", params: {}, none: "No suggested bank matches",
           rows: rows.length ? [{ item: plural(rows.length, "bank line with a suggested match", "bank lines with suggested matches"),
             badge: "Review needed", tone: "info", amount: inr(amount), action: "Review matches", linkOnly: true }] : [] };
-      }),
-      cash: source("Payments due in the next four weeks", PAYMENT_READ, async () => weeklyCash(await paymentRows(), dueRoute, due)),
-      "invoice-status": source("Invoices by status", ["invoice.view"], async () => {
-        const rows = await get("/api/invoices");
-        const states = new Map();
-        for (const row of rows) if (row.type === "invoice") {
-          states.set(row.status, (states.get(row.status) || 0) + 1);
-        }
-        return { title: "Invoices by status", route: "invoices", params: {}, svg: true,
-          info: rows.length === 500 ? "Based on the latest 500 invoice register entries." : "",
-          points: () => [...states].map(([status, size]) => ({ label: words(status), size,
-            tone: status === "blocked" ? "danger" : status === "paid" ? "success" : "info" })) };
       }),
       "daily-cash": source("Cash Due by Payment Date", PAYMENT_READ, async () => cashChart(await paymentBuckets(), dueRoute, due)),
       budget: source("Budget Utilisation", BUDGET_READ, async () => {
@@ -1197,5 +1235,7 @@
 
   RoleDashboards.register("ap", { title: TITLES.ap, render: (host, ctx) => render(host, ctx, "ap", AP_LAYOUT, apBlocks) });
   RoleDashboards.register("finance", { title: TITLES.finance, render: (host, ctx) => render(host, ctx, "finance", FINANCE_LAYOUT, financeBlocks) });
+  RoleDashboards.register("payment_preparer", { title: TITLES.payment_preparer,
+    render: (host, ctx) => render(host, ctx, "payment_preparer", PAYMENT_PREPARER_LAYOUT, financeBlocks) });
   RoleDashboards.register("admin", { title: TITLES.admin, render: (host, ctx) => render(host, ctx, "admin", ADMIN_LAYOUT, adminBlocks) });
 })();

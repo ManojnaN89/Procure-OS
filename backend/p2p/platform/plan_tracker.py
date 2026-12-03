@@ -835,14 +835,29 @@ class _Chain:
         planned = self.db.execute(
             text("""
             select l.item_code, coalesce(l.item_name, l.item_code) as item_name,
-                   coalesce(peg.qty, l.gross) as qty, l.uom, l.need_date, l.net, l.make_or_buy
+                   coalesce(claim.qty, peg.qty, l.gross) as qty, l.uom,
+                   coalesce(claim.need_on, l.need_date) as need_date, claim.parent_due,
+                   claim.parent_lead_days, claim.parent,
+                   case when l.planning_result ? 'claims' then coalesce(peg.qty, 0) else l.net end as net,
+                   l.make_or_buy
             from mrp_line l
+            left join lateral (
+                select sum(cast(p.entry->>'qty' as numeric)) over () as qty,
+                       cast(p.entry->>'need_on' as date) as need_on,
+                       cast(p.entry->>'parent_due' as date) as parent_due,
+                       cast(p.entry->>'parent_lead_days' as integer) as parent_lead_days,
+                       p.entry->>'parent' as parent
+                from jsonb_array_elements(l.planning_result->'claims') p(entry)
+                where p.entry->>'demand_ref' = :no order by need_on, parent limit 1
+            ) claim on true
             left join lateral (
                 select sum(cast(p.entry->>'qty' as numeric)) as qty
                 from jsonb_array_elements(l.planning_result->'pegs') p(entry)
                 where p.entry->>'demand_ref' = :no
             ) peg on true
-            where l.run_id = :run and l.level > 0 and (peg.qty is not null or l.pegged_order_no = :no)
+            where l.run_id = :run and l.level > 0 and (
+                claim.qty is not null or (not coalesce(l.planning_result ? 'claims', false)
+                and (peg.qty is not null or l.pegged_order_no = :no)))
             order by l.level, l.item_code
             """),
             params,
@@ -855,6 +870,9 @@ class _Chain:
                 "qty": format_qty(row["qty"]),
                 "uom": row["uom"],
                 "need_by": row["need_date"].isoformat(),
+                "parent_due": row["parent_due"].isoformat() if row["parent_due"] else None,
+                "parent_lead_days": row["parent_lead_days"],
+                "parent": row["parent"],
                 "no": run["no"],
                 "href": f"#/mrp/{run['no']}",
                 "stage": (
@@ -1089,7 +1107,7 @@ def chain(db: Session, kind: str, no: str) -> dict[str, Any]:
     plan_no = _plan_of(db, kind, no)
     if plan_no is None:
         raise NotInChain(
-            f"{STAGE_NAMES.get(kind, kind)} {no} is not on a plan line yet, so it has no plan-to-RFQ trace."
+            f"{STAGE_NAMES.get(kind, kind)} {no} is not on a plan line yet, so it has no Plan tracker history."
         )
     rows = [r for r in _Chain(db, plan_no, focus=(kind, no)).rows() if r["no"] == plan_no]
     if not rows:
@@ -1161,7 +1179,7 @@ def next_step(db: Session, kind: str, no: str) -> dict[str, Any]:
         return {
             "message": f"{line['item_name']} ({line['no']}): the flow is complete, the quotation request is out.",
             "screen": "#/plan-tracker",
-            "label": "See the plan to RFQ",
+            "label": "Open Plan tracker",
             "stage": "done",
             "state": "done",
         }

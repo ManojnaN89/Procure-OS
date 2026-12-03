@@ -9,7 +9,9 @@ Start on **Dashboard** for due deliveries, checks to confirm and material reques
 3. Choose **Confirm and set aside**. This reserves stock and raises purchase requests for shortages. Review and submit any drafts that come to you.
 4. Open **Requests** under **Material Requests**. Use **Run store check** to start a check and **Issue for production** → **Issue what is set aside** to issue the reserved stock. If the need is cancelled, choose **Cancel request** with a reason.
 
-Use **Demand Imports** → **Load from the ERP** to bring in a demand file. Choose **Check file**, fix any refused rows, then **Load file**. **Import history** shows what changed. Check **Exceptions** if stock was already issued against a reduced or cancelled need.
+Planning owns ERP demand. Stores can also load a demand file in **Demand Imports** → **Load from the ERP**. Choose **Check file**, fix any refused rows, then **Load file**. **Import history** shows what changed. Check **Exceptions** if stock was already issued against a reduced or cancelled need.
+
+A store check for a manual request uses free stock at its location after existing reservations and safety stock. It protects stock already set aside for production. Running MRP counts stock for planning only. Releasing MRP sends the net shortages to Stores, and those lines can take stock from deliveries bought for them. Use a net ERP requisition for a requirement the ERP has already checked against stock.
 
 ## Receive goods
 

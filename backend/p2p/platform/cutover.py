@@ -147,7 +147,7 @@ NOT_CARRIED = (
     "material_request_buy", "material_request_line",
     "material_requirement", "model_cache", "model_call", "mrp_line", "mrp_run", "notification",
     "number_counter", "one_time_code", "payment",
-    "payment_allocation", "payment_run", "payment_run_approval", "planning_note", "po", "po_approval_step",
+    "payment_allocation", "payment_run", "payment_run_approval", "planning_note", "po", "po_approval_step", "po_supplier_acceptance",
     "po_change", "po_charge",
     "po_commitment", "po_line", "po_line_allocation", "po_revision", "product_demand", "production_order", "proposal",
     "purchase_case", "pr_line_allocation", "quote",

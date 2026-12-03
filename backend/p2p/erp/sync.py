@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import autopilot
 from p2p.config import get_settings
-from p2p.erp import entity_import, external_ref, freshness, master_sync, open_orders, uom
+from p2p.erp import dynamics365, entity_import, external_ref, freshness, master_sync, open_orders, uom
 from p2p.erp.base import ENTITIES, LEGACY_ENTITIES, ErpConnector, PullResult, checked_at, export_timestamp, filenames
 from p2p.erp.entity_import import ImportContext, Outcome
 from p2p.erp.folder import FolderErp
@@ -52,6 +52,8 @@ def default_system(kind: str) -> str:
 def external_system(connection: dict[str, Any]) -> str:
     """The name a key from this connection is kept under: its own when its config gives one, else its connector."""
     config = connection.get("config") or {}
+    if connection["kind"] == "api" and config.get("driver") == dynamics365.DRIVER:
+        return dynamics365.source_identity(config)
     if connection["kind"] == "api" and config.get("driver") == SAP_DRIVER:
         try:
             return source_identity(config)
@@ -158,6 +160,7 @@ def set_connection(
     name: str | None = None,
     system: str | None = None,
     config: dict[str, Any] | None = None,
+    client_secret: str | None = None,
 ) -> int:
     """Point the company's one connection at another system (a folder drop or an API), audited. A change of kind is
     the platform team's act, so the kinds are checked here rather than left to the table's constraint alone."""
@@ -165,6 +168,11 @@ def set_connection(
         raise ErpError(f"there is no connector for a {kind} ERP; it is simulated, sftp or api")
     values = dict(config or {})
     bootstrap_from = values.pop("bootstrap_from", None)
+    dynamics = values.get("driver") == dynamics365.DRIVER
+    if dynamics and kind != "api":
+        raise ErpError("Use an API connection for Dynamics.")
+    if client_secret is not None and not dynamics:
+        raise ErpError("A client secret can only be saved for a Dynamics connection.")
     if kind == "api" and values.get("driver") == "odoo":
         try:
             values = source_config({key: value for key, value in values.items() if key != "checkpoint_generation"})
@@ -177,11 +185,18 @@ def set_connection(
         except ValueError as exc:
             raise ErpError(str(exc)) from None
         system = SAP_SYSTEM
+    elif dynamics:
+        try:
+            values = dynamics365.source_config(values)
+        except ValueError as exc:
+            raise ErpError(str(exc)) from None
+        system = dynamics365.SYSTEM
     if kind == "sftp" and not str(values.get("folder") or "").strip():
         raise ErpError('a folder connection needs the folder the ERP\'s export is dropped in (config: {"folder": ...})')
     row = db.execute(text("select id from erp_connection order by id limit 1")).scalar()
     shown = {"kind": kind, "name": name or DEFAULT_NAME, "system": system or default_system(kind), "config": values}
     if row is None:
+        stored = _dynamics_config(values, {}, client_secret) if dynamics else values
         if values.get("driver") == "odoo":
             values["checkpoint_generation"] = uuid4().hex
         row = db.execute(
@@ -189,12 +204,12 @@ def set_connection(
                 "insert into erp_connection (name, system, kind, schedule, status, config) "
                 "values (:n, :s, :k, 'daily 05:00', 'connected', cast(:c as jsonb)) returning id"
             ),
-            {"n": shown["name"], "s": shown["system"], "k": kind, "c": json.dumps(values)},
+            {"n": shown["name"], "s": shown["system"], "k": kind, "c": json.dumps(stored)},
         ).scalar_one()
         action, before = "erp.connection", None
     else:
         db.execute(text("select pg_advisory_xact_lock(hashtext(:key))"), {"key": f"erp-connection:{row}"})
-        before = (
+        before = dict(
             db.execute(text("select name, system, kind, config from erp_connection where id = :i"), {"i": row})
             .mappings()
             .one()
@@ -209,27 +224,46 @@ def set_connection(
             if values.get("driver") == "odoo":
                 generation = None if changed_scope else previous_config.get("checkpoint_generation")
                 values["checkpoint_generation"] = generation or uuid4().hex
-        if previous_config.get("driver") == SAP_DRIVER or values.get("driver") == SAP_DRIVER:
-            _bootstrap_sap_source(db, actor, int(row), dict(before), shown, bootstrap_from)
+        if (
+            previous_config.get("driver") in (SAP_DRIVER, dynamics365.DRIVER)
+            or dynamics
+            or values.get("driver") == SAP_DRIVER
+        ):
+            _bootstrap_api_source(db, actor, int(row), before, shown, bootstrap_from)
+        stored = _dynamics_config(values, previous_config, client_secret) if dynamics else values
+        if dynamics365.CREDENTIAL_FIELD in previous_config:
+            before = {
+                **before,
+                "config": {k: v for k, v in previous_config.items() if k != dynamics365.CREDENTIAL_FIELD},
+            }
         db.execute(
             text(
                 "update erp_connection set name = :n, system = :s, kind = :k, config = cast(:c as jsonb) where id = :i"
             ),
-            {"n": shown["name"], "s": shown["system"], "k": kind, "c": json.dumps(values), "i": row},
+            {"n": shown["name"], "s": shown["system"], "k": kind, "c": json.dumps(stored), "i": row},
         )
         action = "erp.connection.change"
     audit.record(
         db, actor, action, "erp_connection", row,
-        before=dict(before) if before is not None else None, after=shown,
+        before=before, after=shown,
         reason=f"the ERP connection is now a {kind} one",
     )  # fmt: skip
+    if client_secret is not None:
+        audit.record(db, actor, "erp.credential.change", "erp_connection", row, after="Key set")
     _seed_policy(db, actor, int(row))
     db.commit()
     _schedule(db, tenant, int(row))
     return int(row)
 
 
-def _bootstrap_sap_source(
+def _dynamics_config(values: dict[str, Any], before: dict[str, Any], secret: str | None) -> dict[str, Any]:
+    try:
+        return dynamics365.stored_config(values, before, secret)
+    except ValueError as exc:
+        raise ErpError(str(exc)) from None
+
+
+def _bootstrap_api_source(
     db: Session, actor: Actor, connection_id: int, before: dict[str, Any], after: dict[str, Any], confirm: Any
 ) -> None:
     previous, current = external_system(before), external_system(after)
@@ -246,7 +280,7 @@ def _bootstrap_sap_source(
     if db.execute(
         text("select 1 from erp_posting where connection_id = :id and status = 'pending' limit 1"), params
     ).scalar():
-        raise ErpError("Resolve pending ERP postings before changing the SAP source.")
+        raise ErpError("Resolve pending ERP postings before changing the source.")
     db.execute(text("delete from erp_sync_observation where connection_id = :id"), params)
     db.execute(text("update erp_connection set last_sync_at = null where id = :id"), params)
     audit.record(db, actor, "erp.source_bootstrap", "erp_connection", connection_id, before=previous, after=current)
@@ -293,13 +327,19 @@ def _connector(db: Session, connection: dict[str, Any]) -> ErpConnector:
         return FolderErp(Path(str(drop)), name=name, system=system)
     if kind == "api":
         driver = (connection["config"] or {}).get("driver")
-        if driver in ("odoo", SAP_DRIVER):
+        if driver in ("odoo", SAP_DRIVER, dynamics365.DRIVER):
             bind = db.get_bind()
             engine = bind if isinstance(bind, Engine) else bind.engine
             tenant = tenants.slug_of(str(engine.url.database or ""))
             if driver == "odoo":
                 return OdooErp(dict(connection["config"]), tenant=tenant, name=name)
             try:
+                if driver == dynamics365.DRIVER:
+                    stored = connection["config"]
+                    profile = {k: v for k, v in stored.items() if k != dynamics365.CREDENTIAL_FIELD}
+                    return dynamics365.DynamicsErp(
+                        profile, secret=dynamics365.load_secret(stored), tenant=tenant, name=name
+                    )
                 return SapErp(connection["config"], settings=get_settings(), tenant=tenant, name=name)
             except ValueError as exc:
                 raise ErpError(str(exc)) from None
@@ -369,6 +409,7 @@ def configured_entities(connection: dict[str, Any]) -> list[str]:
         return list(config["enabled_entities"])
     if connection["kind"] == "api":
         return list(ENTITIES if config.get("driver") == SAP_DRIVER else config.get("entities") or ())
+    folder: Path | None
     if connection["kind"] == "simulated":
         if not config.get("dataset"):
             return []
@@ -821,6 +862,7 @@ def _check_sap_order_balance(db: Session, system: str, local: str, row: dict[str
 
 
 def _orders(db: Session, actor: Actor, rows: list[dict[str, Any]], ctx: ImportContext) -> list[Outcome]:
+    native_lines = ctx.system.startswith(dynamics365.SOURCE_PREFIX)
     by_order: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
     for index, row in enumerate(rows, 1):
         by_order[_text(row, "po_no")].append((index, row))
@@ -841,12 +883,46 @@ def _orders(db: Session, actor: Actor, rows: list[dict[str, Any]], ctx: ImportCo
         valid = []
         for index, row in group:
             try:
+                if native_lines and not row.get("source_line"):
+                    raise ValueError("The Dynamics purchase order line number must be a positive whole number.")
                 open_orders._check(db, row)
             except ValueError as exc:
                 results.append(Outcome("open_po", entity_import.key_for("open_po", row), "rejected", str(exc), index))
             else:
                 valid.append((index, {**row, "price": str(round_money(_text(row, "price")))}))
-        ordered = open_orders.record(db, actor, [row for _, row in valid], system=ctx.system)
+        if native_lines:
+            complete = len(valid) == len(group) and len({row["source_line"] for _, row in valid}) == len(group)
+            if not complete:
+                results.extend(
+                    Outcome(
+                        "open_po",
+                        entity_import.key_for("open_po", row),
+                        "rejected",
+                        "Another line in this Dynamics order was refused or repeats its line number.",
+                        index,
+                    )
+                    for index, row in valid
+                )
+                continue
+            number = _text(valid[0][1], "po_no")
+            local = external_ref.resolve(db, "po", ctx.system, number)
+            if local:
+                current_lines = set(
+                    db.execute(text("select line_no from po_line where po_no = :p"), {"p": local}).scalars()
+                )
+                if current_lines != {row["source_line"] for _, row in valid}:
+                    results.extend(
+                        Outcome(
+                            "open_po",
+                            entity_import.key_for("open_po", row),
+                            "rejected",
+                            "The Dynamics order has a different set of lines. Reconcile it before retrying.",
+                            index,
+                        )
+                        for index, row in valid
+                    )
+                    continue
+        ordered = open_orders.record(db, actor, [row for _, row in valid], system=ctx.system, native_lines=native_lines)
         for (index, row), (number, status, reason) in zip(valid, ordered.rows, strict=True):
             if number in ordered.missing_tax and ctx.modes["po"] == "erp" and ctx.modes["mrp"] != "local":
                 observations.append((index, row, reason))
@@ -881,9 +957,14 @@ def _order_conflict(db: Session, row: dict[str, Any], system: str) -> str | None
     stored = db.execute(
         text(
             "select p.supplier_code, p.ship_to_location, l.qty, l.uom, l.unit_price, l.promised_date "
-            "from po p join po_line l on l.po_no = p.no where p.no = :no and l.item_code = :item"
+            "from po p join po_line l on l.po_no = p.no where p.no = :no and l.item_code = :item "
+            "and (cast(:line_no as integer) is null or l.line_no = :line_no)"
         ),
-        {"no": local, "item": line.item.code},
+        {
+            "no": local,
+            "item": line.item.code,
+            "line_no": row.get("source_line") if system.startswith(dynamics365.SOURCE_PREFIX) else None,
+        },
     ).all()
     expected = (_text(row, "supplier_code"), _text(row, "location_code"), line.qty, line.uom, line.price, line.promised)
     if expected not in map(tuple, stored):

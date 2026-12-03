@@ -1,21 +1,25 @@
 /**
- * Plan to RFQ: a worklist and a record of one production order's progress and components.
+ * Plan tracker (#/plan-tracker): every open production order with where its bought parts stand, and one order's own
+ * page (?plan=NO): the trail from the ERP file to ready to build, then its parts grouped by stage. Every figure, status
+ * and next step comes from /api/trace/plan (`progress`, `cards`); the page only lays them out. The header, cards and
+ * trail are the shared record page pieces (UI.recordTrail, UI.recordFigure, css/record-page.css), the grouped table is
+ * the MRP run page's (css/mrp-run.css); css/plan-tracker.css adds the bar of bought parts.
  */
 const PlanTrackerView = {
-  lines: [],
-  shortages: 0,
-  rfqs: [],
-  asOf: "",
-  filter: "all",
+  data: null,
+  joiners: [],
+  plant: "",
+  expanded: new Set(),
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   },
 
-  can(permission) {
-    return typeof Auth !== "undefined" && Auth.can(permission);
+  can(...permissions) {
+    return typeof Auth !== "undefined" && Auth.can(...permissions);
   },
 
+  /** A record screen the person may open (MrpView reads this too); "" when their permissions do not reach it. */
   stageLink(stage) {
     const route = /^#\/([\w-]+)(?:\/|\?|$)/.exec(stage.href || "")?.[1];
     const permissions = {
@@ -29,42 +33,33 @@ const PlanTrackerView = {
     return route === "material-requests" && stage.no && Auth.can("track.view") ? TrackView.href(stage.no) : "";
   },
 
-  product(line) {
-    return Master.name(line.item_name, line.item_code, this.items.get(line.item_code) || "Production order");
+  link(href) {
+    if (!href) return "";
+    if (/^#\/(?:demand|mrp|plan-tracker)\b/.test(href)) return href;
+    if (/^#\/receiving\b/.test(href)) return this.can("grn.create", "stock.view") ? href : "";
+    return this.stageLink({ href });
   },
 
-  /** The doors to the ERP connection and MRP, only for people who may open them. */
-  links(primary) {
-    const erp = this.can("admin.erp")
-      ? `<a class="btn btn-sm${primary ? " btn-primary" : ""}" href="#/erp"><i class="ti ti-plug-connected" aria-hidden="true"></i>${primary ? "Open the ERP connection" : "ERP connection"}</a>` : "";
-    const mrp = this.can("mrp.run")
-      ? `<a class="btn btn-sm" href="#/mrp"><i class="ti ti-sitemap" aria-hidden="true"></i>${primary ? "Open MRP" : "MRP"}</a>` : "";
-    return erp + mrp;
+  planUrl(no) {
+    return "/api/trace/plan" + (no ? `?plan_no=${encodeURIComponent(no)}` : "");
+  },
+
+  loadStyles() {
+    UI.loadStyles("/css/record-page.css", "/css/mrp-run.css", "/css/plan-tracker.css");
   },
 
   async render(container, params = {}) {
-    this.filter = "all";
-    this.record = params.plan || "";
-    const links = this.links(false);
-    container.innerHTML = `
-      ${this.record ? "" : `<div class="page-header page-header-row">
-        <div>
-          <h1>Plan tracker</h1>
-          <div class="cell-muted" data-plan-date></div>
-        </div>
-        ${links ? `<div class="page-actions">${links}</div>` : ""}
-      </div>`}
-      <div id="ptKpis"></div>
-      <div id="ptBody">${UI.loadingState(5, "Loading the plan lines…")}</div>`;
-
+    this.loadStyles();
+    this.record = params.plan || params.id || "";
+    this.plant = params.location || "";
+    this.risky = params.filter === "short";
+    this.search = params.search || "";
+    this.expanded = new Set();
+    container.innerHTML = `<div class="rec-page" id="ptBody">${UI.loadingState(5, "Loading the production orders…")}</div>`;
     const host = container.querySelector("#ptBody");
-    const canReadStock = typeof Auth !== "undefined" && Auth.can("stock.view");
-    const canReadRfqs = typeof Auth !== "undefined" && ["rfq.create", "rfq.send", "po.approve"].some((code) => Auth.can(code));
-    const [plan, shortages, rfqs, readiness] = await Promise.allSettled([
+    const [plan, readiness] = await Promise.allSettled([
       API.getJSON(this.planUrl(this.record)),
-      !this.record && canReadStock ? API.getJSON("/api/shortages") : Promise.resolve(null),
-      !this.record && canReadRfqs ? API.getJSON("/api/rfqs") : Promise.resolve(null),
-      !this.record ? API.getJSON("/api/demand/plan-readiness") : Promise.resolve(null),
+      this.record ? Promise.resolve(null) : API.getJSON("/api/demand/plan-readiness"),
     ]);
     if (!host.isConnected) return;
     if (plan.status !== "fulfilled") {
@@ -73,335 +68,289 @@ const PlanTrackerView = {
         ? UI.noAccess({ what: "the plan" })
         : UI.errorState({
           title: "The plan could not load",
-          text: (error && error.detail) || "Reload the page to try again. The plan comes from the ERP connection and the MRP runs.",
+          text: (error && error.detail) || "Reload the page to try again. The plan comes from the ERP file and the MRP runs.",
         });
       return;
     }
-    const progress = readiness.status === "fulfilled" ? readiness.value?.rows || [] : [];
-    const production = new Map(progress.filter((row) => row.kind === "production_order")
-      .map((row) => [`${row.location_code}/${row.plan_no}`, row]));
-    this.lines = (plan.value.lines || []).map((line) => ({
-      ...line, readiness: production.get(`${line.location_code}/${line.plan_no}`),
-    }));
-    this.lines.push(...progress.filter((row) => row.kind === "joiner").map((row) => ({
-      ...row, item_name: row.department || "Joiner kits", readiness: row, stages: [],
-      state: row.items && row.ready === row.items ? "done" : row.short ? "blocked" : "waiting",
-      stage_name: row.items && row.ready === row.items ? "Kits ready" : row.short ? "Short" : "Waiting for kits",
-    })));
-    const [items, places] = await Promise.all([
-      Master.itemNames(this.lines.filter((line) => !line.item_name || line.item_name === line.item_code).map((line) => line.item_code)),
-      Master.placeNames(),
-    ]);
-    if (!host.isConnected) return;
-    this.items = items;
-    this.places = places;
-    if (this.record) {
-      this.fullPage(host, this.lines[0]);
-      return;
-    }
-    this.asOf = plan.value.as_of || "";
-    const asOf = container.querySelector("[data-plan-date]");
-    if (asOf && this.asOf) asOf.textContent = `Four-week view · As of ${UI.date(this.asOf)}`;
-    const shortageRows = shortages.status === "fulfilled" && Array.isArray(shortages.value) ? shortages.value : null;
-    this.shortages = shortageRows ? shortageRows.length : 0;
-    this.rfqs = rfqs.status === "fulfilled" ? rfqs.value || [] : [];
-    this.drawKpis(!!shortageRows, rfqs.status === "fulfilled");
-    this.draw();
+    this.data = plan.value;
+    this.joiners = readiness.status === "fulfilled" ? (readiness.value?.rows || []).filter((row) => row.kind === "joiner") : [];
+    if (this.record) this.orderPage(host, (plan.value.lines || [])[0]);
+    else this.listPage(host);
   },
 
-  drawKpis(shortagesKnown, rfqsKnown) {
-    const box = document.getElementById("ptKpis");
-    if (!box) return;
-    if (!this.lines.length) {
-      box.innerHTML = "";
-      return;
-    }
-    const waiting = this.lines.filter((line) => line.state === "waiting" || line.state === "blocked").length;
-    const names = [...new Set(this.lines.filter((line) => line.state !== "done" && line.waiting_on).map((line) => line.waiting_on))];
-    const sent = this.rfqs.filter((r) => r.status === "sent");
-    const due = sent.map((r) => r.due_date).filter(Boolean).sort()[0];
-    const cards = [
-      { label: "Plan lines", value: this.lines.length },
-      { label: "Awaiting action", value: waiting, sub: names[0] || "" },
-      shortagesKnown ? { label: "Shortages", value: this.shortages, href: "#/shortages" } : null,
-      rfqsKnown ? { label: "Quotations out", value: sent.length, sub: due ? UI.date(due) : "",
-        href: this.stageLink({ href: "#/rfqs" }) } : null,
-    ].filter(Boolean);
-    box.innerHTML = UI.kpiRow(cards, "Plan summary");
+  orders() {
+    return (this.data?.lines || []).map((line) => line.progress || this.legacy(line));
   },
 
-  draw() {
-    const box = document.getElementById("ptBody");
-    if (!box) return;
-    if (!this.lines.length) {
-      box.innerHTML = `<div class="card">${UI.emptyState({
-        title: "No plan lines",
-        actions: this.links(true),
-        icon: "ti-route",
-      })}</div>`;
-      return;
-    }
-    const states = [["all", "All"], ["short", "Short"], ["production", "Production"], ["joiners", "Joiners"],
-      ["waiting", "Waiting"], ["blocked", "Blocked"], ["done", "Complete"]];
-    const count = (key) => this.lines.filter((line) => this.matchesFilter(line, key)).length;
-    box.innerHTML = `
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">Plan Lines</h2>
-            <p class="card-sub" id="ptSummary">${this.summary()}</p>
-          </div>
-        </div>
-        <div class="card-body">
-          <div class="filter-bar" role="group" aria-label="Filter the plan lines">
-            <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search the plan lines</span>
-              <input id="ptSearch" type="search" placeholder="Plan line, item code or name" autocomplete="off"></label>
-            ${UI.filterChips({ label: "Plan status", items: states.map(([key, label]) => ({
-              key, label, count: count(key), active: this.filter === key,
-            })) })}
-          </div>
-          <div class="u-row u-mb-2" aria-label="Readiness key">${UI.statusChip("Ready", "done")} ${UI.statusChip("On order", "waiting")}
-            ${UI.statusChip("Short", "blocked")}</div>
-          <div class="table-wrap" id="ptTable"></div>
-        </div>
-      </div>`;
-    UI.bindSearch(document.getElementById("ptSearch"), () => this.table());
-    UI.bindFilterChips(box, (key) => {
-      this.filter = key;
-      this.table();
-    });
-    this.table();
-  },
-
-  summary() {
-    const waiting = this.lines.filter((line) => line.state === "waiting" || line.state === "blocked").length;
-    const done = this.lines.filter((line) => line.state === "done").length;
-    return `${plural(this.lines.length, "plan line")}, ${done} at the RFQ${waiting ? `, ${waiting} waiting on a person` : ""}`;
-  },
-
-  matching() {
-    const needle = (document.getElementById("ptSearch")?.value || "").trim().toLowerCase();
-    return this.lines.filter((line) => {
-      if (this.record && line.plan_no !== this.record) return false;
-      if (!this.matchesFilter(line, this.filter)) return false;
-      if (!needle) return true;
-      return [line.plan_no, line.item_code, line.item_name, line.location_code, line.stage_name]
-        .some((value) => String(value || "").toLowerCase().includes(needle));
-    });
-  },
-
-  matchesFilter(line, filter) {
-    if (filter === "all") return true;
-    if (filter === "short") return Boolean(line.readiness?.short);
-    if (filter === "production") return line.kind !== "joiner";
-    if (filter === "joiners") return line.kind === "joiner";
-    return line.state === filter;
-  },
-
-  weekBlock(line, week) {
-    const inside = (date) => date && week.from <= date && week.through >= date;
-    const need = inside(line.need_by);
-    const current = inside(this.asOf || businessToday());
-    const facts = line.readiness;
-    if (!need && !current) return '<span aria-hidden="true" style="display:block;background:var(--color-surface-sunken);border-radius:6px;text-align:center">—</span>';
-    const ready = facts?.items && facts.ready === facts.items;
-    const short = Boolean(facts?.short);
-    const when = line.kind === "joiner" ? "Join" : "Build";
-    const status = [
-      current && short ? `${plural(facts.short, "item")} short` : "",
-      current && facts?.on_order ? `${plural(facts.on_order, "item")} on order` : "",
-      current && ready ? (line.kind === "joiner" ? "Kits ready" : "Ready") : "",
-      need ? short ? `${when} at risk` : facts ? when : "Needed" : "",
-    ].filter(Boolean).join(" · ");
-    if (!status) return UI.tableText("—", "cell-muted");
-    const tone = short ? "danger" : ready ? "success" : "warning";
-    return `<span style="display:block;padding:4px 6px;text-align:center;border-radius:6px;background:var(--color-${tone}-soft);color:var(--color-${tone}-text)">${this.esc(status)}</span>`;
-  },
-
-  weeks() {
-    const start = new Date(this.asOf || businessToday());
-    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
-    const date = (offset) => new Date(start.getTime() + offset * 86400000).toISOString().slice(0, 10);
-    return Array.from({ length: 4 }, (_, index) => {
-      const from = date(index * 7);
-      const through = date(index * 7 + 6);
-      return { key: `week${index + 1}`, from, through, label: `${UI.date(from).replace(/ \d{4}$/, "")} – ${UI.date(through).replace(/ \d{4}$/, "")}` };
-    });
-  },
-
-  table() {
-    const box = document.getElementById("ptTable");
-    if (!box) return;
-    const lines = this.matching();
-    const weeks = this.weeks();
-    const summary = document.getElementById("ptSummary");
-    if (summary) summary.textContent = lines.length === this.lines.length ? this.summary() : `${plural(lines.length, "plan line")} shown · ${this.lines.length} total`;
-    box.innerHTML = UI.dataTable({
-      label: "Plan lines", open: true, empty: "No matching plan lines",
-      columns: [
-        { key: "item", label: "Plan line" },
-        ...weeks.map(({ key, label }) => ({ key, label, sort: false })),
-        { key: "readiness", label: "Readiness", numeric: true, width: 90 },
-        { key: "stage", label: "Current stage" },
-        { key: "actions", label: "", sort: false },
-      ],
-      rows: lines.map((line, index) => {
-        const stage = this.activeStage(line);
-        const blocker = line.state === "blocked" ? UI.displayText(stage.detail || "Blocked", { wholeMoney: true }) : "—";
-        const actionHref = stage.action && this.stageLink(stage);
-        const tone = { done: "done", blocked: "blocked", waiting: "waiting" }[line.state] || "info";
-        return {
-          key: index, group: line.kind === "joiner" ? "Joiner plan (kits)" : "Production orders",
-          values: { item: line.item_name, quantity: line.qty, due: line.need_by, stage: line.stage_name, owner: line.waiting_on, blocker,
-            readiness: line.readiness?.readiness_pct },
-          cells: {
-            item: UI.recordButton(this.product(line)) + `<div>${UI.documentNumber(line.plan_no)}${line.qty ? ` · ${this.esc(UI.quantity(line.qty, line.uom))}` : ""}</div>` +
-              (line.need_by ? `<div class="cell-muted">Need by ${UI.date(line.need_by)}</div>` : ""),
-            ...Object.fromEntries(weeks.map((week) => [week.key, this.weekBlock(line, week)])),
-            readiness: line.readiness?.readiness_pct != null ? `${line.readiness.readiness_pct}%` : UI.tableText("No data yet", "cell-muted"),
-            stage: UI.statusChip(line.stage_name || "—", tone) + (line.waiting_on || stage.who ? UI.tableText(line.waiting_on || stage.who, "cell-muted") : "") +
-              (line.state === "blocked" ? UI.tableText(blocker, "cell-muted") : ""),
-            actions: actionHref ? `<a href="${this.esc(actionHref)}">${this.esc(stage.action)}</a>` : "",
-          },
-        };
-      }),
-    });
-    UI.bindTable(box, { onOpen: (key, opener) => {
-      const line = lines[Number(key)];
-      if (line.kind !== "joiner") return this.preview(box, line, opener);
-      const href = this.stageLink({ href: `#/material-requests/${encodeURIComponent(line.material_request)}`, no: line.material_request });
-      const data = line.readiness;
-      UI.openPreview(box, { id: "plan-kit", title: `Joiner kits · ${line.item_name}`, number: line.material_request, href,
-        facets: [["Start date", UI.date(line.need_by)], ["Ready", `${data.ready} of ${data.items} items`]] }, { opener });
-    } });
-  },
-
-  activeStage(line) {
-    return (line.stages || []).find((stage) => stage.key === line.stage) || {};
-  },
-
-  planUrl(no) {
-    return "/api/trace/plan" + (no ? `?plan_no=${encodeURIComponent(no)}` : "");
-  },
-
-  activity(line) {
-    return (line.stages || []).filter((stage) => stage.at).map((stage) => ({
-      title: stage.name || planStageName(stage.key), date: stage.at,
-      detail: [stage.who, stage.no, UI.displayText(stage.detail)].filter(Boolean).join(" · "),
-    }));
-  },
-
-  progress(line) {
-    const stages = line.stages || [];
-    const index = stages.findIndex((stage) => stage.key === line.stage);
-    const position = line.state === "done" ? stages.length : Math.max(index + 1, 0);
-    const stage = this.activeStage(line);
-    const label = line.stage_name || "Current stage";
-    return `<div class="u-stack-sm u-mb-3">
-      <strong>${this.esc(label)}</strong>
-      <span class="cell-muted">${this.esc([line.waiting_on || stage.who, line.state === "blocked" && UI.displayText(stage.detail)].filter(Boolean).join(" · "))}</span>
-      ${stages.length ? `<progress class="plan-progress" max="${stages.length}" value="${position}" aria-label="${this.esc(label)}"></progress>` : ""}
-    </div>`;
-  },
-
-  components(line) {
-    const rows = line.components || [];
-    if (!rows.length) return UI.recordEmpty("No components recorded for this plan line yet.");
-    return UI.dataTable({
-      label: "Components", open: true,
-      columns: [
-        { key: "item", label: "Component" }, { key: "qty", label: "Quantity", numeric: true },
-        { key: "due", label: "Need by" }, { key: "stage", label: "Stage" }, { key: "record", label: "Document" },
-      ],
-      rows: rows.map((row, key) => ({
-        key, values: { ...row, due: row.need_by, record: row.no },
-        cells: {
-          item: UI.recordButton(row.item || "Component", row.item_code), qty: Master.qty(row.qty, row.uom), due: UI.date(row.need_by),
-          stage: UI.statusChip(row.stage, planTone(row.state)),
-          record: row.no ? UI.documentNumber(row.no, { href: this.stageLink(row) }) : "—",
-        },
-      })),
-    });
-  },
-
-  bindComponents(root, line) {
-    UI.bindTable(root.querySelector("[data-plan-components]"), { onOpen: (key) => {
-      const item = line.components[Number(key)];
-      root.querySelector("[data-plan-component]").innerHTML = UI.formSection(item.item || "Component", UI.facts([
-        ["Quantity", Master.qty(item.qty, item.uom)], ["Need by", UI.date(item.need_by)],
-        ["Stage", this.esc(item.stage)], ["Document", item.no ? UI.documentNumber(item.no, { href: this.stageLink(item) }) : "—"],
-      ]));
-    } });
-  },
-
-  recordOptions(line) {
-    const stage = this.activeStage(line);
-    const completed = (line.stages || []).at(-1) || {};
-    const blocked = (line.components || []).filter((row) => row.state === "blocked").length;
-    const next = stage.action || (line.state === "done"
-      ? completed.action || (completed.no ? "Follow the quotation" : "Stores issue the material when needed")
-      : stage.detail || "Follow the current stage");
-    const href = this.stageLink(line.state === "done" ? completed : stage);
+  /** A server from before the progress figures sends only the plan line and its current stage: show that much. */
+  legacy(line) {
     return {
-      id: "plan-preview", title: this.product(line), number: line.plan_no,
-      href: "#/plan-tracker?plan=" + encodeURIComponent(line.plan_no),
-      status: UI.statusChip(({ done: "Complete", blocked: "Blocked", waiting: "Waiting", todo: "In progress" })[line.state] || "—", planTone(line.state)),
-      owner: line.waiting_on || stage.who || completed.who || "—", nextStep: UI.displayText(next),
-      facets: [["Due", UI.date(line.need_by)],
-        ["Quantity", Master.qty(line.qty, line.uom)],
-        [Labels.term("location"), this.esc(line.location_name || this.places.get(line.location_code) || "—")],
-        ["Blocker", line.state === "blocked" ? this.esc(UI.displayText(stage.detail || "Review required"))
-          : blocked ? this.esc(`${plural(blocked, "component")} to review`) : "—"]],
-      insight: UI.insight({
-        summary: [`Asked ${formatQty(line.qty)} ${UI.unit(line.uom)}`, UI.displayText(stage.detail || completed.detail),
-          UI.date(line.stages?.[0]?.at)].filter(Boolean).join(" · "),
-      }),
-      activity: this.activity(line),
-      footer: href ? `<a class="btn btn-primary" href="${this.esc(href)}">${this.esc({
-        erp: "Open ERP", mrp: "Open MRP", check: "Open stock check", shortage: "Review shortages",
-        request: "Open request", approval: "Open request", rfq: "Open RFQ",
-      }[stage.key || completed.key] || "Open next step")}</a>` : "",
+      legacy: true, plan_no: line.plan_no, product: line.item_name, qty: line.qty, uom: line.uom, need_by: line.need_by,
+      location_code: line.location_code, plant: line.location_code, plant_name: line.location_code, status: "",
+      status_label: line.stage_name || "—", status_reason: "", bar: { total: 0 }, components: line.components || [],
+      next_step: line.waiting_on ? { who: line.waiting_on, action: String(line.stage_name || "").toLowerCase(), detail: "", href: "" } : null,
     };
   },
 
-  fullPage(host, line) {
-    if (!line) {
-      host.innerHTML = UI.emptyState({ title: "Plan line unavailable", actions: UI.backLink("#/plan-tracker", "Plan to RFQ") });
-      return;
-    }
-    const options = this.recordOptions(line);
-    host.innerHTML = UI.backLink("#/plan-tracker", "Plan to RFQ") + UI.objectHeader({
-      ...options, facets: [["Owner", this.esc(options.owner)], ["Next step", this.esc(options.nextStep)], ...options.facets],
-      actions: options.footer,
-    }) + this.progress(line) + `<div class="suite-record-layout">
-      <div>${UI.formSection("Components", `<div data-plan-components>${this.components(line)}</div><div data-plan-component></div>`)}</div>
-      <div>${options.insight}${UI.formSection("Activity", options.activity.length ? UI.timeline(options.activity) :
-        UI.recordEmpty("No activity recorded."))}</div>
-    </div>`;
-    if (line.components?.length) this.bindComponents(host, line);
+  // ---------------------------------------------------------------- the list
+
+  listPage(host) {
+    const plants = [...new Map(this.orders().map((order) => [order.location_code, order.plant])).entries()];
+    const options = plants.map(([code, name]) =>
+      `<option value="${this.esc(code)}"${code === this.plant ? " selected" : ""}>${this.esc(name)}</option>`).join("");
+    host.innerHTML = `
+      <div class="page-header page-header-row">
+        <div>
+          <h1>Plan tracker</h1>
+          <p class="rec-head-line">Where every production order stands, part by part, from the ERP file to the goods in the store</p>
+        </div>
+        ${plants.length > 1 ? `<div class="page-actions pt-plant"><label for="ptPlant">Plant</label>
+          <select id="ptPlant"><option value="">All plants</option>${options}</select></div>` : ""}
+      </div>
+      <section class="rec-cards" id="ptCards" aria-label="Production orders at a glance"></section>
+      <section class="card" id="ptOrders" aria-labelledby="ptOrdersTitle"></section>
+      <div id="ptJoiners"></div>`;
+    host.querySelector("#ptPlant")?.addEventListener("change", (event) => {
+      this.plant = event.target.value;
+      Router.rememberFilters({ location: this.plant || null });
+      this.drawList();
+    });
+    this.drawList();
   },
 
-  async preview(host, line, opener) {
-    const panel = UI.openPreview(host, {
-      ...this.recordOptions(line),
-      items: this.progress(line) + '<div data-plan-components>' + UI.skeletonRows(3, "Loading components") + '</div>',
-    }, { opener });
-    const items = panel.querySelector("[data-plan-components]");
-    try {
-      const data = await API.getJSON(this.planUrl(line.plan_no));
-      if (!items.isConnected) return;
-      const detail = data.lines?.[0];
-      if (!detail) {
-        items.innerHTML = UI.recordEmpty("This plan line is no longer open.");
-        return;
-      }
-      UI.refreshPanel(panel, {
-        ...this.recordOptions(detail),
-        items: this.progress(detail) + `<div data-plan-components>${this.components(detail)}</div><div data-plan-component></div>`,
+  drawList() {
+    const all = this.orders();
+    const needle = this.search.toLowerCase();
+    const rows = all.filter((order) => (!this.plant || order.location_code === this.plant)
+      && (!this.risky || ["late", "at_risk"].includes(order.status))
+      && (!needle || `${order.plan_no} ${order.product}`.toLowerCase().includes(needle)));
+    const cards = (this.plant && this.data.cards_by_plant?.[this.plant]) || this.data.cards;
+    document.getElementById("ptCards").innerHTML = cards ? this.cards(cards) : "";
+    document.getElementById("ptOrders").innerHTML = this.ordersTable(rows, all.length);
+    document.getElementById("ptJoiners").innerHTML = this.risky ? "" : this.joinersCard();
+  },
+
+  cards(cards) {
+    const card = (label, figure, tone) => UI.recordFigure(label, this.esc(figure.value), this.esc(figure.sub), figure.value ? tone : "");
+    return card("Open production orders", cards.open, "")
+      + card("On track", cards.on_track, "stock")
+      + card("Not planned yet", cards.not_planned, "request")
+      + card("Late or at risk", cards.late_or_risk, "over");
+  },
+
+  key() {
+    return `<div class="pt-key" aria-hidden="true"><span><i class="pt-done"></i>in stock or received</span>
+      <span><i class="pt-ordered"></i>ordered</span><span><i class="pt-quoting"></i>waiting for quotes</span>
+      <span><i class="pt-not-started"></i>not started</span></div>`;
+  },
+
+  ordersTable(rows, total) {
+    const narrowed = [this.risky ? "late or at risk" : "", this.search ? `matching "${this.search}"` : ""].filter(Boolean);
+    const sub = narrowed.length
+      ? `<p class="card-sub">${this.esc(plural(rows.length, "order"))} ${this.esc(narrowed.join(", "))} · <a href="#/plan-tracker">Show all ${this.esc(total)}</a></p>` : "";
+    const head = `<div class="card-head"><div><h2 class="card-title" id="ptOrdersTitle">Production orders</h2>${sub}</div>${rows.length ? this.key() : ""}</div>`;
+    if (!rows.length) {
+      return head + UI.emptyState({
+        title: total ? "No production order matches" : "No open production orders",
+        text: total ? "" : "Production orders arrive from the ERP file.",
+        actions: this.can("mrp.run") && !total ? '<a class="btn btn-sm" href="#/demand">Open Demand Imports</a>' : "",
+        icon: "ti-route",
       });
-      if (detail.components?.length) this.bindComponents(panel, detail);
-    } catch (error) {
-      if (items.isConnected) items.innerHTML = UI.errorState({ title: "Components unavailable", text: error.detail || "Open the full page to try again." });
     }
+    return head + `<div class="table-wrap"><table class="data-table" id="ptTable">
+      <caption class="sr-only">Production orders and where their bought parts stand</caption>
+      <thead><tr><th scope="col">Order</th><th scope="col">Product</th><th scope="col" class="num">Qty</th><th scope="col">Plant</th>
+        <th scope="col">Need by</th><th scope="col">Parts (bought)</th><th scope="col">Status</th><th scope="col">Next step</th></tr></thead>
+      <tbody>${rows.map((order) => this.orderRow(order)).join("")}</tbody></table></div>`;
+  },
+
+  orderRow(order) {
+    const href = `#/plan-tracker?plan=${encodeURIComponent(order.plan_no)}`;
+    return `<tr data-plan="${this.esc(order.plan_no)}">
+      <td><a class="doc-no" href="${this.esc(href)}">${this.esc(order.plan_no)}</a></td>
+      <td>${this.esc(order.product)}</td>
+      <td class="num">${this.esc(formatQty(order.qty, order.uom))}</td>
+      <td>${this.esc(order.plant)}</td>
+      <td class="nowrap">${UI.date(order.need_by)}</td>
+      <td>${this.bar(order)}</td>
+      <td>${this.statusChip(order)}</td>
+      <td>${this.nextStep(order)}</td>
+    </tr>`;
+  },
+
+  statusChip(order) {
+    const tone = { on_track: "approved", not_planned: "held", at_risk: "waiting", late: "rejected" }[order.status] || "draft";
+    const chip = UI.statusChip(order.status_label || "—", tone);
+    return order.status_reason ? `${chip}<div class="cell-muted">${this.esc(order.status_reason)}</div>` : chip;
+  },
+
+  nextStep(order) {
+    const next = order.next_step;
+    if (!next) return "—";
+    const href = this.link(next.href);
+    const action = href ? `<a href="${this.esc(href)}">${this.esc(next.action)}</a>` : this.esc(next.action);
+    return `<strong>${this.esc(next.who)}:</strong> ${action}${next.detail ? ` · ${this.esc(next.detail)}` : ""}`;
+  },
+
+  /** The bought parts of one order as one bar: in stock or received, ordered, waiting for quotes, not started. */
+  bar(order) {
+    const bar = order.bar || {};
+    if (order.legacy) return "—";
+    if (!bar.total) {
+      return `<div class="pt-seg" role="img" aria-label="No bought parts yet"></div>
+        <div class="pt-bar-sub">${order.status === "not_planned" ? "MRP not released" : "no bought parts"}</div>`;
+    }
+    const kinds = [["done", "in stock", "in stock or received"], ["ordered", "ordered", "ordered"],
+      ["quoting", "quoting", "waiting for quotes"], ["not_started", "not started", "not started"]];
+    const shown = kinds.filter(([key]) => bar[key]);
+    const label = `${plural(bar.total, "part")}: ${shown.map(([key, , words]) => `${bar[key]} ${words}`).join(", ")}`;
+    const segments = shown.map(([key]) =>
+      `<span class="pt-${key.replace("_", "-")}" style="width:${(bar[key] * 100) / bar.total}%"></span>`).join("");
+    return `<div class="pt-seg" role="img" aria-label="${this.esc(label)}">${segments}</div>
+      <div class="pt-bar-sub">${this.esc([plural(bar.total, "part"), ...shown.map(([key, words]) => `${bar[key]} ${words}`)].join(" · "))}</div>`;
+  },
+
+  /** Joiner kits (an office's joiner plan) keep their own small list under the production orders. */
+  joinersCard() {
+    const rows = this.joiners.filter((row) => !this.plant || row.location_code === this.plant);
+    if (!rows.length) return "";
+    const body = rows.map((row) => {
+      const ready = row.items && row.ready === row.items;
+      const href = row.material_request ? this.stageLink({ href: `#/material-requests/${encodeURIComponent(row.material_request)}`, no: row.material_request }) : "";
+      return `<tr><td>${this.esc(row.department || "Joiner kits")}</td><td class="nowrap">${UI.date(row.need_by)}</td>
+        <td class="num">${this.esc(`${row.ready ?? 0} of ${row.items ?? 0}`)}</td>
+        <td>${UI.statusChip(ready ? "Kits ready" : row.short ? "Short" : "Waiting for kits", ready ? "approved" : row.short ? "rejected" : "waiting")}</td>
+        <td>${row.material_request ? UI.documentNumber(row.material_request, { href, showType: false }) : "—"}</td></tr>`;
+    }).join("");
+    return UI.card({
+      title: "Joiner kits",
+      body: `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Department</th><th scope="col">Start date</th>
+        <th scope="col" class="num">Items ready</th><th scope="col">Status</th><th scope="col">Material request</th></tr></thead>
+        <tbody>${body}</tbody></table></div>`,
+    });
+  },
+
+  // ---------------------------------------------------------------- one order
+
+  orderPage(host, line) {
+    const order = line && (line.progress || this.legacy(line));
+    if (!order) {
+      host.innerHTML = UI.backLink("#/plan-tracker", "Plan tracker") + UI.emptyState({
+        title: "This production order is not open", text: "It may be closed or cancelled in the ERP.", icon: "ti-route",
+      });
+      return;
+    }
+    host.innerHTML = `${UI.backLink("#/plan-tracker", "Plan tracker")}
+      <section class="card rec-head" aria-label="Production order">
+        <div>
+          <div class="rec-head-title"><h1>${this.esc(order.plan_no)} · ${this.esc(order.product)}</h1>${UI.statusChip(order.status_label, { on_track: "approved", not_planned: "held", at_risk: "waiting", late: "rejected" }[order.status] || "draft")}</div>
+          <p class="rec-head-line">${this.esc(UI.quantity(order.qty, order.uom))} · ${this.esc(order.plant_name)} · need by ${UI.date(order.need_by)}${order.status_reason ? ` · <strong class="rec-hold">${this.esc(order.status_reason)}</strong>` : ""}</p>
+        </div>
+        <div class="rec-head-actions"><span class="cell-muted">Next step</span><span>${this.nextStep(order)}</span></div>
+      </section>
+      ${order.legacy ? "" : `<section class="card" id="ptTrail" aria-label="From the ERP file to ready to build">${this.trail(order)}</section>`}
+      <section class="card mrp-buy" id="ptParts" aria-labelledby="ptPartsTitle"></section>
+      <div data-record-activity></div>`;
+    this.order = order;
+    this.drawParts();
+    host.querySelector("#ptParts").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-pt-show]");
+      if (!button) return;
+      this.expanded.add(button.dataset.ptShow);
+      this.drawParts();
+      document.querySelector(`#ptParts [data-pt-group="${CSS.escape(button.dataset.ptShow)}"]`)?.focus();
+    });
+    void UI.activity(host.querySelector("[data-record-activity]"), { type: "production_order", id: order.plan_no });
+  },
+
+  trail(order) {
+    const steps = (order.trail || []).map((step) => ({
+      name: step.name, href: this.link(step.href), done: step.done,
+      lines: [...(step.lines || []).map((text) => this.esc(text)), step.at ? this.esc(UI.dateTime(step.at)) : ""],
+    }));
+    return UI.recordTrail({
+      title: "From the ERP file to ready to build", sub: "Each step opens its record",
+      label: `Steps of production order ${order.plan_no}`, steps, now: steps.findIndex((step) => !step.done),
+    });
+  },
+
+  drawParts() {
+    const box = document.getElementById("ptParts");
+    const order = this.order;
+    if (!box || !order) return;
+    const groups = (order.groups || []).filter((group) => group.parts.length);
+    const total = groups.reduce((sum, group) => sum + group.parts.length, 0);
+    const head = `<div class="card-head"><div><h2 class="card-title" id="ptPartsTitle">Bought parts · ${this.esc(total)}</h2>
+      <p class="card-sub">Grouped by stage · each document opens its record</p></div></div>`;
+    if (order.legacy) {
+      box.innerHTML = head + this.legacyParts(order.components);
+      return;
+    }
+    if (!groups.length) {
+      box.innerHTML = head + UI.emptyState({
+        title: order.status === "not_planned" ? "No parts until the MRP run is released" : "No bought parts for this order",
+        text: order.status === "not_planned" ? "The parts show here once MRP has planned this order and the run is released." : "",
+        icon: "ti-packages", compact: true,
+      });
+      return;
+    }
+    const first = groups.flatMap((group) => group.parts)
+      .filter((part) => !["received", "in_stock"].includes(part.group) && part.order_by).map((part) => part.order_by).sort()[0];
+    const body = groups.map((group) => {
+      const open = this.expanded.has(group.key);
+      const folded = group.key === "in_stock" && !open;
+      const limit = open || group.parts.length <= 8 ? group.parts.length : 6;
+      const rows = folded ? "" : group.parts.slice(0, limit).map((part) => this.partRow(part, first)).join("");
+      const rest = group.parts.length - (folded ? 0 : limit);
+      const more = folded
+        ? `<tr class="pt-more"><td colspan="8">${this.esc(this.names(group.parts))} · <button type="button" class="pt-show" data-pt-show="${this.esc(group.key)}">Show all</button></td></tr>`
+        : rest > 0 ? `<tr class="pt-more"><td colspan="8">+ ${this.esc(rest)} more · <button type="button" class="pt-show" data-pt-show="${this.esc(group.key)}">Show all</button></td></tr>` : "";
+      return `<tr class="mrp-group" data-pt-group="${this.esc(group.key)}" tabindex="-1"><td colspan="8">${this.esc(group.label)} · ${this.esc(group.parts.length)}
+        <span class="mrp-group-reason">· ${this.esc(group.note)}</span></td></tr>${rows}${more}`;
+    }).join("");
+    box.innerHTML = head + `<div class="table-wrap"><table class="data-table">
+        <caption class="sr-only">Bought parts of ${this.esc(order.plan_no)} grouped by stage</caption>
+        <thead><tr><th scope="col">Part</th><th scope="col" class="num">Need</th><th scope="col" class="num">To buy</th>
+          <th scope="col">Stage</th><th scope="col">Document</th><th scope="col">Supplier</th><th scope="col">Order by</th>
+          <th scope="col">Expected</th></tr></thead>
+        <tbody>${body}</tbody></table></div>`;
+  },
+
+  legacyParts(rows) {
+    if (!rows.length) return UI.emptyState({ title: "No parts recorded for this order yet", icon: "ti-packages", compact: true });
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Part</th><th scope="col" class="num">Quantity</th>
+      <th scope="col">Need by</th><th scope="col">Stage</th><th scope="col">Document</th></tr></thead><tbody>${rows.map((row) => `<tr>
+        <td>${this.esc(row.item || row.item_code)} <span class="doc-no cell-muted">${this.esc(row.item_code)}</span></td>
+        <td class="num">${this.esc(UI.quantity(row.qty, row.uom))}</td><td class="nowrap">${UI.date(row.need_by)}</td>
+        <td>${UI.statusChip(row.stage || "—", { done: "approved", blocked: "rejected", waiting: "waiting" }[row.state] || "draft")}</td>
+        <td>${row.no ? UI.documentNumber(row.no, { href: this.link(row.href), showType: false }) : "—"}</td></tr>`).join("")}</tbody></table></div>`;
+  },
+
+  names(parts) {
+    const shown = parts.slice(0, 8).map((part) => part.item_name);
+    return parts.length > shown.length ? `${shown.join(", ")} and ${parts.length - shown.length} more` : shown.join(", ");
+  },
+
+  partRow(part, first) {
+    const done = ["received", "in_stock"].includes(part.group);
+    const tone = { success: "approved", warning: "waiting", info: "sent", danger: "rejected" }[part.tone] || "draft";
+    const href = part.doc ? this.link(part.doc.href) : "";
+    const orderBy = done || !part.order_by ? "—"
+      : part.overdue ? `<strong class="pt-late">${UI.date(part.order_by)}</strong> <span class="cell-muted">passed</span>`
+        : part.order_by === first ? `<strong>${UI.date(part.order_by)}</strong>` : UI.date(part.order_by);
+    const expected = !part.expected ? "—"
+      : /^\d{4}-\d{2}-\d{2}$/.test(part.expected)
+        ? `${UI.date(part.expected)}${part.late ? ` <span class="pt-late">after the need date, ${UI.date(part.need_by)}</span>` : ""}`
+        : this.esc(part.expected);
+    return `<tr>
+      <td>${this.esc(part.item_name)} <span class="doc-no cell-muted">${this.esc(part.item_code)}</span></td>
+      <td class="num">${this.esc(formatQty(part.need, part.uom))}</td>
+      <td class="num">${part.to_buy == null ? "—" : this.esc(UI.quantity(part.to_buy, part.uom))}</td>
+      <td>${UI.statusChip(part.stage, tone)}</td>
+      <td>${part.doc ? UI.documentNumber(part.doc.no, { href, showType: false }) : "—"}</td>
+      <td class="cell-muted">${this.esc(part.suppliers || "—")}</td>
+      <td class="nowrap">${orderBy}</td>
+      <td>${expected}</td>
+    </tr>`;
   },
 };

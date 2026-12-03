@@ -28,9 +28,12 @@ Reader = Annotated[routing.TenantContext, Depends(require("master.view"))]
 
 @router.post("/run")
 def run_mrp(db: Db, ctx: Runner, payload: dict[str, Any] | None = None) -> Any:
-    """Run MRP now: the whole open plan, or the one production order named in `plan`. Supersedes the run before it."""
-    plan = (payload or {}).get("plan")
+    """Run MRP for one place or order. Keep empty bodies for callers with a single-place plan."""
+    choices = payload or {}
+    plan, location = choices.get("plan"), choices.get("location")
     try:
+        if any(value is not None and (not isinstance(value, str) or not value.strip()) for value in (plan, location)):
+            raise service.MrpError("Choose a place or production order by its code.")
         locations = None
         if not can(db, ctx.user_id, "mrp.run"):
             locations = {
@@ -38,13 +41,18 @@ def run_mrp(db: Db, ctx: Runner, payload: dict[str, Any] | None = None) -> Any:
                 for location in db.execute(text("select code from location")).scalars()
                 if can(db, ctx.user_id, "mrp.run", location=location)
             }
-        return service.run(db, user(ctx.user_id), plan=str(plan) if plan else None, locations=locations)
+        return service.run(db, user(ctx.user_id), plan=plan, location=location, locations=locations)
     except service.Conflict as exc:
         return _conflict(exc)
     except service.NoSuchRun as exc:
         raise HTTPException(404, str(exc)) from None
     except service.MrpError as exc:
         return JSONResponse({"detail": str(exc), "code": "invalid_planning_facts"}, 422)
+
+
+@router.get("/run-options")
+def run_options(db: Db, ctx: Runner) -> dict[str, Any]:
+    return service.run_options(db, ctx.user_id)
 
 
 @router.get("/runs")

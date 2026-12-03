@@ -27,19 +27,21 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy
 from p2p.approvals.rules import ApprovalRuleError
+from p2p.formulas import buying_route, selection_explain
 from p2p.formulas import comparison as rules
+from p2p.formulas import quantities as input_rules
 from p2p.formulas import selection as sel
-from p2p.formulas import selection_explain
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.orders import current_gst_rate, net_unit_price
 from p2p.formulas.scope import Scope
 from p2p.formulas.scoring import NEUTRAL
 from p2p.formulas.sourcing import is_late
+from p2p.formulas.suppliers import LABELS as DOCUMENT_LABELS
 from p2p.formulas.words import count
 from p2p.masters import prospects, regions
-from p2p.orders import selection_rule
-from p2p.platform import audit, proposals, worker
+from p2p.orders import selection_rule, short_award
+from p2p.platform import audit, input_policy, proposals, worker
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents, mrp_shares, price_history, price_review
 from p2p.suppliers import scoring
@@ -51,6 +53,10 @@ SERVICE = Actor("service", "award")
 
 class QuoteError(Exception):
     pass
+
+
+class QuoteInputError(QuoteError):
+    """A field on the quote needs correcting."""
 
 
 PROSPECT_REFUSED = "a prospect needs its identity checked before an award"
@@ -91,6 +97,11 @@ class QuoteInput:
 
 
 # ---- entering a quote -------------------------------------------------------------------------
+
+
+def check_valid_until(value: date | None, on: date) -> None:
+    if value is not None and value < on:
+        raise QuoteInputError(f"Valid until must be {on:%d %b %Y} or later.")
 
 
 def quoted_on_time(db: Session, rfq_no: str, supplier: str, due_date: date) -> bool:
@@ -185,8 +196,19 @@ def _enter_quote(
         raise QuoteError("a quote needs at least one priced line")
     rfq_lines = {
         r["line_no"]: dict(r)
-        for r in db.execute(text("select * from rfq_line where rfq_no = :n"), {"n": rfq_no}).mappings()
+        for r in db.execute(
+            text("select l.*, i.base_uom, i.attributes from rfq_line l left join item i on i.code = l.item_code "
+                 "where l.rfq_no = :n"), {"n": rfq_no}
+        ).mappings()
     }
+    policy = input_policy.load(db)
+    slabs = input_policy.gst_rates(db, today)
+    check_valid_until(data.valid_until, today)
+    if data.warranty_months is not None:
+        try:
+            input_rules.integer(data.warranty_months, "Warranty months")
+        except ValueError as exc:
+            raise QuoteInputError(str(exc)) from None
     seen: set[int] = set()
     for line in data.lines:
         if line.rfq_line_no not in rfq_lines:
@@ -194,18 +216,35 @@ def _enter_quote(
         if line.rfq_line_no in seen:
             raise QuoteError(f"line {line.rfq_line_no} is priced twice")
         seen.add(line.rfq_line_no)
+        asked = rfq_lines[line.rfq_line_no]
+        field = f"Line {line.rfq_line_no}"
+        unit = asked["uom"]
+        attrs = asked["attributes"] if unit == asked["base_uom"] else None
+        try:
+            qty = policy.quantity(line.qty if line.qty is not None else asked["qty"], unit, f"{field} quantity", attributes=attrs)
+            if line.moq is not None:
+                policy.quantity(line.moq, unit, f"{field} minimum order", attributes=attrs, zero=True)
+            input_rules.number(line.unit_price, f"{field} price")
+            input_rules.number(line.discount_pct, f"{field} discount")
+            input_rules.gst_rate(line.gst_rate, slabs, f"{field} GST rate")
+            if line.delivery_days is not None:
+                input_rules.integer(line.delivery_days, f"{field} delivery days")
+            policy.line_value(qty * line.unit_price, f"{field} value")
+        except ValueError as exc:
+            raise QuoteInputError(str(exc)) from None
         if line.unit_price <= 0:
-            raise QuoteError(f"line {line.rfq_line_no}: the price must be above zero")
+            raise QuoteInputError(f"{field} price must be above zero.")
         if not 0 <= line.discount_pct <= 100:
-            raise QuoteError(f"line {line.rfq_line_no}: the discount must be between 0 and 100 percent")
-        if not 0 <= line.gst_rate <= 100:
-            raise QuoteError(f"line {line.rfq_line_no}: the GST rate must be between 0 and 100 percent")
-        if line.delivery_days is not None and line.delivery_days < 0:
-            raise QuoteError(f"line {line.rfq_line_no}: delivery days must not be negative")
-        if line.qty is not None and not 0 < line.qty <= rfq_lines[line.rfq_line_no]["qty"]:
-            raise QuoteError(f"line {line.rfq_line_no}: the quantity offered must be above zero and at most the asked")
-    if data.freight < 0 or data.packing_forwarding < 0:
-        raise QuoteError("freight and packing charges must not be negative")
+            raise QuoteInputError(f"{field} discount must be between 0% and 100%.")
+        if qty > asked["qty"]:
+            raise QuoteInputError(f"{field} quantity offered can be at most {format_qty(asked['qty'])}.")
+    try:
+        input_rules.number(data.freight, "Freight")
+        input_rules.number(data.packing_forwarding, "Packing charges")
+        if data.freight < 0 or data.packing_forwarding < 0:
+            raise ValueError("Freight and packing charges must be zero or more.")
+    except ValueError as exc:
+        raise QuoteInputError(str(exc)) from None
 
     auth = (
         data.sender_auth or {"verdict": "none"}
@@ -335,6 +374,8 @@ class Offer:
     supplier_status: str = "active"
     counts: bool = True  # toward the minimum: a prospect only once its identity is checked and no flag is open
     why_not: str | None = None  # why it does not count (shown as a badge; it may be ranked but not selected)
+    delivery_date: date | None = None
+    late_by: int = 0
 
     @property
     def compliant(self) -> bool:
@@ -392,6 +433,12 @@ class Comparison:
     basis: str = ""  # what is compared, in words
     min_quotes_rule: str | None = None  # the rule the RFQ's minimum came from, kept from when it was made (R12)
     counting: int = 0  # quotes that count toward the minimum (independent, eligible, valid)
+    asked: dict[str, list[int]] = field(default_factory=dict)  # suppliers asked for some lines only, and which
+
+
+class ScreenExplanation(selection_explain.Explanation):
+    trial: dict[str, Any]
+    buying_rule: str | None
 
 
 def _min_quotes(db: Session, category: str | None) -> int:
@@ -453,6 +500,17 @@ class _VendorScores:
         return self._scores.get(code)
 
 
+def _score_parts(
+    offer: Offer, vendor: scoring.SupplierScore | None, best_cost: Decimal, longest_terms: int
+) -> dict[str, Decimal]:
+    return {
+        "price": sel.price_score(best_cost, offer.cost),
+        "delivery": vendor.delivery if vendor else NEUTRAL,
+        "quality": vendor.quality if vendor else NEUTRAL,
+        "payment_terms": sel.terms_score(offer.payment_days, longest_terms),
+    }
+
+
 def _rank_line(good: list[Offer], rule: sel.SelectionRule, vendors: _VendorScores) -> tuple[list[Offer], str | None]:
     """Order the qualifying offers for the whole quantity, best first, and say how a tie was broken."""
     costs = [o.cost for o in good]
@@ -465,13 +523,7 @@ def _rank_line(good: list[Offer], rule: sel.SelectionRule, vendors: _VendorScore
         best = min(costs)
         longest_terms = max(o.payment_days for o in good)  # like the price, scaled among the qualifying offers only
         for o in good:
-            found = vendors.get(o.supplier_code)
-            parts = {
-                "price": sel.price_score(best, o.cost),
-                "delivery": found.delivery if found else NEUTRAL,
-                "quality": found.quality if found else NEUTRAL,
-                "payment_terms": sel.terms_score(o.payment_days, longest_terms),
-            }
+            parts = _score_parts(o, vendors.get(o.supplier_code), best, longest_terms)
             o.score_parts = parts
             o.score = sel.weighted_score(
                 rule.weights, parts["price"], parts["delivery"], parts["quality"], parts["payment_terms"]
@@ -559,8 +611,11 @@ def _explain_comparison(
     vendors: _VendorScores,
     rule: sel.SelectionRule,
     credit: bool,
+    *,
+    screen: bool = False,
+    route_bands: dict[int, str] | None = None,
 ) -> None:
-    if not quote_rows:
+    if not quote_rows and not route_bands:
         return
     location, on = rfq["delivery_location"], vendors.as_of
     try:
@@ -569,6 +624,23 @@ def _explain_comparison(
         price_rule = None
     doc_flags = {}
     payment = {}
+    quote_details = {}
+    certificates: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if screen and quote_rows:
+        for supplier, kind, verified, expiry in db.execute(
+            text(
+                "select supplier_code, doc_type, verified, expires_on from supplier_document "
+                "where supplier_code = any(:suppliers) and doc_type in ('gst_cert', 'udyam', 'iso', 'licence', 'insurance') "
+                "order by doc_type, expires_on nulls first"
+            ),
+            {"suppliers": [quote["supplier_code"] for quote in quote_rows]},
+        ):
+            expired = expiry is not None and expiry < on
+            status = "expired" if expired else "verified" if verified else "awaiting verification"
+            end = f" · {expiry:%d %b %Y}" if expiry else ""
+            certificates[supplier].append(
+                {"pass": bool(verified) and not expired, "text": f"{DOCUMENT_LABELS[kind]} · {status}{end}"}
+            )
     for quote in quote_rows:
         supplier = quote["supplier_code"]
         docs = documents.check_supplier(db, supplier, on)
@@ -578,6 +650,20 @@ def _explain_comparison(
         payment[quote["no"]] = (
             f"{term} · {count(days, 'day')} credit" if days else str(term or "Payment terms unavailable")
         )
+        if screen:
+            quote_details[quote["no"]] = {
+                "payment_terms_code": quote["payment_terms_code"],
+                "payment_name": payment[quote["no"]] if quote["payment_terms_code"] else None,
+                "advance_pct": str(quote["advance_pct"] or 0),
+                "credit_days": days if quote["payment_terms_code"] and quote["payment_name"] else None,
+                "delivery_terms": quote["delivery_terms"],
+                "warranty_months": quote["warranty_months"],
+                "document_checks": [
+                    *certificates[supplier],
+                    *({"pass": False, "text": problem} for problem in doc_flags[supplier]),
+                ]
+                or [{"pass": True, "text": "Required supplier documents are in order"}],
+            }
     reference: dict[tuple[str, str | None], tuple[Decimal | None, Decimal | None]] = {}
     for line in lines:
         item = line.item_code
@@ -593,11 +679,80 @@ def _explain_comparison(
                     market = min((price for price, _ in markets.prices), default=None)
                 reference[key] = (paid.price if paid else None, market)
             last, market = reference[key]
-        line.explanation = _explain_line(line, rule, credit, vendors, doc_flags, payment, last, market)
+        explanation = _explain_line(line, rule, credit, vendors, doc_flags, payment, last, market)
+        line.explanation = (
+            ScreenExplanation(
+                **explanation,
+                trial=_trial_inputs(line, rule, vendors, quote_details),
+                buying_rule=(route_bands or {}).get(line.rfq_line_no),
+            )
+            if screen
+            else explanation
+        )
+
+
+def _trial_inputs(
+    line: LineComparison, rule: sel.SelectionRule, vendors: _VendorScores, quotes: dict[str, Any]
+) -> dict[str, Any]:
+    """Give the browser the same score inputs used by the rule, without writing a comparison or changing a winner."""
+    whole = [o for o in line.offers if o.compliant and not o.partial]
+    best = min((o.cost for o in whole), default=Decimal(0))
+    longest = max((o.payment_days for o in whole), default=0)
+    result: dict[str, Any] = {}
+    for offer in line.offers:
+        vendor = vendors.get(offer.supplier_code)
+        parts = _score_parts(offer, vendor, best, longest) if offer.compliant and not offer.partial else {}
+        result[offer.quote_no] = {
+            **quotes[offer.quote_no],
+            "score_parts": {name: format(value, "f") for name, value in parts.items()},
+            "vendor_score": str(vendor.total) if vendor else None,
+            "delivery_date": offer.delivery_date.isoformat() if offer.delivery_date else None,
+            "late_by": offer.late_by,
+        }
+    return {
+        "weights": {
+            name: format(getattr(rule.weights, name), "f") for name in ("price", "delivery", "quality", "payment_terms")
+        },
+        "tie_break": rule.tie_break,
+        "offers": result,
+    }
+
+
+def _route_bands(db: Session, rfq: dict[str, Any], lines: list[dict[str, Any]]) -> dict[int, str]:
+    """Use the saved decision date and version to explain the bands that applied when this RFQ was made."""
+    from p2p.sourcing import route  # noqa: PLC0415 - sourcing builds on orders
+
+    by_date: dict[date, buying_route.RouteRule | None] = {}
+    result = {}
+    for line in lines:
+        on = line["route_decided_on"]
+        if not on or not line["route_rule"] or line["route"] != "rfq":
+            continue
+        if on not in by_date:
+            try:
+                by_date[on] = route.rule_for(db, rfq["category_code"], on)
+            except route.RouteError:
+                by_date[on] = None
+        rule = by_date[on]
+        if rule is None or rule.version != line["route_rule"]:
+            continue
+        result[line["line_no"]] = (
+            f"Company rule ({rule.version}, set by the admin). "
+            f"Ask for 1 quote below {format_inr(rule.two_quotes_from)}, "
+            f"2 from {format_inr(rule.two_quotes_from)} and 3 above {format_inr(rule.three_quotes_above)}. "
+            f"The rule counts the value of the same item over {count(rule.window_days, 'day')}."
+        )
+    return result
 
 
 def comparison(
-    db: Session, rfq_no: str, as_of: date, *, cutoff: datetime | None = None, explain: bool = False
+    db: Session,
+    rfq_no: str,
+    as_of: date,
+    *,
+    cutoff: datetime | None = None,
+    explain: bool = False,
+    screen: bool = False,
 ) -> Comparison:
     found = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().first()
     if found is None:
@@ -616,7 +771,13 @@ def comparison(
         dict(r)
         for r in db.execute(
             text(
-                "select l.*, i.base_uom, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date from rfq_line l "
+                "select l.*, coalesce(l.need_by, rl.need_by, r.need_by) as selection_need_by, "
+                "d.decided_on as route_decided_on, d.route, d.route_rule, "
+                "i.base_uom, i.gst_rate_before, i.gst_rate_after, i.gst_rate_change_date from rfq_line l "
+                "left join request r on r.no = l.request_no "
+                "left join request_line rl on rl.request_no = l.request_no and rl.line_no = l.request_line_no "
+                "left join sourcing_decision d on d.request_no = l.request_no and d.line_no = l.request_line_no "
+                "and d.rfq_no = l.rfq_no "
                 "left join item i on i.code = l.item_code where l.rfq_no = :n order by l.line_no"
             ),
             {"n": rfq_no},
@@ -628,7 +789,7 @@ def comparison(
             text(
                 "select q.*, coalesce(s.trade_name, s.legal_name) as supplier_name, s.status as supplier_status, "  # noqa: S608
                 "s.gst_reg_type, s.gstin, coalesce(q.payment_terms_code, s.payment_terms_code) as payment_code, "
-                "t.name as payment_name, coalesce(t.days, 0) as payment_days, "
+                "t.name as payment_name, t.advance_pct, coalesce(t.days, 0) as payment_days, "
                 "(cast(:cat as text) is null or exists (select 1 from supplier_category c where c.supplier_code = s.code "
                 f"and c.category_code = :cat and (c.approved_from is null or c.approved_from <= :d) and {regions.approved_in_scope('c')})) as approved "
                 "from quote q join supplier s on s.code = q.supplier_code "
@@ -677,6 +838,9 @@ def comparison(
                 continue
             net = net_unit_price(ql["unit_price"], ql["discount_pct"])
             offered = ql["qty"] if ql["qty"] is not None and ql["qty"] < line["qty"] else None
+            quote_date, need_by = q["received_on"], line["selection_need_by"]
+            promised = sel.delivery_date(quote_date, ql["delivery_days"])
+            days = (promised - as_of).days if promised else None
             offer = Offer(
                 supplier_code=q["supplier_code"],
                 supplier_name=q["supplier_name"],
@@ -687,21 +851,23 @@ def comparison(
                 net_price=net,
                 value=round_money(line["qty"] * net),
                 gst_rate=ql["gst_rate"],
-                delivery_days=ql["delivery_days"],
+                delivery_days=days,
                 last_price=last.get(line["item_code"]),
                 qty_offered=offered,
                 payment_days=int(q["payment_days"]),
                 supplier_status=str(q["supplier_status"]),
                 counts=standing[q["supplier_code"]][0],
                 why_not=standing[q["supplier_code"]][1],
+                delivery_date=promised,
+                late_by=sel.days_late(quote_date, ql["delivery_days"], need_by),
             )
             offer.flags = sel.must_haves(
                 sel.OfferFacts(
                     as_of=as_of,
                     qty=line["qty"],
-                    need_by=line["need_by"],
+                    need_by=need_by,
                     valid_until=q["valid_until"],
-                    delivery_days=ql["delivery_days"],
+                    delivery_days=days,
                     moq=ql["moq"],
                     gst_rate=ql["gst_rate"],
                     expected_gst_rate=expected,
@@ -712,6 +878,8 @@ def comparison(
                     location_name=where,
                 )
             )
+            if ql["delivery_days"] is not None and promised is None:
+                offer.flags.append("the quoted delivery date is outside the supported calendar")
             if offer.flags and offer.why_not is None:  # dropped for a must-have: say which, beside the "dropped" rank
                 offer.why_not = "; ".join(offer.flags)
             offers.append(offer)
@@ -812,7 +980,7 @@ def comparison(
                 name=line["description"],
                 qty=line["qty"],
                 uom=line["uom"],
-                need_by=line["need_by"],
+                need_by=line["selection_need_by"],
                 offers=offers,
                 recommended=recommended,
                 why=why,
@@ -827,13 +995,25 @@ def comparison(
             )
         )
     if explain:
-        _explain_comparison(db, rfq, quotes, result_lines, vendors, rule, credit)
+        _explain_comparison(
+            db,
+            rfq,
+            quotes,
+            result_lines,
+            vendors,
+            rule,
+            credit,
+            screen=screen,
+            route_bands=_route_bands(db, rfq, lines) if screen else None,
+        )
     invited = [
         dict(r)
         for r in db.execute(
-            text("select supplier_code, responded_at, declined from rfq_supplier where rfq_no = :n"), {"n": rfq_no}
+            text("select supplier_code, responded_at, declined, line_nos from rfq_supplier where rfq_no = :n"),
+            {"n": rfq_no},
         ).mappings()
     ]
+    asked = {str(i["supplier_code"]): sorted(i["line_nos"]) for i in invited if i["line_nos"]}
     suppliers = [
         {
             "supplier_code": q["supplier_code"],
@@ -847,6 +1027,7 @@ def comparison(
             "payment_terms_code": q["payment_terms_code"],
             "payment_days": q["payment_days"],
             "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
+            "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
         }
         for q in quotes
     ]
@@ -862,6 +1043,7 @@ def comparison(
         basis=basis,
         min_quotes_rule=rfq["min_quotes_rule"],
         counting=_independent([o for line in result_lines for o in line.offers if o.compliant and o.counts], linked),
+        asked=asked,
     )
 
 
@@ -875,7 +1057,11 @@ def comparison_as_shown(db: Session, rfq_no: str, today: date, *, explain: bool 
     ).scalar()
     status = db.execute(text("select status from rfq where no = :n"), {"n": rfq_no}).scalar()
     return comparison(
-        db, rfq_no, min(today, awarded_on) if status == "awarded" and awarded_on else today, explain=explain
+        db,
+        rfq_no,
+        min(today, awarded_on) if status == "awarded" and awarded_on else today,
+        explain=explain,
+        screen=explain,
     )
 
 
@@ -1036,10 +1222,21 @@ def award(
     ).first()
     if rfq is None:
         raise QuoteError(f"{rfq_no} does not exist")
-    if rfq[0] == "award_proposed":
+    status = rfq[0]
+    if not agreed:  # one award proposal at a time: a second one while it waits is refused
+        short_award.refuse_if_waiting(db, rfq_no)
+    elif (
+        status == "award_proposed"
+        and not db.execute(
+            text("select 1 from award_decision where rfq_no = :n and status = 'waiting'"), {"n": rfq_no}
+        ).first()
+    ):  # the Manager agreed to the award that was waiting: it is made now
+        status = "sent"
+        db.execute(text("update rfq set status = 'sent' where no = :n"), {"n": rfq_no})
+    if status == "award_proposed":
         raise QuoteError(f"the award of {rfq_no} waits for its approver; it can be withdrawn first")
-    if rfq[0] != "sent":
-        raise QuoteError(f"{rfq_no} is {rfq[0]}; a supplier can only be selected while the RFQ is out")
+    if status != "sent":
+        raise QuoteError(f"{rfq_no} is {status}; a supplier can only be selected while the RFQ is out")
     from p2p.sourcing import negotiations  # noqa: PLC0415
 
     if negotiations.pending(db, rfq_no, as_of):
@@ -1055,6 +1252,7 @@ def award(
     by_line = {line.rfq_line_no: line for line in comp.lines}
     overridden: list[int] = []
     short: list[str] = []
+    late: list[str] = []
     chosen: dict[int, list[tuple[Offer, Decimal]]] = {}
     for line_no, asked in wanted.items():
         line = by_line.get(line_no)
@@ -1076,6 +1274,10 @@ def award(
             expired = next((f for f in offers[s].flags if f.startswith("expired")), None)
             if expired:  # an award is refused after the quote's validity, with or without a reason (Rev s12 #16, OP-9)
                 raise QuoteError(f"{s}'s quote {expired}: ask for a renewed price before selecting it")
+            if offers[s].late_by:
+                late.append(
+                    f"line {line_no}: {offers[s].supplier_name} delivers {count(offers[s].late_by, 'day')} late"
+                )
         chosen[line_no] = [(offers[s], q) for s, q in parts]
         recommended = _is_recommended(line, parts) or (
             internal_recommendation and len(parts) == 1 and parts[0][0] == line.recommended
@@ -1088,6 +1290,8 @@ def award(
                 f"line {line_no}: only {count(line.qualifying, 'quote')} came in and {comp.min_quotes} are wanted"
                 + (f" ({dropped} more did not qualify)" if dropped else "")
             )
+    if late and (actor.kind != "user" or not (reason and reason.strip())):
+        raise QuoteError("a reason is required from the buyer to select a late quote: " + ", ".join(late))
     if (overridden or short) and not (reason and reason.strip()):
         why = []
         if overridden:
@@ -1096,8 +1300,9 @@ def award(
         raise QuoteError("a reason is required: " + " and ".join(why))
     supplier_why = {str(k): by_line[k].explanation for k in chosen}
     if short and not agreed and (above := _needs_agreement(db, rfq_no, chosen, as_of)):
+        short_award.mark_proposed(db, rfq_no)  # committed with the proposal
         pid = proposals.propose(
-            db, actor, action=SHORT_ACTION,
+            db, actor, action=SHORT_ACTION, value=_chosen_value(chosen),
             summary=f"Select on {rfq_no} with too few counting quotes ({above}). Reason: {reason}",
             payload={
                 "rfq": rfq_no, "choices": {str(k): v for k, v in choices.items()},
@@ -1217,7 +1422,7 @@ def award(
     )
 
 
-SHORT_ACTION = "rfq.award_short"
+SHORT_ACTION = short_award.ACTION
 
 
 def _settle(db: Session, rfq_no: str, why: str) -> None:
@@ -1241,10 +1446,15 @@ def _needs_agreement(db: Session, rfq_no: str, chosen: dict[int, list[tuple[Offe
 
     category = db.execute(text("select category_code from rfq where no = :n"), {"n": rfq_no}).scalar()
     limit = route.rule_for(db, category, as_of).agree_above
-    value = sum(
+    value = _chosen_value(chosen)
+    return f"{format_inr(value)} is above {format_inr(limit)}" if value > limit else ""
+
+
+def _chosen_value(chosen: dict[int, list[tuple[Offer, Decimal]]]) -> Decimal:
+    """The selection's value before tax: a whole line at its offer's value, a share at its quantity."""
+    return sum(
         (round_money(q * o.net_price) if q else o.value for picked in chosen.values() for o, q in picked), Decimal(0)
     )
-    return f"{format_inr(value)} is above {format_inr(limit)}" if value > limit else ""
 
 
 def _source_requests(db: Session, rfq_no: str, line_nos: list[int]) -> list[str]:
@@ -1294,7 +1504,24 @@ def _award_agreed(db: Session, payload: dict[str, Any], actor: Actor) -> dict[st
     )  # fmt: skip
     if result.decision is not None:
         return {"award_proposed": result.decision.decision_id, "approver": result.decision.approver}
-    return {"awarded": {str(k): v for k, v in result.awarded.items()}, "complete": result.complete}
+    orders = _order_now(db, payload.get("tenant"), str(payload["rfq"]), list(result.awarded))
+    return {"awarded": {str(k): v for k, v in result.awarded.items()}, "complete": result.complete, "orders": orders}
+
+
+def _order_now(db: Session, tenant: Any, rfq_no: str, line_nos: list[int]) -> list[str]:
+    """The approver sees the orders the award made: they are made now (the queued job then finds nothing left)."""
+    if not tenant:
+        return []
+    from p2p.orders import service  # noqa: PLC0415 - the order service reads awards made here
+
+    made: list[str] = []
+    for request_no in _source_requests(db, rfq_no, line_nos):
+        try:
+            made += service.order_request(db, str(tenant), request_no, as_of=business_today()).pos
+            db.commit()
+        except Exception:  # noqa: BLE001 - the queued job orders it instead
+            db.rollback()
+    return made
 
 
 def auto_award(db: Session, tenant: str, rfq_no: str, *, as_of: date) -> AwardResult | None:
@@ -1306,6 +1533,8 @@ def auto_award(db: Session, tenant: str, rfq_no: str, *, as_of: date) -> AwardRe
     from p2p.sourcing import negotiations  # noqa: PLC0415
 
     header = db.execute(text("select kind, autopilot_policy_revision from rfq where no = :n"), {"n": rfq_no}).one()
+    if short_award.pending(db, rfq_no):
+        return None  # an award waits for the Manager
     if header[0] == "period" or header[1] is not None or negotiations.started(db, rfq_no):
         return None  # a period award is always proposed by a buyer and decided by the band's approver
     comp = comparison(db, rfq_no, as_of)

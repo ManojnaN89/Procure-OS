@@ -220,17 +220,18 @@ const StoreCheckView = {
       { label: "To buy", value: plural(coverage.toBuy, "item"), tone: "amber" },
       { label: "On order", value: plural(coverage.onOrder, "item"), tone: "blue" },
     ], "Stock check coverage");
-    const lines = stats + '<div class="u-mt-3">' + UI.dataTable({
+    const basis = this.stockBasis(check);
+    const lines = stats + (basis ? `<p class="cell-muted u-mt-2">${this.esc(basis)}</p>` : "") + '<div class="u-mt-3">' + UI.dataTable({
       label: "Stock check lines", open: true, empty: "No stock check lines",
       columns: [
         { key: "item", label: "Item" }, { key: "need", label: "Needed", width: 75, numeric: true },
-        { key: "usable", label: "In stock", numeric: true },
+        { key: "usable", label: "Usable on hand", numeric: true },
         { key: "setAside", label: "Set aside", width: 77, numeric: true },
         { key: "short", label: "Short", width: 64, numeric: true },
       ],
       rows: check.lines.map((line) => ({
         key: line.mr_line_id,
-        values: { item: line.item_name, need: line.need_qty, setAside: line.from_stock, short: line.uncovered },
+        values: { item: line.item_name, need: line.need_qty, usable: line.counted_qty ?? line.usable, setAside: line.from_stock, short: line.uncovered },
         cells: {
           item: UI.recordButton(Master.name(line.item_name, line.item_code, "Item"), line.item_code),
           need: Master.qty(line.need_qty, line.uom), usable: Master.qty(line.counted_qty ?? line.usable), setAside: Master.qty(line.from_stock),
@@ -254,10 +255,11 @@ const StoreCheckView = {
         <div id="scLineReview"></div>
         <div id="scCorrection"></div>
         <div id="scConfirmErr" class="field-error" role="alert"></div>
-        ${preview ? "" : '</div><aside class="doc-side">' + UI.stockInsight(check) +
+        ${preview ? '<div data-record-activity></div>' : '</div><aside class="doc-side"><div data-record-activity></div>' + UI.stockInsight(check) +
           UI.card({ title: "Activity", body: UI.timeline([{ title: this.triggerWords(check.trigger), date: check.as_of }]) }) +
           '</aside></div>'}
       </section>`;
+    void UI.activity(body.querySelector("[data-record-activity]"), { type: "stock_check", id: check.no });
     body.querySelector("#scBack")?.addEventListener("click", () => Router.go("store-check"));
     const root = panel || body;
     const confirm = root.querySelector("#scConfirm");
@@ -283,7 +285,8 @@ const StoreCheckView = {
         ["Asked", Master.qty(line.need_qty, line.uom)], ["From stock", Master.qty(line.from_stock, line.uom)],
         ["Extra needed", Master.qty(line.uncovered, line.uom)], ["Needed by", UI.date(line.need_by)], ["Usable", Master.qty(line.usable, line.uom)],
         ["Quarantine", Master.qty(line.quarantine)], ["Blocked", Master.qty(line.blocked)],
-        ["Safety stock", Master.qty(line.safety)], ["Free", Master.qty(line.free)],
+        ["Safety stock", Master.qty(line.safety)], ["Free after reservations and safety stock", Master.qty(line.free, line.uom)],
+        ["Stock source", Number(line.from_stock) > 0 ? (line.basis === "net" ? "Goods received for this need" : "Free stock at this location") : ""],
         ["On time", Master.qty(line.timely)], ["Late", Master.qty(line.late)],
         ["Correction reason", this.esc(line.correction_reason || "")],
       ]));
@@ -446,15 +449,21 @@ const StoreCheckView = {
     const count = Object.keys(data.set_aside || {}).length;
     const stock = count ? `Set aside ${plural(count, "item")}` : "No stock set aside";
     const destinations = data.next?.documents || [];
-    const destination = destinations.find((doc) => doc.status === "submitted") || destinations[0];
+    const destination = destinations.find((doc) => doc.status === "submitted" && this.requestHref(doc))
+      || destinations.find((doc) => this.requestHref(doc));
     const words = destinations.map((doc) => {
       const outcome = data.created_requests?.includes(doc.no) ? "created" : "updated";
-      return `Request ${doc.no} ${outcome} — ${this.requestOutcome(data, doc.no, doc)}`;
+      return this.requestOutcome(data, doc.no, doc, outcome);
     });
     const futureStock = Object.keys(data.incoming_pegged || {}).length ? "Incoming stock linked" : "";
-    UI.toast([stock, futureStock, ...(words.length ? words : ["No purchase request created"])].filter(Boolean).join(" · "),
+    const open = destination?.href?.startsWith("#/requisitions/")
+      ? `#/requisitions?highlight=${encodeURIComponent(destination.no)}` : this.requestHref(destination);
+    const stockOnly = count && check.lines.every((line) => Number(line.uncovered) === 0);
+    const noPurchase = ["No purchase request created", stockOnly ? "Stores can issue the stock" : "Review the material request"];
+    UI.toast([`Stock check ${no} confirmed`, stock, futureStock, ...(words.length ? words : noPurchase)]
+      .filter(Boolean).join(" · "),
       Object.keys(data.submission_errors || {}).length ? "warning" : "success",
-      this.requestHref(destination) || `#/material-requests/${encodeURIComponent(check.mr_no)}`);
+      open || `#/material-requests/${encodeURIComponent(check.mr_no)}`);
     await this.afterDecision(panel, no);
   },
 
@@ -464,15 +473,26 @@ const StoreCheckView = {
     if (panel?.isConnected && document.getElementById("scBody")) await this.reload();
   },
 
-  requestOutcome(data, no, doc) {
-    if (data.submission_errors?.[no]) return `draft · ${data.submission_errors[no]}`;
-    if (doc?.status === "submitted") return `waiting for ${doc.next_owner || "approval"}`;
-    if (doc?.status === "draft" && doc.next_owner) return `Ready to submit · ${doc.next_owner}`;
-    return doc?.message || "Draft request";
+  requestOutcome(data, no, doc, outcome, includeNumber = true) {
+    const prefix = includeNumber ? `Request ${no} ${outcome}` : outcome;
+    const draft = data.draft_handoffs?.[no];
+    const error = data.submission_errors?.[no];
+    if (doc?.status === "submitted") {
+      const submitted = data.submitted_requests?.[no] === "submitted" ? " and sent for approval" : "";
+      return `${prefix}${submitted} · ${doc.next_owner ? `Waiting for ${doc.next_owner} to approve` : "Waiting for approval"}`;
+    }
+    if (doc?.status === "draft" || draft) {
+      const owner = draft?.owner || doc?.next_owner;
+      const department = draft?.department ? ` (handles requests for ${draft.department})` : "";
+      const next = owner ? `Waiting for ${owner} to submit` : "A requester needs to be assigned";
+      const approval = draft?.approver ? `Under today's rules, approval goes to ${draft.approver}.` : draft?.approval_note;
+      return `${prefix} as a draft${owner ? ` for ${owner}${department}` : ""} · ${next}.${error || approval ? ` ${error || approval}` : ""}`;
+    }
+    return `${prefix} · ${doc?.message || "Check the request status"}${doc?.next_owner ? ` · ${doc.next_owner}` : ""}`;
   },
 
   requestHref(doc) {
-    if (doc?.href?.startsWith("#/requisitions/")) return `#/requisitions?highlight=${encodeURIComponent(doc.no)}`;
+    if (doc?.href?.startsWith("#/requisitions/")) return doc.href;
     return Auth.can("track.view") ? doc?.href : "";
   },
 
@@ -484,11 +504,11 @@ const StoreCheckView = {
       <fieldset class="form-grid" data-planner-line="${this.esc(line.id)}">
         <legend>${this.esc(line.item)}</legend>
         <label class="field">Needed quantity (${this.esc(UI.unit(line.unit))})
-          <input name="qty" type="number" min="0.0001" step="0.0001" required value="${this.esc(line.qty)}">
+          <input name="qty" type="number" min="${line.whole_quantity ? "1" : "0.0001"}" step="${line.whole_quantity ? "1" : "0.0001"}" max="${this.esc(check.max_quantity || "")}" data-unit="${this.esc(line.unit)}" required value="${this.esc(line.qty)}">
         </label>
         <label class="field">Need by <input name="need_by" type="date" required value="${this.esc(line.need_by)}"></label>
       </fieldset>`).join("");
-    const form = check.can_resend ? `<form class="panel" data-check-resend>
+    const form = check.can_resend ? `<form class="panel" data-check-resend novalidate>
       ${planningLines}
       <label class="field">What changed? (optional)<textarea name="note" rows="2"></textarea></label>
       <button type="submit" class="btn btn-primary">Send to Stores again</button>
@@ -500,18 +520,27 @@ const StoreCheckView = {
       facets: [["Material request", UI.documentNumber(check.mr_no)],
         ...(check.planner ? [["Planner notified", this.esc(check.planner)]] : []),
         ...(replacement ? [["New stock check", replacement]] : [])],
-      body: (check.reason ? UI.formSection("Reason", UI.tableText(check.reason)) : "") + form,
+      body: (check.reason ? UI.formSection("Reason", UI.tableText(check.reason)) : "") + form + '<div data-record-activity></div>',
       activity: [{ title: label, date: check.decided_at }],
     };
     const panel = body.closest("dialog");
     if (panel) UI.refreshPanel(panel, options);
     else body.innerHTML = Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader(options) + options.body;
+    void UI.activity((panel || body).querySelector("[data-record-activity]"), { type: "stock_check", id: check.no });
     const target = (panel || body).querySelector("[data-check-resend]");
     if (target) target.onsubmit = async (event) => {
       event.preventDefault();
       const lines = {};
       for (const line of target.querySelectorAll("[data-planner-line]")) {
         const changed = [...line.querySelectorAll("input")].filter((input) => input.value !== input.defaultValue);
+        for (const input of changed) {
+          const message = input.name === "qty" ? quantityError(input, { unit: input.dataset.unit }) :
+            !input.value ? "Enter a needed-by date." : check.latest_need_by &&
+              (input.value < businessToday() || input.value > check.latest_need_by) ?
+                `Choose a date from ${UI.date(businessToday())} to ${UI.date(check.latest_need_by)}.` : "";
+          if (input.name !== "qty") UI.fieldError(input, message);
+          if (message) { input.focus(); return; }
+        }
         if (changed.length) lines[line.dataset.plannerLine] = Object.fromEntries(changed.map((input) => [input.name, input.value]));
       }
       const result = await this.answer(check.no, "resend", { note: target.elements.note.value, lines },
@@ -524,6 +553,15 @@ const StoreCheckView = {
     };
   },
 
+  stockBasis(check) {
+    if (check.lines.length && check.lines.every((line) => line.basis === "net")) {
+      return "Stock was already counted in planning. Only deliveries bought for this need can be set aside here.";
+    }
+    return check.source_kind === "manual"
+      ? "Uses free stock at this location after reservations and safety stock. An MRP run counts stock for planning only."
+      : "";
+  },
+
   showConfirmation(data, check, body) {
     const next = data.next;
     const destinations = new Map((next?.documents || []).map((doc) => [doc.no, doc]));
@@ -533,17 +571,19 @@ const StoreCheckView = {
     });
     const requests = (data.requests || []).map((no) => {
       const doc = destinations.get(no);
-      const status = this.requestOutcome(data, no, doc);
-      const href = doc?.href?.startsWith("#/requisitions/") ? doc.href : this.requestHref(doc);
-      const outcome = data.created_requests && (data.created_requests.includes(no) ? "Created" : "Updated");
+      const outcome = data.created_requests ? (data.created_requests.includes(no) ? "Created" : "Updated") : "Linked";
+      const status = this.requestOutcome(data, no, doc, outcome, false);
+      const href = this.requestHref(doc);
       const ordered = (data.purchases || []).filter((line) => line.request_no === no).map((line) => {
         const item = check.lines.find((entry) => entry.item_code === line.item_code);
         return `${Master.qty(line.qty, line.uom)} · ${this.esc(item?.item_name || line.item_code)}`;
       });
-      return `<li>${UI.documentNumber(no, { href })} · ${outcome ? outcome + " · " : ""}${this.esc(status)}
+      return `<li>${UI.documentNumber(no, { href })} · ${this.esc(status)}
         ${ordered.length ? `<ul class="u-list">${ordered.map((line) => `<li>${line}</li>`).join("")}</ul>` : ""}</li>`;
     });
-    const items = stock.length ? `<ul class="u-list">${stock.join("")}</ul>` : UI.recordEmpty("No stock was set aside.");
+    const basis = this.stockBasis(check);
+    const items = (stock.length ? `<ul class="u-list">${stock.join("")}</ul>` : UI.recordEmpty("No stock was set aside."))
+      + (basis ? `<p class="cell-muted u-mt-2">${this.esc(basis)}</p>` : "");
     const purchases = UI.formSection("Requested for purchase", requests.length ? `<ul class="u-list">${requests.join("")}</ul>` :
       UI.recordEmpty("No purchase request was created."));
     const facts = [["Material request", UI.documentNumber(check.mr_no, { href: `#/material-requests/${encodeURIComponent(check.mr_no)}` })],
@@ -551,8 +591,9 @@ const StoreCheckView = {
     const dialog = body.closest("dialog");
     const options = {
       id: "check-preview", title: "Stock check", number: data.check, status: UI.statusChip("Confirmed", "done"),
-      owner: next?.next_owner || "Stores", nextStep: next?.message || "Review the material request",
-      facets: facts, href: `#/store-check/${encodeURIComponent(data.check)}`, body: `<div id="scNote">${purchases}</div>`,
+      owner: next?.next_owner || "Stores", nextStep: next?.documents?.[0]?.status === "draft" && next.next_owner
+        ? `Waiting for ${next.next_owner} to submit` : next?.message || "Review the material request",
+      facets: facts, href: `#/store-check/${encodeURIComponent(data.check)}`, body: `<div id="scNote">${purchases}</div><div data-record-activity></div>`,
       items: UI.formSection("Stock set aside", items),
       insight: UI.stockInsight(check), activity: [{ title: "Stock check confirmed" }],
     };
@@ -561,7 +602,8 @@ const StoreCheckView = {
       body.innerHTML = Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader(options) +
         `<div id="scNote" class="doc-layout" role="status"><div class="doc-main">
           ${UI.card({ title: "Stock set aside", body: items })}${purchases}
-        </div><aside class="doc-side">${options.insight}${UI.card({ title: "Activity", body: UI.timeline(options.activity) })}</aside></div>`;
+        </div><aside class="doc-side">${options.insight}<div data-record-activity></div>${UI.card({ title: "Activity", body: UI.timeline(options.activity) })}</aside></div>`;
     }
+    void UI.activity((dialog || body).querySelector("[data-record-activity]"), { type: "stock_check", id: check.no });
   },
 };

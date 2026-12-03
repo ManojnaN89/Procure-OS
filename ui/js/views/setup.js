@@ -145,7 +145,7 @@ const SetupView = {
     if (!["setup", "cutover"].includes(state)) return { button: "", reason: "" };
     let reason = "";
     if (!Auth.can("admin.settings")) reason = "An administrator with company settings access can take the company live.";
-    else if (state === "setup") reason = "The platform team must start cutover before you can go live.";
+    else if (state === "setup") reason = "The platform team starts cutover. While you wait, finish readiness checks and prepare open documents.";
     else if (!readiness || readiness.state !== state) reason = "Readiness is unavailable. Use Check again.";
     else if (!readiness.ready) reason = "Clear the required readiness blockers to go live.";
     return {

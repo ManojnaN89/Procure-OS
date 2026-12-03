@@ -585,7 +585,9 @@ const CloseView = {
     ], "Close checks");
     const activityCard = UI.card({ title: "Activity", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No close activity recorded.") });
     const summary = tasks.find((task) => task.key === "accrue" && task.amount != null);
-    const insight = summary ? UI.insight({ summary: `${UI.wholeMoney(summary.amount)} received and not invoiced at ${UI.month(period)} month-end.` })
+    const accrual = summary && UI.money(summary.amount, true);
+    const insight = summary ? UI.insight({ summary: `${accrual} received and not invoiced at ${UI.month(period)} month-end.`,
+      rows: [["Received and not invoiced", accrual]] })
       : UI.card({ title: "AI insight", body: UI.recordEmpty("No data yet") });
     const warningsCard = UI.card({ title: "Close checks and warnings", body: warnings });
     const footer = this.monthDecisionBar(preview) + '<div id="monthNote" class="field-error" role="alert"></div>';
@@ -644,7 +646,7 @@ const CloseView = {
       { key: "receipts", label: "Receipts posted", owner: "Stores" },
       { key: "invoices", label: "Invoices matched or blocked", owner: "Accounts payable",
         state: invoices?.length ? "Review" : received?.length < 500 && preview.status === "open" ? "Done" : "",
-        detail: invoices ? plural(invoices.length, "invoice awaiting match") : "", href: "#/invoices" },
+        detail: invoices ? `${plural(invoices.length, "invoice")} awaiting matching` : "", href: "#/invoices" },
       { key: "bank", label: "Bank statement reconciled", owner: "Finance",
         state: bank ? "Review" : "", amount: bank?.amount, detail: bank?.words, href: "#/reconciliation/bank" },
       { key: "statements", label: "Supplier statements matched", owner: "Accounts payable",
@@ -675,7 +677,7 @@ const CloseView = {
     return UI.card({ cls: "u-mt-3", body: `<div class="u-stack">
       <strong>Progress · ${done} of ${tasks.length}</strong>
       <progress style="width:100%;accent-color:var(--color-success-text)" aria-label="Period close tasks complete" value="${done}" max="${tasks.length}">${done} of ${tasks.length}</progress>
-      <span class="cell-muted">${done} done · ${working} to review or in progress · ${tasks.length - done - working} without status data</span>
+      <span class="cell-muted">${done} done · ${working} to review or in progress · ${tasks.length - done - working} not started</span>
     </div>` });
   },
 
@@ -689,7 +691,7 @@ const CloseView = {
         key: task.key, values: { amount: task.amount },
         cells: { task: `<strong>${this.esc(task.label)}</strong>${task.detail ? `<div class="cell-muted">${this.esc(task.detail)}</div>` : ""}`,
           owner: this.esc(task.owner), amount: UI.wholeMoney(task.amount),
-          status: task.state ? UI.statusChip(task.state, task.state === "Done" ? "done" : "waiting") : "No data yet",
+          status: task.state ? UI.statusChip(task.state, task.state === "Done" ? "done" : "waiting") : "Not started",
           review: this.closeWarningLink(task.href) },
       })),
     });
@@ -988,9 +990,10 @@ const CloseView = {
     }
     await this.loadVendors();
     if (!document.body.contains(body)) return;
+    const today = businessToday();
     body.innerHTML = `<form id="measureFilters" class="form-grid">
-      ${FinanceDisplay.dateField({ label: "From", id: "measureFrom", name: "from", optional: true })}
-      ${FinanceDisplay.dateField({ label: "To", id: "measureTo", name: "to", optional: true })}
+      ${FinanceDisplay.dateField({ label: "From", id: "measureFrom", name: "from", value: today.slice(0, 7) + "-01", optional: true })}
+      ${FinanceDisplay.dateField({ label: "To", id: "measureTo", name: "to", value: today, optional: true })}
       <label class="field">Item<input id="measureItem" name="item" type="search" autocomplete="off"></label>
       ${UI.filterSelect({ label: "Supplier", name: "supplier", options: [["", "All suppliers"], ...(this.vendors || []).map((row) => [row.code || row.id, row.name || row.legal_name || row.code])], value: "" })}
       </form>
@@ -1119,11 +1122,23 @@ const CloseView = {
     const measure = this.measures && this.measures[key];
     if (!box || !measure) return;
     const names = new Map((this.vendors || []).map((row) => [row.code || row.id, row.name || row.legal_name]));
+    const groups = (label, entries, nameFor) => entries?.length ? UI.dataTable({
+      label: `Price variance by ${label.toLowerCase()}`, open: true,
+      columns: [{ key: "name", label, sort: false }, { key: "total", label: "Total vs standard", numeric: true, sort: false }],
+      rows: entries.map(({ code, total }) => ({ key: code || label, cells: {
+        name: UI.tableText(nameFor(code) || code || `${label} unavailable`),
+        total: PriceVariance.figure({ amount: total }),
+      } })),
+    }) : "";
+    const breakdown = key === "ppv" ? `<div class="u-stack">
+      ${groups("Item", measure.by_item, (code) => this.measureNames?.get(code))}
+      ${groups("Supplier", measure.by_supplier, (code) => names.get(code))}</div>` : "";
     const amount = [{ key: "qty", label: "Quantity", numeric: true }, { key: "unit_price", label: "Unit price", numeric: true },
       { key: "reference_price", label: "Reference price", numeric: true }, { key: "amount", label: "Amount", numeric: true }];
     box.innerHTML = UI.card({
-      title: this.esc(measure.label), actions: UI.money(measure.total, true),
-      body: UI.dataTable({
+      title: this.esc(measure.label),
+      actions: key === "ppv" ? PriceVariance.figure({ amount: measure.total }) : UI.money(measure.total, true),
+      body: `<p class="cell-muted">${this.esc(measure.meaning || "")}</p>${breakdown}<div data-price-measure-lines>` + UI.dataTable({
         label: measure.label, minWidth: 965, open: true, empty: "No lines match these filters",
         columns: [{ key: "date", label: "Date" }, { key: "item", label: "Item" }, { key: "supplier", label: "Supplier" },
           { key: "order", label: "Order" }, ...amount, { key: "reference", label: "Reference" }],
@@ -1137,12 +1152,13 @@ const CloseView = {
               supplier: UI.tableText(supplier || (row.supplier_code ? "Supplier" : "—")),
               order: row.po_no ? InvoicesView.orderLink(row.po_no) : "—",
               qty: this.esc(formatQty(row.qty)), unit_price: UI.wholeMoney(row.unit_price),
-              reference_price: UI.wholeMoney(row.reference_price), reference: this.measureReference(row), amount: UI.wholeMoney(row.amount) },
+              reference_price: UI.wholeMoney(row.reference_price), reference: this.measureReference(row),
+              amount: key === "ppv" ? PriceVariance.figure({ amount: row.amount }) : UI.wholeMoney(row.amount) },
           };
         }),
-      }),
+      }) + "</div>",
     });
-    UI.bindTable(box.querySelector(".suite-table-scroll"), { onOpen: (index, opener) => {
+    UI.bindTable(box.querySelector("[data-price-measure-lines] .suite-table-scroll"), { onOpen: (index, opener) => {
       const row = measure.rows[Number(index)];
       const name = row.item_name || row.description || this.measureNames?.get(row.item_code) || "Item";
       UI.openPreview(box, {

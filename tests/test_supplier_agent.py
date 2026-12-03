@@ -20,6 +20,7 @@ from p2p.agents import autonomy, supplier_comms
 from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.supplier_message import SupplierMessage
 from p2p.formulas import supplier_changes as rules
+from p2p.formulas.calendar import BusinessCalendar
 from p2p.main import app
 from p2p.orders import dispatch
 from p2p.platform import emails, sod, worker
@@ -36,17 +37,18 @@ PROMISED = date(2026, 11, 20)
 
 @pytest.mark.parametrize(
     ("days_later", "ok"),
-    [(-5, True), (0, True), (1, True), (3, True), (4, False), (10, False)],
+    [(-5, True), (0, True), (3, True), (6, True), (7, False), (10, False)],
 )
 def test_a_later_date_is_accepted_up_to_the_tolerance_and_the_last_day_counts(days_later: int, ok: bool) -> None:
-    verdict = rules.judge_date(PROMISED, PROMISED + timedelta(days=days_later), 3)
+    calendar = BusinessCalendar.of([date(2026, 11, 23)])
+    verdict = rules.judge_date(PROMISED, PROMISED + timedelta(days=days_later), 3, calendar)
 
     assert verdict.ok is ok
 
 
 def test_without_a_date_to_compare_nothing_is_accepted() -> None:
-    assert not rules.judge_date(PROMISED, None, 3).ok
-    assert not rules.judge_date(None, PROMISED, 3).ok
+    assert not rules.judge_date(PROMISED, None, 3, BusinessCalendar()).ok
+    assert not rules.judge_date(None, PROMISED, 3, BusinessCalendar()).ok
     assert rules.requested_date(PROMISED, None, 2) == PROMISED + timedelta(days=2)
     assert rules.requested_date(PROMISED, date(2026, 12, 1), 2) == date(2026, 12, 1)  # a written date wins
     assert rules.requested_date(None, None, 2) is None
@@ -66,6 +68,21 @@ def test_a_price_change_is_only_ever_shown_as_a_percentage() -> None:
 
 
 # ---- a placed order and a scripted model ------------------------------------------------------
+
+
+def _delivery_holiday(shop: Session, po_no: str) -> None:
+    shop.execute(
+        text(
+            "update location set working_days = 'Mon-Fri' where code = (select ship_to_location from po where no = :po)"
+        ),
+        {"po": po_no},
+    )
+    shop.execute(text("""
+        insert into ref_holiday (holiday_date, scope, kind, name)
+        select '2026-11-23', state_code, 'closed', 'Test holiday'
+        from location where code = (select ship_to_location from po where no = :po)
+    """), {"po": po_no})  # fmt: skip
+    shop.commit()
 
 
 def _placed(shop: Session, qty: str = "10", promised: date | None = PROMISED) -> str:
@@ -237,21 +254,25 @@ def test_a_date_within_the_tolerance_moves_the_promised_date_and_the_supplier_is
     shop: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     po_no = _placed(shop)
+    _delivery_holiday(shop, po_no)
     outbox.sent.clear()
 
     done, _ = _handle(
-        shop, po_no, "Sorry, we can deliver only by 23 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 23))
+        shop, po_no, "Sorry, we can deliver only by 26 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 26))
     )
 
     assert done is not None and done.status == "applied"
-    assert _promised(shop) == date(2026, 11, 23)
+    assert _promised(shop) == date(2026, 11, 26)
     audit = shop.execute(
-        text("select actor_id, before, after from audit_event where action = 'po.promised_date_change'")
+        text(
+            "select actor_id, before, after, reason, rule_version from audit_event where action = 'po.promised_date_change'"
+        )
     ).one()
     assert audit[0] == "supplier_comms" and audit[1] == {"line": 1, "promised_date": "2026-11-20"}
-    assert audit[2] == {"line": 1, "promised_date": "2026-11-23", "version": 1}
+    assert audit[2] == {"line": 1, "promised_date": "2026-11-26", "version": 1}
+    assert "3 working days" in audit.reason and audit.rule_version.startswith("tolerance v")
     (mail,) = outbox.sent
-    assert mail["to"] == "s1@supplier.example" and "23 Nov 2026" in mail["body"]
+    assert mail["to"] == "s1@supplier.example" and "26 Nov 2026" in mail["body"]
     assert shop.execute(text("select status from supplier_message")).scalar_one() == "applied"
     assert _tasks(shop) == []
 
@@ -260,17 +281,19 @@ def test_a_date_past_the_tolerance_is_not_applied_and_a_buyer_gets_a_task_with_a
     shop: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     po_no = _placed(shop)
+    _delivery_holiday(shop, po_no)
     outbox.sent.clear()
 
     done, _ = _handle(
-        shop, po_no, "We can deliver only by 24 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 24))
+        shop, po_no, "We can deliver only by 27 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 27))
     )
 
     assert done is not None and done.status == "task" and done.reply_draft
     assert _promised(shop) == PROMISED  # unchanged
     assert outbox.sent == []  # nothing goes out without a person
     (kind, title, payload) = _tasks(shop)[0]
-    assert kind == "supplier_change" and "4 days" in title
+    assert kind == "supplier_change" and "4 working days" in title
+    assert "26 Nov 2026" in done.reply_draft
     assert payload is not None and payload["within_tolerance"] is False and payload["reply_draft"]
     assert shop.execute(text("select assignee from task where kind = 'supplier_change'")).scalar_one() == _buyer(shop)
 
@@ -278,10 +301,10 @@ def test_a_date_past_the_tolerance_is_not_applied_and_a_buyer_gets_a_task_with_a
 def test_a_delay_in_days_is_counted_from_the_promised_date(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no = _placed(shop)
 
-    done, _ = _handle(shop, po_no, "Delivery will be late by 2 days.", _reading("delay", delay_days=2))
+    done, _ = _handle(shop, po_no, "Delivery will be late by 3 days.", _reading("delay", delay_days=3))
 
     assert done is not None and done.status == "applied"
-    assert _promised(shop) == PROMISED + timedelta(days=2)
+    assert _promised(shop) == PROMISED + timedelta(days=3)
 
 
 def test_a_delay_with_no_number_or_date_is_for_a_buyer(shop: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -296,7 +319,7 @@ def test_a_change_within_tolerance_still_waits_for_a_buyer_when_the_gate_is_off(
     po_no = _placed(shop)
 
     done, _ = _handle(
-        shop, po_no, "We can deliver by 21 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 21)), auto=False
+        shop, po_no, "We can deliver by 23 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 23)), auto=False
     )
 
     assert done is not None and done.status == "task" and "not applied automatically" in done.action
@@ -309,7 +332,7 @@ def test_the_kill_switch_stops_automatic_changes(shop: Session, outbox: Outbox) 
     autonomy.set_kill_switch(shop, sod.user(1), True, "incident")
 
     done, _ = _handle(
-        shop, po_no, "We can deliver by 21 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 21)), auto=False
+        shop, po_no, "We can deliver by 23 Nov 2026.", _reading("date_change", new_date=date(2026, 11, 23)), auto=False
     )
 
     assert done is not None and done.status == "task" and "kill switch" in done.action

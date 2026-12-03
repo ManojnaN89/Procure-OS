@@ -2,6 +2,8 @@ const PortalRFQs = {
   fieldLabels: {
     qty: "Quantity", unit_price: "Unit price", currency: "Currency",
     gst_rate: "GST rate", price_includes_gst: "Price includes GST", delivery_on: "Delivery date",
+    payment_days: "Payment terms (days)", freight_included: "Freight", freight: "Freight amount",
+    warranty_months: "Warranty (months)", valid_until: "Valid until",
   },
 
   render(host, no) {
@@ -232,6 +234,9 @@ const PortalRFQs = {
         : stale ? "This draft belongs to an earlier version of the RFQ." : "Quote entry is closed.";
       host.innerHTML = `<div class="quote-source-layout"><div class="quote-source-main">${UI.card({ title: "Your quote", actions: status, body: `<p role="status">${escapeHtml(note)}</p>
         ${draft ? `<dl class="portal-facts portal-fields">
+          <div><dt>Payment terms</dt><dd>${draft.payment_days == null ? "—" : escapeHtml(plural(draft.payment_days, "day"))}</dd></div>
+          <div><dt>Freight</dt><dd>${draft.freight_included ? "Included" : escapeHtml(PortalUI.money(draft.freight))}</dd></div>
+          <div><dt>Warranty</dt><dd>${draft.warranty_months == null ? "—" : escapeHtml(plural(draft.warranty_months, "month"))}</dd></div>
           <div><dt>Valid until</dt><dd>${PortalUI.date(draft.valid_until)}</dd></div>
           <div><dt>Remarks</dt><dd>${PortalUI.text(draft.remarks)}</dd></div>
         </dl>` : ""}
@@ -259,8 +264,25 @@ const PortalRFQs = {
         ${UI.card({ title: "Your prices", actions: status, body: `<div class="portal-stack">
           ${message ? `<p class="portal-status" role="status">${escapeHtml(message)}</p>` : ""}
           ${this.review(draft)}
+          <datalist id="portal-gst-rates">${(rfq.gst_rates || []).map((rate) => `<option value="${escapeHtml(rate)}"></option>`).join("")}</datalist>
           <div class="portal-quote-items">${rfq.lines.map((line) => this.line(line, offers.get(line.line_no), !draft)).join("")}</div>
-          ${PortalUI.dateField("Valid until", "valid_until", draft?.valid_until)}
+          <fieldset class="portal-line">
+            <legend>Quote terms</legend>
+            <div class="portal-fields">
+              <label>Payment terms (days)<input type="number" name="payment_days" min="0" step="1"
+                value="${escapeHtml(draft?.payment_days)}"></label>
+              <label>Freight<select name="freight_included">
+                <option value="">Choose</option>
+                <option value="yes"${draft?.freight_included === true ? " selected" : ""}>Included</option>
+                <option value="no"${draft?.freight_included === false ? " selected" : ""}>Charged separately</option>
+              </select></label>
+              <label data-freight-amount>Freight amount (₹)<input type="number" name="freight" min="0" step="0.01"
+                value="${escapeHtml(draft?.freight)}"></label>
+              <label>Warranty (months)<input type="number" name="warranty_months" min="0" step="1"
+                value="${escapeHtml(draft?.warranty_months)}"></label>
+              ${PortalUI.dateField("Valid until", "valid_until", draft?.valid_until)}
+            </div>
+          </fieldset>
           <label>Remarks (optional)<textarea name="remarks" rows="2" maxlength="2000">${escapeHtml(draft?.remarks)}</textarea></label>
         </div>` })}
         ${UI.card({ title: "Prefer Excel?", cls: "portal-quote-upload", body: `<div class="portal-stack">
@@ -277,6 +299,14 @@ const PortalRFQs = {
 
     const form = host.querySelector("[data-quote-form]");
     form.querySelector("[data-rfq-download]").onclick = (event) => this.download(event.currentTarget, rfq);
+    const freightChoice = form.elements.freight_included;
+    const freightField = form.querySelector("[data-freight-amount]");
+    const updateFreight = () => {
+      freightField.hidden = freightChoice.value !== "no";
+      form.elements.freight.disabled = freightField.hidden;
+    };
+    freightChoice.addEventListener("change", updateFreight);
+    updateFreight();
     if (!draft) form.addEventListener("keydown", (event) => {
       if (event.key !== "Enter" || event.isComposing || !event.target.matches('input:not([type="file"], [type="checkbox"])')) return;
       event.preventDefault();
@@ -304,6 +334,10 @@ const PortalRFQs = {
     });
     const dataFrom = (data) => ({
       lines: linesFrom(data),
+      payment_days: data.get("payment_days") || null,
+      freight_included: data.get("freight_included") ? data.get("freight_included") === "yes" : null,
+      freight: data.get("freight") || null,
+      warranty_months: data.get("warranty_months") || null,
       valid_until: data.get("valid_until") || null,
       remarks: data.get("remarks")?.trim() || null,
     });
@@ -325,7 +359,9 @@ const PortalRFQs = {
           total.innerHTML = data.total == null ? "No data yet" : UI.facts([
             ["Items priced", `${data.lines.length} of ${rfq.lines.length}`],
             ["Before GST", PortalUI.money(data.taxable)], ["GST", PortalUI.money(data.gst)],
-            ["Incl. GST", PortalUI.money(data.total)],
+            ["Line total incl. GST", PortalUI.money(data.total)],
+            ...(offer.freight_included ? [["Freight", "Included"]] : offer.freight != null
+              ? [["Separate freight", PortalUI.money(offer.freight)]] : []),
           ]);
           const byLine = new Map(data.lines.map((line) => [String(line.line_no), line.amount]));
           fields.forEach((field) => {
@@ -347,7 +383,24 @@ const PortalRFQs = {
     PortalUI.bind(form, async (data, button) => {
       const action = button?.value;
       const offer = dataFrom(data);
-      const { lines, valid_until, remarks } = offer;
+      const { lines, ...terms } = offer;
+      const { valid_until } = terms;
+      const today = rfq.business_date || businessToday();
+      const validField = form.elements.valid_until;
+      const expired = valid_until && valid_until < today;
+      UI.fieldError(validField, expired ? `Choose ${UI.date(today)} or later.` : "");
+      if (expired) { validField.focus(); return; }
+      if (action !== "upload") {
+        const rates = (rfq.gst_rates || []).map(Number);
+        for (const line of lines) {
+          const qty = form.elements[`qty-${line.line_no}`];
+          if (quantityError(qty, { unit: qty.dataset.unit, optional: true })) { qty.focus(); return; }
+          const gst = form.elements[`gst-${line.line_no}`];
+          const invalid = gst.value && rates.length && !rates.includes(Number(gst.value));
+          UI.fieldError(gst, invalid ? `Choose a GST rate from ${rates.map((rate) => `${rate}%`).join(", ")}.` : "");
+          if (invalid) { gst.focus(); return; }
+        }
+      }
       if (action === "submit") {
         if (JSON.stringify(offer) !== initial) throw new Error("Save your changes before submitting.");
         if (!lines.length || lines.some((line) => !line.qty || !line.unit_price || line.gst_rate === null || line.price_includes_gst === null)) {
@@ -356,7 +409,9 @@ const PortalRFQs = {
         const result = await write(update + "/submit", "POST", { revision: draft.revision });
         UI.actionToast({ number: rfq.no, outcome: "quote sent", next: { message: "Buyer reviews your quote" },
           href: `#/rfqs/${encodeURIComponent(rfq.no)}` });
-        if (host.isConnected) {
+        // Read the RFQ again so its header, next step and activity show the sent quote.
+        if (host.isConnected && refresh && host.closest("[data-rfq-detail]")) await refresh();
+        else if (host.isConnected) {
           this.editor(host, rfq, { ...draft, ...result, lines: draft.lines }, "", result, refresh);
           const record = host.closest("dialog") || host.closest("[data-rfq-detail]");
           const action = record?.querySelector("[data-focus-quote]");
@@ -374,8 +429,9 @@ const PortalRFQs = {
         const upload = new FormData();
         upload.set("file", file);
         upload.set("rfq_revision", String(rfq.revision));
-        if (valid_until) upload.set("valid_until", valid_until);
-        if (remarks) upload.set("remarks", remarks);
+        for (const [name, value] of Object.entries(terms)) {
+          if (value != null) upload.set(name, String(value));
+        }
         saved = await write(create, "POST", upload);
       } else {
         if (!lines.length) throw new Error("Select at least one line to offer.");
@@ -385,7 +441,7 @@ const PortalRFQs = {
       }
       const uploaded = action === "upload";
       UI.actionToast({ number: rfq.no, outcome: uploaded ? "quote file read" : "quote draft saved",
-        next: { message: uploaded ? "Review the values before submitting" : "Draft is ready for you to submit" },
+        next: { message: uploaded || saved.issues.length ? "Review the values before submitting" : "Draft is ready for you to submit" },
         href: `#/rfqs/${encodeURIComponent(rfq.no)}` });
       if (host.isConnected) this.editor(host, rfq, saved,
         uploaded ? "Draft ready. Check the values from the file." : "Draft saved.", null, refresh);
@@ -400,9 +456,10 @@ const PortalRFQs = {
       <legend>${PortalUI.text(label)}${line.item_code ? ` <span class="doc-no cell-muted">${PortalUI.text(line.item_code)}</span>` : ""}</legend>
       <label class="portal-check"><input type="checkbox" name="include-${no}"${offer || fresh ? " checked" : ""}> Offer this line · ${escapeHtml(PortalUI.quantity(line.qty, line.uom))} requested</label>
       <div class="portal-fields">
-        <label>Quantity<input name="qty-${no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,4})?" value="${escapeHtml(offer?.qty != null ? formatQty(offer.qty) : fresh && line.qty != null ? formatQty(line.qty) : "")}"></label>
+        <label>Quantity<input name="qty-${no}" type="number" inputmode="decimal" min="${line.whole_quantity ? 1 : 0.0001}"
+          step="${line.whole_quantity ? 1 : 0.0001}" max="${escapeHtml(line.max_quantity || line.qty)}" data-unit="${escapeHtml(line.uom)}" value="${escapeHtml(offer?.qty != null ? formatQty(offer.qty) : fresh && line.qty != null ? formatQty(line.qty) : "")}"></label>
         <label>Unit price (₹)<input name="price-${no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" value="${escapeHtml(offer?.unit_price)}"></label>
-        <label>GST rate (%)<input name="gst-${no}" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" value="${escapeHtml(offer?.gst_rate)}"></label>
+        <label>GST rate (%)<input name="gst-${no}" list="portal-gst-rates" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" value="${escapeHtml(offer?.gst_rate)}"></label>
         <label>Price includes GST<select name="includes-${no}">
           <option value="">Choose</option><option value="no"${gstIncluded === false ? " selected" : ""}>No</option>
           <option value="yes"${gstIncluded === true ? " selected" : ""}>Yes</option></select></label>
@@ -415,7 +472,7 @@ const PortalRFQs = {
   review(draft) {
     if (!draft) return "";
     const label = (field) => escapeHtml(Object.hasOwn(this.fieldLabels, field) ? this.fieldLabels[field] : field);
-    const issues = draft.issues.map((issue) => `<li>Line ${escapeHtml(issue.line_no)} · ${label(issue.field)} · ${issue.code === "missing" ? "Missing" : "Check the value"}</li>`);
+    const issues = draft.issues.map((issue) => `<li>${issue.line_no == null ? "" : `Line ${escapeHtml(issue.line_no)} · `}${label(issue.field)} · ${issue.code === "missing" ? "Missing" : "Check the value"}</li>`);
     const evidence = draft.evidence.map((entry) => [
       PortalUI.text(entry.line_no), label(entry.field), PortalUI.text(entry.token),
       PortalUI.text(typeof entry.locator === "object" ? JSON.stringify(entry.locator) : entry.locator),

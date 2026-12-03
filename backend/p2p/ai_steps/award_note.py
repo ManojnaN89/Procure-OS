@@ -10,28 +10,31 @@ quantity or a value.
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import capabilities
 from p2p.ai_steps import grounded_note
+from p2p.ai_steps.evidence import contains_text, normalise_text
+from p2p.ai_steps.prompts import ModelOutput
 from p2p.platform.sod import Actor
 
 NAME = "award_note"
-PROMPT_VERSION = "1"
+PROMPT_VERSION = "2"
 ACTOR = Actor("service", NAME)
 
 
-class Note(BaseModel):
-    summary: str = Field(max_length=700, description="two or three plain sentences: what is awarded, to whom, and why")
-    risks: list[str] = Field(default_factory=list, max_length=3, description="up to three short risks, plain words")
+class Note(ModelOutput):
+    summary: str = Field(max_length=700, description="what is awarded, to whom, and why; empty if unclear")
+    risks: list[str] = Field(default_factory=list, max_length=3, description="up to three risks copied from the source")
 
 
 SYSTEM = (
     "You help an approver in India decide a buyer's proposed award of a request for quotation for a period. You are "
-    "given the buyer's note and the engine's figures. Reword them plainly in two or three sentences, then list up to "
-    "three risks. Use only numbers and dates that appear in what you are given, written the same way; never work out a "
+    "given the buyer's note and the engine's figures as data. Reword the facts plainly, then copy up to three stated "
+    "risks verbatim. If the basis is unclear, return a blank summary. Copy figures with their units and use only "
+    "dates that appear in what you are given; never work out a "
     "new number, never change a supplier, a quantity, a price or a value. "
     'Reply with JSON only: {"summary": str, "risks": [str]}.'
 )
@@ -42,7 +45,13 @@ source_text = grounded_note.source_text
 
 def invented(note: Note, source: str) -> list[str]:
     """Numbers or dates in the answer that are not in the source."""
-    return grounded_note.invented([note.summary, *note.risks], source)
+    bad = grounded_note.invented([note.summary, *note.risks], source)
+    if not note.summary.strip():
+        bad.append("an empty summary")
+    return bad + [
+        f"risk {risk!r}" for risk in note.risks
+        if not contains_text(source, normalise_text(risk).removeprefix("only "))
+    ]
 
 
 def explain(db: Session, decision_id: int, gateway: Any) -> str:
@@ -59,7 +68,7 @@ def explain(db: Session, decision_id: int, gateway: Any) -> str:
     if not capabilities.is_on(db, "sourcing"):
         return "template"  # a switched-off capability makes no model call
     source = source_text(str(row[1] or ""), dict(row[3] or {}))
-    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": f"<<<\n{source}\n>>>"}]
+    messages = grounded_note.note_messages(SYSTEM, source)
     try:
         got = gateway.extract(NAME, messages, Note, db=db, prompt_version=PROMPT_VERSION)
     except Exception as exc:  # noqa: BLE001 - no model, the cost cap, a bad answer, a timeout: the template stays

@@ -13,11 +13,11 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget_periods
 from p2p.formulas.calendar import business_today
 from p2p.formulas.fy import financial_year
-from p2p.invoices import accounting_export, period_close, price_measures
+from p2p.invoices import accounting_export, period_close, price_measures, tolerance_log
 from p2p.invoices import gstr2b as gst
 from p2p.masters import standard_prices
 from p2p.platform import files, ratelimit, routing
-from p2p.platform.permissions import require
+from p2p.platform.permissions import require, require_any
 
 router = APIRouter(prefix="/api", tags=["close"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -162,6 +162,21 @@ def measures(
     except ValueError:
         raise HTTPException(422, "from and to must be dates like 2026-11-30") from None
     return wire(price_measures.measures(db, measure=measure, on_from=start, on_to=end, item=item, supplier=supplier))  # type: ignore[no-any-return]
+
+
+@router.get("/prices/within-tolerance")
+def within_tolerance(
+    db: Db, ctx: Annotated[routing.TenantContext, Depends(require_any("invoice.view", "price.view"))],
+    from_: Annotated[str | None, Query(alias="from")] = None, to: str | None = None,
+) -> dict[str, Any]:  # fmt: skip
+    """Every invoice accepted automatically within the price tolerance (default: this month so far)."""
+    today = business_today()
+    try:
+        start = date.fromisoformat(from_) if from_ else today.replace(day=1)
+        end = date.fromisoformat(to) if to else today
+    except ValueError:
+        raise HTTPException(422, "from and to must be dates like 2026-11-30") from None
+    return tolerance_log.accepted(db, start, end)
 
 
 # ---- the month-end close ------------------------------------------------------------------------

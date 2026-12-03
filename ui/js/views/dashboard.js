@@ -61,6 +61,10 @@ const Dashboard = {
   async render(container) {
     const context = Router.context;
     if (context?.params?.show === "recommendations") return WorkRecommendations.render(container);
+    const board = WorkViews.board();
+    if (board && !context?.params?.queue && await HomeBoard.render(container, board)) return;
+    const combined = WorkViews.dashboard();
+    if (combined) return WorkspaceHome.render(container, combined, context?.params?.queue);
     const role = WorkViews.active();
     this.installStyles();
     const host = document.createElement("div");
@@ -89,7 +93,7 @@ const Dashboard = {
     if (DecisionsView.canReadHistory() && !["plant_head", "purchase_manager", "director"].includes(role)) {
       const history = document.createElement("div");
       history.className = "dash-kit u-mt-3";
-      history.innerHTML = DashKit.section({ title: "Decided by me", secondary: "history", body: "<div data-decided-dashboard></div>" });
+      history.innerHTML = DashKit.section({ title: "My decisions", secondary: "history", body: "<div data-decided-dashboard></div>" });
       host.append(history);
       const update = () => void DecisionsView.mountHistory(history.querySelector("[data-decided-dashboard]"), { compact: true });
       host.addEventListener("decisionchanged", update);
@@ -133,7 +137,40 @@ const Dashboard = {
       outlet.append(restock);
       restock.dashboardLoad = WorkspaceView.restockCards(restock);
     }
-    WorkRecommendations.attachDashboard(host);
+    WorkRecommendations.attachDashboard(host, { present: WorkViews.active() === "requester" ? this.requesterInsight : undefined });
+  },
+
+  requesterInsight(card) {
+    if (card.subject.type !== "request") return;
+    const facts = new Map(card.facts.map(({ label, value }) => [label, value]));
+    const request = card.subject.ref;
+    const points = [];
+    if (card.title === "Combine open requests") {
+      const matches = card.facts.filter(({ label, source }) =>
+        source?.type === "request" && !["First request", "Second request"].includes(label));
+      const items = [...new Set(matches.map(({ label }) => label))].join(", ");
+      const first = facts.get("First request");
+      const second = facts.get("Second request");
+      if (!first || !second) return;
+      points.push(`${first} and ${second} ask for the same ${matches.length ? "materials" : "item"} at one delivery location.`);
+      if (items) points.push(`Both requests list ${items}.`);
+      points.push("Check both requests and tell Purchasing if they can be bought together.");
+    } else if (card.title === "Possible duplicate request") {
+      const other = facts.get("Other request");
+      if (!other) return;
+      const item = facts.get("Matching items");
+      points.push(`${request} and ${other} may cover the same need.`);
+      if (item) points.push(`Both requests list ${item}.`);
+      points.push("Check the other request before submitting or ordering the same item again.");
+    } else if (card.title === "Lower-cost alternative") {
+      const item = facts.get("Item");
+      points.push(`${request} has a lower-cost option${item ? ` for ${item}` : ""}.`);
+      points.push("Open the request and check whether the option meets your need.");
+    } else {
+      return;
+    }
+    return { text: `<span class="work-recs-brief">${escapeHtml(points.join("\n"))}</span>
+      <span class="work-recs-advice">${escapeHtml(card.advice)}</span>` };
   },
 
   // The control tower's headline figures. Kept for ControlTowerView, which draws them as its own KPI row.

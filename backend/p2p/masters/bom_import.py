@@ -13,13 +13,13 @@ at something the store cannot hold would make MRP plan a purchase nobody can pla
 
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas import mrp
+from p2p.formulas import mrp, quantities
 from p2p.platform import audit
 from p2p.platform.sod import Actor
 
@@ -34,6 +34,11 @@ class BomCounts:
     """What one import did: every row the ERP sent, in order, with loaded/updated/rejected and the reason."""
 
     rows: list[tuple[str, str, str | None]] = field(default_factory=list)
+    lines: list[int] = field(default_factory=list)
+
+    def record(self, line: int, key: str, outcome: str, reason: str | None = None) -> None:
+        self.lines.append(line)
+        self.rows.append((key, outcome, reason))
 
     @property
     def loaded(self) -> int:
@@ -56,14 +61,8 @@ def _text(row: dict[str, Any], name: str) -> str:
     return str(row.get(name) or "").strip()
 
 
-def _number(value: str, *, name: str, scale: Decimal = QTY) -> Decimal:
-    try:
-        number = Decimal(value)
-    except (InvalidOperation, ValueError):
-        raise ValueError(f"{name} '{value}' is not a number") from None
-    if not number.is_finite():
-        raise ValueError(f"{name} '{value}' is not a number")
-    return number.quantize(scale)
+def _number(value: str, *, name: str) -> Decimal:
+    return quantities.number(value, name).quantize(QTY)
 
 
 @dataclass
@@ -75,6 +74,7 @@ class _Line:
     qty_per: Decimal
     scrap_pct: Decimal
     uom: str | None
+    index: int
 
 
 @dataclass
@@ -94,34 +94,26 @@ class _Header:
 def _header(row: dict[str, Any]) -> tuple[str, int, date, str, str, Decimal | None, Decimal]:
     parent, version = _text(row, "parent_item_code"), _text(row, "version")
     if not parent:
-        raise ValueError("parent_item_code is missing")
-    try:
-        number = int(version)
-    except ValueError:
-        raise ValueError(f"version '{version}' is not a whole number") from None
-    if number < 1:
-        raise ValueError("version must be 1 or more")
-    try:
-        starts = date.fromisoformat(_text(row, "effective_from"))
-    except ValueError:
-        raise ValueError(f"effective_from '{_text(row, 'effective_from')}' is not a date") from None
+        raise ValueError("Parent item code is required.")
+    number = quantities.integer(version, "Version", minimum=1)
+    starts = quantities.day(_text(row, "effective_from"), "Start date")
     status = _text(row, "status") or "active"
     if status not in STATUSES:
         raise ValueError(f"status '{status}' must be draft, active or obsolete")
     bom_type = _text(row, "bom_type") or "assembly"
     if bom_type not in BOM_TYPES:
-        raise ValueError(f"bom_type '{bom_type}' must be assembly or formula")
+        raise ValueError(f"BOM type '{bom_type}' must be assembly or formula.")
     batch = _text(row, "batch_qty")
-    batch_qty = _number(batch, name="batch_qty") if batch else None
+    batch_qty = _number(batch, name="Batch quantity") if batch else None
     if batch_qty is not None and batch_qty <= 0:
-        raise ValueError("batch_qty must be above zero")
+        raise ValueError("Batch quantity must be above zero.")
     if bom_type == "formula" and batch_qty is None:
-        raise ValueError("a formula bill needs the batch_qty one batch holds")
+        raise ValueError("Enter the quantity one batch holds for a formula bill.")
     if bom_type == "assembly" and batch_qty is not None:
-        raise ValueError("an assembly bill is per unit: batch_qty belongs to a formula bill")
-    yield_pct = _number(_text(row, "yield_pct") or "100", name="yield_pct", scale=Decimal("0.0001"))
+        raise ValueError("An assembly bill is per unit. Leave batch quantity blank.")
+    yield_pct = _number(_text(row, "yield_pct") or "100", name="Yield percentage")
     if yield_pct <= 0 or yield_pct > 100:
-        raise ValueError("yield_pct must be above zero and at most 100")
+        raise ValueError("Yield percentage must be above zero and at most 100.")
     return parent, number, starts, status, bom_type, batch_qty, yield_pct
 
 
@@ -129,45 +121,59 @@ def _line(row: dict[str, Any], index: int) -> _Line:
     component = _text(row, "component_item_code")
     key = f"{_text(row, 'parent_item_code')} v{_text(row, 'version')} line {_text(row, 'line_no') or index}"
     if not component:
-        raise ValueError("component_item_code is missing")
-    try:
-        line_no = int(_text(row, "line_no"))
-    except ValueError:
-        raise ValueError(f"line_no '{_text(row, 'line_no')}' is not a whole number") from None
-    if line_no < 1:
-        raise ValueError("line_no must be 1 or more")
-    qty_per = _number(_text(row, "qty_per"), name="qty_per")
+        raise ValueError("Component item code is required.")
+    line_no = quantities.integer(_text(row, "line_no"), "Line number", minimum=1)
+    qty_per = _number(_text(row, "qty_per"), name="Quantity per")
     if qty_per <= 0:
-        raise ValueError("qty_per must be above zero")
-    scrap = _number(_text(row, "scrap_pct") or "0", name="scrap_pct")
+        raise ValueError("Quantity per must be above zero.")
+    scrap = _number(_text(row, "scrap_pct") or "0", name="Scrap percentage")
     if scrap < 0 or scrap >= 100:
-        raise ValueError("scrap_pct must be from 0 to below 100")
-    return _Line(key, row, line_no, component, qty_per, scrap, _text(row, "uom") or None)
+        raise ValueError("Scrap percentage must be from 0 to below 100.")
+    return _Line(key, row, line_no, component, qty_per, scrap, _text(row, "uom") or None, index)
 
 
-def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCounts:
+def import_bom(
+    db: Session,
+    actor: Actor,
+    rows: list[dict[str, Any]],
+    *,
+    dry_run: bool = False,
+    source_lines: list[int] | None = None,
+    items: dict[str, str | None] | None = None,
+) -> BomCounts:
     """Upsert these BOM rows by (parent, version) and line number. Commits; returns what it did.
 
     A bill that would come round to itself is refused with the loop in the reason: every bill the ERP sends comes
     through here, and a loop would make every MRP run that stands on it fail.
     """
-    db.execute(text("select pg_advisory_xact_lock(hashtext('mrp_run'))"))
+    if not dry_run:
+        db.execute(text("select pg_advisory_xact_lock(hashtext('mrp_run'))"))
     counts = BomCounts()
     headers: dict[tuple[str, int], _Header] = {}
-    items = {str(r[0]): str(r[1]) for r in db.execute(text("select code, coalesce(make_or_buy, 'buy') from item"))}
-    for index, row in enumerate(rows, start=2):
+    if items is None:
+        items = dict(db.execute(text("select code, base_uom from item")).tuples().all())
+    numbered = enumerate(rows, start=2) if source_lines is None else zip(source_lines, rows, strict=True)
+    for index, row in numbered:
+        key = _text(row, "parent_item_code") or f"row {index}"
         try:
             parent, version, starts, status, bom_type, batch_qty, yield_pct = _header(row)
             line = _line(row, index)
-            ends = date.fromisoformat(value) if (value := _text(row, "effective_to")) else None
+            key = line.key
+            ends = quantities.day(value, "End date") if (value := _text(row, "effective_to")) else None
             if ends is not None and ends < starts:
-                raise ValueError("effective_to must be on or after effective_from")
+                raise ValueError("End date must be on or after the start date.")
             if parent not in items:
                 raise ValueError(f"parent {parent} is not an item")
             if line.component not in items:
                 raise ValueError(f"component {line.component} is not an item")
+            if parent == line.component:
+                raise ValueError(f"The bill of materials loops: {parent} → {parent}.")
+            if line.uom and line.uom != items[line.component]:
+                raise ValueError(
+                    f"{line.component} uses {items[line.component] or 'no base unit'}. Enter the quantity in its base unit."
+                )
         except ValueError as exc:
-            counts.rows.append((_text(row, "parent_item_code") or f"row {index}", "rejected", str(exc)))
+            counts.record(index, key, "rejected", str(exc))
             continue
         header = headers.setdefault(
             (parent, version),
@@ -181,25 +187,40 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
             header.effective_to,
             header.status,
         ) != (bom_type, batch_qty, yield_pct, starts, ends, status):
-            counts.rows.append(
-                (line.key, "rejected", f"the lines of {parent} v{version} disagree on the bill's header")
+            counts.record(
+                index, line.key, "rejected", f"The lines of {parent} v{version} disagree on the bill's header."
             )
+            continue
+        if any(part.line_no == line.line_no for part in header.lines):
+            counts.record(index, line.key, "rejected", "This line number is repeated in the bill.")
             continue
         header.lines.append(line)
 
     existing = _versions(db)
-    while rejected := _cycles(existing, headers, items):
-        for key, circle in rejected.items():
-            for line in headers.pop(key).lines:
-                counts.rows.append((line.key, "rejected", f"the bill of materials loops: {' -> '.join(circle)}"))
+    while rejected := _cycles(existing, headers):
+        for version_key, circle in rejected.items():
+            for line in headers.pop(version_key).lines:
+                counts.record(line.index, line.key, "rejected", f"The bill of materials loops: {' → '.join(circle)}.")
 
     for (parent, version), header in sorted(headers.items()):
         if header.keep_end and (parent, version) in existing:
             header.effective_to = existing[parent, version]["effective_to"]
-        bom_id = _upsert_header(db, header)
+        old = existing.get((parent, version), {})
+        header_fields = ("effective_from", "effective_to", "status", "bom_type", "batch_qty", "yield_pct")
+        same_header = old.get("source") == SOURCE and all(old.get(f) == getattr(header, f) for f in header_fields)
+        changes = []
         for line in header.lines:
-            outcome = "loaded" if _upsert_line(db, bom_id, line) else "updated"
-            counts.rows.append((line.key, outcome, None))
+            old_line = old.get("details", {}).get(line.line_no)
+            if same_header and old_line == (line.component, line.qty_per, line.uom, line.scrap_pct):
+                counts.record(line.index, line.key, "unchanged")
+                continue
+            counts.record(line.index, line.key, "updated" if old_line is not None else "loaded")
+            changes.append(line)
+        if dry_run or not changes:
+            continue
+        bom_id = _upsert_header(db, header)
+        for line in changes:
+            _upsert_line(db, bom_id, line)
         audit.record(
             db,
             actor,
@@ -212,7 +233,8 @@ def import_bom(db: Session, actor: Actor, rows: list[dict[str, Any]]) -> BomCoun
                    "yield_pct": str(header.yield_pct)},
             reason="the ERP sent this bill of materials",
         )  # fmt: skip
-    db.commit()
+    if not dry_run:
+        db.commit()
     return counts
 
 
@@ -221,7 +243,8 @@ def _versions(db: Session) -> dict[tuple[str, int], dict[str, Any]]:
     for row in db.execute(
         text("""
         select b.parent_item_code as parent, b.version, b.status, b.effective_from, b.effective_to,
-               l.line_no, l.component_item_code as component
+               b.bom_type, b.batch_qty, b.yield_pct, b.source,
+               l.line_no, l.component_item_code as component, l.qty_per, l.uom, l.scrap_pct
         from bom b left join bom_line l on l.bom_id = b.id
         order by b.parent_item_code, b.version, l.line_no
         """)
@@ -229,19 +252,33 @@ def _versions(db: Session) -> dict[tuple[str, int], dict[str, Any]]:
         found = versions.setdefault(
             (row["parent"], row["version"]),
             {
-                **{key: row[key] for key in ("parent", "version", "status", "effective_from", "effective_to")},
+                **{
+                    key: row[key]
+                    for key in (
+                        "parent",
+                        "version",
+                        "status",
+                        "effective_from",
+                        "effective_to",
+                        "bom_type",
+                        "batch_qty",
+                        "yield_pct",
+                        "source",
+                    )
+                },
                 "parts": {},
+                "details": {},
             },
         )
         if row["line_no"] is not None:
             found["parts"][row["line_no"]] = row["component"]
+            found["details"][row["line_no"]] = (row["component"], row["qty_per"], row["uom"], row["scrap_pct"])
     return versions
 
 
 def _cycles(
     existing: dict[tuple[str, int], dict[str, Any]],
     headers: dict[tuple[str, int], _Header],
-    items: dict[str, str],
 ) -> dict[tuple[str, int], list[str]]:
     candidate = existing.copy()
     for key, header in headers.items():
@@ -263,17 +300,56 @@ def _cycles(
     for day in sorted(boundaries):
         before = mrp.effective_boms(list(existing.values()), day)
         after = mrp.effective_boms(list(candidate.values()), day)
-        graph = {parent: list(row["parts"].values()) for parent, row in after.items() if items.get(parent) == "make"}
-        changed = {parent for parent in before.keys() | after.keys() if before.get(parent) != after.get(parent)}
+        graph = {parent: list(row["parts"].values()) for parent, row in after.items()}
+        changed = {
+            parent for parent in before.keys() | after.keys() if _edges(before.get(parent)) != _edges(after.get(parent))
+        }
+        changed.update(parent for parent, row in after.items() if (parent, row["version"]) in headers)
         for parent in sorted(changed):
-            circle = mrp.loop(graph, start=parent)
-            if circle is None or parent not in circle:
+            circle = _cycle_at(graph, parent)
+            if circle is None:
                 continue
             for code in changed.intersection(circle):
                 for version in (before.get(code), after.get(code)):
                     if version and (key := (code, version["version"])) in headers:
                         rejected[key] = circle
+        # Also check uploaded draft or superseded versions before they can be made effective.
+        proposed = [
+            row
+            for key, row in candidate.items()
+            if key in headers
+            and row["effective_from"] <= day
+            and (row["effective_to"] is None or day <= row["effective_to"])
+        ]
+        alternate = {**graph, **{row["parent"]: list(row["parts"].values()) for row in proposed}}
+        for row in proposed:
+            parent = row["parent"]
+            if circle := _cycle_at({**alternate, parent: list(row["parts"].values())}, parent):
+                rejected[parent, row["version"]] = circle
     return rejected
+
+
+def _cycle_at(graph: dict[str, list[str]], parent: str) -> list[str] | None:
+    """Find a cycle through this parent even if an old, unrelated cycle is reachable from it."""
+    path_from = {parent: parent}
+    pending = [parent]
+    while pending:
+        item = pending.pop()
+        for component in graph.get(item, []):
+            if component == parent:
+                backward = [parent]
+                while item != parent:
+                    backward.append(item)
+                    item = path_from[item]
+                return [parent, *reversed(backward)]
+            if component not in path_from:
+                path_from[component] = item
+                pending.append(component)
+    return None
+
+
+def _edges(version: dict[str, Any] | None) -> tuple[int, dict[int, str]] | None:
+    return (version["version"], version["parts"]) if version else None
 
 
 def _upsert_header(db: Session, header: _Header) -> int:

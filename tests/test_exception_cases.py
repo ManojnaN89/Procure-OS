@@ -164,7 +164,7 @@ def test_when_the_next_step_changes_the_case_moves_and_its_deadline_restarts(led
     exception_cases.sweep(ledger, ledger.info["slug"], at)
     before = _case_for(ledger, f"invoice:{held.no}")
 
-    invoices.request_release(ledger, held.no, "agreed", ap)
+    invoices.request_release(ledger, held.no, "Supplier agreed in writing", ap)
     moved = exception_cases.sweep(ledger, ledger.info["slug"], at + timedelta(hours=1))
 
     after = _case_for(ledger, f"invoice:{held.no}")
@@ -178,7 +178,7 @@ def test_a_case_no_longer_stuck_is_resolved_by_the_next_sweep(ledger: Session, o
     ap = _ap(ledger)
     held = _invoice(ledger, po_no, "10", "1060", number="SW-3", user=ap)
     exception_cases.sweep(ledger, ledger.info["slug"], NOW)
-    pid = invoices.request_release(ledger, held.no, "agreed", ap)
+    pid = invoices.request_release(ledger, held.no, "Supplier agreed in writing", ap)
     proposals.approve(ledger, pid, logins["procurement"])
 
     done = exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(hours=2))

@@ -236,6 +236,8 @@ def test_an_item_at_its_level_is_told_to_the_buyer_and_nothing_is_raised(
     world: Any,
 ) -> None:
     r = world("D1-restock", upto="after_planning")  # RM-01 planned min/max, nothing requested yet
+    r.s.execute(text("update location set name = 'Plant, Chakan (Pune)' where code = 'PLT-CKN'"))
+    r.s.commit()
     before = _counts(r)
 
     counts = triggers.sweep(r.s, r.slug)
@@ -245,6 +247,13 @@ def test_an_item_at_its_level_is_told_to_the_buyer_and_nothing_is_raised(
     assert permissions.can_anywhere(r.s, int(task["assignee"]), "replenishment.run")
     assert "RM-01" in task["title"] or "Motor" in task["title"]
     assert task["payload"]["qty"] and task["payload"]["next_step"]
+    case = next(
+        row
+        for row in exceptions.for_user(r.s, int(task["assignee"]), business_today(), reference.calendar_for(r.s))
+        if row["ref"] == "RM-01@PLT-CKN"
+    )
+    item = r.s.execute(text("select name from item where code = 'RM-01'")).scalar_one()
+    assert (case["title"], case["reason"]) == (f"{item} at Chakan plant", task["payload"]["reason"])
     assert _counts(r) == before  # the trigger never raises the restock request itself
 
 

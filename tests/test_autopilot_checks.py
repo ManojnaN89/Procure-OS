@@ -120,7 +120,7 @@ def test_pure_a_single_failed_check_names_the_reason(action, changes, code):
     assert failures[0].evidence
 
 
-def test_pure_invitees_are_filtered_individually_and_human_duplicate_decisions_are_bound_to_versions():
+def test_pure_an_rfq_waits_for_the_buyer_when_any_invitee_fails_and_human_duplicate_decisions_are_bound_to_versions():
     # Given one eligible invitee and a previously cleared candidate on a newer version
     suppliers = [{"code": "S0", "active": False, "eligible": True, "documents_valid": True}, *SUPPLIER]
     duplicate = {"ref": "PR-2", "version": 2, "decision": "allow", "decision_candidate_version": 1}
@@ -135,8 +135,12 @@ def test_pure_invitees_are_filtered_individually_and_human_duplicate_decisions_a
         {"source_kind": "manual", "duplicates": [{**duplicate, "decision_candidate_version": 2}]},
         None,
     )[1]
-    # Then only the eligible supplier can be invited and only the current clearance passes.
-    assert send.status == "pass" and send.evidence["eligible_invitees"] == ["S1"]
+    # Then the RFQ waits for the Buyer, naming the inactive invitee (owner decision 3 Dec: every invitee must pass),
+    # and only the current clearance passes.
+    assert send.status == "fail" and send.evidence["supplier_reason"] == "supplier_inactive"
+    assert "S0: not active" in send.detail
+    alone = autopilot._checks("rfq.send", policy(), {"supplier": SUPPLIER}, None)[3]
+    assert alone.status == "pass" and alone.evidence["eligible_invitees"] == ["S1"]
     assert (blocked.status, cleared.status) == ("fail", "pass")
 
 
@@ -518,3 +522,30 @@ def test_budget_stop_uses_the_cost_centre_owner(company):
     budget = {**BUDGET, "available": D("4999.99"), "level": "cost_centre", "cost_centres": ["CC"]}
     stopped = decide(company, facts={**PO, "department": "PUR", "budget": [budget]})
     assert (stopped.reason_code, stopped.assignee_id) == ("no_budget", owner)
+
+
+def test_pure_an_rfq_goes_by_itself_only_to_as_many_suppliers_as_the_buying_rule_needs():
+    # Given one eligible invitee where the rule needs two, and two where it needs two
+    few = autopilot._checks("rfq.send", policy(), {"supplier": SUPPLIER, "invitees_required": 2}, None)[-1]
+    two = [*SUPPLIER, {**SUPPLIER[0], "code": "S2"}]
+    enough = autopilot._checks("rfq.send", policy(), {"supplier": two, "invitees_required": 2}, None)[-1]
+    # Then the first waits for the Buyer with the reason in words, the second goes
+    assert (few.code, few.status) == ("too_few_suppliers", "fail")
+    assert few.detail.startswith("Only 1 supplier invited and the buying rule needs 2")
+    assert enough.status == "pass"
+
+
+def test_pure_a_stock_check_waits_for_operations_when_stock_on_quality_hold_could_cover_it():
+    row = {"item": "CB-100", "location": "VAD", "need": D(10), "free": D(4), "quality_hold": D(8), "reserved": D(0),
+           "safety": D(2), "short": D(6)}  # fmt: skip
+    held = autopilot._checks("stock_check.confirm", policy(), {"stock": [row]}, None)[-1]
+    usable = autopilot._checks("stock_check.confirm", policy(), {"stock": [{**row, "quality_hold": D(0)}]}, None)[-1]
+    assert (held.code, held.status) == ("stock_on_hold", "fail")
+    assert "CB-100: 6 short while 8 is on quality hold" in held.detail and "Operations decides" in held.detail
+    assert usable.status == "pass" and "safety stock kept" in usable.detail
+
+
+def test_pure_a_step_the_company_keeps_with_a_person_stops_with_the_reason():
+    kept = policy(po_mode="local").model_copy(update={"person_actions": ("rfq.award",)})
+    assert autopilot._prerequisite("rfq.award", kept, False, {})[:2] == ("stop", "kept_for_person")
+    assert autopilot._prerequisite("rfq.send", kept, False, {}) is None

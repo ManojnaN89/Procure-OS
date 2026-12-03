@@ -130,42 +130,35 @@ const ReconciliationView = {
 
   async render(container, { workSection, id, no } = {}) {
     const active = workSection || "grni";
-    const tabs = this.TABS.filter(([key]) => key === active || (key === "bank" ? Auth.can("payment.view", "payment.propose")
-      : key === "trace" ? Auth.can("track.view") : Auth.can("invoice.view", "payment.view")));
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <div><h1>Reconciliation</h1></div><div class="page-actions" data-rec-actions></div>
+        <div><h1>${this.TABS.find(([key]) => key === active)?.[1] || "Reconciliation"}</h1></div>
+        <div class="page-actions" data-rec-actions></div>
       </div>
-      <div class="tabs" id="recTabs" role="tablist" aria-label="Reconciliation jobs">${tabs.map(([key, label, path]) =>
-        `<a role="tab" class="tab${key === active ? " active" : ""}" href="#/reconciliation/${path}"
-          id="recTab-${key}" data-tab="${key}" aria-controls="recBody" aria-selected="${key === active}"
-          tabindex="${key === active ? 0 : -1}">${label}<span data-rec-count></span></a>`).join("")}</div>
-      <div id="recBody" role="tabpanel" aria-labelledby="recTab-${active}">${UI.loadingState(4, "Loading reconciliation…")}</div>`;
-    const nav = container.querySelector("#recTabs");
-    const choices = [...nav.querySelectorAll("[role=tab]")];
-    nav.onkeydown = (event) => {
-      const index = choices.indexOf(event.target);
-      if (index < 0) return;
-      if (event.key === " ") { event.preventDefault(); event.target.click(); return; }
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-      event.preventDefault();
-      const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
-        : (index + (event.key === "ArrowRight" ? 1 : -1) + choices.length) % choices.length;
-      choices[next].focus();
-    };
-    void this.refreshCounts(nav);
+      <div id="recBody">${UI.loadingState(4, "Loading reconciliation…")}</div>`;
     await this.show(active, id ? decodeURIComponent(id) : no);
   },
 
-  async refreshCounts(nav) {
-    if (!nav || !Auth.can("invoice.view", "payment.view")) return;
+  async overview(container) {
+    const books = Auth.can("invoice.view", "payment.view");
+    const tabs = this.TABS.filter(([key]) => key === "bank" ? Auth.can("payment.view", "payment.propose")
+      : key === "trace" ? Auth.can("track.view") : books);
+    container.innerHTML = UI.pageHeader({ title: "Reconciliation" }) + '<div id="recTabs"></div>';
+    const host = container.querySelector("#recTabs");
+    if (!tabs.length) {
+      host.innerHTML = UI.noAccess({ what: "reconciliation" });
+      return;
+    }
+    const draw = (counts) => {
+      host.innerHTML = UI.kpiRow(tabs.map(([key, label, path]) => ({
+        label, value: counts[key] ?? (key === "trace" ? "Trace" : "Open"), href: "#/reconciliation/" + path,
+      })), "Reconciliation jobs");
+    };
+    draw({});
+    if (!books) return;
     try {
       const counts = await API.getJSON("/api/reconciliation/counts");
-      if (!nav.isConnected) return;
-      nav.querySelectorAll("[data-tab]").forEach((tab) => {
-        const count = counts[tab.dataset.tab];
-        tab.querySelector("[data-rec-count]").textContent = count == null ? "" : ` ${count}`;
-      });
+      if (host.isConnected) draw(counts);
     } catch { /* Keep all available routes when counts cannot load. */ }
   },
 
@@ -490,10 +483,8 @@ const ReconciliationView = {
     if (!box) return;
     const mayImport = Auth.can("invoice.book");
     const actions = document.querySelector("[data-rec-actions]");
-    if (actions) actions.innerHTML = [
-      Auth.can("payment.propose") ? '<a href="#/reconciliation/bank" class="btn">Import bank statement</a>' : "",
-      mayImport ? '<button type="button" class="btn btn-primary" id="stmtOpen">Upload supplier statement</button>' : "",
-    ].join("");
+    if (actions) actions.innerHTML = mayImport
+      ? '<button type="button" class="btn btn-primary" id="stmtOpen">Upload supplier statement</button>' : "";
     box.innerHTML = `<details class="card"><summary>Import supplier statement</summary>
       <div class="card-body">${UI.decisionBar({
         note: mayImport ? "" : "Read only",
@@ -576,7 +567,6 @@ const ReconciliationView = {
     UI.actionToast({ outcome: "Statement ready", next: { message }, href });
     this.showStatement(data, button);
     this.loadStatements();
-    void this.refreshCounts(document.getElementById("recTabs"));
   },
 
   async loadStatements() {
@@ -945,3 +935,10 @@ const ReconciliationView = {
     });
   },
 };
+
+Nav.menus.find((menu) => menu.key === "reconciliation").tabs.unshift(
+  ["overview", "Reconciliation", "reconciliation-overview", { needs: "invoice.view payment.view payment.propose track.view" }],
+);
+document.addEventListener("DOMContentLoaded", () => {
+  Router.register("reconciliation-overview", { render: (container) => ReconciliationView.overview(container) });
+}, { once: true });

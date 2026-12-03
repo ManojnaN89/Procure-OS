@@ -5,7 +5,7 @@ import hmac
 import json
 import secrets
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -17,12 +17,15 @@ from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
 from p2p.formulas.calendar import IST, business_now
+from p2p.orders import supplier_links
 from p2p.platform import audit, files, otp, ratelimit, routing, tenants, tokens
 from p2p.platform.control_models import Tenant, TenantDatabase
+from p2p.platform.signing import SignatureError, Signer
 from p2p.platform.sod import Actor
 
 AUDIENCE = "supplier_portal"
 PURPOSE = "supplier_portal_login"
+ORDER_SESSION = Signer("supplier-order-session")
 
 
 class PortalError(Exception):
@@ -69,6 +72,10 @@ class PortalSession(BaseModel):
     expires_at: datetime
 
 
+class OrderSession(PortalSession):
+    order: str
+
+
 @dataclass(frozen=True)
 class PortalContext:
     db: Session
@@ -79,9 +86,13 @@ class PortalContext:
     user_id: int
     session_id: int
     policy_version: PolicyVersion
+    order_link: supplier_links.Link | None = None
+    order_version: int | None = None
 
     @property
     def actor(self) -> Actor:
+        if self.order_link is not None:
+            return Actor("service", f"supplier-order-link:{self.order_link.id}")
         return Actor("service", f"supplier-portal:{self.user_id}")
 
     @property
@@ -158,8 +169,9 @@ def _identity(company: str | None, supplier: str | None, email: str, ip: str) ->
     match = None
     for slug in slugs:
         with Session(routing.engine_for(slug)) as db:
-            codes = db.execute(
-                text("""
+            codes = (
+                db.execute(
+                    text("""
                     select u.supplier_code from supplier_portal_user u
                     join supplier_contact c on c.id = u.contact_id and c.supplier_code = u.supplier_code
                     join supplier s on s.code = u.supplier_code
@@ -168,8 +180,11 @@ def _identity(company: str | None, supplier: str | None, email: str, ip: str) ->
                       and (cast(:supplier as text) = '' or u.supplier_code = :supplier)
                     limit 2
                 """),
-                {"email": email, "supplier": supplier},
-            ).scalars().all()
+                    {"email": email, "supplier": supplier},
+                )
+                .scalars()
+                .all()
+            )
         if len(codes) > 1 or (codes and match is not None):
             return None  # a buyer's link can disambiguate without revealing the other memberships
         if codes:
@@ -192,6 +207,71 @@ def _count_auth(
     limit = policy.code_request_limit if operation == "issue" else policy.verify_request_limit
     buckets = [keyed_hash(json.dumps([operation, "ip", ip])), keyed_hash(json.dumps([operation, supplier, email]))]
     ratelimit.take_portal(db, buckets, limit, policy.auth_window_seconds, now, audit.SYSTEM, version.revision)
+
+
+def order_link_code(link: supplier_links.Link, ip: str, code: str | None = None) -> str | OrderSession:
+    """Exchange the recipient's code for a session scoped to the emailed order version."""
+    if link.purpose != "respond" or routing._tenant_state(link.tenant) not in {"setup", "live"}:
+        raise _session_error()
+    now = business_now()
+    with Session(routing.engine_for(link.tenant)) as db:
+        policy = policy_for(db, now.astimezone(IST).date())
+        address = supplier_links.code_address(db, link, supplier_links.check(db, link))
+        _count_auth(
+            db, "issue" if code is None else "verify", link.supplier_code, canonical_email(address), ip, now, policy
+        )
+        codes = replace(_codes(policy.policy), purpose=supplier_links.CODES.purpose)
+        if code is None:
+            return supplier_links.mask(
+                supplier_links.send_code(db, link, codes=codes, rule_version=str(policy.revision))
+            )
+        row = supplier_links.verify(db, link, code, codes=codes, rule_version=str(policy.revision))
+        expires = min(
+            link.expires, int((datetime.now(UTC) + timedelta(seconds=policy.policy.session_ttl_seconds)).timestamp())
+        )
+        token = ORDER_SESSION.sign([link.token, row["code_id"], expires])
+        actor = Actor("service", f"supplier-order-link:{link.id}")
+        audit.record(
+            db, actor, "supplier_portal.order_login", "supplier_order_session", row["code_id"],
+            after={"po_no": link.po_no, "version": row["po_version"]}, rule_version=str(policy.revision),
+        )  # fmt: skip
+        db.commit()
+    return OrderSession(token=token, expires_at=datetime.fromtimestamp(expires, UTC), order=link.po_no)
+
+
+def _authenticate_order(request: Request, token: str) -> Iterator[PortalContext]:
+    try:
+        link_token, code_id, expires = ORDER_SESSION.read(token)
+        link = supplier_links.read(link_token)
+        if datetime.now(UTC).timestamp() >= expires:
+            raise _session_error()
+    except (SignatureError, supplier_links.LinkError, ValueError, TypeError):
+        raise _session_error() from None
+    if routing._tenant_state(link.tenant) not in {"setup", "live"} or link.purpose != "respond":
+        raise _session_error()
+    name = getattr(request.scope.get("route"), "name", "")
+    if name != "end_session" and (
+        name not in {"order", "order_pdf", "answer_order"} or request.path_params.get("no") != link.po_no
+    ):
+        raise PortalError(404, "not_found", "Open the purchase order from your email.")
+    with Session(routing.engine_for(link.tenant)) as db:
+        try:
+            row = supplier_links.check(db, link, require_open=False)
+            email = supplier_links.code_address(db, link, row)
+        except supplier_links.LinkError:
+            raise _session_error() from None
+        if db.execute(
+            text("select 1 from audit_event where action = 'supplier_portal.order_logout' "
+                 "and entity = 'supplier_order_session' and entity_id = :i"),
+            {"i": str(code_id)},
+        ).first():  # fmt: skip
+            raise _session_error()
+        if name == "order_pdf" and request.path_params.get("version") != str(row["po_version"]):
+            raise PortalError(404, "not_found", "This document is unavailable.")
+        policy = policy_for(db, business_now().astimezone(IST).date())
+        yield PortalContext(
+            db, link.tenant, link.supplier_code, 0, email, -link.id, code_id, policy, link, row["po_version"]
+        )
 
 
 def issue_code(tenant: str | None, supplier_code: str | None, email: str, *, ip: str, now: datetime) -> Issued:
@@ -222,7 +302,9 @@ def issue_code(tenant: str | None, supplier_code: str | None, email: str, *, ip:
     return Issued()
 
 
-def verify_code(tenant: str | None, supplier_code: str | None, email: str, code: str, *, ip: str, now: datetime) -> PortalSession:
+def verify_code(
+    tenant: str | None, supplier_code: str | None, email: str, code: str, *, ip: str, now: datetime
+) -> PortalSession:
     email = canonical_email(email)
     identity = _identity(tenant, supplier_code, email, ip)
     if identity is None:
@@ -280,6 +362,9 @@ def authenticate(request: Request) -> Iterator[PortalContext]:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise _session_error()
+    if token.count(".") == 1:
+        yield from _authenticate_order(request, token)
+        return
     try:
         claims = jwt.decode(
             token,
@@ -330,6 +415,10 @@ def count_upload(ctx: PortalContext, now: datetime) -> None:
 
 
 def logout(ctx: PortalContext, now: datetime) -> None:
+    if ctx.order_link is not None:
+        audit.record(ctx.db, ctx.actor, "supplier_portal.order_logout", "supplier_order_session", ctx.session_id)
+        ctx.db.commit()
+        return
     changed = ctx.db.execute(
         text("update supplier_portal_session set revoked_at = :now where id = :id and revoked_at is null returning id"),
         {"now": now, "id": ctx.session_id},

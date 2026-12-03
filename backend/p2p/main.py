@@ -1,6 +1,7 @@
 import importlib
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -10,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from p2p.config import REPO_ROOT, get_settings
 from p2p.masters.org import router as org_router
 from p2p.platform import db_logins, logs, tenants
+from p2p.platform.activity_api import router as activity_router
 from p2p.platform.admin_api import router as admin_router
 from p2p.platform.agent_api import router as agent_router
 from p2p.platform.ai_api import router as ai_router
@@ -21,6 +23,7 @@ from p2p.platform.autopilot_api import router as autopilot_router
 from p2p.platform.autopilot_buying_api import router as autopilot_buying_router
 from p2p.platform.autopilot_demand_api import router as autopilot_demand_router
 from p2p.platform.autopilot_receipt_api import router as autopilot_receipt_router
+from p2p.platform.board_api import router as board_router
 from p2p.platform.budget_api import router as budget_router
 from p2p.platform.buying_rules_api import router as buying_rules_router
 from p2p.platform.clients_api import router as clients_router
@@ -131,6 +134,7 @@ app.include_router(material_router)
 app.include_router(store_router)
 app.include_router(stock_router)
 app.include_router(trace_router)
+app.include_router(activity_router)
 app.include_router(setup_router)
 app.include_router(buying_rules_router)
 app.include_router(autopilot_ai_router)
@@ -144,6 +148,7 @@ app.include_router(forward_buy_router)
 app.include_router(close_router)
 app.include_router(ui_router)
 app.include_router(workspace_router)
+app.include_router(board_router)
 app.include_router(guides_router)
 app.include_router(invoice_router)
 app.include_router(invoice_intake_router)
@@ -186,6 +191,15 @@ def health() -> dict[str, str]:
     return {"status": "ok", "database": db, "database_login": login}
 
 
+class RevalidatedFiles(StaticFiles):
+    """Browsers ask again on every load (a cheap 304 when unchanged), so a new release shows without a hard refresh."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def mount_frontend(ui_dir: Path | None = None) -> None:
     """Serve the main app, including Configuration, from the API's own address."""
     ui_dir = ui_dir or REPO_ROOT / "ui"
@@ -196,7 +210,7 @@ def mount_frontend(ui_dir: Path | None = None) -> None:
         return RedirectResponse("/#/configuration")
 
     if (ui_dir / "index.html").is_file():
-        app.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")
+        app.mount("/", RevalidatedFiles(directory=ui_dir, html=True), name="ui")
 
 
 mount_frontend()

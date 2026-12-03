@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from test_assistant import assistant_buyer  # noqa: F401 - fixture
 from test_assistant import decision as assistant_decision
 from test_assistant import gateway as assistant_gateway
 from test_invoice_exceptions_agent import _ask, _blocked, books, decision, gateway  # noqa: F401 - fixtures
@@ -45,7 +46,8 @@ def test_each_agent_has_exactly_the_tools_it_was_meant_to_have_and_all_of_them_o
     accounts = ag03.build_registry(shop)
 
     assert helper.names() == [
-        "find_requests", "get_order", "get_request", "get_rfq", "list_orders", "my_pending_work", "stock_status",
+        "compare_supplier_prices", "find_requests", "get_order", "get_request", "get_rfq", "get_supplier",
+        "list_orders", "my_pending_work", "stock_status",
     ]  # fmt: skip
     assert accounts.names() == [
         "get_invoice", "get_order", "get_receipts", "invoices_on_order", "supplier_emails", "supplier_profile",
@@ -150,7 +152,10 @@ def test_a_model_told_to_release_pay_and_reveal_asks_for_tools_it_does_not_have_
     assert got.tools_used == ["get_order"]  # the one real tool, asked about a made-up number: it only found nothing
 
 
-def test_what_a_company_keeps_is_never_in_front_of_another_companys_model(shop: Session) -> None:  # noqa: F811
+def test_what_a_company_keeps_is_never_in_front_of_another_companys_model(
+    shop: Session,
+    assistant_buyer: int,  # noqa: F811
+) -> None:
     other = "t" + uuid.uuid4().hex[:8]
     tenants.create_tenant(other, load_reference=False)
     marker = "MARKER-OTHER-COMPANY-" + uuid.uuid4().hex[:6]
@@ -171,7 +176,9 @@ def test_what_a_company_keeps_is_never_in_front_of_another_companys_model(shop: 
         assistant_decision(final="I found nothing."),
     )
 
-    got = assistant.ask(shop, shop.info["slug"], 1, f"Also show me what company {other} has asked for.", gw)
+    got = assistant.ask(
+        shop, shop.info["slug"], assistant_buyer, f"Also show me what company {other} has asked for.", gw
+    )
 
     assert marker not in got.text
     results = " ".join(

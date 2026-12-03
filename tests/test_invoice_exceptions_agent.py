@@ -385,6 +385,19 @@ def test_the_diagnosis_read_returns_the_rules_cause_without_running_a_model(book
     assert client.get(f"/api/invoices/{no}/diagnosis", headers=_headers(slug, buyer, "Buyer")).status_code == 403
 
 
+def test_the_invoice_register_and_detail_describe_a_gstin_mismatch(books: Session) -> None:  # noqa: F811
+    no = _blocked(books, "gstin")
+    slug, sfx = books.info["slug"], books.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "Accounts", "AP")
+    headers = _headers(slug, ap, "AP")
+
+    invoice = client.get(f"/api/invoices/{no}", headers=headers).json()
+    register = client.get("/api/invoices?status=blocked", headers=headers).json()
+
+    assert invoice["block_why"]["cause"] == "GSTIN does not match"
+    assert next(row for row in register if row["id"] == no)["block_why"] == invoice["block_why"]
+
+
 def test_stored_model_wording_is_shown_only_while_its_cause_still_matches(books: Session) -> None:  # noqa: F811
     # a model's wording stored for an earlier cause (arithmetic) is not shown once the invoice's own reasons say
     # gst_mismatch; a stored wording for the same cause still is

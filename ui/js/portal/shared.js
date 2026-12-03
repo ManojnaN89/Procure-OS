@@ -1,11 +1,12 @@
 const PortalUI = {
   labels: {
     open: ["Open", "info"], closed: ["Closed", "muted"], sent: ["Sent", "info"], cancelled: ["Cancelled", "muted"],
+    received: ["Delivered", "done"], part_received: ["Part delivered", "info"],
     unanswered: ["Awaiting answer", "waiting"], accepted: ["Accepted", "done"], declined: ["Declined", "blocked"],
     change_pending: ["Change under review", "waiting"], change_applied: ["Change applied", "done"],
     needs_review: ["Draft", "draft"], submitted: ["Submitted", "done"],
     paid: ["Paid", "done"], part_paid: ["Part paid", "info"], awaiting_payment: ["Awaiting payment", "waiting"],
-    payment_issue: ["Payment issue", "blocked"], pending: ["Pending review", "waiting"],
+    payment_issue: ["Payment issue", "blocked"], on_hold: ["On hold", "waiting"], pending: ["Pending review", "waiting"],
     verified: ["Verified", "done"], rejected: ["Rejected", "blocked"], unverified: ["Awaiting verification", "waiting"],
     superseded: ["Replaced", "muted"], expired: ["Expired", "blocked"],
   },

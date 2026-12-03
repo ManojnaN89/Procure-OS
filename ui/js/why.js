@@ -19,12 +19,13 @@ const Why = {
     });
   },
 
-  approval(approval, { who, tier, note } = {}) {
+  approval(approval, { who, tier, note, total } = {}) {
     if (!approval?.rule_code) return this.render({ title: "Approval routing", reasons: [who, tier], note });
     const rule = `${approval.rule_code} v${approval.rule_version}`;
     return this.render({
       title: "Approval routing",
       reasons: [who, tier, approval.band ? `Band ${approval.band}` : "", `Rule ${rule}`],
+      rows: [["Approval band", approval.band], ["Order total", total == null ? "" : UI.money(total, true)]],
       note,
     });
   },
@@ -179,9 +180,9 @@ const Why = {
     </div>`;
   },
 
-  awards(lines = [], comparison = []) {
+  awards(lines = [], comparison = [], { approval = false } = {}) {
     if (!lines.length) return "";
-    return UI.card({ title: "Supplier recommendation", body: lines.map((line) => {
+    return UI.card({ title: approval ? "Why this supplier was chosen" : "Supplier recommendation", body: lines.map((line) => {
       const current = comparison.find((row) => row.rfq_line_no === line.line_no);
       const explanation = line.explanation || current?.explanation;
       const selected = line.selected || [line.supplier_code];
@@ -191,8 +192,9 @@ const Why = {
         <div class="cell-muted">${escapeHtml(recommended ? `Recommended · ${recommended}` : "")}
           ${selected.length ? `<div>Selected · ${escapeHtml(selected.map(name).join(", "))}</div>` : ""}</div>
         ${explanation && (!line.explanation || line.recorded === false) ? '<div class="cell-muted">Reconstructed comparison</div>' : ""}
-        ${this.supplier(explanation) || this.render({ reasons: [this.quoteWords(line.reason, current?.offers)], rule: ruleName(line.selection_rule) })}
-        ${line.overridden && line.reason ? `<div class="cell-muted">Selection reason · ${escapeHtml(this.quoteWords(line.reason, explanation?.offers || current?.offers))}</div>` : ""}
+        ${(approval || line.overridden && explanation) && line.reason ? `<p>Award reason · ${escapeHtml(this.quoteWords(line.reason, explanation?.offers || current?.offers))}</p>` : ""}
+        ${approval && line.approval_risks?.length ? `<ul class="why-context u-danger" aria-label="Risks in the chosen quote">${line.approval_risks.map((risk) => `<li>${escapeHtml(risk)}</li>`).join("")}</ul>` : ""}
+        ${this.supplier(explanation) || this.render({ reasons: approval ? [] : [this.quoteWords(line.reason, current?.offers)], rule: ruleName(line.selection_rule) })}
       </section>`;
     }).join("") });
   },

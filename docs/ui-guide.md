@@ -79,6 +79,7 @@ The reusable Enterprise suite API is documented at the top of [ui-kit.js](../ui/
 | Evidence and activity | `UI.insight({summary, details, recommendation})` puts the reason in view, with More for supporting detail. `UI.stockInsight(record)` uses the engine’s stock and demand figures. Use `UI.timeline(items)` for activity. Panels show the last three entries. |
 | Form sections and validation | `UI.formSection(title, body)`, `UI.formActions(options)`, and `UI.fieldError(input, message)` |
 | Where a case is | `UI.stageStrip({stages: [{name, meta, state, href}], note})` |
+| A full record page (MRP run, purchase request) | `UI.loadStyles("/css/record-page.css", ...)`, then `.rec-page` > `.card.rec-head`, `UI.recordTrail({title, sub, label, steps: [{name, href, done, who, lines}], now})` (each step says what happened, what it waits for, or what will happen), `.rec-cards` of `UI.recordFigure(label, value, sub, tone)`, `.card.rec-summary`, and `.rec-chev` / `.rec-work` rows for a line's working |
 | The rule behind a calculated figure | `UI.why({title, rule, rows, note})` — the rule and its version, never a confidence percentage |
 | One AI suggestion (never applied by itself) | `UI.aiCard({title, text, evidence, acceptId, dismissId})`, then wire the two buttons |
 | Record actions | `UI.decisionBar({note, actions})` groups actions and inputs. In a record panel it sits in the sticky footer beside Open full page. |

@@ -136,6 +136,7 @@ def page(
     company: str = "",
     *,
     approval: bool = False,
+    supplier: bool = False,
     actions: str = "",
     approver: str = "",
 ) -> HTMLResponse:
@@ -163,6 +164,19 @@ def page(
             f"{f'<strong>{escape(company)}</strong>' if company else ''}{name}</header>"
             f"<main><div class=approval-content>{heading}{body}</div>{actions}</main>"
         )
+    elif supplier:
+        content = (
+            "<script>try{const saved=localStorage.getItem('procureos_theme');"
+            "document.documentElement.dataset.theme=saved==='dark'||(!saved&&matchMedia('(prefers-color-scheme:dark)').matches)"
+            "?'dark':'light'}catch{}</script>"
+            "<link rel=stylesheet href=/css/tokens.css>"
+            f"<style>{STYLE}</style><link rel=stylesheet href=/css/layout.css><link rel=stylesheet href=/css/portal.css>"
+            "</head><body class=supplier-link><header>"
+            "<span class=brandmark aria-hidden=true><i></i><i></i><i></i></span>"
+            "<span class=brand><span class=wordmark>Procure<span>OS</span></span></span>"
+            f"<span class=portal-brand-label>{escape(company or 'Supplier portal')}</span></header>"
+            f"<main><h1>{escape(title)}</h1>{body}</main>"
+        )
     else:
         content = (
             f"<style>{STYLE}</style></head><body><header><b aria-hidden=true>P</b>{escape(company or 'ProcureOS')}</header>"
@@ -171,13 +185,31 @@ def page(
     return HTMLResponse(head + content + "</body></html>", status_code=status, headers=HEADERS)
 
 
-def refuse(error: Refused, *, approval: bool = False) -> HTMLResponse:
+def refuse(error: Refused, *, approval: bool = False, supplier: bool = False) -> HTMLResponse:
     return page(
         "This link cannot be used",
         f"<p>{escape(error.message)}</p>"
         "<p class=muted>Opening this link changed nothing. If you still need to act, reply to the email it came in.</p>",
         error.status,
         approval=approval,
+        supplier=supplier,
+    )
+
+
+def supplier_acceptance_fields(payment_terms: str, msme_agreement: str | None) -> str:
+    msme = (
+        "<label><input type=checkbox name=msme_agreement required style='width:auto;min-height:0'> "
+        f"I agree to the MSME payment terms. {escape(msme_agreement)}</label>"
+        f"<input type=hidden name=msme_agreement_text value='{escape(msme_agreement, quote=True)}'>"
+        if msme_agreement
+        else ""
+    )
+    return (
+        "<label>Name<input name=acceptor_name maxlength=150 autocomplete=name required></label>"
+        "<label>Designation<input name=acceptor_designation maxlength=150 autocomplete=organization-title required></label>"
+        "<label><input type=checkbox name=payment_terms required style='width:auto;min-height:0'> "
+        f"I accept the order and its payment terms. {escape(payment_terms)}.</label>"
+        f"<input type=hidden name=payment_terms_text value='{escape(payment_terms, quote=True)}'>" + msme
     )
 
 

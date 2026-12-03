@@ -95,6 +95,8 @@ def test_marking_a_run_paid_by_hand_is_gone_and_a_reference_is_never_invented(le
         None,
         "settled",
     )
+    advice = [m["body"] for m in outbox.sent if m["subject"] == f"Payment advice {pay_no}"]
+    assert any(f"Payment reference: {pay_no}." in body for body in advice)
 
 
 def test_a_returned_payment_reopens_its_invoices_and_a_run_pays_them_again(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

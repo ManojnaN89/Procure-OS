@@ -118,17 +118,18 @@ const WorkRecommendations = {
 
   attachPage(root, route, id, params, section) {
     if (["dashboard", "my-work"].includes(route) && !id) {
-      if (params?.show !== "recommendations") this.attachDashboard(root);
+      // a role's home board (js/views/home-board.js) draws its own recommendations, worked out by the server
+      if (params?.show !== "recommendations" && !root.querySelector(".hb")) this.attachDashboard(root);
       return;
     }
     const scope = this.scope({ route, id, params, section });
     if (scope) this.attach(root, scope.kind, scope.ref, scope);
   },
 
-  attachDashboard(root) {
+  attachDashboard(root, { present } = {}) {
     const outlet = root.querySelector("[data-dashboard-recommendations]");
     this.attach(outlet || root, undefined, undefined, {
-      dashboard: true, emptyState: Boolean(outlet), restock: root.querySelector(".dashboard-restock"),
+      dashboard: true, emptyState: Boolean(outlet), restock: root.querySelector(".dashboard-restock"), present,
     });
   },
 
@@ -326,11 +327,11 @@ const WorkRecommendations = {
     });
   },
 
-  paint(host, items, subject, { dashboard = false, hasRestock = false, type } = {}) {
+  paint(host, items, subject, { dashboard = false, hasRestock = false, type, present } = {}) {
     const body = host.querySelector("[data-work-recs-body]") || host;
     const toggle = host.querySelector(".work-recs-toggle");
     const count = host.querySelector("[data-work-count]");
-    const cards = (rows) => rows.map((card) => this.card(card, subject.ref, dashboard)).join("");
+    const cards = (rows) => rows.map((card) => this.card(card, subject.ref, dashboard, present?.(card))).join("");
     let remaining = dashboard ? this.dashboardCards(items) : items;
     const pending = new Set();
     const cardElement = (id) => body.querySelector(`[data-work-card="${id}"]`);
@@ -412,7 +413,7 @@ const WorkRecommendations = {
       .replace(/\bRFQ-[\w-]+-SUP-[\w-]+-R\d+\b/g, supplier ? `${supplier}'s quote` : "the supplier's quote");
   },
 
-  card(card, ref, dashboard = false) {
+  card(card, ref, dashboard = false, presentation) {
     const evidence = card.facts.map((fact) => {
       const value = this.factValue(fact);
       return [fact.label, UI.documentText(dashboard ? UI.displayText(value, { wholeMoney: true }) : value)];
@@ -427,6 +428,7 @@ const WorkRecommendations = {
       text: `<span class="work-recs-brief">${brief}</span><span class="work-recs-advice">${advice}</span>`,
       evidence: evidence.length ? `<details class="work-recs-details"><summary>Details</summary>${UI.facts(evidence)}</details>` : "",
       acceptId: `work-act-${card.id}`, acceptLabel: this.actions[type] || "Open record", dismissId: `work-dismiss-${card.id}`,
+      ...presentation,
     })}</div>`;
   },
 

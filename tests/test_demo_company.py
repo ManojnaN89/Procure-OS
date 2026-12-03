@@ -34,6 +34,7 @@ LOGINS = [
     "buyer",
     "director",
     "finance",
+    "finance2",  # U13, the second finance person who prepares payments (owner decision 1 Dec)
     "planner",  # U11, added for the ERP→MRP flow; demo.login_role knows the Planner role
     "planthead",
     "production",
@@ -76,12 +77,12 @@ def _logins(path: Path) -> dict[str, tuple[str, str]]:
 
 
 def test_the_main_demo_company_is_apex() -> None:
-    assert demo.MAIN == "apex" and demo.profiled_companies() == ["apex", "brightwave", "veridian"]
+    assert demo.MAIN == "apex" and demo.profiled_companies() == ["apex", "brightwave", "narmada", "veridian"]
     with pytest.raises(demo.DemoError, match="no demo company 'flow'"):
         demo.company("flow")
 
 
-def test_each_of_the_twelve_people_signs_in_with_the_role_the_script_names(apex: Apex) -> None:
+def test_each_of_the_thirteen_people_signs_in_with_the_role_the_script_names(apex: Apex) -> None:
     logins = _logins(apex.credentials)
 
     assert sorted(email.split("@")[0] for email in logins) == LOGINS
@@ -95,6 +96,7 @@ def test_each_of_the_twelve_people_signs_in_with_the_role_the_script_names(apex:
         "Approver",
         "Buyer",
         "Finance",
+        "Payment Preparer",
         "Planner",
         "Quality",
         "Requester",
@@ -212,8 +214,8 @@ def test_making_the_company_twice_leaves_one_company_and_one_set_of_logins(apex:
     apex.db.close()  # its database is about to be dropped and made again
     again = demo.reset_company(demo.company("apex"), apex.dataset, credentials=apex.credentials, slug=apex.slug)
 
-    assert len(again.logins) == 12 and again.report is not None and again.report.rejected == []
-    assert len(_logins(apex.credentials)) == 12
+    assert len(again.logins) == 13 and again.report is not None and again.report.rejected == []
+    assert len(_logins(apex.credentials)) == 13
     with Session(routing.engine_for(apex.slug)) as fresh:
         assert fresh.execute(text("select count(*) from request")).scalar_one() == 0  # the earlier requests are gone
     with Session(tenants.control_engine()) as control:

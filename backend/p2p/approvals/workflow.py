@@ -17,13 +17,17 @@ from p2p.approvals import budget, rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.masters import org
-from p2p.platform import audit, notifications, permissions, tasks, worker, workflows
+from p2p.platform import audit, input_policy, notifications, permissions, tasks, worker, workflows
 from p2p.platform.sod import Actor
 from p2p.requests import structure, versions
 
 
 class ApprovalError(Exception):
     """The action is not allowed now (wrong status, not this person's turn, missing reason...)."""
+
+
+class ApprovalInputError(ApprovalError):
+    """The approver entered a quantity that cannot be saved."""
 
 
 @dataclass
@@ -176,10 +180,15 @@ def submit(
         raise ApprovalError(f"request {no} cannot be submitted: {budget.summary(checks)} The budget policy blocks it.")
     budget_note = budget.summary(checks)
     noted = over or any(c.check.status == "warn" for c in checks)
-    if require_human or over and rule.is_automatic and _requires_budget(db):
+    human_reason = ""
+    if rule.is_automatic and (require_human or over and _requires_budget(db)):
         # a request that is over budget never approves itself: it goes to the first rule above the automatic band
-        if rule.is_automatic:
-            rule = rules.human_rule(db, "request", rule.max_value + Decimal("0.01"), today, **where)
+        rule = rules.human_rule(db, "request", value, today, **where)
+        human_reason = (
+            "this request needs a person under the Autopilot approval policy"
+            if require_human
+            else "the request is over budget and needs a person under the company budget policy"
+        )
         if over:
             budget_note += " It cannot approve itself, so it goes to a person."
     db.execute(
@@ -275,6 +284,11 @@ def submit(
         return Submitted(no, "approved", rule.code, rule.version, reason, [])
 
     for n, step in enumerate(steps, start=1):
+        step_reason = step.source.why if step.source else None
+        if human_reason and step.source:
+            step_reason = (
+                f"{human_reason}. Company approval rule {step.source.code} v{step.source.version} sets this step"
+            )
         db.execute(
             text(
                 "insert into approval_step (request_no, round, step, role, approver, delegate, status, rule_id, rule_code, "
@@ -291,7 +305,7 @@ def submit(
                 "rid": step.source.rule_id if step.source else None,
                 "rc": step.source.code if step.source else rule.code,
                 "rv": step.source.version if step.source else rule.version,
-                "why": step.source.why if step.source else None,
+                "why": step_reason,
             },
         )
     names = " then ".join(name_of(db, s.approver) for s in steps)
@@ -557,15 +571,16 @@ def _lower_quantities(
     """The approver approves less than was asked: a quantity can only go down (a higher one would need the rules asked again),
     never to nothing (that is a rejection), and the reason is kept. The request's value follows, and a line that was
     split keeps each part's share of it. True when a quantity moved."""
-    if not (reason or "").strip():
-        raise ApprovalError("a reason is needed when you change a quantity")
+    policy = input_policy.load(db)
     no = req["no"]
-    changed: list[dict[str, Any]] = []
+    updates: list[tuple[int, Decimal, Decimal, Decimal | None]] = []
     for line_no, wanted in sorted(quantities.items()):
         line = (
             db.execute(
                 text(
-                    "select qty, base_qty from request_line where request_no = :n and line_no = :l and status <> 'cancelled' for update"
+                    "select l.qty, l.base_qty, l.uom, i.base_uom, i.attributes from request_line l "
+                    "left join item i on i.code = l.item_code where l.request_no = :n and l.line_no = :l "
+                    "and l.status <> 'cancelled' for update of l"
                 ),
                 {"n": no, "l": line_no},
             )
@@ -574,22 +589,32 @@ def _lower_quantities(
         )
         if line is None:
             raise ApprovalError(f"{no} has no line {line_no}")
-        old, new = Decimal(line["qty"]), Decimal(wanted).quantize(Decimal("0.0001"))
-        if new <= 0:
-            raise ApprovalError(f"line {line_no}: a quantity must be more than zero (reject the request to refuse it)")
+        old = Decimal(line["qty"])
+        field = f"Line {line_no} quantity"
+        attrs = line["attributes"] if line["uom"] == line["base_uom"] else None
+        new = policy.quantity(wanted, line["uom"], field, attributes=attrs).quantize(Decimal("0.0001"))
         if new > old:
-            raise ApprovalError(f"line {line_no}: an approver can lower a quantity, not raise it ({old} asked)")
+            raise ValueError(f"{field} can be at most {old:f}, the quantity requested.")
         if new == old:
             continue
-        base = None if line["base_qty"] is None else (Decimal(line["base_qty"]) * new / old).quantize(Decimal("0.0001"))
+        base = None if line["base_qty"] is None else Decimal(line["base_qty"]) * new / old
+        if base is not None:
+            if not policy.whole(line["base_uom"], line["attributes"]):
+                base = base.quantize(Decimal("0.0001"))
+            policy.quantity(base, line["base_uom"], f"Line {line_no} stock quantity", attributes=line["attributes"])
+        updates.append((line_no, old, new, base))
+    if not updates:
+        return False
+    if not (reason or "").strip():
+        raise ApprovalError("a reason is needed when you change a quantity")
+    changed: list[dict[str, Any]] = []
+    for line_no, old, new, base in updates:
         db.execute(
             text("update request_line set qty = :q, base_qty = :b where request_no = :n and line_no = :l"),
             {"q": new, "b": base, "n": no, "l": line_no},
         )
         structure.rescale(db, no, line_no, old, new)  # a split line keeps each part's share of the smaller line
         changed.append({"line": line_no, "from": str(old), "to": str(new)})
-    if not changed:
-        return False
     total = db.execute(
         text(
             "update request set total_value = (select coalesce(round(sum(qty * coalesce(est_price, 0)), 2), 0) from request_line "
@@ -668,7 +693,10 @@ def approve(
         raise ApprovalError(f"request {no} cannot be approved now. {stale}")
     version = step["request_version"] or int(req["version"])
     if quantities:
-        lowered = _lower_quantities(db, req, quantities, actor, comment)
+        try:
+            lowered = _lower_quantities(db, req, quantities, actor, comment)
+        except ValueError as exc:
+            raise ApprovalInputError(str(exc)) from None
         if lowered:  # the approver decided on less than they were given: that is the version the chain now approves
             version = versions.record(db, no, actor, reason="the approver lowered a quantity", round_no=int(req["approval_round"]), rule_code=req["rule_code"], rule_version=req["rule_version"])  # fmt: skip
 
@@ -933,6 +961,23 @@ def steps_of(db: Session, no: str) -> list[dict[str, Any]]:
             {"n": no},
         ).mappings()
     ]
+
+
+def current_route(db: Session, steps: list[dict[str, Any]], code: str | None, version: int | None) -> str | None:
+    """Explain the pending step using the rule it was given, even for older rounds."""
+    step = next((step for step in steps if step["status"] == "pending"), None)
+    if step is None:
+        return None
+    name = step["delegate_name"] or step["approver_name"] or step["approver"]
+    reason = step["route_reason"]
+    if not reason or reason.startswith("rule "):
+        code, version = step["rule_code"] or code, step["rule_version"] or version
+        band = rules.band_label(db, "request", code, version)
+        source = (
+            f"company approval rule {code} v{version}" if code and version is not None else "the company approval chain"
+        )
+        reason = f"{source} set this approval step" + (f" for purchase requests ({band})" if band else "")
+    return f"With {name} because {reason.rstrip('.')}."
 
 
 def can_act(db: Session, no: str, user_id: int) -> bool:

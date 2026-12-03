@@ -24,6 +24,15 @@ class MsmeLimits:
     no_agreement_days: int = NO_AGREEMENT_DAYS
 
 
+PAYMENT_RUN_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+DEFAULT_PAYMENT_RUN_DAY = "Friday"
+
+
+def payment_run_priority(pay_by: date, deadline: date | None, invoice_no: str) -> tuple[bool, date, date, str]:
+    """Small suppliers first by legal deadline, then other invoices by their pay-by day."""
+    return deadline is None, deadline or pay_by, pay_by, invoice_no
+
+
 def msme_deadline(accepted_on: date, agreement: bool, agreed_days: int | None, limits: MsmeLimits) -> date:
     """The last day a micro or small supplier may be paid: the days agreed in writing (never more than the maximum), or
     the no-agreement days, counted in calendar days from the day the goods or service were accepted."""

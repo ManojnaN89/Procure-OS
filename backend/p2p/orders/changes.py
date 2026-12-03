@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import name_of, notify_person
 from p2p.formulas import po_versions
-from p2p.formulas.calendar import IST, business_today
+from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.gst import Registration
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.orders import LineAmounts, line_amounts, order_totals
@@ -116,6 +116,25 @@ def tell_supplier(
     contact = supplier_contact(db, po["supplier_code"])
     if contact is None:
         return False
+    queue_supplier(
+        db, po, contact, subject, body, attachments=attachments, document_ids=document_ids, po_version=po_version
+    )
+    emails.commit_and_send(db)
+    return True
+
+
+def queue_supplier(
+    db: Session,
+    po: dict[str, Any],
+    contact: tuple[str, str | None],
+    subject: str,
+    body: str,
+    *,
+    attachments: list[tuple[str, str, bytes]] | None = None,
+    document_ids: list[int] | None = None,
+    po_version: int | None = None,
+) -> None:
+    """Queue mail with the caller's transaction."""
     company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
     message_id = emails.send_linked_email(
         db,
@@ -130,8 +149,6 @@ def tell_supplier(
     )
     if po_version is not None:
         versions.mail_carries(db, message_id, po_version)
-    emails.commit_and_send(db)
-    return True
 
 
 def tell_people(db: Session, tenant: str | None, po_no: str, title: str, body: str, *, buyer: str | None) -> None:
@@ -544,18 +561,7 @@ def apply_excess(
         raise ChangeError(f"line {line_no} is {ln['status']}: the excess cannot be accepted on it")
     if qty <= Decimal(ln["received_qty"]):
         raise ChangeError(f"line {line_no}: {format_qty(ln['received_qty'])} is already received; nothing to add")
-    supplier = db.execute(
-        text("select state_code, gstin, gst_reg_type from supplier where code = :c"), {"c": po["supplier_code"]}
-    ).one()
-    supplier_state = supplier[0] or (str(supplier[1])[:2] if supplier[1] else None)
-    gstin, place = service.place_of_supply(db, po["ship_to_location"])
-    if not supplier_state or not place:
-        raise ChangeError(
-            "the state of the supplier or of the delivery place is unknown, so the GST cannot be worked out"
-        )
-    del gstin
-    tax = _Tax(supplier_state, place, Registration(supplier[2] or "regular"))
-    amounts = tax.amounts(qty, Decimal(ln["unit_price"]), ln["gst_rate"])
+    amounts = _tax_of(db, po).amounts(qty, Decimal(ln["unit_price"]), ln["gst_rate"])
     db.execute(
         text(
             "update po_line set qty = :q, taxable = :t, cgst = :c, sgst = :s, igst = :i, "
@@ -567,6 +573,51 @@ def apply_excess(
             "n": po_no, "l": line_no,
         },
     )  # fmt: skip
+    entries: list[dict[str, Any]] = [
+        {"line": line_no, "qty": {"from": str(ln["qty"]), "to": str(qty)}},
+        {"excess": "accepted by revision"},
+    ]
+    version, totals = _carried_version(
+        db, po, entries, approved_by, "proposal:receipt.excess_accept", why, rule_code, rule_version, band
+    )
+    audit.record(
+        db, approved_by, "po.revise", "po", po_no,
+        before={"version": version - 1, "total": po["total"]},
+        after={"version": version, "total": totals.total, "excess": True, "line": line_no,
+               "qty": {"from": str(ln["qty"]), "to": str(qty)}, "approval_carried": True,
+               "rule": f"{rule_code}:v{rule_version}" if rule_code else None},
+        reason=why,
+    )  # fmt: skip
+    return {"version": version, "total": totals.total, "po": po}
+
+
+def _tax_of(db: Session, po: dict[str, Any]) -> _Tax:
+    supplier = db.execute(
+        text("select state_code, gstin, gst_reg_type from supplier where code = :c"), {"c": po["supplier_code"]}
+    ).one()
+    supplier_state = supplier[0] or (str(supplier[1])[:2] if supplier[1] else None)
+    place = service.place_of_supply(db, po["ship_to_location"])[1]
+    if not supplier_state or not place:
+        raise ChangeError(
+            "the state of the supplier or of the delivery place is unknown, so the GST cannot be worked out"
+        )
+    return _Tax(supplier_state, place, Registration(supplier[2] or "regular"))
+
+
+def _carried_version(
+    db: Session,
+    po: dict[str, Any],
+    entries: list[dict[str, Any]],
+    approved_by: Actor,
+    made_by: str,
+    why: str,
+    rule_code: str | None,
+    rule_version: int | None,
+    band: Decimal | None,
+) -> tuple[int, Any]:
+    """The new version after lines were changed and approved by a proposal: totals, history row, the version and its
+    approval (it carries: the order is not sent back to draft). The caller commits."""
+    po_no = po["no"]
     parts = [
         LineAmounts(r[0], r[1], r[2], r[3])
         for r in db.execute(
@@ -597,23 +648,67 @@ def apply_excess(
             "'[]')"
         ),
         {
-            "n": po_no, "v": version, "u": approved_by.identity, "r": why,
-            "c": json.dumps([{"line": line_no, "qty": {"from": str(ln["qty"]), "to": str(qty)}},
-                             {"excess": "accepted by revision"}], default=str),
+            "n": po_no, "v": version, "u": approved_by.identity, "r": why, "c": json.dumps(entries, default=str),
             "tb": Decimal(po["total"]), "ta": totals.total, "bv": base.version if base else None,
         },
     )  # fmt: skip
-    versions.record(db, po_no, made_by="proposal:receipt.excess_accept", reason=why)
+    versions.record(db, po_no, made_by=made_by, reason=why)
     approved_versions.record(
         db, po_no, approved_by=approved_by.identity, rule_code=rule_code, rule_version=rule_version, band=band
     )
+    return version, totals
+
+
+def apply_price(
+    db: Session,
+    po_no: str,
+    prices: dict[int, Decimal],
+    *,
+    approved_by: Actor,
+    rule_code: str | None,
+    rule_version: int | None,
+    band: Decimal | None,
+    reason: str,
+) -> dict[str, Any]:
+    """Apply an approved price amendment. Received lines may change price. The caller commits."""
+    why = _reason(reason)
+    po = _locked(db, po_no)
+    if po["status"] not in WITH_SUPPLIER + ("received",):
+        raise ChangeError(f"{po_no} is {po['status']}: its price cannot be amended")
+    tax = _tax_of(db, po)
+    entries: list[dict[str, Any]] = []
+    for line_no, price in sorted(prices.items()):
+        ln = (
+            db.execute(
+                text("select * from po_line where po_no = :n and line_no = :l for update"), {"n": po_no, "l": line_no}
+            )
+            .mappings()
+            .first()
+        )
+        if ln is None or ln["status"] not in ("open", "part_received", "received"):
+            raise ChangeError(f"line {line_no} of {po_no} cannot be amended")
+        if price <= 0:
+            raise ChangeError(f"line {line_no}: the price must be more than zero")
+        a = tax.amounts(Decimal(ln["qty"]), price, ln["gst_rate"])
+        db.execute(
+            text(
+                "update po_line set unit_price = :p, price_record_id = null, taxable = :t, cgst = :c, sgst = :s, "
+                "igst = :i where po_no = :n and line_no = :l"
+            ),
+            {"p": price, "t": a.taxable, "c": a.cgst, "s": a.sgst, "i": a.igst, "n": po_no, "l": line_no},
+        )
+        entries.append({"line": line_no, "unit_price": {"from": str(ln["unit_price"]), "to": str(price)}})
+    version, totals = _carried_version(
+        db, po, entries, approved_by,
+        versions.made_by(approved_by) if approved_by.kind == "service" else "proposal:po.invoice_price",
+        why, rule_code, rule_version, band,
+    )  # fmt: skip
     audit.record(
         db, approved_by, "po.revise", "po", po_no,
         before={"version": version - 1, "total": po["total"]},
-        after={"version": version, "total": totals.total, "excess": True, "line": line_no,
-               "qty": {"from": str(ln["qty"]), "to": str(qty)}, "approval_carried": True,
+        after={"version": version, "total": totals.total, "changes": entries, "approval_carried": True,
                "rule": f"{rule_code}:v{rule_version}" if rule_code else None},
-        reason=why,
+        reason=why, rule_version=f"{rule_code} v{rule_version}" if rule_code else None,
     )  # fmt: skip
     return {"version": version, "total": totals.total, "po": po}
 
@@ -643,6 +738,8 @@ def revise(
     rule_code: str | None = None,
     rule_version: int | None = None,
     band: Decimal | None = None,
+    decision_note: str | None = None,
+    decision_rule: str | None = None,
 ) -> dict[str, Any]:
     """Make a new version of the order: the quantity or need-by date of open lines, a contract line moved to the
     contract price in force, the delivery place, payment terms or delivery terms. `seen_version` is the version the
@@ -686,7 +783,24 @@ def revise(
             raise ChangeError(f"{po_no} is {po['status']}; an order can be revised until goods arrive")
         if seen_version is not None and seen_version != int(po["version"]):
             raise ChangeError(f"{po_no} has changed since you opened it: it is now version {po['version']}")
-        made = _revise(db, po, user_id, why, changes, header, approved_change, change_id)
+        carried = approved_change and approved_by is not None
+        made = _revise(db, po, user_id, why, changes, header, approved_change, change_id, carried=carried)
+        if carried and approved_by is not None:
+            approved_versions.record(
+                db, po_no, approved_by=approved_by.identity, rule_code=rule_code, rule_version=rule_version, band=band
+            )
+            if change_id is not None:
+                change = db.execute(
+                    text("update po_change set status = 'accepted', decided_by = :by, decided_at = :at, "
+                         "decision_note = :note, version_made = :v where id = :i returning kind, old_value, new_value"),
+                    {"by": str(user_id), "at": business_now(), "note": decision_note, "v": made["version"], "i": change_id},
+                ).one()  # fmt: skip
+                audit.record(
+                    db, approved_by, "po.change_accepted", "po", po_no,
+                    after={"change": change_id, "kind": change.kind, "from": change.old_value, "to": change.new_value,
+                           "version": made["version"]},
+                    reason=decision_note, rule_version=decision_rule,
+                )  # fmt: skip
     except ChangeError:
         db.rollback()
         raise
@@ -702,6 +816,8 @@ def _revise(
     header: HeaderChange | None,
     approved_change: bool,
     change_id: int | None,
+    *,
+    carried: bool = False,
 ) -> dict[str, Any]:
     """The writes of a revision, all in one transaction (not committed here)."""
     po_no = po["no"]
@@ -789,7 +905,7 @@ def _revise(
     )
     # a material change goes for approval again; so does any change while approval is under way, so that the approval
     # is of this version and never waits for someone who has just become one of the order's makers (C1)
-    reapprove = (bool(material) and po["status"] != "draft") or po["status"] == "submitted"
+    reapprove = not carried and ((bool(material) and po["status"] != "draft") or po["status"] == "submitted")
     db.execute(
         text(
             "insert into po_revision (po_no, version, changed_by, reason, changes, total_before, total_after, reapproval, "
@@ -907,8 +1023,8 @@ def _mail_version(
     if tenant and not supplier_asked and contact:
         token = supplier_links.issue(db, tenant, po_no, "respond", sent_to=contact[0])
         again = (
-            "\n\nPlease accept this version of the order, or tell us what you can do, here (the link works once and "
-            f"asks for a code we email to you):\n{supplier_links.url(token)}"
+            "\n\nPlease accept this version of the order, or tell us what you can do, in the supplier portal. "
+            f"We email you a code to sign in:\n{supplier_links.url(token)}"
         )
     db.commit()
     told = tell_supplier(

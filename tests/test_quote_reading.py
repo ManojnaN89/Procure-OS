@@ -24,6 +24,7 @@ from p2p.ai_steps.quote_reading import (
     ReadLine,
     RfqLine,
     build_proposal,
+    evidence_problems,
     exclusive_price,
     match_line,
 )
@@ -40,6 +41,76 @@ LINES = [
     RfqLine(2, "ITM-00158", "Measuring tape 5 m", D(13), D(18), D(220)),
     RfqLine(3, "A", "Bearing", D(5), D(18), D(100)),
 ]
+
+
+def test_delivery_dates_and_week_units_are_checked_against_the_supplier_terms() -> None:
+    source = (
+        "Bearing: Rs 100 per piece, GST 18%. Delivery: 20 January 2027 (made to order, 7 weeks). "
+        "Payment in 7 days. Warranty: 12 months. Offer valid for 60 days. Freight included."
+    )
+    reading = QuoteReading(
+        intent="quote",
+        confidence=0.95,
+        valid_days=60,
+        payment_days=7,
+        warranty_months=12,
+        freight_included=True,
+        lines=[
+            ReadLine(
+                item="Bearing",
+                unit_price=D(100),
+                delivery_duration=7,
+                delivery_unit="weeks",
+                delivery_on=date(2027, 1, 20),
+            )
+        ],
+    )
+
+    assert evidence_problems(reading, source) == []
+    proposal = build_proposal(reading, LINES, received_on=date(2026, 12, 2))
+    assert (proposal.lines[0].delivery_on, proposal.lines[0].delivery_days) == (date(2027, 1, 20), 49)
+    assert (proposal.valid_until, proposal.warranty_months, proposal.freight) == (date(2027, 1, 31), 12, D(0))
+    wrong = reading.lines[0].model_copy(update={"delivery_unit": "days", "delivery_days": 7})
+    assert len(evidence_problems(reading.model_copy(update={"lines": [wrong]}), source)) == 2
+
+
+@pytest.mark.parametrize(
+    ("source", "field", "value"),
+    [
+        ("Needed by 28 December 2026", "delivery_on", date(2026, 12, 28)),
+        ("Dispatch on 28 December 2026", "delivery_on", date(2026, 12, 28)),
+        ("Delivery within 7 working days", "delivery_days", 7),
+        ("Delivery in 3 to 7 days", "delivery_days", 7),
+        ("Payment: 7 days", "delivery_days", 7),
+        ("Warranty: 7 months", "delivery_days", 7),
+    ],
+)
+def test_unrelated_numbers_and_dates_never_become_delivery_promises(source: str, field: str, value: Any) -> None:
+    reading = QuoteReading(intent="quote", confidence=0.95, lines=[ReadLine(item="Bearing", **{field: value})])
+
+    assert evidence_problems(reading, source)
+
+
+def test_a_stated_lead_time_does_not_move_from_one_quoted_item_to_another() -> None:
+    reading = QuoteReading(
+        intent="quote",
+        confidence=0.95,
+        lines=[
+            ReadLine(item="Bearing", delivery_duration=7, delivery_unit="days"),
+            ReadLine(item="Seal", delivery_duration=7, delivery_unit="days"),
+        ],
+    )
+
+    assert evidence_problems(reading, "Seal delivery 7 days, Bearing delivery 7 weeks") == [
+        "Bearing: the delivery duration and its unit need to match the reply"
+    ]
+
+
+def test_an_absolute_ready_stock_date_needs_no_lead_time_in_the_reply() -> None:
+    reading = QuoteReading(
+        intent="quote", confidence=0.9, lines=[ReadLine(item="Bearing", delivery_on=date(2026, 12, 28))]
+    )
+    assert evidence_problems(reading, "28 December 2026 from ready stock") == []
 
 
 # ---- matching the supplier's words to the RFQ's lines -----------------------------------------
@@ -290,6 +361,53 @@ def test_the_person_can_correct_a_value_before_confirming(shop: Session, outbox:
     assert after["edited"] is True
 
 
+def test_confirming_a_reply_keeps_its_date_payment_warranty_validity_and_included_freight(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    _, rfq = _sent_rfq(shop, outbox)
+    body = (
+        "Seal Rs 190, GST 18%. Delivery in 7 weeks. Payment NET45. Warranty 12 months. Valid 15 days. Freight included."
+    )
+    shop.execute(
+        text(
+            "insert into payment_terms (code, days, baseline) values ('TEST-ACCEPT45', 45, 'acceptance_date')"
+        )
+    )
+    shop.commit()
+    answer = QuoteReading(
+        intent="quote",
+        confidence=0.95,
+        payment_days=45,
+        warranty_months=12,
+        valid_days=15,
+        freight_included=True,
+        lines=[
+            ReadLine(
+                item="Seal",
+                unit_price=D(190),
+                gst_rate=D(18),
+                delivery_duration=7,
+                delivery_unit="weeks",
+            )
+        ],
+    )
+    draft = _read(shop, _inbox(shop, rfq, SELLER, body), _gateway(_as_json(answer))[0])
+
+    assert draft is not None
+    row = _draft(shop, draft)
+    assert row["status"] == "pending", row["problems"]
+    replies.confirm_draft(shop, shop.info["slug"], draft, sod.user(7), as_of=TODAY)
+
+    quote = shop.execute(
+        text("select received_on, valid_until, payment_terms_code, warranty_months, freight, remarks from quote")
+    ).one()
+    assert (quote.valid_until - quote.received_on).days == 15
+    assert (quote.payment_terms_code, quote.warranty_months, quote.freight) == ("NET45", 12, D(0))
+    assert "Freight included" in quote.remarks
+    assert shop.execute(text("select delivery_days from quote_line")).scalar_one() == 49
+
+
 def test_a_price_the_model_made_up_fails_the_evidence_check_and_goes_to_a_person(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _, rfq = _sent_rfq(shop, outbox)
     gw, provider = _gateway(_as_json(_seal("195")), strong=(_as_json(_seal("195")),))  # 195 is not in the email
@@ -490,28 +608,29 @@ def test_a_question_comes_with_a_drafted_reply_that_restates_the_request_and_is_
     assert len(outbox.sent) == sent_before  # a draft for the buyer: nothing went to the supplier
 
 
-def test_a_clean_draft_is_confirmed_by_itself_only_when_the_gate_allows(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+def test_a_clean_authenticated_draft_waits_for_a_buyer_even_with_the_automatic_setting(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
     _, rfq = _sent_rfq(shop, outbox)
     first = _read(shop, _inbox(shop, rfq, SELLER, SEAL_EMAIL), _gateway(_as_json(_seal()))[0])
     assert _draft(shop, first)["status"] == "pending"  # type: ignore[arg-type]  # default: a person confirms
 
     autonomy.configure(shop, sod.user(1), "quote.read", level="auto")
-    second_mail = _inbox(shop, rfq, "Bravo <s2@supplier.example>", "Seal Rs 190, GST 18%, 4 days.")
-    shop.execute(  # block 6: only a sender our mail server authenticated is confirmed without a person
-        text("""update email_message set auth = '{"verdict": "pass"}' where id = :i"""), {"i": second_mail}
-    )
+    second_mail = _inbox(shop, rfq, "Bravo <s2@supplier.example>", "Seal Rs 190, GST 18%. Delivery 4 days.")
+    shop.execute(text("""update email_message set auth = '{"verdict": "pass"}' where id = :i"""), {"i": second_mail})
     shop.commit()
     second = _read(
         shop, second_mail, _gateway(_as_json(reading(line("Seal", "190", gst_rate=D(18), delivery_days=4))))[0]
     )
 
-    assert _draft(shop, second)["status"] == "applied"  # type: ignore[arg-type]
-    assert shop.execute(text("select entered_by from quote where supplier_code = 'S2'")).scalar_one() == "quote_reading"
+    assert _draft(shop, second)["status"] == "pending"  # type: ignore[arg-type]
+    assert shop.execute(text("select count(*) from quote")).scalar_one() == 0
     assert (
         shop.execute(
             text("select count(*) from autonomy_outcome where decision_type = 'quote.read' and auto")
         ).scalar_one()
-        == 1
+        == 0
     )
 
 

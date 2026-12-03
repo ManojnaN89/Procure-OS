@@ -12,6 +12,8 @@ from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from test_web_shell import URL, browser, server  # noqa: F401 - fixtures
 
+from p2p.platform import audit, company_state
+
 
 def _upload(page: Any, csv: str) -> None:
     page.get_by_label("Bank statement CSV", exact=True).set_input_files(
@@ -27,6 +29,8 @@ def test_finance_imports_the_statement_and_the_matching_run_is_settled(
     browser: Any,  # noqa: F811
 ) -> None:
     run, _, pay_no, _, _ = _run(ledger, outbox)
+    # a working company: a new one starts in setup, where the screens lock the statement import
+    company_state.move(ledger.info["slug"], "live", actor=audit.SYSTEM, reason="browser test company", path="demo")
     page = open_app(browser, LAPTOP)
     sign_in(page, f"fin{ledger.info['sfx']}@x.example")
     page.goto(f"{URL}/#/payments/{run}")

@@ -15,7 +15,7 @@ const UploadColumns = {
     </details>` : "";
   },
 
-  confirmation(matching) {
+  confirmation(matching, confirmLabel = "Confirm and load") {
     const rows = matching.columns.map((c) => `<tr>
       <th scope="row">${this.escape(c.label)}${c.required ? " (required)" : ""}</th>
       <td><select aria-label="${this.escape(c.label)}" data-column-match="${this.escape(c.name)}"
@@ -33,7 +33,7 @@ const UploadColumns = {
         <tbody>${rows}</tbody>
       </table></div>
       ${UI.formActions({
-        primary: '<button type="button" class="btn btn-primary" data-confirm-columns>Confirm and load</button>',
+        primary: `<button type="button" class="btn btn-primary" data-confirm-columns>${this.escape(confirmLabel)}</button>`,
         secondary: '<button type="button" class="btn" data-cancel-columns>Cancel</button>',
       })}
       <div class="field-error" data-column-error role="alert"></div>
@@ -142,7 +142,7 @@ const DemandView = {
   },
 
   mayImport() {
-    return typeof Auth !== "undefined" && typeof Auth.can === "function" && Auth.can("demand.import");
+    return this.importAllowed;
   },
 
   async render(container, params = {}) {
@@ -160,7 +160,8 @@ const DemandView = {
       this.resultOwner = Auth.me;
     }
     this.pendingFile = null; // a new visit starts with an empty file chooser
-    this.tab = ["loaded", "changes", "need"].includes(params.tab) ? params.tab : params.tab === "load" && this.mayImport() ? "load" : null;
+    this.importAllowed = false;
+    this.tab = ["load", "loaded", "changes", "need"].includes(params.tab) ? params.tab : null;
     this.needRows = null;
     this.needNames = new Map();
     this.needCursor = 0;
@@ -168,25 +169,10 @@ const DemandView = {
     container.innerHTML = `
       ${this.importId || this.caseId || this.needId || this.changeId ? "" : `<div class="page-header page-header-row">
         <h1>Demand imports</h1>
-        ${this.mayImport() ? UI.pageActions('<button type="button" class="btn btn-primary" data-load-erp>Load from the ERP</button>',
-          '<button type="button" class="btn" data-demand-templates>Download templates</button>') : ""}
       </div>`}
       <div id="dmStatus" class="cell-muted u-mb-3" role="status"></div>
       <div id="dmResult" class="u-mb-3"></div>
       <div id="dmBody">${UI.loadingState(5, "Loading the ERP's demand…")}</div>`;
-    container.querySelector("[data-load-erp]")?.addEventListener("click", () => {
-      if (document.getElementById("dmTabs")) {
-        this.tab = "load";
-        UI.showTab("dmTabs", "load");
-      }
-      else window.location.hash = "#/demand?tab=load";
-    });
-    container.querySelector("[data-demand-templates]")?.addEventListener("click", () => {
-      if (!this.kind) return;
-      this.tab = "load";
-      UI.showTab("dmTabs", "load");
-      void this.downloadTemplate();
-    });
     try {
       await this.loadAll();
     } catch {
@@ -207,8 +193,9 @@ const DemandView = {
       API.getJSON("/api/exceptions?kind=demand"),
     ]);
     if (!host?.isConnected) return;
-    // without the kinds (a person who does not import) the page still shows their cases and the history it may read
+    // The kinds endpoint uses the same live grant as the upload endpoint; the sign-in profile can be stale.
     this.kindsFailed = kinds.status === "rejected";
+    this.importAllowed = kinds.status === "fulfilled" || (kinds.reason?.status !== 403 && Auth.can("demand.import"));
     if (this.kindsFailed && [imports, changes, cases].every((r) => r.status === "rejected")) {
       const box = document.getElementById("dmBody");
       const status = document.getElementById("dmStatus");
@@ -241,7 +228,7 @@ const DemandView = {
     if (!host.isConnected) return;
     this.items = items;
     this.places = places || new Map();
-    if (!this.tab) this.tab = this.firstTab();
+    if (!this.tab || (this.tab === "load" && !this.mayImport())) this.tab = this.firstTab();
     this.draw();
   },
 
@@ -293,7 +280,6 @@ const DemandView = {
       return;
     }
     const tabs = [
-      // loading files and reading the column mapping belong to the store, so others are not shown a tab that is only a refusal
       { key: "load", label: "Load from the ERP", html: this.mayImport() ? (this.kind ? this.loadTab() : this.noKinds()) : "" },
       { key: "loaded", label: "Import history", count: this.imports.length || "", html: this.importsCard() },
       { key: "mapping", label: "Column mapping", html: this.kind && this.mayImport() ? this.mappingCard() : "" },
@@ -482,11 +468,15 @@ const DemandView = {
     </div>`;
   },
 
+  previewOnly() {
+    return Nav.inSetup() && this.kind?.kind !== "goods_receipt";
+  },
+
   importCard() {
     if (this.step === "match") return UI.formSection(
       "Confirm column matching",
       `<p>${this.esc(this.pendingFile?.name)}<input type="hidden" id="dmUploadStatusAnchor"></p>`
-        + UploadColumns.confirmation(this.result.column_matching),
+        + UploadColumns.confirmation(this.result.column_matching, this.previewOnly() ? "Confirm and check" : undefined),
     );
     if (this.step === "done") return UI.formActions({
       primary: '<button type="button" class="btn btn-primary" id="dmStartOver">Import another file</button>',
@@ -508,13 +498,14 @@ const DemandView = {
     const action = {
       kind: '<button type="button" class="btn btn-primary" id="dmContinue">Continue</button>',
       check: '<button type="button" class="btn btn-primary" id="dmCheck">Check file</button>',
-      load: '<button type="button" class="btn btn-primary" id="dmLoad">Load file</button>',
+      load: this.previewOnly() ? "" : '<button type="button" class="btn btn-primary" id="dmLoad">Load file</button>',
     };
     const template = this.step !== "load" ?
       '<button type="button" class="btn" id="dmTemplate">Download template</button>' : "";
     return UI.formSection({
-      kind: "What are you uploading?", check: "Upload and check", load: "Load file",
-    }[this.step], '<div class="form-grid u-mb-4">' + field + '</div>' + UI.formActions({
+      kind: "What are you uploading?", check: "Upload and check", load: this.previewOnly() ? "File checked" : "Load file",
+    }[this.step], (this.previewOnly() ? '<p class="help">You can check files during setup. Load them during cutover or after go-live.</p>' : "") +
+      '<div class="form-grid u-mb-4">' + field + '</div>' + UI.formActions({
       primary: action[this.step], secondary: (this.step === "kind" ? "" : back) + template,
     }) + '<div id="dmErr" class="field-error" role="alert"></div>');
   },
@@ -592,8 +583,9 @@ const DemandView = {
     const warnings = Array.isArray(r.warnings) ? r.warnings : [];
     const changes = Array.isArray(r.changes) ? r.changes : [];
     const stats = UI.kpiRow([
-      { label: "Loaded", value: r.loaded, tone: "teal" }, { label: "Already loaded", value: r.already_loaded },
-      { label: "Changed", value: r.changed, tone: "amber" }, { label: "Left out", value: refused.length, tone: "rose" },
+      { label: r.dry_run ? "Will load" : "Loaded", value: r.loaded, tone: "teal" }, { label: "Already loaded", value: r.already_loaded },
+      { label: r.dry_run ? "Will change" : "Changed", value: r.changed, tone: "amber" },
+      { label: r.dry_run ? "Will leave out" : "Left out", value: refused.length, tone: "rose" },
       ...(r.reversed ? [{ label: "Reversed", value: r.reversed }] : []),
     ], "Import results");
     const warningList = warnings.length
@@ -612,10 +604,23 @@ const DemandView = {
       body: UploadColumns.result(r.column_matching, r.dry_run) + stats + this.rowReasons("Refused rows", refused) +
         this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + changeList +
         (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })) +
+        this.mrpNext(r) +
         UI.pageActions(!r.dry_run && r.documents?.materials?.some((row) => row.stock_check) && Auth.can("material.manage")
           ? '<a class="btn btn-primary" href="#/store-check">Open stock checks</a>' : "",
           refused.length ? '<button type="button" class="btn" data-download-refused>Download left-out rows</button>' : ""),
     });
+  },
+
+  // after production orders load, the next step is planning them: one click to MRP
+  mrpNext(r) {
+    if (r.dry_run || this.kind?.kind !== "production_order" || !Auth.can("mrp.run")) return "";
+    if (r.loaded || r.changed) {
+      return UI.callout("info", "Next: plan these orders",
+        `MRP works out the parts to make and buy for ${plural(r.loaded + r.changed, "new or changed order")}.
+        <div class="u-mt-2"><a class="btn btn-primary" href="#/mrp?run=1">Run MRP for these orders</a></div>`);
+    }
+    return UI.callout("info", "No new orders",
+      `Every order in this file was already loaded, so MRP does not need to run again. <a href="#/mrp">Open MRP</a>`);
   },
 
   loadOutcome(r) {
@@ -995,7 +1000,7 @@ const DemandView = {
     if (this.busy) return;
     const err = columnError || document.getElementById("dmErr");
     const input = document.getElementById("dmFile");
-    const file = dryRun ? input?.files?.[0] : this.pendingFile;
+    const file = dryRun && !columns ? input?.files?.[0] : this.pendingFile;
     const kind = this.kind?.kind;
     if (err) err.textContent = "";
     if (!file) {
@@ -1260,7 +1265,7 @@ const DemandView = {
     const load = document.getElementById("dmLoad");
     if (load) load.addEventListener("click", () => this.upload(false));
     UploadColumns.wire(document.getElementById("dmBody"), this.result?.column_matching,
-      (columns, error) => this.upload(false, columns, error), () => {
+      (columns, error) => this.upload(this.previewOnly(), columns, error), () => {
         if (this.busy) return;
         this.result = null;
         this.pendingFile = null;

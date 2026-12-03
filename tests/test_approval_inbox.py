@@ -23,11 +23,13 @@ client = TestClient(app)
 
 
 def _big(db: Session, no: str, *, requester: str | None = None) -> str:
-    """A request for 10 pieces at Rs 2,000 each: it is over the automatic limit, so the stores head decides."""
+    """A request for 10 pieces (NOS, counted in whole units) at Rs 2,000 each: it is over the automatic limit, so the
+    stores head decides."""
     _request(db, no, "20000.00", requester=requester)
     db.execute(
         text(
-            "update request_line set qty = 10, base_qty = 10, est_price = 2000, free_text = 'Gasket' where request_no = :n"
+            "update request_line set qty = 10, base_qty = 10, uom = 'NOS', est_price = 2000, free_text = 'Gasket' "
+            "where request_no = :n"
         ),
         {"n": no},
     )
@@ -67,8 +69,10 @@ def test_an_approver_can_approve_less_and_the_value_and_the_audit_follow(db: Ses
     ("quantities", "reason", "message"),
     [
         ({1: D("6")}, None, "a reason is needed"),
-        ({1: D("11")}, "more", "lower a quantity, not raise"),
-        ({1: D("0")}, "none", "more than zero"),
+        ({1: D("11")}, "more", "can be at most"),
+        ({1: D("0")}, None, "more than zero"),
+        ({1: D("0.5")}, None, "whole number"),
+        ({1: D("NaN")}, None, "must be a number"),
         ({9: D("1")}, "no such line", "has no line 9"),
     ],
 )
@@ -186,6 +190,9 @@ def test_approval_inbox_names_the_department_for_a_request_without_a_person(db: 
     assert queued.status_code == detail.status_code == 200
     assert next(item for item in queued.json()["items"] if item["record"] == no)["requester"] == "Logistics"
     assert detail.json()["requested_by"] == "Logistics"
+    assert detail.json()["approval"]["routing"].startswith(
+        "With Stores Prakash because company approval rule REQ-02 v2"
+    )
 
     # Another tenant, even with the same role and display name, cannot see these decisions.
     other = "hist" + uuid.uuid4().hex[:8]

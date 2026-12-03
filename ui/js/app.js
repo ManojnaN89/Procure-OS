@@ -1,5 +1,5 @@
 /**
- * Bootstraps the whole app: the theme, Trail (WebSocket), the drawer, the floating assistant, global search, Focus Mode,
+ * Bootstraps the whole app: the theme, Trail (WebSocket), the drawer, the floating assistant, Focus Mode,
  * notifications, the top bar's own controls and the router. Conversation is already initialized in state.js before this
  * runs.
  */
@@ -105,7 +105,7 @@ const TopBar = {
   workViews() {
     const host = document.getElementById("workViewOptions");
     const keys = WorkViews.keys();
-    host.hidden = keys.length < 2;
+    host.hidden = keys.length < 2 || Boolean(WorkViews.dashboard());
     host.replaceChildren();
     if (host.hidden) return;
     const heading = document.createElement("div");
@@ -155,7 +155,6 @@ const TopBar = {
   Trail.init(Conversation.sessionId);
   TrailDrawer.init();
   FloatingAssistant.init();
-  Search.init();
   FocusMode.init();
   Notifications.init();
   TopBar.load().catch(() => {}); // the company, its places and the data's freshness, in the top bar's one line
@@ -165,7 +164,7 @@ const TopBar = {
   const rawHash = window.location.hash.replace(/^#\//, "");
   const isDefaultRoute = !rawHash || rawHash === "my-work" || rawHash === "dashboard";
 
-  if (AppConfig.launchInFocusMode && isDefaultRoute) {
+  if (AppConfig.launchInFocusMode && isDefaultRoute && !WorkViews.board()) {
     FocusMode.enter({ instant: true });
   } else if (document.documentElement.classList.contains("fm-boot-hide")) {
     // the boot-time guess said "hide the dashboard" but the real setting

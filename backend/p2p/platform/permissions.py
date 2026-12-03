@@ -77,6 +77,7 @@ WHAT: dict[str, str] = {
     "supplier.view": "see suppliers",
     "supplier.propose": "propose supplier changes",
     "supplier.documents": "keep supplier documents",
+    "supplier.verify_docs": "verify supplier identities and documents",
     "supplier.activate": "activate suppliers",
     "supplier.verify_bank": "verify supplier bank details",
     "master.view": "see items, locations and bills of material",
@@ -85,12 +86,13 @@ WHAT: dict[str, str] = {
     "admin.rules": "manage rules",
     "admin.settings": "change settings",
     "admin.erp": "manage the ERP connection",
+    "company.cutover": "load open documents during cutover",
 }
 
 
 def _sentence(actions: tuple[str, ...], what: str | None) -> str:
     if what is None:
-        things = [WHAT.get(a, f"use {a}") for a in actions[:3]]
+        things = [WHAT.get(a, "use this work area") for a in actions[:3]]
         what = things[0] if len(things) == 1 else ", ".join(things[:-1]) + " or " + things[-1]
     return f"You need permission to {what}. Ask your administrator to add it to your role."
 
@@ -106,7 +108,8 @@ def refusal(action: str, location: str | None, department: str | None) -> HTTPEx
     where = " ".join(
         part for part in (f"at {location}" if location else "", f"in {department}" if department else "") if part
     )
-    return Refused(f"your role does not allow {action}{' ' + where if where else ''}", action)
+    words = WHAT.get(action, "perform this action")
+    return Refused(f"Your role does not allow you to {words}{' ' + where if where else ''}.", action)
 
 
 def need(db: Session, user_id: int, action: str, *, location: str | None = None, department: str | None = None) -> None:
@@ -238,8 +241,7 @@ def require_any(*actions: str, what: str | None = None) -> Callable[..., TenantC
         ctx: Annotated[TenantContext, Depends(tenant_context)],
         db: Annotated[Session, Depends(tenant_session)],
     ) -> TenantContext:
-        if not any(can_anywhere(db, ctx.user_id, a) for a in actions):
-            raise refused(*actions, what=what)
+        need_any(db, ctx.user_id, *actions, what=what)
         return ctx
 
     dependency.permissions = actions  # type: ignore[attr-defined]

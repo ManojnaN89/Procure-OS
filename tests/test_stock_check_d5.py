@@ -69,7 +69,7 @@ def world(tenant: World) -> World:
         "delete from request",
         "delete from stock_movement where source = 'platform'",
         "delete from number_counter where document_type in ('request', 'material_request')",
-        "delete from org_setting where key in ('receiving_buffer_days', 'stock_freshness_days')",
+        "delete from org_setting where key in ('receiving_buffer_days', 'stock_freshness_days', 'count_auto_value')",
     ):
         db.execute(text(sql))
     db.commit()
@@ -496,20 +496,31 @@ def test_the_person_who_asked_cannot_confirm_their_own_check(world: World) -> No
 # ---- a correction: a case, a count proposal, and a second person --------------------------------
 
 
-def test_a_correction_opens_a_case_and_a_count_no_one_changes_the_balance_without_a_second_person(
-    world: World,
+@pytest.mark.parametrize("automatic", [True, False])
+def test_a_store_check_correction_posts_within_the_limit_or_waits_for_a_second_person(
+    world: World, automatic: bool
 ) -> None:
     # given a proposed check showing forty bearings on the shelf
     _orders(world, {"MO-1": (NEED, MO1)})
     check = _propose(world)
     line = _line(check, "RM-06")
     books = D(line["usable"])  # type: ignore[arg-type]
+    if not automatic:
+        world.db.execute(text("insert into org_setting (key, value) values ('count_auto_value', '100')"))
 
     # when the storekeeper corrects it to thirty with a reason
     done = stock_check.correct(
         world.db, user(world.uid("store")), _id(world, str(check["no"])), int(line["mr_line_id"]), D(30),
         "ten bearings are missing from the rack", tenant=world.slug,
     )  # fmt: skip
+
+    if automatic:
+        assert done["movement"] and done["count_proposal"] is None
+        assert not stock_check.count_proposals(world.db)
+        assert world.db.scalar(
+            text("select on_hand from stock_level where item_code = 'RM-06' and location_code = :l"), {"l": CKN}
+        ) == D(30)
+        return
 
     # then the balance is untouched, a case waits for the buyer and a count waits for a second person
     assert (

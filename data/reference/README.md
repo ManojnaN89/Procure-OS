@@ -6,6 +6,7 @@ Every file records its source. Anything marked VERIFY was read from a secondary 
 |---|---|---|---|
 | gst_goods_rates_2025-09-22.csv | 1,195 | Official Gazette copy of Notification 9/2025-Central Tax (Rate), 17 Sep 2025 (7 schedules: 2.5%, 9%, 20%, 1.5%, 0.125%, 0.75%, 14% CGST = 5%, 18%, 40%, 3%, 0.25%, 1.5%, 28% total) | Parsed; every serial number present. Rates BEFORE 22 Sep 2025 (12%, 28% slabs) are not in this file |
 | gst_services_rates.csv | 22 | Notifications 15/2025 and 11/2017 | Changed entries read from text; others marked VERIFY |
+| gst_hsn_applicability.csv | 6 | Notification 9/2025-Central Tax (Rate), Schedules I and II | Product descriptions select the applicable entry where a tariff code has more than one rate |
 | gst_rate_history_catalogue.csv | 207 | Rate before and after 22 Sep 2025 for every HSN/SAC in the catalogue: PIB release of 3 Sep 2025 (changed items), ICAI consolidated copy of old Notification 1/2017, Notification 10/2025 (nil items), Notification 15/2025 (services) | 171 CONFIRMED, 36 SECONDARY (mostly services). gst_lookup.py cannot see the nil items; use this file |
 | gst_state_codes.csv | 38 | Written from knowledge | VERIFY against GST portal |
 | gst_uqc_units.csv | 44 | Written from knowledge | VERIFY against GST portal |

@@ -7,10 +7,11 @@ const PortalApp = {
     this.identity = document.getElementById("portalIdentity");
     this.staff = document.getElementById("portalStaffSignIn");
     this.logout.addEventListener("click", () => this.signOut());
-    PortalAPI.onExpired = () => {
+    PortalAPI.onExpired = (session) => {
       if (this.signingOut) return;
       PortalSignIn.reset();
-      this.show("Your session has ended. Sign in again to continue.");
+      this.show(session?.order ? "Your session has ended. Reopen the link in your order email."
+        : "Your session has ended. Sign in again to continue.");
     };
     window.addEventListener("hashchange", () => {
       if (this.signingOut || location.hash === "#appContent") return;
@@ -24,15 +25,22 @@ const PortalApp = {
   show(message = "") {
     this.disposeInbox?.();
     this.disposeInbox = null;
-    const signedIn = Boolean(PortalAPI.session);
-    this.nav.hidden = !signedIn;
+    const orderLink = location.hash.match(/^#\/order-link\/([\w.-]+)$/)?.[1];
+    const signedIn = Boolean(PortalAPI.session) && !orderLink;
+    this.nav.hidden = !signedIn || Boolean(PortalAPI.session?.order);
     this.logout.hidden = !signedIn;
     this.staff.hidden = signedIn;
     this.updateIdentity();
     const page = document.createElement("div");
     page.className = "portal-stack";
     this.host.replaceChildren(page);
-    if (!signedIn) {
+    if (orderLink) {
+      document.title = "Open your purchase order · Supplier Portal";
+      PortalSignIn.renderOrderLink(page, orderLink);
+    } else if (signedIn && PortalAPI.session.order) {
+      document.title = "Purchase order · Supplier Portal";
+      PortalOrders.linkDetail(page, PortalAPI.session.order);
+    } else if (!signedIn) {
       document.title = "Sign in · Supplier Portal";
       PortalSignIn.render(page, message);
     } else {
@@ -63,7 +71,7 @@ const PortalApp = {
     this.identity.hidden = this.company.hidden = true;
     this.company.textContent = "";
     this.contact = "";
-    if (!session) return;
+    if (!session || session.order) return;
     PortalUI.profileDetails().then((details) => {
       if (!details || PortalAPI.session !== session) return;
       this.contact = details.contact_name || "";

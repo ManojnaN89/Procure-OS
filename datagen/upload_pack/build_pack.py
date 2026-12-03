@@ -246,7 +246,7 @@ def write_finance(root):
                     "qty_received": RECEIPT_QTY,
                     "qty_rejected": "0",
                     "challan": "VANTA-NSDC-1202-B",
-                    "received_by": "hiral@narmadaswitchgear.example",
+                    "received_by": "operations@narmadaswitchgear.example",
                 }
             ],
         ),

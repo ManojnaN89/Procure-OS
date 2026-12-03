@@ -2,6 +2,10 @@
 const MASTER_TABS = [
   ["items", "Items"], ["boms", "Bills of Material"], ["locations", "Locations", "locations", { term: "location" }],
 ];
+const MOVED_NAV_TABS = {
+  "material-requests": { demand: "material-planning", shortages: "material-planning" },
+  integrations: { items: "master-data", boms: "master-data", locations: "master-data" },
+};
 
 const SETUP_ACTIONS = [
   '#newRequestBtn', 'a[href="#/requisitions/new"], a[href^="#/requisitions/new?"]',
@@ -27,10 +31,10 @@ const Nav = {
       ["exceptions", "Planning Exceptions", "exceptions", { kinds: ["demand", "late_supply", "po_late", "plan_changed", "need_at_risk"] }],
       ["forecast", "Demand Forecast", "demand-forecast", { needs: "mrp.run", inSidebar: false }],
       ["shortages", "Material Shortages"],
-      ["plan-tracker", "Plan to RFQ"],
+      ["plan-tracker", "Plan tracker"],
       ["demand", "Demand Imports"],
     ] },
-    { key: "master-data", label: "Master Data", icon: "database", roles: ["planner"], tabs: MASTER_TABS },
+    { key: "master-data", label: "Master Data", icon: "database", roles: ["planner", "admin"], tabs: MASTER_TABS },
     { key: "goods-receipt", label: "Goods Receipt", icon: "truck-delivery", roles: ["storekeeper"], tabs: [
       ["inbound", "Inbound Deliveries", "receiving"],
       ["receipts", "Goods Receipts", "receiving"],
@@ -44,7 +48,7 @@ const Nav = {
       ["batches", "Batches", "inventory", { section: "batches", needs: "stock.view" }],
     ] },
     { key: "material-requests", label: "Material Requests", icon: "building-factory-2", roles: ["storekeeper"], tabs: [
-      ["material-requests", "Requests"], ["store-check", "Stock Checks"], ["shortages", "Material Shortages"], ["demand", "Demand Imports"],
+      ["material-requests", "Requests"], ["store-check", "Stock Checks"],
     ] },
     { key: "quality-inspection", label: "Quality Inspection", icon: "clipboard-check", roles: ["quality"], tabs: [
       ["pending", "Pending Inspections", "receiving", { needs: "grn.inspect" }],
@@ -62,19 +66,25 @@ const Nav = {
         "quote_sender_check", "quote_expired", "path_case", "po_ack_overdue", "supplier_ack_confirm",
         "supplier_sender_check", "receipt_excess", "po_late",
       ] }],
-      ["automated-report", "Automated Purchasing Report", "automated-report", { needs: "rfq.create po.create po.send" }],
+      ["automated-report", "Autopilot activity", "automated-report", { needs: "rfq.create po.create po.send" }],
     ] },
-    { key: "supplier-management", label: "Supplier Management", icon: "building-store", roles: ["buyer"], tabs: [
+    { key: "supplier-management", label: "Suppliers", icon: "building-store", roles: ["buyer"], tabs: [
       ["vendors", "Suppliers"],
+      ["documents", "Identity and documents", "supplier-checks", { needs: "supplier.verify_docs supplier.activate", section: "documents" }],
+      ["bank", "Bank account checks", "supplier-checks", { needs: "supplier.verify_bank", section: "bank" }],
       ["onboarding", "Onboarding", "vendors", { needs: "supplier.propose" }],
       ["contracts", "Contracts"],
       ["market-prices", "Market prices", "contracts"],
       ["forward-buys", "Forward Buys", "forward-buys", { needs: "po.create price.view sourcing.route_approve" }],
     ] },
+    { key: "supplier-checks", label: "Supplier checks", icon: "shield-check", tabs: [
+      ["documents", "Identity and documents", "supplier-checks", { needs: "supplier.verify_docs supplier.activate", section: "documents" }],
+      ["bank", "Bank account checks", "supplier-checks", { needs: "supplier.verify_bank", section: "bank" }],
+    ] },
     { key: "approvals", label: "Approvals", icon: "checks", roles: ["approver", "plant_head", "purchase_manager", "director"], tabs: [
       ["decisions", "Approval Inbox"],
       ["exceptions", "Exceptions", "exceptions", { inSidebar: false }],
-      ["automated-report", "Automated Purchasing Report", "automated-report", { roles: ["purchase_manager"], needs: "po.approve" }],
+      ["automated-report", "Autopilot activity", "automated-report", { roles: ["purchase_manager"], needs: "po.approve" }],
     ] },
     { key: "exceptions", label: "Exceptions", icon: "alert-circle", tabs: [["exceptions", "Exceptions"]] },
     { key: "procurement-overview", label: "Procurement Overview", icon: "radar-2", roles: ["plant_head", "director"], tabs: [
@@ -93,30 +103,27 @@ const Nav = {
     { key: "invoices", label: "Invoices", icon: "file-invoice", roles: ["ap"], tabs: [
       ["invoices", "Invoices"],
     ] },
-    { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance"], tabs: [
+    { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance", "payment_preparer"], tabs: [
       ["grni", "Received not invoiced", "reconciliation", { needs: "invoice.view payment.view", section: "grni" }],
-      ["bank", "Bank Lines", "reconciliation", { roles: ["finance"], needs: "payment.view payment.propose", section: "bank" }],
+      ["bank", "Bank Lines", "reconciliation", { roles: ["finance", "payment_preparer"], needs: "payment.view payment.propose", section: "bank" }],
       ["supplier-statements", "Supplier Statements", "reconciliation", { section: "statements" }],
       ["msme", "MSME dues", "reconciliation", { section: "msme" }],
       ["trace", "Order Trace", "reconciliation", { needs: "track.view", section: "trace" }],
       ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", section: "gst" }],
     ] },
-    { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance"], tabs: [
+    { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance", "payment_preparer"], tabs: [
       ["due", "Due", "payments", { needs: "payment.propose tds.confirm", section: "due" }],
       ["tds", "TDS to confirm", "payments", { needs: "payment.propose tds.confirm", section: "tds" }],
       ["runs", "Runs", "payments", { section: "runs" }],
       ["advances", "Advances", "payments", { section: "advances" }],
-      ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank" }],
+      ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank", section: "bank-changes" }],
     ] },
     { key: "budgets-period-close", label: "Budgets & Period Close", icon: "lock-square", roles: ["finance"], tabs: [
       ["budgets", "Budgets", "control-tower", { needs: "budget.view budget.manage", section: "budgets" }],
       ["period-close", "Period Close", "close", { needs: "budget.manage payment.view", section: "month" }],
-      ["prices", "Price variance", "close", { needs: "budget.manage payment.view", section: "prices" }],
+      ["prices", "Price variance", "close", { needs: "price.view", section: "prices" }],
       ["order-closure", "Order Closure", "close", { section: "orders" }],
       ["commitments", "Open PO Commitments", "po-commitments", { needs: "commitments.view" }],
-    ] },
-    { key: "company-setup", label: "Company onboarding", icon: "list-check", setupOnly: true, tabs: [
-      ["company-setup", "Company onboarding"],
     ] },
     { key: "configuration", label: "Configuration", icon: "settings", tabs: [
       ["company", "Company", "configuration-company"],
@@ -127,14 +134,15 @@ const Nav = {
       ["automation", "Automation", "configuration-automation"],
       ["ai-models", "AI models", "configuration-ai-models"],
       ["email", "Email", "configuration-email", { needs: "admin.settings" }],
-      ["company-setup", "Company onboarding", "company-setup", { setupAdmin: true }],
       ["go-live", "Go-live", "configuration-go-live"],
-      ["help", "Help Centre"],
+    ] },
+    { key: "company-setup", label: "Company onboarding", icon: "list-check", tabs: [
+      ["company-setup", "Company onboarding"],
     ] },
     { key: "integrations", label: "Integrations", icon: "plug", roles: ["admin"], tabs: [
       ["erp", "ERP", "erp", { section: "onboarding", sections: [
         ["onboarding", "Onboarding"], ["integrations", "Integrations"], ["master-data", "ERP master data"],
-      ] }], ...MASTER_TABS,
+      ] }],
     ] },
     { key: "audit-jobs", label: "Audit & Jobs", icon: "history", tabs: [
       ["audit", "Audit log", "audit", { needs: "audit.view" }],
@@ -175,6 +183,15 @@ const Nav = {
 
   setupAdmin() {
     return WorkViews.keys().includes("admin") && Auth.can("admin.settings", "admin.users", "admin.rules");
+  },
+
+  configurationOnly() {
+    const roles = WorkViews.keys();
+    return roles.length === 1 && roles[0] === "admin";
+  },
+
+  home() {
+    return "dashboard"; // the administrator's board shows what blocks go-live and what failed
   },
 
   currentCompanyState() {
@@ -295,30 +312,50 @@ const Nav = {
     const menuGrant = {
       "purchase-requisitions": "request.create request.view_own", "material-planning": "mrp.run mrp.release",
       "goods-receipt": "grn.create", "purchasing-workbench": "rfq.create po.create po.send",
-      "supplier-management": "supplier.propose contract.manage", approvals: "request.approve po.approve invoice.approve payment.approve",
+      "supplier-management": "supplier.propose contract.manage contract.activate", approvals: "request.approve po.approve invoice.approve payment.approve",
       reconciliation: "invoice.view payment.view",
       configuration: "admin.settings admin.users admin.rules",
     };
     const supplierPermission = Auth.can("supplier.activate", "supplier.verify_docs");
+    const inboxPermission = supplierPermission || Auth.can("contract.activate");
+    const destinations = new Set();
     return this.menus.flatMap((menu) => {
-      if (menu.setupOnly && !(this.inOnboarding() && this.setupAdmin())) return [];
+      if (this.configurationOnly() && !["dashboard", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
+      if (menu.key === "company-setup" && !this.setupAdmin()) return [];
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
-      const regularMenu = holdsRole(menu.roles) ||
-        (customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]));
-      const tabs = this.tabs(menu).filter((tab) => (
-        (regularMenu || (menu.key === "supplier-management" && tab.key === "vendors" && supplierPermission) ||
-          (menu.key === "approvals" && tab.key === "decisions" && supplierPermission)) &&
+      // owner, 3 Dec: one Suppliers menu (the checks moved in), and these areas stay off the menu for the demo
+      if (["supplier-checks", "procurement-overview", "reports", "budgets-period-close"].includes(menu.key)) return [];
+      const planning = menu.key === "material-planning";
+      const regularMenu = (holdsRole(menu.roles) ||
+        (customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]))) &&
+        (!planning || this.permits(menuGrant[menu.key]));
+      const allowed = this.tabs(menu).filter((tab) => (
+        (regularMenu || (planning && ["shortages", "demand"].includes(tab.key) && (roles.includes("storekeeper") || customRole)) ||
+          (menu.key === "supplier-management" && tab.key === "vendors" && supplierPermission) ||
+          (menu.key === "supplier-management" && tab.key === "contracts" && Auth.can("contract.activate")) ||
+          (menu.key === "supplier-management" && ["documents", "bank"].includes(tab.key) && this.permits(tab.needs)) ||
+          (menu.key === "approvals" && tab.key === "decisions" && inboxPermission) ||
+          (menu.key === "budgets-period-close" && tab.key === "prices" && this.permits(tab.needs))) &&
         (holdsRole(tab.roles) || (customRole && menu.key !== "procurement-overview" && this.permits(tab.needs))) &&
-        this.permits(tab.needs) && (tab.route !== "help" || this.permits(menuGrant.configuration)) &&
-        (!tab.setupAdmin || this.setupAdmin() && !this.inOnboarding())
+        this.permits(tab.needs)
       ));
       if (menu.key === "approvals" && !this.permits(menuGrant.approvals)) {
-        const inbox = supplierPermission && tabs.find((tab) => tab.key === "decisions");
+        const inbox = inboxPermission && allowed.find((tab) => tab.key === "decisions");
         return inbox ? [{ ...menu, tabs: [inbox] }] : [];
       }
-      if (menu.key === "material-planning" && !this.permits(menuGrant["material-planning"])) return [];
-      return tabs.length ? [{ ...menu, tabs }] : [];
+      const goLiveOnly = menu.key === "configuration" && allowed.length === 1 && allowed[0].key === "go-live";
+      const inSidebar = !goLiveOnly || (this.inOnboarding() && Auth.can("company.cutover"));
+      const tabs = allowed.map((tab) => {
+        const section = tab.section || (["receiving", "contracts", "vendors"].includes(tab.route) ? tab.key : "");
+        const area = tab.route === "requisitions" ? menu.key : "";
+        const destination = JSON.stringify([tab.route, section, area, tab.kinds || []]);
+        if (tab.inSidebar === false || destinations.has(destination)) return { ...tab, inSidebar: false };
+        destinations.add(destination);
+        return tab;
+      });
+      const first = tabs.find((tab) => tab.inSidebar !== false);
+      return first ? [{ ...menu, inSidebar, tabs: [first, ...tabs.filter((tab) => tab !== first)] }] : [];
     });
   },
 
@@ -326,10 +363,6 @@ const Nav = {
     const catalog = document.getElementById("navCatalog").content;
     return menu.tabs.map(([key, label, route = key, options = {}]) => {
       const needs = catalog.querySelector(`[data-route="${route}"]`)?.dataset.needs;
-      if (menu.key === "supplier-management" && key === "vendors" &&
-          Auth.can("supplier.verify_docs") && !this.permits(needs)) {
-        return { key, label, route: "decisions", needs: "supplier.verify_docs" };
-      }
       return { key, label, route, needs, ...options };
     });
   },
@@ -397,16 +430,20 @@ const Nav = {
       this.counts = new Map();
       this.expanded = new Set(WorkViews.active() === "buyer" ? ["purchasing-workbench"] : []);
     }
-    host.replaceChildren(...this.visible.map((menu) => {
-      const link = document.createElement("a");
+    host.replaceChildren(...this.visible.filter((menu) => menu.inSidebar !== false).map((menu) => {
+      const disclosure = menu.key === "supplier-checks";
+      const link = document.createElement(disclosure ? "button" : "a");
       link.className = "nav-item";
       link.title = menu.label;
       link.dataset.route = menu.key;
-      const approvalExceptions = menu.key === "exceptions" && this.visible.some((area) => area.key === "approvals");
-      link.href = approvalExceptions ? "#/approvals/exceptions" : this.href(menu.key, menu.tabs[0]);
-      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span>`;
+      if (disclosure) link.type = "button";
+      else link.href = this.href(menu.key, menu.tabs[0]);
+      link.dataset.defaultNavTab = menu.tabs[0].key;
+      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span><span class="nav-count" aria-hidden="true" hidden></span>`;
       const sidebarTabs = menu.tabs.filter((tab) => tab.inSidebar !== false);
-      if (sidebarTabs.length < 2 && menu.tabs[0] === sidebarTabs[0]) return link;
+      const duplicate = sidebarTabs.findIndex((tab) => this.href(menu.key, tab) === link.getAttribute("href"));
+      if (duplicate >= 0) link.dataset.navTab = sidebarTabs.splice(duplicate, 1)[0].key;
+      if (!sidebarTabs.length) return link;
       const group = document.createElement("div");
       group.className = "suite-nav-area";
       const sub = document.createElement("div");
@@ -425,7 +462,18 @@ const Nav = {
       toggle.onclick = () => this.openArea(menu.key, sub.hidden);
       const row = document.createElement("div");
       row.className = "suite-nav-row";
-      row.append(link, toggle);
+      if (disclosure) {
+        link.insertAdjacentHTML("beforeend", '<i class="ti ti-chevron-down" data-nav-disclosure aria-hidden="true"></i>');
+        link.setAttribute("aria-controls", sub.id);
+        link.setAttribute("aria-expanded", String(!sub.hidden));
+        link.onclick = () => {
+          if (this.railCollapsed) {
+            this.showFlyout(sub);
+            sub.querySelector("a")?.focus();
+          } else this.openArea(menu.key, sub.hidden);
+        };
+        row.append(link);
+      } else row.append(link, toggle);
       group.append(row, sub);
       group.onpointerenter = () => this.showFlyout(sub);
       group.onpointerleave = () => {
@@ -452,7 +500,7 @@ const Nav = {
       return group;
     }));
     this.syncRail(true);
-    this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : "dashboard"));
+    this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);
     for (const [area, counts] of this.counts) this.setCounts(area, counts);
   },
@@ -532,8 +580,11 @@ const Nav = {
       } else {
         sub.removeAttribute("popover");
         sub.hidden = !this.expanded.has(link.dataset.route);
-        link.removeAttribute("aria-controls");
-        link.removeAttribute("aria-expanded");
+        if (link.tagName === "BUTTON") link.setAttribute("aria-expanded", String(!sub.hidden));
+        else {
+          link.removeAttribute("aria-controls");
+          link.removeAttribute("aria-expanded");
+        }
       }
     });
   },
@@ -568,12 +619,15 @@ const Nav = {
 
   setCounts(area, counts) {
     this.counts?.set(area, counts);
-    document.getElementById(`nav-${area}`)?.querySelectorAll("[data-nav-tab]").forEach((link) => {
+    const parent = document.querySelector(`#navList [data-route="${CSS.escape(area)}"]`);
+    const children = document.getElementById(`nav-${area}`)?.querySelectorAll("[data-nav-tab]") || [];
+    const firstTab = parent && ![...children].some((link) => link.dataset.navTab === parent.dataset.defaultNavTab) ? parent : null;
+    for (const link of [firstTab, ...children].filter(Boolean)) {
       const badge = link.querySelector(".nav-count");
-      const count = counts[link.dataset.navTab];
+      const count = counts[link.dataset.navTab || link.dataset.defaultNavTab];
       badge.hidden = count == null;
       badge.textContent = count ?? "";
-    });
+    }
   },
 
   reveal(key) {
@@ -592,7 +646,7 @@ const Nav = {
   },
 
   markTab(menu, active) {
-    document.querySelectorAll("#navGroups [data-nav-tab]").forEach((link) => {
+    document.querySelectorAll("#navGroups .suite-nav-sub [data-nav-tab]").forEach((link) => {
       const current = link.closest(".suite-nav-sub").id === `nav-${menu?.key}` && link.dataset.navTab === active?.key;
       link.classList.toggle("active", current);
       if (current) link.setAttribute("aria-current", "page");

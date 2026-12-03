@@ -9,7 +9,7 @@ settlement undoes the same work.
 """
 
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import budget_ledger
 from p2p.formulas import payment as rules
-from p2p.formulas.calendar import business_today
-from p2p.formulas.money import format_inr
+from p2p.formulas.calendar import business_now, business_today
+from p2p.formulas.money import format_inr, format_qty
 from p2p.invoices import payment, tds
 from p2p.invoices.service import InvoiceError
 from p2p.platform import audit, emails, files, tasks, users
@@ -574,17 +574,58 @@ def _advice_contact(db: Session, supplier: str) -> tuple[str, str | None] | None
     return (str(row[0]), row[1]) if row else None
 
 
+def _invoice_advice(db: Session, payment_no: str) -> list[str]:
+    tax: dict[str, list[str]] = {}
+    for row in db.execute(
+        text("""
+            select e.invoice_no, e.section, e.section_code, e.rate, e.base, e.amount, r.act, r.new_act_ref
+            from payment_allocation a
+            join tds_entry e on e.invoice_no = a.invoice_no and e.status = 'confirmed'
+            left join ref_tds_section r on r.id = e.ref_tds_section_id
+            where a.payment_no = :p order by e.invoice_no, e.section_code, e.id
+        """),
+        {"p": payment_no},
+    ).mappings():
+        code = row["section_code"]
+        section = rules.section_label(code, row["act"], row["new_act_ref"]) if code and row["act"] else row["section"]
+        tax.setdefault(row["invoice_no"], []).append(
+            f"  TDS {section}, rate {format_qty(row['rate'])}%, base {format_inr(row['base'])}, "
+            f"amount {format_inr(row['amount'])}"
+        )
+    lines = []
+    for row in db.execute(
+        text("""
+            select i.no, i.supplier_invoice_no, i.invoice_date, i.total, i.tds_amount, i.advance_used,
+                   a.discount, greatest(a.amount - a.discount, 0) as net_paid
+            from payment_allocation a join invoice i on i.no = a.invoice_no
+            where a.payment_no = :p and i.type = 'invoice' order by i.no
+        """),
+        {"p": payment_no},
+    ).mappings():
+        lines.append(
+            f"{row['supplier_invoice_no']} dated {row['invoice_date']:%d %b %Y}: gross {format_inr(row['total'])}, "
+            f"TDS {format_inr(row['tds_amount'])}, advance taken off {format_inr(row['advance_used'])}, "
+            f"discount {format_inr(row['discount'])}, net paid {format_inr(row['net_paid'])}"
+        )
+        lines.extend(tax.get(row["no"], ()))
+    return lines
+
+
 def _remit(db: Session, payment_no: str, on: date) -> None:
     """The payment advice: fixed words, one line per invoice and note, never a reference nobody gave (12.9)."""
     pay = db.execute(text("select * from payment where no = :n"), {"n": payment_no}).mappings().one()
     contact = _advice_contact(db, str(pay["supplier_code"]))
     if contact is None:
         return
-    company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
+    company, tan = db.execute(text("select coalesce(legal_name, short_name), tan from company limit 1")).first() or (
+        None,
+        None,
+    )
     link = pay["utr"] or pay["no"]
+    reference_label = "UTR" if pay["utr"] else "Payment reference"
     body = (
-        f"Payment advice {pay['no']}. {company} has paid {format_inr(pay['amount'])} on {on:%d %b %Y}. "
-        f"Bank reference: {link}."
+        f"Payment advice {pay['no']}. {company or 'Our company'} has paid {format_inr(pay['amount'])} "
+        f"on {on:%d %b %Y}. {reference_label}: {link}.\nPayer TAN: {tan or 'Not on file'}."
     )
     if pay["type"] == "advance":
         body += f"\nAdvance against order {pay['po_no']}."
@@ -609,34 +650,22 @@ def _remit(db: Session, payment_no: str, on: date) -> None:
     )
     if D(total_tds):
         body += f"\nTax deducted at source: {format_inr(total_tds)}"
+        body += "\nThe TDS certificate for the quarter will follow."
     if D(pay["msme_interest"]):
         body += f"\nInterest to a small supplier: {format_inr(pay['msme_interest'])}"
-    body += (
-        "\n\nInvoices covered (our number, date, total, tax held, advance taken off, discount):\n"
-        if pay["type"] != "advance"
-        else "\n"
-    )
-    for a in db.execute(
-        text(
-            "select i.supplier_invoice_no, i.invoice_date, i.total, i.tds_amount, i.advance_used, a.discount "
-            "from payment_allocation a join invoice i on i.no = a.invoice_no "
-            "where a.payment_no = :p and i.type = 'invoice' order by i.no"
-        ),
-        {"p": payment_no},
-    ).mappings():
-        body += (
-            f"{a['supplier_invoice_no']} dated {a['invoice_date']:%d %b %Y}: {format_inr(a['total'])}, "
-            f"TDS {format_inr(a['tds_amount'])}, advance taken off {format_inr(a['advance_used'])}, "
-            f"discount {format_inr(a['discount'])}\n"
-        )
+    if pay["type"] != "advance":
+        body += "\n\nInvoices covered:\n" + "\n".join(_invoice_advice(db, payment_no)) + "\n"
     body += f"\nTotal paid: {format_inr(pay['amount'])}\n"
     emails.send_linked_email(
-        db, contact[0], f"Payment advice {pay['no']}", body, linked_type="payment", linked_ref=payment_no,
+        db,
+        contact[0],
+        f"Payment advice {pay['no']}",
+        body,
+        linked_type="payment",
+        linked_ref=payment_no,
         supplier_code=pay["supplier_code"],
     )
-    db.execute(
-        text("update payment set remittance_sent_at = :n where no = :p"), {"n": datetime.now(UTC), "p": payment_no}
-    )
+    db.execute(text("update payment set remittance_sent_at = :n where no = :p"), {"n": business_now(), "p": payment_no})
     audit.record(db, audit.SYSTEM, "payment.remit", "payment", payment_no, after={"to": contact[0], "ref": link})
     # the caller commits; the outbox sends it then (platform/emails.commit_and_send or the email job)
     db.info.setdefault("queued_mail", []).append(payment_no)

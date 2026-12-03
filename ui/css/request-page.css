@@ -1,0 +1,33 @@
+/* The purchase request page (#/requisitions/{no}). The header, trail, figure cards, summary and chevron are the shared
+   record page pieces in record-page.css; these are the request's own: checks, items, budget bar and history. */
+.req-check { display: flex; gap: var(--space-2); align-items: flex-start; }
+.req-check-icon { flex: none; display: flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; font-size: 11px; font-weight: 700; color: var(--color-on-status); background: var(--color-success); }
+.req-check.is-warn .req-check-icon { background: var(--color-warning); }
+.req-check.is-fail .req-check-icon { background: var(--color-danger); }
+.req-summary-line { margin: var(--space-2) 0 0; }
+
+.req-items td { vertical-align: top; }
+.req-items tfoot td { font-weight: 600; border-bottom: 0; }
+.req-route { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; }
+.req-route-reason { font-size: var(--text-xs); color: var(--color-text-secondary); }
+
+.req-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); align-items: stretch; }
+.req-bar { height: 8px; border-radius: var(--radius-pill); background: var(--color-border); overflow: hidden; }
+.req-bar > span { display: block; height: 100%; max-width: 100%; background: var(--color-primary); }
+.req-bar.is-warn > span { background: var(--color-warning); }
+.req-bar.is-over > span { background: var(--color-danger); }
+.req-budget-row { display: flex; flex-direction: column; gap: var(--space-2); }
+.req-budget-row + .req-budget-row { margin-top: var(--space-4); }
+.req-budget-head, .req-budget-figures { display: flex; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.req-budget-figures, .req-budget-policy { font-size: var(--text-xs); color: var(--color-text-secondary); }
+
+.req-history { margin: 0; padding: 0; list-style: none; }
+.req-history > li { position: relative; margin-left: 5px; padding: 0 0 var(--space-3) var(--space-4); border-left: 2px solid var(--color-border); }
+.req-history > li:last-child { padding-bottom: 0; }
+.req-history > li::before { content: ""; position: absolute; left: -6px; top: 4px; width: 10px; height: 10px; border-radius: 50%; background: var(--color-success); }
+.req-history > li.is-now::before { background: var(--color-primary); box-shadow: 0 0 0 4px var(--color-selected-hover); }
+.req-history-sub { font-size: var(--text-xs); color: var(--color-text-secondary); }
+
+@media (max-width: 1100px) {
+  .req-pair { grid-template-columns: 1fr; }
+}

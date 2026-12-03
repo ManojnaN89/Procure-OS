@@ -469,6 +469,8 @@ def _components(
     per_batch: Decimal | None,
     start: date,
     pegs: list[dict[str, Any]],
+    parent_due: date,
+    lead_days: int,
 ) -> None:
     for child in bom["parts"]:
         part = BomPart(code, child["component"], Decimal(child["qty_per"]), Decimal(child.get("scrap_pct", 0)))
@@ -479,7 +481,16 @@ def _components(
             share = quantity(required * cumulated / total) - assigned
             assigned += share
             if share:
-                demands[part.component].append({**peg, "qty": share, "need_on": start, "parent": code})
+                demands[part.component].append(
+                    {
+                        **peg,
+                        "qty": share,
+                        "need_on": start,
+                        "parent": code,
+                        "parent_due": parent_due,
+                        "parent_lead_days": lead_days,
+                    }
+                )
 
 
 def _plan_item(
@@ -527,7 +538,7 @@ def _plan_item(
                 pegs.append({**peg, "qty": share})
         if not pegs:
             pegs = [{"demand_ref": row.ref, "project_code": None, "qty": row.qty}]
-        _components(demands, code, bom or {}, row.qty, good, offset(row.due, lead, calendar), pegs)
+        _components(demands, code, bom or {}, row.qty, good, offset(row.due, lead, calendar), pegs, row.due, lead)
 
     fence = policy.get("fence_workdays")
     fence_end = calendar.add_working_days(day, fence) if fence is not None else None
@@ -576,9 +587,10 @@ def _plan_item(
     order_by = offset(need, lead, calendar)
     fixed = policy.get("fixed_lot")
     pack = policy.get("pack_qty")
+    minimum = Decimal(item["lot_size_min"])
     planned = lot_qty(
         net_total,
-        Decimal(item["lot_size_min"]),
+        minimum,
         Decimal(fixed) if fixed is not None else None,
         Decimal(pack) if pack is not None else None,
         good,
@@ -609,7 +621,20 @@ def _plan_item(
         "bom_version": bom["version"] if bom else None,
         "firm_refs": sorted(firm_refs),
         "supply_refs": sorted({row.ref for _, row, _, _ in portions}),
-        "pegs": [{key: peg[key] for key in ("demand_ref", "project_code", "qty")} for peg in pegs],
+        "pegs": [
+            {key: peg[key] for key in ("demand_ref", "project_code", "qty", "need_on") if key in peg} for peg in pegs
+        ],
+        "claims": [
+            {
+                key: claim[key]
+                for key in ("demand_ref", "qty", "need_on", "parent", "parent_due", "parent_lead_days")
+                if key in claim
+            }
+            for claim in required
+        ],
+        "first_need_on": _day(required[0]["need_on"]) if required else None,
+        "usable_on_hand": stock.get("on_hand"),
+        "minimum_lot_applied": minimum if 0 < net_total < minimum else None,
         "level": 0,
         "make_or_buy": item["make_or_buy"],
         "lead_days": lead,
@@ -632,15 +657,35 @@ def _plan_item(
             good,
             order_by,
             [peg for peg in pegs if not peg.get("components_accounted")],
+            need,
+            lead,
         )
 
 
 def plan(snapshot: Mapping[str, Any]) -> PlanResult:
     """Replay a normalized snapshot using only the facts it contains."""
     result = plan_with_details(snapshot)
-    legacy = {"level", "make_or_buy", "lead_days", "pegged_parent", "pegged_order_no", "supply_refs"}
+    legacy = {
+        "level",
+        "make_or_buy",
+        "lead_days",
+        "pegged_parent",
+        "pegged_order_no",
+        "supply_refs",
+        "claims",
+        "first_need_on",
+        "usable_on_hand",
+        "minimum_lot_applied",
+    }
     return PlanResult(
-        [{key: value for key, value in line.items() if key not in legacy} for line in result.lines], result.exceptions
+        [
+            {
+                **{key: value for key, value in line.items() if key not in legacy},
+                "pegs": [{key: value for key, value in peg.items() if key != "need_on"} for peg in line["pegs"]],
+            }
+            for line in result.lines
+        ],
+        result.exceptions,
     )
 
 

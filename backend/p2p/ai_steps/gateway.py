@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import trace
 from p2p.ai_steps import costs, model_config, model_routes
 from p2p.ai_steps.adapters import (
+    FIXED_SEED,
     Adapter,
     AnthropicAdapter,
     BadRequest,
@@ -40,6 +41,7 @@ from p2p.ai_steps.adapters import (
 )
 from p2p.ai_steps.limits import Limits, QuotaExhausted, RateLimiter, estimate_tokens
 from p2p.ai_steps.masking import mask_messages
+from p2p.ai_steps.prompts import canonical_json
 from p2p.config import get_settings
 from p2p.formulas.calendar import business_now
 
@@ -50,6 +52,9 @@ OPENAI_COMPATIBLE = {
     "nvidia": ("https://integrate.api.nvidia.com/v1", "nvidia_api_key"),  # free trial: development and testing only
     "ollama": ("http://localhost:11434/v1", ""),
 }
+# Gemini's OpenAI endpoint and some hosted NVIDIA models do not expose a seed.
+SEEDED_PROVIDERS = {"groq", "openrouter", "ollama"}
+NVIDIA_SEEDED_MODELS = frozenset({"nvidia/nemotron-3-ultra-550b-a55b"})
 
 DEFAULT_ROUTES = model_routes.DEFAULT_ROUTES
 
@@ -97,7 +102,13 @@ class Extraction[T: BaseModel]:
 def build_adapter(provider: str, key: str, *, timeout: float = 120.0) -> AnthropicAdapter | OpenAICompatAdapter:
     if provider == "anthropic":
         return AnthropicAdapter(key, timeout=timeout)
-    return OpenAICompatAdapter(OPENAI_COMPATIBLE[provider][0], key, timeout=timeout)
+    return OpenAICompatAdapter(
+        OPENAI_COMPATIBLE[provider][0],
+        key,
+        timeout=timeout,
+        supports_seed=provider in SEEDED_PROVIDERS,
+        seeded_models=NVIDIA_SEEDED_MODELS if provider == "nvidia" else frozenset(),
+    )
 
 
 def build_adapters() -> dict[str, Adapter]:
@@ -185,12 +196,17 @@ class Gateway:
         use_cache: bool = True,
         schema: dict[str, Any] | None = None,
         max_wait: float | None = None,
+        _validate: type[BaseModel] | None = None,
+        _repair: Messages | None = None,
     ) -> Completion:
+        messages = [{**m, "content": m["content"].replace("\r\n", "\n").replace("\r", "\n")} for m in messages]
         messages, masked = mask_messages(messages)  # the one place every prompt passes: nothing sensitive goes out
         route = self._route(step, db)
         effort = model_routes.effort_of(step)
         started = time.monotonic()
-        cache_key = self._hash(route, messages, temperature, max_tokens, json_output, effort, schema)
+        cache_key = self._hash(
+            route, messages, temperature, max_tokens, json_output, effort, schema, step, prompt_version
+        )
         if db is not None:
             costs.lock_budget(db)
             try:
@@ -198,11 +214,8 @@ class Gateway:
             except costs.CostCapReached as exc:
                 self._fail(db, step, prompt_version, None, None, 0, started, "error", str(exc), cache_key, masked)
                 raise
-        fallback_messages = messages
-        if schema is not None:
-            instruction = "Reply with a single JSON object matching this schema:\n" + json.dumps(schema)
-            fallback_messages = [{"role": "system", "content": instruction}, *messages]
         if db is not None and use_cache and temperature == 0:
+            db.execute(text("select pg_advisory_xact_lock(hashtextextended(:h, 0))"), {"h": cache_key})
             hit = db.execute(
                 text("select response from model_cache where request_hash = :h"), {"h": cache_key}
             ).scalar()
@@ -210,6 +223,15 @@ class Gateway:
                 done = Completion(**{**hit, "cost_usd": Decimal(0), "cached": True, "ms": 0})
                 self._log(db, step, prompt_version, done, "cache_hit", None, cache_key, cost=Decimal(0), masked=masked)
                 return done
+        if _repair:
+            repair, repair_masked = mask_messages(_repair)
+            messages = [*messages, *repair]
+            for kind, count in repair_masked.items():
+                masked[kind] = masked.get(kind, 0) + count
+        fallback_messages = messages
+        if schema is not None:
+            instruction = "Reply with a single JSON object matching this schema:\n" + canonical_json(schema)
+            fallback_messages = [{"role": "system", "content": instruction}, *messages]
         last_error: ModelError | None = None
         attempts = 0
         provider_attempts: dict[str, int] = {}
@@ -306,6 +328,12 @@ class Gateway:
                         actual = raw.tokens_in + raw.tokens_out + raw.cache_read_tokens + raw.cache_write_tokens
                         if actual:
                             limiter.settle(estimate, actual)
+                    cache_answer = use_cache and temperature == 0
+                    if cache_answer and _validate is not None:
+                        try:
+                            self._parse(raw.text, _validate)
+                        except ValueError:
+                            cache_answer = False
                     return self._success(
                         db,
                         step,
@@ -316,8 +344,7 @@ class Gateway:
                         attempts,
                         started,
                         cache_key,
-                        temperature,
-                        use_cache,
+                        cache_answer,
                         masked,
                         provider_attempts,
                     )
@@ -346,6 +373,7 @@ class Gateway:
         prompt_version: str = "",
         max_tokens: int = 2048,
         max_wait: float | None = None,
+        use_cache: bool = True,
     ) -> Extraction[T]:
         """Ask for JSON matching a Pydantic model. One repair attempt if the answer is not valid."""
         json_schema = schema.model_json_schema()
@@ -358,28 +386,31 @@ class Gateway:
             json_output=True,
             schema=json_schema,
             max_wait=max_wait,
+            use_cache=use_cache,
+            _validate=schema,
         )
         try:
             return Extraction(self._parse(completion.text, schema), completion)
-        except (ValueError, ValidationError) as first:
+        except (ValueError, ValidationError):
             repair = [
-                *messages,
                 {"role": "assistant", "content": completion.text},
                 {
                     "role": "user",
-                    "content": f"That was not valid ({str(first)[:300]}). Reply again with only the JSON object.",
+                    "content": "That answer did not match the schema. Reply again with only the required JSON object.",
                 },
             ]
             second = self.complete(
                 step,
-                repair,
+                messages,
                 db=db,
                 prompt_version=prompt_version,
                 max_tokens=max_tokens,
                 json_output=True,
                 schema=json_schema,
-                use_cache=False,
+                use_cache=use_cache,
                 max_wait=max_wait,
+                _validate=schema,
+                _repair=repair,
             )
             try:
                 return Extraction(self._parse(second.text, schema), second)
@@ -418,8 +449,25 @@ class Gateway:
         json_output: bool,
         effort: str,
         schema: dict[str, Any] | None,
+        step: str = "",
+        prompt_version: str = "",
     ) -> str:
-        blob = json.dumps([route, messages, temperature, max_tokens, json_output, effort, schema], sort_keys=True)
+        blob = canonical_json(
+            [
+                step,
+                prompt_version,
+                route,
+                messages,
+                temperature,
+                max_tokens,
+                json_output,
+                effort,
+                schema,
+                FIXED_SEED,
+                sorted(SEEDED_PROVIDERS),
+                sorted(NVIDIA_SEEDED_MODELS),
+            ]
+        )
         return hashlib.sha256(blob.encode()).hexdigest()
 
     def _success(
@@ -433,8 +481,7 @@ class Gateway:
         attempts: int,
         started: float,
         cache_key: str,
-        temperature: float,
-        use_cache: bool,
+        cache_answer: bool,
         masked: dict[str, int],
         provider_attempts: dict[str, int],
     ) -> Completion:
@@ -450,10 +497,9 @@ class Gateway:
                 cache_key,
                 masked=masked,
                 provider_attempts=provider_attempts,
+                commit=not cache_answer,
             )
-            if done.cost_usd > 0:
-                costs.warn_if_passed(db)
-            if use_cache and temperature == 0:
+            if cache_answer:
                 payload = {**done.__dict__, "cost_usd": str(done.cost_usd)}
                 payload.pop("cached", None)
                 db.execute(
@@ -463,6 +509,8 @@ class Gateway:
                     {"h": cache_key, "r": json.dumps(payload)},
                 )
                 db.commit()
+            if done.cost_usd > 0:
+                costs.warn_if_passed(db)
         return done
 
     @staticmethod
@@ -552,6 +600,7 @@ class Gateway:
         cost: Decimal | None = None,
         masked: dict[str, int] | None = None,
         provider_attempts: dict[str, int] | None = None,
+        commit: bool = True,
     ) -> None:
         db.execute(
             text(
@@ -579,4 +628,5 @@ class Gateway:
                 "pa": json.dumps(provider_attempts) if provider_attempts else None,
             },
         )
-        db.commit()
+        if commit:
+            db.commit()

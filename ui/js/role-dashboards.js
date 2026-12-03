@@ -5,7 +5,7 @@ const WorkViews = {
   labels: {
     requester: "Requester", planner: "Planner", storekeeper: "Storekeeper", quality: "Quality inspector",
     buyer: "Buyer", plant_head: "Plant head", purchase_manager: "Purchase manager", director: "Director",
-    approver: "Approver", ap: "Accounts payable", finance: "Finance", admin: "Administrator",
+    approver: "Approver", ap: "Accounts payable", finance: "Finance", payment_preparer: "Payment Preparer", admin: "Administrator",
   },
 
   aliases: {
@@ -73,6 +73,39 @@ const WorkViews = {
 
   label(key) {
     return Object.hasOwn(this.labels, key) ? this.labels[key] : String(key || "").replace(/_/g, " ");
+  },
+
+  dashboard() {
+    const roles = this.keys();
+    if (roles.length === 1 && roles[0] === "admin") return "admin";
+    if (roles.includes("buyer")) return "buyer";
+    const approvalRoles = ["approver", "plant_head", "purchase_manager", "director", "manager"];
+    if (roles.includes("manager") || roles.includes("approver") || roles.some((role) => approvalRoles.includes(role))
+      && (roles.length > 1 || Auth.can("contract.activate") && Auth.can("payment.approve"))) return "manager";
+    if (roles.length < 2 && Object.hasOwn(this.labels, roles[0])) return null;
+    if (roles.some((role) => ["ap", "finance", "payment_preparer"].includes(role))) return "finance";
+    if (roles.some((role) => ["planner", "storekeeper", "quality", "operations"].includes(role))) return "operations";
+    return roles.length > 1 ? "work" : null;
+  },
+
+  /** The home board of a work view: the five boards of the Dashboard (js/views/home-board.js); null keeps the role's
+   * own dashboard (the requester). A single-role login takes the nearest board. */
+  boards: {
+    planner: "operations", storekeeper: "operations", quality: "operations", operations: "operations",
+    buyer: "buyer",
+    approver: "manager", plant_head: "manager", purchase_manager: "manager", director: "manager", manager: "manager",
+    ap: "finance", finance: "finance", payment_preparer: "finance",
+    admin: "admin",
+  },
+
+  board() {
+    const keys = this.keys();
+    let saved;
+    try { saved = sessionStorage.getItem(this.storageKey()); } catch { /* storage blocked */ }
+    const chosen = this.selected?.identity === this.storageKey() ? this.selected.key : saved;
+    if (keys.includes(chosen)) return this.boards[chosen] ?? null;
+    const order = ["buyer", "manager", "finance", "operations", "admin"];
+    return order.find((board) => keys.some((key) => this.boards[key] === board)) ?? null;
   },
 
   locations(me = Auth.me || {}) {

@@ -15,7 +15,14 @@ from p2p.approvals import deputies, rules, workflow
 from p2p.formulas.money import to_decimal
 from p2p.platform import notifications, permissions
 
-BUYER_STOPS = {"supplier_ineligible", "contract_no_room", "price_jump", "too_few_quotes", "daily_cap"}
+BUYER_STOPS = {
+    "supplier_ineligible",
+    "contract_no_room",
+    "price_jump",
+    "too_few_quotes",
+    "too_few_suppliers",
+    "daily_cap",
+}
 ROLE_GRANTS = {"buyer": "Buyer", "planner": "Planner", "budget_owner": "Finance", "rules_admin": "Admin"}
 
 

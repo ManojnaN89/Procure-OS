@@ -12,7 +12,7 @@ const PortalAccount = {
       return PortalUI.load(body, "Loading invoice", () => this.readPayment(id, body), (invoice) => {
         const activity = this.paymentActivity(invoice);
         body.innerHTML = UI.objectHeader(this.paymentOptions(invoice))
-          + `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Transfers", body: this.paymentDetail(invoice) })}</div>
+          + `<div class="doc-layout"><div class="doc-main">${UI.card({ title: invoice.holds?.length ? "Payment hold" : "Transfers", body: this.paymentDetail(invoice) })}</div>
             <div class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(activity) })}</div></div>`;
       });
     }
@@ -40,7 +40,8 @@ const PortalAccount = {
     });
     const list = host.querySelector("[data-payment-list]");
     host.querySelector("[data-download-payments]").onclick = (event) => this.downloadStatement(event.currentTarget);
-    const filters = [["open", "Open", (row) => row.status !== "paid"], ["paid", "Paid", (row) => row.status === "paid"], ["all", "All"]];
+    const filters = [["open", "Open", (row) => row.status !== "paid"], ["on_hold", "On hold", (row) => row.status === "on_hold"],
+      ["paid", "Paid", (row) => row.status === "paid"], ["all", "All"]];
     let selected = "all";
     return PortalUI.paged(list, "/payments", "Loading payments…", (items, more) => {
       const discounts = items.filter((row) => Number(row.discount) > 0);
@@ -77,10 +78,12 @@ const PortalAccount = {
     results.innerHTML = invoices.length ? UI.card({ cls: "portal-list-card", body: PortalUI.table(
       ["Invoice", "Status", "Due date", "Invoice value", "Tax at source", "Net paid"], invoices.map((invoice) => [
         UI.recordButton("Invoice", invoice.invoice_no) + this.paymentReference(invoice)
+          + `<small class="portal-row-detail">Invoice date ${PortalUI.date(invoice.invoice_date)}</small>`
           + (invoice.orders?.length ? `<small class="portal-row-detail">${PortalUI.text(invoice.orders.join(" · "))}</small>` : "")
           + (Number(invoice.discount) > 0 ? `<small class="portal-row-detail">${PortalUI.money(invoice.discount, "INR", true)} early payment discount</small>` : ""),
-        PortalUI.status(invoice.status), PortalUI.date(invoice.due_date),
-        escapeHtml(PortalUI.money(invoice.gross_amount, invoice.currency, true)), escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency, true)),
+        PortalUI.status(invoice.status) + this.paymentHolds(invoice), PortalUI.date(invoice.due_date),
+        escapeHtml(PortalUI.money(invoice.gross_amount, invoice.currency, invoice.status !== "on_hold")),
+        escapeHtml(PortalUI.money(invoice.tds_deducted, invoice.currency, true)),
         escapeHtml(PortalUI.money(invoice.net_paid, invoice.currency, true)),
       ]), { keys: invoices.map((row) => row.id), open: true, values: invoices.map((row) => ({
         2: row.due_date, 3: row.gross_amount, 4: row.tds_deducted, 5: row.net_paid,
@@ -123,11 +126,11 @@ const PortalAccount = {
   paymentOptions(invoice) {
     return {
       title: "Invoice", number: invoice.invoice_no, status: PortalUI.status(invoice.status),
-      amount: PortalUI.money(invoice.gross_amount, invoice.currency, true), facets: this.paymentFacets(invoice),
-      owner: ["approved", "awaiting_payment", "part_paid", "payment_issue"].includes(invoice.status) ? "Finance" : "",
+      amount: PortalUI.money(invoice.gross_amount, invoice.currency, invoice.status !== "on_hold"), facets: this.paymentFacets(invoice),
+      owner: ["approved", "awaiting_payment", "part_paid", "payment_issue", "on_hold"].includes(invoice.status) ? "Finance" : "",
       nextStep: ({
         part_paid: "Balance awaiting payment", approved: "Awaiting payment", awaiting_payment: "Awaiting payment",
-        payment_issue: "Finance reviews the payment",
+        payment_issue: "Finance reviews the payment", on_hold: invoice.holds?.[0]?.next_step,
       })[invoice.status] || "",
     };
   },
@@ -155,6 +158,7 @@ const PortalAccount = {
   },
 
   paymentDetail(invoice) {
+    if (invoice.holds?.length) return this.paymentHolds(invoice);
     return invoice.payments.length ? PortalUI.table(
       ["Paid date", "Bank reference", "Paid on this invoice", "Transfer amount", "TDS on transfer"],
       invoice.payments.map((payment) => [
@@ -164,6 +168,12 @@ const PortalAccount = {
         escapeHtml(PortalUI.money(payment.transfer_tds, payment.currency)),
       ]), { values: invoice.payments.map((payment) => ({ 0: payment.paid_date })) },
     ) : UI.emptyState({ title: "No transfers recorded" });
+  },
+
+  paymentHolds(invoice) {
+    return (invoice.holds || []).map((hold) =>
+      `<p class="portal-payment-hold">${PortalUI.text(hold.reason)} <span>${PortalUI.text(hold.next_step)}</span></p>`
+    ).join("");
   },
 
   profile(host, edit) {

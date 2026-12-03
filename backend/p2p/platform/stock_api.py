@@ -291,7 +291,7 @@ Counts = Annotated[routing.TenantContext, Depends(require("material.manage"))]
 
 @router.get("/api/inventory/count-proposals")
 def list_count_proposals(db: Db, ctx: Viewer, status: str = "proposed") -> dict[str, Any]:
-    """The stock count proposals a second person has to decide (a correction the storekeeper made on a check)."""
+    """The stock count proposals a second person has to decide."""
     if status not in ("proposed", "approved", "rejected"):
         raise HTTPException(422, "status is proposed, approved or rejected")
     return {"proposals": stock_check.count_proposals(db, status=status)}
@@ -302,7 +302,7 @@ def decide_count_proposal(proposal_id: int, payload: dict[str, Any], db: Db, ctx
     """A second store person approves or refuses a count. Only approval writes the balance, as one count movement."""
     try:
         return stock_check.decide_count(
-            db, user(ctx.user_id), proposal_id, str(payload.get("decision") or ""), payload.get("note")
+            db, user(ctx.user_id), proposal_id, str(payload.get("decision") or ""), payload.get("note"), tenant=ctx.slug
         )
     except (stock_check.StockCheckError, StockError) as exc:
         raise HTTPException(422, str(exc)) from None

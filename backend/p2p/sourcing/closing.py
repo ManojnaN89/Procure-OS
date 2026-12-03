@@ -56,35 +56,43 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
     if not (reason or "").strip():
         raise ClosingError("a reason is needed to extend the closing date")
     from p2p.orders import autopilot_release
-    from p2p.sourcing import autopilot_buying
+    from p2p.sourcing import autopilot_buying, rfq_document
 
     autopilot_release.lock_cases(db, autopilot_release.rfq_cases(db, rfq_no))
-    rfq = db.execute(
-        text("select status, due_date, delivery_location, autopilot_policy_revision from rfq where no = :n for update"),
-        {"n": rfq_no},
-    ).first()
+    rfq = (
+        db.execute(
+            text("select * from rfq where no = :n for update"),
+            {"n": rfq_no},
+        )
+        .mappings()
+        .first()
+    )
     if rfq is None:
         raise ClosingError(f"{rfq_no} does not exist", 404)
-    if rfq[0] != "sent":
-        raise ClosingError(f"{rfq_no} is {rfq[0]}; only an RFQ that is out with the suppliers can be extended", 409)
+    if rfq["status"] != "sent":
+        raise ClosingError(
+            f"{rfq_no} is {rfq['status']}; only an RFQ that is out with the suppliers can be extended", 409
+        )
     if new_date <= today:
         raise ClosingError(f"the new closing date must be after today ({today:%d %b %Y})")
-    if not reference.calendar_for_location(db, rfq[2]).is_working_day(new_date):
+    if not reference.calendar_for_location(db, rfq["delivery_location"]).is_working_day(new_date):
         raise ClosingError(f"{new_date:%d %b %Y} is not a working day")
-    if new_date <= rfq[1]:
-        raise ClosingError(f"the new closing date must be after the current one ({rfq[1]:%d %b %Y})")
+    old_date = rfq["due_date"]
+    if new_date <= old_date:
+        raise ClosingError(f"the new closing date must be after the current one ({old_date:%d %b %Y})")
     db.execute(
         text("update rfq set due_date = :d, autopilot_closed_at = null, autopilot_cutoff = null where no = :n"),
         {"d": new_date, "n": rfq_no},
     )
-    mailed = _tell_suppliers(db, rfq_no, new_date)
+    updated = {**rfq, "due_date": new_date, "revision": rfq_document.revision(db, rfq_no) + 1}
+    mailed = _tell_suppliers(db, updated, today)
     actor = Actor("user", str(user_id))
     audit.record(
-        db, actor, "rfq.extend", "rfq", rfq_no, before={"due_date": rfq[1]},
-        after={"from": rfq[1], "to": new_date, "due_date": new_date, "mailed": mailed}, reason=reason.strip(),
+        db, actor, "rfq.extend", "rfq", rfq_no, before={"due_date": old_date},
+        after={"from": old_date, "to": new_date, "due_date": new_date, "mailed": mailed}, reason=reason.strip(),
     )  # fmt: skip
     emails.commit_and_send(db)
-    if rfq[3] is not None:
+    if rfq["autopilot_policy_revision"] is not None:
         from p2p.platform.outbox import tenant_of
 
         autopilot_buying.schedule_close(tenant_of(db), {"no": rfq_no, "due_date": new_date})
@@ -92,12 +100,14 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
     return {"due_date": new_date.isoformat(), "mailed": mailed}
 
 
-def _tell_suppliers(db: Session, rfq_no: str, new_date: date) -> int:
+def _tell_suppliers(db: Session, rfq: dict[str, Any], today: date) -> int:
     from p2p.orders import autopilot_release
-    from p2p.sourcing import service, templates  # noqa: PLC0415 - the service imports this module's neighbours
+    from p2p.sourcing import quote_sheet, rfq_document, service  # noqa: PLC0415 - the service imports neighbours
 
+    rfq_no = str(rfq["no"])
     cases = autopilot_release.rfq_cases(db, rfq_no)
     company = service.company_name(db)
+    lines = rfq_document.lines(db, rfq_no, today)
     rows = db.execute(
         text(
             "select rs.supplier_code, rs.email, (select c.name from supplier_contact c where c.supplier_code = rs.supplier_code "
@@ -106,16 +116,15 @@ def _tell_suppliers(db: Session, rfq_no: str, new_date: date) -> int:
         ),
         {"n": rfq_no},
     ).all()
-    subject = f"Closing date extended: request for quotation {rfq_no}"
     for supplier_code, address, contact in rows:
-        body = templates.render(
-            templates.EXTENSION,
-            {"contact": contact or "Sir or Madam", "reference": rfq_no, "due_date": f"{new_date:%d %b %Y}",
-             "company": company},
-        )  # fmt: skip
+        code = str(supplier_code)
+        mail = service.invitation_mail(db, rfq, lines, code, contact, company=company, extended=True)
+        pdf_id = rfq_document.keep(db, rfq_no, code, mail.pdf, version=mail.revision) if mail.pdf else None
         message = emails.send_linked_email(
-            db, str(address), subject, body, linked_type="rfq", linked_ref=rfq_no, supplier_code=supplier_code
-        )
+            db, str(address), mail.subject, mail.body, linked_type="rfq", linked_ref=rfq_no, supplier_code=code,
+            attachments=[(service.form_name(rfq_no), quote_sheet.CONTENT_TYPE, mail.form)],
+            document_ids=[pdf_id] if pdf_id else [],
+        )  # fmt: skip
         autopilot_release.associate(db, "mail", message, cases)
     return len(rows)
 

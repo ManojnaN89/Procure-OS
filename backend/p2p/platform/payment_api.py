@@ -13,11 +13,12 @@ from fastapi.responses import Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.invoices import advances, bank_statement, notes, runs, settlement, tds
 from p2p.invoices.service import InvoiceError
 from p2p.masters import suppliers
-from p2p.platform import otp, permissions, routing
+from p2p.platform import input_policy, permissions, routing
 from p2p.platform.permissions import refused, require
 from p2p.platform.rows import rows as _rows
 
@@ -92,10 +93,11 @@ def _may_read(db: Session, ctx: routing.TenantContext, run_no: str | None = None
 
 
 @router.get("/payment-runs/due")
-def due(db: Db, ctx: Ctx, on: str | None = None, window: int | None = None) -> dict[str, Any]:
+def due(db: Db, ctx: Ctx, on: str | None = None, window: str | None = None) -> dict[str, Any]:
     """What a run on a date would pay (small suppliers first), and what is held back and why."""
     _may_read(db, ctx)
-    run_date = _date(on, "on") if on else business_today()
+    run_date = _date(on, "Payment run date") if on else business_today()
+    days = _window(window, input_policy.DUE_VIEW_WINDOW_MAX)
     rows: list[dict[str, Any]] = []
     for adv in runs.due_advances(db):
         supplier = _rows(
@@ -113,7 +115,7 @@ def due(db: Db, ctx: Ctx, on: str | None = None, window: int | None = None) -> d
                 "taxable": _money(adv["taxable"]),
             }
         )  # fmt: skip
-    for row in runs.due_invoices(db, run_date, window):
+    for row in runs.due_invoices(db, run_date, days):
         p = payment_payable(db, row["no"], run_date)
         supplier = _rows(
             db, "select coalesce(trade_name, legal_name) as name from supplier where code = :c", c=row["supplier_code"]
@@ -141,7 +143,7 @@ def due(db: Db, ctx: Ctx, on: str | None = None, window: int | None = None) -> d
             "reason": h["reason"],
             "amount": _money(h["total"]),
         }
-        for h in runs.held_back(db, run_date, window)
+        for h in runs.held_back(db, run_date, days)
     ]
     return {"due": rows, "held": held}
 
@@ -187,6 +189,7 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
         db,
         """
         select r.no, r.run_date, r.status, r.total, r.created_at, r.approved_at, r.cancel_reason,
+               r.proposed_by, r.proposal_id,
                (select count(*) from payment p where p.run_no = r.no) as payments,
                (select count(*) from payment p where p.run_no = r.no and p.status = 'settled'
                 and exists (select 1 from bank_statement_line b where b.payment_no = p.no
@@ -213,6 +216,8 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
             "approved_at": r["approved_at"].isoformat() if r["approved_at"] else None,
             "bank_matched": r["bank_matched"],
             "next_approver": r["next_approver"],
+            "automatic": r["proposed_by"] == runs.AUTOMATIC.id,
+            "awaiting_review": runs.awaiting_review(r),
         }
         for r in rows
     ]
@@ -225,6 +230,20 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if not found:
         raise HTTPException(404, "Not found")
     r = found[0]
+    automatic = r["proposed_by"] == runs.AUTOMATIC.id
+    review = runs.awaiting_review(r)
+    evidence = (
+        _rows(
+            db,
+            "select after from audit_event where action = 'payment_run.propose' and entity = 'payment_run' "
+            "and entity_id = :n order by id limit 1",
+            n=no,
+        )
+        if automatic
+        else []
+    )
+    selection = (evidence[0]["after"] or {}) if evidence else {}
+    priority = {item["invoice"]: n for n, item in enumerate(selection.get("selection", []))}
     payments = []
     for p in _rows(
         db,
@@ -246,6 +265,8 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             """,
             p=p["no"],
         )
+        if priority:
+            allocations.sort(key=lambda a: priority.get(a["invoice_no"], len(priority)))
         invoice_total = sum((a["gross"] for a in allocations if a["type"] == "invoice"), Decimal(0))
         deductions = invoice_total + p["msme_interest"] - p["amount"]
         payments.append(
@@ -311,6 +332,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     ]
     amount_keys = ("invoice_total", "discount", "tds")
     totals = {key: str(sum((Decimal(p[key] or "0") for p in payments), Decimal(0))) for key in amount_keys}
+    pending = runs.pending_tds(db, runs.run_invoices(db, no)) if review else []
     return {
         "id": r["no"],
         "run_date": r["run_date"].isoformat(),
@@ -324,6 +346,11 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "status": r["status"],
         "total": _money(r["total"]),
         "proposed_by": r["proposed_by"],
+        "automatic": automatic,
+        "awaiting_review": review,
+        "can_submit_review": review and permissions.can_anywhere(db, ctx.user_id, "payment.propose"),
+        "pending_tds_invoices": pending,
+        "proposal_decisions": selection.get("decisions", []),
         "approved_by": r["approved_by"],
         "rule": f"{r['rule_code']} v{r['rule_version']}" if r["rule_code"] else None,
         "cancel_reason": r["cancel_reason"],
@@ -331,9 +358,7 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "payments": payments,
         "steps": page["steps"],
         "can_approve": can_approve,
-        "needs_code": bool(
-            Decimal(str(r["total"])) > 0 and otp.needed(db, Decimal(str(r["total"])), "payment_run_otp_above")
-        ),
+        "needs_code": not review and (automatic or Decimal(str(r["total"])) > 0) and runs.needs_signoff_code(db, r),
         "removed": removed,
         "can_file": r["status"] == "approved",
         "can_record": permissions.can_anywhere(db, ctx.user_id, "payment.record"),
@@ -361,18 +386,34 @@ def _bank_preview(file_text: str | None) -> str | None:
     return out.getvalue()
 
 
+def _window(raw: object, maximum: int = input_policy.PAYMENT_WINDOW_MAX) -> int | None:
+    if raw in (None, ""):
+        return None
+    try:
+        return input_rules.integer(raw, "Payment window days", maximum=maximum)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 @router.post("/payment-runs")
 def propose(
     payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))]
 ) -> dict[str, Any]:
     run_date = _date(payload.get("run_date") or business_today().isoformat(), "run_date")
-    window = payload.get("window_days")
+    window = _window(payload.get("window_days"))
     include = payload.get("include_advances", True) not in (False, "false", "0", 0)
     return _call(lambda: runs.propose_run(
         db, run_date, ctx.user_id,
-        window_days=int(window) if window not in (None, "") else None,
+        window_days=window,
         include_advances=include, tenant=ctx.slug,
     ))  # fmt: skip
+
+
+@router.post("/payment-runs/{no}/submit")
+def submit_review(
+    no: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))]
+) -> dict[str, Any]:
+    return _call(lambda: runs.submit_review(db, no, ctx.user_id, ctx.slug))
 
 
 @router.post("/payment-runs/{no}/code")
@@ -617,9 +658,19 @@ def request_advance(
     db: Db,
     ctx: Annotated[routing.TenantContext, Depends(require("advance.request"))],
 ) -> dict[str, Any]:
-    pct = payload.get("pct")
+    raw_pct = payload.get("pct")
+    try:
+        pct = (
+            input_rules.number(raw_pct, "Advance percentage", maximum=Decimal(100))
+            if raw_pct not in (None, "")
+            else None
+        )
+        if pct is not None and pct <= 0:
+            raise ValueError("Advance percentage must be more than zero.")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     return _call(lambda: advances.request(
-        db, no, ctx.user_id, pct=Decimal(str(pct)) if pct not in (None, "") else None,
+        db, no, ctx.user_id, pct=pct,
         reason=payload.get("reason"), tenant=ctx.slug,
     ))  # fmt: skip
 

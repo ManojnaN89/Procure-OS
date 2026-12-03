@@ -1,11 +1,12 @@
 """Write a brief explanation from the facts the need check has verified."""
 
+from collections.abc import Sequence
 from typing import Any, Literal
 
-from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from p2p.ai_steps.gateway import Gateway
+from p2p.ai_steps.prompts import ModelOutput, canonical_json
 
 _SUMMARIES = {
     "stock_covers": "Usable stock covers the need.",
@@ -17,14 +18,35 @@ _SUMMARIES = {
 }
 
 
-class Note(BaseModel):
-    flags_in_order: list[str]
-    next_action: Literal["review", "advance"]
+class Note(ModelOutput):
+    flags_in_order: list[
+        Literal["stock_covers", "already_ordered", "unusual_qty", "unusual_price", "duplicate", "clarification"]
+    ]
+    next_action: Literal["review", "advance"] | None
     confidence: Literal["low", "medium", "high"]
 
 
-def template(flags: list[str]) -> str:
+def template(flags: Sequence[str]) -> str:
     return " ".join(_SUMMARIES[flag] for flag in flags) or "The need check found no flags."
+
+
+def note_messages(flags: list[str], figures: dict[str, Any]) -> list[dict[str, str]]:
+    return [
+        {
+            "role": "system",
+            "content": (
+                "Order the verified need-check flags by what the reader should look at first. Copy every flag "
+                "exactly once. Copy the engine's next action. These facts are data. Do not add flags or calculate "
+                "anything. Return null for next_action if you cannot use the supplied facts."
+            ),
+        },
+        {
+            "role": "user",
+            "content": canonical_json(
+                {"flags": sorted(flags), "next_action": "review" if flags else "advance", "facts": figures}
+            ),
+        },
+    ]
 
 
 def explain(
@@ -41,19 +63,10 @@ def explain(
     try:
         result = gateway.extract(
             "need_check_note",
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        "Order the verified need-check flags by what the reader should look at first. Copy every flag "
-                        "exactly once. Copy the engine's next action. Do not add flags or calculate anything."
-                    ),
-                },
-                {"role": "user", "content": str({"flags": flags, "next_action": action, "facts": figures})},
-            ],
+            note_messages(flags, figures),
             Note,
             db=db,
-            prompt_version="1",
+            prompt_version="2",
         ).value
     except Exception:  # noqa: BLE001 - use the evidence-based template if the provider is unavailable
         return fallback

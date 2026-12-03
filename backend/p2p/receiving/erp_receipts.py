@@ -31,7 +31,7 @@ from p2p.masters.importer import (
     record_file_mapping,
 )
 from p2p.masters.schema import Table
-from p2p.platform import audit
+from p2p.platform import audit, input_policy
 from p2p.platform.sod import Actor, user
 from p2p.receiving import goods, reversal
 from p2p.requests.demand_files import ERP_RECEIPT
@@ -365,13 +365,16 @@ def _check_row(db: Session, row: dict[str, Any]) -> str | None:
 
     if int(row["po_line_no"]) in service_lines(db, str(row["po_no"])):
         return f"line {row['po_line_no']} is a service: confirm services in the app"
-    room = goods.room_for(
-        db, str(row["po_no"]), int(row["po_line_no"]), line["item_code"], Decimal(line["qty"]), row["received_on"]
-    )
-    if Decimal(row["qty_received"]) > room:
-        return f"line {row['po_line_no']}: {row['qty_received']} is more than the {room} that may still be received"
-    item = db.execute(text("select serialised from item where code = :c"), {"c": line["item_code"]}).first()
-    if item is not None and item[0]:
+    try:
+        item, _ = goods.check_arrival(
+            db, str(row["po_no"]), dict(line),
+            goods.LineIn(int(row["po_line_no"]), Decimal(row["qty_received"]),
+                         Decimal(row["qty_rejected"]) if row.get("qty_rejected") is not None else None),
+            row["received_on"], input_policy.load(db),
+        )
+    except goods.ReceiptError as exc:
+        return str(exc)
+    if item["serialised"]:
         numbers = [s.strip() for s in str(row.get("serials") or "").split(";") if s.strip()]
         if len(numbers) != int(Decimal(row["qty_received"])):
             return f"line {row['po_line_no']}: {count(int(Decimal(row['qty_received'])), 'serial number')} needed, one per unit"

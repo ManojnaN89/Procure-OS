@@ -3,20 +3,23 @@ refused, a revision from a supplier that quoted on time is a negotiation round; 
 reason, and every invited supplier that has not declined is told in fixed words; the first sending gives suppliers the
 full reply time."""
 
+import io
 from datetime import date
 from decimal import Decimal
 
+import openpyxl
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_orders import TODAY, _quote, _sent_rfq, shop  # noqa: F401 - fixtures
+from test_rfq_document import _pdf_text
 from test_sourcing import Outbox, _request, _source, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas.calendar import BusinessCalendar, pin_today
 from p2p.formulas.sourcing import first_send_due, is_late
 from p2p.orders import quotes
 from p2p.platform import proposals, users
-from p2p.sourcing import closing, service
+from p2p.sourcing import closing, rfq_document, service
 
 D = Decimal
 DUE = date(2026, 11, 13)  # TODAY (Fri 6 Nov) + 5 working days
@@ -103,11 +106,17 @@ def test_an_extension_moves_the_date_tells_every_supplier_not_declined_and_lets_
     ]
     assert {m["subject"] for m in mails} == {f"Closing date extended: request for quotation {rfq}"}
     s1 = next(m for m in mails if m["to"] == "s1@supplier.example")
-    assert s1["body"] == (
-        f"Dear Contact S1,\n\nthe closing date of our request for quotation {rfq} is now 20 Nov 2026. If you have "
-        "not quoted yet, please reply by then. A quote you have sent stands unless you revise it.\n\n"
-        "Regards,\nProcurement, CBC\n"
+    assert s1["body"].startswith(
+        f"Dear Contact S1,\n\nThe closing date of our request for quotation {rfq} has changed."
     )
+    assert "A quote you have sent stands unless you revise it." in s1["body"]
+    assert "Revision: 2" in s1["body"] and "Quote by: 20 Nov 2026, 17:00 IST" in s1["body"]
+    (_, _, pdf), (_, _, sheet) = s1["attachments"]
+    assert "Revision: 2" in _pdf_text(pdf) and "Quote by: 20 Nov 2026, 17:00 IST" in _pdf_text(pdf)
+    assert rfq_document.document_bytes(shop, rfq, "S1") == pdf
+    ws = openpyxl.load_workbook(io.BytesIO(sheet)).active
+    assert ws is not None
+    assert "20 Nov 2026, 17:00 IST" in ws["A2"].value and ws["A3"].value.startswith("Revision: 2")
     assert _due(shop, rfq) == date(2026, 11, 20)
     row = shop.execute(text("select before, after, reason from audit_event where action = 'rfq.extend'")).one()
     assert row[0]["due_date"] == "2026-11-13" and row[1] == {

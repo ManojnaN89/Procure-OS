@@ -105,7 +105,9 @@ def new_suppliers(db: Session) -> list[dict[str, Any]]:
         for row in db.execute(
             text("""
                 select code as id, coalesce(trade_name, legal_name) as name, status,
-                       identity_checked_at is not null as identity_checked
+                       identity_checked_at is not null as identity_checked,
+                       (select count(*) from supplier_document d
+                        where d.supplier_code = supplier.code and d.verified is not true) as unverified_documents
                 from supplier where status = any(:new) order by name, code
                 """),
             {"new": list(NEW)},
@@ -115,6 +117,27 @@ def new_suppliers(db: Session) -> list[dict[str, Any]]:
 
 def ready_to_activate(db: Session, supplier: dict[str, Any], today: date) -> bool:
     return bool(supplier["identity_checked"]) and documents.check_supplier(db, supplier["id"], today).ok
+
+
+def onboarding_queue(db: Session, user_id: int, today: date, *, include_suppliers: bool = True) -> dict[str, Any]:
+    from p2p.masters import prospects
+
+    can_verify = permissions.can_anywhere(db, user_id, prospects.VERIFY)
+    may_activate = can_activate(db, user_id)
+    rows = new_suppliers(db) if include_suppliers and (can_verify or may_activate) else []
+    excluded = prospects.verification_exclusions(db, user_id) if rows and can_verify else set()
+    to_verify = []
+    to_activate = []
+    for row in rows:
+        if can_verify and row["id"] not in excluded and (not row["identity_checked"] or row["unverified_documents"]):
+            to_verify.append(row)
+        if may_activate:
+            docs = documents.check_supplier(db, row["id"], today)
+            reasons = ([] if row["identity_checked"] else ["Identity check is due."]) + _dated_problems(
+                db, row["id"], today, docs.blocking
+            )
+            to_activate.append({**row, "ready_to_activate": not reasons, "reasons": reasons})
+    return {"can_verify": can_verify, "can_activate": may_activate, "to_verify": to_verify, "to_activate": to_activate}
 
 
 def is_activation(db: Session, code: str, to: str) -> bool:
@@ -180,6 +203,9 @@ def _activate_one(db: Session, tenant: str, code: str, actor: Actor, reason: str
     db.execute(text("select id from supplier_document where supplier_code = :c order by id for share"), {"c": code})
     _check_move(db, code, current, "active", today)
     _write(db, code, current, "active", reason, actor)
+    from p2p.suppliers import portal  # noqa: PLC0415 - the portal builds on the supplier masters
+
+    portal.open_on_activation(db, code, actor, business_now())
     db.commit()
     _order_waiting_awards(db, tenant, code)
     return True

@@ -7,7 +7,7 @@ import docx
 import openpyxl
 from fastapi.testclient import TestClient
 from sqlalchemy import text
-from test_supplier_portal import PATH, START, _invite, _login, client
+from test_supplier_portal import PATH, QUOTE_TERMS, START, _invite, _login, client
 from test_supplier_portal import portal_world as portal_world
 
 from p2p.main import app
@@ -21,8 +21,8 @@ def _workbook(note: str) -> bytes:
     sheet = book.active
     assert sheet is not None
     sheet.title = "Quotation"
-    sheet.append(["Line", "Quantity", "Unit price", "GST %", "Currency", "Price includes GST"])
-    sheet.append([1, 10, 118, 18, "INR", "Yes"])
+    sheet.append(["Line", "Quantity", "Unit price", "GST %", "Currency", "Price includes GST", "Estimated delivery date"])
+    sheet.append([1, 10, 118, 18, "INR", "Yes", "2026-11-15"])
     book.create_sheet("Notes").append([note])
     with io.BytesIO() as buffer:
         book.save(buffer)
@@ -69,7 +69,7 @@ def _submit(rfq, headers, workbook):
     response = client.post(
         f"{PATH}/rfqs/{rfq}/quotes",
         headers={**headers, "Idempotency-Key": "upload"},
-        data={"rfq_revision": "1"},
+        data={"rfq_revision": "1", **{name: str(value) for name, value in QUOTE_TERMS.items()}},
         files={"file": ("Supplier quotation.xlsx", workbook)},
     )
     assert response.status_code == 201, response.text

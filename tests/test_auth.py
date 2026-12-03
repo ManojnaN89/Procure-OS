@@ -33,10 +33,16 @@ def test_user_logs_in_and_sees_only_their_tenant(control_db: str) -> None:
     assert me.status_code == 200
     body = me.json()
     assert (body["tenant"], body["role"], body["display_name"]) == (slug, "Approver", "Test Person")
+    assert body["roles"] == ["Approver"]
     assert body["tenant_name"] == slug
     assert "request.approve" in body["permissions"] and "payment.propose" not in body["permissions"]
     assert body["designation"] is None and body["approver_roles"] == []
     assert body["locations"] == [] and body["primary_role_key"] is None
+
+    users.grant_role(slug, body["user_id"], "Requester")
+    updated = client.get("/api/auth/me", headers={"Authorization": f"Bearer {r.json()['access_token']}"})
+    assert updated.status_code == 200
+    assert updated.json()["roles"] == ["Approver", "Requester"]
 
 
 def test_wrong_email_and_wrong_password_look_the_same(control_db: str) -> None:

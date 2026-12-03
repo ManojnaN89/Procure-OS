@@ -34,11 +34,7 @@ const LocationsView = {
     if (source) source.innerHTML = Master.sourceLine(payload);
     const org = organisation.status === "fulfilled" ? organisation.value : { units: [], stores: [], failed: true };
     const details = new Map((calendars.value?.places || []).map((place) => [place.code, place]));
-    const enriched = rows.map((place) => {
-      const detail = details.get(place.code);
-      return { ...place, ...detail, holidays: calendars.value?.holidays?.filter((holiday) =>
-        holiday.scope === "central" || holiday.scope === detail?.state_code) };
-    });
+    const enriched = rows.map((place) => ({ ...place, ...details.get(place.code) }));
     this.draw(body, enriched, org, wanted, orgKey);
   },
 
@@ -124,7 +120,6 @@ const LocationsView = {
           label, open: true, empty: "No locations",
           columns: [{ key: "name", label: unitLabel, sort: false }, { key: "type", label: "Type", width: 135, sort: false },
             { key: "items", label: "Items", width: 70, numeric: true, sort: false },
-            { key: "stock", label: "Usable stock", width: 115, numeric: true, sort: false },
             { key: "actions", label: "", width: 98, sort: false }],
           rows: ordered.map(({ entry, depth }) => {
             const place = entry.place || {};
@@ -139,9 +134,9 @@ const LocationsView = {
               key: entry.key,
               cells: {
                 name: `<div style="display:flex;align-items:center;gap:var(--space-1);padding-inline-start:calc(var(--space-4) * ${Math.min(5, depth)})">
-                  ${toggle}${UI.recordButton(name, entry.code)}</div>`,
+                  ${toggle}${UI.recordButton(name)}</div>`,
                 type: UI.tableText(entry.isDefault ? "Default " + entry.type.toLowerCase() : entry.type),
-                items: Master.qty(items), stock: Master.qty(this.usable(place)),
+                items: Master.qty(items),
                 actions: entry.place ? '<button type="button" class="btn btn-sm" data-row-open data-location-stock>View stock</button>' : "",
               },
             };
@@ -203,10 +198,6 @@ const LocationsView = {
     const items = root.querySelector("[data-location-stock-body]");
     if (place) void this.stock(place.code, place.name || place.code, items);
     else items.innerHTML = UI.recordEmpty("No stock location assigned.");
-  },
-
-  usable(place) {
-    return place.on_hand_usably ?? place.on_hand_usable ?? place.on_hand ?? place.usable_stock ?? place.stock_on_hand;
   },
 
   async org() {

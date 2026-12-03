@@ -770,10 +770,10 @@ class Walk:
         if not re.fullmatch(r"SC-\d{6}", self.check_no):
             raise StepFailed(f"the MRP release named {self.check_no!r}, not a stock check")
 
-        self.go("plan-tracker", name="tracker", expect="Plan to RFQ")
-        self.must_show("plan line", where="Plan to RFQ")
+        self.go("plan-tracker", name="tracker", expect="Plan tracker")
+        self.must_show("plan line", where="Plan tracker")
         self.must_show(self.check_no, where="the plan line's store check")
-        self.leaked_ids(where="Plan to RFQ")
+        self.leaked_ids(where="Plan tracker")
 
     # ---- act 3: the store answers ----
 
@@ -855,7 +855,7 @@ class Walk:
             except Exception:  # noqa: BLE001 - a reload race is retried on the next pass
                 self.page.goto(f"{self.url}/#/plan-tracker", wait_until="domcontentloaded", timeout=30000)
             self._app_ready()
-            self.wait_text("plan line", where="Plan to RFQ", timeout=20000)
+            self.wait_text("plan line", where="Plan tracker", timeout=20000)
             found = re.search(r"RFQ-\d{4}-\d{5}", self.text())
             if found:
                 self.page.wait_for_timeout(500)
@@ -864,10 +864,10 @@ class Walk:
                 named = sorted(set(re.findall(r"RFQ-\d{4}-\d{5}", self.text())))
                 if len(named) > 1:
                     self.report.note(
-                        "One request answered by more than one RFQ: the Plan to RFQ stage keeps the newest only, so "
+                        "One request answered by more than one RFQ: the Plan tracker stage keeps the newest only, so "
                         "it shows " + ", ".join(named) + " together rather than the one carrying most of the lines "
                         "(plan_tracker._rfqs keeps the first row, ordered newest first)",
-                        where="Plan to RFQ",
+                        where="Plan tracker",
                     )
                 if any(
                     note.strip().startswith("Now: RFQ") and "waiting for" not in note
@@ -876,9 +876,9 @@ class Walk:
                     self.report.note(
                         "The RFQ stage says 'Now: RFQ' and names nobody: a draft RFQ made by the worker has no buyer "
                         "on it, so the tracker has nobody to wait on (plan_tracker.stages, the draft branch)",
-                        where="Plan to RFQ",
+                        where="Plan tracker",
                     )
-                self.leaked_ids(where="Plan to RFQ")
+                self.leaked_ids(where="Plan tracker")
                 return
             self.page.wait_for_timeout(2000)
         raise StepFailed(f"the worker made no RFQ for the request in {WORKER_WAIT_SECONDS} seconds")
@@ -901,7 +901,7 @@ class Walk:
         others = [no for no in re.findall(r"RFQ-\d{4}-\d{5}", strip) if no != self.p.rfq_no]
         if others:
             self.report.note(
-                "The Plan to RFQ strip on an RFQ's own page names "
+                "The Plan tracker strip on an RFQ's own page names "
                 + ", ".join(sorted(set(others)))
                 + f" instead of the RFQ being looked at ({self.p.rfq_no}): one request answered by two RFQs, and the "
                 "tracker keeps the newest only",
@@ -931,7 +931,7 @@ class Walk:
             self.login(self.p.planner)
             self.go("mrp", name=f"mrp-{width}", expect="MRP-2627-0001")
             self.must_show(*self.p.mrp_summary, where=f"the summary strip at {width} px")
-            self.go("plan-tracker", name=f"tracker-{width}", expect="Plan to RFQ")
+            self.go("plan-tracker", name=f"tracker-{width}", expect="Plan tracker")
             self.must_show(self.check_no, where=f"the plan line's store check at {width} px")
 
     # ---- the whole path ----

@@ -196,6 +196,13 @@ def test_only_a_payment_permission_reads_what_is_due_and_the_named_person_approv
     due = client.get("/api/payment-runs/due?on=2026-11-06&window=7", headers=h_fin)
     assert due.status_code == 200
     assert [(p["invoice"], p["net"]) for p in due.json()["due"]] == [(inv_no, "1180.00")]
+    # the finance dashboard reads 120 days ahead; a run itself takes at most the setting's 60 days
+    assert client.get("/api/payment-runs/due?on=2026-11-06&window=120", headers=h_fin).status_code == 200
+    for window in ("366", "367", "abc"):
+        expected = 200 if window == "366" else 422
+        assert client.get(f"/api/payment-runs/due?window={window}", headers=h_fin).status_code == expected
+    too_long = client.post("/api/payment-runs", json={"run_date": "2026-11-06", "window_days": 61}, headers=h_fin)
+    assert too_long.status_code == 422 and too_long.json()["detail"] == "Payment window days can be at most 60."
     assert client.get("/api/payment-runs/due", headers=h_none).status_code == 403
     assert client.post("/api/payment-runs", json={"run_date": "2026-11-06"}, headers=h_ap).status_code == 403
     planned = client.post("/api/payment-runs", json={"run_date": "2026-11-06", "window_days": 7}, headers=h_fin)

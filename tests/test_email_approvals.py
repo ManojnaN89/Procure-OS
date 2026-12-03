@@ -147,7 +147,9 @@ def test_given_a_row_that_adds_when_it_fits_then_its_role_joins_the_chain_with_i
 
     assert (rule.code, rule.roles) == ("REQ-03", ("director", "cfo"))
     assert [s.code for s in rule.sources] == ["REQ-03", "REQ-CX"]
-    assert "adds an approver" in rule.sources[1].why
+    added = rule.sources[1].why
+    assert "company approval rule REQ-CX v1 adds an approval step" in added
+    assert "for spend type capex" in added
     assert _find(d36, "200000", spend_type="opex", location="PLT-1").roles == ("director",)
     small = _find(d36, "5000", spend_type="capex", location="PLT-2")  # added to the automatic band
     assert (small.code, small.roles, small.is_automatic) == ("REQ-01", ("plant_head",), False)
@@ -205,7 +207,13 @@ def test_given_a_step_opens_when_the_email_goes_then_it_has_the_lines_total_budg
     (mail_job,) = [j for j in queued_mails(db) if no in j["subject"]]
     body, html = mail_job["body"], mail_job["html"]
     assert mail_job["subject"] == f"Approve request {no} (₹ 20,000.00)"
-    for part in ("Gasket: 1", "Estimated total: ₹ 20,000.00", "Budget: No budget was checked", "Why you:", "REQ-02 v2"):
+    for part in (
+        "Gasket: 1",
+        "Estimated total: ₹ 20,000.00",
+        "Budget: No budget set for this cost centre",
+        "Why you:",
+        "REQ-02 v2",
+    ):
         assert part in body
     links = {
         a: next(ln for ln in body.splitlines() if f"?do={a}" in ln).split()[-1] for a in ("approve", "reject", "return")

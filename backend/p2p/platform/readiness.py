@@ -21,7 +21,8 @@ from sqlalchemy.orm import Session
 from p2p.approvals.rules import ApprovalRuleError, chain_roles, resolve_chain
 from p2p.formulas.calendar import business_today
 from p2p.formulas.words import count
-from p2p.platform import numbering, profiles, setting_changes, tenants
+from p2p.masters import suppliers
+from p2p.platform import numbering, profiles, setting_changes, settings, tenants
 from p2p.platform.control_models import AppUser, Tenant
 
 GROUPS = ("all", "setup", "cutover")
@@ -80,7 +81,7 @@ SEPARATION = (
     Separation("SEP-04", "a purchase order approved", "po.create", "chain:po", ("orders/workflow.py",)),
     Separation("SEP-05", "a supplier blocked or unblocked", "supplier.propose", "supplier.activate", ("masters/supplier_status.py", "platform/proposals.py")),
     Separation("SEP-06", "a supplier's bank account verified", "supplier.propose", "supplier.verify_bank", ("masters/suppliers.py",)),
-    Separation("SEP-07", "a supplier's documents verified", "supplier.documents", "supplier.verify_docs", ("masters/documents_and_contracts.py",)),
+    Separation("SEP-07", "a supplier's documents verified", "supplier.documents", "supplier.verify_docs", ("masters/documents_and_contracts.py", "sourcing/documents.py")),
     Separation("SEP-08", "a prospect's identity checked", "supplier.propose", "supplier.verify_docs", ("masters/prospects.py",)),
     Separation("SEP-09", "a contract or price version activated", "contract.manage", "contract.activate", ("masters/documents_and_contracts.py",)),
     Separation("SEP-10", "a market benchmark verified", "benchmark.enter", "benchmark.verify", ("sourcing/benchmarks.py",)),
@@ -250,6 +251,12 @@ def chain_people(db: Session, people: People, document: str, on: date) -> set[in
     for r in _rules(db, on):
         if r["document"] != document:
             continue
+        if document == "price_variance" and str(r["approver_chain"]).strip() == "buyer":
+            # the buyer band (owner decision 3 Dec): the order's buyer accepts a small variance
+            buyers = people.holding("po.create")
+            found |= {uid for _, code in _fixed_people(db, "buyer", r["location_code"])
+                      if (uid := people.login_of.get(code or "")) in buyers}  # fmt: skip
+            continue
         for role in chain_roles(str(r["approver_chain"]))[1]:
             for _, code in _fixed_people(db, role, r["location_code"]):
                 uid = people.login_of.get(code or "")
@@ -356,9 +363,8 @@ def _requesters(db: Session, people: People, on: date) -> list[str]:
     return list(dict.fromkeys(problems))
 
 
-def _non_po_rules(db: Session, on: date) -> list[str]:
-    """A category that may be billed without an order needs a `non_po_invoice` approval row: otherwise its bills wait
-    for a rule that does not exist (block 10, 10.3.2)."""
+def _non_po_enabled(db: Session, on: date) -> bool:
+    """Whether any category may be billed without an order on the date."""
     enabled = db.execute(
         text(
             "select count(*) from non_po_rule where enabled and effective_from <= :d "
@@ -366,7 +372,13 @@ def _non_po_rules(db: Session, on: date) -> list[str]:
         ),
         {"d": on},
     ).scalar_one()
-    if not int(enabled):
+    return bool(int(enabled))
+
+
+def _non_po_rules(db: Session, on: date) -> list[str]:
+    """A category that may be billed without an order needs a `non_po_invoice` approval row: otherwise its bills wait
+    for a rule that does not exist (block 10, 10.3.2)."""
+    if not _non_po_enabled(db, on):
         return []
     rows = db.execute(
         text(
@@ -386,7 +398,9 @@ def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
     payers = chain_people(db, people, "payment_run", on)
     if not payers:
         return []
-    others = chain_people(db, people, "price_variance", on) | chain_people(db, people, "non_po_invoice", on)
+    others = chain_people(db, people, "price_variance", on)
+    if _non_po_enabled(db, on):  # bills without an order exist only where a category may be billed so
+        others |= chain_people(db, people, "non_po_invoice", on)
     shared = sorted(payers & others)
     return [
         f"{people.name(code)} approves both a payment run and a price variance or non-PO bill: "
@@ -431,13 +445,24 @@ def _matched(sets: list[set[int]]) -> bool:
     return all(place(i, set()) for i in range(len(sets)))
 
 
-def _duties(people: People) -> list[str]:
-    """Five different people for the five duties of one case: a matching, not five counts."""
-    sets = [people.holding(action) for _, action in DUTIES]
+def _duties(people: People, *, match_rule_approves: bool = False) -> list[str]:
+    """Five different people for the five duties of one case: a matching, not five counts. When the company lets the
+    match rule approve a clean invoice (setting clean_match_approver = rule), the rule holds the invoice approver duty,
+    so four people are enough; a blocked invoice is still released by a second person (SEP-13)."""
+    duties = [(duty, action) for duty, action in DUTIES if not (match_rule_approves and duty == "invoice approver")]
+    sets = [people.holding(action) for _, action in duties]
     if _matched(sets):
         return []
-    held = "; ".join(f"{duty}: {people.names_of(s) or 'nobody'}" for (duty, _), s in zip(DUTIES, sets, strict=True))
-    return [f"no five different people for requester, approver, receiver, invoice approver and payer ({held})"]
+    held = "; ".join(f"{duty}: {people.names_of(s) or 'nobody'}" for (duty, _), s in zip(duties, sets, strict=True))
+    names = ", ".join(d for d, _ in duties[:-1]) + " and " + duties[-1][0]
+    count_words = {5: "five", 4: "four"}[len(duties)]
+    return [f"no {count_words} different people for {names} ({held})"]
+
+
+def _rule_approves_invoices(db: Session) -> bool:
+    from p2p.invoices.service import CLEAN_MATCH_APPROVER  # noqa: PLC0415 - one setting name
+
+    return settings.value(db, CLEAN_MATCH_APPROVER, "entered_by") == "rule"
 
 
 def _pending(db: Session) -> list[str]:
@@ -481,6 +506,8 @@ def _supplier_bank(db: Session) -> list[str]:
             )
         )
     ]
+    if pending := suppliers.bank_verification_count(db):
+        problems.insert(0, f"{count(pending, 'supplier bank account')} to verify")
     return problems
 
 
@@ -549,9 +576,16 @@ class Planned:
 
 # Every check, in the order they run. `CODES` is read off this table, so a check added here is in the checklist too, and
 # `platform/profiles.py` must answer for it (a test reads both catalogues).
+def _draft_contracts(db: Session) -> list[str]:
+    drafts = int(_one(db, "select count(*) from contract where status = 'draft'") or 0)
+    return [f"{drafts} draft {'contract' if drafts == 1 else 'contracts'} loaded, not active yet."] if drafts else []
+
+
 PLAN: tuple[Planned, ...] = (
     Planned("masters", "setup", "Master data loaded", "blocker", "#/integrations/erp?tab=master-data",
             lambda db, people, profile, on: _masters(db, keeps_stock=profiles.keeps_stock(profile))),
+    Planned("masters", "setup", "Draft contracts", "warning", "#/contracts?tab=draft",
+            lambda db, people, profile, on: _draft_contracts(db)),
     Planned("admins", "setup", "An administrator, and a director told of every change", "blocker",
             "#/configuration/people-roles", lambda db, people, profile, on: _admins(db, people)),
     Planned("approval_bands", "setup", "Approval bands cover every value", "blocker", "#/configuration/approvals",
@@ -565,7 +599,7 @@ PLAN: tuple[Planned, ...] = (
     Planned("separation", "setup", "Every two-person control has a second person", "blocker",
             "#/configuration/people-roles?tab=roles", lambda db, people, profile, on: _separation(db, people, on)),
     Planned("duties", "setup", "Five different people for the five duties of a case", "blocker",
-            "#/configuration/people-roles?tab=roles", lambda db, people, profile, on: _duties(people)),
+            "#/configuration/people-roles?tab=roles", lambda db, people, profile, on: _duties(people, match_rule_approves=_rule_approves_invoices(db))),
     Planned("pending_changes", "setup", "No control change waiting for approval", "blocker", "",
             lambda db, people, profile, on: _pending(db)),
     Planned("company_bank", "setup", "The company's bank account", "blocker", "#/integrations/erp?tab=master-data",

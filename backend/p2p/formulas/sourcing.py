@@ -78,3 +78,32 @@ def first_send_due(due_date: date, today: date, response_days: int, calendar: Bu
 def cap_reply_due(due_date: date, need_by: date | None, calendar: BusinessCalendar) -> date:
     """A purchasing RFQ closes by the earliest line's need date on the delivery calendar."""
     return min(due_date, calendar.on_or_before(need_by)) if need_by is not None else due_date
+
+
+def line_scope(
+    lines: Sequence[int], pool: Sequence[tuple[str, frozenset[int]]], invited: int, wanted: int
+) -> dict[str, tuple[int, ...] | None]:
+    """Which RFQ lines each supplier is asked for, in the order they are asked; None means every line.
+
+    `pool` is the eligible suppliers in invitation order, each with the lines it can supply (it has a price, an order
+    or an approved source for the item); the first `invited` are asked. A supplier that can supply some lines is asked
+    only for those; one with nothing for any line is asked for every line, so a new supplier is not shut out. A line
+    asked of fewer than `wanted` suppliers goes to the rest of the pool: those that can supply it first, then those
+    with nothing at all. A line still asked of nobody goes to the asked suppliers without a record for it, up to
+    `wanted`.
+    """
+    every = frozenset(lines)
+    known = {code: supplies & every for code, supplies in pool}
+    asked = {code: set(known[code] or every) for code, _ in pool[:invited]}
+    rest = [code for code, _ in pool[invited:]]
+    for line in sorted(every):
+        makers = [code for code in rest if line in known[code]]
+        newcomers = [code for code in rest if not known[code]]
+        for code in makers + newcomers:
+            if sum(line in scope for scope in asked.values()) >= wanted:
+                break
+            asked.setdefault(code, set(known[code] or every))
+        if not any(line in scope for scope in asked.values()):
+            for scope in list(asked.values())[: max(wanted, 1)]:
+                scope.add(line)
+    return {code: None if scope == every else tuple(sorted(scope)) for code, scope in asked.items()}

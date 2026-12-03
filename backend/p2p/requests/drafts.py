@@ -14,10 +14,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import ai_jobs
+from p2p.approvals import budget, workflow
 from p2p.approvals import rules as approval_rules
-from p2p.approvals import workflow
 from p2p.formulas.calendar import IST, business_today
-from p2p.formulas.money import round_money
+from p2p.formulas.money import format_inr, round_money
 from p2p.platform import audit, numbering, permissions, tasks
 from p2p.platform.sod import Actor
 
@@ -25,19 +25,25 @@ STOCK_SHORTFALL = (
     "r.channel = 'planning' and r.requester is null and exists "
     "(select 1 from material_request_buy b where b.request_no = r.no)"
 )
-REQUESTER_LABEL = """
-    coalesce(u.name, case when r.channel = 'planning' and r.requester is null then (
-        select 'Autopilot (stock check ' || (a.after->>'check') || ')'
+STOCK_CHECK_ORIGIN = """
+    case when r.channel = 'planning' then (
+        select a.after->>'check'
         from audit_event a
         where a.action = 'stock_check.confirm' and a.entity = 'material_request'
+          and a.after->>'check' is not null
           and a.entity_id in (
               select m.mr_no from material_request_buy b
               join material_request_line m on m.id = b.mr_line_id where b.request_no = r.no
           )
-          and a.after->'requests' @> jsonb_build_array(r.no)
-        order by a.id desc limit 1
-    ) end, (select d.name from department d where d.code = r.department_code))
+          and (a.after->'requests' @> jsonb_build_array(r.no) or a.after->'created_requests' @> jsonb_build_array(r.no))
+        order by (coalesce(a.after->'created_requests', '[]'::jsonb) @> jsonb_build_array(r.no)) desc, a.id limit 1
+    ) end
 """
+REQUESTER_LABEL = f"""
+    coalesce(u.name, 'Stock check ' || ({STOCK_CHECK_ORIGIN}) ||
+        coalesce(' · ' || (select owner.name from org_user owner where owner.code = r.owner_code), ''),
+        (select d.name from department d where d.code = r.department_code))
+"""  # noqa: S608 - fixed SQL fragment
 
 
 def can_submit(db: Session, user_id: int, req: dict[str, Any], *, is_owner: bool) -> bool:
@@ -50,22 +56,83 @@ def can_submit(db: Session, user_id: int, req: dict[str, Any], *, is_owner: bool
     )
 
 
-def submit_shortfall(db: Session, tenant: str, no: str, actor: Actor, *, now: datetime) -> str:
+def submit_shortfall(
+    db: Session, tenant: str, no: str, actor: Actor, *, now: datetime, require_human: bool = False
+) -> str:
     """A confirmed stock need goes through the policy or to the approver named by the request rules."""
     from p2p.agents import autopilot_policy  # noqa: PLC0415 - only shortfalls use this submission path
 
     today = now.astimezone(IST).date()
+    if require_human:
+        return workflow.submit(db, tenant, no, actor, today=today, require_human=True, now=now).status
     if not autopilot_policy.policy_in_force(db, today).enabled:
         return workflow.submit(db, tenant, no, actor, today=today, now=now).status
     decision = workflow.submit_autopilot(
         db, tenant, no, now=now, attempt_key="stock_check", source_facts={"source_kind": "planning"},
-    )
+    )  # fmt: skip
     if decision is None:
         return str(db.execute(text("select status from request where no = :n"), {"n": no}).scalar_one())
     result = workflow.submit(db, tenant, no, actor, today=today, require_human=True, now=now)
     if decision.task_id is not None:
         tasks.complete_task(db, decision.task_id, None, now=now)
     return result.status
+
+
+def draft_handoffs(db: Session, nos: list[str], today: date) -> dict[str, dict[str, str | None]]:
+    """The people who have these drafts and the first approval step under today's rules."""
+    if not nos:
+        return {}
+    found = db.execute(
+        text("""
+            select r.no, r.requester, coalesce(r.requester, r.owner_code) as owner_code,
+              u.name as owner_name, d.name as department_name, r.department_code, r.ship_to_location,
+              r.total_value, r.type, r.requester is null and u.code = d.head_user as department_head,
+              (select case when count(distinct l.category_code) = 1
+                       and count(l.category_code) = count(*) then min(l.category_code) end
+               from request_line l where l.request_no = r.no and l.status <> 'cancelled') as category
+            from request r left join org_user u on u.code = coalesce(r.requester, r.owner_code)
+            left join department d on d.code = r.department_code
+            where r.no = any(:nos) and r.status in ('draft', 'returned')
+        """),
+        {"nos": nos},
+    ).mappings()
+    return {
+        row["no"]: {
+            "owner_code": row["owner_code"],
+            "owner": row["owner_name"],
+            "department": row["department_name"] if row["department_head"] else None,
+            "estimate": format_inr(row["total_value"]),
+            **_approval_handoff(db, row, today),
+        }
+        for row in found
+    }
+
+
+def _approval_handoff(db: Session, row: Any, today: date) -> dict[str, str]:
+    scope = {
+        "spend_type": "capex" if row["type"] == "capex" else "opex",
+        "category": row["category"],
+        "department": row["department_code"],
+        "location": row["ship_to_location"],
+    }
+    try:
+        rule = approval_rules.find_rule(db, "request", row["total_value"], today, **scope)
+        checks = budget.check_request(db, row["no"], today)
+        if budget.blocked(checks):
+            return {"approval_note": "The budget blocks submission."}
+        if (
+            rule.is_automatic and any(c.check.status == "over" for c in checks) and workflow._requires_budget(db)  # noqa: SLF001 - the same budget gate as submitting
+        ):
+            rule = approval_rules.human_rule(db, "request", row["total_value"], today, **scope)
+        steps = approval_rules.resolve_chain(
+            db, rule.roles, requester=row["requester"], department=scope["department"],
+            on_date=today, location=scope["location"], sources=rule.sources,
+        )  # fmt: skip
+    except approval_rules.ApprovalRuleError:
+        return {"approval_note": "Check the company’s approval rules before submitting."}
+    if steps:
+        return {"approver": workflow.name_of(db, steps[0].delegate or steps[0].approver)}
+    return {"approval_note": "This value is in the automatic approval band."}
 
 
 @dataclass
@@ -112,7 +179,7 @@ class DraftRequest:
 
 _ITEMS = """
     select i.code, i.name, i.active, i.stocked, i.moq, i.purchase_uom, i.base_uom, i.pack_size, i.standard_price,
-           i.default_lead_days, i.category_code, coalesce(i.default_gl, c.default_gl) as gl,
+           i.default_lead_days, i.category_code, i.attributes, coalesce(i.default_gl, c.default_gl) as gl,
            (select u.factor from uom_conversion u
              where u.item_code = i.code and u.from_uom = i.purchase_uom and u.to_uom = i.base_uom) as factor
     from item i join item_category c on c.code = i.category_code

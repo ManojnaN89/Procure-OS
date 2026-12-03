@@ -18,6 +18,8 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas import matching as rules
 from p2p.formulas import non_po as non_po_rules
+from p2p.formulas import quantities as input_rules
+from p2p.formulas.calendar import IST
 from p2p.formulas.fy import financial_year
 from p2p.formulas.gst import Registration, gst_split
 from p2p.formulas.gstin import is_valid_gstin
@@ -25,10 +27,11 @@ from p2p.formulas.money import format_inr
 from p2p.formulas.orders import line_amounts
 from p2p.formulas.words import count
 from p2p.invoices import tolerances
-from p2p.platform import audit, numbering
+from p2p.platform import audit, input_policy, numbering, settings
 from p2p.platform.sod import Actor, user
 from p2p.receiving.kinds import service_lines
 
+CLEAN_MATCH_APPROVER = "clean_match_approver"  # entered_by (default) or rule: who approves a clean three-way match
 BOOKED = ("approved", "part_paid", "paid")  # the invoice counts against what was received
 D = Decimal
 
@@ -127,7 +130,7 @@ def _po_line(db: Session, supplier: str, po_no: str, line_no: int) -> dict[str, 
     row = (
         db.execute(
             text(
-                "select l.*, po.supplier_code, po.status as po_status, po.buyer_gstin, po.ship_to_location, i.category_code "
+                "select l.*, po.supplier_code, po.status as po_status, po.buyer_gstin, po.ship_to_location, i.category_code, i.base_uom, i.attributes "
                 "from po_line l join po on po.no = l.po_no left join item i on i.code = l.item_code "
                 "where l.po_no = :p and l.line_no = :l"
             ),
@@ -292,6 +295,16 @@ def enter_invoice(
             raise InvoiceInputError("a note's amounts cannot be negative")
     bill = data.kind == "non_po" and data.type == "invoice"  # a note is never a bill without an order
     for ln in data.lines:
+        try:
+            input_rules.number(ln.qty, "Quantity")
+            input_rules.number(ln.unit_price, "Unit price")
+            input_rules.number(ln.discount, "Discount")
+            if ln.gst_rate is not None:
+                input_rules.number(ln.gst_rate, "GST rate", places=2, maximum=D(100))
+                if ln.gst_rate < 0:
+                    raise ValueError("GST rate must be between 0% and 100%.")
+        except ValueError as exc:
+            raise InvoiceInputError(str(exc)) from None
         if ln.qty <= 0 or ln.unit_price < 0 or ln.discount < 0:
             where = f"{ln.po_no} line {ln.po_line_no}" if ln.po_no else "a bill line"
             raise InvoiceError(f"{where}: the quantity must be more than zero and the price not negative")
@@ -300,7 +313,13 @@ def enter_invoice(
         if data.type == "invoice" and not bill and (not ln.po_no or ln.po_line_no is None):
             raise InvoiceInputError("an invoice line needs its order number and line number")
     received_at = data.received_at or datetime.now(UTC)
-    received_on = as_of or received_at.date()
+    received_on = as_of or received_at.astimezone(IST).date()
+    policy = input_policy.load(db)
+    if data.channel != "cutover" or data.no is None or data.invoice_date > received_on:
+        try:
+            policy.invoice_date(data.invoice_date, received_on)
+        except ValueError as exc:
+            raise InvoiceInputError(str(exc)) from None
     context = _bill(db, data, sup, received_on) if bill else None
     po_lines: list[dict[str, Any] | None] = (
         []
@@ -335,6 +354,15 @@ def enter_invoice(
     amounts = []
     for n, ln in enumerate(data.lines):
         pl = po_lines[n] if po_lines else None
+        unit = pl["uom"] if pl is not None else ln.uom
+        attrs = pl["attributes"] if pl is not None and unit == pl["base_uom"] else None
+        try:
+            policy.quantity(ln.qty, unit, f"Line {n + 1} quantity", attributes=attrs)
+            policy.line_value(ln.qty * ln.unit_price, f"Line {n + 1} value")
+            if ln.taxable is not None:
+                policy.line_value(ln.taxable, f"Line {n + 1} taxable value")
+        except ValueError as exc:
+            raise InvoiceInputError(str(exc)) from None
         rate = ln.gst_rate if ln.gst_rate is not None else (D(pl["gst_rate"]) if pl else D(0))
         if bill:
             _check_bill_line_rate(ln, rate)
@@ -561,6 +589,7 @@ def _note_words(problem: str | None) -> str | None:
         rules.TAX: "A supplier under the composition scheme or without GST registration cannot charge GST",
         rules.IRN: "The supplier must issue an e-invoice and this one carries no IRN",
         rules.GSTIN: "The GSTIN on the note does not match the supplier master or our registration",
+        rules.GSTIN_MISSING: "GSTIN missing",
     }.get(problem or "", problem)
 
 
@@ -929,18 +958,33 @@ def match_invoice(
         )
         status = "blocked"
     else:
+        # who approved a clean match: the person who entered it (the default), or the match rule itself when the company
+        # says so (setting clean_match_approver = rule): then the one finance person who entered it may still pay it
+        by_rule = settings.value(db, CLEAN_MATCH_APPROVER, "entered_by") == "rule"
         db.execute(
             text(
                 "update invoice set status = 'approved', payment_block = 'none', block_reason = null, match_rules = 2, "
-                "approved_by = coalesce(entered_by, approved_by) where no = :n"
+                "approved_by = case when :rule then null else coalesce(entered_by, approved_by) end where no = :n"
             ),
-            {"n": no},
+            {"n": no, "rule": by_rule},
         )
         from p2p.invoices import payment  # noqa: PLC0415 - payment builds on this module
 
         payment.book_invoice(db, no)
         status = "approved"
     db.execute(text("update invoice set tolerance_version = :v where no = :n"), {"v": tol_set.version, "n": no})
+    if rules.PRICE in invoice_reasons:
+        from p2p.invoices import release  # noqa: PLC0415 - the release builds on this module
+
+        release.record_band(db, actor, no)
+    accepted = _within_tolerance(lines, verdicts, tol_set) if status == "approved" else None
+    if accepted is not None:  # every automatic acceptance within the tolerance is kept, however small (owner, 3 Dec)
+        words, facts = accepted
+        audit.record(
+            db, actor, "invoice.within_tolerance", "invoice", no,
+            after={**facts, "supplier": inv["supplier_code"]}, reason=words, rule_version=tol_set.label,
+        )  # fmt: skip
+        reason = reason or words
     audit.record(
         db,
         actor,
@@ -960,6 +1004,28 @@ def match_invoice(
     return Entered(no, status, result, invoice_reasons)
 
 
+def _within_tolerance(
+    lines: list[dict[str, Any]], verdicts: list[rules.LineVerdict], tol_set: tolerances.ToleranceSet
+) -> tuple[str, dict[str, Any]] | None:
+    """A price above the order but within the tolerance is accepted by rule: say so in words with the amount and the
+    percentage, and the same figures for the list of such acceptances (owner decision 3 Dec)."""
+    within = [(ln, v) for ln, v in zip(lines, verdicts, strict=True) if v.result == rules.WITHIN and v.price_var > 0]
+    if not within:
+        return None
+    base = sum((D(ln["order_price"]) * D(ln["qty"]) for ln, _ in within), D(0))
+    extra = sum((v.variance_value for _, v in within), D(0))
+    pct = (extra * 100 / base).quantize(D("0.01")) if base > 0 else D(0)
+    orders = sorted({str(ln["po_no"]) for ln, _ in within})
+    limit_pct, limit_abs = tol_set.value("price_pct"), tol_set.value("price_abs")
+    words = (
+        f"Invoice {format_inr(extra)} above {', '.join(orders)} ({pct.normalize():f}%): within the {limit_pct}% / "
+        f"{format_inr(D(limit_abs or 0))} tolerance, accepted automatically ({tol_set.label})."
+    )
+    facts = {"po": orders, "amount": str(extra), "pct": f"{pct.normalize():f}", "order_value": str(base),
+             "tolerance_version": tol_set.version}  # fmt: skip
+    return words, facts
+
+
 def _explain(
     reason: str | None,
     lines: list[dict[str, Any]],
@@ -975,7 +1041,9 @@ def _explain(
             sentences.append("A supplier under the composition scheme or without GST registration cannot charge GST")
         elif header == rules.IRN:
             sentences.append("The supplier must issue an e-invoice and this one carries no IRN")
-        elif header in (rules.GSTIN,):
+        elif header == rules.GSTIN_MISSING:
+            sentences.append("GSTIN missing")
+        elif header == rules.GSTIN:
             sentences.append(
                 "The GSTIN on the invoice does not match the supplier master or the order's delivery registration"
             )

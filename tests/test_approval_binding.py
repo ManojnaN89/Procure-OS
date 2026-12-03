@@ -105,7 +105,11 @@ def test_an_approver_who_saw_an_older_version_is_refused_and_the_version_approve
     done = client.post(f"/api/purchase-orders/{po_no}/approve", json={"version": 2}, headers=approver)
 
     # then version 2 is approved and recorded with what it said
-    assert done.status_code == 200 and done.json() == {"status": "approved"}
+    assert done.status_code == 200
+    outcome = done.json()
+    assert outcome["status"] == "approved"
+    assert outcome["next"]["stage"] == "dispatch"
+    assert outcome["next"]["href"] == f"#/track/{po_no}"
     shop.rollback()
     assert shop.execute(text("select status, version, approved_version from po")).one() == ("approved", 2, 2)
     row = shop.execute(text("select * from po_approved_version")).mappings().one()

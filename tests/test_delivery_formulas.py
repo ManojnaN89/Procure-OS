@@ -27,8 +27,8 @@ def test_a_lines_due_date_is_its_promised_date_else_its_need_by_date() -> None:
         (date(2026, 12, 10), None),  # exactly supplier_date_days (3) later: accepted
         (
             date(2026, 12, 11),
-            "line 2: 11 Dec 2026 is 4 days after the date ordered (07 Dec 2026), more than the 3 "
-            "accepted: ask for a change instead",
+            "line 2: 11 Dec 2026 is 4 working days after 07 Dec 2026, above the 3 working days allowed. "
+            "Ask for a change instead.",
         ),  # one day more: refused
         (date(2026, 12, 2), None),  # earlier than ordered: accepted
         (TODAY, None),  # today: accepted
@@ -63,4 +63,6 @@ def test_the_buyer_may_record_a_closed_day_but_never_a_past_or_too_late_one() ->
     assert check_promised(3, ORDERED, date(2026, 11, 22), 3, TODAY, CHAKAN, "Chakan", closed_ok=True) == (
         "line 3: 22 Nov 2026 is in the past"
     )
-    assert "4 days after" in str(check_promised(3, ORDERED, date(2026, 12, 11), 3, TODAY, CHAKAN, "C", closed_ok=True))
+    assert "4 working days after" in str(
+        check_promised(3, ORDERED, date(2026, 12, 11), 3, TODAY, CHAKAN, "C", closed_ok=True)
+    )

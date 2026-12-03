@@ -27,16 +27,20 @@ from p2p.formulas.orders import (
     current_gst_rate,
     line_amounts,
     order_totals,
+    reverse_charge_marked,
     variance_pct,
 )
+from p2p.formulas.selection import delivery_date
 from p2p.formulas.touchless import PRICE_LIST
 from p2p.orders import contracts as contract_usage
 from p2p.orders import versions, workflow
-from p2p.platform import audit, numbering, proposals
+from p2p.platform import audit, numbering, proposals, reference
 from p2p.platform.sod import Actor
 from p2p.requests import structure
 
 SERVICE = Actor("service", "ordering")
+GST_HOLD = "No GST registration for "
+GST_RESOLUTION = "po.resolve_gst_registration"
 
 
 @dataclass(frozen=True)
@@ -113,7 +117,7 @@ def _sources_of(line: ReadyLine) -> tuple[ReadySource, ...]:
 class OrderResult:
     request_no: str
     pos: list[str] = field(default_factory=list)
-    held: list[str] = field(default_factory=list)  # POs waiting for a price variance to be accepted
+    held: list[str] = field(default_factory=list)
     approved: list[str] = field(default_factory=list)  # POs approved on the spot (the rule says so)
     waiting: list[str] = field(default_factory=list)  # POs waiting for approvers
     skipped: list[str] = field(default_factory=list)  # why some lines could not be ordered yet
@@ -192,11 +196,11 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
             )
             continue
         # one row per supplier selected; a line shared between suppliers is ordered in parts, each from its own quote
-        for supplier, price, quote_no, gst_rate, part, split, conditional, lapsed, status, valid_until in db.execute(
+        for award in db.execute(
             text(
                 "select a.supplier_code, a.price, a.quote_no, ql.gst_rate, a.qty, a.split, a.conditional, "
-                "a.lapsed_at is not null, (select s.status from supplier s where s.code = a.supplier_code), "
-                "(select q.valid_until from quote q where q.no = a.quote_no) from award a "
+                "a.lapsed_at, s.status, q.valid_until, q.received_on, ql.delivery_days from award a "
+                "join quote q on q.no = a.quote_no join supplier s on s.code = a.supplier_code "
                 "join rfq_line l on l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no "
                 "join quote_line ql on ql.quote_no = a.quote_no and ql.rfq_line_no = a.rfq_line_no "
                 "where a.rfq_no = :r and a.status = 'final' and l.request_no = :n and l.request_line_no = :l and not exists ("
@@ -204,8 +208,9 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
                 "and s.source_ref = a.quote_no and s.status <> 'cancelled') order by a.qty desc, a.supplier_code"
             ),
             {"r": r["rfq_no"], "n": request_no, "l": r["line_no"]},
-        ):
-            if lapsed:
+        ).mappings():
+            supplier, quote_no, valid_until = award["supplier_code"], award["quote_no"], award["valid_until"]
+            if award["lapsed_at"] is not None:
                 notes.append(f"line {r['line_no']} ({r['name']}): the conditional award to {supplier} lapsed")
                 continue
             if valid_until is not None and valid_until < as_of:  # DF-33: lapsed by order_request
@@ -213,11 +218,12 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
                     f"line {r['line_no']} ({r['name']}): {supplier}'s quote {quote_no} expired on {valid_until:%d %b %Y}"
                 )
                 continue
-            if conditional and status != "active":
+            if award["conditional"] and award["status"] != "active":
                 notes.append(f"line {r['line_no']} ({r['name']}): waiting for the supplier's activation ({supplier})")
                 continue
             share: dict[str, Any] = {}
-            if split:  # the part's quantity, and the same share of the quantity in the base unit
+            if award["split"]:  # the part's quantity, and the same share of the quantity in the base unit
+                part = award["qty"]
                 share = {
                     "qty": part,
                     "base_qty": r["base_qty"] * part / r["qty"] if r["base_qty"] is not None else None,
@@ -226,11 +232,12 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
                 ReadyLine(
                     **{**common, **share},
                     supplier_code=supplier,
-                    unit_price=price,
-                    gst_rate=gst_rate,
+                    unit_price=award["price"],
+                    gst_rate=award["gst_rate"],
                     source="award",
                     source_ref=quote_no,
                     quote_no=quote_no,
+                    delivery_date=delivery_date(award["received_on"], award["delivery_days"]),
                 )
             )
     return ready, notes
@@ -348,23 +355,31 @@ def place(
 ) -> None:
     """Make the orders for lines that are ready and send each for approval (or approve it, when the rule says so). Also
     used for the order a buyer raises after goods came without one (receiving/unordered.py)."""
-    # One order per supplier, set of terms and delivery location. A contract's payment and delivery terms are not dropped
-    # because another line of the same supplier has none. A location has its own GST registration and place of supply,
-    # and its own goods receipt, so lines for two locations are two orders rather than one order with a place per line.
-    own_terms: dict[str, str | None] = {}
-    by_group: dict[tuple[str, str | None, str | None, str], list[ReadyLine]] = {}
+    # Separate reverse-charge and regular lines because the tax treatment is stored on the order header.
+    suppliers: dict[str, tuple[str | None, str | None]] = {}
+    by_group: dict[tuple[str, str | None, str | None, str, bool], list[ReadyLine]] = {}
     for line in lines:
-        if line.supplier_code not in own_terms:
-            own_terms[line.supplier_code] = db.execute(
-                text("select payment_terms_code from supplier where code = :c"), {"c": line.supplier_code}
-            ).scalar()
-        payment, delivery = _terms(db, [line], _contract_of(line), own_terms[line.supplier_code])
-        by_group.setdefault((line.supplier_code, payment, delivery, line.location), []).append(line)
+        if line.supplier_code not in suppliers:
+            terms, flag = db.execute(
+                text("select payment_terms_code, reverse_charge from supplier where code = :c"),
+                {"c": line.supplier_code},
+            ).one()
+            suppliers[line.supplier_code] = terms, flag
+        terms, flag = suppliers[line.supplier_code]
+        payment, delivery = _terms(db, [line], _contract_of(line), terms)
+        reverse_charge = _line_reverse_charge(db, line, flag, as_of)
+        by_group.setdefault((line.supplier_code, payment, delivery, line.location, reverse_charge), []).append(line)
     created: list[tuple[str, bool]] = []
-    for (supplier, _payment, _delivery, _location), group in sorted(
-        by_group.items(), key=lambda kv: tuple(str(x or "") for x in kv[0])
-    ):
-        outcome = _create_po(db, tenant, req, supplier, group, as_of, actor, result)
+    for key, group in sorted(by_group.items(), key=lambda kv: tuple(str(x or "") for x in kv[0])):
+        supplier, payment, delivery, location, reverse_charge = key
+        charge_quotes = _quoted_charges(group)
+        if reverse_charge:
+            # A quote spanning both orders charges freight and packing once, on the regular order.
+            charge_quotes -= _quoted_charges(by_group.get((supplier, payment, delivery, location, False), []))
+        outcome = _create_po(
+            db, tenant, req, supplier, group, as_of, actor, result,
+            reverse_charge=reverse_charge, charge_quotes=charge_quotes,
+        )  # fmt: skip
         if outcome:
             created.append(outcome)
     from p2p.agents.autopilot_policy import policy_in_force
@@ -391,6 +406,30 @@ def place(
         (result.approved if status == "approved" else result.held if status == "held" else result.waiting).append(po_no)
 
 
+def _line_reverse_charge(db: Session, line: ReadyLine, supplier_flag: str | None, as_of: date) -> bool:
+    if reverse_charge_marked(supplier_flag):
+        return True
+    category_flag, item_flag, hsn, kind = db.execute(
+        text(
+            "select c.reverse_charge_default, i.gst_reverse_charge, i.hsn_sac, coalesce(nullif(i.kind, ''), c.kind) "
+            "from (values (cast(:item as text), cast(:category as text))) as l(item_code, category_code) "
+            "left join item i on i.code = l.item_code "
+            "left join item_category c on c.code = coalesce(nullif(l.category_code, ''), i.category_code)"
+        ),
+        {"category": line.category, "item": line.item_code},
+    ).one()
+    if reverse_charge_marked(category_flag, item_flag):
+        return True
+    rate = reference.gst_rate_for(
+        db, hsn, as_of, "services" if kind == "service" else "goods", description=line.name
+    ) if hsn else None  # fmt: skip
+    return bool(rate and rate.reverse_charge and not rate.needs_review and rate.igst == line.gst_rate)
+
+
+def _quoted_charges(lines: list[ReadyLine]) -> set[str]:
+    return {ln.quote_no for ln in lines if ln.quote_no} if any(ln.quote_charges for ln in lines) else set()
+
+
 def _create_po(
     db: Session,
     tenant: str,
@@ -400,10 +439,15 @@ def _create_po(
     as_of: date,
     actor: Actor,
     result: OrderResult,
+    *,
+    reverse_charge: bool | None = None,
+    charge_quotes: set[str] | None = None,
 ) -> tuple[str, bool] | None:
     sup = (
         db.execute(
-            text("select code, gstin, state_code, gst_reg_type, payment_terms_code from supplier where code = :c"),
+            text(
+                "select gstin, state_code, gst_reg_type, payment_terms_code, reverse_charge from supplier where code = :c"
+            ),
             {"c": supplier_code},
         )
         .mappings()
@@ -423,26 +467,38 @@ def _create_po(
     request_no = leading.request_no
     proposal_id = next((line.consolidation_proposal_id for line in lines if line.consolidation_proposal_id), None)
 
-    amounts: list[LineAmounts] = [
-        line_amounts(ln.qty, ln.unit_price, ln.gst_rate, supplier_state, supply_state, registration) for ln in lines
+    if reverse_charge is None:  # consolidation passes deliveries of one item/category
+        reverse_charge = _line_reverse_charge(db, lines[0], sup["reverse_charge"], as_of)
+    amounts = [
+        line_amounts(
+            ln.qty,
+            ln.unit_price,
+            ln.gst_rate,
+            supplier_state,
+            supply_state,
+            registration,
+            reverse_charge=reverse_charge,
+        )  # fmt: skip
+        for ln in lines
     ]
-    charge_parts: list[tuple[str, Decimal, Decimal, LineAmounts]] = []
+    charges = [charge for line in lines for charge in line.charges if charge[1] > 0]
+    for quote_no in sorted(_quoted_charges(lines) if charge_quotes is None else charge_quotes):
+        freight, packing = db.execute(
+            text("select freight, packing_forwarding from quote where no = :n"), {"n": quote_no}
+        ).one()
+        charges.extend(
+            (kind, amt) for kind, amt in (("freight", freight), ("packing_forwarding", packing)) if amt and amt > 0
+        )
     rate = charge_rate([ln.gst_rate for ln in lines])
-    if any(line.quote_charges for line in lines):
-        for quote_no in sorted({ln.quote_no for ln in lines if ln.quote_no}):
-            q = db.execute(text("select freight, packing_forwarding from quote where no = :n"), {"n": quote_no}).one()
-            for kind, amount in (("freight", q[0]), ("packing_forwarding", q[1])):
-                if amount and amount > 0:
-                    charge_parts.append(
-                        (kind, amount, rate, line_amounts(1, amount, rate, supplier_state, supply_state, registration))
-                    )
-    for line in lines:
-        for kind, amount in line.charges:
-            if amount > 0:
-                charge_parts.append(
-                    (kind, amount, rate, line_amounts(1, amount, rate, supplier_state, supply_state, registration))
-                )
-    totals = order_totals([*amounts, *[c[3] for c in charge_parts]])
+    charge_parts: list[tuple[str, Decimal, LineAmounts]] = [
+        (
+            kind,
+            amt,
+            line_amounts(1, amt, rate, supplier_state, supply_state, registration, reverse_charge=reverse_charge),
+        )
+        for kind, amt in charges
+    ]
+    totals = order_totals([*amounts, *(part for _, _, part in charge_parts)])
 
     contracts = {code for ln in lines if (code := _contract_of(ln))}
     contract_code = next(iter(contracts)) if len(contracts) == 1 and all(_contract_of(ln) for ln in lines) else None
@@ -478,14 +534,15 @@ def _create_po(
                 f"Contract {code} would go over its ceiling of {format_inr(use.max_value)} by {format_inr(breach)} "
                 f"({format_inr(use.used)} already ordered)"
             )
-    hold = "; ".join(holds) or None
+    gst_hold = _missing_gst_registration(db, supply_state) if not buyer_gstin else None
+    hold = "\n".join(filter(None, (gst_hold, "; ".join(holds)))) or None
 
     db.execute(
         text(
             "insert into po (no, po_type, supplier_code, supplier_gstin, buyer_gstin, ship_to_location, buyer, request_no, "
             "rfq_no, contract_code, payment_terms_code, delivery_terms, taxable, cgst, sgst, igst, total, status, hold_reason, "
-            "consolidation_proposal_id) values (:no, :type, :sup, :sg, :bg, :loc, :buyer, :req, :rfq, :cc, :pt, :dt, "
-            ":tx, :cg, :sg2, :ig, :tot, 'draft', :hold, :proposal)"
+            "consolidation_proposal_id, reverse_charge) values (:no, :type, :sup, :sg, :bg, :loc, :buyer, :req, :rfq, "
+            ":cc, :pt, :dt, :tx, :cg, :sg2, :ig, :tot, 'draft', :hold, :proposal, :rc)"
         ),
         {
             "no": po_no,
@@ -507,6 +564,7 @@ def _create_po(
             "tot": totals.total,
             "hold": hold,
             "proposal": proposal_id,
+            "rc": reverse_charge,
         },
     )
     for n, (ln, amt) in enumerate(zip(lines, amounts, strict=True), start=1):
@@ -584,12 +642,12 @@ def _create_po(
                 start_seq=allocation_seq,
             )
             allocation_seq += carried
-    for kind, amount, charge_rate_pct, amt in charge_parts:
+    for kind, amount, amt in charge_parts:
         db.execute(
             text(
                 "insert into po_charge (po_no, type, amount, gst_rate, cgst, sgst, igst) values (:po, :t, :a, :g, :cg, :sg, :ig)"
             ),
-            {"po": po_no, "t": kind, "a": amount, "g": charge_rate_pct, "cg": amt.cgst, "sg": amt.sgst, "ig": amt.igst},
+            {"po": po_no, "t": kind, "a": amount, "g": rate, "cg": amt.cgst, "sg": amt.sgst, "ig": amt.igst},
         )
     # the request closes itself when its last line is ordered (the trigger on request_line keeps that in step)
     versions.record(db, po_no, made_by=versions.made_by(actor))
@@ -610,42 +668,103 @@ def _create_po(
             "total": totals.total,
             "place_of_supply": supply_state,
             "supplier_state": supplier_state,
+            "buyer_gstin": buyer_gstin,
+            "reverse_charge": reverse_charge,
+            "buyer_gst": totals.buyer_gst,
             "held": bool(hold),
         },
     )
     result.pos.append(po_no)
     if hold:
-        pid = proposals.propose(
-            db,
-            SERVICE,
-            action="po.accept_variance",
-            summary=(
-                f"Accept {po_no} despite: {hold}"
-                if "ceiling" in hold
-                else f"Accept a price above the estimate on {po_no}: {hold}"
-            ),
-            payload={"po_no": po_no, "tenant": tenant},
-            required_permission="po.approve",
-            risk="medium",
-        )
-        db.execute(text("update po set hold_proposal_id = :p where no = :n"), {"p": pid, "n": po_no})
+        _propose_hold_resolution(db, tenant, po_no, hold)
         result.held.append(po_no)
         return po_no, True
     return po_no, False
 
 
 def place_of_supply(db: Session, location: str) -> tuple[str | None, str | None]:
-    """Our GSTIN for a delivery place (its own registration, else the company's default one) and the state the goods
-    are supplied to (from that GSTIN, else the place's own state). None for a place that is not ours. Used when an
-    order is made and when its delivery place changes (orders/changes.py)."""
+    """The buyer's GSTIN in the delivery state, and the delivery state itself."""
     loc = db.execute(text("select gstin, state_code from location where code = :c"), {"c": location}).first()
-    if loc is None:
+    if loc is None or not loc.state_code:
         return None, None
-    gstin = (
-        loc[0]
-        or db.execute(text("select gstin from gst_registration where is_default order by gstin limit 1")).scalar()
+    state = str(loc.state_code)
+    gstin = loc.gstin
+    if gstin and gstin[:2] == state:
+        return str(gstin), state
+    gstin = db.execute(
+        text(
+            "select gstin from gst_registration where state_code = :s and left(gstin, 2) = :s "
+            "order by is_default desc nulls last, gstin limit 1"
+        ),
+        {"s": state},
+    ).scalar()
+    return gstin, state
+
+
+def _missing_gst_registration(db: Session, state: str) -> str:
+    name = db.execute(text("select name from ref_gst_state where code = :s"), {"s": state}).scalar()
+    return f"{GST_HOLD}{name or 'state ' + state}: add one or choose the GSTIN to bill"
+
+
+def _propose_hold_resolution(db: Session, tenant: str, po_no: str, hold: str) -> None:
+    registration_hold = hold.startswith(GST_HOLD)
+    if registration_hold:
+        summary = f"Confirm the billing GSTIN for {po_no} after updating its delivery location or GST registration"
+    elif "ceiling" in hold:
+        summary = f"Accept {po_no} despite: {hold}"
+    else:
+        summary = f"Accept a price above the estimate on {po_no}: {hold}"
+    pid = proposals.propose(
+        db,
+        SERVICE,
+        action=GST_RESOLUTION if registration_hold else "po.accept_variance",
+        summary=summary,
+        payload={"po_no": po_no, "tenant": tenant},
+        required_permission="po.approve",
+        risk="medium",
+        commit=False,
     )
-    return gstin, (str(gstin)[:2] if gstin else None) or loc[1]
+    db.execute(text("update po set hold_proposal_id = :p where no = :n"), {"p": pid, "n": po_no})
+
+
+def _gst_resolution(db: Session, po_no: str, *, lock: bool = False) -> tuple[str, str, int]:
+    query = "select status, ship_to_location, hold_reason, version, hold_proposal_id from po where no = :n"
+    po = db.execute(text(query + (" for update" if lock else "")), {"n": po_no}).first()
+    running = proposals.RUNNING.get()
+    if (
+        po is None
+        or po.status != "draft"
+        or not (po.hold_reason or "").startswith(GST_HOLD)
+        or (running and po.hold_proposal_id != running[0])
+    ):
+        raise proposals.StaleError(f"{po_no} is no longer waiting for this GST registration decision")
+    gstin, _ = place_of_supply(db, po.ship_to_location)
+    reason, _, other_hold = po.hold_reason.partition("\n")
+    if not gstin:
+        raise proposals.StaleError(reason)
+    return gstin, other_hold, int(po.version)
+
+
+@proposals.guard(GST_RESOLUTION)
+def _check_gst_resolution(db: Session, payload: dict[str, Any], actor: Actor) -> None:
+    _gst_resolution(db, str(payload["po_no"]))
+
+
+@proposals.executor(GST_RESOLUTION)
+def _resolve_gst_registration(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]:
+    po_no, tenant = str(payload["po_no"]), str(payload["tenant"])
+    gstin, other_hold, version = _gst_resolution(db, po_no, lock=True)
+    db.execute(
+        text("update po set buyer_gstin = :g, hold_reason = :h, hold_proposal_id = null, version = :v where no = :n"),
+        {"g": gstin, "h": other_hold or None, "v": version + 1, "n": po_no},
+    )
+    versions.record(db, po_no, made_by=versions.made_by(actor), reason="Billing GSTIN confirmed")
+    audit.record(db, actor, "po.gst_registration_confirmed", "po", po_no, after={"buyer_gstin": gstin})
+    if other_hold:
+        _propose_hold_resolution(db, tenant, po_no, other_hold)
+        return {"status": "held"}
+    db.commit()
+    return {"status": workflow.submit(db, tenant, po_no, SERVICE, today=business_today())}
 
 
 def _terms(
@@ -673,6 +792,8 @@ def _may_accept_variance(db: Session, payload: dict[str, Any], actor: Actor) -> 
     """Accepting the price is an approval: its band's people only, never the order's makers."""
     if actor.kind == "user":
         po = db.execute(text("select * from po where no = :n"), {"n": str(payload["po_no"])}).mappings().one()
+        if (po["hold_reason"] or "").startswith(GST_HOLD):
+            raise proposals.StaleError(po["hold_reason"].partition("\n")[0])
         workflow.refuse_outside_band(db, dict(po), org_code_of(db, int(actor.id)))
 
 

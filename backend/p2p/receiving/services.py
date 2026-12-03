@@ -19,8 +19,9 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import name_of, org_code_of
+from p2p.formulas import quantities as input_rules
 from p2p.formulas import receiving as rules
-from p2p.platform import audit, numbering
+from p2p.platform import audit, input_policy, numbering
 from p2p.platform.sod import Actor, user
 from p2p.receiving import goods
 from p2p.receiving.kinds import IS_SERVICE, SERVICE_JOINS, service_lines
@@ -30,6 +31,10 @@ REMATCH = Actor("service", "service_entry")
 
 class ServiceEntryError(Exception):
     pass
+
+
+class ServiceQuantityError(ServiceEntryError):
+    status = 422
 
 
 @dataclass
@@ -55,7 +60,8 @@ class Confirmed:
 
 
 _LINE = """
-    select l.*, r.requester, r.on_behalf_of, coalesce(i.category_code, nullif(rl.category_code, '')) as category_code
+    select l.*, r.requester, r.on_behalf_of, coalesce(i.category_code, nullif(rl.category_code, '')) as category_code,
+           i.base_uom, i.attributes
     from po_line l left join request r on r.no = l.request_no
     left join request_line rl on rl.request_no = l.request_no and rl.line_no = l.request_line_no
     left join item i on i.code = l.item_code
@@ -96,9 +102,13 @@ def confirm(db: Session, c: Confirmation, user_id: int, *, as_of: date, via: str
     ordered, price = Decimal(line["qty"]), Decimal(line["unit_price"])
     room = rules.room_left(ordered, Decimal(line["received_qty"]), goods.over_pct(db, line["category_code"], as_of))
     try:
+        input_rules.number(c.value, "Amount completed")
         done = rules.confirm_service(c.basis, c.value, ordered, price, room)
+        policy = input_policy.load(db)
+        unit = line["uom"]
+        policy.quantity(done.qty, unit, "Quantity confirmed", attributes=line["attributes"] if unit == line["base_uom"] else None)
     except ValueError as exc:
-        raise ServiceEntryError(f"line {c.po_line_no} ({line['description']}): {exc}") from None
+        raise ServiceQuantityError(f"Line {c.po_line_no} ({line['description']}). {exc}") from None
 
     no = numbering.next_number(db, "service_receipt", as_of, location_code=po["ship_to_location"])
     db.execute(
@@ -136,7 +146,7 @@ def confirm(db: Session, c: Confirmation, user_id: int, *, as_of: date, via: str
 _OPEN = f"""
     select l.po_no, l.line_no, l.description, l.item_code, l.qty, l.uom, l.unit_price, l.received_qty, l.need_by,
            p.status as po_status, p.ship_to_location, coalesce(s.trade_name, s.legal_name) as supplier,
-           r.requester, r.on_behalf_of
+           r.requester, r.on_behalf_of, i.base_uom, i.attributes
     from po_line l join po p on p.no = l.po_no join supplier s on s.code = p.supplier_code
     {SERVICE_JOINS}
     left join request r on r.no = l.request_no
@@ -150,6 +160,7 @@ _OPEN = f"""
 def open_lines(db: Session, *, for_person: str | None = None) -> list[dict[str, Any]]:
     """Service lines on sent orders that still wait for confirmation; only those a person asked for, when one is named."""
     out: list[dict[str, Any]] = []
+    policy = input_policy.load(db)
     for r in db.execute(text(_OPEN), {"st": list(goods.RECEIVABLE), "person": for_person}).mappings():
         price, ordered, done = Decimal(r["unit_price"]), Decimal(r["qty"]), Decimal(r["received_qty"])
         out.append(
@@ -158,6 +169,7 @@ def open_lines(db: Session, *, for_person: str | None = None) -> list[dict[str, 
                 "amount": (ordered * price).quantize(Decimal("0.01")),
                 "confirmed_amount": (done * price).quantize(Decimal("0.01")),
                 "left": max(ordered - done, Decimal(0)),
+                "whole_quantity": policy.whole(r["uom"], r["attributes"] if r["uom"] == r["base_uom"] else None),
             }
         )
     return out

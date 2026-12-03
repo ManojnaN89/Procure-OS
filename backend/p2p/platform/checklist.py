@@ -52,7 +52,7 @@ def view(db: Session, slug: str, *, group: str = "all", on: date | None = None) 
             "areas": len(areas),
             "done": done,
             "open": len(areas) - done,
-            "blockers": sum(1 for a in areas if a["blocked"]),
+            "blockers": len(result.blockers),
             "warnings": sum(1 for a in areas if not a["ok"] and not a["blocked"]),
         },
     }

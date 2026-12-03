@@ -139,6 +139,7 @@ def propose(
     value: Decimal | None = None,
     case_id: int | None = None,
     expires_at: datetime | None = None,
+    commit: bool = True,
 ) -> int:
     """Record the proposal. Nothing is executed."""
     if action in RETIRED:
@@ -169,7 +170,8 @@ def propose(
     audit.record(
         db, proposer, "proposal.create", "proposal", pid, after={"action": action, "summary": summary, "value": value}
     )
-    db.commit()
+    if commit:
+        db.commit()
     return pid
 
 

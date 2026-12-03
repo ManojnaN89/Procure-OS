@@ -7,7 +7,6 @@ import { Field, Input } from "../components/ui/input";
 import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
-import { formatInr } from "../lib/format";
 import { day, today } from "./setup-buying";
 import { RemoveButton, type Shared, select, useChange } from "./setup-shared";
 
@@ -227,6 +226,8 @@ type Rule = {
 	document: string;
 	min_value: string;
 	max_value: string;
+	max_pct: string | null;
+	band: string;
 	category: string;
 	department: string;
 	location: string;
@@ -244,14 +245,6 @@ type RulesData = {
 	roles: string[];
 	documents: string[];
 };
-
-// The top of the last band is stored as a very large number: it reads as "and above".
-const OPEN_TOP = 999999999;
-function range(from: string, to: string): string {
-	return Number(to) >= OPEN_TOP
-		? `${formatInr(from)} and above`
-		: `${formatInr(from)} – ${formatInr(to)}`;
-}
 
 const DOC_WORDS: Record<string, string> = {
 	request: "Purchase request",
@@ -287,6 +280,7 @@ export function ApprovalChains(shared: Shared) {
 		document: "request",
 		min_value: "",
 		max_value: "",
+		max_pct: "",
 		spend_type: "opex",
 		category_code: "ANY",
 		department_code: "ANY",
@@ -298,12 +292,16 @@ export function ApprovalChains(shared: Shared) {
 	const [selfApproves, setSelfApproves] = useState(false);
 	const [next, setNext] = useState("");
 	const written = selfApproves ? "auto" : (adds ? "+" : "") + chain.join(">");
+	const percentageBand =
+		form.document === "price_variance" ||
+		(form.document === "po_amendment" && selfApproves);
 	const save = useChange(shared, "setup-chains", (reason) =>
 		api("/api/setup/approval-rules", {
 			method: "POST",
 			json: {
 				...form,
 				rule_code: form.rule_code || null,
+				max_pct: percentageBand ? form.max_pct || null : null,
 				approver_chain: written,
 				reason,
 			},
@@ -318,6 +316,7 @@ export function ApprovalChains(shared: Shared) {
 			document: r.document,
 			min_value: r.min_value,
 			max_value: r.max_value,
+			max_pct: r.max_pct ?? "",
 			spend_type: r.spend_type,
 			category_code: r.category,
 			department_code: r.department,
@@ -386,7 +385,8 @@ export function ApprovalChains(shared: Shared) {
 									</div>
 								</Td>
 								<Td className="whitespace-nowrap">
-									{range(r.min_value, r.max_value)}
+									{r.band}
+									{r.max_pct !== null ? ` and up to ${Number(r.max_pct)}%` : ""}
 								</Td>
 								<Td>
 									{r.adds ? "adds " : ""}
@@ -445,6 +445,15 @@ export function ApprovalChains(shared: Shared) {
 							onChange={(e) => setForm({ ...form, max_value: e.target.value })}
 						/>
 					</Field>
+					{percentageBand ? (
+						<Field label="Percentage cap (%)">
+							<Input
+								inputMode="decimal"
+								value={form.max_pct}
+								onChange={(e) => setForm({ ...form, max_pct: e.target.value })}
+							/>
+						</Field>
+					) : null}
 					<Field label="Spend type">
 						<select
 							className={select}

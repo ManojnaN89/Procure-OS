@@ -9,7 +9,7 @@ live, alone and logged (D61). Every write is audited; an account number is only 
 
 import hashlib
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -391,9 +391,25 @@ def verify_bank(
     """Finance checks an unverified account (a draft supplier's, or one entered before D61) against its proof. Until
     then the supplier is never put in a payment run."""
     _need_finance(db, user_id)
+    _need_bank_method(db, method)
+    result = _verify_bank(db, code, account_id, method, evidence, user_id)
+    db.commit()
+    return result
+
+
+def _need_bank_method(db: Session, method: str) -> None:
+    methods = verification_methods(db)
+    if method not in methods:
+        raise SupplierError(f"the method must be one of {', '.join(methods)}")
+
+
+def _verify_bank(
+    db: Session, code: str, account_id: int, method: str, evidence: Evidence, user_id: int,
+    *, revision: str | None = None, note: str = "",
+) -> dict[str, Any]:
     row = db.execute(
         text(
-            "select account_no, submitted_by, coalesce(verified, false) from supplier_bank_account "
+            "select account_no, submitted_by, coalesce(verified, false), xmin::text from supplier_bank_account "
             "where id = :i and supplier_code = :c for update"
         ),
         {"i": account_id, "c": code},
@@ -402,10 +418,9 @@ def verify_bank(
         raise SupplierError(f"bank account {account_id} of {code} does not exist", 404)
     if row[2]:
         raise SupplierError("this bank account is already verified", 409)
-    methods = verification_methods(db)
-    if method not in methods:
-        raise SupplierError(f"the method must be one of {', '.join(methods)}")
-    if row[1] == str(user_id):
+    if revision is not None and revision != row[3]:
+        raise SupplierError("Bank details changed. Review the current account and try again.", 409)
+    if _entered_bank(row[1], user_id):
         raise SupplierError(
             "segregation of duties: the person who entered or asked for a bank account cannot verify it", 403
         )
@@ -419,10 +434,90 @@ def verify_bank(
     )
     audit.record(
         db, user(user_id), "supplier.bank_verify", "supplier", code, before={"verified": False},
-        after={"account": mask(row[0]), "method": method, "evidence": saved},
+        after={"account": mask(row[0]), "method": method, "evidence": saved}, reason=note or None,
     )  # fmt: skip
-    db.commit()
     return {"verified": True, "method": method, "evidence": saved}
+
+
+def _entered_bank(submitted_by: str | None, user_id: int) -> bool:
+    return bool(submitted_by and submitted_by.removeprefix("user:") == str(user_id))
+
+
+_BANK_PENDING = (
+    "supplier_bank_account b join supplier s on s.code = b.supplier_code "
+    "where b.verified is not true and nullif(trim(b.account_no), '') is not null"
+)
+
+
+def bank_verification_count(db: Session) -> int:
+    return int(db.execute(text(f"select count(*) from {_BANK_PENDING}")).scalar_one())  # noqa: S608
+
+
+class PendingBank(TypedDict):
+    id: int
+    code: str
+    name: str
+    account: str
+    ifsc: str | None
+    revision: str
+    can_verify: bool
+
+
+def pending_bank_verifications(db: Session, user_id: int) -> list[PendingBank]:
+    _need_finance(db, user_id)
+    return [
+        {"id": account_id, "code": code, "name": name, "account": mask(account), "ifsc": ifsc,
+         "revision": revision, "can_verify": not _entered_bank(submitted_by, user_id)}
+        for account_id, code, name, account, ifsc, revision, submitted_by in db.execute(
+            text(
+                "select b.id, s.code, coalesce(s.trade_name, s.legal_name, s.code), b.account_no, "  # noqa: S608
+                f"b.ifsc, b.xmin::text, b.submitted_by from {_BANK_PENDING} order by s.code, b.id"
+            )
+        )
+    ]  # fmt: skip
+
+
+MAX_BANK_BATCH = 20
+
+
+@dataclass(frozen=True)
+class BankVerification:
+    code: str
+    account_id: int
+    revision: str
+    evidence: Evidence
+
+
+class BankVerificationResult(TypedDict):
+    code: str
+    id: int
+    verified: bool
+    reason: str | None
+
+
+def verify_banks(
+    db: Session, accounts: list[BankVerification], method: str, user_id: int, *, note: str = ""
+) -> list[BankVerificationResult]:
+    """Verify each selected account against its own proof and report any refusals."""
+    _need_finance(db, user_id)
+    _need_bank_method(db, method)
+    if not 1 <= len(accounts) <= MAX_BANK_BATCH or len({a.account_id for a in accounts}) != len(accounts):
+        raise SupplierError(f"select between 1 and {MAX_BANK_BATCH} different bank accounts")
+    results: list[BankVerificationResult] = []
+    # Stable lock order for simultaneous batches.
+    for account in sorted(accounts, key=lambda entry: entry.account_id):
+        reason = None
+        try:
+            with db.begin_nested():
+                _verify_bank(
+                    db, account.code, account.account_id, method, account.evidence, user_id,
+                    revision=account.revision, note=note,
+                )
+        except SupplierError as exc:
+            reason = str(exc)
+        results.append({"code": account.code, "id": account.account_id, "verified": reason is None, "reason": reason})
+    db.commit()
+    return results
 
 
 # ---- bank candidates: entered by the buyer or the supplier, made live by Finance (D61) -------------------------------

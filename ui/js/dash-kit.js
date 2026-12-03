@@ -62,11 +62,21 @@ const DashKit = (() => {
     return info ? `<span class="dash-info" role="img" tabindex="0" title="${esc(text(info))}" aria-label="${esc(text(info))}">${icon("info")}</span>` : "";
   }
 
-  function tile({ label, value, href, history, change, note = "", sub = note, status = "", info, title = label, tone = "",
+  const routineTiles = new Set(["requests-to-buy", "quotes-to-compare", "orders-to-accept", "invoices-due", "payment-runs",
+    "deliveries", "goods", "waiting", "pending", "pending-service", "approvals", "awaiting",
+    "Quotes to review", "Touchless this month", "Payment runs to review"]);
+
+  function tile({ key, label, value, href, history, change, note = "", sub = note, status = "", info, title = label, tone = "",
     delta = "", deltaHref = "", compact = false, empty = false }) {
-    let card = UI.kpi({ label: label || title, value: value ?? "—", sub: status || (compact ? "" : sub), href: hash(href) ? href : "", tone,
+    const attention = /^(?:danger|red|warning|amber)$/.test(tone);
+    const figureValue = /^\s*₹?\s*([\d,]+(?:\.\d+)?)/.exec(String(value))?.[1];
+    const normalWork = routineTiles.has(key) || routineTiles.has(label);
+    const colour = attention && !normalWork && /[1-9]/.test(figureValue || "") ? tone : "";
+    const badNews = colour === "danger" || colour === "red";
+    const nextStep = badNews ? (sub && sub !== info ? sub : hash(href) ? "Open to review" : "") : "";
+    let card = UI.kpi({ label: label || title, value: value ?? "—", sub: status || nextStep || (compact ? "" : sub), href: hash(href) ? href : "", tone: colour,
       delta, deltaHref: hash(deltaHref) ? deltaHref : "" });
-    if (compact && !status && sub && card.startsWith("<a ")) {
+    if (compact && !status && !nextStep && sub && card.startsWith("<a ")) {
       const supporting = [text(sub), text(delta)].filter(Boolean).join(" · ");
       const name = [UI.sentenceCase(label || title), text(value ?? "—"), supporting].join(" ");
       card = card.replace(/^<a /, () => `<a aria-label="${esc(name)}" `);
@@ -74,7 +84,7 @@ const DashKit = (() => {
     const trend = history?.filter(Number.isFinite).length > 1 ? "7-day trend: " + history.map((n) => n ?? "—").join(", ") : "";
     const weekly = Number.isFinite(change?.delta) ? "Weekly change: " + change.delta : "";
     const detail = [...new Set([compact ? sub : "", info, trend, weekly, compact ? delta : ""].filter(Boolean))].join(" · ");
-    return `<div class="dash-figure${compact ? " dash-figure-compact" : ""}${empty ? " dash-figure-empty" : ""}">${card}${infoIcon(detail)}</div>`;
+    return `<div class="dash-figure${compact ? " dash-figure-compact" : ""}${empty ? " dash-figure-empty" : ""}${nextStep ? " dash-figure-action" : ""}"${info ? ` title="${esc(text(info))}"` : ""}>${card}${infoIcon(detail)}</div>`;
   }
 
   const figure = (options) => tile({ ...options, compact: true });
@@ -177,7 +187,7 @@ const DashKit = (() => {
       .dash-figure-compact { height: auto; min-block-size: 92px; }
       .dash-figure-compact > .kpi { height: auto; min-height: 0; padding-block: 9px; }
       .dash-figure-compact .kpi-main { text-decoration: none; }
-      .dash-figure-compact .kpi-sub { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .dash-figure-compact:not(.dash-figure-action) .kpi-sub { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       .dash-figure-compact .kpi-sub:empty { display: none; }
       .dash-figure-compact .kpi-delta:focus-visible { outline-offset: -1px; }
       .dash-figures { display: grid; gap: var(--space-3); min-width: 0; }
@@ -253,6 +263,7 @@ const DashKit = (() => {
     function update() {
       frame = undefined;
       if (!root.isConnected) return;
+      completeDashboardLayout(root, page);
       singleInsight(root, group);
       compactStops(root);
       for (const button of root.querySelectorAll("[data-dash-figures]")) showFigures(button, figureGroups.has(button.dataset.dashFigures));
@@ -299,16 +310,93 @@ const DashKit = (() => {
     return UI.filterChips({ label, items });
   }
 
-  function heading(me, today, fallback, count, { place = "" } = {}) {
-    const first = String(me?.display_name || "").trim().split(/\s+/)[0];
-    const title = count == null ? first ? `Good morning, ${first}` : fallback
-      : `${plural(count, "decision")} waiting${first ? ", " + first : ""}`;
+  const purposes = {
+    buyer: "Turn approved requests into orders and keep suppliers on time",
+    manager: "Review approvals, unblock purchasing and watch budgets",
+    director: "Decide escalations and keep spending and supply on track",
+    operations: "Keep production supplied and incoming goods moving",
+    planner: "Check material cover and spot production orders at risk",
+    storekeeper: "Check stock, receive deliveries and issue materials",
+    quality: "Inspect incoming goods and resolve quality holds",
+    requester: "Raise requests and track what is coming",
+    finance: "Review payment runs and keep supplier payments on time",
+    payment_preparer: "Prepare payment runs and check settlement",
+    ap: "Check supplier invoices and resolve payment blocks",
+    admin: "Keep company setup, integrations and scheduled jobs running",
+    work: "See what needs your attention today",
+  };
+
+  function heading(_me, today, fallback, count, { place = "", role = WorkViews.active(), guide = true } = {}) {
+    const purpose = purposes[role] || (["plant_head", "purchase_manager", "approver"].includes(role) ? purposes.manager : fallback);
     const recommendations = typeof WorkRecommendations !== "undefined" && Auth.can(...WorkRecommendations.permissions);
     return `<div class="dash-identity"><div class="dash-heading-context">
       <span class="dash-context"><time datetime="${esc(today)}">${esc(date(today))}</time>${place ? " · " + esc(place) : ""}</span>
-      <button type="button" class="btn btn-sm btn-ghost" data-guide-dashboard>Guide me</button>
-      ${recommendations ? `<a class="btn btn-sm btn-ghost" href="${WorkRecommendations.links}">Recommendations</a>` : ""}</div>
-      <h1>${esc(first ? title : UI.sentenceCase(title))}</h1></div>`;
+      ${count == null ? "" : `<span class="dash-context">${esc(plural(count, "decision"))} waiting</span>`}
+      ${guide ? '<button type="button" class="btn btn-sm btn-ghost" data-guide-dashboard>Guide me</button>' : ""}
+      ${guide && recommendations ? `<a class="btn btn-sm btn-ghost" href="${WorkRecommendations.links}">Recommendations</a>` : ""}</div>
+      <h1>${esc(purpose || purposes.work)}</h1></div>`;
+  }
+
+  const dashboardActions = {
+    buyer: [["Source approved requests", "purchasing-workbench/requisitions?tab=approved"], ["Open quotations", "rfqs"]],
+    manager: [["Open approvals", "decisions"]],
+    operations: [["Check stock for open orders", "material-requests/store-check", "material.manage"],
+      ["Open plan tracker", "material-planning/plan-tracker"], ["Open inspections", "quality-inspection"]],
+    planner: [["Open plan tracker", "material-planning/plan-tracker"]],
+    storekeeper: [["Check stock for open orders", "material-requests/store-check", "material.manage"], ["Receive goods", "goods-receipt/inbound"]],
+    quality: [["Open inspections", "quality-inspection"]],
+    requester: [["New request", "requisitions/new", "request.create"], ["Open requests", "purchase-requisitions/requisitions"]],
+    finance: [["Propose payment run", "payments/due", "payment.propose"], ["Open payment runs", "payments/runs"], ["Open invoices", "invoices"]],
+    payment_preparer: [["Propose payment run", "payments/due", "payment.propose"], ["Open payment runs", "payments/runs"]],
+    ap: [["Upload invoices", "invoices?tab=drafts", "invoice.book"], ["Open invoices", "invoices"]],
+    admin: [["Continue onboarding", "company-setup", () => Nav.inOnboarding()], ["Open configuration", "configuration"]],
+    work: [["Open exceptions", "exceptions"]],
+  };
+
+  function mainAction(role) {
+    const actions = dashboardActions[role] || dashboardActions.manager;
+    const action = actions.find(([, route, grant]) => (typeof grant === "function" ? grant() : !grant || Auth.can(grant))
+      && !Router.resolve(`#/${route}`).restricted);
+    return action ? `<a class="btn btn-primary" href="#/${esc(action[1])}">${esc(action[0])}</a>` : "";
+  }
+
+  function homeHeader(role, today) {
+    return `<header class="dash-header page-header dash-home-header">${heading(Auth.me, today, "", null, { role, guide: false })}
+      ${UI.pageActions(mainAction(role))}</header>`;
+  }
+
+  function completeDashboardLayout(root, role) {
+    if (!root.classList.contains("role-dashboard")) return;
+    const header = root.querySelector(".dash-header");
+    if (!header || header.classList.contains("dash-home-header")) return;
+    if (role === "admin" && !header.querySelector(".dash-identity")) {
+      header.querySelector("h1")?.insertAdjacentHTML("afterend", heading(Auth.me, businessToday(), "", null, { role }));
+      if (header.querySelector(".dash-identity")) header.querySelector(":scope > h1")?.remove();
+    }
+    if (!header.querySelector(".btn-primary:not([hidden])")) {
+      const actions = header.querySelector(":scope > .page-actions");
+      const action = mainAction(role);
+      if (actions) actions.insertAdjacentHTML("beforeend", action);
+      else header.insertAdjacentHTML("beforeend", UI.pageActions(action));
+    }
+    // The administration home uses the money dashboard without a side column.
+    const grid = role === "admin" && root.querySelector(":scope > .dash-grid:has(> [data-money-figures])");
+    const work = grid && grid.querySelector(':scope > [data-money-card="work"]');
+    if (work) {
+      work.insertAdjacentHTML("beforebegin", '<div class="dash-slot suite-buyer-columns"><div class="suite-buyer-side"></div></div>');
+      const columns = work.previousElementSibling;
+      const side = columns.firstElementChild;
+      columns.prepend(work);
+      const outlet = root.querySelector("[data-dashboard-recommendations]");
+      if (outlet) side.append(outlet);
+      else side.innerHTML = "<div data-dashboard-recommendations></div>";
+      WorkRecommendations.attachDashboard(root);
+    }
+    const priority = ".suite-buyer-columns > .dashboard-stack > .dash-section-lead, .suite-buyer-side > [data-dashboard-recommendations]";
+    for (const item of root.querySelectorAll(priority)) {
+      const column = item.parentElement;
+      if (column.firstElementChild !== item) column.prepend(item);
+    }
   }
 
   function workIcon(number, type) {
@@ -329,7 +417,8 @@ const DashKit = (() => {
     const counterparty = text(row.counterparty);
     const owner = person(row.owner);
     const due = row.actionDue || row.due;
-    const day = UI.date(due, { short: true });
+    const short = String(due || "").slice(0, 4) === (row.today || businessToday()).slice(0, 4);
+    const day = UI.date(due, { short });
     const dueLabel = row.dueLabel || (row.cutoff ? "Cutoff" : "Due");
     const overdue = day !== "—" && (row.overdue || row.timeTone === "danger" || businessDay.format(new Date(due)) < (row.today || businessToday()));
     const time = day === "—" ? text(row.time || row.timeTitle || (row.overdue ? "Overdue" : "")) : `${dueLabel} ${day}`;
@@ -344,7 +433,7 @@ const DashKit = (() => {
     const linked = hash(row.href);
     const primary = row.primary || row.urgent || overdue || row.tone === "danger";
     const details = text(row.context ?? reason);
-    const context = counterparty || details.split(" · ")[0];
+    const context = counterparty || (row.showReason && details === reason ? "" : details.split(" · ")[0]);
     const labelOptions = { type: row.documentType, contextTitle: [...new Set([context, details, reason].filter(Boolean))].join(" · ") };
     const label = row.linkOnly ? UI.recordLabel(title, number, context, labelOptions) : UI.recordButton(title, number, context, labelOptions);
     const iconTile = row.icon || (showIcon ? workIcon(number, row.documentType) : "");
@@ -353,10 +442,10 @@ const DashKit = (() => {
       data-amount="${esc(row.amount == null || row.amount === "" ? "" : amount)}" data-due="${esc(due)}" data-age="${esc(row.time)}" data-decision-id="${esc(row.decisionId || "")}"
       data-href="${esc(row.href)}" data-action="${esc(row.action ? action : "Open document")}" data-next-step="${esc(text(row.nextStep))}">
       ${row.checkbox ? `<div class="dash-row-check">${row.checkbox}</div>` : ""}
-      <div class="dash-row-content">${iconTile}${label}</div>
+      <div class="dash-row-content">${iconTile}${label}${row.showReason ? DecisionTrail.reasonLine(reason || row.nextStep) : ""}</div>
       <div class="dash-row-status" title="${esc(badge)}">${status}</div>
       <div class="dash-row-meta"><strong class="dash-row-amount" title="${esc([amount, row.amountTitle].filter(Boolean).join(" · "))}">${esc(amount)}</strong>${timeLabel}</div>
-      <div class="dash-row-controls">${row.actionHtml || (linked ? `<a class="btn btn-sm${primary ? " btn-primary" : " btn-secondary"} dash-row-action" href="${esc(row.href)}"
+      <div class="dash-row-controls">${row.actionHtml || (linked ? `<a class="btn btn-sm btn-secondary dash-row-action" href="${esc(row.href)}"
         aria-label="${esc(action + " " + (number || title))}">${esc(action.split(" ")[0])}</a>` : "")}</div>
       ${row.progress ? `<div class="dash-row-progress">${row.progress}</div>` : ""}
     </li>`;
@@ -389,6 +478,11 @@ const DashKit = (() => {
   }
 
   function openRow(root, options, opener, { decision, lookupDecision = "", onDecision, onUpdate, onReceipt } = {}) {
+    const page = UI.recordPage(decision?.link) || UI.recordPage(options.href);
+    if (page && !Router.resolve?.(page)?.restricted) { // a record opens as its full page, never a half-page panel
+      window.location.hash = page;
+      return;
+    }
     if (decision && decision.kind !== "store_check") {
       DecisionsView.open(root, decision, opener, onDecision);
       return;
@@ -408,13 +502,7 @@ const DashKit = (() => {
       return;
     }
     if (no.startsWith("PO-") && options.href?.startsWith("#/goods-receipt/inbound") && Auth.can("grn.create")) {
-      let host = root.querySelector("[data-dashboard-receive]");
-      if (!host) {
-        host = document.createElement("div");
-        host.dataset.dashboardReceive = "";
-        root.append(host);
-      }
-      void ReceivingView.openOrder(no, opener, host, onReceipt);
+      window.location.hash = `#/goods-receipt/inbound/${encodeURIComponent(no)}`; // the receive page, never a panel
       return;
     }
     if (!lookupDecision && onUpdate) {
@@ -442,7 +530,15 @@ const DashKit = (() => {
     }
     const insight = options.insight || UI.insight({ summary: options.reason });
     const base = { id: "dashRecord", items: "", activity: [], ...options, number: no || options.number, insight };
+    const trail = no && DecisionTrail.recordFromHref(options.href, no);
     const panel = UI.openPreview(root, base, { opener });
+    const mountTrail = () => {
+      if (!trail) return;
+      const outlet = document.createElement("div");
+      panel.querySelector(".suite-side-body").append(outlet);
+      void DecisionTrail.mount(outlet, trail);
+    };
+    mountTrail();
     TrackView.bindItems(panel);
     const showError = (message) => {
       if (!panel.isConnected) return;
@@ -499,6 +595,7 @@ const DashKit = (() => {
       UI.refreshPanel(panel, { ...base, ...data, items: data.items || base.items, activity: data.activity.length ? data.activity : base.activity,
         owner: base.owner || data.owner, amount: base.amount || data.amount, facets: [...new Map([...(base.facets || []), ...(data.facets || [])])],
         insight: data.insight || insight, nextStep: base.nextStep || data.nextStep });
+      mountTrail();
       TrackView.bindItems(panel);
     };
     void load().catch((error) => showError(error?.status === 403 ? "Additional document details are restricted." :
@@ -510,12 +607,12 @@ const DashKit = (() => {
     return `<p class="dash-empty" role="status">${partial ? "Some records could not load." : "Unable to load records. Reload the page to try again."}</p>`;
   }
 
-  function workList({ rows, preview = false, limit = preview ? 6 : rows.length, viewAllHref, viewAllLabel, empty = "No matching records", error }) {
+  function workList({ rows, preview = false, limit = preview ? 6 : rows.length, viewAllHref, viewAllLabel, empty = "No matching records", error, showReason = false }) {
     if (!rows.length) return notice(error, empty);
     const selectable = rows.some((row) => row.checkbox);
     const first = rows.find((row) => !row.linkOnly && hash(row.href));
     const list = (items) => `<ul class="dash-work-list${selectable ? " dash-work-selectable" : ""}">${items.map((row) =>
-      workRow(row === first ? { ...row, primary: true } : row, true)).join("")}</ul>`;
+      workRow({ ...row, showReason: row.showReason ?? showReason, primary: row === first || row.primary }, true)).join("")}</ul>`;
     const label = viewAllLabel || `View all (${rows.length})`;
     const all = hash(viewAllHref) ? `<div class="dash-list-foot"><a class="dash-text-link" href="${esc(viewAllHref)}">${esc(label)}${icon("arrow")}</a></div>` :
       preview && rows.length > limit ? moreRows(label, list(rows.slice(limit))) : "";
@@ -594,6 +691,7 @@ const DashKit = (() => {
     "rfq.send": ["rfqs", "rfq_no", "rfq"], "invoice.release_block": ["invoices", "invoice"],
     "payment_run.approve": ["payments", "run_no"], "po.accept_variance": ["purchase-orders", "po_no"],
     "po.reduce_source": ["purchase-orders", "po_no"], "po.supplier_price": ["purchase-orders", "po_no"],
+    "po.invoice_price": ["purchase-orders", "po"], "po.short_close": ["purchase-orders", "po_no"],
     "supplier.set_status": ["vendors", "supplier"], "supplier.set_bank": ["vendors", "supplier"],
     "supplier.approve_category": ["vendors", "supplier"], "contract.price_version": ["contracts", "contract"],
     "forward_buy.approve": ["requisitions", "request_no"],
@@ -659,14 +757,15 @@ const DashKit = (() => {
       ["bills_to_approve", "invoice_approve", "Bill approval"]]) {
       for (const row of sections.get(key) || []) {
         const record = recordAt(row.link, "invoices");
-        if (record) candidates.push({ kind, kind_label: label, what: record, record, link: row.link, detail: row.label, age_days: 0 });
+        if (record) candidates.push({ kind, kind_label: label, what: record, record, link: row.link,
+          detail: row.label, since: row.since, age_days: 0 });
       }
     }
     for (const row of runs.data || []) {
       if (row.status && row.status !== "proposed") continue;
       candidates.push({ kind: "payment_run.approve", kind_label: "Payment run", record: String(row.id), what: row.id,
         detail: "Scheduled bank run", link: recordLink("payments", row.id), value: row.total, owner: row.owner,
-        due: row.run_date, age_days: 0 });
+        since: row.created_at, due: row.run_date, age_days: 0 });
     }
 
     const docs = new Map();
@@ -695,6 +794,6 @@ const DashKit = (() => {
     return { items, as_of: queue.data?.as_of || workspace.data?.as_of, error: readError || detailErrors.values().next().value, detailErrors };
   }
 
-  return { tile, figure, figures, section, secondary, related, moreRows, polish, filters, heading,
+  return { tile, figure, figures, section, secondary, related, moreRows, polish, filters, heading, homeHeader,
     workRow, workList, preview, openRow, chart, date, dateTime, inr, paise, person, text, approvals };
 })();

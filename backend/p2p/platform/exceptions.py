@@ -23,6 +23,7 @@ from p2p.formulas import matching
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
+from p2p.formulas.words import place_words
 from p2p.invoices.service import asked_or_confirmed
 from p2p.orders import document as po_document
 from p2p.orders.workflow import NO_APPROVER
@@ -155,6 +156,7 @@ class Stuck:
     case: dict[str, Any] | None = None  # a case the row's screen closes (a demand change): its task and outcomes
     task_id: int | None = None  # the task this row already is (block 11: each stuck item is one case)
     case_key: str | None = None  # the one open case per key (`<kind>:<ref>`, `job:<id>`, `email:<task id>`)
+    title: str | None = None
 
 
 def _day(ts: Any) -> date:
@@ -841,13 +843,18 @@ def _planning_signals(db: Session) -> Iterator[Stuck]:
         code = org_code_of(db, int(r["assignee"]))
         act = str(p.get("act") or "mrp.run")
         since = p.get("since")
+        below_level = p.get("signal") == "below_level"
+        title = None
+        if below_level:
+            item, place = r["item_name"], r["location_name"]
+            title = f"{item} at {place_words(place)}" if item and place else item or "Stock at its reorder point"
         yield Stuck(
             str(p.get("signal") or triggers.KIND), str(p.get("ref") or r["id"]), str(p.get("link") or "#/exceptions"),
-            str(r["title"]), f"Planner: {name_of(db, code)}" if code else "Planner",
+            str((p.get("reason") if below_level else None) or r["title"]), f"Planner: {name_of(db, code)}" if code else "Planner",
             str(p.get("next_step") or ""), date.fromisoformat(str(since)) if since else _day(r["created_at"]),
             act=act, see=(act, "stock.view", "material.manage"),
             people=frozenset({code}) if code else frozenset(), task_id=int(r["id"]),
-            case_key=str(r["case_key"] or ""),
+            case_key=str(r["case_key"] or ""), title=title,
         )  # fmt: skip
 
 
@@ -961,6 +968,7 @@ def for_user(
                 "age_days": working_days_between(s.since, today, calendar),
                 "amount": None if s.amount is None else str(s.amount), "mine": acts, "case": case or None,
                 "task_id": (fields or {}).get("task_id") or s.task_id,
+                **({"title": s.title} if s.title else {}),
             }
         )  # fmt: skip
     out.sort(key=lambda r: (-r["age_days"], r["since"], r["kind"], r["ref"]))
