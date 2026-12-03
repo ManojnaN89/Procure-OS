@@ -242,10 +242,11 @@ const InvoicesView = {
 
   /** The list views, and which server rows each one shows. `data-s` is what the tests and scripts click. */
   VIEWS: {
+    all: { label: "All", rows: () => true, empty: "No invoices" },
     needs_ap: {
       label: "Open",
       rows: (r) => r.status === "blocked" || InvoicesView.VIEWS.to_check.rows(r),
-      empty: "No invoices need AP",
+      empty: "No invoices waiting for you",
     },
     to_check: {
       label: "To check",
@@ -293,7 +294,6 @@ const InvoicesView = {
       empty: "No bills without an order",
       emptyText: "A bill under an approved category appears here.",
     },
-    all: { label: "All", rows: () => true, empty: "No invoices" },
   },
 
   async renderList(container) {
@@ -303,7 +303,7 @@ const InvoicesView = {
          <button type="button" class="btn btn-primary" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload invoices</button>`
       : `<span class="help">Only AP enters an invoice</span>`;
     const requested = Router.context?.params?.filter;
-    let selectedView = Object.hasOwn(this.VIEWS, requested) ? requested : "needs_ap";
+    let selectedView = Object.hasOwn(this.VIEWS, requested) ? requested : "all";
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>${this.pluralLabel("invoice", "Invoices")}</h1></div>
@@ -347,7 +347,7 @@ const InvoicesView = {
     const load = async (viewKey) => {
       const wrap = document.getElementById("tableWrap");
       if (!wrap) return;
-      const view = this.VIEWS[viewKey] || this.VIEWS.needs_ap;
+      const view = this.VIEWS[viewKey] || this.VIEWS.all;
       const current = ++turn;
       if (!register) wrap.innerHTML = UI.loadingState(4, "Loading invoices");
       try {
@@ -394,7 +394,7 @@ const InvoicesView = {
     };
     UI.bindFilterChips(filter, (key) => {
       selectedView = key;
-      Router.rememberFilters({ filter: key === "needs_ap" ? null : key });
+      Router.rememberFilters({ filter: key === "all" ? null : key });
       return load(key);
     });
     onlyMine?.addEventListener("change", () => {

@@ -162,7 +162,7 @@ const PortalOrders = {
     const terms = UI.facts([["Deliver to", PortalUI.text([order.deliver_to, order.deliver_to_address].filter(Boolean).join(" · "))],
       ["Delivery terms", PortalUI.text(order.delivery_terms)],
       ...(order.receiving_hours ? [["Receiving hours", PortalUI.text(order.receiving_hours)]] : []),
-      ["Payment terms", PortalUI.text(order.issued_payment_terms || order.payment_terms)],
+      ["Payment terms", PortalUI.text(order.payment_summary || order.issued_payment_terms || order.payment_terms)],
       ...(order.msme_agreement ? [["MSME agreement", PortalUI.text(order.msme_agreement)]] : []),
       ["Buyer", PortalUI.text([order.buyer, order.buyer_email].filter(Boolean).join(" · "))]]);
     const tabs = [
@@ -333,10 +333,11 @@ const PortalOrders = {
         <label>Designation<input name="acceptor_designation" maxlength="150" autocomplete="organization-title" required></label>
         <label>Note for the buyer (optional)<input name="reason" maxlength="300"></label>
       </div>
+      <p>${PortalUI.text(order.payment_summary || order.payment_terms)}</p>
       <label class="portal-check"><input type="checkbox" name="payment_terms" required>
-        <span>I accept this order and its terms. ${escapeHtml(order.payment_terms)}</span></label>
+        <span>I accept the order and its payment terms.</span></label>
       ${order.msme_agreement ? `<label class="portal-check"><input type="checkbox" name="msme_agreement" required>
-        <span>I agree to the MSME payment terms. ${escapeHtml(order.msme_agreement)}</span></label>` : ""}
+        <span>I agree to the MSME payment deadline above and late-payment interest under section 16 of the MSMED Act.</span></label>` : ""}
     </div>`;
   },
 

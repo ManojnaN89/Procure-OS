@@ -625,8 +625,10 @@ def order(no: str, ctx: Ctx, view: bool = False) -> dict[str, Any]:
         else:
             result.update(answer_receipt=receipt, read_only=True)
     _order_facts(ctx, [result], detail=True)
+    offer = document.payment_offer(ctx.db, no, result["version"])
+    result["payment_summary"] = document.payment_summary(offer)
     if result["answer_status"] == "unanswered" and receipt is None:
-        result.update(document.payment_offer(ctx.db, no, result["version"]))
+        result.update(offer)
     if ctx.order_link is None:
         result["dispatch_notes"] = dispatch_notes.notes(ctx.db, no, supplier=ctx.supplier)
         result["dispatch_lines"] = (

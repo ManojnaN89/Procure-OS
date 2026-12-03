@@ -9,6 +9,7 @@ from p2p.formulas import boards as rules
 from p2p.formulas.calendar import business_now
 from p2p.formulas.fy import fy_bounds
 from p2p.formulas.words import count
+from p2p.orders import presentation
 from p2p.platform import control_tower, settings, workspace_api
 from p2p.platform.autopilot_api import LOG_READ
 from p2p.platform.boards import supply
@@ -220,11 +221,12 @@ def decision_rows(env: Env, items: list[dict[str, Any]]) -> list[Row]:
         r["no"]: r
         for r in _rows(
             env.db,
-            f"select p.no, {SUPPLIER} as supplier, (select count(*) from po_line x where x.po_no = p.no) as lines "  # noqa: S608
+            f"select p.no, {SUPPLIER} as supplier "  # noqa: S608
             "from po p join supplier s on s.code = p.supplier_code where p.no = any(:n)",
             n=[i["record"] for i in items if i["kind"] == "order_approval"],
         )
     }
+    titles = presentation.line_titles(env.db, list(orders))
     out = []
     for i in items:
         no, age = str(i["record"]), int(i.get("age_days") or 0)
@@ -250,7 +252,7 @@ def decision_rows(env: Env, items: list[dict[str, Any]]) -> list[Row]:
             out.append(row)
         elif no in orders:
             o = orders[no]
-            row.title, row.detail = f"Order to {o['supplier']}", count(int(o["lines"]), "line")
+            row.title, row.detail = titles.get(no, "Purchase order"), o["supplier"]
             row.reason, row.icon = "Order approval", "shopping-cart"
             out.append(row)
     return out

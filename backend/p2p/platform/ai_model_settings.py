@@ -187,6 +187,18 @@ def usage(db: Session) -> dict[str, Any]:
 
 def overview(db: Session) -> dict[str, Any]:
     routes = load_routes()
+    last_used: dict[str, dict[str, str]] = {}
+    for row in db.execute(
+        text("""
+        select step, provider, model from (
+            select distinct on (step) step, provider, model, at, id
+            from model_call
+            where outcome = 'ok' and step <> 'connection_test' and provider is not null and model is not null
+            order by step, at desc, id desc
+        ) latest order by at desc, id desc
+    """)
+    ):
+        last_used.setdefault(model_routes.task_of(row.step), {"provider": row.provider, "model": row.model})
     tasks = []
     for task, label in model_routes.TASKS.items():
         default = model_routes.environment_route(task, routes)
@@ -198,6 +210,7 @@ def overview(db: Session) -> dict[str, Any]:
                 "route": _route_data(company or default),
                 "default": _route_data(default),
                 "custom": company is not None,
+                "last_used": last_used.get(task),
                 "step_routes": [
                     {"label": step.replace("_", " ").capitalize(), "route": _route_data(entries)}
                     for step, entries in routes.items()

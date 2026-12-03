@@ -45,8 +45,15 @@ const StoreCheckView = {
     return check.need_by || check.lines.map((line) => line.need_by).filter(Boolean).sort()[0];
   },
 
+  orderLabel(check) {
+    const order = check.order_no || check.mr_no;
+    const place = check.location_city || check.location_name;
+    return check.source_kind === "mrp" && place && order?.includes("/")
+      ? `${order.split("/")[0]} · ${place}` : order;
+  },
+
   async render(container, params) {
-    this.coverageFilter = "pending";
+    this.coverageFilter = "all";
     container.innerHTML = `
       ${params?.id ? "" : '<div class="page-header page-header-row"><div><h1>Stock Checks</h1><div class="cell-muted">What the work needs and what Stores can cover</div></div><div class="page-actions"><button type="button" class="btn" data-export-checks>Export</button></div></div>'}
       <div id="scPlan"></div>
@@ -109,8 +116,8 @@ const StoreCheckView = {
     const due = new Map(all.map((check) => [check.no, this.needBy(check)]));
     const checks = all.sort((a, b) => (due.get(a.no) || "9999-12-31").localeCompare(due.get(b.no) || "9999-12-31"));
     const coverage = new Map(checks.map((check) => [check.no, this.coverage(check)]));
-    const filters = [["pending", "To confirm"], ["confirmed", "Confirmed"], ["sent_back", "Sent back"], ["rejected", "Rejected"],
-      ["fromStock", "From stock"], ["toBuy", "To buy"], ["onOrder", "On order"], ["all", "All"]];
+    const filters = [["all", "All"], ["pending", "To confirm"], ["confirmed", "Confirmed"], ["sent_back", "Sent back"],
+      ["rejected", "Rejected"], ["fromStock", "From stock"], ["toBuy", "To buy"], ["onOrder", "On order"]];
     const matches = (check, key) => key === "all" || (key === "pending" ? check.status === "proposed"
       : key === "confirmed" ? check.confirmed : check.status === key || coverage.get(check.no)[key]);
     const shown = checks.filter((check) => matches(check, this.coverageFilter));
@@ -126,7 +133,7 @@ const StoreCheckView = {
       ],
       rows: shown.map((check) => {
         const { fromStock, toBuy, onOrder, segments } = coverage.get(check.no);
-        const order = check.order_no && check.order_no !== check.mr_no ? check.order_no : check.mr_no;
+        const order = this.orderLabel(check);
         const details = [fromStock && `${fromStock} from stock`, toBuy && `${toBuy} to buy`, onOrder && `${onOrder} on order`].filter(Boolean);
         const label = [check.product_name || (check.source_kind === "joiner" ? "Joiner kits" : ""), check.product_qty != null ?
           `× ${UI.quantity(check.product_qty, check.product_uom)}` : ""].filter(Boolean).join(" ");
@@ -176,7 +183,7 @@ const StoreCheckView = {
         id: "check-preview", title: "Stock check", number: check.no,
         status: UI.statusChip("Waiting for confirmation", "waiting"), href: "#/store-check/" + encodeURIComponent(check.no),
         owner: "Store team", nextStep: "Set aside stock and raise a request for any shortfall",
-        facets: [["Order", check.order_no !== check.mr_no ? UI.documentNumber(check.order_no) : "—"],
+        facets: [["Order", check.order_no !== check.mr_no ? UI.documentNumber(this.orderLabel(check)) : "—"],
           ["Need by", UI.date(this.needBy(check))], ["Source", this.esc(this.triggerWords(check.trigger))],
           ["Checked", UI.dateTime(check.created_at || check.as_of)], [Labels.term("location"), this.esc(check.location_name || "—")],
           [Labels.term("department"), this.esc(check.department || "—")], ["Material request", UI.documentNumber(check.mr_no)]],

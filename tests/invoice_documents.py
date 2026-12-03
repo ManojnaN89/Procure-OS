@@ -208,7 +208,11 @@ def table_pdf(spec: Spec, *, tax: str = "split", wide: bool = False) -> bytes:
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Table  # noqa: PLC0415
 
     rate = spec.rows[0].rate
-    columns = {"split": [f"CGST {rate / 2:g}%", f"SGST {rate / 2:g}%"], "igst": [f"IGST {rate:g}%"], "gst": [f"GST {rate:g}%"]}
+    columns = {
+        "split": [f"CGST {rate / 2:g}%", f"SGST {rate / 2:g}%"],
+        "igst": [f"IGST {rate:g}%"],
+        "gst": [f"GST {rate:g}%"],
+    }
     small = getSampleStyleSheet()["BodyText"].clone("small", fontSize=8, leading=10)
     out = io.BytesIO()
     head = [
@@ -220,17 +224,45 @@ def table_pdf(spec: Spec, *, tax: str = "split", wide: bool = False) -> bytes:
     sums = [D(0)] * (len(columns[tax]) + 2)
     for no, row in enumerate(spec.rows, 1):
         taxable = (row.qty * row.price).quantize(PAISE)
-        taxes = [(taxable * row.rate / 100 / len(columns[tax])).quantize(PAISE, rounding=ROUND_HALF_UP)] * len(columns[tax])
+        taxes = [(taxable * row.rate / 100 / len(columns[tax])).quantize(PAISE, rounding=ROUND_HALF_UP)] * len(
+            columns[tax]
+        )
         amounts = [taxable, *taxes, taxable + sum(taxes)]
         sums = [a + b for a, b in zip(sums, amounts, strict=True)]
-        table.append([str(no), Paragraph(row.description, small), "8536", f"{row.qty:g}", "NOS", inr(row.price), *map(inr, amounts)])
+        table.append(
+            [
+                str(no),
+                Paragraph(row.description, small),
+                "8536",
+                f"{row.qty:g}",
+                "NOS",
+                inr(row.price),
+                *map(inr, amounts),
+            ]
+        )
     table.append(["", "Total", "", "", "", "", *map(inr, sums)])
     words = " + ".join(f"{name.split()[0]} Rs {inr(v)}" for name, v in zip(columns[tax], sums[1:-1], strict=True))
     story = [Paragraph(text, small) for text in head]
-    story.append(Table(table, colWidths=[6 * mm, (52 if wide else 40) * mm, 11 * mm, 9 * mm, 10 * mm, (20 if wide else 18) * mm, (23 if wide else 21) * mm]
-        + [(19 if wide else 17) * mm] * len(columns[tax]) + [(23 if wide else 21) * mm]))
+    story.append(
+        Table(
+            table,
+            colWidths=[
+                6 * mm,
+                (52 if wide else 40) * mm,
+                11 * mm,
+                9 * mm,
+                10 * mm,
+                (20 if wide else 18) * mm,
+                (23 if wide else 21) * mm,
+            ]
+            + [(19 if wide else 17) * mm] * len(columns[tax])
+            + [(23 if wide else 21) * mm],
+        )
+    )
     story.append(Paragraph(f"Invoice total: Rs {inr(sums[-1])} (taxable Rs {inr(sums[0])} + {words})", small))
-    story.append(Paragraph("Freight included. Warranty one year from delivery. Subject to Vadodara jurisdiction.", small))
+    story.append(
+        Paragraph("Freight included. Warranty one year from delivery. Subject to Vadodara jurisdiction.", small)
+    )
     SimpleDocTemplate(out, pagesize=A4, leftMargin=12 * mm, rightMargin=12 * mm).build(story)
     return out.getvalue()
 

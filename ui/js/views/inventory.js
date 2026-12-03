@@ -335,7 +335,7 @@ const InventoryView = {
         { key: "on_hand", label: "On hand", numeric: true }, { key: "reserved", label: "Set aside", numeric: true },
         { key: "on_order", label: "On order", numeric: true },
         { key: "days_of_cover", label: "Days of cover", numeric: true },
-        ...(planning ? [{ key: "reorder_point", label: "Reorder point", numeric: true }] : []),
+        { key: "reorder_point", label: "Reorder point", numeric: true },
         { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
       ],
       rows: lines.map((line, index) => ({
@@ -354,18 +354,34 @@ const InventoryView = {
       })),
     }) + (planningNote ? `<div class="suite-list-foot">${planningNote[0].toUpperCase() + planningNote.slice(1)}.</div>` : "") +
       ((this.allLines || []).length === 500 ? '<div class="suite-list-foot">First 500 records</div>' : "");
-    const table = UI.bindTable(wrap, { onOpen: (key, opener) => {
-      const line = lines[Number(key)];
-      if (opener?.dataset.stockAction) {
-        opener.closest("[popover]")?.hidePopover();
-        if (opener.dataset.stockAction === "transfer") this.openTransfer(line);
-        else if (opener.dataset.stockAction === "hold") this.openHold(line);
-        else this.openAction(opener.dataset.stockAction, line);
-      } else this.previewStock(wrap, line, opener);
-    } });
+    const table = UI.bindTable(wrap, {
+      onSelection: () => this.hideEmptyColumns(wrap, ["days_of_cover", "reorder_point"]),
+      onOpen: (key, opener) => {
+        const line = lines[Number(key)];
+        if (opener?.dataset.stockAction) {
+          opener.closest("[popover]")?.hidePopover();
+          if (opener.dataset.stockAction === "transfer") this.openTransfer(line);
+          else if (opener.dataset.stockAction === "hold") this.openHold(line);
+          else this.openAction(opener.dataset.stockAction, line);
+        } else this.previewStock(wrap, line, opener);
+      },
+    });
     this.stockSearch = table.search;
     const query = document.getElementById("listSearch")?.value;
     if (query) table.search(query);
+  },
+
+  hideEmptyColumns(root, keys) {
+    for (const key of keys) {
+      const cells = [...root.querySelectorAll(`[data-column="${key}"]`)];
+      const hidden = !cells.some((cell) => !cell.closest("tr").hidden && cell.dataset.value?.trim());
+      for (const cell of cells) cell.hidden = hidden;
+      const col = root.querySelector("colgroup")?.children[cells[0]?.cellIndex];
+      if (col) col.hidden = hidden;
+      for (const option of root.querySelectorAll(`[data-mobile-sort] option:is([value="${key}"], [value="-${key}"])`)) {
+        option.hidden = option.disabled = hidden;
+      }
+    }
   },
 
   stockMenu(line, index) {
@@ -580,7 +596,10 @@ const InventoryView = {
     const bulk = box.querySelector("[data-reorder-bulk]");
     const table = UI.bindTable(box, {
       onOpen: (key, opener) => this.previewRestock(byLabel.get(key), opener),
-      onSelection: (keys) => { if (bulk) bulk.disabled = !keys.length; },
+      onSelection: (keys) => {
+        if (bulk) bulk.disabled = !keys.length;
+        this.hideEmptyColumns(box, ["reorder_point", "suggested"]);
+      },
     });
     if (bulk) bulk.onclick = () => this.runRestock(bulk, table.selected().map((key) => this.restockSelection(byLabel.get(key))));
     this.reorderSearch = table.search;

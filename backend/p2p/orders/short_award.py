@@ -220,7 +220,7 @@ def as_json(db: Session, rfq_no: str, user_id: int, as_of: date) -> dict[str, An
     return {
         "proposal_id": row["id"],
         "since": row["created_at"].isoformat(),
-        "since_words": since_words(row["created_at"]),
+        "since_words": since_words(row["created_at"], as_of),
         "waiting_for": WAITING_FOR,
         "reason": payload.get("reason"),
         "proposed_by": by,

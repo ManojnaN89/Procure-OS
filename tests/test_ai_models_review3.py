@@ -203,7 +203,12 @@ def test_company_routes_take_precedence_and_company_keys_do_not_cross_tenants(
             ("anthropic", key_a, "company-model"),
             ("groq", "synthetic-development-key", "env-model"),
         ]
-        assert key_b not in str(client.get(API, headers=a).json())
+        overview = client.get(API, headers=a).json()
+        assert key_b not in str(overview)
+        assert next(task for task in overview["tasks"] if task["id"] == "extraction")["last_used"] == {
+            "provider": "anthropic",
+            "model": "company-model",
+        }
         assert client.delete(path, headers=a).status_code == 200
         with pytest.raises(BadRequest):
             gw.complete("quote_reading", MESSAGE, db=company_a, use_cache=False)

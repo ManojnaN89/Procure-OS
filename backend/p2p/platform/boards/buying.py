@@ -8,7 +8,7 @@ from typing import Any
 from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.words import count
-from p2p.orders import contracts
+from p2p.orders import contracts, presentation
 from p2p.platform.boards import supply
 from p2p.platform.boards.common import SUPPLIER, Env, Row, day, inr, joined, kpi, rec, supplier_name
 from p2p.platform.permissions import can
@@ -82,7 +82,6 @@ def unconfirmed_orders(env: Env) -> list[dict[str, Any]]:
         env.db,
         f"""
         select p.no, p.total, p.sent_at, {SUPPLIER} as supplier,
-               (select count(*) from po_line l where l.po_no = p.no) as line_count,
                (select count(*) from po_change c where c.po_no = p.no and c.status = 'proposed') as changes
         from po p join supplier s on s.code = p.supplier_code
         where p.status = 'sent' or exists (select 1 from po_change c where c.po_no = p.no and c.status = 'proposed')
@@ -148,10 +147,11 @@ def orders_figure(env: Env, orders: list[dict[str, Any]]) -> dict[str, str]:
 def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], orders: list[dict[str, Any]],
              risky: list[dict[str, Any]]) -> list[Row]:  # fmt: skip
     out: list[Row] = []
+    titles = presentation.line_titles(env.db, [o["no"] for o in orders])
     for o in orders:
         out.append(Row(
-            title=f"{o['supplier']} " + ("asks to change the order" if o["changes"] else "has not accepted the order"),
-            record=o["no"], href=f"#/purchase-orders/{o['no']}", detail=count(o["line_count"], "line"),
+            title=titles.get(o["no"], "Purchase order"),
+            record=o["no"], href=f"#/purchase-orders/{o['no']}", detail=o["supplier"],
             reason="Change asked" if o["changes"] else "Supplier to answer", tone=o["tone"], amount=o["total"],
             note="sent " + ("today" if o["days"] == 0 else f"{count(o['days'], 'working day')} ago"),
             action="Decide" if o["changes"] else "Open order", icon="send", since=o["sent_at"].date() if o["sent_at"] else None,

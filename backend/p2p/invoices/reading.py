@@ -211,11 +211,15 @@ _FILLABLE = (
 )  # fmt: skip
 
 
+def _number_from_text(source: str) -> str | None:
+    return next((m[1] for m in _INVOICE_NO.finditer(source) if re.search(r"\d", m[1])), None)
+
+
 def reading_from_text(source: str, pool: list["Candidate"]) -> InvoiceReading:
     """What the text of a document says, read by code alone: its heading, invoice number and date, the GSTINs (the
     supplier's above the buyer's label, ours below it), the orders named, the item rows by their arithmetic and the
     totals printed without doubt. A value code cannot read for sure is left empty."""
-    number = next((m[1] for m in _INVOICE_NO.finditer(source) if re.search(r"\d", m[1])), None)
+    number = _number_from_text(source)
     dates = step.invoice_dates(source.splitlines())
     label = _BUYER_LABEL.search(source)
     cut = label.start() if label else len(source)
@@ -887,16 +891,13 @@ def read_document(
             supplier=supplier, status="needs_person", path="none", qr=qr,
             problems=[f"the sender's mail server failed its authentication ({failed}): the mail was not read"],
         )  # fmt: skip
-        tasks.create_task(
-            db,
-            tenant,
-            kind="invoice_sender_check",
-            title=f"Invoice mail from {address or 'an unknown address'} not read: check it with the supplier",
-            assignee=_ap_user(db),
-            sla_hours=18,
-            payload={"invoice_draft": draft_id, "email_id": email_id, "from": address},
-            email=True,
-        )
+        if (assignee := _ap_user(db)) is not None:
+            tasks.create_task(
+                db, tenant, kind="invoice_sender_check",
+                title=f"Invoice mail from {address or 'an unknown address'} not read: check it with the supplier",
+                assignee=assignee, sla_hours=18,
+                payload={"invoice_draft": draft_id, "email_id": email_id, "from": address},
+            )  # fmt: skip
         return draft_id
     if supplier is None:
         return finish(
@@ -921,9 +922,15 @@ def read_document(
     confidence: float | None = None
     path = "qr"
     if draft is None or (draft.problems and draft.doc_type == "invoice" and draft.kind == "po"):
+        name = db.execute(
+            text("select coalesce(nullif(trade_name, ''), legal_name) from supplier where code = :c"),
+            {"c": supplier},
+        ).scalar()
+        number = _number_from_text(source_text) or (draft.invoice_number if draft else None)
+        invoice = f"the invoice {number}" if number else "the invoice"
         outcome = run_step(
             db, tenant, step.STEP, source_text[: step.MAX_SOURCE_CHARS], gateway=gateway, review_assignee=_ap_user(db),
-            entity="invoice_document", entity_id=digest[:12],
+            entity="invoice_document", entity_id=digest[:12], review_title=f"Check {invoice} from {name or supplier}",
         )  # fmt: skip
         model = f"{outcome.completion.provider}/{outcome.completion.model}" if outcome.completion else None
         if outcome.status != "ok" or not isinstance(outcome.value, InvoiceReading):
@@ -935,7 +942,7 @@ def read_document(
                 draft = draft_from_reading(db, supplier, merged, qr, source_text, pool)
                 draft.checks, draft.read_by = checks, "model" if answer else "text"
                 path, confidence = ("model" if answer else "none"), answer.confidence if answer else None
-            draft.problems[:0] = [_not_reliable(answer, draft), *draft.checks.values()]
+            draft.problems[:0] = [_not_reliable(answer, draft, outcome.failures), *draft.checks.values()]
         else:
             reading, path = outcome.value, "model"
             confidence = reading.confidence
@@ -960,20 +967,28 @@ def read_document(
     )
 
 
-def _not_reliable(answer: InvoiceReading | None, draft: Draft) -> str:
+def _not_reliable(answer: InvoiceReading | None, draft: Draft, failures: list[str]) -> str:
     if answer is None:
         return "the assistant did not read this document: the fields shown were read from its text by code; check them"
     if draft.checks:
         return "the assistant's reading did not pass every check: read the fields marked Check from the document"
-    return "the assistant's reading was not reliable enough to use as it is: check the fields against the document"
+    unsure = next((f for f in failures if f.startswith("confidence")), None)
+    return (
+        "the assistant's reading was not reliable enough to use as it is"
+        + (f" ({unsure})" if unsure else "")
+        + (": check the fields against the document")
+    )
 
 
-def _ap_user(db: Session) -> int:
-    """Someone to give the review task to when a reading is not reliable: an AP user, else anyone."""
-    found = db.execute(text("select user_id from user_profile where role = 'AP' order by user_id limit 1")).scalar()
-    if not found:
-        found = db.execute(text("select user_id from user_profile order by user_id limit 1")).scalar()
-    return int(found or 0)
+def _ap_user(db: Session) -> int | None:
+    """Send invoice review only to a login with permission to book invoices."""
+    found = db.execute(
+        text(
+            "select min(ur.user_id) from user_role ur join role_permission rp on rp.role = ur.role "
+            "where rp.action = 'invoice.book'"
+        )
+    ).scalar()
+    return int(found) if found is not None else None
 
 
 def to_invoice_in(
