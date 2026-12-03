@@ -1343,6 +1343,8 @@ const PurchaseOrdersView = {
       UI.actionToast({ number: po.id, outcome: { approve: "approved", reject: "rejected", "send-back": "sent back" }[verb], next: result.next,
         href: Auth.can("track.view") ? TrackView.href(po.id) : this.href(po) });
       await refresh();
+      // an approved order is often sent by the system a moment later: read it again so "Send" does not linger
+      if (verb === "approve") for (const ms of [3000, 8000]) setTimeout(() => { if (root.isConnected) refresh(); }, ms);
     });
 
     on("poSend", async (button) => {
