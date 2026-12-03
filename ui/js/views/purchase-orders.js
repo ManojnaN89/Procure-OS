@@ -64,7 +64,7 @@ const PurchaseOrdersView = {
     { key: "late", label: "Late", test: (r) => r.deliveryLate, emptyTitle: "No late deliveries" },
     { key: "answer", label: "Supplier to answer", test: (r) =>
       r.answer?.days_waiting != null && !r.supplierStage?.kind && !r.answer?.change },
-    { key: "autopilot", label: "By Autopilot", test: (r) => r.touchless || !!r.autopilot_release },
+    { key: "autopilot", label: "By Autopilot", test: (r) => r.automatic_issue === "autopilot" || !!r.autopilot_release },
     {
       key: "approve", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
       emptyTitle: "Nothing is waiting for approval",
@@ -319,10 +319,14 @@ const PurchaseOrdersView = {
 
   autopilotLine(order) {
     const release = order.autopilot_release;
-    if (!release && !order.touchless) return "";
-    const state = order.touchless || release?.state === "sent" ? "Issued by Autopilot"
+    if (!release && order.automatic_issue !== "autopilot") return "";
+    const state = release?.state === "sent" && order.automatic_issue === "human"
+      ? `Approved by ${this.tierLabel(order.human_approval_role)} · sent automatically`
+      : (release?.state === "sent" || order.touchless) && order.automatic_issue === "autopilot" ? "Issued by Autopilot"
+      : release?.state === "sent" ? "Sent automatically"
       : ["held", "releasing", "awaiting_approval"].includes(release?.state) ? "Prepared by Autopilot"
-      : `Autopilot · ${this.words(release.state)}`;
+      : release ? `Autopilot · ${this.words(release.state)}` : "";
+    if (!state) return "";
     return `<div class="cell-muted"><i class="ti ti-sparkles" aria-hidden="true"></i> ${this.esc(state)}${release?.can_undo ?
       ` · Undo until ${UI.dateTime(release.until)} <button type="button" class="btn btn-sm" data-po-undo>Undo</button>` : ""}</div>`;
   },
@@ -413,6 +417,7 @@ const PurchaseOrdersView = {
   },
 
   listTitle(order, record) {
+    if (order.title) return order.title;
     const lines = (record?.lines || order.inboundLines || []).filter((line) => line.status !== "cancelled");
     const first = lines[0] || order.first_item;
     const count = lines.length || order.line_count;
@@ -510,7 +515,10 @@ const PurchaseOrdersView = {
     const actions = this.decisionParts(po, controls);
     const approval = po.approval?.can_act;
     const waiting = ["pending", "submitted"].includes(this.displayStatus(po));
-    const decision = approval || waiting || actions.primary || actions.secondary || po.hold_reason || po.cancel_reason || po.touchless || po.autopilot_release;
+    const nextStep = this.listNextStep(po);
+    const chooseSupplier = nextStep === "Choose another supplier";
+    const automatic = this.autopilotLine(po);
+    const decision = approval || waiting || actions.primary || actions.secondary || po.hold_reason || po.cancel_reason || automatic || chooseSupplier;
     const tabs = [
       { key: "order", label: "Lines", count: po.lines?.length, html: this.linesCard(po) },
       { key: "supplier", label: "Terms & supplier", html: this.termsTab(po, controls) },
@@ -534,17 +542,20 @@ const PurchaseOrdersView = {
       <header class="card rec-head"><div><div class="cell-muted">Purchase order · Version ${this.esc(po.version)}</div>
         <div class="rec-head-title"><h1>${this.esc([po.id, po.supplier].filter(Boolean).join(" · "))}</h1>
         ${this.orderStatusChip(po, true)}</div>
-        <p class="rec-head-line">${[po.ship_to_name && `Deliver to ${this.esc(po.ship_to_name)}`, UI.date(po.created_at)].filter(Boolean).join(" · ")}</p></div>
+        <p class="rec-head-line">${[po.ship_to_name && `Deliver to ${this.esc(po.ship_to_name)}`, UI.date(po.created_at)].filter(Boolean).join(" · ")}</p>
+        ${po.supplierStage ? `<div class="note-line">${this.supplierStageMarkup(po)}</div>` : ""}</div>
         <div><span class="cell-muted">Total incl. GST</span><div class="rec-fig-value">${amount}</div></div>
       </header>
       ${decision ? `<section class="card rec-decision"><div class="page-header-row">
-        <div><h2>${approval ? "Your decision is needed" : waiting ? "Waiting for approval" : this.esc(this.listNextStep(po))}</h2>
+        <div><h2>${approval ? "Your decision is needed" : waiting ? "Waiting for approval"
+          : chooseSupplier && po.request_no && Auth.can("rfq.create", "po.create")
+            ? `<a href="#/requisitions/${encodeURIComponent(po.request_no)}">${this.esc(nextStep)}</a>` : this.esc(nextStep)}</h2>
           <p id="poNextStep" class="${po.hold_reason ? "u-danger" : "cell-muted"}">${UI.documentText(po.hold_reason || (waiting
             ? `This order needs approval for its final value before it can be sent.${po.waiting_for ? ` It waits for ${po.waiting_for}.` : ""}`
             : po.cancel_reason || this.nowNote(po)))}</p>
           ${approval && po.approval?.band ? `<p class="cell-muted">Approval limit ${this.esc(po.approval.band.toLowerCase())}</p>` : ""}
           ${approval && po.approval?.needs_code ? '<p class="cell-muted">Confirm approval with a one-time code.</p>' : ""}
-          ${this.autopilotLine(po)}</div>
+          ${automatic}</div>
         <div class="page-actions">${actions.secondary}${actions.primary}</div></div></section>` : ""}
       <section class="card" id="poFlow">${this.trail(po)}</section>
       ${actions.fields}

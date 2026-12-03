@@ -1202,6 +1202,11 @@ def test_the_purchase_order_pages_show_lines_gst_charges_and_the_approval_trail(
     approved = client.post(f"/api/purchase-orders/{po_no}/approve", json={"comment": "ok"}, headers=approver)
     assert approved.json()["status"] == "approved"
     assert approved.json()["next"]["stage"] == "dispatch"
+    # The same human approval provenance is available on the list and the page.
+    final_row = next(r for r in client.get("/api/purchase-orders", headers=buyer).json() if r["id"] == po_no)
+    final_page = client.get(f"/api/purchase-orders/{po_no}", headers=buyer).json()
+    assert final_row["automatic_issue"] == final_page["automatic_issue"] == "human"
+    assert final_row["human_approval_role"] == final_page["human_approval_role"] == "procurement_head"
     assert client.get(f"/api/requisitions/{_}", headers=buyer).json()["purchase_order"] == {
         "id": po_no,
         "status": "approved",
@@ -1270,6 +1275,21 @@ def test_the_current_approver_can_send_back_the_version_they_read(shop: Session,
         ).scalar_one()
         == body["reason"]
     )
+
+
+def test_given_two_po_lines_when_listed_then_the_highest_value_line_titles_the_order(
+    shop: Session, outbox: Outbox
+) -> None:
+    logins = _logins(shop)
+    _, _, made = _ordered(shop, outbox)
+    no = made.pos[0]
+    shop.execute(text("update po_line set taxable = 1000.01 where po_no = :n and line_no = 2"), {"n": no})
+    shop.commit()
+
+    headers = _headers(shop.info["slug"], logins["buyer"], "Buyer")
+    (listed,) = [r for r in client.get("/api/purchase-orders", headers=headers).json() if r["id"] == no]
+
+    assert listed["title"] == "Seal +1 more"
 
 
 def test_an_approver_sees_late_order_delivery_and_payment_terms_that_differ_from_the_award(

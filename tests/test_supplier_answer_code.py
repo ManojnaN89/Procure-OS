@@ -243,7 +243,9 @@ def test_a_refused_date_leaves_the_order_portal_session_usable(shop: Session, ou
     assert accepted.status_code == 200 and accepted.json()["status"] == "accepted"
 
 
-def test_small_supplier_accepts_the_issued_payment_terms_and_msme_agreement(shop: Session, outbox: Outbox) -> None:
+def test_given_a_small_supplier_when_the_po_is_opened_then_it_shows_the_frozen_terms_and_msme_limit(
+    shop: Session, outbox: Outbox
+) -> None:
     shop.execute(text("update supplier set msme_category = 'small' where code = 'S1'"))
     shop.execute(
         text(
@@ -266,6 +268,10 @@ def test_small_supplier_accepts_the_issued_payment_terms_and_msme_agreement(shop
     url = f"/api/supplier-portal/orders/{po_no}"
     offer = client.get(url, headers=headers).json()
     assert (offer["payment_days"], offer["msme_days"]) == (60, 45)
+    assert offer["payment_summary"] == (
+        "60 days from invoice, subject to payment within 45 calendar days of acceptance or deemed acceptance "
+        "under section 15 of the MSMED Act."
+    )
     assert "Payment within 45 calendar days of acceptance or deemed acceptance" in offer["msme_agreement"]
     assert "section 16" in offer["msme_agreement"]
     evidence = {

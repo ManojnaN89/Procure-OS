@@ -92,10 +92,15 @@ const DecisionsView = {
       wrap.querySelector("[data-dec-heading]").textContent = historical ? "My decisions" : "To approve";
       const total = wrap.querySelector("[data-dec-total]");
       total.hidden = historical;
-      total.textContent = this.items.length;
+      total.textContent = historical ? "" : this.items.length;
       if (historical) {
         this.clearDetail();
-        void this.mountHistory(history);
+        void this.mountHistory(history, { onCount: (count) => {
+          if (!history.hidden) {
+            total.textContent = count;
+            total.hidden = false;
+          }
+        } });
         return;
       }
       const rows = state.filter === "all" ? this.items : this.items.filter((item) => item.kind === state.filter);
@@ -127,7 +132,7 @@ const DecisionsView = {
       Nav.setCounts("approvals", { decisions: data.error ? null : this.items.length });
       for (const chip of wrap.querySelectorAll("[data-filter-key]")) {
         const count = chip.querySelector("span");
-        if (count) count.textContent = chip.dataset.filterKey === "all" ? this.items.length :
+        if (count && chip.dataset.filterKey !== "decided") count.textContent = chip.dataset.filterKey === "all" ? this.items.length :
           this.items.filter((row) => row.kind === chip.dataset.filterKey).length;
       }
       paint(true);
@@ -301,7 +306,7 @@ const DecisionsView = {
     return page && !Router.resolve?.(page)?.restricted ? { href: page, label: "Open" } : {};
   },
 
-  async mountHistory(host, { compact = false, limit = compact ? 5 : 20 } = {}) {
+  async mountHistory(host, { compact = false, limit = compact ? 5 : 20, onCount } = {}) {
     const turn = host.historyTurn = {};
     const actor = Auth.me;
     const rows = [];
@@ -313,6 +318,7 @@ const DecisionsView = {
         const page = await API.getJSON(`/api/decisions/mine?limit=${limit}&offset=${offset}`);
         if (!current()) return;
         rows.push(...(page.items || []));
+        onCount?.(rows.length);
         host.innerHTML = this.historyTable(rows, { compact }) +
           (!compact && page.next_offset != null ? '<div class="suite-list-foot"><button type="button" class="btn btn-sm" data-dec-history-more>Load more</button></div>' : "");
         const next = host.querySelector("[data-dec-history-more]");
@@ -362,7 +368,8 @@ const DecisionsView = {
         const { href } = this.historyTarget(item);
         return {
           key: `${item.kind}:${item.id}`, values: { document: item.record, decision: item.decision, date: item.decided_at, stage: item.stage, owner: item.next_owner },
-          cells: { document: href ? UI.recordButton(item.record) : UI.documentNumber(item.record), decision: statusBadge(item.decision),
+          cells: { document: href ? `<a class="suite-record" href="${this.esc(href)}">${UI.recordLabel(item.record)}</a>` : UI.documentNumber(item.record),
+            decision: statusBadge(item.decision),
             date: UI.date(item.decided_at), stage: UI.tableText(this.stageWords(item.stage)),
             owner: UI.documentText(item.next_owner || item.message || "—") },
         };
@@ -415,6 +422,8 @@ const DecisionsView = {
         const waiting = Number(item.age_days) || 0;
         const actionable = item.doc?.approval?.can_act || item.kind === "award" && item.doc?.award_decision?.can_decide;
         const proposalRow = this.rowDecides(item);
+        const paymentRun = item.kind === "payment_run.approve";
+        const reviewRun = paymentRun && item.doc?.can_approve;
         return {
           key: item.identity, selectable: this.canBulk(item),
           values: { document: item.record, amount: item.value, waiting: item.age_days, due: due || "" },
@@ -425,7 +434,7 @@ const DecisionsView = {
                 ${requester ? UI.documentText(requester) : ""}
                 ${UI.statusChip(status.label, status.tone)}
               </div>${item.kind === "request_approval" && item.doc ? this.requestRowAdvice(item) : ""}`,
-            amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${this.inboxAmount(item.value)}</span>`,
+            amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${paymentRun ? UI.wholeMoney(item.value) : this.inboxAmount(item.value)}</span>`,
             waiting: item.age_days == null ? "" : esc(this.ageWords(waiting)), due: due ? UI.date(due) : "",
             actions: proposalRow ? `<span class="buying-approval-actions">
               <button type="button" class="btn btn-sm btn-primary" data-proposal-action="approve" aria-label="Approve ${esc(item.record)}">Approve</button>
@@ -435,7 +444,7 @@ const DecisionsView = {
               <button type="button" class="btn btn-sm btn-primary" data-inbox-action="Approve" aria-label="Approve ${esc(item.record)}">Approve</button>
               <button type="button" class="btn btn-sm btn-danger" data-inbox-action="Reject" aria-label="Reject ${esc(item.record)}">Reject</button>
               <button type="button" class="btn btn-sm" data-row-open>Open</button>
-            </span>` : '<button type="button" class="btn btn-sm" data-row-open>Open</button>',
+            </span>` : `<button type="button" class="btn btn-sm${reviewRun ? " btn-primary" : ""}" data-row-open>${reviewRun ? "Review" : "Open"}</button>`,
           },
         };
       }),
@@ -517,7 +526,7 @@ const DecisionsView = {
   },
 
   statusOf(item) {
-    if (item.kind === "payment_run.approve") return { label: "Scheduled", tone: "info" };
+    if (item.kind === "payment_run.approve" && !item.doc?.can_approve) return { label: "Scheduled", tone: "info" };
     if (item.kind === "invoice.release_block") return { label: "Blocked", tone: "blocked" };
     return { label: "Waiting for you", tone: "waiting" };
   },
@@ -1025,18 +1034,18 @@ const DecisionsView = {
         <td class="num">${this.esc(formatQty(line.qty ?? line.accepted_qty ?? line.qty_received ?? line.received))}</td></tr>`));
   },
 
-  proposalBar() {
+  proposalBar(approveLabel = "Approve") {
     return UI.decisionBar({
       label: "Decide proposal",
       fields: `<label class="field">Decision note (required to reject)
         <textarea id="decProposalNote" rows="2"></textarea></label>
         <div id="decProposalError" class="field-error" role="alert"></div>`,
       actions: `<button type="button" class="btn btn-danger" id="decProposalReject">Reject</button>
-        <button type="button" class="btn btn-primary" id="decProposalApprove">Approve</button>`,
+        <button type="button" class="btn btn-primary" id="decProposalApprove">${escapeHtml(approveLabel)}</button>`,
     });
   },
 
-  wireProposal(proposal, panel, done) {
+  wireProposal(proposal, panel, done, { dialog = false } = {}) {
     const approve = panel.querySelector("#decProposalApprove");
     const reject = panel.querySelector("#decProposalReject");
     const note = panel.querySelector("#decProposalNote");
@@ -1067,14 +1076,21 @@ const DecisionsView = {
         saving = approve.disabled = reject.disabled = false;
       }
     };
-    approve.onclick = () => UI.confirmInline(approve, { question: "Approve this proposal?", yesLabel: "Yes, approve",
-      onYes: () => decide("approve", { note: note.value.trim() || null }) });
+    const confirm = async (button, question, verb, body) => {
+      if (dialog) {
+        if (await UI.confirmAction({ title: question, message: body.reason, danger: verb === "reject" })
+            && button.isConnected) await decide(verb, body);
+      } else {
+        UI.confirmInline(button, { question, yesLabel: `Yes, ${verb}`, onYes: () => decide(verb, body) });
+      }
+    };
+    approve.onclick = () => confirm(approve, dialog ? "Approve this award?" : "Approve this proposal?",
+      "approve", { note: note.value.trim() || null });
     reject.onclick = () => {
       const reason = note.value.trim();
       UI.fieldError(note, reason ? "" : "Enter a reason for rejection.");
       if (!reason) return note.focus();
-      return UI.confirmInline(reject, { question: "Reject this proposal?", yesLabel: "Yes, reject",
-        onYes: () => decide("reject", { reason }) });
+      return confirm(reject, dialog ? "Reject this award?" : "Reject this proposal?", "reject", { reason });
     };
   },
 

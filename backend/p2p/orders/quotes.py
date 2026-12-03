@@ -789,7 +789,7 @@ def comparison(
             text(
                 "select q.*, coalesce(s.trade_name, s.legal_name) as supplier_name, s.status as supplier_status, "  # noqa: S608
                 "s.gst_reg_type, s.gstin, coalesce(q.payment_terms_code, s.payment_terms_code) as payment_code, "
-                "t.name as payment_name, t.advance_pct, coalesce(t.days, 0) as payment_days, "
+                "t.name as payment_name, t.advance_pct, t.days as quoted_payment_days, coalesce(t.days, 0) as payment_days, "
                 "(cast(:cat as text) is null or exists (select 1 from supplier_category c where c.supplier_code = s.code "
                 f"and c.category_code = :cat and (c.approved_from is null or c.approved_from <= :d) and {regions.approved_in_scope('c')})) as approved "
                 "from quote q join supplier s on s.code = q.supplier_code "
@@ -1026,6 +1026,17 @@ def comparison(
             "packing_forwarding": q["packing_forwarding"],
             "payment_terms_code": q["payment_terms_code"],
             "payment_days": q["payment_days"],
+            "quoted_payment_days": q["quoted_payment_days"],
+            "warranty_months": q["warranty_months"],
+            "total_before_gst": sum(
+                (
+                    offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
+                    for offer in of_quote.get(q["no"], [])
+                ),
+                Decimal(0),
+            )
+            + q["freight"]
+            + q["packing_forwarding"],
             "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
             "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
         }

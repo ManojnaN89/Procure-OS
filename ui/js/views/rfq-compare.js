@@ -243,53 +243,20 @@ function controls(comparison, company) {
     <p class="note-line" role="status" data-compare-status></p>` : ""}`;
 }
 
-function openComparison(view, host, rfq, opener) {
+function trialComparison(rfq) {
+  const explanation = rfq.comparison.lines.find((line) => line.explanation?.trial)?.explanation;
+  if (!explanation) return "";
+  return `<details class="card card-body"><summary>Try different comparison settings</summary>
+    ${controls(rfq.comparison, { method: explanation.method, weights: explanation.trial.weights })}
+    <div data-compare-results></div></details>`;
+}
+
+function wireTrial(view, host, rfq) {
+  const form = host.querySelector("[data-compare-controls]");
+  if (!form) return;
   const comparison = rfq.comparison;
-  const explanation = comparison.lines.find((line) => line.explanation)?.explanation;
-  const company = { method: explanation?.method || "total_cost", weights: explanation?.trial?.weights };
-  const canAward = comparison.can_award && comparison.lines.some((line) => !line.awarded) && !view.roundPending(rfq);
-  const pending = comparison.lines.filter((line) => !line.awarded);
-  const recommended = pending[0]?.recommended;
-  const supplier = pending[0]?.offers.find((offer) => offer.supplier_code === recommended)?.supplier_name;
-  const direct = canAward && rfq.kind !== "period" && supplier && pending.every((line) => line.recommended === recommended);
-  const review = `<a class="btn${direct ? "" : " btn-primary"}" data-open-live-award href="#/rfqs/${encodeURIComponent(rfq.id)}?tab=quotes&award=1">${
-    direct ? "Choose a different supplier" : "Review award"}</a>`;
-  const reasonRequired = direct && pending.some((line) => line.qualifying < comparison.min_quotes || line.cheapest !== recommended);
-  const panel = UI.openPreview(host, {
-    id: "rfqComparePanel", title: "Quote comparison", number: rfq.id, status: statusBadge(rfq.status),
-    href: `#/rfqs/${encodeURIComponent(rfq.id)}`,
-    footer: canAward ? `${review}${direct ? `<button type="button" class="btn btn-primary" data-award-recommended>Award to ${esc(supplier)}</button>` : ""}` : "",
-    body: (direct ? `<label class="field">${reasonRequired ? "Award reason" : "Award note (optional)"}
-        <textarea rows="2" data-recommended-note></textarea></label><p class="note-line" role="status" data-recommended-status></p>` : "") +
-      controls(comparison, company) + `<div data-compare-results>${results(view, rfq, company.method)}</div>
-      <details class="more"><summary>Supplier details and sorting</summary>
-        ${view.comparisonReasons(rfq)}${view.comparisonLines(rfq, { select: false })}</details>${view.roundCharts(rfq)}
-      <div data-record-activity></div>`,
-  }, { opener });
-  void UI.activity(panel.querySelector("[data-record-activity]"), { type: "rfq", id: rfq.id });
-  panel.classList.add("rfq-compare-panel");
-  panel.querySelector("[data-award-recommended]")?.addEventListener("click", (event) => {
-    const reason = panel.querySelector("[data-recommended-note]");
-    const note = panel.querySelector("[data-recommended-status]");
-    if (reasonRequired && !reason.value.trim()) {
-      note.textContent = "Enter a reason to award with too few qualifying quotes or at more than the lowest total cost.";
-      reason.focus();
-      return;
-    }
-    const choices = Object.fromEntries(pending.map((line) => [line.rfq_line_no, recommended]));
-    void saveAward(view, host, rfq, event.currentTarget, note, { choices, reason: reason.value.trim() }, panel);
-  });
-  panel.querySelector("[data-open-live-award]")?.addEventListener("click", (event) => {
-    const award = host.querySelector("#rfqOpenAward");
-    if (!award) return;
-    event.preventDefault();
-    panel.requestPanelClose(false);
-    award.click();
-  });
-  const form = panel.querySelector("[data-compare-controls]");
-  const status = panel.querySelector("[data-compare-status]");
-  const output = panel.querySelector("[data-compare-results]");
-  if (!form) { view.wireSources(panel, rfq); return; }
+  const status = host.querySelector("[data-compare-status]");
+  const output = host.querySelector("[data-compare-results]");
   const update = () => {
     const fields = form.elements;
     const method = fields.method.value;
@@ -310,82 +277,126 @@ function openComparison(view, host, rfq, opener) {
     view.wireSources(output, rfq);
     status.textContent = "Trial updated.";
   };
-  form.querySelector("[data-compare-weights]").disabled = company.method !== "weighted";
   form.addEventListener("input", update);
   form.addEventListener("reset", () => setTimeout(update, 0));
   form.addEventListener("submit", (event) => event.preventDefault());
-  view.wireSources(panel, rfq);
   update();
   status.textContent = "";
 }
 
-async function submitAward(view, host, rfq, button) {
+function awardSelection(view, host, rfq) {
+  const choices = {}, splits = {};
+  const bySupplier = new Map();
+  const late = new Set();
+  let short = false, override = false;
+  let total = 0n;
+  const seenQuotes = new Set();
+  let selectedLines = 0;
+  for (const line of rfq.comparison.lines) {
+    const no = line.rfq_line_no;
+    const picked = host.querySelector(`input[name="pick-${no}"]:checked:not(:disabled)`);
+    if (!picked) continue;
+    selectedLines++;
+    const split = picked.value === "__split__";
+    const parts = split ? JSON.parse(picked.dataset.parts) : [[picked.value, line.qty]];
+    if (split) splits[no] = parts;
+    else choices[no] = picked.value;
+    for (const [code] of parts) {
+      const offer = line.offers.find((entry) => entry.supplier_code === code);
+      const name = offer.supplier_name;
+      bySupplier.set(code, { name, count: (bySupplier.get(code)?.count || 0) + 1 });
+      if (offer.flags?.some((flag) => flag.startsWith("delivers "))) late.add(name);
+      override ||= !offer.compliant;
+      if (!split) total += fixed(offer.value, 2);
+      if (!seenQuotes.has(offer.quote_no)) {
+        const quote = rfq.comparison.suppliers.find((entry) => entry.quote_no === offer.quote_no);
+        total += fixed(quote?.freight, 2) + fixed(quote?.packing_forwarding, 2);
+        seenQuotes.add(offer.quote_no);
+      }
+    }
+    short ||= line.qualifying < rfq.comparison.min_quotes;
+    override ||= picked.dataset.needsReason === "true";
+  }
+  return { choices, splits, short, override, late, selectedLines,
+    suppliers: [...bySupplier.values()].map(({ name, count }) => `${name} · ${plural(count, "line")}`).join(" · "),
+    value: Object.keys(splits).length ? "" : UI.money(view.comparisonCost(total), true) };
+}
+
+function wireAward(view, host, rfq) {
+  const button = host.querySelector("#awardBtn");
+  if (!button) return;
   const note = host.querySelector("#awardNote");
   const reason = host.querySelector("#awardReason");
+  const reasonLabel = reason.closest("label");
+  const summary = host.querySelector("[data-award-selection]");
+  const guidance = host.querySelector("[data-award-guidance]");
   const regret = host.querySelector("#regretNotes");
-  const choices = {}, splits = {};
-  const late = [];
-  let override = false;
-  for (const picked of host.querySelectorAll('input[type="radio"][name^="pick-"]:checked')) {
-    const number = picked.name.replace("pick-", "");
-    const line = rfq.comparison.lines.find(({ rfq_line_no }) => String(rfq_line_no) === number);
-    if (!line) continue;
-    const split = picked.value === "__split__";
-    if (split) splits[number] = JSON.parse(picked.dataset.parts);
-    else choices[number] = picked.value;
-    const selected = split ? splits[number].map(([code]) => code) : [picked.value];
-    for (const offer of line.offers.filter((offer) => selected.includes(offer.supplier_code))) {
-      if (offer.flags?.some((flag) => flag.startsWith("delivers "))) late.push(offer.supplier_name);
+  const update = () => {
+    const selection = awardSelection(view, host, rfq);
+    const { short, override, late, selectedLines, suppliers, value } = selection;
+    reasonLabel.hidden = !(short || override || late.size);
+    reason.required = !reasonLabel.hidden;
+    button.disabled = !selectedLines;
+    summary.textContent = selectedLines ? [suppliers, value && `${value} quoted before GST`].filter(Boolean).join(" · ")
+      : "Choose a supplier for at least one line.";
+    const selected = rfq.comparison.lines.filter((line) => selection.choices[line.rfq_line_no] || selection.splits[line.rfq_line_no]);
+    const recommendation = selected.length === 1 && !selected[0].supplier_allocation
+      ? view.quoteWords(selected[0].why, rfq)
+      : selected.length ? "The recommended choices are marked Best." : "";
+    guidance.textContent = [
+      late.size ? `Late delivery from ${[...late].join(", ")}.` : "",
+      short ? "Too few qualifying quotes on the selected lines. Manager approval may be required." : "",
+      override ? "Give a reason for choosing outside the recommended lowest-cost offer." : "",
+      recommendation,
+    ].filter(Boolean).join(" ");
+    guidance.classList.toggle("rfq-compare-risk", Boolean(late.size || short || override));
+    note.textContent = "";
+    return selection;
+  };
+  for (const pick of host.querySelectorAll('input[name^="pick-"]')) pick.addEventListener("change", update);
+  update();
+  button.addEventListener("click", async () => {
+    const { choices, splits } = update();
+    if (button.disabled) return;
+    const words = reason.required ? reason.value.trim() : "";
+    if (reason.required && !words) {
+      note.textContent = "Enter an award reason.";
+      reason.focus();
+      return;
     }
-    override ||= line.qualifying < rfq.comparison.min_quotes
-      || (split ? !line.split?.worthwhile : selected[0] !== line.recommended || selected[0] !== line.cheapest);
-  }
-  if (!Object.keys(choices).length && !Object.keys(splits).length) {
-    note.textContent = "Select a supplier or split for at least one line.";
-    return;
-  }
-  if ((override || late.length) && !reason?.value.trim()) {
-    note.textContent = late.length ? `Give a reason to select a late quote from ${[...new Set(late)].join(", ")}.`
-      : "Enter a reason for an override or too few qualifying quotes.";
-    note.classList.toggle("rfq-compare-risk", late.length > 0);
-    reason?.focus();
-    return;
-  }
-  note.textContent = "";
-  note.classList.remove("rfq-compare-risk");
-  if (late.length || rfq.kind === "period") {
-    const confirmation = UI.confirmAction({ title: `Award ${rfq.id} as selected?`, confirmLabel: "Yes",
-      cancelLabel: "Not yet", danger: late.length > 0,
-      message: late.length ? `Late delivery from ${[...new Set(late)].join(", ")}. The buyer’s reason will be recorded.` : "" });
-    const [cancel, confirm] = document.querySelectorAll(".suite-confirm[open] .suite-confirm-actions button");
-    if (confirm) confirm.id = "awardBtnYes";
-    if (cancel) cancel.id = "awardBtnNo";
-    if (!await confirmation || !button.isConnected) return;
-  }
-  await saveAward(view, host, rfq, button, note, {
-    choices, splits, reason: reason?.value.trim() || "", ...(regret ? { regret_notes: regret.checked } : {}),
+    const confirmed = await UI.confirmAction({ title: `Award ${rfq.id} as selected?`,
+      message: [summary.textContent, guidance.textContent, words && `Reason · ${words}`].filter(Boolean).join(" · ") });
+    if (!confirmed || !button.isConnected) return;
+    await saveAward(view, host, rfq, button, note, {
+      choices, splits, reason: words, ...(regret ? { regret_notes: regret.checked } : {}),
+    });
   });
+  if (Router.context?.params.award === "1") button.scrollIntoView({ block: "nearest" });
 }
 
-async function toastAwardOrders(rfq, lines) {
+async function fillAwardOrders(host, rfq) {
+  const banner = host.querySelector("[data-award-orders]");
+  if (!banner || rfq.kind === "period") return;
+  const lines = rfq.comparison.lines.filter((line) => line.awarded).map((line) => line.rfq_line_no);
   if (!lines.length) return;
   const query = new URLSearchParams(lines.map((line) => ["line", line]));
-  let orders = [];
   for (const delay of [0, 1000, 2000, 3000, 4000]) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (!banner.isConnected) return;
     const result = await API.getJSON(`/api/rfqs/${encodeURIComponent(rfq.id)}/award-orders?${query}`).catch(() => null);
-    if (!result) break;
-    orders = result.orders;
-    if (result.ready && orders.every((order) => order.status !== "draft")) break;
+    if (!result || !banner.isConnected) return;
+    if (result.orders.length) {
+      const orders = result.orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}` }));
+      const label = rfq.status === "awarded" ? "Awarded" : "Some lines awarded";
+      banner.innerHTML = `<strong>${label}</strong> · ${orders.join(", ")} created`;
+      const step = host.querySelector("[data-rfq-order-trail]");
+      if (step) step.innerHTML = orders.join(" · ");
+    }
+    if (result.ready) return;
   }
-  if (!orders.length) return;
-  const detail = orders.map((order) => `${order.no} · ${order.message}${order.stage === "approval" && order.next_owner
-    ? ` from ${order.next_owner}` : ""}`).join(" · ");
-  const href = orders.length === 1 ? `#/purchase-orders/${encodeURIComponent(orders[0].no)}` : "#/purchase-orders";
-  UI.toast(detail, "success", href);
 }
 
-async function saveAward(view, host, rfq, button, note, payload, panel) {
+async function saveAward(view, host, rfq, button, note, payload) {
   if (button.disabled) return;
   button.disabled = true;
   try {
@@ -403,17 +414,8 @@ async function saveAward(view, host, rfq, button, note, payload, panel) {
     const outcome = proposed ? "award proposed" : conditional ? "conditional award saved" : "suppliers selected";
     UI.toast(`${rfq.id} · ${outcome} · ${destination}`, "success",
       data.complete && !proposed && !conditional ? "#/purchase-orders" : `#/rfqs/${encodeURIComponent(rfq.id)}`);
-    const conditionalLines = new Set((data.conditional || []).map((entry) => entry.split(":", 1)[0]));
-    const awardedLines = Object.entries(data.awarded || {}).filter(([line, suppliers]) =>
-      !conditionalLines.has(line) || suppliers.includes(", ")).map(([line]) => line);
-    if (!proposed) void toastAwardOrders(rfq, awardedLines);
-    panel?.requestPanelClose(false);
-    if (host.id !== "appContent") { Router.go(`rfqs/${encodeURIComponent(rfq.id)}`); return; }
-    if (!host.querySelector("#awardBtn") && !host.querySelector("#rfqOpenAward")) return;
+    if (!button.isConnected) return;
     await view.renderDetail(host, rfq.id);
-    const updated = host.querySelector("#awardNote");
-    if (updated && (proposed || conditional)) updated.textContent = data.message || destination;
-    UIFlow.next("rfq", rfq.id, host.querySelector("#rfqNext"));
   } catch {
     if (note.isConnected) note.textContent = "The server could not be reached. Reload the RFQ before trying again.";
   } finally {
@@ -493,13 +495,13 @@ function installRequestRoutes(view) {
 }
 
 export function install(view) {
-  if (!document.querySelector("[data-rfq-compare-css]")) {
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = "/css/rfq-compare.css";
-    link.dataset.rfqCompareCss = "";
-    document.head.append(link);
-  }
+  UI.loadStyles("/css/record-page.css", "/css/rfq-compare.css");
+  view.trialComparison = trialComparison;
+  view.wireAward = function (host, rfq) {
+    wireAward(this, host, rfq);
+    wireTrial(this, host, rfq);
+    void fillAwardOrders(host, rfq);
+  };
   const originalWire = view.wireSources;
   const originalLineDetail = view.comparisonLineDetail;
   view.comparisonLineDetail = function (rfq, entry, name, canPick) {
@@ -507,39 +509,6 @@ export function install(view) {
     return detail.replace(/<\/section>\s*$/, `${offerEvidence(entry.line, entry.offer)}</section>`);
   };
   view.wireSources = function (host, rfq) {
-    const existing = host.querySelector("[data-rfq-compare]");
-    const panelTable = host.matches("#rfqListPanel") && host.querySelector("[data-rfq-supplier-comparison]");
-    if (!existing && panelTable) panelTable.insertAdjacentHTML("beforebegin",
-      '<button type="button" class="btn btn-sm u-mb-2" data-rfq-compare>Compare side by side</button>');
-    for (const button of host.querySelectorAll("[data-rfq-compare]")) {
-      button.onclick = (event) => {
-        event.stopImmediatePropagation();
-        openComparison(this, host, rfq, button);
-      };
-    }
-    const award = host.querySelector("#awardBtn");
-    if (host.id === "appContent" && award && !award.dataset.compareAward) {
-      award.dataset.compareAward = "";
-      if (rfq.kind !== "period") {
-        const picks = [...host.querySelectorAll('input[type="radio"][name^="pick-"]')];
-        const updateLabel = () => {
-          const selected = [...new Set(picks.filter((pick) => pick.checked).map((pick) => pick.value))];
-          const code = selected.length === 1 ? selected[0] : null;
-          const name = rfq.comparison.suppliers.find((supplier) => supplier.code === code)?.name;
-          award.textContent = name ? `Award to ${name}` : code === "__split__" ? "Award to split suppliers" : "Award to selected suppliers";
-        };
-        for (const pick of picks) pick.addEventListener("change", updateLabel);
-        updateLabel();
-        const reason = host.querySelector("#awardReason");
-        const label = reason?.closest("label")?.firstChild;
-        if (label?.nodeType === Node.TEXT_NODE) label.textContent = "Award note ";
-      }
-      award.addEventListener("click", (event) => {
-        event.stopImmediatePropagation();
-        submitAward(this, host, rfq, award);
-      }, { capture: true });
-      if (Router.context?.params.award === "1") host.querySelector("#rfqOpenAward")?.click();
-    }
     originalWire.call(this, host, rfq);
     void fillOfferEvidence(host, rfq);
   };

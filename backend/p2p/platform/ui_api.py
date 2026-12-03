@@ -48,6 +48,7 @@ from p2p.orders import (
     confirmation,
     dispatch,
     dispatch_notes,
+    presentation,
     quotes,
     short_award,
     supplier_links,
@@ -1899,6 +1900,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "award_waiting": short_award.as_json(db, no, ctx.user_id, today),  # too few quotes: the Manager decides
         "status": r["status"],
         "category_code": r["category_code"],
+        "category_name": r["category"],
         "delivery_location": r["delivery_location"],
         "delivery_location_name": regions.names(db).get(r["delivery_location"]) if r["delivery_location"] else None,
         "min_quotes": r["min_quotes"],
@@ -1919,7 +1921,9 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "qty": _qty(line["qty"]),
                 "uom": line["uom"],
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
-                "whole_quantity": policy.whole(line["uom"], line["attributes"] if line["uom"] == line["base_uom"] else None),
+                "whole_quantity": policy.whole(
+                    line["uom"], line["attributes"] if line["uom"] == line["base_uom"] else None
+                ),
                 "suggested_qty": _qty(line["suggested_qty"]) if line["suggested_qty"] is not None else None,
                 "suggestion": line["suggestion"],
                 "request_no": line["request_no"],
@@ -1938,6 +1942,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "name": s["name"],
                 "email": s["email"],
                 "invited_at": _iso(s["invited_at"]),
+                "responded_at": _iso(s["responded_at"]),
                 "error": s["send_error"],
                 "reminders": s["reminders_sent"],
                 "last_reminded_at": _iso(s["last_reminded_at"]),
@@ -2029,6 +2034,9 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "valid_until": s["valid_until"].isoformat() if s["valid_until"] else None,
                 "freight": _money(s["freight"]),
                 "packing_forwarding": _money(s["packing_forwarding"]),
+                "total_before_gst": _money(s["total_before_gst"]),
+                "payment_days": s["quoted_payment_days"],
+                "warranty_months": s["warranty_months"],
                 "lines_quoted": s["lines_quoted"],
                 "asked_lines": s.get("asked_lines"),
             }
@@ -2077,6 +2085,7 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                         "value": _money(o.value),
                         "gst_rate": _qty(o.gst_rate),
                         "delivery_days": o.delivery_days,
+                        "delivery_date": o.delivery_date.isoformat() if o.delivery_date else None,
                         "flags": o.flags,
                         "compliant": o.compliant,
                         "charges": _money(o.charges),
@@ -2325,6 +2334,8 @@ def _po(r: dict[str, Any]) -> dict[str, Any]:
         "ship_to_name": r["ship_to_name"],
         "touchless": bool(r["touchless"]),
         "touchless_note": r["touchless_note"],
+        "automatic_issue": presentation.automatic_issue(r),
+        "human_approval_role": r["human_approval_role"],
     }
 
 
@@ -2334,9 +2345,13 @@ _PO_SELECT = (
     "where st.po_no = p.no and st.round = p.approval_round and st.status = 'pending' limit 1) as waiting_for, "
     "(select string_agg(a.name, ' then ' order by st.step) from po_approval_step st "
     "join org_user a on a.code = coalesce(st.acted_by, st.delegate, st.approver) "
-    "where st.po_no = p.no and st.round = p.approval_round and st.status <> 'cancelled') as approvers "
+    "where st.po_no = p.no and st.round = p.approval_round and st.status <> 'cancelled') as approvers, "
+    "(select st.role from po_approval_step st where st.po_no = p.no and st.round = p.approval_round "
+    "and st.status = 'approved' and st.acted_by is not null order by st.step desc limit 1) as human_approval_role, "
+    "av.approved_by "
     "from po p join supplier s on s.code = p.supplier_code left join location loc on loc.code = p.ship_to_location "
-    "left join org_user b on b.code = p.buyer"
+    "left join org_user b on b.code = p.buyer "
+    "left join po_approved_version av on av.po_no = p.no and av.version = p.approved_version"
 )
 
 
@@ -2347,6 +2362,7 @@ def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         return []
     now = business_now()
     numbers = [row["no"] for row in rows]
+    titles = presentation.line_titles(db, numbers)
     lines: dict[str, list[dict[str, Any]]] = {}
     for line in _rows(
         db,
@@ -2400,6 +2416,7 @@ def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     return [
         {
             **_po(r),
+            "title": titles.get(r["no"]),
             **_po_register_facts(r, now, lines.get(r["no"], []), changes.get(r["no"]), r["no"] in dispatched),
             "autopilot_release": _po_undo(db, ctx, r, now, release_rows.get(r["no"])),
             "waiting_for": r["waiting_for"],
@@ -2516,6 +2533,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     }
     return {
         **_po(r),
+        "title": presentation.line_titles(db, [no]).get(no),
         "autopilot_release": _po_undo(db, ctx, r, business_now(), autopilot_release.find(db, no, r["version"])),
         "can_track": can_any(db, ctx.user_id, "track.view") and track.Reader(db, ctx.user_id).can_read("po", no),
         "version": r["version"],

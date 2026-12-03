@@ -86,7 +86,7 @@ const PortalOrders = {
         : order.answer_status === "change_pending" ? "Buyer reviews your changes" : "",
       facets: [["Version", PortalUI.text(order.version)], ["Next delivery", PortalUI.date(this.deliveryDate(order))],
         ["Your answer", PortalUI.status(order.answer_status)], ["Deliver to", PortalUI.text(order.deliver_to)],
-        ["Payment terms", PortalUI.text(order.payment_terms)], ["Buyer", PortalUI.text(order.buyer)],
+        ["Payment terms", PortalUI.text(order.payment_summary || order.payment_terms)], ["Buyer", PortalUI.text(order.buyer)],
         ["Price basis", PortalUI.text(order.contract ? `Contract ${order.contract}` : "")],
         ["Issued", PortalUI.date(order.sent_at, true)]],
     };
@@ -291,9 +291,9 @@ const PortalOrders = {
           <label>Name<input name="acceptor_name" maxlength="150" autocomplete="name" required></label>
           <label>Designation<input name="acceptor_designation" maxlength="150" autocomplete="organization-title" required></label>
           <label class="portal-check"><input type="checkbox" name="payment_terms" required>
-            <span>I accept the order and its payment terms. ${escapeHtml(order.payment_terms)}.</span></label>
+            <span>I accept the order and its payment terms.</span></label>
           ${order.msme_agreement ? `<label class="portal-check"><input type="checkbox" name="msme_agreement" required>
-            <span>I agree to the MSME payment terms. ${escapeHtml(order.msme_agreement)}</span></label>` : ""}
+            <span>I agree to the MSME payment deadline above and late-payment interest under section 16 of the MSMED Act.</span></label>` : ""}
         </fieldset>` : ""}
         ${dates ? `<fieldset class="portal-line portal-fields" data-order-dates><legend>Confirm delivery dates</legend>
           ${dates}</fieldset>` : ""}

@@ -6,6 +6,7 @@ withdrawing it puts the RFQ back to 'sent'; approving it makes the award and its
 line was awarded since closes it cleanly; the inbox row names the RFQ, the supplier and the amount."""
 
 from collections.abc import Iterator
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -167,3 +168,51 @@ def test_with_nothing_waiting_the_page_offers_the_award_as_before(short: tuple[S
     page = client.get(f"/api/rfqs/{rfq}", headers=_headers(db_.info["slug"], db_.info["buyer"], "Buyer")).json()
 
     assert page["award_waiting"] is None and page["comparison"]["can_award"] is True
+
+
+@pytest.mark.parametrize("with_terms", [True, False])
+def test_rfq_comparison_shows_the_supplier_quote_terms_delivery_and_exact_total(
+    world: Session, outbox: Outbox, with_terms: bool
+) -> None:
+    rfq = _rfq(world, outbox)
+    replied = datetime.combine(TODAY, time(10), tzinfo=UTC)
+    world.execute(text("insert into payment_terms (code, name, days) values ('RFQ45', '45 days', 45)"))
+    world.execute(
+        text("update rfq_supplier set line_nos = array[1] where rfq_no = :r and supplier_code = 'S1'"),
+        {"r": rfq},
+    )
+    quote_no = quotes.enter_quote(
+        world,
+        rfq,
+        quotes.QuoteInput(
+            "S1",
+            [quotes.QuoteLineInput(1, D("100.25"), D("18"), delivery_days=3, qty=D("50") if with_terms else None)],
+            payment_terms_code="RFQ45" if with_terms else None,
+            warranty_months=18 if with_terms else None,
+            freight=D("3000.25"),
+            packing_forwarding=D("100.10"),
+        ),
+        user(world.info["buyer"]),
+        now=replied,
+        after_quote=False,
+    )
+
+    headers = _headers(world.info["slug"], world.info["buyer"], "Buyer")
+    response = client.get(f"/api/rfqs/{rfq}", headers=headers)
+
+    assert response.status_code == 200, response.text
+    page = response.json()
+    category = world.execute(
+        text("select c.name from rfq r join item_category c on c.code = r.category_code where r.no = :r"), {"r": rfq}
+    ).scalar_one()
+    assert page["category_name"] == category
+    supplier = next(s for s in page["suppliers"] if s["code"] == "S1")
+    assert supplier["asked_lines"] == [1]
+    assert datetime.fromisoformat(supplier["responded_at"]) == replied
+    [quote] = page["comparison"]["suppliers"]
+    assert quote["quote_no"] == quote_no and quote["lines_quoted"] == 1
+    assert D(quote["total_before_gst"]) == (D("8112.85") if with_terms else D("13125.35"))
+    assert quote["payment_days"] == (45 if with_terms else None)
+    assert quote["warranty_months"] == (18 if with_terms else None)
+    [offer] = page["comparison"]["lines"][0]["offers"]
+    assert offer["delivery_date"] == (TODAY + timedelta(days=3)).isoformat()

@@ -40,6 +40,7 @@ def create_task(
     calendar: BusinessCalendar | None = None,
     case_key: str | None = None,
     step: str | None = None,
+    notification_title: str | None = None,
 ) -> int:
     """Open a task; its due time is counted on `calendar` (a place's own working days), else the default calendar.
 
@@ -90,7 +91,7 @@ def create_task(
         tenant,
         assignee,
         "task",
-        f"New task: {title}",
+        notification_title or f"New task: {title}",
         f"Due {due:%d %b %Y %H:%M}.",
         email_extra=email_note,
         email=email,

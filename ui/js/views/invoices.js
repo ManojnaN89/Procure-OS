@@ -244,10 +244,11 @@ const InvoicesView = {
 
   /** The list views, and which server rows each one shows. `data-s` is what the tests and scripts click. */
   VIEWS: {
+    all: { label: "All", rows: () => true, empty: "No invoices" },
     needs_ap: {
       label: "Open",
       rows: (r) => r.status === "blocked" || InvoicesView.VIEWS.to_check.rows(r),
-      empty: "No invoices need AP",
+      empty: "No invoices waiting for you",
     },
     to_check: {
       label: "To check",
@@ -295,20 +296,19 @@ const InvoicesView = {
       empty: "No bills without an order",
       emptyText: "A bill under an approved category appears here.",
     },
-    all: { label: "All", rows: () => true, empty: "No invoices" },
   },
 
-  INBOX_TABS: ["to_check", "blocked", "approved", "all"],
+  INBOX_TABS: ["all", "needs_ap", "to_check", "blocked", "approved"],
 
   async renderList(container) {
     const params = Router.context?.params;
     const requested = params?.filter || params?.tab;
     const tabs = [...this.INBOX_TABS];
     if (requested && Object.hasOwn(this.VIEWS, requested) && !tabs.includes(requested)) tabs.push(requested);
-    let selectedView = tabs.includes(requested) ? requested : "to_check";
+    let selectedView = tabs.includes(requested) ? requested : "all";
     container.innerHTML = `
       <div class="page-header"><h1>${this.pluralLabel("invoice", "Invoices")}</h1></div>
-      ${this.canBook() ? this.uploadBar() : ""}
+      ${this.canBook() ? this.uploadBar() : '<p class="help">Only AP enters an invoice</p>'}
       <div class="buying-list-tools">
         <div id="invFilter">
           ${UI.filterChips({ label: "Invoice views", items: tabs.map((key) => ({ key, label: this.VIEWS[key].label, count: 0, active: key === selectedView })) })}
@@ -342,7 +342,7 @@ const InvoicesView = {
     const load = async (viewKey) => {
       const wrap = document.getElementById("tableWrap");
       if (!wrap) return;
-      const view = this.VIEWS[viewKey] || this.VIEWS.to_check;
+      const view = this.VIEWS[viewKey] || this.VIEWS.all;
       const current = ++turn;
       if (!register) wrap.innerHTML = UI.loadingState(4, "Loading invoices");
       try {
@@ -398,7 +398,7 @@ const InvoicesView = {
     };
     UI.bindFilterChips(filter, (key) => {
       selectedView = key;
-      Router.rememberFilters({ filter: key === "to_check" ? null : key });
+      Router.rememberFilters({ filter: key === "all" ? null : key, tab: null });
       return load(key);
     });
     onlyMine?.addEventListener("change", () => {
@@ -597,7 +597,7 @@ const InvoicesView = {
     const chip = (value, key, fallback) => {
       const why = checks[key] || (value == null || value === "" ? fallback || "No value was read from the document."
         : !draft.read_by && problems.length && draft.path !== "qr" ? "Check this value against the source document." : "");
-      return `<span class="draft-source" data-draft-source>${UI.statusChip(why ? "To check" : "Found", why ? "blocked" : "draft")}
+      return `<span class="draft-source" data-draft-source>${UI.statusChip(why ? "Check" : "Found", why ? "blocked" : "draft")}
         ${why ? `<span class="cell-muted">${this.esc(why)}</span>` : ""}</span>`;
     };
     const input = (label, id, value, source, options = "") => `<div data-draft-field>
