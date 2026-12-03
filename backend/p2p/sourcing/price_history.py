@@ -22,7 +22,9 @@ class LastPaid:
     on: date
 
 
-def last_paid_at(db: Session, item: str, location: str | None, uom: str | None, on: date) -> LastPaid | None:
+def last_paid_at(
+    db: Session, item: str, location: str | None, uom: str | None, on: date, *, excluding: str | None = None
+) -> LastPaid | None:
     row = db.execute(
         text(
             "select price, po_no, ordered_on from ("
@@ -34,8 +36,17 @@ def last_paid_at(db: Session, item: str, location: str | None, uom: str | None, 
             "  select h.unit_price, h.po_no, h.ordered_on from order_history h where h.item_code = :i "
             "  and h.location_code = :loc and h.unit_price is not null "
             "  and (cast(:u as text) is null or h.uom is null or h.uom = :u)"
-            ") x where ordered_on > :since and ordered_on <= :d order by ordered_on desc, po_no desc limit 1"
+            ") x where ordered_on > :since and ordered_on <= :d "
+            "and (cast(:excluding as text) is null or po_no is distinct from :excluding) "
+            "order by ordered_on desc, po_no desc limit 1"
         ),
-        {"i": item, "loc": location, "u": uom, "since": on - timedelta(days=WINDOW_DAYS), "d": on},
+        {
+            "i": item,
+            "loc": location,
+            "u": uom,
+            "since": on - timedelta(days=WINDOW_DAYS),
+            "d": on,
+            "excluding": excluding,
+        },
     ).first()
     return LastPaid(Decimal(row[0]), str(row[1]), row[2]) if row else None

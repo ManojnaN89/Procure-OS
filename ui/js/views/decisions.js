@@ -1344,17 +1344,20 @@ const DecisionsView = {
     const approve = find("Approve");
     if (!approve) return;
     const reject = find("Reject");
+    const sendBack = find("SendBack");
+    const dialog = find("DecisionDialog");
     const form = find("Decision");
     const send = find("CodeAsk");
     const code = find("Code");
     const reason = find("Reason");
     const submit = find("DecisionSubmit");
-    const note = root.querySelector(stem === "po" ? "#poChangeNote" : "#decPoNote");
+    const note = find("DecisionMessage") || root.querySelector(stem === "po" ? "#poChangeNote" : "#decPoNote");
     const version = po.approval.version ?? po.version;
     const href = `#/purchase-orders/${encodeURIComponent(po.id)}`;
     let action;
     let busy = false;
     let sent = false;
+    let opener;
 
     const say = (message) => {
       note.textContent = message;
@@ -1368,25 +1371,32 @@ const DecisionsView = {
       action = verb;
       say("");
       form.hidden = !verb;
-      approve.hidden = approving;
-      reject.hidden = verb === "reject";
+      if (dialog && verb) {
+        find("DecisionTitle").textContent = verb === "approve"
+          ? `Approve the order to ${po.supplier} for ${UI.money(po.total, true)}?`
+          : verb === "send-back" ? "Send the order back to the buyer?" : "Reject and cancel the order?";
+        if (!dialog.open) dialog.showModal();
+      } else if (!dialog) {
+        approve.hidden = approving;
+        reject.hidden = verb === "reject";
+      }
       if (verb) root.querySelector("#poMoreActions")?.removeAttribute("open");
-      find("ReasonLabel").textContent = approving ? "Approval note (optional)" : "Reason to reject";
+      find("ReasonLabel").textContent = approving ? "Approval note (optional)" : "Reason";
       find("CodeBox").hidden = !needsCode;
       find("CodeEntry").hidden = !needsCode || !sent;
       code.disabled = !needsCode || !sent;
       find("ReasonBox").hidden = needsCode && !sent;
       submit.hidden = needsCode && !sent;
-      submit.textContent = approving ? (needsCode ? "Approve with code" : "Approve order") : "Reject order";
-      submit.classList.toggle("btn-danger", !approving);
-      submit.classList.toggle("btn-primary", approving);
+      submit.textContent = dialog ? "Confirm" : approving ? (needsCode ? "Approve with code" : "Approve order") : "Reject order";
+      submit.classList.toggle("btn-danger", verb === "reject");
+      submit.classList.toggle("btn-primary", verb !== "reject");
       if (!verb) return;
       (needsCode ? (sent ? code : send) : approving ? submit : reason).focus();
     };
     const post = async (verb, body) => {
       if (busy) return;
       busy = true;
-      const buttons = [approve, reject, ...form.querySelectorAll("button")];
+      const buttons = [approve, reject, sendBack, ...form.querySelectorAll("button")].filter(Boolean);
       buttons.forEach((button) => { button.disabled = true; });
       say("");
       try {
@@ -1400,13 +1410,21 @@ const DecisionsView = {
         buttons.forEach((button) => { button.disabled = false; });
       }
     };
-    approve.onclick = () => show("approve");
-    reject.onclick = () => show("reject");
-    find("DecisionCancel").onclick = () => {
-      const opener = action === "approve" ? approve : reject;
-      show();
-      opener.focus();
+    const open = (event, verb) => {
+      opener = event.currentTarget;
+      show(verb);
     };
+    approve.onclick = (event) => open(event, "approve");
+    reject.onclick = (event) => open(event, "reject");
+    if (sendBack) sendBack.onclick = (event) => open(event, "send-back");
+    const cancel = () => {
+      if (busy) return;
+      dialog?.close();
+      show();
+      opener?.focus();
+    };
+    find("DecisionCancel").onclick = cancel;
+    dialog?.addEventListener("cancel", (event) => { event.preventDefault(); cancel(); });
     send.onclick = async () => {
       const result = await post("approval-code", {});
       if (!result) return;
@@ -1424,8 +1442,8 @@ const DecisionsView = {
       const verb = action;
       const comment = reason.value.trim();
       const entered = code.value.trim();
-      if (verb === "reject" && !comment) {
-        say("Give a reason for rejecting this order.");
+      if (verb !== "approve" && !comment) {
+        say(verb === "send-back" ? "Give a reason for sending this order back." : "Give a reason for rejecting this order.");
         reason.focus();
         return;
       }
@@ -1437,6 +1455,7 @@ const DecisionsView = {
       const result = await post(verb, verb === "approve" ? { comment, ...(po.approval.needs_code ? { code: entered } : {}) } : { reason: comment });
       if (!result) return;
       busy = true;
+      dialog?.close();
       approve.disabled = reject.disabled = submit.disabled = true;
       await done(verb, result);
     };

@@ -508,10 +508,8 @@ const DashKit = (() => {
     if (!lookupDecision && onUpdate) {
       const record = { id: no, title: options.title, supplier: options.counterparty || options.title };
       const isRecord = (route) => path === `#/${route}/${encodeURIComponent(no)}`;
-      const openRecord = no && (isRecord("purchase-orders") && ((settings) => PurchaseOrdersView.previewOrder(no, opener, settings)) ||
-        isRecord("rfqs") && ((settings) => RfqsView.previewRfq(no, opener, settings)) ||
+      const openRecord = no && (isRecord("rfqs") && ((settings) => RfqsView.previewRfq(no, opener, settings)) ||
         isRecord("requisitions") && ((settings) => RequisitionsView.previewRequest(no, opener, settings)) ||
-        isRecord("invoices") && ((settings) => InvoicesView.previewInvoice(settings.host, record, opener, null, onUpdate)) ||
         isRecord("quality-inspection/pending") && Auth.can("grn.inspect") && ((settings) =>
           ReceivingView.previewReceipt(settings.host, record, opener, "pending", (receipt) => {
             if (receipt.inspection !== "pending") onDecision?.();
