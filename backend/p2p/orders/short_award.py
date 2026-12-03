@@ -39,6 +39,18 @@ def pending(db: Session, rfq_no: str) -> list[dict[str, Any]]:
     ]
 
 
+def was_approved(db: Session, rfq_no: str) -> bool:
+    return bool(
+        db.execute(
+            text(
+                "select exists (select 1 from proposal where action = :action and payload->>'rfq' = :no "
+                "and status = 'approved' and execution = 'ok')"
+            ),
+            {"action": ACTION, "no": rfq_no},
+        ).scalar_one()
+    )
+
+
 def since_words(moment: datetime, today: date | None = None) -> str:
     """'10:34 pm' today, else '2 Dec, 10:34 pm' (India's clock)."""
     local = moment.astimezone(IST)

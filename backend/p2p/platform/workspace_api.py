@@ -834,18 +834,24 @@ def rfq_award_orders(no: str, db: Db, ctx: Ctx, line: Annotated[list[int], Query
         raise refused(*QUOTATIONS)
     rows = _rows(
         db,
-        "select a.id, s.po_no from award a join rfq_line l on l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no "
+        "select a.id, s.po_no, p.acknowledged_version = p.version as acknowledged "
+        "from award a join rfq_line l on l.rfq_no = a.rfq_no and l.line_no = a.rfq_line_no "
         "left join po_line_source s on s.source_ref = a.quote_no and s.request_no = l.request_no "
         "and s.request_line_no = l.request_line_no and s.status <> 'cancelled' "
+        "left join po p on p.no = s.po_no "
         "where a.rfq_no = :no and a.rfq_line_no = any(:lines) and a.status = 'final' and a.lapsed_at is null "
         "and not a.conditional "
         "order by a.id, s.po_no",
         no=no, lines=line,
     )  # fmt: skip
-    numbers = dict.fromkeys(row["po_no"] for row in rows if row["po_no"] and reader.can_read("po", row["po_no"]))
+    numbers = {row["po_no"]: bool(row["acknowledged"]) for row in rows if row["po_no"]
+               and reader.can_read("po", row["po_no"])}  # fmt: skip
     return {
         "ready": bool(rows) and all(row["po_no"] in numbers for row in rows),
-        "orders": [decision_followup.order_next(db, number) for number in numbers],
+        "orders": [
+            {**decision_followup.order_next(db, number), "acknowledged": acknowledged}
+            for number, acknowledged in numbers.items()
+        ],
     }
 
 

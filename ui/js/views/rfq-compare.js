@@ -376,21 +376,21 @@ function wireAward(view, host, rfq) {
 
 async function fillAwardOrders(host, rfq) {
   const banner = host.querySelector("[data-award-orders]");
-  if (!banner || rfq.kind === "period") return;
+  const trail = host.querySelector("[data-rfq-trail]");
+  if (!trail || rfq.kind === "period") return;
   const lines = rfq.comparison.lines.filter((line) => line.awarded).map((line) => line.rfq_line_no);
   if (!lines.length) return;
   const query = new URLSearchParams(lines.map((line) => ["line", line]));
   for (const delay of [0, 1000, 2000, 3000, 4000]) {
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-    if (!banner.isConnected) return;
+    if (!trail.isConnected) return;
     const result = await API.getJSON(`/api/rfqs/${encodeURIComponent(rfq.id)}/award-orders?${query}`).catch(() => null);
-    if (!result || !banner.isConnected) return;
-    if (result.orders.length) {
+    if (!result || !trail.isConnected) return;
+    trail.innerHTML = RfqsView.recordTrail(rfq, result);
+    if (banner && result.orders.length) {
       const orders = result.orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}` }));
       const label = rfq.status === "awarded" ? "Awarded" : "Some lines awarded";
       banner.innerHTML = `<strong>${label}</strong> · ${orders.join(", ")} created`;
-      const step = host.querySelector("[data-rfq-order-trail]");
-      if (step) step.innerHTML = orders.join(" · ");
     }
     if (result.ready) return;
   }
