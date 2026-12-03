@@ -1,8 +1,126 @@
-/* The Autopilot activity page (#/automated-report): the top line, the time and value strip, three groups.
-   The small figures are the MRP run page's (.mrp-cards, .mrp-fig in css/mrp-run.css). */
+﻿/* Compact activity figures, a horizontal station line per chain, and the activity table. */
+.apa-page {
+  --apa-rail: var(--color-border, #b7c3cc);
+  --apa-auto: #0f6f6b;
+  --apa-amber: #c68a24;
+  --apa-amber-text: #855000;
+}
+.apa-page .suite-page-header { margin-block-end: var(--space-3); }
 .apa-content { display: flex; flex-direction: column; gap: var(--space-3); }
-.apa-content .card { margin: 0; }
-.apa-topline { margin: 0; font-size: var(--text-lg); line-height: 1.4; }
-.apa-strip .mrp-fig-value { font-size: var(--text-lg); }
-.apa-details { margin-block-start: 2px; font-size: var(--text-xs); color: var(--color-text-secondary); }
-.apa-checks > summary { display: flex; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3) var(--space-4); cursor: pointer; }
+.apa-page .card { margin: 0; }
+.apa-page .apa-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 6px 12px;
+  margin-block-end: var(--space-3);
+}
+.apa-policy { flex: 1 1 auto; font-size: var(--text-sm); }
+.apa-edit-policy { font-size: var(--text-sm); font-weight: 650; }
+.apa-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
+.apa-kpi { padding: 8px 12px; }
+.apa-kpi-label, .apa-kpi-sub { color: var(--color-text-secondary); font-size: var(--text-xs); }
+.apa-kpi-value { margin-block: 2px; font-size: var(--text-lg); font-weight: 650; font-variant-numeric: tabular-nums; }
+.apa-estimate {
+  display: inline-block;
+  margin-inline-start: 4px;
+  padding-inline: 6px;
+  border-radius: 12px;
+  background: var(--color-surface-alt, #eef3f5);
+  font-size: 11px;
+}
+.apa-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  font-size: var(--text-xs);
+}
+.apa-card-head h2 { margin: 0; font-size: var(--text-base); }
+.apa-chain {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 12px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--apa-rail);
+}
+.apa-trigger { display: flex; flex-direction: column; align-items: start; font-size: var(--text-sm); }
+.apa-record { font-family: var(--font-mono, monospace); font-size: var(--text-xs); overflow-wrap: anywhere; }
+a.apa-record { color: var(--apa-auto); }
+.apa-track-wrap { min-width: 0; overflow-x: auto; }
+.apa-track { display: flex; min-width: max-content; padding: 0; margin: 0; list-style: none; }
+.apa-station {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1 0 104px;
+  min-width: 104px;
+  gap: 2px;
+  padding: 17px 6px 2px;
+  text-align: center;
+}
+.apa-station::before {
+  position: absolute;
+  inset: 6px 0 auto;
+  height: 2px;
+  background: var(--apa-rail);
+  content: "";
+}
+.apa-station:first-child::before { left: 50%; }
+.apa-station:last-child::before { right: 50%; }
+.apa-station::after, .apa-legend i {
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--apa-auto);
+  border-radius: 50%;
+  background: var(--color-surface, white);
+}
+.apa-station::after { position: absolute; top: 2px; left: calc(50% - 5px); content: ""; }
+.apa-station[data-state="person"]::after, .apa-legend .apa-person { border-color: var(--apa-amber); }
+.apa-station[data-state="waiting"]::after, .apa-legend .apa-waiting {
+  border-color: var(--apa-amber);
+  background: var(--apa-amber);
+}
+.apa-station[data-state="waiting"]::after { box-shadow: 0 0 0 2px #faeed3; }
+.apa-station[data-state="waiting"] strong, .apa-station[data-state="person"] strong, .apa-needs-person {
+  color: var(--apa-amber-text);
+}
+.apa-station strong { font-size: var(--text-xs); font-weight: 650; }
+.apa-station-time, .apa-legend { font-size: var(--text-xs); color: var(--color-text-secondary); }
+.apa-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 7px 16px; border-top: 1px solid var(--apa-rail); }
+.apa-legend i { display: inline-block; margin-inline-end: 4px; vertical-align: -1px; }
+.apa-table-filters { padding: 4px 16px 8px; }
+.apa-table .data-table :is(th, td) { padding: 6px 12px; }
+.apa-table [data-apa-linked] { cursor: pointer; }
+.apa-table [data-apa-linked]:hover td { background: var(--color-surface-alt, #f7fafb); }
+.apa-status { font-size: var(--text-xs); font-weight: 650; }
+.apa-show {
+  display: block;
+  width: 100%;
+  padding: 7px 16px;
+  border: 0;
+  border-top: 1px solid var(--apa-rail);
+  background: transparent;
+  color: var(--apa-auto);
+  font: inherit;
+  font-weight: 650;
+  text-align: start;
+  cursor: pointer;
+}
+.apa-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 860px) {
+  .apa-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 550px) {
+  .apa-chain { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+}

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_autopilot_policy import NOW
+from test_sourcing import _request
 from test_sourcing import db as db
 
 from p2p.agents import autopilot_activity
@@ -129,6 +130,71 @@ def test_a_stop_cleared_later_by_autopilot_is_closed() -> None:
     grouped = autopilot_activity.group(log, set())
     assert grouped["handed"][0]["resolved"] is True
     assert [row["id"] for row in grouped["done"]] == [2]
+
+
+def test_chains_follow_the_trigger_through_its_own_records(db: Session) -> None:
+    # Given an approved request with both a quotation and an order, and an unrelated MRP release with its own request.
+    admin = users.create_user(db.info["slug"], "activity-admin@x.example", "correct horse battery", "Admin", "Admin")
+    for ref in ("REQ-1", "REQ-2", "REQ-UNRELATED"):
+        _request(db, ref, [])
+    db.execute(text("insert into mrp_run (no, parameters) values ('MRP-1', jsonb_build_object('location', 'WH-BLR'))"))
+    db.execute(
+        text("""
+        insert into material_request (no, order_no, location_code, need_by, source_kind)
+        values ('MR-1', 'MRP-1', 'WH-BLR', :day, 'mrp')
+    """),
+        {"day": business_date(NOW)},
+    )
+    db.execute(text("update request set source_ref = 'MR-1' where no = 'REQ-2'"))
+    db.execute(
+        text("""
+        insert into rfq (no, request_no, due_date, delivery_location)
+        values ('RFQ-1', 'REQ-1', :day, 'WH-BLR')
+    """),
+        {"day": business_date(NOW)},
+    )
+    db.execute(
+        text("""
+        insert into po (no, request_no, supplier_code, ship_to_location)
+        select 'PO-1', 'REQ-1', code, 'WH-BLR' from supplier order by code limit 1
+    """)
+    )
+    for action, kind, ref, minute, actor in [
+        ("request.create", "request", "REQ-1", 0, "user"),
+        ("request.approved", "request", "REQ-1", 1, "user"),
+        ("sourcing.decide", "request", "REQ-1", 2, "service"),
+        ("rfq.send", "rfq", "RFQ-1", 3, "service"),
+        ("mrp.release", "mrp_run", "MRP-1", 1, "service"),
+        ("request.create", "request", "REQ-2", 2, "service"),
+        ("request.create", "request", "REQ-UNRELATED", 3, "service"),
+    ]:
+        db.execute(
+            text("""
+            insert into audit_event (action, entity, entity_id, at, actor_type, actor_id, after)
+            values (:action, :kind, :ref, :at, :actor, 'demo', cast(:after as jsonb))
+        """),
+            {
+                "action": action,
+                "kind": kind,
+                "ref": ref,
+                "at": NOW + timedelta(minutes=minute),
+                "actor": actor,
+                "after": json.dumps({"material_requests": ["MR-1"]} if kind == "mrp_run" else {}),
+            },
+        )
+    _log(db, "po.issue", "stop", "PO-1", NOW + timedelta(minutes=4), code="over_limit_po")
+
+    # When today's report is read, then each chain is chronological and a waiting station ends its branch.
+    chains = autopilot_activity.activity(db, admin, NOW + timedelta(minutes=10), "today", "WH-BLR")["chains"]
+    by_ref = {chain["trigger"]["ref"]: chain["stations"] for chain in chains}
+    assert set(by_ref) == {"REQ-1", "MRP-1"}
+    assert [(step["label"], step["record"]["ref"], step["state"]) for step in by_ref["REQ-1"]] == [
+        ("Request approved", "REQ-1", "person"),
+        ("Route chosen", "REQ-1", "automatic"),
+        ("RFQ sent", "RFQ-1", "automatic"),
+        ("Issue order", "PO-1", "waiting"),
+    ]
+    assert [step["record"]["ref"] for step in by_ref["MRP-1"]] == ["MRP-1", "REQ-2"]
 
 
 def test_reasons_are_words_from_the_recorded_checks() -> None:
@@ -253,6 +319,12 @@ def test_the_page_groups_the_period_in_words(db: Session, monkeypatch) -> None:
     check = page["checks"][0]
     assert (check["what"], check["result"]) == ("Issue the PO", "Trial: would stop")
     assert page["strip"]["orders"] == 0
+    assert page["figures"]["oldest_wait_minutes"] == 25
+    assert page["figures"]["estimated_minutes_saved"] == page["figures"]["undone"] == 0
+    assert [(chain["trigger"]["ref"], chain["stations"][0]["state"]) for chain in page["chains"]] == [
+        ("RFQ-KEEP-1", "waiting"),
+        ("PO-REM-1", "automatic"),
+    ]
 
     # And the week includes yesterday's reminder when yesterday is in the same week
     week = client.get(ACTIVITY, headers=headers, params={"period": "week"}).json()
@@ -268,6 +340,7 @@ def test_the_page_groups_the_period_in_words(db: Session, monkeypatch) -> None:
         "open": 0,
         "checks": 0,
     }
+    assert other["chains"] == []
 
 
 def test_an_unknown_period_is_refused(db: Session) -> None:
