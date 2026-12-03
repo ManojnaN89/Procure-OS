@@ -548,7 +548,7 @@ const RfqsView = {
         ? `<section class="card rfq-banner" data-award-orders aria-label="Award status"><strong>${
           r.status === "awarded" ? "Awarded" : "Some lines awarded"}</strong></section>` : ""}
       ${r.award_decision?.status === "waiting" && !r.award_waiting ? this.awardPanel(r) : ""}
-      ${this.recordTrail(r)}${UI.tabs("rfqTabs", tabs, active)}</article>`;
+      <section class="card rfq-trail" data-rfq-trail>${this.recordTrail(r)}</section>${UI.tabs("rfqTabs", tabs, active)}</article>`;
   },
 
   recordHead(r) {
@@ -570,23 +570,32 @@ const RfqsView = {
       </div></header>`;
   },
 
-  recordTrail(r) {
+  recordTrail(r, { orders = [], ready = false } = {}) {
     const c = r.comparison;
     const sent = Boolean(r.sent_at || ["sent", "award_proposed", "awarded"].includes(r.status));
     const pending = Boolean(r.award_waiting || r.award_decision?.status === "waiting");
-    const awarded = r.status === "awarded";
+    const awarded = c.lines.some((line) => line.awarded);
+    const allAwarded = c.lines.length > 0 && c.lines.every((line) => line.awarded);
+    const approved = r.kind === "period" ? r.award_decision?.status === "approved" : r.short_award_approved;
+    const approvalSkipped = awarded && !pending && !approved;
+    const orderLinks = orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}` }));
+    const accepted = allAwarded && ready && orders.length > 0 && orders.every((order) => order.acknowledged);
+    const contracts = r.award_decision?.contracts || [];
     const href = `#/rfqs/${encodeURIComponent(r.id)}`;
-    return `<section class="card rfq-trail">${UI.recordTrail({ title: "Trail", label: "RFQ trail",
-      now: awarded ? 4 : pending ? 3 : c.quotes_received ? 2 : sent ? 1 : 0,
+    const afterAward = r.kind === "period" ? (contracts.length ? -1 : 4) : accepted ? -1 : orders.length ? 5 : 4;
+    return UI.recordTrail({ title: "Trail", label: "RFQ trail",
+      now: pending ? 3 : awarded ? afterAward : c.quotes_received ? 2 : sent ? 1 : 0,
       steps: [
         { name: "RFQ sent", href: href + "?tab=suppliers", done: sent, lines: [r.sent_at ? UI.date(r.sent_at) : ""] },
         { name: "Quotes in", href: href + "?tab=quotes", done: pending || awarded || (c.invited > 0 && c.quotes_received >= c.invited),
           lines: [`${c.quotes_received}/${c.invited}`] },
-        { name: "Award", href: href + "?tab=quotes", done: pending || awarded },
-        { name: "Award approval", done: r.award_decision?.status === "approved" },
-        ...(r.kind === "period" ? [{ name: "Rate contract" }] : [{ name: "Purchase order", lines: ['<span data-rfq-order-trail></span>'] }, { name: "Supplier accepts" }]),
+        { name: "Award", href: href + "?tab=quotes", done: awarded },
+        { name: "Manager OK", done: !pending && (approved || approvalSkipped), lines: [approvalSkipped ? "Not needed" : ""] },
+        ...(r.kind === "period" ? [{ name: "Rate contract", done: contracts.length > 0 }]
+          : [{ name: "Purchase order", done: orders.length > 0, lines: [orderLinks.join(" · ")] },
+            { name: "Supplier accepts", done: accepted }]),
       ],
-    })}</section>`;
+    });
   },
 
   // ---- the letter each supplier gets, first on the page, and the one action that sends it (D42)
@@ -1275,17 +1284,54 @@ const RfqsView = {
     }).join("");
     const value = w.value == null ? "" : UI.money(w.value, true);
     const body = `<div class="rfq-decision-grid"><div>
+      <h3>What you are asked to decide</h3>
+      <p>The buyer asks to award with fewer qualifying quotes than required.</p>
       <p class="cell-muted">Buyer’s reason · ${this.esc([w.proposed_by, w.since_words].filter(Boolean).join(" · "))}</p>
       <blockquote>${this.esc(w.reason || "No reason recorded.")}</blockquote>
       <p><strong>If you approve</strong> · ${r.kind === "period" ? "The award moves to the period award approval."
         : "The selected suppliers are awarded and purchasing creates the orders. Each order follows its own approval rules."}</p>
       <p><strong>If you reject</strong> · The RFQ returns to the buyer for a new selection.</p>
-      </div><div>${DecisionsView.lineTable([{ label: "Line" }, { label: "Proposed award" }, { label: "Item value", num: true }], rows)}
+      </div><div>${this.awardChecks(r, w)}
+        ${DecisionsView.lineTable([{ label: "Line" }, { label: "Proposed award" }, { label: "Item value", num: true }], rows)}
         ${value ? `<p><strong>${value}</strong> · items before GST and charges</p>` : ""}</div></div>
       ${w.stale ? `<p class="u-danger">This selection is out of date. ${this.esc(w.stale)}.</p>` : ""}
       ${w.others ? `<p class="cell-muted">${this.esc(plural(w.others, "more award"))} waiting after this one.</p>` : ""}`;
     return `<section id="rfqAwardDecision">${UI.card({ title: "Award with too few qualifying quotes",
       body, foot: DecisionsView.proposalBar("Approve award") })}</section>`;
+  },
+
+  awardChecks(r, award) {
+    const comparison = r.comparison;
+    const selected = comparison.lines.filter((line) => award.lines.some((part) => part.line_no === line.rfq_line_no));
+    const counts = [...new Set(selected.map((line) => line.qualifying))];
+    const needed = comparison.min_quotes;
+    const countWords = (n) => `${plural(n, "qualifying quote")} · ${needed} required`;
+    const countChecks = counts.length === 1 ? [countWords(counts[0])]
+      : selected.map((line) => `${line.name} · ${countWords(line.qualifying)}`);
+    const prices = selected.flatMap((line) => {
+      const choice = award.lines.find((part) => part.line_no === line.rfq_line_no);
+      return choice.picked.flatMap((part) => {
+        const offer = line.offers.find((entry) => entry.supplier_code === part.supplier_code);
+        if (!offer || offer.last_price == null) return [];
+        const quoted = DashKit.paise(offer.net_price);
+        const lastPaid = DashKit.paise(offer.last_price);
+        const above = quoted != null && lastPaid != null && quoted > lastPaid;
+        const text = `${line.name} · ${part.supplier_name} ${UI.money(offer.net_price, true)} vs ${UI.money(offer.last_price, true)} last paid per unit`;
+        return [`<li${above ? ' class="rfq-compare-risk"' : ""}>${this.esc(text)}</li>`];
+      });
+    });
+    const budget = {
+      over: "The request’s recorded budget check was over budget.",
+      warn: "The request’s recorded budget check was near the limit.",
+      ok: "The request’s recorded budget check was within budget.",
+    }[award.request_budget_status];
+    return `<h3>Checks</h3><ul class="u-list">
+      <li>${comparison.quotes_received} of ${comparison.invited} invited suppliers quoted</li>
+      ${countChecks.map((check) => `<li>${this.esc(check)}</li>`).join("")}
+      ${prices.join("")}
+      ${award.approved_request_value != null ? `<li>Approved request estimate · ${UI.money(award.approved_request_value, true)} before GST</li>` : ""}
+      ${budget ? `<li${award.request_budget_status === "ok" ? "" : ' class="rfq-compare-risk"'}>${budget}</li>` : ""}
+    </ul>`;
   },
 
   /** A period award waits for the po band's person: shown with what the decision covers and who decides it. */

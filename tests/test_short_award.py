@@ -124,6 +124,25 @@ def test_approving_makes_the_award_and_its_order(short: tuple[Session, str]) -> 
     assert _status(db_, rfq) == "awarded"
     made = db_.execute(text("select no from po where supplier_code = 'S1'")).scalars().all()
     assert result["orders"] == made and len(made) == 1
+    buyer = _headers(db_.info["slug"], db_.info["buyer"], "Buyer")
+    detail = client.get(f"/api/rfqs/{rfq}", headers=buyer)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["short_award_approved"] is True
+
+    path = f"/api/rfqs/{rfq}/award-orders?line=1"
+    response = client.get(path, headers=buyer)
+    assert response.status_code == 200, response.text
+    orders = response.json()
+    assert orders["ready"] and [(order["no"], order["acknowledged"]) for order in orders["orders"]] == [
+        (made[0], False)
+    ]
+
+    db_.execute(
+        text("update po set status = 'part_received', acknowledged_version = version where no = :no"),
+        {"no": made[0]},
+    )
+    db_.commit()
+    assert client.get(path, headers=buyer).json()["orders"][0]["acknowledged"] is True
 
 
 def test_approving_a_proposal_whose_line_was_awarded_since_closes_it_without_a_500(short: tuple[Session, str]) -> None:
@@ -168,6 +187,7 @@ def test_with_nothing_waiting_the_page_offers_the_award_as_before(short: tuple[S
     page = client.get(f"/api/rfqs/{rfq}", headers=_headers(db_.info["slug"], db_.info["buyer"], "Buyer")).json()
 
     assert page["award_waiting"] is None and page["comparison"]["can_award"] is True
+    assert page["short_award_approved"] is False
 
 
 @pytest.mark.parametrize("with_terms", [True, False])

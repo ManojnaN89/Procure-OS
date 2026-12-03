@@ -1884,6 +1884,28 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     today = business_today()
     comparison = quotes.comparison_as_shown(db, no, today, explain=show_why)
     policy = input_policy.load(db)
+    award_waiting = short_award.as_json(db, no, ctx.user_id, today)
+    if award_waiting and award_waiting["can_decide"] and (request_no := r["request_no"]):
+        reader = track.Reader(db, ctx.user_id)
+        if reader.can_read("request", request_no):
+            request = (
+                db.execute(
+                    text(
+                        "select total_value, budget_check from request where no = :no and status in ('approved', 'closed')"
+                    ),
+                    {"no": request_no},
+                )
+                .mappings()
+                .first()
+            )
+            if request:
+                award_waiting["approved_request_value"] = _money(request["total_value"])
+                if reader.has("request", request_no, "budget.view"):
+                    statuses = {check.get("status") for check in request["budget_check"] or []}
+                    award_waiting["request_budget_status"] = next(
+                        (status for status in ("over", "warn") if status in statuses),
+                        "ok" if statuses == {"ok"} else None,
+                    )
     return {
         "id": r["no"],
         "title": f"{r['category'] or 'Quotation request'}: {count(len(lines), 'item')} for "
@@ -1897,7 +1919,8 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "confirmed_at": _iso(r["confirmed_at"]),
         "confirmed_via": r["confirmed_via"],
         "award_decision": award_approval.as_json(db, no, ctx.user_id, supplier_why_allowed=show_why),
-        "award_waiting": short_award.as_json(db, no, ctx.user_id, today),  # too few quotes: the Manager decides
+        "award_waiting": award_waiting,
+        "short_award_approved": any(line.awarded for line in comparison.lines) and short_award.was_approved(db, no),
         "status": r["status"],
         "category_code": r["category_code"],
         "category_name": r["category"],
