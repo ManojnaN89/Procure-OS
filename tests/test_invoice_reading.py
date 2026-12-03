@@ -298,7 +298,7 @@ def test_a_plain_pdf_is_read_by_the_model_checked_against_its_text_and_confirmed
 
     draft = _draft(ledger, draft_id)
     assert provider.calls == ["cheap"]
-    assert (draft["status"], draft["path"], draft["problems"], draft["prompt_version"]) == ("pending", "model", [], "2")
+    assert (draft["status"], draft["path"], draft["problems"], draft["prompt_version"]) == ("pending", "model", [], step.PROMPT_VERSION)
     assert draft["model"] == "fake/cheap" and D(str(draft["confidence"])) == D("0.95")
     done = reading.confirm_draft(ledger, draft_id, 1, as_of=TODAY)
     assert (done.status, done.result) == ("approved", "matched")
