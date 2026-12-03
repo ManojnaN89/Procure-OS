@@ -1,17 +1,19 @@
 """The Autopilot activity page: what Autopilot did by itself in a period, what it handed to a person, its checks.
 
-Read only. Every row comes from `autopilot_log`; a step counts as done only when the business action happened (an
-approval or award in the audit log, a sent phase for an RFQ or PO, the decision itself for a supplier change or a
-reminder). Figures are worked out here, the page lays them out.
+Read only. The table groups `autopilot_log` rows. A step counts as done when its business action happened.
+The chains also show related milestones from the audit log.
 """
 
+from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import cache
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
-from p2p.agents import autopilot_visibility
+from p2p.agents import ai_feed, autonomy, autopilot_capacity, autopilot_policy, autopilot_visibility
+from p2p.agents import autopilot_activity_chains as timeline
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, round_money
 from p2p.platform import permissions
@@ -19,7 +21,9 @@ from p2p.platform.rows import rows
 
 Period = Literal["today", "week", "month"]
 Group = Literal["done", "handed", "checks"]
-CHECKS_SHOWN = 200
+# Estimated manual handling time per completed dispatch, from the activity design.
+RFQ_MINUTES = 15
+ORDER_MINUTES = 20
 
 # What each finished step is called in the "Done by itself" list.
 DONE_WORDS = {
@@ -83,15 +87,46 @@ _LOG = """
     where l.business_date between :start and :end
     order by l.occurred_at, l.id
 """
-_AUDITED = """
-    select entity, entity_id, action, after->>'policy_revision' as revision, after->'awards' as awards
-    from audit_event
-    where at >= :start and at < :end and (
-        (entity = 'request' and action = 'request.approved' and actor_type = 'rule' and actor_id = 'autopilot.request')
-        or (entity = 'rfq' and action = 'rfq.award' and actor_type = 'service' and actor_id = 'autopilot')
-    )
-    order by id
-"""
+_COMPLETION_AUDITS = {
+    "stock_check.confirm": "stock_check.confirm",
+    "request.create": "request.create",
+    "request.approve": "request.approved",
+    "source.route": "sourcing.decide",
+    "rfq.send": "rfq.send",
+    "rfq.award": "rfq.award",
+    "po.draft": "po.create",
+    "po.issue": "po.send",
+    "po.send": "po.send",
+}
+_DONE_STATIONS = {
+    "po.issue": "Order sent",
+    "po.send": "Order sent",
+    "supplier.change": "Change accepted",
+    "delivery.remind": "Delivery chased",
+}
+_WAIT_STATIONS = {
+    "stock_check.confirm": "Confirm stock",
+    "request.create": "Draft request",
+    "request.approve": "Approve request",
+    "source.route": "Choose route",
+    "rfq.send": "Send RFQ",
+    "quote.read": "Review quote",
+    "rfq.award": "Award quotes",
+    "po.draft": "Draft order",
+    "po.issue": "Issue order",
+    "po.send": "Send order",
+    "supplier.change": "Review change",
+}
+
+
+def _completion(event: dict[str, Any]) -> str | None:
+    if event["entity"] == "request" and event["action"] == "request.approved":
+        if (event["actor_type"], event["actor_id"]) == ("rule", "autopilot.request"):
+            return "request.approve"
+    if event["entity"] == "rfq" and event["action"] == "rfq.award":
+        if (event["actor_type"], event["actor_id"]) == ("service", "autopilot"):
+            return "rfq.award"
+    return None
 
 
 def period_range(period: Period, today: date) -> tuple[date, date]:
@@ -257,6 +292,95 @@ def _details(row: dict[str, Any]) -> str:
     return " · ".join(part for part in (reason, f"Policy version {row['policy_revision']}") if part)
 
 
+def _short_stop(row: dict[str, Any]) -> str:
+    code = row["reason_code"]
+    if code in {"over_limit_request", "over_limit_po"}:
+        limit = _limit_words(row, code)
+        return limit.replace("within", "Over", 1) or "Over policy limit"
+    return {
+        "stale_data": "ERP data out of date",
+        "duplicate": "Possible duplicate request",
+        "no_budget": "Not enough budget",
+        "supplier_ineligible": "Supplier needs review",
+        "contract_no_room": "Contract limit reached",
+        "too_few_quotes": "Too few qualifying quotes",
+        "daily_cap": "Daily limit reached",
+        "unclear_rule": "No clear rule",
+        "kept_for_person": "Person required by policy",
+        "autopilot_off": "Autopilot switched off",
+        "work_held": "Waiting for retry",
+        "segregation_of_duties": "Needs a different person",
+        "unverified_reference": "Unverified supplier message",
+        "action_locked": "Person always required",
+        "price_jump": "Price above tolerance",
+    }.get(code, "Needs review")
+
+
+def _short_done(row: dict[str, Any]) -> str:
+    if row["action"] == "request.approve":
+        return _limit_words(row, "over_limit_request").capitalize() or "Within policy"
+    if row["action"] in {"po.issue", "po.send"}:
+        return _done_reason(row).split(", within ", 1)[0]
+    if row["action"] == "rfq.send":
+        invited = _check(row, "too_few_suppliers").get("evidence", {}).get("invited")
+        if invited:
+            return f"{invited} {'supplier' if invited == 1 else 'suppliers'} invited"
+    return {
+        "rfq.send": "Buying rule met",
+        "rfq.award": "Enough qualifying quotes",
+        "supplier.change": "Change within tolerance",
+        "supplier.remind": "Awaiting acknowledgement",
+        "delivery.remind": "Delivery due",
+    }[row["action"]]
+
+
+def _chains(
+    db: Session,
+    done: list[dict[str, Any]],
+    handed: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+    may_read: Callable[[timeline.Record], bool],
+) -> list[dict[str, Any]]:
+    stations = [timeline.audit_station(event) for event in events]
+    anchors = {
+        timeline.audit_record(event)
+        for event in events
+        if event["action"] in {"request.approved", "mrp.release", "autopilot.po_undo"}
+    }
+    audited = {(event["action"], timeline.audit_record(event)) for event in events}
+    human_completions = {
+        (event["action"], timeline.audit_record(event)): event["at"]
+        for event in events
+        if event["actor_type"] == "user"
+    }
+    for row in done:
+        if record := row["record"]:
+            station = timeline.Station(_DONE_STATIONS.get(row["action"], row["what"]), record, row["at"])
+            anchors.add(station.key)
+            if (_COMPLETION_AUDITS.get(row["action"]), station.key) not in audited:
+                stations.append(station)
+    for row in handed:
+        if record := row["record"]:
+            station = timeline.Station(
+                _WAIT_STATIONS.get(row["action"], "Review step"),
+                record,
+                row["at"],
+                "person" if row["state"] == "closed" else "waiting",
+            )
+            anchors.add(station.key)
+            human_at = human_completions.get((_COMPLETION_AUDITS.get(row["action"]), station.key))
+            if station.state == "waiting" or human_at is None or human_at < station.at:
+                stations.append(station)
+    parents = timeline.links(db, {station.key for station in stations}, may_read)
+    for event in events:
+        if event["action"] == "mrp.release":
+            for ref in (event["after"] or {}).get("material_requests", []):
+                key = ("material_request", ref)
+                if may_read(key):
+                    parents.setdefault(key, set()).add(timeline.audit_record(event))
+    return timeline.build(stations, parents, anchors)
+
+
 def _values(db: Session, done: list[dict[str, Any]], awards: dict[str, Any]) -> dict[int, Decimal | None]:
     """The value of each finished step, before GST: the recorded taxable value, else the order or the RFQ estimate."""
     records = [_record(row) for row in done]
@@ -310,6 +434,35 @@ def _strip(db: Session, start: date, end: date, plant: str | None, autopilot_ord
     }
 
 
+def _policy(db: Session, today: date) -> dict[str, Any]:
+    policy = autopilot_policy.policy_in_force(db, today)
+    used_count, used_value = autopilot_capacity._usage(db, today)
+    return {
+        "mode": "off" if not policy.enabled or autonomy.switch_is_on(db) else "trial" if policy.trial_mode else "on",
+        "order_limit": str(policy.autopilot_limit),
+        "daily_count": policy.daily_cap_count,
+        "daily_value": str(policy.daily_cap_value),
+        "used_count": used_count,
+        "used_value": str(used_value),
+        "undo_minutes": policy.undo_minutes,
+    }
+
+
+def _handoff_state(row: dict[str, Any], completed: datetime | None) -> str:
+    status = row["task_status"]
+    if row["resolved"] or (status and status not in {"open", "overdue"}):
+        return "closed"
+    if completed is not None and completed >= row["occurred_at"]:
+        return "closed"
+    return str(status or "open")
+
+
+def _handoff_value(row: dict[str, Any]) -> str | None:
+    code = "over_limit_request" if row["subject_type"] == "request" else "over_limit_po"
+    taxable = _check(row, code).get("evidence", {}).get("taxable")
+    return None if taxable is None else str(round_money(taxable))
+
+
 def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | None) -> dict[str, Any]:
     today = now.astimezone(IST).date()
     start, end = period_range(period, today)
@@ -332,10 +485,46 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
     parents = {pid for row in log if row["phase"] == "sent" and (pid := _parent_id(row)) is not None}
     known = {row["id"] for row in log}
     if missing := parents - known:  # a decision from before the period whose order went out in it
-        log = [*rows(db, "select * from autopilot_log where id = any(:ids) order by id", ids=list(missing)), *log]
-    audit_rows = rows(db, _AUDITED, start=since, end=until)
-    audited = {("request.approve" if a["entity"] == "request" else "rfq.award", a["entity_id"]) for a in audit_rows}
-    awards = {a["entity_id"]: a["awards"] for a in audit_rows if a["entity"] == "rfq" and a["awards"]}
+        log = [
+            *(
+                row
+                for row in rows(db, "select * from autopilot_log where id = any(:ids) order by id", ids=list(missing))
+                if visible(row)
+            ),
+            *log,
+        ]
+    visible_records = {(record["kind"], record["ref"]) for row in log if (record := _record(row))}
+
+    @cache
+    def may_read(key: timeline.Record) -> bool:
+        if key in visible_records:
+            return True
+        kind, ref = key
+        subject = {"type": kind, "ref": ref}
+        found = ai_feed.scope_of(db, subject)
+        if found is None or (plant and plant != found["location"]):
+            return False
+        if admin or ai_feed.can_read(db, uid, subject):
+            return True
+        if kind == "mrp_run":
+            return ai_feed.can_act_on(db, uid, subject, "mrp.release")
+        return kind in {"request", "rfq", "po"} and any(
+            ai_feed.can_act_on(db, uid, subject, right) for right in autopilot_visibility.DASHBOARD_PERMISSIONS
+        )
+
+    audit_rows = [
+        event
+        for event in timeline.audit_events(db, since, until)
+        if may_read(timeline.audit_record(event))
+        or (event["action"] == "stock_check.confirm" and may_read((event["entity"], event["entity_id"])))
+    ]
+    audited = {(action, event["entity_id"]) for event in audit_rows if (action := _completion(event))}
+    awards = {
+        event["entity_id"]: event["after"]["awards"]
+        for event in audit_rows
+        if _completion(event) == "rfq.award" and (event["after"] or {}).get("awards")
+    }
+    completed_at = {(event["action"], timeline.audit_record(event)): event["at"] for event in audit_rows}
     grouped = group(log, audited)
     values = _values(db, grouped["done"], awards)
     # A purchase moves through several steps (request, RFQ, PO): its value counts once, at its largest.
@@ -351,6 +540,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             "record": _record(row),
             "value": None if values[row["id"]] is None else str(values[row["id"]]),
             "reason": _done_reason(row),
+            "short_reason": _short_done(row),
             "at": row["done_at"],
             "details": f"Policy version {row['policy_revision']}",
         }
@@ -362,12 +552,16 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             "what": STEP_WORDS.get(row["action"], row["action"]),
             "record": _record(row),
             "why": _stop_reason(row),
+            "short_reason": _short_stop(row),
+            "value": _handoff_value(row),
             "owner": row["owner_name"],
+            "assigned_to_you": row["owner_id"] == uid,
             "since": row["task_since"] or row["first_at"],
             "at": row["occurred_at"],
-            "state": "closed"
-            if row["resolved"] or (row["task_status"] and row["task_status"] not in {"open", "overdue"})
-            else row["task_status"] or "open",
+            "state": _handoff_state(
+                row,
+                completed_at.get((_COMPLETION_AUDITS.get(row["action"]), (row["subject_type"], row["subject_ref"]))),
+            ),
             "details": _details(row),
         }
         for row in grouped["handed"]
@@ -385,6 +579,8 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
         for row in grouped["checks"]
     ]
     orders_sent = sum(row["action"] in {"po.issue", "po.send"} for row in grouped["done"])
+    rfqs_sent = sum(row["action"] == "rfq.send" for row in grouped["done"])
+    oldest = min((item["since"] for item in handed if item["state"] != "closed"), default=None)
     return {
         "period": period,
         "from": start,
@@ -397,7 +593,16 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             "checks": len(checks),
         },
         "strip": _strip(db, start, end, plant, orders_sent),
+        "policy": _policy(db, today),
+        "figures": {
+            "oldest_wait_minutes": None if oldest is None else max(0, (now - oldest) // timedelta(minutes=1)),
+            "estimated_minutes_saved": rfqs_sent * RFQ_MINUTES + orders_sent * ORDER_MINUTES,
+            "rfq_minutes": RFQ_MINUTES,
+            "order_minutes": ORDER_MINUTES,
+            "undone": sum(event["action"] == "autopilot.po_undo" for event in audit_rows),
+        },
+        "chains": _chains(db, done, handed, audit_rows, may_read),
         "done": done,
         "handed": handed,
-        "checks": checks[:CHECKS_SHOWN],
+        "checks": checks,
     }
