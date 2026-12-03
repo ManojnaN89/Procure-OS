@@ -47,10 +47,15 @@ _AUDIT = """
     order by at, id
 """
 _LINKS = """
-    with downstream as (
-        select 'rfq' as kind, no as ref, request_no from rfq where no = any(:rfqs)
-        union select 'rfq', rfq_no, request_no from rfq_line where rfq_no = any(:rfqs)
-        union select 'po', no, request_no from po where no = any(:orders)
+    with orders as (
+        select no, request_no, rfq_no from po where no = any(:orders)
+    ), quotations as (
+        select no from rfq where no = any(:rfqs)
+        union select rfq_no from orders where rfq_no is not null
+    ), downstream as (
+        select 'rfq' as kind, no as ref, request_no from rfq where no in (select no from quotations)
+        union select 'rfq', rfq_no, request_no from rfq_line where rfq_no in (select no from quotations)
+        union select 'po', no, request_no from orders
         union select 'po', po_no, request_no from po_request where po_no = any(:orders)
     ), requests as (
         select no, source_ref from request where no = any(:requests)
@@ -63,6 +68,9 @@ _LINKS = """
         where b.request_no in (select no from requests)
     )
     select kind, ref, 'request' as parent_kind, request_no as parent from downstream where request_no is not null
+    union
+    select 'po', o.no, 'rfq', o.rfq_no from orders o where o.rfq_no is not null
+        and not exists (select 1 from downstream d where d.kind = 'po' and d.ref = o.no and d.request_no is not null)
     union select 'request', request_no, 'material_request', mr_no from demand
     union select 'stock_check', no, 'material_request', mr_no from stock_check where no = any(:checks)
     union
@@ -128,6 +136,15 @@ def links(db: Session, records: set[Record], may_read: Callable[[Record], bool])
     return parents
 
 
+def _trigger(key: Record, stations: list[Station]) -> dict[str, Any]:
+    kind, ref = key
+    preferred = {"request": AUDIT_LABELS["request.approved"], "mrp_run": AUDIT_LABELS["mrp.release"]}
+    own = [station for station in stations if station.key == key]
+    event = next((station for station in own if station.label == preferred.get(kind)), None)
+    event = event or (own[0] if own else None)
+    return {"kind": kind, "ref": ref, "label": event.label if event else None, "at": event.at if event else None}
+
+
 def build(
     stations: list[Station],
     parents: dict[Record, set[Record]],
@@ -150,6 +167,6 @@ def build(
                 grouped[root].append(station)
 
     return [
-        {"trigger": {"kind": kind, "ref": ref}, "stations": [asdict(station) for station in items]}
-        for (kind, ref), items in sorted(grouped.items(), key=lambda entry: (entry[1][0].at, entry[0]), reverse=True)
+        {"trigger": _trigger(key, items), "stations": [asdict(station) for station in items]}
+        for key, items in sorted(grouped.items(), key=lambda entry: (entry[1][0].at, entry[0]), reverse=True)
     ]

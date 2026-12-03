@@ -40,28 +40,28 @@
 }
 .apa-card-head h2 { margin: 0; font-size: var(--text-base); }
 .apa-chain {
-  display: grid;
-  grid-template-columns: 150px minmax(0, 1fr);
-  gap: 12px;
   padding: 8px 16px;
   border-top: 1px solid var(--apa-rail);
 }
-.apa-trigger { display: flex; flex-direction: column; align-items: start; font-size: var(--text-sm); }
+.apa-trigger { margin: 0 0 5px; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.apa-trigger time { font-weight: normal; }
 .apa-record { font-family: var(--font-mono, monospace); font-size: var(--text-xs); overflow-wrap: anywhere; }
 a.apa-record { color: var(--apa-auto); }
-.apa-track-wrap { min-width: 0; overflow-x: auto; }
-.apa-track { display: flex; min-width: max-content; padding: 0; margin: 0; list-style: none; }
+.apa-track { display: flex; flex-wrap: wrap; row-gap: 8px; padding: 0; margin: 0; list-style: none; }
 .apa-station {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
-  flex: 1 0 104px;
-  min-width: 104px;
+  flex: 1 1 92px;
+  min-width: 0;
+  box-sizing: border-box;
   gap: 2px;
-  padding: 17px 6px 2px;
+  padding: 15px 4px 2px;
   text-align: center;
 }
+.apa-station > :is(.apa-record, strong, .apa-station-time) { max-width: 100%; overflow-wrap: anywhere; }
+.apa-station .apa-record { font-size: 10px; }
 .apa-station::before {
   position: absolute;
   inset: 6px 0 auto;
@@ -120,7 +120,4 @@ a.apa-record { color: var(--apa-auto); }
 }
 @media (max-width: 860px) {
   .apa-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 550px) {
-  .apa-chain { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }

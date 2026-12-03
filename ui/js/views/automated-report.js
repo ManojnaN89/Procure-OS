@@ -187,20 +187,21 @@ const AutomatedReportView = (() => {
   }
 
   function metro({ chains, period }) {
-    const rows = chains.map(({ trigger, stations }) => `<div class="apa-chain">
-      <div class="apa-trigger">
-        <strong>${esc(({ mrp_run: "MRP release", request: "Purchase request", material_request: "Material request",
-          stock_check: "Stock check", rfq: "Quotation request", po: "Purchase order" })[trigger.kind] || "Activity")}</strong>
-        ${recordLink(trigger)}
-      </div>
-      <div class="apa-track-wrap" tabindex="0" role="group" aria-label="Stations for ${esc(trigger.ref)}">
-        <ol class="apa-track">${stations.map((station) => `<li class="apa-station" data-state="${esc(station.state)}">
-          <strong>${esc(station.label)}</strong>
-          ${recordLink(station.record)}
-          <span class="apa-station-time">${station.state === "waiting" ? "Waiting since " : ""}${time(station.at, period)}</span>
-          ${station.state === "person" ? '<span class="apa-sr-only">Person needed</span>' : ""}
-        </li>`).join("")}</ol>
-      </div></div>`).join("");
+    const rows = chains.map(({ trigger, stations }) => {
+      const verb = trigger.label === "Request approved" ? "approved" : trigger.label === "MRP released" ? "released" : "";
+      const action = verb ? ` ${verb}` : trigger.label ? ` · ${esc(trigger.label)}` : "";
+      return `<div class="apa-chain">
+        <h3 class="apa-trigger">${recordLink(trigger)}${action}${trigger.at ? ` · ${time(trigger.at, period)}` : ""}</h3>
+        <ol class="apa-track" role="list" aria-label="Stations for ${esc(trigger.ref)}">
+          ${stations.map((station) => `<li class="apa-station" data-state="${esc(station.state)}">
+            <strong>${esc(station.label)}</strong>
+            ${recordLink(station.record)}
+            <span class="apa-station-time">${station.state === "waiting" ? "Waiting since " : ""}${time(station.at, period)}</span>
+            ${station.state === "person" ? '<span class="apa-sr-only">Person needed</span>' : ""}
+          </li>`).join("")}
+        </ol>
+      </div>`;
+    }).join("");
     return `<section class="card apa-map" aria-labelledby="apa-map-title">
       <div class="apa-card-head"><h2 id="apa-map-title">Trigger to result</h2>
         <span class="cell-muted">${esc(plural(chains.length, "chain"))}</span></div>
@@ -255,7 +256,7 @@ const AutomatedReportView = (() => {
     loadStyles();
     const query = { ...Object.fromEntries(new URLSearchParams(params.id || "")), ...params };
     // Links from older reports give a date range and open on the month.
-    const period = periods.some(([key]) => key === query.period) ? query.period : query.from ? "month" : "today";
+    const period = periods.some(([key]) => key === query.period) ? query.period : query.from ? "month" : "week";
     const state = { period, plant: query.plant || "", group: "all", showAll: false };
     const api = params.api || API;
     const chips = UI.filterChips({ label: "Period", items: periods.map(([key, label]) =>
