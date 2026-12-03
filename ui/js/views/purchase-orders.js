@@ -227,7 +227,7 @@ const PurchaseOrdersView = {
         key: r.id, selectable: canSend(r),
         values: { amount: r.amount, order: r.supplier, status: r.status, date: r.created_at, due: r.deliveryDue },
         cells: {
-          order: UI.recordButton(this.listTitle(r, this.itemDetails?.get(r.id)), r.id) + this.autopilotLine(r), date: UI.date(r.created_at),
+          order: UI.recordButton(this.listTitle(r, this.itemDetails?.get(r.id)), r.id) + (r.title && r.supplier ? `<div class="cell-muted">${this.esc(r.supplier)}</div>` : "") + this.autopilotLine(r), date: UI.date(r.created_at),
           answer: this.supplierStageMarkup(r),
           delivery: this.deliveryChip(r),
           place: UI.tableText(r.ship_to_name || "—"),

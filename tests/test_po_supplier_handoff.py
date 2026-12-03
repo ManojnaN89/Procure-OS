@@ -245,6 +245,8 @@ def test_supplier_answer_reasons_reduce_the_next_vendor_score(
     body = {"po_version": 1, "answer": answer, "reason": "Material unavailable"}
     if answer == "change":
         body["changes"] = [{"line_no": 1, "field": "delivery_on", "value": "2026-12-15"}]
+    if answer == "accept":
+        body["acceptance"] = acceptance_for(shop, po_no)
     result = client.post(f"{PORTAL}/orders/{po_no}/answer", headers=headers, json=body)
     assert result.status_code == 200, result.text
 

@@ -317,7 +317,8 @@ def test_order_progress_excludes_receipts_and_invoices_of_a_sibling_order(ledger
 def test_invoice_payment_detail_only_shows_an_msme_deadline_for_a_small_supplier(
     ledger: Session, outbox: Outbox, size: str, deadline: str | None
 ) -> None:  # noqa: F811
-    # Given a booked invoice with a 30-day supplier agreement.
+    # Given a received order whose supplier then records a 30-day MSME agreement, and a booked invoice.
+    po_no, _ = _goods(ledger)
     ledger.execute(
         text(
             "update supplier set msme_category = :s, msme_agreement = true, agreed_payment_days = 30 where code = 'S1'"
@@ -325,7 +326,6 @@ def test_invoice_payment_detail_only_shows_an_msme_deadline_for_a_small_supplier
         {"s": size},
     )
     ledger.commit()
-    po_no, _ = _goods(ledger)
     entered = _invoice(ledger, po_no)
     slug, sfx = ledger.info["slug"], ledger.info["sfx"]
     ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "AP Clerk", "AP")

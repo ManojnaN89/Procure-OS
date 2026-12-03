@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import text
-from test_supplier_portal import PATH, QUOTE_TERMS, START, _invite, _login, client
+from test_supplier_portal import PATH, QUOTE_TERMS, START, _invite, _issue, _login, _verify, client
 from test_supplier_portal import portal_world as portal_world
 
 from p2p.orders import document, quotes, versions
@@ -140,6 +140,9 @@ def test_typed_quote_keeps_its_attachment_and_only_prices_invited_lines(
     assert receipt["has_attachment"] and receipt["submitted_at"]
     assert _get(path, a)["can_revise_quote"]
     clock[0] += timedelta(days=1)
+    # a day later the 8-hour supplier session has ended: sign in again
+    assert _issue(co, "A").status_code == 202
+    a = {"Authorization": "Bearer " + _verify(co, sent[-1], "A").json()["token"]}
     assert not _get(path, a)["can_revise_quote"]
 
 
