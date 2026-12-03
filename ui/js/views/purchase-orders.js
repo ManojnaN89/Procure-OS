@@ -489,15 +489,7 @@ const PurchaseOrdersView = {
     });
     const messages = document.getElementById("supplierMessagesBox");
     if (messages && po.sent_at) SupplierMessages.mount(messages, "orders", po.id);
-    const invoices = container.querySelector("#poInvoicesBox");
-    if (po.can_track) {
-      if (refresh) TrackView.attach(container, "purchase-orders", id);
-      TrackView.load(po.id).then((trace) => {
-        if (!page?.isConnected) return;
-        this.fillInvoices(trace, invoices);
-        page.querySelector("#poFlow").innerHTML = this.trail(po, trace);
-      }, () => this.fillInvoices(null, invoices));
-    }
+    if (po.can_track && refresh) TrackView.attach(container, "purchase-orders", id);
   },
 
   /** `GET /controls` is optional for drawing: a person who may not change an order still reads the document. */
@@ -565,32 +557,34 @@ const PurchaseOrdersView = {
     </div>`;
   },
 
-  trail(po, trace) {
-    const items = (key) => trace?.stages?.find((stage) => stage.stage === key)?.items || [];
-    const invoices = items("invoice");
-    const paid = invoices.filter((invoice) => invoice.status !== "cancelled").length > 0 &&
-      invoices.every((invoice) => ["cancelled", "paid"].includes(invoice.status));
+  trail(po) {
+    const invoice = po.invoice_progress || {};
     const status = this.displayStatus(po);
     const receipts = po.receipts?.filter((receipt) => receipt.status === "posted") || [];
     const inspected = receipts.filter((receipt) => receipt.inspection !== "not_required");
     const rfq = this.rfqLink(po);
-    const award = po.rfq_no && (po.lines || []).some((line) => line.source === "award");
+    const lines = (po.lines || []).filter((line) => line.status !== "cancelled");
+    const award = lines.some((line) => line.source === "award");
+    const contractOrder = !po.rfq_no && (lines.length ? lines.every((line) => line.source === "contract") : !!po.contract_code);
+    const canReceive = Auth.can("grn.create", "grn.inspect", "po.create", "audit.view");
     const steps = [
-      { name: "Request", done: !!po.request_no, href: items("request")[0]?.href },
-      { name: "RFQ", done: !!po.rfq_no, href: rfq },
-      { name: "Award", done: !!award, href: award ? rfq : "" },
+      { name: "Request", done: !!po.request_no, href: po.request_no && Auth.can("request.view", "audit.view")
+        ? `#/requisitions/${encodeURIComponent(po.request_no)}` : "" },
+      { name: "RFQ", done: !!po.rfq_no, href: rfq, skipped: contractOrder },
+      { name: "Award", done: award, href: award ? rfq : "", skipped: contractOrder },
       { name: "PO approval", done: !!po.approved_version && !["submitted", "pending", "draft", "rejected"].includes(status), bad: status === "rejected" || po.held },
       { name: "Sent", done: !!po.sent_at },
       { name: "Supplier accepts", done: !!po.acknowledged_at, bad: po.supplierStage?.kind === "decline" },
-      { name: "Received", done: receipts.length > 0 || items("service_entry").length > 0, href: items("goods_receipt")[0]?.href },
+      { name: "Received", done: receipts.length > 0 || po.confirmed_service, href: canReceive && receipts.length
+        ? `#/receiving/${encodeURIComponent(receipts[0].id)}` : "" },
       { name: "Quality check", done: inspected.length > 0 && inspected.every((receipt) => receipt.inspection === "passed"),
         bad: inspected.some((receipt) => receipt.inspection === "failed") },
       { name: "Stock", done: receipts.some((receipt) => receipt.stock_recorded) },
-      { name: "Invoice", done: invoices.length > 0, href: invoices[0]?.href },
-      { name: "Paid", done: paid, href: paid ? items("payment_run")[0]?.href : "" },
+      { name: "Invoice", done: invoice.entered, href: invoice.records?.[0]?.href },
+      { name: "Paid", done: invoice.paid },
     ];
     const now = steps.findIndex((step, index) => index >= 3 && (step.bad ||
-      !step.done && (index !== 7 || !receipts.length || inspected.length) && (index !== 8 || !invoices.length)));
+      !step.done && (index !== 7 || !receipts.length || inspected.length) && (index !== 8 || !invoice.entered)));
     return UI.recordTrail({ label: "Purchase order trail", steps, now: status === "cancelled" ? -1 : now, compact: true });
   },
 
@@ -628,7 +622,7 @@ const PurchaseOrdersView = {
       ${award ? `<li>${award}</li>` : ""}
       ${this.rfqLink(po) ? quotes.map((quote) => `<li><button type="button" class="btn btn-sm" data-po-quote="${this.esc(quote)}">Open supplier quote ${this.esc(quote)}</button></li>`).join("") : ""}
       </ul>${quotes.length ? QuoteSources.panel : ""}` })}
-      ${UI.card({ title: "Invoices", body: po.can_track ? '<div id="poInvoicesBox">Loading invoices…</div>' : UI.recordEmpty("Invoices restricted.") })}
+      ${UI.card({ title: "Invoices", body: `<div id="poInvoicesBox">${this.orderInvoices(po.invoice_progress)}</div>` })}
     </div>`;
   },
 
@@ -900,7 +894,9 @@ const PurchaseOrdersView = {
             ])}</details>`,
           quantity: this.esc(UI.quantity(line.qty, line.uom)),
           rate: `${UI.money(line.unit_price, true)}${line.est_price && line.est_price !== line.unit_price ? `<div class="cell-muted">Estimate ${UI.wholeMoney(line.est_price)}</div>` : ""}`,
-          last: line.last_price ? `${UI.money(line.last_price.amount, true)}<div class="cell-muted">${UI.date(line.last_price.date)}</div>` : "?",
+          last: line.last_price ? `${UI.money(line.last_price.amount, true)}<div class="cell-muted">${UI.date(line.last_price.date)}</div>`
+            : line.listed_price != null ? `${UI.money(line.listed_price, true)}<div class="cell-muted">Price list</div>`
+              : '<span title="No earlier order" aria-label="No earlier order">—</span>',
           gst: `${this.esc(formatQty(line.gst_rate))}%`, amount: UI.money(line.taxable, true),
           received: this.esc(UI.quantity(line.received_qty, line.uom)),
           ppv: PriceVariance.figure(po.ppv?.lines[line.line_no], "ordered"),
@@ -965,8 +961,9 @@ const PurchaseOrdersView = {
       ? `recorded in the app${who ? ` by ${who}` : ""}`
       : ack.via === "email"
         ? `by email${who ? ` from ${who}` : ""}`
-        : `${who ? `from ${who} ` : ""}through its own link`;
-    return `Acknowledged version ${this.esc(po.acknowledged_version)} on ${UI.date(po.acknowledged_at)} (${this.esc(how)}${ack.with_code ? ", with a one-time code" : ""}).${po.ack_note ? ` “${this.esc(po.ack_note)}”` : ""}`;
+        : ack.via === "link" ? `${who ? `from ${who} ` : ""}through its own link` : "";
+    return `Acknowledged${po.acknowledged_version ? ` version ${this.esc(po.acknowledged_version)}` : ""}
+      on ${UI.date(po.acknowledged_at)}${how ? ` (${this.esc(how)}${ack.with_code ? ", with a one-time code" : ""})` : ""}.${po.ack_note ? ` “${this.esc(po.ack_note)}”` : ""}`;
   },
 
   INSPECTION_WORD: { not_required: "No inspection needed", pending: "Waiting for inspection", passed: "Inspection passed", failed: "Some rejected" },
@@ -1020,21 +1017,11 @@ const PurchaseOrdersView = {
    * The invoices against this order, from the same trace the Trace tab shows, so the two can never disagree.
    * An order with no invoice says so; an order whose trace could not be read says that instead.
    */
-  fillInvoices(trace, box) {
-    if (!box || !box.isConnected) return;
-    if (!trace) {
-      box.innerHTML = "<span>The invoices against this order could not be read.</span>";
-      return;
-    }
-    const stage = (trace.stages || []).find((s) => s.stage === "invoice");
-    const items = (stage && stage.items) || [];
-    if (!items.length) {
-      box.innerHTML = stage?.restricted ? "<span>Invoices restricted</span>" : "<span>No invoices</span>";
-      return;
-    }
-    box.innerHTML = `<ul class="u-plain-list u-stack-sm">
-      ${items.map((i) => `<li>${TrackView.number(i)} ${statusBadge(i.status)} ${i.amount_restricted ? "" : UI.money(i.amount, true)}</li>`).join("")}
-      </ul>${stage.restricted ? UI.recordEmpty("Some invoices are restricted.") : ""}`;
+  orderInvoices({ records = [], restricted = false } = {}) {
+    if (!records.length) return UI.recordEmpty(restricted ? "Invoices restricted." : "No invoices for this order.");
+    return `<ul class="u-plain-list u-stack-sm">
+      ${records.map((i) => `<li>${UI.documentNumber(i.id, { href: i.href })} ${statusBadge(i.status)} ${i.total == null ? "" : UI.money(i.total, true)}</li>`).join("")}
+      </ul>${restricted ? UI.recordEmpty("Some invoices are restricted.") : ""}`;
   },
 
   /** What was sent, when, and what the supplier has said since — in words, the way a buyer would say it. */
@@ -1045,9 +1032,7 @@ const PurchaseOrdersView = {
         : "";
     }
     let text = `Sent to ${this.esc(po.sent_to)} on ${UI.date(po.sent_at)}.`;
-    if (po.acknowledged_at) {
-      text += ` ${this.acknowledgement(po)}`; // the promised date is shown once, under this sentence
-    } else {
+    if (!po.acknowledged_at) {
       const chasers = (po.chasers || []).filter((c) => c.version === po.version).length;
       text += ` Waiting for the supplier to confirm version ${this.esc(po.version)}${po.ack_due_on ? `, due ${UI.date(po.ack_due_on)}` : ""}, ${plural(chasers, "reminder")} sent.`;
     }
@@ -1083,7 +1068,7 @@ const PurchaseOrdersView = {
     return [
       ["Deliver to", this.esc(po.ship_to_name || "—")], ["Order date", UI.date(po.created_at)],
       ["Payment terms", this.esc(po.terms?.payment || (term ? term.name : Terms.payment(po.payment_terms)))],
-      ["Delivery terms", this.esc(Terms.delivery(po.delivery_terms))],
+      ["Delivery terms", po.delivery_terms?.trim() ? this.esc(Terms.delivery(po.delivery_terms)) : ""],
       ["Delivery address", this.esc(po.terms?.delivery_address)], ["Buyer GSTIN", this.esc(po.buyer_gstin)],
     ];
   },
@@ -1783,6 +1768,12 @@ const PurchaseOrdersView = {
   async mountSupplierAnswer(po, root, refresh) {
     const box = root.querySelector("#poAnswerBox");
     if (!box) return;
+    const acknowledgement = this.acknowledgement(po);
+    const promised = acknowledgement ? (po.lines || []).filter((line) => line.status !== "cancelled" && line.promised_date) : [];
+    const acceptance = acknowledgement ? `<div><strong>Supplier accepted</strong>
+      <p class="cell-muted">${acknowledgement}</p>
+      ${promised.length ? UI.facts(promised.map((line) =>
+        [`Promised delivery · ${line.name || `Line ${line.line_no}`}`, UI.date(line.promised_date)])) : ""}</div>` : "";
     let answer = null;
     try {
       const res = await Auth.fetch(`${API.base}/api/purchase-orders/${encodeURIComponent(po.id)}/supplier-answer`);
@@ -1790,7 +1781,8 @@ const PurchaseOrdersView = {
     } catch { /* said below */ }
     if (!box.isConnected) return;
     if (!answer) {
-      box.innerHTML = UI.card({ title: "Supplier's answer", body: `<p class="cell-muted u-m-0">The supplier's answer could not be read. Reload the page to try again.</p>` });
+      box.innerHTML = UI.card({ title: "Supplier's answer", body: acceptance +
+        '<p class="cell-muted u-m-0">Supplier changes and dispatch notes could not load.</p>' });
       return;
     }
     const changes = answer.changes || [];
@@ -1814,9 +1806,10 @@ const PurchaseOrdersView = {
         </div>
         ${waiting.length ? `<div class="card-actions">${UI.pill(plural(waiting.length, "change") + " waiting", "waiting")}</div>` : ""}</div>
       <div class="card-body u-stack">
+        ${acceptance}
         ${changes.length ? `<div class="kpi-label">Changes asked for</div>${changeBlocks}` : ""}
         ${notes.length ? `<div class="kpi-label">Dispatched</div>${noteBlocks}` : ""}
-        ${!changes.length && !notes.length ? emptyAnswer : ""}
+        ${!acceptance && !changes.length && !notes.length ? emptyAnswer : ""}
         ${changes.length && !notes.length ? `<div class="cell-muted">Nothing shipped yet: the supplier records what it ships through its own link.</div>` : ""}
       </div>
     </section>`;

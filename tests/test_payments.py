@@ -237,6 +237,11 @@ def test_finance2_records_a_payment_and_finance_cannot_pay_its_own_invoice(ledge
     _approve(ledger, outbox, run_no, approver)
     h_fin = _headers(slug, finance, "Finance")
     h_fin2 = _headers(slug, finance2, users.PAYMENT_PREPARER)
+    invoice_path = f"/api/invoices/{inv_no}"
+    scheduled = client.get(invoice_path, headers=h_fin).json()["payment"]
+    assert scheduled["run"] == run_no and scheduled["recorded"] == [] and not scheduled["can_plan"]
+    activity = client.get(f"/api/activity/invoice/{inv_no}", headers=h_fin).json()["events"]
+    assert any(event["action"] == "Prepared the payment" and event["who"] == "Finance Executive" for event in activity)
 
     # When both logins try to file the run and record the payment.
     file_path = f"/api/payment-runs/{run_no}/file"
@@ -249,6 +254,10 @@ def test_finance2_records_a_payment_and_finance_cannot_pay_its_own_invoice(ledge
     refused = client.post(record_path, headers=h_fin, data=data)
     assert refused.status_code == 403 and "approved an invoice" in refused.json()["detail"]
     assert client.post(record_path, headers=h_fin2, data=data).json()["status"] == "recorded"
+    payment = client.get(invoice_path, headers=h_fin).json()["payment"]
+    (recorded,) = payment["recorded"]
+    assert (recorded["no"], recorded["run_no"], recorded["status"]) == (pay_no, run_no, "recorded")
+    assert recorded["value_date"] == TODAY.isoformat()
 
     # Then the bank reference belongs to finance2's recorded payment, awaiting statement evidence.
     ledger.rollback()

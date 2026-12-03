@@ -762,6 +762,10 @@ def test_ap_uploads_reads_and_confirms_over_the_api_and_others_cannot(ledger: Se
     done = client.post(f"/api/invoice-drafts/{body['id']}/confirm", json={}, headers=h_ap)
 
     assert done.status_code == 200 and (done.json()["status"], done.json()["result"]) == ("approved", "matched")
+    invoice = client.get(f"/api/invoices/{done.json()['invoice']}", headers=h_ap).json()
+    assert [(doc["document_id"], doc["filename"]) for doc in invoice["documents"]] == [
+        (draft["document_id"], "inv.pdf")
+    ]
     assert (
         client.post(f"/api/invoice-drafts/{body['id']}/confirm", json={}, headers=h_ap).status_code == 409
     )  # only once

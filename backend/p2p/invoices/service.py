@@ -209,18 +209,7 @@ def _bill(db: Session, data: InvoiceIn, sup: dict[str, Any], received_on: date) 
     if problems:
         first = problems[0]
         raise (InvoiceInputError(first.message) if first.status == 422 else InvoiceError(first.message))
-    # every document must be on file, of a kind this knows
-    ids = [int(d["id"]) for d in data.documents if d.get("id") is not None]
-    found = (
-        {int(r[0]) for r in db.execute(text("select id from document where id = any(:i)"), {"i": ids})}
-        if ids
-        else set()
-    )
-    if len(found) != len(set(ids)) or len(ids) != len(data.documents):
-        raise InvoiceInputError("one of the documents attached to the bill is not on file")
-    for d in data.documents:
-        if d.get("kind") not in ("copy", "supporting"):
-            raise InvoiceInputError("a document is attached as the copy or as a supporting document")
+    _validate_documents(db, data.documents)
     if cc is None:
         raise InvoiceError("a bill without an order needs an active cost centre")
     return {
@@ -230,6 +219,34 @@ def _bill(db: Session, data: InvoiceIn, sup: dict[str, Any], received_on: date) 
         "problems": problems,
         "location_gstin": cc["location_gstin"],
     }
+
+
+def _validate_documents(db: Session, documents: list[dict[str, Any]], *, order_enterer: int | None = None) -> None:
+    if not documents:
+        return
+    ids = [int(d["id"]) for d in documents if d.get("id") is not None]
+    found = (
+        {
+            int(r[0])
+            for r in db.execute(
+                text(
+                    "select id from document where id = any(:i) and (cast(:u as integer) is null "
+                    "or doc_type in ('invoice_document', 'invoice_evidence') "
+                    "or (doc_type = 'attachment' and uploaded_by = :u))"
+                ),
+                {"i": ids, "u": order_enterer},
+            )
+        }
+        if ids
+        else set()
+    )
+    if found != set(ids) or len(ids) != len(documents):
+        if order_enterer is None:
+            raise InvoiceInputError("one of the documents attached to the bill is not on file")
+        raise InvoiceInputError("one of the documents attached to the invoice is not available")
+    for d in documents:
+        if d.get("kind") not in ("copy", "supporting"):
+            raise InvoiceInputError("a document is attached as the copy or as a supporting document")
 
 
 def _check_bill_line_rate(ln: InvLine, rate: Decimal) -> None:
@@ -321,6 +338,8 @@ def enter_invoice(
         except ValueError as exc:
             raise InvoiceInputError(str(exc)) from None
     context = _bill(db, data, sup, received_on) if bill else None
+    if not bill:
+        _validate_documents(db, data.documents, order_enterer=user_id)
     po_lines: list[dict[str, Any] | None] = (
         []
         if bill
@@ -517,7 +536,7 @@ def enter_invoice(
             "cost_centre": data.cost_centre_code,
         },
     )  # fmt: skip
-    if bill and data.documents:
+    if data.documents:
         for d in data.documents:
             db.execute(
                 text(

@@ -93,6 +93,10 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
 
         # the document and the version are on the page; nothing has been received, so cancelling is offered, closing is not
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-1")
+        trail = buyer.get_by_role("list", name="Purchase order trail")
+        expect(trail.get_by_text("Not needed", exact=True)).to_have_count(2)
+        expect(trail.get_by_text("Paid", exact=True)).to_be_in_viewport()
+        assert trail.evaluate("(node) => node.scrollWidth <= node.clientWidth")
         panel = buyer.locator("#poChangesBox")
         buyer.get_by_role("tab", name="History", exact=True).click()
         expect(panel).to_contain_text("Version 1")
@@ -166,7 +170,9 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         expect(version_panel.get_by_role("button", name="Compare", exact=True)).to_be_visible()
         expect(approver.locator("#poCmpOut")).to_contain_text("nothing to compare yet")  # one version so far
         approver.get_by_role("tab", name="Documents", exact=True).click()
-        expect(approver.get_by_role("tabpanel", name="Documents", exact=True)).to_contain_text("Invoices restricted")
+        expect(approver.get_by_role("tabpanel", name="Documents", exact=True)).to_contain_text(
+            "No invoices for this order"
+        )
         assert "PO-OC-2" not in track_reads
 
         # a store person may open the document but is offered no change

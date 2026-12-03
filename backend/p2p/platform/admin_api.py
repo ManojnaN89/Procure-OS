@@ -158,10 +158,12 @@ def audit_search(
     where = ("where " + " and ".join(clauses)) if clauses else ""
     return _rows(
         db,
-        "select event.*, profile.display_name as actor_name "  # noqa: S608
+        "select event.*, coalesce(profile.display_name, person.name) as actor_name "  # noqa: S608
         "from (select id, at, actor_type, actor_id, action, entity, entity_id, before, after, reason, rule_version, model, "
         f"prompt_version from audit_event {where} order by id desc limit :n) event "
-        "left join user_profile profile on event.actor_type = 'user' and profile.user_id::text = event.actor_id "
+        "left join user_profile profile on event.actor_type = 'user' "
+        "and profile.user_id::text = replace(event.actor_id, 'user:', '') "
+        "left join org_user person on event.actor_type = 'user' and person.code = event.actor_id "
         "order by event.id desc",
         **params,
     )

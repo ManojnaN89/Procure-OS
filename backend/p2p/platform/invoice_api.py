@@ -295,8 +295,19 @@ def _payment_details(db: Session, invoice: dict[str, Any], user_id: int) -> dict
             payment.msme_limits(db),
         )
     waiting = tds.status_of(db, invoice["no"]) if invoice["booked_at"] else None
+    recorded = _rows(
+        db,
+        "select p.no, p.run_no, p.status, coalesce(p.value_date, p.paid_on) as value_date, "
+        "greatest(a.amount - a.discount, 0) as amount "
+        "from payment_allocation a join payment p on p.no = a.payment_no where a.invoice_no = :n "
+        "and (p.recorded_at is not null or p.paid_on is not null or p.settled_at is not null) "
+        "order by p.created_at, p.no",
+        n=invoice["no"],
+    )
     return {
         "pay_by": invoice["pay_by"].isoformat() if invoice["pay_by"] else None,
+        "run": invoice["in_run"],
+        "recorded": [{**row, "amount": _money(row["amount"])} for row in recorded],
         "msme_deadline": deadline.isoformat() if deadline else None,
         "tds_amount": _money(invoice["tds_amount"]) if invoice["booked_at"] else None,
         "tds_status": waiting,
@@ -381,8 +392,15 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     )
     documents = _rows(
         db,
-        "select l.kind, l.document_id, d.filename, d.doc_type from invoice_document_link l "
-        "join document d on d.id = l.document_id where l.invoice_no = :n order by l.kind, l.document_id",
+        """
+        with attached as (
+            select kind, document_id from invoice_document_link where invoice_no = :n
+            union select 'copy', document_id from invoice_draft where invoice_no = :n and status = 'applied'
+            union select 'copy', id from document where linked_type = 'invoice' and linked_id = :n
+        )
+        select a.kind, a.document_id, d.filename, d.doc_type from attached a
+        join document d on d.id = a.document_id order by a.kind, a.document_id
+        """,
         n=no,
     )
     line_by_no = {ln["line_no"]: ln for ln in lines if ln["ordered_qty"] is not None}
@@ -552,6 +570,15 @@ def enter_invoice(
     if kind not in ("po", "non_po"):
         raise HTTPException(422, "kind must be po or non_po")
     try:
+        raw_documents = payload.get("documents") or []
+        if not isinstance(raw_documents, list):
+            raise ValueError("documents must be a list")
+        documents = [
+            {"id": int(doc["id"]), "kind": doc["kind"]}
+            if isinstance(doc, dict)
+            else {"id": int(str(doc)), "kind": "copy"}
+            for doc in raw_documents
+        ]
         data = invoices.InvoiceIn(
             supplier_code=str(payload["supplier_code"]),
             supplier_invoice_no=str(payload.get("number") or payload["supplier_invoice_no"]),
@@ -567,7 +594,7 @@ def enter_invoice(
             category_code=payload.get("category_code") or None,
             cost_centre_code=payload.get("cost_centre_code") or None,
             gl_code=payload.get("gl_code") or None,
-            documents=list(payload.get("documents") or []),
+            documents=documents,
             not_duplicate_reason=payload.get("not_duplicate_reason") or None,
             taxable=_num(payload["taxable"], "taxable") if payload.get("taxable") not in (None, "") else None,
             cgst=_num(payload["cgst"], "cgst") if payload.get("cgst") not in (None, "") else None,

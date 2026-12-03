@@ -287,6 +287,32 @@ def test_match_record_distinguishes_arrived_and_accepted_quantities(ledger: Sess
     assert order.json()["receipts"][0]["stock_recorded"] is True
 
 
+def test_order_progress_excludes_receipts_and_invoices_of_a_sibling_order(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # Given two orders on a request, with a receipt and paid invoice only on the second order.
+    first, logins = _sent(ledger, qty="10")
+    second, _ = _goods(ledger, qty="11", logins=logins)
+    entered = _invoice(ledger, second, "11")
+    ledger.execute(
+        text("update po set request_no = (select request_no from po where no = :first) where no = :second"),
+        {"first": first, "second": second},
+    )
+    ledger.execute(text("update invoice set status = 'paid' where no = :n"), {"n": entered.no})
+    ledger.commit()
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "AP Clerk", "AP")
+    headers = _headers(slug, ap, "AP")
+
+    # When AP opens each order.
+    waiting = client.get(f"/api/purchase-orders/{first}", headers=headers).json()
+    paid = client.get(f"/api/purchase-orders/{second}", headers=headers).json()
+
+    # Then only the second order reports receipt, invoice, or payment progress.
+    assert waiting["receipts"] == [] and not waiting["confirmed_service"]
+    assert waiting["invoice_progress"] == {"entered": False, "paid": False, "restricted": False, "records": []}
+    assert paid["receipts"] and paid["invoice_progress"]["paid"]
+    assert [row["id"] for row in paid["invoice_progress"]["records"]] == [entered.no]
+
+
 @pytest.mark.parametrize(("size", "deadline"), [("small", "2026-12-06"), ("medium", None)])
 def test_invoice_payment_detail_only_shows_an_msme_deadline_for_a_small_supplier(
     ledger: Session, outbox: Outbox, size: str, deadline: str | None
@@ -686,9 +712,17 @@ def test_ap_enters_an_invoice_over_the_api_and_sees_it_matched_and_the_others_ca
     slug, sfx = ledger.info["slug"], ledger.info["sfx"]
     ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "An AP", "AP")
     h_ap, h_buyer = _headers(slug, ap, "AP"), _headers(slug, logins["buyer"], "Buyer")
+    upload = client.post(
+        "/api/files?doc_type=invoice_evidence",
+        files={"file": ("invoice-copy.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")},
+        headers=h_ap,
+    )
+    assert upload.status_code == 201
+    document = upload.json()["id"]
     body = {
         "supplier_code": "S1", "number": "API-1", "date": "2026-11-06", "supplier_gstin": S1_GSTIN, "buyer_gstin": BUYER_GSTIN,
         "lines": [{"po_no": po_no, "po_line_no": 1, "qty": "10", "unit_price": "100"}],
+        "documents": [document],
     }  # fmt: skip
 
     ready = client.get("/api/invoicing/ready", headers=h_ap).json()
@@ -701,6 +735,7 @@ def test_ap_enters_an_invoice_over_the_api_and_sees_it_matched_and_the_others_ca
     assert r.status_code == 200 and (r.json()["status"], r.json()["result"]) == ("approved", "matched")
     no = r.json()["invoice"]
     detail = client.get(f"/api/invoices/{no}", headers=h_ap).json()
+    assert [(doc["document_id"], doc["filename"]) for doc in detail["documents"]] == [(document, "invoice-copy.pdf")]
     assert (detail["total"], detail["status"], detail["due_date"], detail["can_enter"], detail["can_act"]) == (
         "1180.00",
         "approved",

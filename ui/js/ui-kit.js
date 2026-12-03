@@ -106,7 +106,8 @@ const UI = {
 
   actor(row) {
     if (row.actor_type === "user") return this.person(row.actor_id, row.actor_name, "User");
-    return row.actor_name || ({ supplier: "Supplier", agent: "Assistant", model: "Assistant", service: "System" })[row.actor_type] || "—";
+    return row.actor_name || ({ supplier: "Supplier", agent: "Assistant", model: "Assistant",
+      service: "System", system: "System", rule: "System" })[row.actor_type] || "—";
   },
 
   money(value, paise = false) {
@@ -205,21 +206,22 @@ const UI = {
 
   /**
    * The trail of a full record page (css/record-page.css): one circle per step, done ticked, the current one ringed.
-   * Each step is { name, href, done, who: [[label, tone]], lines: [html] }; `now` is the current step's index (-1 for
+   * Each step is { name, href, done, skipped, who: [[label, tone]], lines: [html] }; `now` is the current step's index (-1 for
    * none). Names and chips are escaped here; `lines` are HTML the page has already escaped.
    */
   recordTrail({ title, sub = "", label, steps, now, compact = false }) {
     const esc = escapeHtml;
     const items = steps.map((step, index) => {
-      const state = step.done ? "done" : index === now ? "now" : "todo";
+      const state = step.skipped ? "skipped" : step.done ? "done" : index === now ? "now" : "todo";
       const name = step.href ? `<a class="rec-step-name" href="${esc(step.href)}">${esc(step.name)}</a>`
         : `<span class="rec-step-name">${esc(step.name)}</span>`;
       const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
         `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${esc(chip)}</span>`).join("");
       const lines = (step.lines || []).filter(Boolean).join("<br>");
       return `<li class="is-${state}${step.bad ? " is-bad" : ""}"${state === "now" ? ' aria-current="step"' : ""}>
-        <span class="rec-step-mark" aria-hidden="true">${step.bad ? "!" : state === "done" ? "✓" : compact ? "○" : index + 1}</span>
-        ${name}<span class="sr-only"> (${state === "done" ? "done" : state === "now" ? "now" : "to come"})</span>${who}
+        <span class="rec-step-mark" aria-hidden="true">${state === "skipped" ? "–" : step.bad ? "!" : state === "done" ? "✓" : compact ? "○" : index + 1}</span>
+        ${name}${state === "skipped" ? '<span class="rec-step-lines">Not needed</span>'
+          : `<span class="sr-only"> (${state === "done" ? "done" : state === "now" ? "now" : "to come"})</span>`}${who}
         ${lines ? `<span class="rec-step-lines">${lines}</span>` : ""}
       </li>`;
     }).join("");

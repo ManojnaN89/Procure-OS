@@ -1321,6 +1321,7 @@ const InvoicesView = {
     ];
     const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
     const isBill = i.type === "invoice" && i.kind === "po";
+    const showSchedule = i.type === "invoice" && ["approved", "part_paid", "paid"].includes(i.status);
     container.innerHTML = `
       ${UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"))}
       <div class="rec-page">
@@ -1332,9 +1333,14 @@ const InvoicesView = {
         </header>
         <section class="card">${this.invoiceTrail(i, isBill)}</section>
         ${blocked ? this.heldBanner(i, problems) : ""}
-        ${actions ? `<section class="card rec-decision page-header-row">
-          <p>${this.esc(blocked ? i.block_why?.next_action || "Review the reason for the hold."
-            : i.payment?.can_plan ? "Approved for payment. The payment run needs its own approval." : this.recordNext(i) || this.deciderOf(i))}</p>
+        ${actions || showSchedule ? `<section class="card rec-decision page-header-row">
+          ${showSchedule ? `<div>
+            <h2>${i.payment?.run ? "In a payment run" : this.esc(this.recordNext(i))}</h2>
+            ${UI.facts([["Due date", i.due_date ? UI.date(i.due_date) : "Not set"],
+              ["Invoice amount", UI.money(i.total, true)], ["Payment run", this.paymentRun(i.payment?.run) ||
+                (i.payment?.can_plan ? "" : "No current payment run")]])}</div>`
+            : `<p>${this.esc(blocked ? i.block_why?.next_action || "Review the reason for the hold."
+              : this.recordNext(i) || this.deciderOf(i))}</p>`}
           ${actions}</section>` : ""}
         <div id="invNote" class="field-error text-sm" role="status"></div>
         <section class="card rec-doc-tabs">${UI.tabs("invoiceTabs", tabs, this.detailTab)}</section>
@@ -1387,7 +1393,19 @@ const InvoicesView = {
         "Based on acceptance and the supplier’s payment agreement") : ""}
       ${p?.tds_amount != null ? UI.recordFigure("Tax deducted at source", UI.money(p.tds_proposed ?? p.tds_amount, true),
         p.tds_status === "proposed" ? "Proposed amount · waiting for confirmation" : "") : ""}
-      </div><div id="invTds"></div></div>`;
+      </div>
+      ${UI.card({ title: "Payment run and payments", body:
+        UI.facts([["Current payment run", this.paymentRun(p?.run) || "No current payment run"]]) +
+        (p?.recorded?.length ? `<ul class="u-list">${p.recorded.map((row) =>
+          `<li>${UI.documentNumber(row.no)} · ${UI.money(row.amount, true)} · ${this.esc(Terms.plain(row.status))}
+            ${row.value_date ? ` · ${UI.date(row.value_date)}` : ""} ${row.run_no ? ` · ${this.paymentRun(row.run_no)}` : ""}</li>`).join("")}</ul>`
+          : UI.recordEmpty("No payment recorded yet.")) })}
+      <div id="invTds"></div></div>`;
+  },
+
+  paymentRun(no) {
+    return no ? UI.documentNumber(no, { href: Auth.can("payment.view", "payment.approve", "audit.view")
+      ? `#/payments/runs/${encodeURIComponent(no)}` : "" }) : "";
   },
 
   decisionDialog(title, { required = false, budget = false, release = false } = {}) {
@@ -1915,10 +1933,9 @@ const InvoicesView = {
     try {
       const rows = await API.getJSON(`/api/admin/audit?entity=invoice&entity_id=${encodeURIComponent(id)}&limit=100`);
       if (!document.body.contains(box)) return;
-      const actionWords = (action) => String(action || "").replace(/^invoice\./, "").replace(/[._]/g, " ").replace(/^./, (letter) => letter.toUpperCase());
       box.innerHTML = `<aside class="trace-aside" aria-label="Invoice audit"><div class="trace-aside-head"><h2>Audit History</h2></div>
         ${rows.length ? `<ol class="trace-list">${rows.map((row) => `<li class="trace-entry is-done"><span class="trace-dot" aria-hidden="true"></span><div class="trace-body">
-          <div class="trace-who">${this.esc(actionWords(row.action))}</div><div class="trace-role">${UI.date(row.at)} · ${this.esc(UI.actor(row))}</div>
+          <div class="trace-who">${this.esc(TrackView.actionWords(row.action))}</div><div class="trace-role">${UI.date(row.at)} · ${this.esc(UI.actor(row))}</div>
           ${row.reason ? `<div class="trace-what">${this.esc(row.reason)}</div>` : ""}
           ${row.rule_version ? `<div class="trace-role">Rule ${this.esc(row.rule_version)}</div>` : ""}
           ${row.before || row.after ? `<details><summary class="text-xs">Changed values</summary><pre class="trace-diff">${this.esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>` : ""}

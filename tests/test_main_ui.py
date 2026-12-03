@@ -1308,6 +1308,8 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             "button", name="Confirm"
         ).click()
         expect(receipts.get_by_text(re.compile(r"Acknowledged version 1"))).to_be_visible()
+        expect(receipts.get_by_text("Supplier accepted", exact=True)).to_be_visible()
+        expect(receipts.get_by_text("Nothing from the supplier yet", exact=True)).to_have_count(0)
 
         # the supplier wrote about the order and the agent left it for a person: the buyer sees it on the order and in My work
         email_id = db.execute(

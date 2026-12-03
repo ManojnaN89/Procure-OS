@@ -14,6 +14,7 @@ from p2p.formulas.touchless import PRICE_LIST
 from p2p.formulas.words import count
 from p2p.invoices import service as invoices
 from p2p.invoices import trace
+from p2p.invoices.runs import AUTOMATIC as AUTOMATIC_PAYMENT
 from p2p.invoices.track import Reader
 from p2p.platform import audit, payment_api, permissions, routing, users
 from p2p.platform.rows import rows
@@ -65,9 +66,11 @@ RECORDS = {
         "select e.status, e.accepted_on as at, e.accepted_by as owner, p.ship_to_location as location "
         "from service_entry e join po p on p.no = e.po_no where e.no = :n"),
     "invoice": Record(7, "invoices/", permissions.INVOICES,
-        "select status, created_at as at, coalesce(authoriser, entered_by) as owner from invoice where no = :n"),
+        "select status, created_at as at, entered_by as creator, coalesce(authoriser, entered_by) as owner "
+        "from invoice where no = :n"),
     "payment": Record(8, "payments/runs/", permissions.PAYMENTS,
-        "select p.status, p.created_at as at, p.recorded_by as owner, p.run_no, r.status as run_status "
+        "select p.status, p.created_at as at, coalesce(p.recorded_by, r.proposed_by) as owner, "
+        "p.recorded_at, p.settled_at, p.run_no, r.status as run_status "
         "from payment p join payment_run r on r.no = p.run_no where p.no = :n"),
     "payment_run": Record(8, "payments/runs/", permissions.PAYMENTS,
         "select status, created_at as at, proposed_by as owner from payment_run where no = :n"),
@@ -414,12 +417,23 @@ def _steps(
     }
     for record in visible:
         if (record["kind"], record["id"]) not in recorded:
+            kind = record["kind"]
+            owner = people(record.get("creator") if kind == "invoice" else record.get("owner"))
+            who = people.display(owner)
+            if kind in {"invoice", "payment", "payment_run"} and not who:
+                automatic = (
+                    not owner
+                    or owner == AUTOMATIC_PAYMENT.id
+                    or owner.split(":", 1)[0] in {"system", "service", "policy", "rule", "agent"}
+                )
+                who = "System" if automatic else "Former user"
+            payment_pending = kind == "payment" and not (record["recorded_at"] or record["settled_at"])
             result.append(
                 {
                     "id": record["id"],
                     "at": record["at"],
-                    "action": created[record["kind"]],
-                    "who": people.display(people(record.get("owner"))),
+                    "action": "Prepared the payment" if payment_pending else created[kind],
+                    "who": who,
                     "mine": False,
                     "href": _href(record),
                 }
