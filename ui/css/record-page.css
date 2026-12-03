@@ -47,11 +47,13 @@
 .rec-chev[aria-expanded="true"] i { transform: rotate(90deg); }
 .rec-work td { background: var(--color-surface-muted); font-size: var(--text-xs); color: var(--color-text-secondary); }
 
-.rec-train.rec-train-compact { display: flex; align-items: center; gap: 10px; padding: 10px 14px; overflow-x: auto; }
-.rec-train-compact > li { flex: none; flex-direction: row; gap: 5px; padding: 0; white-space: nowrap; }
+.rec-train.rec-train-compact { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; padding: 10px 14px; }
+.rec-train-compact > li { flex: 0 1 auto; flex-direction: row; gap: 4px; padding: 0; text-align: left; max-width: 100%; }
+.rec-train-compact .rec-step-name { font-size: var(--text-xs); overflow-wrap: anywhere; }
+.rec-train .is-skipped .rec-step-name { color: var(--color-text-muted); }
 .rec-train-compact > li::before { display: none; }
-.rec-train-compact > li + li::after { content: "›"; order: -1; margin-right: 5px; color: var(--color-text-muted); }
-.rec-train-compact .rec-step-mark { width: 18px; height: 18px; border: 0; background: var(--color-surface-muted); color: var(--color-text-secondary); box-shadow: none; }
+.rec-train-compact > li + li::after { content: "›"; order: -1; color: var(--color-text-muted); }
+.rec-train-compact .rec-step-mark { flex: 0 0 16px; width: 16px; height: 16px; border: 0; background: var(--color-surface-muted); color: var(--color-text-secondary); box-shadow: none; }
 .rec-train-compact .is-now .rec-step-mark { outline: 1px solid currentColor; color: var(--color-text); }
 .rec-train-compact .is-bad .rec-step-mark { background: var(--color-danger-soft); color: var(--color-danger-text); }
 .rec-page .rec-decision { padding: var(--space-3) var(--space-5); }

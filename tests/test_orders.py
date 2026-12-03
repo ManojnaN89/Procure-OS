@@ -1230,18 +1230,18 @@ def test_order_detail_reads_prior_price_and_limits_budget_visibility(shop: Sessi
     )
     shop.commit()
     approver, store = logins["procurement"], logins["store"]
-    users.grant_role(slug, approver, "Finance")
     path = f"/api/purchase-orders/{po_no}"
 
-    # When the order is read by Finance and the store.
-    visible = client.get(path, headers=_headers(slug, approver, "Finance"))
+    # When the assigned approver and the store read the order.
+    visible = client.get(path, headers=_headers(slug, approver, "Approver"))
     restricted = client.get(path, headers=_headers(slug, store, "Store"))
 
-    # Then the prior price excludes this order, and only Finance gets the budget check.
+    # Then the prior price excludes this order, and the assigned approver gets its budget check.
     assert visible.status_code == restricted.status_code == 200
     po = visible.json()
     price = po["lines"][0]["last_price"]
     assert (D(price["amount"]), price["order"], price["date"]) == (D("89.1250"), "OLD-ORDER-1", prior.isoformat())
+    assert D(po["lines"][0]["listed_price"]) == D("100")
     assert po["lines"][1]["last_price"] is None
     assert po["buyer_name"]
     assert "45 days" in po["terms"]["payment"] and po["terms"]["standard"]

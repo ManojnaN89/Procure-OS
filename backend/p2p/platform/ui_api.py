@@ -2494,7 +2494,8 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     lines = _rows(
         db,
         "select l.*, pr.contract_code as price_contract, pr.version as price_version, pr.valid_from as price_from, "
-        "pr.valid_to as price_to, i.hsn_sac from po_line l left join price_record pr on pr.id = l.price_record_id "
+        "pr.valid_to as price_to, pr.price as listed_price, i.hsn_sac "
+        "from po_line l left join price_record pr on pr.id = l.price_record_id "
         "left join item i on i.code = l.item_code "
         "where l.po_no = :n order by l.line_no",
         n=no,
@@ -2520,7 +2521,13 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     awards = quotes.award_explanations(db, no) if can_read_award else []
     today = business_today()
     offer = order_document.payment_offer(db, no, r["version"])
-    can_read_budget = can(db, ctx.user_id, "budget.view", location=r["ship_to_location"])
+    steps = po_workflow.steps_of(db, no)
+    can_read_budget = can_act or can(db, ctx.user_id, "budget.view", location=r["ship_to_location"])
+    if not can_read_budget and can_anywhere(db, ctx.user_id, "po.approve"):
+        approver = approvals.org_code_of(db, ctx.user_id)
+        can_read_budget = bool(
+            approver and any(approver in (step["approver"], step["delegate"], step["acted_by"]) for step in steps)
+        )
     commitment = (
         db.execute(
             text("select sum(amount) from budget_use where po_no = :n and part = 'order'"), {"n": no}
@@ -2532,11 +2539,38 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         (item, uom): price_history.last_paid_at(db, item, r["ship_to_location"], uom, today, excluding=no)
         for item, uom in {(line["item_code"], line["uom"]) for line in lines if line["item_code"]}
     }
+    reader = track.Reader(db, ctx.user_id)
+    own_invoices = _rows(
+        db,
+        "select i.no as id, i.status, i.total from invoice i where i.type = 'invoice' and i.status <> 'cancelled' "
+        "and exists (select 1 from invoice_line l where l.invoice_no = i.no and l.po_no = :n) "
+        "order by i.invoice_date, i.no",
+        n=no,
+    )
+    visible_invoices = [
+        {
+            "id": row["id"],
+            "status": row["status"],
+            "href": reader.link("invoice", row["id"]),
+            "total": _money(row["total"]) if reader.can_read_amount("invoice", row["id"]) else None,
+        }
+        for row in own_invoices
+        if reader.can_read("invoice", row["id"])
+    ]
     return {
         **_po(r),
         "title": presentation.line_titles(db, [no]).get(no),
         "autopilot_release": _po_undo(db, ctx, r, business_now(), autopilot_release.find(db, no, r["version"])),
-        "can_track": can_any(db, ctx.user_id, "track.view") and track.Reader(db, ctx.user_id).can_read("po", no),
+        "can_track": can_any(db, ctx.user_id, "track.view") and reader.can_read("po", no),
+        "confirmed_service": db.execute(
+            text("select exists (select 1 from service_entry where po_no = :n and status = 'confirmed')"), {"n": no}
+        ).scalar_one(),
+        "invoice_progress": {
+            "entered": bool(own_invoices),
+            "paid": bool(own_invoices) and all(row["status"] == "paid" for row in own_invoices),
+            "records": visible_invoices,
+            "restricted": len(visible_invoices) != len(own_invoices),
+        },
         "version": r["version"],
         "approved_version": r["approved_version"],
         "sent_at": _iso(r["sent_at"]),
@@ -2645,6 +2679,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "uom": line["uom"],
                 "unit_price": _money(line["unit_price"]),
                 "est_price": _money(line["est_price"]),
+                "listed_price": _money(line["listed_price"]),
                 "last_price": {"amount": _money(price.price), "order": price.po_no, "date": price.on.isoformat()}
                 if (price := last_prices.get((line["item_code"], line["uom"]))) is not None
                 else None,
@@ -2701,7 +2736,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                     "acted_at": _iso(s["acted_at"]),
                     "comment": s["comment"],
                 }
-                for s in po_workflow.steps_of(db, no)
+                for s in steps
             ],
             "can_act": can_act,
             "version": step_version,  # the version the open round approves

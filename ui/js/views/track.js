@@ -325,14 +325,24 @@ const TrackView = {
       "request.create": "Request created", "request.submit": "Request submitted", "request.version": "Request revised",
       "request.approve": "Request approval checked", "request.approved": "Request approved",
       "po.create": "Order created", "po.draft": "Order drafted", "po.issue": "Order issue checked",
+      "po.submit": "Sent for approval", "po.approve_step": "Approval step completed",
+      "po.approve": "Approval step completed", "po.approved": "Order approved", "po.auto_approve": "Order approved automatically",
+      "po.return": "Sent back for changes", "po.reject": "Order rejected",
       "po.send": "Sent to supplier", "po.acknowledge": "Supplier confirmed", "po.revise": "Order revised",
       "po.version_issued": "Order version issued",
       "po.cancel": "Order cancelled", "autopilot.po_prepare": "Order prepared for dispatch",
       "autopilot.decision": "Policy checked", "rfq.create": "Quotation request created",
       "rfq.send": "Suppliers invited to quote", "rfq.award": "Supplier selected",
-      "grn.post": "Goods receipt posted", "invoice.match": "Invoice matched", "payment.record": "Payment recorded",
+      "grn.post": "Goods receipt posted", "invoice.enter": "Invoice entered", "invoice.match": "Invoice match checked",
+      "invoice.evidence": "Invoice documents attached", "invoice.authorise": "Invoice authorised",
+      "invoice.approve": "Invoice approved", "invoice.reject": "Invoice rejected", "invoice.cancel": "Invoice cancelled",
+      "invoice.duplicate": "Duplicate invoice identified", "invoice.release_block": "Invoice block released",
+      "invoice.variance_accepted": "Price difference accepted", "invoice.supplier_asked": "Supplier asked for a correction",
+      "invoice.query_sent": "Query sent to supplier", "invoice.book": "Invoice booked", "payment.record": "Payment recorded",
     };
-    const label = actions[value] || Terms.plain(String(value || "recorded").replaceAll(".", "_"));
+    const code = String(value || "");
+    const label = actions[code] || (code.startsWith("po.") ? "Order updated"
+      : code.startsWith("invoice.") ? "Invoice updated" : Terms.plain((code || "recorded").replaceAll(".", "_")));
     return decision === "stop" ? `${label} · Held` : label;
   },
 
