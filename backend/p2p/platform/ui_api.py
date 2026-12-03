@@ -55,6 +55,7 @@ from p2p.orders import (
     versions,
 )
 from p2p.orders import contracts as contract_usage
+from p2p.orders import document as order_document
 from p2p.orders import service as _order_service  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, decision_followup, input_policy, quote_api, ratelimit, reference, routing, settings, sod
@@ -105,7 +106,7 @@ from p2p.requests import (
     reservation,
 )
 from p2p.requests import structure as request_structure
-from p2p.sourcing import award_approval, line_scope, quote_sheet, replies, rfq_document
+from p2p.sourcing import award_approval, line_scope, price_history, quote_sheet, replies, rfq_document
 from p2p.sourcing import documents as supplier_documents
 from p2p.sourcing import prospects as rfq_prospects
 from p2p.sourcing import service as sourcing
@@ -2516,6 +2517,20 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         ai_feed.can_act_on(db, ctx.user_id, {"type": "po", "ref": no}, action) for action in ("po.approve", "po.create")
     )
     awards = quotes.award_explanations(db, no) if can_read_award else []
+    today = business_today()
+    offer = order_document.payment_offer(db, no, r["version"])
+    can_read_budget = can(db, ctx.user_id, "budget.view", location=r["ship_to_location"])
+    commitment = (
+        db.execute(
+            text("select sum(amount) from budget_use where po_no = :n and part = 'order'"), {"n": no}
+        ).scalar_one()
+        if can_read_budget
+        else None
+    )
+    last_prices = {
+        (item, uom): price_history.last_paid_at(db, item, r["ship_to_location"], uom, today, excluding=no)
+        for item, uom in {(line["item_code"], line["uom"]) for line in lines if line["item_code"]}
+    }
     return {
         **_po(r),
         "title": presentation.line_titles(db, [no]).get(no),
@@ -2554,11 +2569,14 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "at": _iso(g["gate_entry_at"]),
                 "status": g["status"],
                 "source": g["source"],
+                "stock_recorded": g["stock_recorded"],
             }
             for g in _rows(
                 db,
-                "select no, inspection_status, gate_entry_at, status, source from goods_receipt "
-                "where po_no = :n order by no",
+                "select g.no, g.inspection_status, g.gate_entry_at, g.status, g.source, "
+                "exists (select 1 from stock_movement m where m.ref_doc = g.no and m.qty > 0 "
+                "and m.type in ('receipt', 'requalify') and m.quality = 'usable') as stock_recorded "
+                "from goods_receipt g where g.po_no = :n order by g.no",
                 n=no,
             )
         ],
@@ -2599,9 +2617,16 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "touchless_rule": r["touchless_rule"],
         "contract_code": r["contract_code"],
         "rfq_no": r["rfq_no"],
+        "buyer_name": r["buyer_name"],
         "supplier_recommendations": order_evidence.award_risks(db, awards, r),
         "payment_terms": r["payment_terms_code"],
         "delivery_terms": r["delivery_terms"],
+        "terms": {
+            "payment": offer["payment_terms"],
+            "msme_agreement": offer["msme_agreement"],
+            "delivery_address": order_document.delivery_place(db, r["ship_to_location"])[1],
+            "standard": order_document.terms_text(db, r, payment=offer["payment_terms"]),
+        },
         "hold_reason": r["hold_reason"],
         "cancel_reason": r["cancel_reason"],
         "taxable": _money(r["taxable"]),
@@ -2619,6 +2644,9 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "uom": line["uom"],
                 "unit_price": _money(line["unit_price"]),
                 "est_price": _money(line["est_price"]),
+                "last_price": {"amount": _money(price.price), "order": price.po_no, "date": price.on.isoformat()}
+                if (price := last_prices.get((line["item_code"], line["uom"]))) is not None
+                else None,
                 "gst_rate": _qty(line["gst_rate"]),
                 "taxable": _money(line["taxable"]),
                 "cgst": _money(line["cgst"]),
@@ -2679,6 +2707,8 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "needs_code": can_act and po_workflow.needs_code(db, r),
             "code_above": str(po_workflow.code_limit(db)),
             "delivery_risks": order_evidence.delivery_risks(lines) if can_read_award else [],
+            "budget": [check.as_json() for check in budget.check_order(db, no, today)] if can_read_budget else None,
+            "order_commitment": _money(commitment),
         },
     }
 
@@ -3181,6 +3211,18 @@ def reject_purchase_order(
 ) -> dict[str, Any]:
     version = _seen_version(payload)
     result = _po_action(lambda: po_workflow.reject(db, no, ctx.user_id, payload.get("reason"), version=version))
+    return {**result, "next": decision_followup.order_next(db, no)}
+
+
+@router.post("/purchase-orders/{no}/send-back")
+def send_back_purchase_order(
+    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.approve"))]
+) -> dict[str, Any]:
+    version = _seen_version(payload)
+    reason = payload.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise HTTPException(422, "Give a reason for sending the order back.")
+    result = _po_action(lambda: po_workflow.send_back(db, ctx.slug, no, ctx.user_id, reason.strip(), version=version))
     return {**result, "next": decision_followup.order_next(db, no)}
 
 

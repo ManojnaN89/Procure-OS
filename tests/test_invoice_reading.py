@@ -456,6 +456,12 @@ def test_a_credit_note_must_name_the_invoice_it_is_for(ledger: Session, outbox: 
         and ok["proposal"]["doc_type"] == "credit_note"
     )
     assert missing["status"] == "needs_person" and "which invoice" in " ".join(missing["problems"])
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "An AP", "AP")
+    response = client.get(f"/api/invoice-drafts/{ok['id']}", headers=_headers(slug, ap, "AP"))
+    assert response.status_code == 200
+    assert response.json()["ref_invoice_no"] == first.no
+    assert response.json()["eway_bill"] is None
 
 
 # ---- who may be read ------------------------------------------------------------------------------

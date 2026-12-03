@@ -35,8 +35,7 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     sign_in(page, ap)
     page.goto(f"{URL}/#/invoices")
     views = page.get_by_role("group", name="Invoice views")
-    expect(views.locator(":scope > button")).to_have_count(5)
-    expect(views.get_by_text("More", exact=True)).to_be_visible()
+    expect(views.locator(":scope > button")).to_have_count(4)
     views.get_by_role("button", name=re.compile(r"^Blocked\b")).click()
 
     row = record_rows(page, "Invoices")
@@ -49,11 +48,14 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     expect(page.locator("#tableWrap")).not_to_contain_text(clean.no)
     # opening it shows why, with the match result per line
     row.get_by_role("button").click()
-    page.locator("#invoice-preview").get_by_role("link", name="Open full page", exact=True).click()
+    expect(page).to_have_url(re.compile(rf"#/invoices/{blocked.no}$"))
     expect(page.get_by_role("alert").filter(has_text="Payment blocked")).to_be_visible()
-    match = page.get_by_role("table", name="Invoice items", exact=True)
-    match.locator('tbody [data-column="item"] > details > summary').click()
-    expect(match.get_by_text("Price above the order price", exact=False)).to_be_visible()
+    match = page.get_by_role("table", name="Three-way match", exact=True)
+    expect(match.get_by_text("Price above tolerance", exact=True)).to_be_visible()
+    expect(page.get_by_role("tabpanel")).to_have_count(1)
+    page.get_by_role("tab", name="Lines & tax").click()
+    expect(page.get_by_role("tabpanel", name="Lines & tax")).to_be_visible()
+    expect(match).to_be_hidden()
     assert page.problems == []  # type: ignore[attr-defined]
 
 

@@ -1262,28 +1262,25 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(row).to_contain_text("Waiting for approval")
         expect(row.get_by_role("cell", name="₹1,274", exact=True)).to_be_visible()
         row.get_by_role("button", name=re.compile(r"^Alpha Traders")).click()
-        preview = buyer.locator("#poListPanel")
-        expect(preview).to_contain_text("Vikram Procure")
-        # actions past the first two sit under More
-        preview.locator(".suite-side-foot .suite-overflow > summary").click()
-        expect(preview.get_by_role("button", name="Order document", exact=True)).to_be_visible()
-        expect(preview.get_by_role("button", name="Approve", exact=True, include_hidden=True)).to_have_count(0)
-        preview.get_by_role("button", name="Close panel").click()
+        expect(buyer.get_by_role("heading", name=f"{made.waiting[0]} · Alpha Traders")).to_be_visible()
+        expect(buyer.locator("#poNextStep")).to_contain_text("Vikram Procure")
+        expect(buyer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+        expect(buyer.locator("dialog[data-row-panel]")).to_have_count(0)
 
         admin = open_app(browser, LAPTOP)
         sign_in(admin, company.emails["Approver"])
         admin.goto(f"{URL}/#/purchase-orders")
         record_rows(admin, "Purchase orders").get_by_role("button", name=re.compile(r"^Alpha Traders")).click()
-        admin.locator("#poListPanel").get_by_role("link", name="Open full page").click()
-        document = admin.get_by_role("tabpanel", name="Items", exact=True)
+        document = admin.get_by_role("tabpanel", name=re.compile(r"^Lines\b"))
         totals = document.locator(".totals")
         expect(totals.locator("dt")).to_have_text(["Taxable", "IGST", "Total"])  # inter-state, so no CGST
         expect(totals.locator("dd")).to_have_text(["₹1,080.00", "₹194.40", "₹1,274.40"])
         admin.get_by_role("button", name="Approve", exact=True).click()
-        order_decision = admin.locator("#poDecision")
+        order_decision = admin.get_by_role("dialog", name=re.compile(r"^Approve the order"))
         expect(order_decision.get_by_role("button", name="Send code", exact=True)).to_have_count(0)
-        order_decision.get_by_role("button", name="Approve order", exact=True).click()
-        expect(document).to_contain_text("Approved by Vikram Procure under rule PO-01 v1")
+        order_decision.get_by_role("button", name="Confirm", exact=True).click()
+        admin.get_by_role("tab", name="Approval & budget").click()
+        expect(admin.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("Approved by Vikram Procure")
         po_no = made.waiting[0]
         db.execute(
             text(
@@ -1300,13 +1297,16 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         db.commit()
         buyer.goto(f"{URL}/#/purchase-orders/{po_no}")
         buyer.locator("#poSend").click()  # the buyer sends the approved order
-        buyer.locator("#poSendYes").click()
-        buyer.get_by_role("tab", name="Receipts", exact=True).click()
-        receipts = buyer.get_by_role("tabpanel", name="Receipts")
+        buyer.get_by_role("dialog", name=re.compile("^Send PO")).get_by_role("button", name="Confirm").click()
+        buyer.get_by_role("tab", name="Terms & supplier", exact=True).click()
+        receipts = buyer.get_by_role("tabpanel", name="Terms & supplier")
         expect(receipts.get_by_text(re.compile(r"Sent to s1@supplier\.example"))).to_be_visible()
         buyer.get_by_role("button", name="Record confirmation", exact=True).click()
         buyer.locator("#poAckNote").fill("Confirmed by phone")  # each line on the date ordered; how it confirmed
         buyer.locator("#poAck").click()
+        buyer.get_by_role("dialog", name="Record the supplier confirmation?").get_by_role(
+            "button", name="Confirm"
+        ).click()
         expect(receipts.get_by_text(re.compile(r"Acknowledged version 1"))).to_be_visible()
 
         # the supplier wrote about the order and the agent left it for a person: the buyer sees it on the order and in My work
@@ -1328,7 +1328,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.goto(f"{URL}/#/my-work")  # the legacy workspace still opens the task queue
         expect(buyer.locator("#appContent")).to_contain_text("Supplier messages to read")
         buyer.locator("#appContent").get_by_role("link", name=f"{po_no}: Re: delivery date").click()
-        buyer.get_by_role("tab", name=re.compile(r"^Supplier's answer\b")).click()
+        buyer.get_by_role("tab", name="Terms & supplier").click()
         panel = buyer.locator("#supplierMessagesPanel")
         expect(panel).to_contain_text("Re: delivery date")
         expect(panel).to_contain_text("Needs review")
@@ -1371,8 +1371,8 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(details.get_by_text("DC/9", exact=True)).to_be_visible()
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
-        store.get_by_role("tab", name=re.compile(r"^Supplier's answer\b")).click()
-        store_mail = store.get_by_role("tabpanel", name=re.compile(r"^Supplier's answer\b"))
+        store.get_by_role("tab", name="Terms & supplier").click()
+        store_mail = store.get_by_role("tabpanel", name="Terms & supplier")
         expect(store_mail.get_by_text("Available to buyers.", exact=True)).to_be_visible()
         expect(store_mail.get_by_text("Re: delivery date")).to_have_count(0)
         expect(store_mail.get_by_text("Draft reply", exact=True)).to_have_count(0)

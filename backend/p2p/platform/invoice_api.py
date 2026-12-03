@@ -14,12 +14,13 @@ from p2p.agents import invoice_exceptions
 from p2p.approvals import budget
 from p2p.approvals.rules import band_label
 from p2p.approvals.workflow import name_of
+from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.matching import judge_line, tolerance_for
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.orders import LineAmounts, order_totals, variance_pct
-from p2p.invoices import non_po, payment, tds, tolerances
+from p2p.invoices import non_po, payment, runs, tds, tolerances
 from p2p.invoices import release as releases
 from p2p.invoices import service as invoices
 from p2p.orders import invoice_price
@@ -269,12 +270,47 @@ def _match_basis(
     return {
         "ordered_qty": format_qty(line["ordered_qty"]),
         "received_qty": format_qty(line["received_qty"]),
+        "arrived_qty": format_qty(line["arrived_qty"]) if line["arrived_qty"] is not None else None,
+        "order_rate": _money(line["order_price"]),
         "compared_rate": _money(compared_rate),
         "billed_rate": _money(billed_rate),
         "rate_pct": _money(variance_pct(billed_rate, compared_rate)) if compared_rate is not None else None,
         "compared_taxable": _money(round_money(compared_rate * line["qty"])) if compared_rate is not None else None,
         "price_pct_limit": _money(version.price_pct) if version else None,
         "price_abs_limit": _money(version.price_abs) if version else None,
+        "qty_pct_limit": str(version.qty_pct) if version else None,
+        "gst_abs_limit": _money(version.tax_line_abs) if version else None,
+    }
+
+
+def _payment_details(db: Session, invoice: dict[str, Any], user_id: int) -> dict[str, Any] | None:
+    if invoice["type"] != "invoice":
+        return None
+    deadline = None
+    if invoice["booked_at"] and invoice["msme_category"] in payment_rules.MSME_CATEGORIES:
+        deadline = payment_rules.msme_deadline(
+            payment.accepted_on(db, invoice),
+            bool(invoice["msme_agreement"]),
+            invoice["agreed_payment_days"],
+            payment.msme_limits(db),
+        )
+    waiting = tds.status_of(db, invoice["no"]) if invoice["booked_at"] else None
+    return {
+        "pay_by": invoice["pay_by"].isoformat() if invoice["pay_by"] else None,
+        "msme_deadline": deadline.isoformat() if deadline else None,
+        "tds_amount": _money(invoice["tds_amount"]) if invoice["booked_at"] else None,
+        "tds_status": waiting,
+        "tds_proposed": _money(
+            sum(
+                (Decimal(row["amount"]) for row in tds.summary(db, invoice["no"]) if row["status"] == "proposed"),
+                Decimal("0.00"),
+            )
+        )
+        if waiting
+        else None,
+        "can_plan": invoice["status"] == "approved"
+        and can_anywhere(db, user_id, "payment.propose")
+        and runs.invoice_problem(db, invoice["no"], business_today(), 0, ignore_window=True) is None,
     }
 
 
@@ -309,7 +345,8 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         db,
         "select i.*, coalesce(s.trade_name, s.legal_name) as supplier, c.name as category_name, "
         "exists (select 1 from invoice_draft d where d.invoice_no = i.no and d.path = 'qr') as from_qr, "
-        "cc.name as cost_centre_name from invoice i join supplier s on s.code = i.supplier_code "
+        "cc.name as cost_centre_name, s.msme_category, s.msme_agreement, s.agreed_payment_days "
+        "from invoice i join supplier s on s.code = i.supplier_code "
         "left join item_category c on c.code = i.category_code left join cost_centre cc on cc.code = i.cost_centre_code "
         "where i.no = :n",
         n=no,
@@ -319,9 +356,12 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     i = rows[0]
     lines = _rows(
         db,
-        "select l.*, pl.gst_rate as order_gst_rate, pl.qty as ordered_qty, pl.received_qty, it.category_code as item_category "
+        "select l.*, pl.gst_rate as order_gst_rate, pl.qty as ordered_qty, pl.unit_price as order_price, "
+        "pl.received_qty, it.category_code as item_category, "
+        "(select sum(gl.qty_received) from gr_line gl join goods_receipt g on g.no = gl.gr_no "
+        "where gl.po_no = l.po_no and gl.po_line_no = l.po_line_no and g.status = 'posted') as arrived_qty "
         "from invoice_line l "
-        "join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
+        "left join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
         "left join item it on it.code = pl.item_code "
         "where l.invoice_no = :n order by l.line_no",
         n=no,
@@ -345,7 +385,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "join document d on d.id = l.document_id where l.invoice_no = :n order by l.kind, l.document_id",
         n=no,
     )
-    line_by_no = {ln["line_no"]: ln for ln in lines}
+    line_by_no = {ln["line_no"]: ln for ln in lines if ln["ordered_qty"] is not None}
     versions = {
         version: tolerances.of_version(db, version)
         for version in {result["tolerance_version"] for result in results if result["tolerance_version"] is not None}
@@ -414,6 +454,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "supplier_gstin": i["supplier_gstin"],
         "buyer_gstin": i["buyer_gstin"],
         "place_of_supply": i["place_of_supply"],
+        "reverse_charge": bool(i["reverse_charge"]),
         "irn": i["irn"],
         "eway_bill_no": i["eway_bill_no"],
         "channel": i["channel"],
@@ -423,6 +464,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "to_pay_if_released": _money(payable.net) if payable else None,
         "received_on": i["received_on"].isoformat(),
         "due_date": i["due_date"].isoformat() if i["due_date"] else None,
+        "payment": _payment_details(db, i, ctx.user_id),
         "taxable": _money(i["taxable"]),
         "cgst": _money(i["cgst"]),
         "sgst": _money(i["sgst"]),

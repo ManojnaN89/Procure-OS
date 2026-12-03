@@ -54,6 +54,8 @@ def _row(d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
             "supplier_gstin": proposal.get("supplier_gstin"),
             "buyer_gstin": proposal.get("buyer_gstin"),
             "irn": proposal.get("irn"),
+            "ref_invoice_no": proposal.get("ref_invoice_no"),
+            "eway_bill": proposal.get("eway_bill"),
             "taxable": proposal.get("taxable"),
             "cgst": proposal.get("cgst"),
             "sgst": proposal.get("sgst"),
