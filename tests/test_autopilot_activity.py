@@ -6,6 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from pytest import MonkeyPatch
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_autopilot_policy import NOW
@@ -132,9 +133,10 @@ def test_a_stop_cleared_later_by_autopilot_is_closed() -> None:
     assert [row["id"] for row in grouped["done"]] == [2]
 
 
-def test_chains_follow_the_trigger_through_its_own_records(db: Session) -> None:
-    # Given an approved request with both a quotation and an order, and an unrelated MRP release with its own request.
-    admin = users.create_user(db.info["slug"], "activity-admin@x.example", "correct horse battery", "Admin", "Admin")
+def test_chains_follow_the_trigger_through_its_own_records(db: Session, monkeypatch: MonkeyPatch) -> None:
+    # Given yesterday's request approval, MRP release, and award of a standalone RFQ.
+    slug = db.info["slug"]
+    admin = users.create_user(slug, "activity-admin@x.example", "correct horse battery", "Admin", "Admin")
     for ref in ("REQ-1", "REQ-2", "REQ-UNRELATED"):
         _request(db, ref, [])
     db.execute(text("insert into mrp_run (no, parameters) values ('MRP-1', jsonb_build_object('location', 'WH-BLR'))"))
@@ -149,7 +151,7 @@ def test_chains_follow_the_trigger_through_its_own_records(db: Session) -> None:
     db.execute(
         text("""
         insert into rfq (no, request_no, due_date, delivery_location)
-        values ('RFQ-1', 'REQ-1', :day, 'WH-BLR')
+        values ('RFQ-1', 'REQ-1', :day, 'WH-BLR'), ('RFQ-2', null, :day, 'WH-BLR')
     """),
         {"day": business_date(NOW)},
     )
@@ -159,11 +161,18 @@ def test_chains_follow_the_trigger_through_its_own_records(db: Session) -> None:
         select 'PO-1', 'REQ-1', code, 'WH-BLR' from supplier order by code limit 1
     """)
     )
+    db.execute(
+        text("""
+        insert into po (no, rfq_no, supplier_code, ship_to_location)
+        select 'PO-2', 'RFQ-2', code, 'WH-BLR' from supplier order by code limit 1
+    """)
+    )
     for action, kind, ref, minute, actor in [
         ("request.create", "request", "REQ-1", 0, "user"),
         ("request.approved", "request", "REQ-1", 1, "user"),
         ("sourcing.decide", "request", "REQ-1", 2, "service"),
         ("rfq.send", "rfq", "RFQ-1", 3, "service"),
+        ("rfq.award", "rfq", "RFQ-2", 3, "user"),
         ("mrp.release", "mrp_run", "MRP-1", 1, "service"),
         ("request.create", "request", "REQ-2", 2, "service"),
         ("request.create", "request", "REQ-UNRELATED", 3, "service"),
@@ -183,11 +192,24 @@ def test_chains_follow_the_trigger_through_its_own_records(db: Session) -> None:
             },
         )
     _log(db, "po.issue", "stop", "PO-1", NOW + timedelta(minutes=4), code="over_limit_po")
+    _log(db, "po.issue", "stop", "PO-2", NOW + timedelta(minutes=5), code="over_limit_po")
+    db.commit()
+    monkeypatch.setattr(autopilot_api, "business_now", lambda: NOW + timedelta(days=1))
+    headers = {"Authorization": f"Bearer {create_access_token(admin, slug, 'Admin')}"}
 
-    # When today's report is read, then each chain is chronological and a waiting station ends its branch.
-    chains = autopilot_activity.activity(db, admin, NOW + timedelta(minutes=10), "today", "WH-BLR")["chains"]
+    # When the week is read, then each chain names its own trigger and holds its related documents.
+    response = client.get(ACTIVITY, headers=headers, params={"period": "week", "plant": "WH-BLR"})
+    assert response.status_code == 200, response.text
+    chains = response.json()["chains"]
     by_ref = {chain["trigger"]["ref"]: chain["stations"] for chain in chains}
-    assert set(by_ref) == {"REQ-1", "MRP-1"}
+    assert {
+        chain["trigger"]["ref"]: (chain["trigger"]["label"], datetime.fromisoformat(chain["trigger"]["at"]))
+        for chain in chains
+    } == {
+        "REQ-1": ("Request approved", NOW + timedelta(minutes=1)),
+        "MRP-1": ("MRP released", NOW + timedelta(minutes=1)),
+        "RFQ-2": ("Quotes awarded", NOW + timedelta(minutes=3)),
+    }
     assert [(step["label"], step["record"]["ref"], step["state"]) for step in by_ref["REQ-1"]] == [
         ("Request approved", "REQ-1", "person"),
         ("Route chosen", "REQ-1", "automatic"),
@@ -195,6 +217,11 @@ def test_chains_follow_the_trigger_through_its_own_records(db: Session) -> None:
         ("Issue order", "PO-1", "waiting"),
     ]
     assert [step["record"]["ref"] for step in by_ref["MRP-1"]] == ["MRP-1", "REQ-2"]
+    assert [(step["record"]["ref"], step["state"]) for step in by_ref["RFQ-2"]] == [
+        ("RFQ-2", "person"),
+        ("PO-2", "waiting"),
+    ]
+    assert client.get(ACTIVITY, headers=headers, params={"period": "today", "plant": "WH-BLR"}).json()["chains"] == []
 
 
 def test_reasons_are_words_from_the_recorded_checks() -> None:
@@ -255,7 +282,7 @@ def _log(db: Session, action: str, decision: str, ref: str, at: datetime, **extr
     )
 
 
-def test_the_page_groups_the_period_in_words(db: Session, monkeypatch) -> None:
+def test_the_page_groups_the_period_in_words(db: Session, monkeypatch: MonkeyPatch) -> None:
     # Given a buyer, a reminder Autopilot sent, a step the company keeps with a person, a trial check, and a
     # reminder from yesterday
     slug = db.info["slug"]
