@@ -809,13 +809,15 @@ def listing(db: Session, *, status: str | None = None, no: str | None = None) ->
         dict(h)
         for h in db.execute(
             text(
-                "select m.no, m.order_no, m.product_code, m.location_code, m.need_by, m.status, m.created_at, "
+                "select m.no, m.order_no, m.product_code, m.location_code, loc.name as location_name, "
+                "loc.city as location_city, m.need_by, m.status, m.created_at, "
                 "m.cancel_reason, m.source_kind, coalesce(dec.after->>'status', sc.status) as store_check_status, "
                 "sc.no as store_check_no, "
                 "i.name as product_name, i.base_uom as product_uom, p.qty::text as product_qty, "
                 "d.name as department_name, u.name as requester_name, "
                 "coalesce(dec.at, sc.confirmed_at, sc.created_at) as store_check_at from material_request m "
                 "left join item i on i.code = m.product_code "
+                "left join location loc on loc.code = m.location_code "
                 "left join production_order p on p.id = m.production_order_id "
                 "left join department d on d.code = m.department_code "
                 "left join org_user u on u.code = m.requested_by "
@@ -863,7 +865,9 @@ def listing(db: Session, *, status: str | None = None, no: str | None = None) ->
         row = dict(ln)
         row["whole_quantity"] = policy.whole(row["uom"], row.pop("attributes"))
         row["issuable_qty"] = (
-            row["reserved_qty"].to_integral_value(rounding=ROUND_FLOOR) if row["whole_quantity"] else row["reserved_qty"]
+            row["reserved_qty"].to_integral_value(rounding=ROUND_FLOOR)
+            if row["whole_quantity"]
+            else row["reserved_qty"]
         )
         # lacking: what issue and stock do not cover; short (rule Q17, spec 4.1): what nothing covers, in time or late
         row["lacking_qty"] = max(row["need_qty"] - row["issued_qty"] - row["reserved_qty"], Decimal(0))

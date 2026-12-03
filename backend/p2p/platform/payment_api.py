@@ -93,7 +93,9 @@ def _may_read(db: Session, ctx: routing.TenantContext, run_no: str | None = None
 
 
 @router.get("/payment-runs/due")
-def due(db: Db, ctx: Ctx, on: str | None = None, window: str | None = None) -> dict[str, Any]:
+def due(
+    db: Db, ctx: Ctx, on: str | None = None, window: str | None = None, include_later: bool = False
+) -> dict[str, Any]:
     """What a run on a date would pay (small suppliers first), and what is held back and why."""
     _may_read(db, ctx)
     run_date = _date(on, "Payment run date") if on else business_today()
@@ -145,7 +147,38 @@ def due(db: Db, ctx: Ctx, on: str | None = None, window: str | None = None) -> d
         }
         for h in runs.held_back(db, run_date, days)
     ]
-    return {"due": rows, "held": held}
+    result: dict[str, Any] = {"due": rows, "held": held}
+    if (
+        include_later
+        and days is not None
+        and days < input_policy.DUE_VIEW_WINDOW_MAX
+        and not any(row["kind"] == "invoice" for row in rows)
+    ):
+        result["later"] = _later_due(db, run_date)
+    return result
+
+
+def _later_due(db: Session, run_date: date) -> dict[str, Any] | None:
+    horizon = input_policy.DUE_VIEW_WINDOW_MAX
+    invoices = [
+        row
+        for row in runs.due_invoices(db, run_date, horizon)
+        if (row["pay_by"] or row["due_date"]) <= run_date + timedelta(days=horizon)
+    ]
+    if not invoices:
+        return None
+    first = min(invoices, key=lambda row: row["due_date"] or row["pay_by"])
+    supplier = db.scalar(
+        text("select coalesce(nullif(trade_name, ''), legal_name) from supplier where code = :c"),
+        {"c": first["supplier_code"]},
+    )
+    return {
+        "count": len(invoices),
+        "first_due_date": (first["due_date"] or first["pay_by"]).isoformat(),
+        "supplier": supplier or first["supplier_code"],
+        "total": _money(sum((Decimal(row["total"]) for row in invoices), Decimal(0))),
+        "window_days": max(((row["pay_by"] or row["due_date"]) - run_date).days for row in invoices),
+    }
 
 
 def payment_payable(db: Session, invoice_no: str, on: date) -> Any:

@@ -548,8 +548,10 @@ def order(no: str, ctx: Ctx) -> dict[str, Any]:
             raise portal.stale()
         result.update(order_link_only=True, answer_status="unanswered")
     _order_facts(ctx, [result])
+    offer = document.payment_offer(ctx.db, no, result["version"])
+    result["payment_summary"] = document.payment_summary(offer)
     if result["answer_status"] == "unanswered":
-        result.update(document.payment_offer(ctx.db, no, result["version"]))
+        result.update(offer)
     return result
 
 

@@ -16,12 +16,27 @@ from p2p.agents import autopilot
 from p2p.approvals import rules
 from p2p.approvals import workflow as approval
 from p2p.formulas.orders import line_amounts
-from p2p.orders import autopilot_release
+from p2p.orders import autopilot_release, presentation
 from p2p.platform import outbox as delivery
 from p2p.platform import sod
 from p2p.sourcing.autopilot_buying import advance_buying
 
 D = Decimal
+
+
+@pytest.mark.parametrize(
+    ("approver_role", "approved_by", "expected"),
+    [("Manager", "manager-1", "human"), (None, "service:autopilot", "autopilot"), (None, None, None)],
+)
+def test_given_release_approval_evidence_when_shown_then_the_issue_credits_the_approver(
+    approver_role: str | None, approved_by: str | None, expected: str | None
+) -> None:
+    assert (
+        presentation.automatic_issue(
+            {"human_approval_role": approver_role, "approved_by": approved_by, "touchless": False}
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize(

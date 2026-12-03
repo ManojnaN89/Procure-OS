@@ -345,12 +345,14 @@ const Nav = {
         return inbox ? [{ ...menu, tabs: [inbox] }] : [];
       }
       const goLiveOnly = menu.key === "configuration" && allowed.length === 1 && allowed[0].key === "go-live";
-      const inSidebar = !goLiveOnly || (this.inOnboarding() && Auth.can("company.cutover"));
+      const inSidebar = (!goLiveOnly || (this.inOnboarding() && Auth.can("company.cutover"))) &&
+        !(menu.key === "purchase-requisitions" && roles.includes("buyer"));
       const tabs = allowed.map((tab) => {
         const section = tab.section || (["receiving", "contracts", "vendors"].includes(tab.route) ? tab.key : "");
         const area = tab.route === "requisitions" ? menu.key : "";
         const destination = JSON.stringify([tab.route, section, area, tab.kinds || []]);
-        if (tab.inSidebar === false || destinations.has(destination)) return { ...tab, inSidebar: false };
+        if (tab.inSidebar === false || destinations.has(destination) ||
+          (menu.key === "payments" && tab.key === "bank-verification")) return { ...tab, inSidebar: false };
         destinations.add(destination);
         return tab;
       });

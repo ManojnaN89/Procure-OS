@@ -64,7 +64,7 @@ const PurchaseOrdersView = {
     { key: "late", label: "Late", test: (r) => r.deliveryLate, emptyTitle: "No late deliveries" },
     { key: "answer", label: "Supplier to answer", test: (r) =>
       r.answer?.days_waiting != null && !r.supplierStage?.kind && !r.answer?.change },
-    { key: "autopilot", label: "By Autopilot", test: (r) => r.touchless || !!r.autopilot_release },
+    { key: "autopilot", label: "By Autopilot", test: (r) => r.automatic_issue === "autopilot" || !!r.autopilot_release },
     {
       key: "approve", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
       emptyTitle: "Nothing is waiting for approval",
@@ -319,10 +319,14 @@ const PurchaseOrdersView = {
 
   autopilotLine(order) {
     const release = order.autopilot_release;
-    if (!release && !order.touchless) return "";
-    const state = order.touchless || release?.state === "sent" ? "Issued by Autopilot"
+    if (!release && order.automatic_issue !== "autopilot") return "";
+    const state = release?.state === "sent" && order.automatic_issue === "human"
+      ? `Approved by ${this.tierLabel(order.human_approval_role)} · sent automatically`
+      : (release?.state === "sent" || order.touchless) && order.automatic_issue === "autopilot" ? "Issued by Autopilot"
+      : release?.state === "sent" ? "Sent automatically"
       : ["held", "releasing", "awaiting_approval"].includes(release?.state) ? "Prepared by Autopilot"
-      : `Autopilot · ${this.words(release.state)}`;
+      : release ? `Autopilot · ${this.words(release.state)}` : "";
+    if (!state) return "";
     return `<div class="cell-muted"><i class="ti ti-sparkles" aria-hidden="true"></i> ${this.esc(state)}${release?.can_undo ?
       ` · Undo until ${UI.dateTime(release.until)} <button type="button" class="btn btn-sm" data-po-undo>Undo</button>` : ""}</div>`;
   },
@@ -466,6 +470,7 @@ const PurchaseOrdersView = {
   },
 
   listTitle(order, record) {
+    if (order.title) return order.title;
     const lines = (record?.lines || order.inboundLines || []).filter((line) => line.status !== "cancelled");
     const first = lines[0] || order.first_item;
     const count = lines.length || order.line_count;
@@ -754,7 +759,7 @@ const PurchaseOrdersView = {
       ${UI.facets([
         ["Supplier", this.esc(po.supplier)],
         ...this.orderFacets(po, controls).slice(0, 2),
-        ["Issued by", po.touchless ? "Autopilot" : ""],
+        ["Issued by", po.automatic_issue === "autopilot" && (po.touchless || po.autopilot_release?.state === "sent") ? "Autopilot" : ""],
       ])}${po.supplierStage ? `<div class="note-line">${this.supplierStageMarkup(po)}</div>` : ""}
       ${this.autopilotLine(po)}</section>`;
   },

@@ -968,9 +968,6 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         expect(row.locator('[data-column="quotes"]')).to_have_text("0 of 3")
         expect(row.get_by_text("Confirm send", exact=True)).to_be_visible()  # D42
         row.locator('[data-column="rfq"] button[data-row-open]').click()
-        preview = page.locator("#rfqListPanel")
-        expect(preview.get_by_role("button", name="Review and send", exact=True)).to_be_visible()
-        preview.get_by_role("link", name="Open full page").click()
         expect(page).to_have_url(f"{URL}/{direct}")
         expect(page.get_by_role("button", name="Confirm and send", exact=True)).to_be_enabled()
         suppliers = page.get_by_role("table", name="Invited suppliers", exact=True)
@@ -1089,32 +1086,44 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             form.get_by_role("button", name="Save the quote", exact=True).click()
 
         enter("S1", "120", "10", "5")  # net 108
-        expect(buyer.get_by_text(re.compile(r"1 reply · 2 invited"))).to_be_visible()
-        expect(buyer.get_by_text("Awaiting replies from Bravo Supplies")).to_be_visible()
+        expect(buyer.get_by_text("1 of 2 quotes in", exact=True)).to_be_visible()
+        suppliers = quotes.get_by_role("table", name="Suppliers asked", exact=True)
+        expect(suppliers.get_by_role("row").filter(has_text="Bravo Supplies")).to_contain_text("No reply")
         enter("S2", "110", "0", "3")
-        expect(buyer.get_by_text(re.compile(r"2 replies · 2 invited"))).to_be_visible()
-        recommended = quotes.get_by_role("row").filter(has=buyer.get_by_text("Recommended", exact=True))
-        expect(recommended).to_contain_text("Alpha Traders")  # 108 beats 110
-        expect(recommended.locator('[data-column="rate"]')).to_have_text("₹108.00")
-        selected = recommended.get_by_role("radio", name="Select Alpha Traders", exact=True)
+        expect(buyer.get_by_text("2 of 2 quotes in", exact=True)).to_be_visible()
+        matrix = quotes.get_by_role("table", name="Quote comparison", exact=True)
+        item = matrix.get_by_role("row").filter(has_text="Bearing")
+        selected = item.get_by_role("radio", name=re.compile(r"^Select Alpha Traders for "))
         expect(selected).to_be_checked()
         expect(selected).to_have_attribute("value", "S1")
+        best = item.get_by_role("cell").filter(has=buyer.get_by_text("Best", exact=True))
+        expect(best).to_have_count(1)
+        expect(best).to_contain_text("₹108.00")  # 108 beats 110
         assert buyer.locator("#appContent i:not(.ti)").count() == 0  # the item name is shown as typed
-        recommended.get_by_role("button", name="Details for Alpha Traders", exact=True).click()
-        quotes.get_by_role("button", name="Preview quotation · Alpha Traders", exact=True).click()
+        suppliers.get_by_role("button", name="Open quote · Alpha Traders", exact=True).click()
         source = buyer.locator("#rfqQuoteSource")
         expect(source.get_by_role("columnheader", name="Unit price (INR)")).to_be_visible()
         expect(source.get_by_role("columnheader", name="Discount %")).to_be_visible()
         terms = source.locator("tbody tr").filter(has_text="Bearing")
         expect(terms.locator("td").nth(3)).to_have_text(re.compile(r"^120(?:\.0+)?$"))
         expect(terms.locator("td").nth(4)).to_have_text(re.compile(r"^10(?:\.0+)?$"))
-        source.get_by_role("button", name="Close panel").click()
+        source.get_by_role("button", name="Close", exact=True).click()
 
-        quotes.get_by_role("button", name="Select these suppliers", exact=True).click()
+        reason = quotes.get_by_label("Award reason")
+        expect(reason).to_be_hidden()
+        item.get_by_role("radio", name=re.compile(r"^Select Bravo Supplies for ")).check()
+        expect(reason).to_be_visible()
+        selected.check()
+        expect(reason).to_be_hidden()
+        award_button = quotes.get_by_role("button", name="Award", exact=True)
+        award_button.click()
         award = buyer.get_by_role("dialog", name="Award RFQ-UI-1 as selected?")
-        award.get_by_role("button", name="Yes", exact=True).click()
-        expect(buyer.locator("#toastHost")).to_contain_text("suppliers selected · Purchasing to create the orders")
-        expect(quotes.get_by_text(re.compile(r"^\s*Awarded\s+Alpha Traders\b"))).to_be_visible()
+        award.get_by_role("button", name="Cancel", exact=True).click()
+        expect(buyer.locator("[data-award-orders]")).to_have_count(0)
+        award_button.click()
+        award.get_by_role("button", name="Confirm", exact=True).click()
+        expect(buyer.locator("[data-award-orders]")).to_contain_text("Awarded")
+        expect(best).to_contain_text("Selected")
         assert company.db.execute(text("select status from rfq where no = 'RFQ-UI-1'")).scalar_one() == "awarded"
 
         made = orders.order_request(db, company.slug, "REQ-UI-1", as_of=today)  # what the worker does after an award
@@ -1391,9 +1400,10 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
             expect(delivery).to_have_value(promised)
         panel.get_by_role("button", name="Confirm this quote", exact=True).click()
         expect(buyer.locator("#appContent")).not_to_contain_text("Replies read from email")  # nothing left to look at
-        expect(buyer.get_by_text(re.compile(r"1 reply · 1 invited"))).to_be_visible()
-        recommended = record_rows(buyer, "Bearing").filter(has=buyer.get_by_text("Recommended", exact=True))
-        expect(recommended.locator('[data-column="rate"]')).to_have_text("₹92.50")
+        expect(buyer.get_by_text("1 of 1 quotes in", exact=True)).to_be_visible()
+        matrix = buyer.get_by_role("table", name="Quote comparison", exact=True)
+        best = matrix.get_by_role("cell").filter(has=buyer.get_by_text("Best", exact=True))
+        expect(best).to_contain_text("₹92.50")
         assert db.execute(text("select unit_price, delivery_days from quote_line")).one() == (Decimal("92.50"), 4)
         assert buyer.problems == []  # type: ignore[attr-defined]
     finally:

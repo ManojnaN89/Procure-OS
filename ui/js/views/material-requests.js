@@ -499,7 +499,10 @@ const MaterialRequestsView = {
         ? `<a href="#/material-requests?case=${encodeURIComponent(h.case_key)}">View case</a>`
         : ""}</li>`).join("");
     const counts = proposals
-      .map((p) => `${UI.documentNumber(p.order_no)} · ${UI.documentNumber(p.no, { href: `#/store-check/${encodeURIComponent(p.no)}` })}${p.short ? `, ${plural(p.short, "line")} short` : ", all covered"}`)
+      .map((p) => {
+        const request = this.requests.find((row) => row.order_no === p.order_no);
+        return `${UI.documentNumber(StoreCheckView.orderLabel(request || p))} · ${UI.documentNumber(p.no, { href: `#/store-check/${encodeURIComponent(p.no)}` })}${p.short ? `, ${plural(p.short, "line")} short` : ", all covered"}`;
+      })
       .join("<br>");
     const workedOut = proposals.length
       ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
