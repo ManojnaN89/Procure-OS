@@ -48,12 +48,14 @@ from p2p.orders import (
     confirmation,
     dispatch,
     dispatch_notes,
+    presentation,
     quotes,
     short_award,
     supplier_links,
     versions,
 )
 from p2p.orders import contracts as contract_usage
+from p2p.orders import document as order_document
 from p2p.orders import service as _order_service  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, decision_followup, input_policy, quote_api, ratelimit, reference, routing, settings, sod
@@ -105,7 +107,7 @@ from p2p.requests import (
     reservation,
 )
 from p2p.requests import structure as request_structure
-from p2p.sourcing import award_approval, line_scope, quote_sheet, replies, rfq_document
+from p2p.sourcing import award_approval, line_scope, price_history, quote_sheet, replies, rfq_document
 from p2p.sourcing import documents as supplier_documents
 from p2p.sourcing import prospects as rfq_prospects
 from p2p.sourcing import service as sourcing
@@ -1899,6 +1901,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "award_waiting": short_award.as_json(db, no, ctx.user_id, today),  # too few quotes: the Manager decides
         "status": r["status"],
         "category_code": r["category_code"],
+        "category_name": r["category"],
         "delivery_location": r["delivery_location"],
         "delivery_location_name": regions.names(db).get(r["delivery_location"]) if r["delivery_location"] else None,
         "min_quotes": r["min_quotes"],
@@ -1919,7 +1922,9 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "qty": _qty(line["qty"]),
                 "uom": line["uom"],
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
-                "whole_quantity": policy.whole(line["uom"], line["attributes"] if line["uom"] == line["base_uom"] else None),
+                "whole_quantity": policy.whole(
+                    line["uom"], line["attributes"] if line["uom"] == line["base_uom"] else None
+                ),
                 "suggested_qty": _qty(line["suggested_qty"]) if line["suggested_qty"] is not None else None,
                 "suggestion": line["suggestion"],
                 "request_no": line["request_no"],
@@ -1938,6 +1943,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "name": s["name"],
                 "email": s["email"],
                 "invited_at": _iso(s["invited_at"]),
+                "responded_at": _iso(s["responded_at"]),
                 "error": s["send_error"],
                 "reminders": s["reminders_sent"],
                 "last_reminded_at": _iso(s["last_reminded_at"]),
@@ -2029,6 +2035,9 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "valid_until": s["valid_until"].isoformat() if s["valid_until"] else None,
                 "freight": _money(s["freight"]),
                 "packing_forwarding": _money(s["packing_forwarding"]),
+                "total_before_gst": _money(s["total_before_gst"]),
+                "payment_days": s["quoted_payment_days"],
+                "warranty_months": s["warranty_months"],
                 "lines_quoted": s["lines_quoted"],
                 "asked_lines": s.get("asked_lines"),
             }
@@ -2077,6 +2086,7 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                         "value": _money(o.value),
                         "gst_rate": _qty(o.gst_rate),
                         "delivery_days": o.delivery_days,
+                        "delivery_date": o.delivery_date.isoformat() if o.delivery_date else None,
                         "flags": o.flags,
                         "compliant": o.compliant,
                         "charges": _money(o.charges),
@@ -2325,6 +2335,8 @@ def _po(r: dict[str, Any]) -> dict[str, Any]:
         "ship_to_name": r["ship_to_name"],
         "touchless": bool(r["touchless"]),
         "touchless_note": r["touchless_note"],
+        "automatic_issue": presentation.automatic_issue(r),
+        "human_approval_role": r["human_approval_role"],
     }
 
 
@@ -2334,9 +2346,13 @@ _PO_SELECT = (
     "where st.po_no = p.no and st.round = p.approval_round and st.status = 'pending' limit 1) as waiting_for, "
     "(select string_agg(a.name, ' then ' order by st.step) from po_approval_step st "
     "join org_user a on a.code = coalesce(st.acted_by, st.delegate, st.approver) "
-    "where st.po_no = p.no and st.round = p.approval_round and st.status <> 'cancelled') as approvers "
+    "where st.po_no = p.no and st.round = p.approval_round and st.status <> 'cancelled') as approvers, "
+    "(select st.role from po_approval_step st where st.po_no = p.no and st.round = p.approval_round "
+    "and st.status = 'approved' and st.acted_by is not null order by st.step desc limit 1) as human_approval_role, "
+    "av.approved_by "
     "from po p join supplier s on s.code = p.supplier_code left join location loc on loc.code = p.ship_to_location "
-    "left join org_user b on b.code = p.buyer"
+    "left join org_user b on b.code = p.buyer "
+    "left join po_approved_version av on av.po_no = p.no and av.version = p.approved_version"
 )
 
 
@@ -2347,6 +2363,7 @@ def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         return []
     now = business_now()
     numbers = [row["no"] for row in rows]
+    titles = presentation.line_titles(db, numbers)
     lines: dict[str, list[dict[str, Any]]] = {}
     for line in _rows(
         db,
@@ -2400,6 +2417,7 @@ def list_purchase_orders(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     return [
         {
             **_po(r),
+            "title": titles.get(r["no"]),
             **_po_register_facts(r, now, lines.get(r["no"], []), changes.get(r["no"]), r["no"] in dispatched),
             "autopilot_release": _po_undo(db, ctx, r, now, release_rows.get(r["no"])),
             "waiting_for": r["waiting_for"],
@@ -2500,8 +2518,23 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         ai_feed.can_act_on(db, ctx.user_id, {"type": "po", "ref": no}, action) for action in ("po.approve", "po.create")
     )
     awards = quotes.award_explanations(db, no) if can_read_award else []
+    today = business_today()
+    offer = order_document.payment_offer(db, no, r["version"])
+    can_read_budget = can(db, ctx.user_id, "budget.view", location=r["ship_to_location"])
+    commitment = (
+        db.execute(
+            text("select sum(amount) from budget_use where po_no = :n and part = 'order'"), {"n": no}
+        ).scalar_one()
+        if can_read_budget
+        else None
+    )
+    last_prices = {
+        (item, uom): price_history.last_paid_at(db, item, r["ship_to_location"], uom, today, excluding=no)
+        for item, uom in {(line["item_code"], line["uom"]) for line in lines if line["item_code"]}
+    }
     return {
         **_po(r),
+        "title": presentation.line_titles(db, [no]).get(no),
         "autopilot_release": _po_undo(db, ctx, r, business_now(), autopilot_release.find(db, no, r["version"])),
         "can_track": can_any(db, ctx.user_id, "track.view") and track.Reader(db, ctx.user_id).can_read("po", no),
         "version": r["version"],
@@ -2537,11 +2570,14 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "at": _iso(g["gate_entry_at"]),
                 "status": g["status"],
                 "source": g["source"],
+                "stock_recorded": g["stock_recorded"],
             }
             for g in _rows(
                 db,
-                "select no, inspection_status, gate_entry_at, status, source from goods_receipt "
-                "where po_no = :n order by no",
+                "select g.no, g.inspection_status, g.gate_entry_at, g.status, g.source, "
+                "exists (select 1 from stock_movement m where m.ref_doc = g.no and m.qty > 0 "
+                "and m.type in ('receipt', 'requalify') and m.quality = 'usable') as stock_recorded "
+                "from goods_receipt g where g.po_no = :n order by g.no",
                 n=no,
             )
         ],
@@ -2582,9 +2618,16 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "touchless_rule": r["touchless_rule"],
         "contract_code": r["contract_code"],
         "rfq_no": r["rfq_no"],
+        "buyer_name": r["buyer_name"],
         "supplier_recommendations": order_evidence.award_risks(db, awards, r),
         "payment_terms": r["payment_terms_code"],
         "delivery_terms": r["delivery_terms"],
+        "terms": {
+            "payment": offer["payment_terms"],
+            "msme_agreement": offer["msme_agreement"],
+            "delivery_address": order_document.delivery_place(db, r["ship_to_location"])[1],
+            "standard": order_document.terms_text(db, r, payment=offer["payment_terms"]),
+        },
         "hold_reason": r["hold_reason"],
         "cancel_reason": r["cancel_reason"],
         "taxable": _money(r["taxable"]),
@@ -2602,6 +2645,9 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "uom": line["uom"],
                 "unit_price": _money(line["unit_price"]),
                 "est_price": _money(line["est_price"]),
+                "last_price": {"amount": _money(price.price), "order": price.po_no, "date": price.on.isoformat()}
+                if (price := last_prices.get((line["item_code"], line["uom"]))) is not None
+                else None,
                 "gst_rate": _qty(line["gst_rate"]),
                 "taxable": _money(line["taxable"]),
                 "cgst": _money(line["cgst"]),
@@ -2662,6 +2708,8 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "needs_code": can_act and po_workflow.needs_code(db, r),
             "code_above": str(po_workflow.code_limit(db)),
             "delivery_risks": order_evidence.delivery_risks(lines) if can_read_award else [],
+            "budget": [check.as_json() for check in budget.check_order(db, no, today)] if can_read_budget else None,
+            "order_commitment": _money(commitment),
         },
     }
 
@@ -3221,6 +3269,18 @@ def reject_purchase_order(
 ) -> dict[str, Any]:
     version = _seen_version(payload)
     result = _po_action(lambda: po_workflow.reject(db, no, ctx.user_id, payload.get("reason"), version=version))
+    return {**result, "next": decision_followup.order_next(db, no)}
+
+
+@router.post("/purchase-orders/{no}/send-back")
+def send_back_purchase_order(
+    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.approve"))]
+) -> dict[str, Any]:
+    version = _seen_version(payload)
+    reason = payload.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        raise HTTPException(422, "Give a reason for sending the order back.")
+    result = _po_action(lambda: po_workflow.send_back(db, ctx.slug, no, ctx.user_id, reason.strip(), version=version))
     return {**result, "next": decision_followup.order_next(db, no)}
 
 

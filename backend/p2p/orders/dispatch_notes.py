@@ -285,6 +285,7 @@ def record_dispatch(
     vehicle: str | None = None,
     lr_no: str | None = None,
     invoice_no: str | None = None,
+    on: date | None = None,
 ) -> dict[str, Any]:
     if (
         principal.get("channel") != source
@@ -313,6 +314,7 @@ def record_dispatch(
         source_ref=source_ref,
         version=version,
         supplier_code=principal["supplier_code"],
+        on=on,
     )
     return {
         "note_id": done.note_id,
@@ -323,16 +325,22 @@ def record_dispatch(
     }
 
 
-def notes(db: Session, po_no: str, *, version: int | None = None) -> list[dict[str, Any]]:
+def notes(db: Session, po_no: str, *, version: int | None = None, supplier: str | None = None) -> list[dict[str, Any]]:
     """The dispatch notes of an order, newest first, with their lines, for the order page and the store."""
     out: list[dict[str, Any]] = []
     shipment_end: dict[int, Decimal] = {}
     for n in db.execute(
-        text(
-            "select * from dispatch_note where po_no = :p and (cast(:v as integer) is null or po_version = :v) "
-            "order by id"
-        ),
-        {"p": po_no, "v": version},
+        text("""
+            select n.* from dispatch_note n where n.po_no = :p
+            and (cast(:v as integer) is null or n.po_version = :v)
+            and (cast(:supplier as text) is null or exists (
+                select 1 from po_version v join po p on p.no = v.po_no
+                where v.po_no = n.po_no and v.version = n.po_version and v.sent_at is not null
+                  and coalesce(v.snapshot ->> 'supplier_code', p.supplier_code) = :supplier
+            ))
+            order by n.id
+        """),
+        {"p": po_no, "v": version, "supplier": supplier},
     ).mappings():
         lines = db.execute(
             text(

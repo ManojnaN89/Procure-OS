@@ -14,7 +14,7 @@ from test_sourcing import Outbox, _auto_send, _price, _request, _source, db, out
 
 from p2p.agents import autonomy
 from p2p.approvals import order_evidence
-from p2p.formulas.calendar import IST
+from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.contracts import ContractUse, ceiling_breach
 from p2p.formulas.gst import Registration
 from p2p.formulas.orders import (
@@ -1202,10 +1202,94 @@ def test_the_purchase_order_pages_show_lines_gst_charges_and_the_approval_trail(
     approved = client.post(f"/api/purchase-orders/{po_no}/approve", json={"comment": "ok"}, headers=approver)
     assert approved.json()["status"] == "approved"
     assert approved.json()["next"]["stage"] == "dispatch"
+    # The same human approval provenance is available on the list and the page.
+    final_row = next(r for r in client.get("/api/purchase-orders", headers=buyer).json() if r["id"] == po_no)
+    final_page = client.get(f"/api/purchase-orders/{po_no}", headers=buyer).json()
+    assert final_row["automatic_issue"] == final_page["automatic_issue"] == "human"
+    assert final_row["human_approval_role"] == final_page["human_approval_role"] == "procurement_head"
     assert client.get(f"/api/requisitions/{_}", headers=buyer).json()["purchase_order"] == {
         "id": po_no,
         "status": "approved",
     }
+
+
+def test_order_detail_reads_prior_price_and_limits_budget_visibility(shop: Session, outbox: Outbox) -> None:
+    # Given an order and a legacy order at the same place, with no price history for the other item.
+    logins = _logins(shop)
+    slug = shop.info["slug"]
+    _, _, made = _ordered(shop, outbox)
+    po_no = made.pos[0]
+    prior = business_today() - timedelta(days=1)
+    shop.execute(
+        text(
+            "insert into order_history (po_no, line_no, item_code, location_code, ordered_on, qty, uom, unit_price) "
+            "select 'OLD-ORDER-1', 1, l.item_code, p.ship_to_location, :on, l.qty, l.uom, 89.1250 "
+            "from po p join po_line l on l.po_no = p.no where p.no = :n and l.line_no = 1"
+        ),
+        {"on": prior, "n": po_no},
+    )
+    shop.commit()
+    approver, store = logins["procurement"], logins["store"]
+    users.grant_role(slug, approver, "Finance")
+    path = f"/api/purchase-orders/{po_no}"
+
+    # When the order is read by Finance and the store.
+    visible = client.get(path, headers=_headers(slug, approver, "Finance"))
+    restricted = client.get(path, headers=_headers(slug, store, "Store"))
+
+    # Then the prior price excludes this order, and only Finance gets the budget check.
+    assert visible.status_code == restricted.status_code == 200
+    po = visible.json()
+    price = po["lines"][0]["last_price"]
+    assert (D(price["amount"]), price["order"], price["date"]) == (D("89.1250"), "OLD-ORDER-1", prior.isoformat())
+    assert po["lines"][1]["last_price"] is None
+    assert po["buyer_name"]
+    assert "45 days" in po["terms"]["payment"] and po["terms"]["standard"]
+    assert isinstance(po["approval"]["budget"], list)
+    assert restricted.json()["approval"]["budget"] is None
+    assert restricted.json()["approval"]["order_commitment"] is None
+
+
+def test_the_current_approver_can_send_back_the_version_they_read(shop: Session, outbox: Outbox) -> None:
+    # Given a submitted order.
+    logins = _logins(shop)
+    slug = shop.info["slug"]
+    _, _, made = _ordered(shop, outbox)
+    po_no = made.pos[0]
+    path = f"/api/purchase-orders/{po_no}"
+    approver = _headers(slug, logins["procurement"], "Approver")
+    buyer = _headers(slug, logins["buyer"], "Buyer")
+    version = client.get(path, headers=approver).json()["approval"]["version"]
+
+    # When a stale decision is refused and the current approver sends the version back.
+    body = {"version": version, "reason": "Verify the delivery terms"}
+    assert client.post(path + "/send-back", json=body, headers=buyer).status_code == 403
+    assert client.post(path + "/send-back", json={**body, "version": version + 1}, headers=approver).status_code == 409
+    returned = client.post(path + "/send-back", json=body, headers=approver)
+
+    # Then the draft and its reason are recorded by the existing service.
+    assert returned.status_code == 200 and returned.json()["status"] == "draft"
+    assert (
+        shop.execute(
+            text("select reason from audit_event where entity_id = :n and action = 'po.return'"), {"n": po_no}
+        ).scalar_one()
+        == body["reason"]
+    )
+
+
+def test_given_two_po_lines_when_listed_then_the_highest_value_line_titles_the_order(
+    shop: Session, outbox: Outbox
+) -> None:
+    logins = _logins(shop)
+    _, _, made = _ordered(shop, outbox)
+    no = made.pos[0]
+    shop.execute(text("update po_line set taxable = 1000.01 where po_no = :n and line_no = 2"), {"n": no})
+    shop.commit()
+
+    headers = _headers(shop.info["slug"], logins["buyer"], "Buyer")
+    (listed,) = [r for r in client.get("/api/purchase-orders", headers=headers).json() if r["id"] == no]
+
+    assert listed["title"] == "Seal +1 more"
 
 
 def test_an_approver_sees_late_order_delivery_and_payment_terms_that_differ_from_the_award(

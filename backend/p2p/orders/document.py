@@ -139,6 +139,16 @@ def payment_offer(db: Session, po_no: str, version: int) -> PaymentOffer:
     return cast(PaymentOffer, saved) if saved else current_payment_offer(db, po_no)
 
 
+def payment_summary(offer: PaymentOffer) -> str:
+    terms = offer["payment_terms"].rstrip(".")
+    if (days := offer["msme_days"]) is not None:
+        return (
+            f"{terms}, subject to payment within {count(days, 'calendar day')} of acceptance or deemed acceptance "
+            "under section 15 of the MSMED Act."
+        )
+    return terms
+
+
 def terms_in_words(db: Session, po: dict[str, Any]) -> tuple[str, str]:
     """The order's payment terms and delivery terms as a person reads them ('30 days from invoice', 'Delivered to our
     location'), never the stored codes."""
@@ -585,9 +595,10 @@ def _commercial_terms(
     db: Session, doc: Pdf, po: dict[str, Any], supplier: dict[str, Any], lines: list[dict[str, Any]]
 ) -> None:
     offer = payment_offer(db, po["no"], po["version"])
-    doc.add(doc.p(f"Payment terms: {offer['payment_terms']}"))
+    payment = payment_summary(offer)
+    doc.add(doc.p(f"Payment terms: {payment}"))
     if offer["msme_agreement"]:
-        doc.add(doc.p("MSME payment agreement", doc.bold), doc.p(offer["msme_agreement"]))
+        doc.add(doc.p("Interest is payable on late payment under section 16 of the MSMED Act."))
     if po["delivery_terms"]:
         doc.add(doc.p(f"Delivery terms: {delivery_terms_words(po['delivery_terms'])}"))
     rc = po["reverse_charge"]
@@ -613,7 +624,7 @@ def _commercial_terms(
             "Include the IRN and QR code and provide the e-way bill where applicable.", doc.small,
         ))  # fmt: skip
     doc.add(doc.p("Buyer contact: " + ", ".join(_buyer_contact(db, po))))
-    doc.add(doc.p("Terms", doc.bold), doc.p(terms_text(db, po, payment=offer["payment_terms"]), doc.small))
+    doc.add(doc.p("Terms", doc.bold), doc.p(terms_text(db, po, payment=payment.rstrip(".")), doc.small))
     doc.space(4)
 
 

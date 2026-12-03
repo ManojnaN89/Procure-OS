@@ -97,13 +97,14 @@ def run_step(
     source: str,
     *,
     gateway: Gateway,
-    review_assignee: int,
+    review_assignee: int | None,
     entity: str,
     entity_id: str,
     inputs: dict[str, Any] | None = None,
     review_sla_hours: Decimal | int = 8,
     case_id: int | None = None,
     capability: str | None = None,
+    review_title: str | None = None,
 ) -> StepResult:
     """Run the step (see the module). Its capability (by its name when not given) must be switched on; when it is off,
     no model is asked and a person gets the reading to do."""
@@ -111,11 +112,11 @@ def run_step(
     if capability is not None and not _capability_on(db, capability):
         return _send_to_person(
             db, tenant, step, None, [f"the {capability} capability is switched off"], entity, entity_id,
-            review_assignee, review_sla_hours, case_id,
+            review_assignee, review_sla_hours, case_id, review_title,
         )  # fmt: skip
     with trace.span(capability=capability, entity=entity, entity_id=entity_id):
         return _run(db, tenant, step, source, gateway, review_assignee, entity, entity_id, inputs, review_sla_hours,
-                    case_id)  # fmt: skip
+                    case_id, review_title)  # fmt: skip
 
 
 def _run(
@@ -124,12 +125,13 @@ def _run(
     step: AiStep,
     source: str,
     gateway: Gateway,
-    review_assignee: int,
+    review_assignee: int | None,
     entity: str,
     entity_id: str,
     inputs: dict[str, Any] | None,
     review_sla_hours: Decimal | int,
     case_id: int | None,
+    review_title: str | None,
 ) -> StepResult:
     messages = step_messages(step, source, inputs)
     failures: list[str] = []
@@ -164,7 +166,7 @@ def _run(
             db.commit()
             return StepResult("ok", got.value, attempt == 1, [], got.completion)
     return _send_to_person(
-        db, tenant, step, last, failures, entity, entity_id, review_assignee, review_sla_hours, case_id
+        db, tenant, step, last, failures, entity, entity_id, review_assignee, review_sla_hours, case_id, review_title
     )
 
 
@@ -176,9 +178,10 @@ def _send_to_person(
     failures: list[str],
     entity: str,
     entity_id: str,
-    assignee: int,
+    assignee: int | None,
     sla_hours: Decimal | int,
     case_id: int | None,
+    review_title: str | None,
 ) -> StepResult:
     value = last[0] if last else None
     payload = {
@@ -199,11 +202,14 @@ def _send_to_person(
         prompt_version=step.prompt_version,
     )
     db.commit()
+    if assignee is None:
+        return StepResult("needs_person", value, True, failures, last[1] if last else None)
     task_id = tasks.create_task(
         db,
         tenant,
         kind="ai_review",
-        title=f"Check {entity} {entity_id}: the automatic reading was not reliable",
+        title=review_title or f"Check {entity} {entity_id}: the automatic reading was not reliable",
+        notification_title=review_title,
         assignee=assignee,
         sla_hours=sla_hours,
         case_id=case_id,

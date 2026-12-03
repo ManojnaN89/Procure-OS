@@ -512,10 +512,8 @@ const DashKit = (() => {
     if (!lookupDecision && onUpdate) {
       const record = { id: no, title: options.title, supplier: options.counterparty || options.title };
       const isRecord = (route) => path === `#/${route}/${encodeURIComponent(no)}`;
-      const openRecord = no && (isRecord("purchase-orders") && ((settings) => PurchaseOrdersView.previewOrder(no, opener, settings)) ||
-        isRecord("rfqs") && ((settings) => RfqsView.previewRfq(no, opener, settings)) ||
-        isRecord("requisitions") && ((settings) => RequisitionsView.previewRequest(no, opener, settings)) ||
-        isRecord("invoices") && ((settings) => InvoicesView.previewInvoice(settings.host, record, opener, null, onUpdate)));
+      const openRecord = no && (isRecord("rfqs") && ((settings) => RfqsView.previewRfq(no, opener, settings)) ||
+        isRecord("requisitions") && ((settings) => RequisitionsView.previewRequest(no, opener, settings)));
       if (openRecord) {
         let host = root.querySelector(":scope > [data-dashboard-preview]");
         if (!host) {

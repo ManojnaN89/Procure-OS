@@ -56,13 +56,13 @@ const PaymentsView = {
     return escapeHtml((labels[key] || {}).plural || fallback);
   },
 
-  async render(container, { id, workSection, on, window, filter } = {}) {
+  async render(container, { id, workSection, on, window, filter, advances } = {}) {
     if (!this.canRead() && !(workSection === "tds" && Auth.can("tds.confirm"))) {
       container.innerHTML = UI.errorState({ title: "Payments are not available to your role", text: "Ask an administrator for payment access if you need to plan or approve a run." });
       return;
     }
     if (id && workSection !== "advances") return this.renderRun(container, id);
-    return this.renderList(container, workSection, { on, window, filter, id });
+    return this.renderList(container, workSection, { on, window, filter, id, advances });
   },
 
   // ------------------------------------------------------------------ the list page
@@ -70,6 +70,7 @@ const PaymentsView = {
   async renderList(container, workSection, params) {
     // The card is the same for every role; only the form inside it is for a person who may propose a run.
     const mayPropose = this.canPropose();
+    const planMax = AppConfig.inputPolicy.payment_window_max || 60;
     const title = { due: "Payments due", runs: "Payment runs", tds: "Tax at source", advances: "Advances", bank: "Bank lines" }[workSection]
       || this.pluralLabel("payment", "Payments");
     const context = Router.context;
@@ -85,8 +86,8 @@ const PaymentsView = {
           <form id="runPlanForm" class="filter-bar suite-filter-fields payment-run-plan u-mb-3" aria-label="Payment window">
           ${FinanceDisplay.dateField({ label: "Run date", id: "runDate", name: "on", value: params.on || businessToday() })}
           ${UI.filterSelect({ label: "Window", name: "preset", value: "", options: [["", "Custom"], ["week", "This week"]] })}
-          <label>Days ahead<input id="runWindow" name="window" type="number" min="0" max="${this.esc(AppConfig.inputPolicy.payment_window_max || "")}" step="1" value="${this.esc(params.window ?? 7)}" required></label>
-          <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" name="advances" type="checkbox" checked> Include approved advances</label>
+          <label>Days ahead<input id="runWindow" name="window" type="number" min="0" max="${Math.max(planMax, Number(params.window) || 0)}" step="1" value="${this.esc(params.window ?? 7)}" required></label>
+          <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" name="advances" type="checkbox"${params.advances === "off" ? "" : " checked"}> Include approved advances</label>
         </form>
         <div id="planNote" class="field-error text-sm" role="status"></div>
         <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>")
@@ -288,7 +289,8 @@ const PaymentsView = {
   /** Step 2 (send) is open only after step 1 (the preview) has shown what is due for the details in the form. */
   stepSend(ready) {
     const send = document.getElementById("planRun");
-    if (send) send.disabled = !ready || send.dataset.writing === "true";
+    if (send) send.disabled = !ready || send.dataset.writing === "true" ||
+      Number(send.form.elements.window.value) > Number(AppConfig.inputPolicy.payment_window_max || 60);
   },
 
   /** A write: the button is off while it runs, and a failure is said in words (the server's own sentence is set by the caller). */
@@ -322,7 +324,7 @@ const PaymentsView = {
     if (!box.firstElementChild) box.innerHTML = UI.loadingState(4, "Loading what is due");
     this.stepSend(false);
     try {
-      const query = new URLSearchParams({ on: selection.run_date, window: selection.window_days });
+      const query = new URLSearchParams({ on: selection.run_date, window: selection.window_days, include_later: "true" });
       const data = await API.getJSON(`/api/payment-runs/due?${query}`);
       if (!current()) return;
       const includeAdvances = selection.include_advances;
@@ -350,12 +352,21 @@ const PaymentsView = {
         ${selected.length ? `<aside class="doc-side u-stack">${this.selectedSummary(selected)}${this.dueRecommendations(overdue, discounts)}</aside>` : ""}
         </div><div data-due-record></div>`;
       const results = box.querySelector("[data-due-results]");
+      const later = data.later;
+      const laterQuery = later && new URLSearchParams({ on: selection.run_date, window: later.window_days });
+      if (laterQuery && !includeAdvances) laterQuery.set("advances", "off");
+      const emptyDue = laterQuery ? `Nothing due in the next ${plural(selection.window_days, "day")} ·
+        ${plural(later.count, "invoice")} due later: ${later.count === 1
+          ? `${this.esc(later.supplier)} ${UI.money(later.total, true)} on ${UI.date(later.first_due_date)}`
+          : `${UI.money(later.total, true)} total, first due on ${UI.date(later.first_due_date)}`} ·
+        <a href="#/payments/due?${laterQuery}">Show all due</a>` : "Nothing due in this window.";
       const draw = (key) => {
         const shown = selected.filter((row) => key === "due" || key === "msme" && row.msme || key === "discount" && Number(row.discount));
         const chips = UI.filterChips({ label: "Filter payments", items: groups.map((item) => ({ ...item, active: item.key === key })) });
         const records = key === "held" ? held : shown;
         results.innerHTML = records.length ? (key === "held" ? this.heldBand(held, chips) : this.selectedBand(shown, chips)) :
-          chips + `<p class="cell-muted u-mt-2" role="status">${key === "held" ? "No payments on hold." : "Nothing due in this view."}</p>`;
+          chips + `<p class="cell-muted u-mt-2" role="status">${key === "due" ? emptyDue :
+            key === "held" ? "No payments on hold." : "Nothing due in this view."}</p>`;
         const table = results.querySelector("[data-due-list]");
         const record = box.querySelector("[data-due-record]");
         if (table) UI.bindTable(table, { onOpen: (index, opener) => this.dueDetails(record, shown[Number(index)], opener) });
@@ -1101,7 +1112,7 @@ const PaymentsView = {
 
   runStage(run) {
     const steps = ["Proposed", "Approved", "Bank file", "Paid", "Closed"];
-    const phases = { proposed: 1, approved: 2, file_generated: 3, paid: 4 };
+    const phases = { proposed: 0, approved: 1, file_generated: 3, paid: 4 };
     const settled = (run.payments || []).filter((payment) => payment.status === "settled");
     const allAdvised = settled.length && settled.every((payment) => payment.remittance_sent || !Number(payment.amount));
     const current = run.status === "paid" && allAdvised ? 5 : (phases[run.status] ?? -1);
@@ -1169,7 +1180,7 @@ const PaymentsView = {
           body: this.runStage(run) + this.runTaxHold(run) + this.runTotals(run) + this.bankFilePanel(run)
             + '<div data-payment-decisions></div><div data-record-activity></div>',
           footer: UI.decisionBar({ label: "Payment run actions", ...controls })
-            + this.statementImport(run.can_import_statement)
+            + this.statementImport(run)
             + (run.payments || []).map((payment) => this.paymentForms(payment, run)).join("")
             + '<div id="runNote" class="field-error" role="status"></div>',
         });
@@ -1214,8 +1225,8 @@ const PaymentsView = {
       sub: "Account numbers are masked", body: `<pre id="fileText" class="bank-file">${this.esc(run.bank_preview || "")}</pre>` })}</div>`;
   },
 
-  statementImport(allowed) {
-    if (!allowed || !this.canPropose()) return "";
+  statementImport(run) {
+    if (!run.has_file || !run.can_import_statement || !this.canPropose()) return "";
     return `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label>
       ${UI.formActions({ primary: '<button type="submit" class="btn" id="importStmt">Import and reconcile</button>' })}
       <div id="stmtResult" class="text-sm" role="status"></div></form>`;
@@ -1231,7 +1242,7 @@ const PaymentsView = {
 
     // the statement card is on the run page for every role; only a person who may propose a run gets the form
     const settleable = (run.payments || []).some((payment) => ["in_file", "recorded", "settled"].includes(payment.status));
-    const importBody = this.statementImport(run.can_import_statement) || UI.recordEmpty("Finance imports bank statements.");
+    const importBody = this.statementImport(run) || UI.recordEmpty("Finance imports bank statements.");
     const importCard = run.has_file || settleable ? UI.card({
       title: "Bank Statement",
       body: importBody,

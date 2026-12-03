@@ -2,7 +2,7 @@ const PortalSignIn = {
   identity: null,
   awaitingCode: false,
 
-  renderOrderLink(host, token) {
+  renderOrderLink(host, token, view = false) {
     const masked = this.orderLink?.token === token ? this.orderLink.masked : "";
     host.innerHTML = UI.card({ cls: "portal-login", body: `
       ${PortalUI.heading("Open your purchase order")}
@@ -21,17 +21,17 @@ const PortalSignIn = {
     PortalUI.bind(form, async (data, button, notice) => {
       if (button?.value !== "resend") {
         const response = await PortalAPI.json("/auth/order-link/verify", {
-          method: "POST", body: { token, code: data.get("code").trim() }, anonymous: true,
+          method: "POST", body: { token, code: data.get("code").trim(), view }, anonymous: true,
         });
         if (!form.isConnected) return;
-        PortalAPI.remember({ email: masked || "Order contact", order: response.order }, response);
+        PortalAPI.remember({ email: masked || "Order contact", order: response.order, view }, response);
         this.reset();
         history.replaceState(history.state, "", `#/orders/${encodeURIComponent(response.order)}`);
         PortalApp.show();
         return;
       }
       const response = await PortalAPI.json("/auth/order-link/code", {
-        method: "POST", body: { token }, anonymous: true,
+        method: "POST", body: { token, view }, anonymous: true,
       });
       if (!form.isConnected) return;
       this.orderLink = { token, masked: response.sent_to };
@@ -39,7 +39,7 @@ const PortalSignIn = {
         form.reset();
         PortalUI.message(notice, "Check your email for the latest code.");
       } else {
-        this.renderOrderLink(host, token);
+        this.renderOrderLink(host, token, view);
       }
       formFocus(host, "code");
     });

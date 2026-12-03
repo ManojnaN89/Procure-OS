@@ -8,6 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from html import escape
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -74,17 +75,19 @@ def supplier_refusal(error: Refused) -> HTMLResponse:
     return refuse(error, supplier=True)
 
 
-def _answered(error: supplier_links.AnsweredLink) -> HTMLResponse:
+def _answered(error: supplier_links.AnsweredLink, link: supplier_links.Link) -> HTMLResponse:
     at = error.at.astimezone(IST)
-    action = {"accept": "Accepted", "change": "Change asked", "decline": "Declined"}.get(error.kind, "Recorded")
-    extra = (
-        "<p>This order has changed since this link was sent. Use the latest email.</p>"
-        if error.superseded
-        else "<p>Ask the buyer to reopen the answer if you need to correct it.</p>"
-    )
+    action = {"accept": "accepted", "change": "asked for a change", "decline": "declined"}.get(error.kind, "answered")
+    href = f"/portal.html#/order-link/{quote(link.token, safe='')}/view"
+    extra = ""
+    if error.superseded:
+        extra = (
+            "<p>This opens the version sent with this email. Use the latest order email for the current version.</p>"
+        )
     return supplier_page(
         "Answer recorded",
-        f"<p class=done>You answered on {at.day} {at:%b %H:%M}: {action}</p>"
+        f"<p>Already {action} on {at.day} {at:%b %Y, %H:%M} IST · "
+        f"<a href='{escape(href)}'>View your order</a></p>"
         f"<p>This link has already been used. It works once.</p>{extra}",
         409,
     )
@@ -159,14 +162,12 @@ def _code_box(token: str, masked: str) -> str:
     )
 
 
-_CHOICES = """<script>(function(){var all=document.querySelectorAll('details.choice');
-all.forEach(function(x){x.addEventListener('toggle',function(){if(!x.open)return;
-all.forEach(function(y){if(y!==x)y.open=false});try{sessionStorage.setItem('choice',x.id)}catch(e){}})});
-try{var t=document.getElementById(sessionStorage.getItem('choice')||'');
-if(t&&document.querySelector('main>.note'))t.open=true}catch(e){}})();</script>"""
-
-
-def _line_inputs(prefix: str, lines: list[dict[str, Any]], fields: list[tuple[str, str, str, bool]]) -> str:
+def _line_inputs(
+    prefix: str,
+    lines: list[dict[str, Any]],
+    fields: list[tuple[str, str, str, bool]],
+    values: dict[str, str] | None = None,
+) -> str:
     """One boxed group per order line: its name, then a labelled field for each of (name, label, mode, is date)."""
     out = []
     for ln in lines:
@@ -174,16 +175,25 @@ def _line_inputs(prefix: str, lines: list[dict[str, Any]], fields: list[tuple[st
         inputs = ""
         for name, label, mode, is_date in fields:
             value = (ln["promised_date"] or ln["need_by"] or "") if prefix == "accept" and is_date else ""
-            kind = "type=date" if is_date else f"inputmode={mode}"
-            inputs += f"<label for={prefix}_{name}_{n}>{label}</label><input id={prefix}_{name}_{n} name={name}_{n} {kind} value='{value}'>"
+            value = (values or {}).get(f"{name}_{n}", value)
+            kind = (
+                'placeholder="YYYY-MM-DD"'
+                if is_date and prefix == "change"
+                else "type=date"
+                if is_date
+                else f"inputmode={mode}"
+            )
+            inputs += f"<label for={prefix}_{name}_{n}>{label}</label><input id={prefix}_{name}_{n} name={name}_{n} {kind} value='{escape(str(value))}'>"
         out.append(f"<fieldset class=line><legend>{n}. {escape(ln['description'])}</legend>{inputs}</fieldset>")
     return "".join(out)
 
 
 def _respond_form(
     token: str, po: dict[str, Any], lines: list[dict[str, Any]], note: str = "", *,
-    slip_days: int = 3, autopilot_enabled: bool = False,
+    slip_days: int = 3, autopilot_enabled: bool = False, form: dict[str, str] | None = None,
 ) -> str:  # fmt: skip
+    change = form if form and form.get("action") == "change" else None
+    reason = escape(change.get("reason", "")) if change else ""
     items = "".join(
         f"<li><b>{escape(ln['description'])}</b><br>{escape(format_qty(ln['qty']))} {escape(ln['uom'] or '')} at "
         f"{escape(format_inr(ln['unit_price']))}"
@@ -210,14 +220,14 @@ def _respond_form(
         f"<ul>{items}</ul>"
         f"<p><a href='/supplier/{escape(token)}/pdf'>This version of the order (PDF)</a></p>"
         "<h2>What would you like to do?</h2>"
-        f"<details class=choice id=accept open><summary>Accept the order</summary><div><form method=post action='{action}'>"
+        f"<details class=choice name=answer id=accept{'' if change else ' open'}><summary>Accept the order</summary><div><form method=post action='{action}'>"
         f"<p class=muted>A delivery slip of up to {slip_days} working days can be accepted automatically. "
         f"{late_date} Choose a working day at the delivery location.</p>"
         + _line_inputs("accept", lines, [("date", "Delivery date", "", True)])
         + supplier_acceptance_fields(po["payment_terms"], po["msme_agreement"])
         + "<label for=note>A note for the buyer (optional)</label><input id=note name=note maxlength=300>"
         f"{code}<button class=ok name=action value=accept>Accept the order</button></form></div></details>"
-        f"<details class=choice id=change><summary>Ask for a change</summary><div><form method=post action='{action}'>"
+        f"<details class=choice name=answer id=change{' open' if change else ''}><summary>Ask for a change</summary><div><form method=post action='{action}'>"
         "<p class=muted>Fill in only what you need changed. Changes that need a decision wait for review.</p>"
         + _line_inputs(
             "change",
@@ -227,13 +237,14 @@ def _respond_form(
                 ("qty", "New quantity", "decimal", False),
                 ("price", "New price", "decimal", False),
             ],
+            change,
         )
-        + "<label for=creason>Why (the buyer sees it)</label><textarea id=creason name=reason rows=2 maxlength=500></textarea>"
+        + f"<label for=creason>Why (the buyer sees it)</label><textarea id=creason name=reason rows=2 maxlength=500>{reason}</textarea>"
         f"{code}<button class=back name=action value=change>Submit changes</button></form></div></details>"
-        f"<details class=choice id=decline><summary>Decline the order</summary><div><form method=post action='{action}'>"
+        f"<details class=choice name=answer id=decline><summary>Decline the order</summary><div><form method=post action='{action}'>"
         "<label for=dreason>Why you cannot supply it</label><textarea id=dreason name=reason rows=2 maxlength=500 required></textarea>"
         f"{code}<button class=no name=action value=decline>Decline the order</button></form></div></details>"
-        "<p class=muted>This link works once. You can also reply to the order email.</p>" + _CHOICES
+        "<p class=muted>This link works once. You can also reply to the order email.</p>"
     )
 
 
@@ -304,14 +315,21 @@ def _changed(diff: dict[str, Any] | None) -> str:
     return "".join(f"<li>{escape(str(i))}</li>" for i in items)
 
 
-def _form(token: str, link: supplier_links.Link, note: str = "", status: int = 200) -> HTMLResponse:
+def _form(
+    token: str,
+    link: supplier_links.Link,
+    note: str = "",
+    status: int = 200,
+    *,
+    form: dict[str, str] | None = None,
+) -> HTMLResponse:
     with Session(routing.engine_for(link.tenant)) as db:
         try:
             po, lines = _order(db, link)
         except Stale as error:
             return _stale_page(token, error)
         except supplier_links.AnsweredLink as error:
-            return _answered(error)
+            return _answered(error, link)
         if link.purpose == "respond":
             today = business_today()
             return supplier_page(
@@ -320,6 +338,7 @@ def _form(token: str, link: supplier_links.Link, note: str = "", status: int = 2
                     token, po, lines, note,
                     slip_days=dispatch.date_slip(db, today),
                     autopilot_enabled=autopilot_policy.policy_in_force(db, today).enabled,
+                    form=form,
                 ),
                 status,
                 po["company"],
@@ -339,7 +358,7 @@ def show(token: str, request: Request) -> Response:
             return RedirectResponse(f"/portal.html#/order-link/{token}", status_code=303, headers=HEADERS)
         return _form(token, link)
     except supplier_links.AnsweredLink as error:
-        return _answered(error)
+        return _answered(error, link)
     except supplier_links.StaleLink:
         return _form(token, link)
     except supplier_links.LinkError as error:
@@ -358,7 +377,7 @@ def send_code(token: str, request: Request) -> HTMLResponse:
         try:
             masked = order_link_code(link, request.client.host if request.client else "")
         except supplier_links.AnsweredLink as error:
-            return _answered(error)
+            return _answered(error, link)
         except supplier_links.StaleLink:
             return _form(token, link)
         except supplier_links.LinkError as exc:
@@ -559,14 +578,16 @@ async def answer(token: str, request: Request) -> HTMLResponse:
             try:
                 return _answer(token, link, form)
             except supplier_links.AnsweredLink as error:
-                return _answered(error)
+                return _answered(error, link)
             except supplier_links.StaleLink:
                 return _form(token, link)
             except supplier_links.LinkError as exc:
                 if _refusal_of_code(str(exc)):  # the form again, to ask for a code or type it again
-                    return _form(token, link, str(exc), 409)
+                    return _form(token, link, str(exc), 409, form=form)
                 raise Refused(409, str(exc)) from None
             except (confirmation.ConfirmationError, dispatch_notes.DispatchNoteError) as exc:
+                if link.purpose == "respond" and form.get("action") == "change":
+                    return _form(token, link, str(exc), 409, form=form)
                 with Session(routing.engine_for(link.tenant)) as db:
                     if not autopilot_policy.policy_in_force(db, business_today()).enabled:
                         return _form(token, link, str(exc), 409)

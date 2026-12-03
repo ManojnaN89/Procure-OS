@@ -156,6 +156,19 @@ def enter_counter_quote(db: Session, rfq_no: str, data: QuoteInput, actor: Actor
     return _enter_quote(db, rfq_no, data, actor, now=now, counter_offer=True)
 
 
+def revision_requires_counter_offer(db: Session, rfq_no: str, supplier: str, on: date, due: date) -> bool:
+    return (
+        db.execute(
+            text(
+                "select 1 from rfq_counter_offer where rfq_no = :r and supplier_code = :s "
+                "and (reply_by >= :d or :d > :due or final_round) limit 1"
+            ),
+            {"r": rfq_no, "s": supplier, "d": on, "due": due},
+        ).first()
+        is not None
+    )
+
+
 def _enter_quote(
     db: Session,
     rfq_no: str,
@@ -175,16 +188,7 @@ def _enter_quote(
     received_on = data.received_on if data.channel in ("email", "portal") and data.received_on else today
     if is_late(received_on, rfq[1]) and not quoted_on_time(db, rfq_no, data.supplier_code, rfq[1]):
         raise QuoteError(late_words(rfq_no, rfq[1]))
-    if (
-        not counter_offer
-        and db.execute(
-            text(
-                "select 1 from rfq_counter_offer where rfq_no = :r and supplier_code = :s "
-                "and (reply_by >= :d or :d > :due or final_round) limit 1"
-            ),
-            {"r": rfq_no, "s": data.supplier_code, "d": today, "due": rfq[1]},
-        ).first()
-    ):
+    if not counter_offer and revision_requires_counter_offer(db, rfq_no, data.supplier_code, today, rfq[1]):
         raise QuoteError("This supplier is in negotiation. Submit this revision as a response to the counter-offer")
     invited = db.execute(
         text("select 1 from rfq_supplier where rfq_no = :r and supplier_code = :s"),
@@ -197,8 +201,11 @@ def _enter_quote(
     rfq_lines = {
         r["line_no"]: dict(r)
         for r in db.execute(
-            text("select l.*, i.base_uom, i.attributes from rfq_line l left join item i on i.code = l.item_code "
-                 "where l.rfq_no = :n"), {"n": rfq_no}
+            text(
+                "select l.*, i.base_uom, i.attributes from rfq_line l left join item i on i.code = l.item_code "
+                "where l.rfq_no = :n"
+            ),
+            {"n": rfq_no},
         ).mappings()
     }
     policy = input_policy.load(db)
@@ -221,7 +228,9 @@ def _enter_quote(
         unit = asked["uom"]
         attrs = asked["attributes"] if unit == asked["base_uom"] else None
         try:
-            qty = policy.quantity(line.qty if line.qty is not None else asked["qty"], unit, f"{field} quantity", attributes=attrs)
+            qty = policy.quantity(
+                line.qty if line.qty is not None else asked["qty"], unit, f"{field} quantity", attributes=attrs
+            )
             if line.moq is not None:
                 policy.quantity(line.moq, unit, f"{field} minimum order", attributes=attrs, zero=True)
             input_rules.number(line.unit_price, f"{field} price")
@@ -789,7 +798,7 @@ def comparison(
             text(
                 "select q.*, coalesce(s.trade_name, s.legal_name) as supplier_name, s.status as supplier_status, "  # noqa: S608
                 "s.gst_reg_type, s.gstin, coalesce(q.payment_terms_code, s.payment_terms_code) as payment_code, "
-                "t.name as payment_name, t.advance_pct, coalesce(t.days, 0) as payment_days, "
+                "t.name as payment_name, t.advance_pct, t.days as quoted_payment_days, coalesce(t.days, 0) as payment_days, "
                 "(cast(:cat as text) is null or exists (select 1 from supplier_category c where c.supplier_code = s.code "
                 f"and c.category_code = :cat and (c.approved_from is null or c.approved_from <= :d) and {regions.approved_in_scope('c')})) as approved "
                 "from quote q join supplier s on s.code = q.supplier_code "
@@ -1026,6 +1035,17 @@ def comparison(
             "packing_forwarding": q["packing_forwarding"],
             "payment_terms_code": q["payment_terms_code"],
             "payment_days": q["payment_days"],
+            "quoted_payment_days": q["quoted_payment_days"],
+            "warranty_months": q["warranty_months"],
+            "total_before_gst": sum(
+                (
+                    offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
+                    for offer in of_quote.get(q["no"], [])
+                ),
+                Decimal(0),
+            )
+            + q["freight"]
+            + q["packing_forwarding"],
             "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
             "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
         }

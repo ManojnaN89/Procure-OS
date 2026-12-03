@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -14,7 +15,7 @@ from p2p.platform import ui_api
 PDF = ("invoice-77.pdf", b"%PDF-1.4\nsynthetic invoice\n%%EOF", "application/pdf")
 
 
-def _sent_order(co, no="PO-A", supplier="A", status="sent"):
+def _sent_order(co: Any, no: str = "PO-A", supplier: str = "A", status: str = "sent") -> None:
     co.db.execute(
         text("insert into location (code, name) values ('LOC', 'Synthetic receiving place') on conflict do nothing")
     )
@@ -95,6 +96,57 @@ def test_a_delivered_order_shows_as_delivered_to_the_supplier(portal_world):  # 
     assert items == {"PO-R": "received", "PO-P": "part_received"}
 
 
+def test_supplier_sends_a_partial_dispatch_and_sees_remaining_quantities(
+    portal_world: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:  # noqa: F811
+    # Given a supplier's accepted order and a different supplier's signed-in session.
+    make, _, sent = portal_world
+    co = make()
+    _sent_order(co)
+    a, b = _login(co, sent), _login(co, sent, "B")  # type: ignore[no-untyped-call]
+    path = f"{PATH}/orders/PO-A"
+    monkeypatch.setattr("p2p.requests.material.after_event", lambda *args, **kwargs: None)
+    accepted = client.post(
+        path + "/answer",
+        headers={**a, "Idempotency-Key": "accept-dispatch"},
+        json={
+            "po_version": 1,
+            "answer": "accept",
+            "acceptance": ACCEPTANCE,
+        },
+    )
+    assert accepted.status_code == 200, accepted.text
+    before = client.get(path, headers=a).json()
+    assert before["can_dispatch"] and not before["dispatch_notes"]
+    assert Decimal(before["dispatch_lines"][0]["qty"]) == Decimal("10")
+
+    # When a dispatch note is posted and repeated with the same key.
+    shipment = {
+        "po_version": 1,
+        "quantities": {"1": "4"},
+        "shipped_on": START.date().isoformat(),
+        "expected_on": (START.date() + timedelta(days=2)).isoformat(),
+        "vehicle": "SYNTH-01",
+        "lr_no": "LR-SYNTH",
+    }
+    assert client.post(path + "/dispatch", headers={**b, "Idempotency-Key": "ship"}, json=shipment).status_code == 404
+    headers = {**a, "Idempotency-Key": "ship"}
+    result = client.post(path + "/dispatch", headers=headers, json=shipment)
+    assert result.status_code == 200, result.text
+    assert client.post(path + "/dispatch", headers=headers, json=shipment).json() == result.json()
+
+    # Then the notes and the balance agree, and only one audited write exists.
+    record = client.get(path, headers=a).json()
+    assert record["dispatched"] and record["dispatched_on"] == shipment["shipped_on"]
+    assert record["expected_on"] == shipment["expected_on"]
+    assert Decimal(record["dispatch_lines"][0]["qty"]) == Decimal("6")
+    (note,) = record["dispatch_notes"]
+    assert note["vehicle"] == "SYNTH-01" and note["lr_no"] == "LR-SYNTH"
+    assert note["lines"][0]["qty"] == "4"
+    assert co.db.execute(text("select count(*) from audit_event where action = 'po.dispatch_note'")).scalar_one() == 1
+
+
 def test_supplier_sends_an_invoice_for_its_order_and_ap_gets_a_draft(portal_world, monkeypatch):  # noqa: F811
     # Given a signed-in supplier with an order, and another supplier's order; the document text cannot be read here
     make, _, sent = portal_world
@@ -138,4 +190,3 @@ def test_a_supplier_change_keeps_the_old_value_in_plain_digits(stored, shown):
     # Given an order line price as stored; when it becomes a change's old value; then it reads as digits
     assert confirmation._old_value("price", {"unit_price": Decimal(stored)}) == shown
     assert confirmation._old_value("qty", {"qty": Decimal(stored)}) == shown
-

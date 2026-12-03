@@ -1449,7 +1449,8 @@ def _shown_checks(
 ) -> list[dict[str, Any]]:
     head_sql = (
         "select c.no, c.mr_no, c.as_of, c.trigger, c.created_at, c.rule_version, m.order_no, m.source_kind, "
-        "d.name as department, loc.name as location_name, i.name as product_name, i.base_uom as product_uom, "
+        "d.name as department, loc.name as location_name, loc.city as location_city, "
+        "i.name as product_name, i.base_uom as product_uom, "
         "p.qty::text as product_qty, coalesce(dec.after->>'status', c.status) as status, "
         "dec.reason, dec.at as decided_at, dec.after->>'planner' as planner, sent.after->>'replacement' as replacement "
         "from stock_check c join material_request m on m.no = c.mr_no "

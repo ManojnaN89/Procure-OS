@@ -65,6 +65,18 @@ def test_a_reprint_is_the_stored_bytes_whatever_changed_since(shop: Session, out
     assert "New terms for" in _pdf_text(document.order_document(shop, po_no))  # only a new rendering would change
 
 
+def test_given_a_medium_supplier_when_terms_are_shown_then_only_the_agreed_days_apply(
+    shop: Session, outbox: Outbox
+) -> None:
+    no, _, _ = sent_order(shop, outbox)
+    shop.execute(text("update supplier set msme_category = 'medium' where code = 'S1'"))
+
+    offer = document.current_payment_offer(shop, no)
+
+    assert offer["msme_agreement"] is None
+    assert document.payment_summary(offer) == "45 days from invoice"
+
+
 def test_a_minor_revision_with_the_supplier_is_issued_with_its_own_document_and_link(
     shop: Session,
     outbox: Outbox,  # noqa: F811
@@ -139,8 +151,7 @@ def test_the_pdf_uses_stored_bookkeeping_amounts_and_identifies_both_parties(sho
         "194Q",
         "12 Synthetic Road",
         "20 Nov 2026",
-        "45 days from invoice",
-        "MSME payment agreement",
+        "45 days from invoice, subject to payment within",
         "section 16",
         "Buyer contact",
         "Procure Vikram, Head - Procurement, digitally approved in ProcureOS on",

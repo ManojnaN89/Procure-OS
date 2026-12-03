@@ -19,6 +19,7 @@ const AIModelsView = {
     const modelName = (entry) => entry ? `${ConfigUI.modelName(entry.model)} · ${label(entry.provider)}` : "No model set";
     const keyOf = ({ provider, model }) => `${provider}:${model}`;
     const routes = data.tasks.flatMap((task) => [task.route, ...task.step_routes.map((step) => step.route)]);
+    const served = new Set(data.tasks.map((task) => task.last_used?.provider));
     const providers = data.providers.map((provider) => {
       const configured = provider.key_set || provider.development_key;
       const key = escapeHtml(provider.id);
@@ -28,7 +29,8 @@ const AIModelsView = {
         routes.some((route) => route.slice(1).some((entry) => entry.provider === provider.id)) ? "Fallback" : "";
       return `<section class="control-provider"><div class="page-header-row">
         <h3>${escapeHtml(provider.label)} ${role ? UI.statusChip(role, role === "Main" ? "done" : "draft") : ""}</h3>
-        <span data-provider-status="${key}">${UI.statusChip(configured ? "Configured" : "No key", configured ? "info" : "draft")}</span>
+        <span data-provider-status="${key}">${UI.statusChip(configured ? "Configured" : served.has(provider.id) ? "Served requests" : "No key",
+          configured || served.has(provider.id) ? "info" : "draft")}</span>
         </div>${hint ? `<p class="cell-muted">${escapeHtml(hint)}</p>` : ""}
         <div class="btn-row"><button class="btn btn-sm" type="button" data-provider-edit="${key}">
           ${provider.key_set ? "Replace or remove key" : "Set key"}</button>
@@ -51,7 +53,8 @@ const AIModelsView = {
         primary: `<select data-task-model="${escapeHtml(task.id)}" aria-label="Main model for ${escapeHtml(task.label)}">
           ${task.route.length ? "" : '<option value="" selected disabled>Choose a model</option>'}
           ${[...known].map(([key, entry]) => `<option value="${escapeHtml(key)}"${task.route[0] && keyOf(task.route[0]) === key ? " selected" : ""}>
-            ${escapeHtml(modelName(entry))}</option>`).join("")}</select>`,
+            ${escapeHtml(modelName(entry))}</option>`).join("")}</select>
+          ${task.last_used ? UI.tableText(`Last used · ${modelName(task.last_used)}`, "cell-muted") : ""}`,
         fallbacks: task.route.slice(1).map((entry) => escapeHtml(modelName(entry))).join(" · ") || "—",
         actions: `<button class="btn btn-sm" type="button" popovertarget="model-actions-${escapeHtml(task.id)}"
           aria-label="Actions for ${escapeHtml(task.label)}">Actions</button>

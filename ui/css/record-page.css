@@ -47,6 +47,26 @@
 .rec-chev[aria-expanded="true"] i { transform: rotate(90deg); }
 .rec-work td { background: var(--color-surface-muted); font-size: var(--text-xs); color: var(--color-text-secondary); }
 
+.rec-train.rec-train-compact { display: flex; align-items: center; gap: 10px; padding: 10px 14px; overflow-x: auto; }
+.rec-train-compact > li { flex: none; flex-direction: row; gap: 5px; padding: 0; white-space: nowrap; }
+.rec-train-compact > li::before { display: none; }
+.rec-train-compact > li + li::after { content: "›"; order: -1; margin-right: 5px; color: var(--color-text-muted); }
+.rec-train-compact .rec-step-mark { width: 18px; height: 18px; border: 0; background: var(--color-surface-muted); color: var(--color-text-secondary); box-shadow: none; }
+.rec-train-compact .is-now .rec-step-mark { outline: 1px solid currentColor; color: var(--color-text); }
+.rec-train-compact .is-bad .rec-step-mark { background: var(--color-danger-soft); color: var(--color-danger-text); }
+.rec-page .rec-decision { padding: var(--space-3) var(--space-5); }
+.rec-decision h2 { margin: 0 0 var(--space-1); font-size: var(--text-base); }
+.rec-decision p { margin: 0; }
+.rec-division { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.rec-doc-tabs > [role="tabpanel"] { padding: var(--space-3); }
+.rec-doc-tabs > .cx-tabs { overflow-x: auto; }
+.rec-draft-preview iframe { width: 100%; min-height: 620px; border: 0; }
+.rec-upload { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+.rec-terms-text { white-space: pre-line; }
+.draft-source { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); font-size: var(--text-xs); }
+.rec-page #invNote:empty, .rec-page #poNoteHome:has(> [hidden]) { display: none; }
+@media (max-width: 900px) { .rec-division { grid-template-columns: minmax(0, 1fr); } }
+
 @media (max-width: 1100px) {
   .rec-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rec-train { grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: var(--space-4); }

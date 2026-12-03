@@ -208,7 +208,7 @@ const UI = {
    * Each step is { name, href, done, who: [[label, tone]], lines: [html] }; `now` is the current step's index (-1 for
    * none). Names and chips are escaped here; `lines` are HTML the page has already escaped.
    */
-  recordTrail({ title, sub = "", label, steps, now }) {
+  recordTrail({ title, sub = "", label, steps, now, compact = false }) {
     const esc = escapeHtml;
     const items = steps.map((step, index) => {
       const state = step.done ? "done" : index === now ? "now" : "todo";
@@ -217,14 +217,14 @@ const UI = {
       const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
         `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${esc(chip)}</span>`).join("");
       const lines = (step.lines || []).filter(Boolean).join("<br>");
-      return `<li class="is-${state}"${state === "now" ? ' aria-current="step"' : ""}>
-        <span class="rec-step-mark" aria-hidden="true">${state === "done" ? "✓" : index + 1}</span>
+      return `<li class="is-${state}${step.bad ? " is-bad" : ""}"${state === "now" ? ' aria-current="step"' : ""}>
+        <span class="rec-step-mark" aria-hidden="true">${step.bad ? "!" : state === "done" ? "✓" : compact ? "○" : index + 1}</span>
         ${name}<span class="sr-only"> (${state === "done" ? "done" : state === "now" ? "now" : "to come"})</span>${who}
         ${lines ? `<span class="rec-step-lines">${lines}</span>` : ""}
       </li>`;
     }).join("");
-    return `<div class="card-head"><h2 class="card-title">${esc(title)}</h2>${sub ? `<span class="card-sub">${esc(sub)}</span>` : ""}</div>
-      <ol class="rec-train" style="--rec-steps: ${steps.length}" aria-label="${esc(label)}">${items}</ol>`;
+    return `${!title ? "" : `<div class="card-head"><h2 class="card-title">${esc(title)}</h2>${sub ? `<span class="card-sub">${esc(sub)}</span>` : ""}</div>`}
+      <ol class="rec-train${compact ? " rec-train-compact" : ""}" style="--rec-steps: ${steps.length}" aria-label="${esc(label)}">${items}</ol>`;
   },
 
   /** One small figure card of a record page: label, value (HTML) and a quiet line (HTML). */

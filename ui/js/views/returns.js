@@ -2,8 +2,7 @@
  * Quality holds and supplier returns: one tab per job (hold, above-order excess, returns, claims) and one decision bar
  * for the row selected in that tab. The store dispatches a draft return only after checking what it sends. Holds, lines,
  * excess, claims and batch details all come from the API; the screen never works out a quantity or amount.
- * A role only asks for the lists it may read (held stock needs stock.view, claims need invoice.view or po.create), and
- * the first tab is that role's job: held stock for the store and quality, goods above the order for a buyer.
+ * A role only asks for the lists it may read (held stock needs stock.view, claims need invoice.view or po.create).
  */
 const ReturnsView = {
   esc(value) {
@@ -44,7 +43,6 @@ const ReturnsView = {
     this.holdsRows = allHolds.filter((row) => row.source !== "receipt");
     this.waitingInspection = allHolds.length - this.holdsRows.length;
     this.excessRows = (excess.rows || []).filter((row) => row.status === "waiting");
-    // the job the person came for: the store and quality decide held stock, a buyer decides goods above the order
     const holdRecord = params?.view === "holds" && allHolds.find((row) => String(row.id) === params.hold);
     if (params?.view === "holds" && !holdRecord) {
       body.innerHTML = Master.recordBack(this.holdsHref(), "Quality holds") +
@@ -88,23 +86,22 @@ const ReturnsView = {
       this.wireHolds(this.holdsRows);
       return;
     }
-    const active = this.holdsRows.length ? "holds" : this.excessRows.length ? "excess" :
-      (returns.rows || []).some((row) => row.status === "draft") ? "returns" :
-      seeHolds ? "holds" : "excess";
-    const requested = params?.tab || (["holds", "returns"].includes(queue) ? queue : "");
-    const first = ["holds", "excess", "returns", "claims"].includes(requested) ? requested : active;
-    body.innerHTML = UI.tabs("returnTabs", [
+    const tabs = [
       { key: "holds", label: "Held stock", count: this.holdsRows.length, html: this.holdsPanel(holds) },
       { key: "excess", label: "Above the order", count: this.excessRows.length, hot: !!this.excessRows.length, html: this.excessPanel(excess) },
       { key: "returns", label: "Returns", count: returns.rows ? returns.rows.length : 0,
         html: '<div data-supplier-returns></div>', },
-      { key: "claims", label: "Recovery claims", count: claims.rows ? claims.rows.length : 0, html: this.claimsPanel(claims) },
-    ], first);
+      ...(seeClaims ? [{ key: "claims", label: "Recovery claims", count: claims.rows?.length || 0, html: this.claimsPanel(claims) }] : []),
+    ];
+    const first = tabs.find((tab) => tab.key === params?.tab)?.key ||
+      tabs.find((tab) => tab.key === queue && tab.count)?.key ||
+      tabs.find((tab) => tab.count)?.key || tabs.find((tab) => tab.key === queue)?.key || (seeHolds ? "holds" : "excess");
+    body.innerHTML = UI.tabs("returnTabs", tabs, first);
     this.wireHolds(this.holdsRows);
     this.wireExcess(this.excessRows);
     this.wireReturns(body.querySelector("[data-supplier-returns]"), returns, claims.rows || []);
     const claimsList = body.querySelector("[data-recovery-claims]");
-    UI.bindTable(claimsList, { onOpen: (key, opener) => {
+    if (claimsList) UI.bindTable(claimsList, { onOpen: (key, opener) => {
       const claim = (claims.rows || []).find((entry) => entry.no === key);
       if (claim) UI.openPreview(claimsList, { id: "recovery-claim-preview", ...this.claimRecord(claim) }, { opener });
     } });

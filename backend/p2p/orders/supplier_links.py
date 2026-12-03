@@ -245,9 +245,9 @@ def mask(address: str | None) -> str:
     return f"{local[:1]}****@{domain}" if at and local else "****"
 
 
-def code_ref(link: Link) -> str:
+def code_ref(link: Link, *, view: bool = False) -> str:
     """A code works only on the link it was asked from."""
-    return f"{link.po_no}:{link.id}"
+    return f"{link.po_no}:{link.id}" + (":view" if view else "")
 
 
 def code_address(db: Session, link: Link, row: dict[str, Any]) -> str:
@@ -260,15 +260,33 @@ def code_address(db: Session, link: Link, row: dict[str, Any]) -> str:
     return str(address)
 
 
-def send_code(db: Session, link: Link, *, codes: otp.OneTimeCodes = CODES, rule_version: str | None = None) -> str:
+def check_for_view(db: Session, link: Link, *, lock: bool = False) -> dict[str, Any]:
+    """A used response link can authenticate a read of the same issued version."""
+    try:
+        check(db, link, lock=lock)
+    except AnsweredLink:
+        return check(db, link, require_open=False, lock=lock)
+    raise LinkError("Use the answer link in your order email.")
+
+
+def send_code(
+    db: Session,
+    link: Link,
+    *,
+    codes: otp.OneTimeCodes = CODES,
+    rule_version: str | None = None,
+    view: bool = False,
+) -> str:
     """Email a one-time code for this link to the address it was mailed to and return that address. Nothing on the
     order changes."""
     if link.purpose != "respond":
         raise LinkError("this link needs no code")
-    address = code_address(db, link, check(db, link, lock=True))
+    check_link = check_for_view if view else check
+    address = code_address(db, link, check_link(db, link, lock=True))
     try:
         return codes.issue_to(
-            db, code_ref(link), address, subject=f"Your code to answer purchase order {link.po_no}",
+            db, code_ref(link, view=view), address,
+            subject=f"Your code to {'view' if view else 'answer'} purchase order {link.po_no}",
             supplier_code=link.supplier_code, rule_version=rule_version,
         )  # fmt: skip
     except otp.CodeError as exc:
@@ -281,25 +299,32 @@ def _require_respond_link(db: Session, link: Link) -> None:
 
 
 def verify(
-    db: Session, link: Link, code: str | None, *, codes: otp.OneTimeCodes = CODES, rule_version: str | None = None
+    db: Session,
+    link: Link,
+    code: str | None,
+    *,
+    codes: otp.OneTimeCodes = CODES,
+    rule_version: str | None = None,
+    view: bool = False,
 ) -> dict[str, Any]:
     """Let an answer through with the right code. A wrong, expired or locked code is refused (otp commits that and
     nothing else). The link is locked and checked again once the code is accepted; the code is used in the caller's
     transaction, so it commits with the answer. Returns the link's row with `code_id` and `address`."""
     _require_respond_link(db, link)
-    row = check(db, link, lock=True)
+    check_link = check_for_view if view else check
+    row = check_link(db, link, lock=True)
     address = code_address(db, link, row)
     try:
-        codes.verify_address(db, code_ref(link), address, code, rule_version=rule_version)
+        codes.verify_address(db, code_ref(link, view=view), address, code, rule_version=rule_version)
     except otp.CodeError as exc:
         db.rollback()
         raise LinkError(str(exc)) from None
-    row = check(db, link, lock=True)
+    row = check_link(db, link, lock=True)
     row["code_id"] = db.execute(
         text(
             "select id from one_time_code where purpose = :p and ref = :r and status = 'used' order by id desc limit 1"
         ),
-        {"p": CODES.purpose, "r": code_ref(link)},
+        {"p": CODES.purpose, "r": code_ref(link, view=view)},
     ).scalar()
     row["address"] = address
     return row

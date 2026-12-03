@@ -4,6 +4,7 @@ the text, who may be read at all, the mapping to order lines, and what a person 
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import invoice_documents as docs
@@ -19,6 +20,9 @@ from test_receiving import store  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.agents import autonomy
+from p2p.ai_steps import invoice_reading as step
+from p2p.ai_steps.adapters import ServerError
+from p2p.ai_steps.evidence import numbers_in
 from p2p.ai_steps.gateway import Gateway
 from p2p.ai_steps.invoice_reading import InvoiceReading, ReadLine
 from p2p.invoices import einvoice, notes, reading
@@ -300,10 +304,13 @@ def test_a_plain_pdf_is_read_by_the_model_checked_against_its_text_and_confirmed
     assert (done.status, done.result) == ("approved", "matched")
 
 
-def test_a_value_the_model_made_up_is_refused_by_the_evidence_check_and_goes_to_a_person(
+def test_given_an_unreliable_invoice_reading_when_review_is_needed_then_ap_gets_a_named_task(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     po_no, _ = _goods(ledger)
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    address = f"ap{sfx}@x.example"
+    ap = users.create_user(slug, address, PASSWORD, "Accounts payable", "AP")
     spec = _spec(po_no)
     invented = _says(
         spec, lines=[ReadLine(description="Bearing", qty=D(12), unit_price=D(100), gst_rate=D(18), taxable=D(1200))]
@@ -314,13 +321,22 @@ def test_a_value_the_model_made_up_is_refused_by_the_evidence_check_and_goes_to_
 
     draft = _draft(ledger, draft_id)
     assert provider.calls == ["cheap", "strong"]  # the stronger model was tried and was no better
-    assert draft["status"] == "needs_person" and draft["problems"][0].startswith("the assistant's reading was not reliable")
+    assert draft["status"] == "needs_person" and draft["problems"][0].startswith(
+        "the assistant's reading was not reliable"
+    )
     proposal = draft["proposal"]  # the invented line is not kept: the row printed is read by code, and a person checks
     assert (proposal["invoice_number"], proposal["read_by"]) == (spec.number, "model")
     assert [(ln["qty"], ln["unit_price"]) for ln in proposal["lines"]] == [("10", "100.00")]
     with pytest.raises(reading.ReadingError, match="problems"):
         reading.confirm_draft(ledger, draft_id, 1, as_of=TODAY)
-    assert ledger.execute(text("select count(*) from task where kind = 'ai_review'")).scalar_one() >= 1
+    title = f"Check the invoice {spec.number} from Alpha Traders"
+    assert ledger.execute(text("select title, assignee from task where kind = 'ai_review'")).one() == (title, ap)
+    assert (
+        ledger.execute(
+            text("select to_addr from email_message where direction = 'out' and subject = :s"), {"s": title}
+        ).scalar_one()
+        == address
+    )
 
 
 def test_a_reading_the_model_is_unsure_of_is_not_used(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
@@ -440,6 +456,12 @@ def test_a_credit_note_must_name_the_invoice_it_is_for(ledger: Session, outbox: 
         and ok["proposal"]["doc_type"] == "credit_note"
     )
     assert missing["status"] == "needs_person" and "which invoice" in " ".join(missing["problems"])
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "An AP", "AP")
+    response = client.get(f"/api/invoice-drafts/{ok['id']}", headers=_headers(slug, ap, "AP"))
+    assert response.status_code == 200
+    assert response.json()["ref_invoice_no"] == first.no
+    assert response.json()["eway_bill"] is None
 
 
 # ---- who may be read ------------------------------------------------------------------------------
@@ -927,3 +949,193 @@ def ir_row(line: ReadLine, row: str) -> bool:
     from p2p.ai_steps.invoice_reading import _row_has_values  # noqa: PLC0415 - the row check on its own
 
     return _row_has_values(line, row)
+
+
+# ---- the usual Indian layouts, a partial reading, and code reading the text when the model's reading cannot be used ----
+
+SAMPLES = Path(__file__).parent / "fixtures" / "invoices"
+AAROHI_POOL = [
+    reading.Candidate(
+        "PO-VAD-2627-00003", 1, "NSW-ACB-1600", "1600 A drawout air circuit breaker", D(5), D(124500), D(18)
+    )
+]
+
+
+def _answer(spec: Spec, **over: Any) -> InvoiceReading:
+    return InvoiceReading.model_validate_json(_says(spec, **over))
+
+
+def _sample(fuses: int) -> str:
+    name = (
+        "Aarohi-invoice-AAR-2627-0912-MATCHES.pdf"
+        if fuses == 16
+        else "Aarohi-invoice-AAR-2627-0913-BLOCKED-18-fuses.pdf"
+    )
+    return reading.extract_text((SAMPLES / name).read_bytes(), name)
+
+
+class _Down:
+    """A model provider that is not reachable."""
+
+    def chat(self, model: str, messages: Any, *, temperature: float, max_tokens: int, json_output: bool) -> Any:
+        raise ServerError("the provider is down")
+
+
+@pytest.mark.parametrize(
+    ("fuses", "taxable", "tax", "total"),
+    [(16, "631220.00", "56809.80", "744839.60"), (18, "632310.00", "56907.90", "746125.80")],
+)
+@pytest.mark.parametrize("layout", ["sample", "narrow", "wide"])
+def test_a_gst_invoice_with_cgst_and_sgst_columns_and_a_total_row_passes_its_check_and_code_reads_it(
+    fuses: int, taxable: str, tax: str, total: str, layout: str
+) -> None:
+    # given the demo's Aarohi invoice (the real sample PDF, or drawn narrow or wide): GST in two columns 'CGST 9%' and
+    # 'SGST 9%' with the tax on each row, the description wrapped in its cell, the totals in the table's Total row and a
+    # sentence, amounts in Indian grouping ('7,44,839.60', 'Rs')
+    spec = docs.aarohi(fuses)
+    source = (
+        _sample(fuses)
+        if layout == "sample"
+        else reading.extract_text(docs.table_pdf(spec, wide=layout == "wide"), "a.pdf")
+    )
+    # when a correct model reading is checked, then every value passes, the 18% rate included (9% + 9%, checked by code)
+    assert step.evidence_problems(_answer(spec), source) == []
+    # and code alone reads the same header, lines and totals from the text
+    by_code = reading.reading_from_text(source, AAROHI_POOL)
+    assert (by_code.document_type, by_code.invoice_number, by_code.invoice_date) == (
+        "invoice",
+        spec.number,
+        date(2026, 12, 4),
+    )
+    assert (by_code.supplier_gstin, by_code.buyer_gstin, by_code.po_numbers) == (
+        "24NSDCN0000X1ZZ", "24NMSCN0000Z1ZS", ["PO-VAD-2627-00003"],
+    )  # fmt: skip
+    assert [(ln.qty, ln.unit_price, ln.taxable, ln.gst_rate) for ln in by_code.lines] == [
+        (D(5), D(124500), D(622500), D(18)), (D(fuses), D(545), D(545) * fuses, D(18)),
+    ]  # fmt: skip
+    assert "fuse link" in by_code.lines[1].description
+    assert (by_code.taxable_total, by_code.cgst, by_code.sgst, by_code.igst, by_code.total) == (
+        D(taxable), D(tax), D(tax), None, D(total),
+    )  # fmt: skip
+    assert step.evidence_problems(by_code, source) == []
+
+
+@pytest.mark.parametrize("tax", ["igst", "gst"])
+def test_an_igst_column_or_one_gst_column_is_read_and_checked_the_same_way(tax: str) -> None:
+    # given an inter-state invoice with 'IGST 18%', or one with a single 'GST 18%' column
+    spec = docs.aarohi(16, buyer_gstin="27NMSCN0000Z1ZS") if tax == "igst" else docs.aarohi(16)
+    source = reading.extract_text(docs.table_pdf(spec, tax=tax), "a.pdf")
+    answer = _answer(spec) if tax == "igst" else _answer(spec, cgst=None, sgst=None)
+    # when it is checked and read by code, then the rate is the column's and the totals are the Total row's
+    assert step.evidence_problems(answer, source) == []
+    by_code = reading.reading_from_text(source, AAROHI_POOL)
+    assert [ln.gst_rate for ln in by_code.lines] == [D(18), D(18)]
+    assert (by_code.taxable_total, by_code.igst, by_code.total) == (
+        D("631220.00"), D("113619.60") if tax == "igst" else None, D("744839.60"),
+    )  # fmt: skip
+
+
+def test_the_check_still_refuses_a_value_that_is_not_printed_where_it_belongs() -> None:
+    spec = docs.aarohi(16)
+    source = _sample(16)
+    first, second = _answer(spec).lines
+
+    def problems(**over: Any) -> list[str]:
+        return step.evidence_problems(_answer(spec, **over), source)
+
+    assert problems(lines=[first.model_copy(update={"gst_rate": D(9)}), second])[0].startswith("line 1:")  # one column
+    assert problems(lines=[first, second.model_copy(update={"qty": D(18), "taxable": D(9810)})])[0].startswith(
+        "line 2:"
+    )
+    assert problems(lines=[first.model_copy(update={"gst_rate": D(28)}), second])[0].startswith("line 1:")
+    assert any(
+        p.startswith("taxable_total") for p in problems(taxable_total=D("744839.60"))
+    )  # the total is not taxable
+    assert any(p.startswith("cgst") for p in problems(cgst=D("631220.00")))
+    # the description as printed on its first line alone is still the item's row
+    short = first.model_copy(update={"description": "1600 A drawout air circuit breaker"})
+    assert problems(lines=[short, second]) == []
+    # and a row whose tax does not agree with the rate in the column heading is not taken for that rate
+    row = "1 Bearing 8536 10 NOS 100.00 1,000.00 25.00 25.00 1,050.00"  # tax at 5%, not 18%
+    header = "# Description HSN Qty Unit Rate (Rs) Taxable (Rs) CGST 9% SGST 9% Amount (Rs)"
+    line = ReadLine(description="Bearing", qty=D(10), unit_price=D(100), taxable=D(1000), gst_rate=D(18))
+    assert step.evidence_problems(
+        InvoiceReading(document_type="other", lines=[line], confidence=0.9), f"{header}\n{row}"
+    )
+    assert numbers_in("Invoice total: Rs.7,44,839.60") == {D("744839.60")}
+
+
+def test_a_refused_reading_keeps_every_value_that_passed_and_code_reads_the_rest(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # given an inter-state table invoice for a received order, and a model that reads the header right but invents the
+    # line and the total, twice
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)
+    wrong = _says(
+        spec, lines=[ReadLine(description="Bearing", qty=D(12), unit_price=D(100), gst_rate=D(18))], total=D("1250.00")
+    )
+    gw, provider = _gateway(wrong, strong=(wrong,))
+
+    draft = _draft(ledger, _read(ledger, docs.table_pdf(spec, tax="igst"), gw))
+
+    # then the draft keeps the header the model read, takes the line and the total as printed (by code), and waits for AP
+    assert provider.calls == ["cheap", "strong"] and draft["status"] == "needs_person"
+    proposal = draft["proposal"]
+    assert (proposal["invoice_number"], proposal["invoice_date"], proposal["supplier_gstin"]) == (
+        spec.number, spec.on.isoformat(), spec.gstin,
+    )  # fmt: skip
+    assert (proposal["total"], proposal["taxable"], proposal["igst"]) == ("1180.00", "1000.00", "180.00")
+    assert [(ln["po_no"], ln["qty"], ln["unit_price"], ln["gst_rate"]) for ln in proposal["lines"]] == [
+        (po_no, "10", "100.00", "18"),
+    ]  # fmt: skip
+    assert proposal["checks"] == {} and draft["problems"][0].startswith("the assistant's reading was not reliable")
+    # and AP confirms what was read; the three-way match decides
+    done = reading.confirm_draft(ledger, draft["id"], 1, as_of=TODAY, edits={"invoice_number": spec.number})
+    assert (done.status, done.result) == ("approved", "matched")
+
+
+def test_a_value_that_failed_and_that_code_cannot_read_is_left_empty_and_marked_to_check(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    po_no, _ = _goods(ledger)
+    spec = _spec(po_no)
+    wrong = _says(spec, invoice_number="AT/2627/0999", eway_bill="EWB-123456789")  # neither is printed
+    gw, _ = _gateway(wrong, strong=(wrong,))
+
+    draft = _draft(ledger, _read(ledger, docs.make(spec), gw))
+
+    proposal = draft["proposal"]
+    assert proposal["invoice_number"] == spec.number  # read by code from 'Invoice No:'
+    assert proposal["eway_bill"] is None and set(proposal["checks"]) == {"eway_bill"}
+    assert "the e-way bill number: not found on the document as read" in draft["problems"]
+    assert draft["problems"][0].startswith("the assistant's reading did not pass every check")
+
+
+@pytest.mark.parametrize("fuses", [16, 18])
+def test_when_no_model_answers_the_header_of_a_text_pdf_is_still_read_by_code(
+    ledger: Session, outbox: Outbox, fuses: int
+) -> None:  # noqa: F811
+    # given the real sample PDF uploaded for a supplier, and no model reachable
+    gw = Gateway(
+        {"down": _Down()}, {"invoice_reading": [("down", "x")], "invoice_reading.strong": [("down", "x")]},
+        sleep=lambda s: None,
+    )  # fmt: skip
+    name = (
+        "Aarohi-invoice-AAR-2627-0912-MATCHES.pdf"
+        if fuses == 16
+        else "Aarohi-invoice-AAR-2627-0913-BLOCKED-18-fuses.pdf"
+    )
+
+    draft = _draft(ledger, _read(ledger, (SAMPLES / name).read_bytes(), gw, name=name, sender=None, supplier_code="S1"))
+
+    # then the header and the totals are read from the text by code, and a person checks it
+    proposal = draft["proposal"]
+    assert draft["status"] == "needs_person" and (draft["path"], proposal["read_by"]) == ("none", "text")
+    assert (proposal["invoice_number"], proposal["invoice_date"]) == (docs.aarohi(fuses).number, "2026-12-04")
+    assert (proposal["supplier_gstin"], proposal["buyer_gstin"]) == ("24NSDCN0000X1ZZ", "24NMSCN0000Z1ZS")
+    totals = {16: ("631220.00", "56809.80", "744839.60"), 18: ("632310.00", "56907.90", "746125.80")}[fuses]
+    assert (proposal["taxable"], proposal["cgst"], proposal["sgst"], proposal["total"]) == (
+        totals[0], totals[1], totals[1], totals[2],
+    )  # fmt: skip
+    assert draft["problems"][0].startswith("the assistant did not read this document")

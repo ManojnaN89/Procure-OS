@@ -533,7 +533,8 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
     rows = _rows(
         db,
         "select h.id, h.item_code, h.location_code, h.quality, h.left_qty, h.held_at, "
-        "coalesce(i.name, h.item_code) as item from stock_hold h left join item i on i.code = h.item_code "
+        "coalesce(i.name, h.item_code) as item, coalesce(l.name, h.location_code) as place "
+        "from stock_hold h left join item i on i.code = h.item_code left join location l on l.code = h.location_code "
         "where h.closed_at is null and h.left_qty > 0 and h.source <> 'excess' and not (h.source = 'receipt' and exists ("
         "select 1 from goods_receipt g where g.no = h.gr_no and g.inspection_status = 'pending')) "
         "and not exists (select 1 from supplier_return_line rl join supplier_return r on r.no = rl.return_no "
@@ -547,7 +548,7 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
         )
         yield Stuck(
             "held_stock", f"HOLD-{r['id']}", "#/inventory",
-            f"{r['left_qty']} of {r['item']} at {r['location_code']} is held {r['quality']}", "Store",
+            f"{r['left_qty']} of {r['item']} held at {r['place']}", "Store",
             next_step, _day(r["held_at"]), act="stock.quality", see=("stock.view", "stock.quality"),
             case_key=f"held_stock:{r['id']}",
         )  # fmt: skip

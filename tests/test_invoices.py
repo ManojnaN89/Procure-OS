@@ -262,6 +262,61 @@ def test_a_price_a_little_over_is_within_tolerance_and_paid(ledger: Session, out
     assert (over.status, over.result, over.reasons) == ("blocked", "blocked", ["price_variance"])
 
 
+def test_match_record_distinguishes_arrived_and_accepted_quantities(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # Given ten units delivered, two rejected, and an invoice for nine.
+    po_no, logins = _sent(ledger)
+    _receive(ledger, po_no, "10", rejected="2", reason="Damaged")
+    entered = _invoice(ledger, po_no, "9")
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "AP Clerk", "AP")
+
+    # When AP opens the match and Stores opens its order.
+    invoice = client.get(f"/api/invoices/{entered.no}", headers=_headers(slug, ap, "AP"))
+    order = client.get(f"/api/purchase-orders/{po_no}", headers=_headers(slug, logins["store"], "Store"))
+
+    # Then the facts and the saved quantity block agree, with no payment action.
+    assert invoice.status_code == order.status_code == 200
+    detail = invoice.json()
+    match = next(row for row in detail["match"] if row["line_no"] == 1)
+    basis = match["basis"]
+    assert (basis["ordered_qty"], basis["arrived_qty"], basis["received_qty"]) == ("10", "10", "8")
+    assert (D(basis["order_rate"]), D(basis["qty_pct_limit"]), D(basis["gst_abs_limit"])) == (D(100), D(0), D(1))
+    assert match["reasons"] == ["qty_over_received"]
+    assert detail["reverse_charge"] is False
+    assert detail["payment"]["can_plan"] is False and detail["payment"]["tds_amount"] is None
+    assert order.json()["receipts"][0]["stock_recorded"] is True
+
+
+@pytest.mark.parametrize(("size", "deadline"), [("small", "2026-12-06"), ("medium", None)])
+def test_invoice_payment_detail_only_shows_an_msme_deadline_for_a_small_supplier(
+    ledger: Session, outbox: Outbox, size: str, deadline: str | None
+) -> None:  # noqa: F811
+    # Given a booked invoice with a 30-day supplier agreement.
+    ledger.execute(
+        text(
+            "update supplier set msme_category = :s, msme_agreement = true, agreed_payment_days = 30 where code = 'S1'"
+        ),
+        {"s": size},
+    )
+    ledger.commit()
+    po_no, _ = _goods(ledger)
+    entered = _invoice(ledger, po_no)
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    ap = users.create_user(slug, f"ap{sfx}@x.example", PASSWORD, "AP Clerk", "AP")
+    booked = _row(ledger, entered.no)
+
+    # When AP reads payment facts.
+    response = client.get(f"/api/invoices/{entered.no}", headers=_headers(slug, ap, "AP"))
+
+    # Then the booked pay-by day and TDS are returned, and the deadline only applies to the small supplier.
+    assert response.status_code == 200
+    facts = response.json()["payment"]
+    assert facts["msme_deadline"] == deadline
+    assert facts["pay_by"] == booked["pay_by"].isoformat()
+    assert D(facts["tds_amount"]) == booked["tds_amount"]
+    assert facts["can_plan"] is False
+
+
 def test_a_price_over_both_limits_blocks_with_the_reason_and_the_kind_of_block(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     po_no, _ = _goods(ledger, qty="10", price="1000")
 

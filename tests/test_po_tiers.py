@@ -480,6 +480,8 @@ def test_the_order_list_and_page_show_the_tier_approver_place_and_touchless_badg
         True,
     )
     assert page["touchless_note"].startswith("Touchless") and len(page["touchless_checks"]) == 11
+    assert row["automatic_issue"] == page["automatic_issue"] == "autopilot"
+    assert page["human_approval_role"] is None
     assert page["touchless_rule"] == "touchless_po v1" and page["ship_to"] == "WH-BLR"
 
 

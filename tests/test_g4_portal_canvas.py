@@ -84,7 +84,13 @@ def test_quote_preview_prices_complete_lines_without_creating_a_draft(portal_wor
         "taxable": "1000.00",
         "gst": "180.00",
         "total": "1180.00",
+        "subtotal_with_freight": "1000.00",
+        "total_with_freight": "1180.00",
     }
+    with_freight = client.post(path, headers=invited, json={**offer, "freight_included": False, "freight": "125.75"})
+    assert with_freight.status_code == 200, with_freight.text
+    assert with_freight.json()["subtotal_with_freight"] == "1125.75"
+    assert with_freight.json()["total_with_freight"] == "1305.75"
     assert client.post(path, headers=other, json=offer).status_code == 404
     assert company.db.execute(text("select count(*) from supplier_portal_quote_draft")).scalar_one() == 0
 
@@ -99,7 +105,8 @@ def test_supplier_order_amounts_come_from_the_issued_snapshot(portal_world):
             text("""
                 insert into po_version (po_no, version, made_by, snapshot, sent_at)
                 values ('PO-CANVAS', :v, 'system:fixture', jsonb_build_object('supplier_code', 'A',
-                    'total', cast(:total as text), 'lines', jsonb_build_array(jsonb_build_object(
+                    'total', cast(:total as text), 'taxable', '100.00', 'igst', '18.00',
+                    'delivery_terms', 'for_destination', 'lines', jsonb_build_array(jsonb_build_object(
                         'line_no', 1, 'item_code', 'FIXTURE', 'description', 'Fixture valve', 'qty', '1', 'unit_price', '100',
                         'uom', 'EA', 'taxable', '100.00', 'igst', '18.00', 'gst_rate', '18'))), :sent_at)
             """),
@@ -118,6 +125,12 @@ def test_supplier_order_amounts_come_from_the_issued_snapshot(portal_world):
     assert result.json()["lines"][0]["item_name"] == "Fixture valve"
     assert result.json()["lines"][0]["amount"] == "118.00"
     assert result.json()["lines"][0]["gst_rate"] == "18"
+    assert result.json()["taxable"] == "100.00" and result.json()["gst"] == "18.00"
+    assert result.json()["lines"][0]["taxable"] == "100.00"
+    assert result.json()["delivery_terms"] == "Delivered to our location"
+    assert result.json()["ack_due_on"]
+    assert result.json()["lines"][0]["slip_days"] == 3
+    assert Decimal(result.json()["lines"][0]["price_rise_pct"]) == Decimal("2")
     assert client.get(f"{PATH}/orders/PO-CANVAS", headers=other).status_code == 404
 
 

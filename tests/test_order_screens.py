@@ -94,13 +94,16 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         # the document and the version are on the page; nothing has been received, so cancelling is offered, closing is not
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-1")
         panel = buyer.locator("#poChangesBox")
-        buyer.get_by_role("tab", name="Versions", exact=True).click()
+        buyer.get_by_role("tab", name="History", exact=True).click()
         expect(panel).to_contain_text("Version 1")
         expect(buyer.locator("#poCancelOpen")).to_have_count(1)
         expect(buyer.locator("#poCloseOpen")).to_have_count(0)
+        buyer.get_by_role("tab", name="Documents", exact=True).click()
         with buyer.expect_response(re.compile(r"/api/purchase-orders/PO-OC-1/pdf$")) as opened:
-            buyer.get_by_role("button", name="Download PDF", exact=True).click()
+            buyer.get_by_role("button", name="Download PO PDF", exact=True).click()
         assert opened.value.status == 200 and opened.value.headers["content-type"] == "application/pdf"
+
+        buyer.get_by_role("tab", name="History", exact=True).click()
 
         # a smaller quantity is a new version with a lower total; the reason is asked for
         order_action(buyer, "Revise order")
@@ -115,8 +118,8 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         # the versions panel compares the two versions side by side (block 7)
         expect(buyer.locator("#poVersionsBox")).to_contain_text("Version 1")
         expect(buyer.locator("#poCmpOut")).to_contain_text("Quantity")
-        buyer.get_by_role("tab", name="Items", exact=True).click()
-        totals = buyer.get_by_role("tabpanel", name="Items", exact=True).locator(".totals")
+        buyer.get_by_role("tab", name=re.compile(r"^Lines\b")).click()
+        totals = buyer.get_by_role("tabpanel", name=re.compile(r"^Lines\b")).locator(".totals")
         expect(totals.locator("dt")).to_have_text(["Taxable", "IGST", "Total"])
         expect(totals.locator("dd")).to_have_text(["₹800.00", "₹144.00", "₹944.00"])
 
@@ -134,14 +137,15 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
 
         # part of the other order has arrived: it cannot be cancelled, what is still to come can be closed
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-2")
-        expect(buyer.get_by_role("button", name="Download PDF", exact=True)).to_be_visible()
+        buyer.get_by_role("tab", name="Documents", exact=True).click()
+        expect(buyer.get_by_role("button", name="Download PO PDF", exact=True)).to_be_visible()
         expect(buyer.locator("#poCancelOpen")).to_have_count(0)
         order_action(buyer, "Close balance")
         buyer.locator("#poChangeReason").fill("The supplier stopped making it")
         buyer.locator("#poCloseGo").click()
         expect(buyer.locator("#toastHost")).to_contain_text("balance closed")
-        buyer.get_by_role("tab", name="Receipts").click()
-        expect(buyer.get_by_role("tabpanel", name="Receipts", exact=True)).to_contain_text("Nothing to come")
+        buyer.get_by_role("tab", name="Terms & supplier").click()
+        expect(buyer.get_by_role("tabpanel", name="Terms & supplier", exact=True)).to_contain_text("Nothing to come")
         assert db.execute(text("select short_closed_qty from po_line where po_no = 'PO-OC-2'")).scalar_one() == 6
 
         # an approver sees the versions and compares them before deciding, like anyone who opens the order (block 7)
@@ -156,20 +160,21 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
 
         approver.on("request", lambda r: record_track(r.url))
         approver.goto(f"{URL}/#/purchase-orders/PO-OC-2")
-        approver.get_by_role("tab", name="Versions", exact=True).click()
-        version_panel = approver.get_by_role("tabpanel", name="Versions", exact=True)
+        approver.get_by_role("tab", name="History", exact=True).click()
+        version_panel = approver.get_by_role("tabpanel", name="History", exact=True)
         expect(version_panel.get_by_role("heading", name="Versions", exact=True)).to_be_visible()
         expect(version_panel.get_by_role("button", name="Compare", exact=True)).to_be_visible()
         expect(approver.locator("#poCmpOut")).to_contain_text("nothing to compare yet")  # one version so far
-        approver.get_by_role("tab", name="Invoices", exact=True).click()
-        expect(approver.get_by_role("tabpanel", name="Invoices", exact=True)).to_contain_text("Invoices restricted")
+        approver.get_by_role("tab", name="Documents", exact=True).click()
+        expect(approver.get_by_role("tabpanel", name="Documents", exact=True)).to_contain_text("Invoices restricted")
         assert "PO-OC-2" not in track_reads
 
         # a store person may open the document but is offered no change
         store = open_app(browser, LAPTOP)
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/PO-OC-2")
-        expect(store.get_by_role("button", name="Download PDF", exact=True)).to_be_visible()
+        store.get_by_role("tab", name="Documents", exact=True).click()
+        expect(store.get_by_role("button", name="Download PO PDF", exact=True)).to_be_visible()
         for action in ("Revise order", "Cancel order", "Close balance"):
             expect(store.get_by_role("button", name=action, exact=True, include_hidden=True)).to_have_count(0)
         # the refusals asked for above (a missing reason) are the only failed requests

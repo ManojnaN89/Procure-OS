@@ -214,12 +214,13 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
     ):
         label, link = PROPOSALS.get(p["action"], ("Proposal", "#/decisions"))
         asked_by = p["asked_by"]
+        run_no = (p["payload"] or {}).get("run_no") if p["action"] == "payment_run.approve" else None
         item = _item(
             p["action"],
             label,
             what=p["summary"][:120],
-            record=f"proposal {p['id']}",
-            link=link,
+            record=run_no or f"proposal {p['id']}",
+            link=f"#/payments/{run_no}" if run_no else link,
             detail=f"asked by {asked_by}" if asked_by else "",
             value=p["value"],
             since=p["created_at"],
