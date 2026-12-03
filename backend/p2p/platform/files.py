@@ -22,6 +22,7 @@ DOCUMENT_SCREEN = {
     "supplier_document": "suppliers", "bank_verification": "suppliers", "coa": "stock_read",
     "po_version": "orders_read", "email_raw": "orders_read", "email_attachment": "orders_read",
     "portal_quote": "quotations",
+    "inspection_photo": "receiving",
 }  # fmt: skip
 
 

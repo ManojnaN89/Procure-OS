@@ -505,18 +505,17 @@ const DashKit = (() => {
       window.location.hash = `#/goods-receipt/inbound/${encodeURIComponent(no)}`; // the receive page, never a panel
       return;
     }
+    if (no && path === `#/quality-inspection/pending/${encodeURIComponent(no)}` && Auth.can("grn.inspect")) {
+      window.location.hash = options.href;
+      return;
+    }
     if (!lookupDecision && onUpdate) {
       const record = { id: no, title: options.title, supplier: options.counterparty || options.title };
       const isRecord = (route) => path === `#/${route}/${encodeURIComponent(no)}`;
       const openRecord = no && (isRecord("purchase-orders") && ((settings) => PurchaseOrdersView.previewOrder(no, opener, settings)) ||
         isRecord("rfqs") && ((settings) => RfqsView.previewRfq(no, opener, settings)) ||
         isRecord("requisitions") && ((settings) => RequisitionsView.previewRequest(no, opener, settings)) ||
-        isRecord("invoices") && ((settings) => InvoicesView.previewInvoice(settings.host, record, opener, null, onUpdate)) ||
-        isRecord("quality-inspection/pending") && Auth.can("grn.inspect") && ((settings) =>
-          ReceivingView.previewReceipt(settings.host, record, opener, "pending", (receipt) => {
-            if (receipt.inspection !== "pending") onDecision?.();
-            else onUpdate(receipt);
-          })));
+        isRecord("invoices") && ((settings) => InvoicesView.previewInvoice(settings.host, record, opener, null, onUpdate)));
       if (openRecord) {
         let host = root.querySelector(":scope > [data-dashboard-preview]");
         if (!host) {

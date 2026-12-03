@@ -29,6 +29,7 @@ const ReturnsView = {
         <div><h1>${title}</h1></div>
       </div>
       <div id="returnBody">${UI.loadingState(4, "Loading quality holds and returns…")}</div>`;
+    const body = container.querySelector("#returnBody");
     const withheld = (what) => ({ rows: null, reason: `${what} is not open to your role` });
     const [holds, excess, returns, claims, places] = await Promise.all([
       seeHolds ? this.load("/api/inventory/holds", "Held stock") : withheld("Held stock"),
@@ -37,8 +38,7 @@ const ReturnsView = {
       seeClaims ? this.load("/api/recovery-claims", "Recovery claims") : withheld("Recovery claims"),
       Master.placeNames(),
     ]);
-    const body = document.getElementById("returnBody");
-    if (!body || !document.body.contains(body)) return;
+    if (!body.isConnected) return;
     this.places = places;
     const allHolds = (holds.rows && holds.rows.holds) || []; // /api/inventory/holds wraps the rows in { holds }
     this.holdsRows = allHolds.filter((row) => row.source !== "receipt");
@@ -47,20 +47,26 @@ const ReturnsView = {
     // the job the person came for: the store and quality decide held stock, a buyer decides goods above the order
     const holdRecord = params?.view === "holds" && allHolds.find((row) => String(row.id) === params.hold);
     if (params?.view === "holds" && !holdRecord) {
-      body.innerHTML = Master.recordBack("#/returns?tab=holds", "Quality holds") +
+      body.innerHTML = Master.recordBack(this.holdsHref(), "Quality holds") +
         UI.recordEmpty(holds.reason || "This hold is closed or unavailable.");
       return;
     }
     if (holdRecord) {
       const record = this.holdRecord(holdRecord);
-      body.innerHTML = Master.recordBack("#/returns?tab=holds", "Quality holds") + UI.objectHeader({
-        ...record, actions: this.holdReviewLink(holdRecord) || (this.holdChoices(holdRecord).length
-          ? '<button type="button" class="btn btn-primary" data-open-hold-action>Decide hold</button>' : ""),
+      const excessLot = this.excessRows.find((row) => String(row.hold_id) === String(holdRecord.id));
+      body.innerHTML = Master.recordBack(this.holdsHref(), "Quality holds") + UI.objectHeader({
+        ...record, actions: holdRecord.source === "receipt" ? this.holdReviewLink(holdRecord) : "",
       }) +
         `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}
-          <div id="holdAction"></div></div><aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
-      this.holdAction(holdRecord);
-      body.querySelector("[data-open-hold-action]")?.addEventListener("click", () => body.querySelector("#holdQty")?.focus());
+          <div id="holdAction"></div><div id="excessAction"></div></div>
+          <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+      if (holdRecord.source === "excess" && excessLot) this.excessAction(excessLot, (result, accepted) => {
+        body.querySelector("#excessAction").innerHTML = UI.callout("success",
+          accepted ? "Revision proposed" : "Return drafted",
+          accepted ? "Waiting for the order revision to be approved." :
+            UI.documentNumber(result.return_no, { href: "#/returns/" + encodeURIComponent(result.return_no) }));
+      });
+      else this.holdAction(holdRecord);
       return;
     }
     if (params?.claim) {
@@ -75,6 +81,11 @@ const ReturnsView = {
         `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}</div>
           <aside class="doc-side">${UI.card({ title: "Activity", body: record.activity.length ?
             UI.timeline(record.activity) : UI.recordEmpty("No activity recorded.") })}</aside></div>`;
+      return;
+    }
+    if (queue === "holds" && Router.context?.menu?.key === "quality-inspection") {
+      body.innerHTML = this.holdsPanel(holds);
+      this.wireHolds(this.holdsRows);
       return;
     }
     const active = this.holdsRows.length ? "holds" : this.excessRows.length ? "excess" :
@@ -178,9 +189,14 @@ const ReturnsView = {
     window.location.hash = this.holdHref(hold);
   },
 
-  /** The hold's own page, in the Quality Holds menu when the person has it. */
+  holdsHref() {
+    return Nav.visible?.some((area) => area.key === "quality-inspection" && area.tabs.some((tab) => tab.key === "holds"))
+      ? "#/quality-inspection/holds" : "#/returns?tab=holds";
+  },
+
+  /** The hold's own page. */
   holdHref(hold) {
-    const base = Nav.visible?.some((area) => area.key === "quality-holds") ? "#/quality-holds/holds" : "#/returns";
+    const base = this.holdsHref().split("?")[0];
     return `${base}?view=holds&hold=${encodeURIComponent(hold.id)}`;
   },
 
@@ -211,7 +227,7 @@ const ReturnsView = {
       return `<a class="btn btn-sm" href="#/quality-inspection/pending/${encodeURIComponent(hold.gr_no)}">Review inspection</a>`;
     }
     if (hold.source === "excess" && Auth.can("po.create")) {
-      return '<a class="btn btn-sm" href="#/returns?tab=excess">Review excess goods</a>';
+      return `<a class="btn btn-sm" href="${this.holdHref(hold)}">Review excess goods</a>`;
     }
     return "";
   },
@@ -221,7 +237,7 @@ const ReturnsView = {
     const mayQuality = Auth.can("stock.quality");
     const blocked = hold.quality === "blocked";
     return [
-      mayQuality && ["usable", "Release"],
+      mayQuality && ["usable", blocked ? "Accept anyway" : "Release"],
       mayQuality && !blocked && ["blocked", "Block"],
       blocked && Auth.can("grn.create") && ["return", "Return to supplier"],
       blocked && mayQuality && ["scrap", "Scrap"],
@@ -264,7 +280,6 @@ const ReturnsView = {
       if (!await UI.confirmAction({
         title: { return: "Draft a return?", scrap: "Scrap held stock?", usable: "Release held stock?", blocked: "Block held stock?" }[kind],
         message: `${words} ${formatQty(qty)} of ${hold.item_name}?`,
-        confirmLabel: { return: "Draft return", scrap: "Scrap", usable: "Release", blocked: "Block stock" }[kind],
         danger: kind === "scrap" || kind === "blocked",
       })) return;
       this.note(box, "holdActionNote", "");
@@ -303,7 +318,7 @@ const ReturnsView = {
       const number = result.data.return_no;
       UI.actionToast({ number, outcome: { return: "drafted", scrap: "Stock scrapped", usable: "Stock released", blocked: "Stock blocked" }[kind],
         next: { message: number ? "Stores to dispatch" : "Inventory updated" },
-        href: number ? "#/returns/" + encodeURIComponent(number) : "#/returns?tab=holds" });
+        href: number ? "#/returns/" + encodeURIComponent(number) : this.holdHref(hold) });
       const panel = box.closest("dialog");
       if (panel) UI.moveToasts(panel);
       if (onUpdate) {
@@ -312,12 +327,17 @@ const ReturnsView = {
         const current = await this.load("/api/inventory/holds", "Held stock");
         if (!box.isConnected) return;
         const latest = current.rows?.holds.find((entry) => String(entry.id) === String(hold.id));
-        if (latest) await this.render(document.getElementById("appContent"), Router.context.params);
+        if (latest) {
+          await this.render(document.getElementById("appContent"), Router.context.params);
+          const action = document.getElementById("holdAction");
+          if (action) this.note(action, "holdActionNote", number ? "Return drafted. Stores will dispatch it." : "Hold decision recorded.");
+        }
         else {
-          document.querySelector("[data-open-hold-action]")?.remove();
-          box.innerHTML = UI.callout("success", "Hold closed", this.esc(current.reason || `${
+          box.innerHTML = UI.callout(current.reason ? "warning" : "success", current.reason ? "Hold decision recorded" : "Hold closed",
+            this.esc(current.reason || `${
             { return: "A return to the supplier was drafted", scrap: "The stock was scrapped", usable: "The stock was released to usable stock",
-              blocked: "The stock was moved to blocked stock" }[kind]}: ${formatQty(qty)} of ${hold.item_name}.`));
+              blocked: "The stock was moved to blocked stock" }[kind]}: ${formatQty(qty)} of ${hold.item_name}.`) +
+            (number ? ` ${UI.documentNumber(number, { href: "#/returns/" + encodeURIComponent(number) })}` : ""));
         }
       } else await this.refresh("holds");
     };
@@ -364,7 +384,7 @@ const ReturnsView = {
     } });
   },
 
-  excessAction(row) {
+  excessAction(row, onSaved) {
     const box = document.getElementById("excessAction");
     if (!box) return;
     if (!row || !Auth.can("po.create")) {
@@ -418,7 +438,8 @@ const ReturnsView = {
           href: accept ? ReceivingView.orderHref(row.po_no) : "#/returns/" + encodeURIComponent(result.data.return_no) });
         const panel = box.closest("dialog");
         if (panel) UI.moveToasts(panel);
-        this.refresh("excess");
+        if (onSaved && box.isConnected) onSaved(result.data, accept);
+        else if (!onSaved) this.refresh("excess");
       });
     });
   },

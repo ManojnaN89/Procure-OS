@@ -323,19 +323,37 @@ def record_dispatch(
     }
 
 
-def notes(db: Session, po_no: str) -> list[dict[str, Any]]:
+def notes(db: Session, po_no: str, *, version: int | None = None) -> list[dict[str, Any]]:
     """The dispatch notes of an order, newest first, with their lines, for the order page and the store."""
     out: list[dict[str, Any]] = []
+    shipment_end: dict[int, Decimal] = {}
     for n in db.execute(
-        text("select * from dispatch_note where po_no = :p order by shipped_on desc, id desc"), {"p": po_no}
+        text(
+            "select * from dispatch_note where po_no = :p and (cast(:v as integer) is null or po_version = :v) "
+            "order by id"
+        ),
+        {"p": po_no, "v": version},
     ).mappings():
         lines = db.execute(
             text(
-                "select d.po_line_no, d.qty, l.description, l.uom from dispatch_note_line d "
+                "select d.po_line_no, d.qty, d.accepted_at_dispatch, l.received_qty, l.description, l.uom "
+                "from dispatch_note_line d "
                 "join po_line l on l.po_no = :p and l.line_no = d.po_line_no where d.note_id = :n order by d.po_line_no"
             ),
             {"p": po_no, "n": n["id"]},
         ).mappings()
+        items = []
+        in_transit = []
+        for r in lines:
+            line_no = r["po_line_no"]
+            item = {"line_no": line_no, "name": r["description"], "qty": format_qty(r["qty"]), "uom": r["uom"]}
+            if version is not None:
+                # Prior receipts cannot satisfy a shipment that had yet to leave the supplier.
+                start = max(shipment_end.get(line_no, Decimal(0)), min(r["accepted_at_dispatch"], r["received_qty"]))
+                shipment_end[line_no] = start + r["qty"]
+                if r["received_qty"] < shipment_end[line_no]:
+                    in_transit.append(line_no)
+            items.append(item)
         out.append(
             {
                 "id": n["id"],
@@ -345,10 +363,8 @@ def notes(db: Session, po_no: str) -> list[dict[str, Any]]:
                 "lr_no": n["lr_no"],
                 "invoice_no": n["invoice_no"],
                 "source": n["source"],
-                "lines": [
-                    {"line_no": r["po_line_no"], "name": r["description"], "qty": format_qty(r["qty"]), "uom": r["uom"]}
-                    for r in lines
-                ],
+                "lines": items,
+                **({"in_transit_lines": in_transit} if version is not None else {}),
             }
         )
-    return out
+    return sorted(out, key=lambda note: (note["shipped_on"], note["id"]), reverse=True)

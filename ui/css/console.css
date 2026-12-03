@@ -227,6 +227,19 @@ button.nav-item [data-nav-disclosure] { margin-inline-start: auto; }
 .cx-tabs { margin-top: var(--space-4); gap: var(--space-5); overflow-x: auto; }
 .cx-tabs button { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
 .cx-tabs .is-active { color: var(--color-primary); }
+
+.receipt-queue-tabs,
+.receipt-workspace > .cx-tabs { margin-bottom: var(--space-4); }
+.receipt-inbound-group { margin-bottom: var(--space-3); }
+.receipt-inbound-group > .card-body:has(.table-wrap) { padding: 0; }
+.receipt-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+}
+#inspectionForm { overflow: visible; }
 .cx-tab-count { min-width: 20px; padding: 0 6px; border-radius: var(--radius-pill); background: var(--color-surface-sunken); color: var(--color-text-secondary); font-size: var(--text-xs); line-height: 18px; text-align: center; font-weight: var(--weight-medium); }
 .cx-tab-count.is-hot { background: var(--color-warning-soft); color: var(--color-warning-text); }
 [role="tabpanel"][hidden] { display: none; }

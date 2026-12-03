@@ -310,6 +310,7 @@ const Router = {
       this.selectTab(container, context);
       if (id) Nav.renderTabs(menu, tab, container.querySelector("h1")?.textContent);
       Nav.renderSections(container, context);
+      if (!id && !params.hold && !params.claim) ReceivingView.mountQueueTabs(container, context);
       WorkRecommendations.attachPage(container, route, id, params, context.section);
       if (typeof TrackView !== "undefined") TrackView.attach(container, route, id);
       ExportList.attach(route, id);

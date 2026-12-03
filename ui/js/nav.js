@@ -36,10 +36,10 @@ const Nav = {
     ] },
     { key: "master-data", label: "Master Data", icon: "database", roles: ["planner", "admin"], tabs: MASTER_TABS },
     { key: "goods-receipt", label: "Goods Receipt", icon: "truck-delivery", roles: ["storekeeper"], tabs: [
-      ["inbound", "Inbound Deliveries", "receiving"],
-      ["receipts", "Goods Receipts", "receiving"],
-      ["unordered", "Unordered Receipts", "receive-without-order"],
-      ["returns", "Supplier Returns", "returns"],
+      ["inbound", "Inbound", "receiving"],
+      ["receipts", "Receipts", "receiving"],
+      ["unordered", "Unordered Receipts", "receive-without-order", { inSidebar: false }],
+      ["returns", "Returns", "returns"],
     ] },
     { key: "inventory", label: "Inventory", icon: "packages", roles: ["storekeeper"], tabs: [
       ["stock", "Stock", "inventory", { section: "stock" }],
@@ -51,10 +51,11 @@ const Nav = {
       ["material-requests", "Requests"], ["store-check", "Stock Checks"],
     ] },
     { key: "quality-inspection", label: "Quality Inspection", icon: "clipboard-check", roles: ["quality"], tabs: [
-      ["pending", "Pending Inspections", "receiving", { needs: "grn.inspect" }],
-      ["history", "Inspection History", "receiving", { needs: "grn.inspect" }],
+      ["pending", "Pending", "receiving", { needs: "grn.inspect" }],
+      ["holds", "Holds", "returns", { needs: "stock.view", section: "holds" }],
+      ["history", "History", "receiving", { needs: "grn.inspect" }],
     ] },
-    { key: "quality-holds", label: "Quality Holds", icon: "shield-check", roles: ["quality"], tabs: [
+    { key: "quality-holds", label: "Quality Holds", icon: "shield-check", roles: ["quality"], inSidebar: false, tabs: [
       ["holds", "Quality Holds", "returns", { needs: "stock.view" }],
     ] },
     { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], tabs: [
@@ -345,7 +346,7 @@ const Nav = {
         return inbox ? [{ ...menu, tabs: [inbox] }] : [];
       }
       const goLiveOnly = menu.key === "configuration" && allowed.length === 1 && allowed[0].key === "go-live";
-      const inSidebar = !goLiveOnly || (this.inOnboarding() && Auth.can("company.cutover"));
+      const inSidebar = menu.inSidebar !== false && (!goLiveOnly || (this.inOnboarding() && Auth.can("company.cutover")));
       const tabs = allowed.map((tab) => {
         const section = tab.section || (["receiving", "contracts", "vendors"].includes(tab.route) ? tab.key : "");
         const area = tab.route === "requisitions" ? menu.key : "";

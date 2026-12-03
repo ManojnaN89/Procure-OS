@@ -72,6 +72,7 @@ class Header:
     eway_bill: str | None = None
     vehicle: str | None = None
     remarks: str | None = None
+    lr_no: str | None = None
 
 
 @dataclass
@@ -646,6 +647,7 @@ def post_receipt(
             "batches": lots_made,
             "po_status": status,
             "return_no": return_no,
+            **({"lr_no": header.lr_no} if header.lr_no else {}),
             **({"serials": serials} if serials else {}),
         },
     )

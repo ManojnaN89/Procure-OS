@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -57,6 +57,7 @@ from p2p.orders import contracts as contract_usage
 from p2p.orders import service as _order_service  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
 from p2p.platform import audit, decision_followup, input_policy, quote_api, ratelimit, reference, routing, settings, sod
+from p2p.platform import files as file_store
 from p2p.platform.permissions import (
     CONTRACTS,
     QUOTATIONS,
@@ -2738,7 +2739,7 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     """Orders sent to suppliers that still have goods to come."""
     orders_ = _rows(
         db,
-        "select p.no, p.status, coalesce(s.trade_name, s.legal_name) as supplier, p.ship_to_location, p.acknowledged_at, "
+        "select p.no, p.status, p.version, coalesce(s.trade_name, s.legal_name) as supplier, p.ship_to_location, p.acknowledged_at, "
         "(select max(promised_date) from po_line l where l.po_no = p.no) as promised "
         "from po p join supplier s on s.code = p.supplier_code where p.status = any(:st) "
         "order by p.sent_at nulls last, p.no",
@@ -2768,13 +2769,14 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         out.append(
             {
                 "id": o["no"],
+                "version": o["version"],
                 "status": o["status"],
                 "supplier": o["supplier"],
                 "ship_to": o["ship_to_location"],
                 "next_step": handoff.RECEIVE_GOODS,
                 "acknowledged_at": _iso(o["acknowledged_at"]),
                 "promised_date": o["promised"].isoformat() if o["promised"] else None,
-                "dispatches": dispatch_notes.notes(db, o["no"]),  # what the supplier says is on the way
+                "dispatches": dispatch_notes.notes(db, o["no"], version=o["version"]),
                 "lines": [
                     {
                         "line_no": ln["line_no"],
@@ -2810,11 +2812,22 @@ def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     rows = _rows(
         db,
         "select g.no, g.po_no, g.location_code, g.gate_entry_at, g.inspection_status, g.received_by, g.status, g.source, "
-        "coalesce(s.trade_name, s.legal_name) as supplier, (select count(*) from gr_line l where l.gr_no = g.no) as lines "
+        "coalesce(s.trade_name, s.legal_name) as supplier, "
+        "items.lines, items.received_items, items.needed_by "
         "from goods_receipt g join po on po.no = g.po_no join supplier s on s.code = po.supplier_code "
+        "left join lateral (select count(*) as lines, "
+        "jsonb_agg(jsonb_build_object('name', d.description, 'code', d.item_code, "
+        "'qty', cast(l.qty_received as text), 'uom', d.uom) order by l.po_line_no) "
+        "filter (where l.qty_accepted is null or g.inspection_status <> 'pending') as received_items, "
+        "min(coalesce((select min(src.need_by) from po_line_source src "
+        "where src.po_no = l.po_no and src.po_line_no = l.po_line_no), d.need_by)) "
+        "filter (where l.qty_accepted is null) as needed_by "
+        "from gr_line l join po_line d on d.po_no = l.po_no and d.line_no = l.po_line_no "
+        "where l.gr_no = g.no) items on true "
         "order by g.created_at desc, g.no desc limit 500",
     )
     person = People(db)
+    today = business_today()
     return [
         {
             "id": r["no"],
@@ -2828,6 +2841,11 @@ def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
             "status": r["status"],
             "source": r["source"],
             "lines": r["lines"],
+            "items": r["received_items"] or [],
+            "needed_by": _day_iso(r["needed_by"]),
+            "waiting_days": max(0, (today - r["gate_entry_at"].astimezone(IST).date()).days)
+            if r["gate_entry_at"] and r["inspection_status"] == "pending"
+            else None,
         }
         for r in rows
     ]
@@ -2894,6 +2912,14 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     people = People(db)
     team, next_step, owner = handoff.for_receipt(db, no, g["status"], g["inspection_status"])
     blocked = _inspect_blocked(db, ctx, g)
+    # LR is a posting reference recorded with the receipt's original audit event.
+    lr_no = db.scalar(
+        text(
+            "select after ->> 'lr_no' from audit_event where entity = 'goods_receipt' and entity_id = :n "
+            "and action = 'grn.post' order by id limit 1"
+        ),
+        {"n": no},
+    )
     return {
         "id": g["no"],
         "po_no": g["po_no"],
@@ -2908,6 +2934,7 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "invoice_ref": g["supplier_invoice_ref"],
         "eway_bill": g["eway_bill_no"],
         "vehicle": g["vehicle_no"],
+        "lr_no": lr_no,
         "inspection": g["inspection_status"],
         "accepted_on": g["accepted_on"].isoformat() if g["accepted_on"] else None,
         "remarks": g["remarks"],
@@ -2921,6 +2948,12 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "window_end": last.isoformat(),
         "can_inspect": blocked is None,
         "inspect_blocked": blocked or "",
+        "photos": _rows(
+            db,
+            "select id, filename from document where linked_type = 'goods_receipt' and linked_id = :n "
+            "and doc_type = 'inspection_photo' order by id",
+            n=no,
+        ),
         "can_reverse": can_reverse,
         "reverse_by": "proposal" if business_today() > last else "store",
         "lines": [
@@ -3004,6 +3037,7 @@ def receive_goods(
         payload.get("eway_bill"),
         payload.get("vehicle"),
         payload.get("remarks"),
+        str(payload["lr_no"]).strip()[:60] if payload.get("lr_no") else None,
     )
 
     def post() -> dict[str, Any]:
@@ -3057,6 +3091,30 @@ def inspect_goods(
         }
 
     return _receipt_error(decide)
+
+
+@router.post("/receipts/{no}/photos", status_code=201, dependencies=[ratelimit.limited("upload")])
+def upload_inspection_photo(
+    no: str, file: UploadFile, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("grn.inspect"))]
+) -> file_store.FileOut:
+    data = file.file.read(file_store.MAX_BYTES + 1)
+    if len(data) > file_store.MAX_BYTES:
+        raise HTTPException(413, "File is too large")
+    if data.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif data.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    else:
+        raise HTTPException(422, "Choose a JPEG or PNG photo.")
+    rows = _rows(db, "select * from goods_receipt where no = :n for update", n=no)
+    if not rows:
+        raise HTTPException(404, "Receipt not found.")
+    if (blocked := _inspect_blocked(db, ctx, rows[0])) is not None:
+        raise HTTPException(409, blocked or "This receipt is no longer waiting for inspection.")
+    return file_store.save_file(
+        db, ctx.slug, data, filename=file.filename or "Inspection photo", content_type=mime,
+        doc_type="inspection_photo", uploaded_by=ctx.user_id, linked_type="goods_receipt", linked_id=no,
+    )  # fmt: skip
 
 
 @router.post("/receipts/{no}/reverse")
