@@ -318,13 +318,21 @@ def _validate(lines: list[Line], invited: dict[int, Decimal]) -> list[dict[str, 
 
 
 def validate_offer(
-    ctx: PortalContext, rfq_no: str, lines: list[Line], on: date, terms: dict[str, Any],
+    ctx: PortalContext,
+    rfq_no: str,
+    lines: list[Line],
+    on: date,
+    terms: dict[str, Any],
 ) -> list[dict[str, Any]]:
     scope = line_scope.asked(ctx.db, rfq_no, ctx.supplier)
     offered = {
-        row["line_no"]: row for row in ctx.db.execute(
-            text("select l.line_no, l.qty, l.uom, i.base_uom, i.attributes from rfq_line l "
-                 "left join item i on i.code = l.item_code where l.rfq_no = :n"), {"n": rfq_no}
+        row["line_no"]: row
+        for row in ctx.db.execute(
+            text(
+                "select l.line_no, l.qty, l.uom, i.base_uom, i.attributes from rfq_line l "
+                "left join item i on i.code = l.item_code where l.rfq_no = :n"
+            ),
+            {"n": rfq_no},
         ).mappings()
         if scope is None or row["line_no"] in scope
     }
@@ -392,6 +400,7 @@ def _draft(row: Any) -> dict[str, Any]:
         "revision": row["revision"],
         "status": row["state"],
         "quote_id": row["quote_id"],
+        "has_attachment": row["file_id"] is not None,
         **QuoteTerms.model_validate(dict(row)).model_dump(mode="json"),
         "lines": row["lines"],
         "issues": row["issues"],
@@ -404,13 +413,17 @@ def draft(ctx: PortalContext, draft_id: int) -> dict[str, Any]:
 
 
 def for_rfq(ctx: PortalContext, rfq_no: str) -> dict[str, Any] | None:
-    row = ctx.db.execute(
-        text(
-            "select * from supplier_portal_quote_draft where supplier_code = :s and rfq_no = :r "
-            "order by rfq_revision desc, id desc, revision desc limit 1"
-        ),
-        {"s": ctx.supplier, "r": rfq_no},
-    ).mappings().first()
+    row = (
+        ctx.db.execute(
+            text(
+                "select * from supplier_portal_quote_draft where supplier_code = :s and rfq_no = :r "
+                "order by rfq_revision desc, id desc, revision desc limit 1"
+            ),
+            {"s": ctx.supplier, "r": rfq_no},
+        )
+        .mappings()
+        .first()
+    )
     return _draft(row) if row is not None else None
 
 
@@ -462,8 +475,11 @@ def _insert(ctx: PortalContext, **values: Any) -> dict[str, Any]:
         "supplier_portal_quote_draft",
         row["id"],
         after={
-            "rfq": row["rfq_no"], "revision": row["revision"], "state": row["state"],
-            "valid_until": row["valid_until"], "has_remarks": bool(row["remarks"]),
+            "rfq": row["rfq_no"],
+            "revision": row["revision"],
+            "state": row["state"],
+            "valid_until": row["valid_until"],
+            "has_remarks": bool(row["remarks"]),
             **{field: row[field] for field in ("payment_days", "freight_included", "freight", "warranty_months")},
         },
         reason=" ".join(issue["field"] for issue in _reading_issues(row["issues"])) or None,
@@ -493,14 +509,17 @@ def save_quote(
         read_notes: list[str] = []
         file_id = None
         if file is not None:
-            invited = _invited(ctx, rfq_no)
             suffix, mime = _check_file(file[1], file[0], ctx.policy.max_upload_bytes)
-            offered, evidence = extract(ctx, rfq_no, file[1], suffix, set(invited), filename=file[0], notes=read_notes)
-            # An extracted value outside the invitation remains for the supplier to fill in.
-            for line in offered:
-                if line.qty is not None and line.qty > invited[line.line_no]:
-                    line.qty = None
-                    evidence = [e for e in evidence if (e["line_no"], e["field"]) != (line.line_no, "qty")]
+            if lines is None:
+                invited = _invited(ctx, rfq_no)
+                offered, evidence = extract(
+                    ctx, rfq_no, file[1], suffix, set(invited), filename=file[0], notes=read_notes
+                )
+                # An extracted value outside the invitation remains for the supplier to fill in.
+                for line in offered:
+                    if line.qty is not None and line.qty > invited[line.line_no]:
+                        line.qty = None
+                        evidence = [e for e in evidence if (e["line_no"], e["field"]) != (line.line_no, "qty")]
         issues = validate_offer(ctx, rfq_no, offered, now.astimezone(IST).date(), metadata)
         issues.extend({"field": note, "code": "unread_document"} for note in read_notes)
         if file is not None:
@@ -528,6 +547,8 @@ def save_quote(
         )
 
     payload = [rfq_revision, _values(lines or [])]
+    if file is not None and lines is not None:
+        payload.append("attachment")
     if metadata:
         payload.append(metadata)  # Requests without terms keep their existing replay keys.
     return portal.replay(
@@ -638,7 +659,9 @@ def _submit_terms(ctx: PortalContext, lines: list[Line], row: Any, day: date) ->
     days = terms["payment_days"]
     code = replies._payment_code(ctx.db, days)
     if code is None:
-        raise portal.invalid(f"The buyer has no single payment term for {days} days. Ask the buyer which days to quote.")
+        raise portal.invalid(
+            f"The buyer has no single payment term for {days} days. Ask the buyer which days to quote."
+        )
     return code
 
 

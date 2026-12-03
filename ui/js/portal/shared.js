@@ -1,4 +1,5 @@
 const PortalUI = {
+  moneyPattern: "(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{2})*,[0-9]{3})(?:[.][0-9]{1,2})?",
   labels: {
     open: ["Open", "info"], closed: ["Closed", "muted"], sent: ["Sent", "info"], cancelled: ["Cancelled", "muted"],
     received: ["Delivered", "done"], part_received: ["Part delivered", "info"],
@@ -59,7 +60,12 @@ const PortalUI = {
       if (validate) {
         const message = field.value.trim() && !iso ? "Use a date like 1 Dec 2026." : "";
         UI.fieldError(field, message);
-        if (message || !field.reportValidity()) return null;
+        if (message) {
+          UI.showTabOf(field);
+          field.reportValidity();
+          return null;
+        }
+        if (!field.reportValidity()) return null;
         if (iso) field.value = UI.filterDateText(iso);
       }
       data.set(field.name, iso);
@@ -89,7 +95,7 @@ const PortalUI = {
   },
 
   table(headings, rows, { label = headings[0], keys, values, open = false, minWidth = 108 * headings.length + 62 } = {}) {
-    const figures = /^(Line|Version|Quantity|Unit price|Price before GST|Quoted unit price|Paid on this invoice|Transfer amount|TDS on transfer|Invoice value|TDS deducted|Net paid)$/;
+    const figures = /^(Line|Version|Quantity|Unit price|Price before GST|Quoted unit price|Amount|Total|Left to ship|GST|Paid on this invoice|Transfer amount|TDS on transfer|Invoice value|TDS deducted|Net paid)$/;
     return UI.dataTable({
       label, open, minWidth,
       columns: headings.map((heading, index) => ({
@@ -138,10 +144,6 @@ const PortalUI = {
       return "Too many tries." + wait;
     }
     if (error.status === 404) return "This record is unavailable. Go back and open it from your list.";
-    if (error.code === "rfq_closed") return "This RFQ is closed. Reload it to check the status.";
-    if (error.code === "stale_revision" || error.code === "order_refused" && error.status === 409) {
-      return "This record has changed. Reload it before you try again.";
-    }
     return error.message || "Something went wrong. Try again.";
   },
 

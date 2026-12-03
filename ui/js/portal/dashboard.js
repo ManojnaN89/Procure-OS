@@ -193,7 +193,7 @@ const PortalDashboard = {
   openRow(host, section, row, opener) {
     const route = this.sections[section].route;
     if (route === "rfqs") { location.hash = this.link(section, row); return; }
-    if (route === "orders") return PortalOrders.open(host, row.no, opener);
+    if (route === "orders") return PortalOrders.open(row.no);
     if (route === "payments") return PortalAccount.openPayment(host, row.id, opener);
     const href = this.link(section, row);
     PortalUI.preview(host, opener, {

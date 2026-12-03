@@ -20,9 +20,10 @@ from p2p.erp import ownership
 from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.fy import financial_year
 from p2p.formulas.money import round_money
-from p2p.invoices import runs
+from p2p.formulas.words import delivery_terms_words
+from p2p.invoices import runs, tolerances
 from p2p.masters import suppliers
-from p2p.orders import confirmation, dispatch, document, quotes, supplier_links
+from p2p.orders import confirmation, dispatch, dispatch_notes, document, quotes, supplier_links
 from p2p.platform import (
     crypto,
     email_inbox,
@@ -110,6 +111,7 @@ class Verify(Credentials):
 
 class OrderLinkCode(BaseModel):
     token: str = Field(min_length=1, max_length=2000)
+    view: bool = False
 
 
 class OrderLinkVerify(OrderLinkCode):
@@ -137,7 +139,7 @@ def _order_link_code(body: OrderLinkCode, request: Request, code: str | None) ->
             link = supplier_links.read(body.token)
         except supplier_links.LinkError as exc:
             raise bad_link(key, str(exc)) from None
-        return order_link_code(link, _ip(request), code)
+        return order_link_code(link, _ip(request), code, view=body.view)
     except LinkRefused as exc:
         raise PortalError(exc.status, "order_link_refused", exc.message) from None
     except supplier_links.LinkError as exc:
@@ -270,9 +272,21 @@ def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
     detail = portal.rfq(ctx, no, now)
     on = now.astimezone(IST).date()
     offers = negotiations.history(ctx.db, no, on, supplier=ctx.supplier)
+    quote_draft = portal_quotes.for_rfq(ctx, no)
+    if quote_draft and quote_draft["quote_id"]:
+        quote_draft["submitted_at"] = ctx.db.execute(
+            text("select received_at from quote where no = :n and rfq_no = :r and supplier_code = :s"),
+            {"n": quote_draft["quote_id"], "r": no, "s": ctx.supplier},
+        ).scalar()
     return {
-        **detail, "quote": portal_quotes.for_rfq(ctx, no), "counter_offers": offers,
-        "business_date": on.isoformat(), "gst_rates": [str(rate) for rate in input_policy.gst_rates(ctx.db, on)],
+        **detail,
+        "quote": quote_draft,
+        "counter_offers": offers,
+        "business_date": on.isoformat(),
+        "gst_rates": [str(rate) for rate in input_policy.gst_rates(ctx.db, on)],
+        "can_revise_quote": detail["status"] == "open"
+        and not quotes.revision_requires_counter_offer(ctx.db, no, ctx.supplier, on, detail["terms"]["quote_by"]),
+        "quote_upload_limit_bytes": ctx.policy.max_upload_bytes,
     }
 
 
@@ -411,7 +425,15 @@ def quote_preview(no: str, body: NewQuote, ctx: Ctx) -> dict[str, Any]:
         taxable += base
         gst += tax
         lines.append({"line_no": line.rfq_line_no, "amount": str(base)})
-    return {"lines": lines, "taxable": str(taxable), "gst": str(gst), "total": str(taxable + gst)}
+    freight = body.freight if body.freight_included is False and body.freight is not None else Decimal(0)
+    return {
+        "lines": lines,
+        "taxable": str(taxable),
+        "gst": str(gst),
+        "total": str(taxable + gst),
+        "subtotal_with_freight": str(taxable + freight),
+        "total_with_freight": str(taxable + gst + freight),
+    }
 
 
 class FileQuote(portal_quotes.QuoteTerms):
@@ -435,14 +457,16 @@ async def save_quote(no: str, request: Request, ctx: Ctx, key: Key) -> dict[str,
     if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
         await run_in_threadpool(count_upload, ctx, now)
         async with request.form(max_files=1) as form:
-            body = FileQuote.model_validate(form)
+            offer = form.get("offer")
+            typed = NewQuote.model_validate_json(offer) if isinstance(offer, str) else None
+            body = typed if typed is not None else FileQuote.model_validate(form)
             file = await _upload(form, ctx.policy.max_upload_bytes)
         return await run_in_threadpool(
             portal_quotes.save_quote,
             ctx,
             no,
             rfq_revision=body.rfq_revision,
-            lines=None,
+            lines=typed.lines if typed is not None else None,
             file=file,
             key=key,
             now=now,
@@ -477,18 +501,26 @@ def submit_quote(draft_id: int, body: Revision, ctx: Ctx, key: Key) -> dict[str,
     return portal_quotes.submit_quote(ctx, draft_id, revision=body.revision, key=key, now=business_now())
 
 
-def _order_facts(ctx: PortalContext, records: list[dict[str, Any]]) -> None:
+def _order_facts(ctx: PortalContext, records: list[dict[str, Any]], *, detail: bool = False) -> None:
     if not records:
         return
     rows = ctx.db.execute(
         text("""
-            select p.no, v.version, v.snapshot, v.sent_at, v.acknowledged_at, l.name as place,
-                   t.name as terms, u.name as buyer,
-                   exists (select 1 from dispatch_note n where n.po_no = p.no and n.po_version = v.version) as dispatched
+            select p.no, v.version, v.snapshot, v.payment_offer, v.sent_at, v.acknowledged_at, l.name as place,
+                   l.address, l.city, l.pincode, l.receiving_hours, u.email as buyer_email,
+                   coalesce(v.snapshot ->> 'ship_to_location',
+                            case when p.version = v.version then p.ship_to_location end) as ship_to_location,
+                   p.version = v.version as is_current, shipment.shipped_on, shipment.expected_on,
+                   t.name as terms, u.name as buyer, shipment.shipped_on is not null as dispatched
             from po_version v join po p on p.no = v.po_no
             left join location l on l.code = v.snapshot ->> 'ship_to_location'
             left join payment_terms t on t.code = v.snapshot ->> 'payment_terms_code'
             left join org_user u on u.code = p.buyer
+            left join lateral (
+                select n.shipped_on, n.expected_on from dispatch_note n
+                where n.po_no = p.no and n.po_version = v.version
+                order by n.shipped_on desc, n.id desc limit 1
+            ) shipment on true
             where p.supplier_code = :s and p.no = any(:nos) and v.sent_at is not null
               and coalesce(v.snapshot ->> 'supplier_code', p.supplier_code) = :s
         """),
@@ -502,14 +534,51 @@ def _order_facts(ctx: PortalContext, records: list[dict[str, Any]]) -> None:
         snapshot = issued["snapshot"]
         record.update(
             total=snapshot.get("total"),
+            taxable=snapshot.get("taxable"),
+            gst=str(round_money(sum((Decimal(snapshot.get(key) or 0) for key in ("cgst", "sgst", "igst")), Decimal(0))))
+            if snapshot.get("taxable") is not None
+            else None,
+            charges=[
+                {
+                    "label": "Freight" if charge["type"] == "freight" else "Packing and forwarding",
+                    "amount": charge["amount"],
+                }
+                for charge in snapshot.get("charges", [])
+            ],
             deliver_to=issued["place"],
             payment_terms=issued["terms"],
             buyer=issued["buyer"],
             contract=snapshot.get("contract_code"),
             dispatched=issued["dispatched"],
+            dispatched_on=issued["shipped_on"],
+            expected_on=issued["expected_on"],
+            delivery_terms=delivery_terms_words(snapshot.get("delivery_terms")),
             sent_at=issued["sent_at"],
             answered_at=issued["acknowledged_at"],
         )
+        record["can_dispatch"] = (
+            issued["is_current"]
+            and record["answer_status"] == "accepted"
+            and record["status"]
+            in (
+                "sent",
+                "part_received",
+            )
+        )
+        if detail:
+            record["deliver_to_address"] = ", ".join(
+                str(issued[field]) for field in ("address", "city", "pincode") if issued[field]
+            )
+            record["buyer_email"] = issued["buyer_email"]
+            record["receiving_hours"] = issued["receiving_hours"]
+            if issued["payment_offer"]:
+                record["issued_payment_terms"] = issued["payment_offer"].get("payment_terms")
+                record["msme_agreement"] = issued["payment_offer"].get("msme_agreement")
+            if record["answer_status"] == "unanswered" and record["status"] == "sent" and not record.get("read_only"):
+                record["ack_due_on"] = dispatch.ack_due_on(
+                    ctx.db,
+                    {**record, "ship_to_location": issued["ship_to_location"]},
+                )
         details = {line["line_no"]: line for line in snapshot.get("lines", [])}
         for line in record["lines"]:
             source = details.get(line["line_no"], {})
@@ -521,6 +590,7 @@ def _order_facts(ctx: PortalContext, records: list[dict[str, Any]]) -> None:
             )
             line.update(
                 item_name=source.get("description"),
+                taxable=base,
                 gst_rate=source.get("gst_rate"),
                 amount=str(round_money(amount)) if amount is not None else None,
             )
@@ -534,23 +604,109 @@ def orders(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str,
 
 
 @external.get("/orders/{no}")
-def order(no: str, ctx: Ctx) -> dict[str, Any]:
+def order(no: str, ctx: Ctx, view: bool = False) -> dict[str, Any]:
+    receipt = None
     if ctx.order_link is not None:
         try:
             supplier_links.check(ctx.db, ctx.order_link)
         except supplier_links.AnsweredLink as exc:
-            return {"no": no, "answer_receipt": {"kind": exc.kind, "at": exc.at}, "order_link_only": True}
+            receipt = {"kind": exc.kind, "at": exc.at, "superseded": exc.superseded}
+            if not view:
+                return {"no": no, "answer_receipt": receipt, "order_link_only": True}
         except supplier_links.LinkError as exc:
             raise PortalError(409, "order_refused", str(exc)) from None
-    result = portal.order(ctx, no)
+    result = portal.order(ctx, no, issued_version=ctx.order_version if receipt else None)
     if ctx.order_link is not None:
         if result["version"] != ctx.order_version:
             raise portal.stale()
-        result.update(order_link_only=True, answer_status="unanswered")
-    _order_facts(ctx, [result])
-    if result["answer_status"] == "unanswered":
+        result.update(order_link_only=True)
+        if receipt is None:
+            result["answer_status"] = "unanswered"
+        else:
+            result.update(answer_receipt=receipt, read_only=True)
+    _order_facts(ctx, [result], detail=True)
+    if result["answer_status"] == "unanswered" and receipt is None:
         result.update(document.payment_offer(ctx.db, no, result["version"]))
+    if ctx.order_link is None:
+        result["dispatch_notes"] = dispatch_notes.notes(ctx.db, no, supplier=ctx.supplier)
+        result["dispatch_lines"] = (
+            [
+                {"line_no": line_no, "qty": format(line["left"], "f")}
+                for line_no, line in dispatch_notes.to_ship(ctx.db, no).items()
+                if line["left"] > 0
+            ]
+            if result.get("can_dispatch")
+            else []
+        )
+    if (
+        receipt is None
+        and result["status"] in ("sent", "part_received")
+        and result["answer_status"]
+        in (
+            "unanswered",
+            "accepted",
+        )
+    ):
+        _answer_limits(ctx, no, result["lines"])
     return result
+
+
+def _answer_limits(ctx: PortalContext, no: str, lines: list[dict[str, Any]]) -> None:
+    on = business_now().astimezone(IST).date()
+    try:
+        rule = tolerances.in_force(ctx.db, on)
+    except tolerances.ToleranceError:
+        return
+    categories = dict(
+        ctx.db.execute(
+            text(
+                "select l.line_no, i.category_code from po_line l left join item i on i.code = l.item_code "
+                "where l.po_no = :n"
+            ),
+            {"n": no},
+        )
+        .tuples()
+        .all()
+    )
+    for line in lines:
+        category = categories.get(line["line_no"])
+        price, _ = confirmation._price_limits(rule, category)
+        line.update(slip_days=int(rule.decimal("supplier_date_days", "3", category)), price_rise_pct=format(price, "f"))
+
+
+class DispatchNote(BaseModel):
+    po_version: PositiveInt
+    shipped_on: date
+    expected_on: date | None = None
+    quantities: dict[PositiveInt, str]
+    vehicle: str | None = Field(default=None, max_length=150)
+    lr_no: str | None = Field(default=None, max_length=150)
+    invoice_no: str | None = Field(default=None, max_length=150)
+
+
+@external.post("/orders/{no}/dispatch")
+def send_dispatch(no: str, body: DispatchNote, ctx: Ctx, key: Key) -> dict[str, Any]:
+    if portal.order(ctx, no)["version"] != body.po_version:
+        raise portal.stale()
+    try:
+        return dispatch_notes.record_dispatch(
+            ctx.db,
+            ctx.tenant,
+            no,
+            body.po_version,
+            principal={"channel": "portal", "supplier_code": ctx.supplier, "auth_ref": ctx.actor.identity},
+            source="portal",
+            source_ref=f"{ctx.user_id}:{key}",
+            shipped_on=body.shipped_on,
+            expected_on=body.expected_on,
+            quantities=body.quantities,
+            vehicle=body.vehicle,
+            lr_no=body.lr_no,
+            invoice_no=body.invoice_no,
+            on=business_now().astimezone(IST).date(),
+        )
+    except dispatch_notes.DispatchNoteError as exc:
+        raise PortalError(exc.status, "order_refused", str(exc)) from None
 
 
 @external.get("/orders/{no}/versions/{version}/pdf")

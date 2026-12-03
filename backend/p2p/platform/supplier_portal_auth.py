@@ -209,27 +209,32 @@ def _count_auth(
     ratelimit.take_portal(db, buckets, limit, policy.auth_window_seconds, now, audit.SYSTEM, version.revision)
 
 
-def order_link_code(link: supplier_links.Link, ip: str, code: str | None = None) -> str | OrderSession:
+def order_link_code(
+    link: supplier_links.Link, ip: str, code: str | None = None, *, view: bool = False
+) -> str | OrderSession:
     """Exchange the recipient's code for a session scoped to the emailed order version."""
     if link.purpose != "respond" or routing._tenant_state(link.tenant) not in {"setup", "live"}:
         raise _session_error()
     now = business_now()
     with Session(routing.engine_for(link.tenant)) as db:
         policy = policy_for(db, now.astimezone(IST).date())
-        address = supplier_links.code_address(db, link, supplier_links.check(db, link))
+        check_link = supplier_links.check_for_view if view else supplier_links.check
+        address = supplier_links.code_address(db, link, check_link(db, link))
         _count_auth(
             db, "issue" if code is None else "verify", link.supplier_code, canonical_email(address), ip, now, policy
         )
         codes = replace(_codes(policy.policy), purpose=supplier_links.CODES.purpose)
         if code is None:
             return supplier_links.mask(
-                supplier_links.send_code(db, link, codes=codes, rule_version=str(policy.revision))
+                supplier_links.send_code(db, link, codes=codes, rule_version=str(policy.revision), view=view)
             )
-        row = supplier_links.verify(db, link, code, codes=codes, rule_version=str(policy.revision))
+        row = supplier_links.verify(db, link, code, codes=codes, rule_version=str(policy.revision), view=view)
         expires = min(
             link.expires, int((datetime.now(UTC) + timedelta(seconds=policy.policy.session_ttl_seconds)).timestamp())
         )
-        token = ORDER_SESSION.sign([link.token, row["code_id"], expires])
+        token = ORDER_SESSION.sign(
+            [link.token, row["code_id"], expires, "view"] if view else [link.token, row["code_id"], expires]
+        )
         actor = Actor("service", f"supplier-order-link:{link.id}")
         audit.record(
             db, actor, "supplier_portal.order_login", "supplier_order_session", row["code_id"],
@@ -241,7 +246,7 @@ def order_link_code(link: supplier_links.Link, ip: str, code: str | None = None)
 
 def _authenticate_order(request: Request, token: str) -> Iterator[PortalContext]:
     try:
-        link_token, code_id, expires = ORDER_SESSION.read(token)
+        link_token, code_id, expires, *scope = ORDER_SESSION.read(token)
         link = supplier_links.read(link_token)
         if datetime.now(UTC).timestamp() >= expires:
             raise _session_error()
@@ -250,6 +255,8 @@ def _authenticate_order(request: Request, token: str) -> Iterator[PortalContext]
     if routing._tenant_state(link.tenant) not in {"setup", "live"} or link.purpose != "respond":
         raise _session_error()
     name = getattr(request.scope.get("route"), "name", "")
+    if scope == ["view"] and name == "answer_order":
+        raise PortalError(403, "forbidden", "This session opens the recorded order for viewing.")
     if name != "end_session" and (
         name not in {"order", "order_pdf", "answer_order"} or request.path_params.get("no") != link.po_no
     ):

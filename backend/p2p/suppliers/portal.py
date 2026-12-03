@@ -257,7 +257,7 @@ def cutoff_at(due: date) -> datetime:
 
 _RFQ = (
     "select r.portal_id as id, r.no, r.status, r.due_date, r.autopilot_cutoff, r.autopilot_closed_at, i.declined, "
-    "r.delivery_location, r.request_no, r.delivery_terms, r.payment_terms_proposed, "
+    "r.delivery_location, r.request_no, r.delivery_terms, r.payment_terms_proposed, r.buyer, "
     "1 + (select count(*) from audit_event a where a.entity = 'rfq' and a.entity_id = r.no "
     "and a.action = 'rfq.extend') as revision "
     "from rfq r join rfq_supplier i on i.rfq_no = r.no where i.supplier_code = :s and i.invited_at is not null "
@@ -322,9 +322,11 @@ def rfq(ctx: PortalContext, no: str, now: datetime) -> dict[str, Any]:
     row = rfq_row(ctx, no)
     detail = _rfq(ctx, row, now)
     name, address, _ = rfq_document.delivery_place(ctx.db, row)
+    buyer, buyer_email, _ = rfq_document._buyer(ctx.db, row["buyer"])
     policy = input_policy.load(ctx.db)
     items = {
-        r["code"]: r for r in ctx.db.execute(
+        r["code"]: r
+        for r in ctx.db.execute(
             text("select code, base_uom, attributes from item where code = any(:codes)"),
             {"codes": [line["item_code"] for line in detail["lines"] if line["item_code"]]},
         ).mappings()
@@ -337,6 +339,7 @@ def rfq(ctx: PortalContext, no: str, now: datetime) -> dict[str, Any]:
     return {
         **detail,
         "delivery_place": {"name": name, "address": address},
+        "buyer_contact": {"name": buyer, "email": buyer_email} if buyer or buyer_email else None,
         "terms": {
             "payment": row["payment_terms_proposed"] or rfq_document.payment_terms(ctx.db, ctx.supplier),
             "delivery": row["delivery_terms"] or "Delivered to the address above",
@@ -364,7 +367,8 @@ def rfqs_to_quote(ctx: PortalContext, now: datetime) -> list[dict[str, Any]]:
     ).mappings()
     return [
         {"id": row["id"], "no": row["no"], "due_at": autopilot_buying.cutoff_of(dict(row)).isoformat()}
-        for row in rows if _rfq_open(row, now)
+        for row in rows
+        if _rfq_open(row, now)
     ]
 
 
@@ -374,7 +378,7 @@ _ORDER = (
     "exists (select 1 from po_version old where old.po_no = p.no and old.version < v.version "
     "and old.sent_at is not null and coalesce(old.snapshot ->> 'supplier_code', p.supplier_code) = p.supplier_code) as revised "
     "from po p join lateral (select id, version, snapshot, acknowledged_at, document_id from po_version "
-    "where po_no = p.no and sent_at is not null "
+    "where po_no = p.no and sent_at is not null and version = coalesce(:issued_version, version) "
     "and coalesce(snapshot ->> 'supplier_code', p.supplier_code) = p.supplier_code "
     "order by version desc limit 1) v on true "
     "left join lateral (select kind from po_change where po_no = p.no and po_version = v.version "
@@ -420,13 +424,21 @@ def _order(row: Any) -> dict[str, Any]:
         "lines": lines,
         "pdf_url": (
             f"/api/supplier-portal/orders/{quote(row['no'], safe='')}/versions/{row['version']}/pdf"
-            if row["document_id"] is not None else None
+            if row["document_id"] is not None
+            else None
         ),
     }
 
 
-def order(ctx: PortalContext, no: str) -> dict[str, Any]:
-    row = ctx.db.execute(text(_ORDER + "and p.no = :n"), {"s": ctx.supplier, "n": no}).mappings().first()
+def order(ctx: PortalContext, no: str, *, issued_version: int | None = None) -> dict[str, Any]:
+    row = (
+        ctx.db.execute(
+            text(_ORDER + "and p.no = :n"),
+            {"s": ctx.supplier, "n": no, "issued_version": issued_version},
+        )
+        .mappings()
+        .first()
+    )
     if row is None:
         raise missing()
     return _order(row)
@@ -457,7 +469,7 @@ def orders(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
     size = page_limit(ctx, limit)
     rows = ctx.db.execute(
         text(_ORDER + "and p.portal_id > :after order by p.portal_id limit :size"),
-        {"s": ctx.supplier, "after": after, "size": size + 1},
+        {"s": ctx.supplier, "after": after, "size": size + 1, "issued_version": None},
     ).mappings()
     return page([_order(row) for row in rows], size)
 
@@ -467,7 +479,7 @@ def open_issued_orders(ctx: PortalContext) -> list[dict[str, Any]]:
         dict(row)
         for row in ctx.db.execute(
             text(_ORDER + "and p.status not in ('cancelled', 'closed', 'received') order by p.portal_id"),
-            {"s": ctx.supplier},
+            {"s": ctx.supplier, "issued_version": None},
         ).mappings()
     ]
 
@@ -526,7 +538,9 @@ def answer_order(
                     source="portal",
                     source_ref=keyed_hash(key),
                     answer={
-                        "kind": answer, "changes": mapped, "reason": reason,
+                        "kind": answer,
+                        "changes": mapped,
+                        "reason": reason,
                         "promised_dates": dates,
                         "acceptance": acceptance,
                     },  # fmt: skip
@@ -689,7 +703,10 @@ _MATCH_HOLDS = {
     ),
     matching.GSTIN_MISSING: ("The invoice is missing a GST number.", "Check the GST numbers with Accounts."),
     matching.TAX: ("The invoice includes GST that needs review.", "Check the GST charged with Accounts."),
-    matching.TAX_HEAD: ("The invoice uses a different type of GST than expected.", "Check the GST split with Accounts."),
+    matching.TAX_HEAD: (
+        "The invoice uses a different type of GST than expected.",
+        "Check the GST split with Accounts.",
+    ),
     matching.GST: ("The invoice GST differs from the order.", "Check the GST rate and amount with Accounts."),
 }
 _OTHER_HOLDS = {

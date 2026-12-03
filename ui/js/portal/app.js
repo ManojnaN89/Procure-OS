@@ -25,7 +25,7 @@ const PortalApp = {
   show(message = "") {
     this.disposeInbox?.();
     this.disposeInbox = null;
-    const orderLink = location.hash.match(/^#\/order-link\/([\w.-]+)$/)?.[1];
+    const orderLink = location.hash.match(/^#\/order-link\/([\w.-]+)(\/view)?$/);
     const signedIn = Boolean(PortalAPI.session) && !orderLink;
     this.nav.hidden = !signedIn || Boolean(PortalAPI.session?.order);
     this.logout.hidden = !signedIn;
@@ -36,15 +36,15 @@ const PortalApp = {
     this.host.replaceChildren(page);
     if (orderLink) {
       document.title = "Open your purchase order · Supplier Portal";
-      PortalSignIn.renderOrderLink(page, orderLink);
+      PortalSignIn.renderOrderLink(page, orderLink[1], Boolean(orderLink[2]));
     } else if (signedIn && PortalAPI.session.order) {
       document.title = "Purchase order · Supplier Portal";
-      PortalOrders.linkDetail(page, PortalAPI.session.order);
+      PortalOrders.linkDetail(page, PortalAPI.session.order, PortalAPI.session.view);
     } else if (!signedIn) {
       document.title = "Sign in · Supplier Portal";
       PortalSignIn.render(page, message);
     } else {
-      let [route, id] = (location.hash.slice(2) || "dashboard").split("/");
+      let [route, id, tab] = (location.hash.slice(2) || "dashboard").split("/");
       if (!["dashboard", "rfqs", "orders", "payments", "messages", "details"].includes(route)) route = "dashboard";
       try { id = id ? decodeURIComponent(id) : ""; } catch { id = ""; }
       this.nav.querySelectorAll("a").forEach((link) => {
@@ -55,7 +55,7 @@ const PortalApp = {
       });
       if (route === "dashboard") PortalDashboard.render(page, id);
       if (route === "rfqs") PortalRFQs.render(page, id);
-      if (route === "orders") PortalOrders.render(page, id);
+      if (route === "orders") PortalOrders.render(page, id, tab === "dispatch" ? tab : "");
       if (route === "payments") PortalAccount.payments(page, id);
       if (route === "messages") this.disposeInbox = this.messages(page, id);
       if (route === "details") PortalAccount.profile(page, id);

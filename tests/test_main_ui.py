@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Locator, Page, Route, expect
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_web_shell import PASSWORD, URL, Company, browser, company, server, shot  # noqa: F401 - fixtures
@@ -19,6 +19,124 @@ from p2p.platform import demo, routing, tenants
 
 LAPTOP = {"width": 1366, "height": 800}
 PHONE = {"width": 390, "height": 844}
+
+
+def test_supplier_portal_quote_and_order_are_full_pages_with_tabs(browser: Any, server: Any) -> None:
+    # Given a supplier session with an open RFQ and a new order.
+    context = browser.new_context(viewport=LAPTOP)
+    context.add_init_script(
+        """sessionStorage.setItem("procureos.supplier.session", JSON.stringify({
+            email: "sales@supplier.example", token: "synthetic-browser-test"
+        }))"""
+    )
+    page = context.new_page()
+    rfq = {
+        "no": "RFQ-TEST-1",
+        "revision": 1,
+        "status": "open",
+        "quote_cutoff_at": "2026-12-10T11:30:00Z",
+        "can_revise_quote": True,
+        "quote_upload_limit_bytes": 10485760,
+        "lines": [{"line_no": 1, "description": "Valve", "qty": "2", "uom": "EA", "need_by": "2027-01-05"}],
+        "terms": {"payment": "30 days from invoice", "delivery": "Deliver to Gate 2"},
+        "gst_rates": ["18"],
+    }
+    order = {
+        "no": "PO-TEST-1",
+        "version": 1,
+        "status": "sent",
+        "answer_status": "unanswered",
+        "payment_terms": "30 days from invoice",
+        "answer_receipt": None,
+        "total": "118000.00",
+        "lines": [
+            {
+                "line_no": 1,
+                "item_name": "Valve",
+                "qty": "2",
+                "uom": "EA",
+                "unit_price": "50000.00",
+                "delivery_on": "2027-01-05",
+                "slip_days": 3,
+                "price_rise_pct": "2",
+            }
+        ],
+    }
+
+    def mock_portal(route: Route) -> None:
+        path = route.request.url.split("/api/supplier-portal")[1]
+        if path == "/rfqs/RFQ-TEST-1/viewed":
+            route.fulfill(status=204)
+        elif path == "/rfqs/RFQ-TEST-1/quote-preview":
+            offer = route.request.post_data_json
+            assert offer is not None
+            lines = offer["lines"]
+            priced = any(line["unit_price"] and line["gst_rate"] for line in lines)
+            result = {
+                "lines": [{"line_no": 1, "amount": "100000.00"}] if priced else [],
+                "taxable": "100000.00" if priced else None,
+                "subtotal_with_freight": "100000.00" if priced else None,
+                "gst": "18000.00" if priced else None,
+                "total_with_freight": "118000.00" if priced else None,
+            }
+            route.fulfill(json=result)
+        elif path == "/orders/PO-TEST-1/answer":
+            route.fulfill(status=409, json={"code": "order_refused", "detail": "Choose a working delivery day."})
+        else:
+            route.fulfill(
+                json={
+                    "/details": {"name": "Sample supplier", "company_name": "Sample buyer"},
+                    "/rfqs/RFQ-TEST-1": rfq,
+                    "/orders": {"items": [order, {**order, "no": "PO-TEST-2", "answer_status": "accepted"}]},
+                    "/orders/PO-TEST-1": order,
+                    "/orders/PO-TEST-1/invoices": [],
+                }[path]
+            )
+
+    page.route("**/api/supplier-portal/**", mock_portal)
+    try:
+        # When a supplier prices an item and switches to the terms.
+        page.goto(f"{URL}/portal.html#/rfqs/RFQ-TEST-1")
+        page.get_by_label("Unit price in rupees").fill("50000")
+        page.get_by_label("GST rate %").fill("18")
+        page.get_by_label("Your delivery date").fill("5 Jan 2027")
+        expect(page.locator("[data-line-amount]")).to_contain_text("1,00,000")
+        page.get_by_role("switch", name="Can’t supply Valve").check()
+        expect(page.locator("[data-line-amount]")).to_have_text("Not quoted")
+        page.get_by_role("switch", name="Can’t supply Valve").uncheck()
+        page.get_by_role("tab", name="2 · Terms").click()
+        expect(page.get_by_label("Unit price in rupees")).to_be_hidden()
+        page.get_by_label("Payment terms (days)").fill("30")
+        page.get_by_label("Freight", exact=True).select_option("yes")
+        page.get_by_label("Valid until", exact=True).fill("20 Jan 2027")
+        page.get_by_role("button", name="Submit quote").click()
+        quote_dialog = page.get_by_role("dialog", name="Send your quote?")
+        expect(quote_dialog).to_contain_text("₹1,18,000")
+        quote_dialog.get_by_role("button", name="Cancel").click()
+
+        # Then a refused answer keeps its text and shows the service's reason.
+        page.goto(f"{URL}/portal.html#/orders")
+        page.get_by_role("tab", name="Accepted").click()
+        expect(page.get_by_text("Accepted · deliver by", exact=False)).to_be_visible()
+        page.get_by_role("tab", name="New").click()
+        page.get_by_role("button", name="PO-TEST-1", exact=False).click()
+        page.get_by_text("Ask for a change", exact=True).click()
+        expect(page.get_by_label("Your name")).to_be_hidden()
+        page.get_by_label("New date", exact=False).fill("9 Jan 2027")
+        page.get_by_label("Reason for the changes").fill("The store is closed on our original delivery day.")
+        page.get_by_role("button", name="Send change request").click()
+        page.get_by_role("dialog").get_by_role("button", name="Confirm", exact=True).click()
+        expect(page.get_by_text("Choose a working delivery day.", exact=True)).to_be_visible()
+        expect(page.get_by_label("Reason for the changes")).to_have_value(
+            "The store is closed on our original delivery day."
+        )
+        page.get_by_role("tab", name="Lines").click()
+        expect(page.get_by_role("button", name="Send change request")).to_be_hidden()
+        expect(page.get_by_role("tabpanel")).to_have_count(1)
+    finally:
+        context.close()
+
+
 OPTIONAL_VIEW_SCRIPTS = {
     f"/js/views/{name}.js"
     for name in (
