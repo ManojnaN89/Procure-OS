@@ -72,8 +72,7 @@ def open_rfqs(env: Env) -> list[dict[str, Any]]:
 
 
 def ready_to_award(env: Env, rfq: dict[str, Any]) -> bool:
-    past = bool(rfq["due_date"] and rfq["due_date"] < env.today)
-    return bool(rfq["quotes"] > 0 and (rfq["answered"] >= rfq["asked"] or past))
+    return rules.ready_to_award(rfq["quotes"], rfq["answered"], rfq["asked"], rfq["due_date"], env.today)
 
 
 def unconfirmed_orders(env: Env) -> list[dict[str, Any]]:
@@ -125,7 +124,7 @@ def award_figure(env: Env, rfqs: list[dict[str, Any]]) -> dict[str, str]:
     else:
         sub = "no RFQ is open"
     return kpi("quotes-to-award", "Quotes ready to award", str(len(ready)), sub, rules.worst(*tones),
-               f"{RFQS}?filter=compare")  # fmt: skip
+               f"{RFQS}?tab=compare")  # fmt: skip
 
 
 def orders_figure(env: Env, orders: list[dict[str, Any]]) -> dict[str, str]:
@@ -138,7 +137,7 @@ def orders_figure(env: Env, orders: list[dict[str, Any]]) -> dict[str, str]:
         sub = "every sent order is accepted"
     shown = f"{len(orders)} · {inr(value)}" if orders else "0"
     return kpi("orders-not-confirmed", "Orders not confirmed", shown, sub, rules.worst(*(r["tone"] for r in orders)),
-               f"{ORDERS}?filter=supplier")  # fmt: skip
+               f"{ORDERS}?tab=answer")  # fmt: skip
 
 
 # ---- the queue ------------------------------------------------------------------------------------------------------

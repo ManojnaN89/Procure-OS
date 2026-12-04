@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
+from p2p.formulas.words import count
 from p2p.platform import plan_progress, plan_tracker, routing
 from p2p.platform.permissions import reads
 
@@ -25,8 +26,18 @@ def plan_tracker_lines(db: Db, ctx: Ctx, plan_no: str | None = None) -> dict[str
     """One row per open plan line: the seven stages, the record of each, and who it waits on; `progress` adds where its
     bought parts stand (status, bar, next step; one order adds its trail and parts), and `cards` the four figures for all
     plants and for each plant."""
-    rows = plan_tracker.lines(db, plan_no=plan_no)
-    progress = plan_progress.orders(db, plan_no=plan_no)
+    today = business_today()
+    rows, covers = plan_tracker.lines_and_cover(db, today, plan_no=plan_no)
+    progress = plan_progress.orders(db, plan_no=plan_no, today=today)
+    coverage = {cover.no: cover for cover in covers}
+    for order in progress:
+        cover = coverage.get(order["plan_no"])
+        order["production_risk"] = bool(cover and cover.at_risk(today))
+        if cover and order["production_risk"]:
+            if order["status"] == "on_track":
+                order.update(status="at_risk", status_label="At risk", status_reason="Parts still need cover")
+            if cover.store:
+                order["status_reason"] = f"{count(cover.store, 'part')} waiting for the store"
     by_no = {p["plan_no"]: p for p in progress}
     for row in rows:
         row["progress"] = by_no.get(row["plan_no"])
@@ -34,7 +45,7 @@ def plan_tracker_lines(db: Db, ctx: Ctx, plan_no: str | None = None) -> dict[str
     return {
         "lines": rows,
         "count": len(rows),
-        "as_of": business_today().isoformat(),
+        "as_of": today.isoformat(),
         "cards": plan_progress.cards(progress),
         "cards_by_plant": {code: plan_progress.cards(orders) for code, orders in plants.items()},
     }

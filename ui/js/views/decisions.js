@@ -199,7 +199,12 @@ const DecisionsView = {
       save.closest("details").open = false;
       view.focus();
     };
+    if (params.proposal) state = makeState("Mine");
     paint();
+    if (params.proposal) {
+      const item = this.items.find((row) => String(this.proposalId(row)) === params.proposal);
+      if (item) this.select(item.identity);
+    }
   },
 
   async supplierQueues(container, batchHost) {

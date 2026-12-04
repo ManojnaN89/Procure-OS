@@ -237,7 +237,7 @@ const InvoicesView = {
     UI.loadStyles("/css/record-page.css");
     const draft = Router.context?.params?.draft;
     if (draft) return this.renderDraftPage(container, draft);
-    if (params && params.id === "new") return this.renderEntry(container);
+    if (params && params.id === "new") return this.renderEntry(container, params.po);
     if (params && params.id) return this.renderDetail(container, params.id);
     return this.renderList(container);
   },
@@ -760,7 +760,7 @@ const InvoicesView = {
     UI.enhanceTables(preview);
   },
 
-  async renderEntry(container) {
+  async renderEntry(container, po) {
     if (!this.canBook()) {
       // the two sections of the entry page stay; only the person who may enter an invoice gets the forms
       container.innerHTML = `
@@ -778,18 +778,19 @@ const InvoicesView = {
       <div id="entryBox">${UI.loadingState(4, "Loading invoice entry")}</div>`;
     document.getElementById("invKind").addEventListener("change", (event) => {
       if (event.target.value === "non_po") this.renderBillEntry(container);
-      else this.renderOrderEntry(container);
+      else this.renderOrderEntry(container, po);
     });
-    await this.renderOrderEntry(container);
+    await this.renderOrderEntry(container, po);
   },
 
-  async renderOrderEntry(container) {
+  async renderOrderEntry(container, po) {
     const box = container.querySelector("#entryBox");
     if (!box) return;
     let ready = [];
     try { ready = await API.getJSON("/api/invoicing/ready"); }
     catch { box.innerHTML = UI.errorState({ title: "Invoiceable lines could not load", text: "Reload the page; if it still fails, tell your administrator." }); return; }
     if (!box.isConnected || container.querySelector("#invKind")?.value !== "po") return;
+    if (po) ready = ready.filter((line) => line.po_no === po);
     const suppliers = [...new Map(ready.map((row) => [row.supplier_code, row.supplier])).entries()];
     if (!suppliers.length) {
       box.innerHTML = UI.emptyState({ title: "Nothing is waiting to be invoiced", text: "Goods must be accepted, or a service line must be on an issued order, before its invoice can be entered.", icon: "ti-file-invoice" });

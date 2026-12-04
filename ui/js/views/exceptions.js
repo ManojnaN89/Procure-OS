@@ -21,7 +21,9 @@ const ExceptionsView = {
     const { menu, params = {} } = Router.context || {};
     this.approvalsPage = menu?.key === "approvals";
     this.kind = params.kind || "";
-    this.mine = params.mine == null ? !this.failedJobs : params.mine === "true";
+    this.mine = params.mine == null ? !this.failedJobs && !Auth.can("invoice.match", "payment.view") : params.mine === "true";
+    this.caseRef = params.caseRef || "";
+    this.taskId = this.caseRef ? params.taskId : null;
     this.listHref = window.location.hash || "#/exceptions";
     this.all = [];
     this.rows = [];
@@ -74,6 +76,7 @@ const ExceptionsView = {
     if (this.approvalsPage) container.querySelector("[data-approval-exceptions]").onclick = (event) =>
       DashKit.preview(event, container, { onDecision: () => void this.load() });
     await this.load();
+    if (this.caseRef && card.isConnected && this.rows.length === 1) this.preview(card, this.rows[0]);
     if (this.failedJobs && card.isConnected) await this.jobSchedule(container);
     if (this.failedJobs && params.taskId && card.isConnected) {
       const job = this.all.find((row) => row.kind === "job_failed" && String(row.task_id) === String(params.taskId));
@@ -127,7 +130,8 @@ const ExceptionsView = {
     const scoped = this.mine ? this.all.filter((row) => row.mine) : this.all;
     if (this.failedJobs) this.jobTiles(scoped);
     this.kindChips(scoped);
-    this.rows = scoped.filter((row) => !this.kind || row.kind === this.kind)
+    this.rows = scoped.filter((row) => (!this.kind || row.kind === this.kind) &&
+      (!this.caseRef || row.ref === this.caseRef) && (!this.taskId || String(row.task_id) === this.taskId))
       .sort((a, b) => this.order(a, b));
     document.getElementById("excSummary").textContent = plural(this.rows.length, "case");
     box.innerHTML = this.table();

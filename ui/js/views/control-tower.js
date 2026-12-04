@@ -26,7 +26,11 @@ const ControlTowerView = {
     duplicates_avoided: "Duplicates stopped",
   },
 
-  async render(container, { workSection } = {}) {
+  async render(container, { workSection, min_age, watch, holder, centre } = {}) {
+    if (min_age || watch || holder) {
+      await this.renderBoardList(container, { min_age, watch, holder, centre });
+      return;
+    }
     if (workSection === "budgets") {
       const mayReadClose = Auth.can("payment.view");
       const mayAdjust = mayReadClose && Auth.can("budget.manage");
@@ -78,6 +82,36 @@ const ControlTowerView = {
       this.loadKpis(),
       budgets ? this.loadBudgets() : Promise.resolve(),
     ]);
+  },
+
+  async renderBoardList(container, { min_age, watch, holder, centre }) {
+    const title = min_age ? "Cases stuck" : watch ? "Budgets at or above 90%" : "Budget use";
+    container.innerHTML = `<div class="page-header"><h1>${title}</h1></div><div class="card" data-board-list>${UI.loadingState(3)}</div>`;
+    const box = container.querySelector("[data-board-list]");
+    const url = min_age ? "/api/control-tower?" + new URLSearchParams({ min_age })
+      : "/api/workspace/budget-use?" + new URLSearchParams(watch ? { watch } : { holder, centre });
+    try {
+      const { rows } = await API.getJSON(url);
+      if (!box.isConnected) return;
+      box.innerHTML = DashKit.workList({
+        showReason: true,
+        rows: rows.map((row) => min_age ? {
+          record: row.label, badge: row.stage, reason: `Open since ${UI.date(row.since)}`,
+          time: plural(row.age_days, "working day"), amount: UI.money(row.value, true),
+          href: Auth.can("track.view") && UI.documentInfo(row.id) ? TrackView.href(row.id, true) : row.link,
+          action: "Open record",
+        } : {
+          record: row.name || row.holder, badge: row.centre ? "Cost centre" : "Location",
+          reason: `${UI.money(row.used, true)} of ${UI.money(row.budget, true)} spent or committed`,
+          amount: row.percent == null ? "" : `${row.percent}% used`,
+        }),
+        empty: min_age ? `No cases waiting ${min_age} or more working days` : "No matching budgets",
+      });
+      box.onclick = (event) => DashKit.preview(event, box);
+    } catch (error) {
+      if (box.isConnected) box.innerHTML = error.status === 403
+        ? UI.noAccess({ what: title.toLowerCase(), error }) : UI.errorState({ title: `${title} could not load` });
+    }
   },
 
   // ---------------------------------------------------------------- headline figures

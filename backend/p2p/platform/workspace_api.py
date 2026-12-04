@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO
 from typing import Annotated, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import openpyxl
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -223,7 +223,11 @@ def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]
             where = "#/rfqs" if action == "rfq.send" else "#/decisions"  # RFQs are confirmed from their list (D42)
             if action == "payment_run.approve":
                 where = f"#/payments/{(grouped[action][0]['payload'] or {}).get('run_no', '')}"
-            rows = [_row(str(p["id"]), p["summary"][:90], where) for p in grouped[action]]
+            rows = [
+                _row(str(p["id"]), p["summary"][:90], f"#/decisions?proposal={p['id']}")
+                | {"proposal_id": p["id"], "subject": exceptions.proposal_subject(action, p["payload"] or {})}
+                for p in grouped[action]
+            ]
             out.append(_section(key, title, where, rows))
     return out + _awards_and_contracts(db, user_id, org)
 
@@ -464,7 +468,16 @@ def _ap(db: Session) -> list[dict[str, Any]]:
             "to_invoice",
             "Goods received, waiting for an invoice",
             "#/invoices/new",
-            [_row(r["po_no"], r["po_no"], "#/invoices/new", count(r["lines"], "line"), since=r["since"]) for r in rows],
+            [
+                _row(
+                    r["po_no"],
+                    r["po_no"],
+                    f"#/invoices/new?{urlencode({'po': r['po_no']})}",
+                    count(r["lines"], "line"),
+                    since=r["since"],
+                )
+                for r in rows
+            ],
         )
     ]
     rows = _rows(
@@ -599,9 +612,10 @@ def _admin(db: Session, today: date, user_id: int) -> list[dict[str, Any]]:
                         p["summary"][:90],
                         f"#/payments/{p['payload'].get('run_no')}"
                         if action == "payment_run.approve"
-                        else "#/decisions",
+                        else f"#/decisions?proposal={p['id']}",
                         f"for a person who may: {autonomy.label(p['required_permission']).lower()}",
                     )
+                    | {"proposal_id": p["id"], "subject": exceptions.proposal_subject(action, p["payload"] or {})}
                     for p in found
                 ],
             )
@@ -900,9 +914,7 @@ def decisions_inbox(db: Db, ctx: Ctx) -> dict[str, Any]:
 
 def _decision_documents(db: Session, uid: int, items: list[dict[str, Any]]) -> None:
     proposals = {
-        int(item["record"].removeprefix("proposal ")): item
-        for item in items
-        if item["kind"] in {"invoice.release_block", "rfq.send"} and item["record"].startswith("proposal ")
+        int(item["record"].removeprefix("proposal ")): item for item in items if item["record"].startswith("proposal ")
     }
     if not proposals:
         return
@@ -910,18 +922,23 @@ def _decision_documents(db: Session, uid: int, items: list[dict[str, Any]]) -> N
     for row in _rows(
         db,
         """
-        select p.id, i.no as invoice, i.total, coalesce(p.payload->>'rfq_no', p.payload->>'rfq') as rfq
+        select p.id, p.action, p.payload, i.no as invoice, i.total
         from proposal p left join invoice i on p.action = 'invoice.release_block' and i.no = p.payload->>'invoice'
         where p.id = any(:ids)
         """,
         ids=list(proposals),
     ):
         item = proposals[row["id"]]
+        subject = exceptions.proposal_subject(row["action"], row["payload"] or {})
+        if subject:
+            item["subject"] = subject
         if item["kind"] == "invoice.release_block":
             if row["total"] is not None and reader.can_read("invoice", row["invoice"]):
                 item["value"] = str(round_money(row["total"]))
-        elif row["rfq"] and reader.has("rfq", row["rfq"], "rfq.send"):
-            item["link"] = f"#/rfqs/{quote(row['rfq'], safe='')}"
+        elif subject and item["kind"] == "rfq.send" and reader.has("rfq", subject, "rfq.send"):
+            item["link"] = f"#/rfqs/{quote(subject, safe='')}"
+        elif subject and item["kind"] == "po.accept_variance" and reader.can_read("po", subject):
+            item["link"] = f"#/purchase-orders/{quote(subject, safe='')}"
 
 
 @router.get(
@@ -1087,8 +1104,15 @@ def decided_by_me(
 
 
 @router.get("/control-tower", dependencies=[reads("control_tower")])
-def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None) -> dict[str, Any]:
-    return control_tower.tower(db, business_today(), reference.calendar_for(db), location)
+def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None, min_age: int | None = None) -> dict[str, Any]:
+    today, calendar = business_today(), reference.calendar_for(db)
+    if min_age is None:
+        return control_tower.tower(db, today, calendar, location)
+    return {"rows": [
+        {**row, "stage": title}
+        for stage, title in control_tower.STAGES
+        for row in control_tower.drill(db, stage, today, calendar, None, location, min_age=min_age)
+    ]}  # fmt: skip
 
 
 @router.get("/control-tower/{stage}", dependencies=[reads("control_tower")])

@@ -52,7 +52,7 @@ const PlanTrackerView = {
     this.loadStyles();
     this.record = params.plan || params.id || "";
     this.plant = params.location || "";
-    this.risky = params.filter === "short";
+    this.risky = ["risk", "short"].includes(params.filter);
     this.search = params.search || "";
     this.expanded = new Set();
     container.innerHTML = `<div class="rec-page" id="ptBody">${UI.loadingState(5, "Loading the production orders…")}</div>`;
@@ -122,7 +122,7 @@ const PlanTrackerView = {
     const all = this.orders();
     const needle = this.search.toLowerCase();
     const rows = all.filter((order) => (!this.plant || order.location_code === this.plant)
-      && (!this.risky || ["late", "at_risk"].includes(order.status))
+      && (!this.risky || (order.production_risk ?? ["late", "at_risk"].includes(order.status)))
       && (!needle || `${order.plan_no} ${order.product}`.toLowerCase().includes(needle)));
     const cards = (this.plant && this.data.cards_by_plant?.[this.plant]) || this.data.cards;
     document.getElementById("ptCards").innerHTML = cards ? this.cards(cards) : "";

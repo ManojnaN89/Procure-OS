@@ -92,8 +92,7 @@ const RfqsView = {
       label: "Awaiting quotes", rows: (r) => r.status === "sent",
       emptyTitle: "Nothing is waiting for quotes",
     },
-    compare: { label: "Ready to compare", rows: (r) => r.status === "sent" && r.quote_count > 0 &&
-      (r.quote_count >= r.vendor_count || r.due_date < businessToday()) && !r.counter_offer_pending },
+    compare: { label: "Ready to compare", rows: (r) => r.ready_to_award },
     counter: { label: "Counter-offer", rows: (r) => r.counter_offer_pending },
     award: {
       label: "Award waiting", rows: (r) => r.status === "award_proposed",
@@ -157,9 +156,13 @@ const RfqsView = {
     const wrap = document.getElementById("tableWrap");
     if (!wrap) return;
     try {
-      const rows = await API.listRfqs();
-      if (!wrap.isConnected) return;
-      this.rows = rows;
+      const tab = this.view;
+      const [rows, sent] = await Promise.all([
+        API.listRfqs(),
+        tab === "compare" ? API.getJSON("/api/rfqs?tab=compare") : [],
+      ]);
+      if (!wrap.isConnected || this.view !== tab) return;
+      this.rows = [...new Map([...rows, ...sent.filter(this.VIEWS.compare.rows)].map((row) => [row.id, row])).values()];
       const area = "purchasing-workbench";
       Nav.setCounts(area, { ...Nav.counts?.get(area), rfqs: rows.length });
       this.drawRows();
@@ -184,11 +187,13 @@ const RfqsView = {
       items: Object.entries(this.VIEWS).filter(([key]) => key === "all" || counts[key] || key === this.view)
         .map(([key, view]) => ({ key, label: view.label, count: counts[key], active: key === this.view })),
     });
-    UI.bindFilterChips(chips, (key) => {
+    UI.bindFilterChips(chips, async (key) => {
+      const compare = this.view === "compare" || key === "compare";
       this.view = key;
       this.rememberView(key);
       Router.rememberFilters({ tab: key });
-      this.drawRows();
+      if (compare) await this.loadRows();
+      else this.drawRows();
       chips.querySelector(`[data-filter-key="${key}"]`)?.focus();
     });
     const view = this.VIEWS[this.view];
@@ -218,9 +223,11 @@ const RfqsView = {
           rfq: this.registerRecord(this.panelTitle(this.itemDetails?.get(r.id) || r), r.id) +
             (r.estimate == null ? "" : UI.tableText(UI.wholeMoney(r.estimate) + " estimate", "cell-muted")),
           quotes: this.replyDots(r), due: UI.date(r.due_date),
-          status: r.counter_offer_pending ? UI.statusChip("Counter-offer sent", "info") : r.status === "sent" && r.quote_count > 0
+          status: (r.counter_offer_pending ? UI.statusChip("Counter-offer sent", "info") : r.status === "sent" && r.quote_count > 0
             ? UI.statusChip(`${plural(r.quote_count, "quote")} in`, "info")
-            : `${statusBadge(r.status)}<div class="cell-muted">${this.esc(this.waitsFor(r))}</div>`,
+            : `${statusBadge(r.status)}<div class="cell-muted">${this.esc(this.waitsFor(r))}</div>`) +
+            (r.silent_suppliers && r.status === "sent"
+              ? UI.tableText(`Reply date passed · ${plural(r.silent_suppliers, "supplier")} silent`, "cell-muted") : ""),
           actions: `<button type="button" class="btn btn-sm" data-row-open>
             ${canSend && r.waiting_to_send ? "Send" : r.quote_count ? "Compare" : "View"}</button>
             ${r.can_remind && r.replies?.some((s) => ["Sent", "Viewed"].includes(s.state)) ?

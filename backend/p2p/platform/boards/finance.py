@@ -42,7 +42,11 @@ def pay_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
     else:
         sub = "none overdue" if week else "nothing falls due by Sunday"
     shown = f"{len(week)} · {inr(total)}" if week else "0"
-    return kpi("to-pay", "To pay this week", shown, sub, tone, f"{DUE}?due_through={sunday.isoformat()}")
+    return kpi("to-pay", "To pay this week", shown, sub, tone, week_due_href(env))
+
+
+def week_due_href(env: Env) -> str:
+    return f"{DUE}?on={env.today.isoformat()}&window={(rules.week_end(env.today) - env.today).days}&filter=pay_by"
 
 
 def msme_rows(env: Env) -> list[dict[str, Any]]:
@@ -194,7 +198,7 @@ def recommendations(env: Env, due: list[dict[str, Any]], msme: list[dict[str, An
             if small
             else "."
         )
-        out.append(rec("Payment plan", f"{inr(total)} this week", why, "Propose the run", DUE))
+        out.append(rec("Payment plan", f"{inr(total)} this week", why, "Propose the run", week_due_href(env)))
     by_supplier: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for r in blocked:
         by_supplier[(r["supplier"], str(r["payment_block"]))].append(r)
@@ -211,7 +215,7 @@ def recommendations(env: Env, due: list[dict[str, Any]], msme: list[dict[str, An
         out.append(rec("Month close", f"{month} is not closed",
                        (f"Next: confirm {count(int(open_lines), 'bank line')}, then received not invoiced." if open_lines
                         else "Next: check received not invoiced, then close the month."),
-                       f"Open {month} close", "#/budgets-period-close/period-close"))  # fmt: skip
+                       f"Open {month} close", f"#/budgets-period-close/period-close/{last_month}"))  # fmt: skip
     return out[:4]
 
 

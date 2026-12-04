@@ -61,9 +61,8 @@ const PurchaseOrdersView = {
    */
   VIEWS: [
     { key: "all", label: "All", test: () => true },
-    { key: "late", label: "Late", test: (r) => r.deliveryLate, emptyTitle: "No late deliveries" },
-    { key: "answer", label: "Supplier to answer", test: (r) =>
-      r.answer?.days_waiting != null && !r.supplierStage?.kind && !r.answer?.change },
+    { key: "late", label: "Late or at risk", test: (r) => r.delivery?.risk?.length, emptyTitle: "No deliveries at risk" },
+    { key: "answer", label: "Supplier to answer", test: (r) => r.supplier_answer_pending },
     { key: "autopilot", label: "By Autopilot", test: (r) => r.automatic_issue === "autopilot" || !!r.autopilot_release },
     {
       key: "approve", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
@@ -158,17 +157,20 @@ const PurchaseOrdersView = {
     const wrap = document.getElementById("tableWrap");
     if (!wrap) return;
     try {
-      const [orders, inbound, stages] = await Promise.all([
+      const tab = this.view;
+      const [orders, worklist, inbound, stages] = await Promise.all([
         API.listPurchaseOrders(),
+        ["late", "answer"].includes(tab) ? API.getJSON(`/api/purchase-orders?tab=${tab}`) : [],
         Auth.can("grn.create", "po.create", "grn.inspect")
           ? API.getJSON("/api/receiving/waiting").catch(() => null) : null,
         this.supplierStages(),
       ]);
-      if (!wrap.isConnected) return;
+      if (!wrap.isConnected || this.view !== tab) return;
       const deliveries = new Map((inbound || []).map((order) => [order.id, order]));
       this.lateAvailable = Array.isArray(inbound) || orders.some((order) => order.delivery);
       this.registerStages = stages;
-      this.rows = orders.map((order) => {
+      const matches = this.VIEWS.find(({ key }) => key === tab)?.test;
+      this.rows = [...new Map([...orders, ...worklist.filter(matches || (() => false))].map((order) => [order.id, order])).values()].map((order) => {
         const delivery = deliveries.get(order.id);
         const dates = (delivery?.lines || []).map((line) => line.due).filter(Boolean).sort();
         return {
@@ -192,18 +194,20 @@ const PurchaseOrdersView = {
     const tabs = document.getElementById("poViews");
     if (!wrap || !tabs) return;
     const rows = this.mine ? this.rows.filter((row) => row.mine) : this.rows;
-    const views = this.VIEWS.filter((view) => view.key !== "late" || this.lateAvailable);
+    const views = this.VIEWS;
     const view = views.find((item) => item.key === this.view) || views.find((item) => item.key === "open");
     this.stopItemReads?.();
     tabs.innerHTML = UI.filterChips({
       label: "Order views",
       items: views.map(({ key, label, test }) => ({ key, label, count: rows.filter(test).length, active: key === view.key })),
     });
-    UI.bindFilterChips(tabs, (key) => {
+    UI.bindFilterChips(tabs, async (key) => {
+      const reload = [this.view, key].some((tab) => ["late", "answer"].includes(tab));
       this.view = key;
       this.rememberView(key);
       Router.rememberFilters({ tab: key });
-      this.drawRows();
+      if (reload) await this.loadRegister();
+      else this.drawRows();
       tabs.querySelector(`[data-filter-key="${key}"]`)?.focus();
     });
     const shown = rows.filter(view.test);
@@ -229,7 +233,10 @@ const PurchaseOrdersView = {
         cells: {
           order: UI.recordButton(this.listTitle(r, this.itemDetails?.get(r.id)), r.id) + (r.title && r.supplier ? `<div class="cell-muted">${this.esc(r.supplier)}</div>` : "") + this.autopilotLine(r), date: UI.date(r.created_at),
           answer: this.supplierStageMarkup(r),
-          delivery: this.deliveryChip(r),
+          delivery: view.key === "late" ? r.delivery.risk.map((line) => UI.tableText(
+            `Line ${line.line_no} · ${line.name} · ${line.reason} ${UI.date(line.due)}` +
+            (line.need_by ? ` · needed ${UI.date(line.need_by)}` : "")
+          )).join("") + UI.tableText(`Chase supplier · ${r.buyer_name || "Buyer"}`, "cell-muted") : this.deliveryChip(r),
           place: UI.tableText(r.ship_to_name || "—"),
           due: UI.date(r.deliveryDue),
           amount: UI.wholeMoney(r.amount),

@@ -157,6 +157,8 @@ class Stuck:
     task_id: int | None = None  # the task this row already is (block 11: each stuck item is one case)
     case_key: str | None = None  # the one open case per key (`<kind>:<ref>`, `job:<id>`, `email:<task id>`)
     title: str | None = None
+    waiting_for: str | None = None
+    subject: str | None = None
 
 
 def _day(ts: Any) -> date:
@@ -226,9 +228,10 @@ def _invoices(db: Session) -> Iterator[Stuck]:
             payload = r["release"] if isinstance(r["release"], dict) else {}
             price = payload.get("kind") == "price"
             who = str(payload.get("approver") or "")
+            waiting_for = str(payload.get("delegate") or who)
             person = (
-                db.execute(text("select name, designation from org_user where code = :c"), {"c": who}).first()
-                if who
+                db.execute(text("select name, designation from org_user where code = :c"), {"c": waiting_for}).first()
+                if waiting_for
                 else None
             )
             owner = f"{person[1]}: {person[0]}" if person else RELEASE[0]
@@ -239,6 +242,7 @@ def _invoices(db: Session) -> Iterator[Stuck]:
                 **common, reason=reason, owner=owner, next_step=RELEASE[2], amount=amount,
                 act="invoice.approve", see=see, people=frozenset({who}) if who else frozenset(),
                 not_by=frozenset(not_by),
+                waiting_for=str(person[0]) if person else RELEASE[0],
                 check=partial(
                     _may_release,
                     db,
@@ -377,11 +381,22 @@ def _proposals(db: Session) -> Iterator[Stuck]:
             roles = [r[0] for r in db.execute(text("select role from role_permission where action = :a order by role"), {"a": need})]  # fmt: skip
             holders[need] = " or ".join(roles) or f"someone allowed {need}"
         yield Stuck(
-            "proposal", f"Proposal {p['id']}", "#/decisions", p["summary"], holders[need],
+            "proposal", f"Proposal {p['id']}", f"#/decisions?proposal={p['id']}", p["summary"], holders[need],
             "Approve or reject it on Approvals", _day(p["created_at"]),
             amount=None if p["value"] is None else Decimal(p["value"]), act=need, see=(need,),
             not_by=frozenset({str(p["proposed_by_id"])}) if p["proposed_by_type"] == "user" else frozenset(),
+            subject=proposal_subject(p["action"], p["payload"] or {}),
         )  # fmt: skip
+
+
+def proposal_subject(action: str, payload: dict[str, Any]) -> str | None:
+    keys = {
+        "rfq.send": ("rfq_no", "rfq"),
+        "invoice.release_block": ("invoice",),
+        "payment_run.approve": ("run_no",),
+        "po.accept_variance": ("po_no", "po"),
+    }
+    return next((str(payload[key]) for key in keys.get(action, ()) if payload.get(key)), None)
 
 
 def _orders(db: Session) -> Iterator[Stuck]:
@@ -965,11 +980,14 @@ def for_user(
         out.append(
             {
                 "kind": s.kind, "kind_title": KINDS[s.kind], "ref": s.ref, "link": s.link, "reason": s.reason,
-                "owner": s.owner, "next_step": s.next_step, "since": s.since.isoformat(),
+                "owner": s.owner,
+                "next_step": f"Waiting for {s.waiting_for}" if s.waiting_for and not acts else s.next_step,
+                "since": s.since.isoformat(),
                 "age_days": working_days_between(s.since, today, calendar),
                 "amount": None if s.amount is None else str(s.amount), "mine": acts, "case": case or None,
                 "task_id": (fields or {}).get("task_id") or s.task_id,
                 **({"title": s.title} if s.title else {}),
+                **({"subject": s.subject} if s.subject else {}),
             }
         )  # fmt: skip
     out.sort(key=lambda r: (-r["age_days"], r["since"], r["kind"], r["ref"]))

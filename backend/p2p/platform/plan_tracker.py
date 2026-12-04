@@ -14,12 +14,14 @@ is shown instead.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.boards import RISK_HORIZON_DAYS
 from p2p.formulas.money import format_qty
 from p2p.formulas.words import count
 from p2p.platform import notifications
@@ -930,6 +932,59 @@ class _Chain:
 def lines(db: Session, *, plan_no: str | None = None) -> list[dict[str, Any]]:
     """One row per open plan line with its seven stages; `plan_no` narrows it to one line."""
     return _Chain(db, plan_no).rows(include_components=plan_no is not None)
+
+
+@dataclass
+class ProductionCover:
+    no: str
+    location: str
+    need_by: date
+    planned: bool
+    product_code: str
+    in_stock: int = 0
+    on_way: int = 0
+    on_order: int = 0
+    short: int = 0
+    store: int = 0
+    store_checks: set[str] = field(default_factory=set)
+
+    def at_risk(self, today: date) -> bool:
+        covered = self.planned and not self.short and not self.store and self.on_way == self.on_order
+        return not covered and self.need_by <= today + timedelta(days=RISK_HORIZON_DAYS)
+
+    def add_part(self, part: dict[str, Any]) -> None:
+        stage = part["stage"]
+        if stage in {"Issued", "Ready to issue", "Covered by stock or supply", "Received"}:
+            self.in_stock += 1
+        elif stage in {"Confirm stock check", "Awaiting stock check", "Waiting for Stores"}:
+            self.store += 1
+            if stage == "Confirm stock check":
+                self.store_checks.add(str(part["no"]))
+        elif part["state"] == "blocked":
+            self.short += 1
+        else:
+            self.on_way += 1
+            self.on_order += stage == "On order"
+
+
+def lines_and_cover(
+    db: Session, today: date, *, plan_no: str | None = None
+) -> tuple[list[dict[str, Any]], list[ProductionCover]]:
+    chain = _Chain(db, plan_no)
+    rows = chain.rows(include_components=plan_no is not None)
+    orders = {str(order["order_no"]): order for order in chain.orders}
+    covers = []
+    for row in rows:
+        order = orders[row["plan_no"]]
+        planned = any(stage["key"] == "mrp" and stage["state"] == "done" for stage in row["stages"])
+        cover = ProductionCover(
+            row["plan_no"], row["location_code"], order["need_by"] or today, planned, row["item_code"]
+        )
+        if planned:
+            for part in row["components"] if plan_no is not None else chain.components(order):
+                cover.add_part(part)
+        covers.append(cover)
+    return rows, covers
 
 
 def _component_stage(row: dict[str, Any]) -> dict[str, Any]:

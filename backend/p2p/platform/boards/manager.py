@@ -3,6 +3,7 @@
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlencode
 
 from p2p.agents import autopilot_activity
 from p2p.formulas import boards as rules
@@ -17,6 +18,8 @@ from p2p.platform.boards.common import SUPPLIER, Env, Row, as_date, day, inr, jo
 from p2p.platform.rows import rows as _rows
 
 INBOX = "#/approvals/decisions"
+BUDGETS = "#/control-tower?tab=budgets"
+BUDGET_READ = ("budget.view", "budget.manage", "reports.view")
 READS_LOG: tuple[str, ...] = LOG_READ.permissions  # type: ignore[attr-defined]  # who may read the Autopilot log
 # The control tower's stages, read in the seven steps a manager follows.
 WAIT_STAGES = [
@@ -72,7 +75,8 @@ def stuck_figure(rows: list[dict[str, Any]]) -> dict[str, str]:
         if stuck and worst
         else f"nothing waiting over {rules.STUCK_DAYS} working days"
     )
-    return kpi("stuck", "Cases stuck", str(stuck), sub, rules.RED if stuck else "", "#/exceptions")
+    return kpi("stuck", "Cases stuck", str(stuck), sub, rules.RED if stuck else "",
+               f"#/control-tower?min_age={rules.STUCK_DAYS + 1}")  # fmt: skip
 
 
 def budgets(env: Env) -> list[dict[str, Any]]:
@@ -186,7 +190,7 @@ def recommendations(env: Env, items: list[dict[str, Any]], budget_rows: list[dic
         if passes and passes <= end:
             out.append(rec("Budget run rate", f"Passes budget about {day(passes, env.today)}",
                            f"{r['name']} is at {int((r['share'] or 0) * 100)}% of {inr(r['budget'])} for the year.",
-                           "Review the budget", "#/budgets-period-close/budgets"))  # fmt: skip
+                            "Review the budget", f"{BUDGETS}&{urlencode({'holder': r['holder'], 'centre': str(r['centre']).lower()})}"))  # fmt: skip
             break
     old = [i for i in items if (i.get("age_days") or 0) >= 1]
     if len(items) >= 2:
@@ -276,15 +280,14 @@ def headline(env: Env, items: list[dict[str, Any]], rows: list[dict[str, Any]], 
 def board(env: Env) -> dict[str, Any]:
     items = decisions(env)
     rows = stages(env) if env.may_read("control_tower") else []
-    reads_budget = env.can("budget.view", "budget.manage", "reports.view")
+    reads_budget = env.can(*BUDGET_READ)
     budget_rows = budgets(env) if reads_budget else []
     lines = supply.open_lines(env) if env.may_read("orders") else []
-    href = "#/budgets-period-close/budgets" if env.can("budget.view", "budget.manage") else "#/reports/spend"
     figures = [
         decisions_figure(env, items),
         stuck_figure(rows),
-        supply.risk_figure(env, lines, label="Deliveries at risk for production", by_value=True),
-        budget_figure(env, budget_rows, href),
+        supply.risk_figure(env, lines, label="Deliveries at risk", by_value=True),
+        budget_figure(env, budget_rows, f"{BUDGETS}&watch=true" if reads_budget else ""),
     ]
     return {
         "headline": headline(env, items, rows, int(figures[3]["value"])),
