@@ -435,7 +435,6 @@ const PurchaseOrdersView = {
   // ------------------------------------------------------------------ the document
 
   async renderDetail(container, id, refresh = false) {
-    if (!Auth.can("price.view")) return PoDeliveryView.render(container, id);
     UI.loadStyles("/css/record-page.css");
     const routeTurn = Router.turn;
     if (!refresh) container.innerHTML = `
@@ -447,9 +446,13 @@ const PurchaseOrdersView = {
     let po;
     let controls = null;
     try {
+      po = await API.getPurchaseOrder(encodeURIComponent(id));
+      if (!container.isConnected || routeTurn !== Router.turn) return;
+      if (po.delivery_view) return PoDeliveryView.render(container, po);
       let stages, ppv;
-      [po, controls, stages, ppv] = await Promise.all([
-        API.getPurchaseOrder(id), this.controls(id), this.supplierStages(id), PriceVariance.read("purchase-orders", id),
+      [controls, stages, ppv] = await Promise.all([
+        this.controls(id), this.supplierStages(id),
+        po.can_read_evidence ? PriceVariance.read("purchase-orders", id) : null,
       ]);
       po.ppv = ppv;
       po.supplierStage = stages?.[po.id];
@@ -477,7 +480,7 @@ const PurchaseOrdersView = {
     });
     this.mountActivity(container, po);
     const params = Router.context?.params || {};
-    void DecisionTrail.mount(container.querySelector("[data-po-decision-trail]"), {
+    if (po.can_read_evidence) void DecisionTrail.mount(container.querySelector("[data-po-decision-trail]"), {
       type: "po", id: po.id, version: params.trailVersion, reveal: params.trail === "1",
     });
     this.mountAdvance(po);

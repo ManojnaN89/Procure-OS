@@ -1192,8 +1192,14 @@ def test_the_purchase_order_pages_show_lines_gst_charges_and_the_approval_trail(
     assert award_why["recorded"] and award_why["rfq_no"] == rfq and award_why["supplier_code"] == "S1"
     assert award_why["explanation"]["recommended"] == ["S1"]
     store = _headers(slug, logins["store"], "Store")
-    assert client.get(f"/api/purchase-orders/{po_no}", headers=store).json()["supplier_recommendations"] == []
-    assert client.get(f"/api/purchase-orders/{po_no}", headers=buyer).json()["approval"]["can_act"] is False
+    restricted = client.get(f"/api/purchase-orders/{po_no}", headers=store)
+    assert restricted.status_code == 200
+    delivery = restricted.json()
+    assert delivery["delivery_view"] is True
+    assert "supplier_recommendations" not in delivery
+    buying = client.get(f"/api/purchase-orders/{po_no}", headers=buyer).json()
+    assert "supplier_recommendations" in buying
+    assert buying["approval"]["can_act"] is False
     assert client.get("/api/purchase-orders/NOPE", headers=buyer).status_code == 404
 
     assert client.post(f"/api/purchase-orders/{po_no}/approve", json={}, headers=buyer).status_code == 403
@@ -1246,8 +1252,10 @@ def test_order_detail_reads_prior_price_and_limits_budget_visibility(shop: Sessi
     assert "buyer_name" in po  # the system made this order, so no buyer is named
     assert "45 days" in po["terms"]["payment"] and po["terms"]["standard"]
     assert isinstance(po["approval"]["budget"], list)
-    assert restricted.json()["approval"]["budget"] is None
-    assert restricted.json()["approval"]["order_commitment"] is None
+    delivery = restricted.json()
+    assert delivery["delivery_view"] is True
+    assert "approval" not in delivery
+    assert "last_price" not in delivery["lines"][0]
 
 
 def test_the_current_approver_can_send_back_the_version_they_read(shop: Session, outbox: Outbox) -> None:

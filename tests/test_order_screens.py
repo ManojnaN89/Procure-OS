@@ -1,5 +1,5 @@
 """The order page in a real browser: the order document, its version, and what a buyer may change after the order was made
-(change a quantity, cancel it, close what is still to come); a store person sees the document but none of the controls."""
+(change a quantity, cancel it, close what is still to come); a store person sees the delivery view."""
 
 import re
 from typing import Any
@@ -177,14 +177,22 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         expect(documents.get_by_role("row").filter(has_text="Invoice")).to_contain_text("None yet")
         assert "PO-OC-2" not in track_reads
 
-        # a store person may open the document but is offered no change
+        # A store person sees delivery quantities and can switch to delivery history.
         store = open_app(browser, LAPTOP)
         sign_in(store, company.emails["Store"])
+        store_reads: list[str] = []
+        store.on("request", lambda r: store_reads.append(urlsplit(r.url).path))
         store.goto(f"{URL}/#/purchase-orders/PO-OC-2")
-        store.get_by_role("tab", name="Documents", exact=True).click()
-        expect(store.get_by_role("link", name=re.compile(r"^PO-OC-2-v\d+\.pdf$")).first).to_be_visible()
+        expect(store.get_by_text("You see the delivery view of this order.", exact=True)).to_be_visible()
+        items = store.get_by_role("table", name="Order items", exact=True)
+        quantities = items.get_by_role("row").filter(has_text="Bearing").locator("td.num")
+        expect(quantities).to_have_text(["10 pcs", "4 pcs", "0 pcs", "0 pcs"])
+        store.get_by_role("tab", name=re.compile(r"^Deliveries\b")).click()
+        expect(store.get_by_role("table", name="Deliveries", exact=True)).to_be_visible()
+        expect(store.get_by_role("tab", name="Documents", exact=True, include_hidden=True)).to_have_count(0)
         for action in ("Revise order", "Cancel order", "Close balance"):
             expect(store.get_by_role("button", name=action, exact=True, include_hidden=True)).to_have_count(0)
+        assert "/api/purchase-orders/PO-OC-2/price-variance" not in store_reads
         # the refusals asked for above (a missing reason) are the only failed requests
         assert [x for x in buyer.problems if "409" not in x] == [] and store.problems == []  # type: ignore[attr-defined]
         assert approver.problems == []  # type: ignore[attr-defined]

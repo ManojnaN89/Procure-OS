@@ -2809,6 +2809,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         for item, uom in {(line["item_code"], line["uom"]) for line in lines if line["item_code"]}
     }
     reader = track.Reader(db, ctx.user_id)
+    can_read_evidence = reader.can_read("po", no)
     own_invoices = _rows(
         db,
         "select i.no as id, i.status, i.total, i.created_at, i.entered_by "
@@ -2871,7 +2872,8 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         ),
         "title": presentation.line_titles(db, [no]).get(no),
         "autopilot_release": _po_undo(db, ctx, r, business_now(), autopilot_release.find(db, no, r["version"])),
-        "can_track": can_any(db, ctx.user_id, "track.view") and reader.can_read("po", no),
+        "can_track": can_read_evidence and can_any(db, ctx.user_id, "track.view"),
+        "can_read_evidence": can_read_evidence,
         "confirmed_service": bool(service_confirmation),
         "service_confirmation": {
             "at": service_confirmation[0]["at"],
