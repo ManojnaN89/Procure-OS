@@ -440,7 +440,7 @@ test("RFQ scores, standard cost and supplier actions use the quoted data", () =>
   assert.match(suppliers, /aria-label="Actions".*>RFQ PDF<.*>Letter<.*>Quote</s);
   assert.match(suppliers, /data-column="date" data-label="Last reminder"[^>]*>—<\/td>/);
   assert.match(suppliers, /Add a supplier.*Supplier 2.*>Invite</s);
-  assert.match(suppliers, /Quotes close.*Change date.*>Confirm</s);
+  assert.match(suppliers, /Quotes due by 9 Dec 2026, 11:59 pm.*Change date.*>Confirm</s);
   assert.match(suppliers, /<details[^>]*><summary>Invitation details<.*Download quote form \(Excel\)/s);
   assert.doesNotMatch(suppliers, /Sent letter/);
 });
@@ -477,7 +477,7 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
   const globals = {
     Auth, Router: { turn: 1 }, API: { getPurchaseOrder: async (id) => { reads.push(id); return po; } },
     UI: {
-      loadStyles() {}, loadingState: () => "", pill: (label) => label, date: (iso) => iso || "",
+      loadStyles() {}, loadingState: () => "", pill: (label) => label, date: (iso) => iso || "", dateTime: (iso) => iso || "",
       backLink: () => "", quantity: (qty, unit) => [qty, unit].filter(Boolean).join(" "),
       documentNumber: (id, { href } = {}) => href ? `<a href="${href}">${id}</a>` : id,
       tabs: (_, tabs) => tabs.map((tab) => tab.label + tab.html).join(""),
@@ -686,4 +686,100 @@ test("PO and RFQ PDF downloads keep the server's document filename", async () =>
     }, "document.pdf");
   }
   assert.deepEqual(saved, ["PO-CKN-2627-00042.pdf", "RFQ-2627-00006-S1.pdf"]);
+});
+
+test("buyer and supplier show the same cutoff wording and receipts show IST posting time", () => {
+  const escapeHtml = String;
+  const rupeeDigits = load("badges.js", "rupeeDigits");
+  const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits, document: { readyState: "loading", addEventListener() {} } });
+  const cutoff = "2026-12-11T18:30:00Z";
+  const due = /Quotes due by 11 Dec 2026, 11:59 pm/;
+  const buyer = load("views/rfqs.js", "RfqsView", { UI, Auth: { can: () => false } },
+    (source) => source.split("const rfqComparisonReady")[0]);
+  assert.match(buyer.extendCard({ due_date: "2026-12-11", quote_cutoff_at: cutoff }), due);
+  const supplier = load("portal/rfqs.js", "PortalRFQs", {
+    UI, escapeHtml, plural: () => "1 item",
+    PortalUI: { itemName: () => "Bearing", table: (_, rows) => rows.flat().join(" ") },
+  });
+  assert.match(supplier.list([{ no: "RFQ-1", lines: [{}], status: "open", quote_cutoff_at: cutoff }]), due);
+  const dashboard = load("portal/dashboard.js", "PortalDashboard", { UI });
+  assert.match(dashboard.date("quotes", { due_at: cutoff }), due);
+  assert.match(UI.dateTime("2026-12-11T07:17:00Z", { zone: true }), /11 Dec 2026.*12:47 pm IST/);
+});
+
+test("supplier entry selects an exact name or code, clears ambiguity, and still accepts a clicked result", () => {
+  const node = () => ({
+    value: "", hidden: false, labels: [], dataset: {}, listeners: {}, attributes: {},
+    append() {}, addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    removeAttribute(name) { delete this.attributes[name]; },
+    setCustomValidity(message) { this.validationMessage = message; },
+    dispatchEvent(event) { this.listeners[event.type]?.forEach((fn) => fn(event)); },
+  });
+  const input = node(), list = node();
+  const document = { readyState: "loading", activeElement: input, addEventListener() {},
+    createElement: (tag) => tag === "ul" ? list : tag === "input" ? input : node() };
+  const UI = load("ui-kit.js", "UI", { document, rupeeDigits: String, escapeHtml: String });
+  const finance = load("views/invoices.js", "FinanceDisplay", { document, UI, Event });
+  const select = { ...node(), id: "supplier", closest: () => null, after() {}, options: [
+    { value: "A1", text: "Apex" }, { value: "S1", text: "Seal Supply" }, { value: "S2", text: "Seal Supply" },
+  ] };
+  const changes = [];
+  select.addEventListener("change", () => changes.push(select.value));
+  finance.picker(select);
+  const type = (value) => { input.value = value; input.dispatchEvent(new Event("input")); };
+
+  type(" apex ");
+  assert.equal(select.value, "A1");
+  assert.equal(list.hidden, true);
+  type("Seal Supply");
+  assert.equal(select.value, "");
+  assert.equal(list.hidden, false);
+  assert.match(input.validationMessage, /Choose a supplier/);
+  assert.match(list.innerHTML, /S1.*S2/s);
+  list.listeners.click[0]({ target: { closest: () => ({ dataset: { choice: "1" } }) } });
+  assert.equal(select.value, "S2");
+  assert.equal(list.hidden, true);
+  type("s1");
+  assert.equal(input.value, "Seal Supply · S1");
+  assert.deepEqual(changes, ["A1", "", "S2", "S1"]);
+});
+
+test("one Approve order click opens Confirm and automatic dispatch excludes human-approved orders from Autopilot", async () => {
+  const fields = new Map();
+  let posts = 0;
+  const root = { querySelector: (name) => {
+    if (!fields.has(name)) fields.set(name, {
+      value: "", focus() {}, addEventListener() {}, removeAttribute() {}, querySelectorAll: () => [],
+      classList: { toggle() {} }, showModal() { this.open = true; }, close() { this.open = false; },
+    });
+    return fields.get(name);
+  } };
+  const UI = { money: String };
+  const decisions = load("views/decisions.js", "DecisionsView", {
+    UI, API: { postJSON: async () => { posts++; return { ok: true, data: { status: "approved" } }; } },
+  });
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, DecisionsView: decisions, escapeHtml: String });
+  const po = { id: "PO-1", supplier: "Seal Supply", total: "1180", approval: { can_act: true } };
+  assert.match(view.decisionParts(po, {}).primary, /id="poApprove".*Approve order/);
+  assert.match(view.decisionParts(po, {}).fields, /id="poDecisionDialog".*Cancel/s);
+  const find = (name) => root.querySelector("#po" + name);
+  decisions.wireOrderDecision(root, po, "po", async () => {});
+  find("Approve").onclick({ currentTarget: find("Approve") });
+  assert.equal(find("DecisionDialog").open, true);
+  assert.equal(find("DecisionSubmit").textContent, "Confirm");
+  assert.equal(posts, 0);
+  find("DecisionCancel").onclick();
+  assert.equal(find("DecisionDialog").open, false);
+  find("Approve").onclick({ currentTarget: find("Approve") });
+  await find("Decision").onsubmit({ preventDefault() {} });
+  assert.equal(posts, 1);
+
+  const sending = { status: "approved", sending: true, can_send: true };
+  assert.equal(view.currentState(sending, [])[0], "Sending to supplier");
+  assert.doesNotMatch(view.decisionParts(sending, {}).primary, /Send to supplier/);
+  const byAutopilot = view.VIEWS.find((item) => item.key === "autopilot").test;
+  assert.equal(byAutopilot({ automatic_issue: "human", sent_at: "2026-12-04", autopilot_release: { state: "sent" } }), false);
+  assert.equal(byAutopilot({ automatic_issue: "autopilot", sent_at: "2026-12-04" }), true);
+  assert.equal(byAutopilot({ automatic_issue: "autopilot" }), false);
 });

@@ -1336,11 +1336,17 @@ const DecisionsView = {
     }
     return UI.decisionBar({
       label: "Approve or reject this order",
-      fields: this.orderDecisionFields(po, "decPo") + '<div id="decPoNote" class="u-danger u-text-sm" role="alert"></div>',
+      fields: this.orderDecisionDialog(po, "decPo"),
       actions: `
         <button type="button" class="btn btn-danger" id="decPoReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>
         <button type="button" class="btn btn-primary" id="decPoApprove"><i class="ti ti-check" aria-hidden="true"></i>Approve order</button>`,
     });
+  },
+
+  orderDecisionDialog(po, stem) {
+    return `<dialog class="suite-confirm" id="${stem}DecisionDialog" aria-labelledby="${stem}DecisionTitle"><div class="suite-confirm-body">
+        <h2 id="${stem}DecisionTitle"></h2>${this.orderDecisionFields(po, stem)}
+        <p id="${stem}DecisionMessage" class="field-error" role="alert" hidden></p></div></dialog>`;
   },
 
   orderDecisionFields(po, stem) {
@@ -1375,7 +1381,7 @@ const DecisionsView = {
     const code = find("Code");
     const reason = find("Reason");
     const submit = find("DecisionSubmit");
-    const note = find("DecisionMessage") || root.querySelector(stem === "po" ? "#poChangeNote" : "#decPoNote");
+    const note = find("DecisionMessage");
     const version = po.approval.version ?? po.version;
     const href = `#/purchase-orders/${encodeURIComponent(po.id)}`;
     let action;
@@ -1395,14 +1401,11 @@ const DecisionsView = {
       action = verb;
       say("");
       form.hidden = !verb;
-      if (dialog && verb) {
+      if (verb) {
         find("DecisionTitle").textContent = verb === "approve"
           ? `Approve the order to ${po.supplier} for ${UI.money(po.total, true)}?`
           : verb === "send-back" ? "Send the order back to the buyer?" : "Reject and cancel the order?";
         if (!dialog.open) dialog.showModal();
-      } else if (!dialog) {
-        approve.hidden = approving;
-        reject.hidden = verb === "reject";
       }
       if (verb) root.querySelector("#poMoreActions")?.removeAttribute("open");
       find("ReasonLabel").textContent = approving ? "Approval note (optional)" : "Reason";
@@ -1411,7 +1414,7 @@ const DecisionsView = {
       code.disabled = !needsCode || !sent;
       find("ReasonBox").hidden = needsCode && !sent;
       submit.hidden = needsCode && !sent;
-      submit.textContent = dialog ? "Confirm" : approving ? (needsCode ? "Approve with code" : "Approve order") : "Reject order";
+      submit.textContent = "Confirm";
       submit.classList.toggle("btn-danger", verb === "reject");
       submit.classList.toggle("btn-primary", verb !== "reject");
       if (!verb) return;

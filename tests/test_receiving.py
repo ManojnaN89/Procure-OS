@@ -1,15 +1,16 @@
 """Goods receipt: tolerance, rejection, inspection, stock, the order's progress, and who may receive."""
 
 import threading
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_orders import _headers, _logins, _price, _request, _source, shop  # noqa: F401 - fixtures
-from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
+from test_orders import _headers, _logins, shop  # noqa: F401 - fixtures
+from test_sourcing import PASSWORD, Outbox, _price, _request, _source, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas import receiving as rules
 from p2p.main import app
@@ -147,13 +148,20 @@ def _on_hand(shop: Session, item: str = "A") -> Decimal:
     )
 
 
-def test_receipt_activity_and_received_by_show_the_posting_storekeepers_name(store: Session, outbox: Outbox) -> None:
+def test_receipt_page_and_list_show_the_posting_time_and_storekeeper(store: Session, outbox: Outbox) -> None:
     po_no, logins = _sent(store)
     receipt = _receive(store, po_no, "10", user=logins["store"]).no
     headers = _headers(store.info["slug"], logins["buyer"], "Buyer")
     doc = client.get(f"/api/receipts/{receipt}", headers=headers)
     assert doc.status_code == 200, doc.text
     assert doc.json()["received_by_name"] == "Store Gita"
+    posted_at = datetime(2026, 11, 6, 7, 17, tzinfo=UTC)
+    store.execute(text("update goods_receipt set created_at = :at where no = :no"), {"at": posted_at, "no": receipt})
+    store.commit()
+    posted = client.get(f"/api/receipts/{receipt}", headers=headers).json()
+    listed = client.get("/api/receipts", headers=headers).json()
+    assert posted["received_at"] == posted_at.isoformat()
+    assert next(row for row in listed if row["id"] == receipt)["received_at"] == posted["received_at"]
     response = client.get(f"/api/records/receipt/{receipt}/activity", headers=headers)
     assert response.status_code == 200, response.text
     assert any(row["action"] == "grn.post" and row["actor"] == "Store Gita" for row in response.json()["items"])
@@ -220,6 +228,7 @@ def test_the_requester_and_the_buyer_are_told_what_arrived_and_what_was_rejected
 
     asked = users.user_id_by_email(slug, f"keeper{sfx}@x.example")
     bought = users.user_id_by_email(slug, f"pur{sfx}@x.example")
+    assert asked is not None and bought is not None
     told = _told(store)
     assert sorted(t[0] for t in told) == sorted([asked, bought])
     title, body = told[0][1], told[0][2]
@@ -339,7 +348,7 @@ def test_rejected_goods_need_a_reason_stay_out_of_stock_and_leave_the_line_open_
     ],
 )
 def test_a_receipt_that_makes_no_sense_is_refused_and_changes_nothing(
-    store: Session, outbox: Outbox, kwargs: dict, message: str
+    store: Session, outbox: Outbox, kwargs: dict[str, Any], message: str
 ) -> None:  # noqa: F811
     po_no, _ = _sent(store)
 
@@ -597,7 +606,7 @@ def test_the_waiting_lines_say_which_goods_need_a_batch_and_a_certificate(
         ({"lines": [{"line_no": 1, "qty_received": "5", "qty_rejected": "1"}]}, 409),
     ],
 )
-def test_the_api_refuses_what_is_not_a_receipt(store: Session, outbox: Outbox, body: dict, code: int) -> None:  # noqa: F811
+def test_the_api_refuses_what_is_not_a_receipt(store: Session, outbox: Outbox, body: dict[str, Any], code: int) -> None:  # noqa: F811
     po_no, _ = _sent(store)
     slug, sfx = store.info["slug"], store.info["sfx"]
     keeper = users.create_user(slug, f"store{sfx}@x.example", PASSWORD, "A Store", "Store")
@@ -691,7 +700,7 @@ def test_the_api_inspection_and_the_separation_of_duties_answer_with_the_right_c
     ],
 )
 def test_a_serialised_rejection_naming_no_or_another_serial_is_refused_as_input(
-    store: Session, outbox: Outbox, line: dict, code: int, words: str
+    store: Session, outbox: Outbox, line: dict[str, Any], code: int, words: str
 ) -> None:  # noqa: F811
     po_no, _ = _sent(store)
     store.execute(text("update item set serialised = true where code = 'A'"))

@@ -33,7 +33,7 @@ from p2p.formulas import quantities as input_rules
 from p2p.formulas import selection as sel
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
-from p2p.formulas.orders import current_gst_rate, net_unit_price
+from p2p.formulas.orders import current_gst_rate, net_unit_price, quote_tax
 from p2p.formulas.scope import Scope
 from p2p.formulas.scoring import NEUTRAL
 from p2p.formulas.sourcing import is_late
@@ -553,7 +553,7 @@ def _split_offer(o: Offer, moq: Decimal | None, gst_reg_type: str | None, credit
     """An offer as the split arithmetic sees it: GST counted on the goods and the charges only without input credit."""
     rate = Decimal(0) if credit else sel.charged_rate(o.gst_rate, gst_reg_type)
     return sel.SplitOffer(
-        o.supplier_code, o.net_price, rate, o.qty_offered, moq, o.charges + round_money(o.charges * rate / 100)
+        o.supplier_code, o.net_price, rate, o.qty_offered, moq, o.charges + quote_tax(Decimal(0), o.charges, rate)
     )
 
 
@@ -1031,7 +1031,8 @@ def comparison(
             offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
             for offer in offers
         ]
-        before_gst = sum(values, Decimal(0)) + charges
+        goods_value = sum(values, Decimal(0))
+        before_gst = goods_value + charges
         if any(offer.partial for offer in offers):
             shares = rules.allocate(charges, values)
             gst = sum(
@@ -1060,7 +1061,7 @@ def comparison(
                 "total_before_gst": before_gst,
                 "total_gst": gst,
                 "total_with_gst": before_gst + gst,
-                "total_compared": sel.total_cost(before_gst, Decimal(0), gst, credit),
+                "total_compared": sel.total_cost(goods_value, charges, gst, credit),
                 "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
                 "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
             }

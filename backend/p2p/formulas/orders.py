@@ -84,6 +84,14 @@ def reverse_charge_marked(*flags: str | bool | None) -> bool:
     return any(str(flag).strip().lower() in {"yes", "true", "y", "1"} for flag in flags)
 
 
+def quote_tax(
+    value: Decimal, charges: Decimal, line_rate: Decimal, *, charge_gst_rate: Decimal | None = None
+) -> Decimal:
+    """GST on quoted goods and their allocated charges, rounded once per line."""
+    rate = line_rate if charge_gst_rate is None else charge_gst_rate
+    return round_money((value * line_rate + charges * rate) / HUNDRED)
+
+
 def charge_rate(line_rates: Sequence[Decimal]) -> Decimal:
     """Freight and packing charged with the goods take the highest rate among them (the tax rule for a mixed supply)."""
     return max(line_rates) if line_rates else Decimal(0)

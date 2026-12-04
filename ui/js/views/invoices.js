@@ -37,15 +37,29 @@ const FinanceDisplay = {
     select.after(wrapper);
     select.hidden = true;
     select.required = false;
-    UI.bindTypeAhead(input, list, () => options.map((option) => ({ label: labels.get(option.value), meta: option.value })));
-    input.addEventListener("input", () => {
-      const value = options.find((option) => labels.get(option.value) === input.value)?.value || "";
+    const normalize = (text) => text.trim().toLowerCase();
+    const selectSupplier = (value) => {
       const error = input.value && !value ? "Choose a supplier from the list." : "";
       input.setCustomValidity(error);
       if (input.dataset.fieldError) UI.fieldError(input, error);
       const changed = select.value !== value;
       select.value = value;
-      if (changed && value) select.dispatchEvent(new Event("change", { bubbles: true }));
+      if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    const picker = UI.bindTypeAhead(input, list, () => options.map((option) => ({
+      label: labels.get(option.value), detail: option.value, value: option.value,
+      search: `${labels.get(option.value)} ${option.value}`,
+    })), { onChoose: ({ value }) => selectSupplier(value) });
+    input.addEventListener("input", () => {
+      const query = normalize(input.value);
+      const matches = options.filter(({ value, text }) =>
+        [value, text, labels.get(value)].some((candidate) => normalize(candidate) === query));
+      const value = matches.length === 1 ? matches[0].value : "";
+      if (value) {
+        input.value = labels.get(value);
+        picker.close();
+      }
+      selectSupplier(value);
     });
     input.addEventListener("blur", () => UI.fieldError(input, input.validationMessage && input.value ? input.validationMessage : ""));
   },

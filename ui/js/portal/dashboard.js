@@ -153,7 +153,7 @@ const PortalDashboard = {
   },
 
   date(section, row) {
-    return PortalUI.date(row.due_at || row.submitted_at, section === "quotes");
+    return section === "quotes" ? UI.quoteDeadline(row.due_at) : PortalUI.date(row.due_at || row.submitted_at);
   },
 
   needs(items) {

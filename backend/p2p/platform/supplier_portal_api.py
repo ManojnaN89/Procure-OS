@@ -18,6 +18,7 @@ from starlette.datastructures import FormData, UploadFile
 
 from p2p.erp import ownership
 from p2p.formulas.calendar import IST, business_now
+from p2p.formulas.comparison import allocate, landed_cost
 from p2p.formulas.fy import financial_year
 from p2p.formulas.money import round_money
 from p2p.formulas.words import delivery_terms_words
@@ -417,22 +418,27 @@ def quote_preview(no: str, body: NewQuote, ctx: Ctx) -> dict[str, Any]:
         return {"lines": [], "taxable": None, "gst": None, "total": None}
     offered = portal_quotes._canonical(complete, now.astimezone(IST).date())
     lines = []
-    taxable = gst = Decimal(0)
+    bases = []
     for line in offered:
         assert line.qty is not None
         base = round_money(line.qty * line.unit_price)
-        tax = round_money(base * line.gst_rate / 100)
-        taxable += base
-        gst += tax
+        bases.append(base)
         lines.append({"line_no": line.rfq_line_no, "amount": str(base)})
     freight = body.freight if body.freight_included is False and body.freight is not None else Decimal(0)
+    parts = [
+        landed_cost(base, share, line.gst_rate)
+        for line, base, share in zip(offered, bases, allocate(freight, bases), strict=True)
+    ]
+    taxable = sum(bases, Decimal(0))
+    gst = sum((part.tax for part in parts), Decimal(0))
+    subtotal = taxable + sum((part.charges for part in parts), Decimal(0))
     return {
         "lines": lines,
         "taxable": str(taxable),
         "gst": str(gst),
-        "total": str(taxable + gst),
-        "subtotal_with_freight": str(taxable + freight),
-        "total_with_freight": str(taxable + gst + freight),
+        "total": str(subtotal + gst),
+        "subtotal_with_freight": str(subtotal),
+        "total_with_freight": str(subtotal + gst),
     }
 
 

@@ -63,7 +63,7 @@ def _lines(db: Session, no: str, today: date, sent: bool) -> list[dict[str, Any]
 def _receipts(db: Session, no: str) -> list[dict[str, Any]]:
     rows = db.execute(
         text("""
-            select g.no as id, g.gate_entry_at as at, g.status, g.inspection_status as inspection, g.inspected_at,
+            select g.no as id, g.created_at as at, g.status, g.inspection_status as inspection, g.inspected_at,
                    g.delivery_challan_no as challan, r.name as receiver, q.name as inspector,
                    l.uom, d.qty_received, d.qty_accepted,
                    exists (select 1 from stock_movement m where m.ref_doc = g.no and m.qty > 0
@@ -72,7 +72,7 @@ def _receipts(db: Session, no: str) -> list[dict[str, Any]]:
             left join org_user r on r.code = g.received_by left join org_user q on q.code = g.inspected_by
             left join gr_line d on d.gr_no = g.no
             left join po_line l on l.po_no = g.po_no and l.line_no = d.po_line_no
-            where g.po_no = :n order by g.gate_entry_at desc, g.no, d.po_line_no
+            where g.po_no = :n order by g.created_at desc, g.no, d.po_line_no
         """),
         {"n": no},
     ).mappings()

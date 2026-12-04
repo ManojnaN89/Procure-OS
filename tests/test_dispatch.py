@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from outbox_support import sent_mail
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_orders import TODAY, D, _headers, _logins, _price, _request, _source, shop  # noqa: F401 - fixtures
-from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
+from test_orders import TODAY, D, _headers, _logins, shop  # noqa: F401 - fixtures
+from test_sourcing import Outbox, _price, _request, _source, db, outbox  # noqa: F401 - fixtures
 
 from p2p.agents import autonomy
 from p2p.main import app
@@ -192,9 +192,7 @@ def _queued_sends(slug: str) -> int:
         )
 
 
-def test_by_default_a_person_sends_and_when_the_company_turns_that_off_the_worker_does(
-    shop: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_after_approval_the_page_shows_sending_until_the_worker_sends_the_order(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     logins = _logins(shop)
     slug = shop.info["slug"]
     _approved_order(shop, logins)
@@ -206,8 +204,15 @@ def test_by_default_a_person_sends_and_when_the_company_turns_that_off_the_worke
     request = _request(shop, "R-D", [("D", "4", None, "C2")])
     _source(shop, request, dispatch=False)
     (second,) = service.order_request(shop, slug, request, as_of=TODAY).waiting
-    workflow.approve(shop, slug, second, logins["procurement"])
+    approver = _headers(slug, logins["procurement"], "Approver")
+    buyer = _headers(slug, logins["buyer"], "Buyer")
+    url = f"/api/purchase-orders/{second}"
+    result = client.post(f"{url}/approve", headers=approver, json={})
+    assert result.status_code == 200, result.text
+    assert result.json()["next"]["message"] == "Sending to supplier"
     assert _queued_sends(slug) == 1
+    sending = client.get(url, headers=buyer).json()
+    assert sending["sending"] and not sending["can_send"]
     outbox.sent.clear()
 
     job = worker.JobContext(id=-1, tenant=slug, payload={"po_no": second}, now=datetime.now(UTC))
@@ -221,6 +226,8 @@ def test_by_default_a_person_sends_and_when_the_company_turns_that_off_the_worke
         len(outbox.sent) == 1
         and shop.execute(text("select status from po where no = :n"), {"n": second}).scalar_one() == "sent"
     )
+    sent = client.get(url, headers=buyer).json()
+    assert sent["status"] == "sent" and not sent["sending"] and not sent["can_send"]
 
 
 def test_the_order_page_offers_send_and_acknowledge_to_a_buyer_only_at_the_right_time(

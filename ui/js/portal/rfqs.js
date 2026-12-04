@@ -27,7 +27,7 @@ const PortalRFQs = {
     return UI.card({ cls: "portal-list-card", body: PortalUI.table(
       ["Item and RFQ", "Items", "Status", "Quote cutoff"], rows.map((rfq) => [
         UI.recordButton(PortalUI.itemName(rfq.lines[0]) || rfq.no, rfq.no), escapeHtml(plural(rfq.lines.length, "item")),
-        UI.pill(rfq.status === "open" ? "Open" : "Closed", "muted"), PortalUI.date(rfq.quote_cutoff_at, true),
+        UI.pill(rfq.status === "open" ? "Open" : "Closed", "muted"), UI.quoteDeadline(rfq.quote_cutoff_at),
       ]), { keys: rows.map((rfq) => rfq.no), values: rows.map((rfq) => ({ 3: rfq.quote_cutoff_at })), open: true }),
     });
   },
@@ -53,7 +53,7 @@ const PortalRFQs = {
       <div><div class="rec-head-title"><h1>Request for quotation ${PortalUI.text(rfq.no)}</h1>
         ${UI.pill(rfq.status === "open" ? "Open" : "Closed", "muted")}</div>
         <p class="rec-head-line">${escapeHtml(plural(rfq.lines.length, "item"))}
-          · Quote by ${PortalUI.date(rfq.quote_cutoff_at, true)}
+          · ${UI.quoteDeadline(rfq.quote_cutoff_at)}
           ${rfq.delivery_place?.name ? " · Deliver to " + PortalUI.text(rfq.delivery_place.name) : ""}
           ${rfq.buyer_contact ? " · Buyer: " + PortalUI.text(rfq.buyer_contact.email || rfq.buyer_contact.name) : ""}</p></div>
       <div class="rec-head-actions"><button type="button" class="btn" data-rfq-download="pdf">Download RFQ (PDF)</button></div>
@@ -267,9 +267,9 @@ const PortalRFQs = {
     return UI.facts([
       ["Items quoted", `${figures.lines.length} of ${rfq.lines.length}`],
       ["Total excl. GST", PortalUI.money(figures.subtotal_with_freight)],
-      ["GST on items", PortalUI.money(figures.gst)],
+      ["GST", PortalUI.money(figures.gst)],
       ["Freight", offer.freight_included ? "Included" : PortalUI.money(offer.freight)],
-      ["Total incl. item GST", PortalUI.money(figures.total_with_freight)],
+      ["Total incl. GST", PortalUI.money(figures.total_with_freight)],
     ]);
   },
 
@@ -396,7 +396,7 @@ const PortalRFQs = {
         const figures = await read(offer);
         const freight = offer.freight_included === false ? ` including ${PortalUI.money(offer.freight)} in freight` : "";
         const totals = `${plural(figures.lines.length, "item")} · ${PortalUI.money(figures.subtotal_with_freight)} before GST${freight}
-          · ${PortalUI.money(figures.gst)} GST on items · ${PortalUI.money(figures.total_with_freight)} total.`;
+          · ${PortalUI.money(figures.gst)} GST · ${PortalUI.money(figures.total_with_freight)} total.`;
         if (!await UI.confirmAction({ title: "Send your quote?", message: totals })) return;
       }
       if (signature !== saved || (file?.size && file !== savedFile)) {
@@ -425,7 +425,7 @@ const PortalRFQs = {
     const headline = sent ? `Quote sent${draft.submitted_at ? " · " + PortalUI.date(draft.submitted_at, true) : ""}`
       : rfq.status !== "open" ? "Quote entry is closed" : !rfq.lines.length ? "No items were requested"
       : rfq.counter_offers?.length && !rfq.can_revise_quote ? "Reply to the counter-offer" : "This draft is for an earlier RFQ version";
-    const notice = canRevise ? `You can revise until ${PortalUI.date(rfq.quote_cutoff_at, true)}.` : "";
+    const notice = canRevise ? `${UI.quoteDeadline(rfq.quote_cutoff_at)}.` : "";
     const action = canRevise ? '<button class="btn btn-primary" type="button" data-revise>Revise quote</button>'
       : !sent && rfq.can_revise_quote && rfq.lines.length ? '<button class="btn btn-primary" type="button" data-revise>Start a new draft</button>' : "";
     const names = new Map(rfq.lines.map((line) => [line.line_no, line]));

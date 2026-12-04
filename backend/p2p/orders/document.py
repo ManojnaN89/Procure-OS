@@ -141,11 +141,16 @@ def payment_offer(db: Session, po_no: str, version: int) -> PaymentOffer:
 
 def payment_summary(offer: PaymentOffer) -> str:
     terms = offer["payment_terms"].rstrip(".")
+    if offer["payment_days"] == 0 and terms.startswith("0 days from "):
+        trigger = terms.removeprefix("0 days from ")
+        terms = "Payment on receipt of invoice" if trigger == "invoice" else f"Payment on {trigger}"
     if (days := offer["msme_days"]) is not None:
-        return (
-            f"{terms}, subject to payment within {count(days, 'calendar day')} of acceptance or deemed acceptance "
-            "under section 15 of the MSMED Act."
+        deadline = (
+            "payment on acceptance or deemed acceptance"
+            if days == 0
+            else f"payment within {count(days, 'calendar day')} of acceptance or deemed acceptance"
         )
+        return f"{terms}, subject to {deadline} under section 15 of the MSMED Act."
     return terms
 
 
