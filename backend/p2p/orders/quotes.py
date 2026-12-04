@@ -1023,34 +1023,48 @@ def comparison(
         ).mappings()
     ]
     asked = {str(i["supplier_code"]): sorted(i["line_nos"]) for i in invited if i["line_nos"]}
-    suppliers = [
-        {
-            "supplier_code": q["supplier_code"],
-            "supplier_name": q["supplier_name"],
-            "quote_no": q["no"],
-            "revision": q["revision"],
-            "valid_until": q["valid_until"],
-            "remarks": q["remarks"],
-            "freight": q["freight"],
-            "packing_forwarding": q["packing_forwarding"],
-            "payment_terms_code": q["payment_terms_code"],
-            "payment_days": q["payment_days"],
-            "quoted_payment_days": q["quoted_payment_days"],
-            "warranty_months": q["warranty_months"],
-            "total_before_gst": sum(
+    suppliers = []
+    for q in quotes:
+        offers = of_quote.get(q["no"], [])
+        charges = q["freight"] + q["packing_forwarding"]
+        values = [
+            offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
+            for offer in offers
+        ]
+        before_gst = sum(values, Decimal(0)) + charges
+        if any(offer.partial for offer in offers):
+            shares = rules.allocate(charges, values)
+            gst = sum(
                 (
-                    offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
-                    for offer in of_quote.get(q["no"], [])
+                    rules.landed_cost(value, share, sel.charged_rate(offer.gst_rate, registration[q["no"]])).tax
+                    for offer, value, share in zip(offers, values, shares, strict=True)
                 ),
                 Decimal(0),
             )
-            + q["freight"]
-            + q["packing_forwarding"],
-            "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
-            "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
-        }
-        for q in quotes
-    ]
+        else:
+            gst = sum((offer.tax for offer in offers), Decimal(0))
+        suppliers.append(
+            {
+                "supplier_code": q["supplier_code"],
+                "supplier_name": q["supplier_name"],
+                "quote_no": q["no"],
+                "revision": q["revision"],
+                "valid_until": q["valid_until"],
+                "remarks": q["remarks"],
+                "freight": q["freight"],
+                "packing_forwarding": q["packing_forwarding"],
+                "payment_terms_code": q["payment_terms_code"],
+                "payment_days": q["payment_days"],
+                "quoted_payment_days": q["quoted_payment_days"],
+                "warranty_months": q["warranty_months"],
+                "total_before_gst": before_gst,
+                "total_gst": gst,
+                "total_with_gst": before_gst + gst,
+                "total_compared": sel.total_cost(before_gst, Decimal(0), gst, credit),
+                "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
+                "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
+            }
+        )
     return Comparison(
         rfq_no=rfq_no,
         min_quotes=rfq["min_quotes"] or _min_quotes(db, rfq["category_code"]),  # kept on the RFQ when it was made

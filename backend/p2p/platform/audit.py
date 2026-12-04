@@ -107,11 +107,12 @@ def _display_value(value: Any) -> Any:
     return value if isinstance(value, (str, int, bool)) else None
 
 
-def _changes(before: Any, after: Any) -> list[dict[str, Any]]:
+def _changes(before: Any, after: Any, action: str = "") -> list[dict[str, Any]]:
     old = before if isinstance(before, dict) else {}
     new = after if isinstance(after, dict) else {}
     changes = []
-    for field in _ACTIVITY_FIELDS:
+    fields = (*_ACTIVITY_FIELDS, "supplier", "number") if action == "rfq.remind" else _ACTIVITY_FIELDS
+    for field in fields:
         if field not in new:
             continue
         previous, current = _display_value(old.get(field)), _display_value(new.get(field))
@@ -176,7 +177,7 @@ def activity(
                 "at": row["at"],
                 "action": row["action"],
                 "actor": _activity_actor(row),
-                "changes": _changes(row["before"], row["after"]),
+                "changes": _changes(row["before"], row["after"], row["action"]),
                 **({"reason": row["reason"]} if include_reason else {}),
             }
             for row in events[:limit]
