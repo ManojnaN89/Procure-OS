@@ -81,3 +81,59 @@ test("a wide payments preview keeps the proposal button disabled", () => {
   view.stepSend(true);
   assert.equal(send.disabled, false);
 });
+
+test("shortage cards toggle the single table and combine with plant, order and search filters", () => {
+  const makeElement = (value = "") => ({
+    value, events: {}, attributes: {},
+    addEventListener(name, handler) { this.events[name] = handler; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+  });
+  const tiles = ["none", "buying", "late", "stock"].map((key) => {
+    const tile = makeElement();
+    tile.dataset = { shCategory: key };
+    tile.count = {};
+    tile.querySelector = () => tile.count;
+    return tile;
+  });
+  const body = makeElement();
+  const plant = makeElement();
+  const order = makeElement();
+  const search = makeElement();
+  const exportButton = makeElement();
+  const selectors = {
+    '[data-sh-filter="plant"]': plant, '[data-sh-filter="order"]': order,
+    "[data-sh-search]": search, "[data-sh-total]": {}, tbody: body,
+  };
+  const host = {
+    querySelector: (key) => selectors[key],
+    querySelectorAll: () => tiles,
+    parentElement: { querySelector: () => exportButton },
+  };
+  const view = load("views/shortages.js", "ShortagesView", {
+    escapeHtml: String,
+    plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`,
+    UI: { bindSearch: (input, draw) => input.addEventListener("input", draw) },
+  });
+  view.tableRow = (row) => row.item_code;
+  view.show(host, [
+    { item_code: "PART-A", location_code: "PLANT-A", order_no: "MO-1", category: "none" },
+    { item_code: "PART-B", location_code: "PLANT-B", order_no: "MO-2", category: "late" },
+    { item_code: "PART-C", location_code: "PLANT-B", order_no: "MO-3", category: "stock" },
+  ], {});
+  assert.equal(body.innerHTML, "PART-APART-BPART-C");
+  tiles[2].events.click();
+  assert.equal(body.innerHTML, "PART-B");
+  assert.equal(tiles[2].attributes["aria-pressed"], "true");
+  tiles[2].events.click();
+  assert.equal(tiles[2].attributes["aria-pressed"], "false");
+  plant.value = "PLANT-B";
+  plant.events.change();
+  assert.equal(body.innerHTML, "PART-BPART-C");
+  order.value = "MO-3";
+  order.events.change();
+  assert.equal(body.innerHTML, "PART-C");
+  search.value = "part-b";
+  search.events.input();
+  assert.match(body.innerHTML, /No matching shortages/);
+  assert.equal(exportButton.disabled, true);
+});
