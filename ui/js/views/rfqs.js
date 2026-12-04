@@ -564,6 +564,7 @@ const RfqsView = {
         <span class="rec-chip">${this.esc(status)}</span>${this.docNo(r.id)}</div>
         <p class="rec-head-line">${facts.filter(Boolean).join(" · ")}</p></div>
       <div class="rec-head-actions">
+        ${this.awardAvailable(r) ? `<button type="button" class="btn btn-primary" id="awardTop">${r.kind === "period" ? "Propose award" : "Award"}</button>` : ""}
         ${canPreview ? '<button type="button" class="btn" id="rfqOpenLetter">Preview supplier letters</button>' : ""}
         ${r.kind === "period" && ["draft", "sent"].includes(r.status) && Auth.can("rfq.create")
           ? '<button type="button" class="btn" data-withdraw-rfq>Withdraw RFQ</button>' : ""}
@@ -1256,7 +1257,7 @@ const RfqsView = {
         <div class="field-error" id="awardNote" role="status"></div></div>
       <label class="field" hidden>Award reason<textarea id="awardReason" rows="2"></textarea></label>
       ${r.kind === "period" ? '<label class="u-row"><input type="checkbox" id="regretNotes" checked> Send regret notes</label>' : ""}
-      <button type="button" class="btn btn-primary" id="awardBtn">${r.kind === "period" ? "Propose award" : "Award"}</button>
+      <button type="button" class="btn btn-primary" id="awardBtn" hidden>${r.kind === "period" ? "Propose award" : "Award"}</button>
     </section>`;
   },
 

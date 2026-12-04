@@ -331,12 +331,20 @@ function wireAward(view, host, rfq) {
   const summary = host.querySelector("[data-award-selection]");
   const guidance = host.querySelector("[data-award-guidance]");
   const regret = host.querySelector("#regretNotes");
+  // the Award action sits in the page header; the choices and the reason stay on the Quotes tab
+  const top = host.querySelector("#awardTop");
+  if (top) top.addEventListener("click", () => {
+    const tab = host.querySelector('[role="tab"][data-tab="quotes"], [role="tab"][aria-controls$="quotes"]');
+    if (tab && tab.getAttribute("aria-selected") !== "true") tab.click();
+    button.click();
+  });
   const update = () => {
     const selection = awardSelection(view, host, rfq);
     const { short, override, late, selectedLines, suppliers, value } = selection;
     reasonLabel.hidden = !(short || override || late.size);
     reason.required = !reasonLabel.hidden;
     button.disabled = !selectedLines;
+    if (top) top.disabled = !selectedLines;
     summary.textContent = selectedLines ? [suppliers, value && `${value} quoted before GST`].filter(Boolean).join(" · ")
       : "Choose a supplier for at least one line.";
     const selected = rfq.comparison.lines.filter((line) => selection.choices[line.rfq_line_no] || selection.splits[line.rfq_line_no]);
