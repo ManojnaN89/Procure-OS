@@ -19,13 +19,14 @@ from starlette.datastructures import UploadFile as FormFile
 
 from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.orders import current_gst_rate
-from p2p.masters import bulk, categories, prospects, supplier_status, suppliers
+from p2p.masters import bulk, categories, item_inventory, prospects, supplier_status, suppliers
 from p2p.masters import documents_and_contracts as masters
 from p2p.masters.importer import UPLOAD_TABLES
 from p2p.masters.schema import upload_title
 from p2p.platform import audit, files, ratelimit, routing
 from p2p.platform.demand_api import confirmed_columns, uploaded_table
-from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require, require_any
+from p2p.platform.permissions import PermissionDenied, can, can_anywhere, reads, require, require_any
+from p2p.platform.rows import rows as read_rows
 from p2p.platform.sod import user as user_actor
 from p2p.platform.supplier_portal_auth import PortalError, policy_for
 from p2p.suppliers import portal_details
@@ -628,7 +629,7 @@ def _money(value: Any) -> str | None:
     return None if value is None else f"{Decimal(value):.2f}"
 
 
-def _marked(row: Any, source: str | None, synced_at: str | None, today: date) -> dict[str, Any]:
+def _marked(row: Any, source: str | None, synced_at: str | None, today: date, *, prices: bool) -> dict[str, Any]:
     """One item as the screens read it. The platform-owned fields (GST rate, HSN, ABC class) are shown, not edited."""
     batch = bool(row["batch_controlled"])
     return {
@@ -641,7 +642,7 @@ def _marked(row: Any, source: str | None, synced_at: str | None, today: date) ->
         "base_uom": row["base_uom"],
         "purchase_uom": row["purchase_uom"],
         "moq": row["moq"],
-        "standard_price": _money(row["standard_price"]),
+        **({"standard_price": _money(row["standard_price"])} if prices else {}),
         "gst_rate": _money(
             current_gst_rate(row["gst_rate_before"], row["gst_rate_after"], row["gst_rate_change_date"], today)
         ),
@@ -756,10 +757,14 @@ def list_items(
     location: str | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     size: Annotated[int, Query(ge=1, le=200)] = 50,
+    overview: bool = False,
+    category: str | None = None,
+    stocked: bool | None = None,
+    below_reorder: bool = False,
 ) -> dict[str, Any]:
     """The item master: make or buy, lead time, usable stock, BOM, batch control and its certificate requirement."""
     today = business_today()
-    place = _plant(db, location)
+    place = (location or "") if overview else _plant(db, location)
     where = ["i.active is not false"]
     params: dict[str, Any] = {"loc": place, "today": today}
     if search:
@@ -768,37 +773,97 @@ def list_items(
     if make_or_buy:
         where.append("i.make_or_buy = :mb")
         params["mb"] = make_or_buy
+    if category:
+        where.append("i.category_code = :category")
+        params["category"] = category
+    directory = item_inventory.places_for(db, ctx.user_id) if overview else []
+    places = [row["code"] for row in directory if location is None or row["code"] == location]
+    cte = ""
+    join = ""
+    fields = _ITEM_FIELDS
+    if overview:
+        params["places"] = places
+        cte = "with item_open_orders as (" + item_inventory.OPEN_ORDERS + ") "
+        join = item_inventory.STOCK_JOIN
+        fields += ", stock.*, coalesce(i.stocked, c.stocked, false) as stocked"
+        if location:
+            where.append("stock.place_count > 0")
+        if stocked is not None:
+            where.append("coalesce(i.stocked, c.stocked, false) = :stocked")
+            params["stocked"] = stocked
+        if below_reorder:
+            where.append("stock.below_reorder")
     clause = " where " + " and ".join(where)
-    total = int(db.execute(text("select count(*) from item i" + clause), params).scalar_one())  # noqa: S608 - fixed clauses
+    count_join = join if location or below_reorder else ""
+    count_sql = (cte if count_join else "") + "select count(*)" + _ITEM_FROM + count_join + clause
+    total = int(db.execute(text(count_sql), params).scalar_one())
     source, synced_at = _erp_mark(db)
-    rows = db.execute(
-        text("select " + _ITEM_FIELDS + _ITEM_FROM + clause + " order by i.code limit :size offset :offset"),
-        {**params, "size": size, "offset": (page - 1) * size},
-    ).mappings()
+    found = (
+        db.execute(
+            text(cte + "select " + fields + _ITEM_FROM + join + clause + " order by i.code limit :size offset :offset"),
+            {**params, "size": size, "offset": (page - 1) * size},
+        )
+        .mappings()
+        .all()
+    )
+    prices = can_anywhere(db, ctx.user_id, "price.view")
+    items = [_marked(r, source, synced_at, today, prices=prices) for r in found]
+    if overview:
+        suppliers = item_inventory.suppliers(db, [item["code"] for item in items], places, today) if items else {}
+        for item, row in zip(items, found, strict=True):
+            main = next(iter(suppliers.get(item["code"], [])), None)
+            item.update(item_inventory.summary(row), main_supplier=main)
     return {
-        "items": [_marked(r, source, synced_at, today) for r in rows],
+        "items": items,
         "total": total,
         "page": page,
         "size": size,
+        **(
+            {
+                "plants": [place for place in directory if place["type"] == "plant"],
+                "categories": read_rows(db, "select code, name from item_category order by name, code"),
+            }
+            if overview
+            else {}
+        ),
     }
 
 
 @router.get("/masters/items/{code}")
-def get_item(code: str, db: Db, ctx: MasterView, location: str | None = None) -> dict[str, Any]:
+def get_item(code: str, db: Db, ctx: MasterView, location: str | None = None, overview: bool = False) -> dict[str, Any]:
     """One item with the bill of materials in force, when it has one."""
     today = business_today()
-    row = (
-        db.execute(
-            text("select " + _ITEM_FIELDS + _ITEM_FROM + " where i.code = :code"),
-            {"loc": _plant(db, location), "today": today, "code": code},
+    directory = item_inventory.places_for(db, ctx.user_id) if overview else []
+    places = [place["code"] for place in directory]
+    place = _plant(db, location)
+    sql = "select " + _ITEM_FIELDS + _ITEM_FROM + " where i.code = :code"
+    if overview:
+        sql = (
+            "with item_open_orders as (" + item_inventory.OPEN_ORDERS + ") "
+            "select "
+            + _ITEM_FIELDS
+            + ", stock.*, coalesce(i.stocked, c.stocked, false) as stocked"
+            + _ITEM_FROM
+            + item_inventory.STOCK_JOIN
+            + " where i.code = :code"
         )
-        .mappings()
-        .first()
-    )
+    params = {"loc": (location or "") if overview else place, "today": today, "code": code, "places": places}
+    row = db.execute(text(sql), params).mappings().first()
     if row is None:
         raise HTTPException(404, f"There is no item {code}.")
     source, synced_at = _erp_mark(db)
-    return {**_marked(row, source, synced_at, today), "bom": _bom_tree(db, code, today)}
+    prices = can_anywhere(db, ctx.user_id, "price.view")
+    item = {**_marked(row, source, synced_at, today, prices=prices), "bom": _bom_tree(db, code, today)}
+    if overview:
+        related = item_inventory.suppliers(db, [code], places, today).get(code, [])
+        deliveries = item_inventory.supplier_orders(db, code, places, today)
+        item.update(item_inventory.summary(row), **item_inventory.activity(db, code, places, today))
+        item["suppliers"] = [{**supplier, **deliveries.get(supplier["code"], {})} for supplier in related]
+        item["planning_place"] = next((p for p in directory if p["code"] == place), None)
+        if prices:
+            price_places = [loc for loc in places if can(db, ctx.user_id, "price.view", location=loc)]
+            item.update(item_inventory.prices(db, code, price_places, today))
+    return item
 
 
 @router.get("/masters/locations")

@@ -333,6 +333,7 @@ const Nav = {
         (!planning || this.permits(menuGrant[menu.key]));
       const allowed = this.tabs(menu).filter((tab) => (
         (regularMenu || (planning && ["shortages", "demand"].includes(tab.key) && (roles.includes("storekeeper") || customRole)) ||
+          (menu.key === "master-data" && tab.key === "items" && Auth.can("master.view")) ||
           (menu.key === "supplier-management" && tab.key === "vendors" && supplierPermission) ||
           (menu.key === "supplier-management" && tab.key === "contracts" && Auth.can("contract.activate")) ||
           (menu.key === "supplier-management" && ["documents", "bank"].includes(tab.key) && this.permits(tab.needs)) ||

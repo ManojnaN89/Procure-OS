@@ -1,0 +1,148 @@
+.items-filters {
+  align-items: center;
+}
+
+.items-filters > label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.items-filters select {
+  max-width: 12rem;
+}
+
+.items-stock-filter {
+  display: inline-flex;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.items-stock-filter label {
+  position: relative;
+  display: inline-flex;
+}
+
+.items-stock-filter label + label {
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.items-stock-filter input {
+  position: absolute;
+  opacity: 0;
+}
+
+.items-stock-filter span {
+  padding: var(--space-1) var(--space-3);
+  cursor: pointer;
+}
+
+.items-stock-filter input:checked + span {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.items-stock-filter input:focus-visible + span {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.items-filter-count {
+  margin-inline-start: auto;
+}
+
+.items-record {
+  font-weight: 600;
+}
+
+.items-record .doc-no {
+  display: block;
+  font-weight: 400;
+}
+
+.items-pager {
+  justify-content: flex-end;
+  margin: var(--space-2) var(--space-3);
+}
+
+.items-record-page {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.items-record-header {
+  padding: var(--space-3) var(--space-5);
+}
+
+.items-record-header > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.items-record-header h1,
+.items-record-header p {
+  margin: 0;
+}
+
+.items-record-header p {
+  margin-top: var(--space-1);
+}
+
+.items-figures {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: var(--space-3);
+}
+
+.items-figure {
+  padding: var(--space-3) var(--space-4);
+}
+
+.items-figure strong {
+  font-size: var(--text-xl);
+  font-variant-numeric: tabular-nums;
+}
+
+.items-figure .cell-muted {
+  font-size: var(--text-xs);
+}
+
+.items-record-tabs .cx-tabs {
+  margin: 0;
+  padding-inline: var(--space-3);
+}
+
+.items-usage {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+}
+
+.items-usage .card {
+  border: 0;
+  box-shadow: none;
+}
+
+.items-usage > section + section {
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.items-bom-link {
+  margin: var(--space-3);
+}
+
+@media (max-width: 700px) {
+  .items-usage {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .items-usage > section + section {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--color-border);
+  }
+}
