@@ -94,7 +94,7 @@ const PlanTrackerView = {
     host.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Plan tracker</h1>
+          <h1>Production orders</h1>
           <p class="rec-head-line">Where every production order stands, part by part, from the ERP file to the goods in the store</p>
         </div>
         ${plants.length > 1 ? `<div class="page-actions pt-plant"><label for="ptPlant">Plant</label>
@@ -227,7 +227,7 @@ const PlanTrackerView = {
 
   orderPage(host, line) {
     if (!line) {
-      host.innerHTML = UI.backLink("#/plan-tracker", "Plan tracker") + UI.emptyState({
+      host.innerHTML = UI.backLink("#/plan-tracker", "Production orders") + UI.emptyState({
         title: "This production order is not open", text: "It may be closed or cancelled in the ERP.", icon: "ti-route",
       });
       return;
@@ -270,7 +270,7 @@ const PlanTrackerView = {
       ? '<a href="#/mrp">Material Planning</a>' : "Material Planning";
     host.innerHTML = `<article class="pt-order rec-page">
       <nav class="pt-order-crumb" aria-label="Breadcrumb">${planning} <span aria-hidden="true">›</span>
-        <a href="#/plan-tracker">Plan tracker</a> <span aria-hidden="true">›</span>
+        <a href="#/plan-tracker">Production orders</a> <span aria-hidden="true">›</span>
         <span aria-current="page">${this.esc(order.plan_no)}</span></nav>
       <section class="card rec-head" aria-label="Production order">
         <div>

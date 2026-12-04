@@ -21,7 +21,8 @@ const ReturnsView = {
     if (params?.id) return this.renderDetail(container, params.id);
     if (Router.context?.menu?.key === "goods-receipt") return this.renderReceiptReturns(container);
     const queue = Router.context?.tab?.key;
-    const title = queue === "holds" ? "Quality holds" : queue === "returns" ? "Supplier returns" : "Quality holds and supplier returns";
+    const onHold = queue === "holds" && Router.context?.menu?.key === "quality-inspection";
+    const title = onHold ? "On hold" : queue === "holds" ? "Quality holds" : queue === "returns" ? "Supplier returns" : "Quality holds and supplier returns";
     const seeHolds = Auth.can("stock.view");
     const seeClaims = Auth.can("invoice.view", "po.create");
     container.innerHTML = `
@@ -46,14 +47,14 @@ const ReturnsView = {
     this.excessRows = (excess.rows || []).filter((row) => row.status === "waiting");
     const holdRecord = params?.view === "holds" && allHolds.find((row) => String(row.id) === params.hold);
     if (params?.view === "holds" && !holdRecord) {
-      body.innerHTML = Master.recordBack(this.holdsHref(), "Quality holds") +
+      body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") +
         UI.recordEmpty(holds.reason || "This hold is closed or unavailable.");
       return;
     }
     if (holdRecord) {
       const record = this.holdRecord(holdRecord);
       const excessLot = this.excessRows.find((row) => String(row.hold_id) === String(holdRecord.id));
-      body.innerHTML = Master.recordBack(this.holdsHref(), "Quality holds") + UI.objectHeader({
+      body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") + UI.objectHeader({
         ...record, actions: holdRecord.source === "receipt" ? this.holdReviewLink(holdRecord) : "",
       }) +
         `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}
@@ -82,7 +83,7 @@ const ReturnsView = {
             UI.timeline(record.activity) : UI.recordEmpty("No activity recorded.") })}</aside></div>`;
       return;
     }
-    if (queue === "holds" && Router.context?.menu?.key === "quality-inspection") {
+    if (onHold) {
       body.innerHTML = this.holdsPanel(holds);
       this.wireHolds(this.holdsRows);
       return;
@@ -192,7 +193,7 @@ const ReturnsView = {
       columns: [
         { key: "item", label: "Item and receipt" }, { key: "left", label: "Held", numeric: true },
         { key: "held_at", label: "Held since" }, { key: "quality", label: "Status" },
-        { key: "reason", label: "Decision needed" }, { key: "actions", label: "", sort: false },
+        { key: "reason", label: "Reason" }, { key: "actions", label: "", sort: false },
       ],
       rows: rows.map((hold) => {
         const first = this.holdChoices(hold)[0];

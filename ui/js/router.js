@@ -96,13 +96,21 @@ const Router = {
         !Nav.visible?.some((area) => area.key === "payments" && area.tabs.some((tab) => tab.key === "due"))) {
       return { route: "payments", section: "due", params, restricted: !Auth.can("payment.view", "payment.approve") };
     }
-    const movedTab = part || params.tab;
-    const newArea = Object.hasOwn(MOVED_NAV_TABS[key] || {}, movedTab) ? MOVED_NAV_TABS[key][movedTab] : null;
-    if (newArea) {
-      const area = Nav.visible?.find((entry) => entry.key === newArea);
-      const tab = area?.tabs.find((entry) => entry.key === movedTab);
-      if (!part) delete params.tab;
-      return tab ? this.areaContext(area, tab, record, params) : { restricted: true, params };
+    const movedTab = part || params.tab || (key === "quality-holds" ? "holds" : null);
+    const destination = Object.hasOwn(MOVED_NAV_TABS[key] || {}, movedTab) ? MOVED_NAV_TABS[key][movedTab] : null;
+    if (destination) {
+      const [areaKey, tabKey] = Array.isArray(destination) ? destination : [destination, movedTab];
+      const area = Nav.visible?.find((entry) => entry.key === areaKey);
+      const tab = area?.tabs.find((entry) => entry.key === tabKey);
+      if (!tab) {
+        if (key === "inventory" && !part && movedTab !== "held") return { route: "inventory", params };
+        return { restricted: true, params };
+      }
+      if (params.tab === movedTab) delete params.tab;
+      if (areaKey === "quality-inspection" && params.hold) params.view = "holds";
+      const search = new URLSearchParams(params);
+      return { ...this.areaContext(area, tab, record, params),
+        redirect: Nav.href(area.key, tab, record) + (search.size ? `?${search}` : "") };
     }
     const menu = Nav.visible?.find((area) => area.key === key);
     const oldConfiguration = {
@@ -142,7 +150,7 @@ const Router = {
     const named = menu?.tabs.find((tab) => tab.key === part || !part && tab.key === params.tab);
     if (named && !part) delete params.tab;
     if (named || (menu && !part && !Object.hasOwn(this.routes, key))) {
-      const tab = named || menu.tabs[0];
+      const tab = named || (key === "material-planning" && menu.tabs.find((entry) => entry.key === "runs")) || menu.tabs[0];
       return this.areaContext(menu, tab, record, params);
     }
     if (/^(?:configuration|audit)-/.test(key) && !menu) return { restricted: true, params };
@@ -267,6 +275,7 @@ const Router = {
     this.currentView = null;
     const turn = this.turn = (this.turn || 0) + 1;
     const context = this.context = this.resolve(window.location.hash);
+    if (context.redirect) window.history.replaceState(window.history.state, "", context.redirect);
     const { route, id, menu, tab, restricted, params, workArea } = context;
     const container = document.getElementById("appContent");
     if (workArea && !id) container.dataset.workTab = menu.key + "-" + tab.key;
@@ -315,7 +324,7 @@ const Router = {
       }
       if (this.turn !== turn) return;
       this.selectTab(container, context);
-      if (id) Nav.renderTabs(menu, tab, container.querySelector("h1")?.textContent);
+      if (id || params.hold) Nav.renderTabs(menu, tab, container.querySelector("h1")?.textContent);
       Nav.renderSections(container, context);
       if (!id && !params.hold && !params.claim) ReceivingView.mountQueueTabs(container, context);
       WorkRecommendations.attachPage(container, route, id, params, context.section);

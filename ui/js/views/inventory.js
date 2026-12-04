@@ -59,10 +59,6 @@ const InventoryView = {
 
   async render(container, params = {}) {
     const section = params.workSection || params.tab || "stock";
-    const context = Router.context;
-    if (section === "stock" && context?.tab?.key === "stock") {
-      context.tab = { ...context.tab, label: "Inventory" };
-    }
     this.batchId = params.batch || "";
     this.stockItem = section === "stock" ? params.item || "" : "";
     this.reorderItem = section === "reorder" ? params.item || "" : "";
@@ -71,20 +67,19 @@ const InventoryView = {
     this.reorderSearch = null;
     this.lines = [];
     this.batches = [];
-    this.holds = [];
     this.places = {};
     this.transferLocations = [];
     this.restockItems = new Map();
     this.canRestock = Auth.can("material.manage", "replenishment.run");
     const mayCheck = typeof Auth !== "undefined" && Auth.can("material.manage");
-    // held stock and batches need stock.view: a role without it is not shown tabs that would refuse it
+    // Batches require stock.view.
     this.mayRead = typeof Auth !== "undefined" && Auth.can("stock.view");
     const reviewAction = this.canRestock ? '<button type="button" class="btn btn-primary" id="invReview"><i class="ti ti-list-check" aria-hidden="true"></i>Check what to reorder</button>' : "";
     const related = (this.mayRead ? '<a class="btn btn-sm" href="#/shortages">Shortages</a>' : "") +
       (mayCheck ? '<a class="btn btn-sm" href="#/store-check">Stock checks</a>' : "");
     const tabs = UI.tabParts("invTabs", [
       { key: "stock", label: "Stock", html: this.stockTabHtml() },
-      { key: "reorder", label: "To reorder", html: `
+      { key: "reorder", label: "Below reorder point", html: `
         <form class="filter-bar" aria-label="Reorder filters" data-reorder-filters>
           ${UI.filterSelect({ label: UI.label("location", "Place"), name: "location", options: [["", "All places"]] })}
         </form>
@@ -152,7 +147,7 @@ const InventoryView = {
       void this.runRestock(review);
     });
 
-    await Promise.all([this.load(), ...(this.mayRead ? [this.loadBatches(), this.loadHolds()] : [])]);
+    await Promise.all([this.load(), ...(this.mayRead ? [this.loadBatches()] : [])]);
     reorderBinding.sync();
   },
 
@@ -212,7 +207,6 @@ const InventoryView = {
     this.allLines = (data.lines || []).map((line) => ({ ...line, ...coverByItem.get(this.restockKey(line.item_code, line.location_code)) }));
     this.summary = data.summary || { total: 0, by_status: {} };
     this.fillControls(data);
-    if (this.holds?.length) this.holdsCard();
     if (this.batches?.length) this.batchesCard();
     this.stockTable();
     const restock = await recommendations;
@@ -275,7 +269,6 @@ const InventoryView = {
   /** A count on a tab says how much work sits behind it; the hot one is what needs a decision now. */
   tabCounts() {
     this.setTabCount("reorder", this.reorderRows(this.allLines).length, true);
-    this.setTabCount("held", (this.holds || []).length);
     this.setTabCount("batches", (this.batches || []).length);
   },
 
@@ -641,7 +634,7 @@ const InventoryView = {
   },
 
   restockPage(host, line) {
-    const back = UI.backLink("#/inventory?tab=reorder", "To reorder");
+    const back = UI.backLink("#/material-requests/reorder", "Below reorder point");
     if (!line) { host.innerHTML = back + UI.recordEmpty("Stock item unavailable."); return; }
     const record = this.restockRecord(line);
     host.innerHTML = back + UI.objectHeader({ ...record, actions: record.footer }) +
@@ -892,7 +885,7 @@ const InventoryView = {
   /** After a write: every figure on the page comes from the server again, so no local calculation can drift. */
   async refresh() {
     const keep = { stockAction: document.getElementById("stockAction")?.innerHTML || "" };
-    await Promise.all([this.load(), ...(this.mayRead ? [this.loadBatches(), this.loadHolds()] : [])]);
+    await Promise.all([this.load(), ...(this.mayRead ? [this.loadBatches()] : [])]);
     const box = document.getElementById("stockAction");
     if (box && !box.innerHTML) box.innerHTML = keep.stockAction;
   },
@@ -1012,7 +1005,7 @@ const InventoryView = {
         const choices = (data.lines || []).filter((row) => UI.compareValues(row.on_hand ?? "0", "0", true) > 0)
           .sort((a, b) => (a.item_name || a.item_code).localeCompare(b.item_name || b.item_code));
         if (data.can_hold && choices.length) this.openHold(null, {
-          box, choices, onSaved: reload, href: "#/quality-holds/holds",
+          box, choices, onSaved: reload, href: "#/quality-inspection/holds",
         });
         else box.innerHTML = UI.recordEmpty(data.can_hold ? "No usable stock to hold." : "Your role cannot place a hold.");
       } catch (error) {
@@ -1326,125 +1319,6 @@ const InventoryView = {
     await this.refresh();
   },
 
-  // ---------------------------------------------------------------- quality holds
-
-  async loadHolds() {
-    const box = document.getElementById("invHolds");
-    if (!box) return;
-    try {
-      const data = await API.getJSON("/api/inventory/holds");
-      this.holds = data.holds || [];
-      this.holdsFailed = false;
-    } catch (error) {
-      this.holds = [];
-      this.holdsFailed = error || true;
-    }
-    this.holdsCard();
-    this.tabCounts();
-  },
-
-  holdsCard() {
-    const box = document.getElementById("invHolds");
-    if (!box) return;
-    if (this.holdsFailed) {
-      const error = this.holdsFailed;
-      box.innerHTML = error && error.status === 403
-        ? UI.noAccess({ what: "the held stock", error })
-        : UI.errorState({ title: "The held stock could not load", text: (error && error.detail) || "Reload the page to try again." });
-      return;
-    }
-    const rows = this.holds;
-    const canDecide = Auth.can("stock.quality");
-    box.innerHTML = UI.dataTable({
-      label: "Held stock", open: true, empty: "No stock held",
-      columns: [
-        { key: "item_name", label: "Item and place" }, { key: "quality", label: "Status" },
-        { key: "left_qty", label: "Left", numeric: true }, { key: "reason", label: "Reason" },
-        { key: "held_at", label: "Held" }, { key: "actions", label: "Decision", sort: false },
-      ],
-      rows: rows.map((hold) => ({
-        key: hold.id, values: { ...hold, place: hold.location_name || this.places[hold.location_code] || hold.location_code },
-        cells: {
-          item_name: UI.recordButton(hold.item_name || "Item", hold.item_code) +
-            UI.tableText(hold.location_name || this.places[hold.location_code] || "—", "cell-muted"),
-          quality: ReceivingView.qualityPill(hold.quality), left_qty: this.qty(hold.left_qty),
-          reason: UI.tableText(hold.reason), held_at: UI.date(hold.held_at), actions: this.decisionCell(hold, canDecide),
-        },
-      })),
-    });
-    UI.bindTable(box, { onOpen: (key, opener) => {
-      const hold = rows.find((row) => String(row.id) === key);
-      const record = ReturnsView.holdRecord(hold);
-      const mayDecide = canDecide && !["receipt", "excess"].includes(hold.source);
-      const panel = UI.openPreview(box, {
-        id: "stock-hold-preview", ...record,
-        href: Auth.can("grn.create", "stock.quality", "grn.inspect") ? record.href : "",
-        body: mayDecide ? '<div data-stock-hold-form></div>' : "",
-        footer: ReturnsView.holdReviewLink(hold) || (mayDecide
-          ? '<button type="button" class="btn btn-primary" data-stock-hold-decision>Decide hold</button>' : ""),
-      }, { opener });
-      const decision = panel.querySelector("[data-stock-hold-decision]");
-      if (decision) decision.onclick = () => this.decideForm(hold, panel, decision);
-      if (opener?.hasAttribute("data-decide")) decision?.click();
-    } });
-  },
-
-  /** The Decision cell is drawn for every role: the button for the one who decides, the reason in its place for anyone else. */
-  decisionCell(hold, canDecide) {
-    if (["receipt", "excess"].includes(hold.source)) return ReturnsView.holdReviewLink(hold) ||
-      UI.tableText(hold.source === "receipt" ? "Quality inspection" : "Buyer review", "cell-muted");
-    if (canDecide) return `<button type="button" class="btn btn-sm" data-row-open data-decide="${this.esc(hold.id)}">Decide</button>`;
-    return `<span class="cell-muted">Quality team</span>`;
-  },
-
-  decideForm(hold, panel, button) {
-    const body = panel.querySelector("[data-stock-hold-form]");
-    body.innerHTML = UI.formSection("Decision", `<form class="form-grid" id="holdDecision">
-      <label>Release to stock<input type="number" min="0" step="any" id="holdUsable" placeholder="0"></label>
-      ${hold.quality === "quarantine" ? '<label>Move to blocked stock<input type="number" min="0" step="any" id="holdBlocked" placeholder="0"></label>' : ""}
-      <label>Reason<input id="holdReason" autocomplete="off" required></label>
-      </form><div id="holdErr" class="field-error" role="alert"></div>`);
-    button.hidden = true;
-    button.insertAdjacentHTML("afterend", UI.formActions({
-      primary: '<button type="submit" form="holdDecision" class="btn btn-primary" id="holdRelease">Save decision</button>',
-      secondary: '<button type="button" class="btn" id="holdCancelRow">Cancel</button>',
-    }));
-    const cancel = panel.querySelector("#holdCancelRow");
-    const release = panel.querySelector("#holdRelease");
-    cancel.onclick = () => {
-      body.innerHTML = "";
-      cancel.parentElement.remove();
-      button.hidden = false;
-      button.focus();
-    };
-    body.querySelector("#holdUsable").focus();
-    body.querySelector("#holdDecision").addEventListener("submit", async (e) => {
-      e.preventDefault();
-      release.disabled = true;
-      cancel.disabled = true;
-      let res;
-      try {
-        res = await API.postJSON(`/api/inventory/holds/${encodeURIComponent(hold.id)}/decide`, {
-          to_usable: body.querySelector("#holdUsable").value || "0",
-          to_blocked: body.querySelector("#holdBlocked")?.value || "0",
-          reason: body.querySelector("#holdReason").value,
-        });
-      } catch {
-        res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
-      } finally {
-        release.disabled = false;
-        cancel.disabled = false;
-      }
-      if (!res.ok) {
-        body.querySelector("#holdErr").textContent = res.data.detail || "The hold was not decided.";
-        return;
-      }
-      UI.actionToast({ outcome: "Hold decision saved", detail: hold.item_name,
-        next: { message: "Inventory balances updated" }, href: "#/inventory?tab=held" });
-      panel.querySelector("[data-close-panel]").click();
-      await this.refresh();
-    });
-  },
 };
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -1453,7 +1327,7 @@ document.addEventListener("DOMContentLoaded", () => {
     async render(container, params) {
       const turn = Router.turn;
       await view.render(container, params);
-      if (Router.turn === turn && Router.context?.menu?.key === "quality-holds" &&
+      if (Router.turn === turn && Router.context?.menu?.key === "quality-inspection" && Router.context?.tab?.key === "holds" &&
           !params.id && !params.hold && Auth.can("stock.quality")) {
         InventoryView.mountQualityHolds(container, () => this.render(container, params));
       }

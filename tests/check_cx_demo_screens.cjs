@@ -4,9 +4,9 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function load(file, name, globals = {}) {
+function load(file, name, globals = {}, prepare = (source) => source) {
   const source = fs.readFileSync(path.join(__dirname, "../ui/js", file), "utf8");
-  return vm.runInNewContext(source + "\n" + name, globals, { filename: file });
+  return vm.runInNewContext(prepare(source) + "\n" + name, globals, { filename: file });
 }
 
 test("Exceptions uses one area table, orders by working age and opens records directly", () => {
@@ -298,6 +298,151 @@ test("the duplicate menus stay routable and a requester still sees their requisi
   assert.equal(menu("payments").tabs.find((tab) => tab.key === "bank-verification").inSidebar, false);
   roles = ["requester"];
   assert.equal(menu("purchase-requisitions").inSidebar, true);
+});
+
+test("the approved sidebar groups keep their first page and the moved stock links resolve", () => {
+  let roles = ["planner", "storekeeper", "quality"];
+  const grants = new Set(["master.view", "grn.inspect", "grn.create", "stock.view", "material.manage", "mrp.run",
+    "demand.import", "request.view", "rfq.create", "po.create", "supplier.view", "supplier.propose", "contract.manage"]);
+  const Auth = { can: (...permissions) => permissions.some((key) => grants.has(key)) };
+  const catalog = fs.readFileSync(path.join(__dirname, "../ui/index.html"), "utf8");
+  const { Nav, MOVED_NAV_TABS } = load("nav.js", "({ Nav, MOVED_NAV_TABS })", {
+    Auth, WorkViews: { keys: () => roles, labels: Object.fromEntries(
+      ["planner", "storekeeper", "quality", "buyer", "purchase_manager"].map((role) => [role, role])) },
+    document: { getElementById: () => ({ content: { querySelector: (selector) => {
+      const route = selector.split('"')[1];
+      const needs = catalog.split('data-route="' + route + '" data-needs="')[1]?.split('"')[0];
+      return needs ? { dataset: { needs } } : null;
+    } } }) },
+  });
+  const Router = load("router.js", "Router", { Nav, MOVED_NAV_TABS, Auth, URLSearchParams },
+    (source) => source.replace(/  routes: \{[\s\S]*?\n  \},/, '  routes: { "material-requests": {}, inventory: {} },'));
+  const menu = (label) => Nav.visible.find((entry) => entry.label === label);
+  const labels = (label) => Array.from(menu(label).tabs.filter((tab) => tab.inSidebar !== false), (tab) => tab.label);
+  Nav.visible = Nav.visibleMenus();
+  assert.deepEqual(labels("Planning"), ["Production orders", "MRP runs", "Shortages", "Demand imports"]);
+  assert.deepEqual(labels("Store"), ["Material requests", "Stock checks", "Stock", "Below reorder point", "Batches"]);
+  assert.deepEqual(labels("Receiving"), ["Expected deliveries", "Goods receipts", "Returns to supplier"]);
+  assert.deepEqual(labels("Quality"), ["To inspect", "On hold", "Inspection history"]);
+  assert.deepEqual(labels("Master Data"), ["Items", "Bills of material", "Locations"]);
+  assert.ok(Nav.isDisclosure(menu("Planning")));
+  assert.ok(!Nav.isDisclosure(menu("Dashboard")));
+  assert.equal(Router.resolve("#/material-planning").route, "mrp");
+  assert.equal(Router.resolve("#/material-planning/exceptions").route, "exceptions");
+  assert.equal(Router.resolve("#/inventory/reorder?location=LOC+1").redirect, "#/material-requests/reorder?location=LOC+1");
+  assert.equal(Router.resolve("#/inventory?tab=held").redirect, "#/quality-inspection/holds");
+  assert.equal(Router.resolve("#/quality-holds/holds?hold=1").redirect, "#/quality-inspection/holds?hold=1&view=holds");
+  roles = ["buyer"];
+  Nav.visible = Nav.visibleMenus();
+  assert.deepEqual(labels("Purchasing Workbench"), ["Purchase requests", "RFQs & Quotations", "Purchase Orders", "Autopilot activity"]);
+  assert.deepEqual(labels("Suppliers"), ["Supplier list", "Onboarding", "Contracts"]);
+  roles = ["purchase_manager"];
+  grants.add("supplier.verify_docs").add("po.approve");
+  Nav.visible = Nav.visibleMenus();
+  assert.deepEqual(labels("Suppliers"), ["Supplier list", "Identity and documents", "Contracts"]);
+  assert.deepEqual(labels("Approvals"), ["Approval inbox", "Autopilot activity"]);
+});
+
+test("sidebar group buttons disclose pages and counts stay on the page links", () => {
+  const make = (tag) => ({
+    tagName: tag.toUpperCase(), dataset: {}, children: [], attrs: {},
+    setAttribute(name, value) { this.attrs[name] = value; },
+    insertAdjacentHTML(_, html) { this.innerHTML += html; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    querySelector() { return this.children[0]; },
+  });
+  const host = make("div");
+  const nav = load("nav.js", "Nav", {
+    Auth: { me: {} }, Router: {}, WorkViews: { active: () => "buyer" },
+    window: { location: { hash: "#/dashboard" } }, CSS: { escape: String }, escapeHtml: String,
+    document: {
+      createElement: make,
+      getElementById: (id) => id === "navGroups" ? host : host.children[1].children[1],
+      querySelector: () => host.children[1].children[0].children[0],
+    },
+  });
+  nav.visibleMenus = () => [
+    { key: "dashboard", label: "Dashboard", tabs: [{ key: "dashboard", route: "dashboard" }] },
+    { key: "approvals", label: "Approvals", tabs: [
+      { key: "decisions", label: "Approval inbox", route: "decisions" },
+      { key: "automated-report", label: "Autopilot activity", route: "automated-report" },
+    ] },
+  ];
+  for (const method of ["initRail", "renderSetupNotice", "syncRail", "reveal", "markTab"]) nav[method] = () => {};
+  nav.companyState = async () => {};
+  nav.build();
+  const [dashboard, group] = host.children;
+  const [row, pages] = group.children;
+  const [heading] = row.children;
+  pages.previousElementSibling = row;
+  assert.equal(dashboard.href, "#/dashboard");
+  assert.equal(heading.tagName, "BUTTON");
+  assert.equal(heading.href, undefined);
+  assert.match(pages.innerHTML, /^<a[^>]+href="#\/approvals\/decisions"/);
+  heading.onclick();
+  assert.equal(pages.hidden, false);
+  assert.equal(heading.attrs["aria-expanded"], "true");
+  heading.onclick();
+  assert.equal(pages.hidden, true);
+  nav.railCollapsed = true;
+  nav.showFlyout = (sub) => { nav.flyout = sub; };
+  group.onpointerenter();
+  assert.equal(nav.flyout, pages);
+  const badge = {};
+  pages.querySelectorAll = () => [{ dataset: { navTab: "decisions" }, querySelector: () => badge }];
+  nav.setCounts("approvals", { decisions: 3 });
+  assert.equal(badge.textContent, 3);
+  assert.doesNotMatch(heading.innerHTML, /nav-count/);
+});
+
+test("RFQ scores, standard cost and supplier actions use the quoted data", () => {
+  const document = { readyState: "loading", addEventListener() {} };
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+  const formatQty = (value) => String(Number(value));
+  const UI = load("ui-kit.js", "UI", { document, escapeHtml, formatQty, rupeeDigits: new Intl.NumberFormat("en-IN") });
+  UI.loadStyles = () => {};
+  UI.money = (value) => "₹" + Number(value).toLocaleString("en-IN");
+  UI.documentText = escapeHtml;
+  const globals = { UI, document, escapeHtml, formatQty, plural: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,
+    Auth: { can: () => true },
+    DashKit: { paise: (value) => BigInt(value.replace(".", "")) }, Why: { vendor: () => [] } };
+  const view = load("views/rfqs.js", "RfqsView", globals, (source) => source.split("const rfqComparisonReady")[0]);
+  const { install, standardCostFigure } = load("views/rfq-compare.js", "({ install, standardCostFigure })",
+    { ...globals, RfqsView: view }, (source) => source.replace("export function install", "function install"));
+  install(view);
+  const line = { rfq_line_no: 1, name: "Seal", qty: "100", uom: "pcs", recommended: "S1",
+    explanation: { method: "weighted", reasons: [], trial: { weights: { price: "50.0", delivery: "30", quality: "15", payment_terms: "5" } },
+      offers: [{ quote: "Q-1", vendor_score: "78" }] },
+    offers: [{ quote_no: "Q-1", supplier_code: "S1", net_price: "326", score: "81", compliant: true, counts: true }],
+  };
+  const rfq = { id: "RFQ-1", due_date: "2026-12-09", status: "sent", lines: [line],
+    suppliers: [{ code: "S1", name: "Supplier 1", display_state: "Quoted" }],
+    prospects_to_invite: [{ code: "S2", name: "Supplier 2" }],
+    comparison: { lines: [line], suppliers: [{ code: "S1", quote_no: "Q-1" }], quotes_received: 1 } };
+  view.offerTiming = () => ({ text: "On time", offset: 0 });
+  const weighted = view.comparisonLines(rfq);
+  assert.match(weighted, /Vendor<br>score.*tabindex="0"/s);
+  assert.match(weighted, /delivery 40%, price 40%, quality 20%/);
+  assert.match(weighted, /78\/100.*81\/100/s);
+  assert.match(weighted, /Ranked on weighted score: price 50, delivery 30, quality 15, payment terms 5/);
+  assert.match(weighted, /colspan="9".*Price vs standard cost.*tabindex="0"/s);
+  assert.match(view.selectionSummary(rfq), /Vendor score and price vs standard/);
+  const figure = standardCostFigure([[1, "Q-1", "100"]], {
+    1: { "Q-1": { ppv: { actual: "326", standard: "318", amount: "800.00" } } },
+  });
+  assert.equal(figure, "₹32,600 vs ₹31,800 · ₹800 (2.5%) above");
+  line.explanation.method = "total_cost";
+  const cost = view.comparisonLines(rfq);
+  assert.doesNotMatch(cost, /Weighted<br>|81\/100/);
+  assert.match(cost, /colspan="8".*Ranked on lowest total cost among qualifying quotes/s);
+  const suppliers = view.suppliersCard(rfq);
+  assert.match(suppliers, /aria-label="Actions".*>RFQ PDF<.*>Letter<.*>Quote</s);
+  assert.match(suppliers, /data-column="date" data-label="Last reminder"[^>]*>—<\/td>/);
+  assert.match(suppliers, /Add a supplier.*Supplier 2.*>Invite</s);
+  assert.match(suppliers, /Quotes close.*Change date.*>Confirm</s);
+  assert.match(suppliers, /<details[^>]*><summary>Invitation details<.*Download quote form \(Excel\)/s);
+  assert.doesNotMatch(suppliers, /Sent letter/);
 });
 
 test("a wide payments preview keeps the proposal button disabled", () => {

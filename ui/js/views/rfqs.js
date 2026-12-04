@@ -123,7 +123,7 @@ const RfqsView = {
     this.view = Object.hasOwn(this.VIEWS, params.tab) ? params.tab : this.savedView();
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <h1>RFQs &amp; quotes</h1>
+        <h1>RFQs &amp; Quotations</h1>
         <div class="page-actions">
           ${canCreate ? '<button type="button" class="btn btn-primary" id="newPeriodRfq">New RFQ</button>' : ""}
           ${canCreate ? '<button type="button" class="btn" id="rfqEnterQuote" hidden>Record a supplier’s quote</button>' : ""}
@@ -531,9 +531,10 @@ const RfqsView = {
           ${this.draftsPanel(r)}${this.quoteForm(r)}<section id="rfqQuoteSource" class="card quote-source-panel" hidden></section>
           ${this.noResponseCard(r)}</div>` },
       { key: "suppliers", label: "Suppliers", count: r.suppliers.length,
-        html: `<div class="rfq-tab">${this.suppliersCard(r)}${this.invitePanel(r)}
+        html: `<div class="rfq-tab">${this.suppliersCard(r)}
           ${r.can_edit_invitees ? '<button type="button" class="btn" data-edit-invitees>Edit suppliers</button>' : ""}
-          <div id="rfqInvitees" hidden></div>${this.letterCard(r)}${this.suppliersInsight(r, true)}${this.extendCard(r)}<div id="supplierMessagesBox"></div></div>` },
+          <div id="rfqInvitees" hidden></div><div id="rfqPreview" aria-live="polite"></div>
+          ${this.sendBar(r)}<div id="supplierMessagesBox"></div></div>` },
       { key: "items", label: "Requested items", count: r.lines.length || "", html: `<div class="rfq-tab">
         <section class="card">${this.itemsTable(r)}</section><div data-rfq-related-groups></div><div id="rfqPlan"></div></div>` },
       { key: "analysis", label: "Why recommended", html: `<div class="rfq-tab">${this.comparisonReasons(r)}</div>` },
@@ -639,60 +640,14 @@ const RfqsView = {
    * supplier they are about to mail, and only then reaches Preview / Confirm and send. Send is never above an unread
    * letter (the owner's review of the designs, and D42).
    */
-  letterCard(r, showSend = true) {
-    const asked = r.suppliers || [];
-    const canPreview = Auth.can("rfq.send");
-    const draft = r.status === "draft";
-    const title = draft ? "Draft letter" : "Sent letter";
-    if (!asked.length) {
-      return UI.card({
-        title,
-        body: UI.emptyState({ title: "No supplier was asked", text: "A buyer invites at least one supplier to this request first.", compact: true }),
-      }) + (showSend ? this.sendBar(r) : "");
-    }
-    const picker = canPreview
-      ? `<div class="form-grid u-mb-3">
-          <label>${UI.label("supplier", "Supplier")}
-            <select id="rqLetterPick" aria-label="The supplier whose letter is shown">
-              ${asked.map((s) => `<option value="${this.esc(s.code)}" data-name="${this.esc(s.name)}">${this.esc(s.name)}</option>`).join("")}
-            </select>
-          </label>
-          <div><button type="button" class="btn btn-sm" id="previewLetter">Preview letter</button></div>
-        </div>`
-      : "";
-    const body = `${picker}<div id="rfqPreview" aria-live="polite">${
-      canPreview ? "" : this.letterSummary(r, asked)
-    }</div>`;
-    return UI.card({
-      title,
-      sub: plural(asked.length, "supplier"),
-      body,
-    }) + (showSend ? this.sendBar(r) : "");
-  },
-
-  /**
-   * The letter in words for a role the server refuses it to: who it is addressed to, what it asks for and when an answer
-   * is due, then the sentence naming whose action the sending and the letter are. Nothing downloadable sits here.
-   */
-  letterSummary(r, asked) {
-    return `<div class="u-mb-3">${UI.facts([
-      ["To", asked.map((s) => this.esc(s.name)).join(", ")],
-      ["Reply by", UI.date(r.due_date)],
-      ["Asks for", `${plural((r.lines || []).length, "line")}${r.delivery_location_name ? ` delivered to ${this.esc(r.delivery_location_name)}` : ""}`],
-      ["Sent", r.sent_at ? UI.date(r.sent_at) : "not yet"],
-    ])}</div>${UI.callout("info", "The letter is shown to a buyer", "Sending a request for quotation is a buyer's action; your role can read the request and its quotes.")}`;
-  },
-
-  // ---- who was asked, and the printed page of each
-
   suppliersCard(r) {
     const canPreview = Auth.can("rfq.send");
     const quotes = new Map(r.comparison.suppliers.map((quote) => [quote.code, quote.quote_no]));
     const received = new Map((r.quotes || []).map((q) => [q.quote_no, q.received_at || q.received_on]));
     const columns = [
       { key: "supplier", label: "Supplier" }, { key: "state", label: "Status" },
-      { key: "quote", label: "Quote date" }, { key: "reminders", label: "Reminders sent", numeric: true },
-      { key: "date", label: "Last reminder" }, { key: "pdf", label: "RFQ PDF", sort: false },
+      { key: "quote", label: "Quote received" }, { key: "reminders", label: "Reminders", numeric: true },
+      { key: "date", label: "Last reminder" },
       { key: "actions", label: "Actions", sort: false },
     ];
     const rows = r.suppliers.map((supplier) => {
@@ -704,18 +659,19 @@ const RfqsView = {
           state: this.supplierStatus(supplier),
           quote: this.activityDate(quote),
           reminders: this.esc(supplier.reminders || 0), date: this.activityDate(supplier.last_reminded_at),
-          pdf: `<a href="${pdf}" class="rfqPdf" data-supplier="${this.esc(supplier.code)}">${this.esc(r.id)}-${this.esc(supplier.code)}.pdf</a>`,
-          actions: `<span class="rfq-supplier-actions">${this.supplierQuoteAction(r, supplier)}
-            ${canPreview ? `<a href="#" class="btn btn-sm btn-ghost rfqPreview" data-supplier="${this.esc(supplier.code)}" data-name="${this.esc(supplier.name)}">Letter</a>` : ""}</span>
+          actions: `<span class="rfq-supplier-actions"><a href="${pdf}" class="btn btn-sm btn-ghost rfqPdf"
+            data-supplier="${this.esc(supplier.code)}">RFQ PDF</a>
+            ${canPreview ? `<button type="button" class="btn btn-sm btn-ghost rfqPreview" data-supplier="${this.esc(supplier.code)}" data-name="${this.esc(supplier.name)}">Letter</button>` : ""}
+            ${this.supplierQuoteAction(r, supplier)}</span>
             ${supplier.error ? `<div class="cell-muted">${this.esc(supplier.error)}</div>` : ""}`,
         },
       };
     });
     return `<section class="card"><div data-rfq-table class="rfq-suppliers-table">${UI.dataTable({ label: "Invited suppliers", columns, rows,
       empty: "No suppliers invited" })}</div>
-      ${r.suppliers.length ? `<div class="card-foot u-row"><a href="#" class="rfqQuoteForm"
-        title="Fillable quotation sheet for suppliers who reply by email">Download quote form (Excel)</a>
-        ${r.can_remind && r.comparison.waiting_for?.length ? '<button type="button" class="btn btn-sm" data-remind>Send reminder</button>' : ""}</div>` : ""}</section>`;
+      <div class="rfq-supplier-tools">${this.invitePanel(r)}${this.extendCard(r)}</div>
+      ${r.can_remind && r.comparison.waiting_for?.length ? '<div class="card-body"><button type="button" class="btn btn-sm" data-remind>Send reminder</button></div>' : ""}
+      ${this.suppliersInsight(r)}</section>`;
   },
 
   /** The one decision of a draft, after the letter: look at another supplier's, or confirm sending. */
@@ -731,20 +687,6 @@ const RfqsView = {
       <button type="button" class="btn btn-primary" id="confirmOne"${ready ? "" : " disabled"}>Confirm and send</button>
       <button type="button" class="btn btn-sm" id="confirmOneRetry" hidden>Try again</button>
     </div>`;
-  },
-
-  /** The letter one supplier will get: subject, body, the files and their size, and the reply-by date. */
-  wireLetterPreview(r, root) {
-    const pick = root.querySelector("#rqLetterPick");
-    if (!pick) return;
-    const preview = () => {
-      this.letter(r, pick.value, pick.selectedOptions[0]?.dataset.name || "", root);
-      const box = root.querySelector("#rfqPreview");
-      UI.showTabOf(box);
-      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    };
-    root.querySelector("#previewLetter").onclick = preview;
-    pick.onchange = preview;
   },
 
   async letter(r, supplier, name, root = document) {
@@ -834,14 +776,14 @@ const RfqsView = {
 
   supplierQuoteAction(r, supplier) {
     if (supplier.display_state === "Quoted") {
-      return `<button type="button" class="btn btn-sm btn-ghost" data-rfq-open-quotes="${this.esc(supplier.code)}">Compare</button>`;
+      return `<button type="button" class="btn btn-sm btn-ghost" data-rfq-open-quotes="${this.esc(supplier.code)}">Quote</button>`;
     }
     if (!r.comparison?.can_quote || r.closed || !supplier.invited_at || supplier.display_state === "Declined") return "";
     const label = this.esc(`Record a supplier’s quote · ${supplier.name}`);
-    return `<button type="button" class="btn btn-sm" aria-label="${label}" data-record-quote="${this.esc(supplier.code)}">Record a supplier’s quote</button>`;
+    return `<button type="button" class="btn btn-sm btn-ghost" aria-label="${label}" data-record-quote="${this.esc(supplier.code)}">Quote</button>`;
   },
 
-  suppliersInsight(r, collapsed = false) {
+  suppliersInsight(r) {
     const draft = r.recommendations?.rfq_draft?.figures;
     const routes = [...new Set((r.lines || []).map((line) => this.routeWords(line)).filter(Boolean))];
     const invitees = draft?.invitees || [];
@@ -855,11 +797,12 @@ const RfqsView = {
       ...invitees.slice(3).map((s) => [s.name, s.why].filter(Boolean).join(" · ")),
     ];
     const evidence = details.length ? "<ul>" + details.map((line) => "<li>" + this.esc(line) + "</li>").join("") + "</ul>" : "";
-    if (collapsed && (summary || evidence)) {
-      return `<details class="card card-body"><summary>Supplier invitation details</summary>
-        ${summary ? `<p>${UI.documentText(summary)}</p>` : ""}${evidence}</details>`;
-    }
-    return UI.insight({ summary, details: evidence });
+    if (!r.suppliers.length && !summary && !evidence) return "";
+    const form = r.suppliers.length ? `<a href="/api/rfqs/${encodeURIComponent(r.id)}/quote-form" class="rfqQuoteForm">Download quote form (Excel)</a>` : "";
+    const sent = r.sent_at ? `Sent ${this.activityDate(r.sent_at)}${r.confirmed_via === "autopilot" ? " by Autopilot" : ""} · RFQ PDF, Excel quote form and supplier portal link` : "";
+    return `<details class="card-body rfq-invitation-details"><summary>Invitation details</summary>
+      ${sent || form ? `<p>${[sent, form].filter(Boolean).join(" · ")}</p>` : ""}
+      ${summary ? `<p>${UI.documentText(summary)}</p>` : ""}${evidence}</details>`;
   },
 
   activityDate(date) {
@@ -1044,6 +987,7 @@ const RfqsView = {
     return UI.card({ body: `<div class="rfq-why">
       <strong>${this.esc(this.passWords(c))}</strong>
       ${reasons.slice(0, 3).map((reason) => `<p>${this.esc(reason)}</p>`).join("")}
+      ${this.selectionSummary(r)}
       <h3>Risks</h3>${risks.length ? `<ul>${risks.map((risk) => `<li>${this.esc(risk)}</li>`).join("")}</ul>` : "<p>No risks recorded.</p>"}
       <p class="cell-muted">Rule · ${this.esc(rule.filter(Boolean).join(" · "))}</p></div>` });
   },
@@ -1069,6 +1013,26 @@ const RfqsView = {
     return suppliers;
   },
 
+  scoreValue(score) {
+    return score == null ? "—" : `${this.esc(formatQty(score))}/100`;
+  },
+
+  scoreHeading(label, description) {
+    return `<th scope="col" class="rfq-score" title="${this.esc(description)}">${label}<br>score${UI.tooltip(description)}</th>`;
+  },
+
+  rankingRule(comparison) {
+    const explanation = comparison.lines.find((line) => line.explanation)?.explanation;
+    const weighted = explanation?.method === "weighted";
+    const weights = explanation?.trial?.weights;
+    const legend = weighted
+      ? "Ranked on weighted score" + (weights ? ": " + [
+        ["price", "price"], ["delivery", "delivery"], ["quality", "quality"], ["payment_terms", "payment terms"],
+      ].map(([key, name]) => `${name} ${formatQty(weights[key])}`).join(", ") : "")
+      : "Ranked on lowest total cost among qualifying quotes";
+    return { weighted, legend };
+  },
+
   offerRisks(r, { line, checks, risks }) {
     return [...checks.filter((check) => !check.pass).map((check) => check.text), ...risks]
       .map((risk) => this.quoteWords(r.comparison.lines.length > 1 ? `${line.name} · ${risk}` : risk, r));
@@ -1082,6 +1046,11 @@ const RfqsView = {
     const dates = this.needByDates(r);
     const delivery = dates.length === 1 ? `Delivery <small>· need-by ${UI.date(dates[0])}</small>` : "Delivery vs need-by";
     const lines = r.comparison.lines;
+    const { weighted, legend } = this.rankingRule(r.comparison);
+    const vendorScore = this.scoreHeading("Vendor",
+      "0 to 100 from the last 12 months of this supplier's orders: delivery 40%, price 40%, quality 20%");
+    const weightedScore = weighted ? this.scoreHeading("Weighted",
+      "0 to 100 using the selection rule's weights for price, delivery, quality and payment terms.") : "";
     const pending = lines.filter((line) => !line.awarded);
     const canPick = this.awardAvailable(r);
     const awarded = lines.map((line) => this.comparisonAwarded(r, line, lines.length > 1)).join("");
@@ -1093,13 +1062,13 @@ const RfqsView = {
       <div class="suite-table-scroll" tabindex="0" role="region" aria-label="Supplier comparison">
         <table class="data-table" aria-label="Quote comparison"><thead><tr>
           <th scope="col">Supplier</th><th scope="col" class="num">Total landed</th><th scope="col">Unit prices</th>
-          <th scope="col">${delivery}</th><th scope="col">Payment</th><th scope="col" class="num">Score</th>
+          <th scope="col">${delivery}</th><th scope="col">Payment</th>${vendorScore}${weightedScore}
           <th scope="col">Risk</th><th scope="col">Choose</th>
-        </tr></thead>${suppliers.map((supplier) => this.comparisonSupplier(r, supplier, pending, canPick)).join("")}</table>
-      </div></div>${splits || awarded || actions ? `<div class="card-foot rfq-quote-actions">${splits}${awarded}${actions}</div>` : ""}`;
+        </tr></thead>${suppliers.map((supplier) => this.comparisonSupplier(r, supplier, pending, canPick, weighted)).join("")}</table>
+      </div><p class="rfq-ranking-rule cell-muted">${this.esc(legend)}</p></div>${splits || awarded || actions ? `<div class="card-foot rfq-quote-actions">${splits}${awarded}${actions}</div>` : ""}`;
   },
 
-  comparisonSupplier(r, supplier, pending, canPick) {
+  comparisonSupplier(r, supplier, pending, canPick, weighted) {
     const { name, code, lines, quote_no: quote } = supplier;
     const first = lines[0];
     const rfqLines = r.comparison.lines;
@@ -1115,7 +1084,12 @@ const RfqsView = {
     const delivery = dates.every((timing) => timing.offset != null)
       ? dates.reduce((worst, timing) => !worst || timing.offset > worst.offset ? timing : worst, null)
       : dates.length === 1 ? dates[0] : dates.length ? { text: "Per line" } : null;
-    const score = lines.find(({ fact }) => fact?.vendor_score != null)?.fact.vendor_score;
+    const score = lines.map(({ fact, offer }) => fact?.vendor_score ?? offer.vendor_score).find((value) => value != null);
+    const weightedScores = weighted ? lines.filter(({ line, offer, fact }) =>
+      line.explanation?.method === "weighted" && (offer.score ?? fact?.score) != null) : [];
+    const weightedCell = weighted ? `<td class="rfq-score">${weightedScores.map(({ line, offer, fact }) =>
+      `<div${multiple ? ` title="${this.esc(line.name)}"` : ""}>${multiple ? `<span class="sr-only">${this.esc(line.name)} </span>` : ""}${
+        this.scoreValue(offer.score ?? fact?.score)}</div>`).join("") || "—"}</td>` : "";
     const risks = [...new Set(lines.flatMap((entry) => this.offerRisks(r, entry)))];
     const asked = supplier.asked_lines || r.comparison.asked?.[code];
     const skipped = r.comparison.lines.filter((line) => asked && !asked.includes(line.rfq_line_no));
@@ -1139,7 +1113,7 @@ const RfqsView = {
       <td class="num">${costs}</td><td>${lines.map((entry) => `<div>${price(entry)}</div>`).join("") || "—"}</td>
       <td>${delivery ? `<span class="${delivery.offset > 0 ? "rfq-risk" : ""}">${this.esc(delivery.offset <= 0 ? "On time" : delivery.text)}</span>
         ${delivery.date ? `<small class="cell-muted">${UI.date(delivery.date)}</small>` : ""}` : "—"}</td>
-      <td>${this.esc(payment)}</td><td class="num">${this.esc(score ?? "—")}</td>
+      <td>${this.esc(payment)}</td><td class="rfq-score">${this.scoreValue(score)}</td>${weightedCell}
       <td>${risks.length ? UI.statusChip(plural(risks.length, "risk"), "held") : UI.statusChip("No risks")}</td>
       <td>${choose}</td>
     </tr>`;
@@ -1165,9 +1139,9 @@ const RfqsView = {
     }).flat();
     const itemChoices = multiple && canPick && hasPrices ? `<fieldset class="rfq-item-choices"><legend>Choose for each item</legend>
       ${rfqLines.map((line) => this.comparisonPick(line, lines.find((entry) => entry.line === line)?.offer, name)).join("")}</fieldset>` : "";
-    return `<tbody>${row}<tr id="${id}" class="rfq-detail-row"${initial ? "" : " hidden"}><td colspan="8">
+    return `<tbody>${row}<tr id="${id}" class="rfq-detail-row"${initial ? "" : " hidden"}><td colspan="${weighted ? 9 : 8}">
       <div class="rfq-supplier-detail">
-        ${hasPrices ? `<div class="rfq-detail-grid">${facts}<div>
+        ${hasPrices ? `<div class="rfq-detail-grid"><div>${facts}${this.standardCostRow(lines)}</div><div>
           <h3>Checks and risks</h3>
           <ul class="u-plain-list">${checks.map((check) => `<li>${UI.statusChip("Pass", "approved")} ${this.esc(check)}</li>`).join("")}
             ${risks.map((risk) => `<li>${UI.statusChip("Risk", "held")} ${this.esc(risk)}</li>`).join("")}</ul>
@@ -1432,21 +1406,16 @@ const RfqsView = {
 
   /** A D-03 prospect of the category may be asked; its quote counts once its identity is checked. */
   invitePanel(r) {
-    const c = r.comparison;
-    if (!c || !(r.prospects_to_invite || []).length) return "";
-    // the panel stays for every role; only a buyer may invite, and the line inside says so
-    if (!c.can_quote) {
-      return `<div class="filter-bar" style="margin-bottom:12px;">
-        <span style="font-size:12px;color:var(--text-muted);">Invite a prospect</span>
-        <span class="cell-muted">Inviting a prospect is a buyer's job; your role can read the request.</span>
-      </div>`;
-    }
-    return `<div class="form-grid u-mb-3">
-      <label class="field">Prospect
-        <select id="prospectPick">${r.prospects_to_invite.map((p) => `<option value="${this.esc(p.code)}">${this.esc(p.name || "Prospect")}${p.checked ? "" : " · Identity check due"}</option>`).join("")}</select>
-      </label>
-      <div><button type="button" class="btn btn-sm" id="prospectInvite">Invite</button></div>
-    </div><div class="note-line" id="prospectNote" role="status"></div>`;
+    const prospects = Auth.can("rfq.create") ? (r.prospects_to_invite || []) : [];
+    const choices = new Map((r.can_edit_invitees ? r.invitation_options || [] : []).map((s) => [s.code, s]));
+    for (const prospect of prospects) choices.set(prospect.code, { ...prospect, prospect: true });
+    for (const supplier of r.suppliers) choices.delete(supplier.code);
+    if (!choices.size) return "";
+    return `<div><label for="prospectPick">Add a supplier</label>
+      <div class="rfq-inline-controls"><select id="prospectPick">${[...choices.values()].map((s) =>
+        `<option value="${this.esc(s.code)}"${s.prospect ? ' data-prospect' : ""}>${this.esc(s.name || s.code)}${s.prospect && !s.checked ? " · Identity check due" : ""}</option>`).join("")}</select>
+        <button type="button" class="btn btn-sm" id="prospectInvite">Invite</button></div>
+      <p class="note-line" id="prospectNote" role="status"></p></div>`;
   },
 
   /**
@@ -1588,21 +1557,15 @@ const RfqsView = {
   },
 
   extendCard(r) {
-    if (r.status !== "sent") return "";
-    const canExtend = Auth.can("rfq.send");
-    return UI.card({
-      title: "Close Later",
-      sub: `Current deadline · ${UI.date(r.due_date)}`,
-      // the card stays for every role; only a buyer moves the date, and the line inside says so
-      body: canExtend
-        ? `<div class="form-grid">
-        ${UI.filterDateField({ label: "New closing date", name: "extendDate" })}
-        <label>Reason<input type="text" id="extendReason" placeholder="Reason for the new date"></label>
-      </div>
-      <div class="form-actions"><button type="button" class="btn btn-sm" id="extendBtn">Move the closing date</button></div>
-      <p class="note-line" id="extendNote" role="status"></p>`
-        : `<p class="cell-muted" style="margin:0;">Moving the closing date is a buyer's job; your role can read this request.</p>`,
-    });
+    if (!r.due_date) return "";
+    const deadline = `Quotes close <strong>${UI.date(r.due_date)}</strong>`;
+    if (r.status !== "sent" || !Auth.can("rfq.send")) return `<div>${deadline}</div>`;
+    return `<details class="rfq-deadline"><summary>${deadline} · <span>Change date</span></summary>
+      <div class="rfq-inline-controls">
+        <label>New closing date<input type="date" id="extendDate" name="extendDate" required></label>
+        <label>Reason<input type="text" id="extendReason" required></label>
+        <button type="button" class="btn btn-primary btn-sm" id="extendBtn">Confirm</button>
+      </div><p class="note-line" id="extendNote" role="status"></p></details>`;
   },
 
 
@@ -1915,15 +1878,16 @@ const RfqsView = {
     const page = document.getElementById("appContent");
     this.wireSupplierActions(page, r, rerender);
     this.wireNegotiation(page, r, rerender);
-    on("extendBtn", async () => {
-      const due = this.readDate(document, "extendDate");
-      if (!due) return;
-      const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/extend`, {
-        due_date: due,
-        reason: document.getElementById("extendReason").value,
-      });
+    on("extendBtn", async ({ currentTarget: button }) => {
+      const date = document.getElementById("extendDate");
+      if (!date.reportValidity()) return;
+      const field = document.getElementById("extendReason");
+      const reason = field.value.trim();
+      UI.fieldError(field, reason ? "" : "Enter a reason for changing the closing date.");
+      if (!reason) { field.focus(); return; }
+      const res = await this.send(button, `/api/rfqs/${encodeURIComponent(r.id)}/extend`,
+        { due_date: date.value, reason }, "extendNote", "The closing date was not moved.");
       if (res.ok) { this.notify(r, "closing date extended", "Invited suppliers notified"); return rerender(); }
-      say("extendNote", res.data.detail || "The closing date was not moved.");
     });
 
     const openQuotes = () => {
@@ -2078,9 +2042,8 @@ const RfqsView = {
       }
     }));
 
-    this.wireLetterPreview(r, document);
     on("rfqOpenLetter", () => {
-      const preview = document.getElementById("previewLetter");
+      const preview = page.querySelector(".rfqPreview");
       if (preview) { UI.showTabOf(preview); preview.click(); }
     });
     on("rfqAwardWithdraw", async ({ currentTarget: button }) => {
@@ -2108,8 +2071,6 @@ const RfqsView = {
     }
     document.querySelectorAll(".rfqPreview").forEach((a) => a.addEventListener("click", (e) => {
       e.preventDefault();
-      const chosen = document.getElementById("rqLetterPick");
-      if (chosen) chosen.value = a.dataset.supplier;
       this.letter(r, a.dataset.supplier, a.dataset.name);
       const box = document.getElementById("rfqPreview");
       if (box) { UI.showTabOf(box); box.scrollIntoView({ behavior: "smooth", block: "center" }); }
@@ -2191,15 +2152,18 @@ const RfqsView = {
     on("confirmOne", (e) => askSend(e.currentTarget));
     on("confirmOneRetry", (e) => askSend(e.currentTarget));
 
-    on("prospectInvite", async () => {
+    on("prospectInvite", async ({ currentTarget: button }) => {
       const pick = document.getElementById("prospectPick");
-      if (!pick) return;
-      const res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/prospects`, { supplier_code: pick.value });
+      if (!pick?.value) return;
+      const prospect = pick.selectedOptions[0].hasAttribute("data-prospect");
+      const action = prospect ? "prospects" : "invitees";
+      const body = prospect ? { supplier_code: pick.value } : { suppliers: [...r.suppliers.map((s) => s.code), pick.value] };
+      const res = await this.send(button, `/api/rfqs/${encodeURIComponent(r.id)}/${action}`, body,
+        "prospectNote", "The supplier was not invited.");
       if (res.ok) {
         this.notify(r, "supplier invited", r.status === "sent" ? "Awaiting supplier reply" : "Ready for buyer to send");
         return rerender();
       }
-      say("prospectNote", res.data.detail || "The prospect was not invited.");
     });
   },
 };

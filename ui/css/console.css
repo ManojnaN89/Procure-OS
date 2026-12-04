@@ -211,9 +211,10 @@ details.cx-collapse > .cx-collapse-body { padding: 0 var(--space-4) var(--space-
 /* ---------- Quiet shell: menu items are rounded rows, no coloured stripes on cards ---------- */
 .nav-item { margin: 0 var(--space-2); padding: 0 10px; border-radius: 6px; }
 .nav-item.active { color: var(--sidebar-accent); }
-button.nav-item[data-route="supplier-checks"] { flex: 1; background: transparent; border: 0; text-align: start; }
-button.nav-item[data-route="supplier-checks"]:is(:hover, .active) { background: var(--sidebar-bg-hover); }
+button.nav-item[data-route] { flex: 1; min-width: 0; background: transparent; border: 0; text-align: start; }
+button.nav-item[data-route]:is(:hover, .active) { background: var(--sidebar-bg-hover); }
 button.nav-item [data-nav-disclosure] { margin-inline-start: auto; }
+button.nav-item[aria-expanded="false"] [data-nav-disclosure] { transform: rotate(-90deg); }
 .sidebar-collapsed button.nav-item [data-nav-disclosure] { display: none; }
 .cx-step { border-left: 1px solid var(--color-border); }
 .cx-kpi, .cx-kpi.is-attention, .cx-kpi.is-risk, .cx-kpi.is-good { border-top: 1px solid var(--color-border); }
