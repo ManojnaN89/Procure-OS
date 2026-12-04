@@ -62,13 +62,14 @@ regions:
 company_bank_account: {bank_code: HDFC, account_no: "000000000201", ifsc: HDFC0009992}
 opening_stock_date: "2026-11-01"
 price_list_dates: ["2026-10-01", "2026-12-30"]  # last prices paid: the date paid, and 90 days on
-replenishment_department: PRD  # whose head stands in as the manager of requests made from stock levels
+replenishment_department: PRD  # whose head owns requests made from stock levels
 
-# The Manager is accountable for both plants and for requests raised by planning.
+# Operations and Buyer head the departments where they raise material requests.
+# Manager can check those requests when a person is required.
 departments:
-  - [PRD, Production, U07]
+  - [PRD, Production, U01]
   - [STR, Stores, U07]
-  - [PUR, Purchase, U07]
+  - [PUR, Purchase, U03]
   - [FIN, Finance and Accounts, U07]
   - [MGT, Management, U07]
 
@@ -86,7 +87,7 @@ role_templates:
 role_permissions:
   Buyer: [request.create, request.view_own, request.approve, po.approve]
   Finance: [grn.create, grn.inspect, payment.record]
-  Manager: [budget.view, budget.manage, payment.approve, advance.approve, reports.view]
+  Manager: [budget.view, budget.manage, payment.approve, advance.approve, reports.view, material.manage]
 role_permissions_revoked:
   Manager: [supplier.propose, supplier.documents, contract.manage, benchmark.enter]
   Admin: [receipt.reconcile]
@@ -130,6 +131,9 @@ supplier_selection:
 
 autonomy:
   po.issue: auto
+
+# Seed confirmations use the live Autopilot policy. Any check it leaves open goes to Manager.
+demo_stock_checks: {autopilot: true, confirmer: manager}
 
 settings:
   - [clean_match_approver, rule, A clean match is approved by the three-way match rule]

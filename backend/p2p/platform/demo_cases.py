@@ -50,6 +50,7 @@ def _money(value: Decimal) -> Decimal:
 class _Run:
     def __init__(self, slug: str) -> None:
         self.slug = slug
+        self.company = demo.company(demo.MAIN)
         self.client = TestClient(app)
         self.db = Session(routing.engine_for(slug))
         self.today = business_today()
@@ -111,7 +112,7 @@ class _Run:
         self, lines: list[tuple[str, int]], why: str, *, submit: bool = True, gap: int = 0, requester: str = OPERATIONS
     ) -> str:
         """A request for stocked items, made the way the people make it: the requester asks Operations (a material
-        request and the check it proposes), Operations confirms what is in stock, and the draft request for the rest is
+        request and its proposed check), Autopilot or the Manager confirms stock, and the draft request for the rest is
         submitted. `lines` is what is to be bought: the store is asked for that much more than it holds, so its check
         leaves exactly that to buy. Returns the request number."""
         wanted = [(code, qty + int(self.free_stock(code))) for code, qty in lines]
@@ -129,10 +130,7 @@ class _Run:
         asked = list(made.get("material_request_nos") or [])
         if len(asked) != 1:
             raise demo.DemoError(f"{why} should ask the store for one material request, asked {asked}")
-        checks = self.call(OPERATIONS, "GET", f"/api/store-checks?mr_no={asked[0]}")
-        if len(checks) != 1:
-            raise demo.DemoError(f"{asked[0]} should have one stock check waiting, has {len(checks)}")
-        confirmed = self.call(OPERATIONS, "POST", f"/api/store-checks/{checks[0]['no']}/confirm", {})
+        confirmed = demo.confirm_seed_stock_check(self.db, self.company, self.slug, asked[0], self.today)
         left = list(confirmed.get("requests") or [])
         if len(left) != 1:
             raise demo.DemoError(f"the store check on {asked[0]} should leave one draft request, left {left}")
@@ -504,8 +502,7 @@ def _shortage(run: _Run) -> None:
         },
     )
     [mr] = made["material_request_nos"]
-    [check] = run.call(OPERATIONS, "GET", f"/api/store-checks?mr_no={mr}")
-    result = run.call(OPERATIONS, "POST", f"/api/store-checks/{check['no']}/confirm", {})
+    result = demo.confirm_seed_stock_check(run.db, run.company, run.slug, mr, run.today)
     if result.get("requests"):
         raise demo.DemoError(f"{mr} should stay short until the new seal has a price")
     run.out.cases["Shortage with no price"] = str(mr)

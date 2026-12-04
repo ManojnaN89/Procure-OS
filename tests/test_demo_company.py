@@ -129,11 +129,12 @@ def test_six_suppliers_can_all_be_used_one_is_a_micro_enterprise_and_one_has_the
     assert tuple(micro) == ("micro", True, 45, "24")  # in Gujarat: IGST
     contracts = db.execute(text("select code, supplier_code, status from contract")).all()
     assert [tuple(c) for c in contracts] == [("CNT-0001", "SUP-001", "active")]
-    by_status: dict[str, int] = dict(
-        db.execute(
+    by_status = {
+        str(status): int(n)
+        for status, n in db.execute(
             text("select status, count(*) from price_record where contract_code = 'CNT-0001' group by status")
-        ).all()
-    )
+        )
+    }
     assert by_status == {"active": 5, "draft": 2}  # the castings' revised rates from 1 Jan wait for a second person
 
 
@@ -145,13 +146,7 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
     assert (
         db.execute(text("select value from app_setting where key = 'replenishment_department'")).scalar_one() == "PRD"
     )
-    assert {r[0] for r in db.execute(text("select role from approver_role"))} == {
-        "plant_head",
-        "purchase_manager",
-        "director",
-        "finance_manager",
-        "buyer",  # the lowest order band's approver role (Autopilot step 3)
-    }
+    assert {r[0] for r in db.execute(text("select role from approver_role"))} == {"buyer", "manager"}
     # only touchless orders act alone (the profile's `autonomy`), and the planning signals that only tell a person
     # (migration 0262); everything else waits for a person
     auto = (
@@ -222,8 +217,6 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
     )
     assert result.order is not None
     with Session(routing.engine_for(apex.slug)) as db:
-        store_id = users.user_id_by_email(apex.slug, "operations@apexpumps.example")
-        assert store_id is not None
         material = db.execute(
             text(
                 "select m.no, m.requested_by, l.need_qty, l.reserved_qty from material_request m "
@@ -236,7 +229,7 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             text("select status, confirmed_by from stock_check where mr_no = :m and status = 'confirmed'"),
             {"m": material[0]},
         ).one()
-        assert check[0] == "confirmed" and check[1] == f"user:{store_id}"
+        assert check[0] == "confirmed" and check[1] == "service:autopilot"
         request = db.execute(
             text(
                 "select r.no, r.status, r.decision_reason, sum(l.qty) from request r "
@@ -272,7 +265,7 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             ),
             {"m": material[0]},
         ).one()
-        assert confirmation == ("user", str(store_id))
+        assert confirmation == ("service", "autopilot")
 
 
 def test_veridian_has_a_year_of_stock_history_and_qa_states(tmp_path: Path) -> None:
