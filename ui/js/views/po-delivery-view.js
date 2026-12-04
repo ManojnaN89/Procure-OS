@@ -14,6 +14,7 @@ const PoDeliveryView = {
   },
 
   state(po, open, receipts) {
+    if (po.sending) return ["Sending to supplier", "info"];
     if (po.days_late) return ["Delivery late", "blocked", "Waiting for delivery", plural(po.days_late, "day") + " late"];
     if (po.awaiting_delivery) {
       const single = open.length === 1 ? open[0] : null;
@@ -177,7 +178,7 @@ const PoDeliveryView = {
       const qty = (field) => receipt.quantities.filter((line) => line[field] != null)
         .map((line) => this.qty(line[field], line.uom)).join(" · ");
       rows.push({
-        at: receipt.at, what: receipt.status === "reversed" ? "Receipt reversed" : "Received",
+        at: receipt.at, posted: true, what: receipt.status === "reversed" ? "Receipt reversed" : "Received",
         link, document: receipt.challan, by: receipt.receiver, qty: qty("received"),
       });
       if (receipt.status === "posted" && receipt.inspected_at) rows.push({
@@ -197,7 +198,7 @@ const PoDeliveryView = {
     return `<div class="po-delivery-table"><table aria-label="Deliveries">
       <thead><tr><th>Date</th><th>What</th><th>Document</th><th>Quantity</th><th>By</th></tr></thead>
       <tbody>${rows.map((row) => `<tr>
-        <td>${esc(UI.date(row.at, { short: true }))}</td><td>${esc(row.what)}</td>
+        <td>${esc(row.posted ? UI.dateTime(row.at, { zone: true }) : UI.date(row.at, { short: true }))}</td><td>${esc(row.what)}</td>
         <td>${[row.link, row.document && `<span>${esc(row.document)}</span>`].filter(Boolean).join(" · ")}</td>
         <td>${esc(row.qty)}</td><td>${esc(row.by)}</td>
       </tr>`).join("") || '<tr><td colspan="5" class="cell-muted">No dispatch note or receipt yet</td></tr>'}</tbody>

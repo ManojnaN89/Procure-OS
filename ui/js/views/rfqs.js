@@ -213,7 +213,7 @@ const RfqsView = {
       columns: [
         { key: "rfq", label: UI.label("rfq", "RFQ") },
         { key: "quotes", label: "Quotes", numeric: true, width: 112 },
-        { key: "due", label: "Reply by", width: 111 }, { key: "status", label: "Status", width: 125 },
+        { key: "due", label: "Quote cutoff", width: 180 }, { key: "status", label: "Status", width: 125 },
         { key: "actions", label: "", sort: false, width: 145 },
       ],
       rows: shown.map((r) => ({
@@ -222,7 +222,7 @@ const RfqsView = {
         cells: {
           rfq: this.registerRecord(this.panelTitle(this.itemDetails?.get(r.id) || r), r.id) +
             (r.estimate == null ? "" : UI.tableText(UI.wholeMoney(r.estimate) + " estimate", "cell-muted")),
-          quotes: this.replyDots(r), due: UI.date(r.due_date),
+          quotes: this.replyDots(r), due: UI.quoteDeadline(r.quote_cutoff_at, r.due_date),
           status: (r.counter_offer_pending ? UI.statusChip("Counter-offer sent", "info") : r.status === "sent" && r.quote_count > 0
             ? UI.statusChip(`${plural(r.quote_count, "quote")} in`, "info")
             : `${statusBadge(r.status)}<div class="cell-muted">${this.esc(this.waitsFor(r))}</div>`) +
@@ -566,7 +566,7 @@ const RfqsView = {
     const title = r.award_waiting?.can_decide ? "RFQ award" : "RFQ";
     const request = r.request_no && UI.documentNumber(r.request_no, { href: `#/requisitions/${encodeURIComponent(r.request_no)}` });
     const need = this.needByDates(r);
-    const facts = [request ? `For ${request}` : "", this.esc(r.delivery_location_name), `Quotes due ${UI.date(r.due_date)}`,
+    const facts = [request ? `For ${request}` : "", this.esc(r.delivery_location_name), UI.quoteDeadline(r.quote_cutoff_at, r.due_date),
       need.length ? `Needed by ${need.map((date) => UI.date(date)).join(" / ")}` : ""];
     const canPreview = r.status === "draft" && r.proposal_id && Auth.can("rfq.send");
     return `${this.backLink()}<header class="card rec-head">
@@ -621,7 +621,7 @@ const RfqsView = {
       { name: `Quotes in (${c.quotes_received}/${c.invited})`, href: href + "?tab=quotes", done: quoteStageDone,
         lines: [latest ? UI.date(latest) : ""] },
       { name: "Award", href: href + "?tab=quotes", done: allAwarded || pending,
-        lines: [!allAwarded && !pending && r.due_date ? `By ${UI.date(r.due_date)}` : "", this.esc(r.owner_name)] },
+        lines: [!allAwarded && !pending && r.due_date ? UI.quoteDeadline(r.quote_cutoff_at, r.due_date) : "", this.esc(r.owner_name)] },
       ...(pending || approved ? [{ name: "Manager approval", done: approved,
         lines: [this.esc(r.award_waiting?.waiting_for || this.awardApprover(r.award_decision))] }] : []),
       ...(r.kind === "period" ? [{ name: "Rate contract", done: contracts.length > 0,
@@ -707,7 +707,7 @@ const RfqsView = {
       }).join("");
       box.innerHTML = UI.card({
         title: `What ${this.esc(name || who.name || supplier)} will receive`,
-        sub: `${this.docNo(r.id)} · to ${this.esc(who.email || "the supplier's address")} · reply by ${UI.date(r.due_date)}`,
+        sub: `${this.docNo(r.id)} · to ${this.esc(who.email || "the supplier's address")} · ${UI.quoteDeadline(r.quote_cutoff_at, r.due_date)}`,
         body: `
           <p class="u-mt-0 u-mb-2"><strong>Subject:</strong> ${this.esc(view.subject || "")}</p>
           <div class="u-muted u-mb-3">${this.paras(view.body)}</div>
@@ -1559,7 +1559,7 @@ const RfqsView = {
 
   extendCard(r) {
     if (!r.due_date) return "";
-    const deadline = `Quotes close <strong>${UI.date(r.due_date)}</strong>`;
+    const deadline = `<strong>${UI.quoteDeadline(r.quote_cutoff_at, r.due_date)}</strong>`;
     if (r.status !== "sent" || !Auth.can("rfq.send")) return `<div>${deadline}</div>`;
     return `<details class="rfq-deadline"><summary>${deadline} · <span>Change date</span></summary>
       <div class="rfq-inline-controls">

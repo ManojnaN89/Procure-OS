@@ -120,7 +120,7 @@ from p2p.requests import (
     reservation,
 )
 from p2p.requests import structure as request_structure
-from p2p.sourcing import award_approval, line_scope, price_history, quote_sheet, replies, rfq_document
+from p2p.sourcing import autopilot_buying, award_approval, line_scope, price_history, quote_sheet, replies, rfq_document
 from p2p.sourcing import documents as supplier_documents
 from p2p.sourcing import prospects as rfq_prospects
 from p2p.sourcing import service as sourcing
@@ -1758,7 +1758,7 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None, tab: str | None = None)
     sent = " and r.status = 'sent' order by r.created_at desc, r.no desc"
     rows = _rows(
         db,
-        "select r.no, r.status, r.due_date, r.request_no, r.created_at, r.proposal_id, r.kind, r.type, "  # noqa: S608 - fixed suffixes
+        "select r.no, r.status, r.due_date, r.autopilot_cutoff, r.request_no, r.created_at, r.proposal_id, r.kind, r.type, "  # noqa: S608 - fixed suffixes
         "r.delivery_location, "
         "r.period_from, r.period_to, r.confirmed_by, r.confirmed_at, r.review_task_id, c.name as category, "
         "r.sent_at, "
@@ -1823,6 +1823,7 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None, tab: str | None = None)
             and r["confirmed_at"] is None
             and can(db, ctx.user_id, "rfq.send", location=r["delivery_location"]),
             "due_date": r["due_date"].isoformat(),
+            "quote_cutoff_at": _iso(autopilot_buying.cutoff_of(r)),
             "request_no": r["request_no"],
             "category": r["category"],
             "location": places.get(r["delivery_location"], r["delivery_location"]),
@@ -1889,6 +1890,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if not rows:
         raise HTTPException(404, "Not found")
     r = rows[0]
+    due = sourcing.reply_due(db, r, pending=r["status"] == "draft")
     lines = _rows(
         db,
         "select l.*, d.suggested_qty, d.suggestion, sd.route, sd.route_rule, sd.reason, i.base_uom, i.attributes, "
@@ -1986,7 +1988,8 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "min_quotes_rule": r["min_quotes_rule"],
         "prospects_to_invite": rfq_prospects.prospects_for(db, no) if r["status"] in ("draft", "sent") else [],
         "request_no": r["request_no"],
-        "due_date": sourcing.reply_due(db, r, pending=r["status"] == "draft").isoformat(),
+        "due_date": due.isoformat(),
+        "quote_cutoff_at": _iso(autopilot_buying.cutoff_of({**r, "due_date": due})),
         "created_at": _iso(r["created_at"]),
         "sent_at": _iso(r["sent_at"]),
         "note": r["note"],
@@ -2505,6 +2508,9 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
             orders=numbers,
         )
     }
+    sending = dispatch.pending_sends(
+        ctx.slug, [(r["no"], r["version"]) for r in rows if r["status"] == "approved" and not r["hold_reason"]]
+    )
     person = approvals.org_code_of(db, ctx.user_id)
     assigned = set()
     if person and rows:
@@ -2522,6 +2528,8 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
     return [
         {
             **_po(r),
+            "sending": r["no"] in sending,
+            "sent_at": _iso(r["sent_at"]),
             "title": titles.get(r["no"]),
             **_po_register_facts(r, now, lines.get(r["no"], []), changes.get(r["no"]), r["no"] in dispatched),
             "autopilot_release": _po_undo(db, ctx, r, now, release_rows.get(r["no"])),
@@ -2702,11 +2710,12 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         raise HTTPException(404, "Not found")
     r = rows[0]
     send_state = _po_send_state(db, r)
+    ready = r["status"] == "approved" and not r["hold_reason"]
+    sending = bool(send_state["send_queued"])
     if not can_anywhere(db, ctx.user_id, "price.view"):
         delivery = po_delivery.detail(db, r, ctx.user_id, _PO_STATUS.get(r["status"], r["status"]))
-        delivery["can_send"] = (
-            r["status"] == "approved" and not r["hold_reason"] and can_anywhere(db, ctx.user_id, "po.send")
-        )
+        delivery["sending"] = sending
+        delivery["can_send"] = ready and not sending and can_anywhere(db, ctx.user_id, "po.send")
         if can_anywhere(db, ctx.user_id, "invoice.view"):
             delivery["invoice_progress"] = _po_invoice_status(db, no, track.Reader(db, ctx.user_id))
             delivery["confirmed_service"] = _po_confirmed_service(db, no)
@@ -2925,6 +2934,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             and not r["hold_reason"]
             and (send_state["send_retryable"] or not (send_state["send_queued"] or send_state["send_error"]))
         ),
+        "sending": bool(send_state["send_queued"]),
         "can_acknowledge": can_dispatch and dispatch.waiting_ack(r),
         "can_resend_link": can_dispatch and r["status"] == "sent",
         "can_receive": r["status"] in goods.RECEIVABLE and can_anywhere(db, ctx.user_id, "grn.create"),
@@ -2932,7 +2942,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             {
                 "id": g["no"],
                 "inspection": g["inspection_status"],
-                "at": _iso(g["gate_entry_at"]),
+                "at": _iso(g["created_at"]),
                 "name": _po_person(people, g["received_by"]),
                 "inspected_at": _iso(g["inspected_at"]),
                 "inspector": _po_person(people, g["inspected_by"]),
@@ -2942,7 +2952,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             }
             for g in _rows(
                 db,
-                "select g.no, g.inspection_status, g.gate_entry_at, g.status, g.source, "
+                "select g.no, g.inspection_status, g.created_at, g.status, g.source, "
                 "g.received_by, g.inspected_at, g.inspected_by, "
                 "exists (select 1 from stock_movement m where m.ref_doc = g.no and m.qty > 0 "
                 "and m.type in ('receipt', 'requalify') and m.quality = 'usable') as stock_recorded "
@@ -3266,7 +3276,7 @@ def goods_waiting(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
 def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     rows = _rows(
         db,
-        "select g.no, g.po_no, g.location_code, g.gate_entry_at, g.inspection_status, g.received_by, g.status, g.source, "
+        "select g.no, g.po_no, g.location_code, g.gate_entry_at, g.created_at, g.inspection_status, g.received_by, g.status, g.source, "
         "coalesce(s.trade_name, s.legal_name) as supplier, "
         "g.inspected_by, g.inspected_at, items.lines, items.received_items, items.pending_items, items.rejections, items.needed_by, "
         "array(select distinct rl.return_no from supplier_return_line rl where rl.gr_no = g.no order by rl.return_no) as returns "
@@ -3294,7 +3304,7 @@ def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
             "po_no": r["po_no"],
             "supplier": r["supplier"],
             "location": r["location_code"],
-            "received_at": _iso(r["gate_entry_at"]),
+            "received_at": _iso(r["created_at"]),
             "inspection": r["inspection_status"],
             "received_by": r["received_by"],
             "received_by_name": person(r["received_by"]),
@@ -3390,7 +3400,7 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "po_no": g["po_no"],
         "supplier": supplier,
         "location": g["location_code"],
-        "received_at": _iso(g["gate_entry_at"]),
+        "received_at": _iso(g["created_at"]),
         "received_by": g["received_by"],
         "received_by_name": people(g["received_by"] or g["posted_by"]),
         "next_owner": people.display(people(owner)) or team,

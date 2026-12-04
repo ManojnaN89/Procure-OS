@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import org_code_of
 from p2p.invoices import trace, track
+from p2p.orders import dispatch
+from p2p.platform.outbox import tenant_of
 from p2p.platform.rows import rows
 from p2p.platform.sod import user
 
@@ -90,7 +92,7 @@ def request_for_user(db: Session, no: str, uid: int) -> dict[str, Any]:
 def order_next(db: Session, no: str) -> dict[str, Any]:
     head = db.execute(
         text("""
-        select p.status, p.buyer, coalesce(s.delegate, s.approver) as approver,
+        select p.status, p.buyer, p.version, p.hold_reason, coalesce(s.delegate, s.approver) as approver,
                coalesce(supplier.trade_name, supplier.legal_name) as supplier
         from po p join supplier on supplier.code = p.supplier_code
         left join po_approval_step s on s.po_no = p.no and s.round = p.approval_round and s.status = 'pending'
@@ -110,6 +112,12 @@ def order_next(db: Session, no: str) -> dict[str, Any]:
         "rejected": ("rejected", None, "Order rejected"),
         "cancelled": ("cancelled", None, "Order cancelled"),
     }.get(head.status, ("purchase_order", head.buyer, "With the buyer"))
+    if (
+        head.status == "approved"
+        and not head.hold_reason
+        and no in dispatch.pending_sends(tenant_of(db), [(no, head.version)])
+    ):
+        owner, message = None, "Sending to supplier"
     people = trace.People(db)
     return {
         "no": no,

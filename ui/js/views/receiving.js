@@ -297,7 +297,7 @@ const ReceivingView = {
           receipt: UI.documentNumber(row.id, { href: this.recordHref(row.id, "receipts"), showType: false }),
           order: UI.documentNumber(row.po_no, { href: this.orderHref(row.po_no), showType: false }) +
             UI.tableText(row.supplier, "cell-muted"),
-          items: this.listItems(row.received_items || row.items), received: UI.date(row.received_at, { short: true }),
+          items: this.listItems(row.received_items || row.items), received: UI.dateTime(row.received_at, { zone: true }),
           person: UI.tableText(person),
           quality: (row.status === "reversed" ? statusBadge(row.status) :
             rejected || label ? UI.statusChip(rejected || label, rejected ? "blocked" : tone) : "—") +
@@ -367,7 +367,7 @@ const ReceivingView = {
             receipt: `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(row.id)}</button>` +
               UI.tableText(row.supplier, "cell-muted"),
             order: UI.documentNumber(row.po_no, { href: this.orderHref(row.po_no) }),
-            received: UI.date(row.received_at), lines: this.esc(row.lines ?? "—"),
+            received: UI.dateTime(row.received_at, { zone: true }), lines: this.esc(row.lines ?? "—"),
             items: row.items?.map((item) =>
               UI.tableText(`${item.name} · ${UI.quantity(item.qty, item.uom, 4)}`) +
               (item.code ? UI.tableText(item.code, "cell-muted doc-no") : "")).join("") || "—",
@@ -836,7 +836,7 @@ const ReceivingView = {
       owner: receipt.next_owner, nextStep: receipt.next_step,
       facets: [
         ["Purchase order", UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) })],
-        ["Received", UI.dateTime(receipt.received_at)],
+        ["Received", UI.dateTime(receipt.received_at, { zone: true })],
         [Labels.term("location"), this.place(receipt.location, receipt.location_name)],
         ["Received by", this.esc(UI.person(receipt.received_by, receipt.received_by_name))],
         ["Inspected by", receipt.inspected_by ? this.esc(UI.person(receipt.inspected_by, receipt.inspected_by_name)) : ""],

@@ -1,17 +1,26 @@
 """Supplier portal canvas reads and the Finance verification flow."""
 
 import re
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
+import pytest
 from sqlalchemy import text
-from test_supplier_portal import CONTACT, PATH, PROOF, START, _invite, _login, client
+from test_supplier_portal import CONTACT, PATH, PROOF, START, Company, client
+from test_supplier_portal import _invite as invite_supplier
+from test_supplier_portal import _login as login_supplier
 from test_supplier_portal import portal_world as portal_world
 
 from p2p.platform import mail, outbox
 
+PortalWorld = tuple[Callable[..., Company], list[datetime], list[str]]
+_invite = cast(Callable[[Company, str, str], None], invite_supplier)
+_login = cast(Callable[..., dict[str, str]], login_supplier)
 
-def test_supplier_profile_shows_its_own_registered_company_fields(portal_world):
+
+def test_supplier_profile_shows_its_own_registered_company_fields(portal_world: PortalWorld) -> None:
     # Given distinct company records sharing the same supplier contact email.
     make, _, sent = portal_world
     company = make()
@@ -35,7 +44,7 @@ def test_supplier_profile_shows_its_own_registered_company_fields(portal_world):
     assert "2 Fixture Road" not in str(profile)
 
 
-def test_uninvited_supplier_cannot_download_the_rfq_pdf_or_excel_form(portal_world):
+def test_uninvited_supplier_cannot_download_the_rfq_pdf_or_excel_form(portal_world: PortalWorld) -> None:
     # Given an invitation addressed to only one of the two suppliers.
     make, _, sent = portal_world
     company = make()
@@ -53,7 +62,7 @@ def test_uninvited_supplier_cannot_download_the_rfq_pdf_or_excel_form(portal_wor
         assert client.get(f"{PATH}/rfqs/RFQ-SHEET/{suffix}", headers=other).status_code == 404
 
 
-def test_quote_preview_prices_complete_lines_without_creating_a_draft(portal_world):
+def test_quote_preview_prices_complete_lines_without_creating_a_draft(portal_world: PortalWorld) -> None:
     # Given an invited supplier has priced one line inclusive of GST.
     make, _, sent = portal_world
     company = make()
@@ -90,12 +99,13 @@ def test_quote_preview_prices_complete_lines_without_creating_a_draft(portal_wor
     with_freight = client.post(path, headers=invited, json={**offer, "freight_included": False, "freight": "125.75"})
     assert with_freight.status_code == 200, with_freight.text
     assert with_freight.json()["subtotal_with_freight"] == "1125.75"
-    assert with_freight.json()["total_with_freight"] == "1305.75"
+    assert with_freight.json()["gst"] == "202.64"
+    assert with_freight.json()["total_with_freight"] == "1328.39"
     assert client.post(path, headers=other, json=offer).status_code == 404
     assert company.db.execute(text("select count(*) from supplier_portal_quote_draft")).scalar_one() == 0
 
 
-def test_supplier_order_amounts_come_from_the_issued_snapshot(portal_world):
+def test_supplier_order_amounts_come_from_the_issued_snapshot(portal_world: PortalWorld) -> None:
     # Given a purchase order with one issued version and a different unsent revision.
     make, _, sent = portal_world
     company = make()
@@ -134,7 +144,7 @@ def test_supplier_order_amounts_come_from_the_issued_snapshot(portal_world):
     assert client.get(f"{PATH}/orders/PO-CANVAS", headers=other).status_code == 404
 
 
-def test_supplier_payments_keep_foreign_amounts_out_of_next_payment_and_holds(portal_world):
+def test_supplier_payments_keep_foreign_amounts_out_of_next_payment_and_holds(portal_world: PortalWorld) -> None:
     # Given one approved payment run with a separate amount for each supplier.
     make, _, sent = portal_world
     company = make()
@@ -174,7 +184,9 @@ def test_supplier_payments_keep_foreign_amounts_out_of_next_payment_and_holds(po
     assert [(row["invoice_no"], row["orders"], row["discount"]) for row in rows] == [("A-1", [], None)]
 
 
-def test_finance_records_a_callback_and_uses_a_one_time_code_for_the_same_bank_candidate(portal_world, monkeypatch):
+def test_finance_records_a_callback_and_uses_a_one_time_code_for_the_same_bank_candidate(
+    portal_world: PortalWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Given a supplier has submitted a bank candidate with proof.
     make, _, sent = portal_world
     company = make()
@@ -193,11 +205,13 @@ def test_finance_records_a_callback_and_uses_a_one_time_code_for_the_same_bank_c
     company.db.rollback()
     finance = company.headers("Finance", "canvas")
     path = f"/api/vendors/A/bank-review/{candidate}"
-    captured = []
+    captured: list[str] = []
 
-    def send(address, subject, body, **kwargs):
+    def send(address: str, subject: str, body: str, **kwargs: object) -> str:
         if subject == "Verify supplier bank details":
-            captured.append(re.search(r"code is (\d{6})", body)[1])
+            found = re.search(r"code is (\d{6})", body)
+            assert found is not None
+            captured.append(found[1])
         return "<synthetic@fixture.example>"
 
     monkeypatch.setattr(mail, "send_email", send)
@@ -245,7 +259,7 @@ def test_finance_records_a_callback_and_uses_a_one_time_code_for_the_same_bank_c
     )
 
 
-def test_rejecting_a_bank_candidate_keeps_the_current_account_live(portal_world):
+def test_rejecting_a_bank_candidate_keeps_the_current_account_live(portal_world: PortalWorld) -> None:
     # Given a supplier submits replacement details alongside a live account.
     make, _, sent = portal_world
     company = make()
@@ -288,7 +302,7 @@ def test_rejecting_a_bank_candidate_keeps_the_current_account_live(portal_world)
     )
 
 
-def test_portal_message_thread_uses_recipient_scope_with_a_shared_order_reference(portal_world):
+def test_portal_message_thread_uses_recipient_scope_with_a_shared_order_reference(portal_world: PortalWorld) -> None:
     # Given two suppliers get separate emails referring to the same reference.
     make, _, sent = portal_world
     company = make()
@@ -322,7 +336,7 @@ def test_portal_message_thread_uses_recipient_scope_with_a_shared_order_referenc
     assert client.get(path, headers=other).status_code == 404
 
 
-def test_dashboard_uses_an_empty_score_without_supplier_observations(portal_world):
+def test_dashboard_uses_an_empty_score_without_supplier_observations(portal_world: PortalWorld) -> None:
     # Given the supplier has no order, receipt or price records.
     make, _, sent = portal_world
     company = make()

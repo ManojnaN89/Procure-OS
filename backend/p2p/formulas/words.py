@@ -40,10 +40,14 @@ def payment_terms_words(
     raw = (code or "").strip()
     if days is not None:
         start = _BASELINE.get(baseline or "invoice_date", "invoice")
-        return "Immediate on receipt of invoice" if days == 0 and start == "invoice" else f"{days} days from {start}"
+        if days == 0:
+            return "Immediate on receipt of invoice" if start == "invoice" else f"Payment on {start}"
+        return f"{days} days from {start}"
     upper = raw.upper()
     if upper.startswith("NET") and upper[3:].rstrip("RA").isdigit():
         number = upper[3:].rstrip("RA")
+        if not number.strip("0"):
+            return payment_terms_words(None, days=0, baseline=upper[-1])
         return f"{number} days from {_BASELINE.get(upper[-1], 'invoice')}"
     if name and name.strip():
         said = name.strip()

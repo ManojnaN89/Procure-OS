@@ -9,6 +9,7 @@ from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from statistics import median
 
 from p2p.formulas.money import format_inr, round_money
+from p2p.formulas.orders import quote_tax
 
 PAISA = Decimal("0.01")
 
@@ -48,7 +49,7 @@ def landed_cost(value: Decimal, charges: Decimal, gst_rate: Decimal) -> Landed:
     The charges carry the rate of the goods they travel with (an approximation of the order's rule, which takes the
     highest rate among the goods).
     """
-    tax = round_money((value + charges) * gst_rate / 100)
+    tax = quote_tax(value, charges, gst_rate)
     return Landed(value, charges, tax, value + charges + tax)
 
 

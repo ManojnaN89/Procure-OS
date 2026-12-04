@@ -67,7 +67,7 @@ const PurchaseOrdersView = {
     { key: "all", label: "All", test: () => true },
     { key: "late", label: "Late or at risk", test: (r) => r.delivery?.risk?.length, emptyTitle: "No deliveries at risk" },
     { key: "answer", label: "Supplier to answer", test: (r) => r.supplier_answer_pending },
-    { key: "autopilot", label: "By Autopilot", test: (r) => r.automatic_issue === "autopilot" || !!r.autopilot_release },
+    { key: "autopilot", label: "By Autopilot", test: (r) => r.automatic_issue === "autopilot" && !!r.sent_at },
     {
       key: "approve", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
       emptyTitle: "Nothing is waiting for approval",
@@ -215,7 +215,8 @@ const PurchaseOrdersView = {
       tabs.querySelector(`[data-filter-key="${key}"]`)?.focus();
     });
     const shown = rows.filter(view.test);
-    const canSend = this.VIEWS.find((item) => item.key === "send").test;
+    const approved = this.VIEWS.find((item) => item.key === "send").test;
+    const canSend = (order) => approved(order) && !order.sending;
     const bulk = Auth.can("po.send") && shown.some(canSend) ? UI.bulkBar({
       actions: '<button type="button" class="btn btn-sm" id="poSendSelected">Send selected</button>',
     }) : "";
@@ -359,6 +360,7 @@ const PurchaseOrdersView = {
 
   listNextStep(r) {
     if (r.held) return "Review price hold";
+    if (r.sending) return "Sending to supplier";
     const stage = r.supplierStage;
     if (stage?.kind === "decline" && stage.change_status === "accepted"
         && this.displayStatus(r) === "cancelled") return "Choose another supplier";
@@ -455,6 +457,9 @@ const PurchaseOrdersView = {
     try {
       po = await API.getPurchaseOrder(encodeURIComponent(id));
       if (!container.isConnected || routeTurn !== Router.turn) return;
+      if (po.sending) setTimeout(() => {
+        if (container.isConnected && routeTurn === Router.turn) this.renderDetail(container, id, true);
+      }, 3000);
       if (po.delivery_view) return PoDeliveryView.render(container, po);
       let stages, ppv;
       [controls, stages, ppv] = await Promise.all([
@@ -662,7 +667,7 @@ const PurchaseOrdersView = {
     if (po.hold_reason) return ["On hold", po.hold_reason];
     if (["pending", "submitted"].includes(status)) return ["Waiting for approval", this.nowNote(po)];
     if (status === "draft") return ["Draft", "Waiting to be submitted for approval"];
-    if (status === "approved") return ["Ready to send", "Waiting to be sent to the supplier"];
+    if (status === "approved") return po.sending ? ["Sending to supplier"] : ["Ready to send", "Waiting to be sent to the supplier"];
     if (["proposed", "waiting_approval"].includes(change)) return ["Supplier change requested",
       change === "proposed" ? "Waiting for Buyer review" : "Waiting for Manager review"];
     if (po.delivery_days_late) return [status === "part_received" ? "Waiting for the remaining delivery" : "Waiting for delivery",
@@ -733,13 +738,13 @@ const PurchaseOrdersView = {
         po.acknowledged_at, this.acceptedBy(po)]] : []),
       ...(po.contract_code ? [[this.recordLink(po.contract_code, this.contractHref(po)), "Rate contract"]] : []),
       ...(po.receipts?.length ? po.receipts.map((r) => [this.recordLink(r.id, this.receiptHref(r)),
-        r.status === "reversed" ? "Goods receipt reversed" : "Goods receipt", r.at, r.name]) : [["Goods receipt", "None yet"]]),
+        r.status === "reversed" ? "Goods receipt reversed" : "Goods receipt", r.at, r.name, true]) : [["Goods receipt", "None yet"]]),
       ...(po.invoice_progress?.records?.length ? po.invoice_progress.records.map((i) => [
         this.recordLink(i.id, this.invoiceHref(i)), `Invoice · ${Terms.plain(i.status)}`, i.at, i.name,
       ]) : [["Invoice", po.invoice_progress?.restricted ? "Access restricted" : "None yet"]]),
     ];
-    return rows.map(([link, what, at, who]) => `<tr><td>${link}</td><td>${this.esc(what)}</td>
-      <td>${at ? UI.date(at) : ""}</td><td>${this.personMarkup(who)}</td></tr>`).join("");
+    return rows.map(([link, what, at, who, receipt]) => `<tr><td>${link}</td><td>${this.esc(what)}</td>
+      <td>${at ? (receipt ? UI.dateTime(at, { zone: true }) : UI.date(at)) : ""}</td><td>${this.personMarkup(who)}</td></tr>`).join("");
   },
 
   personMarkup(name) {
@@ -859,7 +864,7 @@ const PurchaseOrdersView = {
     if (status === "sent" && stage?.change_status === "waiting_approval") return chip("Waiting for manager review", "waiting");
     if (status === "sent" && stage?.kind && stage.change_status !== "rejected") return chip("Buyer to follow up", "waiting");
     if (status === "sent") return chip("Waiting for supplier answer", "waiting");
-    if (status === "approved") return chip("Ready to send to supplier", "info");
+    if (status === "approved") return chip(po.sending ? "Sending to supplier" : "Ready to send to supplier", "info");
     if (["submitted", "pending"].includes(status)) return chip("Waiting for approval", "waiting");
     return neutral ? chip(Terms.plain(status), ["cancelled", "rejected"].includes(status) ? "blocked" : "draft") : statusBadge(status);
   },
@@ -953,7 +958,7 @@ const PurchaseOrdersView = {
     if (s === "pending" || s === "submitted") {
       return po.waiting_for ? `Waiting for ${po.waiting_for} to approve version ${po.version}.` : `Waiting for an approver for version ${po.version}.`;
     }
-    if (s === "approved") return "Approved: a buyer sends it to the supplier.";
+    if (s === "approved") return po.sending ? "The system is sending this order." : "Approved: a buyer sends it to the supplier.";
     if (s === "sent") {
       const due = po.ack_due_on ? ` Confirmation ${po.ack_overdue ? "was" : "is"} due on ${UI.date(po.ack_due_on)}.` : "";
       if (po.ack_overdue) return `The supplier has not confirmed this order yet.${due}`;
@@ -973,7 +978,7 @@ const PurchaseOrdersView = {
     const a = po.approval || {};
     return {
       approve: !!a.can_act,
-      send: !!po.can_send,
+      send: !!po.can_send && !po.sending,
       acknowledge: !!po.can_acknowledge,
       receive: !!po.can_receive,
       resend: !!po.can_resend_link,
@@ -997,7 +1002,7 @@ const PurchaseOrdersView = {
     const delivery = po.delivery_progress;
     const waitingToReceive = !delivery || delivery.covered < delivery.lines;
     const choices = [
-      may.approve && btn("poApprove", "Approve", "ti-check"),
+      may.approve && btn("poApprove", "Approve order", "ti-check"),
       may.resubmit && btn("poResubmit", "Resubmit for approval", "ti-send"),
       may.send && btn("poSend", po.send_error ? "Retry now" : "Send to supplier", "ti-send"),
       reminder,
@@ -1023,12 +1028,9 @@ const PurchaseOrdersView = {
     ].filter(Boolean);
     const more = extra.length ? `<details class="suite-overflow" id="poMoreActions"><summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
       <div class="suite-overflow-body">${extra.join("")}</div></details>` : "";
-    const fields = !may.approve ? "" : `<dialog class="suite-confirm" id="poDecisionDialog" aria-labelledby="poDecisionTitle"><div class="suite-confirm-body">
-        <h2 id="poDecisionTitle"></h2>${DecisionsView.orderDecisionFields(po, "po")}
-        <p id="poDecisionMessage" class="field-error" role="alert" hidden></p></div></dialog>`;
+    const fields = may.approve ? DecisionsView.orderDecisionDialog(po, "po") : "";
     const sendStatus = po.send_error
-      ? `<p class="field-error" role="status">Sending failed: ${this.esc(po.send_error)}</p>`
-      : po.send_queued ? '<p role="status">Sending to the supplier</p>' : "";
+      ? `<p class="field-error" role="status">Sending failed: ${this.esc(po.send_error)}</p>` : "";
     return { primary: sendStatus + primary, secondary: header + more, fields };
   },
 
@@ -1151,7 +1153,7 @@ const PurchaseOrdersView = {
     const receiptRows = receipts.map((g) => `<tr>
       <td>${UI.documentNumber(g.id, { href: Auth.can("grn.create", "po.create", "grn.inspect", "audit.view") ? `#/receiving/${encodeURIComponent(g.id)}` : "" })}</td>
       <td>${esc(this.INSPECTION_WORD[g.inspection] || "Received")}</td>
-      <td>${UI.date(g.at)}</td>
+      <td>${UI.dateTime(g.at, { zone: true })}</td>
     </tr>`).join("");
     return `<section class="card">
       <div class="card-head">
@@ -1181,6 +1183,7 @@ const PurchaseOrdersView = {
 
   /** What was sent, when, and what the supplier has said since — in words, the way a buyer would say it. */
   dispatchSentence(po) {
+    if (po.sending) return '<p class="u-m-0">Sending to supplier.</p>';
     if (!po.sent_at) {
       return po.status === "approved"
         ? `<p class="u-m-0">Approved, not sent to the supplier yet.</p>`
@@ -1517,8 +1520,6 @@ const PurchaseOrdersView = {
       UI.actionToast({ number: po.id, outcome: { approve: "approved", reject: "rejected", "send-back": "sent back" }[verb], next: result.next,
         href: Auth.can("track.view") ? TrackView.href(po.id) : this.href(po) });
       await refresh();
-      // an approved order is often sent by the system a moment later: read it again so "Send" does not linger
-      if (verb === "approve") for (const ms of [3000, 8000]) setTimeout(() => { if (root.isConnected) refresh(); }, ms);
     });
 
     on("poSend", async (button) => {

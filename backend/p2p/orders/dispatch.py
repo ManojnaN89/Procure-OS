@@ -34,7 +34,7 @@ from p2p.formulas.words import count
 from p2p.invoices import tolerances
 from p2p.masters import suppliers as supplier_records
 from p2p.orders import document, supplier_links, versions
-from p2p.platform import audit, emails, outbox, reference, routing, worker
+from p2p.platform import audit, emails, outbox, reference, routing, tenants, worker
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
 
@@ -474,6 +474,21 @@ def _auto_send(ctx: worker.JobContext) -> None:
         except DispatchError as exc:
             db.rollback()
             log.info("order %s was not sent: %s", ctx.payload.get("po_no"), exc)
+
+
+def pending_sends(tenant: str, orders: list[tuple[str, int]]) -> set[str]:
+    """Orders whose current version has a queued or running automatic send."""
+    if not orders:
+        return set()
+    with tenants.control_engine().connect() as conn:
+        keys = conn.execute(
+            text(
+                "select dedupe_key from job where tenant_slug = :tenant and kind = :kind "
+                "and status in ('queued', 'running') and dedupe_key = any(:keys)"
+            ),
+            {"tenant": tenant, "kind": JOB, "keys": [f"{no}:{version}" for no, version in orders]},
+        ).scalars()
+        return {key.rsplit(":", 1)[0] for key in keys}
 
 
 def queue_if_automatic(db: Session, tenant: str, po_no: str) -> None:

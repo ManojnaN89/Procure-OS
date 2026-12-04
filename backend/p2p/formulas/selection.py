@@ -139,7 +139,7 @@ def charged_rate(gst_rate: Decimal, gst_reg_type: str | None) -> Decimal:
 def total_cost(value: Decimal, charges: Decimal, tax: Decimal, input_credit: bool) -> Decimal:
     """What a quote costs us: price times quantity, plus freight and other charges, plus GST only when the input credit
     cannot be claimed (claimed GST comes back, so it is shown but not counted)."""
-    return value + charges + (D(0) if input_credit else tax)
+    return round_money(value + charges + (D(0) if input_credit else tax))
 
 
 def terms_score(days: int, longest: int) -> Decimal:

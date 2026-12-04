@@ -82,10 +82,21 @@ const UI = {
     return Number.isNaN(date.getTime()) ? "—" : formatter.format(date).replace(/\bSept\b/, "Sep");
   },
 
-  dateTime(value) {
+  dateTime(value, { zone = false } = {}) {
     if (value === null || value === undefined || value === "") return "—";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? "—" : this.dateTimeFormatter.format(date).replace(/\bSept\b/, "Sep");
+    if (Number.isNaN(date.getTime())) return "—";
+    return this.dateTimeFormatter.format(date).replace(/\bSept\b/, "Sep") + (zone ? " IST" : "");
+  },
+
+  quoteDeadline(cutoff, due) {
+    const instant = new Date(cutoff || (due ? `${due}T23:59:00+05:30` : ""));
+    if (Number.isNaN(instant.getTime())) return "—";
+    const atMidnight = (instant.getTime() + 330 * 60_000) % 86_400_000 === 0;
+    const lastMinute = atMidnight ? new Date(instant.getTime() - 1) : instant;
+    const time = this.dateTimeFormatter.formatToParts(lastMinute);
+    const part = (type) => time.find((entry) => entry.type === type)?.value;
+    return `Quotes due by ${this.date(lastMinute)}, ${part("hour")}:${part("minute")} ${part("dayPeriod")}`;
   },
 
   month(value) {
@@ -1397,7 +1408,7 @@ const UI = {
     return `<div class="suite-form-actions">${secondary}${primary}</div>`;
   },
 
-  bindTypeAhead(input, list, options) {
+  bindTypeAhead(input, list, options, { onChoose } = {}) {
     list.id = `typeAhead-${this.nextPickerId = (this.nextPickerId || 0) + 1}`;
     input.setAttribute("role", "combobox");
     input.setAttribute("aria-autocomplete", "list");
@@ -1413,7 +1424,7 @@ const UI = {
     };
     const open = () => {
       const words = input.value.trim().toLowerCase().split(/\s+/);
-      matches = options().filter(({ label }) => words.every((word) => label.toLowerCase().includes(word))).slice(0, 20);
+      matches = options().filter(({ label, search = label }) => words.every((word) => search.toLowerCase().includes(word))).slice(0, 20);
       active = -1;
       input.removeAttribute("aria-activedescendant");
       list.innerHTML = matches.map(({ label, detail }, i) => `<li id="${list.id}-${i}" role="option" aria-selected="false" data-choice="${i}">
@@ -1425,7 +1436,8 @@ const UI = {
     const choose = (index) => {
       if (!matches[index]) return;
       input.value = matches[index].label;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
+      if (onChoose) onChoose(matches[index]);
+      else input.dispatchEvent(new Event("input", { bubbles: true }));
       close();
     };
     close();
@@ -1458,7 +1470,7 @@ const UI = {
         option.scrollIntoView({ block: "nearest" });
       }
     });
-    return () => { if (!list.hidden) open(); };
+    return Object.assign(() => { if (!list.hidden) open(); }, { close });
   },
 
   fieldError(input, message = "") {
