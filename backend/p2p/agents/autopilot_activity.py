@@ -563,11 +563,17 @@ def _sent_orders(db: Session, since: datetime, until: datetime, plant: str | Non
     return rows(
         db,
         """
-        select no, request_no, version, taxable, sent_at from po
-        where sent_at >= :since and sent_at < :until and status <> 'cancelled'
-          and nullif(human_approval_role, '') is null and (touchless or approved_by = 'service:autopilot')
-          and (cast(:plant as text) is null or ship_to_location = :plant)
-        order by sent_at, no
+        select p.no, p.request_no, p.version, p.taxable, p.sent_at
+        from po p
+        left join po_approved_version av on av.po_no = p.no and av.version = p.approved_version
+        where p.sent_at >= :since and p.sent_at < :until and p.status <> 'cancelled'
+          and (p.touchless or av.approved_by = 'service:autopilot')
+          and not exists (
+              select 1 from po_approval_step st where st.po_no = p.no and st.round = p.approval_round
+              and st.status = 'approved' and st.acted_by is not null and st.role <> ''
+          )
+          and (cast(:plant as text) is null or p.ship_to_location = :plant)
+        order by p.sent_at, p.no
         """,
         since=since,
         until=until,

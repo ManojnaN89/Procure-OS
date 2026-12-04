@@ -1,7 +1,8 @@
 """The role home, the control tower, the KPI formulas and the alert engine."""
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,6 +16,7 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.formulas import kpis as k
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.main import app
+from p2p.masters import documents_and_contracts, supplier_status
 from p2p.platform import alerts, proposals, sod, users
 
 D = Decimal
@@ -82,7 +84,7 @@ def _notified(shop_: Session, user_id: int) -> list[tuple[str, str, str | None]]
     ]
 
 
-def _alert(shop_: Session, key: str) -> dict:
+def _alert(shop_: Session, key: str) -> dict[str, Any]:
     shop_.expire_all()
     return dict(shop_.execute(text("select * from alert where key = :k"), {"k": key}).mappings().one())
 
@@ -364,7 +366,7 @@ def test_the_daily_job_runs_the_rules_and_queues_itself_for_the_next_morning(sto
     )
     store.commit()
 
-    alerts._daily(worker.JobContext(id=-1, tenant=slug, payload={}, now=datetime(2026, 11, 6, 2, 0, tzinfo=alerts.UTC)))
+    alerts._daily(worker.JobContext(id=-1, tenant=slug, payload={}, now=datetime(2026, 11, 6, 2, 0, tzinfo=UTC)))
 
     assert _alert(store, "stale_requisition:R-S")["status"] == "open"
     with tenants.control_engine().connect() as c:
@@ -376,15 +378,13 @@ def test_the_daily_job_runs_the_rules_and_queues_itself_for_the_next_morning(sto
             .scalars()
             .all()
         )
-    assert len(queued) == 1 and queued[0] == datetime(
-        2026, 11, 7, 2, 0, tzinfo=alerts.UTC
-    )  # 07:30 India time, next day
+    assert len(queued) == 1 and queued[0] == datetime(2026, 11, 7, 2, 0, tzinfo=UTC)  # 07:30 India time, next day
 
 
 # ---- the role home ----------------------------------------------------------------------------
 
 
-def _sections(shop_: Session, user_id: int, role: str) -> dict[str, dict]:
+def _sections(shop_: Session, user_id: int, role: str) -> dict[str, dict[str, Any]]:
     body = client.get("/api/workspace", headers=_headers(shop_.info["slug"], user_id, role)).json()
     return {s["key"]: s for s in body["sections"]}
 
@@ -417,9 +417,10 @@ def test_the_buyer_sees_orders_to_send_and_acknowledge_and_the_store_sees_goods_
     buyer = _sections(store, people["Buyer"], "Buyer")
     receiving = _sections(store, people["Store"], "Store")
 
-    assert buyer["to_acknowledge"]["rows"] == [
-        {"id": po_no, "label": po_no, "sub": "₹ 1,180.00", "link": f"#/purchase-orders/{po_no}"}
-    ]
+    (waiting,) = buyer["to_acknowledge"]["rows"]
+    sent_at = store.execute(text("select sent_at from po where no = :no"), {"no": po_no}).scalar_one()
+    assert datetime.fromisoformat(waiting.pop("since")) == sent_at
+    assert waiting == {"id": po_no, "label": po_no, "sub": "₹ 1,180.00", "link": f"#/purchase-orders/{po_no}"}
     assert "to_send" not in buyer  # sections with nothing in them are left out
     assert receiving["to_receive"]["count"] == 1 and receiving["to_receive"]["rows"][0]["sub"] == "Alpha Traders"
     _receive(store, po_no, "10")
@@ -456,7 +457,7 @@ def test_an_approver_sees_proposals_that_need_them_but_never_their_own(store: Se
 
     assert "suppliers" not in _sections(store, people["Approver"], "Approver")  # they asked, so someone else decides
     other_view = _sections(store, other, "Approver")
-    assert other_view["suppliers"]["count"] == 1 and other_view["suppliers"]["link"] == "/admin/approvals"
+    assert other_view["suppliers"]["count"] == 1 and other_view["suppliers"]["link"] == "#/decisions"
     assert "suppliers" not in _sections(store, people["Buyer"], "Buyer")  # a buyer may not approve it
 
 
@@ -504,13 +505,22 @@ def _people(shop_: Session) -> dict[str, str]:
     return codes
 
 
-def _inbox(shop_: Session, user_id: int, role: str) -> dict:
+def _inbox(shop_: Session, user_id: int, role: str) -> dict[str, Any]:
     res = client.get("/api/decisions", headers=_headers(shop_.info["slug"], user_id, role))
     assert res.status_code == 200, res.text
-    return res.json()
+    return cast(dict[str, Any], res.json())
 
 
-def test_the_decisions_inbox_lists_what_waits_on_one_person_oldest_first(store: Session, outbox: Outbox) -> None:  # noqa: F811
+@pytest.fixture
+def inbox_without_seeded_onboarding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the shared supplier and contract fixtures out of these focused inbox scenarios."""
+    monkeypatch.setattr(documents_and_contracts, "awaiting_activation", lambda *_: [])
+    monkeypatch.setattr(supplier_status, "onboarding_queue", lambda *_: {"to_verify": [], "to_activate": []})
+
+
+def test_the_decisions_inbox_lists_what_waits_on_one_person_oldest_first(
+    store: Session, outbox: Outbox, inbox_without_seeded_onboarding: None
+) -> None:  # noqa: F811
     people = _roles(store)
     codes = _people(store)
     for no, day, approver in (("R-NEW", "2026-11-04", codes["Approver"]), ("R-OLD", "2026-10-26", codes["Approver"])):
@@ -558,7 +568,7 @@ def test_the_decisions_inbox_lists_what_waits_on_one_person_oldest_first(store: 
 
 
 def test_the_inbox_names_a_supplier_change_and_a_service_but_never_own_proposals(
-    store: Session, outbox: Outbox
+    store: Session, outbox: Outbox, inbox_without_seeded_onboarding: None
 ) -> None:  # noqa: F811
     people = _roles(store)
     codes = _people(store)
@@ -632,7 +642,7 @@ def test_every_stage_places_its_cases_by_age_and_location_and_can_be_drilled_int
         and stages["po_sent"]["oldest_days"] == 26
     )
     assert tower["locations"] == ["WH-BLR"] and stages["awaiting_receipt"]["count"] == 0
-    assert tower["location_names"] == {"WH-BLR": "Store"}
+    assert tower["location_names"] == {"WH-BLR": "Bengaluru store"}
     assert client.get("/api/control-tower?location=NOPE", headers=h).json()["stages"][5]["count"] == 0
     drill = client.get("/api/control-tower/po_sent?bucket=15%2B&location=WH-BLR", headers=h).json()
     assert drill["rows"] == [

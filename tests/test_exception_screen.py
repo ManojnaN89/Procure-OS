@@ -115,4 +115,5 @@ def test_given_an_inspection_rejection_and_a_wrong_ifsc_when_listed_then_actions
     assert (rejected.party, rejected.record_no, rejected.record_link) == ("supplier", "GRN-1", "#/receiving/GRN-1")
     assert (rejected.action_label, rejected.action_link) == ("Raise return", "#/returns?view=holds&hold=14")
     assert (returned.action_label, returned.action_link) == ("Fix bank details", "#/vendors/SUP%2F1")
-    assert returned.record_link == "#/payments/runs/RUN-1"
+    assert returned.record_link == "#/payments/runs/RUN-1?payment=PAY-1"
+    assert returned.owner == "Unassigned"

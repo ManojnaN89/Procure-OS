@@ -820,7 +820,7 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
         kind = "payment_failed" if r["kind"] == "payment_failed" else "payment_left_out"
         payload = r["payload"] or {}
         run_no = payload.get("run") or r["run_no"]
-        reason = bank_return_reason(str(payload.get("reason") or r["fail_reason"] or ""))
+        reason = bank_return_reason(str(payload.get("reason") or r.get("fail_reason") or ""))
         payment_no = payload.get("payment")
         href = f"#/payments/runs/{quote(run_no, safe='')}" if run_no else "#/payments/runs"
         if payment_no:
@@ -838,7 +838,7 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
             f"Payment to {r['supplier_name']} failed"
             if kind == "payment_failed" and r["supplier_name"]
             else str(r["title"]),
-            r["owner_name"] or "Unassigned",
+            r.get("owner_name") or "Unassigned",
             "Record the new payment, or plan the next run"
             if kind == "payment_failed"
             else "Name another approver or a deputy",

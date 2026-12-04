@@ -116,18 +116,21 @@ def budgets(env: Env) -> list[dict[str, Any]]:
                 "used": spent,
                 "budget": budget,
                 "share": share,
-                "percent": (share * 100).quantize(Decimal("0.01")) if share is not None else None,
                 "tone": rules.budget_tone(spent, budget),
             }
         )
     return sorted(out, key=lambda r: -(r["share"] or Decimal(0)))
 
 
+def budget_percent(share: Decimal | None) -> str | None:
+    return str((share * 100).quantize(Decimal("0.01"))) if share is not None else None
+
+
 def budget_figure(env: Env, rows: list[dict[str, Any]], href: str) -> dict[str, str]:
     watched = [r for r in rows if r["tone"]]
     if watched:
         top = watched[0]
-        sub = f"{top['name']} at {top['percent']}%"
+        sub = f"{top['name']} at {budget_percent(top['share'])}%"
     else:
         sub = "no budget set" if not rows else "every budget below 90% used"
     return kpi(
@@ -201,7 +204,7 @@ def recommendations(env: Env, items: list[dict[str, Any]], budget_rows: list[dic
         passes = rules.passes_budget_on(r["used"], r["budget"], start, env.today)
         if passes and passes <= end:
             out.append(rec("Budget run rate", f"Passes budget about {day(passes, env.today)}",
-                           f"{r['name']} is at {r['percent']}% of {inr(r['budget'])} for the year.",
+                           f"{r['name']} is at {budget_percent(r['share'])}% of {inr(r['budget'])} for the year.",
                             "Review the budget", f"{BUDGETS}&{urlencode({'holder': r['holder'], 'centre': str(r['centre']).lower()})}"))  # fmt: skip
             break
     old = [i for i in items if (i.get("age_days") or 0) >= 1]

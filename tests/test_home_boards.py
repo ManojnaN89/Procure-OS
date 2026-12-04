@@ -502,12 +502,31 @@ def test_only_recent_imports_with_problems_are_counted_and_listed(db: Session) -
     assert row["reason"] == "2 rows left out" and tile["value"] == "1"
 
 
+@pytest.mark.parametrize("touchless", [True, False])
 def test_an_issued_autopilot_order_without_a_decision_log_still_counts_once(
     db: Session,
+    touchless: bool,
 ) -> None:  # noqa: F811
     buyer = _person(db, "Buyer")
     _order(db, "PO-AUTO", need_by=TODAY, promised=None)
-    db.execute(text("update po set touchless = true where no = 'PO-AUTO'"))
+    _order(db, "PO-HUMAN", need_by=TODAY, promised=None)
+    if touchless:
+        db.execute(text("update po set touchless = true where no = 'PO-AUTO'"))
+    else:
+        db.execute(
+            text(
+                "insert into po_approved_version (po_no, version, approved_by, total, snapshot) "
+                "select no, version, 'service:autopilot', total, '{}'::jsonb from po where no = 'PO-AUTO'"
+            )
+        )
+        db.execute(text("update po set approved_version = version where no = 'PO-AUTO'"))
+    db.execute(text("update po set touchless = true where no = 'PO-HUMAN'"))
+    db.execute(
+        text(
+            "insert into po_approval_step (po_no, round, step, role, approver, status, acted_by) "
+            "select no, approval_round, 1, 'Approver', 'U-M', 'approved', 'U-M' from po where no = 'PO-HUMAN'"
+        )
+    )
     db.commit()
 
     headers = _headers(buyer.slug, buyer.user_id, "Buyer")

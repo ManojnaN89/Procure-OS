@@ -24,7 +24,7 @@ def budget_use(
     return {"rows": [
         {"holder": r["holder"], "centre": r["centre"], "name": r["name"], "tone": r["tone"],
          "budget": str(r["budget"]), "used": str(r["used"]),
-         "percent": str(r["percent"]) if r["percent"] is not None else None}
+         "percent": manager.budget_percent(r["share"])}
         for r in manager.budgets(env)
         if (not watch or r["tone"]) and (holder is None or r["holder"] == holder and r["centre"] == centre)
     ]}  # fmt: skip
@@ -45,7 +45,7 @@ def delivery_risk_lines(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
             "href": f"#/purchase-orders/{r['po_no']}",
             "action": "Open order",
         }
-        for r in supply.at_risk(env, supply.open_lines(env))
+        for r in supply.visible_risks(env, supply.open_lines(env))
     ]
 
 

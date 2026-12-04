@@ -328,7 +328,7 @@ def board(env: Env) -> dict[str, Any]:
     rfqs = open_rfqs(env) if env.may_read("quotations") else []
     orders = unconfirmed_orders(env) if env.may_read("orders") else []
     open_lines = supply.open_lines(env) if env.can(*supply.RISK_READ) else []
-    risky = supply.at_risk(env, open_lines)
+    risky = supply.visible_risks(env, open_lines)
     return {
         "headline": headline(env, lines, rfqs, orders, risky),
         "action": {"label": "Open RFQs", "href": RFQS},

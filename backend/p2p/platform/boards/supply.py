@@ -44,11 +44,14 @@ def open_lines(env: Env) -> list[dict[str, Any]]:
 
 
 def at_risk(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in lines if rules.delivery_at_risk(r["due"], r["promised_date"], r["need_by"], env.today)]
+
+
+def visible_risks(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         r
-        for r in lines
-        if rules.delivery_at_risk(r["due"], r["promised_date"], r["need_by"], env.today)
-        and any(can(env.db, env.uid, right, location=r["ship_to_location"]) for right in RISK_READ)
+        for r in at_risk(env, lines)
+        if any(can(env.db, env.uid, right, location=r["ship_to_location"]) for right in RISK_READ)
     ]
 
 
@@ -60,7 +63,7 @@ def feeds_build_soon(env: Env, line: dict[str, Any]) -> bool:
 def risk_figure(env: Env, lines: list[dict[str, Any]], *, label: str, by_value: bool = False) -> dict[str, str]:
     """Open lines overdue or promised after their need-by, as count and value; red when one feeds a build within 10
     days (for the buyer, amber otherwise)."""
-    risky = at_risk(env, lines)
+    risky = visible_risks(env, lines)
     value = sum((r["value"] or Decimal(0) for r in risky), Decimal(0))
     shown = f"{len(risky)} · {format_inr(value)}" if risky else "0"
     soon = any(feeds_build_soon(env, r) for r in risky)

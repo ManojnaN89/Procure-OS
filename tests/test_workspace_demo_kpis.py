@@ -3,8 +3,11 @@ from decimal import Decimal
 from unittest.mock import Mock
 
 import pytest
-from p2p.platform import workspace_api
 from sqlalchemy.orm import Session
+
+from p2p.invoices import price_measures
+from p2p.platform import alerts, observation, reference, workspace_api
+from p2p.requests import supply_cases
 
 
 def test_decisions_use_the_linked_invoice_amount_and_keep_the_rfq_proposal_identity(
@@ -12,15 +15,48 @@ def test_decisions_use_the_linked_invoice_amount_and_keep_the_rfq_proposal_ident
 ) -> None:
     # Given one linked invoice, one older release with no invoice and an RFQ proposal.
     items = [
-        {"kind": "invoice.release_block", "record": "proposal 1", "value": "0.00"},
-        {"kind": "invoice.release_block", "record": "proposal 2", "value": None},
-        {"kind": "rfq.send", "record": "proposal 3", "link": "#/rfqs"},
+        {
+            "kind": "invoice.release_block",
+            "kind_label": "Blocked invoice",
+            "proposal_id": 1,
+            "value": "0.00",
+            "link": "#/decisions",
+        },
+        {
+            "kind": "invoice.release_block",
+            "kind_label": "Blocked invoice",
+            "proposal_id": 2,
+            "value": None,
+            "link": "#/decisions",
+        },
+        {"kind": "rfq.send", "kind_label": "RFQ to send", "proposal_id": 3, "link": "#/rfqs"},
     ]
     read = Mock(
         return_value=[
-            {"id": 1, "invoice": "PI-TEST-1", "total": Decimal("1234.56"), "rfq": None},
-            {"id": 2, "invoice": None, "total": None, "rfq": None},
-            {"id": 3, "total": None, "rfq": "RFQ-TEST-3"},
+            {
+                "id": 1,
+                "action": "invoice.release_block",
+                "payload": {"invoice": "PI-TEST-1"},
+                "invoice": "PI-TEST-1",
+                "total": Decimal("1234.56"),
+                "document": None,
+            },
+            {
+                "id": 2,
+                "action": "invoice.release_block",
+                "payload": {},
+                "invoice": None,
+                "total": None,
+                "document": None,
+            },
+            {
+                "id": 3,
+                "action": "rfq.send",
+                "payload": {"rfq": "RFQ-TEST-3"},
+                "invoice": None,
+                "total": None,
+                "document": None,
+            },
         ]
     )
     db = Mock(spec=Session)
@@ -36,7 +72,8 @@ def test_decisions_use_the_linked_invoice_amount_and_keep_the_rfq_proposal_ident
     assert [item.get("value") for item in items] == ["1234.56", None, None]
     reader.can_read.assert_called_once_with("invoice", "PI-TEST-1")
     reader.has.assert_called_once_with("rfq", "RFQ-TEST-3", "rfq.send")
-    assert items[2]["record"] == "proposal 3"
+    assert items[2]["record"] == "RFQ-TEST-3" and items[2]["proposal_id"] == 3
+    assert items[0]["record"] == "PI-TEST-1" and items[1]["link"] == "#/decisions?proposal=2"
     assert items[2]["link"] == "#/rfqs/RFQ-TEST-3"
 
 
@@ -47,12 +84,12 @@ def test_delivery_risks_count_each_order_once_and_use_the_managers_places(monkey
     today = date(2026, 12, 3)
     monkeypatch.setattr(workspace_api, "business_today", lambda: today)
     monkeypatch.setattr(workspace_api, "can_anywhere", Mock(return_value=True))
-    monkeypatch.setattr(workspace_api.observation, "manager_locations", Mock(return_value=["PLANT-A"]))
-    monkeypatch.setattr(workspace_api.reference, "calendar_for", Mock())
+    monkeypatch.setattr(observation, "manager_locations", Mock(return_value=["PLANT-A"]))
+    monkeypatch.setattr(reference, "calendar_for", Mock())
     overdue = Mock(return_value=[Mock(subject_id="PO-A", title="Goods are overdue")])
-    monkeypatch.setattr(workspace_api.alerts, "late_deliveries", overdue)
+    monkeypatch.setattr(alerts, "late_deliveries", overdue)
     monkeypatch.setattr(
-        workspace_api.supply_cases,
+        supply_cases,
         "listing",
         Mock(
             return_value=[
@@ -81,7 +118,7 @@ def test_zero_ppv_is_data_when_a_measure_exists(monkeypatch: pytest.MonkeyPatch)
     # Given a real PPV entry that nets to zero.
     today = date(2026, 12, 3)
     db = Mock(spec=Session)
-    monkeypatch.setattr(workspace_api.price_measures, "monthly_ppv", Mock(return_value={"amount": "0.00", "above": 0}))
+    monkeypatch.setattr(price_measures, "monthly_ppv", Mock(return_value={"amount": "0.00", "above": 0}))
     db.execute.return_value.scalar_one.return_value = True
 
     # When the dashboard reads the month.

@@ -155,6 +155,10 @@ def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, mo
     seven = control_tower.Item("REQ-7", "REQ-7", None, Decimal(0), date(2026, 10, 28), "#/requisitions/REQ-7")
     eight = control_tower.Item("REQ-8", "REQ-8", None, Decimal(0), date(2026, 10, 27), "#/requisitions/REQ-8")
     monkeypatch.setattr(control_tower, "stage_items", lambda _, stage: [seven, eight] if stage == "sourcing" else [])
+    monkeypatch.setattr(env.db, "execute", lambda *_: [("U-BUY", "Asha Shah")])
+    monkeypatch.setattr(
+        control_tower, "_rows", lambda *_, **kw: [{"no": number, "owner": "U-BUY"} for number in kw["nos"]]
+    )
     # When the Manager opens the tile's control tower link
     tile = manager.stuck_figure([{"label": "Sourcing", "values": {"stuck": 1}}])
     age = int(parse_qs(urlsplit(tile["href"][1:]).query)["min_age"][0])
@@ -164,6 +168,7 @@ def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, mo
     assert [(row["id"], row["age_days"], row["link"]) for row in result["rows"]] == [
         ("REQ-8", 8, "#/requisitions/REQ-8"),
     ]
+    assert (result["rows"][0]["owner"], result["rows"][0]["next_step"]) == ("Asha Shah", "Choose a buying route")
 
 
 def test_the_budget_watch_list_uses_the_same_annual_holders_as_the_tile(
