@@ -353,7 +353,9 @@ const Nav = {
         const area = tab.route === "requisitions" ? menu.key : "";
         const destination = JSON.stringify([tab.route, section, area, tab.kinds || []]);
         if (tab.inSidebar === false || destinations.has(destination) ||
-          (menu.key === "payments" && tab.key === "bank-verification")) return { ...tab, inSidebar: false };
+          (menu.key === "payments" && tab.key === "bank-verification") ||
+          // hidden until market prices update themselves from real sources (owner, 4 Dec)
+          ["market-prices", "forward-buys"].includes(tab.key)) return { ...tab, inSidebar: false };
         destinations.add(destination);
         return tab;
       });
