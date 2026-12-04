@@ -1,10 +1,15 @@
-/** The sidebar follows one order. A menu opens the first tab the person can use. */
+/** The sidebar follows one order. Groups disclose their pages without navigating. */
 const MASTER_TABS = [
-  ["items", "Items"], ["boms", "Bills of Material"], ["locations", "Locations", "locations", { term: "location" }],
+  ["items", "Items"], ["boms", "Bills of material"], ["locations", "Locations", "locations", { term: "location" }],
 ];
 const MOVED_NAV_TABS = {
   "material-requests": { demand: "material-planning", shortages: "material-planning" },
   integrations: { items: "master-data", boms: "master-data", locations: "master-data" },
+  inventory: {
+    stock: "material-requests", reorder: "material-requests", batches: "material-requests",
+    held: ["quality-inspection", "holds"],
+  },
+  "quality-holds": { holds: "quality-inspection" },
 };
 
 const SETUP_ACTIONS = [
@@ -25,41 +30,35 @@ const Nav = {
     { key: "service-confirmations", label: "Service Confirmations", icon: "checklist", tabs: [
       ["services", "Service Confirmations"],
     ] },
-    { key: "material-planning", label: "Material Planning", icon: "sitemap", roles: ["planner"], tabs: [
-      ["runs", "MRP", "mrp"],
-      ["requirements", "MRP", "mrp", { inSidebar: false }],
-      ["exceptions", "Planning Exceptions", "exceptions", { kinds: ["demand", "late_supply", "po_late", "plan_changed", "need_at_risk"] }],
+    { key: "material-planning", label: "Planning", icon: "sitemap", roles: ["planner"], disclosure: true, tabs: [
+      ["plan-tracker", "Production orders"],
+      ["runs", "MRP runs", "mrp"],
+      ["requirements", "MRP runs", "mrp", { inSidebar: false }],
+      ["exceptions", "Planning exceptions", "exceptions", { inSidebar: false, kinds: ["demand", "late_supply", "po_late", "plan_changed", "need_at_risk"] }],
       ["forecast", "Demand Forecast", "demand-forecast", { needs: "mrp.run", inSidebar: false }],
-      ["shortages", "Material Shortages"],
-      ["plan-tracker", "Plan tracker"],
-      ["demand", "Demand Imports"],
+      ["shortages", "Shortages"],
+      ["demand", "Demand imports"],
     ] },
-    { key: "master-data", label: "Master Data", icon: "database", roles: ["planner", "admin"], tabs: MASTER_TABS },
-    { key: "goods-receipt", label: "Goods Receipt", icon: "truck-delivery", roles: ["storekeeper"], tabs: [
-      ["inbound", "Inbound", "receiving"],
-      ["receipts", "Receipts", "receiving"],
-      ["unordered", "Unordered Receipts", "receive-without-order", { inSidebar: false }],
-      ["returns", "Returns", "returns"],
-    ] },
-    { key: "inventory", label: "Inventory", icon: "packages", roles: ["storekeeper"], tabs: [
+    { key: "material-requests", label: "Store", icon: "packages", roles: ["storekeeper"], disclosure: true, tabs: [
+      ["material-requests", "Material requests"], ["store-check", "Stock checks"],
       ["stock", "Stock", "inventory", { section: "stock" }],
-      ["reorder", "To reorder", "inventory", { section: "reorder" }],
-      ["held", "Held", "inventory", { section: "held", needs: "stock.view" }],
+      ["reorder", "Below reorder point", "inventory", { section: "reorder" }],
       ["batches", "Batches", "inventory", { section: "batches", needs: "stock.view" }],
     ] },
-    { key: "material-requests", label: "Material Requests", icon: "building-factory-2", roles: ["storekeeper"], tabs: [
-      ["material-requests", "Requests"], ["store-check", "Stock Checks"],
+    { key: "goods-receipt", label: "Receiving", icon: "truck-delivery", roles: ["storekeeper"], disclosure: true, tabs: [
+      ["inbound", "Expected deliveries", "receiving"],
+      ["receipts", "Goods receipts", "receiving"],
+      ["unordered", "Unordered Receipts", "receive-without-order", { inSidebar: false }],
+      ["returns", "Returns to supplier", "returns"],
     ] },
-    { key: "quality-inspection", label: "Quality Inspection", icon: "clipboard-check", roles: ["quality"], tabs: [
-      ["pending", "Pending", "receiving", { needs: "grn.inspect" }],
-      ["holds", "Holds", "returns", { needs: "stock.view", section: "holds" }],
-      ["history", "History", "receiving", { needs: "grn.inspect" }],
+    { key: "quality-inspection", label: "Quality", icon: "clipboard-check", roles: ["quality"], disclosure: true, tabs: [
+      ["pending", "To inspect", "receiving", { needs: "grn.inspect" }],
+      ["holds", "On hold", "returns", { needs: "stock.view", section: "holds" }],
+      ["history", "Inspection history", "receiving", { needs: "grn.inspect" }],
     ] },
-    { key: "quality-holds", label: "Quality Holds", icon: "shield-check", roles: ["quality"], inSidebar: false, tabs: [
-      ["holds", "Quality Holds", "returns", { needs: "stock.view" }],
-    ] },
-    { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], tabs: [
-      ["requisitions", "Requisitions to Source", "requisitions"],
+    { key: "master-data", label: "Master Data", icon: "database", roles: ["planner", "storekeeper", "quality", "admin"], disclosure: true, tabs: MASTER_TABS },
+    { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], disclosure: true, tabs: [
+      ["requisitions", "Purchase requests", "requisitions"],
       ["rfqs", "RFQs & Quotations"],
       ["purchase-orders", "Purchase Orders"],
       ["exceptions", "Automated Purchasing Exceptions", "exceptions", { inSidebar: false, needs: "rfq.create po.create po.send", kinds: [
@@ -69,10 +68,10 @@ const Nav = {
       ] }],
       ["automated-report", "Autopilot activity", "automated-report", { needs: "rfq.create po.create po.send" }],
     ] },
-    { key: "supplier-management", label: "Suppliers", icon: "building-store", roles: ["buyer"], tabs: [
-      ["vendors", "Suppliers"],
+    { key: "supplier-management", label: "Suppliers", icon: "building-store", roles: ["buyer", "purchase_manager"], disclosure: true, tabs: [
+      ["vendors", "Supplier list"],
       ["documents", "Identity and documents", "supplier-checks", { needs: "supplier.verify_docs supplier.activate", section: "documents" }],
-      ["bank", "Bank account checks", "supplier-checks", { needs: "supplier.verify_bank", section: "bank" }],
+      ["bank", "Bank account checks", "supplier-checks", { needs: "supplier.verify_bank", section: "bank", inSidebar: false }],
       ["onboarding", "Onboarding", "vendors", { needs: "supplier.propose" }],
       ["contracts", "Contracts"],
       ["market-prices", "Market prices", "contracts"],
@@ -82,8 +81,8 @@ const Nav = {
       ["documents", "Identity and documents", "supplier-checks", { needs: "supplier.verify_docs supplier.activate", section: "documents" }],
       ["bank", "Bank account checks", "supplier-checks", { needs: "supplier.verify_bank", section: "bank" }],
     ] },
-    { key: "approvals", label: "Approvals", icon: "checks", roles: ["approver", "plant_head", "purchase_manager", "director"], tabs: [
-      ["decisions", "Approval Inbox"],
+    { key: "approvals", label: "Approvals", icon: "checks", roles: ["approver", "plant_head", "purchase_manager", "director"], disclosure: true, tabs: [
+      ["decisions", "Approval inbox"],
       ["exceptions", "Exceptions", "exceptions", { inSidebar: false }],
       ["automated-report", "Autopilot activity", "automated-report", { roles: ["purchase_manager"], needs: "po.approve" }],
     ] },
@@ -104,7 +103,7 @@ const Nav = {
     { key: "invoices", label: "Invoices", icon: "file-invoice", roles: ["ap"], tabs: [
       ["invoices", "Invoices"],
     ] },
-    { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance", "payment_preparer"], tabs: [
+    { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance", "payment_preparer"], disclosure: true, tabs: [
       ["grni", "Received not invoiced", "reconciliation", { needs: "invoice.view payment.view", section: "grni" }],
       ["bank", "Bank Lines", "reconciliation", { roles: ["finance", "payment_preparer"], needs: "payment.view payment.propose", section: "bank" }],
       ["supplier-statements", "Supplier Statements", "reconciliation", { section: "statements" }],
@@ -112,11 +111,11 @@ const Nav = {
       ["trace", "Order Trace", "reconciliation", { needs: "track.view", section: "trace" }],
       ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", section: "gst" }],
     ] },
-    { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance", "payment_preparer"], tabs: [
-      ["due", "Due", "payments", { needs: "payment.propose tds.confirm", section: "due" }],
-      ["tds", "TDS to confirm", "payments", { needs: "payment.propose tds.confirm", section: "tds" }],
-      ["runs", "Runs", "payments", { section: "runs" }],
-      ["advances", "Advances", "payments", { section: "advances" }],
+    { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance", "payment_preparer"], disclosure: true, tabs: [
+      ["due", "Due for payment", "payments", { needs: "payment.propose tds.confirm", section: "due" }],
+      ["tds", "TDS", "payments", { needs: "payment.propose tds.confirm", section: "tds" }],
+      ["runs", "Payment runs", "payments", { section: "runs" }],
+      ["advances", "Advance payments", "payments", { section: "advances" }],
       ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank", section: "bank-changes" }],
     ] },
     { key: "budgets-period-close", label: "Budgets & Period Close", icon: "lock-square", roles: ["finance"], tabs: [
@@ -126,7 +125,7 @@ const Nav = {
       ["order-closure", "Order Closure", "close", { section: "orders" }],
       ["commitments", "Open PO Commitments", "po-commitments", { needs: "commitments.view" }],
     ] },
-    { key: "configuration", label: "Configuration", icon: "settings", tabs: [
+    { key: "configuration", label: "Configuration", icon: "settings", disclosure: true, tabs: [
       ["company", "Company", "configuration-company"],
       ["people-roles", "Users and roles", "configuration-people"],
       ["approvals", "Approval rules", "configuration-approvals"],
@@ -145,7 +144,7 @@ const Nav = {
         ["onboarding", "Onboarding"], ["integrations", "Integrations"], ["master-data", "ERP master data"],
       ] }],
     ] },
-    { key: "audit-jobs", label: "Audit & Jobs", icon: "history", tabs: [
+    { key: "audit-jobs", label: "Audit & Jobs", icon: "history", disclosure: true, tabs: [
       ["audit", "Audit log", "audit", { needs: "audit.view" }],
       ["failed-jobs", "Background jobs", "exceptions", { needs: "audit.view", kinds: ["job_failed"] }],
       ["trail", "AI activity", "trail", { needs: "audit.view" }],
@@ -312,7 +311,8 @@ const Nav = {
     const holdsRole = (required) => !required || required.some((key) => roles.includes(key));
     const menuGrant = {
       "purchase-requisitions": "request.create request.view_own", "material-planning": "mrp.run mrp.release",
-      "goods-receipt": "grn.create", "purchasing-workbench": "rfq.create po.create po.send",
+      "goods-receipt": "grn.create", "material-requests": "material.manage stock.view",
+      "purchasing-workbench": "rfq.create po.create po.send",
       "supplier-management": "supplier.propose contract.manage contract.activate", approvals: "request.approve po.approve invoice.approve payment.approve",
       reconciliation: "invoice.view payment.view",
       configuration: "admin.settings admin.users admin.rules",
@@ -325,7 +325,7 @@ const Nav = {
       if (menu.key === "company-setup" && !this.setupAdmin()) return [];
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
-      // owner, 3 Dec: one Suppliers menu (the checks moved in), and these areas stay off the menu for the demo
+      // The checks moved into Suppliers. These other areas stay off the demo menu.
       if (["supplier-checks", "procurement-overview", "reports", "budgets-period-close"].includes(menu.key)) return [];
       const planning = menu.key === "material-planning";
       const regularMenu = (holdsRole(menu.roles) ||
@@ -337,6 +337,8 @@ const Nav = {
           (menu.key === "supplier-management" && tab.key === "vendors" && supplierPermission) ||
           (menu.key === "supplier-management" && tab.key === "contracts" && Auth.can("contract.activate")) ||
           (menu.key === "supplier-management" && ["documents", "bank"].includes(tab.key) && this.permits(tab.needs)) ||
+          (menu.key === "quality-inspection" && tab.key === "holds" &&
+            (holdsRole(["planner", "storekeeper"]) || customRole)) ||
           (menu.key === "approvals" && tab.key === "decisions" && inboxPermission) ||
           (menu.key === "budgets-period-close" && tab.key === "prices" && this.permits(tab.needs))) &&
         (holdsRole(tab.roles) || (customRole && menu.key !== "procurement-overview" && this.permits(tab.needs))) &&
@@ -353,7 +355,11 @@ const Nav = {
         const section = tab.section || (["receiving", "contracts", "vendors"].includes(tab.route) ? tab.key : "");
         const area = tab.route === "requisitions" ? menu.key : "";
         const destination = JSON.stringify([tab.route, section, area, tab.kinds || []]);
+        const otherSupplierRole = menu.key === "supplier-management" &&
+          (tab.key === "onboarding" && roles.includes("purchase_manager") && !roles.includes("buyer") ||
+            tab.key === "documents" && roles.includes("buyer") && !roles.includes("purchase_manager"));
         if (tab.inSidebar === false || destinations.has(destination) ||
+          otherSupplierRole ||
           (menu.key === "payments" && tab.key === "bank-verification") ||
           // hidden until market prices update themselves from real sources (owner, 4 Dec)
           ["market-prices", "forward-buys"].includes(tab.key)) return { ...tab, inSidebar: false };
@@ -361,7 +367,8 @@ const Nav = {
         return tab;
       });
       const first = tabs.find((tab) => tab.inSidebar !== false);
-      return first ? [{ ...menu, inSidebar, tabs: [first, ...tabs.filter((tab) => tab !== first)] }] : [];
+      return tabs.length ? [{ ...menu, inSidebar: inSidebar && !!first,
+        tabs: first ? [first, ...tabs.filter((tab) => tab !== first)] : tabs }] : [];
     });
   },
 
@@ -437,19 +444,22 @@ const Nav = {
       this.expanded = new Set(WorkViews.active() === "buyer" ? ["purchasing-workbench"] : []);
     }
     host.replaceChildren(...this.visible.filter((menu) => menu.inSidebar !== false).map((menu) => {
-      const disclosure = menu.key === "supplier-checks";
+      const sidebarTabs = menu.tabs.filter((tab) => tab.inSidebar !== false);
+      const disclosure = this.isDisclosure(menu);
       const link = document.createElement(disclosure ? "button" : "a");
       link.className = "nav-item";
       link.title = menu.label;
       link.dataset.route = menu.key;
       if (disclosure) link.type = "button";
-      else link.href = this.href(menu.key, menu.tabs[0]);
-      link.dataset.defaultNavTab = menu.tabs[0].key;
-      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span><span class="nav-count" aria-hidden="true" hidden></span>`;
-      const sidebarTabs = menu.tabs.filter((tab) => tab.inSidebar !== false);
-      const duplicate = sidebarTabs.findIndex((tab) => this.href(menu.key, tab) === link.getAttribute("href"));
-      if (duplicate >= 0) link.dataset.navTab = sidebarTabs.splice(duplicate, 1)[0].key;
-      if (!sidebarTabs.length) return link;
+      else {
+        link.href = this.href(menu.key, sidebarTabs[0]);
+        link.dataset.navTab = sidebarTabs[0].key;
+      }
+      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span>`;
+      if (!disclosure) {
+        link.insertAdjacentHTML("beforeend", '<span class="nav-count" aria-hidden="true" hidden></span>');
+        return link;
+      }
       const group = document.createElement("div");
       group.className = "suite-nav-area";
       const sub = document.createElement("div");
@@ -458,28 +468,18 @@ const Nav = {
       sub.hidden = !this.expanded.has(menu.key);
       sub.innerHTML = sidebarTabs.map((tab) =>
         `<a class="nav-item" href="${this.href(menu.key, tab)}" data-nav-tab="${tab.key}"><span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.label)}</span><span class="nav-count" hidden></span></a>`).join("");
-      const toggle = document.createElement("button");
-      toggle.type = "button";
-      toggle.className = "icon-btn suite-nav-toggle";
-      toggle.setAttribute("aria-controls", sub.id);
-      toggle.setAttribute("aria-expanded", String(!sub.hidden));
-      toggle.setAttribute("aria-label", `${menu.label} pages`);
-      toggle.innerHTML = '<i class="ti ti-chevron-down" aria-hidden="true"></i>';
-      toggle.onclick = () => this.openArea(menu.key, sub.hidden);
       const row = document.createElement("div");
       row.className = "suite-nav-row";
-      if (disclosure) {
-        link.insertAdjacentHTML("beforeend", '<i class="ti ti-chevron-down" data-nav-disclosure aria-hidden="true"></i>');
-        link.setAttribute("aria-controls", sub.id);
-        link.setAttribute("aria-expanded", String(!sub.hidden));
-        link.onclick = () => {
-          if (this.railCollapsed) {
-            this.showFlyout(sub);
-            sub.querySelector("a")?.focus();
-          } else this.openArea(menu.key, sub.hidden);
-        };
-        row.append(link);
-      } else row.append(link, toggle);
+      link.insertAdjacentHTML("beforeend", '<i class="ti ti-chevron-down" data-nav-disclosure aria-hidden="true"></i>');
+      link.setAttribute("aria-controls", sub.id);
+      link.setAttribute("aria-expanded", String(!sub.hidden));
+      link.onclick = () => {
+        if (this.railCollapsed) {
+          if (this.flyout === sub) this.hideFlyout(sub);
+          else this.showFlyout(sub);
+        } else this.openArea(menu.key, sub.hidden);
+      };
+      row.append(link);
       group.append(row, sub);
       group.onpointerenter = () => this.showFlyout(sub);
       group.onpointerleave = () => {
@@ -509,6 +509,10 @@ const Nav = {
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);
     for (const [area, counts] of this.counts) this.setCounts(area, counts);
+  },
+
+  isDisclosure(menu) {
+    return menu.disclosure || menu.tabs.filter((tab) => tab.inSidebar !== false).length > 1;
   },
 
   openArea(key, open) {
@@ -586,11 +590,7 @@ const Nav = {
       } else {
         sub.removeAttribute("popover");
         sub.hidden = !this.expanded.has(link.dataset.route);
-        if (link.tagName === "BUTTON") link.setAttribute("aria-expanded", String(!sub.hidden));
-        else {
-          link.removeAttribute("aria-controls");
-          link.removeAttribute("aria-expanded");
-        }
+        link.setAttribute("aria-expanded", String(!sub.hidden));
       }
     });
   },
@@ -627,10 +627,9 @@ const Nav = {
     this.counts?.set(area, counts);
     const parent = document.querySelector(`#navList [data-route="${CSS.escape(area)}"]`);
     const children = document.getElementById(`nav-${area}`)?.querySelectorAll("[data-nav-tab]") || [];
-    const firstTab = parent && ![...children].some((link) => link.dataset.navTab === parent.dataset.defaultNavTab) ? parent : null;
-    for (const link of [firstTab, ...children].filter(Boolean)) {
+    for (const link of [parent, ...children].filter((item) => item?.dataset.navTab)) {
       const badge = link.querySelector(".nav-count");
-      const count = counts[link.dataset.navTab || link.dataset.defaultNavTab];
+      const count = counts[link.dataset.navTab];
       badge.hidden = count == null;
       badge.textContent = count ?? "";
     }
@@ -645,7 +644,7 @@ const Nav = {
       const active = item.dataset.route === key;
       item.classList.toggle("active", active);
       if (active) {
-        item.setAttribute("aria-current", "page");
+        if (item.tagName === "A") item.setAttribute("aria-current", "page");
         if (typeof item.scrollIntoView === "function") item.scrollIntoView({ block: "nearest" });
       } else item.removeAttribute("aria-current");
     });
@@ -666,14 +665,13 @@ const Nav = {
     host.hidden = !menu || !active;
     if (host.hidden) return;
     const matchesTitle = (label) => label.trim().toLowerCase() === pageTitle.trim().toLowerCase();
-    const samePage = menu.key === active.key || menu.label === active.label || matchesTitle(menu.label);
-    if (samePage || menu.key === "approvals" && active.key === "exceptions") {
+    if (!this.isDisclosure(menu) || menu.key === "approvals" && active.key === "exceptions") {
       host.hidden = true;
       host.replaceChildren();
       return;
     }
-    const base = `<a href="${this.href(menu.key, menu.tabs[0])}">${escapeHtml(menu.label)}</a>`;
-    const parent = Router.context?.id && !samePage && !matchesTitle(active.label)
+    const base = `<span>${escapeHtml(menu.label)}</span>`;
+    const parent = (Router.context?.id || Router.context?.params?.hold) && !matchesTitle(active.label)
       ? `<i class="ti ti-chevron-right" aria-hidden="true"></i><a href="${this.href(menu.key, active)}"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.label)}</a>` : "";
     host.innerHTML = base + parent;
     this.applyLabels();

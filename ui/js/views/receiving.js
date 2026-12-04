@@ -136,8 +136,6 @@ const ReceivingView = {
       return `<a href="${Nav.href(menu.key, entry)}"${active ? ' class="is-active" aria-current="page"' : ""}>${this.esc(entry.label)}</a>`;
     }).join("");
     const header = container.querySelector(".page-header");
-    const title = header?.querySelector("h1");
-    if (title) title.textContent = menu.label;
     header?.insertAdjacentHTML("afterend", `<nav class="cx-tabs receipt-queue-tabs" aria-label="${this.esc(menu.label)}">${links}</nav>`);
     const unordered = menu.tabs.find((entry) => entry.key === "unordered");
     if (unordered && Auth.can("grn.create")) {

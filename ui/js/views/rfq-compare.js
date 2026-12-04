@@ -10,12 +10,54 @@ const words = (value) => UI.documentText(value || "");
 const risk = (html) => `<span class="rfq-compare-risk">${html}</span>`;
 const selectionReads = new WeakMap();
 
-function offerEvidence(line, offer, kind = "all") {
-  return `<div data-offer-evidence="${kind}" data-line="${esc(line.rfq_line_no)}" data-quote="${esc(offer.quote_no)}"></div>`;
+function offerEvidence(line, offer) {
+  return `<div data-offer-evidence data-line="${esc(line.rfq_line_no)}" data-quote="${esc(offer.quote_no)}"></div>`;
+}
+
+function standardCostSlot(entries) {
+  const keys = entries.map(({ line, offer }) => [line.rfq_line_no, offer.quote_no, line.qty]);
+  return `<span data-standard-cost="${esc(JSON.stringify(keys))}">—</span>`;
+}
+
+function standardCostRow(entries) {
+  const help = "Standard cost comes from the item master. The comparison covers the quoted or allocated quantities before freight and tax.";
+  return `<dl class="facts facts-stack rfq-standard-cost"><div><dt title="${esc(help)}">Price vs standard cost${UI.tooltip(help)}</dt>
+    <dd>${standardCostSlot(entries)}</dd></div></dl>`;
+}
+
+function selectionSummary(rfq) {
+  const suppliers = [...this.comparisonSuppliers(rfq).values()].flatMap(({ name, lines }) => {
+    const recommended = lines.filter(({ line, offer }) => this.offerChoice(line, offer).best);
+    if (!recommended.length) return [];
+    const entry = recommended.find(({ fact, offer }) => (fact?.vendor_score ?? offer.vendor_score) != null);
+    return [`<li><strong>${esc(name)}</strong> · Vendor score ${this.scoreValue(entry?.fact?.vendor_score ?? entry?.offer.vendor_score)}
+      · Price vs standard cost ${standardCostSlot(recommended)}</li>`];
+  });
+  return `<section><h3>Vendor score and price vs standard</h3>
+    <p>${esc(this.rankingRule(rfq.comparison).legend)}</p>${suppliers.length ? `<ul>${suppliers.join("")}</ul>` : ""}</section>`;
+}
+
+function standardCostFigure(keys, evidence) {
+  let actual = 0n, standard = 0n, delta = 0n;
+  for (const [line, quote, quantity] of keys) {
+    const { ppv, ppv_qty: qty = quantity } = evidence[line]?.[quote] || {};
+    if (!ppv) return "Standard cost unavailable";
+    const units = fixed(qty ?? quantity, scorePlaces);
+    const value = (price) => roundRatio(fixed(price, scorePlaces) * units, 10n ** BigInt(2 * scorePlaces - 2));
+    actual += value(ppv.actual);
+    standard += value(ppv.standard);
+    delta += DashKit.paise(ppv.amount);
+  }
+  const rupees = (paise) => UI.money(RfqsView.comparisonCost(paise), paise % 100n !== 0n);
+  const prices = `${rupees(actual)} vs ${rupees(standard)}`;
+  if (!delta) return `${prices} · At standard`;
+  const gap = delta < 0n ? -delta : delta;
+  const pct = standard ? roundRatio(gap * 1000n, standard) : null;
+  return `${prices} · ${rupees(gap)}${pct == null ? "" : ` (${pct / 10n}.${pct % 10n}%)`} ${delta > 0n ? "above" : "below"}`;
 }
 
 async function fillOfferEvidence(host, rfq) {
-  const slots = [...host.querySelectorAll("[data-offer-evidence]:not([data-filled])")];
+  const slots = [...host.querySelectorAll(":is([data-offer-evidence], [data-standard-cost]):not([data-filled])")];
   if (!slots.length) return;
   slots.forEach((slot) => { slot.dataset.filled = ""; });
   if (!selectionReads.has(rfq)) {
@@ -24,23 +66,18 @@ async function fillOfferEvidence(host, rfq) {
   const evidence = await selectionReads.get(rfq);
   for (const slot of slots) {
     if (!slot.isConnected) continue;
+    if (slot.dataset.standardCost) {
+      slot.textContent = standardCostFigure(JSON.parse(slot.dataset.standardCost), evidence);
+      continue;
+    }
     const offer = evidence[slot.dataset.line]?.[slot.dataset.quote];
     if (!offer) continue;
-    const kind = slot.dataset.offerEvidence;
-    const ppvOnly = kind === "ppv" || kind === "line-ppv";
-    const label = kind === "line-ppv" ? "Price vs standard cost" : "PPV vs standard";
-    const qty = offer.ppv_qty ? ` for ${esc(UI.quantity(offer.ppv_qty, offer.ppv.uom))}` : "";
-    const ppv = offer.ppv ? `${label}${qty} · ${PriceVariance.figure(offer.ppv, "quoted")}` : "";
     const why = offer.why.length > 0;
-    if (ppv && (ppvOnly || kind === "all" && !why)) {
-      slot.innerHTML = `<small>${ppv}</small>`;
-    }
-    if (ppvOnly) continue;
     const reasons = why ? offer.why : offer.why_not;
     if (!reasons.length) continue;
     slot.insertAdjacentHTML("beforeend", `<div class="rfq-selection-reasons${why ? "" : " rfq-compare-risk"}">
-      <strong>${why ? "Why this supplier" : "Why not"}</strong><ul>${reasons.map((reason, index) =>
-        `<li>${words(reason)}${why && ppv && index === 0 ? ` · ${ppv}` : ""}</li>`).join("")}</ul></div>`);
+      <strong>${why ? "Why this supplier" : "Why not"}</strong><ul>${reasons.map((reason) =>
+        `<li>${words(reason)}</li>`).join("")}</ul></div>`);
   }
 }
 
@@ -132,10 +169,11 @@ function comparisonTable(view, rfq, line, weighted) {
     return offer.late_by || offer.flags?.some((flag) => flag.startsWith("delivers ")) ? risk(shown) : shown;
   };
   const price = (offer) => money(offer.cost) + (offer.qty_offered != null ? " · full-line estimate" : "") + (offer.cost_premium > 0
-    ? `<br>${risk(`${money(offer.cost_premium)} dearer than the lowest qualifying full quote`)}` : "") + offerEvidence(line, offer, "ppv");
+    ? `<br>${risk(`${money(offer.cost_premium)} dearer than the lowest qualifying full quote`)}` : "");
   const companyTerms = rfq.payment_terms;
   const rows = [
     ["Total cost compared", price],
+    ["Price vs standard cost", (offer) => standardCostSlot([{ line, offer }])],
     ["Total incl. GST", (offer) => money(offer.landed)],
     ["Unit price after discount", (offer) => money(offer.net_price)],
     ["Freight and packing share", (offer) => money(offer.charges)],
@@ -171,7 +209,7 @@ function comparisonTable(view, rfq, line, weighted) {
       const flags = [...new Set([...(offer.flags || []), ...(!offer.counts ? [offer.why_not] : []), ...(offer.questions || [])])];
       return flags.filter(Boolean).map((flag) => risk(words(flag))).join("<br>") || "Meets must-haves";
     }],
-    ["Company recommendation", (offer) => offerEvidence(line, offer, "reasons")],
+    ["Company recommendation", (offer) => offerEvidence(line, offer)],
   ];
   const heads = line.offers.map((offer) => {
     const recommended = line.recommended === offer.supplier_code;
@@ -497,27 +535,24 @@ function installRequestRoutes(view) {
 export function install(view) {
   UI.loadStyles("/css/record-page.css", "/css/rfq-compare.css");
   view.trialComparison = trialComparison;
+  view.standardCostRow = standardCostRow;
+  view.selectionSummary = selectionSummary;
   view.wireAward = function (host, rfq) {
     wireAward(this, host, rfq);
     wireTrial(this, host, rfq);
     void fillAwardOrders(host, rfq);
   };
   const originalWire = view.wireSources;
-  const originalLineDetail = view.comparisonLineDetail;
-  view.comparisonLineDetail = function (rfq, entry) {
-    const detail = originalLineDetail.call(this, rfq, entry);
-    return detail.replace(/<\/section>\s*$/, `${offerEvidence(entry.line, entry.offer, "line-ppv")}</section>`);
-  };
   view.wireSources = function (host, rfq) {
     originalWire.call(this, host, rfq);
     void fillOfferEvidence(host, rfq);
   };
   const originalInvitation = view.suppliersInsight;
-  view.suppliersInsight = function (rfq, collapsed) {
+  view.suppliersInsight = function (rfq) {
     const groups = Map.groupBy(rfq.lines || [], ({ reason, route }) => JSON.stringify([reason, route]));
     return originalInvitation.call(this, { ...rfq, lines: [...groups.values()].map((group) => ({
       ...group[0], name: group.length === rfq.lines?.length ? "All items" : group.map((line) => line.name).join(", "),
-    })) }, collapsed);
+    })) });
   };
   const requestRoutes = () => installRequestRoutes(typeof RequisitionsView === "undefined" ? null : RequisitionsView);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", requestRoutes, { once: true });
