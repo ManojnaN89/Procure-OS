@@ -783,3 +783,53 @@ test("one Approve order click opens Confirm and automatic dispatch excludes huma
   assert.equal(byAutopilot({ automatic_issue: "autopilot", sent_at: "2026-12-04" }), true);
   assert.equal(byAutopilot({ automatic_issue: "autopilot" }), false);
 });
+
+test("Apex screen text shows readable quantities, units, dates and store check rules", () => {
+  const formatQty = load("badges.js", "formatQty");
+  const UI = load("ui-kit.js", "UI", {
+    formatQty, tidyMoney: String, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} },
+    businessToday: () => "2026-12-04", AppConfig: { currencyLocale: "en-IN" },
+  });
+  assert.equal(UI.displayText("8.0000 NOS held; line 1 by 6.0000; Rs 7 per KGS"),
+    "8 pcs held; line 1 by 6; Rs 7 per kg");
+  assert.equal(UI.displayText("50 NOS needed by 2026-12-05"), `50 pcs needed by ${UI.date("2026-12-05")}`);
+  assert.equal(UI.ruleWords("stock check v2 (D-5)"), "Store check rule, version 2");
+});
+
+test("The Apex home board uses a short location count in the header", async () => {
+  const host = { dataset: {}, isConnected: true, addEventListener() {}, querySelector: () => ({ remove() {} }) };
+  const view = load("views/home-board.js", "HomeBoard", {
+    escapeHtml: String,
+    plural: load("badges.js", "plural"),
+    document: { createElement: () => host },
+    Auth: { can: () => false },
+    UI: { loadStyles() {}, loadingState: () => "", displayText: String, kpiRow: () => "" },
+    API: { getJSON: async () => ({
+      as_of: "2026-12-04",
+      places: ["Chakan plant", "Plant 2, Sanand (Ahmedabad)"],
+      headline: "Operations", kpis: [], recommendations: [], queue: [], charts: [],
+    }) },
+  });
+  await view.render({ replaceChildren() {} }, "operations");
+  assert.match(host.innerHTML, / · 2 locations/);
+  assert.doesNotMatch(host.innerHTML, /Chakan|Sanand/);
+});
+
+test("Opening the stock check shows a formatted need-by date in its plan strip", async () => {
+  const formatQty = load("badges.js", "formatQty");
+  const UI = load("ui-kit.js", "UI", {
+    formatQty, tidyMoney: String, rupeeDigits: load("badges.js", "rupeeDigits"),
+    document: { readyState: "loading", addEventListener() {} }, AppConfig: { currencyLocale: "en-IN" },
+  });
+  const mount = { innerHTML: "" };
+  const flow = load("flow-strip.js", "FlowStrip", {
+    UI, document: { body: { contains: () => true } },
+    API: { getJSON: async (url) => {
+      assert.equal(url, "/api/trace/chain/check/SC-000004?soft=true");
+      return { title: "Bearing · 50 NOS needed by 2026-12-05", rows: [{ current: true, label: "Check the store" }] };
+    } },
+  });
+  flow.plan = ({ title }) => title;
+  await flow.planFor("check", "SC-000004", mount, { trace: false });
+  assert.equal(mount.innerHTML, `Bearing · 50 pcs needed by ${UI.date("2026-12-05")}`);
+});

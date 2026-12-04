@@ -21,9 +21,7 @@ const HomeBoard = (() => {
   function header(data) {
     const day = dateLine.format(new Date(data.as_of + "T12:00:00+05:30"));
     const names = data.places || [];
-    const generic = names.some((name) => /^(plant|location)$/i.test(name.trim()));
-    const placeLabel = names.length > 1 && (generic || new Set(names).size !== names.length)
-      ? plural(names.length, "location") : names.join(" and ");
+    const placeLabel = names.length > 1 ? plural(names.length, "location") : names[0];
     const places = placeLabel ? ` · ${placeLabel}` : "";
     const action = data.action ? `<a class="btn btn-primary" href="${esc(data.action.href)}">${esc(data.action.label)}${arrow}</a>` : "";
     return `<header class="hb-head"><div><div class="hb-date">${esc(day + places)}</div>

@@ -185,14 +185,14 @@ def choose(facts: Facts, rule: RouteRule) -> Choice:
         agree = facts.window_value is None or facts.window_value > rule.agree_above
         detail = f"single-source item from {facts.single_source}" + (
             f", {_value(facts.window_value)} in {rule.window_days} days is above {format_inr(rule.agree_above)}: "
-            "the purchase manager agrees"
+            "the approver must agree"
             if agree
             else ""
         )
         return Choice("single_source", (*checks, Check("single_source", True, detail)), agree, 0)
     checks.append(Check("single_source", False, "not a single-source item"))
     if facts.emergency:
-        detail = "emergency request: direct buy, the purchase manager agrees"
+        detail = "emergency request: direct buy with the approver?s agreement"
         return Choice("emergency", (*checks, Check("emergency", True, detail)), True, 0)
     checks.append(Check("emergency", False, "not an emergency"))
     reorder = reorder_checks(facts, rule)

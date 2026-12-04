@@ -122,7 +122,7 @@ def test_one_administrator_is_enough_but_a_director_is_needed(control_db: str) -
             found = readiness.check(db, slug, group="setup")
         assert {"admins", "masters", "company_bank", "duties"} <= _failed(found)
         assert _problems(found, "admins") == [
-            "no active director with an email: every setting change is emailed to the director (D60)"
+            "No active contact with an email address for setting change notices"
         ]  # one administrator may make every change (D60)
     finally:
         tenants.drop_tenant(slug)

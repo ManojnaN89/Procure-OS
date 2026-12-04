@@ -107,7 +107,7 @@ const PaymentsView = {
           <label class="check-field" style="display:flex;flex-direction:row;gap:8px;align-items:center;align-self:end;padding-bottom:9px;"><input id="runAdvances" name="advances" type="checkbox"${params.advances === "off" ? "" : " checked"}> Include approved advances</label>
         </form>
         <div id="planNote" class="field-error text-sm" role="status"></div>
-        <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only Finance or the purchase manager can make a payment run.</p>")
+        <div id="duePreview"></div>` : UI.callout("info", "Read only", "<p>Only someone with permission to propose a payment run can make one.</p>")
       ) : ""}
       ${workSection ? "" : `<div class="tabs" id="paymentTabs" role="tablist" aria-label="Payment views">
         <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="runs">Runs</button>

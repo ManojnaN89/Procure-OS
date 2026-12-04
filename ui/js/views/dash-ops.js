@@ -825,7 +825,7 @@
     const unorderedWork = queue("Unordered receipts", unorderedTarget, unorderedRows, (row) => ({
       record: row.id, item: row.item, badge: words(row.status), tone: row.status === "rejected" ? "warning" : "info",
       counterparty: row.supplier, reason: join("Received without a PO", row.qty != null && qty(row.qty, row.uom), row.supplier, row.location),
-      owner: { pending: "Purchase manager", approved: "Buyer" }[row.status] || "Stores", since: row.received_on,
+      owner: { pending: "Approver", approved: "Buyer" }[row.status] || "Stores", since: row.received_on,
       target: move(unorderedTarget, { search: row.id }), action: "Open receipt",
     }));
     const shortageList = queue("Confirmed stock shortages", shortageTarget, stockShorts, (row) => ({

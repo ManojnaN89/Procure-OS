@@ -88,11 +88,11 @@ def describe(outcome: sourcing.LineOutcome, rule: br.RouteRule, supplier: str | 
         return Route(kind, quotes, None, None, f"RFQ to {count(quotes, 'supplier')}", reason)
     if kind == "single_source":
         reason = "the item is bought from one supplier only" + (
-            ", the purchase manager agrees" if outcome.needs_agreement else ""
+            ", with the approver?s agreement" if outcome.needs_agreement else ""
         )
         label = " · ".join(p for p in ("Single source", supplier) if p)
     elif kind == "emergency":  # only a request marked emergency (never from MRP)
-        reason = "an emergency is bought directly, and the purchase manager agrees"
+        reason = "an emergency is bought directly with the approver?s agreement"
         label = " · ".join(p for p in ("Emergency buy", supplier) if p)
     else:  # reorder
         reason = (

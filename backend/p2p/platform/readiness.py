@@ -296,7 +296,7 @@ def _admins(db: Session, people: People) -> list[str]:
     the email about every change."""
     problems = [f"{action}: nobody may make these changes" for action in ADMIN if not people.holding(action)]
     if setting_changes.director(db) is None:
-        problems.append("no active director with an email: every setting change is emailed to the director (D60)")
+        problems.append("No active contact with an email address for setting change notices")
     return problems
 
 
@@ -586,7 +586,7 @@ PLAN: tuple[Planned, ...] = (
             lambda db, people, profile, on: _masters(db, keeps_stock=profiles.keeps_stock(profile))),
     Planned("masters", "setup", "Draft contracts", "warning", "#/contracts?tab=draft",
             lambda db, people, profile, on: _draft_contracts(db)),
-    Planned("admins", "setup", "An administrator, and a director told of every change", "blocker",
+    Planned("admins", "setup", "Administrator and contact for setting change notices", "blocker",
             "#/configuration/people-roles", lambda db, people, profile, on: _admins(db, people)),
     Planned("approval_bands", "setup", "Approval bands cover every value", "blocker", "#/configuration/approvals",
             lambda db, people, profile, on: _bands(db, on)),

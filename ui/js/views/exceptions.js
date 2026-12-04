@@ -53,7 +53,7 @@ const ExceptionsView = {
       const keys = [...card.querySelectorAll("#excList tbody tr:not([hidden])")].map((tr) => tr.dataset.rowKey);
       const rows = keys.map((key) => this.rows[Number(key)]).filter(Boolean);
       ConfigUI.exportRows("exceptions", ["Case", "Document", "Reason", "Next step", "Owner", "Working days", "Amount"],
-        rows.map((row) => [row.kind_title, row.ref, this.reason(row), row.next_step, this.owner(row), row.age_days, row.amount]));
+        rows.map((row) => [row.kind_title, row.record_no || row.ref, UI.displayText(this.reason(row)), row.next_step, this.owner(row), row.age_days, row.amount]));
     });
     const search = card.querySelector("#excSearch");
     search.value = params.excSearch || "";
@@ -450,7 +450,7 @@ const ExceptionsView = {
       key: index,
       values: { case: row.reason || row.kind_title, age: row.age_days },
       cells: {
-            case: UI.recordButton(row.case?.job?.title || row.title || row.kind_title, row.ref)
+            case: UI.recordButton(row.case?.job?.title || row.title || row.kind_title, row.record_no || row.ref)
           + (this.reason(row) ? `<div class="cell-muted">${UI.documentText(UI.displayText(this.reason(row), { wholeMoney: true }))}</div>` : "")
           + (this.caseInsight(row) ? UI.insight({ summary: this.caseInsight(row) }) : "")
           + `<div class="case-row-status">${this.status(row)}</div>`,
@@ -495,7 +495,7 @@ const ExceptionsView = {
       button("reassign", "Reassign"),
     ].filter(Boolean).join("") : "";
     return {
-      id: "excRecord", title: job?.title || row.title || row.kind_title, number: row.ref,
+      id: "excRecord", title: job?.title || row.title || row.kind_title, number: row.record_no || row.ref,
       href: isJob ? "" : this.recordLink(row),
       owner: result?.owner || this.owner(row), amount: row.amount == null ? "" : UI.money(row.amount, true),
       nextStep: result?.message || UI.displayText(row.next_step),
@@ -597,7 +597,7 @@ const ExceptionsView = {
   async finish(button, row, result) {
     const panel = button.closest(".suite-side");
     const destination = result.href || this.recordLink(row) || window.location.hash || this.listHref;
-    UI.actionToast({ number: row.ref, outcome: result.status.toLowerCase(), detail: result.message, href: destination });
+    UI.actionToast({ number: row.record_no || row.ref, outcome: result.status.toLowerCase(), detail: result.message, href: destination });
     if (!panel?.isConnected) return;
     panel.dataset.caseResult = "true";
     const options = this.previewOptions(row, result);

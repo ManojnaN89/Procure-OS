@@ -10,7 +10,7 @@ const UnorderedView = {
   },
 
   STATUS: {
-    pending: "Waiting for the purchase manager",
+    pending: "Waiting for the approver",
     approved: "Approved: waiting for the buyer's order",
     rejected: "Rejected: to go back to the supplier",
     ordered: "Ordered: receive it once the order is sent",
@@ -189,7 +189,7 @@ const UnorderedView = {
     return {
       title: row.supplier || row.item || "Unordered receipt", number: row.id,
       status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
-      owner: { pending: "Purchase manager", approved: "Buyer", ordered: "Store team", rejected: "Store team" }[row.status],
+      owner: { pending: "Approver", approved: "Buyer", ordered: "Store team", rejected: "Store team" }[row.status],
       nextStep: { pending: "Review receipt", approved: "Make the after-the-fact order", ordered: "Receive against order",
         rejected: "Return to supplier", received: row.invoice_matched ? "Complete" : "Invoice match" }[row.status] || "Complete",
       facets: [["Supplier", this.esc(row.supplier)], ["Arrived", UI.date(row.received_on)],
@@ -219,16 +219,16 @@ const UnorderedView = {
     const box = document.getElementById("unorderedAction");
     if (!box) return;
     if (!row) {
-      box.innerHTML = UI.decisionBar({ note: "Select an exception. The purchase manager decides it, the buyer orders it, and the store receives or returns it, each in turn.", label: "Receive without order action" });
+      box.innerHTML = UI.decisionBar({ note: "Select an exception. The approver decides it, the buyer orders it, and the store receives or returns it, each in turn.", label: "Receive without order action" });
       return;
     }
     if (row.can_decide) {
       box.innerHTML = UI.decisionBar({
-        note: `You decide this exception as purchase manager: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(formatQty(row.qty))} ${this.esc(UI.unit(row.uom))}`,
+        note: `You decide this exception: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(formatQty(row.qty))} ${this.esc(UI.unit(row.uom))}`,
         fields: `<label class="field">Decision note (needed to reject)<input id="unorderedDecisionNote" autocomplete="off"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="unorderedApprove">Approve exception</button>
           <button type="button" class="btn btn-danger" id="unorderedReject">Reject</button>`,
-        label: `Purchase manager decision for ${row.id}`,
+        label: `Approval decision for ${row.id}`,
       });
       document.getElementById("unorderedApprove").addEventListener("click", () => this.act(row, "approve", { note: document.getElementById("unorderedDecisionNote").value.trim() }));
       document.getElementById("unorderedReject").addEventListener("click", async () => {
@@ -453,7 +453,7 @@ const UnorderedView = {
       } else this.note("unoNote", detail);
       return;
     }
-    UI.actionToast({ number: result.data.receipt, outcome: "recorded", next: { message: "Purchase manager to decide" },
+    UI.actionToast({ number: result.data.receipt, outcome: "recorded", next: { message: "Approver to decide" },
       href: "#/receive-without-order/" + encodeURIComponent(result.data.receipt) });
     document.querySelectorAll("#unorderedRecord input, #unorderedRecord textarea").forEach((field) => { field.value = ""; });
     this.show("list");

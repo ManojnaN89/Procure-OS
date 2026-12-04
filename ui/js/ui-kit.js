@@ -134,7 +134,10 @@ const UI = {
       .replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w-])/g, (date) => this.date(date))
       .replace(/\b0([1-9]) (?=(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sept?|Oct|Nov|Dec) \d{4}\b)/g, "$1 ")
       .replace(/\bSept(?= \d{4}\b)/g, "Sep")
-      .replace(/(\d\s+)(NOS|OTH|KGS|LTR|MTR)\b/g, (_, quantity, unit) => quantity + this.unit(unit));
+      .replace(/(?<![\w.-])([+-]?[\d,]+(?:\.\d+)?)\s+(NOS|PCS|OTH|KGS|KG|LTR|MTR)\b/gi,
+        (_, quantity, unit) => this.quantity(quantity, unit))
+      .replace(/(\bper\s+|\/)(NOS|PCS|OTH|KGS|KG|LTR|MTR)\b/gi, (_, prefix, unit) => prefix + this.unit(unit))
+      .replace(/(\bline \d+ by )([\d,]+\.\d+)\b/gi, (_, prefix, quantity) => prefix + formatQty(quantity));
   },
 
   sentenceCase(value) {
@@ -288,7 +291,7 @@ const UI = {
   },
 
   documentText(value) {
-    const text = tidyMoney(value);
+    const text = this.displayText(value);
     let html = "";
     let end = 0;
     for (const match of text.matchAll(this.documentPattern())) {
@@ -1719,6 +1722,8 @@ const UI = {
   /** A stored rule and its version in words ("mrp v1" → "MRP rule, version 1"); an unknown label is left as stored. */
   ruleWords(raw) {
     const text = String(raw || "").trim();
+    const stockCheck = /^stock[ _]check v(\d+)( \(D-5\))?$/i.exec(text);
+    if (stockCheck) return `Store check rule, version ${stockCheck[1]}`;
     const found = /^([a-z_]+) v(\d+)/.exec(text);
     if (!found) return text;
     const names = {

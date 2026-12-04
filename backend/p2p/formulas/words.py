@@ -14,8 +14,16 @@ def place_words(name: str) -> str:
     return f"{plant[1]} plant" if plant else name
 
 
+_UNIT_WORDS = {
+    "NOS": "pcs", "PCS": "pcs", "OTH": "other", "OTHER": "other",
+    "KGS": "kg", "KG": "kg", "LTR": "litre", "LITRE": "litre", "MTR": "m", "M": "m",
+}
+
+
 def unit_words(code: str | None) -> str:
-    return {"NOS": "pcs", "KGS": "kg", "LTR": "litre", "MTR": "m"}.get(code or "", code or "")
+    """A unit's display label, preserving units specific to the company."""
+    raw = (code or "").strip()
+    return _UNIT_WORDS.get(raw.upper(), raw)
 
 
 _BASELINE = {

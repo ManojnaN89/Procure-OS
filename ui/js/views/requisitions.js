@@ -1114,7 +1114,7 @@ const RequisitionsView = {
       ["Buying route", this.esc(this.ROUTE_LABEL[s.route] || this.ROUTE_LABEL[s.method] || "Buyer to choose")],
       ["Company buying rule", s.rule ? this.esc(ruleName(s.rule)) : ""],
       ["Quotes needed", (s.route || s.method) === "rfq" && s.min_quotes != null ? this.esc(plural(s.min_quotes, "quote")) : ""],
-      ["Next step", s.agreement === "pending" ? "Waiting for the purchase manager to confirm the route" : ""],
+      ["Next step", s.agreement === "pending" ? "Waiting for the approver to confirm the route" : ""],
       ["Why this route", UI.documentText(s.reason || "")],
     ];
     return this.detailSection("Buying rule", UI.facts(rows) + (s.checks?.length

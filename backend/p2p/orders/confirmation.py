@@ -437,7 +437,7 @@ def _answer_changes(
                     why = "A prior paid price is required to accept a price amendment automatically."
             else:
                 if not price_check.ok:
-                    decider = "the buyer" if judge.judge_price(first, price, buyer).ok else "the purchase manager"
+                    decider = "the buyer" if judge.judge_price(first, price, buyer).ok else "the approver"
                     why = f"The price is above the {format_qty(automatic)}% automatic limit. {decider.capitalize()} decides."
                 else:
                     why = "A prior paid price is required to check this price."
@@ -1578,7 +1578,7 @@ def _price_accepted(db: Session, payload: dict[str, Any], actor: Actor) -> dict[
     if ch["status"] != "waiting_approval":
         raise ConfirmationError(f"this change is already {ch['status']}")
     return _apply(
-        db, str(payload["tenant"]), ch, user_id, "Accepted by the purchase manager.",
+        db, str(payload["tenant"]), ch, user_id, "Accepted by the approver.",
         approved_by=actor if payload.get("document") == "po_amendment" else None,
         rule_code=payload.get("rule"), rule_version=payload.get("rule_version"),
     )  # fmt: skip

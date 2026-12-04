@@ -9,6 +9,7 @@ from typing import Any
 from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
+from p2p.formulas.payment import bank_return_reason
 from p2p.formulas.words import count
 from p2p.invoices import reconciliation
 from p2p.invoices.service import can_read as can_read_invoices
@@ -162,7 +163,7 @@ def own_rows(
     ):
         out.append(Row(
             title=f"Payment to {r['supplier']} failed", record=r["no"], href=f"#/payments/runs?payment={r['no']}",
-            detail=r["fail_reason"] or "", reason="Bank refused", tone=rules.RED, amount=r["amount"],
+            detail=bank_return_reason(r["fail_reason"] or ""), reason="Bank refused", tone=rules.RED, amount=r["amount"],
             action="Review", icon="credit-card", since=r["failed_at"].date() if r["failed_at"] else None,
         ))  # fmt: skip
     for r in msme:
@@ -211,9 +212,9 @@ def recommendations(env: Env, due: list[dict[str, Any]], msme: list[dict[str, An
     if week:
         total = sum((money(r["net"]) or Decimal(0) for r in week), Decimal(0))
         small = [r for r in msme if r["deadline"] <= sunday + timedelta(days=7)]
-        why = f"{count(len(week), 'invoice')} fall due by Sunday {day(sunday, env.today)}"
+        why = f"{count(len(week), 'invoice')} {'falls' if len(week) == 1 else 'fall'} due by Sunday {day(sunday, env.today)}"
         why += (
-            f"; {count(len(small), 'MSME invoice')} reach the legal limit by {day(max(r['deadline'] for r in small), env.today)}."
+            f"; {count(len(small), 'MSME invoice')} {'reaches' if len(small) == 1 else 'reach'} the legal limit by {day(max(r['deadline'] for r in small), env.today)}."
             if small
             else "."
         )

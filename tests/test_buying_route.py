@@ -277,7 +277,9 @@ def test_apex_casting_on_contract_copper_wire_to_two_quotes_and_bearings_reorder
     saved = _decisions(apex, no)
     assert {saved[n]["route_rule"] for n in (1, 2, 3)} == {"buying_route v1"}
     assert saved[3]["line_value"] == D("3800.00") and saved[3]["decided_on"] == TODAY
-    assert [c["test"] for c in saved[3]["checks"]] == ["contract", "single_source", "emergency", "reorder"]  # type: ignore[union-attr]
+    checks = saved[3]["checks"]
+    assert isinstance(checks, list)
+    assert [c["test"] for c in checks] == ["contract", "single_source", "emergency", "reorder"]
     assert saved[2]["min_quotes"] == 2
     assert apex.execute(text("select min_quotes from rfq")).scalar_one() == 2
     (decide,) = apex.execute(text("select after from audit_event where action = 'sourcing.decide'")).scalars().all()
@@ -540,7 +542,7 @@ def test_loosening_a_route_waits_for_the_purchase_manager(shop: Session) -> None
         D(115),
         None,
     )
-    assert "the purchase manager agreed" in str(d["reason"])
+    assert "the approver agreed" in str(d["reason"])
     assert shop.execute(text("select status from rfq where no = :r"), {"r": rfq_no}).scalar_one() == "cancelled"
     actions = [
         r[0]

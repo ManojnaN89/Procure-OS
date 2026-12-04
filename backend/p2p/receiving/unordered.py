@@ -262,7 +262,7 @@ def raise_order(db: Session, tenant: str, no: str, user_id: int, unit_price: Dec
     manager's), and an order from it at the price agreed with the supplier, approved like any other. Returns the order."""
     row = _row(db, no)
     if row["status"] != "approved":
-        raise UnorderedError(f"{no} is {row['status']}: an order is raised once the purchase manager has approved")
+        raise UnorderedError(f"{no} is {row['status']}: an order is raised once the approver has agreed")
     if org_code_of(db, user_id) == row["received_by"]:
         raise UnorderedError("segregation of duties: the person who received the goods cannot also order them")
     item = _item(db, row["item_code"])
