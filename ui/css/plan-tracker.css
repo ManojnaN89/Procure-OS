@@ -1,5 +1,4 @@
-/* The Plan tracker (#/plan-tracker): the bar of bought parts and its key, and the plant filter. The header, cards and
-   trail are the shared record page pieces (css/record-page.css); the grouped table is the MRP run page's (mrp-run.css). */
+/* Plan tracker list and production order detail. */
 .pt-plant { display: flex; align-items: center; gap: var(--space-2); }
 .pt-plant label { font-size: var(--text-sm); color: var(--color-text-secondary); }
 
@@ -15,5 +14,33 @@
 .pt-key i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 3px; vertical-align: -1px; }
 
 .pt-late { color: var(--color-danger-text); }
-.pt-more td { text-align: center; color: var(--color-text-secondary); font-size: var(--text-sm); }
-.pt-show { border: 0; padding: 0; background: none; color: var(--color-link); font: inherit; text-decoration: underline; cursor: pointer; }
+.pt-order-crumb { color: var(--color-text-secondary); font-size: var(--text-sm); }
+.pt-order-crumb > span[aria-hidden] { margin-inline: var(--space-1); }
+.pt-order .rec-head { align-items: flex-start; }
+.pt-order .rec-step-mark { width: 26px; height: 26px; }
+.pt-order-trail > li::before { top: 12px; }
+.pt-order-trail > .pt-step-part::before { background: var(--color-success); }
+.pt-order-trail .pt-step-part .rec-step-mark {
+  border: 0;
+  background: radial-gradient(circle, var(--color-surface) 0 8px, transparent 9px),
+    conic-gradient(var(--color-success) var(--pt-progress), var(--color-border-strong) 0);
+}
+.pt-order-trail .is-todo .rec-step-name { color: var(--color-text-secondary); }
+.pt-order-hold, .pt-order-activity-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+}
+.pt-order-hold {
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  background: var(--color-surface-muted);
+}
+.pt-order-activity-bar { border-bottom: 1px solid var(--color-border); }
+.pt-order-tabs > .cx-tabs { margin: 0; padding-inline: var(--space-3); overflow-x: auto; }
+.pt-order-tabs .data-table { margin: 0; }
+.pt-order-tabs [data-plan-purchase]:focus > td { background: var(--color-selected-hover); }
+.pt-stock-events td { background: var(--color-surface-muted); color: var(--color-text-secondary); }

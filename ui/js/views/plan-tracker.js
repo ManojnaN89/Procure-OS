@@ -1,15 +1,8 @@
-/**
- * Plan tracker (#/plan-tracker): every open production order with where its bought parts stand, and one order's own
- * page (?plan=NO): the trail from the ERP file to ready to build, then its parts grouped by stage. Every figure, status
- * and next step comes from /api/trace/plan (`progress`, `cards`); the page only lays them out. The header, cards and
- * trail are the shared record page pieces (UI.recordTrail, UI.recordFigure, css/record-page.css), the grouped table is
- * the MRP run page's (css/mrp-run.css); css/plan-tracker.css adds the bar of bought parts.
- */
+/** Plan tracker and its production order detail, from /api/trace/plan. */
 const PlanTrackerView = {
   data: null,
   joiners: [],
   plant: "",
-  expanded: new Set(),
 
   esc(value) {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -54,7 +47,7 @@ const PlanTrackerView = {
     this.plant = params.location || "";
     this.risky = ["risk", "short"].includes(params.filter);
     this.search = params.search || "";
-    this.expanded = new Set();
+    this.purchaseFocus = params.purchase || "";
     container.innerHTML = `<div class="rec-page" id="ptBody">${UI.loadingState(5, "Loading the production orders…")}</div>`;
     const host = container.querySelector("#ptBody");
     const [plan, readiness] = await Promise.allSettled([
@@ -233,124 +226,218 @@ const PlanTrackerView = {
   // ---------------------------------------------------------------- one order
 
   orderPage(host, line) {
-    const order = line && (line.progress || this.legacy(line));
-    if (!order) {
+    if (!line) {
       host.innerHTML = UI.backLink("#/plan-tracker", "Plan tracker") + UI.emptyState({
         title: "This production order is not open", text: "It may be closed or cancelled in the ERP.", icon: "ti-route",
       });
       return;
     }
-    host.innerHTML = `${UI.backLink("#/plan-tracker", "Plan tracker")}
+    const order = line.progress || this.legacy(line);
+    const detail = order.detail || {};
+    const parts = detail.parts || [];
+    const purchases = detail.purchases || [];
+    const waiting = parts.filter((part) => !part.ready);
+    const stocked = parts.filter((part) => part.set_aside_complete).length;
+    const buying = parts.filter((part) => !part.ready && part.documents.some((doc) => doc.kind === "po")).length;
+    const orders = [...new Map(purchases.filter((doc) => doc.kind === "po" && doc.outstanding)
+      .map((doc) => [doc.no, doc])).values()];
+    const documents = new Set(purchases.map((doc) => doc.no));
+    const atRisk = waiting.some((part) => part.risk) || order.production_risk
+      || ["late", "at_risk", "not_planned"].includes(order.status);
+    const status = detail.ready ? ["Ready", "approved"] : atRisk ? ["At risk", "waiting"] : ["On track", "sent"];
+    const productCode = detail.product_code || line.item_code;
+    const mrp = detail.mrp_no ? this.detailNumber(detail.mrp_no, `#/mrp/${encodeURIComponent(detail.mrp_no)}`) : "—";
+    const bom = this.can("master.view") && productCode
+      ? `<a class="btn btn-sm" href="#/boms/${encodeURIComponent(productCode)}">Bill of material</a>` : "";
+    const expedition = detail.expedite;
+    const expedite = expedition && (this.detailLink(`#/purchase-orders/${encodeURIComponent(expedition.no)}`) || expedition.contact);
+    const check = detail.trail?.find((step) => step.name === "Store check" && step.done);
+    const checkNo = check?.href?.split("/").at(-1);
+    const buySummary = [...new Set(orders.map((doc) => doc.status))].join(", ");
+    const figure = (label, value, sub) => UI.recordFigure(label, this.esc(value), sub);
+    const holds = waiting.map((part) => {
+      const name = this.esc(part.item_name);
+      if (!part.expected) return name;
+      const due = `${name} due ${UI.date(part.expected, { short: true })}`;
+      return part.risk && part.need_by ? `<span class="pt-late">${due}, needed ${UI.date(part.need_by, { short: true })}</span>` : due;
+    });
+    const focus = this.purchaseFocus;
+    const summary = waiting.length
+      ? `<strong>Waiting for ${this.esc(plural(waiting.length, "part"))}</strong> · ${holds.slice(0, 2).join(" · ")}${holds.length > 2 ? ` · ${holds.length - 2} more` : ""}`
+      : detail.ready ? "<strong>All parts are ready to build</strong>"
+        : order.status === "not_planned" ? "Waiting for the plan to be released." : "Waiting for parts to be recorded.";
+    const planning = this.detailLink("#/mrp")
+      ? '<a href="#/mrp">Material Planning</a>' : "Material Planning";
+    host.innerHTML = `<article class="pt-order rec-page">
+      <nav class="pt-order-crumb" aria-label="Breadcrumb">${planning} <span aria-hidden="true">›</span>
+        <a href="#/plan-tracker">Plan tracker</a> <span aria-hidden="true">›</span>
+        <span aria-current="page">${this.esc(order.plan_no)}</span></nav>
       <section class="card rec-head" aria-label="Production order">
         <div>
-          <div class="rec-head-title"><h1>${this.esc(order.plan_no)} · ${this.esc(order.product)}</h1>${UI.statusChip(order.status_label, { on_track: "approved", not_planned: "held", at_risk: "waiting", late: "rejected" }[order.status] || "draft")}</div>
-          <p class="rec-head-line">${this.esc(UI.quantity(order.qty, order.uom))} · ${this.esc(order.plant_name)} · need by ${UI.date(order.need_by)}${order.status_reason ? ` · <strong class="rec-hold">${this.esc(order.status_reason)}</strong>` : ""}</p>
+          <div class="rec-head-title"><h1>${this.esc(order.product)}</h1>${UI.statusChip(...status)}
+            <span class="doc-no cell-muted">${this.esc(order.plan_no)}${productCode ? ` · ${this.esc(productCode)}` : ""}</span></div>
+          <p class="rec-head-line">${this.esc(formatQty(order.qty, order.uom))} · ${this.esc(order.plant_name || order.plant)}
+            ${detail.start_date ? ` · build starts ${UI.date(detail.start_date, { short: true })}` : ""}
+            · need by ${UI.date(order.need_by)} · from ${this.esc(detail.source || "the ERP file")}
+            ${detail.imported_at ? `of ${UI.date(detail.imported_at, { short: true })}` : ""} · plan ${mrp}</p>
         </div>
-        <div class="rec-head-actions"><span class="cell-muted">Next step</span><span>${this.nextStep(order)}</span></div>
+        <div class="rec-head-actions">${bom}</div>
       </section>
-      ${order.legacy ? "" : `<section class="card" id="ptTrail" aria-label="From the ERP file to ready to build">${this.trail(order)}</section>`}
-      <section class="card mrp-buy" id="ptParts" aria-labelledby="ptPartsTitle"></section>
-      <div data-record-activity></div>`;
-    this.order = order;
-    this.drawParts();
-    host.querySelector("#ptParts").addEventListener("click", (event) => {
-      const button = event.target.closest("[data-pt-show]");
-      if (!button) return;
-      this.expanded.add(button.dataset.ptShow);
-      this.drawParts();
-      document.querySelector(`#ptParts [data-pt-group="${CSS.escape(button.dataset.ptShow)}"]`)?.focus();
-    });
-    void UI.activity(host.querySelector("[data-record-activity]"), { type: "production_order", id: order.plan_no });
+      <section class="rec-cards" aria-label="Production order figures">
+        ${figure("Parts", order.legacy ? "—" : parts.length, "bought parts in the bill of material")}
+        ${figure("In stock", order.legacy ? "—" : stocked, checkNo
+          ? `set aside in store by ${this.detailNumber(decodeURIComponent(checkNo), check.href)}` : "set aside in store")}
+        ${figure("Being bought", order.legacy ? "—" : buying,
+          orders.length ? this.esc(`${plural(orders.length, "purchase order")} · ${buySummary}`) : "No open purchase orders")}
+        ${figure("Short at build start", "—", "Build start date unavailable")}
+      </section>
+      <section class="card" aria-label="Trail">
+        ${this.detailTrail(detail.trail || [])}
+        <div class="pt-order-hold"><div>${summary}</div>
+          ${expedite ? `<a class="btn btn-primary btn-sm" href="${this.esc(expedite)}">Ask buyer to expedite</a>` : ""}</div>
+      </section>
+      <section class="card pt-order-tabs">
+        ${UI.tabs("ptOrderTabs", [
+          { key: "parts", label: "Parts", count: parts.length, html: order.legacy ? this.legacyParts(order.components) : this.detailParts(order, parts) },
+          { key: "purchases", label: "Purchases", count: documents.size, html: this.detailPurchases(order, purchases) },
+          { key: "activity", label: "Activity", html: '<div data-plan-activity></div>' },
+        ], focus ? "purchases" : "parts")}
+      </section>
+    </article>`;
+    this.detailActivity(host.querySelector("[data-plan-activity]"), detail.events || []);
+    if (focus) host.querySelector(`[data-plan-purchase="${CSS.escape(focus)}"]`)?.focus();
   },
 
-  trail(order) {
-    const steps = (order.trail || []).map((step) => ({
-      name: step.name, href: this.link(step.href), done: step.done,
-      lines: [...(step.lines || []).map((text) => this.esc(text)), step.at ? this.esc(UI.dateTime(step.at)) : ""],
-    }));
-    return UI.recordTrail({
-      title: "From the ERP file to ready to build", sub: "Each step opens its record",
-      label: `Steps of production order ${order.plan_no}`, steps, now: steps.findIndex((step) => !step.done),
-    });
+  detailLink(href) {
+    if (!href) return "";
+    const route = href.split("/")[1];
+    if (["purchase-orders", "requisitions", "mrp", "items", "receiving", "material-requests"].includes(route)
+      && !this.can("price.view")) return "";
+    if (route === "items") return this.can("master.view") ? href : "";
+    if (route === "receiving") return this.can("grn.create", "po.create", "grn.inspect") ? href : "";
+    return this.stageLink({ href });
   },
 
-  drawParts() {
-    const box = document.getElementById("ptParts");
-    const order = this.order;
-    if (!box || !order) return;
-    const groups = (order.groups || []).filter((group) => group.parts.length);
-    const total = groups.reduce((sum, group) => sum + group.parts.length, 0);
-    const head = `<div class="card-head"><div><h2 class="card-title" id="ptPartsTitle">Bought parts · ${this.esc(total)}</h2>
-      <p class="card-sub">Grouped by stage · each document opens its record</p></div></div>`;
-    if (order.legacy) {
-      box.innerHTML = head + this.legacyParts(order.components);
-      return;
-    }
-    if (!groups.length) {
-      box.innerHTML = head + UI.emptyState({
-        title: order.status === "not_planned" ? "No parts until the MRP run is released" : "No bought parts for this order",
-        text: order.status === "not_planned" ? "The parts show here once MRP has planned this order and the run is released." : "",
-        icon: "ti-packages", compact: true,
-      });
-      return;
-    }
-    const first = groups.flatMap((group) => group.parts)
-      .filter((part) => !["received", "in_stock"].includes(part.group) && part.order_by).map((part) => part.order_by).sort()[0];
-    const body = groups.map((group) => {
-      const open = this.expanded.has(group.key);
-      const folded = group.key === "in_stock" && !open;
-      const limit = open || group.parts.length <= 8 ? group.parts.length : 6;
-      const rows = folded ? "" : group.parts.slice(0, limit).map((part) => this.partRow(part, first)).join("");
-      const rest = group.parts.length - (folded ? 0 : limit);
-      const more = folded
-        ? `<tr class="pt-more"><td colspan="8">${this.esc(this.names(group.parts))} · <button type="button" class="pt-show" data-pt-show="${this.esc(group.key)}">Show all</button></td></tr>`
-        : rest > 0 ? `<tr class="pt-more"><td colspan="8">+ ${this.esc(rest)} more · <button type="button" class="pt-show" data-pt-show="${this.esc(group.key)}">Show all</button></td></tr>` : "";
-      return `<tr class="mrp-group" data-pt-group="${this.esc(group.key)}" tabindex="-1"><td colspan="8">${this.esc(group.label)} · ${this.esc(group.parts.length)}
-        <span class="mrp-group-reason">· ${this.esc(group.note)}</span></td></tr>${rows}${more}`;
+  detailNumber(no, href) {
+    return no ? UI.documentNumber(no, { href: this.detailLink(href), showType: false }) : "—";
+  },
+
+  detailTrail(steps) {
+    if (!steps.length) return "";
+    const trail = steps.map((step) => {
+      const [current, total] = step.progress || [];
+      const fraction = current && total && current < total ? current / total : 0;
+      const href = this.detailLink(step.href);
+      const label = href ? `<a class="rec-step-name" href="${this.esc(href)}">${this.esc(step.name)}</a>`
+        : `<span class="rec-step-name">${this.esc(step.name)}</span>`;
+      return `<li class="${step.done ? "is-done" : fraction ? "pt-step-part" : "is-todo"}">
+        <span class="rec-step-mark" aria-hidden="true"${fraction ? ` style="--pt-progress:${fraction * 100}%"` : ""}>${step.done ? "✓" : ""}</span>
+        ${label}<span class="sr-only"> ${step.done ? "done" : fraction ? "partly done" : "to come"}</span>
+        ${total ? `<span class="rec-step-lines">${current} of ${this.esc(plural(total, "part"))}</span>` : ""}
+        ${step.at || step.done ? `<span class="rec-step-lines">${UI.date(step.at, { short: true })}<br>${this.esc(step.who || "—")}</span>` : ""}
+      </li>`;
     }).join("");
-    box.innerHTML = head + `<div class="table-wrap"><table class="data-table">
-        <caption class="sr-only">Bought parts of ${this.esc(order.plan_no)} grouped by stage</caption>
-        <thead><tr><th scope="col">Part</th><th scope="col" class="num">Need</th><th scope="col" class="num">To buy</th>
-          <th scope="col">Stage</th><th scope="col">Document</th><th scope="col">Supplier</th><th scope="col">Order by</th>
-          <th scope="col">Expected</th></tr></thead>
-        <tbody>${body}</tbody></table></div>`;
+    return `<ol class="rec-train pt-order-trail" style="--rec-steps:7">${trail}</ol>`;
+  },
+
+  detailTable(label, columns, body) {
+    return `<div class="table-wrap"><table class="data-table">
+      <caption class="sr-only">${this.esc(label)}</caption><thead><tr>${columns.map(([name, numeric]) =>
+        `<th scope="col"${numeric ? ' class="num"' : ""}>${this.esc(name)}</th>`).join("")}</tr></thead>
+      <tbody>${body}</tbody></table></div>`;
+  },
+
+  detailQty(value, uom) {
+    return value == null ? "—" : this.esc(formatQty(value, uom));
+  },
+
+  detailDate(expected, need, tone, basis) {
+    if (!expected && !need) return "—";
+    return `<span class="nowrap"><span class="${tone === "rejected" && expected ? "pt-late" : ""}">${UI.date(expected, { short: true })}</span>
+      ${need ? `<span class="cell-muted">vs ${UI.date(need, { short: true })}</span>` : ""}
+      ${basis === "need_by" ? '<span class="cell-muted">(requested)</span>' : ""}</span>`;
+  },
+
+  purchaseNumber(order, number, kind, { local = true } = {}) {
+    if (!number) return "—";
+    const href = this.detailLink(`#/${kind === "po" ? "purchase-orders" : "requisitions"}/${encodeURIComponent(number)}`);
+    const statusHref = `#/plan-tracker?plan=${encodeURIComponent(order.plan_no)}&purchase=${encodeURIComponent(number)}`;
+    return UI.documentNumber(number, { href: href || (local ? statusHref : ""), showType: false });
+  },
+
+  detailParts(order, parts) {
+    if (!parts.length) return UI.emptyState({ title: "No bought parts recorded for this order", compact: true, icon: "ti-packages" });
+    const body = parts.map((part) => {
+      const itemHref = this.detailLink(`#/items/${encodeURIComponent(part.item_code)}`);
+      const item = itemHref ? `<a href="${this.esc(itemHref)}">${this.esc(part.item_name)}</a>` : this.esc(part.item_name);
+      return `<tr><td><strong>${item}</strong> <span class="cell-muted">${this.esc(part.item_code)}</span></td>
+        <td class="num">${this.detailQty(part.need, part.uom)}</td><td class="num">${this.detailQty(part.stock)}</td>
+        <td class="num">${this.detailQty(part.set_aside)}</td><td>${part.documents.map((doc) =>
+          `<div>${this.purchaseNumber(order, doc.no, doc.kind)} <span class="cell-muted">${this.esc(doc.status)}</span></div>`).join("") || "—"}</td>
+        <td>${part.ready ? "In store" : this.detailDate(part.expected, part.need_by, part.tone)}</td>
+        <td>${UI.statusChip(part.status, part.tone)}</td></tr>`;
+    }).join("");
+    return this.detailTable("Parts", [["Part"], ["Need", true], ["In stock", true], ["Set aside", true], ["Being bought"],
+      ["Expected vs need-by"], ["Status"]], body);
+  },
+
+  detailPurchases(order, purchases) {
+    if (!purchases.length) return UI.emptyState({ title: "No purchases are linked to this order yet", compact: true, icon: "ti-file-text" });
+    const body = purchases.map((doc) => {
+      const late = doc.expected && doc.need_by && doc.expected > doc.need_by;
+      return `<tr tabindex="-1" data-plan-purchase="${this.esc(doc.no)}">
+        <td>${this.purchaseNumber(order, doc.no, doc.kind, { local: false })}
+          ${doc.request_no ? `<div class="cell-muted">from ${this.purchaseNumber(order, doc.request_no, "request", { local: false })}</div>` : ""}</td>
+        <td>${this.esc(doc.part)}</td><td class="num">${this.detailQty(doc.for_order, doc.uom)}</td>
+        <td class="num">${this.detailQty(doc.ordered, doc.order_uom)}</td><td>${this.esc(doc.supplier || "—")}</td>
+        <td>${UI.statusChip(doc.status, ["Accepted", "Received", "Closed"].includes(doc.status) ? "approved" : "waiting")}</td>
+        <td>${this.detailDate(doc.expected, doc.need_by, late ? "rejected" : "", doc.expected_basis)}</td>
+        <td>${this.esc(doc.buyer || "—")}</td></tr>`;
+    }).join("");
+    return this.detailTable("Purchases", [["Document"], ["Part"], ["For this order", true], ["Ordered", true], ["Supplier"],
+      ["Status"], ["Expected vs need-by"], ["Buyer"]], body);
+  },
+
+  detailActivity(host, events) {
+    if (!host) return;
+    const sorted = [...events].sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+    const stock = sorted.filter((event) => event.stock_update);
+    const grouped = stock.length > 1
+      ? { at: stock[0].at, since: stock.at(-1).at, who: new Set(stock.map((event) => event.who)).size === 1 ? stock[0].who : "",
+        text: `Sent or replaced the stock check ${plural(stock.length, "time")}` } : null;
+    const key = grouped ? sorted.filter((event) => !event.stock_update || event === stock[0])
+      .map((event) => event === stock[0] ? grouped : event).slice(0, 7) : sorted.slice(0, 7);
+    let all = false;
+    const draw = () => {
+      const body = (all ? sorted : key).map((event) =>
+        `<tr${event.since ? ' class="pt-stock-events"' : ""}>
+          <td class="nowrap">${event.since ? `${UI.date(event.since, { short: true })} – ${UI.date(event.at, { short: true })}`
+            : event.at ? UI.dateTime(event.at) : "—"}</td>
+          <td>${this.esc(event.who || "—")}</td><td>${this.esc(event.text)}
+          ${event.no ? this.detailNumber(event.no, event.href) : ""}</td></tr>`).join("");
+      host.querySelector("[data-plan-events]").innerHTML = this.detailTable("Activity", [["When"], ["Who"], ["What"]], body);
+    };
+    if (!sorted.length) {
+      host.innerHTML = UI.emptyState({ title: "No activity recorded yet", compact: true, icon: "ti-history" });
+      return;
+    }
+    host.innerHTML = `${sorted.length > key.length ? `<div class="pt-order-activity-bar">
+      <button type="button" class="btn btn-sm" aria-controls="ptOrderEvents" aria-pressed="false">Show all</button>
+      ${grouped ? '<span class="cell-muted">Repeated stock-check updates are grouped</span>' : ""}</div>` : ""}
+      <div id="ptOrderEvents" data-plan-events></div>`;
+    host.querySelector("button")?.addEventListener("click", (event) => {
+      all = !all;
+      event.currentTarget.textContent = all ? "Show key events" : "Show all";
+      event.currentTarget.setAttribute("aria-pressed", String(all));
+      draw();
+    });
+    draw();
   },
 
   legacyParts(rows) {
     if (!rows.length) return UI.emptyState({ title: "No parts recorded for this order yet", icon: "ti-packages", compact: true });
-    return `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Part</th><th scope="col" class="num">Quantity</th>
-      <th scope="col">Need by</th><th scope="col">Stage</th><th scope="col">Document</th></tr></thead><tbody>${rows.map((row) => `<tr>
-        <td>${this.esc(row.item || row.item_code)} <span class="doc-no cell-muted">${this.esc(row.item_code)}</span></td>
-        <td class="num">${this.esc(UI.quantity(row.qty, row.uom))}</td><td class="nowrap">${UI.date(row.need_by)}</td>
-        <td>${UI.statusChip(row.stage || "—", { done: "approved", blocked: "rejected", waiting: "waiting" }[row.state] || "draft")}</td>
-        <td>${row.no ? UI.documentNumber(row.no, { href: this.link(row.href), showType: false }) : "—"}</td></tr>`).join("")}</tbody></table></div>`;
-  },
-
-  names(parts) {
-    const shown = parts.slice(0, 8).map((part) => part.item_name);
-    return parts.length > shown.length ? `${shown.join(", ")} and ${parts.length - shown.length} more` : shown.join(", ");
-  },
-
-  partRow(part, first) {
-    const done = ["received", "in_stock"].includes(part.group);
-    const tone = { success: "approved", warning: "waiting", info: "sent", danger: "rejected" }[part.tone] || "draft";
-    const href = part.doc ? this.link(part.doc.href) : "";
-    const orderBy = done || !part.order_by ? "—"
-      : part.overdue ? `<strong class="pt-late">${UI.date(part.order_by)}</strong> <span class="cell-muted">passed</span>`
-        : part.order_by === first ? `<strong>${UI.date(part.order_by)}</strong>` : UI.date(part.order_by);
-    const expected = !part.expected ? "—"
-      : /^\d{4}-\d{2}-\d{2}$/.test(part.expected)
-        ? `${UI.date(part.expected)}${part.late ? ` <span class="pt-late">after the need date, ${UI.date(part.need_by)}</span>` : ""}`
-        : this.esc(part.expected);
-    return `<tr>
-      <td>${this.esc(part.item_name)} <span class="doc-no cell-muted">${this.esc(part.item_code)}</span></td>
-      <td class="num">${this.esc(formatQty(part.need, part.uom))}</td>
-      <td class="num">${part.to_buy == null ? "—" : this.esc(UI.quantity(part.to_buy, part.uom))}</td>
-      <td>${UI.statusChip(part.stage, tone)}</td>
-      <td>${part.doc ? UI.documentNumber(part.doc.no, { href, showType: false }) : "—"}</td>
-      <td class="cell-muted">${this.esc(part.suppliers || "—")}</td>
-      <td class="nowrap">${orderBy}</td>
-      <td>${expected}</td>
-    </tr>`;
+    return this.detailTable("Parts", [["Part"], ["Need", true], ["Need by"], ["Status"]],
+      rows.map((row) => `<tr><td>${this.esc(row.item || row.item_code)}</td>
+        <td class="num">${this.detailQty(row.qty, row.uom)}</td><td>${UI.date(row.need_by)}</td><td>—</td></tr>`).join(""));
   },
 };
