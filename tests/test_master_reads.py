@@ -4,6 +4,7 @@ company never seeing another's."""
 
 import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import business_today
 from p2p.main import app
 from p2p.platform import routing, tenants, users
 from p2p.platform.tokens import create_access_token
@@ -165,6 +167,127 @@ def test_an_item_carries_make_or_buy_the_lead_time_at_the_plant_and_usable_stock
     assert pump["gst_rate"] is None  # no rate on this item: nothing is invented
     assert pump["hsn_sac"] is None
     assert pump["purchase_uom"] is None
+
+
+@pytest.fixture(scope="module")
+def inventory_company(control_db: str) -> Iterator[tuple[str, Session]]:
+    slug, db = _company()
+    try:
+        _masters(db)
+        today = business_today()
+        db.execute(text("update stock_opening set as_of = :on"), {"on": today - timedelta(days=7)})
+        db.execute(text("update item_location set reorder_point = 50 where item_code = 'RM-06'"))
+        db.execute(text("update item set stocked = false where code = 'RM-07'"))
+        db.execute(
+            text(
+                "insert into stock_movement (id, item_code, location_code, date, type, qty, ref_doc) "
+                "values ('ISS-1', 'RM-06', 'PLT-A', :on, 'issue', 3, 'Production issue')"
+            ),
+            {"on": today},
+        )
+        db.execute(
+            text(
+                "insert into supplier (code, legal_name, status) values "
+                "('SUP-PO', 'Order supplier', 'active'), ('SUP-C', 'Contract supplier', 'active')"
+            )
+        )
+        db.execute(
+            text(
+                "insert into contract (code, supplier_code, status, valid_from, valid_to) "
+                "values ('CNT-TEST', 'SUP-C', 'active', :d, :end)"
+            ),
+            {"d": today, "end": today + timedelta(days=5)},
+        )
+        db.execute(
+            text(
+                "insert into price_record (item_code, supplier_code, contract_code, uom, price, status, valid_from) "
+                "values ('RM-06', 'SUP-C', 'CNT-TEST', 'NOS', 38, 'active', :d)"
+            ),
+            {"d": today},
+        )
+        db.execute(
+            text(
+                "insert into po (no, supplier_code, ship_to_location, status, created_at) "
+                "values ('PO-TEST', 'SUP-PO', 'PLT-A', 'part_received', cast(:d as timestamp) at time zone 'Asia/Kolkata'), "
+                "('PO-DRAFT', 'SUP-PO', 'PLT-A', 'draft', cast(:d as timestamp) at time zone 'Asia/Kolkata')"
+            ),
+            {"d": today},
+        )
+        db.execute(
+            text(
+                "insert into po_line (po_no, line_no, item_code, qty, base_qty, uom, unit_price, gst_rate, taxable, "
+                "source, received_qty, short_closed_qty, status, need_by, promised_date) values "
+                "('PO-TEST', 1, 'RM-06', 10, 100, 'BOX', 481.35, 0, 4813.50, 'contract', 2, 1, 'part_received', :d, :p), "
+                "('PO-TEST', 2, 'RM-07', 10, 10, 'NOS', 80, 0, 800, 'contract', 0, 0, 'open', :d, null), "
+                "('PO-DRAFT', 1, 'RM-06', 100, 100, 'NOS', 20, 0, 2000, 'contract', 0, 0, 'open', :d, null)"
+            ),
+            {"d": today + timedelta(days=1), "p": today + timedelta(days=2)},
+        )
+        db.commit()
+        yield slug, db
+    finally:
+        db.close()
+
+
+def test_a_planner_filters_items_by_category_plant_and_reorder_using_usable_stock(
+    inventory_company: tuple[str, Session],
+) -> None:
+    # Given usable stock at a plant and a store, and a reorder point at the plant
+    headers = _headers(inventory_company[0], "Planner")
+    # When they compare all places and filter for stocked items below the plant's reorder point
+    response = client.get("/api/masters/items?overview=true&search=bearing", headers=headers)
+    narrowed = client.get(
+        "/api/masters/items?overview=true&category=RAW&location=PLT-A&stocked=true&below_reorder=true", headers=headers
+    )
+    # Then totals are scoped correctly and draft orders do not contribute to open supply
+    assert response.status_code == narrowed.status_code == 200
+    total = response.json()["items"][0]
+    plant = narrowed.json()["items"][0]
+    assert Decimal(total["on_hand_total"]) == 47
+    assert {row["code"] for row in total["stock_by_place"]} == {"PLT-A", "STR-A"}
+    assert narrowed.json()["total"] == 1
+    assert (plant["code"], plant["stock_status"]) == ("RM-06", "below_reorder")
+    assert Decimal(plant["on_hand_total"]) == 37
+    assert Decimal(plant["reorder_level"]) == 50
+    assert Decimal(plant["open_supply"]) == 70
+    unstocked = client.get("/api/masters/items?overview=true&stocked=false", headers=headers)
+    assert [row["code"] for row in unstocked.json()["items"]] == ["RM-07"]
+
+
+def test_the_main_supplier_prefers_an_active_contract_and_falls_back_to_the_last_po(
+    inventory_company: tuple[str, Session],
+) -> None:
+    # Given a bearing with contract and order suppliers, and a seal with only an order supplier
+    headers = _headers(inventory_company[0], "Planner")
+    # When the planner reads the Items overview
+    result = client.get("/api/masters/items?overview=true", headers=headers)
+    assert result.status_code == 200
+    # Then the contract supplier wins, with the last PO supplier or no supplier for other items
+    items = {item["code"]: item["main_supplier"] for item in result.json()["items"]}
+    assert items["RM-06"]["name"] == "Contract supplier"
+    assert items["RM-07"]["name"] == "Order supplier"
+    assert items["PMP-100"] is None
+
+
+def test_the_item_record_gives_operations_quantities_and_reserves_prices_for_permitted_viewers(
+    inventory_company: tuple[str, Session],
+) -> None:
+    # Given the same item is visible to the planner and buyer
+    slug, _ = inventory_company
+    # When each opens the item record
+    url = "/api/masters/items/RM-06?overview=true"
+    operations = client.get(url, headers=_headers(slug, "Planner"))
+    buying = client.get(url, headers=_headers(slug))
+    assert operations.status_code == buying.status_code == 200
+    # Then operations sees supply and issue history while only the buyer sees the unit price
+    item = operations.json()
+    assert {"standard_price", "last_price", "supplier_prices"}.isdisjoint(item)
+    assert item["movements"][0]["type"] == "issue"
+    assert Decimal(item["monthly_issues"][0]["qty"]) == 3
+    plant = next(place for place in item["stock_by_place"] if place["code"] == "PLT-A")
+    assert plant["next_order"] == "PO-TEST"
+    assert plant["next_date"] == (business_today() + timedelta(days=2)).isoformat()
+    assert buying.json()["last_price"]["price"] == "481.35"
 
 
 def test_the_item_list_can_be_searched_and_narrowed_to_what_is_made(

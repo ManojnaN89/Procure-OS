@@ -239,6 +239,47 @@ test("search hides a stock column with no visible values and keeps zero as a val
   assert.ok(cells.every((entry) => !entry.hidden));
 });
 
+test("item rows go directly to the record and operations sees stock without prices", () => {
+  let table;
+  let tabNames;
+  let opened;
+  let canPrice = false;
+  const view = load("views/items.js", "ItemsView", {
+    Auth: { can: (...actions) => canPrice && actions.includes("price.view") },
+    Router: { go: (route, params) => { opened = [route, params.id]; } },
+    UI: {
+      bindTable: (_, { onOpen }) => onOpen("PART/1"),
+      dataTable: (data) => { table = data; return JSON.stringify(data); },
+      tabs: (_, tabs) => { tabNames = tabs.map(({ label }) => label); return tabs.map(({ html }) => html).join(""); },
+      pill: (label) => label,
+      wholeRupees: new Intl.NumberFormat("en-IN"),
+      unit: (value) => value,
+      recordEmpty: () => "—",
+      card: ({ body }) => body,
+      loadingState: () => "",
+      money: () => "₹42.10",
+      documentNumber: (no) => no,
+    },
+    formatQty: (value) => value ?? "—",
+  });
+  const item = {
+    code: "PART/1", name: "Test part", base_uom: "pcs", stock_status: "no_stock",
+    on_hand_total: "0", reserved_total: "0", free_total: "0", open_supply: "0",
+    stock_by_place: [], movements: [], suppliers: [{ code: "S", name: "Test supplier" }], monthly_issues: [],
+    last_price: { no: "PO-1", price: "42.10" }, supplier_prices: { S: { price: "42.10" } },
+  };
+  view.rows = [item];
+  view.total = 1;
+  view.table(null, { querySelector: () => null });
+  assert.match(table.rows[0].cells.item, /href="#\/items\/PART%2F1"/);
+  assert.deepEqual(opened, ["items", "PART/1"]);
+  assert.match(table.rows[0].cells.reorder, /Not set/);
+  assert.doesNotMatch(view.page(item), /Last price|42\.10/);
+  assert.equal(tabNames.join(", "), "Stock by place, Movements, Suppliers, Usage");
+  canPrice = true;
+  assert.match(view.page(item), /₹42\.10/);
+});
+
 test("the duplicate menus stay routable and a requester still sees their requisitions", () => {
   let roles = ["buyer", "requester", "finance"];
   const nav = load("nav.js", "Nav", {
