@@ -1,14 +1,14 @@
 """E74: concurrent store checks (AT-09, part), written without the implementation.
 
 Independence: written from the block 2 spec (sections 6, 11), AT-09 and the dataset only. The oracle (`block2.Stock`)
-gives A0 plus a count of 20 castings at Chakan: the same final state whichever runs first (count first: MO-1 takes the
-20 and buys 30; check first: MO-1 buys 50, the count then takes 20 off its open request), so the platform must end there
+gives A0 plus a count of 20 castings at Chakan: the same final state whichever runs first (count first: PRO-CKN-2627-00001 takes the
+20 and buys 30; check first: PRO-CKN-2627-00001 buys 50, the count then takes 20 off its open request), so the platform must end there
 whatever the interleaving.
 
 Scenario: a fresh Apex reset (no button), then two Run store check calls and a count of RM-01 to 20, started together from
 three threads (each its own client); repeated on a second reset unless `--quick`. Checks: every call answers (200, or 409
 when the platform refuses a second check while one runs); never more set aside than usable - safety stock per place; one
-purchase request per material request; every line and the request values equal the oracle (MO-1 Rs 59,930, MO-2
+purchase request per material request; every line and the request values equal the oracle (PRO-CKN-2627-00001 Rs 59,930, PRO-CKN-2627-00002
 2,09,700, the MRP plan 3,69,490). A second store check changes nothing; tenant check. Mutation: the store-check lock
 removed (two checks reading the same free stock set it aside twice and buy twice).
 """
@@ -44,6 +44,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -104,15 +105,17 @@ def _round(out: Outcome, check: b.Checker, co: s2.Co, n: int, app: Any) -> None:
     early = int(co.one("select count(*) from request where source_ref in (select no from material_request)") or 0)
     check(early == 0, f"round {n}: {early} shortfall draft(s) existed before the store confirmed the concurrent checks")
     co.confirm_checks()
-    out.notes.append(f"round {n} checks: " + str(co.q("select mr_no, status, trigger, id from stock_check order by id")))
+    out.notes.append(
+        f"round {n} checks: " + str(co.q("select mr_no, status, trigger, id from stock_check order by id"))
+    )
     co.first_requests = {x for (x,) in co.q("select distinct request_no from material_request_buy")}
     rank = {label: i for i, (label, _, _) in enumerate(co.mr_labels())}
     st = s2.Stock(co.dataset, s2.RIGHT2, rank)
     st.store_check(tag="first")
     st.count("RM-01", CKN, Decimal(20))
     obs = st.observe()
-    check((obs[("MO-1", "RM-01")]["reserved"], obs[("MO-1", "RM-01")]["requested"]) == (20, 30),
-          "the oracle does not give MO-1 RM-01 20 / 30 (self-check)", "medium")  # fmt: skip
+    check((obs[("PRO-CKN-2627-00001", "RM-01")]["reserved"], obs[("PRO-CKN-2627-00001", "RM-01")]["requested"]) == (20, 30),
+          "the oracle does not give PRO-CKN-2627-00001 RM-01 20 / 30 (self-check)", "medium")  # fmt: skip
     over = co.q(
         "select l.item_code, l.location_code, sum(l.reserved_qty), coalesce(max(s.on_hand), 0), "
         "coalesce(max(il.safety_stock), 0) from material_request_line l left join stock_level s on s.item_code = "
@@ -125,7 +128,11 @@ def _round(out: Outcome, check: b.Checker, co: s2.Co, n: int, app: Any) -> None:
     two = {k: sorted(v) for k, v in per_mr.items() if len(v) != 1}
     check(not two, f"round {n}: material requests without exactly one purchase request: {two}")
     b.agree(check, f"round {n}", st, co, fields=("need", "reserved", "issued", "requested"))
-    for mr, value in (("MO-1", Decimal("59930")), ("MO-2", Decimal("209700")), (b.MRP_CKN, Decimal("369490"))):
+    for mr, value in (
+        ("PRO-CKN-2627-00001", Decimal("59930")),
+        ("PRO-CKN-2627-00002", Decimal("209700")),
+        (b.MRP_CKN, Decimal("369490")),
+    ):
         mine = st.request_value(mr, "first")
         check(mine == value, f"oracle value of {mr} {mine}, expected {value} (self-check)", "medium")
         got = sum((co.request(x).get("total", b.Z) for x in per_mr.get(mr, set())), b.Z)

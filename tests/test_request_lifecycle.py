@@ -32,10 +32,11 @@ KEEPER = "U4"  # a storekeeper with a login that only has the Requester role
 @pytest.fixture(autouse=True)
 def _request_numbers(db: Session) -> None:
     """A copy gets the next request number, so the company needs its number series."""
+    db.execute(text("delete from number_series where document_type in ('request')"))
     db.execute(
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) values "
-            "('request', 'REQ', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
+            "('request', 'PR', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
         )
     )
     db.commit()

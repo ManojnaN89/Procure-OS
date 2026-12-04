@@ -25,7 +25,10 @@ REQUIREMENT = (
     "cost centre at the location and for the location (decision D36: warn at 90% used, over above 100%), naming the "
     "holder and the months of the financial year it counted; every combination and reduction is audited"
 )
-EXTRA_ORDERS = [("MO-1B", 3, "20"), ("MO-1C", 8, "10")]  # (order, days after MO-1, pumps of MO-1's product)
+EXTRA_ORDERS = [
+    ("MO-1B", 3, "20"),
+    ("MO-1C", 8, "10"),
+]  # (order, days after PRO-CKN-2627-00001, pumps of PRO-CKN-2627-00001's product)
 
 
 def setting(key: str, default: str) -> str:
@@ -33,7 +36,7 @@ def setting(key: str, default: str) -> str:
 
 
 def orders_with_extras() -> list[dict[str, str]]:
-    """The dataset's production orders, plus two more of MO-1's product: three and eight days after it."""
+    """The dataset's production orders, plus two more of PRO-CKN-2627-00001's product: three and eight days after it."""
     orders = rows("inputs", "production_order")
     first = min(orders, key=lambda o: o["need_by"])
     extra = [
@@ -223,8 +226,11 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
     combined = [ln for ln in want if len(ln["for"]) > 1]
     if not combined:
         out.find("high", "the scenario has nothing to combine: the oracle found no item short for two orders")
-    if any({"MO-1", "MO-1C"} <= set(ln["for"]) for ln in got_lines):
-        out.find("high", "MO-1C, eight days after MO-1, was bought on MO-1's line: the window is not kept")
+    if any({"PRO-CKN-2627-00001", "MO-1C"} <= set(ln["for"]) for ln in got_lines):
+        out.find(
+            "high",
+            "MO-1C, eight days after PRO-CKN-2627-00001, was bought on PRO-CKN-2627-00001's line: the window is not kept",
+        )
 
     # 4. the budget of each request: per department and per location, against the budget file
     gl_of = {r["code"]: r["default_gl"] for r in rows("master", "category")}
@@ -273,9 +279,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
                 None,
             )
             if held_by is None:
-                out.find(
-                    "high", f"{no} GL {gl}: no cost-centre check at {location} beside the location's"
-                )
+                out.find("high", f"{no} GL {gl}: no cost-centre check at {location} beside the location's")
         for gl, value in asked.items():
             committed[gl] += value
     if not checked_location:

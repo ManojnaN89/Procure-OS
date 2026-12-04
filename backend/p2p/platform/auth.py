@@ -44,7 +44,7 @@ class TokensOut(BaseModel):
 
 WorkRoleKey = Literal[
     "requester", "planner", "storekeeper", "quality", "buyer", "plant_head", "purchase_manager",
-    "director", "ap", "finance", "admin",
+    "director", "ap", "finance", "admin", "manager", "operations",
 ]  # fmt: skip
 
 _WORK_ROLES: dict[str, WorkRoleKey] = {
@@ -57,6 +57,8 @@ _WORK_ROLES: dict[str, WorkRoleKey] = {
     "Finance": "finance",
     users.PAYMENT_PREPARER: "finance",
     "Admin": "admin",
+    "Manager": "manager",
+    "Operations": "operations",
 }
 _APPROVER_TIERS: dict[str, WorkRoleKey] = {
     "plant_head": "plant_head",

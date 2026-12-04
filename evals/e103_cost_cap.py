@@ -264,8 +264,8 @@ def _fallbacks(check: b.Checker, co: s2.Co, model: aif.Model) -> None:
 
     aif.planning_on(co, check)
     co.base_state()
-    mr = next((no for label, no, _ in co.mr_labels() if label == "MO-1"), None)
-    if check(mr is not None, "set-up: no material request for MO-1", "medium"):
+    mr = next((no for label, no, _ in co.mr_labels() if label == "PRO-CKN-2627-00001"), None)
+    if check(mr is not None, "set-up: no material request for PRO-CKN-2627-00001", "medium"):
         calls = model.calls
         db = aif.new_session(co)
         try:

@@ -174,10 +174,11 @@ def test_given_nothing_left_on_every_chosen_line_when_asked_then_it_is_refused(s
 def test_given_production_still_needs_the_balance_when_asked_then_the_need_goes_back(short: Session) -> None:
     # SC3: a part-delivered order pegged to MO-77, whose material request line still needs the balance
     po_no, logins = _goods(short, qty="100", price="220", received="40")
+    short.execute(text("delete from number_series where document_type in ('request')"))
     short.execute(
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) "
-            "values ('request', 'REQ', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
+            "values ('request', 'PR', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
         )
     )
     short.execute(text("insert into location (code, name, is_stock_location) values ('WH', 'Store', true) "

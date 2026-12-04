@@ -1,8 +1,8 @@
 """E47: cancelling a production order gives its stock back, and it is handed on at once to the next orders, never so
 that an order is both stocked and bought for (plan step 2, P1-30).
 
-The main demo company's two production orders plus a third of MO-1's product, planted after MO-2, come in from the ERP and
-the store checks them. Then MO-1 (needed first) is called off. An oracle written here from the raw files (stock replayed
+The main demo company's two production orders plus a third of PRO-CKN-2627-00001's product, planted after PRO-CKN-2627-00002, come in from the ERP and
+the store checks them. Then PRO-CKN-2627-00001 (needed first) is called off. An oracle written here from the raw files (stock replayed
 from the opening and the movement history, materials from `bom.csv` times the order quantity) says what each line held
 before, what the cancel frees, and what each later order holds after it, earliest need-by first, up to what it still
 lacks. Its shortfall was already on purchase requests not yet with the buyer, so the oracle also says by how much each
@@ -33,7 +33,12 @@ REQUIREMENT = (
     "the cancelled order and not yet with the buyer are cut and cancelled (Q21, 20 Nov); issue never moves more than is set "
     "aside; the cancel is audited"
 )
-PLANTED = ("MO-3", "FG-01", "60", "2026-12-28")  # 60 pumps: impellers left after MO-1 (10) plus MO-1's 50 = exactly 60
+PLANTED = (
+    "PRO-CKN-2627-00003",
+    "FG-01",
+    "60",
+    "2026-12-28",
+)  # 60 pumps: impellers left after PRO-CKN-2627-00001 (10) plus PRO-CKN-2627-00001's 50 = exactly 60
 
 
 def orders() -> list[dict[str, str]]:
@@ -160,7 +165,9 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
             if got.get(o, {}).get(i, (0, 0, 0))[2] != q
         ]
         if wrong:
-            out.find("high", f"after the cancel {len(wrong)} line(s) are still requested differently; first: {wrong[0]}")
+            out.find(
+                "high", f"after the cancel {len(wrong)} line(s) are still requested differently; first: {wrong[0]}"
+            )
         return len(wrong) + len(over)
 
     def over_shelf(label: str) -> None:
@@ -194,9 +201,7 @@ def run(ctx) -> Outcome:  # noqa: C901 - one scenario, step by step
         out.find("high", f"the first store check was not a D-4 proposal: {problem}")
     if any(c.get("purchase_request") is not None for c in resp.json()["checked"]):
         out.find("high", "the first store check bought before the store confirmed it")
-    _created, confirmation_problems = material_intake.confirm_intake(
-        db, world.slug, world.logins["Store"], mr_nos
-    )
+    _created, confirmation_problems = material_intake.confirm_intake(db, world.slug, world.logins["Store"], mr_nos)
     for problem in confirmation_problems:
         out.find("high", problem)
     made: dict[str, str] = {}

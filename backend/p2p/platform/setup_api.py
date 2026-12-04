@@ -780,6 +780,16 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         None,
         (),
     ),
+    "auto_source_requests": (
+        "org",
+        "bool",
+        "Automatically source approved requests",
+        "Start sourcing when a request is approved. When off, the Buyer starts sourcing.",
+        "true",
+        None,
+        None,
+        (),
+    ),
     "store_check_submit": (
         "app",
         "bool",
@@ -1793,11 +1803,11 @@ def _approval_rule(db: Session, actor: Actor, args: dict[str, Any], reason: str,
             )
     else:
         prefix = {
-            "request": "REQ",
+            "request": "PR",
             "po": "PO",
             "po_amendment": "POA",
             "price_variance": "VAR",
-            "payment_run": "PAY",
+            "payment_run": "PYR",
             "supplier_activation": "SUP",
         }.get(body.document, body.document[:3].upper())
         taken = [

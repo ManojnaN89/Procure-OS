@@ -86,7 +86,7 @@ class StatusFilter(ModelOutput):
 
 class ByNumber(ModelOutput):
     no: str = Field(
-        description="the document number, for example REQ-VAD-2627-00001, RFQ-2627-00001 or PO-BLR-2627-00001"
+        description="the document number, for example PR-VAD-2627-00001, RFQ-2627-00001 or PO-BLR-2627-00001"
     )
 
 
@@ -643,7 +643,7 @@ _ai_confirmation: ContextVar[datetime | None] = ContextVar("ai_confirmation", de
 
 # Only this intent may create a proposal through the Step 10 assistant.
 _DRAFT = re.compile(r"^(?:buy|purchase|request|order)\s+(\d+(?:\.\d+)?)\s+(.+?)\s*[.!]?$", re.IGNORECASE)
-_STATUS = re.compile(r"\b((?:PO|REQ|RFQ)-[A-Z0-9-]+)\b", re.IGNORECASE)
+_STATUS = re.compile(r"\b((?:(?:PO|REQ|RFQ)-[A-Z0-9-]+|PR-[A-Z0-9]+-\d{4}-\d+))\b", re.IGNORECASE)
 DRAFT_ACTION = "request.draft"
 
 
@@ -756,7 +756,7 @@ def ask_ai(db: Session, ctx: TenantContext, question: str, *, now: datetime) -> 
         status, answer = ("clarify" if "error" in result else "answered"), stock_reply(result)
     elif match := _STATUS.search(question):
         ref = match[1].upper()
-        kind = {"PO": "po", "REQ": "request", "RFQ": "rfq"}[ref.split("-", 1)[0]]
+        kind = {"PO": "po", "REQ": "request", "PR": "request", "RFQ": "rfq"}[ref.split("-", 1)[0]]
         subject = {"type": kind, "ref": ref, "version": None}
         if not ai_feed.can_read(db, ctx.user_id, subject):
             raise capabilities.AIError(404, "not_found", "Document not found")
@@ -900,7 +900,7 @@ def check_replay(db: Session, ctx: TenantContext, question: str) -> None:
         permissions.need_screen(db, ctx.user_id, "stock_read")
     elif match := _STATUS.search(question):
         ref = match[1].upper()
-        kind = {"PO": "po", "REQ": "request", "RFQ": "rfq"}[ref.split("-", 1)[0]]
+        kind = {"PO": "po", "REQ": "request", "PR": "request", "RFQ": "rfq"}[ref.split("-", 1)[0]]
         if not ai_feed.can_read(db, ctx.user_id, {"type": kind, "ref": ref, "version": None}):
             raise capabilities.AIError(404, "not_found", "Document not found")
 

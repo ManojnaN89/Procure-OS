@@ -68,16 +68,16 @@ const TrailPageView = {
     const key = String(value || "").trim();
     if (key.startsWith("JOB-")) return "";
     const found = [
-      [/^REQ-[A-Z0-9-]+$/i, "requisitions", ["request.view", "request.create", "request.view_own", "audit.view"]],
+      [/^(?:REQ-[A-Z0-9-]+|PR-[A-Z0-9]+-\d{4}-\d+)$/i, "requisitions", ["request.view", "request.create", "request.view_own", "audit.view"]],
       [/^RFQ-[A-Z0-9-]+$/i, "rfqs", ["rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view"]],
       [/^PO-[A-Z0-9-]+$/i, "purchase-orders", ["po.create", "po.approve", "po.send", "grn.create", "invoice.view"]],
       [/^(?:INV|PI|CN|DN)-[A-Z0-9-]+$/i, "invoices", ["invoice.view", "invoice.book", "invoice.match", "invoice.approve", "audit.view"]],
       [/^GRN-[A-Z0-9-]+$/i, "receiving", ["grn.create", "grn.inspect", "po.create", "audit.view"]],
       [/^MR-[A-Z0-9-]+$/i, "material-requests", ["material.manage"]],
       [/^SUP-[A-Z0-9-]+$/i, "vendors", ["supplier.view", "supplier.propose", "supplier.verify_bank", "supplier.activate", "supplier.documents", "audit.view"]],
-      [/^(?:PR|PAYRUN)-[A-Z0-9-]+$/i, "payments", ["payment.view", "payment.approve"]],
+      [/^(?:PR-\d{4}|PYR|PAYRUN)-[A-Z0-9-]+$/i, "payments", ["payment.view", "payment.approve"]],
     ].find(([pattern]) => pattern.test(key));
-    if (found && (!key.startsWith("PR-") || UI.documentInfo(key)?.type === "Payment run") && Auth.can(...found[2])) return `#/${found[1]}/${encodeURIComponent(key)}`;
+    if (found && Auth.can(...found[2])) return `#/${found[1]}/${encodeURIComponent(key)}`;
     return UI.documentInfo(key) && Auth.can("track.view") ? TrackView.href(key, true) : "";
   },
 

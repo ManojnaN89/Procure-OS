@@ -169,7 +169,9 @@ class Budgets:
     def scope(self, department: str, location: str) -> list[str]:
         """A department's cost centres at a location (the `department` level of the existing check)."""
         return sorted(
-            c for c, r in self.cost_centres.items() if r["department_code"] == department and r["location_code"] == location
+            c
+            for c, r in self.cost_centres.items()
+            if r["department_code"] == department and r["location_code"] == location
         )
 
     def total(
@@ -461,7 +463,9 @@ def price_now(f: Facts) -> Bench | None:
     """The counting benchmark (D52: verified, fresh, delivered, in region, convertible) with the latest date; ties the
     highest price."""
     fresh = [
-        x for x in f.benches if counts_here(f, x) and x.effective <= f.as_of and (f.as_of - x.effective).days <= f.max_age_days
+        x
+        for x in f.benches
+        if counts_here(f, x) and x.effective <= f.as_of and (f.as_of - x.effective).days <= f.max_age_days
     ]
     if not fresh:
         return None
@@ -618,7 +622,9 @@ def facts_for(
         on_hand = b.on_hand_at_cutoff(dataset).get((item, location), Z)
     rules_ = b.read_csv(dataset / "master" / "price_threshold_rule.csv")
     company = [r for r in rules_ if not r.get("category_code")]
-    max_age = int(D(company[-1]["evidence_max_age_days"])) if company and company[-1].get("evidence_max_age_days") else 45
+    max_age = (
+        int(D(company[-1]["evidence_max_age_days"])) if company and company[-1].get("evidence_max_age_days") else 45
+    )
     return Facts(
         item=item,
         location=location,
@@ -854,6 +860,7 @@ def invented(text_: str, allowed: set[Decimal]) -> list[str]:
 # The platform
 # ======================================================================================================================
 
+
 def typed(key: str, value: Any) -> Any:
     """A rule field as its column's type, for the owner's insert."""
     if key in ("version", "min_trend_months", "max_cover_months", "shelf_life_months"):
@@ -917,7 +924,9 @@ class Co3(s2.Co):
     def truth3(self, name: str, scenario: str) -> list[dict[str, str]]:
         path = self.file(f"truth/{name}.csv")
         rows = b.read_csv(path) if path else []
-        return [r for r in rows if r.get("scenario", "") == scenario or r.get("scenario", "").startswith(scenario + "-")]
+        return [
+            r for r in rows if r.get("scenario", "") == scenario or r.get("scenario", "").startswith(scenario + "-")
+        ]
 
     # ---- the budget API (spec 4.6) ----
     def check_of(self, no: str, by: str | None = None, final_prices: bool = False) -> tuple[int, dict[str, Any]]:
@@ -952,7 +961,9 @@ class Co3(s2.Co):
         want = [c for c in ("id", "invoice_no", "source", "gr_no", "po_no", "po_line_no", "request_no", "request_line_no",
                             "cost_centre_code", "gl_code", "location_code", "period", "event_period", "amount")
                 if c in cols]  # fmt: skip
-        return [dict(zip(want, r, strict=True)) for r in self.q(f"select {', '.join(want)} from budget_actual order by id")]
+        return [
+            dict(zip(want, r, strict=True)) for r in self.q(f"select {', '.join(want)} from budget_actual order by id")
+        ]
 
     def lock_rows(self) -> dict[str, Any]:
         if "budget_period_lock" not in self.tables():
@@ -1073,7 +1084,9 @@ class Co3(s2.Co):
                 if self.po_status(no) == "approved":
                     break
                 continue
-            if not any(self.call(c, "POST", f"/api/purchase-orders/{no}/approve", {}).status_code == 200 for c in people):
+            if not any(
+                self.call(c, "POST", f"/api/purchase-orders/{no}/approve", {}).status_code == 200 for c in people
+            ):
                 break
         return self.po_status(no)
 
@@ -1117,9 +1130,7 @@ class Co3(s2.Co):
             if not run:
                 return f"no run: {r.status_code} {r.text[:200]}"
             with lib.owner_session(self.slug) as owned:  # the evals have no mailbox for the one-time code
-                owned.execute(
-                    text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'")
-                )
+                owned.execute(text("update org_setting set value = '999999999.00' where key = 'payment_run_otp_above'"))
                 owned.commit()
             try:
                 self.call(self.director(), "POST", f"/api/payment-runs/{run}/approve", {"code": None})
@@ -1132,9 +1143,7 @@ class Co3(s2.Co):
             rows = ["date,utr,narration,debit,credit"]
             for n, (pay_no, amount) in enumerate(pays, start=1):
                 rows.append(f"{on.isoformat()},EVAL{on:%y%m%d}{n:04d},NEFT {pay_no} EVAL,{amount},0.00")
-            done = self.call(
-                self.finance(), "POST", "/api/payment-runs/statement", {"csv": "\n".join(rows) + "\n"}
-            )
+            done = self.call(self.finance(), "POST", "/api/payment-runs/statement", {"csv": "\n".join(rows) + "\n"})
             self.work()
         return str(run) if done.status_code == 200 else f"{run}: {done.status_code} {done.text[:200]}"
 
@@ -1226,7 +1235,9 @@ def tenant_check3(check: b.Checker, mine: Co3, other: Co3) -> None:
         if other.q("select 1 from proposal where id = :i", i=pid):
             continue
         r = other.call(other.director(), "POST", f"/api/admin/proposals/{pid}/approve", {})
-        check(r.status_code in (403, 404), f"{other.name} approving {mine.name}'s proposal {pid} answered {r.status_code}")
+        check(
+            r.status_code in (403, 404), f"{other.name} approving {mine.name}'s proposal {pid} answered {r.status_code}"
+        )
     for no in sorted(mine.requests_now())[:2]:
         if no in other.requests_now():
             continue
@@ -1294,14 +1305,18 @@ def department_of(co: Co3, no: str) -> str:
 
 
 def bg1(co: Co3, check: b.Checker, st: s2.Stock) -> dict[str, dict[str, Any]]:
-    """BG1's setup (spec 3.3): the plant head approves MO-1's request; sourcing runs; the buyer changes the RM-08 line to
+    """BG1's setup (spec 3.3): the plant head approves PRO-CKN-2627-00001's request; sourcing runs; the buyer changes the RM-08 line to
     a direct buy from SUP-005 at Rs 880 ("Spot price agreed by phone"), the purchase manager agrees; orders are made.
-    Returns MO-1's live order lines by item; the precondition (RM-01 50 at 650, RM-06 60 at 38, RM-08 40 at 880 on live
+    Returns PRO-CKN-2627-00001's live order lines by item; the precondition (RM-01 50 at 650, RM-06 60 at 38, RM-08 40 at 880 on live
     orders) is checked as setup (medium)."""
-    mo1 = request_no(co, "MO-1")
+    mo1 = request_no(co, "PRO-CKN-2627-00001")
     with day(AS_OF):
         status = co.approve(mo1)
-        check(status == "approved", f"BG1 setup: MO-1's request {mo1} is {status} after the approvals", "medium")
+        check(
+            status == "approved",
+            f"BG1 setup: PRO-CKN-2627-00001's request {mo1} is {status} after the approvals",
+            "medium",
+        )
         b.cli("source", co.slug, "--request", mo1)
         co.work()
         line = co.line_of(mo1, "RM-08")
@@ -1325,7 +1340,7 @@ def bg1(co: Co3, check: b.Checker, st: s2.Stock) -> dict[str, dict[str, Any]]:
     lines = co.ordered_lines(mo1)
     for item, price in BG1_PRICES.items():
         got = lines.get(item)
-        want_qty = a0_qty(st, "MO-1", item)
+        want_qty = a0_qty(st, "PRO-CKN-2627-00001", item)
         check(got is not None and D(got["qty"]) == want_qty and D(got["price"]) == price,
               f"BG1 precondition: {item} {want_qty} at {price} on a live order, found {got}", "medium")  # fmt: skip
     return lines

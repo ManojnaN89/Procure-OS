@@ -57,7 +57,9 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
 
     # ---- given: the masters and the history are loaded; the ERP's own data is not ------------------------------
     for table in ("bom", "bom_line", "erp_connection", "erp_sync_run", "erp_sync_record", "mrp_run", "mrp_line"):
-        flow_mrp.check(out, _count(db, table) == 0, f"before the sync {table} should be empty, it has {_count(db, table)}")
+        flow_mrp.check(
+            out, _count(db, table) == 0, f"before the sync {table} should be empty, it has {_count(db, table)}"
+        )
     flow_mrp.check(out, _count(db, "po") == 0, "before the sync the plain demo company should have no purchase order")
 
     # ---- when: the administrator syncs the simulated ERP ------------------------------------------------------
@@ -121,7 +123,17 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         for r in boms
     }  # fmt: skip
     got_bom = {
-        (str(r[0]), int(r[1]), str(r[2]), Decimal(r[3]), Decimal(r[4]), str(r[5]), int(r[6]), r[7].isoformat(), str(r[8]))
+        (
+            str(r[0]),
+            int(r[1]),
+            str(r[2]),
+            Decimal(r[3]),
+            Decimal(r[4]),
+            str(r[5]),
+            int(r[6]),
+            r[7].isoformat(),
+            str(r[8]),
+        )
         for r in db.execute(
             text(
                 "select b.parent_item_code, l.line_no, l.component_item_code, l.qty_per, l.scrap_pct, l.uom, "
@@ -129,8 +141,12 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
             )
         )
     }
-    flow_mrp.check(out, _count(db, "bom_line") == len(boms), f"bom_line has {_count(db, 'bom_line')} rows, the file {len(boms)}")
-    flow_mrp.check(out, got_bom == want_bom, f"the bill of materials differs from bom.csv: {sorted(got_bom ^ want_bom)}")
+    flow_mrp.check(
+        out, _count(db, "bom_line") == len(boms), f"bom_line has {_count(db, 'bom_line')} rows, the file {len(boms)}"
+    )
+    flow_mrp.check(
+        out, got_bom == want_bom, f"the bill of materials differs from bom.csv: {sorted(got_bom ^ want_bom)}"
+    )
 
     # ---- the stock on hand, as a usable count ------------------------------------------------------------------
     for row in stock_rows:
@@ -202,8 +218,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         got = (
             db.execute(
                 text(
-                    "select product_code, qty, need_by, location_code, status from production_order "
-                    "where order_no = :n"
+                    "select product_code, qty, need_by, location_code, status from production_order where order_no = :n"
                 ),
                 {"n": row["order_no"]},
             )
@@ -243,7 +258,9 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         and all(c["rejected"] == 0 for c in again["counts"].values()),
         f"the second sync's counts are not every row reported again: {again['counts']}",
     )
-    flow_mrp.check(out, _count(db, "stock_movement") == before["stock_movement"], "a second sync posted a stock movement")
+    flow_mrp.check(
+        out, _count(db, "stock_movement") == before["stock_movement"], "a second sync posted a stock movement"
+    )
 
     out.metrics = {
         "items": len(items),
@@ -256,7 +273,7 @@ def _run(out: Outcome, company: flow_mrp.Company) -> None:
         "second sync": {e: f"{c['loaded']}+{c['updated']}" for e, c in again["counts"].items()},
     }
     out.notes.append(
-        "The plain demo reset already imports the dataset's inputs/ demand, so MO-1 and MO-2 are in production_order "
+        "The plain demo reset already imports the dataset's inputs/ demand, so PRO-CKN-2627-00001 and PRO-CKN-2627-00002 are in production_order "
         "before the sync; the eval only requires the ERP's own two orders to be there once each."
     )
     out.notes.append(

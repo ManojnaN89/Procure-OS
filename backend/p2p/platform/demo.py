@@ -181,7 +181,14 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
     if not rebuild and dataset == demo.dataset:
         with people_file.open(encoding="utf-8-sig", newline="") as file:
             present = {row["code"] for row in csv.DictReader(file)}
-        rebuild = any(person["code"] not in present for person in demo.data.get("people", []))
+        rebuild = present != {person["code"] for person in demo.data.get("people", [])}
+        series_file = dataset / "master" / "number_series.csv"
+        if not rebuild and series_file.is_file():
+            with series_file.open(encoding="utf-8-sig", newline="") as file:
+                series = {r["document_type"]: r["prefix"] for r in csv.DictReader(file)}
+            rebuild = series.get("request") != "PR" or series.get("payment_run") != "PYR"
+        elif not series_file.is_file():
+            rebuild = True
         if demo.data.get("mrp", {}).get("use_input_boms") and not rebuild:
             bom_file = dataset / "erp" / "bom.csv"
             if bom_file.is_file():
@@ -200,6 +207,8 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
 # The login role of a person: the most specific job they hold in the organisation's own table.
 ROLE_ORDER = (
     ("admin", "Admin"),
+    ("manager", "Manager"),
+    ("operations", "Operations"),
     ("finance", "Finance"),
     ("payment_preparer", users.PAYMENT_PREPARER),
     ("ap", "AP"),
@@ -278,6 +287,15 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         audit.record(
             db, audit.SYSTEM, "demo.configure", "org_setting", ACTIVATION_ROLE, after={"value": activation_role}
         )
+    for role, templates in (demo.data.get("role_templates") or {}).items():
+        db.execute(
+            text(
+                "insert into role_permission (role, action) "
+                "select distinct :role, action from role_permission where role = any(:templates) on conflict do nothing"
+            ),
+            {"role": role, "templates": templates},
+        )
+        audit.record(db, audit.SYSTEM, "demo.configure", "role_permission", role, after={"templates": templates})
     for role, actions in sorted((demo.data.get("role_permissions") or {}).items()):
         # a small team's extra permissions (the buyer who books a receipt when the store person may not), as data
         db.execute(
@@ -300,6 +318,18 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
             value_limit=Decimal(str(rule["value_limit"])), price_pct=Decimal(str(rule.get("price_pct", "2"))),
             note=rule.get("note"),
         )  # fmt: skip
+    if selection := demo.data.get("supplier_selection"):
+        from p2p.formulas.selection import Weights
+        from p2p.orders import selection_rule
+
+        selection_rule.save_rule(
+            db,
+            audit.SYSTEM,
+            effective_from=date.fromisoformat(str(selection["effective_from"])),
+            method="weighted",
+            weights=Weights(**{key: Decimal(value) for key, value in selection["weights"].items()}),
+            note="Apex supplier selection",
+        )
     _buyer_band(db, slug)
     # the operating profile decides what this company must set up before go-live (WP2); the master data import does not
     # carry it, because it is a control the company chooses, not a master row
@@ -526,7 +556,8 @@ def register_supplier_contacts(db: Session, buyer: int) -> None:
     """Provision one portal membership from each active demo supplier's primary contact."""
     from p2p.suppliers import portal  # noqa: PLC0415 - use the audited membership service
 
-    contacts = db.execute(text("""
+    contacts = db.execute(
+        text("""
         select s.code, c.email from supplier s
         left join lateral (
             select email from supplier_contact c where c.supplier_code = s.code and c.is_primary
@@ -534,7 +565,8 @@ def register_supplier_contacts(db: Session, buyer: int) -> None:
             order by c.id limit 1
         ) c on true
         where s.status = 'active' order by s.code
-    """)).all()
+    """)
+    ).all()
     for supplier, email in contacts:
         if not email or not email.lower().endswith(".example"):
             raise DemoError(f"{supplier} needs a primary .example contact for the demo portal")
@@ -571,7 +603,13 @@ def sync_from_erp(
 def _person(db: Session, slug: str, role: str) -> int:
     """The login of the person who holds a role (the store, the buyer, a requester)."""
     code = db.execute(
-        text("select user_code from org_user_role where role = :r order by user_code limit 1"), {"r": role}
+        text("select user_code from org_user_role where role = :r order by user_code limit 1"),
+        {
+            "r": "operations"
+            if role in {"store", "requester", "planner"}
+            and db.execute(text("select 1 from org_user_role where role = 'operations' limit 1")).scalar()
+            else role
+        },
     ).scalar()
     email = db.execute(text("select email from org_user where code = :c"), {"c": code}).scalar() if code else None
     found = users.user_id_by_email(slug, str(email)) if email else None
@@ -675,7 +713,15 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
             ),
             user(buyer),
         )  # fmt: skip
-    quotes.award(db, rfq_no, {line_no: str(block["supplier"])}, user(buyer), as_of=today, tenant=slug)
+    quotes.award(
+        db,
+        rfq_no,
+        {line_no: str(block["supplier"])},
+        user(buyer),
+        as_of=today,
+        tenant=slug,
+        reason=block.get("note") or "Opening order for the December build",
+    )
     ordered = ordering.order_request(db, slug, no, user(buyer), as_of=today)
     if not ordered.pos:
         raise DemoError(f"the demo order was not made: {'; '.join(ordered.skipped) or 'no ready line'}")

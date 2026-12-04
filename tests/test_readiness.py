@@ -73,20 +73,20 @@ def test_a_company_that_began_on_the_platform_has_no_open_documents_to_load(apex
 
 def test_the_api_answers_administrators_and_auditors_only(apex: str) -> None:
     admin = users.user_id_by_email(apex, "admin@apexpumps.example")
-    store = users.user_id_by_email(apex, "store@apexpumps.example")
+    store = users.user_id_by_email(apex, "operations@apexpumps.example")
     assert admin and store
     as_admin = {"Authorization": f"Bearer {create_access_token(admin, apex, 'Admin')}"}
     r = client.get("/api/company/readiness", params={"group": "setup"}, headers=as_admin)
     assert r.status_code == 200 and r.json()["ready"] is True and r.json()["state"] == "setup"
     assert client.get("/api/company/readiness", params={"group": "nope"}, headers=as_admin).status_code == 422
-    as_store = {"Authorization": f"Bearer {create_access_token(store, apex, 'Store')}"}
+    as_store = {"Authorization": f"Bearer {create_access_token(store, apex, 'Operations')}"}
     assert client.get("/api/company/readiness", headers=as_store).status_code == 403
 
 
 def test_a_maker_who_is_their_own_only_checker_fails_separation(apex: str) -> None:
     """Finance proposes payment runs; with the payment run rule naming Finance too, nobody else may approve them."""
     with Session(routing.engine_for(apex)) as db:
-        db.execute(text("update approver_role set value = 'Finance Manager' where role = 'director'"))
+        db.execute(text("update approver_role set value = 'Finance' where role = 'manager'"))
         db.execute(
             text(
                 "insert into role_permission (role, action) values ('Finance', 'payment.approve') on conflict do nothing"

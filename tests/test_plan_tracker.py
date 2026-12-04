@@ -20,7 +20,7 @@ def _plan(apex: Apex) -> dict[str, Any]:
     apex.db.execute(text("delete from mrp_line"))
     apex.db.execute(text("delete from mrp_run"))
     apex.db.commit()
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     run_id = apex.db.execute(
         text("insert into mrp_run (no, status, parameters) values ('MRP-T1', 'released', '{}'::jsonb) returning id")
     ).scalar_one()
@@ -29,14 +29,14 @@ def _plan(apex: Apex) -> dict[str, Any]:
             text(
                 "insert into mrp_line (run_id, line_no, item_code, item_name, level, make_or_buy, pegged_order_no, "
                 "need_date, gross, net, planned_qty, uom, order_by) values "
-                "(:r, :n, :item, :item, :level, :kind, 'MO-1', '2026-12-05', :qty, :qty, :qty, 'nos', '2026-11-28')"
+                "(:r, :n, :item, :item, :level, :kind, 'PRO-CKN-2627-00001', '2026-12-05', :qty, :qty, :qty, 'nos', '2026-11-28')"
             ),
             {"r": run_id, "n": line_no, "item": item, "level": line_no - 1, "kind": make_or_buy, "qty": qty},
         )
     apex.db.commit()
     material.store_check(apex.db, user(apex.uid("store")), tenant=apex.slug)
     (check,) = stock_check.pending(apex.db)
-    return {"plan_no": "MO-1", "run_no": "MRP-T1", "check_no": str(check["no"])}
+    return {"plan_no": "PRO-CKN-2627-00001", "run_no": "MRP-T1", "check_no": str(check["no"])}
 
 
 def test_one_row_per_plan_line_with_its_stage_states(apex: Apex) -> None:
@@ -49,7 +49,7 @@ def test_one_row_per_plan_line_with_its_stage_states(apex: Apex) -> None:
     # then one row, at the store check, waiting for Sunil Pawar
     assert len(rows) == 1
     row = rows[0]
-    assert row["plan_no"] == plan["plan_no"] == "MO-1"
+    assert row["plan_no"] == plan["plan_no"] == "PRO-CKN-2627-00001"
     assert row["item_code"] == "FG-01" and row["qty"] == "50"
     assert {s["key"]: s["state"] for s in row["stages"]} == {
         "erp": "done",
@@ -71,21 +71,21 @@ def test_the_chain_walks_plan_to_rfq_and_marks_the_record(apex: Apex) -> None:
 
     trace = plan_tracker.chain(apex.db, "check", plan["check_no"])
 
-    assert trace["plan_no"] == "MO-1"
+    assert trace["plan_no"] == "PRO-CKN-2627-00001"
     assert [r["kind"] for r in trace["rows"]] == [k for k, _ in plan_tracker.STAGES]
     assert [r["kind"] for r in trace["rows"] if r["current"]] == ["check"]
     assert trace["rows"][1]["no"] == plan["run_no"]
     assert trace["rows"][2]["href"] == f"#/store-check/{plan['check_no']}"
     # the MRP run itself finds the same plan line, and its own stage is the one marked
     run_trace = plan_tracker.chain(apex.db, "mrp", plan["run_no"])
-    assert run_trace["plan_no"] == "MO-1"
+    assert run_trace["plan_no"] == "PRO-CKN-2627-00001"
     assert [r["kind"] for r in run_trace["rows"] if r["current"]] == ["mrp"]
 
 
 def test_the_plan_line_traces_to_the_stage_it_stands_at(apex: Apex) -> None:
     _plan(apex)
 
-    trace = plan_tracker.chain(apex.db, "plan", "MO-1")
+    trace = plan_tracker.chain(apex.db, "plan", "PRO-CKN-2627-00001")
 
     assert [r["kind"] for r in trace["rows"] if r["current"]] == ["check"]
     assert plan_tracker.lines(apex.db, plan_no="MO-NOPE") == []
@@ -112,7 +112,7 @@ def test_the_three_reads_answer_json_and_a_missing_record_says_so(apex: Apex) ->
 
     listed = client.get("/api/trace/plan", headers=headers)
     assert listed.status_code == 200
-    assert listed.json()["count"] == 1 and listed.json()["lines"][0]["plan_no"] == "MO-1"
+    assert listed.json()["count"] == 1 and listed.json()["lines"][0]["plan_no"] == "PRO-CKN-2627-00001"
 
     one = client.get(f"/api/trace/chain/check/{plan['check_no']}", headers=headers)
     assert one.status_code == 200 and len(one.json()["rows"]) == 7

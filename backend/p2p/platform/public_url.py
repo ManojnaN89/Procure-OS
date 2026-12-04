@@ -34,5 +34,5 @@ def base() -> str:
 
 
 def url(path: str) -> str:
-    """A full address for a path ('/supplier/<token>') or an app route ('#/requisitions/REQ-1')."""
+    """A full address for a path ('/supplier/<token>') or an app route ('#/requisitions/PR-CKN-2627-00001')."""
     return f"{base()}{path if path.startswith('/') else '/' + path}"

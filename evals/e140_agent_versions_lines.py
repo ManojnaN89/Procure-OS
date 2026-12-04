@@ -108,6 +108,7 @@ class Judge:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
     from p2p.platform import mail
 
@@ -151,14 +152,22 @@ def _run(ctx: Any) -> Outcome:
         mail.send_email = saved  # type: ignore[assignment]
     out.metrics.update({"checks": check.done, "failed": len(check.failed)})
     out.notes += sorted(set(notes)) + [
-        ("The scripted model answers what E28's careful reader writes: {type: ack | date_change, new_date, item (the "
-         "line's description), confidence 0.95}; the item is never given for the mail that names no line."),
-        ("Replies thread to the captured order mail's message_id (In-Reply-To, References) and go to its reply_to, "
-         "else the order's plus address."),
-        ("Spec gap: the K5c production order is named MO-81 when the demo already holds MO-1 (the reset loads the "
-         "ERP's MO-1 needed on 5 Dec); its only line is RM-03, needed on 9 Dec."),
-        ("The live result (OP-20) is this eval's metrics; `python evals/run.py --live --only E28,E140 --out "
-         "evals/results/live` keeps it in evals/results/live.*."),
+        (
+            "The scripted model answers what E28's careful reader writes: {type: ack | date_change, new_date, item (the "
+            "line's description), confidence 0.95}; the item is never given for the mail that names no line."
+        ),
+        (
+            "Replies thread to the captured order mail's message_id (In-Reply-To, References) and go to its reply_to, "
+            "else the order's plus address."
+        ),
+        (
+            "Spec gap: the K5c production order is named MO-81 when the demo already holds PRO-CKN-2627-00001 (the reset loads the "
+            "ERP's PRO-CKN-2627-00001 needed on 5 Dec); its only line is RM-03, needed on 9 Dec."
+        ),
+        (
+            "The live result (OP-20) is this eval's metrics; `python evals/run.py --live --only E28,E140 --out "
+            "evals/results/live` keeps it in evals/results/live.*."
+        ),
     ]
     return out
 
@@ -179,7 +188,11 @@ def _p1(check: b.Checker, co: e.Co8, who: str, notes: list[str]) -> tuple[str, s
 
 
 def _mo_number(co: e.Co8) -> str:
-    return "MO-1" if not co.one("select count(*) from production_order where order_no = 'MO-1'") else "MO-81"
+    return (
+        "PRO-CKN-2627-00001"
+        if not co.one("select count(*) from production_order where order_no = 'PRO-CKN-2627-00001'")
+        else "MO-81"
+    )
 
 
 def _k5c_order(check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[str, dict[str, Any]]:
@@ -212,7 +225,9 @@ def _k5c_order(check: b.Checker, co: e.Co8, notes: list[str]) -> tuple[str, dict
     co.approve(req)
     co.work()
     orders = sorted({x["po_no"] for x in co.lines_ordered(req) if x.get("item_code") == "RM-03"})
-    if not check(len(orders) == 1, f"K5c set-up: request {req} ordered RM-03 on {orders}; expected one order", "medium"):
+    if not check(
+        len(orders) == 1, f"K5c set-up: request {req} ordered RM-03 on {orders}; expected one order", "medium"
+    ):
         return "", {}
     po = orders[0]
     for step in co.open_steps(po):
@@ -363,7 +378,7 @@ def _k8(out: Outcome, check: b.Checker, co: e.Co8, oracle: e.Oracle8, m: k.Mutat
     eid = co.mail_in(po, m2, sender, CONFIRM, model)
     ackv = co.po_row(po).get("acknowledged_version")
     tasks = co.new_tasks("supplier_ack_confirm", tm)
-    title = (f"Record {oracle.supplier_name(e.SUP)}'s acknowledgement of {po} version 2 (email from {e.SALES})")
+    title = f"Record {oracle.supplier_name(e.SUP)}'s acknowledgement of {po} version 2 (email from {e.SALES})"
     judge("K8 none", ackv is None and len(tasks) == 1, ackv is not None, f"K8: a confirmation with no authentication "
           f"(email {eid}) made acknowledged_version {ackv}, tasks supplier_ack_confirm {len(tasks)}; expected nothing "
           "recorded and one task (OP-4 interim)")  # fmt: skip

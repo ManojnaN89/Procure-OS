@@ -148,7 +148,6 @@ def ledger(store: Session) -> Session:  # noqa: F811
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) values "
             "('invoice_booking', 'PI', 'company', '{prefix}-{fy4}-{seq:06d}', 'fy'), "
-            "('payment_run', 'PR', 'company', '{prefix}-{fy4}-{seq:04d}', 'fy'), "
             "('payment', 'PAY', 'company', '{prefix}-{fy4}-{seq:06d}', 'fy')"
         )
     )

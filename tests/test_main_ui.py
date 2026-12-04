@@ -831,10 +831,11 @@ STOCK_TABLES = (
 def seed_stock_and_approvals(company: Company, *, price: int) -> None:
     """One item that needs ordering (95 to buy), the numbering, a rule table and a stores head who is the Approver login."""
     db = company.db
+    db.execute(text("delete from number_series where document_type in ('request')"))
     db.execute(
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) "
-            "values ('request', 'REQ', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
+            "values ('request', 'PR', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
         )
     )
     db.execute(text("insert into location (code, name, is_stock_location) values ('WH-BLR', 'Bengaluru store', true)"))
@@ -1849,9 +1850,12 @@ def test_the_store_receives_on_the_order_page_and_quality_inspects_on_the_receip
     try:
         run.db.execute(text("update item set inspection_required = true where code in ('RM-03', 'RM-04')"))
         run.db.commit()
-        request = run.stocked_request([("RM-03", 10), ("RM-04", 20)], "Impellers for the receive page test")
+        request = run.stocked_request(
+            [("RM-03", 10), ("RM-04", 20)], "Impellers for the receive page test", requester="Buyer"
+        )
         run.approve_request(request)
-        run.work()
+        run.source(request)
+        run.make_orders(request)
         (po,) = run.orders_of(request)
         run.approve_order(po)
         if run.q("select status from po where no = :n", n=po)[0][0] == "approved":
@@ -1859,7 +1863,7 @@ def test_the_store_receives_on_the_order_page_and_quality_inspects_on_the_receip
         password = demo.DEV_PASSWORD
 
         store = open_app(browser, LAPTOP)
-        sign_in(store, "store@apexpumps.example", password)
+        sign_in(store, "operations@apexpumps.example", password)
         store.goto(f"{URL}/#/goods-receipt/inbound")
         rows = store.locator("#waitingWrap").get_by_role("row").filter(has_text=po)
         expect(rows).to_have_count(1)
@@ -1886,7 +1890,7 @@ def test_the_store_receives_on_the_order_page_and_quality_inspects_on_the_receip
         receipt = store.url.rsplit("/", 1)[1]
 
         quality = open_app(browser, LAPTOP)
-        sign_in(quality, "quality@apexpumps.example", password)
+        sign_in(quality, "finance@apexpumps.example", password)
         quality.goto(f"{URL}/#/quality-holds/holds")  # goods waiting for a check are not a hold to decide
         expect(quality.locator("[data-hold-list]")).not_to_contain_text(receipt)
         quality.goto(f"{URL}/#/quality-inspection/pending")

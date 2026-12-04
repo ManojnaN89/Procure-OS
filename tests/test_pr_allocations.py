@@ -93,10 +93,11 @@ def shop(control_db: str) -> Iterator[Shop]:
     db = Session(routing.engine_for(slug))
     sfx = uuid.uuid4().hex[:6]
     _org(db, sfx)
+    db.execute(text("delete from number_series where document_type in ('request')"))
     db.execute(
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) values "
-            "('request', 'REQ', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
+            "('request', 'PR', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
         )
     )
     db.execute(

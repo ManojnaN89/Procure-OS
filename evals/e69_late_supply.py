@@ -7,10 +7,10 @@ working days on the location's calendar (Apex Mon-Sat, Brightwave Mon-Fri, holid
 supply covers; the late part is not bought again (OP-1) but flags the line at risk, and free stock goes to it first.
 
 Scenarios (spec 9.3), each from a fresh reset:
-- T1 / T2 (Apex): MO-1's castings promised for 8 Dec (need 5 Dec): at risk 50, nothing bought again, one late-supply case
+- T1 / T2 (Apex): PRO-CKN-2627-00001's castings promised for 8 Dec (need 5 Dec): at risk 50, nothing bought again, one late-supply case
   for the buyer (escalating to her manager, due 2 working days later on the Mon-Sat calendar, buffer 0), its Exceptions
-  row and the supply-risks API; then 20 castings counted (they go to MO-1, not to the MRP plan), then the lot arrives on
-  8 Dec (MO-1 50, the MRP plan 20 / 100 and Rs 3,56,490) and the system resolves the case.
+  row and the supply-risks API; then 20 castings counted (they go to PRO-CKN-2627-00001, not to the MRP plan), then the lot arrives on
+  8 Dec (PRO-CKN-2627-00001 50, the MRP plan 20 / 100 and Rs 3,56,490) and the system resolves the case.
 - T1b / T3: promised on the day: nothing at risk, no case; then administrators set a one-day buffer: latest arrival 4 Dec,
   at risk 50, a case with buffer_days 1; closing rules on that case (AP 403, unknown outcome / 'resolved' / no note 422,
   the buyer 200, again 409).
@@ -57,6 +57,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -77,7 +78,7 @@ def _run(ctx: Any) -> Outcome:
 
     out.metrics.update({"checks": check.done, "failed": len(check.failed)})
     out.notes += [
-        "Spec ambiguity: a passed date counts as today for every supply part, so on 7 Dec (T4) MO-1's lines still out for "
+        "Spec ambiguity: a passed date counts as today for every supply part, so on 7 Dec (T4) PRO-CKN-2627-00001's lines still out for "
         "quotation (dated by their 5 Dec need-by) are at risk too; the oracle applies the rule to every part and "
         "compares every line; the case is checked only for the order (one per PO and material request).",
         "Spec gap: the supplier's promise is per order (OP-23), so every open line of the acknowledged order takes it.",
@@ -208,41 +209,47 @@ def _no_rebuy(check: b.Checker, co: s2.Co, label: str, before: set[str], item: s
 def _t1_t2(out: Outcome, check: b.Checker, co: s2.Co, other: s2.Co) -> None:
     s2.scenario_known(check, co, "T1-late")
     s2.scenario_known(check, co, "T2-count-and-arrival")
-    st, po = _ordered(check, co, "MO-1", "RM-01")
+    st, po = _ordered(check, co, "PRO-CKN-2627-00001", "RM-01")
     if po is None:
         return
     other_before = other.snapshot2()
     before = co.requests_now()
     pre = s2.copy_state(st, st.wrong)
-    _ack(check, co, st, po, "MO-1", ["RM-01"], date(2026, 12, 8))
+    _ack(check, co, st, po, "PRO-CKN-2627-00001", ["RM-01"], date(2026, 12, 8))
     obs = st.observe2()
-    t1 = obs[("MO-1", "RM-01")]
-    check((t1["timely"], t1["late"], t1["at_risk"], t1["short"]) == (0, 50, 50, 0), f"T1: the oracle gives MO-1 RM-01 "
+    t1 = obs[("PRO-CKN-2627-00001", "RM-01")]
+    check((t1["timely"], t1["late"], t1["at_risk"], t1["short"]) == (0, 50, 50, 0), f"T1: the oracle gives PRO-CKN-2627-00001 RM-01 "
           f"{t1}, spec timely 0, late 50, at risk 50, short 0 (self-check)", "medium")  # fmt: skip
     states = [_observe(co, ACK_DAY)]
     s2.agree2(check, "T1", st, co)
-    s2.agree2(check, "T1 causes", st, co, fields=("causes",), only=[("MO-1", "RM-01")])
+    s2.agree2(check, "T1 causes", st, co, fields=("causes",), only=[("PRO-CKN-2627-00001", "RM-01")])
     _no_rebuy(check, co, "T1", before, "RM-01")
-    c = _case(check, co, "T1", po, "MO-1", {"RM-01": Decimal(50)}, date(2026, 12, 8), date(2026, 12, 5), 0)
+    c = _case(
+        check, co, "T1", po, "PRO-CKN-2627-00001", {"RM-01": Decimal(50)}, date(2026, 12, 8), date(2026, 12, 5), 0
+    )
     if c is not None:
         price = b.D(co.one("select unit_price from po_line where po_no = :p and item_code = 'RM-01'", p=po))
         _exceptions(check, co, "T1", c, price, Decimal(50))
-    card = co.api_lines().get(("MO-1", "RM-01"), {}).get("_card", {})
-    check(card.get("at_risk") is True, f"T1: MO-1's card at_risk {card.get('at_risk')}, expected true", "medium")
-    supply = co.api_lines().get(("MO-1", "RM-01"), {}).get("supply") or []
+    card = co.api_lines().get(("PRO-CKN-2627-00001", "RM-01"), {}).get("_card", {})
+    check(
+        card.get("at_risk") is True,
+        f"T1: PRO-CKN-2627-00001's card at_risk {card.get('at_risk')}, expected true",
+        "medium",
+    )
+    supply = co.api_lines().get(("PRO-CKN-2627-00001", "RM-01"), {}).get("supply") or []
     po_parts = [x for x in supply if x.get("doc_no") == po]
     check(len(po_parts) == 1 and po_parts[0].get("date_kind") == "promised" and po_parts[0].get("timely") is False
-          and b.day(po_parts[0].get("date")) == date(2026, 12, 8), f"T1: MO-1 RM-01's supply {supply}, expected the order "
+          and b.day(po_parts[0].get("date")) == date(2026, 12, 8), f"T1: PRO-CKN-2627-00001 RM-01's supply {supply}, expected the order "
           "promised 8 Dec, not timely")  # fmt: skip
     # mutations on T1: date-blind cover; the late part bought again
     for name, flag in (("date-blind cover", "date_blind"), ("the late part bought again", "buy_late")):
         wrong = s2.copy_state(pre, s2.Wrong(**{flag: True}))
         wrong.today = ACK_DAY
-        wrong.promise("MO-1", "RM-01", date(2026, 12, 8))
+        wrong.promise("PRO-CKN-2627-00001", "RM-01", date(2026, 12, 8))
         wrong.store_check({("RM-01", CKN)}, automatic=True)
         right = s2.copy_state(pre, s2.RIGHT2)
         right.today = ACK_DAY
-        right.promise("MO-1", "RM-01", date(2026, 12, 8))
+        right.promise("PRO-CKN-2627-00001", "RM-01", date(2026, 12, 8))
         right.store_check({("RM-01", CKN)}, automatic=True)
         s2.mutation(check, out, name, s2.told(right.observe2(), wrong.observe2()))
     # a second evaluation (the button) opens no second case and buys nothing
@@ -258,24 +265,24 @@ def _t1_t2(out: Outcome, check: b.Checker, co: s2.Co, other: s2.Co) -> None:
     st.count("RM-01", CKN, Decimal(20))
     blind.count("RM-01", CKN, Decimal(20))
     obs = st.observe2()
-    check((obs[("MO-1", "RM-01")]["reserved"], obs[("MO-1", "RM-01")]["at_risk"]) == (20, 30)
+    check((obs[("PRO-CKN-2627-00001", "RM-01")]["reserved"], obs[("PRO-CKN-2627-00001", "RM-01")]["at_risk"]) == (20, 30)
           and (obs[(b.MRP_CKN, "RM-01")]["reserved"], obs[(b.MRP_CKN, "RM-01")]["requested"]) == (0, 120),
-          "T2: the oracle does not give MO-1 20 set aside, at risk 30, MRP 0 / 120 (self-check)", "medium")  # fmt: skip
+          "T2: the oracle does not give PRO-CKN-2627-00001 20 set aside, at risk 30, MRP 0 / 120 (self-check)", "medium")  # fmt: skip
     s2.mutation(check, out, "date-blind cover (the count goes to the MRP plan)", s2.told(obs, blind.observe2()))
     states.append(_observe(co, ACK_DAY))
     s2.agree2(check, "T2 after the count", st, co)
     check(len(_cases_for(co, po)) == 1, "T2: after the count there is not exactly one open case on the order")
     # the late lot arrives on 8 Dec
-    _, line = co.po_of("MO-1", "RM-01") or (po, 1)
+    _, line = co.po_of("PRO-CKN-2627-00001", "RM-01") or (po, 1)
     arrive = date(2026, 12, 8)
     r = co.receive(po, line, "50", arrive)
     check(r.status_code == 200, f"T2: the receipt answered {r.status_code}: {r.text[:200]}")
     st.today = arrive
-    st.arrive("MO-1", "RM-01", Decimal(50))
+    st.arrive("PRO-CKN-2627-00001", "RM-01", Decimal(50))
     co.confirm_checks()
     obs = st.observe2()
-    check(obs[("MO-1", "RM-01")]["reserved"] == 50 and (obs[(b.MRP_CKN, "RM-01")]["reserved"],
-          obs[(b.MRP_CKN, "RM-01")]["requested"]) == (20, 100), "T2: the oracle does not give MO-1 50, MRP 20 / 100 "
+    check(obs[("PRO-CKN-2627-00001", "RM-01")]["reserved"] == 50 and (obs[(b.MRP_CKN, "RM-01")]["reserved"],
+          obs[(b.MRP_CKN, "RM-01")]["requested"]) == (20, 100), "T2: the oracle does not give PRO-CKN-2627-00001 50, MRP 20 / 100 "
           "(self-check)", "medium")  # fmt: skip
     with b.on_day(arrive):
         s2.agree2(check, "T2 after the arrival", st, co, fields=("need", "reserved", "issued"))
@@ -304,10 +311,10 @@ def _button(co: s2.Co, on: date) -> None:
 def _t1b_t3(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     s2.scenario_known(check, co, "T1b-on-time")
     s2.scenario_known(check, co, "T3-buffer")
-    st, po = _ordered(check, co, "MO-1", "RM-01")
+    st, po = _ordered(check, co, "PRO-CKN-2627-00001", "RM-01")
     if po is None:
         return
-    _ack(check, co, st, po, "MO-1", ["RM-01"], date(2026, 12, 5))
+    _ack(check, co, st, po, "PRO-CKN-2627-00001", ["RM-01"], date(2026, 12, 5))
     s2.agree2(check, "T1b", st, co)
     check(not _cases_for(co, po), "T1b: promised on the day, yet a late-supply case is open")
     tasks = len(co.risks())
@@ -319,15 +326,17 @@ def _t1b_t3(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     st.buffer = 1
     st.store_check({(ln.item, ln.loc) for ln in st.lines}, automatic=True)
     obs = st.observe2()
-    check(obs[("MO-1", "RM-01")]["latest"] == date(2026, 12, 4) and obs[("MO-1", "RM-01")]["at_risk"] == 50,
+    check(obs[("PRO-CKN-2627-00001", "RM-01")]["latest"] == date(2026, 12, 4) and obs[("PRO-CKN-2627-00001", "RM-01")]["at_risk"] == 50,
           "T3: the oracle does not give latest arrival 4 Dec and at risk 50 (self-check)", "medium")  # fmt: skip
     with b.on_day(ACK_DAY):
         s2.agree2(check, "T3", st, co)
-        got = co.api_lines().get(("MO-1", "RM-01"), {})
+        got = co.api_lines().get(("PRO-CKN-2627-00001", "RM-01"), {})
     check(b.day(got.get("latest_arrival")) == date(2026, 12, 4), f"T3: latest_arrival {got.get('latest_arrival')}, "
           "expected 2026-12-04")  # fmt: skip
     check(len(co.risks()) == tasks + 1, "T3: the buffer change applied did not open exactly one case (event)")
-    c = _case(check, co, "T3", po, "MO-1", {"RM-01": Decimal(50)}, date(2026, 12, 5), date(2026, 12, 4), 1)
+    c = _case(
+        check, co, "T3", po, "PRO-CKN-2627-00001", {"RM-01": Decimal(50)}, date(2026, 12, 5), date(2026, 12, 4), 1
+    )
     s2.truth_check(check, co, "T3-buffer", [_observe(co, ACK_DAY)], None)
     if c is not None:
         _close(check, co, "T3", c)
@@ -360,10 +369,10 @@ def _close(check: b.Checker, co: s2.Co, label: str, c: dict[str, Any]) -> None:
 
 def _t4(check: b.Checker, co: s2.Co) -> None:
     s2.scenario_known(check, co, "T4-overdue")
-    st, po = _ordered(check, co, "MO-1", "RM-01")
+    st, po = _ordered(check, co, "PRO-CKN-2627-00001", "RM-01")
     if po is None:
         return
-    _ack(check, co, st, po, "MO-1", ["RM-01"], date(2026, 12, 3))
+    _ack(check, co, st, po, "PRO-CKN-2627-00001", ["RM-01"], date(2026, 12, 3))
     states = []
     for d, risk in ((date(2026, 12, 4), 0), (date(2026, 12, 7), 50)):
         taken = co.run_job(d)
@@ -373,8 +382,8 @@ def _t4(check: b.Checker, co: s2.Co) -> None:
         st.today = d
         st.store_check(None, automatic=True)
         obs = st.observe2()
-        check(obs[("MO-1", "RM-01")]["at_risk"] == risk, f"T4 {d}: the oracle gives at risk "
-              f"{obs[('MO-1', 'RM-01')]['at_risk']}, spec {risk} (self-check)", "medium")  # fmt: skip
+        check(obs[("PRO-CKN-2627-00001", "RM-01")]["at_risk"] == risk, f"T4 {d}: the oracle gives at risk "
+              f"{obs[('PRO-CKN-2627-00001', 'RM-01')]['at_risk']}, spec {risk} (self-check)", "medium")  # fmt: skip
         with b.on_day(d):
             s2.agree2(check, f"T4 on {d}", st, co)
             states.append(co.observe2())

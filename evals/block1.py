@@ -952,8 +952,9 @@ class Company:
 
     def reset(self) -> None:
         """A fresh demo company (the previous one of this object dropped: demo logins are unique per control database)."""
-        from p2p.platform import demo, routing, tenants
         from sqlalchemy.orm import Session
+
+        from p2p.platform import demo, routing, tenants
 
         if self.db is not None:
             self.db.close()
@@ -1145,9 +1146,7 @@ class Company:
             lines.append({**line, "qty": str(D(line["qty"]) + free)} if free else line)
         return {**body, "lines": lines}
 
-    def purchase_request(
-        self, by: str, body: dict[str, Any], check: Any = None, label: str = "request"
-    ) -> str:
+    def purchase_request(self, by: str, body: dict[str, Any], check: Any = None, label: str = "request") -> str:
         """A form intake through D-4: non-stock lines are drafts; stocked lines ask the store first. The quantities the
         scenarios give are what is to be BOUGHT, so each stocked line also asks for the stock free at the place (the
         store sets that aside and the shortfall draft is the quantity named)."""
@@ -1191,7 +1190,9 @@ class Company:
                 buyer = self.holders("buyer")[0]
                 r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
                 if r.status_code == 409 and "repeat" in r.text.lower():
-                    self.call(buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": "eval: separate case"})
+                    self.call(
+                        buyer, "POST", f"/api/requisitions/{no}/duplicate-override", {"reason": "eval: separate case"}
+                    )
                     r = self.call(buyer, "POST", f"/api/requisitions/{no}/submit", {})
                 if r.status_code != 200:
                     break
@@ -1585,14 +1586,18 @@ SPEC_STOCK = {
     "brightwave": {"LP-01": "3", "LP-02": "1", "MN-01": "2", "DK-01": "2", "HS-01": "5", "KB-01": "6", "SW-01": "0"},
 }  # fmt: skip
 SPEC_A0 = {
-    "MO-1": _t("RM-01 0/50, RM-03 50/0, RM-05 50/0, RM-06 40/60, RM-07 50/0, RM-08 50/40, RM-09 50/0, RM-10 50/0, "
+    "PRO-CKN-2627-00001": _t("RM-01 0/50, RM-03 50/0, RM-05 50/0, RM-06 40/60, RM-07 50/0, RM-08 50/40, RM-09 50/0, RM-10 50/0, "
                "RM-11 10/0, PK-01 20/30"),
-    "MO-2": _t("RM-02 0/100, RM-04 0/100, RM-05 10/90, RM-06 0/200, RM-07 10/90, RM-08 0/110, RM-09 10/90, RM-10 100/0, "
+    "PRO-CKN-2627-00002": _t("RM-02 0/100, RM-04 0/100, RM-05 10/90, RM-06 0/200, RM-07 10/90, RM-08 0/110, RM-09 10/90, RM-10 100/0, "
                "RM-11 15/0, PK-01 0/100"),
     MRP_CKN: _t("RM-01 0/120, RM-03 10/110, RM-05 0/120, RM-06 0/240, RM-07 0/120, RM-08 0/216, RM-09 0/120, RM-10 50/70, "
                 "RM-11 5/19, PK-01 0/120"),
 }  # fmt: skip
-SPEC_A0_VALUES = {"MO-1": Decimal("72930"), "MO-2": Decimal("209700"), MRP_CKN: Decimal("369490")}
+SPEC_A0_VALUES = {
+    "PRO-CKN-2627-00001": Decimal("72930"),
+    "PRO-CKN-2627-00002": Decimal("209700"),
+    MRP_CKN: Decimal("369490"),
+}
 SPEC_B0 = {
     ADM: _t("LP-01 2/0, MN-01 2/0, DK-01 2/0, HS-01 2/0, KB-01 2/0, SW-01 0/2"),
     ENG: _t("LP-02 1/3, MN-01 0/4, DK-01 0/4, HS-01 3/1, KB-01 4/0, SW-01 0/4"),
@@ -1627,21 +1632,21 @@ def _jp(dept: str, kit: str, count: int, start: str, status: str = "") -> dict[s
 
 
 SPEC_FILES: dict[str, dict[str, list[dict[str, str]]]] = {
-    "A1": {"production_order": [_po("MO-2", "FG-02", 60, "2026-12-15", "DP-2026-12")],
-           "production_order_line": _lines("MO-2", PER_FG02, 60, "2026-12-15")},
-    "A2": {"production_order": [_po("MO-1", "FG-01", 50, "2026-12-05", "SO-1001", status="cancelled")]},
-    "A3": {"production_order": [_po("MO-2", "FG-02", 100, "2026-12-03", "DP-2026-12")],
-           "production_order_line": _lines("MO-2", PER_FG02, 100, "2026-12-03")},
-    "A4": {"production_order": [_po("MO-1", "FG-01", 60, "2026-12-05", "SO-1001")],
-           "production_order_line": _lines("MO-1", PER_FG01, 60, "2026-12-05")},
-    "A5": {"production_order": [_po("MO-1", "FG-01", 20, "2026-12-05", "SO-1001")],
-           "production_order_line": _lines("MO-1", PER_FG01, 20, "2026-12-05")},
+    "A1": {"production_order": [_po("PRO-CKN-2627-00002", "FG-02", 60, "2026-12-15", "DP-2026-12")],
+           "production_order_line": _lines("PRO-CKN-2627-00002", PER_FG02, 60, "2026-12-15")},
+    "A2": {"production_order": [_po("PRO-CKN-2627-00001", "FG-01", 50, "2026-12-05", "SO-1001", status="cancelled")]},
+    "A3": {"production_order": [_po("PRO-CKN-2627-00002", "FG-02", 100, "2026-12-03", "DP-2026-12")],
+           "production_order_line": _lines("PRO-CKN-2627-00002", PER_FG02, 100, "2026-12-03")},
+    "A4": {"production_order": [_po("PRO-CKN-2627-00001", "FG-01", 60, "2026-12-05", "SO-1001")],
+           "production_order_line": _lines("PRO-CKN-2627-00001", PER_FG01, 60, "2026-12-05")},
+    "A5": {"production_order": [_po("PRO-CKN-2627-00001", "FG-01", 20, "2026-12-05", "SO-1001")],
+           "production_order_line": _lines("PRO-CKN-2627-00001", PER_FG01, 20, "2026-12-05")},
     "M2": {"mrp_result": _mrp(1, "PLT-CKN", 100, "gross", "2027-01-10") + _mrp(11, "PLT-SND", 20, "net", "2027-01-15")},
     "R1": {"production_order": [
-        _po("MO-1", "FG-01", 50, "2026-12-05", "SO-1001", loc="PLT-SND"),
-        _po("MO-2", "FG-01", 100, "2026-12-15", "DP-2026-12"),
+        _po("PRO-CKN-2627-00001", "FG-01", 50, "2026-12-05", "SO-1001", loc="PLT-SND"),
+        _po("PRO-CKN-2627-00002", "FG-01", 100, "2026-12-15", "DP-2026-12"),
         _po("MO-9", "FG-01", 10, "2026-12-20", "", status="cancelled"),
-        _po("MO-2", "FG-02", 100, "2026-12-18", "DP-2026-12")]},
+        _po("PRO-CKN-2627-00002", "FG-02", 100, "2026-12-18", "DP-2026-12")]},
     "B1": {"joiner_plan": [_jp("ADM", "standard", 1, "2026-12-01")]},
     "B2": {"joiner_plan": [_jp("ENG", "developer", 4, "2026-12-01", "cancelled")]},
     "B3": {"joiner_plan": [_jp("ENG", "developer", 5, "2026-12-01")]},

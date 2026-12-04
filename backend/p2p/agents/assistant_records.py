@@ -16,7 +16,7 @@ from p2p.platform.rows import rows
 from p2p.platform.sod import user
 
 # Keep the standard series aligned with UI.documents. The tenant's number series also applies.
-_PREFIXES = "REQ MR SC MRP RFQ PO GRN PI INV PAY PR MO SRN CNT"
+_PREFIXES = "REQ PR MR SC MRP RFQ PO GRN PI INV PAY PYR MO PRO SRN CNT"
 _TOKEN = re.compile(r"(?<![\w-])[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*(?![\w-])")
 _GSTIN = re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[A-Z0-9]", re.ASCII)
 _SUPPLIER_CODE = re.compile(r"\bsupplier code\s+([A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*)", re.IGNORECASE)

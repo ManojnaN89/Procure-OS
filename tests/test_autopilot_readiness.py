@@ -36,13 +36,13 @@ def _headers(slug: str, login: str, role: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(uid, slug, role)}"}
 
 
-def test_the_reset_company_has_one_administrator_and_kavita_is_a_requester(apex: str) -> None:
+def test_the_reset_company_has_one_administrator_and_operations_can_raise_requests(apex: str) -> None:
     with Session(routing.engine_for(apex)) as db:
         admins = db.execute(text("select count(distinct user_id) from user_role where role = 'Admin'")).scalar_one()
-        kavita = users.user_id_by_email(apex, "admin2@apexpumps.example")
-        roles = {r for (r,) in db.execute(text("select role from user_role where user_id = :u"), {"u": kavita})}
+        operations = users.user_id_by_email(apex, "operations@apexpumps.example")
+        roles = {r for (r,) in db.execute(text("select role from user_role where user_id = :u"), {"u": operations})}
         found = readiness.check(db, apex, group="setup")
-    assert admins == 1 and roles == {"Requester"}
+    assert admins == 1 and roles == {"Operations"}
     assert found.ready and all(c.ok for c in found.checks if c.code in ("admins", "separation"))
 
 
@@ -66,7 +66,9 @@ def test_one_administrator_takes_the_company_live_in_one_call(apex: str) -> None
         db.commit()
 
     blank = client.post("/api/company/go-live", json={"reason": " "}, headers=_headers(apex, "admin", "Admin"))
-    store = client.post("/api/company/go-live", json={"reason": "x"}, headers=_headers(apex, "store", "Store"))
+    store = client.post(
+        "/api/company/go-live", json={"reason": "x"}, headers=_headers(apex, "operations", "Operations")
+    )
     r = client.post("/api/company/go-live", json={"reason": "Ready"}, headers=_headers(apex, "admin", "Admin"))
 
     assert (blank.status_code, store.status_code) == (422, 403)
@@ -81,7 +83,7 @@ def test_one_administrator_takes_the_company_live_in_one_call(apex: str) -> None
             text("select to_addr from email_message where linked_type = 'setup_change' and linked_id = :i"),
             {"i": str(change[0])},
         ).scalar_one()
-        assert change[1] is None and mail == "director@apexpumps.example"
+        assert change[1] is None and mail == "manager@apexpumps.example"
         assert audit.verify_chain(db) is None and audit.verify_chain(db, "setup_change") is None
     again = client.post("/api/company/go-live", json={"reason": "x"}, headers=_headers(apex, "admin", "Admin"))
     assert again.status_code == 409

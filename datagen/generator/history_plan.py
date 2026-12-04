@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from common import Calendar, Rng, add_months, month_start
+from common import Calendar, Rng, add_months, fy4, month_start
 
 QTY = Decimal("0.001")
 
@@ -134,7 +134,9 @@ class PlanMaker:
     def production(self) -> None:
         cfg, inputs = self.h["production"], self.p["inputs"]
         bom = [dict(zip(inputs["bom"]["columns"], (str(v) for v in r), strict=True)) for r in inputs["bom"]["rows"]]
-        orders, sales, plans = [], [], []
+        orders: list[dict[str, str]] = []
+        sales: list[list[str]] = []
+        plans: list[list[str]] = []
         last = date.fromisoformat(cfg["last_start"])
         for month in _months(self.start, self.cutoff):
             for product, (lo, hi) in cfg["orders_per_month"].items():
@@ -144,7 +146,13 @@ class PlanMaker:
                     if start > last or start.month != month.month:
                         continue
                     qty = self.R.randint(*cfg["qty"][product]) // 5 * 5
-                    no = f"MO-{start:%y%m}-{len(orders) + 1:03d}"
+                    index = len(orders) + 1
+                    prefix = self.p.data.get("production_order_prefix")
+                    no = (
+                        f"{prefix}-{self.loc.rsplit('-', 1)[-1]}-{fy4(start)}-{10000 + index:05d}"
+                        if prefix
+                        else f"MO-{start:%y%m}-{index:03d}"
+                    )
                     if self.R.bern(cfg["sales_share"]):
                         reason = f"SO-{2000 + len(sales) + 1}"
                         need = self._work(start + timedelta(days=self.R.randint(5, 10)))

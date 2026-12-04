@@ -36,7 +36,7 @@ DATASETS = {
     "brightwave": ROOT / "data" / "datasets" / "brightwave-v1",
 }
 DOMAIN = {"apex": "apexpumps.example", "brightwave": "brightwave.example"}
-STORE = {"apex": "store", "brightwave": "facilities"}  # who holds material.manage
+STORE = {"apex": "operations", "brightwave": "facilities"}  # who holds material.manage
 D = Decimal
 client = TestClient(app)
 
@@ -212,7 +212,7 @@ def test_the_mrp_plan_gets_its_own_material_request_and_the_base_check_matches_t
     # given Apex after reset and one store check
     w = make("apex")
     heads = dict(w.db.execute(text("select order_no, product_code from material_request")).all())
-    assert heads == {"MO-1": "FG-01", "MO-2": "FG-02", "MRP-2027-01/PLT-CKN": None}
+    assert heads == {"PRO-CKN-2627-00001": "FG-01", "PRO-CKN-2627-00002": "FG-02", "MRP-2027-01/PLT-CKN": None}
     need_by = w.db.execute(text("select need_by from material_request where source_kind = 'mrp'")).scalar_one()
     assert need_by == date(2027, 1, 10)  # the ERP's date, a Sunday, kept as given
     # then the three purchase requests of the plan, at the demo prices
@@ -222,8 +222,8 @@ def test_the_mrp_plan_gets_its_own_material_request_and_the_base_check_matches_t
         ).all()
     )
     assert values == {
-        "MO-1": D("72930.00"),
-        "MO-2": D("209700.00"),
+        "PRO-CKN-2627-00001": D("72930.00"),
+        "PRO-CKN-2627-00002": D("209700.00"),
         "MRP-2027-01/PLT-CKN": D("369490.00"),
     }
     lines = _lines(w)
@@ -274,7 +274,7 @@ def test_a1_a_cut_takes_open_requests_first_and_passes_released_stock_on(make) -
             text("select m.order_no, r.total_value from request r join material_request m on m.no = r.source_ref")
         ).all()
     )
-    assert (values["MO-2"], values["MRP-2027-01/PLT-CKN"]) == (
+    assert (values["PRO-CKN-2627-00002"], values["MRP-2027-01/PLT-CKN"]) == (
         D("124380.00"),
         D("364990.00"),
     )
@@ -290,16 +290,19 @@ def test_a1_a_cut_takes_open_requests_first_and_passes_released_stock_on(make) -
 
 def test_a2_cancel_with_the_buyer_raises_one_case_per_document(make) -> None:  # type: ignore[no-untyped-def]
     w = make("apex")
-    _approve_and_source(w, "MO-1")
+    _approve_and_source(w, "PRO-CKN-2627-00001")
     before = _requests(w)
     report = _import(w, "A2-cancel")
     assert report.rejected == [] and report.rows_changed == 1
     assert _check_truth(w, "A2-cancel", before) == 19
-    assert w.db.execute(text("select status from material_request where order_no = 'MO-1'")).scalar() == "cancelled"
+    assert (
+        w.db.execute(text("select status from material_request where order_no = 'PRO-CKN-2627-00001'")).scalar()
+        == "cancelled"
+    )
     change = report.changes[0]
     docs = [(c["doc_type"], c["doc_no"]) for c in change.cases]
     assert len(docs) == len(set(docs)) and all(c["owner_kind"] == "buyer" for c in change.cases)
-    buyer, manager = w.uid("buyer"), w.uid("purchasemanager")
+    buyer, manager = w.uid("buyer"), w.uid("manager")
     for task in w.db.execute(
         text("select assignee, escalation_chain, sla_hours, created_at, due_at from task where kind = 'demand_change'")
     ):
@@ -314,7 +317,7 @@ def test_a2_cancel_with_the_buyer_raises_one_case_per_document(make) -> None:  #
     # closing: refused to AP, unknown outcome and missing note refused, done by the buyer, then closed for good
     task_id = change.cases[0]["task_id"]
     url = f"/api/demand/cases/{task_id}/close"
-    assert client.post(url, json={"outcome": "reduced"}, headers=w.headers("ap")).status_code == 403
+    assert client.post(url, json={"outcome": "reduced"}, headers=w.headers("finance")).status_code == 403
     assert client.post(url, json={"outcome": "returned_to_stock"}, headers=w.headers("buyer")).status_code == 422
     assert client.post(url, json={"outcome": "kept_for_stock"}, headers=w.headers("buyer")).status_code == 422
     done = client.post(
@@ -351,22 +354,22 @@ def test_a3_earlier_moves_dates_and_takes_no_stock_from_mo1(make) -> None:  # ty
         r[0]
         for r in w.db.execute(
             text(
-                "select distinct rl.need_by from request_line rl join request r on r.no = rl.request_no join material_request m on m.no = r.source_ref where m.order_no = 'MO-2'"
+                "select distinct rl.need_by from request_line rl join request r on r.no = rl.request_no join material_request m on m.no = r.source_ref where m.order_no = 'PRO-CKN-2627-00002'"
             )
         )
     }
     assert dates == {date(2026, 12, 3)}
-    assert w.db.execute(text("select need_by from material_request where order_no = 'MO-2'")).scalar() == date(
-        2026, 12, 3
-    )
+    assert w.db.execute(
+        text("select need_by from material_request where order_no = 'PRO-CKN-2627-00002'")
+    ).scalar() == date(2026, 12, 3)
 
 
 def test_a4_up_buys_the_increase_and_never_takes_a_later_orders_stock(make) -> None:  # type: ignore[no-untyped-def]
     w = make("apex")
-    others = {k: [x["reserved_qty"] for x in v] for k, v in _lines(w).items() if k[0] != "MO-1"}
+    others = {k: [x["reserved_qty"] for x in v] for k, v in _lines(w).items() if k[0] != "PRO-CKN-2627-00001"}
     first = w.db.execute(
         text(
-            "select total_value from request where source_ref = (select no from material_request where order_no = 'MO-1')"
+            "select total_value from request where source_ref = (select no from material_request where order_no = 'PRO-CKN-2627-00001')"
         )
     ).scalar()
     before = _requests(w)
@@ -377,13 +380,13 @@ def test_a4_up_buys_the_increase_and_never_takes_a_later_orders_stock(make) -> N
     assert w.db.execute(text("select total_value from request where no = :n"), {"n": new.pop()}).scalar() == D(
         "31370.00"
     )
-    assert {k: [x["reserved_qty"] for x in v] for k, v in _lines(w).items() if k[0] != "MO-1"} == others
+    assert {k: [x["reserved_qty"] for x in v] for k, v in _lines(w).items() if k[0] != "PRO-CKN-2627-00001"} == others
     assert first == D("72930.00")
 
 
 def test_a5_cut_below_what_was_issued_is_a_store_case(make) -> None:  # type: ignore[no-untyped-def]
     w = make("apex")
-    mo1 = w.db.execute(text("select no from material_request where order_no = 'MO-1'")).scalar_one()
+    mo1 = w.db.execute(text("select no from material_request where order_no = 'PRO-CKN-2627-00001'")).scalar_one()
     line = w.db.execute(
         text("select line_no from material_request_line where mr_no = :n and item_code = 'RM-03'"),
         {"n": mo1},
@@ -393,7 +396,7 @@ def test_a5_cut_below_what_was_issued_is_a_store_case(make) -> None:  # type: ig
     report = _import(w, "A5-cut-after-issue")
     assert report.rejected == []
     assert _check_truth(w, "A5-cut-after-issue", before) == 17
-    ln = _lines(w)[("MO-1", "RM-03")][0]
+    ln = _lines(w)[("PRO-CKN-2627-00001", "RM-03")][0]
     assert (ln["status"], ln["issued_qty"], ln["reserved_qty"]) == (
         "issued",
         D(30),
@@ -411,7 +414,7 @@ def test_a5b_cancel_after_issue_cuts_the_request_and_keeps_what_was_issued(
     make,
 ) -> None:  # type: ignore[no-untyped-def]
     w = make("apex")
-    mo1 = w.db.execute(text("select no from material_request where order_no = 'MO-1'")).scalar_one()
+    mo1 = w.db.execute(text("select no from material_request where order_no = 'PRO-CKN-2627-00001'")).scalar_one()
     pr = w.db.execute(text("select no from request where source_ref = :n"), {"n": mo1}).scalar_one()
     line = w.db.execute(
         text("select line_no from material_request_line where mr_no = :n and item_code = 'RM-03'"),
@@ -424,7 +427,7 @@ def test_a5b_cancel_after_issue_cuts_the_request_and_keeps_what_was_issued(
     assert report.changes[0].requests_cancelled == [pr]
     assert w.db.execute(text("select status from request where no = :n"), {"n": pr}).scalar() == "cancelled"
     assert w.db.execute(text("select status from material_request where no = :n"), {"n": mo1}).scalar() == "cancelled"
-    assert _lines(w)[("MO-1", "RM-03")][0]["issued_qty"] == D(30)
+    assert _lines(w)[("PRO-CKN-2627-00001", "RM-03")][0]["issued_qty"] == D(30)
 
 
 def test_r1_refused_rows_say_why_and_the_valid_row_applies(make) -> None:  # type: ignore[no-untyped-def]
@@ -435,14 +438,14 @@ def test_r1_refused_rows_say_why_and_the_valid_row_applies(make) -> None:  # typ
     report = _import(w, "R1-refused")
     reasons = {p.line: p.reason for p in report.rejected}
     assert reasons == {
-        2: "location_code PLT-CKN -> PLT-SND cannot change: cancel MO-1 and send a new order",
-        3: "product_code FG-02 -> FG-01 cannot change: cancel MO-2 and send a new order",
+        2: "location_code PLT-CKN -> PLT-SND cannot change: cancel PRO-CKN-2627-00001 and send a new order",
+        3: "product_code FG-02 -> FG-01 cannot change: cancel PRO-CKN-2627-00002 and send a new order",
         4: "nothing to cancel: MO-9 was never loaded",
     }
     assert [c.what for c in report.changes] == [["later"]]
-    assert w.db.execute(text("select need_by from production_order where order_no = 'MO-2'")).scalar() == date(
-        2026, 12, 18
-    )
+    assert w.db.execute(
+        text("select need_by from production_order where order_no = 'PRO-CKN-2627-00002'")
+    ).scalar() == date(2026, 12, 18)
     assert w.db.execute(text("select count(*) from audit_event where action = 'demand.change'")).scalar() == 1
 
 
@@ -451,27 +454,31 @@ def test_a_header_quantity_alone_warns_and_a_cancelled_header_refuses_its_lines(
     head = tmp_path / "h" / "production_order.csv"
     head.parent.mkdir()
     head.write_text(
-        "order_no,product_code,qty,need_by,reason,location_code\nMO-2,FG-02,60,2026-12-15,DP-2026-12,PLT-CKN\n",
+        "order_no,product_code,qty,need_by,reason,location_code\nPRO-CKN-2627-00002,FG-02,60,2026-12-15,DP-2026-12,PLT-CKN\n",
         encoding="utf-8",
     )
     report = demand.import_demand(w.db, head, tenant=w.slug)
     assert [p.reason for p in report.warnings] == [
-        "MO-2: quantity 100 -> 60; its components were not in this import, so its material request is unchanged"
+        "PRO-CKN-2627-00002: quantity 100 -> 60; its components were not in this import, so its material request is unchanged"
     ]
     folder = tmp_path / "both"
     folder.mkdir()
     (folder / "production_order.csv").write_text(
-        "order_no,product_code,qty,need_by,status\nMO-1,FG-01,50,2026-12-05,cancelled\n",
+        "order_no,product_code,qty,need_by,status\nPRO-CKN-2627-00001,FG-01,50,2026-12-05,cancelled\n",
         encoding="utf-8",
     )
-    (folder / "production_order_line.csv").write_text("order_no,item_code,qty\nMO-1,RM-01,40\n", encoding="utf-8")
+    (folder / "production_order_line.csv").write_text(
+        "order_no,item_code,qty\nPRO-CKN-2627-00001,RM-01,40\n", encoding="utf-8"
+    )
     report = demand.import_demand(w.db, folder, tenant=w.slug)
-    assert [(p.table, p.reason) for p in report.rejected] == [("production_order_line", "MO-1 is cancelled")]
+    assert [(p.table, p.reason) for p in report.rejected] == [
+        ("production_order_line", "PRO-CKN-2627-00001 is cancelled")
+    ]
     again = demand.import_demand(w.db, folder / "production_order.csv", tenant=w.slug)
     assert (again.rows_changed, again.already_loaded) == (0, 1)
     bad = tmp_path / "bad.csv"
     bad.write_text(
-        "order_no,product_code,qty,need_by,status\nMO-2,FG-02,60,2026-12-15,closed\n",
+        "order_no,product_code,qty,need_by,status\nPRO-CKN-2627-00002,FG-02,60,2026-12-15,closed\n",
         encoding="utf-8",
     )
     got = demand.import_demand(w.db, bad, tenant=w.slug, kind="production_order")
@@ -480,7 +487,7 @@ def test_a_header_quantity_alone_warns_and_a_cancelled_header_refuses_its_lines(
 
 def test_manual_cancel_cuts_requests_not_yet_with_the_buyer(make) -> None:  # type: ignore[no-untyped-def]
     w = make("apex")
-    mo1 = w.db.execute(text("select no from material_request where order_no = 'MO-1'")).scalar_one()
+    mo1 = w.db.execute(text("select no from material_request where order_no = 'PRO-CKN-2627-00001'")).scalar_one()
     pr = w.db.execute(text("select no from request where source_ref = :n"), {"n": mo1}).scalar_one()
     resp = client.post(
         f"/api/material-requests/{mo1}/cancel",
@@ -505,7 +512,7 @@ def test_changes_endpoint_and_tenant_isolation(make) -> None:  # type: ignore[no
     rm10 = next(c for c in got if c["item_code"] == "RM-10")
     assert rm10["released"] == {"RM-10": "40"} and rm10["what"] == ["qty_down"] and rm10["location_code"] == "PLT-CKN"
     assert client.get("/api/demand/changes?import_id=x", headers=a.headers("store")).status_code == 422
-    assert client.get("/api/demand/changes", headers=a.headers("production")).status_code == 403
+    assert client.get("/api/demand/changes", headers=a.headers("finance")).status_code == 403
     b = make("brightwave")
     assert client.get("/api/demand/changes", headers=b.headers("store")).json() == {"changes": []}
 

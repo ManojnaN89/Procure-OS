@@ -36,8 +36,8 @@ def _line(check: dict[str, object], item: str) -> dict[str, object]:
 
 
 def test_the_check_is_only_a_proposal(apex: Apex) -> None:
-    # given MO-1 loaded: nothing is set aside yet
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    # given PRO-CKN-2627-00001 loaded: nothing is set aside yet
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
 
     # when the store check runs
     checks = _propose(apex)
@@ -56,7 +56,7 @@ def test_the_check_is_only_a_proposal(apex: Apex) -> None:
 
 
 def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     (check,) = _propose(apex)
 
     done = stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
@@ -102,7 +102,7 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
 
 def test_a_counted_shortfall_buys_whole_units_and_keeps_the_exact_stock_allocation(apex: Apex) -> None:
     _set_stock(apex, "RM-01", "0.5")
-    _orders(apex, {"MO-1": ("2026-12-05", [("RM-01", "50")])})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", [("RM-01", "50")])})
     (check,) = _propose(apex)
     done = stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
     (no,) = done["created_requests"]
@@ -130,7 +130,7 @@ def test_the_company_can_send_new_shortfalls_straight_to_a_person_for_approval(
     apex.db.commit()
     try:
         # Even a small shortage goes to a person when enabled. The ordinary value band would auto-approve it.
-        _orders(apex, {"MO-1": ("2026-12-05", [("PK-01", "50")])})
+        _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", [("PK-01", "50")])})
         store = user(apex.uid("store"))
         material.store_check(apex.db, store, tenant=apex.slug, submit=explicit)
         (check,) = stock_check.pending(apex.db)
@@ -156,7 +156,7 @@ def test_the_company_can_send_new_shortfalls_straight_to_a_person_for_approval(
 
 @pytest.mark.parametrize(("action", "status"), [("send-back", "sent_back"), ("reject", "rejected")])
 def test_the_store_closes_a_check_with_a_reason_and_notifies_planning(apex: Apex, action: str, status: str) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     (check,) = _propose(apex)
     path = f"/api/store-checks/{check['no']}"
     store = apex.headers("store", "Store")
@@ -199,7 +199,7 @@ def test_the_store_closes_a_check_with_a_reason_and_notifies_planning(apex: Apex
 
 
 def test_a_planner_corrects_the_returned_demand_and_sends_a_fresh_check(apex: Apex) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     (check,) = _propose(apex)
     path = f"/api/store-checks/{check['no']}"
     store = apex.headers("store", "Store")
@@ -226,7 +226,7 @@ def test_a_planner_corrects_the_returned_demand_and_sends_a_fresh_check(apex: Ap
 
 @pytest.mark.parametrize("action", ["send-back", "reject"])
 def test_people_without_confirmation_permission_cannot_answer_the_check(apex: Apex, action: str) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     (check,) = _propose(apex)
     no = check["no"]
 
@@ -248,7 +248,7 @@ def test_a_failed_confirmation_rolls_back_stock_and_requests_before_retry(
     apex: Apex,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     material.store_check(apex.db, user(apex.uid("store")), tenant=apex.slug, submit=True)
     (check,) = stock_check.pending(apex.db)
     path = f"/api/store-checks/{check['no']}"
@@ -371,7 +371,7 @@ def test_final_approval_queues_one_notice_per_linked_manual_requester(apex: Apex
 
 
 def test_a_check_whose_stock_moved_is_replaced_and_not_confirmed(apex: Apex) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     (check,) = _propose(apex)
     post_count(apex.db, apex.uid("store"), "RM-06", "PLT-CKN", D(10), "count found fewer bearings")
 
@@ -387,7 +387,7 @@ def test_a_check_whose_stock_moved_is_replaced_and_not_confirmed(apex: Apex) -> 
 
 
 def test_a_correction_lowers_the_line_and_can_never_raise_it(apex: Apex) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     (check,) = _propose(apex)
     line = _line(check, "RM-06")
 
@@ -426,7 +426,7 @@ def test_a_correction_lowers_the_line_and_can_never_raise_it(apex: Apex) -> None
 
 
 def test_another_company_never_sees_these_checks(apex: Apex, tmp_path: Path) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     _propose(apex)
     other = "sc" + uuid.uuid4().hex[:8]
     profile = demo.company("brightwave")
@@ -452,7 +452,7 @@ def stocks_of(apex: Apex) -> list[dict[str, object]]:
 
 def test_a_check_may_ask_for_the_request_to_go_for_approval(apex: Apex) -> None:
     # a manual check can say "send what is short for approval"; the proposal remembers it for the confirmation
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     material.store_check(apex.db, user(apex.uid("store")), tenant=apex.slug, submit=True)
     (check,) = stock_check.pending(apex.db)
 
@@ -464,7 +464,7 @@ def test_a_check_may_ask_for_the_request_to_go_for_approval(apex: Apex) -> None:
 
 def test_the_store_sees_the_check_on_their_work(apex: Apex) -> None:
     # given a proposal waiting, the storekeeper's home lists it (it is what they must act on first)
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     (check,) = _propose(apex)
 
     sections = workspace_api._store(apex.db)  # noqa: SLF001 - the role's own inbox builder

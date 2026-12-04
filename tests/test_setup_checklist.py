@@ -180,7 +180,7 @@ def test_only_the_setup_people_and_auditors_read_the_checklist(apex: str) -> Non
     assert (
         client.get("/api/setup/checklist", params={"group": "setup"}, headers=admin).json()["counts"]["areas"] == 13
     )  # every area but the two of the cutover group
-    store = users.user_id_by_email(apex, "store@apexpumps.example")
+    store = users.user_id_by_email(apex, "operations@apexpumps.example")
     assert (
         client.get(
             "/api/setup/checklist",

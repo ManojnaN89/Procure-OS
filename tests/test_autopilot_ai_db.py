@@ -38,6 +38,7 @@ def ai_company(control_db):
         db.execute(
             text("insert into location (code, name, loc_short) values ('A', 'Apex', 'AP'), ('B', 'Birch', 'BI')")
         )
+        db.execute(text("delete from number_series where document_type in ('request')"))
         db.execute(
             text(
                 "insert into number_series (document_type, prefix, scope, format, reset) "

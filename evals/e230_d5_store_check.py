@@ -6,8 +6,8 @@ cover is the shelf up to what the line lacks, and the shortfall is the rest. An 
 adds cover up to its quantity, but only when its arrival plus the company's receiving and inspection buffer (working days
 on the plant's calendar) is on or before the need date. Nothing here reads the platform's own rules.
 
-Scenarios: the demo's own plan (MO-1's ten materials) gives the A0 cover and shortfall; an acknowledged order for 30
-castings bought for MO-1's line, promised before the need, raises the cover by 30 and lowers the shortfall by 30; with a
+Scenarios: the demo's own plan (PRO-CKN-2627-00001's ten materials) gives the A0 cover and shortfall; an acknowledged order for 30
+castings bought for PRO-CKN-2627-00001's line, promised before the need, raises the cover by 30 and lowers the shortfall by 30; with a
 two-day buffer and a promise on Friday 4 Dec for a Saturday 5 Dec need it counts for nothing (the latest arrival is
 Thursday 3 Dec), and promised Thursday 3 Dec it counts again. Every check is read back from `GET /api/store-checks`.
 """
@@ -67,12 +67,12 @@ def _run(ctx: Any) -> Outcome:
             for r in lib.rows("truth", "truth_stock_position")
             if r["scenario"] == "A0" and r["step"] == "reset" and r["location_code"] == CKN
         }
-        needs = {r["item_code"]: D(r["qty"]) for r in _inputs() if r["order_no"] == "MO-1"}
+        needs = {r["item_code"]: D(r["qty"]) for r in _inputs() if r["order_no"] == "PRO-CKN-2627-00001"}
         expected = {i: min(qty, max(shelf.get(i, D(0)), D(0))) for i, qty in needs.items()}
         expected_short = {i: qty - expected[i] for i, qty in needs.items() if qty > expected[i]}
 
         # when the store runs a check on the demo's own plan
-        mo1 = _check(client, world)["MO-1"]
+        mo1 = _check(client, world)["PRO-CKN-2627-00001"]
         got = {i: D(ln["from_stock"]) for i, ln in mo1.items()}
         short = {i: D(ln["uncovered"]) for i, ln in mo1.items() if D(ln["uncovered"]) > 0}
         check(got == expected, f"A0: the check sets aside {got}, the truth file and the plan give {expected}")
@@ -89,7 +89,7 @@ def _run(ctx: Any) -> Outcome:
 
         # when an order for 30 castings is bought for the line, promised two days before the need
         po = _ordered_for_line(world, mo1[ITEM], 30, date(2026, 12, 3))
-        line = _check(client, world)["MO-1"][ITEM]
+        line = _check(client, world)["PRO-CKN-2627-00001"][ITEM]
         check(
             (D(line["from_incoming"]), D(line["from_stock"]), D(line["timely"]), D(line["late"]))
             == (D(30), D(0), D(30), D(0)),
@@ -100,7 +100,7 @@ def _run(ctx: Any) -> Outcome:
         # and when the company's receiving and inspection buffer is two working days, that promise is too late
         _setting(world, "receiving_buffer_days", "2")
         _promised(world, po, date(2026, 12, 4))
-        line = _check(client, world)["MO-1"][ITEM]
+        line = _check(client, world)["PRO-CKN-2627-00001"][ITEM]
         check(
             (D(line["from_incoming"]), D(line["timely"]), D(line["late"])) == (D(0), D(0), D(30)),
             f"buffer 2: a promise on Friday 4 Dec for Saturday 5 Dec gives {line['from_incoming']} on an order, "
@@ -109,7 +109,7 @@ def _run(ctx: Any) -> Outcome:
 
         # a promise that is still usable with the buffer (Thursday 3 Dec) counts again
         _promised(world, po, date(2026, 12, 3))
-        line = _check(client, world)["MO-1"][ITEM]
+        line = _check(client, world)["PRO-CKN-2627-00001"][ITEM]
         check(
             (D(line["from_incoming"]), D(line["timely"])) == (D(30), D(30)),
             "buffer 2: a promise on Thursday 3 Dec is usable by Saturday 5 Dec and must count",

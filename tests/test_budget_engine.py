@@ -71,11 +71,11 @@ def _same_as_truth(r: Run, request_no: str, scenario: str, step: str) -> None:
 
 
 def _wire_order(r: Run) -> None:
-    """BG1 setup: MO-1 approved and sourced; the wire bought directly from SUP-005 at Rs 880 and the bearings from
+    """BG1 setup: PRO-CKN-2627-00001 approved and sourced; the wire bought directly from SUP-005 at Rs 880 and the bearings from
     SUP-002 at Rs 38 (in the dataset bearings have no contract, so sourcing sends them to quotation; the buyer buys them
     direct instead), the purchase manager agrees; the orders made. Castings come from contract CNT-0001 at Rs 650."""
-    r.step({"do": "approve_request", "who": "U07", "on": "2026-11-23", "args": {"mr_order_no": "MO-1"}})
-    mo1 = r.request_of("MO-1")
+    r.step({"do": "approve_request", "who": "U07", "on": "2026-11-23", "args": {"mr_order_no": "PRO-CKN-2627-00001"}})
+    mo1 = r.request_of("PRO-CKN-2627-00001")
     today = date(2026, 11, 23)
     sourcing.sweep(r.s, r.slug, as_of=today, dispatch=False)
     for item, supplier, price, why in (
@@ -113,7 +113,7 @@ def _wire_order(r: Run) -> None:
 def test_the_order_price_replaces_the_estimate_and_stock_is_spent_when_accepted(a0: Run) -> None:
     r = a0
     pin_today(date(2026, 11, 23))
-    mrp, mo2 = r.request_of("MRP-2027-01/PLT-CKN"), r.request_of("MO-2")
+    mrp, mo2 = r.request_of("MRP-2027-01/PLT-CKN"), r.request_of("PRO-CKN-2627-00002")
     # BG0: other requests hold the budget at their estimates; nothing ordered or spent
     _same_as_truth(r, mrp, "BG0", "base")
 

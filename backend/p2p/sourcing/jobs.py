@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST
-from p2p.platform import routing, worker
+from p2p.platform import routing, settings, worker
 from p2p.sourcing import (  # noqa: F401 - their event routes
     autopilot_buying,
     award_approval,
@@ -24,6 +24,8 @@ JOB = "source_request"
 @worker.register(JOB)
 def _run(ctx: worker.JobContext) -> None:
     with Session(routing.engine_for(ctx.tenant)) as db:
+        if settings.value(db, "auto_source_requests", "true").lower() == "false":
+            return
         try:
             autopilot_buying.advance_buying(
                 db, ctx.tenant, str(ctx.payload["request_no"]), now=ctx.now, attempt_key=f"job:{ctx.id}"

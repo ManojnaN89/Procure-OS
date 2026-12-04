@@ -11,9 +11,9 @@ Scenarios, on one Apex reset:
 - Setting safety stock (OP-9): an administrator asks for RM-03 safety 20; nothing changes until the second administrator
   approves; the maker and a director are refused; a negative value, a maximum below the reorder point and an unknown item
   are refused.
-- S2: the store check leaves 20 impellers: MO-1 40 / 10, the MRP plan 0 / 120, Rs 75,130 and Rs 3,71,690; then the store
-  asks to use 10 of safety stock for MO-1's line; the plant head approves: MO-1 50 / 0, its request line cut to 0 and
-  cancelled, MO-1's request Rs 72,930, RM-03 available -10 ("below safety stock").
+- S2: the store check leaves 20 impellers: PRO-CKN-2627-00001 40 / 10, the MRP plan 0 / 120, Rs 75,130 and Rs 3,71,690; then the store
+  asks to use 10 of safety stock for PRO-CKN-2627-00001's line; the plant head approves: PRO-CKN-2627-00001 50 / 0, its request line cut to 0 and
+  cancelled, PRO-CKN-2627-00001's request Rs 72,930, RM-03 available -10 ("below safety stock").
 - S1: the storekeeper issues 3 V-belts for lathe 2: refused 409 with available 2 and safety stock 2; the override asked
   with a reason (Sent to the plant head); the asker, the buyer, AP and the purchase manager (an approver outside the
   storekeeper's manager chain) are refused 403; the plant head approves: 3 issued, SP-01 usable 1, below safety; then
@@ -54,6 +54,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -132,10 +133,13 @@ def _s2_check(out: Outcome, check: b.Checker, co: s2.Co) -> s2.Stock:
     for s in (st, blind):
         s.store_check(tag="first")
     obs = st.observe2()
-    pairs = {mr: (obs[(mr, "RM-03")]["reserved"], obs[(mr, "RM-03")]["requested"]) for mr in ("MO-1", b.MRP_CKN)}
-    check(pairs == {"MO-1": (40, 10), b.MRP_CKN: (0, 120)}, f"S2: the oracle gives {pairs}, spec MO-1 40 / 10, MRP "
+    pairs = {
+        mr: (obs[(mr, "RM-03")]["reserved"], obs[(mr, "RM-03")]["requested"])
+        for mr in ("PRO-CKN-2627-00001", b.MRP_CKN)
+    }
+    check(pairs == {"PRO-CKN-2627-00001": (40, 10), b.MRP_CKN: (0, 120)}, f"S2: the oracle gives {pairs}, spec PRO-CKN-2627-00001 40 / 10, MRP "
           "0 / 120 (self-check)", "medium")  # fmt: skip
-    for mr, value in (("MO-1", Decimal("75130")), (b.MRP_CKN, Decimal("371690"))):
+    for mr, value in (("PRO-CKN-2627-00001", Decimal("75130")), (b.MRP_CKN, Decimal("371690"))):
         check(st.request_value(mr, "first") == value, f"S2: oracle value of {mr} {st.request_value(mr, 'first')}, spec "
               f"{value} (self-check)", "medium")  # fmt: skip
         got = sum((co.request(n).get("total", b.Z) for n in co.request_of(mr)), b.Z)
@@ -145,7 +149,7 @@ def _s2_check(out: Outcome, check: b.Checker, co: s2.Co) -> s2.Stock:
     reserved = b.D(co.one("select coalesce(sum(reserved_qty), 0) from material_request_line where item_code = 'RM-03'"))
     check(reserved == 40, f"S2: {reserved} impellers set aside, expected usable 60 - safety 20 = 40")
     s2.mutation(check, out, "safety stock ignored in reservation", s2.told(obs, blind.observe2()))
-    s2.agree2(check, "S2 causes", st, co, fields=("causes",), only=[("MO-1", "RM-03")])
+    s2.agree2(check, "S2 causes", st, co, fields=("causes",), only=[("PRO-CKN-2627-00001", "RM-03")])
     return st
 
 
@@ -240,7 +244,7 @@ def _s2_override(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     store = co.role("store")
     plant_head = co.designation("Plant Head")
     lines = co.api_lines()
-    rm03, rm05 = lines.get(("MO-1", "RM-03"), {}), lines.get(("MO-1", "RM-05"), {})
+    rm03, rm05 = lines.get(("PRO-CKN-2627-00001", "RM-03"), {}), lines.get(("PRO-CKN-2627-00001", "RM-05"), {})
     mr_no = rm03.get("_card", {}).get("no")
     path = "/api/inventory/safety-overrides"
     for line, qty, want, what in ((rm03, "21", 422, "qty above what safety stock holds"),
@@ -248,9 +252,9 @@ def _s2_override(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
         r = co.call(store, "POST", path, {"kind": "material", "mr_no": mr_no, "line_no": line.get("line_no"), "qty": qty,
                                           "reason": "x"})  # fmt: skip
         check(r.status_code == want, f"S2 override: {what} answered {r.status_code}, expected {want}")
-    first = co.request_of("MO-1")
+    first = co.request_of("PRO-CKN-2627-00001")
     r = co.call(store, "POST", path, {"kind": "material", "mr_no": mr_no, "line_no": rm03.get("line_no"), "qty": "10",
-                                      "reason": "MO-1 starts first; restock follows"})  # fmt: skip
+                                      "reason": "PRO-CKN-2627-00001 starts first; restock follows"})  # fmt: skip
     pid = b.js(r).get("proposal_id")
     check(r.status_code == 202 and pid is not None, f"S2 override: the ask answered {r.status_code} {r.text[:200]}")
     if pid is None:
@@ -260,20 +264,22 @@ def _s2_override(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     result = b.js(r).get("result") or {}
     check(r.status_code == 200 and "reserved" in result, f"S2 override: the plant head approving answered "
           f"{r.status_code} {b.js(r)}")  # fmt: skip
-    took = st.override("MO-1", "RM-03", Decimal(10))
+    took = st.override("PRO-CKN-2627-00001", "RM-03", Decimal(10))
     co.confirm_checks()
     obs = st.observe2()
-    check(took == 10 and (obs[("MO-1", "RM-03")]["reserved"], obs[("MO-1", "RM-03")]["requested"]) == (50, 0),
-          f"S2 override: the oracle took {took}, MO-1 RM-03 {obs[('MO-1', 'RM-03')]} (self-check)", "medium")  # fmt: skip
+    check(took == 10 and (obs[("PRO-CKN-2627-00001", "RM-03")]["reserved"], obs[("PRO-CKN-2627-00001", "RM-03")]["requested"]) == (50, 0),
+          f"S2 override: the oracle took {took}, PRO-CKN-2627-00001 RM-03 {obs[('PRO-CKN-2627-00001', 'RM-03')]} (self-check)", "medium")  # fmt: skip
     s2.agree2(check, "S2 after the override", st, co, fields=("need", "reserved", "issued", "short"))
     s2.check_positions(check, "S2 after the override", co, st, [("RM-03", CKN)])
     avail = b.dec(co.inventory().get(("RM-03", CKN), {}).get("available"))
     check(avail == -10, f"S2 override: RM-03 available {avail}, expected -10")
-    rl = b.lines_buying(co, "MO-1", "RM-03")
+    rl = b.lines_buying(co, "PRO-CKN-2627-00001", "RM-03")
     check(bool(rl) and all(b.D(x["buys"]) == 0 and x["status"] == "cancelled" for x in rl if x["request_no"] in first),
-          f"S2 override: MO-1's impeller request line should be cut to 0 and cancelled, is {rl}")  # fmt: skip
+          f"S2 override: PRO-CKN-2627-00001's impeller request line should be cut to 0 and cancelled, is {rl}")  # fmt: skip
     got = sum((co.request(n).get("total", b.Z) for n in first), b.Z)
-    check(b.money(got) == Decimal("72930"), f"S2 override: MO-1's request is worth {got}, expected 72,930")
+    check(
+        b.money(got) == Decimal("72930"), f"S2 override: PRO-CKN-2627-00001's request is worth {got}, expected 72,930"
+    )
     audit = co.q(
         "select after::text from audit_event where action = 'material_request.reserve' order by id desc limit 1"
     )

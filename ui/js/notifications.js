@@ -123,7 +123,7 @@ const Notifications = {
     const type = n.type || "";
     const ref = n.related_id || n.message?.match(UI.documentPattern())?.[0] || "";
     const prefix = String(ref).split("-")[0];
-    const document = ({ RFQ: "RFQ", PO: "PO", REQ: "REQ", GRN: "GR", SUP: "SUP", INV: "INV", PI: "INV" })[prefix];
+    const document = ({ RFQ: "RFQ", PO: "PO", REQ: "REQ", PR: "PR", PYR: "PYR", GRN: "GR", SUP: "SUP", INV: "INV", PI: "INV" })[prefix];
     if (type.startsWith("autopilot")) return UI.pill("AP", "info");
     return UI.pill(document || this.labelFor(type), n.severity === "high" ? "blocked" : "draft");
   },

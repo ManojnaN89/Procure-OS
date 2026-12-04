@@ -24,7 +24,7 @@ from p2p.platform.control_models import AppUser, Tenant
 from p2p.platform.mailbox import ImapMailbox, IncomingMail, Mailbox, MailpitMailbox
 from p2p.platform.sod import Actor
 
-TAG = re.compile(r"^(RFQ|PO|INV|REQ|GRN)-[\w-]+$", re.IGNORECASE)
+TAG = re.compile(r"^(?:RFQ|PO|INV|REQ|PR|GRN|PYR)-[\w-]+$", re.IGNORECASE)
 TYPES = {"RFQ": "rfq", "PO": "po", "INV": "invoice", "REQ": "request", "GRN": "grn"}
 MAILER = Actor("service", "mailbox")
 _QUEUED = "linked_mail_queued"  # Message-IDs queued in a session and not yet tried
@@ -66,7 +66,12 @@ def approval_link(db: Session, address: str, tenant: str) -> tuple[str, str, str
 def _link_from_tag(tag: str | None) -> tuple[str | None, str | None]:
     if not tag:
         return None, None
-    return TYPES[tag.split("-", 1)[0].upper()], tag
+    prefix = tag.split("-", 1)[0].upper()
+    if prefix == "PR":
+        return ("request" if re.fullmatch(r"PR-[\w]+-\d{4}-\d+", tag, re.I) else "payment_run"), tag
+    if prefix == "PYR":
+        return "payment_run", tag
+    return TYPES[prefix], tag
 
 
 def send_linked_email(

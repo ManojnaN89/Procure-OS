@@ -7,15 +7,15 @@ reservation; released stock goes at once to the open lines earliest need-by firs
 lines not yet with the buyer and never takes stock set aside for another order.
 
 Scenarios, each from a fresh base state:
-- A1 (Apex, MO-2 cut from 100 to 60 pumps): a dry run first (lists, writes nothing), then the cut: MO-2's request
+- A1 (Apex, PRO-CKN-2627-00002 cut from 100 to 60 pumps): a dry run first (lists, writes nothing), then the cut: PRO-CKN-2627-00002's request
   lines cut before any reservation is released, 40 terminal boxes and 6 litres of paint released and taken by the MRP
-  plan at once; MO-2's request Rs 1,24,380, the MRP request Rs 3,64,990; no case.
-- A3 (Apex, MO-2 moved from 15 to 3 December, ahead of MO-1): every reservation as before (nothing taken from MO-1),
-  MO-2's request lines and request need-by 3 December, no new request, no case.
+  plan at once; PRO-CKN-2627-00002's request Rs 1,24,380, the MRP request Rs 3,64,990; no case.
+- A3 (Apex, PRO-CKN-2627-00002 moved from 15 to 3 December, ahead of PRO-CKN-2627-00001): every reservation as before (nothing taken from PRO-CKN-2627-00001),
+  PRO-CKN-2627-00002's request lines and request need-by 3 December, no new request, no case.
 - B1 (Brightwave, one admin joiner fewer): one of each kit item released and handed to engineering where it lacks,
   the licence request cut from 2 to 1, engineering's headset line cut to nothing; Rs 8,400 and Rs 4,15,500.
 - R1 (Apex, planted refusals): a changed location, a changed product and a cancel of an order never loaded are left out
-  with the spec's reasons, the valid row of the same file (MO-2 later) applies and moves MO-2's lines but not its
+  with the spec's reasons, the valid row of the same file (PRO-CKN-2627-00002 later) applies and moves PRO-CKN-2627-00002's lines but not its
   request lines; then an unknown status, an unknown basis and a zero quantity are refused, and a header-only quantity
   change warns and leaves the material request alone.
 Each ends with the same files again (nothing changes) and a tenant check. Mutations: the reservation released before
@@ -53,6 +53,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -136,7 +137,7 @@ def _b1(out: Outcome, check: b.Checker, bw: b.Company, plant: b.Plant, rank: dic
 
 
 def _a1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dict, other: b.Company) -> None:
-    """A1: MO-2 cut from 100 to 60 pumps; a dry run first."""
+    """A1: PRO-CKN-2627-00002 cut from 100 to 60 pumps; a dry run first."""
     raw, parsed = b.scenario_files(co, check, "A1")
     if not raw:
         return
@@ -146,7 +147,7 @@ def _a1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
     before = plant.observe()
     audit_id = co.last_audit_id()
     audit0, tasks0 = b.audit_counts(co), b.task_ids(co)
-    first_mo2 = co.request_of("MO-2")
+    first_mo2 = co.request_of("PRO-CKN-2627-00002")
     summary = b.import_change(co, check, "A1", raw)
     eff = plant.apply(parsed)
     b.check_import(check, co, "A1", plant, eff, summary, audit0, tasks0)
@@ -156,8 +157,12 @@ def _a1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
         "RM-02 0/60, RM-04 0/60, RM-05 10/50, RM-06 0/120, RM-07 10/50, RM-08 0/66, RM-09 10/50, RM-10 60/0, "
         "RM-11 9/0, PK-01 0/60"
     )
-    mine = {i: (v["reserved"], v["requested"]) for (m, i), v in obs.items() if m == "MO-2"}
-    check(mine == spec_mo2, f"A1: the oracle's MO-2 lines are not the spec's (oracle self-check): {mine}", "medium")
+    mine = {i: (v["reserved"], v["requested"]) for (m, i), v in obs.items() if m == "PRO-CKN-2627-00002"}
+    check(
+        mine == spec_mo2,
+        f"A1: the oracle's PRO-CKN-2627-00002 lines are not the spec's (oracle self-check): {mine}",
+        "medium",
+    )
     mrp = {i: (obs[(b.MRP_CKN, i)]["reserved"], obs[(b.MRP_CKN, i)]["requested"]) for i in ("RM-10", "RM-11")}
     check(mrp == b._t("RM-10 90/30, RM-11 11/13"), f"A1: oracle MRP lines {mrp} (self-check)", "medium")
     check(
@@ -165,18 +170,18 @@ def _a1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
         f"A1: oracle released {dict(eff.released)} (self-check)",
         "medium",
     )
-    for mr, value in (("MO-2", Decimal("124380")), (b.MRP_CKN, Decimal("364990"))):
+    for mr, value in (("PRO-CKN-2627-00002", Decimal("124380")), (b.MRP_CKN, Decimal("364990"))):
         check(plant.request_value(mr) == value, f"A1: oracle value of {mr} {plant.request_value(mr)}, spec {value}",
               "medium")  # fmt: skip
         got = sum((co.request(n).get("total", b.Z) for n in co.request_of(mr)), b.Z)
         check(b.money(got) == plant.request_value(mr), f"A1: {mr}'s request is worth {got}, expected "
               f"{plant.request_value(mr)}")  # fmt: skip
-    lines = {x["item"]: b.D(x["qty"]) for x in b.lines_buying(co, "MO-2") if x["request_no"] in first_mo2}
-    want = {i: v["first"] for (m, i), v in obs.items() if m == "MO-2" and (v["first"] or i in lines)}
-    check(lines == want, f"A1: MO-2's request lines {lines}, expected {want}")
+    lines = {x["item"]: b.D(x["qty"]) for x in b.lines_buying(co, "PRO-CKN-2627-00002") if x["request_no"] in first_mo2}
+    want = {i: v["first"] for (m, i), v in obs.items() if m == "PRO-CKN-2627-00002" and (v["first"] or i in lines)}
+    check(lines == want, f"A1: PRO-CKN-2627-00002's request lines {lines}, expected {want}")
     actors = {co.code_of(r[2]) for r in co.audit_rows("demand.change", audit_id)}
     check(actors == {store}, f"A1: demand.change audit rows by {actors}, expected the importing store person {store}")
-    # the changes API: this import's changes, and MO-2's newest first
+    # the changes API: this import's changes, and PRO-CKN-2627-00002's newest first
     import_ids = sorted({c.get("import_id") for c in summary["changes"] if c.get("import_id") is not None})
     listed = [c for i in import_ids for c in co.changes(store, import_id=i)[1]]
     check(
@@ -184,13 +189,17 @@ def _a1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
         f"A1: GET /api/demand/changes for imports {import_ids} lists {len(listed)} change(s), the import answered "
         f"{len(summary['changes'])}",
     )
-    status, mo2 = co.changes(store, doc_no="MO-2")
+    status, mo2 = co.changes(store, doc_no="PRO-CKN-2627-00002")
     stamps = [str(c.get("applied_at")) for c in mo2]
-    check(status == 200 and bool(mo2) and stamps == sorted(stamps, reverse=True), "A1: MO-2's changes are not listed "
+    check(status == 200 and bool(mo2) and stamps == sorted(stamps, reverse=True), "A1: PRO-CKN-2627-00002's changes are not listed "
           "newest first")  # fmt: skip
     check(co.changes(store, import_id="not-a-number")[0] == 422, "A1: a bad import_id should answer 422")
-    card = b.mr_cards(co, store).get("MO-2", {})
-    check(bool(card.get("changes")), "A1: the Material requests list shows no change on MO-2's request", "medium")
+    card = b.mr_cards(co, store).get("PRO-CKN-2627-00002", {})
+    check(
+        bool(card.get("changes")),
+        "A1: the Material requests list shows no change on PRO-CKN-2627-00002's request",
+        "medium",
+    )
     # mutation: release the reservation before cutting the request
     wrong = b.Plant(co.dataset, b.Rules(release_first=True), rank)
     wrong.store_check(tag="first")
@@ -199,11 +208,11 @@ def _a1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
                extra=dict(wrong_eff.released) != dict(eff.released))  # fmt: skip
     b.compare_truth(check, co, "A1", before, [obs], eff)
     b.check_again(check, co, "A1", raw, eff)
-    b.isolation(check, co, other, {"MO-1", "MO-2", "MRP-2027-01"}, other_before)
+    b.isolation(check, co, other, {"PRO-CKN-2627-00001", "PRO-CKN-2627-00002", "MRP-2027-01"}, other_before)
 
 
 def _a3(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dict, other: b.Company) -> None:
-    """A3: MO-2 needed by 3 December, ahead of MO-1."""
+    """A3: PRO-CKN-2627-00002 needed by 3 December, ahead of PRO-CKN-2627-00001."""
     raw, parsed = b.scenario_files(co, check, "A3")
     if not raw:
         return
@@ -224,15 +233,18 @@ def _a3(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
     new = {n for (n,) in co.q("select no from request")} - requests_before
     check(not new, f"A3: an earlier date made purchase request(s) {sorted(new)}")
     new_date = date(2026, 12, 3)
-    head = co.q("select need_by from material_request where order_no = 'MO-2'")
-    check([b.day(h[0]) for h in head] == [new_date], f"A3: MO-2's material request need-by {head}, expected 3 Dec")
+    head = co.q("select need_by from material_request where order_no = 'PRO-CKN-2627-00002'")
+    check(
+        [b.day(h[0]) for h in head] == [new_date],
+        f"A3: PRO-CKN-2627-00002's material request need-by {head}, expected 3 Dec",
+    )
     lines = {b.day(r[0]) for r in co.q("select l.need_by from material_request_line l join material_request m on m.no = "
-                                       "l.mr_no where m.order_no = 'MO-2'")}  # fmt: skip
-    check(lines == {new_date}, f"A3: MO-2's lines need-by {lines}, expected 3 Dec")
-    bought = b.lines_buying(co, "MO-2")
+                                       "l.mr_no where m.order_no = 'PRO-CKN-2627-00002'")}  # fmt: skip
+    check(lines == {new_date}, f"A3: PRO-CKN-2627-00002's lines need-by {lines}, expected 3 Dec")
+    bought = b.lines_buying(co, "PRO-CKN-2627-00002")
     late = [x for x in bought if x["status"] == "open" and b.day(x["need_by"]) != new_date]
-    check(bool(bought) and not late, f"A3: MO-2's open request lines not moved to 3 Dec: {late[:3]}")
-    for no in co.request_of("MO-2"):
+    check(bool(bought) and not late, f"A3: PRO-CKN-2627-00002's open request lines not moved to 3 Dec: {late[:3]}")
+    for no in co.request_of("PRO-CKN-2627-00002"):
         nb = co.request(no).get("need_by")
         check(b.day(nb) == new_date, f"A3: request {no} need-by {nb}, expected 3 Dec (recomputed from its lines)")
     check(
@@ -241,7 +253,7 @@ def _a3(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
         f"{len(eff.moved)} line(s) moved",
     )
     moved = {(m, i) for m, i, _, _ in eff.moved}
-    check(len(moved) == 8, f"A3: the oracle moves {len(moved)} request lines (MO-2's eight bought lines; self-check)",
+    check(len(moved) == 8, f"A3: the oracle moves {len(moved)} request lines (PRO-CKN-2627-00002's eight bought lines; self-check)",
           "medium")  # fmt: skip
     wrong = b.Plant(co.dataset, b.Rules(earlier_steals=True), rank)
     wrong.store_check(tag="first")
@@ -250,7 +262,7 @@ def _a3(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
                wrong.observe())  # fmt: skip
     b.compare_truth(check, co, "A3", before, [plant.observe()], eff)
     b.check_again(check, co, "A3", raw, eff)
-    b.isolation(check, co, other, {"MO-1", "MO-2", "MRP-2027-01"}, other_before)
+    b.isolation(check, co, other, {"PRO-CKN-2627-00001", "PRO-CKN-2627-00002", "MRP-2027-01"}, other_before)
 
 
 def _r1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, other: b.Company) -> None:
@@ -261,7 +273,7 @@ def _r1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, other: b.
     other_before = other.snapshot()
     store = co.holders("store")[0]
     audit0, tasks0 = b.audit_counts(co), b.task_ids(co)
-    bought_before = {(x["request_no"], x["line_no"]): x["need_by"] for x in b.lines_buying(co, "MO-2")}
+    bought_before = {(x["request_no"], x["line_no"]): x["need_by"] for x in b.lines_buying(co, "PRO-CKN-2627-00002")}
     summary = b.import_change(co, check, "R1", raw)
     eff = plant.apply(parsed)
     check(len(eff.refused) == 3 and [c["what"] for c in eff.changes] == [{"later"}], f"R1: the oracle refuses "
@@ -270,26 +282,33 @@ def _r1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, other: b.
     b.agree(check, "R1", plant, co, fields=("need", "reserved", "issued", "requested", "open"))
     later = date(2026, 12, 18)
     lines = {b.day(r[0]) for r in co.q("select l.need_by from material_request_line l join material_request m on m.no = "
-                                       "l.mr_no where m.order_no = 'MO-2'")}  # fmt: skip
-    check(lines == {later}, f"R1: MO-2's lines need-by {lines}, expected 18 Dec (they had the header's old date)")
-    bought_after = {(x["request_no"], x["line_no"]): x["need_by"] for x in b.lines_buying(co, "MO-2")}
-    check(bought_after == bought_before, "R1: a later date moved MO-2's purchase request lines (they keep their date)")
+                                       "l.mr_no where m.order_no = 'PRO-CKN-2627-00002'")}  # fmt: skip
     check(
-        b.D(co.one("select qty from production_order where order_no = 'MO-1'")) == 50, "R1: a refused row changed MO-1"
+        lines == {later},
+        f"R1: PRO-CKN-2627-00002's lines need-by {lines}, expected 18 Dec (they had the header's old date)",
+    )
+    bought_after = {(x["request_no"], x["line_no"]): x["need_by"] for x in b.lines_buying(co, "PRO-CKN-2627-00002")}
+    check(
+        bought_after == bought_before,
+        "R1: a later date moved PRO-CKN-2627-00002's purchase request lines (they keep their date)",
+    )
+    check(
+        b.D(co.one("select qty from production_order where order_no = 'PRO-CKN-2627-00001'")) == 50,
+        "R1: a refused row changed PRO-CKN-2627-00001",
     )
     b.check_again(check, co, "R1", raw, eff)
     # bad values: each refused with the spec's words, nothing changes
     before = co.snapshot()
     bad = [
         ("production_order", b.csv_bytes(list(b.SPEC_FILES["R1"]["production_order"][0]),
-         [["MO-2", "FG-02", "100", "2026-12-18", "DP-2026-12", "PLT-CKN", "closed"]]),
+         [["PRO-CKN-2627-00002", "FG-02", "100", "2026-12-18", "DP-2026-12", "PLT-CKN", "closed"]]),
          "status 'closed' must be open or cancelled"),
         ("mrp_result", b.csv_bytes(list(b.SPEC_FILES["M2"]["mrp_result"][0]),
          [[r["plan_no"], r["line_no"], r["item_code"], r["qty"], r.get("unit", ""), r["need_by"], r["location_code"],
            "netted", ""] for r in co.rows("inputs", "mrp_result")[:1]]),
          "basis 'netted' must be gross or net"),
         ("production_order_line", b.csv_bytes(list(b.SPEC_FILES["A1"]["production_order_line"][0]),
-         [["MO-2", "RM-02", "0", "NOS", "2026-12-18", ""]]), "zero"),
+         [["PRO-CKN-2627-00002", "RM-02", "0", "NOS", "2026-12-18", ""]]), "zero"),
     ]  # fmt: skip
     for kind, body, words in bad:
         status, answer = co.upload(store, kind, body)
@@ -301,11 +320,11 @@ def _r1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, other: b.
     check(co.snapshot() == before, "R1: rows left out for a bad value changed something")
     # a header-only quantity change: the header moves, the material request does not, and the report warns
     lines_before = co.q("select item_code, need_qty::text from material_request_line l join material_request m on "
-                        "m.no = l.mr_no where m.order_no = 'MO-2' order by item_code")  # fmt: skip
+                        "m.no = l.mr_no where m.order_no = 'PRO-CKN-2627-00002' order by item_code")  # fmt: skip
     status, answer = co.upload(store, "production_order", b.csv_bytes(
-        list(b.SPEC_FILES["R1"]["production_order"][0]), [["MO-2", "FG-02", "60", "2026-12-18", "DP-2026-12", "PLT-CKN",
+        list(b.SPEC_FILES["R1"]["production_order"][0]), [["PRO-CKN-2627-00002", "FG-02", "60", "2026-12-18", "DP-2026-12", "PLT-CKN",
                                                             ""]]))  # fmt: skip
-    warn = "MO-2: quantity 100 -> 60; its components were not in this import, so its material request is unchanged"
+    warn = "PRO-CKN-2627-00002: quantity 100 -> 60; its components were not in this import, so its material request is unchanged"
     check(
         status == 200 and any(warn.lower() in str(w).lower() for w in answer.get("warnings") or []),
         f"R1: a header-only quantity change should warn '{warn}', got {answer.get('warnings')}",
@@ -313,9 +332,13 @@ def _r1(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, other: b.
     whats = {w for c in answer.get("changes") or [] for w in c.get("what") or []}
     check("header_qty" in whats, f"R1: the header-only change is reported as {whats}, expected header_qty", "medium")
     check(
-        b.D(co.one("select qty from production_order where order_no = 'MO-2'")) == 60, "R1: MO-2's header not updated"
+        b.D(co.one("select qty from production_order where order_no = 'PRO-CKN-2627-00002'")) == 60,
+        "R1: PRO-CKN-2627-00002's header not updated",
     )
     lines_after = co.q("select item_code, need_qty::text from material_request_line l join material_request m on "
-                       "m.no = l.mr_no where m.order_no = 'MO-2' order by item_code")  # fmt: skip
-    check(lines_after == lines_before, "R1: a header-only quantity change scaled MO-2's material request lines")
-    b.isolation(check, co, other, {"MO-1", "MO-2", "MO-9"}, other_before)
+                       "m.no = l.mr_no where m.order_no = 'PRO-CKN-2627-00002' order by item_code")  # fmt: skip
+    check(
+        lines_after == lines_before,
+        "R1: a header-only quantity change scaled PRO-CKN-2627-00002's material request lines",
+    )
+    b.isolation(check, co, other, {"PRO-CKN-2627-00001", "PRO-CKN-2627-00002", "MO-9"}, other_before)

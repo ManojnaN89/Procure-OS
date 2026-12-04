@@ -27,21 +27,7 @@ from p2p.sourcing import documents
 
 client = TestClient(app)
 TODAY = date(2026, 11, 6)
-LOGINS = [
-    "admin",
-    "admin2",
-    "ap",
-    "buyer",
-    "director",
-    "finance",
-    "finance2",  # U13, the second finance person who prepares payments (owner decision 1 Dec)
-    "planner",  # U11, added for the ERP→MRP flow; demo.login_role knows the Planner role
-    "planthead",
-    "production",
-    "purchasemanager",
-    "quality",
-    "store",
-]
+LOGINS = ["admin", "buyer", "finance", "manager", "operations"]
 
 
 @dataclass
@@ -82,27 +68,13 @@ def test_the_main_demo_company_is_apex() -> None:
         demo.company("flow")
 
 
-def test_each_of_the_thirteen_people_signs_in_with_the_role_the_script_names(apex: Apex) -> None:
+def test_each_of_the_five_people_signs_in_with_the_role_the_script_names(apex: Apex) -> None:
     logins = _logins(apex.credentials)
 
     assert sorted(email.split("@")[0] for email in logins) == LOGINS
     assert all(email.endswith("@apexpumps.example") for email in logins)
     roles = sorted(role for _, role in logins.values())
-    assert roles == [
-        "AP",
-        "Admin",
-        "Approver",
-        "Approver",
-        "Approver",
-        "Buyer",
-        "Finance",
-        "Payment Preparer",
-        "Planner",
-        "Quality",
-        "Requester",
-        "Requester",  # Kavita (admin2@): one administrator is enough since D60
-        "Store",
-    ]
+    assert roles == ["Admin", "Buyer", "Finance", "Manager", "Operations"]
     for email, (password, role) in logins.items():
         signed_in = client.post("/api/auth/login", json={"email": email, "password": password})
         assert signed_in.status_code == 200, email
@@ -113,9 +85,8 @@ def test_each_of_the_thirteen_people_signs_in_with_the_role_the_script_names(ape
 def test_apex_logins_get_their_dashboard_role_and_location_scope(apex: Apex) -> None:
     logins = _logins(apex.credentials)
     for login, designation, role, approver_roles, locations in (
-        ("planthead", "Plant Head", "plant_head", ["plant_head"], ["PLT-CKN"]),
-        ("purchasemanager", "Purchase Manager", "purchase_manager", ["purchase_manager"], []),
-        ("director", "Director", "director", ["director"], []),
+        ("manager", "Manager", "manager", ["manager"], list[str]()),
+        ("operations", "Operations", "operations", list[str](), list[str]()),
         ("buyer", "Buyer", "buyer", ["buyer"], []),
     ):
         email = f"{login}@apexpumps.example"
@@ -214,8 +185,8 @@ def test_making_the_company_twice_leaves_one_company_and_one_set_of_logins(apex:
     apex.db.close()  # its database is about to be dropped and made again
     again = demo.reset_company(demo.company("apex"), apex.dataset, credentials=apex.credentials, slug=apex.slug)
 
-    assert len(again.logins) == 13 and again.report is not None and again.report.rejected == []
-    assert len(_logins(apex.credentials)) == 13
+    assert len(again.logins) == 5 and again.report is not None and again.report.rejected == []
+    assert len(_logins(apex.credentials)) == 5
     with Session(routing.engine_for(apex.slug)) as fresh:
         assert fresh.execute(text("select count(*) from request")).scalar_one() == 0  # the earlier requests are gone
     with Session(tenants.control_engine()) as control:
@@ -251,7 +222,7 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
     )
     assert result.order is not None
     with Session(routing.engine_for(apex.slug)) as db:
-        store_id = users.user_id_by_email(apex.slug, "store@apexpumps.example")
+        store_id = users.user_id_by_email(apex.slug, "operations@apexpumps.example")
         assert store_id is not None
         material = db.execute(
             text(
@@ -339,3 +310,23 @@ def test_veridian_has_a_year_of_stock_history_and_qa_states(tmp_path: Path) -> N
     scenarios = json.loads((out / "truth" / "stock_scenarios.json").read_text(encoding="utf-8"))
     assert any(step["do"] == "decide_hold" for scenario in scenarios for step in scenario["steps"])
     assert any(line["item_code"] == "SV-01" for line in rows("history", "po_line"))  # the co-packer's job work
+
+
+@pytest.mark.scenario
+def test_new_tenants_issue_pr_and_pyr_while_legacy_tenant_series_still_parse(control_db: str) -> None:
+    from p2p.platform import numbering
+
+    slug = "series" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(slug, load_reference=False).ok
+    try:
+        with Session(routing.engine_for(slug)) as db:
+            assert numbering.next_number(db, "request", TODAY, location_code="PLT-CKN") == "PR-CKN-2627-00001"
+            assert numbering.next_number(db, "payment_run", TODAY) == "PYR-2627-0001"
+            db.execute(text("update number_series set prefix = 'REQ' where document_type = 'request'"))
+            db.execute(text("update number_series set prefix = 'PR' where document_type = 'payment_run'"))
+            assert numbering.next_number(db, "request", TODAY, location_code="PLT-CKN") == "REQ-CKN-2627-00002"
+            assert numbering.keep_above(db, "payment_run", "PR-2627-0042")
+            assert numbering.next_number(db, "payment_run", TODAY) == "PR-2627-0043"
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)

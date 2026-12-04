@@ -134,9 +134,7 @@ def run(ctx) -> Outcome:
                 f"the dry run of {kind} said {checked['loaded']} rows, or wrote an import",
             )
     written = a.db.execute(
-        text(
-            "select (select count(*) from production_order) + (select count(*) from demand_import)"
-        )
+        text("select (select count(*) from production_order) + (select count(*) from demand_import)")
     ).scalar_one()
     if written:
         out.find("high", f"a dry run wrote {written} rows")
@@ -155,9 +153,7 @@ def run(ctx) -> Outcome:
     stored = {
         (r.source_doc_no, r.item_code): (r.base_qty, r.need_by, r.unit)
         for r in a.db.execute(
-            text(
-                "select source_doc_no, item_code, base_qty, need_by, unit from material_requirement"
-            )
+            text("select source_doc_no, item_code, base_qty, need_by, unit from material_requirement")
         )
     }
     wrong = [k for k in expected if stored.get(k) != expected[k]]
@@ -170,9 +166,7 @@ def run(ctx) -> Outcome:
     orders = {r["order_no"]: r for r in lib.rows("inputs", "production_order")}
     loaded_orders = {
         r.order_no: (r.qty, r.need_by.isoformat())
-        for r in a.db.execute(
-            text("select order_no, qty, need_by from production_order")
-        )
+        for r in a.db.execute(text("select order_no, qty, need_by from production_order"))
     }
     if loaded_orders != {n: (lib.D(r["qty"]), r["need_by"]) for n, r in orders.items()}:
         out.find("high", f"production orders stored as {loaded_orders}")
@@ -197,11 +191,7 @@ def run(ctx) -> Outcome:
     again = {kind: upload(kind, _file(kind)) for kind in KINDS}
     reloaded = sum(r["loaded"] for r in again.values())
     already = sum(r["already_loaded"] for r in again.values())
-    if (
-        reloaded
-        or already != sum(rows_in_files.values())
-        or any(r["rejected"] for r in again.values())
-    ):
+    if reloaded or already != sum(rows_in_files.values()) or any(r["rejected"] for r in again.values()):
         out.find(
             "high",
             f"a second import loaded {reloaded} rows and counted {already} as loaded before",
@@ -212,7 +202,7 @@ def run(ctx) -> Outcome:
             f"a second import does not say nothing was new: {again['production_order']['summary']}",
         )
 
-    # 6. planted faults: a new order with bad lines, and MO-1 changed by the ERP
+    # 6. planted faults: a new order with bad lines, and PRO-CKN-2627-00001 changed by the ERP
     upload(
         "production_order",
         _csv(
@@ -242,12 +232,12 @@ def run(ctx) -> Outcome:
             )
         else:
             caught += 1
-    mo1 = orders["MO-1"]
+    mo1 = orders["PRO-CKN-2627-00001"]
     changed = upload(
         "production_order",
         _csv(
             ["order_no", "product_code", "qty", "need_by"],
-            [["MO-1", mo1["product_code"], "75", mo1["need_by"]]],
+            [["PRO-CKN-2627-00001", mo1["product_code"], "75", mo1["need_by"]]],
         ),
     )
     # Q21 (decided 20 Nov): a changed row is applied and listed, not refused
@@ -255,15 +245,13 @@ def run(ctx) -> Outcome:
     if changed["rejected"] or changed.get("changed") != 1 or got_change[0].get("what") != ["header_qty"]:
         out.find("high", f"a changed order was not applied and listed as changed: {changed}")
     if a.db.execute(
-        text("select qty from production_order where order_no = 'MO-1'")
+        text("select qty from production_order where order_no = 'PRO-CKN-2627-00001'")
     ).scalar_one() != lib.D(75):
         out.find("high", "a changed order was not applied")
 
     # 7. every real import is audited; the other company sees none of it
     imports = a.db.execute(text("select count(*) from demand_import")).scalar_one()
-    audited = a.db.execute(
-        text("select count(*) from audit_event where action = 'demand.import'")
-    ).scalar_one()
+    audited = a.db.execute(text("select count(*) from audit_event where action = 'demand.import'")).scalar_one()
     if imports != audited or imports != 2 * len(KINDS) + 3:
         out.find(
             "high",
@@ -276,10 +264,7 @@ def run(ctx) -> Outcome:
             "high",
             f"another company sees the imports ({seen_by_b.status_code}, {leaked} orders)",
         )
-    if (
-        client.get("/api/demand/imports", headers=a.headers("Requester")).status_code
-        != 403
-    ):
+    if client.get("/api/demand/imports", headers=a.headers("Requester")).status_code != 403:
         out.find("high", "a requester can see the ERP imports")
 
     out.metrics = {
@@ -332,14 +317,18 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
     files = {k: (BRIGHTWAVE / "inputs" / f"{k}.csv").read_bytes() for k in ("joiner_kit", "joiner_plan")}
     rows_in = {k: len(lib.rows("inputs", k, BRIGHTWAVE)) for k in files}
     plan_first = upload("joiner_plan", files["joiner_plan"])  # before the kits: every row must say why it waits
-    if plan_first["loaded"] or len(plan_first["rejected"]) != rows_in["joiner_plan"] or not all(
-        "kit" in p["reason"] for p in plan_first["rejected"]
+    if (
+        plan_first["loaded"]
+        or len(plan_first["rejected"]) != rows_in["joiner_plan"]
+        or not all("kit" in p["reason"] for p in plan_first["rejected"])
     ):
         out.find("high", f"Brightwave: a joiner plan loaded before its kits answered {plan_first}")
     first = {k: upload(k, body) for k, body in files.items()}
     for k, got in first.items():
         if got["rejected"] or got["loaded"] != rows_in[k]:
-            out.find("high", f"Brightwave {k}: {got['loaded']} of {rows_in[k]} rows loaded; left out {got['rejected'][:3]}")
+            out.find(
+                "high", f"Brightwave {k}: {got['loaded']} of {rows_in[k]} rows loaded; left out {got['rejected'][:3]}"
+            )
 
     # what was stored against the oracle
     want = _joiner_oracle()
@@ -389,20 +378,22 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
             out.find("high", f"Brightwave: the store check was not a D-4 proposal: {problem}")
         if any(c.get("purchase_request") is not None for c in resp.json()["checked"]):
             out.find("high", "Brightwave: the store check bought before the store confirmed it")
-        _created, confirmation_problems = material_intake.confirm_intake(
-            w.db, w.slug, w.logins["Store"], mr_nos
-        )
+        _created, confirmation_problems = material_intake.confirm_intake(w.db, w.slug, w.logins["Store"], mr_nos)
         for problem in confirmation_problems:
             out.find("high", f"Brightwave: {problem}")
         departments = {
             r[0]: r[1]
             for r in w.db.execute(
-                text("select m.order_no, r.department_code from request r join material_request m on m.no = r.source_ref")
+                text(
+                    "select m.order_no, r.department_code from request r join material_request m on m.no = r.source_ref"
+                )
             )
         }
         wrong_dep = {doc: d for doc, d in departments.items() if d != expected_mr[doc][0]}
         if wrong_dep or not departments:
-            out.find("high", f"Brightwave: kit purchase requests raised for {departments}, expected the joiner's department")
+            out.find(
+                "high", f"Brightwave: kit purchase requests raised for {departments}, expected the joiner's department"
+            )
 
     # the same files again load nothing; planted bad rows are each left out with their reason; a change is reported
     w.db.rollback()  # the uploads run on the API's own connection
@@ -411,7 +402,10 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
         out.find("high", f"Brightwave: a second import of the same files answered {again}")
     planted = upload(
         "joiner_plan",
-        _csv(["plan_no", "department", "kit", "count", "start_date"], [JOINER_PLANTED[n][0] for n in sorted(JOINER_PLANTED)]),
+        _csv(
+            ["plan_no", "department", "kit", "count", "start_date"],
+            [JOINER_PLANTED[n][0] for n in sorted(JOINER_PLANTED)],
+        ),
     )
     reasons = {p["line"]: p["reason"] for p in planted["rejected"]}
     caught = 0
@@ -431,7 +425,12 @@ def brightwave(out: Outcome) -> None:  # noqa: C901 - one scenario, step by step
             [[plan["plan_no"], plan["department"], plan["kit"], str(int(plan["count"]) + 1), plan["start_date"]]],
         ),
     )
-    if changed["loaded"] or changed["rejected"] or changed.get("changed") != 1 or changed["changes"][0]["what"] != ["qty_up"]:
+    if (
+        changed["loaded"]
+        or changed["rejected"]
+        or changed.get("changed") != 1
+        or changed["changes"][0]["what"] != ["qty_up"]
+    ):
         out.find("high", f"Brightwave: a changed joiner count was not applied and listed: {changed}")
     out.metrics.update(
         {

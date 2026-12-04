@@ -179,8 +179,8 @@ const UI = {
     PO: ["Purchase order", "file-invoice"], RFQ: ["RFQ", "messages"],
     GRN: ["Goods receipt", "package"], SRN: ["Service receipt", "clipboard-check"],
     URN: ["Unordered receipt", "package"], PI: ["Invoice", "receipt"], INV: ["Invoice", "receipt"],
-    PR: ["Payment run", "credit-card"], PAY: ["Payment", "credit-card"],
-    MR: ["Material request", "list-details"], MO: ["Production order", "building-factory-2"],
+    PR: ["Request", "file-text"], PYR: ["Payment run", "credit-card"], PAY: ["Payment", "credit-card"],
+    MR: ["Material request", "list-details"], MO: ["Production order", "building-factory-2"], PRO: ["Production order", "building-factory-2"],
     MRP: ["MRP run", "sitemap"],
     RTV: ["Return to supplier", "arrow-back-up"], RTN: ["Supplier return", "arrow-back-up"],
     RCL: ["Recovery claim", "receipt-refund"], CNT: ["Contract", "file-certificate"], FB: ["Forward buy", "calendar-dollar"],
@@ -244,7 +244,7 @@ const UI = {
     const match = no.match(this.documentPattern())?.[0];
     if (match !== no) return null;
     const [prefix, ...parts] = no.split("-");
-    const [defaultType, icon] = this.documents[prefix];
+    const [defaultType, defaultIcon] = this.documents[prefix];
     const fyAt = parts.findIndex((part, index) => {
       if (index >= parts.length - 1 || !/^\d{4}$/.test(part)) return false;
       return Number(part.slice(2)) === (Number(part.slice(0, 2)) + 1) % 100;
@@ -253,7 +253,9 @@ const UI = {
     const known = loc && [...(this.placeNames || [])].find(([code]) => code.split("-").at(-1) === loc)?.[1];
     const place = location || known;
     const fy = fyAt >= 0 ? parts[fyAt] : "";
-    const type = prefix === "PR" && !fy ? "ERP purchase requisition" : defaultType;
+    const legacyRun = prefix === "PR" && /^PR-\d{4}-\d+$/.test(no);
+    const type = legacyRun ? "Payment run" : prefix === "PR" && !fy ? "ERP purchase requisition" : defaultType;
+    const icon = legacyRun ? this.documents.PYR[1] : defaultIcon;
     const title = [loc && `${loc} = ${place || "Location code"}`, fy && `${fy} = FY 20${fy.slice(0, 2)}-${fy.slice(2)}`].filter(Boolean).join(" · ");
     return { no, type, icon, title };
   },

@@ -215,14 +215,15 @@ def _run(ctx: Any) -> Outcome:
 
     import httpx
     from e25_invoice_exceptions import Investigator
+    from playwright.sync_api import expect, sync_playwright
+    from sqlalchemy.orm import Session
+
     from p2p.agents import invoice_exceptions as exceptions_agent
     from p2p.ai_steps.gateway import Gateway
     from p2p.config import get_settings
     from p2p.formulas.calendar import pin_today
     from p2p.platform import demo, emails, mailbox, routing, ui_api, worker
     from p2p.sourcing import replies
-    from playwright.sync_api import expect, sync_playwright
-    from sqlalchemy.orm import Session
 
     logging.getLogger("asyncio").setLevel(logging.CRITICAL)
     expect.set_options(timeout=20_000)
@@ -233,6 +234,7 @@ def _run(ctx: Any) -> Outcome:
         return out
 
     from e30_demo_runs import MODEL, RoundedSpec, invoice_answer, model_gateway
+
     from p2p.platform import tenants
 
     with tenants.control_engine().begin() as conn:  # jobs the evals before this one left queued are not ours to run
@@ -383,8 +385,9 @@ def _run(ctx: Any) -> Outcome:
                     page.locator(".req-qty").first.fill(str(qty))
                     page.locator("#reqWhy").fill(why)
                     with page.expect_response(
-                        lambda response: response.request.method == "POST"
-                        and response.url.endswith("/api/requisitions")
+                        lambda response: (
+                            response.request.method == "POST" and response.url.endswith("/api/requisitions")
+                        )
                     ) as saved_response:
                         page.locator("#reqSave").click()
                     response = saved_response.value
@@ -420,7 +423,8 @@ def _run(ctx: Any) -> Outcome:
                     expect(need).to_contain_text("Checked by the store")
                 made[item] = one(
                     "select b.request_no from material_request_buy b join material_request_line l "
-                    "on l.id = b.mr_line_id where l.mr_no = :m limit 1", m=mr_no
+                    "on l.id = b.mr_line_id where l.mr_no = :m limit 1",
+                    m=mr_no,
                 )
                 c.same(
                     f"the store confirmation raises {made[item]} as a draft of {name}",
@@ -428,7 +432,9 @@ def _run(ctx: Any) -> Outcome:
                     "draft",
                 )
                 if item == WANTED[0][0]:
-                    with d.step("production", f"finds the draft {made[item]} raised for them in Drafts to submit") as page:
+                    with d.step(
+                        "production", f"finds the draft {made[item]} raised for them in Drafts to submit"
+                    ) as page:
                         d.go("production", "my-work")
                         expect(page.locator("#myWorkPane")).to_contain_text("Drafts to submit")
                         expect(page.locator("#myWorkPane")).to_contain_text(made[item])
@@ -656,7 +662,9 @@ def _run(ctx: Any) -> Outcome:
                 expect(page.locator("#appContent")).to_contain_text("Sending confirmed")
             d.sync()
             work()
-            with d.step("buyer", f"ticks {seal_rfq} and {copper_rfq} on Quotations and clicks Confirm and send selected") as page:
+            with d.step(
+                "buyer", f"ticks {seal_rfq} and {copper_rfq} on Quotations and clicks Confirm and send selected"
+            ) as page:
                 d.go("buyer", "rfqs")
                 for rfq_no in (seal_rfq, copper_rfq):
                     page.locator(f".sendPick[value='{rfq_no}']").check()
@@ -845,9 +853,7 @@ def _run(ctx: Any) -> Outcome:
                 )
             for no in [n for n, row in pos.items() if row[2] == "submitted"]:
                 refused("buyer", "POST", f"/api/purchase-orders/{no}/approve", {})
-                with d.step(
-                    "purchasemanager", f"opens My work: Orders waiting for my approval includes {no}"
-                ) as page:
+                with d.step("purchasemanager", f"opens My work: Orders waiting for my approval includes {no}") as page:
                     d.go("purchasemanager", "my-work")
                     expect(page.locator("#myWorkPane")).to_contain_text("Orders waiting for my approval")
                     page.locator("#myWorkPane a", has_text=no).first.click()
@@ -1226,9 +1232,7 @@ def _run(ctx: Any) -> Outcome:
                 demo_ui.api("POST", f"/api/admin/proposals/{pid}/approve", token("ap"), json={}).status_code,
                 403,
             )
-            with d.step(
-                "purchasemanager", "opens My work: Price variances to accept; clicks Approve"
-            ) as page:
+            with d.step("purchasemanager", "opens My work: Price variances to accept; clicks Approve") as page:
                 d.go("purchasemanager", "my-work")
                 expect(page.locator("#myWorkPane")).to_contain_text("Price variances to accept")
                 page.locator("#myWorkPane a", has_text=seal_inv).first.click()
@@ -1310,7 +1314,9 @@ def _run(ctx: Any) -> Outcome:
                 page.locator(f'#myWorkPane a[href="#/payments/{run_no}"]').first.click()
                 page.wait_for_load_state("networkidle")
                 page.locator("#sendCode").click()
-                expect(page.locator("#runNote")).to_contain_text("The code went to")  # the mail is queued before this shows
+                expect(page.locator("#runNote")).to_contain_text(
+                    "The code went to"
+                )  # the mail is queued before this shows
                 found = re.search(
                     r"Your one-time code is (\d{6})",
                     str([m for m in mails_to("director") if "payment run" in m["subject"]][-1]["body"]),
@@ -1430,7 +1436,9 @@ def _run(ctx: Any) -> Outcome:
                 checker = {"Authorization": f"Bearer {create_access_token(checker_id, slug, 'Admin')}"}
                 email = f"checker-{slug}@apexpumps.example"
                 d.sign_in("checker", email, "A second administrator (checker@)")
-                with d.step("checker", "opens Admin, Company setup: the change waits for them; they press Approve") as other:
+                with d.step(
+                    "checker", "opens Admin, Company setup: the change waits for them; they press Approve"
+                ) as other:
                     d.go_admin("checker", "setup")
                     waiting = other.locator("#changes-waiting")
                     expect(waiting).to_contain_text("Changes waiting for a second administrator")
@@ -1532,7 +1540,10 @@ def _run(ctx: Any) -> Outcome:
             out.notes.append(traceback.format_exc(limit=5))
         serious = [x for x in d.problems if " 5" in x[:14] or "page error" in x or "console error" in x]
         if serious:
-            out.find("medium", f"journey: the browser reported: {serious[:4]}; every refused request: {[x for x in d.problems if x not in serious][:6]}")
+            out.find(
+                "medium",
+                f"journey: the browser reported: {serious[:4]}; every refused request: {[x for x in d.problems if x not in serious][:6]}",
+            )
         elif d.problems:
             out.find("low", f"journey: the browser saw refused requests: {d.problems[:4]}")
         if c.failed and verdict == "passed":
@@ -1624,8 +1635,14 @@ def reconcile(
         f"the trace of {imp_po}: its request, the order, both deliveries, the invoice and the payment",
         {s["stage"]: [i["no"] for i in s["items"]] for s in chain["stages"]},
         {
-            **({"material_request": mrs} if mrs else {}),  # the trace runs both ways (A11.6): the stock request that asked
-            "request": [r_imp], "po": [imp_po], "goods_receipt": receipts, "invoice": [imp_inv], "payment": [imp_pay[0]],
+            **(
+                {"material_request": mrs} if mrs else {}
+            ),  # the trace runs both ways (A11.6): the stock request that asked
+            "request": [r_imp],
+            "po": [imp_po],
+            "goods_receipt": receipts,
+            "invoice": [imp_inv],
+            "payment": [imp_pay[0]],
         },
     )
     c.same("the contract order came in two deliveries (120, then 80)", len(receipts), 2)
@@ -1717,19 +1734,19 @@ def reconcile(
 # ---- steps 1 to 5 from the ERP's production orders -------------------------------------------------------------
 
 MO3 = (
-    "MO-3",
+    "PRO-CKN-2627-00003",
     "FG-01",
     20,
     date(2027, 1, 20),
-)  # loaded by the store on screen; far from MO-2, so never combined with it
+)  # loaded by the store on screen; far from PRO-CKN-2627-00002, so never combined with it
 
 
 def production_orders(
     d: Journey, c: Any, q: Any, work: Any, mails_to: Any, folder: Path, dataset: Path,
     on_hand: dict[str, Decimal], bought: dict[str, tuple[str, Decimal, Decimal]], expect: Any,
 ) -> None:  # fmt: skip
-    """The store loads one more production order from the ERP, runs the store check (MO-1 and MO-2 came with the company),
-    issues what MO-1 holds; the plant head or director approves MO-1's shortfall request by the emailed link; the buyer
+    """The store loads one more production order from the ERP, runs the store check (PRO-CKN-2627-00001 and PRO-CKN-2627-00002 came with the company),
+    issues what PRO-CKN-2627-00001 holds; the plant head or director approves PRO-CKN-2627-00001's shortfall request by the emailed link; the buyer
     sees each line's buying route. The oracle: the stock the journey left (the books plus what it received), each
     order's bill of materials, earliest need-by first; prices from the contract, else the journey's own last price
     paid, else the standard price; the approver from the rule table."""
@@ -1787,9 +1804,12 @@ def production_orders(
             f"{MO3[0]},{p['item_code']},{Decimal(p['qty']) * MO3[2]},{p['unit']},{MO3[3]}\n" for p in bom[MO3[1]]
         ),
     }
-    with d.step("store", "opens Material requests: MO-1 and MO-2 from the ERP, nothing set aside yet") as page:
+    with d.step(
+        "store",
+        "opens Material requests: PRO-CKN-2627-00001 and PRO-CKN-2627-00002 from the ERP, nothing set aside yet",
+    ) as page:
         d.go("store", "material-requests")
-        for no in ("MO-1", "MO-2"):
+        for no in ("PRO-CKN-2627-00001", "PRO-CKN-2627-00002"):
             expect(page.locator("#mrList")).to_contain_text(no)
     # the ERP's file arrives by the nightly load (the system), not from the storekeeper: the person who raised a
     # material need cannot confirm its stock check (G13), and the storekeeper is the only one who confirms
@@ -1809,9 +1829,11 @@ def production_orders(
         expect(page.locator("#mrList")).to_contain_text(MO3[0])
     d.mark(1)
     d.sync()
-    by_order = {r[0]: r[1] for r in q("select order_no, no from material_request where order_no <> no")}  # not the needs people typed in
+    by_order = {
+        r[0]: r[1] for r in q("select order_no, no from material_request where order_no <> no")
+    }  # not the needs people typed in
     c.same(
-        "one material request per production order, MO-3 loaded on screen",
+        "one material request per production order, PRO-CKN-2627-00003 loaded on screen",
         sorted(by_order),
         sorted(o[0] for o in orders),
     )
@@ -1821,15 +1843,21 @@ def production_orders(
     d.sync()
     with d.step("store", "clicks Run store check: proposals wait for the storekeeper") as page:
         page.locator("#mrCheck").click()
-        expect(page.locator("#mrNote")).to_contain_text("Nothing is set aside and nothing is bought until the storekeeper confirms it")
+        expect(page.locator("#mrNote")).to_contain_text(
+            "Nothing is set aside and nothing is bought until the storekeeper confirms it"
+        )
     d.mark(2)
     d.sync()
     c.same(
         "the proposed checks set nothing aside",
-        [r[0] for r in q(
-            "select sum(l.reserved_qty) from material_request_line l where l.mr_no = any(:n) group by l.mr_no",
-            n=list(by_order.values()),
-        ) if Decimal(r[0]) != 0],
+        [
+            r[0]
+            for r in q(
+                "select sum(l.reserved_qty) from material_request_line l where l.mr_no = any(:n) group by l.mr_no",
+                n=list(by_order.values()),
+            )
+            if Decimal(r[0]) != 0
+        ],
         [],
     )
     c.same(
@@ -1866,7 +1894,8 @@ def production_orders(
             d.problems[before:] = [x for x in d.problems[before:] if "409" not in x]
             c.facts.append(f"replaced before it could be confirmed: {str(exc)[:200]}")
     shortfalls = [
-        r[0] for r in q(
+        r[0]
+        for r in q(
             "select distinct r.no from request r where r.source_ref = any(:n) order by r.no",
             n=list(by_order.values()),
         )
@@ -1922,20 +1951,20 @@ def production_orders(
         ("submitted", value),
     )
 
-    # the store issues what MO-1 holds at production start
+    # the store issues what PRO-CKN-2627-00001 holds at production start
     before = {r[0]: Decimal(r[1]) for r in q("select item_code, on_hand from stock_level")}
-    with d.step("store", "clicks Issue for production on MO-1, then Issue what is set aside") as page:
+    with d.step("store", "clicks Issue for production on PRO-CKN-2627-00001, then Issue what is set aside") as page:
         d.go("store", "material-requests")
-        page.locator("#mrList .panel", has_text=by_order["MO-1"]).first.locator("[data-mr=issue]").click()
+        page.locator("#mrList .panel", has_text=by_order["PRO-CKN-2627-00001"]).first.locator("[data-mr=issue]").click()
         page.once("dialog", lambda d: d.accept())
         page.locator("#mrSave").click()
         expect(page.locator("#mrNote")).to_contain_text("Issued")
     d.sync()
     after = {r[0]: Decimal(r[1]) for r in q("select item_code, on_hand from stock_level")}
     c.same(
-        "the issue moved exactly what MO-1 held",
+        "the issue moved exactly what PRO-CKN-2627-00001 held",
         {i: before[i] - after[i] for i in before if before[i] != after[i]},
-        {i: x for i, x in held["MO-1"].items() if x},
+        {i: x for i, x in held["PRO-CKN-2627-00001"].items() if x},
     )
 
     # step 4: approval by the emailed link
@@ -2048,7 +2077,9 @@ def judge(d: Journey, c: Any, what: str, page: Any, area: str) -> None:
     box = page.locator(area).first
     try:  # a screen that is still loading is not blank: give it a few seconds on a busy machine
         page.wait_for_function(
-            "a => { const e = document.querySelector(a); return !!e && e.innerText.trim().length >= 15; }", arg=area, timeout=5000
+            "a => { const e = document.querySelector(a); return !!e && e.innerText.trim().length >= 15; }",
+            arg=area,
+            timeout=5000,
         )
     except Exception:  # noqa: BLE001, S110 - what is on screen is judged below
         pass

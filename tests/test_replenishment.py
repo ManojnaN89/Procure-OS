@@ -106,10 +106,11 @@ def _company(*, setup: bool = True) -> tuple[str, Session]:
     slug = "r" + uuid.uuid4().hex[:8]
     assert tenants.create_tenant(slug, load_reference=False).ok
     db = Session(routing.engine_for(slug))
+    db.execute(text("delete from number_series where document_type in ('request')"))
     db.execute(
         text(
             "insert into number_series (document_type, prefix, scope, format, reset) values "
-            "('request', 'REQ', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy'), "
+            "('request', 'PR', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy'), "
             "('rfq', 'RFQ', 'company', '{prefix}-{fy4}-{seq:05d}', 'fy')"
         )
     )
@@ -183,11 +184,11 @@ def test_numbers_follow_the_series_format_count_up_and_start_again_each_financia
     _, db = _company(setup=False)
     nxt = numbering.next_number
 
-    assert nxt(db, "request", date(2026, 11, 6), location_code="WH-BLR") == "REQ-BLR-2627-00001"
-    assert nxt(db, "request", date(2026, 11, 7), location_code="WH-BLR") == "REQ-BLR-2627-00002"
-    assert nxt(db, "request", date(2026, 11, 7), location_code="PLT-VAD") == "REQ-VAD-2627-00001"  # its own count
-    assert nxt(db, "request", date(2027, 3, 31), location_code="WH-BLR") == "REQ-BLR-2627-00003"
-    assert nxt(db, "request", date(2027, 4, 1), location_code="WH-BLR") == "REQ-BLR-2728-00001"  # new year
+    assert nxt(db, "request", date(2026, 11, 6), location_code="WH-BLR") == "PR-BLR-2627-00001"
+    assert nxt(db, "request", date(2026, 11, 7), location_code="WH-BLR") == "PR-BLR-2627-00002"
+    assert nxt(db, "request", date(2026, 11, 7), location_code="PLT-VAD") == "PR-VAD-2627-00001"  # its own count
+    assert nxt(db, "request", date(2027, 3, 31), location_code="WH-BLR") == "PR-BLR-2627-00003"
+    assert nxt(db, "request", date(2027, 4, 1), location_code="WH-BLR") == "PR-BLR-2728-00001"  # new year
     assert nxt(db, "rfq", date(2026, 11, 6)) == "RFQ-2627-00001"  # a company-wide series ignores the location
     assert nxt(db, "rfq", date(2026, 11, 6), location_code="WH-BLR") == "RFQ-2627-00002"
     db.close()
@@ -234,15 +235,15 @@ def test_the_run_creates_one_draft_per_category_and_urgency_with_quantities_work
 
     # A and D are normal spares; B is a stockout in packaging; C is fine; E, F, G cannot be ordered
     assert [(r.no, r.category_code, r.priority) for r in result.requests] == [
-        ("REQ-BLR-2627-00001", "C1", "normal"),
-        ("REQ-BLR-2627-00002", "C2", "urgent"),
+        ("PR-BLR-2627-00001", "C1", "normal"),
+        ("PR-BLR-2627-00002", "C2", "urgent"),
     ]
     spares, packaging = _requests(db)
     assert spares["status"] == "draft" and spares["channel"] == "planning" and spares["requester"] is None
     assert spares["type"] == "goods" and spares["ship_to_location"] == "WH-BLR"
     assert packaging["priority"] == "urgent"
 
-    lines = _lines(db, "REQ-BLR-2627-00001")
+    lines = _lines(db, "PR-BLR-2627-00001")
     assert set(lines) == {"A", "D"}
     assert lines["A"]["qty"] == D("95")  # 100 - 5
     assert lines["A"]["base_qty"] == D("95") and lines["A"]["uom"] == "NOS"
@@ -253,7 +254,7 @@ def test_the_run_creates_one_draft_per_category_and_urgency_with_quantities_work
     assert lines["A"]["reason"] == "On hand 5 NOS is at or below the reorder point 20; order up to the maximum 100"
     assert lines["D"]["reason"] == "On hand 3 NOS is at or below the reorder point 10; order the standard lot 25"
 
-    cartons = _lines(db, "REQ-BLR-2627-00002")["B"]
+    cartons = _lines(db, "PR-BLR-2627-00002")["B"]
     assert cartons["qty"] == D("8") and cartons["uom"] == "CTN"  # 40 packs / 5 per carton
     assert cartons["base_qty"] == D("40") and cartons["est_price"] == D("1000")
     assert packaging["total_value"] == D("8000.00")
@@ -279,7 +280,7 @@ def test_every_request_and_the_run_itself_leave_audit_rows(company: tuple[str, S
     rows = db.execute(
         text("select action, entity_id from audit_event where action in ('request.create', 'replenishment.run')")
     ).all()
-    assert sorted(r[1] for r in rows if r[0] == "request.create") == ["REQ-BLR-2627-00001", "REQ-BLR-2627-00002"]
+    assert sorted(r[1] for r in rows if r[0] == "request.create") == ["PR-BLR-2627-00001", "PR-BLR-2627-00002"]
     assert [r[1] for r in rows if r[0] == "replenishment.run"] == [result.run_id]
 
 
@@ -291,7 +292,7 @@ def test_a_dry_run_writes_nothing_and_does_not_use_up_numbers(company: tuple[str
     assert _requests(db) == []
     assert db.execute(text("select count(*) from number_counter")).scalar_one() == 0
 
-    assert replenishment.run(db, as_of=FRIDAY).requests[0].no == "REQ-BLR-2627-00001"
+    assert replenishment.run(db, as_of=FRIDAY).requests[0].no == "PR-BLR-2627-00001"
 
 
 def test_running_again_does_not_ask_for_the_same_items_twice(company: tuple[str, Session]) -> None:
@@ -321,7 +322,7 @@ def test_open_requests_count_as_stock_on_the_way(company: tuple[str, Session]) -
 def test_a_cancelled_request_frees_its_items_for_the_next_run(company: tuple[str, Session]) -> None:
     _, db = company
     replenishment.run(db, as_of=FRIDAY)
-    db.execute(text("update request set status = 'cancelled' where no = 'REQ-BLR-2627-00001'"))
+    db.execute(text("update request set status = 'cancelled' where no = 'PR-BLR-2627-00001'"))
     db.commit()
 
     again = replenishment.run(db, as_of=FRIDAY)
@@ -530,7 +531,7 @@ def test_only_a_buyer_may_run_it_and_a_preview_is_the_default(company: tuple[str
         == 403
     )
     done = client.post("/api/replenishment/run", json={"dry_run": False}, headers=_headers(slug, "Buyer")).json()
-    assert len(done["requests"]) == 2 and all(r["no"].startswith("REQ-BLR-") for r in done["requests"])
+    assert len(done["requests"]) == 2 and all(r["no"].startswith("PR-BLR-") for r in done["requests"])
     assert len(_requests(db)) == 2
     actor = db.execute(text("select actor_type from audit_event where action = 'request.create' limit 1")).scalar_one()
     assert actor == "user"  # a person pressed the button, and the audit log says so

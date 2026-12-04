@@ -522,7 +522,7 @@ def summary(report: DemandReport) -> str:
 
 
 def change_line(change: dict[str, Any]) -> str:
-    """A change for a person: "MO-2 RM-10: 100 -> 60; released 40; REQ-... line 8 90 -> 50; case 14 for ... due 25 Nov"."""
+    """A change for a person: "MO-2 RM-10: 100 -> 60; released 40; PR-... line 8 90 -> 50; case 14 for ... due 25 Nov"."""
     before, after = change["before"], change["after"]
     head = change["doc_no"] + (f" {change['item_code']}" if change.get("item_code") else "")
     if "cancelled" in change["what"]:
