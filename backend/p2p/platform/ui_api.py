@@ -59,7 +59,18 @@ from p2p.orders import contracts as contract_usage
 from p2p.orders import document as order_document
 from p2p.orders import service as _order_service  # noqa: F401 - registers the price-variance proposal executor
 from p2p.orders import workflow as po_workflow
-from p2p.platform import audit, decision_followup, input_policy, quote_api, ratelimit, reference, routing, settings, sod
+from p2p.platform import (
+    audit,
+    decision_followup,
+    input_policy,
+    po_delivery,
+    quote_api,
+    ratelimit,
+    reference,
+    routing,
+    settings,
+    sod,
+)
 from p2p.platform import files as file_store
 from p2p.platform.permissions import (
     CONTRACTS,
@@ -2680,12 +2691,30 @@ def _po_contact(db: Session, supplier: str, address: str | None) -> dict[str, An
     return rows[0] if rows else None
 
 
-@router.get("/purchase-orders/{no}", dependencies=[reads("orders_read")])
+@router.get(
+    "/purchase-orders/{no}",
+    dependencies=[
+        Depends(
+            require_any(
+                *SCREENS["orders_read"], "grn.inspect", "mrp.run", "material.manage", what="see purchase orders"
+            )
+        )
+    ],
+)
 def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(db, _PO_SELECT + " where p.no = :n", n=no)
     if not rows:
         raise HTTPException(404, "Not found")
     r = rows[0]
+    if not can_anywhere(db, ctx.user_id, "price.view"):
+        delivery = po_delivery.detail(db, r, ctx.user_id, _PO_STATUS.get(r["status"], r["status"]))
+        delivery["can_send"] = (
+            r["status"] == "approved" and not r["hold_reason"] and can_anywhere(db, ctx.user_id, "po.send")
+        )
+        if can_anywhere(db, ctx.user_id, "invoice.view"):
+            delivery["invoice_progress"] = _po_invoice_status(db, no, track.Reader(db, ctx.user_id))
+            delivery["confirmed_service"] = _po_confirmed_service(db, no)
+        return delivery
     lines = _rows(
         db,
         "select l.*, pr.contract_code as price_contract, pr.version as price_version, pr.valid_from as price_from, "
@@ -3045,6 +3074,39 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "budget": [check.as_json() for check in budget.check_order(db, no, today)] if can_read_budget else None,
             "order_commitment": _money(commitment),
         },
+    }
+
+
+def _po_confirmed_service(db: Session, no: str) -> bool:
+    return bool(
+        db.scalar(
+            text("select exists (select 1 from service_entry where po_no = :n and status = 'confirmed')"), {"n": no}
+        )
+    )
+
+
+def _po_invoice_status(db: Session, no: str, reader: track.Reader) -> dict[str, Any]:
+    own_invoices = _rows(
+        db,
+        "select i.no as id, i.status from invoice i where i.type = 'invoice' and i.status <> 'cancelled' "
+        "and exists (select 1 from invoice_line l where l.invoice_no = i.no and l.po_no = :n) "
+        "order by i.invoice_date, i.no",
+        n=no,
+    )
+    records = [
+        {
+            "id": row["id"],
+            "status": row["status"],
+            "href": reader.link("invoice", row["id"]),
+        }
+        for row in own_invoices
+        if reader.can_read("invoice", row["id"])
+    ]
+    return {
+        "entered": bool(own_invoices),
+        "paid": bool(own_invoices) and all(row["status"] == "paid" for row in own_invoices),
+        "records": records,
+        "restricted": len(records) != len(own_invoices),
     }
 
 
