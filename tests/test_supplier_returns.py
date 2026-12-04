@@ -5,10 +5,11 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_orders import shop  # noqa: F401 - fixtures
-from test_receiving import _on_hand, _receive, _sent, store  # noqa: F401 - fixtures
-from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
+from test_orders import _headers, shop  # noqa: F401 - fixtures
+from test_receiving import _on_hand, _receive, _sent, client, store  # noqa: F401 - fixtures
+from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.platform import users
 from p2p.receiving import goods, quality, returns
 
 D = Decimal
@@ -95,6 +96,45 @@ def test_given_blocked_stock_when_the_return_is_dispatched_then_it_leaves_and_th
         text("select counted, outcome from supplier_return_line where return_no = :n"), {"n": no}
     ).one()
     assert (line[0], line[1]) == (False, None)
+
+
+def test_given_a_rejected_receipt_when_the_store_reads_both_queues_then_items_and_origin_are_linked(
+    store: Session, outbox: Outbox
+) -> None:
+    # Given an inspected receipt and a draft return of its blocked goods.
+    po_no, _, hold = _blocked(store)
+    gr_no = store.execute(text("select no from goods_receipt where po_no = :po"), {"po": po_no}).scalar_one()
+    slug, sfx = store.info["slug"], store.info["sfx"]
+    keeper = users.create_user(slug, f"return-store{sfx}@x.example", PASSWORD, "Return Storekeeper", "Store")
+    returned = returns.create(
+        store,
+        slug,
+        keeper,
+        "Cracked seals go back",
+        [returns.ReturnLineIn(hold, D("2"), gr_no=gr_no, po_line_no=1)],
+        as_of=TODAY,
+    )
+
+    # When the storekeeper reads the two worklists.
+    headers = _headers(slug, keeper, "Store")
+    receipt_response = client.get("/api/receipts", headers=headers)
+    return_response = client.get("/api/returns", headers=headers)
+
+    # Then each worklist carries its recorded quantities and cross-reference without costs.
+    assert receipt_response.status_code == return_response.status_code == 200
+    (receipt,) = receipt_response.json()
+    assert receipt["return_nos"] == [returned.no]
+    assert receipt["inspected_at"] and receipt["inspected_by_name"]
+    (received_item,) = receipt["received_items"]
+    assert received_item == {"name": "Bearing", "code": "A", "qty": received_item["qty"], "uom": "NOS"}
+    assert D(received_item["qty"]) == D("10")
+    (rejection,) = receipt["rejections"]
+    assert D(rejection["qty"]) == D("2") and rejection["reason"] == "Cracked seals"
+    (row,) = return_response.json()
+    assert row["created_by_name"] == "Return Storekeeper" and row["created_at"]
+    (returned_item,) = row["items"]
+    assert returned_item == {"name": "Bearing", "qty": returned_item["qty"], "uom": "NOS", "gr_no": gr_no}
+    assert D(returned_item["qty"]) == D("2")
 
 
 def test_given_a_dispatched_return_when_the_buyer_says_replace_then_the_replacement_is_received_normally(

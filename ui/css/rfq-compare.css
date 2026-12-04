@@ -21,43 +21,85 @@
 }
 
 .rfq-trail .rec-train {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  width: max-content;
-}
-
-.rfq-trail .rec-train > li {
-  flex-direction: row;
-  gap: var(--space-1);
-  padding: 0;
-  white-space: nowrap;
+  grid-template-columns: repeat(var(--rec-steps), minmax(8rem, 1fr));
+  min-width: max-content;
 }
 
 .rfq-trail .rec-train > li + li::before {
-  position: static;
   display: block;
-  width: 10px;
-  height: 1px;
-  margin-inline-end: var(--space-1);
-  background: var(--border);
 }
 
-.rfq-trail .rec-step-mark,
-.rfq-trail .is-done .rec-step-mark,
 .rfq-trail .is-now .rec-step-mark {
-  width: 21px;
-  height: 21px;
-  background: var(--surface);
-  border-color: var(--color-border-strong);
-  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  border-color: var(--color-primary) var(--color-border-strong) var(--color-border-strong) var(--color-primary);
+  color: var(--color-text);
   box-shadow: none;
 }
 
-.rfq-trail .is-now .rec-step-mark {
-  border-color: currentColor;
+.rfq-trail li:has(.rec-step-name[data-rfq-approval]) .rec-step-mark {
+  border-style: dashed;
+}
+
+.rfq-more {
+  position: relative;
+}
+
+.rfq-more > summary {
+  list-style: none;
+}
+
+.rfq-more-menu {
+  position: absolute;
+  z-index: 4;
+  inset-inline-end: 0;
+  top: calc(100% + 4px);
+  min-width: 13rem;
+  padding: var(--space-1);
+  box-shadow: var(--shadow-sm);
+}
+
+.rfq-more-menu button {
+  display: block;
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  background: transparent;
   color: var(--color-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.rfq-more-menu button:is(:hover, :focus-visible) {
+  background: var(--color-surface-muted);
+}
+
+.rfq-more-menu small,
+.rfq-record [data-rfq-offer] small {
+  display: block;
+  color: var(--color-text-secondary);
+}
+
+.rfq-panel-title,
+.rfq-quote-actions,
+.rfq-estimate {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.rfq-panel-title,
+.rfq-quote-actions {
+  justify-content: space-between;
+}
+
+.rfq-estimate {
+  justify-content: flex-end;
+}
+
+.rfq-record .rfq-tab[hidden] {
+  display: none;
 }
 
 .rfq-banner,
@@ -70,10 +112,7 @@
 }
 
 .rfq-award-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-  box-shadow: var(--shadow-sm);
+  border-top: 1px solid var(--color-border);
 }
 
 .rfq-award-bar > div:first-child {
@@ -100,38 +139,95 @@
   padding-inline-start: var(--space-3);
 }
 
-.rfq-record .rfq-strip {
-  border-radius: var(--radius-md);
+.rfq-record [data-rfq-supplier-comparison] {
+  container-type: inline-size;
 }
 
-.rfq-strip .rfq-compare-table :is(th, td),
-.rfq-matrix :is(th, td) {
-  padding: .35rem .65rem;
-  font-size: var(--text-sm);
+.rfq-record [data-rfq-supplier-comparison] table {
+  min-inline-size: 56rem;
 }
 
-.rfq-strip .rfq-compare-table td {
+.rfq-record [data-rfq-offer] {
+  cursor: pointer;
+}
+
+.rfq-record [data-rfq-offer]:has(input:checked) > :is(th, td) {
+  background: var(--color-primary-soft);
+}
+
+.rfq-record [data-rfq-offer] > :is(th, td) {
   vertical-align: middle;
-  min-width: 0;
-  white-space: nowrap;
 }
 
-.rfq-strip-actions {
-  padding: var(--space-1) var(--space-3);
+.rfq-record [data-rfq-offer] .pill {
+  white-space: normal;
 }
 
-.rfq-matrix th:first-child {
-  min-width: 12rem;
-  z-index: 1;
+.rfq-supplier-cell {
+  display: flex;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  align-items: center;
 }
 
-.rfq-matrix .rfq-best,
-.rfq-matrix tfoot :is(th, td) {
+.rfq-supplier-cell button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.rfq-supplier-cell button[aria-expanded="true"] i {
+  transform: rotate(90deg);
+}
+
+.rfq-record .rfq-detail-row > td {
+  padding: 0;
+}
+
+.rfq-supplier-detail {
+  position: sticky;
+  inset-inline-start: 0;
+  inline-size: 100cqi;
+  box-sizing: border-box;
+  padding: var(--space-3) var(--space-4);
   background: var(--color-surface-muted);
 }
 
-.rfq-matrix small {
-  display: block;
+.rfq-detail-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.rfq-detail-grid h3,
+.rfq-why h3 {
+  font-size: var(--text-sm);
+  margin-block: 0 var(--space-2);
+}
+
+.rfq-detail-grid li + li {
+  margin-block-start: var(--space-2);
+}
+
+.rfq-supplier-line {
+  margin-block: var(--space-2);
+}
+
+.rfq-why p {
+  margin-block: var(--space-2);
+}
+
+.rfq-record [data-rfq-round-charts] {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
 }
 
 .rfq-price {
@@ -145,19 +241,15 @@
   accent-color: var(--color-text);
 }
 
-.rfq-price-detail,
 .rfq-split {
   font-size: var(--text-xs);
   font-weight: 400;
   color: var(--color-text-secondary);
 }
 
-.rfq-price-detail summary {
-  cursor: pointer;
-}
-
 @media (max-width: 840px) {
-  .rfq-decision-grid {
+  .rfq-decision-grid,
+  .rfq-detail-grid {
     grid-template-columns: 1fr;
   }
 }

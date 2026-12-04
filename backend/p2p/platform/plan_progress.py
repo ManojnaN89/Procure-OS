@@ -22,6 +22,7 @@ from p2p.formulas.money import format_qty
 from p2p.formulas.words import count, place_words
 from p2p.mrp.buy_preview import short_name
 from p2p.mrp.run_page import day
+from p2p.platform import plan_order
 from p2p.receiving import quality_steps
 
 ZERO = Decimal(0)
@@ -353,7 +354,8 @@ class _Progress:
             text("""
             select refs.request_no, refs.request_line_no, p.no, p.status, p.supplier_code,
                    coalesce(v.trade_name, v.legal_name) as supplier, p.sent_at, p.acknowledged_at,
-                   pl.line_no as po_line_no, pl.qty, pl.received_qty, pl.promised_date, pl.need_by,
+                   p.buyer, p.created_at, pl.line_no as po_line_no, pl.qty, pl.uom, pl.status as line_status,
+                   pl.received_qty, pl.promised_date, pl.need_by,
                    (select g.no from goods_receipt g where g.po_no = p.no and g.reversed_on is null
                     order by g.created_at desc limit 1) as grn
             from (
@@ -807,6 +809,9 @@ class _Progress:
                 "next_step": self.next_step(order),
             }
             if detail:
+                row["detail"] = plan_order.details(
+                    self.db, order, parts, self.released.get(no) or self.drafts.get(no), self.today
+                )
                 row["trail"] = self.trail(order)
                 row["groups"] = [
                     {"key": key, "label": label, "note": note, "parts": [p.as_json() for p in parts if p.group == key]}

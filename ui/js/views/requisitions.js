@@ -378,26 +378,11 @@ const RequisitionsView = {
 
   async getPurchaseRecord(id) {
     const r = await API.getRequisition(id);
-    if (r.related_documents?.some((doc) => doc.kind === "rfq") && Auth.can("rfq.create", "rfq.send")) {
+    if (r.related_documents?.some((doc) => doc.kind === "rfq" && doc.status === "draft") && Auth.can("rfq.send")) {
       const rfqs = await this.readRfqs();
-      const missing = r.related_documents.filter((doc) => doc.kind === "rfq" && doc.status === "sent" && !rfqs.has(doc.no));
-      await Promise.all(missing.map(async ({ no }) => {
-        const doc = await API.getRfq(encodeURIComponent(no)).catch(() => null);
-        if (doc) rfqs.set(no, { status: doc.status, due_date: doc.due_date,
-          quote_count: doc.comparison?.quotes_received,
-          replies: doc.suppliers.map(({ name, display_state }) => ({ supplier: name, state: display_state })) });
-      }));
       r.rfq_work = this.quotationWork(r, rfqs);
     }
     return r;
-  },
-
-  quotationLinks(r) {
-    const { quote, compare } = this.quotationActions(r);
-    const link = (doc, label, query) =>
-      `<a class="btn btn-sm" href="#/rfqs/${encodeURIComponent(doc.no)}?${query}">${this.esc(label)}</a>`;
-    return quote.map((doc) => link(doc, quote.length > 1 ? `Enter quotes for ${doc.no}` : "Enter supplier quotes", "tab=quotes&enterQuote=1")).join("")
-      + compare.map((doc) => link(doc, compare.length > 1 ? `Compare quotes for ${doc.no}` : "Compare quotes", "tab=quotes")).join("");
   },
 
   quotationGroups(r) {
@@ -1665,7 +1650,7 @@ const RequisitionsView = {
     return [
       a.can_withdraw ? '<button type="button" class="btn btn-sm" id="withdrawBtn">Withdraw</button>' : "",
       a.can_cancel ? '<button type="button" class="btn btn-sm" id="cancelReqBtn">Cancel request</button>' : "",
-      a.can_remind ? '<button type="button" class="btn btn-sm" id="remindBtn">Remind approver</button>' : "",
+      a.can_remind ? '<button type="button" class="btn btn-sm" id="remindBtn">Send reminder</button>' : "",
       a.can_copy ? '<button type="button" class="btn btn-sm" id="copyBtn">Copy request</button>' : "",
     ].filter(Boolean);
   },
@@ -1692,14 +1677,14 @@ const RequisitionsView = {
         <form class="u-stack" data-request-route="${this.esc(line.line_no)}">
           <label class="field">New buying route<select name="route">
             ${route !== "rfq" ? '<option value="rfq">Ask for quotes</option>' : ""}
-            <option value="direct">Buy directly with the purchase manager’s approval</option>
+            <option value="direct">Buy directly with the Manager’s approval</option>
           </select></label>
           <div class="form-grid" data-direct-fields ${route === "rfq" ? "" : "hidden"}>
             <label class="field">Supplier code<input name="supplier_code" list="req-route-suppliers" ${route === "rfq" ? "required" : "disabled"}></label>
             <label class="field">Unit price (₹)<input name="price" type="number" min="0.01" step="0.01" ${route === "rfq" ? "required" : "disabled"}></label>
           </div>
           <label class="field">Reason for changing the route<textarea name="reason" required></textarea></label>
-          <div><button type="submit" class="btn btn-sm btn-primary">${route === "rfq" ? "Ask purchase manager" : "Change route"}</button></div>
+          <div><button type="submit" class="btn btn-sm btn-primary">${route === "rfq" ? "Ask Manager" : "Change route"}</button></div>
           <p role="status" class="note-line"></p>
         </form></details>`;
     }).join("");
@@ -1724,7 +1709,7 @@ const RequisitionsView = {
         form.querySelector("[data-direct-fields]").hidden = !direct;
         fields.supplier_code.disabled = fields.price.disabled = !direct;
         fields.supplier_code.required = fields.price.required = direct;
-        button.textContent = direct ? "Ask purchase manager" : "Change route";
+        button.textContent = direct ? "Ask Manager" : "Change route";
       };
       form.onsubmit = async (event) => {
         event.preventDefault();
@@ -1732,13 +1717,13 @@ const RequisitionsView = {
         const payload = Object.fromEntries(new FormData(form));
         const direct = payload.route === "direct";
         if (!await UI.confirmAction({ title: `Change how line ${form.dataset.requestRoute} of ${r.id} is bought?`,
-          message: direct ? "The purchase manager must approve the direct buy." : "The buyer will review the new quotation request before sending it.",
+          message: direct ? "The Manager must approve the direct buy." : "The buyer will review the new quotation request before sending it.",
           confirmLabel: button.textContent }) || !form.isConnected) return;
         const result = await this.send(button, `/api/requisitions/${encodeURIComponent(r.id)}/lines/${form.dataset.requestRoute}/route`,
           payload, form.querySelector("[role=status]"), "The buying route could not be changed.");
         if (!result.ok) return;
         const rfq = result.data.rfq_no;
-        UI.toast(direct ? `Request ${r.id} · Waiting for the purchase manager to approve the direct buy`
+        UI.toast(direct ? `Request ${r.id} · Waiting for the Manager to approve the direct buy`
           : `Request ${r.id} · ${rfq ? `${rfq} ready for the buyer to review` : "Buyer to review the quotation route"}`,
         "success", rfq ? `#/rfqs/${encodeURIComponent(rfq)}` : this.requestHref(r.id));
         await refresh();
@@ -2012,32 +1997,36 @@ const RequisitionsView = {
     }
   },
 
-  // ---------------------------------------------------------------- #/requisitions/{no}: the request's full page
-  // Header, trail, four figures, summary, items, budget and history (css/record-page.css, css/request-page.css). Every
-  // figure, route and sentence comes from the request's `page` in /api/requisitions/{no}; the page only lays them out.
-
   drawDetail(container, r) {
     UI.loadStyles("/css/record-page.css", "/css/request-page.css");
     const p = r.page || {};
+    const docs = this.pageDocuments(r, p);
+    const approval = this.pageApproval(r, p);
+    const active = container.querySelector('#reqRecordTabs [aria-selected="true"]')?.dataset.tab;
     container.innerHTML = `<div class="rec-page req-page">
-      ${this.backLink()}
-      ${this.pageHeader(r, p)}
+      ${this.backLink()}${this.pageHeader(r, p, docs)}
       <div id="reqActionFields">${this.actionFields(r)}</div>
-      <section class="card" id="reqTrail" aria-label="Trail of this request">${this.pageTrail(r, p)}</section>
-      ${this.pageCards(r, p)}
-      ${this.pageSummary(p)}
-      ${this.pageItems(r, p)}
+      ${this.pageCards(r, p)}${this.pageSummary(r, p, docs, approval)}${this.pageTrail(r, p, docs, approval)}
+      <div class="req-record-tabs">${UI.tabs("reqRecordTabs", [
+        { key: "items", label: "Items", count: r.lines?.length, html: this.pageItems(r, p, docs) },
+        { key: "pos", label: "Purchase orders", count: docs.pos.length, html: this.pageOrders(docs, p) },
+        { key: "rfqs", label: "RFQs", count: docs.rfqs.length, html: this.pageRfqs(docs, p) },
+        { key: "approval", label: "Approval & budget", html: this.pageBudget(r, p, approval) },
+        { key: "history", label: "History", html: this.pageHistory(p) },
+      ], active)}</div>
       ${this.routeActions(r)}${this.forwardBuyPanel(r)}${this.pathCards(r)}
-      <div class="req-pair">${this.pageBudget(p)}${this.pageHistory(p)}</div>
     </div>`;
     const refresh = () => this.renderDetail(container, r.id, true);
-    container.querySelector(".req-items")?.addEventListener("click", (event) => {
-      const chevron = event.target.closest(".rec-chev");
-      if (!chevron) return;
-      const open = chevron.getAttribute("aria-expanded") !== "true";
-      chevron.setAttribute("aria-expanded", String(open));
-      const work = document.getElementById(chevron.getAttribute("aria-controls"));
-      if (work) work.hidden = !open;
+    container.querySelectorAll("[data-req-tab]").forEach((link) => link.onclick = (event) => {
+      event.preventDefault();
+      UI.showTab("reqRecordTabs", link.dataset.reqTab);
+      container.querySelector(`#reqRecordTabs-tab-${link.dataset.reqTab}`)?.focus();
+    });
+    const menu = container.querySelector(".req-rfq-menu");
+    menu?.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !menu.open) return;
+      menu.open = false;
+      menu.querySelector("summary").focus();
     });
     this.wireApproval(r, container, refresh);
     this.wireBuyingActions(r, container, refresh);
@@ -2045,7 +2034,6 @@ const RequisitionsView = {
     this.wirePath(r, container, refresh);
   },
 
-  /** Rupees as the page writes them, with paise only when there are some. */
   amount(value) {
     if (value === null || value === undefined || value === "") return "—";
     return UI.money(value, /\.\d*[1-9]/.test(String(value)));
@@ -2055,24 +2043,40 @@ const RequisitionsView = {
     return (r.lines || []).filter((line) => line.status !== "cancelled").length;
   },
 
-  /** A record link the person may open, else no link. */
   pageLink(href) {
     return href && !Router.resolve?.(href)?.restricted ? href : "";
   },
 
-  /** The status a person reads: who it waits for, or where it ended. */
-  pageStatus(r, p) {
-    const status = r.workflow_status || r.status;
-    if (["pending", "submitted"].includes(status)) {
-      return p.waiting?.you ? ["Waiting for you", "waiting"] : [`Waiting for ${p.waiting?.name || r.waiting_for || "approval"}`, "waiting"];
-    }
-    if (status === "approved" && r.status !== "approved") return [UI.sentenceCase(String(r.status).replace(/_/g, " ")), "approved"];
-    return ({ draft: ["Draft", "draft"], returned: ["Sent back", "waiting"], rejected: ["Rejected", "rejected"],
-      cancelled: ["Cancelled", "draft"], approved: ["Approved", "approved"], closed: ["Closed", "draft"] })[status]
-      || [UI.sentenceCase(String(status || "")), "draft"];
+  recordLink(base, no) {
+    return no ? this.pageLink(`#/${base}/${encodeURIComponent(no)}`) : "";
   },
 
-  /** The decisions the viewer may take, in the owner's order: Reject · Send back · Approve less · Approve. */
+  linkedNumber(base, no) {
+    return UI.documentNumber(no, { href: this.recordLink(base, no), showType: false });
+  },
+
+  tabLink(key, label) {
+    return `<a href="#reqRecordTabs-panel-${key}" data-req-tab="${key}">${this.esc(label)}</a>`;
+  },
+
+  originLink(o) {
+    const base = { mrp: "mrp", store_check: "store-check", forward_buy: "forward-buys" }[o.kind];
+    return base ? this.recordLink(base, o.ref) : "";
+  },
+
+  pageStatus(r, p, docs) {
+    const status = r.workflow_status || r.status;
+    if (["pending", "submitted"].includes(status)) {
+      return p.waiting?.you ? ["Waiting for you", "waiting"] : [`Waiting for ${p.waiting?.name || "approval"}`, "waiting"];
+    }
+    if (status === "approved" && docs.openRfqs.length) {
+      return ["Being bought", "info"];
+    }
+    return ({ draft: ["Draft", "draft"], returned: ["Sent back", "waiting"], rejected: ["Rejected", "rejected"],
+      cancelled: ["Cancelled", "draft"], approved: ["Approved", "approved"], closed: ["Closed", "draft"] })[r.status]
+      || [UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), "info"];
+  },
+
   decisionButtons(r) {
     if (!r.approval?.can_act) return "";
     return `<button type="button" class="btn btn-danger" id="rejectBtn">Reject</button>
@@ -2081,251 +2085,301 @@ const RequisitionsView = {
       <button type="button" class="btn btn-primary rec-main-action" id="approveBtn">Approve</button>`;
   },
 
-  pageHeader(r, p) {
-    const [label, tone] = this.pageStatus(r, p);
-    const place = r.ship_to_name || UI.placeName(r.ship_to) || "";
-    const raised = [p.origin?.words, r.created_at ? UI.dateTime(r.created_at) : ""].filter(Boolean).map((part) => this.esc(part)).join(" · ");
-    const why = p.waiting?.reason ? ` · <strong class="rec-hold">${this.esc(tidyMoney(p.waiting.reason))}</strong>` : "";
-    const audit = Auth.can("audit.view") ? ` · <a href="#/audit?document=${encodeURIComponent(r.id)}">Audit trail</a>` : "";
-    const actions = this.quotationLinks(r) + this.requestActions(r).join("") + this.mainAction(r) + this.decisionButtons(r);
+  pageHeader(r, p, docs) {
+    const [label, tone] = this.pageStatus(r, p, docs);
+    const o = p.origin || {};
+    const origin = o.ref ? UI.documentNumber(o.ref, { href: this.originLink(o), showType: false }) : this.esc(o.by || "System");
+    const date = r.created_at ? ` on ${this.esc(UI.date(r.created_at))}` : "";
+    const place = [p.department, r.ship_to_name].filter(Boolean).map((part) => this.esc(part));
+    const subtitle = [`Raised by ${origin}${date}`, ...place].join(" · ");
+    const title = o.kind === "mrp" ? "MRP shortages" : r.title || "Purchase request";
     return `<header class="card rec-head">
-      <div><div class="rec-head-title"><h1>Purchase request${place ? ` · ${this.esc(place)}` : ""}</h1>
+      <div><div class="rec-head-title"><h1>${this.esc(title)}</h1>
         ${UI.statusChip(label, tone)}<span class="doc-no cell-muted">${this.esc(r.id)}</span></div>
-        <p class="rec-head-line">${raised}${why}${audit}</p></div>
-      <div class="rec-head-actions" id="reqActions">${actions}</div>
+        <p class="rec-head-line">${subtitle}</p></div>
+      <div class="rec-head-actions" id="reqActions">${this.requestActions(r).join("")}${this.pageRfqMenu(docs)}
+        ${this.mainAction(r)}${this.decisionButtons(r)}</div>
     </header>`;
   },
 
-  // ---------------------------------------------------------------- the trail: what happened at each step, and what is next
-
-  ORDER_WORDS: {
-    draft: "draft", pending: "waiting for approval", submitted: "waiting for approval", approved: "approved, to send",
-    acknowledged: "accepted by the supplier", part_received: "part received", received: "received", closed: "closed",
+  pageRfqMenu(docs) {
+    const links = docs.liveRfqs.filter((doc) => this.recordLink("rfqs", doc.no));
+    if (!links.length) return "";
+    return `<details class="req-rfq-menu"><summary class="btn btn-sm btn-primary">
+      Open RFQs (${links.length}) <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
+      <ul>${links.map((doc) => `<li><a href="${this.esc(this.recordLink("rfqs", doc.no))}">
+        <span class="doc-no">${this.esc(doc.no)}</span>
+        <span class="cell-muted">${this.esc(doc.category ? doc.category + " · " : "")}${doc.quotes} of ${doc.suppliers} quotes</span>
+      </a></li>`).join("")}</ul>
+    </details>`;
   },
 
-  RFQ_WORDS: {
-    draft: "waiting for the Buyer to send", award_proposed: "award waiting for approval", awarded: "awarded",
-    closed: "closed", cancelled: "cancelled",
-  },
-
-  trailSteps(r, p) {
-    const o = p.origin || {};
-    const t = p.trail || { rfqs: [], pos: [], receipts: [] };
-    const buying = p.buying || {};
-    const live = Object.values(p.lines || {}).filter((line) => line.status !== "cancelled");
-    const status = r.workflow_status || r.status;
-    const place = r.ship_to_name || "";
-    const enc = encodeURIComponent;
-    const numbers = (docs, base) => docs.map((doc) => UI.documentNumber(doc.no, { href: this.pageLink(`${base}/${enc(doc.no)}`), showType: false })).join(", ");
-    const one = (docs, base) => docs.length === 1 ? `${base}/${enc(docs[0].no)}` : docs.length ? base : "";
-    const auto = p.auto_limit;
-    const chip = (by) => by === "Automatic" || by === "Autopilot" ? [by, "auto"] : [by];
-    const when = (iso) => iso ? this.esc(UI.dateTime(iso)) : "";
-    // 1. where the need came from
-    const sourceHref = { mrp: `#/mrp/${enc(o.ref || "")}`, store_check: `#/store-check/${enc(o.ref || "")}`,
-      production: "#/plan-tracker", forward_buy: `#/forward-buys/${enc(o.ref || "")}`, reorder: "#/inventory" }[o.kind] || "";
-    const source = {
-      name: o.label || "Request", href: this.pageLink(sourceHref), done: true, who: [chip(o.by)],
-      lines: [o.ref ? this.esc(o.ref) : `${plural(this.liveCount(r), "item")} at ${this.esc(place)}`,
-        when(r.created_at)],
-    };
-    // 2. the request itself
-    const submitted = !["draft", "returned"].includes(status);
-    const quick = r.submitted_at && Date.parse(r.submitted_at) - Date.parse(r.created_at) < 60000;
-    const raised = {
-      name: "Request raised", href: "", done: submitted, who: [chip(o.by)],
-      lines: submitted ? [`${plural(this.liveCount(r), "line")} · ${this.amount(r.amount)}`, quick ? "submitted at once" : r.submitted_at ? `submitted ${when(r.submitted_at)}` : "submitted"]
-        : [status === "returned" ? "sent back for changes" : "draft", `waiting for ${this.esc(r.owner_name || o.by)} to submit`],
-    };
-    // 3. approval
-    const approvedAt = r.decided_at ? when(r.decided_at) : "";
-    const decided = ["approved", "closed"].includes(status) || r.approved_by;
-    const wait = p.waiting;
-    const role = wait?.role || p.approver_role || "Manager";
-    const lastDecision = [...(r.activity || [])].reverse().find((event) => ["rejected", "returned"].includes(event.status));
-    const lastApproval = [...(r.activity || [])].reverse().find((event) => event.status === "approved");
-    let approval;
-    if (decided) {
-      const byPolicy = r.approved_by === "policy";
-      const approver = p.approved_by || lastApproval?.actor || "the approver";
-      approval = { name: "Approved", done: true, who: [byPolicy ? ["Automatic", "auto"] : [role]],
-        lines: [byPolicy ? `approved automatically${auto ? ` · up to ${this.amount(auto)}` : ""}` : `approved by ${this.esc(approver)}`, approvedAt] };
-    } else if (["rejected", "returned"].includes(status)) {
-      approval = { name: status === "rejected" ? "Rejected" : "Sent back", done: false, who: [[role]],
-        lines: [`${status === "rejected" ? "rejected" : "sent back"} by ${this.esc(lastDecision?.actor || "the approver")}`, when(lastDecision?.at), this.esc(lastDecision?.comment || "")] };
-    } else if (wait) {
-      approval = { name: wait.you ? "You approve" : `${role} approves`, done: false, who: [[role, "you"]],
-        lines: [`waiting for ${wait.you ? "you" : this.esc(wait.name)}`, auto && Number(r.amount) > Number(auto) ? `above ${this.amount(auto)}` : ""] };
-    } else {
-      const small = auto && Number(r.amount) <= Number(auto);
-      approval = { name: "Approval", done: false, who: [small ? ["Automatic", "auto"] : [role]],
-        lines: [small ? `approved automatically up to ${this.amount(auto)}` : auto ? `above ${this.amount(auto)}: a person approves` : "by the approval rules"] };
+  pageDocuments(r, p) {
+    const pos = p.trail?.pos || [];
+    const rfqs = p.trail?.rfqs || [];
+    const liveRfqs = rfqs.filter((doc) => doc.status !== "cancelled");
+    const openRfqs = liveRfqs.filter((doc) => ["draft", "sent", "award_proposed"].includes(doc.status));
+    const contractLines = new Set((r.lines || []).filter((line) =>
+      line.status !== "cancelled" && p.lines?.[line.line_no]?.route?.kind === "contract").map((line) => line.line_no));
+    const contract = pos.filter((doc) => doc.item_lines?.some((line) => contractLines.has(line)));
+    const suppliers = new Map();
+    for (const doc of contract) {
+      const items = suppliers.get(doc.supplier_code) || new Set();
+      doc.item_lines.filter((line) => contractLines.has(line)).forEach((line) => items.add(line));
+      suppliers.set(doc.supplier_code, items);
     }
-    approval.href = "";
-    // 4. how it is bought
-    const allDecided = live.length > 0 && live.every((line) => line.route?.decided);
-    const contract = buying.contract || {};
-    const rfq = buying.rfq || {};
-    const rfqWords = t.rfqs.map((doc) => `${UI.documentNumber(doc.no, { href: this.pageLink(`#/rfqs/${enc(doc.no)}`), showType: false })} · ${doc.status === "sent"
-      ? `sent to ${plural(doc.suppliers, "supplier")} · ${doc.quotes ? `${doc.quotes} of ${doc.suppliers} quotes in` : "waiting for quotes"}`
-      : this.esc(this.RFQ_WORDS[doc.status] || doc.status)}`);
-    const quotes = Math.max(0, ...live.filter((line) => line.route?.kind === "rfq").map((line) => line.route.quotes || 1));
-    const plan = [contract.lines ? `${plural((contract.suppliers || []).length || 1, "contract PO")}` : "",
-      rfq.lines ? `${plural(rfq.count || 1, "RFQ")} to ${plural(quotes || 1, "supplier")}` : "",
-      buying.direct?.lines ? `${plural(buying.direct.lines, "line")} bought directly` : ""];
-    const bought = {
-      name: "How it is bought", href: this.pageLink(one(t.rfqs, "#/rfqs")), done: allDecided, who: [["Automatic", "auto"]],
-      lines: allDecided ? [contract.lines ? `${plural(contract.lines, "line")} on contract` : "", ...rfqWords, buying.direct?.lines ? `${plural(buying.direct.lines, "line")} bought directly` : ""]
-        : decided ? ["the Buyer chooses how to buy", ...plan] : ["after approval:", ...plan],
+    return {
+      pos, rfqs, liveRfqs, openRfqs, contract,
+      sameSupplier: Math.max(0, ...[...suppliers.values()].map((items) => items.size)),
+      ordered: new Set(pos.flatMap((doc) => doc.item_lines || [])).size,
+      quotes: liveRfqs.reduce((sum, doc) => sum + doc.quotes, 0),
+      invited: liveRfqs.reduce((sum, doc) => sum + doc.suppliers, 0),
+      due: openRfqs.map((doc) => doc.due_date).filter(Boolean).sort()[0],
     };
-    // 5. purchase orders
-    const ordered = live.length > 0 && live.every((line) => line.route?.po_no);
-    const poWords = t.pos.map((po) => `${UI.documentNumber(po.no, { href: this.pageLink(`#/purchase-orders/${enc(po.no)}`), showType: false })} · ${po.status === "sent"
-      ? `sent · waiting for ${this.esc(po.supplier)} to accept` : this.esc(this.ORDER_WORDS[po.status] || po.status)}`);
-    const later = [contract.lines ? "contract lines: at once" : "", rfq.lines ? "quoted lines: after the Buyer awards" : ""];
-    const orders = {
-      name: "Purchase orders", href: this.pageLink(one(t.pos, "#/purchase-orders")), done: ordered,
-      who: [...(contract.lines ? [["Automatic", "auto"]] : []), ...(rfq.lines ? [["Buyer awards", "you"]] : []), ...(!contract.lines && !rfq.lines ? [["Buyer"]] : [])],
-      lines: t.pos.length ? [...poWords, ordered ? "" : "more to come for the other lines"] : later.some(Boolean) ? later : ["not started"],
-    };
-    // 6-8. goods received, the quality check and what was accepted into stock (worked out on the server)
-    const q = t.quality;
-    const received = q ? ordered && q.received.done : t.pos.length > 0 && t.pos.every((po) => ["received", "closed"].includes(po.status));
-    const words = (step) => (step?.lines || []).map((text) => this.esc(text));
-    const goods = {
-      name: "Goods received", href: this.pageLink(one(t.receipts, "#/receiving")), done: received, who: [["Store"]],
-      lines: t.receipts.length ? [numbers(t.receipts, "#/receiving"), ...(q ? words(q.received) : [received ? "all received" : "part received"])]
-        : [r.need_by ? `need by ${this.esc(UI.date(r.need_by))}` : "not started"],
-    };
-    const checked = {
-      name: "Quality check", href: this.pageLink(one(t.receipts, "#/receiving")), done: Boolean(ordered && q?.quality.done),
-      who: [["Quality"]], lines: q ? words(q.quality) : ["not started"],
-    };
-    const stocked = {
-      name: "Accepted into stock", href: "", done: Boolean(ordered && q?.stock.done), who: [["Store"]],
-      lines: q ? words(q.stock) : ["not started"],
-    };
-    return [source, raised, approval, bought, orders, goods, checked, stocked];
   },
 
-  pageTrail(r, p) {
-    const steps = this.trailSteps(r, p);
-    const ended = ["rejected", "cancelled"].includes(r.workflow_status || r.status);
-    return UI.recordTrail({ title: "Trail", sub: "Each step opens its record · stays here after a decision",
-      label: `Steps of request ${r.id}`, steps, now: ended ? -1 : steps.findIndex((step) => !step.done) });
+  managerRole(role) {
+    return String(role || "").replace(/\b(?:purchase|purchasing|department)[ _]+manager\b/gi, "Manager");
   },
 
-  // ---------------------------------------------------------------- four figures and the summary
+  pageApproval(r, p) {
+    const status = r.workflow_status || r.status;
+    const approved = ["approved", "closed"].includes(status);
+    const result = approved ? "approved" : status;
+    const act = [...(r.activity || [])].reverse().find((event) => event.status === result);
+    const step = [...(r.approval?.steps || [])].reverse().find((s) => s.status === result);
+    const policy = approved && p.approved_by === "policy";
+    const name = approved ? (policy ? "Approved automatically" : p.approved_by || act?.actor) : act?.actor;
+    const role = this.managerRole(p.approver_role || step?.designation || step?.role?.replace(/_/g, " "));
+    return { approved, policy, status, name, step, note: act?.comment || step?.comment,
+      person: [name, !policy && name ? role : ""].filter(Boolean).join(", "),
+      at: (approved ? r.decided_at : null) || act?.at || step?.acted_at };
+  },
+
+  percent(value) {
+    return value == null ? "—" : `${this.esc(String(value).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1"))}%`;
+  },
 
   pageCards(r, p) {
-    const live = Object.values(p.lines || {}).filter((line) => line.status !== "cancelled");
-    const budget = (p.budget || [])[0];
-    const pct = budget?.used_pct == null ? "" : String(budget.used_pct).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
-    const days = p.need_by_past ? "already past" : p.need_by_days == null ? "" : `${plural(p.need_by_days, "working day")} from today`;
-    return `<section class="rec-cards" aria-label="Key figures of the request">
-      ${UI.recordFigure("Estimated value", this.amount(r.amount), `before GST · ${plural(this.liveCount(r), "item")}`)}
-      ${UI.recordFigure("Budget after this request", budget ? (pct ? `${this.esc(pct)}% used` : "Usage unknown") : "No budget",
-        budget ? this.esc([budget.account, budget.holder].filter(Boolean).join(" · ")) : "not checked", budget?.status === "over" ? "over" : "")}
-      ${UI.recordFigure("Need by", r.need_by ? this.esc(UI.date(r.need_by)) : "—", this.esc(days))}
-      ${UI.recordFigure("Deliver to", this.esc(r.ship_to_name || UI.placeName(r.ship_to) || "—"), p.department ? `requested for ${this.esc(p.department)}` : "")}
+    const b = p.budget?.[0];
+    const days = p.need_by_past ? "Need-by date has passed" : p.need_by_days == null ? ""
+      : `${plural(p.need_by_days, "working day")} from today`;
+    const budget = b ? [b.account, b.period, `${this.amount(b.after)} left`].filter(Boolean).join(" · ") : "";
+    return `<section class="rec-cards" aria-label="Key figures">
+      ${UI.recordFigure("Estimate before GST", this.amount(r.amount), plural(this.liveCount(r), "item"))}
+      ${UI.recordFigure("Budget after this request", b?.used_pct != null ? `${this.percent(b.used_pct)} used` : "—",
+        this.esc(budget || "No budget recorded"), b?.status === "over" ? "over" : "")}
+      ${UI.recordFigure("Need by", this.esc(UI.date(r.need_by)), this.esc(days))}
+      ${UI.recordFigure("Deliver to", this.esc(r.ship_to_name || UI.placeName(r.ship_to) || "—"), this.esc(r.ship_to_address || ""))}
     </section>`;
   },
 
-  pageSummary(p) {
-    const summary = p.summary;
-    if (!summary) return "";
-    const icon = { pass: "✓", warn: "!", fail: "×" };
-    const lines = (summary.lines || []).map((line) => `<p class="req-summary-line"><strong>${this.esc(line.name)}</strong>
-      (${this.esc(UI.displayText(line.figures))}) ${this.esc(UI.displayText(line.text))}.</p>`).join("");
-    const checks = (summary.checks || []).map((check) => `<div class="req-check is-${this.esc(check.tone)}">
-      <span class="req-check-icon" aria-hidden="true">${icon[check.tone] || "!"}</span>
-      <span><span class="sr-only">${check.tone === "pass" ? "Passed" : check.tone === "fail" ? "Failed" : "Warning"}: </span>${this.esc(check.title)}
-        <span class="cell-muted">· ${this.esc(UI.displayText(check.detail))}</span></span></div>`).join("");
+  pageSummary(r, p, docs, approval) {
+    const { contract = {}, rfq = {} } = p.buying || {};
+    const received = docs.contract.filter((po) => po.status === "received").length;
+    const partial = docs.contract.filter((po) => po.status === "part_received").length;
+    const quotes = `${docs.quotes} of ${docs.invited} quotes in${docs.due ? ` · due ${UI.date(docs.due)}` : ""}`;
+    const approved = approval.approved && approval.name
+      ? ` ${approval.policy ? "Approved automatically" : `Approved by ${approval.name}`}${approval.at ? ` on ${UI.date(approval.at)}` : ""}.` : "";
     return `<section class="card rec-summary" aria-label="Summary">
-      <div><h2>Summary</h2><p>${this.esc(UI.displayText(summary.why))}</p>${lines}</div>
-      ${checks ? `<div class="rec-summary-side"><h3>Checks</h3>${checks}</div>` : ""}
+      <div><h2>Summary</h2><p>${this.esc(UI.displayText((p.summary?.why || plural(this.liveCount(r), "item")) + approved))}</p>
+        <div class="table-wrap req-breakdown"><table class="data-table" aria-label="Buying summary"><tbody>
+          <tr><td>${UI.pill("Contract", "brand", { dot: false })}</td>
+            <td>${plural(contract.lines || 0, "item")} → ${this.tabLink("pos", plural(docs.contract.length, "PO"))}
+              ${docs.sameSupplier > 1 ? `<span class="cell-muted">(${docs.sameSupplier} share a supplier)</span>` : ""}</td>
+            <td class="num">${this.amount(contract.value)}</td><td>${received} received, ${partial} part received</td></tr>
+          <tr><td>${UI.pill("RFQ", "draft", { dot: false })}</td>
+            <td>${plural(rfq.lines || 0, "item")} → ${this.tabLink("rfqs", plural(docs.liveRfqs.length, "RFQ"))}</td>
+            <td class="num">${this.amount(rfq.value)}</td><td>${this.esc(quotes)}</td></tr>
+        </tbody></table></div></div>
+      <div class="rec-summary-side"><h2>Checks</h2>${this.pageChecks(r, p, docs, approval)}</div>
     </section>`;
   },
 
-  // ---------------------------------------------------------------- the items, with how each is bought
-
-  routeCell(route) {
-    if (!route) return '<span class="cell-muted">—</span>';
-    const [chip, ...rest] = String(route.label || "").split(" · ");
-    const tone = route.kind === "contract" ? "done" : route.kind === "rfq" ? "draft" : "info";
-    const doc = route.po_no ? ` · ${UI.documentNumber(route.po_no, { href: this.pageLink(`#/purchase-orders/${encodeURIComponent(route.po_no)}`), showType: false })}`
-      : route.rfq_no ? ` · ${UI.documentNumber(route.rfq_no, { href: this.pageLink(`#/rfqs/${encodeURIComponent(route.rfq_no)}`), showType: false })}` : "";
-    const sub = [...rest, route.reason].filter(Boolean).map((part) => this.esc(UI.displayText(part))).join(" · ");
-    return `<div class="req-route">${UI.statusChip(chip, tone)}<span class="req-route-reason">${sub}${doc}</span></div>`;
-  },
-
-  pageItems(r, p) {
-    const fields = p.lines || {};
-    const rows = (r.lines || []).map((line) => {
-      const f = fields[String(line.line_no)] || {};
-      const no = this.esc(line.line_no);
-      const cancelled = line.status === "cancelled" ? ' <span class="cell-muted">(cancelled)</span>' : "";
-      return `<tr data-req-line="${no}">
-          <td><button type="button" class="rec-chev" aria-expanded="false" aria-controls="reqWork${no}"
-            aria-label="Why this quantity of ${this.esc(line.name)} was asked for"><i class="ti ti-chevron-right" aria-hidden="true"></i></button></td>
-          <td>${this.esc(line.name || "Item")} <span class="doc-no cell-muted">${this.esc(line.item_code || "")}</span>${cancelled}</td>
-          <td class="num nowrap">${this.esc(this.quantity(line.qty, line.uom))}</td>
-          <td class="num">${line.stock ? this.esc(formatQty(line.stock.on_hand)) : "—"}</td>
-          <td class="num">${this.amount(line.est_price)}</td>
-          <td class="num">${this.amount(line.value)}</td>
-          <td>${this.routeCell(f.route)}</td>
-          <td class="cell-muted">${this.esc((f.likely_suppliers || []).join(", ") || "—")}</td>
-          <td class="num cell-muted">${f.last_paid ? this.amount(f.last_paid) : "—"}</td>
-        </tr>
-        <tr class="rec-work" id="reqWork${no}" hidden><td></td><td colspan="8">${this.esc(UI.displayText(f.qty_reason || line.reason || ""))}</td></tr>`;
-    }).join("");
-    const budget = (p.budget || [])[0];
-    const charged = budget ? [budget.account, budget.holder].filter(Boolean).join(" · ")
-      : [...new Set((r.lines || []).map((line) => line.cost_centre_code).filter(Boolean))].join(", ");
-    const parts = (r.lines || []).flatMap((line) => line.allocations || []);
-    const split = parts.length ? ` · Cost-centre split: ${parts.map((part) => `${this.esc(part.cost_centre_code || "unassigned")} ${this.amount(part.amount)}`).join(" · ")}` : "";
-    return UI.card({
-      cls: "req-items",
-      title: `Items · ${(r.lines || []).length} ${UI.pill("Prices are estimates", "draft", { dot: false })}`,
-      sub: "The arrow opens why this quantity was asked for",
-      body: `<div class="table-wrap"><table class="data-table" aria-label="Items">
-          <thead><tr><th scope="col"><span class="sr-only">Details</span></th><th scope="col">Item</th>
-            <th scope="col" class="num">Quantity</th><th scope="col" class="num">In stock</th><th scope="col" class="num">Unit price</th>
-            <th scope="col" class="num">Estimated value</th><th scope="col">How it will be bought</th>
-            <th scope="col">Likely suppliers</th><th scope="col" class="num">Last paid</th></tr></thead>
-          <tbody>${rows}</tbody>
-          <tfoot><tr><td></td><td colspan="4">Total (estimate)</td><td class="num">${this.amount(r.amount)}</td>
-            <td colspan="3" class="cell-muted">${charged ? `Charged to ${this.esc(charged)}` : ""}${split}</td></tr></tfoot>
-        </table></div>`,
-    });
-  },
-
-  // ---------------------------------------------------------------- budget and history, side by side
-
-  pageBudget(p) {
+  pageChecks(r, p, docs, approval) {
+    const checks = [];
+    if (approval.approved) {
+      const person = approval.policy ? "Approved automatically" : approval.person ? `Approved by ${approval.person}` : "Approved";
+      const floor = !approval.policy && p.approval_limit != null ? ` (above ${this.amount(p.approval_limit)})` : "";
+      checks.push([false, this.tabLink("approval", person + floor)]);
+    } else if (p.waiting || ["rejected", "returned"].includes(approval.status)) {
+      const status = { returned: "Sent back", rejected: "Rejected" }[approval.status];
+      const reason = status ? [status, approval.name].filter(Boolean).join(" · ")
+        : this.managerRole(p.waiting.reason) || `Waiting for ${p.waiting.name}`;
+      checks.push([true, this.tabLink("approval", UI.displayText(reason))]);
+    }
     const budgets = p.budget || [];
-    const pct = (value) => String(value ?? "").replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
-    const body = budgets.length ? budgets.map((b) => `<div class="req-budget-row">
-        <div class="req-budget-head"><strong>${this.esc([b.account, b.holder].filter(Boolean).join(" · "))}</strong>
-          <span>${b.used_pct == null ? "usage unknown" : `${this.esc(pct(b.used_pct))}% used after this request`}</span></div>
-        <div class="req-bar${b.status === "over" ? " is-over" : b.status === "warn" ? " is-warn" : ""}" role="img"
-          aria-label="${this.esc(pct(b.used_pct))}% of the budget used"><span style="width: ${Math.min(100, Math.max(0, Number(b.used_pct) || 0))}%"></span></div>
-        <div class="req-budget-figures"><span>Spent and committed before: ${this.amount(b.before)}</span>
-          <span>This request: ${this.amount(b.this)}</span><span>Left after: ${this.amount(b.after)}</span></div>
-        <div class="req-budget-policy">${this.esc(UI.sentenceCase(b.covers || ""))} charged to this account. Company budget policy: <strong>${this.esc(b.policy_words)}</strong>.</div>
-      </div>`).join("") : UI.emptyState({ title: "No budget is set for these lines", text: "The request was not checked against a budget.", compact: true });
-    const period = budgets[0]?.period ? `${this.esc(budgets[0].period)} · ` : "";
-    return UI.card({ title: "Budget", sub: `${period}checked again at the final price on the PO`, body });
+    for (const b of budgets) {
+      const risk = ["over", "warn"].includes(b.status);
+      const label = b.status === "over" ? "Over budget" : risk ? "Budget nearly used" : "Within budget";
+      checks.push([risk, this.tabLink("approval", `${label} · ${this.percent(b.used_pct)} used after this request${budgets.length > 1 ? ` · ${b.account}` : ""}`)]);
+    }
+    if (!budgets.length && (p.summary?.checks || []).some((c) => c.title === "No budget set for these lines")) {
+      checks.push([true, this.tabLink("approval", "No budget set for these items")]);
+    }
+    const dated = docs.contract.filter((po) => po.due_date);
+    const late = dated.filter((po) => r.need_by && po.due_date > r.need_by && !["received", "closed"].includes(po.status));
+    if (late.length) {
+      const links = late.map((po) => `${this.linkedNumber("purchase-orders", po.no)} due ${this.esc(UI.date(po.due_date))}`);
+      checks.push([true, `${this.tabLink("pos", "Contract delivery after need-by")} · ${links.join(", ")}`]);
+    } else if (r.need_by && dated.length && dated.length === docs.contract.length && dated.every((po) => po.due_date <= r.need_by)) {
+      const latest = dated.map((po) => po.due_date).sort().at(-1);
+      checks.push([false, this.tabLink("pos", `Contract items due by ${UI.date(latest)} · need by ${UI.date(r.need_by)}`)]);
+    }
+    const silent = docs.openRfqs.filter((doc) => doc.status === "sent" && !doc.quotes);
+    if (silent.length) {
+      const links = silent.map((doc) => `${this.linkedNumber("rfqs", doc.no)}${doc.category ? ` ${this.esc(doc.category)}` : ""}${doc.due_date ? ` (due ${this.esc(UI.date(doc.due_date))})` : ""}`);
+      const label = `${plural(silent.length, "RFQ")} ${silent.length === 1 ? "has" : "have"} no quote yet`;
+      const heading = silent.some((doc) => this.recordLink("rfqs", doc.no)) ? label : this.tabLink("rfqs", label);
+      checks.push([true, `${heading} · ${links.join(", ")}`]);
+    }
+    const numbers = [...new Set((r.checks?.duplicates || []).filter((d) => !d.overridden && d.other_request).map((d) => d.other_request))];
+    if (numbers.length) {
+      checks.push([true, `Possible duplicate · ${numbers.map((no) => this.linkedNumber("requisitions", no)).join(", ")}`]);
+    }
+    return checks.length ? `<ul class="req-checks">${checks.map(([risk, text]) => `<li>
+      ${UI.pill(risk ? "Risk" : "Pass", risk ? "waiting" : "done", { dot: false })}<span>${text}</span></li>`).join("")}</ul>`
+      : UI.recordEmpty("No checks recorded.");
+  },
+
+  pageTrail(r, p, docs, approval) {
+    const o = p.origin || {};
+    const total = this.liveCount(r);
+    const contract = p.buying?.contract?.lines || 0;
+    const routes = Object.values(p.lines || {}).filter((line) => line.status !== "cancelled" && line.route?.decided).length;
+    const ordered = Boolean(total && docs.ordered >= total);
+    const q = p.trail?.quality || {};
+    const progress = p.trail?.item_progress || {};
+    const ratio = (value, denominator, verb) => denominator ? `${value || 0} of ${plural(denominator, "item")} ${verb}` : "To come";
+    const receipts = p.trail?.receipts || [];
+    const receipt = receipts.length === 1 ? this.recordLink("receiving", receipts[0].no) : "";
+    const contractText = `${plural(contract, "contract item")} → ${plural(docs.contract.length, "PO")}${docs.sameSupplier > 1 ? ` (${docs.sameSupplier} share a supplier)` : ""}`;
+    const rfqText = `${plural(docs.liveRfqs.length, "RFQ")} · ${docs.quotes} of ${docs.invited} quotes in`;
+    const steps = [
+      ...(o.kind && !["person", "assistant"].includes(o.kind) ? [[o.label, plural(total, "item"), true, true, "", this.originLink(o)]] : []),
+      ["Request raised", [plural(total, "item"), r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at)]
+        .filter(Boolean).join(" · "), true],
+      ["Approved", approval.approved ? [approval.name, approval.at && UI.date(approval.at)].filter(Boolean).join(" · ") || "Approved"
+        : ({ rejected: "Rejected", returned: "Sent back" }[approval.status] || (p.waiting ? `Waiting for ${p.waiting.name}` : "To come")),
+      approval.approved, Boolean(p.waiting || approval.at), "approval"],
+      ["How it is bought", docs.liveRfqs.length ? rfqText : contract ? contractText : routes ? plural(routes, "buying route") : "To come",
+        total > 0 && routes === total && !docs.openRfqs.length, routes > 0, docs.liveRfqs.length ? "rfqs" : "items"],
+      ["Purchase orders", contract && docs.contract.length && docs.contract.length === docs.pos.length ? contractText
+        : docs.pos.length ? `${plural(docs.pos.length, "PO")} · ${docs.ordered} of ${plural(total, "item")}` : "To come",
+      ordered, docs.ordered > 0, "pos"],
+      ["Goods received", [ratio(progress.received, progress.ordered, "received"), progress.part_received ? `${progress.part_received} part received` : ""].filter(Boolean).join(" · "),
+        ordered && q.received?.done, progress.received > 0, "", receipt],
+      ["Quality", ratio(progress.passed, progress.ordered, "passed"), ordered && q.quality?.done, progress.inspected > 0, "", receipt],
+      ["In stock", ratio(progress.stocked, total, "in stock"), ordered && q.stock?.done, progress.stocked > 0],
+    ];
+    return `<section class="card req-trail" id="reqTrail" aria-label="Trail">
+      <ol class="rec-train" style="--rec-steps:${steps.length}">${steps.map(([title, text, done, started, key, href]) => {
+        const state = done ? "done" : started ? "part" : "future";
+        const label = href ? `<a href="${this.esc(href)}">${this.esc(title)}</a>` : key ? this.tabLink(key, title) : this.esc(title);
+        return `<li class="is-${state}"><span class="rec-step-mark" aria-hidden="true">${done ? "✓" : ""}</span>
+          <span class="sr-only">${done ? "Done" : started ? "In progress" : "To come"}</span>
+          <span class="rec-step-name">${label}</span><span class="rec-step-lines">${this.esc(text)}</span></li>`;
+      }).join("")}</ol></section>`;
+  },
+
+  pageTable(label, headings, rows, total = "") {
+    return `<section class="card"><div class="table-wrap"><table class="data-table" aria-label="${label}">
+      <thead><tr>${headings.map(([heading, numeric]) => `<th scope="col"${numeric ? ' class="num"' : ""}>${heading}</th>`).join("")}</tr></thead>
+      <tbody>${rows || `<tr><td colspan="${headings.length}" class="cell-muted">No ${label.toLowerCase()} yet.</td></tr>`}</tbody>
+      ${rows && total ? `<tfoot><tr>${total}</tr></tfoot>` : ""}</table></div></section>`;
+  },
+
+  pageItems(r, p, docs) {
+    const rows = (r.lines || []).map((line) => {
+      const route = p.lines?.[line.line_no]?.route;
+      const kind = route?.kind;
+      const label = kind === "contract" ? "Contract" : kind === "rfq" ? "RFQ" : (route?.label || "").split(" · ")[0];
+      const orders = docs.pos.filter((doc) => doc.item_lines?.includes(line.line_no)).map((doc) => doc.no);
+      const rfqs = route?.rfq_no ? [route.rfq_no] : docs.liveRfqs.filter((doc) => doc.item_lines?.includes(line.line_no)).map((doc) => doc.no);
+      const links = orders.length ? orders.map((no) => this.linkedNumber("purchase-orders", no))
+        : rfqs.map((no) => this.linkedNumber("rfqs", no));
+      return `<tr><td>${this.esc(line.line_no)}</td>
+        <td>${this.esc(line.name || "Item")} <span class="doc-no cell-muted">${this.esc(line.item_code || "")}</span></td>
+        <td class="num">${this.esc(this.quantity(line.qty, line.uom))}</td><td class="num">${this.amount(line.value)}</td>
+        <td>${label ? UI.pill(label, kind === "contract" ? "brand" : "draft", { dot: false }) : "—"}</td>
+        <td>${links.join(", ") || "—"}</td><td>${this.standCell(line, r)}</td></tr>`;
+    }).join("");
+    return this.pageTable("Items", [["#"], ["Item"], ["Qty", true], ["Estimate", true], ["How bought"], ["Document"], ["Status"]], rows,
+      `<td colspan="3">Total (estimate)</td><td class="num">${this.amount(r.amount)}</td><td colspan="3"></td>`);
+  },
+
+  pageOrders(docs, p) {
+    const rows = docs.pos.map((po) => `<tr><td>${this.linkedNumber("purchase-orders", po.no)}</td>
+      <td>${this.esc(po.supplier_name || po.supplier)}</td><td class="num">${po.item_lines?.length ?? "—"}</td>
+      <td class="num">${this.amount(po.total)}</td>
+      <td>${this.esc([po.sent_at && UI.date(po.sent_at), po.sent_by].filter(Boolean).join(" · ") || "—")}</td>
+      <td>${this.esc(UI.date(po.due_date))}</td><td>${po.status === "acknowledged" ? UI.statusChip("Accepted", "approved") : statusBadge(po.status)}</td></tr>`).join("");
+    return this.pageTable("Purchase orders", [["Purchase order"], ["Supplier"], ["Items", true], ["Value incl. GST", true],
+      ["Sent"], ["Delivery due"], ["Status"]], rows,
+      `<td>${plural(docs.pos.length, "PO")}</td><td></td><td class="num">${docs.ordered}</td><td class="num">${this.amount(p.trail?.po_total)}</td>
+      <td colspan="3">${p.trail?.po_taxable != null ? `${this.amount(p.trail.po_taxable)} before GST` : ""}</td>`);
+  },
+
+  pageRfqs(docs, p) {
+    const rows = docs.rfqs.map((doc) => {
+      const chip = doc.status === "sent" ? UI.statusChip(doc.quotes ? "Waiting for quotes" : "No quotes yet", "waiting") : statusBadge(doc.status);
+      const items = [doc.category, plural(doc.item_lines?.length || 0, "item"), this.amount(doc.estimate)].filter(Boolean).join(" · ");
+      return `<tr><td>${this.linkedNumber("rfqs", doc.no)}</td><td>${this.esc(items)}</td>
+        <td class="num">${doc.suppliers}</td><td class="num">${doc.quotes} of ${doc.suppliers}</td>
+        <td>${this.esc(UI.date(doc.due_date))}</td><td>${chip}</td></tr>`;
+    }).join("");
+    const rfq = p.buying?.rfq || {};
+    return this.pageTable("RFQs", [["RFQ"], ["Items"], ["Suppliers invited", true], ["Quotes in", true], ["Due"], ["Status"]], rows,
+      `<td>${plural(docs.liveRfqs.length, "RFQ")}</td><td>${plural(rfq.lines || 0, "item")} · ${this.amount(rfq.value)} estimate</td>
+        <td class="num">${docs.invited}</td><td class="num">${docs.quotes} of ${docs.invited}</td><td colspan="2"></td>`);
+  },
+
+  pageBudget(r, p, approval) {
+    const a = r.approval || {};
+    const [code, version] = [approval.step?.rule_code || a.rule_code, approval.step?.rule_version ?? a.rule_version];
+    const rule = code ? `${UI.ruleWords(code)}${version != null ? ` v${version}` : ""}` : "";
+    const reason = p.approval_limit != null ? `Approval band for requests above ${this.amount(p.approval_limit)}`
+      : p.automatic_limit_exceeded ? `${this.amount(r.amount)} is above the ${this.amount(p.auto_limit)} automatic limit`
+        : p.waiting?.reason || a.band;
+    const decision = UI.facts([
+      ["Rule", rule ? this.esc(rule) : "—"],
+      ["Why it was routed", reason ? this.esc(UI.displayText(this.managerRole(reason))) : "—"],
+      [approval.approved ? "Approved by" : "Approver", this.esc(approval.policy ? "Approval rule" : approval.person || p.waiting?.name || "—")],
+      ["When", approval.at ? this.esc(UI.dateTime(approval.at)) : "—"],
+      ["Approver’s note", this.esc(approval.note || "—")],
+    ]);
+    const budget = (p.budget || []).map((b) => UI.facts([
+      ["Budget line", this.esc([b.account, b.period].filter(Boolean).join(" · "))],
+      ["Cost centre", this.esc(b.cost_centres?.join(", ") || b.holder || "—")],
+      ["Budget total", this.amount(b.budget)],
+      ["Committed before", this.amount(b.before)],
+      ["This request", this.amount(b.this)],
+      ["After this request", `<strong>${this.amount(b.committed_after)}${b.used_pct == null ? "" : ` (${this.percent(b.used_pct)} used)`}</strong> · ${this.amount(b.after)} left`],
+    ])).join("");
+    return `<section class="card req-approval-budget">
+      <div><h2>Approval</h2>${decision}</div>
+      <div><h2>Budget</h2>${budget || UI.recordEmpty("No budget recorded.")}</div>
+    </section>`;
   },
 
   pageHistory(p) {
-    const events = p.history || [];
-    const items = events.map((event) => `<li${event.now ? ' class="is-now"' : ""}><strong>${this.esc(event.title)}</strong>
-        <span class="req-history-sub">${[event.by, event.at ? (event.now ? `since ${UI.dateTime(event.at)}` : UI.dateTime(event.at)) : ""]
-          .filter(Boolean).map((part) => `· ${this.esc(UI.displayText(part))}`).join(" ")}</span>
-        ${event.detail ? `<div class="req-history-sub">${this.esc(UI.displayText(event.detail))}</div>` : ""}</li>`).join("");
-    return UI.card({ title: "History", sub: "Who did what, and why",
-      body: items ? `<ol class="req-history">${items}</ol>` : UI.recordEmpty("No activity recorded.") });
+    const bases = { RFQ: "rfqs", PO: "purchase-orders", GRN: "receiving", GR: "receiving", MRP: "mrp", REQ: "requisitions" };
+    const title = (value) => {
+      const text = UI.displayText(value);
+      let html = "", end = 0;
+      for (const match of text.matchAll(UI.documentPattern())) {
+        const no = match[0];
+        const base = bases[no.split("-")[0]];
+        if (!base) continue;
+        html += this.esc(text.slice(end, match.index)) + this.linkedNumber(base, no);
+        end = match.index + no.length;
+      }
+      return html + this.esc(text.slice(end));
+    };
+    const rows = (p.history || []).map((event) => `<tr><td>${event.at ? this.esc(UI.dateTime(event.at)) : "—"}</td>
+      <td>${this.esc(this.managerRole(event.by) || "—")}</td><td>${title(event.title)}
+      ${event.detail ? `<div class="cell-muted">${this.esc(UI.displayText(event.detail))}</div>` : ""}</td></tr>`).join("");
+    return this.pageTable("History", [["When"], ["Who"], ["What"]], rows);
   },
 
   getMaterial(no) {

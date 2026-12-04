@@ -1182,6 +1182,7 @@ def _request_documents(db: Session, no: str) -> list[dict[str, Any]]:
             union all
             select 'po', p.no, p.status, p.created_at from po p where p.request_no = :no
                 or exists (select 1 from po_request l where l.po_no = p.no and l.request_no = :no)
+                or exists (select 1 from po_line l where l.po_no = p.no and l.request_no = :no)
             order by created_at, no
             """,
             no=no,
@@ -1234,7 +1235,8 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     budget_check, budget_preview = budget.request_display(
         db, no, rows[0]["status"], rows[0]["budget_check"], business_today()
     )
-    locations = {place["code"]: place["name"] for place in _rows(db, "select code, name from location")}
+    places = {place["code"]: place for place in _rows(db, "select code, name, address from location")}
+    locations = {code: place["name"] for code, place in places.items()}
     codes = [b["gl_code"] for b in budget_check if b.get("gl_code")]
     account_rows = _rows(db, "select code, name from gl_account where code = any(:codes)", codes=codes) if codes else []
     accounts = {account["code"]: account["name"] for account in account_rows}
@@ -1260,6 +1262,15 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         budget_check = [check for check in budget_check if not check.get("allocations")]
         if budget_outside is not None:
             budget_outside = [line for line in budget_outside if line["part"] is None]
+    centres = sorted({code for check in budget_check for code in check.get("cost_centres", [])})
+    centre_names = (
+        {
+            centre["code"]: centre["name"]
+            for centre in _rows(db, "select code, name from cost_centre where code = any(:codes)", codes=centres)
+        }
+        if centres
+        else {}
+    )
     request_rule = rows[0]["rule_code"]
     request_version = rows[0]["rule_version"]
     approval_steps = approvals.steps_of(db, no)
@@ -1276,12 +1287,22 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         rows[0],
         place=locations.get(rows[0]["ship_to_location"]) or rows[0]["ship_to_location"],
         steps=approval_steps,
-        budget_checks=budget_check,
+        budget_checks=[
+            {
+                **check,
+                "centre_names": [
+                    f"{code} · {centre_names[code]}" if code in centre_names else code
+                    for code in check.get("cost_centres", [])
+                ],
+            }
+            for check in budget_check
+        ],
         documents=documents,
         sources=bought_for,
         duplicates=duplicate_rows,
         can_act=can_act,
         approved_by=approved_by,
+        can_read_orders=can_any(db, ctx.user_id, *SCREENS["orders_read"]),
         today=business_today(),
     )
     return {
@@ -1309,6 +1330,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "description": rows[0]["justification"],
         "ship_to": rows[0]["ship_to_location"],
         "ship_to_name": locations.get(rows[0]["ship_to_location"]),
+        "ship_to_address": places.get(rows[0]["ship_to_location"], {}).get("address"),
         "need_by": rows[0]["need_by"].isoformat() if rows[0]["need_by"] else None,
         "channel": rows[0]["channel"],
         "activity": _request_activity(db, no),
@@ -1875,9 +1897,11 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     lines = _rows(
         db,
         "select l.*, d.suggested_qty, d.suggestion, sd.route, sd.route_rule, sd.reason, i.base_uom, i.attributes, "
+        "rl.est_price, rl.est_source, "
         "(select c.proposal_id from consolidation_line c where c.request_no = l.request_no "
         "and c.request_line_no = l.request_line_no order by c.proposal_id desc limit 1) as consolidation_proposal_id "
         "from rfq_line l left join period_demand_line d on d.id = l.period_line_id left join item i on i.code = l.item_code "
+        "left join request_line rl on rl.request_no = l.request_no and rl.line_no = l.request_line_no "
         "left join sourcing_decision sd on sd.request_no = l.request_no and sd.line_no = l.request_line_no "
         "where l.rfq_no = :n order by l.line_no",
         n=no,
@@ -1981,6 +2005,10 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "qty": _qty(line["qty"]),
                 "uom": line["uom"],
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
+                "estimate": _money(round_money(line["qty"] * line["est_price"]))
+                if line["est_price"] is not None
+                else None,
+                "estimate_source": line["est_source"],
                 "whole_quantity": policy.whole(
                     line["uom"], line["attributes"] if line["uom"] == line["base_uom"] else None
                 ),
@@ -2095,6 +2123,9 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "freight": _money(s["freight"]),
                 "packing_forwarding": _money(s["packing_forwarding"]),
                 "total_before_gst": _money(s["total_before_gst"]),
+                "total_gst": _money(s["total_gst"]),
+                "total_with_gst": _money(s["total_with_gst"]),
+                "total_compared": _money(s["total_compared"]),
                 "payment_days": s["quoted_payment_days"],
                 "warranty_months": s["warranty_months"],
                 "lines_quoted": s["lines_quoted"],
@@ -2586,6 +2617,80 @@ def _po_register_facts(
     }
 
 
+def _po_record_context(db: Session, po: dict[str, Any], people: People) -> dict[str, Any]:
+    params = {"n": po["no"], "request": po["request_no"], "rfq": po["rfq_no"], "supplier": po["supplier_code"]}
+    request = _rows(
+        db,
+        "select r.created_at as at, coalesce(o.name, u.name) as name, d.name as department "
+        "from request r left join org_user o on o.code = r.owner_code "
+        "left join org_user u on u.code = r.requester left join department d on d.code = r.department_code "
+        "where r.no = :request",
+        **params,
+    )
+    rfq = _rows(
+        db, "select coalesce(sent_at, created_at) as at, confirmed_by, buyer from rfq where no = :rfq", **params
+    )
+    award = _rows(
+        db,
+        "select a.at, a.by_user from award a where a.rfq_no = :rfq and a.supplier_code = :supplier "
+        "and exists (select 1 from po_line l where l.po_no = :n and l.source = 'award' and l.source_ref = a.quote_no) "
+        "order by a.at desc limit 1",
+        **params,
+    )
+    version = _rows(
+        db,
+        "select v.sent_at, v.made_by, a.approved_at from po p "
+        "left join po_version v on v.po_no = p.no and v.version = p.version "
+        "left join po_approved_version a on a.po_no = p.no and a.version = p.approved_version where p.no = :n",
+        n=po["no"],
+    )[0]
+    sender = _rows(
+        db,
+        "select case when a.actor_type = 'user' then a.actor_id else a.actor_type end as actor "
+        "from audit_event a where a.entity = 'po' and a.entity_id = :n "
+        "and a.action in ('po.send', 'po.supplier_answer_reopened') "
+        "and (a.at = :sent_at or a.after->>'version' = :version) "
+        "order by (a.after->>'version' = :version) desc nulls last, a.id desc limit 1",
+        n=po["no"],
+        sent_at=po["sent_at"],
+        version=str(po["version"]),
+    )
+    approvers = str(po["approved_by"] or "").split(",")
+    return {
+        "request": request[0] if request else None,
+        "rfq": {"at": rfq[0]["at"], "name": _po_person(people, rfq[0]["confirmed_by"] or rfq[0]["buyer"])}
+        if rfq
+        else None,
+        "award": {"at": award[0]["at"], "name": _po_person(people, award[0]["by_user"])} if award else None,
+        "approved": {
+            "at": version["approved_at"] or po["approved_at"],
+            "name": ", ".join(filter(None, (_po_person(people, code) for code in approvers))) or None,
+        },
+        "sent_at": version["sent_at"] or po["sent_at"],
+        "sender": _po_person(people, sender[0]["actor"] if sender else version["made_by"])
+        if sender or version["sent_at"]
+        else None,
+    }
+
+
+def _po_person(people: People, actor: str | int | None) -> str | None:
+    if actor and str(actor).partition(":")[0] in {"service", "rule", "system", "agent"}:
+        return "Autopilot"
+    return people.display(people(actor))
+
+
+def _po_contact(db: Session, supplier: str, address: str | None) -> dict[str, Any] | None:
+    rows = _rows(
+        db,
+        "select name, role as designation, email, phone from supplier_contact where supplier_code = :s "
+        "and email is not null and (cast(:a as text) is null or lower(email) = lower(:a)) "
+        "order by is_primary desc nulls last, id limit 1",
+        s=supplier,
+        a=address,
+    )
+    return rows[0] if rows else None
+
+
 @router.get(
     "/purchase-orders/{no}",
     dependencies=[
@@ -2607,20 +2712,25 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             r["status"] == "approved" and not r["hold_reason"] and can_anywhere(db, ctx.user_id, "po.send")
         )
         if can_anywhere(db, ctx.user_id, "invoice.view"):
-            delivery["invoice_progress"] = _po_invoice_progress(db, no, track.Reader(db, ctx.user_id), priced=False)
+            delivery["invoice_progress"] = _po_invoice_status(db, no, track.Reader(db, ctx.user_id))
             delivery["confirmed_service"] = _po_confirmed_service(db, no)
         return delivery
     lines = _rows(
         db,
         "select l.*, pr.contract_code as price_contract, pr.version as price_version, pr.valid_from as price_from, "
-        "pr.valid_to as price_to, pr.price as listed_price, i.hsn_sac "
+        "pr.valid_to as price_to, pr.price as listed_price, i.hsn_sac, "
+        "(coalesce(i.inspection_required, false) or coalesce(c.inspection_required, false)) as inspection_required, "
+        "coalesce((select sum(gl.qty_received) from gr_line gl join goods_receipt g on g.no = gl.gr_no "
+        "where gl.po_no = l.po_no and gl.po_line_no = l.line_no and g.status = 'posted' "
+        "and g.inspection_status = 'pending' and gl.qty_accepted is null), 0) as pending_qty "
         "from po_line l left join price_record pr on pr.id = l.price_record_id "
         "left join item i on i.code = l.item_code "
+        "left join item_category c on c.code = i.category_code "
         "where l.po_no = :n order by l.line_no",
         n=no,
     )
     charges = _rows(db, "select * from po_charge where po_no = :n order by id", n=no)
-    promised = [line["promised_date"] for line in lines if line["promised_date"]]
+    promised = [line["promised_date"] for line in lines if line["promised_date"] and line["status"] != "cancelled"]
     can_dispatch = can_anywhere(db, ctx.user_id, "po.send")
     can_act = po_workflow.can_act(db, no, ctx.user_id)
     from p2p.orders import closure as order_closure  # noqa: PLC0415 - the closure check is block 13's
@@ -2639,6 +2749,46 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     )
     awards = quotes.award_explanations(db, no) if can_read_award else []
     today = business_today()
+    people = People(db)
+    ack = _ack_of(db, no, r["acknowledged_version"], people)
+    accepted_contact = (
+        _po_contact(db, r["supplier_code"], ack["address"])
+        if ack and ack["via"] in ("email", "link") and ack["address"]
+        else None
+    )
+    contact = (
+        _po_contact(db, r["supplier_code"], None)
+        if can_dispatch or can_any(db, ctx.user_id, *SCREENS["suppliers"])
+        else None
+    )
+    services = service_lines(db, no)
+    delivery_lines = [
+        {**line, "received_qty": line["received_qty"] + line["pending_qty"]}
+        for line in lines
+        if line["status"] != "cancelled" and line["line_no"] not in services
+    ]
+    overdue_on = (
+        next_due(delivery_lines) if r["status"] in ("sent", "acknowledged", "part_received", "received") else None
+    )
+    reminder = db.execute(
+        text(
+            "select max(r.sent_at) from delivery_reminder r left join email_message e on e.message_id = r.message_id "
+            "where r.po_no = :n and r.po_version = :v "
+            "and (r.message_id is null or e.status = 'sent')"
+        ),
+        {"n": no, "v": r["version"]},
+    ).scalar()
+    service_confirmation = (
+        _rows(
+            db,
+            "select accepted_on as at, accepted_by from service_entry where po_no = :n and status = 'confirmed' "
+            "order by accepted_on desc, created_at desc limit 1",
+            n=no,
+        )
+        if services
+        else []
+    )
+    ack_due = dispatch.ack_due_on(db, r) if dispatch.waiting_ack(r) else None
     offer = order_document.payment_offer(db, no, r["version"])
     steps = po_workflow.steps_of(db, no)
     can_read_budget = can_act or can(db, ctx.user_id, "budget.view", location=r["ship_to_location"])
@@ -2659,13 +2809,91 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         for item, uom in {(line["item_code"], line["uom"]) for line in lines if line["item_code"]}
     }
     reader = track.Reader(db, ctx.user_id)
+    own_invoices = _rows(
+        db,
+        "select i.no as id, i.status, i.total, i.created_at, i.entered_by "
+        "from invoice i where i.type = 'invoice' and i.status <> 'cancelled' "
+        "and exists (select 1 from invoice_line l where l.invoice_no = i.no and l.po_no = :n) "
+        "order by i.invoice_date, i.no",
+        n=no,
+    )
+    visible_invoices = [
+        {
+            "id": row["id"],
+            "status": row["status"],
+            "href": reader.link("invoice", row["id"]),
+            "total": _money(row["total"]) if reader.can_read_amount("invoice", row["id"]) else None,
+            "at": _iso(row["created_at"]),
+            "name": _po_person(people, row["entered_by"]),
+        }
+        for row in own_invoices
+        if reader.can_read("invoice", row["id"])
+    ]
+    paid = bool(own_invoices) and all(row["status"] == "paid" for row in own_invoices)
+    settlement = (
+        _rows(
+            db,
+            "select coalesce(p.settled_at, p.recorded_at) as at, p.paid_on, p.recorded_by, p.run_no, "
+            "(select case when a.actor_type = 'user' then a.actor_id else a.actor_type end from audit_event a "
+            "where a.entity = 'payment' and a.entity_id = p.no and a.action = 'payment.settle' "
+            "order by a.id desc limit 1) as settled_by "
+            "from payment p where p.status = 'settled' and exists (select 1 from payment_allocation pa "
+            "where pa.payment_no = p.no and pa.invoice_no = any(:invoices)) "
+            "order by coalesce(p.settled_at, p.recorded_at) desc nulls last, p.no desc limit 1",
+            invoices=[row["id"] for row in own_invoices],
+        )
+        if paid and len(own_invoices) == len(visible_invoices)
+        else []
+    )
     return {
         **_po(r),
+        "record": _po_record_context(db, r, people),
+        "supplier_contact": contact,
+        "accepted_contact": (
+            {"name": accepted_contact["name"], "designation": accepted_contact["designation"]}
+            if accepted_contact
+            else None
+        ),
+        "delivery_due": _day_iso(overdue_on),
+        "delivery_progress": {
+            "lines": len(delivery_lines),
+            "covered": sum(line["received_qty"] + line["short_closed_qty"] >= line["qty"] for line in delivery_lines),
+            "inspection_required": any(line["inspection_required"] for line in delivery_lines),
+        },
+        "delivery_days_late": max(0, (today - overdue_on).days) if overdue_on else 0,
+        "delivery_reminded_at": _iso(reminder),
+        "can_remind_delivery": bool(
+            contact
+            and overdue_on
+            and overdue_on < today
+            and r["sent_at"]
+            and can(db, ctx.user_id, "po.send", location=r["ship_to_location"])
+        ),
         "title": presentation.line_titles(db, [no]).get(no),
         "autopilot_release": _po_undo(db, ctx, r, business_now(), autopilot_release.find(db, no, r["version"])),
         "can_track": can_any(db, ctx.user_id, "track.view") and reader.can_read("po", no),
-        "confirmed_service": _po_confirmed_service(db, no),
-        "invoice_progress": _po_invoice_progress(db, no, reader, priced=True),
+        "confirmed_service": bool(service_confirmation),
+        "service_confirmation": {
+            "at": service_confirmation[0]["at"],
+            "name": _po_person(people, service_confirmation[0]["accepted_by"]),
+        }
+        if service_confirmation
+        else None,
+        "invoice_progress": {
+            "entered": bool(own_invoices),
+            "paid": paid,
+            "settlement": {
+                "at": settlement[0]["at"] or settlement[0]["paid_on"],
+                "name": _po_person(people, settlement[0]["settled_by"] or settlement[0]["recorded_by"]),
+                "href": reader.link("payment_run", settlement[0]["run_no"])
+                if reader.can_read("payment_run", settlement[0]["run_no"])
+                else None,
+            }
+            if settlement
+            else None,
+            "records": visible_invoices,
+            "restricted": len(visible_invoices) != len(own_invoices),
+        },
         "version": r["version"],
         "approved_version": r["approved_version"],
         "sent_at": _iso(r["sent_at"]),
@@ -2675,7 +2903,8 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "ack_note": r["ack_note"],
         "promised_date": max(promised).isoformat() if promised else None,
         "ack_overdue": dispatch.ack_overdue(db, r, business_today()),
-        "ack_due_on": _day_iso(dispatch.ack_due_on(db, r)) if dispatch.waiting_ack(r) else None,
+        "ack_due_on": _day_iso(ack_due),
+        "ack_days_late": max(0, (today - ack_due).days) if ack_due else 0,
         "chasers": [
             {"version": c["po_version"], "number": n, "at": _iso(c["sent_at"]), "how": c["how"]}
             for n, c in _numbered(
@@ -2687,7 +2916,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 )
             )
         ],  # fmt: skip
-        "ack": _ack_of(db, no, r["acknowledged_version"]),
+        "ack": ack,
         "can_send": can_dispatch and r["status"] == "approved" and not r["hold_reason"],
         "can_acknowledge": can_dispatch and dispatch.waiting_ack(r),
         "can_resend_link": can_dispatch and r["status"] == "sent",
@@ -2697,6 +2926,9 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "id": g["no"],
                 "inspection": g["inspection_status"],
                 "at": _iso(g["gate_entry_at"]),
+                "name": _po_person(people, g["received_by"]),
+                "inspected_at": _iso(g["inspected_at"]),
+                "inspector": _po_person(people, g["inspected_by"]),
                 "status": g["status"],
                 "source": g["source"],
                 "stock_recorded": g["stock_recorded"],
@@ -2704,6 +2936,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             for g in _rows(
                 db,
                 "select g.no, g.inspection_status, g.gate_entry_at, g.status, g.source, "
+                "g.received_by, g.inspected_at, g.inspected_by, "
                 "exists (select 1 from stock_movement m where m.ref_doc = g.no and m.qty > 0 "
                 "and m.type in ('receipt', 'requalify') and m.quality = 'usable') as stock_recorded "
                 "from goods_receipt g where g.po_no = :n order by g.no",
@@ -2852,10 +3085,10 @@ def _po_confirmed_service(db: Session, no: str) -> bool:
     )
 
 
-def _po_invoice_progress(db: Session, no: str, reader: track.Reader, *, priced: bool) -> dict[str, Any]:
+def _po_invoice_status(db: Session, no: str, reader: track.Reader) -> dict[str, Any]:
     own_invoices = _rows(
         db,
-        "select i.no as id, i.status, i.total from invoice i where i.type = 'invoice' and i.status <> 'cancelled' "
+        "select i.no as id, i.status from invoice i where i.type = 'invoice' and i.status <> 'cancelled' "
         "and exists (select 1 from invoice_line l where l.invoice_no = i.no and l.po_no = :n) "
         "order by i.invoice_date, i.no",
         n=no,
@@ -2865,11 +3098,6 @@ def _po_invoice_progress(db: Session, no: str, reader: track.Reader, *, priced: 
             "id": row["id"],
             "status": row["status"],
             "href": reader.link("invoice", row["id"]),
-            **(
-                {"total": _money(row["total"]) if reader.can_read_amount("invoice", row["id"]) else None}
-                if priced
-                else {}
-            ),
         }
         for row in own_invoices
         if reader.can_read("invoice", row["id"])
@@ -2882,7 +3110,7 @@ def _po_invoice_progress(db: Session, no: str, reader: track.Reader, *, priced: 
     }
 
 
-def _ack_of(db: Session, po_no: str, version: int | None) -> dict[str, Any] | None:
+def _ack_of(db: Session, po_no: str, version: int | None, people: People) -> dict[str, Any] | None:
     """How the acknowledged version was acknowledged: by whom, how, with a code or not."""
     if version is None:
         return None
@@ -2900,6 +3128,7 @@ def _ack_of(db: Session, po_no: str, version: int | None) -> dict[str, Any] | No
         "address": row[1],
         "with_code": bool(row[2]),
         "by": versions.maker_name(db, str(row[3] or "")),
+        "by_name": _po_person(people, row[3]) if row[0] == "app" else None,
     }
 
 
@@ -3032,12 +3261,17 @@ def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         db,
         "select g.no, g.po_no, g.location_code, g.gate_entry_at, g.inspection_status, g.received_by, g.status, g.source, "
         "coalesce(s.trade_name, s.legal_name) as supplier, "
-        "items.lines, items.received_items, items.needed_by "
+        "g.inspected_by, g.inspected_at, items.lines, items.received_items, items.pending_items, items.rejections, items.needed_by, "
+        "array(select distinct rl.return_no from supplier_return_line rl where rl.gr_no = g.no order by rl.return_no) as returns "
         "from goods_receipt g join po on po.no = g.po_no join supplier s on s.code = po.supplier_code "
         "left join lateral (select count(*) as lines, "
         "jsonb_agg(jsonb_build_object('name', d.description, 'code', d.item_code, "
+        "'qty', cast(l.qty_received as text), 'uom', d.uom) order by l.po_line_no) as received_items, "
+        "jsonb_agg(jsonb_build_object('name', d.description, 'code', d.item_code, "
         "'qty', cast(l.qty_received as text), 'uom', d.uom) order by l.po_line_no) "
-        "filter (where l.qty_accepted is null or g.inspection_status <> 'pending') as received_items, "
+        "filter (where l.qty_accepted is null) as pending_items, "
+        "jsonb_agg(jsonb_build_object('qty', cast(l.qty_rejected as text), 'uom', d.uom, 'reason', l.reject_reason) "
+        "order by l.po_line_no) filter (where l.qty_rejected > 0) as rejections, "
         "min(coalesce((select min(src.need_by) from po_line_source src "
         "where src.po_no = l.po_no and src.po_line_no = l.po_line_no), d.need_by)) "
         "filter (where l.qty_accepted is null) as needed_by "
@@ -3057,10 +3291,15 @@ def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
             "inspection": r["inspection_status"],
             "received_by": r["received_by"],
             "received_by_name": person(r["received_by"]),
+            "inspected_by_name": person.display(person(r["inspected_by"])),
+            "inspected_at": _iso(r["inspected_at"]),
+            "return_nos": r["returns"],
+            "rejections": r["rejections"] or [],
             "status": r["status"],
             "source": r["source"],
             "lines": r["lines"],
-            "items": r["received_items"] or [],
+            "items": (r["pending_items"] if r["inspection_status"] == "pending" else r["received_items"]) or [],
+            "received_items": r["received_items"] or [],
             "needed_by": _day_iso(r["needed_by"]),
             "waiting_days": max(0, (today - r["gate_entry_at"].astimezone(IST).date()).days)
             if r["gate_entry_at"] and r["inspection_status"] == "pending"
@@ -3161,6 +3400,7 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "source": g["source"],
         "external_ref": g["external_ref"],
         "inspected_by": g["inspected_by"],
+        "inspected_by_name": people.display(people(g["inspected_by"])),
         "inspected_at": _iso(g["inspected_at"]),
         "reversed_on": g["reversed_on"].isoformat() if g["reversed_on"] else None,
         "reversal_reason": g["reversal_reason"],

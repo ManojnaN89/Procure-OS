@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import rules as approval_rules
 from p2p.approvals.workflow import ApprovalError
-from p2p.orders import changes, confirmation, dispatch_notes, document, short_close, versions
+from p2p.orders import changes, confirmation, dispatch_notes, document, short_close, versions, workflow
 from p2p.platform import routing
 from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require
+from p2p.platform.sod import user
 
 router = APIRouter(prefix="/api", tags=["orders"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -97,7 +98,7 @@ def version_pdf(no: str, version: int, db: Db, ctx: Ctx) -> Response:
 @router.get("/purchase-orders/{no}/controls", dependencies=[reads("orders_read"), PriceAccess])
 def order_controls(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     """The order's version and history, what the caller may do to it now, and the choices for a header change."""
-    po = db.execute(text("select status, version from po where no = :n"), {"n": no}).first()
+    po = db.execute(text("select status, version, decision_reason from po where no = :n"), {"n": no}).first()
     if po is None:
         raise HTTPException(404, "Not found")
     may = can_anywhere(db, ctx.user_id, "po.create")
@@ -108,6 +109,7 @@ def order_controls(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "version": po[1],
         "history": changes.history(db, no),
         "can_revise": may and po[0] in changes.REVISABLE,
+        "can_resubmit": may and workflow.is_sent_back(po[0], po[2]),
         "can_change_header": may and po[0] in changes.REVISABLE,
         "can_cancel": may and po[0] in changes.CANCELLABLE and received == 0,
         "can_close_balance": may and po[0] in changes.CLOSABLE and received > 0,
@@ -188,6 +190,17 @@ def _seen(payload: dict[str, Any]) -> int | None:
     if isinstance(raw, bool) or not str(raw).isdigit():
         raise HTTPException(422, "version must be a whole number")
     return int(raw)
+
+
+@router.post("/purchase-orders/{no}/resubmit")
+def resubmit_order(no: str, payload: dict[str, Any], db: Db, ctx: Buyer) -> dict[str, Any]:
+    seen = _seen(payload)
+    try:
+        status = workflow.submit(db, ctx.slug, no, user(ctx.user_id), resubmit=True, seen_version=seen)
+    except (ApprovalError, approval_rules.ApprovalRuleError) as exc:
+        message = str(exc)
+        raise HTTPException(404 if "does not exist" in message else 409, message) from None
+    return {"status": status}
 
 
 @router.post("/purchase-orders/{no}/revise")

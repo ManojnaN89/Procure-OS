@@ -23,7 +23,7 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.kpis import BUCKETS, share, working_days_between
 from p2p.formulas.money import format_inr, round_money
 from p2p.formulas.words import count
-from p2p.invoices import price_measures, runs
+from p2p.invoices import price_measures, release, runs
 from p2p.invoices.track import Reader
 from p2p.masters import documents_and_contracts, supplier_status
 from p2p.orders import quotes, selection_rule
@@ -204,19 +204,9 @@ def _approver(db: Session, user_id: int, org: str | None) -> list[dict[str, Any]
         if p["action"] == "payment_run.approve" and not _run_waits_for(db, p, org):
             continue
         if p["action"] == "invoice.release_block":
-            entered = db.execute(
-                text(
-                    "select entered_by from invoice where no = (select payload->>'invoice' from proposal where id = :i)"
-                ),
-                {"i": p["id"]},
-            ).scalar()
-            if entered == str(user_id):
-                continue
             payload = p["payload"] or {}
-            if payload.get("kind") == "price":
-                me = org_code_of(db, user_id)
-                if me not in {str(payload.get("approver") or ""), str(payload.get("delegate") or "")}:
-                    continue  # only the person VAR-01 names (or their deputy) accepts the price
+            if release.decision_refusal(db, payload, user_id):
+                continue
         grouped.setdefault(p["action"], []).append(p)
     for action, (key, title) in titles.items():
         if action in grouped:
@@ -1147,6 +1137,7 @@ def exception_list(db: Db, ctx: Ctx, kind: str | None = None, mine: bool = False
     return {
         "as_of": today.isoformat(),
         "kinds": [{"key": k, "title": t} for k, t in exceptions.KINDS.items()],
+        "areas": [{"key": k, "title": t} for k, t in exceptions.AREAS.items()],
         "rows": rows,
     }
 

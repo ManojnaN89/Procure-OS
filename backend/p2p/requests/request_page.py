@@ -134,7 +134,7 @@ def waiting(
     step = next((s for s in steps if s["status"] == "pending"), None)
     if head["status"] != "submitted" or step is None:
         return None
-    name = step["delegate_name"] or step["approver_name"] or step["approver"]
+    name = step["delegate_name"] or step["approver_name"] or "the approver"
     who = "you" if can_act else name
     total = Decimal(head["total_value"])
     code = step["rule_code"] or head["rule_code"]
@@ -145,7 +145,8 @@ def waiting(
             reason += f"; up to {money(auto)} it is approved automatically"
     else:
         route = approvals.current_route(db, steps, head["rule_code"], head["rule_version"]) or ""
-        reason = route.rstrip(".").replace(f"With {name} ", f"With {who} ", 1)
+        routed_to = step["delegate_name"] or step["approver_name"] or step["approver"]
+        reason = route.rstrip(".").replace(f"With {routed_to} ", f"With {who} ", 1)
     return {
         "name": name,
         "role": step["designation"] or str(step["role"] or "").replace("_", " ").capitalize() or None,
@@ -171,7 +172,9 @@ def budgets(checks: list[dict[str, Any]], line_count: int) -> list[dict[str, Any
                 "budget": str(budget),
                 "before": str(before),
                 "this": str(this),
+                "committed_after": str(round_money(before + this)),
                 "after": str(round_money(budget - before - this)),
+                "cost_centres": check.get("centre_names") or check.get("cost_centres") or [],
                 "used_pct": check.get("used_pct"),
                 "status": check.get("status"),
                 "policy": check.get("policy"),
@@ -309,17 +312,32 @@ def lines(
     return out
 
 
-def trail(db: Session, documents: list[dict[str, Any]]) -> dict[str, Any]:
+def trail(
+    db: Session,
+    no: str,
+    documents: list[dict[str, Any]],
+    fields: dict[int, dict[str, Any]],
+    today: date,
+    *,
+    can_read_orders: bool,
+) -> dict[str, Any]:
     """The RFQs, purchase orders and goods receipts this request led to, for the trail and the history."""
     rfq_nos = [d["no"] for d in documents if d["kind"] == "rfq"]
     po_nos = [d["no"] for d in documents if d["kind"] == "po"]
     rfqs = (
         rows(
             db,
-            "select q.no, q.status, q.created_at, q.sent_at, (select count(*) from rfq_supplier s where s.rfq_no = q.no) "
-            "as suppliers, (select count(distinct supplier_code) from quote x where x.rfq_no = q.no) as quotes "
-            "from rfq q where q.no = any(:n) order by q.created_at, q.no",
+            "select q.no, q.status, q.created_at, q.sent_at, q.due_date, q.delivery_location, "
+            "q.autopilot_policy_revision, c.name as category, "
+            "array(select distinct l.request_line_no from rfq_line l where l.rfq_no = q.no and l.request_no = :no) "
+            "as item_lines, (select count(*) from rfq_supplier s where s.rfq_no = q.no) "
+            "as suppliers, quoted.quotes, quoted.last_quote_at "
+            "from rfq q left join item_category c on c.code = q.category_code "
+            "cross join lateral (select count(distinct x.supplier_code) as quotes, max(x.received_at) as last_quote_at "
+            "from quote x where x.rfq_no = q.no) quoted "
+            "where q.no = any(:n) order by q.created_at, q.no",
             n=rfq_nos,
+            no=no,
         )
         if rfq_nos
         else []
@@ -327,10 +345,37 @@ def trail(db: Session, documents: list[dict[str, Any]]) -> dict[str, Any]:
     pos = (
         rows(
             db,
-            "select p.no, p.status, p.created_at, p.sent_at, coalesce(s.trade_name, s.legal_name, p.supplier_code) "
-            "as supplier from po p left join supplier s on s.code = p.supplier_code "
-            "where p.no = any(:n) and p.status <> 'cancelled' order by p.created_at, p.no",
+            """
+            select p.no, p.status, p.created_at, p.sent_at, p.total, p.taxable, p.supplier_code,
+                   coalesce(s.trade_name, s.legal_name, p.supplier_code) as supplier,
+                   links.item_lines, links.line_links, links.due_date, sent.name as sent_by
+            from po p left join supplier s on s.code = p.supplier_code
+            cross join lateral (
+                select array_agg(distinct l.request_line_no) as item_lines,
+                       array_agg(array[l.request_line_no, l.line_no]) as line_links, max(l.due_date) as due_date
+                from (
+                    select pl.request_line_no, pl.line_no, coalesce(pl.promised_date, pl.need_by) as due_date
+                    from po_line pl where pl.po_no = p.no and pl.request_no = :no and pl.status <> 'cancelled'
+                    union
+                    select src.request_line_no, pl.line_no, coalesce(pl.promised_date, pl.need_by)
+                    from po_line_source src join po_line pl on (pl.po_no, pl.line_no) = (src.po_no, src.po_line_no)
+                    where src.po_no = p.no and src.request_no = :no and src.status <> 'cancelled'
+                      and pl.status <> 'cancelled'
+                ) l
+            ) links
+            left join lateral (
+                select case when split_part(a.actor_id, '.', 1) = 'autopilot' then 'Autopilot'
+                            else coalesce(u.display_name, o.name) end as name
+                from audit_event a
+                left join org_user o on a.actor_type = 'user' and o.code = a.actor_id
+                left join user_profile u on a.actor_type = 'user' and u.user_id::text = replace(a.actor_id, 'user:', '')
+                where a.entity = 'po' and a.entity_id = p.no and a.action = 'po.send'
+                order by a.id desc limit 1
+            ) sent on true
+            where p.no = any(:n) and p.status <> 'cancelled' order by p.created_at, p.no
+            """,
             n=po_nos,
+            no=no,
         )
         if po_nos
         else []
@@ -338,7 +383,10 @@ def trail(db: Session, documents: list[dict[str, Any]]) -> dict[str, Any]:
     receipts = (
         rows(
             db,
-            "select no, po_no, status, created_at from goods_receipt where po_no = any(:p) order by created_at, no",
+            "select g.no, g.po_no, g.status, g.created_at, g.inspection_status, g.inspected_at, "
+            "r.name as receiver, i.name as inspector from goods_receipt g "
+            "left join org_user r on r.code = g.received_by left join org_user i on i.code = g.inspected_by "
+            "where g.po_no = any(:p) order by g.created_at, g.no",
             p=po_nos,
         )
         if po_nos
@@ -351,6 +399,11 @@ def trail(db: Session, documents: list[dict[str, Any]]) -> dict[str, Any]:
                 "status": r["status"],
                 "suppliers": int(r["suppliers"]),
                 "quotes": int(r["quotes"]),
+                "last_quote_at": _iso(r["last_quote_at"]),
+                "category": r["category"],
+                "item_lines": r["item_lines"],
+                "estimate": str(Buying({n: fields[n] for n in r["item_lines"] if n in fields}, []).total()),
+                "due_date": _iso(sourcing.reply_due(db, r, pending=r["status"] == "draft", today=today)),
                 "created_at": _iso(r["created_at"]),
                 "sent_at": _iso(r["sent_at"]),
             }
@@ -361,15 +414,46 @@ def trail(db: Session, documents: list[dict[str, Any]]) -> dict[str, Any]:
                 "no": p["no"],
                 "status": p["status"],
                 "supplier": short_name(p["supplier"], p["no"]),
+                "supplier_name": p["supplier"],
+                "supplier_code": p["supplier_code"],
+                "item_lines": p["item_lines"] or [],
+                "line_links": p["line_links"] or [],
+                "total": str(p["total"]) if can_read_orders else None,
+                "taxable": str(p["taxable"]) if can_read_orders else None,
+                "due_date": _iso(p["due_date"]),
+                "sent_by": p["sent_by"] if can_read_orders else None,
                 "created_at": _iso(p["created_at"]),
                 "sent_at": _iso(p["sent_at"]),
             }
             for p in pos
         ],
         "receipts": [
-            {"no": g["no"], "po_no": g["po_no"], "status": g["status"], "created_at": _iso(g["created_at"])}
+            {
+                **g,
+                "created_at": _iso(g["created_at"]),
+                "inspected_at": _iso(g["inspected_at"]),
+            }
             for g in receipts
         ],
+    }
+
+
+def item_progress(records: dict[str, Any], quality: list[quality_steps.LineCheck]) -> dict[str, int]:
+    """Count each request item once, even when it is split over several order lines."""
+    by_order = {(line.po_no, line.line_no): line for line in quality}
+    by_item: dict[int, list[quality_steps.LineCheck]] = {}
+    for po in records["pos"]:
+        for item_no, order_line in po.pop("line_links"):
+            if (line := by_order.get((po["no"], order_line))) is not None:
+                by_item.setdefault(item_no, []).append(line)
+    received = [parts for parts in by_item.values() if any(p.received > 0 for p in parts)]
+    return {
+        "ordered": len(by_item),
+        "received": len(received),
+        "part_received": sum(any(p.received < p.ordered for p in parts) for parts in received),
+        "passed": sum(any(p.passed > 0 for p in parts) for parts in by_item.values()),
+        "inspected": sum(any(p.passed > 0 or p.rejected > 0 for p in parts) for parts in by_item.values()),
+        "stocked": sum(any(p.accepted > 0 for p in parts) for parts in by_item.values()),
     }
 
 
@@ -579,9 +663,9 @@ def history(
         "and s.acted_at is not null and s.status in ('approved', 'rejected', 'returned') order by s.acted_at, s.id",
         n=no,
     ):
-        title = f"{verbs[step['status']]} by {step['name'] or 'the approver'}"
-        role = str(step["role"] or "").replace("_", " ")
-        events.append(_event(title, role, _iso(step["acted_at"]), step["comment"] or ""))
+        events.append(
+            _event(verbs[step["status"]], step["name"] or "Approver", _iso(step["acted_at"]), step["comment"] or "")
+        )
     if approved_by == "policy" and head.get("decided_at"):
         rule = f"rule {head['rule_code']} v{head['rule_version']}" if head.get("rule_code") else "the approval rules"
         events.append(_event("Approved automatically", rule, _iso(head["decided_at"])))
@@ -598,12 +682,22 @@ def history(
         if rfq["sent_at"]:
             sent = f"{rfq['no']} sent to {count(rfq['suppliers'], 'supplier')}"
             events.append(_event(sent, "Buyer", rfq["sent_at"]))
+        if rfq["last_quote_at"]:
+            quotes = f"{rfq['quotes']} of {rfq['suppliers']} quotes in for {rfq['no']}"
+            events.append(_event(quotes, "Suppliers", rfq["last_quote_at"]))
     for po in records["pos"]:
         events.append(_event(f"{po['no']} made for {po['supplier']}", "Ordering", po["created_at"]))
         if po["sent_at"]:
-            events.append(_event(f"{po['no']} sent to {po['supplier']}", "Ordering", po["sent_at"]))
+            events.append(_event(f"{po['no']} sent to {po['supplier']}", po["sent_by"] or "Ordering", po["sent_at"]))
     for grn in records["receipts"]:
-        events.append(_event(f"Goods received on {grn['no']}", "Store", grn["created_at"]))
+        events.append(_event(f"Goods received on {grn['no']}", grn["receiver"] or "Store", grn["created_at"]))
+        if grn["inspected_at"]:
+            verdict = str(grn["inspection_status"]).replace("_", " ")
+            events.append(
+                _event(
+                    f"Quality inspection {verdict} on {grn['no']}", grn["inspector"] or "Quality", grn["inspected_at"]
+                )
+            )
     events.sort(key=lambda e: str(e["at"] or ""))
     if wait:
         events.append({**_event(f"Waiting for {wait['name']}", wait["role"] or "", _iso(submitted)), "now": True})
@@ -622,6 +716,7 @@ def page(
     duplicates: list[dict[str, Any]],
     can_act: bool,
     approved_by: str | None,
+    can_read_orders: bool,
     today: date,
 ) -> dict[str, Any]:
     """Everything the request page adds to the request's own fields."""
@@ -630,20 +725,38 @@ def page(
     wait = waiting(db, head, steps, can_act, auto)
     fields = lines(db, head, who, today, sources)
     budget = budgets(budget_checks, len(fields))
-    records = trail(db, documents)
-    records["quality"] = quality_steps.steps(quality_steps.for_requests(db, [head["no"]]))
-    buying = Buying({n: f for n, f in fields.items() if f["route"]}, [])
+    records = trail(db, head["no"], documents, fields, today, can_read_orders=can_read_orders)
+    quality = quality_steps.for_requests(db, [head["no"]])
+    records["quality"] = quality_steps.steps(quality)
+    records["item_progress"] = item_progress(records, quality)
+    for key, field in (("po_total", "total"), ("po_taxable", "taxable")):
+        records[key] = (
+            str(sum((Decimal(po[field]) for po in records["pos"]), Decimal("0.00"))) if can_read_orders else None
+        )
+    buying = Buying({n: f for n, f in fields.items() if f["route"] and f["status"] != "cancelled"}, [])
     need_by = head.get("need_by")
     calendar = reference.calendar_for_location(db, head.get("ship_to_location"))
+    decision_step: dict[str, Any] = next((step for step in reversed(steps) if step.get("acted_at")), {})
+    actor = approved_by or decision_step.get("acted_by")
+    person = (
+        rows(db, "select name, designation from org_user where code = :code", code=actor)
+        if actor and actor != "policy"
+        else []
+    )
+    approved = head["status"] in {"approved", "closed"}
+    approver_name = "policy" if approved_by == "policy" else person[0]["name"] if person and approved else None
+    rule_code = decision_step.get("rule_code") or head.get("rule_code")
+    rule_version = decision_step.get("rule_version") or head.get("rule_version")
+    floor = _band_floor(db, rule_code, rule_version)
     return {
         "origin": who.as_json(),
         "waiting": wait,
         "department": head.get("requester_label"),
         # who approved, by name, and the role of the last approval step (the trail's approval step)
-        "approved_by": approvals.name_of(db, approved_by) if approved_by and approved_by != "policy" else approved_by,
-        "approver_role": next(
-            (s["designation"] or str(s["role"] or "").replace("_", " ").capitalize() for s in reversed(steps)), None
-        ),
+        "approved_by": approver_name,
+        "approver_role": person[0]["designation"] if person else None,
+        "approval_limit": str(floor) if floor is not None else None,
+        "automatic_limit_exceeded": auto is not None and Decimal(head["total_value"]) > auto,
         "auto_limit": str(auto) if auto is not None else None,
         "need_by_days": working_days_between(today, need_by, calendar) if need_by else None,
         "need_by_past": bool(need_by and need_by < today),
@@ -651,6 +764,6 @@ def page(
         "buying": buying.summary(),
         "budget": budget,
         "trail": records,
-        "summary": summary(head, who, place, fields, budget, duplicates, auto, approved_by, wait),
+        "summary": summary(head, who, place, fields, budget, duplicates, auto, approver_name, wait),
         "history": history(db, head, who, approved_by, wait, records),
     }

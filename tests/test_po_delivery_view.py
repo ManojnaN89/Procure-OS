@@ -58,8 +58,12 @@ def test_store_sees_delivery_facts_and_cannot_fetch_the_commercial_order(shop: S
         "contract_code",
         "supplier_recommendations",
         "invoice_progress",
+        "service_confirmation",
     }.isdisjoint(data)
-    assert commercial.json()["lines"][0]["unit_price"] and commercial.json()["total"]
+    full_order = commercial.json()
+    assert full_order["lines"][0]["unit_price"] and full_order["total"]
+    assert full_order["record"]["sent_at"] and "settlement" in full_order["invoice_progress"]
+    assert "service_confirmation" in full_order and "delivery_view" not in full_order
     for path in ("pdf", "versions", "versions/compare?from=1&to=2", "versions/1/pdf", "controls", "supplier-answer"):
         blocked = client.get(f"{url}/{path}", headers=store)
         assert blocked.status_code == 403 and blocked.json()["permission"] == "price.view"

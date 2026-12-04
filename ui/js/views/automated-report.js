@@ -1,7 +1,6 @@
 /**
- * Autopilot activity (#/automated-report): what Autopilot did by itself in a period, what it handed to a person, and
- * the checks it ran. Every figure comes from /api/autopilot/activity. The helpers before the page are shared with the buying
- * dashboard (dash-buy.js), the procurement overview and the reports page.
+ * Autopilot activity (#/automated-report). The helpers before the page are shared with the buying dashboard,
+ * procurement overview and reports.
  */
 const AutomatedReportView = (() => {
   const esc = escapeHtml;
@@ -117,8 +116,14 @@ const AutomatedReportView = (() => {
   // ---------------------------------------------------------------- the page
 
   const periods = [["today", "Today"], ["week", "This week"], ["month", "This month"]];
-  const groups = [["all", "All"], ["done", "Done by itself"], ["handed", "Handed to a person"], ["checks", "Checks"]];
+  const types = [["all", "All"], ["request", "Requests"], ["po", "POs"], ["rfq", "RFQs"], ["invoice", "Invoices"]];
+  const labels = {
+    request: ["Request", "request"], default: ["Record", "record"], po: ["PO", "PO"], rfq: ["RFQ", "RFQ"],
+    invoice: ["Invoice", "invoice"], material_request: ["Material request", "material request"],
+    stock_check: ["Stock check", "stock check"], goods_receipt: ["Receipt", "receipt"], payment_run: ["Payment run", "payment run"],
+  };
   const clock = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
+  const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
 
   function loadStyles() {
     const href = "/css/autopilot-activity.css";
@@ -129,211 +134,158 @@ const AutomatedReportView = (() => {
     document.head.append(stylesheet);
   }
 
-  function issue(error) {
-    if (error?.status === 403) return UI.noAccess({ what: "Autopilot activity" });
-    return UI.errorState({ title: "Unable to load Autopilot activity", text: "Reload the page to try again." });
+  function recordHref({ kind, ref }) {
+    const target = subjects[kind];
+    return target && ref && Auth.can(...subjectPermissions[kind]) ? `#/${target}/${encodeURIComponent(ref)}` : "";
   }
 
-  function recordHref(record) {
-    const target = subjects[record?.kind];
-    return target && record?.ref && Auth.can(...subjectPermissions[record.kind])
-      ? `#/${target}/${encodeURIComponent(record.ref)}` : "";
+  function time(at, end) {
+    const date = new Date(at);
+    const hour = clock.format(date).toLowerCase();
+    const range = end ? ` to ${clock.format(new Date(end)).toLowerCase()}` : "";
+    return `<time datetime="${esc(at)}">${esc(`${day.format(date)}, ${hour}${range}`)}</time>`;
   }
 
-  function recordLink(record) {
-    if (!record?.ref) return '<span class="cell-muted">—</span>';
-    const href = recordHref(record);
-    return href ? `<a class="apa-record" href="${esc(href)}">${esc(record.ref)}</a>`
-      : `<span class="apa-record">${esc(record.ref)}</span>`;
+  function periodSummary(data, period) {
+    const completed = (...actions) => data.done.filter((row) => actions.includes(row.action)).length;
+    const stopped = data.handed.length + data.invoice_stops;
+    const total = data.done.length + data.handed.length + data.invoice_actions;
+    const words = [
+      [completed("po.issue", "po.send"), "PO", "sent"],
+      [completed("rfq.send"), "RFQ", "sent"],
+      [completed("request.approve"), "request", "approved"],
+    ].filter(([count]) => count > 0).map(([count, noun, verb]) => `${plural(count, noun)} ${verb}`);
+    const periodLabel = periods.find(([key]) => key === period)[1];
+    return `<p class="apa-summary"><strong>${esc(periodLabel)}: ${esc(plural(total, "action"))}</strong>
+      ${words.map((word) => ` · ${esc(word)}`).join("")}
+      ${stopped ? ` · <span class="apa-stopped">${stopped} stopped for a person</span>` : ""}</p>`;
   }
 
-  function duration(minutes) {
-    if (minutes < 60) return `${minutes} min`;
-    const hours = Math.floor(minutes / 60);
-    const rest = minutes % 60;
-    return rest ? `${hours} h ${rest} min` : `${hours} h`;
+  function expanded(row) {
+    const href = recordHref(row.record);
+    const [, recordName] = labels[row.record.kind] || labels.default;
+    const trail = row.trail.map((step) => `<li class="apa-station" data-progress="${esc(step.progress)}">
+      <span class="apa-marker" role="img" aria-label="${{ done: "Done", partial: "In progress", next: "To come" }[step.progress]}">
+        ${step.progress === "done" ? "✓" : ""}</span>
+      <strong>${esc(step.label)}</strong>
+      ${step.at ? time(step.at, step.end) : ""}
+      ${step.reason ? `<span>${esc(UI.displayText(step.reason))}</span>` : ""}
+      ${step.due ? `<span>Due ${esc(day.format(new Date(step.due + "T00:00:00+05:30")))}</span>` : ""}
+    </li>`).join("");
+    return `<td colspan="6">
+      <ol class="apa-track" aria-label="Activity trail">${trail}</ol>
+      <div class="apa-detail-foot">
+        <span><strong>Checks passed</strong>${row.checks_passed.length
+          ? `: ${row.checks_passed.map((check) => esc(UI.displayText(check))).join(" · ")}` : " —"}</span>
+        ${href ? `<a class="btn btn-sm" href="${esc(href)}">Open ${esc(recordName)}</a>` : ""}
+      </div>
+    </td>`;
   }
 
-  function time(at, period) {
-    if (!at) return "—";
-    const label = clock.format(new Date(at));
-    const display = period === "today" ? label : `${UI.date(at, { short: true })} · ${label}`;
-    return `<time datetime="${esc(at)}" title="${esc(UI.dateTime(at))}">${esc(display)}</time>`;
-  }
-
-  function policyLine(policy) {
-    if (policy.mode === "off") return "<strong>Policy off</strong>";
-    const money = (value) => esc(UI.wholeMoney(value));
-    const mode = policy.mode === "trial" ? "Policy in trial" : "Policy on";
-    return `<strong>${mode}</strong> · POs up to <b>${money(policy.order_limit)}</b> before GST ·
-      ${esc(plural(policy.daily_count, "order"))} or ${money(policy.daily_value)} a day
-      <span class="cell-muted">(used today ${esc(policy.used_count)}, ${money(policy.used_value)})</span>
-      · Undo in ${esc(policy.undo_minutes)} min`;
-  }
-
-  function kpis({ summary, figures }) {
-    const figure = (label, value, sub = "", estimate = false) => `<div class="card apa-kpi">
-      <div class="apa-kpi-label">${esc(label)}${estimate ? ' <span class="apa-estimate">Estimate</span>' : ""}</div>
-      <div class="apa-kpi-value">${esc(value)}</div>
-      ${sub ? `<div class="apa-kpi-sub">${esc(sub)}</div>` : ""}</div>`;
-    return `<section class="apa-kpis" aria-label="Key figures">
-      ${figure("Done by itself", `${summary.done} · ${UI.wholeMoney(summary.done_value)}`)}
-      ${figure("Handed to a person", `${summary.handed} · ${summary.open} waiting`,
-        figures.oldest_wait_minutes == null ? "" : `Oldest ${duration(figures.oldest_wait_minutes)}`)}
-      ${figure("Time saved", duration(figures.estimated_minutes_saved),
-        `${figures.rfq_minutes} min per RFQ · ${figures.order_minutes} min per order`, true)}
-      ${figure("Undone", figures.undone)}
-    </section>`;
-  }
-
-  function metro({ chains, period }) {
-    const rows = chains.map(({ trigger, stations }) => {
-      const verb = trigger.label === "Request approved" ? "approved" : trigger.label === "MRP released" ? "released" : "";
-      const action = verb ? ` ${verb}` : trigger.label ? ` · ${esc(trigger.label)}` : "";
-      return `<div class="apa-chain">
-        <h3 class="apa-trigger">${recordLink(trigger)}${action}${trigger.at ? ` · ${time(trigger.at, period)}` : ""}</h3>
-        <ol class="apa-track" role="list" aria-label="Stations for ${esc(trigger.ref)}">
-          ${stations.map((station) => `<li class="apa-station" data-state="${esc(station.state)}">
-            <strong>${esc(station.label)}</strong>
-            ${recordLink(station.record)}
-            <span class="apa-station-time">${station.state === "waiting" ? "Waiting since " : ""}${time(station.at, period)}</span>
-            ${station.state === "person" ? '<span class="apa-sr-only">Person needed</span>' : ""}
-          </li>`).join("")}
-        </ol>
-      </div>`;
+  function table(rows) {
+    const body = rows.map((row, index) => {
+      const { record } = row;
+      const href = recordHref(record);
+      const number = href ? `<a class="apa-record" href="${esc(href)}">${esc(record.ref)}</a>`
+        : `<span class="apa-record">${esc(record.ref)}</span>`;
+      const detailId = `apa-detail-${index}`;
+      const title = [(labels[record.kind] || labels.default)[0], row.title, row.subtitle].filter(Boolean).join(" · ");
+      return `<tr class="apa-entry${index === 0 ? " is-expanded" : ""}" data-apa-row="${index}">
+        <td><button type="button" class="apa-expand" aria-label="Activity trail for ${esc(record.ref)}"
+            aria-controls="${detailId}" aria-expanded="${index === 0}"><span aria-hidden="true">›</span></button>
+          ${number}<div class="apa-title">${esc(title)}</div></td>
+        <td>${esc(row.what)}</td>
+        <td class="num">${esc(row.value == null ? "—" : UI.money(row.value, !String(row.value).endsWith(".00")))}</td>
+        <td class="nowrap">${time(row.at)}</td>
+        <td>${UI.pill(row.status, row.tone)}</td>
+        <td>${row.person_action ? UI.statusChip(row.person_action, "waiting") : '<span class="cell-muted">—</span>'}</td>
+      </tr><tr class="apa-detail" id="${detailId}"${index === 0 ? "" : " hidden"}>${index === 0 ? expanded(row) : ""}</tr>`;
     }).join("");
-    return `<section class="card apa-map" aria-labelledby="apa-map-title">
-      <div class="apa-card-head"><h2 id="apa-map-title">Trigger to result</h2>
-        <span class="cell-muted">${esc(plural(chains.length, "chain"))}</span></div>
-      ${rows || UI.emptyState({ title: "No chains in this period", compact: true })}
-      ${rows ? `<div class="apa-legend"><span><i aria-hidden="true"></i>Autopilot</span>
-        <span><i class="apa-person" aria-hidden="true"></i>Person needed</span>
-        <span><i class="apa-waiting" aria-hidden="true"></i>Still waiting</span></div>` : ""}
-    </section>`;
-  }
-
-  function activityRows(data, group) {
-    const entries = groups.slice(1).filter(([key]) => group === "all" || key === group);
-    const priority = (row) => row.group === "handed" && row.state !== "closed" ? 0 : row.group === "checks" ? 2 : 1;
-    return entries.flatMap(([key]) => data[key].map((row) => ({ ...row, group: key })))
-      .sort((a, b) => priority(a) - priority(b) || Date.parse(b.at) - Date.parse(a.at));
-  }
-
-  function tableRows(data, state) {
-    const rows = activityRows(data, state.group);
-    if (!rows.length) return UI.emptyState({ title: "No activity in this view", compact: true });
-    const visible = state.showAll ? rows : rows.slice(0, 8);
-    const body = visible.map((row) => {
-      const status = row.group === "done" ? "Done" : row.group === "checks" ? "Checked"
-        : row.state === "closed" ? "Closed" : row.state === "overdue" ? "Overdue" : "Waiting";
-      const waiting = row.group === "handed" && row.state !== "closed";
-      const reason = row.short_reason || row.result || "—";
-      const amount = row.value == null ? "—" : UI.wholeMoney(row.value);
-      return `<tr${recordHref(row.record) ? " data-apa-linked" : ""}>
-        <td class="nowrap">${time(row.at, data.period)}</td>
-        <td>${esc(row.what)}</td><td>${recordLink(row.record)}</td><td class="num">${esc(amount)}</td>
-        <td>${esc(reason)}</td><td class="apa-status${waiting ? " apa-needs-person" : ""}">${status}</td></tr>`;
-    }).join("");
-    return `<div class="table-wrap"><table class="data-table" aria-labelledby="apa-table-title">
-      <thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col">Record</th>
-        <th scope="col" class="num">Value</th><th scope="col">Why</th><th scope="col">Status</th></tr></thead>
-      <tbody>${body}</tbody></table></div>
-      ${rows.length > 8 ? `<button type="button" class="apa-show" data-apa-show aria-expanded="${state.showAll}">
-        ${state.showAll ? "Show fewer" : `Show all ${rows.length}`}</button>` : ""}`;
-  }
-
-  function whatHappened(state) {
-    const chips = UI.filterChips({ label: "Activity", items: groups.map(([key, label]) =>
-      ({ key, label, active: key === state.group })) });
-    return `<section class="card apa-table" aria-labelledby="apa-table-title">
-      <div class="apa-card-head"><h2 id="apa-table-title" tabindex="-1">What happened</h2><span class="cell-muted">Before GST</span></div>
-      <div class="apa-table-filters" data-apa-groups>${chips}</div>
-      <div data-apa-rows aria-live="polite"></div>
-    </section>`;
+    return `<div class="card table-wrap apa-table"><table class="data-table" aria-label="Autopilot activity">
+      <thead><tr><th scope="col">Record</th><th scope="col">What Autopilot did</th>
+        <th scope="col" class="num">Amount</th><th scope="col">When</th>
+        <th scope="col">Status now</th><th scope="col">Person needed</th></tr></thead>
+      <tbody>${body}</tbody></table></div>`;
   }
 
   async function render(container, params = {}) {
     loadStyles();
     const query = { ...Object.fromEntries(new URLSearchParams(params.id || "")), ...params };
-    // Links from older reports give a date range and open on the month.
-    const period = periods.some(([key]) => key === query.period) ? query.period : query.from ? "month" : "week";
-    const state = { period, plant: query.plant || "", group: "all", showAll: false };
+    let period = periods.some(([key]) => key === query.period) ? query.period : query.from ? "month" : "week";
+    let type = "all";
+    let needsPerson = false;
+    let data;
+    let visible = [];
+    let request = 0;
     const api = params.api || API;
-    const chips = UI.filterChips({ label: "Period", items: periods.map(([key, label]) =>
-      ({ key, label, active: key === state.period })) });
-    const place = state.plant ? UI.placeName(state.plant) : "";
+    const chips = (label, options, selected) => UI.filterChips({ label,
+      items: options.map(([key, text]) => ({ key, label: text, active: key === selected })) });
     container.innerHTML = `<div class="apa-page" data-automated-report-body>
-      ${UI.pageHeader({ title: "Autopilot activity", context: place, actions: '<div class="page-actions" data-apa-next></div>' })}
-      <div class="card apa-bar"><div data-apa-periods>${chips}</div><div class="apa-policy" data-apa-policy></div>
-        ${Auth.can("admin.settings") ? '<a class="apa-edit-policy" href="#/configuration/automation">Edit policy</a>' : ""}
+      <div class="apa-head">
+        <h1>Autopilot activity</h1>
+        <div class="apa-filters">
+          <div data-apa-periods>${chips("Period", periods, period)}</div>
+          <div data-apa-types>${chips("Type", types, type)}</div>
+          <label class="apa-toggle"><input type="checkbox" data-apa-person> Needs a person</label>
+        </div>
       </div>
-      <div class="apa-content" data-report-content>${UI.loadingState(4, "Loading Autopilot activity…")}</div></div>`;
+      <div data-report-content aria-live="polite"></div>
+    </div>`;
     const body = container.querySelector("[data-automated-report-body]");
     const output = body.querySelector("[data-report-content]");
-    const next = body.querySelector("[data-apa-next]");
-    const policy = body.querySelector("[data-apa-policy]");
-    let data;
 
     function renderRows() {
-      output.querySelector("[data-apa-rows]").innerHTML = tableRows(data, state);
+      if (!data) return;
+      visible = data.records.filter((row) =>
+        (type === "all" || row.record.kind === type) && (!needsPerson || row.person_action));
+      output.innerHTML = periodSummary(data, period) + (visible.length ? table(visible)
+        : UI.emptyState({ title: "No activity in this view", compact: true }));
     }
 
     async function load() {
-      const token = body.reportRun = {};
+      const pending = ++request;
+      data = null;
       output.setAttribute("aria-busy", "true");
-      next.innerHTML = "";
+      output.innerHTML = UI.loadingState(4, "Loading Autopilot activity…");
       try {
-        const search = new URLSearchParams({ period: state.period, ...(state.plant ? { plant: state.plant } : {}) });
+        const search = new URLSearchParams({ period, ...(query.plant ? { plant: query.plant } : {}) });
         const result = await api.getJSON(`/api/autopilot/activity?${search}`);
-        if (body.reportRun !== token || !body.isConnected) return;
+        if (pending !== request || !body.isConnected) return;
         data = result;
-        policy.innerHTML = policyLine(data.policy);
-        state.showAll = false;
-        output.innerHTML = kpis(data) + metro(data) + whatHappened(state);
         renderRows();
-
-        const inbox = data.handed.filter((row) => row.assigned_to_you && row.state !== "closed" &&
-          (row.action === "request.approve" && Auth.can("request.approve") ||
-           ["rfq.award", "po.issue"].includes(row.action) && Auth.can("po.approve"))).length;
-        next.innerHTML = inbox
-          ? `<a class="btn btn-primary" href="#/decisions">${esc(inbox)} waiting for you · Open Approval Inbox</a>`
-          : `<button type="button" class="btn btn-primary" data-apa-review>${data.summary.open ? "Review waiting work" : "See what happened"}</button>`;
-        UI.bindFilterChips(output.querySelector("[data-apa-groups]"), (key) => {
-          state.group = key;
-          state.showAll = false;
-          renderRows();
-        });
       } catch (error) {
-        if (body.reportRun === token && body.isConnected) {
-          policy.innerHTML = "";
-          output.innerHTML = issue(error);
-        }
+        if (pending !== request || !body.isConnected) return;
+        output.innerHTML = error?.status === 403 ? UI.noAccess({ what: "Autopilot activity" })
+          : UI.errorState({ title: "Unable to load Autopilot activity", text: "Reload the page to try again." });
       } finally {
-        if (body.reportRun === token) output.removeAttribute("aria-busy");
+        if (pending === request) output.removeAttribute("aria-busy");
       }
     }
 
-    next.addEventListener("click", (event) => {
-      if (!event.target.closest("[data-apa-review]")) return;
-      if (data.summary.open) output.querySelector('[data-apa-groups] [data-filter-key="handed"]')?.click();
-      output.querySelector("#apa-table-title").focus();
-    });
-
-    output.addEventListener("click", (event) => {
-      if (event.target.closest("[data-apa-show]")) {
-        state.showAll = !state.showAll;
-        renderRows();
-        output.querySelector("[data-apa-show]")?.focus();
-      }
-      if (event.target.closest("a") || window.getSelection()?.toString()) return;
-      event.target.closest("[data-apa-linked]")?.querySelector("a")?.click();
-    });
-
     UI.bindFilterChips(body.querySelector("[data-apa-periods]"), (key) => {
-      if (!periods.some(([name]) => name === key)) return;
-      state.period = key;
-      if (typeof Router.rememberFilters === "function") Router.rememberFilters({ period: key });
+      if (key === period) return;
+      period = key;
+      Router.rememberFilters?.({ period });
       void load();
+    });
+    UI.bindFilterChips(body.querySelector("[data-apa-types]"), (key) => {
+      type = key;
+      renderRows();
+    });
+    body.querySelector("[data-apa-person]").addEventListener("change", (event) => {
+      needsPerson = event.target.checked;
+      renderRows();
+    });
+    output.addEventListener("click", (event) => {
+      if (event.target.closest("a") || window.getSelection()?.toString()) return;
+      const row = event.target.closest("[data-apa-row]");
+      if (!row) return;
+      const detail = row.nextElementSibling;
+      const open = detail.hidden;
+      detail.innerHTML = open ? expanded(visible[Number(row.dataset.apaRow)]) : "";
+      detail.hidden = !open;
+      row.classList.toggle("is-expanded", open);
+      row.querySelector(".apa-expand").setAttribute("aria-expanded", String(open));
     });
     await load();
   }

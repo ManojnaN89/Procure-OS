@@ -16,6 +16,7 @@ from p2p.agents import ai_feed, autonomy, autopilot_capacity, autopilot_policy, 
 from p2p.agents import autopilot_activity_chains as timeline
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, round_money
+from p2p.invoices import service as invoices
 from p2p.platform import permissions
 from p2p.platform.rows import rows
 
@@ -55,9 +56,11 @@ STEP_WORDS = {
     "po.issue": "Issue the PO",
     "po.send": "Send the PO",
     "supplier.change": "Accept the supplier's change",
-    "supplier.remind": "Remind the supplier",
-    "delivery.remind": "Chase the delivery",
+    "supplier.remind": "Send reminder",
+    "delivery.remind": "Send reminder",
     "receipt.reconcile": "Match the receipt",
+    "invoice.read": "Review invoice",
+    "invoice.match": "Review invoice match",
 }
 # Why Autopilot stopped, in words, where the recorded reason is a check label or names a policy revision.
 STOP_WORDS = {
@@ -340,8 +343,20 @@ def _chains(
     handed: list[dict[str, Any]],
     events: list[dict[str, Any]],
     may_read: Callable[[timeline.Record], bool],
-) -> list[dict[str, Any]]:
-    stations = [timeline.audit_station(event) for event in events]
+) -> tuple[list[dict[str, Any]], dict[timeline.Record, list[dict[str, Any]]]]:
+    reasons = {
+        (_COMPLETION_AUDITS.get(row["action"]), row["record"]["kind"], row["record"]["ref"]): _trail_reason(row)
+        for row in reversed(done)
+        if row["record"]
+    }
+    stations = []
+    for event in events:
+        station = timeline.audit_station(event)
+        reason = reasons.get((event["action"], *station.key)) if event["actor_type"] != "user" else None
+        if reason and event["action"] != "po.send":
+            why = " · ".join(part for part in (station.reason, reason) if part)
+            station = timeline.Station(station.label, station.record, station.at, station.state, why)
+        stations.append(station)
     anchors = {
         timeline.audit_record(event)
         for event in events
@@ -355,7 +370,9 @@ def _chains(
     }
     for row in done:
         if record := row["record"]:
-            station = timeline.Station(_DONE_STATIONS.get(row["action"], row["what"]), record, row["at"])
+            station = timeline.Station(
+                _DONE_STATIONS.get(row["action"], row["what"]), record, row["at"], reason=_trail_reason(row)
+            )
             anchors.add(station.key)
             if (_COMPLETION_AUDITS.get(row["action"]), station.key) not in audited:
                 stations.append(station)
@@ -366,6 +383,7 @@ def _chains(
                 record,
                 row["at"],
                 "person" if row["state"] == "closed" else "waiting",
+                _trail_reason(row),
             )
             anchors.add(station.key)
             human_at = human_completions.get((_COMPLETION_AUDITS.get(row["action"]), station.key))
@@ -378,7 +396,146 @@ def _chains(
                 key = ("material_request", ref)
                 if may_read(key):
                     parents.setdefault(key, set()).add(timeline.audit_record(event))
-    return timeline.build(stations, parents, anchors)
+    return timeline.build(stations, parents, anchors), timeline.record_trails(stations, parents, anchors)
+
+
+def _trail_reason(row: dict[str, Any]) -> str:
+    return " · ".join(part for part in (row["details"], row.get("reason") or row.get("why"), row.get("owner")) if part)
+
+
+def _passed(row: dict[str, Any]) -> list[str]:
+    return [
+        str(check["detail"]) for check in row["checks"] or [] if check.get("status") == "pass" and check.get("detail")
+    ]
+
+
+_DONE_DISPLAY = {
+    "po.issue": "Issued and sent PO",
+    "po.send": "Issued and sent PO",
+    "rfq.send": "Sent RFQ",
+    "request.approve": "Approved request",
+}
+_PERSON_DISPLAY = {
+    "rfq.award": "Award",
+    "request.approve": "Approve request",
+    "po.issue": "Approve PO",
+    "po.send": "Send PO",
+    "rfq.send": "Send RFQ",
+}
+
+
+def _records(
+    db: Session,
+    done: list[dict[str, Any]],
+    handed: list[dict[str, Any]],
+    trails: dict[timeline.Record, list[dict[str, Any]]],
+    today: date,
+) -> list[dict[str, Any]]:
+    activities: dict[timeline.Record, list[dict[str, Any]]] = {}
+    for row in sorted([*done, *handed], key=lambda item: item["at"], reverse=True):
+        if record := row["record"]:
+            activities.setdefault((record["kind"], record["ref"]), []).append(row)
+    facts = timeline.facts(db, set(activities))
+    records = []
+    for key, entries in activities.items():
+        latest = entries[0]
+        wait = next((entry for entry in entries if entry.get("state") in {"open", "overdue"}), None)
+        fact = facts.get(key)
+        status, tone, person, steps = (
+            timeline.current(key[0], fact, today)
+            if fact
+            else ("Waiting" if wait else "Done", "waiting" if wait else "approved", None, [])
+        )
+        if wait and not person:
+            person = _PERSON_DISPLAY.get(wait["action"], wait["what"])
+        trail = trails.get(key, [])
+        if fact and key[0] == "po":
+            trail = _po_release_trail(trail, fact, entries)
+        labels = {step["label"] for step in trail}
+        records.append(
+            {
+                "record": latest["record"],
+                "title": fact.get("title") if fact else None,
+                "subtitle": timeline.subtitle(key[0], fact) if fact else None,
+                "what": "Stopped for a person"
+                if "state" in latest
+                else _DONE_DISPLAY.get(latest["action"], latest["what"]),
+                "value": next((entry["value"] for entry in entries if entry["value"] is not None), None)
+                or timeline.record_amount(fact or {}),
+                "at": latest["at"],
+                "status": status,
+                "tone": tone,
+                "person_action": person,
+                "owner": wait["owner"] if wait else None,
+                "trail": trail + [step for step in steps if step["label"] not in labels],
+                "checks_passed": list(dict.fromkeys(check for entry in reversed(entries) for check in entry["passed"])),
+            }
+        )
+    return records
+
+
+def _invoice_activity(
+    db: Session, uid: int, since: datetime, until: datetime, plant: str | None
+) -> list[dict[str, Any]]:
+    """Use the audited automatic match. A match run by a person remains on the invoice."""
+    matches = []
+    for event in timeline.invoice_matches(db, since, until, plant):
+        ref, after = event["ref"], event["after"] or {}
+        if not invoices.can_read(db, uid, ref):
+            continue
+        blocked = after.get("result") == "blocked"
+        price = "price_variance" in (after.get("reasons") or [after.get("reason")])
+        what = (
+            "Matched; stopped at price"
+            if blocked and price
+            else ("Matched; stopped for a person" if blocked else "Matched invoice")
+        )
+        why = "Price variance requires a decision" if blocked and price else event["reason"]
+        matches.append(
+            {
+                "record": {"kind": "invoice", "ref": ref, "version": None},
+                "action": "invoice.match",
+                "what": what,
+                "at": event["at"],
+                "value": None,
+                "details": event["rule_version"],
+                "reason": why,
+                "passed": [],
+                "stopped": blocked,
+            }
+        )
+    return matches
+
+
+def _po_release_trail(
+    trail: list[dict[str, Any]], fact: dict[str, Any], entries: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    sent = next(
+        (
+            row
+            for row in entries
+            if row["action"] in {"po.issue", "po.send"}
+            and "state" not in row
+            and str(row["record"]["version"]) == str(fact["version"])
+        ),
+        None,
+    )
+    if sent is None or fact["release_state"] != "sent":
+        return trail
+    issued, end = fact["drafted_at"], fact["available_at"]
+    minutes = (end - issued) // timedelta(minutes=1)
+    steps = [{"label": "PO issued", "progress": "done", "at": issued, "reason": _trail_reason(sent)}]
+    if minutes > 0:
+        steps.append(
+            {
+                "label": f"Undo window {minutes} min",
+                "progress": "done",
+                "at": issued,
+                "end": end,
+                "reason": "Nobody undid it",
+            }
+        )
+    return sorted([*steps, *trail], key=lambda item: item["at"])
 
 
 def _values(db: Session, done: list[dict[str, Any]], awards: dict[str, Any]) -> dict[int, Decimal | None]:
@@ -474,6 +631,8 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
     def visible(row: dict[str, Any]) -> bool:
         if plant and row["location_code"] != plant:
             return False
+        if row["subject_type"] == "invoice" and not invoices.can_read(db, uid, row["subject_ref"]):
+            return False
         if admin:
             return True
         key = (*_subject_key(row), row["location_code"], row["assignee_id"], row["evidence"].get("department"))
@@ -543,6 +702,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             "short_reason": _short_done(row),
             "at": row["done_at"],
             "details": f"Policy version {row['policy_revision']}",
+            "passed": _passed(row),
         }
         for row in grouped["done"]
     ]
@@ -563,6 +723,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
                 completed_at.get((_COMPLETION_AUDITS.get(row["action"]), (row["subject_type"], row["subject_ref"]))),
             ),
             "details": _details(row),
+            "passed": _passed(row),
         }
         for row in grouped["handed"]
     ]
@@ -581,6 +742,17 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
     orders_sent = sum(row["action"] in {"po.issue", "po.send"} for row in grouped["done"])
     rfqs_sent = sum(row["action"] == "rfq.send" for row in grouped["done"])
     oldest = min((item["since"] for item in handed if item["state"] != "closed"), default=None)
+    chains, trails = _chains(db, done, handed, audit_rows, may_read)
+    invoice_actions = _invoice_activity(db, uid, since, until, plant)
+    for entry in invoice_actions:
+        trails.setdefault(("invoice", entry["record"]["ref"]), []).append(
+            {
+                "label": "Match invoice",
+                "progress": "done",
+                "at": entry["at"],
+                "reason": _trail_reason(entry),
+            }
+        )
     return {
         "period": period,
         "from": start,
@@ -601,7 +773,10 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             "order_minutes": ORDER_MINUTES,
             "undone": sum(event["action"] == "autopilot.po_undo" for event in audit_rows),
         },
-        "chains": _chains(db, done, handed, audit_rows, may_read),
+        "chains": chains,
+        "records": _records(db, [*done, *invoice_actions], handed, trails, today),
+        "invoice_actions": len(invoice_actions),
+        "invoice_stops": sum(entry["stopped"] for entry in invoice_actions),
         "done": done,
         "handed": handed,
         "checks": checks,

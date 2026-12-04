@@ -376,9 +376,9 @@ def reassign(
     stuck = _row_for(db, str(task[2]), today, cal)
     if stuck is None:
         raise CaseError("nothing is stuck any more; check it again to close the case")
-    if not may_act(db, stuck, to):
-        need = stuck.act or "the right to act on it"
-        raise CaseError(f"{name_of(db, org_code_of(db, to))} cannot act on this: needs `{need}`")
+    target = org_code_of(db, to)
+    if refusal := exceptions.action_refusal(stuck, to, target, _granted(db, to)):
+        raise CaseError(f"{name_of(db, target)} cannot act on this: {refusal}")
     sla = Decimal(str(task[6]))
     due = sla_due(now, sla, cal)
     chain = _manager_chain(db, tenant, to)

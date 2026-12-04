@@ -110,7 +110,8 @@ const ReceivingView = {
       ]);
       if (!wrap.isConnected) return;
       this.places = places;
-      if (inbound) this.paintInbound(wrap, rows);
+      if (inbound) this.paintInbound(wrap, rows, Router.context?.params);
+      else if (mode === "receipts") this.paintReceiptList(wrap, rows);
       else this.paintReceipts(container, wrap, rows, mode);
     } catch (error) {
       if (!wrap.isConnected) return;
@@ -120,8 +121,11 @@ const ReceivingView = {
   },
 
   orderHref(no) {
-    return Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view")
-      ? "#/purchase-orders/" + encodeURIComponent(no) : "";
+    if (!Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view")) return "";
+    if (Auth.can("price.view")) {
+      return "#/purchase-orders/" + encodeURIComponent(no);
+    }
+    return Auth.can("track.view") ? `#/track/${encodeURIComponent(no)}?view=document` : "";
   },
 
   mountQueueTabs(container, { menu, tab, params }) {
@@ -146,63 +150,165 @@ const ReceivingView = {
       note.lines?.some((item) => item.line_no === line.line_no));
   },
 
-  paintInbound(wrap, orders) {
-    const today = businessToday();
-    const through = businessDate((7 - new Date(today).getUTCDay()) % 7);
-    const groups = [
-      ["Arriving today", []], ["On the way", []], ["Expected this week", []], ["Overdue", []], ["Later or awaiting a date", []],
-    ];
-    for (const order of orders) {
-      const dates = [...new Set(order.lines.map((line) => this.dispatchFor(order, line)?.expected_on || line.due)
+  inboundRows(orders, today) {
+    const through = businessDate(7, today);
+    return orders.flatMap((order) => {
+      const lines = order.lines.filter((line) => Number(line.still_due) > 0);
+      if (!lines.length) return [];
+      const dispatches = [...new Set(lines.map((line) => this.dispatchFor(order, line)).filter(Boolean))];
+      const dates = [...new Set(lines.map((line) => line.due || this.dispatchFor(order, line)?.expected_on)
         .filter(Boolean))].sort();
-      const expected = dates[0];
-      const dispatches = [...new Set(order.lines.map((line) => this.dispatchFor(order, line)).filter(Boolean))];
-      const group = expected === today ? 0 : expected && expected < today ? 3 :
-        dispatches.length ? 1 : expected && expected <= through ? 2 : 4;
-      groups[group][1].push({ order, expected, dates, dispatches });
-    }
-    wrap.innerHTML = groups.filter(([, rows], index) => rows.length || index < 4).map(([title, rows]) => {
-      const table = rows.length ? this.inboundTable(title, rows) : UI.recordEmpty("No deliveries");
-      return UI.card({ title, body: table, cls: "receipt-inbound-group",
-        sub: title === "On the way" ? "Supplier dispatched" : "" });
-    }).join("");
-    wrap.querySelectorAll(".receipt-inbound-group").forEach((group) => {
-      if (group.querySelector("[data-suite-table]")) UI.bindTable(group);
-    });
+      const first = dates[0];
+      const bucket = first < today ? "overdue" : first === today ? "today" : dispatches.length ? "transit" :
+        first && first <= through ? "week" : "later";
+      const displayDates = [...new Map(lines.filter((line) => line.due)
+        .map((line) => [`${line.due}/${line.due_source}`, line])).values()].sort((a, b) => a.due.localeCompare(b.due));
+      return [{ order, lines, dispatches, first, bucket, displayDates }];
+    }).sort((a, b) => (a.first || "9999").localeCompare(b.first || "9999"));
   },
 
-  inboundTable(title, rows) {
-    const overdue = title === "Overdue";
+  paintInbound(wrap, orders, params = {}) {
+    const today = businessToday();
+    const rows = this.inboundRows(orders, today);
+    const buckets = [
+      ["overdue", "Overdue"], ["today", "Due today"], ["transit", "On the way"], ["week", "Next 7 days"], ["later", "Later"],
+    ];
+    const locations = [...new Set(rows.map(({ order }) => order.ship_to).filter(Boolean))];
+    const activeLocations = String(params.location || params.locations || "").split(",").filter(Boolean);
+    const plantNames = locations.map((code) => [code, Master.name(null, code, this.places?.get(code) || code)])
+      .sort((a, b) => a[1].localeCompare(b[1]));
+    let active = buckets.some(([key]) => key === params.bucket) ? params.bucket : "";
+    let { dueOn, dueBefore, dueThrough } = params;
+    wrap.innerHTML = `<div class="receipt-inbound-tools">
+      ${UI.filterChips({ label: "Inbound delivery dates", items: buckets.map(([key, label]) => ({ key, label, count: 0 })) })}
+      ${UI.filterSelect({ label: "Plant", name: "plant", options: [["", "All plants"], ...plantNames],
+        value: activeLocations.length === 1 ? activeLocations[0] : "" })}
+      <label class="table-search"><span class="sr-only">Search inbound deliveries</span>
+        <input id="listSearch" type="search" placeholder="PO, supplier or item" autocomplete="off" value="${this.esc(params.search || params.item || "")}"></label>
+      </div><div data-inbound-table class="receipt-compact-table"></div>`;
+    const plant = wrap.querySelector("[name=plant]");
+    const search = wrap.querySelector("#listSearch");
+    const table = wrap.querySelector("[data-inbound-table]");
+    const chips = [...wrap.querySelectorAll("[data-filter-key]")];
+    let scope = activeLocations;
+    const draw = () => {
+      const needle = search.value.trim().toLowerCase();
+      const matches = rows.filter(({ order, lines }) =>
+        (!scope.length || scope.includes(order.ship_to)) &&
+        (!(dueOn || dueBefore || dueThrough) || lines.some(({ due }) => due &&
+          (!dueOn || due === dueOn) && (!dueBefore || due < dueBefore) && (!dueThrough || due <= dueThrough))) && (!needle ||
+          [order.id, order.supplier, ...lines.flatMap((line) => [line.name, line.item_code])]
+            .some((value) => String(value || "").toLowerCase().includes(needle))));
+      for (const chip of chips) {
+        const key = chip.dataset.filterKey;
+        chip.setAttribute("aria-pressed", String(key === active));
+        chip.querySelector("span").textContent = matches.filter((row) => row.bucket === key).length;
+      }
+      table.innerHTML = this.inboundTable(matches.filter((row) => !active || row.bucket === active), today);
+      UI.bindTable(table);
+    };
+    for (const chip of chips) chip.addEventListener("click", () => {
+      active = active === chip.dataset.filterKey ? "" : chip.dataset.filterKey;
+      dueOn = dueBefore = dueThrough = "";
+      draw();
+    });
+    plant.addEventListener("change", () => {
+      scope = plant.value ? [plant.value] : [];
+      draw();
+    });
+    UI.bindSearch(search, draw);
+    draw();
+  },
+
+  inboundDate({ due, due_source: source }, today) {
+    const late = Math.round((Date.parse(today) - Date.parse(due)) / 86400000);
+    const date = UI.date(due, { short: true });
+    const label = source === "promised" ? date : `Needed ${date}`;
+    return UI.tableText(label, late > 0 ? "receipt-late" : "") +
+      (late > 0 ? UI.tableText(`${plural(late, "day")} late`, "receipt-late cell-muted") :
+        late === 0 ? UI.tableText("Today", "cell-muted") : "");
+  },
+
+  inboundTable(rows, today) {
+    const canReceive = Auth.can("grn.create");
+    const canRemind = Auth.can("po.send") && Auth.can("price.view");
     return UI.dataTable({
-      label: title,
+      label: "Inbound deliveries", empty: "No matching deliveries", minWidth: 820,
       columns: [
-        { key: "order", label: "Order and supplier" },
-        { key: "items", label: "Items still to come", sort: false }, { key: "expected", label: "Expected" },
-        ...(overdue ? [{ key: "owner", label: "Owner", sort: false }] : []),
-        { key: "dispatch", label: "Supplier dispatch", sort: false }, { key: "action", label: "", sort: false },
+        { key: "order", label: "Purchase order" }, { key: "items", label: "Items still to come", sort: false },
+        { key: "promised", label: "Promised" }, { key: "dispatch", label: "Dispatch note", sort: false },
+        { key: "buyer", label: "Buyer" },
+        { key: "actions", label: "Action", width: canReceive && canRemind ? 196 : undefined },
       ],
-      rows: rows.sort((a, b) => (a.expected || "9999").localeCompare(b.expected || "9999")).map(({ order, expected, dates, dispatches }) => ({
-        key: order.id, values: { order: order.id, expected },
+      rows: rows.map(({ order, lines, first, bucket, displayDates, dispatches }) => ({
+        key: order.id, values: { order: order.id, promised: first, buyer: order.buyer },
         cells: {
-          order: UI.documentNumber(order.id, { href: this.orderHref(order.id) }) + UI.tableText(order.supplier, "cell-muted"),
-          items: order.lines.map((line) =>
-            UI.tableText(`${Master.name(line.name, line.item_code, "Item")} · ${UI.quantity(line.still_due, line.uom, 4)}`) +
-            (overdue ? UI.tableText(line.due_source === "promised" ? `Promised ${UI.date(line.due)}` : "No promised date",
-              "cell-muted") : "")).join(""),
-          owner: overdue ? UI.tableText(order.buyer ? `Buyer · ${order.buyer}` : "Buyer") : "",
-          expected: dates.length ? dates.map((date) => UI.tableText(UI.date(date))).join("") : "—",
+          order: UI.documentNumber(order.id, { href: this.orderHref(order.id), showType: false }) +
+            UI.tableText(order.supplier, "cell-muted"),
+          items: this.listItems(lines, "still_due"),
+          buyer: UI.tableText(order.buyer || "—"),
+          promised: displayDates.map((line) => this.inboundDate(line, today)).join("") || "—",
           dispatch: dispatches.length ? dispatches.map((note) =>
-            UI.tableText([`Shipped ${UI.date(note.shipped_on)}`, note.vehicle, note.lr_no && `LR ${note.lr_no}`,
-              note.eway_bill && `E-way bill ${note.eway_bill}`,
-              note.expected_on && `Expected ${UI.date(note.expected_on)}`].filter(Boolean).join(" · ")) +
-            note.lines.filter((line) => note.in_transit_lines?.includes(line.line_no) ?? true).map((line) =>
-              UI.tableText(`${line.name} · ${UI.quantity(line.qty, line.uom, 4)}`, "cell-muted")).join("")).join("")
-            : UI.tableText(order.dispatches?.length ? "No shipment in transit" : "No dispatch note on file", "cell-muted"),
-          action: overdue ? (this.orderHref(order.id) ? `<a class="btn btn-sm" href="${this.orderHref(order.id)}">Chase</a>` : "")
-            : Auth.can("grn.create") ? `<a class="btn btn-sm btn-primary" href="${this.receiveHref(order.id)}">Receive</a>` : "",
+            UI.tableText([note.lr_no && `LR ${note.lr_no}`, note.vehicle].filter(Boolean).join(" · ") || "—") +
+            UI.tableText([`Dispatched ${UI.date(note.shipped_on, { short: true })}`,
+              note.expected_on && `Expected ${UI.date(note.expected_on, { short: true })}`].filter(Boolean).join(" · "), "cell-muted")).join("")
+            : UI.tableText(order.dispatches?.length ? "No shipment in transit" : "None on file", "cell-muted"),
+          actions: (bucket === "overdue" && canRemind
+            ? `<a class="btn btn-sm" href="${this.orderHref(order.id)}?tab=supplier">Send reminder</a>` : "") +
+            (canReceive ? `<a class="btn btn-sm${bucket === "today" ? " btn-primary" : ""}"
+              href="${this.receiveHref(order.id)}">Receive</a>` : ""),
         },
       })),
     });
+  },
+
+  listItems(items, quantity = "qty") {
+    return items?.map((item) =>
+      UI.tableText(`${Master.name(item.name, item.item_code || item.code, "Item")} · ${UI.quantity(item[quantity], item.uom, 4)}`)
+    ).join("") || "—";
+  },
+
+  returnHref(no) {
+    return `#/goods-receipt/returns/${encodeURIComponent(no)}`;
+  },
+
+  paintReceiptList(wrap, rows) {
+    const quality = {
+      not_required: ["No inspection needed", "draft"], pending: ["Waiting for inspection", "waiting"],
+      passed: ["Passed", "done"], failed: ["Some rejected", "blocked"],
+    };
+    wrap.classList.add("receipt-compact-table");
+    wrap.innerHTML = UI.dataTable({
+      label: "Goods receipts", empty: "No goods receipts",
+      columns: [
+        { key: "receipt", label: "Receipt" }, { key: "order", label: "Purchase order" },
+        { key: "items", label: "Items received", sort: false }, { key: "received", label: "Received" },
+        { key: "person", label: "By" }, { key: "quality", label: "Quality" },
+      ],
+      rows: rows.map((row) => {
+        const person = UI.person(row.received_by, row.received_by_name === row.received_by ? "" : row.received_by_name);
+        const checked = [row.inspected_by_name, row.inspected_at && UI.date(row.inspected_at, { short: true })].filter(Boolean).join(", ");
+        const returns = (row.return_nos || []).map((no) =>
+          UI.documentNumber(no, { href: this.returnHref(no), showType: false })).join(" ");
+        const rejections = row.rejections || [];
+        const reasons = [...new Set(rejections.map(({ reason }) => reason).filter(Boolean))].join(" · ");
+        const [label, tone] = quality[row.inspection] || [];
+        const rejected = rejections.length === 1 && `${UI.quantity(rejections[0].qty, rejections[0].uom, 4)} rejected`;
+        return { key: row.id, values: { receipt: row.id, order: row.po_no, received: row.received_at, person,
+          quality: quality[row.inspection]?.[0] }, cells: {
+          receipt: UI.documentNumber(row.id, { href: this.recordHref(row.id, "receipts"), showType: false }),
+          order: UI.documentNumber(row.po_no, { href: this.orderHref(row.po_no), showType: false }) +
+            UI.tableText(row.supplier, "cell-muted"),
+          items: this.listItems(row.received_items || row.items), received: UI.date(row.received_at, { short: true }),
+          person: UI.tableText(person),
+          quality: (row.status === "reversed" ? statusBadge(row.status) :
+            rejected || label ? UI.statusChip(rejected || label, rejected ? "blocked" : tone) : "—") +
+            (checked ? UI.tableText(checked, "cell-muted") : "") + (reasons ? UI.tableText(reasons, "cell-muted") : "") +
+            (returns ? `<div>${returns}</div>` : ""),
+        } };
+      }),
+    });
+    UI.bindTable(wrap);
   },
 
   paintReceipts(container, wrap, all, mode) {
@@ -354,7 +460,6 @@ const ReceivingView = {
       facets: [["Ship to", this.place(order.ship_to, order.ship_to_name)],
         ["Dispatch reference", this.esc(dispatch?.lr_no || "")], ["Expected", dispatch?.expected_on ? UI.date(dispatch.expected_on) : ""],
         ["Tolerance", tolerances.length > 1 ? "Varies by item" : tolerances[0] || ""]],
-      actions: this.orderHref(poNo) ? `<a class="btn" href="${this.orderHref(poNo)}">Open purchase order</a>` : "",
     });
     const lines = `<div class="table-wrap suite-receive-lines"><table class="data-table" aria-label="Items to receive">
       <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received so far</th><th class="num">Still to come</th>
