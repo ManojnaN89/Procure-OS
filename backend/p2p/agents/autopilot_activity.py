@@ -20,7 +20,7 @@ from p2p.invoices import service as invoices
 from p2p.platform import permissions
 from p2p.platform.rows import rows
 
-Period = Literal["today", "week", "month"]
+Period = Literal["today", "week", "month", "recent"]
 Group = Literal["done", "handed", "checks"]
 # Estimated manual handling time per completed dispatch, from the activity design.
 RFQ_MINUTES = 15
@@ -138,6 +138,8 @@ def period_range(period: Period, today: date) -> tuple[date, date]:
         return today - timedelta(days=today.weekday()), today
     if period == "month":
         return today.replace(day=1), today
+    if period == "recent":
+        return today - timedelta(days=29), today
     return today, today
 
 
@@ -557,6 +559,22 @@ def _values(db: Session, done: list[dict[str, Any]], awards: dict[str, Any]) -> 
     return values
 
 
+def _sent_orders(db: Session, since: datetime, until: datetime, plant: str | None) -> list[dict[str, Any]]:
+    return rows(
+        db,
+        """
+        select no, request_no, version, taxable, sent_at from po
+        where sent_at >= :since and sent_at < :until and status <> 'cancelled'
+          and nullif(human_approval_role, '') is null and (touchless or approved_by = 'service:autopilot')
+          and (cast(:plant as text) is null or ship_to_location = :plant)
+        order by sent_at, no
+        """,
+        since=since,
+        until=until,
+        plant=plant,
+    )
+
+
 def _strip(db: Session, start: date, end: date, plant: str | None, autopilot_orders: int) -> dict[str, Any]:
     """Time and value for the period: orders placed, their value, how many Autopilot sent, request to order time."""
     orders = rows(
@@ -743,7 +761,33 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
         }
         for row in grouped["checks"]
     ]
-    orders_sent = sum(row["action"] in {"po.issue", "po.send"} for row in grouped["done"])
+    sent = {
+        row["record"]["ref"]
+        for row in done
+        if row["action"] in {"po.issue", "po.send"} and row["record"] and row["record"]["kind"] == "po"
+    }
+    for order in _sent_orders(db, since, until, plant):
+        no = order["no"]
+        if no in sent or not may_read(("po", no)):
+            continue
+        sent.add(no)
+        value = round_money(order["taxable"])
+        done.append(
+            {
+                "action": "po.send",
+                "what": DONE_WORDS["po.send"],
+                "record": {"kind": "po", "ref": no, "version": order["version"]},
+                "value": str(value),
+                "at": order["sent_at"],
+                "passed": [],
+                "reason": "The issued order records Autopilot approval and supplier dispatch",
+                "short_reason": "Issued and sent by Autopilot",
+                "details": "",
+            }
+        )
+        case_key = order["request_no"] or no
+        by_case[case_key] = max(value, by_case.get(case_key, Decimal(0)))
+    orders_sent = len(sent)
     rfqs_sent = sum(row["action"] == "rfq.send" for row in grouped["done"])
     oldest = min((item["since"] for item in handed if item["state"] != "closed"), default=None)
     chains, trails = _chains(db, done, handed, audit_rows, may_read)

@@ -1,6 +1,5 @@
 """The role home board of the main app's Dashboard (`GET /api/workspace/board/{board}`). Read only."""
 
-from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.platform import boards, reference, routing
-from p2p.platform.boards import manager
+from p2p.platform.boards import admin, buying, manager, supply
 from p2p.platform.boards.common import Env
 from p2p.platform.permissions import require_any
 
@@ -25,10 +24,54 @@ def budget_use(
     return {"rows": [
         {"holder": r["holder"], "centre": r["centre"], "name": r["name"], "tone": r["tone"],
          "budget": str(r["budget"]), "used": str(r["used"]),
-         "percent": str((r["share"] * 100).quantize(Decimal("0.01"))) if r["share"] is not None else None}
+         "percent": str(r["percent"]) if r["percent"] is not None else None}
         for r in manager.budgets(env)
         if (not watch or r["tone"]) and (holder is None or r["holder"] == holder and r["centre"] == centre)
     ]}  # fmt: skip
+
+
+@router.get("/workspace/delivery-risk-lines", dependencies=[Depends(require_any(*supply.RISK_READ))])
+def delivery_risk_lines(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    env = Env(db, ctx, business_today(), reference.calendar_for(db))
+    return [
+        {
+            "record": r["po_no"],
+            "item": f"Line {r['line_no']} · {r['description'] or r['item_code']} · {r['supplier']}",
+            "reason": "Delivery overdue" if r["due"] < env.today else "Promised after the need-by date",
+            "owner": r["owner"],
+            "nextStep": "Confirm a recovery date with the supplier",
+            "due": r["due"],
+            "value": str(r["value"]),
+            "href": f"#/purchase-orders/{r['po_no']}",
+            "action": "Open order",
+        }
+        for r in supply.at_risk(env, supply.open_lines(env))
+    ]
+
+
+@router.get("/workspace/requests-to-buy", dependencies=[Depends(require_any(*buying.BUY_READ))])
+def requests_to_buy(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    env = Env(db, ctx, business_today(), reference.calendar_for(db))
+    return [
+        {
+            "record": r["request_no"],
+            "item": f"Line {r['line_no']} · {r['name']}",
+            "reason": "Approved line waiting for sourcing",
+            "owner": r["owner"],
+            "nextStep": "Choose a buying route",
+            "due": r["need_by"],
+            "value": str(r["value"]) if r["value"] is not None else None,
+            "href": f"#/requisitions/{r['request_no']}",
+            "action": "Open request",
+        }
+        for r in buying.lines_to_buy(env)
+    ]
+
+
+@router.get("/workspace/imports-needing-attention", dependencies=[Depends(require_any("admin.settings"))])
+def imports_needing_attention(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    env = Env(db, ctx, business_today(), reference.calendar_for(db))
+    return admin.imports(env)
 
 
 @router.get("/workspace/board/{board}")

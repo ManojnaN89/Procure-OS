@@ -162,7 +162,8 @@ def activity(
         left join user_profile u on a.actor_type = 'user' and u.user_id::text = replace(a.actor_id, 'user:', '')
         left join org_user o on a.actor_type = 'user' and o.code = a.actor_id
         left join record_events cursor_event on cursor_event.id = t.cursor_id
-        where t.cursor_id = 0 or (a.at, a.id) > (cursor_event.at, cursor_event.id)
+        where a.action <> 'demo.history_date'
+          and (t.cursor_id = 0 or (a.at, a.id) > (cursor_event.at, cursor_event.id))
         order by a.at, a.id limit :limit
         """,
         entity=entity,

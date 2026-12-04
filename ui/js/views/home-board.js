@@ -20,7 +20,11 @@ const HomeBoard = (() => {
 
   function header(data) {
     const day = dateLine.format(new Date(data.as_of + "T12:00:00+05:30"));
-    const places = data.places?.length ? ` · ${data.places.join(" and ")}` : "";
+    const names = data.places || [];
+    const generic = names.some((name) => /^(plant|location)$/i.test(name.trim()));
+    const placeLabel = names.length > 1 && (generic || new Set(names).size !== names.length)
+      ? plural(names.length, "location") : names.join(" and ");
+    const places = placeLabel ? ` · ${placeLabel}` : "";
     const action = data.action ? `<a class="btn btn-primary" href="${esc(data.action.href)}">${esc(data.action.label)}${arrow}</a>` : "";
     return `<header class="hb-head"><div><div class="hb-date">${esc(day + places)}</div>
       <h1>${esc(UI.displayText(data.headline))}</h1></div>${action}</header>`;
@@ -75,7 +79,7 @@ const HomeBoard = (() => {
       return;
     }
     try {
-      data = await API.getJSON("/api/autopilot/activity?period=today");
+      data = await API.getJSON("/api/autopilot/activity?period=recent");
     } catch {
       outlet.remove();
       return;
@@ -83,9 +87,9 @@ const HomeBoard = (() => {
     if (!outlet.isConnected) return;
     const done = data.done || [];
     const groups = [...Map.groupBy(done, (item) => item.what || item.action)].map(([what, items]) => `${what}: ${items.length}`);
-    const what = groups.length ? groups.join(" · ") : "Nothing done on its own yet today";
-    outlet.outerHTML = `<a class="card hb-auto" href="#/automated-report"><span class="hb-tile is-auto" aria-hidden="true"><i class="ti ti-bolt"></i></span>
-      <span><strong>Autopilot did ${esc(plural(data.summary?.done ?? done.length, "thing"))} since yesterday</strong>
+    const what = groups.length ? groups.join(" · ") : "No completed actions in the last 30 days";
+    outlet.outerHTML = `<a class="card hb-auto" href="#/automated-report?period=recent&amp;view=done"><span class="hb-tile is-auto" aria-hidden="true"><i class="ti ti-bolt"></i></span>
+      <span><strong>Autopilot did ${esc(plural(data.summary?.done ?? done.length, "action"))} in the last 30 days</strong>
       <span class="hb-auto-what">${esc(what)}</span></span><span class="hb-auto-more">see each with its reason${arrow}</span></a>`;
   }
 

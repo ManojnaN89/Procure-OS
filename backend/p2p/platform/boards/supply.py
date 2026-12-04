@@ -5,11 +5,14 @@ from decimal import Decimal
 from typing import Any
 
 from p2p.formulas import boards as rules
+from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
-from p2p.platform.boards.common import SUPPLIER, Env, inr, kpi
+from p2p.platform.boards.common import SUPPLIER, Env, kpi
+from p2p.platform.permissions import can
 from p2p.platform.rows import rows as _rows
 
-RISKS = "#/purchasing-workbench/purchase-orders?tab=late"
+RISKS = "#/purchase-orders?tab=late"
+RISK_READ = ("po.create", "po.send", "po.approve", "price.view")
 
 
 def open_lines(env: Env) -> list[dict[str, Any]]:
@@ -20,10 +23,11 @@ def open_lines(env: Env) -> list[dict[str, Any]]:
         f"""
         select l.po_no, l.line_no, l.item_code, l.description, l.need_by, l.promised_date,
                coalesce(l.promised_date, l.need_by) as due, p.supplier_code,
-               {SUPPLIER} as supplier, p.ship_to_location,
+               {SUPPLIER} as supplier, p.ship_to_location, buyer.name as owner,
                round((l.qty - l.received_qty) * l.unit_price, 2) as value,
                b.need_by as build_need_by, b.need_by is not null as feeds_build
         from po_line l join po p on p.no = l.po_no join supplier s on s.code = p.supplier_code
+        left join org_user buyer on buyer.code = p.buyer
         left join lateral (
             select min(m.need_by) as need_by from material_request_buy mb
             join material_request_line ml on ml.id = mb.mr_line_id
@@ -40,7 +44,12 @@ def open_lines(env: Env) -> list[dict[str, Any]]:
 
 
 def at_risk(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [r for r in lines if rules.delivery_at_risk(r["due"], r["promised_date"], r["need_by"], env.today)]
+    return [
+        r
+        for r in lines
+        if rules.delivery_at_risk(r["due"], r["promised_date"], r["need_by"], env.today)
+        and any(can(env.db, env.uid, right, location=r["ship_to_location"]) for right in RISK_READ)
+    ]
 
 
 def feeds_build_soon(env: Env, line: dict[str, Any]) -> bool:
@@ -53,12 +62,12 @@ def risk_figure(env: Env, lines: list[dict[str, Any]], *, label: str, by_value: 
     days (for the buyer, amber otherwise)."""
     risky = at_risk(env, lines)
     value = sum((r["value"] or Decimal(0) for r in risky), Decimal(0))
-    shown = inr(value) if by_value else (f"{len(risky)} · {inr(value)}" if risky else "0")
+    shown = f"{len(risky)} · {format_inr(value)}" if risky else "0"
     soon = any(feeds_build_soon(env, r) for r in risky)
     tone = rules.RED if soon else ("" if by_value else rules.AMBER) if risky else ""
     if risky:
         overdue = sum(1 for r in risky if r["due"] and r["due"] < env.today)
-        sub = f"{count(len(risky), 'line')}: {overdue} overdue, {len(risky) - overdue} promised late"
+        sub = f"{count(len(risky), 'line')}: {overdue} overdue, {len(risky) - overdue} promised late · outstanding value before GST"
     else:
         sub = "nothing overdue or promised late"
     return kpi("delivery-risk", label, shown, sub, tone, RISKS)

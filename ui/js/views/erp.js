@@ -100,6 +100,10 @@ const ErpView = {
   },
 
   async render(container, params) {
+    if (params?.imports === "attention") return DashKit.readWorkList(container, {
+      title: "Recent imports needing attention", url: "/api/workspace/imports-needing-attention",
+      empty: "No recent imports need attention", subtitle: "Demand imports, master uploads and ERP syncs from the past seven days",
+    });
     this.runId = params && params.id ? String(params.id) : null;
     this.workSection = params?.workSection;
     this.connections = [];

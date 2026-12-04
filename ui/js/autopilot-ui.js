@@ -31,7 +31,8 @@ const AutopilotUI = (() => {
   const paths = { request: "requisitions", rfq: "rfqs", po: "purchase-orders", material_request: "material-requests" };
   const eventNames = {
     "request.approved": "Requisition approved", "rfq.send": "RFQ invitations queued", "rfq.award": "Award made",
-    "po.send": "PO sent", "grn.post": "Receipt posted", "grn.inspect": "Receipt inspected", "grn.reverse": "Receipt reversed",
+    "tds.propose": "Proposed tax deduction at source",
+    "po.send": "Purchase order sent", "grn.post": "Receipt posted", "grn.inspect": "Receipt inspected", "grn.reverse": "Receipt reversed",
     "autopilot.decision": "Autopilot decision", "autopilot.po_prepare": "PO prepared for dispatch",
     "demand.import": "ERP file loaded", "material_request.create": "Material request created",
     "stock_check.propose": "Stock check prepared", "stock_check.confirm": "Stock check confirmed",

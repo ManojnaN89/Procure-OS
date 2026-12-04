@@ -142,7 +142,7 @@ const UI = {
   },
 
   quantity(value, unit, decimals) {
-    const qty = formatQty(value, unit, decimals);
+    const qty = formatQty(value, unit, decimals ?? 4);
     return qty === "—" ? qty : [qty, this.unit(unit)].filter(Boolean).join(" ");
   },
 

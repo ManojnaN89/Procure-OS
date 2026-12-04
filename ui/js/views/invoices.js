@@ -252,7 +252,7 @@ const InvoicesView = {
     },
     to_check: {
       label: "To check",
-      rows: (r) => ["received", "matched", "awaiting_authorisation", "awaiting_approval"].includes(r.status),
+      rows: (r) => r.to_check ?? ["received", "matched", "awaiting_authorisation", "awaiting_approval"].includes(r.status),
       empty: "Nothing is waiting to be checked",
       emptyText: "Invoices you enter, notes waiting for a second person, and authorisation steps appear here.",
     },
@@ -379,7 +379,7 @@ const InvoicesView = {
             { key: "supplier", label: `${this.supplierWord()} and invoice` },
             { key: "orders", label: "Order and receipt" }, { key: "received", label: "Received", width: 116 },
             { key: "date", label: "Invoice date", width: 124 }, { key: "due", label: "Due date", width: 118 },
-            { key: "status", label: "Match", width: 245 }, { key: "total", label: "Amount", numeric: true, width: 145 },
+            { key: "status", label: "Match", width: 245 }, { key: "owner", label: "Owner", width: 130 }, { key: "total", label: "Amount", numeric: true, width: 145 },
           ],
           rows: [...draftRows, ...mine.map((r) => this.listRow(r))],
         }) + limitNote + (showDrafts && draftsError ? UI.recordEmpty("Invoice drafts could not load.") : "");
@@ -421,7 +421,7 @@ const InvoicesView = {
           `<div class="cell-muted">${this.esc(draft.number || draft.filename || "")}</div>`,
         orders: "—", received: UI.date(draft.received_on), date: UI.date(draft.date), due: "—",
         status: UI.statusChip("Check what was read", draft.problems?.length ? "blocked" : "draft"),
-        total: UI.money(draft.total, true),
+        owner: "Unassigned", total: UI.money(draft.total, true),
       },
     };
   },
@@ -442,6 +442,7 @@ const InvoicesView = {
             (r.orders?.length ? "No data yet" : "Without an order")}</div>`,
         received: UI.date(r.received_on),
         date: UI.date(r.date), due: UI.date(r.due_date), total: `<span class="u-nowrap">${UI.money(r.total, true)}</span>`,
+        owner: this.esc(r.owner || "Unassigned"),
         status: this.recordStatus(r) + (r.next_action ? `<div class="cell-muted why-summary">${UI.documentText([cause, r.next_action].filter(Boolean).join(" · "))}</div>` : ""),
       },
     };
@@ -1126,7 +1127,7 @@ const InvoicesView = {
       ["Purchase orders", orders.map((no) => this.orderLink(no)).join("<br>")],
       ["Receipts against the order", i.receipts?.length ? i.receipts.map((no) => UI.documentNumber(no)).join("<br>") : ""],
       ["E-invoice", i.irn ? "IRN recorded" : ""],
-      ["Place of supply", this.esc(i.place_of_supply || "")],
+      ["Place of supply", this.esc(i.place_of_supply_name ? `${i.place_of_supply_name} (${i.place_of_supply})` : i.place_of_supply || "")],
     ];
   },
 
@@ -1284,8 +1285,8 @@ const InvoicesView = {
     const debitSave = readOnly ? "" : `${UI.formActions({ primary: `<button type="submit" class="btn btn-primary btn-sm" id="dnSave">Raise debit note</button>` })}`;
     const lines = i.lines.map((line) => {
       const figures = readOnly
-        ? `<td>${this.esc(line.qty)}</td><td>${this.esc(line.unit_price)}</td>`
-        : `<td><input class="cn-qty u-w-input-sm" type="number" min="0" step="any" value="${this.esc(line.qty)}" aria-label="Credit quantity for ${this.esc(line.name)}"></td><td><input class="cn-price u-w-input-md" type="number" min="0" step="any" value="${this.esc(line.unit_price)}" aria-label="Credit price for ${this.esc(line.name)}"></td>`;
+        ? `<td>${this.esc(UI.quantity(line.qty, line.uom))}</td><td>${UI.money(line.unit_price, true)}</td>`
+        : `<td><input class="cn-qty u-w-input-sm" type="number" min="0" step="any" value="${this.esc(formatQty(line.qty))}" aria-label="Credit quantity for ${this.esc(line.name)}"></td><td><input class="cn-price u-w-input-md" type="number" min="0" step="any" value="${this.esc(line.unit_price)}" aria-label="Credit price for ${this.esc(line.name)}"></td>`;
       return `<tr data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.po_line_no)}" data-rate="${this.esc(line.gst_rate)}"><td class="u-nowrap">${this.docNo(line.po_no)} / ${this.esc(line.po_line_no)}</td><td>${this.esc(line.name)}</td>${figures}<td>${this.rate(line.gst_rate)}</td></tr>`;
     }).join("");
     return `<div id="invNoteForms"${readOnly ? "" : " hidden"}>

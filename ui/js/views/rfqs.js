@@ -781,23 +781,14 @@ const RfqsView = {
   },
 
   /** A file the server makes (the RFQ PDF, the Excel quote form): opened or saved, or said in words when it fails. */
-  async openFile(path, saveAs) {
+  async openPdf(path) {
     try {
       const res = await Auth.fetch(`${API.base}${path}`);
       if (!res.ok) throw new Error(String(res.status));
-      const url = URL.createObjectURL(await res.blob());
-      if (!saveAs) { window.open(url, "_blank"); return; }
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = saveAs;
-      link.click();
+      await API.downloadResponse(res, "quotation-request.pdf");
     } catch {
       UI.toast("That file could not be made. Try again in a moment.", "error");
     }
-  },
-
-  openPdf(path) {
-    return this.openFile(path);
   },
 
   routeWords(l) {

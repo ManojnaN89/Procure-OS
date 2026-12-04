@@ -1,6 +1,7 @@
 """The Admin board (configuration only): what blocks go-live, failed background jobs, logins not set up, imports that
 left rows out, and the AI calls of the day against the free tier's limit. No business figures."""
 
+import re
 from datetime import datetime, time, timedelta
 from typing import Any
 
@@ -8,16 +9,23 @@ from p2p.ai_steps.gateway import DEFAULT_LIMITS
 from p2p.formulas import boards as rules
 from p2p.formulas.calendar import IST
 from p2p.formulas.words import count
+from p2p.invoices.trace import People
 from p2p.platform import checklist, exceptions, invites
 from p2p.platform.boards.common import Env, Row, as_date, day, kpi, rec
 from p2p.platform.rows import rows as _rows
 
 GO_LIVE = "#/configuration/go-live"
 IMPORT_DAYS = 7
+IMPORTS_HREF = "#/integrations/erp?imports=attention"
 
 
 def blockers_figure(view: dict[str, Any]) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    failing = [c for a in view["areas"] for c in a["checks"] if not c["ok"] and c["severity"] == "blocker"]
+    failing = [
+        {**c, "problems": [re.sub(r" \(SEP-\d+\)", "", problem) for problem in c.get("problems", [])]}
+        for a in view["areas"]
+        for c in a["checks"]
+        if not c["ok"] and c["severity"] == "blocker"
+    ]
     live = view["state"] == "live"
     label = "Setup checks failing" if live else "Go-live blockers"
     sub = failing[0]["title"] if failing else ("every setup check passes" if live else "ready to go live")
@@ -39,25 +47,52 @@ def logins_figure(env: Env) -> dict[str, str]:
     states = list(invites.statuses(env.ctx.slug).values())
     invited, expired = states.count("Invited"), states.count("Expired")
     waiting = invited + expired
-    sub = f"{invited} invited, {expired} expired" if waiting else "every login is in use"
+    sub = f"{invited} invited, {expired} expired" if waiting else "No active logins waiting for setup"
     return kpi("logins", "Logins not set up", str(waiting), sub, rules.AMBER if expired else "",
-               "#/configuration/people-roles")  # fmt: skip
+               "#/configuration/people-roles?people=setup")  # fmt: skip
 
 
 def imports(env: Env) -> list[dict[str, Any]]:
-    """Demand imports of the last seven days that left rows out, and ERP sync runs that failed."""
+    """Recent demand imports and master uploads that left rows out, and failed ERP syncs."""
     since = env.today - timedelta(days=IMPORT_DAYS)
-    return _rows(
+    if not env.can("admin.settings"):
+        return []
+    people = People(env.db)
+    rows = _rows(
         env.db,
         """
-        select 'Demand import ' || id as title, imported_at as at, rejected as left_out from demand_import
+        select 'Demand import ' || id as title, imported_at as at, rejected as left_out, imported_by as owner, id, 'demand' as kind from demand_import
         where imported_at >= :s and rejected > 0
         union all
-        select 'ERP sync ' || id, started_at, null from erp_sync_run where started_at >= :s and status = 'failed'
+        select 'ERP sync ' || id, started_at, null, null, id, 'erp' from erp_sync_run where started_at >= :s and status = 'failed'
+        union all
+        select 'Master upload · ' || entity_id, at, (after->>'rejected')::int, actor_id, id, 'master'
+        from audit_event where at >= :s and action = 'masters.import' and (after->>'rejected')::int > 0
         order by 2 desc
         """,
         s=since,
     )
+    return [
+        {
+            **row,
+            "record": row["title"],
+            "reason": f"{count(row['left_out'], 'row')} left out" if row["left_out"] else "Sync failed",
+            "due": as_date(row["at"]),
+            "owner": people.display(people(row["owner"])),
+            "nextStep": "Check the rejected rows and correct the source file"
+            if row["left_out"]
+            else "Review the sync log before retrying",
+            "href": f"#/demand?import={row['id']}"
+            if row["kind"] == "demand" and env.can("demand.import")
+            else f"#/erp/{row['id']}"
+            if row["kind"] == "erp"
+            else "#/integrations/erp?tab=master-data"
+            if row["kind"] == "master"
+            else "",
+            "action": "Open sync" if row["kind"] == "erp" else "Open import",
+        }
+        for row in rows
+    ]
 
 
 def imports_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
@@ -68,7 +103,7 @@ def imports_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
     else:
         sub = f"every import of the last {IMPORT_DAYS} days loaded cleanly"
     return kpi("imports", "Imports needing attention", str(len(rows)), sub, rules.AMBER if rows else "",
-               "#/integrations/erp")  # fmt: skip
+               IMPORTS_HREF)  # fmt: skip
 
 
 def own_rows(env: Env, failing: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> list[Row]:
@@ -125,7 +160,7 @@ def recommendations(view: dict[str, Any], rows: list[dict[str, Any]]) -> list[di
     if rows:
         out.append(rec("Master data", f"{count(len(rows), 'import')} to review",
                        f"{rows[0]['title']} needs a look: rows were left out or the run failed.", "Open the import log",
-                       "#/integrations/erp"))  # fmt: skip
+                       IMPORTS_HREF))  # fmt: skip
     return out
 
 

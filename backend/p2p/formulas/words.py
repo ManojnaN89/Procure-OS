@@ -14,6 +14,10 @@ def place_words(name: str) -> str:
     return f"{plant[1]} plant" if plant else name
 
 
+def unit_words(code: str | None) -> str:
+    return {"NOS": "pcs", "KGS": "kg", "LTR": "litre", "MTR": "m"}.get(code or "", code or "")
+
+
 _BASELINE = {
     "invoice_date": "invoice",
     "receipt_date": "goods receipt",

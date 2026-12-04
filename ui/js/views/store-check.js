@@ -185,7 +185,7 @@ const StoreCheckView = {
         owner: "Store team", nextStep: "Set aside stock and raise a request for any shortfall",
         facets: [["Order", check.order_no !== check.mr_no ? UI.documentNumber(this.orderLabel(check)) : "—"],
           ["Need by", UI.date(this.needBy(check))], ["Source", this.esc(this.triggerWords(check.trigger))],
-          ["Checked", UI.dateTime(check.created_at || check.as_of)], [Labels.term("location"), this.esc(check.location_name || "—")],
+          ["Checked", check.created_at ? UI.dateTime(check.created_at) : UI.date(check.as_of)], [Labels.term("location"), this.esc(check.location_name || "—")],
           [Labels.term("department"), this.esc(check.department || "—")], ["Material request", UI.documentNumber(check.mr_no)]],
         items: '<div data-check-items></div>',
         itemsLabel: "",
@@ -241,8 +241,8 @@ const StoreCheckView = {
         values: { item: line.item_name, need: line.need_qty, usable: line.counted_qty ?? line.usable, setAside: line.from_stock, short: line.uncovered },
         cells: {
           item: UI.recordButton(Master.name(line.item_name, line.item_code, "Item"), line.item_code),
-          need: Master.qty(line.need_qty, line.uom), usable: Master.qty(line.counted_qty ?? line.usable), setAside: Master.qty(line.from_stock),
-          short: Master.qty(line.uncovered),
+          need: this.esc(UI.quantity(line.need_qty, line.uom)), usable: UI.quantity(line.counted_qty ?? line.usable), setAside: UI.quantity(line.from_stock),
+          short: UI.quantity(line.uncovered),
         },
       })),
     }) + '</div>';
@@ -511,7 +511,7 @@ const StoreCheckView = {
       <fieldset class="form-grid" data-planner-line="${this.esc(line.id)}">
         <legend>${this.esc(line.item)}</legend>
         <label class="field">Needed quantity (${this.esc(UI.unit(line.unit))})
-          <input name="qty" type="number" min="${line.whole_quantity ? "1" : "0.0001"}" step="${line.whole_quantity ? "1" : "0.0001"}" max="${this.esc(check.max_quantity || "")}" data-unit="${this.esc(line.unit)}" required value="${this.esc(line.qty)}">
+          <input name="qty" type="number" min="${line.whole_quantity ? "1" : "0.0001"}" step="${line.whole_quantity ? "1" : "0.0001"}" max="${this.esc(check.max_quantity || "")}" data-unit="${this.esc(line.unit)}" required value="${this.esc(formatQty(line.qty))}">
         </label>
         <label class="field">Need by <input name="need_by" type="date" required value="${this.esc(line.need_by)}"></label>
       </fieldset>`).join("");

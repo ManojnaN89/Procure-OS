@@ -362,7 +362,7 @@ const ExceptionsView = {
           { key: "kind", label: "Job" }, { key: "last", label: "Last run" },
           { key: "next", label: "Next run" }, { key: "result", label: "Result" },
         ], rows: schedule.map((row) => ({ key: row.kind, cells: {
-          kind: UI.tableText(names[row.kind] || Terms.plain(row.kind)), last: row.last_run ? UI.dateTime(row.last_run) : "—",
+          kind: UI.tableText(names[row.kind] || ({ send_po: "Send purchase order", ai_feed_project: "Update the AI activity feed" })[row.kind] || Terms.plain(row.kind)), last: row.last_run ? UI.dateTime(row.last_run) : "—",
           next: row.next_run ? UI.dateTime(row.next_run) : "—",
           result: row.status ? UI.pill(Terms.plain(row.status), row.status === "failed" ? "blocked" : "done")
             : UI.pill("Scheduled", "waiting"),

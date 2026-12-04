@@ -7,6 +7,7 @@ from typing import Any
 
 from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
+from p2p.formulas.money import format_inr, round_money
 from p2p.formulas.words import count
 from p2p.orders import contracts, presentation
 from p2p.platform.boards import supply
@@ -16,21 +17,23 @@ from p2p.platform.rows import rows as _rows
 
 RFQS = "#/purchasing-workbench/rfqs"
 ORDERS = "#/purchasing-workbench/purchase-orders"
-TO_BUY = "#/purchasing-workbench/requisitions"
+TO_BUY = "#/purchasing-workbench/requisitions?tab=to_buy"
+BUY_READ = ("rfq.create", "po.create")
 SUPPLY_WEEKS = 5
 RENEWAL_DAYS = 60
 CENT = Decimal("0.01")
 
 
 def lines_to_buy(env: Env) -> list[dict[str, Any]]:
-    """Approved request lines no one has sourced yet, at places this buyer buys for, with how urgent each is."""
+    """Approved request lines waiting for sourcing, within the buyer’s scope."""
     rows = _rows(
         env.db,
         """
-        select l.request_no, l.line_no, coalesce(i.name, l.free_text, l.item_code) as name, l.qty * l.est_price as value,
+        select l.request_no, l.line_no, coalesce(i.name, l.free_text, l.item_code) as name, round(l.qty * l.est_price, 2) as value, u.name as owner,
                coalesce(l.need_by, r.need_by) as need_by, i.default_lead_days, r.ship_to_location, r.department_code,
                r.decided_at
         from request_line l join request r on r.no = l.request_no left join item i on i.code = l.item_code
+        left join org_user u on u.code = r.owner_code
         where r.status = 'approved' and l.status = 'open' and not exists (
             select 1 from sourcing_decision d where d.request_no = l.request_no and d.line_no = l.line_no)
         order by coalesce(l.need_by, r.need_by), l.request_no, l.line_no
@@ -39,7 +42,7 @@ def lines_to_buy(env: Env) -> list[dict[str, Any]]:
     out = []
     for r in rows:
         if any(can(env.db, env.uid, right, location=r["ship_to_location"], department=r["department_code"])
-               for right in ("rfq.create", "po.create")):  # fmt: skip
+               for right in BUY_READ):  # fmt: skip
             r["tone"] = rules.request_tone(r["need_by"], r["default_lead_days"], env.today, env.calendar)
             out.append(r)
     return out
@@ -102,8 +105,8 @@ def to_buy_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
     if lines:
         sub = f"first needed {day(lines[0]['need_by'], env.today)}" if lines[0]["need_by"] else "no need-by given"
     else:
-        sub = "all approved lines are ordered or in an RFQ"
-    shown = f"{len(lines)} · {inr(value)}" if lines else "0"
+        sub = "No approved lines waiting for sourcing"
+    shown = f"{len(lines)} · {format_inr(round_money(value))}" if lines else "0"
     return kpi("requests-to-buy", "Requests to buy", shown, sub, rules.worst(*(r["tone"] for r in lines)), TO_BUY)
 
 
@@ -324,7 +327,7 @@ def board(env: Env) -> dict[str, Any]:
     lines = lines_to_buy(env)
     rfqs = open_rfqs(env) if env.may_read("quotations") else []
     orders = unconfirmed_orders(env) if env.may_read("orders") else []
-    open_lines = supply.open_lines(env) if env.may_read("orders") else []
+    open_lines = supply.open_lines(env) if env.can(*supply.RISK_READ) else []
     risky = supply.at_risk(env, open_lines)
     return {
         "headline": headline(env, lines, rfqs, orders, risky),

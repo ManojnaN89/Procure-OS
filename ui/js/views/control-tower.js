@@ -96,7 +96,8 @@ const ControlTowerView = {
       box.innerHTML = DashKit.workList({
         showReason: true,
         rows: rows.map((row) => min_age ? {
-          record: row.label, badge: row.stage, reason: `Open since ${UI.date(row.since)}`,
+          record: row.label, badge: row.stage, owner: row.owner, showOwner: true,
+          reason: row.next_step,
           time: plural(row.age_days, "working day"), amount: UI.money(row.value, true),
           href: Auth.can("track.view") && UI.documentInfo(row.id) ? TrackView.href(row.id, true) : row.link,
           action: "Open record",

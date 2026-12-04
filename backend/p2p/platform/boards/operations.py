@@ -10,7 +10,8 @@ from decimal import Decimal
 from typing import Any
 
 from p2p.formulas import boards as rules
-from p2p.formulas.words import count
+from p2p.formulas.money import format_qty
+from p2p.formulas.words import count, unit_words
 from p2p.platform import plan_tracker
 from p2p.platform.boards.common import SUPPLIER, Env, Row, day, inr, joined, kpi, rec, short_place
 from p2p.platform.boards.supply import open_lines
@@ -91,14 +92,9 @@ def at_risk_figure(env: Env, all_plans: list[Plan]) -> dict[str, str]:
 
 def shortage_rows(env: Env) -> list[dict[str, Any]]:
     """Confirmed short lines nobody is buying yet (no request, not covered by supply)."""
-    rows = [r for r in shortages.listing(env.db) if not r["request_no"] and not r["covered"]]
-    leads = {
-        r["code"]: r["default_lead_days"]
-        for r in _rows(env.db, "select code, default_lead_days from item where code = any(:c)",
-                       c=sorted({r["item_code"] for r in rows}))
-    }  # fmt: skip
+    rows = [r for r in shortages.planning(env.db, env.uid) if r["category"] == "none"]
     for r in rows:
-        lead = leads.get(r["item_code"])
+        lead = r["lead_days"]
         r["tone"] = rules.RED if lead is not None and (r["need_by"] - env.today).days < lead else rules.AMBER
     return rows
 
@@ -249,7 +245,7 @@ def own_rows(env: Env, all_plans: list[Plan], short: list[dict[str, Any]], lines
             out.append(Row(
                 title=f"Short: {r['item_name']}", record=r["mr_no"],
                 href=f"#/material-planning/shortages?filter=waiting&search={r['mr_no']}",
-                detail=f"{r['short_qty']} {r['uom']} for {r['order_no']}", reason="No request yet", tone=r["tone"],
+                detail=f"{format_qty(r['short_qty'])} {unit_words(r['uom'])} for {r['order_no']}", reason="No request yet", tone=r["tone"],
                 when=day(r["need_by"], env.today), note="need-by", action="Raise request", icon="alert-triangle",
                 since=r["need_by"],
             ))  # fmt: skip

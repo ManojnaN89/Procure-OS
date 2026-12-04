@@ -9,6 +9,7 @@ from p2p.agents import autopilot_activity
 from p2p.formulas import boards as rules
 from p2p.formulas.calendar import business_now
 from p2p.formulas.fy import fy_bounds
+from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.orders import presentation
 from p2p.platform import control_tower, settings, workspace_api
@@ -17,7 +18,7 @@ from p2p.platform.boards import supply
 from p2p.platform.boards.common import SUPPLIER, Env, Row, as_date, day, inr, joined, kpi, money, rec, short_place
 from p2p.platform.rows import rows as _rows
 
-INBOX = "#/approvals/decisions"
+INBOX = "#/approvals/decisions?decisionType=all&search="
 BUDGETS = "#/control-tower?tab=budgets"
 BUDGET_READ = ("budget.view", "budget.manage", "reports.view")
 READS_LOG: tuple[str, ...] = LOG_READ.permissions  # type: ignore[attr-defined]  # who may read the Autopilot log
@@ -31,11 +32,11 @@ WAIT_STAGES = [
     ("Invoice", ("awaiting_invoice", "invoice_blocked")),
     ("Payment", ("awaiting_payment",)),
 ]
-NOT_MINE = {"store_check", "service_confirmation", "supplier.check", "rfq.send"}
 
 
 def decisions(env: Env) -> list[dict[str, Any]]:
-    return [i for i in workspace_api.decisions_inbox(env.db, env.ctx)["items"] if i["kind"] not in NOT_MINE]
+    items: list[dict[str, Any]] = workspace_api.decisions_inbox(env.db, env.ctx)["items"]
+    return items
 
 
 def decisions_figure(env: Env, items: list[dict[str, Any]]) -> dict[str, str]:
@@ -43,7 +44,7 @@ def decisions_figure(env: Env, items: list[dict[str, Any]]) -> dict[str, str]:
     oldest = max((int(i.get("age_days") or 0) for i in items), default=0)
     escalate = int(settings.number(env.db, "approval_escalation_days", "2"))
     tone = rules.age_tone(oldest, 1, escalate) if items else ""
-    shown = f"{len(items)} · {inr(total)}" if items and total else str(len(items))
+    shown = f"{len(items)} · {format_inr(total)}" if items and total else str(len(items))
     sub = (
         ("oldest: today" if oldest == 0 else f"oldest: {count(oldest, 'working day')}")
         if items
@@ -109,7 +110,16 @@ def budgets(env: Env) -> list[dict[str, Any]]:
         spent = used.get((bool(r["centre"]), str(r["holder"])), Decimal(0))
         budget = Decimal(r["budget"])
         share = rules.budget_used_share(spent, budget)
-        out.append({**r, "used": spent, "budget": budget, "share": share, "tone": rules.budget_tone(spent, budget)})
+        out.append(
+            {
+                **r,
+                "used": spent,
+                "budget": budget,
+                "share": share,
+                "percent": (share * 100).quantize(Decimal("0.01")) if share is not None else None,
+                "tone": rules.budget_tone(spent, budget),
+            }
+        )
     return sorted(out, key=lambda r: -(r["share"] or Decimal(0)))
 
 
@@ -117,10 +127,12 @@ def budget_figure(env: Env, rows: list[dict[str, Any]], href: str) -> dict[str, 
     watched = [r for r in rows if r["tone"]]
     if watched:
         top = watched[0]
-        sub = f"{top['name']} at {int((top['share'] or 0) * 100)}%"
+        sub = f"{top['name']} at {top['percent']}%"
     else:
         sub = "no budget set" if not rows else "every budget below 90% used"
-    return kpi("budgets", "Budgets above 90%", str(len(watched)), sub, rules.worst(*(r["tone"] for r in watched)), href)
+    return kpi(
+        "budgets", "Budgets at or above 90%", str(len(watched)), sub, rules.worst(*(r["tone"] for r in watched)), href
+    )
 
 
 def budget_chart(env: Env) -> dict[str, Any]:
@@ -189,7 +201,7 @@ def recommendations(env: Env, items: list[dict[str, Any]], budget_rows: list[dic
         passes = rules.passes_budget_on(r["used"], r["budget"], start, env.today)
         if passes and passes <= end:
             out.append(rec("Budget run rate", f"Passes budget about {day(passes, env.today)}",
-                           f"{r['name']} is at {int((r['share'] or 0) * 100)}% of {inr(r['budget'])} for the year.",
+                           f"{r['name']} is at {r['percent']}% of {inr(r['budget'])} for the year.",
                             "Review the budget", f"{BUDGETS}&{urlencode({'holder': r['holder'], 'centre': str(r['centre']).lower()})}"))  # fmt: skip
             break
     old = [i for i in items if (i.get("age_days") or 0) >= 1]
@@ -282,7 +294,7 @@ def board(env: Env) -> dict[str, Any]:
     rows = stages(env) if env.may_read("control_tower") else []
     reads_budget = env.can(*BUDGET_READ)
     budget_rows = budgets(env) if reads_budget else []
-    lines = supply.open_lines(env) if env.may_read("orders") else []
+    lines = supply.open_lines(env) if env.can(*supply.RISK_READ) else []
     figures = [
         decisions_figure(env, items),
         stuck_figure(rows),

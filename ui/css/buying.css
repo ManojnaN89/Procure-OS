@@ -110,3 +110,5 @@
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
   white-space: normal; overflow-wrap: break-word; line-height: 1.3;
 }
+
+[data-run-items] tr[aria-current="true"] > td { background: var(--color-info-soft); }

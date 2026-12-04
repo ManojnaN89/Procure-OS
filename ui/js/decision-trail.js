@@ -24,7 +24,7 @@ const DecisionTrail = (() => {
 
   function reasonLine(reason) {
     const text = phrase(reason);
-    return text ? `<span class="decision-trail-why" title="${esc(text)}"><span class="sr-only">Why this is here. </span>${esc(text)}</span>` : "";
+    return text ? `<span class="decision-trail-why" title="${esc(text)}">${esc(text)}</span>` : "";
   }
 
   function read(type, id) {

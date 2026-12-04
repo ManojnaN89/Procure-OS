@@ -409,8 +409,9 @@ const DecisionsView = {
   listHtml(rows, select) {
     const columns = [
       { key: "document", label: "Decision" }, { key: "amount", label: "Amount", numeric: true, width: 125 },
+      { key: "owner", label: "Owner" },
       { key: "waiting", label: "Waiting", numeric: true, width: 95 }, { key: "due", label: "Due", width: 120 },
-      { key: "actions", label: "", sort: false, width: 230 },
+      { key: "actions", label: "Next step", sort: false, width: 230 },
     ];
     const esc = this.esc;
     return UI.dataTable({
@@ -438,8 +439,9 @@ const DecisionsView = {
                 ${UI.documentInfo(item.record) ? "" : esc(type)}
                 ${requester ? UI.documentText(requester) : ""}
                 ${UI.statusChip(status.label, status.tone)}
-              </div>${item.kind === "request_approval" && item.doc ? this.requestRowAdvice(item) : ""}`,
+              </div>${item.detail ? `<div class="cell-muted">${UI.documentText(item.detail)}</div>` : ""}${item.kind === "request_approval" && item.doc ? this.requestRowAdvice(item) : ""}`,
             amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${paymentRun ? UI.wholeMoney(item.value) : this.inboxAmount(item.value)}</span>`,
+            owner: esc(item.owner || "Unassigned"),
             waiting: item.age_days == null ? "" : esc(this.ageWords(waiting)), due: due ? UI.date(due) : "",
             actions: proposalRow ? `<span class="buying-approval-actions">
               <button type="button" class="btn btn-sm btn-primary" data-proposal-action="approve" aria-label="Approve ${esc(item.record)}">Approve</button>
@@ -799,7 +801,7 @@ const DecisionsView = {
     if (!pending && activityRecord?.id) body += '<div data-record-activity></div>';
     const options = {
       id: "decision-panel", title: proposal ? this.proposalTitle(proposal, item) : service?.name || this.titleOf(item, doc),
-      number: proposal ? this.proposalRecord(proposal, item)?.no || `#${proposal.id}` : service?.po_no || doc?.id || item.record,
+      number: proposal ? this.proposalRecord(proposal, item)?.no || item.record : service?.po_no || doc?.id || item.record,
       status: UI.statusChip(status.label, status.tone),
       amount: value == null ? "" : UI.wholeMoney(value) + (award ? " incl. GST" : ""),
       owner, nextStep: item.next?.message || (item.kind === "payment_run.approve"
@@ -1099,7 +1101,7 @@ const DecisionsView = {
     };
   },
 
-  /** The number from "proposal 8", matching /api/admin/proposals, when the server sent one. */
+  /** The ID used to open and act on the underlying proposal. */
   proposalId(item) {
     return item.proposal_id || "";
   },
@@ -1245,7 +1247,7 @@ const DecisionsView = {
   orderBody(po) {
     const rows = (po.lines || []).map((l) => `<tr>
       <td>${this.esc(l.name)}<div class="cell-muted">${l.item_code ? `${this.esc(l.item_code)} · ` : ""}${this.esc(UI.money(l.unit_price, true))} · ${this.esc(l.gst_rate)}% GST${l.source ? ` · ${this.esc(String(l.source).replace(/_/g, " "))}` : ""}</div></td>
-      <td class="num">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(l.uom || "")}</span></td>
+      <td class="num">${this.esc(formatQty(l.qty))} <span class="cell-muted">${this.esc(UI.unit(l.uom))}</span></td>
       <td class="num">${this.esc(UI.money(l.taxable, true))}</td>
     </tr>`);
     (po.charges || []).forEach((c) => rows.push(`<tr>
@@ -1317,7 +1319,7 @@ const DecisionsView = {
         <div id="decReqLessBox" hidden>
           <div class="cell-muted">Approve a smaller quantity. A quantity can go down, not up; a reason is needed.</div>
           ${(r.lines || []).filter((l) => l.status !== "cancelled").map((l) => `<label class="field">${this.esc(l.name)}
-            <input type="number" class="dec-req-qty" data-line="${this.esc(l.line_no)}" data-unit="${this.esc(l.uom)}" min="${l.whole_quantity ? "1" : "0.0001"}" max="${this.esc(l.qty)}" step="${l.whole_quantity ? "1" : "0.0001"}" value="${this.esc(l.qty)}"></label>`).join("")}
+            <input type="number" class="dec-req-qty" data-line="${this.esc(l.line_no)}" data-unit="${this.esc(l.uom)}" min="${l.whole_quantity ? "1" : "0.0001"}" max="${this.esc(l.qty)}" step="${l.whole_quantity ? "1" : "0.0001"}" value="${this.esc(formatQty(l.qty))}"></label>`).join("")}
           <label class="field">Reason for the smaller quantity<textarea id="decReqLessReason" rows="2"></textarea></label>
         </div>
         <div id="decReqNote" class="u-danger u-text-sm" role="alert"></div>

@@ -7,14 +7,14 @@ const ShortagesView = {
     stock: ["Covered by stock check", "Set aside from store stock"],
   },
 
-  headings: ["Part", "Needed / short", "For production order", "What is being done", "Expected vs need-by", "Owner", "Next step"],
+  headings: ["Part", "Needed / short", "For order or material request", "What is being done", "Expected vs need-by", "Owner", "Next step"],
 
   async render(container, params = {}) {
     UI.loadStyles("/css/shortages.css");
     container.innerHTML = `<div class="material-shortages">
       <div class="page-header page-header-row">
         <div><h1>Material Shortages</h1>
-          <p class="cell-muted">Parts short for production orders, and what is being done about each.</p></div>
+          <p class="cell-muted">Parts needed for open material requests and how they are covered.</p></div>
         <button class="btn btn-sm" type="button" data-sh-export hidden>Export</button>
       </div>
       <div id="shBody">${UI.loadingState(4, "Loading the shortages…")}</div>
@@ -125,7 +125,9 @@ const ShortagesView = {
   tableRow(r, index) {
     const enc = encodeURIComponent;
     const part = `<a href="#/items/${enc(r.item_code)}">${escapeHtml(r.item_name || r.item_code)}</a>`;
-    const order = UI.documentNumber(r.order_no, { href: `#/plan-tracker?plan=${enc(r.order_no)}`, showType: false });
+    const order = r.production
+      ? UI.documentNumber(r.order_no, { href: `#/plan-tracker?plan=${enc(r.order_no)}`, showType: false })
+      : UI.documentNumber(r.mr_no, { href: r.check_no ? `#/store-check/${enc(r.check_no)}` : "", showType: false });
     const tone = { none: "blocked", buying: "info", late: "info", stock: "done" }[r.category];
     const docHref = r.document_type === "check" ? `#/store-check/${enc(r.document_no)}` : r.document_href;
     const doc = r.document_no ? UI.documentNumber(r.document_no, { href: docHref, showType: false }) : "";
@@ -138,7 +140,7 @@ const ShortagesView = {
       <td>${order} <span class="cell-muted sh-date">need by ${UI.date(r.need_by, { short: true })}</span>${this.sub(r.product_name)}</td>
       <td>${doc ? `<div>${doc}</div>` : ""}${UI.statusChip(this.stage(r), r.stage === "submitted" ? "waiting" : tone)}${fromStock}</td>
       <td class="sh-date">${this.timing(r)}</td>
-      <td>${escapeHtml(r.owner || "—")}${r.owner_role ? this.sub(r.owner_role) : ""}</td>
+      <td>${escapeHtml(r.owner || "Unassigned")}</td>
       <td class="sh-right sh-action">${this.nextStep(r, index)}</td>
     </tr>`;
   },
@@ -170,7 +172,8 @@ const ShortagesView = {
       const body = encodeURIComponent(`Could you check ${row.document_no} for ${row.order_no}? ${row.item_name || row.item_code} is needed by ${UI.date(row.need_by)}.`);
       return `<a class="btn btn-sm" href="mailto:${encodeURIComponent(row.buyer_email)}?subject=${subject}&amp;body=${body}">Ask buyer</a>`;
     }
-    return this.sub(row.document_type === "po" && row.expected && !row.late_days ? "Receive on arrival" : "—");
+    if (row.category === "none") return this.sub("Arrange a purchase request");
+    return this.sub(row.document_type === "po" && row.expected && !row.late_days ? "Receive on arrival" : "Review supply");
   },
 
   async remind(button, row) {

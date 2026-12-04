@@ -14,6 +14,7 @@ from p2p.formulas import kpis as rules
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.money import round_money
 from p2p.formulas.replenishment import USAGE_DAYS
+from p2p.invoices.trace import People
 from p2p.orders.spend import placed_lines
 from p2p.platform.rows import rows as _rows
 from p2p.receiving.stock import stock_levels
@@ -167,11 +168,15 @@ def stage_items(db: Session, stage: str) -> list[Item]:
         for r in _rows(
             db,
             "select i.no, i.total, "  # noqa: S608 - fixed fragments only
-            + ("i.received_on" if blocked else "coalesce(" + IST_DATE % "i.booked_at" + ", i.received_on)")
+            + ("i.received_on" if blocked else "i.due_date")
             + " as since, "
             "(select po.ship_to_location from invoice_line l join po on po.no = l.po_no where l.invoice_no = i.no order by l.line_no limit 1) as location "
             "from invoice i where i.type = 'invoice' and "
-            + ("i.status = 'blocked' and i.payment_block <> 'duplicate'" if blocked else "i.status = 'approved'"),
+            + (
+                "i.status = 'blocked' and i.payment_block <> 'duplicate'"
+                if blocked
+                else "i.status = 'approved' and i.due_date is not null"
+            ),
         ):
             items.append(Item(r["no"], r["no"], r["location"], D(r["total"]), _d(r["since"]), f"#/invoices/{r['no']}"))
     else:
@@ -247,6 +252,59 @@ def drill(
         )  # fmt: skip
     rows.sort(key=lambda r: (-r["age_days"], str(r["id"])))
     return rows
+
+
+CASE_STEPS = {
+    "request_approval": "Decide on the purchase request",
+    "sourcing": "Choose a buying route",
+    "rfq_out": "Follow up with suppliers for quotes",
+    "award": "Review quotes and decide the award",
+    "po_approval": "Review the order and submit or decide it",
+    "po_sent": "Send the order or confirm it with the supplier",
+    "awaiting_receipt": "Confirm the delivery date and follow up",
+    "awaiting_invoice": "Follow up with the supplier for the invoice",
+    "invoice_blocked": "Review the reason for the block and resolve it",
+    "awaiting_payment": "Review the overdue invoice and schedule payment",
+}
+
+
+CASE_OWNERS = {
+    "request_approval": "select r.no, coalesce(a.delegate, a.approver) as owner from request r "
+    "left join approval_step a on a.request_no = r.no and a.round = r.approval_round and a.status = 'pending'",
+    "sourcing": "select no, owner_code as owner from request",
+    "rfq_out": "select no, buyer as owner from rfq",
+    "award": "select f.no, coalesce(a.delegate, a.approver, f.buyer) as owner from rfq f "
+    "left join award_decision a on a.rfq_no = f.no and a.status = 'waiting'",
+    "po_approval": "select p.no, coalesce(a.delegate, a.approver, p.buyer) as owner from po p "
+    "left join po_approval_step a on a.po_no = p.no and a.round = p.approval_round and a.status = 'pending'",
+    "po_sent": "select no, buyer as owner from po",
+    "awaiting_receipt": "select no, buyer as owner from po",
+    "awaiting_invoice": "select no, buyer as owner from po",
+    "invoice_blocked": "select no, entered_by as owner from invoice",
+    "awaiting_payment": "select i.no, p.proposed_by as owner from invoice i left join payment_run p on p.no = i.in_run",
+}
+
+
+def stuck_cases(
+    db: Session, today: date, calendar: BusinessCalendar, min_age: int, location: str | None
+) -> list[dict[str, Any]]:
+    people = People(db)
+    output = []
+    for stage, title in STAGES:
+        cases = drill(db, stage, today, calendar, None, location, min_age=min_age)
+        if not cases:
+            continue
+        owners = {
+            r["no"]: people.display(people(r["owner"]))
+            for r in _rows(
+                db,
+                f"select * from ({CASE_OWNERS[stage]}) x where no = any(:nos)",  # noqa: S608
+                nos=[row["id"] for row in cases],
+            )
+        }
+        for row in cases:
+            output.append({**row, "stage": title, "owner": owners.get(row["id"]), "next_step": CASE_STEPS[stage]})
+    return output
 
 
 def approval_summaries(db: Session, stage: str, user_id: int, numbers: list[str]) -> dict[str, dict[str, Any]]:

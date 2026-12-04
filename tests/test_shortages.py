@@ -192,3 +192,24 @@ def test_one_company_never_sees_another_s_shortages(apex: Apex) -> None:
     finally:
         routing.clear_engine_cache()
         tenants.drop_tenant(other)
+
+
+def test_the_waiting_shortage_tile_counts_the_same_confirmed_parts_as_planning(apex: Apex) -> None:
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _confirmed(apex)
+    apex.db.execute(
+        text(
+            "delete from material_request_buy b using material_request_line l "
+            "where b.mr_line_id = l.id and l.item_code = 'RM-06'"
+        )
+    )
+    apex.db.commit()
+
+    headers = apex.headers("store", "Store")
+    board = client.get("/api/workspace/board/operations", headers=headers).json()
+    planning = client.get("/api/shortages?planning=true", headers=headers).json()
+    tile = next(kpi for kpi in board["kpis"] if kpi["key"] == "shortages")
+    waiting = [line for line in planning if line["category"] == "none"]
+
+    assert any(line["item_code"] == "RM-06" for line in waiting)
+    assert int(tile["value"]) == len(waiting)

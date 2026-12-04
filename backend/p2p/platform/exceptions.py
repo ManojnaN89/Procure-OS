@@ -14,7 +14,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from functools import partial
 from typing import Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from p2p.formulas import matching
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
+from p2p.formulas.payment import bank_return_reason
 from p2p.formulas.words import place_words
 from p2p.invoices import release
 from p2p.invoices.service import asked_or_confirmed
@@ -423,11 +424,22 @@ def _proposals(db: Session) -> Iterator[Stuck]:
 def proposal_subject(action: str, payload: dict[str, Any]) -> str | None:
     keys = {
         "rfq.send": ("rfq_no", "rfq"),
+        "rfq.award_short": ("rfq_no", "rfq"),
+        "rfq.award_approve": ("rfq_no", "rfq"),
         "invoice.release_block": ("invoice",),
         "payment_run.approve": ("run_no",),
         "po.accept_variance": ("po_no", "po"),
     }
-    return next((str(payload[key]) for key in keys.get(action, ()) if payload.get(key)), None)
+    return next(
+        (
+            str(payload[key])
+            for key in keys.get(
+                action, ("po_no", "invoice_no", "request_no", "receipt", "contract", "supplier", "item")
+            )
+            if payload.get(key)
+        ),
+        None,
+    )
 
 
 def _orders(db: Session) -> Iterator[Stuck]:
@@ -619,8 +631,11 @@ def _job_failure_words(kind: str, error: str, attempts: int) -> tuple[str, str, 
                 "Check item quantities in the reorder settings, then run again.",
             )
         return "Daily restock", "The daily restock run stopped.", "Check the restock settings, then run again."
+    title = {"send_po": "Send purchase order", "ai_feed_project": "Update the AI activity feed"}.get(
+        kind, "Background job"
+    )
     return (
-        "Background job",
+        title,
         f"The background job stopped after {attempts} attempts.",
         "Review the job and run it again once the cause is fixed.",
     )
@@ -793,8 +808,9 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
     see = ("payment.approve", "payment.record", "tds.confirm")
     for r in _rows(
         db,
-        "select t.id, t.kind, t.title, t.assignee, t.payload, t.created_at, p.run_no, "
+        "select t.id, t.kind, t.title, t.assignee, t.payload, t.created_at, p.run_no, p.fail_reason, assignee.display_name as owner_name, "
         "coalesce(s.trade_name, s.legal_name) as supplier_name from task t "
+        "left join user_profile assignee on assignee.user_id = t.assignee "
         "left join payment p on p.no = t.payload->>'payment' "
         "left join supplier s on s.code = p.supplier_code "
         "where t.kind = any(:k) and t.status in ('open', 'overdue') order by t.id",
@@ -804,7 +820,11 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
         kind = "payment_failed" if r["kind"] == "payment_failed" else "payment_left_out"
         payload = r["payload"] or {}
         run_no = payload.get("run") or r["run_no"]
-        reason = str(payload.get("reason") or "")
+        reason = bank_return_reason(str(payload.get("reason") or r["fail_reason"] or ""))
+        payment_no = payload.get("payment")
+        href = f"#/payments/runs/{quote(run_no, safe='')}" if run_no else "#/payments/runs"
+        if payment_no:
+            href += "?" + urlencode({"payment": payment_no})
         supplier = str(payload.get("supplier") or "")
         bank_details = (
             kind == "payment_failed"
@@ -813,10 +833,12 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
         )
         yield Stuck(
             kind,
-            str((r["payload"] or {}).get("run") or (r["payload"] or {}).get("payment") or r["id"]),
-            f"#/payments/{r['payload'].get('run', '')}" if (r["payload"] or {}).get("run") else "#/payments",
-            str(r["title"]),
-            name_of(db, code) if code else "Finance",
+            str(payment_no or run_no or r["id"]),
+            href,
+            f"Payment to {r['supplier_name']} failed"
+            if kind == "payment_failed" and r["supplier_name"]
+            else str(r["title"]),
+            r["owner_name"] or "Unassigned",
             "Record the new payment, or plan the next run"
             if kind == "payment_failed"
             else "Name another approver or a deputy",
@@ -825,7 +847,7 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
             people=frozenset({code}) if code else frozenset(),
             see=see,
             short_title=r["supplier_name"],
-            record_link=f"#/payments/runs/{quote(run_no, safe='')}" if run_no else None,
+            record_link=href if run_no else None,
             action_label="Fix bank details" if bank_details else None,
             action_link=f"#/vendors/{quote(supplier, safe='')}" if bank_details else None,
             issue=f"Payment returned by the bank: {reason}" if kind == "payment_failed" and reason else None,

@@ -326,7 +326,7 @@ const TrailPageView = {
       "rfq.view": "Viewed quotation request", "rfq.send": "Sent quotation request", "request.approve": "Approved request",
       "po.send": "Sent purchase order", "po.issue": "Issued purchase order", "po.acknowledge": "Supplier answered order",
       "grn.post": "Posted goods receipt", "supplier_portal.rate_hit": "Supplier portal limit reached",
-      "ai.feed.publish": "Published AI activity", "job.requeue": "Queued job for retry",
+      "tds.propose": "Proposed tax deduction at source", "ai.feed.publish": "Published AI activity", "job.requeue": "Queued job for retry",
     };
     if (Object.hasOwn(labels, code)) return labels[code];
     return String(code || "").split(".").map((part) =>

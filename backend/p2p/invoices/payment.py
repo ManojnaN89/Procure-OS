@@ -199,6 +199,12 @@ def automatic_candidates(db: Session, on: date, through: date) -> list[dict[str,
     )
 
 
+def invoice_due(db: Session, invoice: dict[str, Any], limits: rules.MsmeLimits) -> date:
+    """The terms-based due date, including for an invoice awaiting resolution of a hold."""
+    terms = _terms(db, invoice["payment_terms_code"])
+    return _invoice_due(invoice, invoice, terms, accepted_on(db, invoice), limits)
+
+
 def book_invoice(db: Session, no: str) -> None:
     """Work out the due date and pay-by day, take off any settled advance, and propose the tax to hold back, once."""
     inv = db.execute(text("select * from invoice where no = :n for update"), {"n": no}).mappings().one()

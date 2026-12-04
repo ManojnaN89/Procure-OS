@@ -115,7 +115,7 @@ const AutomatedReportView = (() => {
 
   // ---------------------------------------------------------------- the page
 
-  const periods = [["today", "Today"], ["week", "This week"], ["month", "This month"]];
+  const periods = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["recent", "Last 30 days"]];
   const types = [["all", "All"], ["request", "Requests"], ["po", "POs"], ["rfq", "RFQs"], ["invoice", "Invoices"]];
   const labels = {
     request: ["Request", "request"], default: ["Record", "record"], po: ["PO", "PO"], rfq: ["RFQ", "RFQ"],
@@ -212,6 +212,7 @@ const AutomatedReportView = (() => {
     loadStyles();
     const query = { ...Object.fromEntries(new URLSearchParams(params.id || "")), ...params };
     let period = periods.some(([key]) => key === query.period) ? query.period : query.from ? "month" : "week";
+    const completedOnly = query.view === "done";
     let type = "all";
     let needsPerson = false;
     let data;
@@ -226,7 +227,7 @@ const AutomatedReportView = (() => {
         <div class="apa-filters">
           <div data-apa-periods>${chips("Period", periods, period)}</div>
           <div data-apa-types>${chips("Type", types, type)}</div>
-          <label class="apa-toggle"><input type="checkbox" data-apa-person> Needs a person</label>
+          ${completedOnly ? '' : '<label class="apa-toggle"><input type="checkbox" data-apa-person> Needs a person</label>'}
         </div>
       </div>
       <div data-report-content aria-live="polite"></div>
@@ -236,6 +237,16 @@ const AutomatedReportView = (() => {
 
     function renderRows() {
       if (!data) return;
+      if (completedOnly) {
+        const done = data.done.filter((row) => type === "all" || row.record?.kind === type);
+        output.innerHTML = `<p class="apa-summary">${esc(plural(done.length, "completed action"))}</p>` +
+          DashKit.workList({ showReason: true, empty: "No completed actions in this view", rows: done.map((row) => ({
+            record: row.record?.ref, item: row.what, reason: row.reason, time: UI.dateTime(row.at),
+            amount: row.value == null ? "" : UI.money(row.value, true),
+            href: row.record ? recordHref(row.record) : "", linkOnly: true, action: "Open record",
+          })) });
+        return;
+      }
       visible = data.records.filter((row) =>
         (type === "all" || row.record.kind === type) && (!needsPerson || row.person_action));
       output.innerHTML = periodSummary(data, period) + (visible.length ? table(visible)
@@ -272,7 +283,7 @@ const AutomatedReportView = (() => {
       type = key;
       renderRows();
     });
-    body.querySelector("[data-apa-person]").addEventListener("change", (event) => {
+    body.querySelector("[data-apa-person]")?.addEventListener("change", (event) => {
       needsPerson = event.target.checked;
       renderRows();
     });

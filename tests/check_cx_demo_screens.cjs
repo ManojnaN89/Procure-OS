@@ -525,3 +525,20 @@ test("shortage cards toggle the single table and combine with plant, order and s
   assert.match(body.innerHTML, /No matching shortages/);
   assert.equal(exportButton.disabled, true);
 });
+
+
+test("PO and RFQ PDF downloads keep the server's document filename", async () => {
+  const saved = [];
+  const api = load("api.js", "API", {
+    document: { createElement: () => ({ click() { saved.push(this.download); } }) },
+    URL: { createObjectURL: () => "blob:temporary", revokeObjectURL() {} },
+    setTimeout: (callback) => callback(),
+  });
+  for (const filename of ["PO-CKN-2627-00042.pdf", "RFQ-2627-00006-S1.pdf"]) {
+    await api.downloadResponse({
+      headers: { get: () => `inline; filename="${filename}"` },
+      blob: async () => ({}),
+    }, "document.pdf");
+  }
+  assert.deepEqual(saved, ["PO-CKN-2627-00042.pdf", "RFQ-2627-00006-S1.pdf"]);
+});

@@ -20,7 +20,7 @@ const ConfigurationPeople = (() => {
     row.department && nameAt(data.departments, row.department),
   ]);
   const limitLabel = (row, data) => scoped(documents[row.document] || "Approval", [
-    UI.money(row.max_value), row.category && nameAt(data.categories, row.category),
+    UI.compareValues(String(row.max_value ?? ""), "999999999", true) === 0 ? "No limit" : UI.money(row.max_value), row.category && nameAt(data.categories, row.category),
     row.location && nameAt(data.locations, row.location),
   ]);
   const deputyLabel = (row) => scoped(row.to_name || "Name unavailable", [
@@ -297,12 +297,14 @@ const ConfigurationPeople = (() => {
       if (person) showPerson(host, opener, person, data, refresh);
     };
     const table = UI.bindTable(tableHost, { onOpen: openPerson });
-    let category = "all";
+    let category = Router.context?.params?.people === "setup" ? "setup" : "active";
     const filter = ({ search, login }) => {
       const query = search.trim().toLowerCase();
       for (const row of tableHost.querySelectorAll("tbody tr")) {
         const person = people.find((item) => String(item.user_id) === row.dataset.rowKey);
         row.hidden = Boolean((login && login !== row.querySelector('[data-column="status"]').textContent.trim())
+          || (category === "inactive" ? person?.active : !person?.active)
+          || (category === "setup" && !["Invited", "Expired"].includes(loginStatus(person)))
           || (category === "approvers" && !person?.approval_authority?.length)
           || (query && !row.textContent.toLowerCase().includes(query)));
       }
@@ -312,15 +314,16 @@ const ConfigurationPeople = (() => {
     const chips = host.querySelector("[data-people-chips]");
     const drawChips = () => {
       chips.innerHTML = UI.filterChips({ label: "People", items: [
-        { key: "all", label: "All", count: people.length, active: category === "all" },
-        { key: "approvers", label: "Approvers", count: people.filter((person) => person.approval_authority?.length).length,
+        { key: "active", label: "Active", count: people.filter((person) => person.active).length, active: category === "active" },
+        { key: "setup", label: "Awaiting setup", count: people.filter((person) => person.active && ["Invited", "Expired"].includes(loginStatus(person))).length, active: category === "setup" },
+        { key: "approvers", label: "Approvers", count: people.filter((person) => person.active && person.approval_authority?.length).length,
           active: category === "approvers" },
         { key: "inactive", label: "Inactive", count: people.filter((person) => !person.active).length, active: category === "inactive" },
       ] });
     };
     UI.bindFilterChips(chips, (key) => {
       category = key;
-      searchForm.elements.login.value = key === "inactive" ? "Inactive" : "";
+      searchForm.elements.login.value = "";
       filter(Object.fromEntries(new FormData(searchForm)));
       drawChips();
       chips.querySelector(`[data-filter-key="${key}"]`)?.focus();

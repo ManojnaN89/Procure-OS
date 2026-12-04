@@ -442,7 +442,8 @@ const DashKit = (() => {
       data-amount="${esc(row.amount == null || row.amount === "" ? "" : amount)}" data-due="${esc(due)}" data-age="${esc(row.time)}" data-decision-id="${esc(row.decisionId || "")}"
       data-href="${esc(row.href)}" data-action="${esc(row.action ? action : "Open document")}" data-next-step="${esc(text(row.nextStep))}">
       ${row.checkbox ? `<div class="dash-row-check">${row.checkbox}</div>` : ""}
-      <div class="dash-row-content">${iconTile}${label}${row.showReason ? DecisionTrail.reasonLine(reason || row.nextStep) : ""}</div>
+      <div class="dash-row-content">${iconTile}${label}${row.showReason ? DecisionTrail.reasonLine(reason || row.nextStep) : ""}
+        ${row.showOwner ? `<span class="cell-muted dash-row-owner">Owner · ${esc(owner || "Unassigned")}</span>` : ""}</div>
       <div class="dash-row-status" title="${esc(badge)}">${status}</div>
       <div class="dash-row-meta"><strong class="dash-row-amount" title="${esc([amount, row.amountTitle].filter(Boolean).join(" · "))}">${esc(amount)}</strong>${timeLabel}</div>
       <div class="dash-row-controls">${row.actionHtml || (linked ? `<a class="btn btn-sm btn-secondary dash-row-action" href="${esc(row.href)}"
@@ -706,64 +707,28 @@ const DashKit = (() => {
       try { return { data: await api.getJSON(url) }; }
       catch (error) { return { error }; }
     };
-    const [queue, workspace, runs] = await Promise.all([
-      read("/api/decisions"), read("/api/workspace"), read("/api/payment-runs?mine=true"),
-    ]);
+    const queue = await read("/api/decisions");
     const raw = queue.data?.items || [];
-    const proposalsNeeded = raw.some((item) => /^proposal \d+$/i.test(item.record));
-    const releaseNeeded = raw.some((item) => item.kind === "invoice.release_block");
-    const [proposals, releases] = await Promise.all([
-      proposalsNeeded ? read("/api/admin/proposals?status=pending") : {},
-      releaseNeeded ? read("/api/exceptions?kind=invoice&mine=true") : {},
-    ]);
+    const proposalId = (item) => String(item.proposal_id || /^proposal (\d+)$/i.exec(item.record)?.[1] || "");
+    const ids = new Set(raw.map(proposalId).filter(Boolean));
+    const proposals = ids.size ? await read("/api/admin/proposals?status=pending") : {};
     const byId = new Map((proposals.data || []).map((row) => [String(row.id), row]));
     let proposalError = proposals.error;
-    const named = raw.filter((item) => ["rfq.award_approve", "invoice.release_block"].includes(item.kind));
-    const missing = [...new Set(named.map((item) => /^proposal (\d+)$/i.exec(item.record)?.[1]))]
-      .filter((id) => id && !byId.has(id));
-    await Promise.all(missing.map(async (id) => {
+    await Promise.all([...ids].filter((id) => !byId.has(id)).map(async (id) => {
       const result = await read("/api/admin/proposals?status=pending&proposal_id=" + encodeURIComponent(id));
       proposalError ||= result.error;
       for (const row of result.data || []) byId.set(String(row.id), row);
     }));
-    const sections = new Map((workspace.data?.sections || []).map((section) => [section.key, section.rows]));
-    const ownReleases = new Set((sections.get("releases") || []).map((row) => String(row.id)));
-    const releaseRows = new Map((releases.data?.rows || []).filter((row) => row.kind === "invoice" && row.mine).map((row) => [row.ref, row]));
-    const recordLink = (route, record) => "#/" + route + "/" + encodeURIComponent(record);
-    const candidates = raw.flatMap((item) => {
-      const id = /^proposal (\d+)$/i.exec(item.record)?.[1];
+    const candidates = raw.map((item) => {
+      const id = proposalId(item);
       const proposal = byId.get(id);
       const [route, ...fields] = proposalRecords[item.kind] || [];
-      const record = route && (recordAt(item.link, route) || fields.map((field) => proposal?.payload?.[field]).find(Boolean) ||
+      const ref = route && (item.subject || recordAt(item.link, route) ||
+        fields.map((field) => proposal?.payload?.[field]).find(Boolean) ||
         (proposal?.document && recordAt(proposal.document, route)));
-      if (item.kind === "payment_run.approve") return [];
-      if (item.kind === "invoice.release_block") {
-        const assigned = id ? ownReleases.has(id) : record && releaseRows.has(record);
-        if (!assigned && !(workspace.error && record && releaseRows.has(record))) return [];
-        if (record && releases.data && !releaseRows.has(record)) return [];
-      }
-      if (item.kind === "rfq.award_approve" && !record) return [];
-      const kind = item.kind === "rfq.award_approve" ? "award" : item.kind;
-      const ref = String(record || item.record);
-      return [{ ...item, kind, record: ref, link: record ? recordLink(route, ref) : item.link,
-        proposal_id: id, proposal, fromAwardProposal: item.kind === "rfq.award_approve",
-        owner: releaseRows.get(ref)?.owner }];
+      return { ...item, record: String(ref || item.record),
+        link: ref ? "#/" + route + "/" + encodeURIComponent(ref) : item.link, proposal_id: id, proposal };
     });
-
-    for (const [key, kind, label] of [["bills_to_authorise", "invoice_authorise", "Bill authorisation"],
-      ["bills_to_approve", "invoice_approve", "Bill approval"]]) {
-      for (const row of sections.get(key) || []) {
-        const record = recordAt(row.link, "invoices");
-        if (record) candidates.push({ kind, kind_label: label, what: record, record, link: row.link,
-          detail: row.label, since: row.since, age_days: 0 });
-      }
-    }
-    for (const row of runs.data || []) {
-      if (row.status && row.status !== "proposed") continue;
-      candidates.push({ kind: "payment_run.approve", kind_label: "Payment run", record: String(row.id), what: row.id,
-        detail: "Scheduled bank run", link: recordLink("payments", row.id), value: row.total, owner: row.owner,
-        since: row.created_at, due: row.run_date, age_days: 0 });
-    }
 
     const docs = new Map();
     const checked = await Promise.all(candidates.map(async (item) => {
@@ -772,25 +737,34 @@ const DashKit = (() => {
       const url = "/api/" + route + "/" + encodeURIComponent(item.record);
       if (!docs.has(url)) docs.set(url, read(url));
       const { data: doc, error } = await docs.get(url);
-      const can = item.kind === "award" ? doc?.award_decision?.can_decide :
-        item.kind === "invoice_authorise" ? doc?.can_authorise : ["invoice_approve", "payment_run.approve"].includes(item.kind) ? doc?.can_approve :
-          doc?.approval?.can_act;
-      if (can === false || item.fromAwardProposal && can !== true) return { error, kind: item.kind };
-      return { item: { ...item, doc, value: item.value ?? doc?.total, due: item.due || doc?.run_date }, error, kind: item.kind };
+      return { item: { ...item, doc, due: item.due || doc?.run_date }, error, kind: item.kind };
     }));
-    const unique = new Map();
-    for (const { item } of checked) {
-      if (!item) continue;
-      const identity = item.kind + ":" + (item.proposal_id && item.kind !== "award" ? item.proposal_id : item.record);
-      const previous = unique.get(identity);
-      if (!previous || previous.fromAwardProposal && !item.fromAwardProposal) unique.set(identity, { ...item, identity });
-    }
-    const items = [...unique.values()].sort((a, b) => (b.age_days || 0) - (a.age_days || 0) || a.record.localeCompare(b.record));
-    const readError = queue.error || workspace.error || proposalError || releases.error || (runs.error?.status !== 403 && runs.error);
+    const items = checked.map(({ item }) => ({
+      ...item, identity: item.kind + ":" + (item.proposal_id || item.record),
+    }));
+    const readError = queue.error || proposalError;
     const detailErrors = new Map(checked.filter((row) => row.error).map((row) => [row.kind, row.error]));
-    return { items, as_of: queue.data?.as_of || workspace.data?.as_of, error: readError || detailErrors.values().next().value, detailErrors };
+    return { items, as_of: queue.data?.as_of, error: readError || detailErrors.values().next().value, detailErrors };
   }
 
-  return { tile, figure, figures, section, secondary, related, moreRows, polish, filters, heading, homeHeader,
+  async function readWorkList(container, { title, url, empty, subtitle }) {
+    container.innerHTML = UI.pageHeader({ title }) + (subtitle ? `<p class="cell-muted">${esc(subtitle)}</p>` : "") +
+      '<div class="card dash-kit" data-kpi-rows>' + UI.loadingState(3) + '</div>';
+    const box = container.querySelector("[data-kpi-rows]");
+    try {
+      const rows = await API.getJSON(url);
+      if (!box.isConnected) return;
+      box.innerHTML = workList({ rows: rows.map((row) => ({
+        record: row.record, item: row.item, reason: [row.reason, row.nextStep].filter(Boolean).join(". "),
+        owner: row.owner, showOwner: true, due: row.due, linkOnly: true,
+        amount: row.value == null ? "" : UI.money(row.value, true), href: row.href, action: row.action,
+      })), empty, showReason: true });
+    } catch (error) {
+      if (box.isConnected) box.innerHTML = error.status === 403
+        ? UI.noAccess({ what: title.toLowerCase(), error }) : UI.errorState({ title: title + " could not load" });
+    }
+  }
+
+  return { readWorkList, tile, figure, figures, section, secondary, related, moreRows, polish, filters, heading, homeHeader,
     workRow, workList, preview, openRow, chart, date, dateTime, inr, paise, person, text, approvals };
 })();

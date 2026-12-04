@@ -23,6 +23,7 @@ from p2p.formulas.orders import LineAmounts, order_totals, variance_pct
 from p2p.invoices import non_po, payment, runs, tds, tolerances
 from p2p.invoices import release as releases
 from p2p.invoices import service as invoices
+from p2p.invoices.trace import People
 from p2p.orders import invoice_price
 from p2p.platform import input_policy, routing
 from p2p.platform.permissions import INVOICES, can_anywhere, reads, refused, require
@@ -214,7 +215,10 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
         "select i.no, i.type, i.kind, i.category_code, c.name as category, i.supplier_code, "
         "coalesce(s.trade_name, s.legal_name) as supplier, i.supplier_invoice_no, "
         "i.invoice_date, i.received_on, i.channel, i.total, i.status, i.payment_block, i.block_reason, "
-        "i.duplicate_of, i.due_date, "
+        "i.duplicate_of, i.due_date, i.entered_by, i.authoriser, i.authorised_on, s.payment_terms_code, "
+        "s.msme_category, s.msme_agreement, s.agreed_payment_days, "
+        "(select coalesce(a.delegate, a.approver) from invoice_approval_step a "
+        "where a.invoice_no = i.no and a.status = 'pending' order by a.step limit 1) as approver, "
         "exists (select 1 from invoice_draft d where d.invoice_no = i.no and d.path = 'qr') as from_qr, "
         "array(select distinct l.po_no from invoice_line l where l.invoice_no = i.no "
         "and l.po_no is not null order by l.po_no) as orders, "
@@ -230,9 +234,20 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
         k=kind,
     )
 
+    people = People(db)
+    limits = payment.msme_limits(db)
     return [
         {
-            "next_action": why["next_action"] if (why := _block_why(db, r)) else None,
+            "to_check": r["status"] in {"received", "matched", "awaiting_authorisation", "awaiting_approval"},
+            "owner": people.display(people(r["approver"] or r["authoriser"] or r["entered_by"])),
+            "next_action": why["next_action"]
+            if (why := _block_why(db, r))
+            else {
+                "received": "Check and match the invoice",
+                "matched": "Review the match",
+                "awaiting_authorisation": "Verify the supply and authorise the invoice",
+                "awaiting_approval": "Review and decide on the invoice",
+            }.get(r["status"]),
             "block_why": why,
             "id": r["no"],
             "type": r["type"],
@@ -240,6 +255,7 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
             "category": r["category"],
             "supplier_code": r["supplier_code"],
             "supplier": r["supplier"],
+            "msme": r["msme_category"] in {"small", "micro"},
             "number": r["supplier_invoice_no"],
             "date": r["invoice_date"].isoformat(),
             "received_on": r["received_on"].isoformat(),
@@ -252,7 +268,12 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
             "block": r["payment_block"],
             "reason": r["block_reason"],
             "duplicate_of": r["duplicate_of"],
-            "due_date": r["due_date"].isoformat() if r["due_date"] else None,
+            "due_date": due.isoformat()
+            if (
+                due := r["due_date"]
+                or (payment.invoice_due(db, r, limits) if r["type"] == "invoice" and r["status"] == "blocked" else None)
+            )
+            else None,
         }
         for r in rows
     ]
@@ -356,7 +377,8 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         db,
         "select i.*, coalesce(s.trade_name, s.legal_name) as supplier, c.name as category_name, "
         "exists (select 1 from invoice_draft d where d.invoice_no = i.no and d.path = 'qr') as from_qr, "
-        "cc.name as cost_centre_name, s.msme_category, s.msme_agreement, s.agreed_payment_days "
+        "cc.name as cost_centre_name, s.msme_category, s.msme_agreement, s.agreed_payment_days, s.payment_terms_code, "
+        "(select name from ref_gst_state where code = i.place_of_supply) as place_of_supply_name "
         "from invoice i join supplier s on s.code = i.supplier_code "
         "left join item_category c on c.code = i.category_code left join cost_centre cc on cc.code = i.cost_centre_code "
         "where i.no = :n",
@@ -472,6 +494,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "supplier_gstin": i["supplier_gstin"],
         "buyer_gstin": i["buyer_gstin"],
         "place_of_supply": i["place_of_supply"],
+        "place_of_supply_name": i["place_of_supply_name"],
         "reverse_charge": bool(i["reverse_charge"]),
         "irn": i["irn"],
         "eway_bill_no": i["eway_bill_no"],
@@ -481,7 +504,16 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "tax_at_source": _money(i["tds_amount"]) if confirmed_tax else None,
         "to_pay_if_released": _money(payable.net) if payable else None,
         "received_on": i["received_on"].isoformat(),
-        "due_date": i["due_date"].isoformat() if i["due_date"] else None,
+        "due_date": due.isoformat()
+        if (
+            due := i["due_date"]
+            or (
+                payment.invoice_due(db, i, payment.msme_limits(db))
+                if i["type"] == "invoice" and i["status"] == "blocked"
+                else None
+            )
+        )
+        else None,
         "payment": _payment_details(db, i, ctx.user_id),
         "taxable": _money(i["taxable"]),
         "cgst": _money(i["cgst"]),

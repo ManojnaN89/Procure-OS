@@ -13,6 +13,7 @@ from fastapi.responses import Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.invoices import advances, bank_statement, notes, runs, settlement, tds
@@ -256,6 +257,15 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
     ]
 
 
+@router.get("/payments/{no}/run", dependencies=[Depends(permissions.require_any("payment.view", "payment.approve"))])
+def run_for_payment(no: str, db: Db) -> dict[str, str]:
+    found = _rows(db, "select run_no from payment where no = :n", n=no)
+    run_no = found[0]["run_no"] if found else None
+    if not run_no:
+        raise HTTPException(404, "Payment run not found")
+    return {"run": str(run_no)}
+
+
 @router.get("/payment-runs/{no}")
 def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     _may_read(db, ctx, no)
@@ -281,9 +291,15 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     for p in _rows(
         db,
         """
-        select p.*, coalesce(s.trade_name, s.legal_name) as supplier, s.msme_category, b.account_no
+        select p.*, coalesce(s.trade_name, s.legal_name) as supplier, s.msme_category, b.account_no,
+               failure.owner
         from payment p join supplier s on s.code = p.supplier_code
         left join supplier_bank_account b on b.id = p.bank_account_id and b.supplier_code = p.supplier_code
+        left join lateral (
+            select u.display_name as owner from task t join user_profile u on u.user_id = t.assignee
+            where t.kind = 'payment_failed' and t.status in ('open', 'overdue') and t.payload->>'payment' = p.no
+            order by t.id desc limit 1
+        ) failure on p.status = 'failed'
         where p.run_no = :n order by p.no
         """,
         n=no,
@@ -328,7 +344,8 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "value_date": p["value_date"].isoformat() if p["value_date"] else None,
                 "recorded_by": p["recorded_by"],
                 "evidence": p["evidence_document_id"],
-                "fail_reason": p["fail_reason"],
+                "fail_reason": payment_rules.bank_return_reason(p["fail_reason"]) if p["fail_reason"] else None,
+                "owner_name": p["owner"],
                 "settled_at": p["settled_at"].isoformat() if p["settled_at"] else None,
                 "invoices": [
                     {

@@ -56,12 +56,24 @@ const PaymentsView = {
     return escapeHtml((labels[key] || {}).plural || fallback);
   },
 
-  async render(container, { id, workSection, on, window, filter, advances } = {}) {
+  async render(container, { id, workSection, on, window, filter, advances, payment } = {}) {
     if (!this.canRead() && !(workSection === "tds" && Auth.can("tds.confirm"))) {
       container.innerHTML = UI.errorState({ title: "Payments are not available to your role", text: "Ask an administrator for payment access if you need to plan or approve a run." });
       return;
     }
-    if (id && workSection !== "advances") return this.renderRun(container, id);
+    if (id?.startsWith("PAY-") || (!id && payment && workSection === "runs")) {
+      const number = id || payment;
+      const turn = Router.turn;
+      try {
+        const { run } = await API.getJSON(`/api/payments/${encodeURIComponent(number)}/run`);
+        if (container.isConnected && turn === Router.turn) return this.renderRun(container, run, number);
+      } catch (error) {
+        if (container.isConnected && turn === Router.turn) container.innerHTML = error.status === 403
+          ? UI.noAccess({ what: "this payment", error }) : UI.errorState({ title: "Payment run could not load" });
+      }
+      return;
+    }
+    if (id && workSection !== "advances") return this.renderRun(container, id, payment);
     return this.renderList(container, workSection, { on, window, filter, id, advances });
   },
 
@@ -1041,7 +1053,7 @@ const PaymentsView = {
     };
   },
 
-  async renderRun(container, id) {
+  async renderRun(container, id, payment) {
     const turn = Router.turn;
     container.innerHTML = `<div class="page-header">${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}<h1>${this.docNo(id)}</h1></div>${UI.loadingState(4, "Loading payment run")}`;
     let run;
@@ -1056,7 +1068,7 @@ const PaymentsView = {
       return;
     }
     if (!container.isConnected || turn !== Router.turn) return;
-    this.drawRun(container, run);
+    this.drawRun(container, run, payment);
     AutopilotUI.mountRecord(container, "payment_run", run.id, { headingEvidence: false });
   },
 
@@ -1239,13 +1251,13 @@ const PaymentsView = {
       <div id="stmtResult" class="text-sm" role="status"></div></form>`;
   },
 
-  drawRun(container, run) {
+  drawRun(container, run, payment) {
     const id = run.id;
     const steps = (run.steps || []).map((step) => ({ ...step, status: step.approved_at ? "approved" : "pending" }));
     const controls = this.runControls(run);
     const decisionBar = controls.fields ? UI.decisionBar({ label: "Payment run actions", fields: controls.fields }) : "";
     const canOpenReconciliation = Auth.can("invoice.view", "payment.view");
-    const reload = () => this.renderRun(container, id);
+    const reload = () => this.renderRun(container, id, payment);
 
     // the statement card is on the run page for every role; only a person who may propose a run gets the form
     const settleable = (run.payments || []).some((payment) => ["in_file", "recorded", "settled"].includes(payment.status));
@@ -1290,6 +1302,13 @@ const PaymentsView = {
     this.loadRunAudit(container, id);
     UI.bindTable(container.querySelector("[data-run-items]"));
     UI.enhanceTables(container);
+    if (payment) {
+      const selected = container.querySelector(`[data-run-items] tr[data-row-key="${CSS.escape(payment)}"]`);
+      selected?.setAttribute("aria-current", "true");
+      const panel = selected?.querySelector("details");
+      if (panel) panel.open = true;
+      selected?.scrollIntoView({ block: "center" });
+    }
   },
 
   wireRun(container, run, note, reload, onDecision) {
@@ -1439,6 +1458,8 @@ const PaymentsView = {
         ${UI.facts([["Payment amount", UI.money(payment.amount, true)], ["Payment method", this.esc((payment.mode || "").toUpperCase())],
           ["TDS", Number(payment.tds) ? UI.money(payment.tds, true) : ""], ["MSME interest", Number(payment.interest) ? UI.money(payment.interest, true) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Settled", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<button type="button" class="btn btn-sm" data-finance-file="${this.esc(payment.evidence)}"
           data-filename="payment-proof">Download proof</button>` : ""]])}
+        ${payment.status === "failed" ? UI.facts([["Owner", this.esc(payment.owner_name || "Unassigned")],
+          ["Next step", "Review the bank return and schedule the replacement payment"]]) : ""}
         ${payment.fail_reason ? UI.callout("warning", "Bank return or reversal", `<p>${this.esc(payment.fail_reason)}</p>`) : ""}
         ${includeActions ? this.paymentForms(payment, run) : ""}</div></details>`;
   },

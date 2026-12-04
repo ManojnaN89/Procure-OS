@@ -228,10 +228,10 @@ def exception_rows(rows: list[dict[str, Any]]) -> list[Row]:
     return [
         Row(
             title=str(r.get("title") or r.get("kind_title") or "Case"),
-            record=str(r.get("ref") or ""),
+            record=str((r.get("subject") if r["kind"] == "proposal" else r.get("ref")) or ""),
             href=exception_href(r),
             subject=str(r.get("subject") or ""),
-            detail=str(r.get("reason") or ""),
+            detail=str(r.get("issue") or r.get("reason") or ""),
             reason=str(r.get("kind_title") or ""),
             tone=AMBER if (r.get("age_days") or 0) > 2 else "",
             action="Review",

@@ -37,6 +37,7 @@ from p2p.platform import (
     exception_cases,
     exceptions,
     observation,
+    payment_api,
     reference,
     reports,
     routing,
@@ -873,7 +874,24 @@ def _approver_proposals_only(db: Session, user_id: int, role: str, roles: list[s
 @router.get("/decisions")
 def decisions_inbox(db: Db, ctx: Ctx) -> dict[str, Any]:
     """Everything waiting for a decision from this person, oldest first: approvals, proposals, awards, checks, services."""
-    data = decisions.inbox(db, ctx.user_id, business_today(), reference.calendar_for(db))
+    today, calendar = business_today(), reference.calendar_for(db)
+    data = decisions.inbox(db, ctx.user_id, today, calendar)
+    data["items"].extend(_bill_decisions(db, ctx.user_id))
+    if can_anywhere(db, ctx.user_id, "payment.approve"):
+        data["items"].extend(
+            {
+                "kind": "payment_run.approve",
+                "kind_label": "Payment run",
+                "record": r["id"],
+                "what": r["id"],
+                "link": f"#/payments/{r['id']}",
+                "value": r["total"],
+                "due": r["run_date"],
+                "detail": "Scheduled bank run awaiting approval",
+                "age_days": 0,
+            }
+            for r in payment_api.list_runs(db, ctx, mine=True)
+        )
     # These work items need the store's grant at the request's place and department.
     checks = {item["record"] for item in data["items"] if item["kind"] == "store_check"}
     if checks:
@@ -890,29 +908,55 @@ def decisions_inbox(db: Db, ctx: Ctx) -> dict[str, Any]:
         data["items"] = [
             item for item in data["items"] if item["record"] not in checks - allowed or item["kind"] != "store_check"
         ]
-        data["total"] = len(data["items"])
-        for group in data["by_kind"]:
-            if group["kind"] == "store_check":
-                group["count"] = len(allowed)
-        data["by_kind"] = sorted(
-            (group for group in data["by_kind"] if group["count"]),
-            key=lambda group: (-group["count"], group["kind_label"]),
-        )
     _decision_documents(db, ctx.user_id, data["items"])
+    owner = _rows(db, "select display_name from user_profile where user_id = :u", u=ctx.user_id)
+    grouped: dict[str, dict[str, Any]] = {}
+    for item in data["items"]:
+        item["owner"] = owner[0]["display_name"] if owner else None
+        group = grouped.setdefault(item["kind"], {"kind": item["kind"], "kind_label": item["kind_label"], "count": 0})
+        group["count"] += 1
+    data["total"] = len(data["items"])
+    data["by_kind"] = sorted(grouped.values(), key=lambda g: (-g["count"], g["kind_label"]))
+    data["items"].sort(key=lambda item: (-item["age_days"], item["kind"], item["record"]))
     return data
 
 
+def _bill_decisions(db: Session, uid: int) -> list[dict[str, Any]]:
+    reader = Reader(db, uid)
+    return [
+        {
+            "kind": r["kind"],
+            "kind_label": "Bill authorisation" if r["kind"] == "invoice_authorise" else "Bill approval",
+            "record": r["no"],
+            "what": r["no"],
+            "detail": r["title"],
+            "value": str(round_money(r["total"])),
+            "link": f"#/invoices/{r['no']}",
+            "age_days": 0,
+            "since": r["created_at"].isoformat(),
+        }
+        for r in _rows(
+            db,
+            "select distinct on (i.no, t.kind) i.no, t.kind, t.title, t.created_at, i.total "
+            "from task t join invoice i on i.no = t.payload->>'invoice_no' "
+            "where t.assignee = :u and t.status in ('open', 'overdue') and "
+            "((t.kind = 'invoice_authorise' and i.status = 'awaiting_authorisation') "
+            "or (t.kind = 'invoice_approve' and i.status = 'awaiting_approval')) order by i.no, t.kind, t.created_at",
+            u=uid,
+        )
+        if reader.can_read("invoice", r["no"])
+    ]
+
+
 def _decision_documents(db: Session, uid: int, items: list[dict[str, Any]]) -> None:
-    proposals = {
-        int(item["record"].removeprefix("proposal ")): item for item in items if item["record"].startswith("proposal ")
-    }
+    proposals = {item["proposal_id"]: item for item in items if item.get("proposal_id") is not None}
     if not proposals:
         return
     reader = Reader(db, uid)
     for row in _rows(
         db,
         """
-        select p.id, p.action, p.payload, i.no as invoice, i.total
+        select p.id, p.action, p.payload, p.document, i.no as invoice, i.total
         from proposal p left join invoice i on p.action = 'invoice.release_block' and i.no = p.payload->>'invoice'
         where p.id = any(:ids)
         """,
@@ -920,8 +964,14 @@ def _decision_documents(db: Session, uid: int, items: list[dict[str, Any]]) -> N
     ):
         item = proposals[row["id"]]
         subject = exceptions.proposal_subject(row["action"], row["payload"] or {})
+        if not subject and row["document"]:
+            document = str(row["document"]).split("?", 1)[0].rsplit("/", 1)[-1]
+            subject = document if document and document[0].isalpha() and "-" in document else None
         if subject:
             item["subject"] = subject
+        item["record"] = subject or item.get("subject") or item["kind_label"]
+        if item["link"] == "#/decisions":
+            item["link"] = f"#/decisions?proposal={row['id']}"
         if item["kind"] == "invoice.release_block":
             if row["total"] is not None and reader.can_read("invoice", row["invoice"]):
                 item["value"] = str(round_money(row["total"]))
@@ -1098,11 +1148,7 @@ def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None, min_age
     today, calendar = business_today(), reference.calendar_for(db)
     if min_age is None:
         return control_tower.tower(db, today, calendar, location)
-    return {"rows": [
-        {**row, "stage": title}
-        for stage, title in control_tower.STAGES
-        for row in control_tower.drill(db, stage, today, calendar, None, location, min_age=min_age)
-    ]}  # fmt: skip
+    return {"rows": control_tower.stuck_cases(db, today, calendar, min_age, location)}
 
 
 @router.get("/control-tower/{stage}", dependencies=[reads("control_tower")])

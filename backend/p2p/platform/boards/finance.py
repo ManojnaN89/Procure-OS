@@ -8,9 +8,11 @@ from typing import Any
 
 from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
+from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.invoices import reconciliation
-from p2p.platform import payment_api, settings
+from p2p.invoices.service import can_read as can_read_invoices
+from p2p.platform import invoice_api, invoice_intake_api, payment_api, settings
 from p2p.platform.boards.common import SUPPLIER, Env, Row, as_date, day, inr, joined, kpi, money, rec
 from p2p.platform.reconciliation_api import BOOKS
 from p2p.platform.rows import rows as _rows
@@ -71,20 +73,27 @@ def msme_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
                rules.worst(*(r["tone"] for r in rows)), MSME)  # fmt: skip
 
 
-def blocked_rows(env: Env) -> list[dict[str, Any]]:
-    rows = _rows(
-        env.db,
-        f"""
-        select i.no, i.supplier_invoice_no, i.total, i.received_on, i.block_reason, i.payment_block,
-               {SUPPLIER} as supplier, s.msme_category in ('micro', 'small') as msme
-        from invoice i join supplier s on s.code = i.supplier_code
-        where i.type = 'invoice' and i.status = 'blocked' and i.payment_block <> 'duplicate'
-        order by i.received_on, i.no
-        """,  # noqa: S608 - a fixed fragment
-    )
-    for r in rows:
-        r["age"] = working_days_between(r["received_on"], env.today, env.calendar) if r["received_on"] else 0
-        r["tone"] = rules.RED if r["msme"] or r["age"] > rules.BLOCKED_RED_DAYS else rules.AMBER
+def blocked_rows(env: Env, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    rows = []
+    for invoice in invoices:
+        if invoice["status"] != "blocked":
+            continue
+        received = as_date(invoice["received_on"])
+        age = working_days_between(received, env.today, env.calendar) if received else 0
+        rows.append(
+            {
+                "no": invoice["id"],
+                "supplier_invoice_no": invoice["number"],
+                "supplier": invoice["supplier"],
+                "total": money(invoice["total"]),
+                "received_on": received,
+                "block_reason": invoice["reason"],
+                "payment_block": (invoice["block_why"] or {}).get("cause") or "Match needs review",
+                "msme": invoice["msme"],
+                "age": age,
+                "tone": rules.RED if invoice["msme"] or age > rules.BLOCKED_RED_DAYS else rules.AMBER,
+            }
+        )
     return rows
 
 
@@ -92,31 +101,41 @@ def blocked_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
     total = sum((r["total"] or Decimal(0) for r in rows), Decimal(0))
     if rows:
         oldest = max(r["age"] for r in rows)
-        sub = f"oldest {count(oldest, 'working day')} · " + joined(
-            sorted({str(r["payment_block"]).replace("_", " ") for r in rows}), 2
-        )
+        sub = f"oldest {count(oldest, 'working day')} · " + joined(sorted({str(r["payment_block"]) for r in rows}), 2)
     else:
         sub = "no invoice on hold"
-    shown = f"{len(rows)} · {inr(total)}" if rows else "0"
+    shown = f"{len(rows)} · {format_inr(total)}" if rows else "0"
     return kpi(
         "blocked", "Blocked invoices", shown, sub, rules.worst(*(r["tone"] for r in rows)), "#/invoices?tab=blocked"
     )
 
 
-def to_check(env: Env) -> list[dict[str, Any]]:
-    """Invoices received and not yet matched, and drafts read from email or an upload waiting for a person."""
-    return _rows(
-        env.db,
-        f"""
-        select i.no as ref, i.no as record, {SUPPLIER} as supplier, i.total, i.received_on as since,
-               'invoice' as kind
-        from invoice i join supplier s on s.code = i.supplier_code where i.type = 'invoice' and i.status = 'received'
-        union all
-        select cast(d.id as text), '', coalesce(s.trade_name, s.legal_name, d.filename), null, d.received_on, 'draft'
-        from invoice_draft d left join supplier s on s.code = d.supplier_code where d.status in ('pending', 'needs_person')
-        order by 5 nulls last
-        """,  # noqa: S608 - a fixed fragment
-    )
+def to_check(env: Env, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Use the same invoice and draft records shown in the invoice register."""
+    drafts = invoice_intake_api.list_drafts(env.db, env.ctx) if env.can("invoice.view", "invoice.book") else []
+    return [
+        {
+            "record": r["id"],
+            "supplier": r["supplier"],
+            "total": money(r["total"]),
+            "since": as_date(r["received_on"]),
+            "kind": "invoice",
+            "next_step": r["next_action"],
+        }
+        for r in invoices
+        if r["to_check"]
+    ] + [
+        {
+            "record": "",
+            "supplier": r["supplier"] or r["filename"],
+            "total": money(r["total"]),
+            "since": as_date(r["received_on"]),
+            "kind": "draft",
+            "next_step": "Check the details read from the document",
+            "draft_id": r["id"],
+        }
+        for r in drafts
+    ]
 
 
 def check_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
@@ -160,7 +179,7 @@ def own_rows(
         ))  # fmt: skip
     for r in blocked:
         out.append(Row(
-            title=f"{r['supplier']}: {str(r['payment_block']).replace('_', ' ')}", record=r["no"],
+            title=f"{r['supplier']}: {r['payment_block']}", record=r["no"],
             href=f"#/invoices/{r['no']}", detail=" · ".join(x for x in (r["supplier_invoice_no"], r["block_reason"]) if x),
             reason="Blocked", tone=r["tone"], amount=r["total"], note=f"blocked {count(r['age'], 'working day')}",
             action="Review", icon="receipt", since=r["received_on"],
@@ -169,8 +188,8 @@ def own_rows(
         draft = r["kind"] == "draft"
         out.append(Row(
             title=f"Check {'the invoice read' if draft else 'the invoice'} from {r['supplier']}", record=r["record"],
-            href="#/invoices?tab=drafts" if draft else f"#/invoices/{r['record']}",
-            detail="read from email or upload" if draft else "received, not matched", reason="To check",
+            href=f"#/invoices?tab=drafts&draft={r['draft_id']}" if draft else f"#/invoices/{r['record']}",
+            detail=r["next_step"], reason="To check",
             amount=r["total"], action="Check", icon="receipt", since=r["since"],
         ))  # fmt: skip
     lines = _rows(env.db, "select count(*) as n, coalesce(sum(amount), 0) as total, min(value_date) as since "
@@ -268,8 +287,10 @@ def board(env: Env) -> dict[str, Any]:
     due = due_rows(env) if env.may_read("payments") else []
     books = env.can(*BOOKS)
     msme = msme_rows(env) if books else []
-    blocked = blocked_rows(env) if env.may_read("invoices") else []
-    checks = to_check(env) if env.can("invoice.book", "invoice.match") else []
+    may_read_invoices = can_read_invoices(env.db, env.uid)
+    invoices = invoice_api.list_invoices(env.db, env.ctx) if may_read_invoices else []
+    blocked = blocked_rows(env, invoices)
+    checks = to_check(env, invoices) if may_read_invoices else []
     figures = [pay_figure(env, due), msme_figure(env, msme), blocked_figure(env, blocked), check_figure(env, checks)]
     return {
         "headline": headline(env, figures, msme),

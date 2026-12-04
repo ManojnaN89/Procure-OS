@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.kpis import working_days_between
+from p2p.invoices import release
 from p2p.invoices.track import Reader
 from p2p.masters import documents_and_contracts, supplier_status
 from p2p.platform import permissions
@@ -178,7 +179,7 @@ def _award_row(db: Session, p: dict[str, Any], today: date) -> dict[str, Any]:
     rfq_no = str(payload.get("rfq") or payload.get("rfq_no") or "")
     if not rfq_no:
         return {}
-    got: dict[str, Any] = {"link": f"#/rfqs/{rfq_no}", "rfq_no": rfq_no}
+    got: dict[str, Any] = {"link": f"#/rfqs/{rfq_no}", "rfq_no": rfq_no, "subject": rfq_no}
     if p["action"] == short_award.ACTION:
         try:
             shown = short_award.summary(db, payload, today)
@@ -212,15 +213,19 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
         "order by p.created_at, p.id",
         u=user_id,
     ):
-        label, link = PROPOSALS.get(p["action"], ("Proposal", "#/decisions"))
+        if p["action"] in {"rfq.award_approve", "payment_run.approve"}:
+            # The document's approval step names its decision maker.
+            continue
+        if p["action"] == "invoice.release_block" and release.decision_refusal(db, p["payload"] or {}, user_id):
+            continue
+        label, link = PROPOSALS.get(p["action"], ("Review change", "#/decisions"))
         asked_by = p["asked_by"]
-        run_no = (p["payload"] or {}).get("run_no") if p["action"] == "payment_run.approve" else None
         item = _item(
             p["action"],
             label,
             what=p["summary"][:120],
-            record=run_no or f"proposal {p['id']}",
-            link=f"#/payments/{run_no}" if run_no else link,
+            record=label,
+            link=link,
             detail=f"asked by {asked_by}" if asked_by else "",
             value=p["value"],
             since=p["created_at"],
@@ -235,6 +240,7 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
             item.update(title=p["supplier_name"], supplier_code=p["supplier_code"])
         elif p["action"] in AWARD_PROPOSALS:
             item.update(_award_row(db, p, today))
+        item["proposal_id"] = p["id"]
         out.append(item)
     return out
 

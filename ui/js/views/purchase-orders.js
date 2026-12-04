@@ -44,6 +44,10 @@ const PurchaseOrdersView = {
 
   async render(container, params) {
     if (params && params.id) return this.renderDetail(container, params.id);
+    if (params?.tab === "late") return DashKit.readWorkList(container, {
+      title: "Deliveries at risk", url: "/api/workspace/delivery-risk-lines",
+      empty: "No deliveries at risk", subtitle: "Outstanding line value before GST",
+    });
     return this.renderList(container, params);
   },
 
@@ -711,7 +715,7 @@ const PurchaseOrdersView = {
   documentRows(po, versions = []) {
     const base = `/api/purchase-orders/${encodeURIComponent(po.id)}`;
     const pdf = (version, current) => {
-      const file = `${po.id}-v${version}.pdf`;
+      const file = current ? `${po.id}.pdf` : `${po.id}-v${version}.pdf`;
       const href = current ? `${base}/pdf` : `${base}/versions/${encodeURIComponent(version)}/pdf`;
       return `<a href="${href}" data-po-pdf>${this.esc(file)}</a>`;
     };
@@ -1455,7 +1459,7 @@ const PurchaseOrdersView = {
     await this.run(button, noteId, async () => {
       const res = await Auth.fetch(`${API.base}${path}`);
       if (!res.ok) throw new Error("The order document could not be opened. Reload the page to try again.");
-      window.open(URL.createObjectURL(await res.blob()), "_blank");
+      await API.downloadResponse(res, "purchase-order.pdf");
     }, root);
   },
 

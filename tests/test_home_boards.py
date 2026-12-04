@@ -5,6 +5,7 @@ The business day is pinned to Friday 6 November 2026 (conftest).
 
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,8 +16,9 @@ from test_sourcing import PASSWORD, db  # noqa: F401 - fixtures
 
 from p2p.formulas import boards as rules
 from p2p.formulas.calendar import BusinessCalendar
+from p2p.formulas.money import format_inr
 from p2p.main import app
-from p2p.platform import boards, routing, users
+from p2p.platform import boards, proposals, routing, sod, users
 
 D = Decimal
 TODAY = date(2026, 11, 6)  # a Friday
@@ -98,8 +100,9 @@ def _person(db: Session, role: str) -> routing.TenantContext:  # noqa: F811
     return routing.TenantContext(slug, uid, role)
 
 
-def _figure(board: dict, key: str) -> dict:
-    return next(k for k in board["kpis"] if k["key"] == key)
+def _figure(board: dict[str, Any], key: str) -> dict[str, str]:
+    figures: list[dict[str, str]] = board["kpis"]
+    return next(k for k in figures if k["key"] == key)
 
 
 def _invoice(db: Session, no: str, supplier: str, received: date, total: str, status: str = "approved") -> None:  # noqa: F811
@@ -207,8 +210,18 @@ def test_a_delivery_promised_after_its_need_by_counts_as_at_risk_for_the_buyer_a
     rows = {r["record"]: r for r in buyer["queue"]}
     assert rows["PO-LATE"]["reason"] == "After need-by" and "PO-ONTIME" not in rows
 
-    manager = boards.build(db, _person(db, "Approver"), "manager")
-    assert _figure(manager, "delivery-risk")["value"] == "₹ 1,000.00"
+    ctx = _person(db, "Approver")
+    manager = boards.build(db, ctx, "manager")
+    risk = _figure(manager, "delivery-risk")
+    details = client.get(
+        "/api/workspace/delivery-risk-lines",
+        headers=_headers(ctx.slug, ctx.user_id, ctx.role),
+    )
+    assert details.status_code == 200, details.text
+    (late,) = details.json()
+    assert late["record"] == "PO-LATE" and late["value"] == "1000.00"
+    assert late["reason"] == "Promised after the need-by date"
+    assert risk["value"] == "1 · ₹ 1,000.00" and "before GST" in risk["sub"]
 
 
 def test_a_sent_order_waits_amber_after_one_working_day_and_red_after_two(db: Session) -> None:  # noqa: F811
@@ -216,7 +229,7 @@ def test_a_sent_order_waits_amber_after_one_working_day_and_red_after_two(db: Se
         text(
             "insert into po (no, supplier_code, ship_to_location, status, total, sent_at) values "
             "('PO-SENT', 'S1', 'WH-BLR', 'sent', 1180, :s)"
-        ),  # fmt: skip
+        ),
         {"s": date(2026, 11, 4)},  # Wednesday: two working days before Friday
     )
     db.commit()
@@ -236,21 +249,21 @@ def test_budgets_at_exactly_90_and_100_percent_are_amber_and_one_above_is_red(db
             text(
                 "insert into budget (cost_centre_code, gl_code, period, amount, version, policy) "
                 "values (:c, '5100', '2026-04', 1000, 1, 'warn')"
-            ),  # fmt: skip
+            ),
             {"c": code},
         )
         db.execute(
             text(
                 "insert into request (no, ship_to_location, type, channel, status, total_value) "
                 "values (:n, 'WH-BLR', 'goods', 'planning', 'submitted', :v)"
-            ),  # fmt: skip
+            ),
             {"n": f"R-{code}", "v": used},
         )
         db.execute(
             text(
                 "insert into request_line (request_no, line_no, item_code, qty, uom, est_price, gl_code, cost_centre_code) "
                 "values (:n, 1, 'A', 1, 'NOS', :v, '5100', :c)"
-            ),  # fmt: skip
+            ),
             {"n": f"R-{code}", "v": used, "c": code},
         )
     db.commit()
@@ -258,7 +271,7 @@ def test_budgets_at_exactly_90_and_100_percent_are_amber_and_one_above_is_red(db
     board = boards.build(db, _person(db, "Approver"), "manager")
 
     figure = _figure(board, "budgets")
-    assert figure["value"] == "3" and figure["tone"] == "red" and figure["sub"] == "CC101 at 100%"
+    assert figure["value"] == "3" and figure["tone"] == "red" and figure["sub"] == "CC101 at 100.10%"
     by_code = {r["holder"]: r["tone"] for r in boards.manager.budgets(boards.common.Env(
         db, _person(db, "Finance"), TODAY, CAL))}  # fmt: skip
     assert by_code == {"CC90": "amber", "CC100": "amber", "CC101": "red", "CC10": ""}
@@ -273,14 +286,14 @@ def test_a_production_order_with_no_plan_inside_five_working_days_is_red_and_ask
         text(
             "insert into demand_import (source, files, loaded, already_loaded, rejected) "
             "values ('erp', '[]', 2, 0, 0) returning id"
-        )  # fmt: skip
+        )
     ).scalar_one()
     for no, need in (("MO-SOON", date(2026, 11, 13)), ("MO-LATER", date(2026, 11, 27))):
         db.execute(
             text(
                 "insert into production_order (order_no, product_code, qty, need_by, location_code, import_id) "
                 "values (:n, 'A', 1, :d, 'WH-BLR', :i)"
-            ),  # fmt: skip
+            ),
             {"n": no, "d": need, "i": imported},
         )
     db.commit()
@@ -304,14 +317,14 @@ def test_two_requests_asking_for_the_same_item_are_offered_as_one_rfq(db: Sessio
             text(
                 "insert into request (no, ship_to_location, type, channel, status, total_value) "
                 "values (:n, 'WH-BLR', 'goods', 'planning', 'submitted', 500)"
-            ),  # fmt: skip
+            ),
             {"n": no},
         )
         db.execute(
             text(
                 "insert into request_line (request_no, line_no, item_code, qty, uom, est_price) "
                 "values (:n, 1, 'A', 5, 'NOS', 100)"
-            ),  # fmt: skip
+            ),
             {"n": no},
         )
     db.commit()
@@ -321,3 +334,185 @@ def test_two_requests_asking_for_the_same_item_are_offered_as_one_rfq(db: Sessio
     (combine,) = [r for r in recs if r["area"] == "Combine"]
     assert combine["figure"] == "1 shared item · ₹ 1,000.00"
     assert combine["why"] == "R-ONE and R-TWO both ask for Bearing. Both wait for approval."
+
+
+def test_an_rfq_award_and_its_proposal_are_one_decision_at_the_award_value(
+    db: Session,
+) -> None:  # noqa: F811
+    manager, buyer = _person(db, "Approver"), _person(db, "Buyer")
+    db.execute(
+        text("insert into org_user (code, name, email) values ('U-M', 'Anita Shah', :email)"),
+        {"email": f"approver{db.info['sfx']}@b.example"},
+    )
+    db.execute(
+        text("insert into rfq (no, due_date, status) values ('RFQ-TEST', :today, 'closed')"),
+        {"today": TODAY},
+    )
+    proposal_id = proposals.propose(
+        db,
+        sod.user(buyer.user_id),
+        action="rfq.award_approve",
+        summary="Award RFQ-TEST",
+        payload={"rfq_no": "RFQ-TEST"},
+        required_permission="po.approve",
+        value=D("935000.25"),
+    )
+    db.execute(
+        text(
+            "insert into award_decision (rfq_no, round, status, proposed_by, approver, value_taxable, "
+            "cgst, sgst, igst, value_total, proposal_id) "
+            "values ('RFQ-TEST', 1, 'waiting', :buyer, 'U-M', 935000.25, 0, 0, 0, 935000.25, :proposal)"
+        ),
+        {"buyer": str(buyer.user_id), "proposal": proposal_id},
+    )
+    db.commit()
+
+    headers = _headers(manager.slug, manager.user_id, "Approver")
+    inbox = client.get("/api/decisions", headers=headers).json()
+    board = client.get("/api/workspace/board/manager", headers=headers).json()
+
+    assert inbox["total"] == 1
+    (award,) = inbox["items"]
+    assert (award["record"], award["value"]) == ("RFQ-TEST", "935000.25")
+    assert _figure(board, "decisions")["value"] == f"1 · {format_inr(D(award['value']))}"
+
+
+def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) -> None:  # noqa: F811
+    buyer = _person(db, "Buyer")
+    for number, status in (("REQ-READY", "approved"), ("REQ-WAITING", "submitted")):
+        db.execute(
+            text(
+                "insert into request (no, ship_to_location, type, channel, status, total_value) "
+                "values (:n, 'WH-BLR', 'goods', 'planning', :s, 525.25)"
+            ),
+            {"n": number, "s": status},
+        )
+        db.execute(
+            text(
+                "insert into request_line (request_no, line_no, item_code, qty, uom, est_price) "
+                "values (:n, 1, 'A', 5, 'NOS', 105.05)"
+            ),
+            {"n": number},
+        )
+    db.commit()
+
+    headers = _headers(buyer.slug, buyer.user_id, "Buyer")
+    (row,) = client.get("/api/workspace/requests-to-buy", headers=headers).json()
+    tile = _figure(
+        client.get("/api/workspace/board/buyer", headers=headers).json(),
+        "requests-to-buy",
+    )
+
+    assert row["record"] == "REQ-READY" and row["value"] == "525.25"
+    assert tile["value"] == f"1 · {format_inr(D(row['value']))}"
+
+
+def test_an_approved_invoice_is_stuck_only_after_the_due_date_has_aged(
+    db: Session,
+) -> None:  # noqa: F811
+    manager = _person(db, "Approver")
+    _invoice(db, "PI-FUTURE", "S1", TODAY - timedelta(days=40), "25.00")
+    _invoice(db, "PI-OVERDUE", "S1", TODAY - timedelta(days=40), "50.00")
+    db.execute(
+        text("update invoice set due_date = :due where no = 'PI-FUTURE'"),
+        {"due": TODAY + timedelta(days=2)},
+    )
+    db.execute(
+        text("update invoice set due_date = :due where no = 'PI-OVERDUE'"),
+        {"due": TODAY - timedelta(days=14)},
+    )
+    db.commit()
+
+    headers = _headers(manager.slug, manager.user_id, "Approver")
+    (case,) = client.get("/api/control-tower?min_age=8", headers=headers).json()["rows"]
+    tile = _figure(client.get("/api/workspace/board/manager", headers=headers).json(), "stuck")
+
+    assert case["id"] == "PI-OVERDUE" and case["since"] == (TODAY - timedelta(days=14)).isoformat()
+    assert case["next_step"] and tile["value"] == "1"
+
+
+def test_finance_counts_the_invoice_waiting_for_authorisation_and_shows_dates_on_holds(
+    db: Session,
+) -> None:  # noqa: F811
+    finance = _person(db, "Finance")
+    _invoice(db, "PI-CHECK", "S1", TODAY, "25.00", "received")
+    _invoice(db, "PI-AUTH", "S1", TODAY, "30.00", "awaiting_authorisation")
+    _invoice(db, "PI-HOLD", "S1", TODAY, "40.00", "blocked")
+    db.commit()
+
+    headers = _headers(finance.slug, finance.user_id, "Finance")
+    rows = {r["id"]: r for r in client.get("/api/invoices", headers=headers).json()}
+    tile = _figure(client.get("/api/workspace/board/finance", headers=headers).json(), "to-check")
+
+    assert {no for no, row in rows.items() if row["to_check"]} == {
+        "PI-CHECK",
+        "PI-AUTH",
+    }
+    assert rows["PI-HOLD"]["due_date"] and tile["value"] == "2"
+
+
+def test_a_returned_payment_resolves_to_its_run_and_explains_the_bank_code(
+    db: Session,
+) -> None:  # noqa: F811
+    finance = _person(db, "Finance")
+    db.execute(
+        text("insert into payment_run (no, run_date, proposed_by, status) values ('RUN-TEST', :day, :uid, 'paid')"),
+        {"day": TODAY, "uid": str(finance.user_id)},
+    )
+    db.execute(
+        text(
+            "insert into payment (no, run_no, supplier_code, amount, status, fail_reason) "
+            "values ('PAY-TEST', 'RUN-TEST', 'S1', 100, 'failed', '(R03)')"
+        )
+    )
+    db.commit()
+
+    headers = _headers(finance.slug, finance.user_id, "Finance")
+    lookup = client.get("/api/payments/PAY-TEST/run", headers=headers)
+    run = client.get("/api/payment-runs/RUN-TEST", headers=headers).json()
+
+    assert lookup.json() == {"run": "RUN-TEST"}
+    assert run["payments"][0]["fail_reason"] == "Account could not be located (R03)"
+    requester = _person(db, "Requester")
+    assert (
+        client.get(
+            "/api/payments/PAY-TEST/run",
+            headers=_headers(requester.slug, requester.user_id, "Requester"),
+        ).status_code
+        == 403
+    )
+
+
+def test_only_recent_imports_with_problems_are_counted_and_listed(db: Session) -> None:  # noqa: F811
+    admin = _person(db, "Admin")
+    db.execute(
+        text(
+            "insert into demand_import (source, files, loaded, already_loaded, rejected, imported_at) "
+            "values ('erp', '[]', 0, 0, 2, :today), ('erp', '[]', 2, 0, 0, :today), "
+            "('erp', '[]', 0, 0, 2, :old)"
+        ),
+        {"today": TODAY, "old": TODAY - timedelta(days=8)},
+    )
+    db.commit()
+
+    headers = _headers(admin.slug, admin.user_id, "Admin")
+    (row,) = client.get("/api/workspace/imports-needing-attention", headers=headers).json()
+    tile = _figure(client.get("/api/workspace/board/admin", headers=headers).json(), "imports")
+
+    assert row["reason"] == "2 rows left out" and tile["value"] == "1"
+
+
+def test_an_issued_autopilot_order_without_a_decision_log_still_counts_once(
+    db: Session,
+) -> None:  # noqa: F811
+    buyer = _person(db, "Buyer")
+    _order(db, "PO-AUTO", need_by=TODAY, promised=None)
+    db.execute(text("update po set touchless = true where no = 'PO-AUTO'"))
+    db.commit()
+
+    headers = _headers(buyer.slug, buyer.user_id, "Buyer")
+    data = client.get("/api/autopilot/activity?period=month", headers=headers).json()
+
+    assert data["summary"]["done"] == 1
+    assert data["strip"]["by_autopilot"] == 1
+    assert data["done"][0]["record"]["ref"] == "PO-AUTO"

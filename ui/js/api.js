@@ -34,6 +34,16 @@ const API = {
     return err;
   },
 
+  async downloadResponse(response, fallback) {
+    const disposition = response.headers.get("Content-Disposition") || "";
+    const named = disposition.match(/filename="([^"]+)"/i)?.[1];
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = named || fallback;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  },
+
   getDashboard() { return this.getJSON("/api/dashboard"); },
 
   getSettings() { return this.getJSON("/api/settings"); },

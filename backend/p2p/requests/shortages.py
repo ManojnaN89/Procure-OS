@@ -78,7 +78,7 @@ def listing(db: Session) -> list[dict[str, Any]]:
 
 
 _PLANNING = """
-    select ml.id, m.no as mr_no, p.order_no, product.name as product_name, ml.location_code, loc.name as plant,
+    select ml.id, m.no as mr_no, coalesce(p.order_no, m.order_no, m.no) as order_no, p.order_no is not null as production, product.name as product_name, ml.location_code, loc.name as plant,
            m.department_code, ml.item_code, i.name as item_name, ml.uom,
            coalesce(i.purchase_uom, i.base_uom) as purchase_uom, ml.need_qty, ml.need_by,
            least(ml.need_qty, ml.reserved_qty + ml.issued_qty) as from_stock,
@@ -91,9 +91,9 @@ _PLANNING = """
            arrived.no as arrived_no, arrived.status as arrived_status, arrived.buyer as arrived_buyer
     from material_request_line ml
     join material_request m on m.no = ml.mr_no
-    join material_requirement q on q.id = ml.requirement_id
-    join production_order p on p.status = 'open'
-        and (p.id = q.production_order_id or (q.source_kind = 'mrp' and p.order_no = q.mrp_demand_ref))
+    left join material_requirement q on q.id = ml.requirement_id
+    left join production_order p
+        on (p.id = q.production_order_id or (q.source_kind = 'mrp' and p.order_no = q.mrp_demand_ref))
     join item i on i.code = ml.item_code
     left join item product on product.code = p.product_code
     left join location loc on loc.code = ml.location_code
@@ -130,8 +130,8 @@ _PLANNING = """
           and o.status in ('received', 'closed')
         order by o.created_at desc, o.no desc limit 1
     ) arrived on true
-    where ml.status in ('open', 'issued')
-    order by ml.need_by, p.order_no, ml.item_code, ml.id
+    where ml.status in ('open', 'issued') and (p.id is null or p.status = 'open')
+    order by ml.need_by, order_no, ml.item_code, ml.id
 """
 _WITH_SUPPLIER = {"sent", "acknowledged", "part_received"}
 

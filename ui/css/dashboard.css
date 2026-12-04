@@ -249,6 +249,11 @@ button.dash-button { cursor: pointer; }
 .dashboard-work-icon.is-ai { background: var(--color-ai-soft); color: var(--color-ai-text); }
 .dash-row-status { grid-area: status; min-width: 0; line-height: 1.16; text-align: start; }
 .dash-row-status .pill { display: inline-block; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dash-row:has(.dash-row-owner) :is(.dash-row-status .pill, .decision-trail-why) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dash-row-owner { display: block; }
 .dash-row-content .suite-record { display: block; min-height: 0; max-width: 100%; padding: 0; }
 .dash-row-content .suite-record-context { margin-block-start: 2px; }
 .dash-row-meta { grid-area: time; display: grid; grid-template-rows: auto 1.2em; min-width: 0; line-height: 1.2; }

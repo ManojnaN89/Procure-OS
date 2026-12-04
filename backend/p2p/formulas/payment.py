@@ -252,3 +252,17 @@ def early_discount(
     if discount_pct <= 0 or discount_days <= 0 or paid_on > discount_window_end(baseline_date, discount_days):
         return Decimal(0)
     return q2(payable_taxable * discount_pct / 100)
+
+
+def bank_return_reason(reason: str) -> str:
+    """Read code-only bank returns, preserving the bank's own explanation when supplied."""
+    code = reason.strip().strip("()").upper()
+    if not re.fullmatch(r"R[0-9]{2}", code):
+        return reason
+    words = {
+        "R01": "Insufficient funds",
+        "R02": "Account closed",
+        "R03": "Account could not be located",
+        "R04": "Invalid account number",
+    }
+    return f"{words.get(code, 'Bank returned the payment')} ({code})"

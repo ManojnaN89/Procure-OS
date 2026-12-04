@@ -40,6 +40,10 @@ const RequisitionsView = {
       return this.renderMaterialDetail(container, decodeURIComponent(params.id));
     }
     if (params?.id) return this.renderDetail(container, params.id);
+    if (params?.tab === "to_buy") return DashKit.readWorkList(container, {
+      title: "Requests to buy", url: "/api/workspace/requests-to-buy",
+      empty: "No approved lines waiting for sourcing", subtitle: "Estimated value before GST",
+    });
     return this.renderList(container, Router.context?.workArea && Router.context.menu?.key === "purchasing-workbench", params);
   },
 
