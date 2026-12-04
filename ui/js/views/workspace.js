@@ -386,7 +386,7 @@ const WorkspaceView = {
             const [rfq, replyStatus] = reply ? String(r.label || "").split(": ") : [];
             const record = UI.documentInfo(rfq) ? rfq : r.id;
             const item = decision?.doc?.lines?.[0]?.name || decision?.doc?.title || requestTitles.get(r.id) ||
-              (reply ? "Supplier reply" : String(this.rowLabel(s, r) || "").replace(/^Submit (?=REQ-)/, ""));
+              (reply ? "Supplier reply" : String(this.rowLabel(s, r) || "").replace(/^Submit (?=(?:REQ|PR)-)/, ""));
             return { record, item, badge: s.title, reason: [replyStatus, note].filter(Boolean).join(" · "),
               counterparty: decision?.doc?.supplier, amount: value, href,
               due: r.due || r.need_by || r.due_date || decision?.due, dueLabel: !r.due && r.need_by ? "Need by" : "Due",

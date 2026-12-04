@@ -1126,9 +1126,9 @@ const DecisionsView = {
     if (x.service && Auth.can("track.view")) return { no: String(x.service), href: TrackView.href(x.service, true) };
     // a proposal with no payload still often names its document in the summary
     if (this.isProposal(item)) {
-      const fromWords = /((REQ|RFQ|PO|PI|INV|PR)-[A-Z0-9-]+)/.exec(String(item.what || ""));
+      const fromWords = /((REQ|RFQ|PO|PI|INV|PR|PYR)-[A-Z0-9-]+)/.exec(String(item.what || ""));
       if (fromWords) {
-        const prefix = { REQ: "#/requisitions/", RFQ: "#/rfqs/", PO: "#/purchase-orders/", PI: "#/invoices/", INV: "#/invoices/", PR: "#/payments/" }[fromWords[2]];
+        const prefix = { REQ: "#/requisitions/", RFQ: "#/rfqs/", PO: "#/purchase-orders/", PI: "#/invoices/", INV: "#/invoices/", PR: UI.documentInfo(fromWords[1])?.type === "Payment run" ? "#/payments/" : "#/requisitions/", PYR: "#/payments/" }[fromWords[2]];
         if (prefix) return { no: fromWords[1], href: prefix + encodeURIComponent(fromWords[1]) };
       }
     }

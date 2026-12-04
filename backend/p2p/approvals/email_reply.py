@@ -52,7 +52,7 @@ class Ref:
 
 
 def ref_of(kind: str, no: str, round_no: int, step: int, version: int | None = None) -> str:
-    """The name of one step in the reply address: request.REQ-1.1.1 or po.PO-1.1.1.2 (the version last)."""
+    """The name of one step in the reply address: request.PR-CKN-2627-00001.1.1 or po.PO-1.1.1.2 (the version last)."""
     return ".".join(str(p) for p in (kind, no, round_no, step, version) if p is not None)
 
 

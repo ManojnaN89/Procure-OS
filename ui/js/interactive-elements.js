@@ -35,18 +35,18 @@ const InteractiveElements = {
    * so they're not linkified here.
    */
   linkifyEntities(html) {
-    // The platform's own document numbers (REQ-CKN-2627-00017, PO-…, RFQ-…, PI-…), each to the page that shows it.
+    // The platform's own document numbers (PR-CKN-2627-00017, PO-…, RFQ-…, PI-…), each to the page that shows it.
     // Only text between tags is touched, so an attribute or a link the renderer made is never rewritten.
     const ROUTE = {
       REQ: "requisitions", PO: "purchase-orders", RFQ: "rfqs", CNT: "contracts", PI: "invoices",
-      PR: "payments", GRN: "receiving", SC: "store-check", SUP: "vendors",
+      PR: "requisitions", PYR: "payments", GRN: "receiving", SC: "store-check", SUP: "vendors",
     };
-    const re = /\b(REQ|PO|RFQ|CNT|PI|PR|GRN|SC|SUP)-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/g;
+    const re = /\b(REQ|PO|RFQ|CNT|PI|PR|PYR|GRN|SC|SUP)-[A-Z0-9]+(?:-[A-Z0-9]+)*\b/g;
     return html.split(/(<[^>]*>)/).map((part, i, parts) => {
       if (part.startsWith("<")) return part;
       const inLink = parts.slice(0, i).reverse().find((t) => /^<\/?a[\s>]/i.test(t));
       if (inLink && !inLink.startsWith("</")) return part;
-      return part.replace(re, (no, prefix) => `<span class="entity-chip" role="link" tabindex="0" data-route="#/${ROUTE[prefix]}/${encodeURIComponent(no)}">${UI.documentNumber(no)}</span>`);
+      return part.replace(re, (no, prefix) => `<span class="entity-chip" role="link" tabindex="0" data-route="#/${prefix === "PR" && UI.documentInfo(no)?.type === "Payment run" ? "payments" : ROUTE[prefix]}/${encodeURIComponent(no)}">${UI.documentNumber(no)}</span>`);
     }).join("");
   },
 

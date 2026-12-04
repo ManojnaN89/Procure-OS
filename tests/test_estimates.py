@@ -145,7 +145,7 @@ def test_old_purchase_prices_are_weighted_without_cancelled_orders(apex: Apex) -
 
 
 def test_the_store_check_keeps_the_source_of_each_estimate(apex: Apex) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
 
     req = _check(apex).purchase_requests[0]
 

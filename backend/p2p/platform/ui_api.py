@@ -2374,7 +2374,7 @@ def award_rfq(
         return {
             "status": "waiting",
             "proposal_id": done.proposal_id,
-            "message": "Too few counting quotes on a line above the buying route's limit: the purchase manager agrees first",
+            "message": "Too few counting quotes on a line above the buying route's limit: an approver agrees first",
             "awarded": {},
             "overridden": done.overridden,
             "complete": False,

@@ -308,7 +308,11 @@ const Nav = {
   visibleMenus() {
     const roles = WorkViews.keys();
     const customRole = roles.some((key) => !Object.hasOwn(WorkViews.labels, key));
-    const holdsRole = (required) => !required || required.some((key) => roles.includes(key));
+    const navigationRoles = new Set(roles);
+    if (roles.includes("operations")) for (const key of ["requester", "planner", "storekeeper", "quality"]) navigationRoles.add(key);
+    if (roles.includes("manager")) navigationRoles.add("approver");
+    if (roles.includes("finance") && Auth.can("invoice.book")) navigationRoles.add("ap");
+    const holdsRole = (required) => !required || required.some((key) => navigationRoles.has(key));
     const menuGrant = {
       "purchase-requisitions": "request.create request.view_own", "material-planning": "mrp.run mrp.release",
       "goods-receipt": "grn.create", "material-requests": "material.manage stock.view",
@@ -332,7 +336,7 @@ const Nav = {
         (customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]))) &&
         (!planning || this.permits(menuGrant[menu.key]));
       const allowed = this.tabs(menu).filter((tab) => (
-        (regularMenu || (planning && ["shortages", "demand"].includes(tab.key) && (roles.includes("storekeeper") || customRole)) ||
+        (regularMenu || (planning && ["shortages", "demand"].includes(tab.key) && (navigationRoles.has("storekeeper") || customRole)) ||
           (menu.key === "master-data" && tab.key === "items" && Auth.can("master.view")) ||
           (menu.key === "supplier-management" && tab.key === "vendors" && supplierPermission) ||
           (menu.key === "supplier-management" && tab.key === "contracts" && Auth.can("contract.activate")) ||

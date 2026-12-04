@@ -156,7 +156,7 @@ a.kpi:hover, .kpi:has(a.kpi-main:hover) { border-color: var(--color-primary); bo
 .data-table td, .table td { overflow-wrap: break-word; }
 .data-table td .doc-no, .table td .doc-no { white-space: nowrap; }
 .data-table .nowrap, .table .nowrap { overflow-wrap: normal; }
-/* a document number is one token: it never breaks across lines (REQ-CKN-2627-00002, PO-CKN-2627-00053) */
+/* a document number is one token: it never breaks across lines (PR-CKN-2627-00002, PO-CKN-2627-00053) */
 .doc-no, .data-table .doc-no, .table .doc-no { white-space: nowrap; overflow-wrap: normal; }
 
 /* ======================================================================

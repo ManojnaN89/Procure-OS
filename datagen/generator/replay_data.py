@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import close_data
-from common import Calendar, add_months, daterange, dt_at, iso, month_start, sub_rng
+from common import Calendar, add_months, daterange, dt_at, fy4, iso, month_start, sub_rng
 from history import History, simulate
 from history_close import Closing
 from history_close import write as write_tables
@@ -392,7 +392,7 @@ class Window:
     def production(self) -> None:
         sales, plans = self.builds()
         for k, b in enumerate(sales, 1):
-            no, so = f"MO-{b['start']:%y%m}-{300 + k:03d}", f"SO-{3000 + k}"
+            no, so = f"PRO-CKN-{fy4(b['start'])}-{300 + k:05d}", f"SO-{3000 + k}"
             order = {"order_no": no, "product_code": b["product"], "qty": str(b["qty"]), "need_by": iso(b["start"]),
                      "reason": so, "location_code": self.loc, "status": ""}  # fmt: skip
             day = self.exports[b["release"]]
@@ -597,7 +597,7 @@ class Window:
             day_of(e["date"]),
             [case_key("manual", ref)],
             "go",
-            f"route emergency (priority urgent): a direct buy from {e['supplier']}, the usual supplier; the purchase manager agrees",
+            f"route emergency (priority urgent): a direct buy from {e['supplier']}, the usual supplier; the Manager agrees",
         )
         for pid, d, item, _qty, days in p["reorder_days"]:
             route = (
@@ -635,9 +635,9 @@ class Window:
             "go",
             f"two quotes of the same total cost; the earlier delivery wins: {t['winner']}",
         )
-        approver = {"request": "the director (REQ-03)", "100000.00": "PO-01: the buyer issues it",
-                    "100000.01": "PO-02: the purchase manager", "500000.00": "PO-02: the purchase manager",
-                    "500000.01": "PO-03: the director"}  # fmt: skip
+        approver = {"request": "the Manager (REQ-03)", "100000.00": "PO-01: the Buyer approves when eligible",
+                    "100000.01": "PO-02: the Manager", "500000.00": "PO-02: the Manager",
+                    "500000.01": "PO-02: the Manager"}  # fmt: skip
         for pid, d, item, qty, what, value in p["tier"]:
             if what == "request":
                 self.plant(

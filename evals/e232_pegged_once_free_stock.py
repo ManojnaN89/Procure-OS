@@ -1,10 +1,10 @@
 """E232: incoming a confirmed check relies on is pegged, so MRP never counts it twice; MRP nets free stock (G2, G4).
 
 Independence: written from WP6, the review's G2 and G4 and the dataset. The shelf is the generator's A0 position
-(`truth/truth_stock_position.csv`); the plan needs 100 bearings for MO-1 and 50 for one more order this eval writes.
+(`truth/truth_stock_position.csv`); the plan needs 100 bearings for PRO-CKN-2627-00001 and 50 for one more order this eval writes.
 The arithmetic is in this file: the confirmed check sets aside the usable shelf (40), an acknowledged order promised in
 time covers 20 more, and the shortage is 100 - 40 - 20 = 40. MRP then plans 50 bearings with the shelf already set
-aside for MO-1 out of the way (40 usable - 40 set aside = 0 free) and the acknowledged order pegged to MO-1's line, so
+aside for PRO-CKN-2627-00001 out of the way (40 usable - 40 set aside = 0 free) and the acknowledged order pegged to PRO-CKN-2627-00001's line, so
 it counts neither: net 50.
 
 Read back: the check line and the peg from the store check, and the MRP line from `POST /api/mrp/run`.
@@ -30,7 +30,7 @@ REQUIREMENT = (
 )
 PREFIX = "e232"
 CKN = "PLT-CKN"
-ITEM = "RM-06"  # the bearing: 40 usable at the plant, 100 needed by MO-1
+ITEM = "RM-06"  # the bearing: 40 usable at the plant, 100 needed by PRO-CKN-2627-00001
 MO_NEED = date(2026, 12, 5)
 NEXT_NEED = date(2026, 12, 20)
 D = Decimal
@@ -71,10 +71,10 @@ def _run(ctx: Any) -> Outcome:
         asked = client.post("/api/material-requests/check", headers=world.headers("Store"), json={})
         check(asked.status_code == 200, f"the check answered {asked.status_code}: {asked.text[:200]}")
         proposals = client.get("/api/store-checks", headers=world.headers("Store")).json()
-        mo1 = next(p for p in proposals if str(p.get("order_no")) == "MO-1")
+        mo1 = next(p for p in proposals if str(p.get("order_no")) == "PRO-CKN-2627-00001")
         line = next(ln for ln in mo1["lines"] if ln["item_code"] == ITEM)
         _ordered_for_line(world, line, 20, date(2026, 12, 3))
-        mo1 = _recheck(client, world, "MO-1")
+        mo1 = _recheck(client, world, "PRO-CKN-2627-00001")
         line = next(ln for ln in mo1["lines"] if ln["item_code"] == ITEM)
         expected_short = D(100) - shelf - D(20)
         check(
@@ -121,7 +121,7 @@ def _run(ctx: Any) -> Outcome:
         check(
             (D(mrp_line["on_hand"]), D(mrp_line["incoming"]), D(mrp_line["net"])) == (D(0), D(0), D(50)),
             f"MRP: on hand {mrp_line['on_hand']}, incoming {mrp_line['incoming']}, net {mrp_line['net']}; expected 0, "
-            f"0 and 50 (the shelf is set aside for MO-1 and the order is pegged to it)",
+            f"0 and 50 (the shelf is set aside for PRO-CKN-2627-00001 and the order is pegged to it)",
         )
         out.metrics.update({"checks": check.done, "failed": len(check.failed), "pegged": D(20)})
         out.notes.append(

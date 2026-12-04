@@ -90,12 +90,15 @@ def test_apex_production_order_lines_are_the_bill_of_materials_times_the_pumps_t
     }
 
     assert len(lines) == 20  # ten materials for each of two pumps
-    assert lines[("MO-1", "RM-08")] == ("90.000", "KGS")  # 1.8 kg x 50 pumps
-    assert lines[("MO-1", "RM-11")] == ("10.000", "LTR")  # 0.2 L x 50
-    assert lines[("MO-2", "RM-11")] == ("15.000", "LTR")  # 0.15 L x 100
-    assert lines[("MO-2", "RM-06")] == ("200.000", "NOS")  # two bearings x 100
+    assert lines[("PRO-CKN-2627-00001", "RM-08")] == ("90.000", "KGS")  # 1.8 kg x 50 pumps
+    assert lines[("PRO-CKN-2627-00001", "RM-11")] == ("10.000", "LTR")  # 0.2 L x 50
+    assert lines[("PRO-CKN-2627-00002", "RM-11")] == ("15.000", "LTR")  # 0.15 L x 100
+    assert lines[("PRO-CKN-2627-00002", "RM-06")] == ("200.000", "NOS")  # two bearings x 100
     orders = {r["order_no"]: r for r in _rows(datasets["apex"] / "inputs" / "production_order.csv")}
-    assert (orders["MO-1"]["qty"], orders["MO-1"]["reason"]) == ("50", "SO-1001")  # 60 ordered, 10 pumps in stock
+    assert (orders["PRO-CKN-2627-00001"]["qty"], orders["PRO-CKN-2627-00001"]["reason"]) == (
+        "50",
+        "SO-1001",
+    )  # 60 ordered, 10 pumps in stock
 
 
 def test_brightwave_joiners_are_planned_by_kit_and_have_no_production(datasets: dict[str, Path]) -> None:
@@ -203,7 +206,7 @@ def test_the_checks_catch_a_dataset_that_breaks_a_rule(
         ("po_line", {"cgst": "1.00", "sgst": "1.00"}, "GST 1.00/1.00"),  # tax that is not rate times value
         ("invoice", {"total": "1.00"}, "totals"),
         ("stock_movement", {"qty": "9999.000"}, "below zero"),  # an issue of more than is on the shelf
-        ("request", {"requester": "U02"}, "one person holds two"),  # the storekeeper asks for what he receives
+        ("request", {"requester": "U01"}, "one person holds two"),  # the storekeeper asks for what he receives
         ("payment", {"paid_on": "2026-11-05"}, "outside the history"),
     ],
 )
@@ -244,7 +247,7 @@ def test_apex_has_nothing_open_at_the_cutoff_for_the_materials_of_mo_1(datasets:
     mo_1 = {
         r["item_code"]
         for r in _rows(datasets["apex"] / "inputs" / "production_order_line.csv")
-        if r["order_no"] == "MO-1"
+        if r["order_no"] == "PRO-CKN-2627-00001"
     }
 
     assert {r["status"] for r in _rows(history / "request_line.csv") if r["item_code"] in mo_1} == {"ordered"}
@@ -298,7 +301,8 @@ def test_a_production_order_line_that_does_not_match_the_bill_of_materials_is_ca
     shutil.copytree(datasets["apex"], target)
     path = target / "inputs" / "production_order_line.csv"
     path.write_text(
-        path.read_text(encoding="utf-8").replace("MO-1,RM-08,90.000", "MO-1,RM-08,89.999"), encoding="utf-8"
+        path.read_text(encoding="utf-8").replace("PRO-CKN-2627-00001,RM-08,90.000", "PRO-CKN-2627-00001,RM-08,89.999"),
+        encoding="utf-8",
     )
 
     assert any("bill of materials" in p for p in gen.check(target))
@@ -328,7 +332,7 @@ def test_the_masters_load_into_a_new_company_with_nothing_left_out_and_one_login
 
     assert made.report.rejected == [] and report.rejected == [] and report.warnings == []
     # nine roles, quality, a second administrator (D-22) and, at Apex, the planner of the ERP to MRP flow (U11)
-    assert len(made.logins) == (12 if name == "apex" else 11)
+    assert len(made.logins) == (5 if name == "apex" else 11)
     assert all(email.endswith(gen.CompanyProfile.named(name)["company"]["email_domain"]) for email, _, _ in made.logins)
 
 
@@ -356,14 +360,13 @@ def test_the_approval_rules_send_each_amount_to_the_right_person(company: tuple[
         )
         return [s.approver for s in steps]
 
-    if name == "apex":  # plant head U07, purchase manager U08, director U09
-        assert route("request", "10000.00") == [] and route("request", "10000.01") == ["U07"]
-        assert route("request", "100000.00") == ["U07"] and route("request", "100000.01") == ["U09"]
-        assert route("po", "100000.00") == [] and route("po", "100000.01") == ["U08"]
-        assert route("po", "500000.00") == ["U08"] and route("po", "500000.01") == ["U09"]
-        assert route("price_variance", "5000") == ["U08"] and route("payment_run", "5000") == ["U09"]
-        # capital purchases above a lakh are also seen by the purchase manager (a '+' row adds to the chain)
-        assert route_capex("100000.01") == ["U09", "U08"] and route_capex("100000.00") == ["U07"]
+    if name == "apex":
+        assert route("request", "10000.00") == [] and route("request", "10000.01") == ["U03"]
+        assert route("request", "100000.00") == ["U03"] and route("request", "100000.01") == ["U07"]
+        assert route("po", "100000.00") == ["U03"] and route("po", "100000.01") == ["U07"]
+        assert route("po", "500000.01") == ["U07"]
+        assert route("price_variance", "5000") == route("payment_run", "5000") == ["U07"]
+        assert route_capex("100000.01") == ["U07"] and route_capex("100000.00") == ["U03"]
     else:  # head of engineering U07, IT head U08, CFO U09
         assert route("request", "10000.00") == [] and route("request", "10000.01") == ["U07"]
         assert route("request", "100000.01") == ["U09"]

@@ -45,11 +45,29 @@ class Apex:
     login_domain: str = field(default="apexpumps.example", kw_only=True)
 
     def uid(self, login: str) -> int:
+        login = {
+            "store": "operations",
+            "planner": "operations",
+            "planthead": "buyer",
+            "director": "manager",
+            "purchasemanager": "manager",
+            "production": "operations",
+            "quality": "finance",
+            "ap": "finance",
+        }.get(login, login)
         found = users.user_id_by_email(self.slug, f"{login}@{self.login_domain}")
         assert found is not None
         return found
 
     def headers(self, login: str, role: str) -> dict[str, str]:
+        role = {
+            "Store": "Operations",
+            "Planner": "Operations",
+            "Requester": "Operations",
+            "Approver": "Buyer" if login == "planthead" else "Manager",
+            "AP": "Finance",
+            "Quality": "Finance",
+        }.get(role, role)
         return {"Authorization": f"Bearer {create_access_token(self.uid(login), self.slug, role)}"}
 
 
@@ -207,8 +225,8 @@ def test_what_is_short_and_what_is_on_its_way(
 
 
 def test_mo1_reserves_the_impellers_and_asks_to_buy_four_items_for_72930(apex: Apex) -> None:
-    # given MO-1 imported, and the store holding casting 0, impeller 60, bearing 40, copper wire 50 kg, carton 20
-    report = _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    # given PRO-CKN-2627-00001 imported, and the store holding casting 0, impeller 60, bearing 40, copper wire 50 kg, carton 20
+    report = _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     assert [_on_hand(apex, i) for i, _ in MO1] == [D(0), D(60), D(40), D(50), D(20)]
 
     # then the import made its material request, one line per component, nothing set aside yet
@@ -257,8 +275,8 @@ def test_mo1_reserves_the_impellers_and_asks_to_buy_four_items_for_72930(apex: A
 
 
 def test_every_step_writes_its_audit_row(apex: Apex) -> None:
-    # given MO-1, checked, part issued and then cancelled
-    mr = _orders(apex, {"MO-1": ("2026-12-05", MO1)}).material_requests[0]
+    # given PRO-CKN-2627-00001, checked, part issued and then cancelled
+    mr = _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)}).material_requests[0]
     no = _check(apex).purchase_requests[0].no
     material.issue(apex.db, apex.uid("store"), mr, {2: D(10)})
     material.cancel(apex.db, apex.uid("store"), mr, "order called off")
@@ -327,7 +345,7 @@ def test_the_earliest_need_by_gets_the_stock_first(apex: Apex) -> None:
 
 
 def test_a_second_check_sets_nothing_aside_twice_and_buys_nothing_twice(apex: Apex) -> None:
-    mr = _orders(apex, {"MO-1": ("2026-12-05", MO1)}).material_requests[0]
+    mr = _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)}).material_requests[0]
     _check(apex)
     before = _lines(apex, mr)
 
@@ -339,8 +357,8 @@ def test_a_second_check_sets_nothing_aside_twice_and_buys_nothing_twice(apex: Ap
 
 
 def test_a_rejected_purchase_request_lets_the_next_check_ask_again(apex: Apex) -> None:
-    # given MO-1's shortfall request, rejected by the plant head
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    # given PRO-CKN-2627-00001's shortfall request, rejected by the plant head
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     first = _check(apex).purchase_requests[0]
     assert first.no is not None
     workflow.reject(apex.db, first.no, apex.uid("planthead"), "buy in one lot next week", tenant=apex.slug)
@@ -428,7 +446,7 @@ def test_a_cancelled_order_releases_its_stock_for_the_next_one(apex: Apex) -> No
 
 def test_a_cancel_cuts_a_request_not_with_the_buyer_and_opens_a_case_for_one_that_is(apex: Apex) -> None:
     # Q21 (decided 20 Nov): a cancel cuts purchase requests not yet with the buyer; before, they stayed for the buyer
-    mr = _orders(apex, {"MO-1": ("2026-12-05", MO1)}).material_requests[0]
+    mr = _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)}).material_requests[0]
     no = _check(apex).purchase_requests[0].no
 
     done = material.cancel(apex.db, apex.uid("store"), mr, "order called off")
@@ -436,7 +454,7 @@ def test_a_cancel_cuts_a_request_not_with_the_buyer_and_opens_a_case_for_one_tha
     assert apex.db.execute(text("select status from request where no = :n"), {"n": no}).scalar_one() == "cancelled"
 
     # when the buyer already has the request, it stays and the buyer gets one case for it
-    mr = _orders(apex, {"MO-2": ("2026-12-05", MO1)}).material_requests[0]
+    mr = _orders(apex, {"PRO-CKN-2627-00002": ("2026-12-05", MO1)}).material_requests[0]
     no = _check(apex).purchase_requests[0].no
     apex.db.execute(text("update request_line set status = 'sourcing' where request_no = :n"), {"n": no})
     apex.db.commit()
@@ -520,7 +538,7 @@ def test_requests_for_different_orders_are_not_repeats_but_a_hand_made_one_still
 
 
 def test_the_storekeeper_cannot_approve_the_shortfall_and_the_plant_head_can(apex: Apex) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     no = _check(apex).purchase_requests[0].no
     assert no is not None
 
@@ -532,12 +550,12 @@ def test_the_storekeeper_cannot_approve_the_shortfall_and_the_plant_head_can(ape
 
 def test_the_store_works_its_material_requests_on_the_screen(apex: Apex) -> None:
     store = apex.headers("store", "Store")
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
 
     listed = client.get("/api/material-requests", headers=store).json()
     assert listed["can_manage"] is True
     (mr,) = listed["requests"]
-    assert (mr["order_no"], mr["status"], len(mr["lines"])) == ("MO-1", "open", 5)
+    assert (mr["order_no"], mr["status"], len(mr["lines"])) == ("PRO-CKN-2627-00001", "open", 5)
 
     # The ERP import has already proposed the check. A manual run leaves that proposal waiting for confirmation.
     (proposal,) = [c for c in client.get("/api/store-checks", headers=store).json() if c["mr_no"] == mr["no"]]
@@ -581,7 +599,7 @@ def test_the_store_works_its_material_requests_on_the_screen(apex: Apex) -> None
 
 
 def test_only_the_store_runs_the_check_and_another_company_sees_nothing(apex: Apex, control_db: str) -> None:
-    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     requester = apex.headers("production", "Requester")
     buyer = apex.headers("buyer", "Buyer")
 
@@ -724,8 +742,8 @@ def test_freed_stock_goes_first_to_a_shortage_nobody_is_buying_for(apex: Apex) -
 
 
 def test_a_count_that_finds_more_proposes_the_extra_and_confirming_sets_it_aside(apex: Apex) -> None:
-    # given MO-1 checked: 40 bearings set aside, 60 on a purchase request
-    mr = _orders(apex, {"MO-1": ("2026-12-05", MO1)}).material_requests[0]
+    # given PRO-CKN-2627-00001 checked: 40 bearings set aside, 60 on a purchase request
+    mr = _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)}).material_requests[0]
     _check(apex)
 
     # when the store counts 60 bearings where the books say 40
@@ -742,7 +760,7 @@ def test_a_count_that_finds_more_proposes_the_extra_and_confirming_sets_it_aside
     assert (line["from_stock"], line["uncovered"]) == ("20.0000", "0.0000")
     assert _cover(apex, mr, "RM-06") == (D(40), D(60))
 
-    # when the storekeeper confirms it, the 20 are set aside for MO-1 and its request is cut by 20: never both
+    # when the storekeeper confirms it, the 20 are set aside for PRO-CKN-2627-00001 and its request is cut by 20: never both
     confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
     assert _cover(apex, mr, "RM-06") == (D(60), D(40))
 

@@ -161,7 +161,7 @@ def _propose(client: Any, world: lib.World) -> dict[str, Any]:
     asked = client.post("/api/material-requests/check", headers=world.headers("Store"), json={})
     assert asked.status_code == 200, asked.text
     proposals = client.get("/api/store-checks", headers=world.headers("Store")).json()
-    return next(p for p in proposals if str(p.get("order_no")) == "MO-1")
+    return next(p for p in proposals if str(p.get("order_no")) == "PRO-CKN-2627-00001")
 
 
 def _shelf(world: lib.World) -> Decimal:

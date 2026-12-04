@@ -651,7 +651,7 @@ class World:
         self.expect["approver"] = approver["code"]
 
     def _who_store(self) -> str:
-        return next(u["code"] for u in self.p["people"] if "store" in u["roles"])
+        return next(str(u["code"]) for u in self.p["people"] if {"store", "operations"}.intersection(u["roles"]))
 
     def step_approve_proposal(self, args: dict[str, Any]) -> None:
         asked, self.pending = self.pending, None

@@ -1,4 +1,4 @@
-"""Document numbers: REQ-VAD-2627-00001 and the like. The format of each series is data (the number_series table);
+"""Document numbers: PR-VAD-2627-00001 and the like. The format of each series is data (the number_series table);
 this module only counts. The counter is bumped in the caller's transaction, so a rolled-back document gives its
 number back and two callers never get the same one."""
 
@@ -17,6 +17,27 @@ class NoSuchSeries(Exception):
 
 
 # Series a company's master data may not have yet (it came later than its number_series file); a row in the table wins.
+NEW_SERIES = (
+    ("request", "PR", "location", "{prefix}-{loc}-{fy4}-{seq:05d}"),
+    ("payment_run", "PYR", "company", "{prefix}-{fy4}-{seq:04d}"),
+)
+
+
+def seed_new_tenant(db: Session) -> None:
+    from p2p.platform import audit
+
+    for document, prefix, scope, fmt in NEW_SERIES:
+        db.execute(
+            text(
+                "insert into number_series (document_type, prefix, scope, format, reset) "
+                "values (:document, :prefix, :scope, :fmt, 'fy')"
+            ),
+            {"document": document, "prefix": prefix, "scope": scope, "fmt": fmt},
+        )
+        audit.record(db, audit.SYSTEM, "number_series.seed", "number_series", document, after={"prefix": prefix})
+    db.commit()
+
+
 DEFAULT_SERIES: dict[str, dict[str, str]] = {
     "goods_receipt": {
         "prefix": "GRN",

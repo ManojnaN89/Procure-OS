@@ -93,7 +93,8 @@ def test_a_service_line_invoiced_beyond_what_was_confirmed_is_held_as_not_confir
 @pytest.fixture
 def svc(ledger: Session) -> Session:  # noqa: F811
     """The invoice world with the service entry, unordered receipt and request number series, and no over-delivery."""
-    for doc, prefix in (("service_receipt", "SRN"), ("unordered_receipt", "URN"), ("request", "REQ")):
+    ledger.execute(text("delete from number_series where document_type = 'request'"))
+    for doc, prefix in (("service_receipt", "SRN"), ("unordered_receipt", "URN"), ("request", "PR")):
         ledger.execute(
             text(
                 "insert into number_series (document_type, prefix, scope, format, reset) "

@@ -17,7 +17,7 @@ REQUIREMENT = (
     "proposes what free stock would be set aside earliest need-by first and nothing is reserved or bought until the "
     "storekeeper confirms; confirmation sets aside never more than is on the shelf and raises one shortfall draft per "
     "order, priced at the contract price else the last price paid else the standard price; the buyer submits it to the "
-    "approver the rule table names; the plan's MO-1 example (Rs 72,930 for four items short) holds; issue at production "
+    "approver the rule table names; the plan's PRO-CKN-2627-00001 example (Rs 72,930 for four items short) holds; issue at production "
     "start takes exactly what was set aside; nothing is set aside or bought twice; only the store may confirm; supply "
     "counts for a need only when due by its date (rule Q17): set aside plus timely coming never exceeds the need"
 )
@@ -247,17 +247,19 @@ def run(ctx) -> Outcome:
                 f"{order}: {pr_no} is {status} and went to {role}, the rule table says {rule_role}",
             )
 
-    # 6. the plan's example: MO-1 lacks 50 castings, 60 bearings, 40 kg copper wire and 30 cartons, Rs 72,930
-    mo1 = buy_want.get("MO-1", {})
+    # 6. the plan's example: PRO-CKN-2627-00001 lacks 50 castings, 60 bearings, 40 kg copper wire and 30 cartons, Rs 72,930
+    mo1 = buy_want.get("PRO-CKN-2627-00001", {})
     named = {i: q for i, (q, _) in mo1.items() if i in PLAN_EXAMPLE}
     named_value = sum((q * p for i, (q, p) in mo1.items() if i in PLAN_EXAMPLE), D(0)).quantize(D("0.01"))
     if named != PLAN_EXAMPLE or named_value != PLAN_VALUE:
-        out.find("high", f"the dataset no longer gives the plan's MO-1 example: {named}, Rs {named_value}")
+        out.find(
+            "high", f"the dataset no longer gives the plan's PRO-CKN-2627-00001 example: {named}, Rs {named_value}"
+        )
     extra = sorted(set(mo1) - set(PLAN_EXAMPLE))
     if extra:
         out.notes.append(
-            f"MO-1 in the dataset has {len(mo1)} items short, not 4: the bill of materials also has "
-            f"{', '.join(extra)}, so its request is Rs {values.get('MO-1')} (the plan's four items are Rs {named_value})"
+            f"PRO-CKN-2627-00001 in the dataset has {len(mo1)} items short, not 4: the bill of materials also has "
+            f"{', '.join(extra)}, so its request is Rs {values.get('PRO-CKN-2627-00001')} (the plan's four items are Rs {named_value})"
         )
 
     # 7. a second check sets nothing aside twice and buys nothing twice
@@ -268,7 +270,9 @@ def run(ctx) -> Outcome:
     again = again_response.json().get("checked", []) if again_response.status_code == 200 else []
     if again_response.status_code != 200:
         out.find("high", f"the second store check answered {again_response.status_code}: {again_response.text[:200]}")
-    after_proposal = db.execute(text("select count(*), coalesce(sum(reserved_qty), 0) from material_request_line")).one()
+    after_proposal = db.execute(
+        text("select count(*), coalesce(sum(reserved_qty), 0) from material_request_line")
+    ).one()
     if (
         tuple(after_proposal) != tuple(before)
         or db.execute(text("select count(*) from request")).scalar_one() != requests_before
@@ -295,7 +299,9 @@ def run(ctx) -> Outcome:
         out.find("medium", f"shortfall requests of different orders flagged as repeats: {flagged}")
 
     # 9. issue at production start takes exactly what was set aside
-    first = min(held_want, key=lambda o: next(r["need_by"] for r in rows("inputs", "production_order") if r["order_no"] == o))
+    first = min(
+        held_want, key=lambda o: next(r["need_by"] for r in rows("inputs", "production_order") if r["order_no"] == o)
+    )
     stock_before = dict(db.execute(text("select item_code, on_hand from stock_level")).all())
     db.rollback()
     resp = client.post(f"/api/material-requests/{by_order[first]}/issue", json={}, headers=store)
@@ -338,7 +344,7 @@ def run(ctx) -> Outcome:
         "lines set aside differently": len(wrong),
         "items short per order": {o: len(v) for o, v in buy_want.items()},
         "purchase request value per order": {o: str(v) for o, v in values.items()},
-        "MO-1, the plan's four items": f"Rs {named_value}",
+        "PRO-CKN-2627-00001, the plan's four items": f"Rs {named_value}",
         "lines with cover split by date (Q17)": len(phased),
     }
     return out

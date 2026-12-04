@@ -67,7 +67,7 @@ SYSTEM = (
     'material_request gives them>], "text": "<why, and what a person can do>"}]} with one entry for every line that is '
     "short or at risk, and no other. If facts cannot support an explanation, return an empty summary and no lines."
 )
-_DOC = re.compile(r"\b(?:PO|REQ|RFQ|MR|MO)-[A-Z0-9][A-Z0-9/-]*", re.IGNORECASE)
+_DOC = re.compile(r"\b(?:PO|REQ|PR|RFQ|MR|MO|PRO)-[A-Z0-9][A-Z0-9/-]*", re.IGNORECASE)
 _MONTH = "jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec"
 _WORD_DATE = re.compile(rf"\b(\d{{1,2}})\s+({_MONTH})[a-z]*\.?(?:,?\s+(\d{{4}}))?\b", re.IGNORECASE)
 _ISO_OR_DMY = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\b")

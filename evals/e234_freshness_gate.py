@@ -61,7 +61,7 @@ def _run(ctx: Any) -> Outcome:
         asked = client.post("/api/material-requests/check", headers=world.headers("Store"), json={})
         check(asked.status_code == 200, f"the check answered {asked.status_code}: {asked.text[:200]}")
         proposals = client.get("/api/store-checks", headers=world.headers("Store")).json()
-        mo1 = next(p for p in proposals if str(p.get("order_no")) == "MO-1")
+        mo1 = next(p for p in proposals if str(p.get("order_no")) == "PRO-CKN-2627-00001")
 
         # when the storekeeper confirms it
         refused = client.post(f"/api/store-checks/{mo1['no']}/confirm", headers=world.headers("Store"))

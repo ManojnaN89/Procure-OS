@@ -944,7 +944,7 @@ class DecisionTrail:
             if row["action"] == "po.supplier_answer":
                 action = {
                     "to_buyer": "Sent the supplier’s change to the Buyer",
-                    "to_purchase_manager": "Sent the supplier’s change to the Purchase Manager",
+                    "to_purchase_manager": "Sent the supplier’s change for approval",
                     "declined": "Sent the declined order back to Purchasing",
                     "accepted": "Accepted the supplier’s answer",
                 }.get(row["status"], action)

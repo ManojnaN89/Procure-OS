@@ -2,8 +2,9 @@
 # Safety rules of this repo: PANs carry 0000 (never issued), phones are +91 00000 ..., emails end in .example.
 
 dataset: apex-v1
-description: One pump plant (a second plant at Sanand starts in January 2027), thirteen people, twenty-four items, six suppliers in use plus a blocked one and two prospects, one rate contract, twelve months of history to 31 October 2026. The ERP sends production orders as demand and the planner runs MRP in ProcureOS.
+description: One pump plant (a second plant at Sanand starts in January 2027), five people, twenty-four items, six suppliers in use plus a blocked one and two prospects, one rate contract, twelve months of history to 31 October 2026. The ERP sends production orders as demand and the planner runs MRP in ProcureOS.
 tenant: apex
+production_order_prefix: PRO
 supplier_portal: true
 hold_out_suppliers: [SUP-005]  # kept back from tuning the document readers (splits.json, used by generator/documents.py)
 operating_profile: manufacturing_standalone  # ProcureOS runs MRP from the ERP's production orders
@@ -36,7 +37,7 @@ location:
   working_days: Mon-Sat
   receiving_hours: "08:00-17:00"
   loc_short: CKN
-  head: U07  # the plant head: the approver role plant_head is the head of the request's delivery location
+  head: U07
 
 # the locations after the first (`location:` is where the history happened); none of them has history or stock
 locations:
@@ -50,7 +51,7 @@ locations:
     working_days: Mon-Sat
     receiving_hours: "08:00-17:00"
     loc_short: SND
-    head: U07  # until a plant head joins; trial production from January 2027
+    head: U07
     stock: false  # not yet a stock location: no store until it opens, so ERP files without a plant still go to Chakan
 
 # a region is a named group of locations; a supplier's approval or a contract price may be limited to one (D44)
@@ -61,81 +62,89 @@ regions:
 company_bank_account: {bank_code: HDFC, account_no: "000000000201", ifsc: HDFC0009992}
 opening_stock_date: "2026-11-01"
 price_list_dates: ["2026-10-01", "2026-12-30"]  # last prices paid: the date paid, and 90 days on
-replenishment_department: PRD  # whose head stands in as the manager of requests made from stock levels
+replenishment_department: PRD  # whose head owns requests made from stock levels
 
-# code, name, head
+# Operations and Buyer head the departments where they raise material requests.
+# Manager can check those requests when a person is required.
 departments:
   - [PRD, Production, U01]
-  - [STR, Stores, U02]
-  - [PUR, Purchase, U08]
-  - [FIN, Finance and Accounts, U05]
-  - [MGT, Management, U09]
+  - [STR, Stores, U07]
+  - [PUR, Purchase, U03]
+  - [FIN, Finance and Accounts, U07]
+  - [MGT, Management, U07]
 
-# login is the part of the email before the @; roles are the jobs held in the organisation's own table
 people:
-  - {code: U01, name: Rahul Deshmukh, designation: Production Manager, department: PRD, manager: U07, limit: "0.00", login: production, roles: [requester]}
-  - {code: U02, name: Sunil Pawar, designation: Storekeeper, department: STR, manager: U07, limit: "0.00", login: store, roles: [requester, store]}
-  - {code: U03, name: Neha Kulkarni, designation: Buyer, department: PUR, manager: U08, limit: "0.00", login: buyer, roles: [requester, buyer]}
-  - {code: U04, name: Priya Shah, designation: AP Executive, department: FIN, manager: U05, limit: "0.00", login: ap, roles: [requester, ap]}
-  - {code: U05, name: Anil Mehta, designation: Finance Manager, department: FIN, manager: U09, limit: "0.00", login: finance, roles: [requester, finance]}
-  - {code: U06, name: Amit Patil, designation: System Administrator, department: MGT, manager: U07, limit: "0.00", login: admin, roles: [requester, admin]}
-  - {code: U07, name: Vikram Joshi, designation: Plant Head, department: MGT, manager: U09, limit: "100000.00", login: planthead, roles: [requester, approver]}
-  - {code: U08, name: Sanjay Rao, designation: Purchase Manager, department: PUR, manager: U07, limit: "500000.00", login: purchasemanager, roles: [requester, approver]}
-  - {code: U09, name: Meera Iyer, designation: Director, department: MGT, manager: "", limit: "99999999.00", login: director, roles: [requester, approver]}
-  - {code: U10, name: Kavita Bhosale, designation: Accounts Assistant, department: FIN, manager: U05, limit: "0.00", login: admin2, roles: [requester]}  # a plain requester: control changes need no second administrator (D60)
-  - {code: U11, name: Prasad Kale, designation: Planner, department: PRD, manager: U07, limit: "0.00", login: planner, roles: [requester, planner]}  # runs MRP (mrp.run, mrp.release) and reads the master data
-  - {code: U12, name: Swati Patil, designation: Quality Inspector, department: PRD, manager: U07, limit: "0.00", login: quality, roles: [requester, quality]}
-  - {code: U13, name: Rohit Kulkarni, designation: Finance Executive, department: FIN, manager: U05, limit: "0.00", login: finance2, roles: [requester, payment_preparer]}
+  - {code: U01, name: Rahul Deshmukh, designation: Operations, department: PRD, manager: U07, limit: "0.00", login: operations, roles: [operations]}
+  - {code: U03, name: Neha Kulkarni, designation: Buyer, department: PUR, manager: U07, limit: "100000.00", login: buyer, roles: [buyer]}
+  - {code: U05, name: Anil Mehta, designation: Finance, department: FIN, manager: U07, limit: "0.00", login: finance, roles: [finance]}
+  - {code: U06, name: Amit Patil, designation: Admin, department: MGT, manager: U07, limit: "0.00", login: admin, roles: [admin]}
+  - {code: U07, name: Vikram Joshi, designation: Manager, department: MGT, manager: "", limit: "999999999.00", login: manager, roles: [manager]}
 
-# how a role named in an approval chain becomes a person (the approver_role table)
+role_templates:
+  Operations: [Requester, Planner, Store, Quality]
+  Manager: [Approver]
+  Finance: [AP, Payment Preparer]
+role_permissions:
+  Buyer: [request.create, request.view_own, request.approve, po.approve]
+  Finance: [grn.create, grn.inspect, payment.record]
+  Manager: [budget.view, budget.manage, payment.approve, advance.approve, reports.view, material.manage]
+role_permissions_revoked:
+  Manager: [supplier.propose, supplier.documents, contract.manage, benchmark.enter]
+  Admin: [receipt.reconcile]
+supplier_activation_role: manager
+
 approver_roles:
-  - [plant_head, location_head, null]
-  - [purchase_manager, designation, Purchase Manager]
-  - [director, designation, Director]
-  - [finance_manager, designation, Finance Manager]
-  - [buyer, designation, Buyer]  # the lowest purchase order band is the buyer's (Autopilot step 3)
+  - [manager, designation, Manager]
+  - [buyer, designation, Buyer]
 
-# code, name, department, owner
 cost_centres:
   - [CC-PRD, Production (materials), PRD, U01]
   - [CC-MNT, Maintenance (spares and services), PRD, U01]
   - [CC-ADM, Plant administration, MGT, U07]
+  - [CC-TRY, Trial pump tooling, PRD, U01]
 
-# decision D36: up to Rs 10,000 approves itself, up to Rs 1 lakh the head of the plant the goods go to, above that the
-# director. Capital purchases above Rs 1 lakh are also seen by the purchase manager ('+' adds to the chain chosen by value).
-# A row may name a category, department, location (location_code) or spend type; the most specific replacing row wins,
-# in the order of the setting approval_precedence.
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
-  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,plant_head,1,2025-04-01,
-  REQ-03,request,100000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
-  REQ-04,request,100000.01,999999999.00,ANY,ANY,ANY,capex,+purchase_manager,1,2025-04-01,
-  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-11-30
-  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-12-01,
-  PO-02,po,100000.01,500000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
-  PO-03,po,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
-  POA-01,po_amendment,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
-  POA-02,po_amendment,100000.01,500000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
-  POA-03,po_amendment,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
-  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
+  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,2026-10-31
+  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,manager,2,2026-11-01,
+  REQ-03,request,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  REQ-B1,request,0.00,10000.00,ANY,PUR,ANY,ANY,auto,1,2025-04-01,
+  REQ-B2,request,10000.01,999999999.00,ANY,PUR,ANY,ANY,manager,1,2025-04-01,
+  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
+  PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-11-01,
+  PO-02,po,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  POA-01,po_amendment,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
-  SC-02,short_close,25000.01,500000.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
-  SC-03,short_close,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
-  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
-  ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
-  SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
-  FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,purchase_manager,1,2025-04-01,
+  SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   NPO-01,non_po_invoice,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
-  NPO-02,non_po_invoice,50000.01,500000.00,ANY,ANY,ANY,ANY,finance_manager,1,2025-04-01,
-  NPO-03,non_po_invoice,500000.01,999999999.00,ANY,ANY,ANY,ANY,director,1,2025-04-01,
+  NPO-02,non_po_invoice,50000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
 
-# the autonomy gate (not master data; set by `demo reset`). po.issue: touchless orders (D35), issued and sent with no
-# buyer for contract and safe-reorder lines within the buyer's tier; the tests and limits are rows of touchless_rule
+supplier_selection:
+  effective_from: "2025-04-01"
+  weights: {price: "50", delivery: "30", quality: "15", payment_terms: "5"}
+
 autonomy:
   po.issue: auto
 
+autopilot_policy:
+  enabled: true
+  trial_mode: false
+  autopilot_limit: "50000.00"
+  person_actions: [mrp.run, quote.read, receipt.reconcile, rfq.award]
+
+# Any stock check Autopilot leaves open goes to Manager.
+demo_stock_checks: {confirmer: manager}
+
 settings:
+  - [auto_store_check, "true", Run stock checks automatically]
+  - [clean_match_approver, rule, A clean match is approved by the three-way match rule]
+  - [auto_source_requests, "false", Buyer chooses when to source approved requests]
   - [auto_payment_run, "true", Propose the weekly payment run for Finance review]
   - [budget_policy, block, Budget check result when a request exceeds the available budget (warn or block)]
   - [budget_warn_pct, "90", A request that brings the budget used to this percent or more carries a warning (decision D36)]
@@ -164,7 +173,7 @@ settings:
   - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code (0: every run that pays money)"]
   - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]
   - [rtgs_from, "200000.00", "A payment above this goes by RTGS, else NEFT"]
-  - [grn_edit_window_days, "3", Working days after posting in which the store may reverse a goods receipt; later the purchase manager approves]
+  - [grn_edit_window_days, "3", Working days after posting in which the store may reverse a goods receipt; later the Manager approves]
   - [invoice_receipt_mailbox, invoices@apexpumps.example, Mailbox where supplier invoices arrive]
   - [request_mailbox, requests@apexpumps.example, Mailbox where staff email requests]
   - [purchase_mailbox, purchase@apexpumps.example, Mailbox buyers use for supplier correspondence]
@@ -190,7 +199,7 @@ tolerances:
       - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
       - [receipt_over_pct, "2.00", Receipt above ordered quantity by this percent is accepted]
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
-      - [supplier_price_pct, "2.00", Maximum supplier price rise eligible for Autopilot when its value and price checks pass. Above it the purchase manager decides.]
+      - [supplier_price_pct, "2.00", Maximum supplier price rise eligible for Autopilot when its value and price checks pass. Above it the Manager decides.]
       - [supplier_date_days, "3", Maximum automatic supplier delivery slip in calendar days. Longer slips go to the buyer.]
       - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
   - version: 2
@@ -211,11 +220,12 @@ price_thresholds:
   note: Recommended default, needs validation (O2)
 
 budgets:
+  one_off: [[CC-TRY, "1410", "2026-12", "10000.00"]]
   periods: ["2025-11", "2028-03"]
   policy: block
   # FY 2027-28 about 8% above (each cost centre's row rounded to Rs 10,000; a location row is the sum of its cost centres')
   next_year: {from: "2027-04", rise_pct: "8", round_to: "10000"}
-  # months closed before the demo: the finance manager locks each on the 10th of the next month at 18:00 (next working
+  # months closed before the demo: the Manager locks each on the 10th of the next month at 18:00 (next working
   # day), after the GSTR-1 of the 11th is prepared; November 2026 is the first month that can still be locked
   locks: {through: "2026-10", by: U05, reason: Month-end close, day: 10, time: "18:00"}
   per_month:  # cost centre: total, then the total split by GL account (budgets are kept per GL)
@@ -284,7 +294,7 @@ suppliers:
   - {code: SUP-005, name: Pune Copper Co., form: partnership, pan: PUNFP0000C, state: "27", city: Pune, pincode: "411034", e_invoice: false, hsn_digits: "4", msme: none, terms: NET45, turnover: 1.5-5cr, bank: BOM, domain: punecopper, categories: [RAW]}
   - {code: SUP-006, name: Western Industrial Supplies, form: proprietorship, pan: WESPW0000S, state: "27", city: Pune, pincode: "411038", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: KOTAK, domain: westernindustrial, categories: [MRO, RAW, SRV], tds: 194J(a)}
   # blocked after the quality audit; a blocked supplier must not come back under another name (D-03 R7)
-  - {code: SUP-007, name: Shivneri Foundry Works, form: proprietorship, pan: SHIPS0000F, state: "27", city: Kolhapur, pincode: "416003", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: KOTAK, domain: shivnerifoundry, phone: "+91 00000 90107", categories: [RAW], status: blocked, blocked_on: "2026-06-15", blocked_by: U09, blocked_reason: Rejected castings re-supplied as new after the quality audit}
+  - {code: SUP-007, name: Shivneri Foundry Works, form: proprietorship, pan: SHIPS0000F, state: "27", city: Kolhapur, pincode: "416003", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: KOTAK, domain: shivnerifoundry, phone: "+91 00000 90107", categories: [RAW], status: blocked, blocked_on: "2026-06-15", blocked_by: U07, blocked_reason: Rejected castings re-supplied as new after the quality audit}
   # prospects registered by the buyer to quote (D-03): identity not yet checked, papers uploaded, no bank account
   - {code: SUP-008, name: Sabarmati Corrugators Pvt Ltd, form: pvt_ltd, pan: SABCS0000K, state: "24", city: Ahmedabad, pincode: "380009", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: SBI, domain: sabarmaticorrugators, categories: [PKG], status: prospect, registered_by: U03, registered_on: "2026-11-02"}  # cartons for Sanand
   - {code: SUP-009, name: Chakan Enamel Wires, form: partnership, pan: CHAFC0000E, state: "27", city: Pune, pincode: "411034", e_invoice: false, hsn_digits: "4", msme: none, terms: NET30, turnover: 1.5-5cr, bank: BOM, domain: chakanenamelwires, phone: "+91 00000 90005", address: "15, Industrial Area", categories: [RAW], status: prospect, registered_by: U03, registered_on: "2026-11-09"}  # same phone and address as SUP-005 Pune Copper: flagged for review
@@ -317,11 +327,11 @@ price_records:
   - {supplier: SUP-006, lead: 5, prices: {SP-01: "210.00", SP-02: "140.00", SP-03: "180.00", RM-11: "350.00", RM-06: "40.00", SV-01: "12000.00"}}
 
 # Market benchmarks (D52, task 13.1): evidence only, never a price to buy at. Monthly, effective on the month's last
-# day (Nov 2025 to Oct 2026 unless `months` says), entered by the buyer and verified by the purchase manager 1-3 working
+# day (Nov 2025 to Oct 2026 unless `months` says), entered by the buyer and verified by the Manager 1-3 working
 # days later, except the months in `unverified`. Sources are fictional and the numbers made up (synthetic).
 benchmarks:
   entered_by: U03
-  verified_by: U08
+  verified_by: U07
   series:
     - item: RM-08
       uom: KGS
@@ -375,10 +385,10 @@ mrp_runs:
 # materials: one line per material, quantity per pump times pumps to make.
 # Forward buying (task 13.5): the company row of the rule is the migration's version 1 (Q27 defaults); these rows narrow
 # it. Scenarios start from the stock scenario A0 (demo reset and one store check) on Monday 23 Nov 2026; a scenario's
-# benchmark is entered by the buyer and verified by the purchase manager, its rule rows added from that day.
+# benchmark is entered by the buyer and verified by the Manager, its rule rows added from that day.
 forward_buy:
   entered_by: U03
-  verified_by: U08
+  verified_by: U07
   stock_base: A0
   rules:
     - {item: RM-08, location: PLT-CKN, storage_max_qty: "1500.0000", note: The wire cage at Chakan holds 1.5 tonnes}
@@ -450,9 +460,9 @@ forward_buy:
       on: "2026-11-23"
       benchmark: {price: "858.3200", uom: KGS, region: MH, effective_date: "2026-11-16", source_kind: index, source_name: "Enamelled copper wire reference rate (mid-month), Pune bulletin", source_ref: Pune wire bulletin 2026-11 (mid-month)}
 
-# Budget scenarios (task 3.7), each from A0. BG1: the plant head approves MO-1, the buyer buys the wire direct from
+# Budget scenarios (task 3.7), each from A0. BG1: the Manager approves PRO-CKN-2627-00001, the buyer buys the wire direct from
 # SUP-005 at Rs 880 and the bearings from SUP-002 at Rs 38 (bearings have no contract, so sourcing sends them to
-# quotation first; the purchase manager agrees to both), castings come from CNT-0001 at Rs 650, the orders are made; then receipts, inspection, closing the balance,
+# quotation first; the Manager agrees to both), castings come from CNT-0001 at Rs 650, the orders are made; then receipts, inspection, closing the balance,
 # paying the wire's invoice (freight Rs 500). YE1: year end on 5 Apr 2027 with A0 only. FB6: the forward-buy request.
 budget_scenarios:
   stock_base: A0
@@ -466,11 +476,11 @@ budget_scenarios:
     - name: BG1
       on: "2026-11-23"
       steps:
-        - {label: after_orders, order: {MO-1: {RM-01: "650.0000", RM-06: "38.0000", RM-08: "880.0000"}}, check: [MO-2]}
-        - {label: after_receipt, on: "2026-11-25", accept: {MO-1: {RM-08: "40"}}, check: [MO-2]}
-        - {label: after_inspection, on: "2026-11-25", accept: {MO-1: {RM-06: "58"}}, check: [MO-2]}
-        - {label: after_close, on: "2026-11-25", close_balance: {MO-1: {RM-06: "2"}}, check: [MO-2]}
-        - {label: after_payment, on: "2026-11-27", pay_freight: {MO-1: {RM-08: "500.00"}}, check: [MO-2]}
+        - {label: after_orders, order: {PRO-CKN-2627-00001: {RM-01: "650.0000", RM-06: "38.0000", RM-08: "880.0000"}}, check: [PRO-CKN-2627-00002]}
+        - {label: after_receipt, on: "2026-11-25", accept: {PRO-CKN-2627-00001: {RM-08: "40"}}, check: [PRO-CKN-2627-00002]}
+        - {label: after_inspection, on: "2026-11-25", accept: {PRO-CKN-2627-00001: {RM-06: "58"}}, check: [PRO-CKN-2627-00002]}
+        - {label: after_close, on: "2026-11-25", close_balance: {PRO-CKN-2627-00001: {RM-06: "2"}}, check: [PRO-CKN-2627-00002]}
+        - {label: after_payment, on: "2026-11-27", pay_freight: {PRO-CKN-2627-00001: {RM-08: "500.00"}}, check: [PRO-CKN-2627-00002]}
     - name: YE1
       on: "2027-04-05"
       steps:
@@ -494,8 +504,8 @@ mrp:
   bom_status: active
   # order_no, product, quantity, the day the pumps are wanted, why
   plan:
-    - {order_no: MO-2627-0001, product: PMP-100, qty: "50", need_by: "2026-12-10", reason: "Sahyadri Pump Distributors SO-2627-0118: 50 five HP centrifugal sets"}
-    - {order_no: MO-2627-0002, product: PMP-200, qty: "80", need_by: "2026-12-20", reason: "Dealer orders SO-2627-0124 and SO-2627-0125: monsoon stock of 3 HP monoblocks"}
+    - {order_no: PRO-CKN-2627-00011, product: PMP-100, qty: "50", need_by: "2026-12-10", reason: "Sahyadri Pump Distributors SO-2627-0118: 50 five HP centrifugal sets"}
+    - {order_no: PRO-CKN-2627-00012, product: PMP-200, qty: "80", need_by: "2026-12-20", reason: "Dealer orders SO-2627-0124 and SO-2627-0125: monsoon stock of 3 HP monoblocks"}
   # what the ERP says about each item of the plan: made in the plant or bought, the level MRP nets it at (0 pump,
   # 1 sub-assembly, 2 bought part) and the smallest lot it comes in
   items:
@@ -598,8 +608,8 @@ inputs:
   production_order:
     columns: [order_no, product_code, qty, need_by, reason, location_code, status]  # the plant: Apex has two (Chakan, Sanand)
     rows:
-      - [MO-1, FG-01, "50", "2026-12-05", SO-1001, PLT-CKN, ""]
-      - [MO-2, FG-02, "100", "2026-12-15", DP-2026-12, PLT-CKN, ""]
+      - [PRO-CKN-2627-00001, FG-01, "50", "2026-12-05", SO-1001, PLT-CKN, ""]
+      - [PRO-CKN-2627-00002, FG-02, "100", "2026-12-15", DP-2026-12, PLT-CKN, ""]
 
 # Changes the ERP sends after the base demand (Q21), written to changes/<name>/ (never loaded by a demo reset) with their
 # truth in truth/truth_demand_change.csv (datagen/generator/demand_scenarios.py). Each starts from the base: demo reset and
@@ -607,29 +617,29 @@ inputs:
 demand_changes:
   - name: A1-cut
     title: Sahyadri moved 40 of the 0.5 HP pumps to February
-    production_order: [[MO-2, FG-02, "60", "2026-12-15", DP-2026-12, PLT-CKN, ""]]
-    lines_for: [MO-2]
+    production_order: [[PRO-CKN-2627-00002, FG-02, "60", "2026-12-15", DP-2026-12, PLT-CKN, ""]]
+    lines_for: [PRO-CKN-2627-00002]
   - name: A2-cancel
     title: SO-1001 cancelled by Sahyadri Pump Distributors
-    setup: [approve MO-1, source]  # the plant head approves MO-1's request and sourcing runs: the buyer has it all
-    production_order: [[MO-1, FG-01, "50", "2026-12-05", SO-1001, PLT-CKN, cancelled]]
+    setup: [approve PRO-CKN-2627-00001, source]  # the Manager approves PRO-CKN-2627-00001's request and sourcing runs: the buyer has it all
+    production_order: [[PRO-CKN-2627-00001, FG-01, "50", "2026-12-05", SO-1001, PLT-CKN, cancelled]]
   - name: A3-earlier
-    title: "Dealer meet moved up: MO-2 needed by 3 Dec"
-    production_order: [[MO-2, FG-02, "100", "2026-12-03", DP-2026-12, PLT-CKN, ""]]
-    lines_for: [MO-2]
+    title: "Dealer meet moved up: PRO-CKN-2627-00002 needed by 3 Dec"
+    production_order: [[PRO-CKN-2627-00002, FG-02, "100", "2026-12-03", DP-2026-12, PLT-CKN, ""]]
+    lines_for: [PRO-CKN-2627-00002]
   - name: A4-up
-    title: MO-1 raised to 60 to cover all of SO-1001
-    production_order: [[MO-1, FG-01, "60", "2026-12-05", SO-1001, PLT-CKN, ""]]
-    lines_for: [MO-1]
+    title: PRO-CKN-2627-00001 raised to 60 to cover all of SO-1001
+    production_order: [[PRO-CKN-2627-00001, FG-01, "60", "2026-12-05", SO-1001, PLT-CKN, ""]]
+    lines_for: [PRO-CKN-2627-00001]
   - name: A5-cut-after-issue
-    title: 30 impellers already fitted; MO-1 cut to 20
-    setup: [issue MO-1 RM-03 30]
-    production_order: [[MO-1, FG-01, "20", "2026-12-05", SO-1001, PLT-CKN, ""]]
-    lines_for: [MO-1]
+    title: 30 impellers already fitted; PRO-CKN-2627-00001 cut to 20
+    setup: [issue PRO-CKN-2627-00001 RM-03 30]
+    production_order: [[PRO-CKN-2627-00001, FG-01, "20", "2026-12-05", SO-1001, PLT-CKN, ""]]
+    lines_for: [PRO-CKN-2627-00001]
   - name: A5b-cancel-after-issue
     title: 30 impellers already fitted, then SO-1001 cancelled
-    setup: [issue MO-1 RM-03 30]
-    production_order: [[MO-1, FG-01, "50", "2026-12-05", SO-1001, PLT-CKN, cancelled]]
+    setup: [issue PRO-CKN-2627-00001 RM-03 30]
+    production_order: [[PRO-CKN-2627-00001, FG-01, "50", "2026-12-05", SO-1001, PLT-CKN, cancelled]]
   - name: M2-mrp-split
     title: "Plan split: 100 pumps at Chakan, 20 trial pumps at Sanand"
     mrp:
@@ -640,10 +650,10 @@ demand_changes:
     title: Four rows, three of them refused
     refused: true  # planted: a moved plant, a new product, a cancel of an order never sent; the last row is valid (later)
     production_order:
-      - [MO-1, FG-01, "50", "2026-12-05", SO-1001, PLT-SND, ""]
-      - [MO-2, FG-01, "100", "2026-12-15", DP-2026-12, PLT-CKN, ""]
-      - [MO-9, FG-01, "10", "2026-12-20", "", PLT-CKN, cancelled]
-      - [MO-2, FG-02, "100", "2026-12-18", DP-2026-12, PLT-CKN, ""]
+      - [PRO-CKN-2627-00001, FG-01, "50", "2026-12-05", SO-1001, PLT-SND, ""]
+      - [PRO-CKN-2627-00002, FG-01, "100", "2026-12-15", DP-2026-12, PLT-CKN, ""]
+      - [PRO-CKN-2627-00009, FG-01, "10", "2026-12-20", "", PLT-CKN, cancelled]
+      - [PRO-CKN-2627-00002, FG-02, "100", "2026-12-18", DP-2026-12, PLT-CKN, ""]
 
 # Stock held back from use at the cutoff (task 4.1): history/stock_held.csv, loaded by `import stock` after the
 # movements. Quarantine waits for a quality decision, blocked waits for a return to the supplier or scrap; neither is
@@ -663,8 +673,8 @@ demo_stock:
   blocked: {RM-06: "5"}
   safety: {RM-06: "20", RM-07: "5"}
 
-# The one order the demo company starts with: 30 seals for MO-2, promised 8 December, so it is late for MO-1 (5 December)
-# and in time for MO-2 (15 December), as the brief's store check shows. It is bought the way the rules say: a quotation
+# The one order the demo company starts with: 30 seals for PRO-CKN-2627-00002, promised 8 December, so it is late for PRO-CKN-2627-00001 (5 December)
+# and in time for PRO-CKN-2627-00002 (15 December), as the brief's store check shows. It is bought the way the rules say: a quotation
 # (no purchase history for the item, so no safe reorder), the buyer selects Gujarat Bearings and Seals, the purchase
 # manager approves, the order is sent and the supplier's promise recorded.
 demo_order:
@@ -674,7 +684,7 @@ demo_order:
   need_by: "2026-12-15"
   promised: "2026-12-08"
   supplier: SUP-002
-  reason: Seals for MO-2
+  reason: Seals for PRO-CKN-2627-00002
   note: The supplier confirmed the date on the phone
   valid_until: "2026-12-31"
   quotes:  # supplier: [price, delivery days from today]
@@ -694,37 +704,37 @@ stock_scenarios:
     base: null
     steps:
       - {do: reset, who: U06, on: "2026-11-23", label: reset}
-      - {do: store_check, who: U02, on: "2026-11-23", args: {submit: true, button: true}, label: base}
+      - {do: store_check, who: U01, on: "2026-11-23", args: {submit: true, button: true}, label: base}
   - name: Q1-seals
     title: Seal lot passed, six with a cut lip
     base: A0
     steps:
-      - {do: decide_hold, who: U02, on: "2026-11-23", args: {hold_id: H-APX-01, to_usable: "14", to_blocked: "6", reason: "Seal face check passed; six seals with a cut lip"}, label: after_decision}
+      - {do: decide_hold, who: U01, on: "2026-11-23", args: {hold_id: H-APX-01, to_usable: "14", to_blocked: "6", reason: "Seal face check passed; six seals with a cut lip"}, label: after_decision}
   - name: Q3-hold
     title: Store finds 10 terminal boxes crushed
     base: A0
     steps:
-      - {do: hold, who: U02, on: "2026-11-23", args: {item_code: RM-10, location: PLT-CKN, qty: "10", quality: blocked, reason: "Crushed when a rack gave way; kept for scrap"}, label: after_hold}
+      - {do: hold, who: U01, on: "2026-11-23", args: {item_code: RM-10, location: PLT-CKN, qty: "10", quality: blocked, reason: "Crushed when a rack gave way; kept for scrap"}, label: after_hold}
   - name: T1-late
     title: Deccan Castings promises the motor bodies for 8 Dec
     base: A0
     steps:
-      - {do: approve_request, who: U07, on: "2026-11-23", args: {mr_order_no: MO-1}, label: after_approval}
+      - {do: approve_request, who: U07, on: "2026-11-23", args: {mr_order_no: PRO-CKN-2627-00001}, label: after_approval}
       - {do: source, who: U03, on: "2026-11-23", label: after_source}
       - {do: acknowledge, who: U03, on: "2026-11-23", args: {item_code: RM-01, promised: "2026-12-08"}, label: after_ack}
   - name: T1b-on-time
     title: Promised on the day
     base: A0
     steps:
-      - {do: approve_request, who: U07, on: "2026-11-23", args: {mr_order_no: MO-1}, label: after_approval}
+      - {do: approve_request, who: U07, on: "2026-11-23", args: {mr_order_no: PRO-CKN-2627-00001}, label: after_approval}
       - {do: source, who: U03, on: "2026-11-23", label: after_source}
       - {do: acknowledge, who: U03, on: "2026-11-23", args: {item_code: RM-01, promised: "2026-12-05"}, label: after_ack}
   - name: T2-count-and-arrival
     title: Twenty motor bodies found, then the late lot arrives
     base: T1-late
     steps:
-      - {do: count, who: U02, on: "2026-11-23", args: {item_code: RM-01, location: PLT-CKN, counted: "20", reason: "Twenty found behind the paint store"}, label: after_count}
-      - {do: receive, who: U02, on: "2026-12-08", args: {item_code: RM-01, qty: "50"}, label: after_receipt}
+      - {do: count, who: U01, on: "2026-11-23", args: {item_code: RM-01, location: PLT-CKN, counted: "20", reason: "Twenty found behind the paint store"}, label: after_count}
+      - {do: receive, who: U01, on: "2026-12-08", args: {item_code: RM-01, qty: "50"}, label: after_receipt}
   - name: T3-buffer
     title: One working day to receive and check
     base: T1b-on-time
@@ -734,7 +744,7 @@ stock_scenarios:
     title: Promised 3 Dec, nothing by Monday
     base: A0
     steps:
-      - {do: approve_request, who: U07, on: "2026-11-23", args: {mr_order_no: MO-1}, label: after_approval}
+      - {do: approve_request, who: U07, on: "2026-11-23", args: {mr_order_no: PRO-CKN-2627-00001}, label: after_approval}
       - {do: source, who: U03, on: "2026-11-23", label: after_source}
       - {do: acknowledge, who: U03, on: "2026-11-23", args: {item_code: RM-01, promised: "2026-12-03"}, label: after_ack}
       - {do: job, who: SYSTEM, on: "2026-12-04", label: after_job_4dec}
@@ -743,8 +753,8 @@ stock_scenarios:
     title: Lathe 2 main drive needs three V-belts
     base: reset
     steps:
-      - {do: issue, who: U02, on: "2026-11-23", args: {item_code: SP-01, location: PLT-CKN, qty: "3", reference: Lathe 2 main drive}, label: issue_refused}
-      - {do: safety_override, who: U02, on: "2026-11-23", args: {kind: issue, item_code: SP-01, location: PLT-CKN, qty: "3", reference: Lathe 2 main drive, reason: "Lathe 2 is down; the belts cannot wait for the restock"}, label: override_asked}
+      - {do: issue, who: U01, on: "2026-11-23", args: {item_code: SP-01, location: PLT-CKN, qty: "3", reference: Lathe 2 main drive}, label: issue_refused}
+      - {do: safety_override, who: U01, on: "2026-11-23", args: {kind: issue, item_code: SP-01, location: PLT-CKN, qty: "3", reference: Lathe 2 main drive, reason: "Lathe 2 is down; the belts cannot wait for the restock"}, label: override_asked}
       - {do: approve_proposal, who: U07, on: "2026-11-23", label: after_override}
       - {do: replenish, who: SYSTEM, on: "2026-11-23", label: after_replenish}
   - name: S2-impeller-safety
@@ -752,8 +762,8 @@ stock_scenarios:
     base: reset
     steps:
       - {do: set_item_planning, who: U06, on: "2026-11-23", args: {item_code: RM-03, location: PLT-CKN, safety_stock: "20", reason: "Twenty impellers kept for rework and field returns"}, label: after_safety}
-      - {do: store_check, who: U02, on: "2026-11-23", args: {submit: true, button: true}, label: after_check}
-      - {do: safety_override, who: U02, on: "2026-11-23", args: {kind: material, mr_order_no: MO-1, item_code: RM-03, qty: "10", reason: "MO-1 starts before the impellers come; use the safety stock"}, label: override_asked}
+      - {do: store_check, who: U01, on: "2026-11-23", args: {submit: true, button: true}, label: after_check}
+      - {do: safety_override, who: U01, on: "2026-11-23", args: {kind: material, mr_order_no: PRO-CKN-2627-00001, item_code: RM-03, qty: "10", reason: "PRO-CKN-2627-00001 starts before the impellers come; use the safety stock"}, label: override_asked}
       - {do: approve_proposal, who: U07, on: "2026-11-23", label: after_override}
   - name: D1-restock
     title: Motor bodies also planned min-max
@@ -766,15 +776,15 @@ stock_scenarios:
     title: Deccan's furnace is down
     base: T1-late
     steps:
-      - {do: receive, who: U02, on: "2026-12-08", args: {item_code: RM-01, qty: "30"}, label: after_receipt}
-      - {do: close_balance, who: U03, on: "2026-12-08", args: {item_code: RM-01, reason: "Furnace down; the balance of 20 will not come", approved_by: U08}, label: after_close}
+      - {do: receive, who: U01, on: "2026-12-08", args: {item_code: RM-01, qty: "30"}, label: after_receipt}
+      - {do: close_balance, who: U03, on: "2026-12-08", args: {item_code: RM-01, reason: "Furnace down; the balance of 20 will not come", approved_by: U07}, label: after_close}
   - name: E2-rejected
-    title: Director rejects MO-2's request
+    title: Manager rejects PRO-CKN-2627-00002's request
     base: A0
     steps:
-      - {do: reject_request, who: U09, on: "2026-11-23", args: {mr_order_no: MO-2, reason: "Hold the 0.5 HP build until the dealer orders are firm"}, label: after_reject}
+      - {do: reject_request, who: U07, on: "2026-11-23", args: {mr_order_no: PRO-CKN-2627-00002, reason: "Hold the 0.5 HP build until the dealer orders are firm"}, label: after_reject}
       - {do: job, who: SYSTEM, on: "2026-11-24", label: after_job}
-      - {do: store_check, who: U02, on: "2026-11-24", args: {submit: true, button: true}, label: after_button}
+      - {do: store_check, who: U01, on: "2026-11-24", args: {submit: true, button: true}, label: after_button}
 
 # Inputs for the closed purchases replayed by demo populate.
 walkthrough_history:
@@ -832,7 +842,7 @@ walkthrough_history:
     RM-06: {uom: NOS, price: "29.75", source: Pune bearing distributor surplus lot, request_qty: "320", reason: Bearings for the next assembly schedule, min_net_saving: "1500.00"}
 
 # Twelve months of history before the cutoff (decisions D36 and D37), read by datagen/generator/history.py. It ends at
-# the opening stock above, with nothing open for the materials of MO-1.
+# the opening stock above, with nothing open for the materials of PRO-CKN-2627-00001.
 history:
   start: "2025-11-01"
   cutoff: "2026-10-31"
@@ -840,7 +850,7 @@ history:
   buying_days: [Mon, Wed, Fri]  # the buyer turns approved requisition lines into orders and RFQs on these days
   payment_day: Thu  # the weekly payment run
   planned_buy_by: "2026-09-30"  # the last day materials are requisitioned; later requests are served from stock
-  people: {requester: U01, receiver: U02, ap: U04, payer: U05, buyer: U03}
+  people: {requester: U03, receiver: U01, ap: U07, payer: U05, buyer: U03}
   cost_centre: {RAW: CC-PRD, PKG: CC-PRD, MRO: CC-MNT, SRV: CC-MNT}  # where each category is charged
   route:  # how a requisition line is bought, in this order: contract, single source, emergency, safe reorder, RFQ
     reorder_within_days: 90  # safe reorder: the same supplier was used within this many days,
@@ -900,7 +910,7 @@ history:
   tolerance_edges:  # invoices either side of tolerance version 2 (1 Jul 2026), each judged by its received date
     qty: {supplier: SUP-002, item: RM-06, pct: "3", months: ["2026-06", "2026-08"]}
     price: {over: "400.00", months: ["2026-03", "2026-08"]}
-  closed_at_cutoff: [RM-01, RM-03, RM-05, RM-06, RM-07, RM-08, RM-09, RM-10, RM-11, PK-01]  # MO-1's materials
+  closed_at_cutoff: [RM-01, RM-03, RM-05, RM-06, RM-07, RM-08, RM-09, RM-10, RM-11, PK-01]  # PRO-CKN-2627-00001's materials
 
 # The open documents moved to the platform at go-live (block 0d, task 7.4): derived from the history at its cutoff by
 # datagen/generator/cutover.py into cutover/ (a demo reset never loads it), plus the documents planted here, and
@@ -915,7 +925,7 @@ cutover:
        payment_terms_code: NET30, status: acknowledged, buyer: U03, delivery_terms: for_destination, freight_terms: included,
        item_code: SP-03, description: Hydraulic oil, qty: "40.000", uom: LTR, unit_price: "180.00", gst_rate: 18,
        need_by: "2026-11-06", cost_centre_code: CC-MNT, gl_code: "1430", gr_no: GRN-CKN-2627-00272, received_on: "2026-10-31",
-       received: "20.000", received_by: U02, challan: DC/9031}
+       received: "20.000", received_by: U01, challan: DC/9031}
   bad:  # cutover-bad/: the good files plus one planted row for each check
     price_line: {po_no: PO-CKN-2627-00203, unit_price: "190.00"}
     over_receipt: {po_no: PO-CKN-2627-00203, gr_no: GRN-CKN-2627-00273, qty: "45.000", ordered: "40.000"}
@@ -929,12 +939,12 @@ cutover:
     control_invoice_off: "1000.00"
 
 # Block 4 (task 0.2, approval bound to the version; task 1.2, the order approval code). Each scenario is one order from
-# the demo reset by the quotation path (production@ asks for `item`, need-by `need_by`, delivery at PLT-CKN; director@
+# the demo reset by the quotation path (operations@ asks for `item`, need-by `need_by`, delivery at PLT-CKN; manager@
 # approves the request; buyer@ awards SUP-005 Pune Copper, else SUP-003, at the first version's price) or, for V5, the
 # contract path. A version lists what changed: qty, need_by, a price the supplier `asked` for (accepted), `while:
 # submitted` (changed while it waited for approval), `approved` (that version was approved before the next change),
 # `touchless` (approved by the rule). The generator works out every version (truth/truth_approval_binding.csv).
-# O1 (every email decision needs a code) makes requests only: RM-07 120 (U07) and RM-08 120 (U09); no order truth.
+# O1 (every email decision needs a code) makes requests only: RM-07 120 (U07) and RM-08 120 (U07); no order truth.
 approval_scenarios:
   - {name: V1, title: Approval of the version seen, item: RM-08, need_by: "2026-12-14", versions: [{qty: "120", price: "905.00"}, {qty: "100", while: submitted, approved: true}]}
   - {name: V2, title: Material change after approval, item: RM-08, need_by: "2026-12-14", versions: [{qty: "120", price: "905.00", approved: true}, {need_by: "2026-12-19", approved: true}]}
@@ -964,7 +974,7 @@ period_scenarios:
 version_scenarios:
   - {name: P1, title: Acknowledgement bound to the version, item: RM-08, supplier: SUP-005, gst: "18", need_by: "2026-12-14", versions: [{location: PLT-CKN, qty: "120", price: "905.00", terms: NET45}, {qty: "100"}]}
   - {name: P2, title: A stored document per issued version, item: RM-08, supplier: SUP-005, gst: "18", need_by: "2026-12-14", versions: [{location: PLT-CKN, qty: "120", price: "905.00", terms: NET45}, {qty: "100"}, {need_by: "2026-12-19"}]}
-  - {name: P5, title: Payment terms with an advance are approved again by someone who did not make the change, item: RM-05, supplier: SUP-001, gst: "5", need_by: "2026-12-14", makers: [purchase_manager], versions: [{location: PLT-CKN, qty: "10", price: "180.00", price_record_version: "1", terms: NET30, touchless: true}, {terms: ADV30N30}]}
+  - {name: P5, title: Payment terms with an advance are approved again by someone who did not make the change, item: RM-05, supplier: SUP-001, gst: "5", need_by: "2026-12-14", makers: [manager], versions: [{location: PLT-CKN, qty: "10", price: "180.00", price_record_version: "1", terms: NET30, touchless: true}, {terms: ADV30N30}]}
   - {name: P6a, title: Delivery terms are a minor change, item: RM-08, supplier: SUP-005, gst: "18", need_by: "2026-12-14", versions: [{location: PLT-CKN, qty: "120", price: "905.00", terms: NET45}, {delivery_terms: ex_works}]}
   - {name: P6b, title: A minor change to a touchless order, item: RM-05, supplier: SUP-001, gst: "5", need_by: "2026-12-14", versions: [{location: PLT-CKN, qty: "10", price: "180.00", price_record_version: "1", terms: NET30, touchless: true}, {delivery_terms: ex_works}]}
   - {name: P7, title: A respond link per version, item: RM-08, supplier: SUP-005, gst: "18", need_by: "2026-12-14", versions: [{location: PLT-CKN, qty: "120", price: "905.00", terms: NET45}, {need_by: "2026-12-19"}, {delivery_terms: ex_works}]}
@@ -1045,7 +1055,7 @@ replay:
     - [price_check_pct, "10", "AP 2 check: a price more than this above the last price paid stops"]
     - [rfq_response_days, "5", "setting default_rfq_response_days: working days suppliers get to quote"]
     - [rfq_reminder_after_days, "2", "setting rfq_reminder_after_days"]
-    - [agree_above, "25000.00", "D37 buying route rule v1: single source above this 30-day value needs the purchase manager"]
+    - [agree_above, "25000.00", "D37 buying route rule v1: single source above this 30-day value needs the Manager"]
     - [reorder_within_days, "90", "D37 buying route rule v1: safe reorder, same supplier within"]
     - [reorder_on_time_pct, "80", "D37 buying route rule v1: safe reorder, on time at least"]
     - [reorder_line_below, "25000.00", "D37 buying route rule v1: safe reorder, line below"]
@@ -1241,11 +1251,11 @@ replay:
     # the answers to four of P-CAP-1's orders (issued in its week): a decline, a late and a short delivery, a rejection
     supplier: {ids: [P-SUP-1, P-SUP-2, P-SUP-3, P-SUP-4], items: [HW-05, HW-06, HW-07, HW-08], late_days: 6, first_lot_pct: 60, reject_pct: 25}
     manual:  # one request people type in of each planted kind: id, kind, date, requester, item, qty
-      - [P-MAN-1, genuine, "2026-10-21", U11, SP-07, "2"]
+      - [P-MAN-1, genuine, "2026-10-21", U01, SP-07, "2"]
       - [P-MAN-2, stock_covers, "2026-09-08", U01, FA-01, "30"]
       - [P-MAN-3, already_ordered, "", U01, SP-08, "2"]  # dated from the open order of SP-08
-      - [P-MAN-4, unusual_qty, "2026-10-26", U11, SP-09, "60"]
-      - [P-MAN-5, unusual_price, "2026-10-27", U12, SP-10, "1"]
+      - [P-MAN-4, unusual_qty, "2026-10-26", U01, SP-09, "60"]
+      - [P-MAN-5, unusual_price, "2026-10-27", U01, SP-10, "1"]
     # E-RP1: production orders of the kits, netted against stock: id, kit, release day, [need-by, quantity] per order
     stock:
       - [P-STK-1, KT-01, "2026-09-24", [["2026-10-05", "30"]]]  # free stock exactly the need: no request

@@ -131,7 +131,7 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
 
         # copy it: a new draft with the same lines
         _request_action(page, "Copy request")
-        expect(page).to_have_url(re.compile(rf"#/requisitions/(?!{re.escape(request_no)}$)REQ-[^/?]+$"))
+        expect(page).to_have_url(re.compile(rf"#/requisitions/(?!{re.escape(request_no)}$)PR-[^/?]+$"))
         copy_no = page.url.rsplit("/", 1)[1]
         expect(page.locator("#appContent h1")).to_contain_text("Purchase request")
         expect(page.get_by_role("table", name="Items")).to_contain_text("Bearing")

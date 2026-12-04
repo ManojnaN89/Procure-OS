@@ -48,6 +48,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:  # noqa: C901 - one scenario, step by step
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -258,7 +259,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one scenario, step by step
 
     # ---- 7. the same M2 file again; the other company sees none of it --------------------------------------------
     b.check_again(check, co, "M2", raw, eff)
-    b.isolation(check, co, bw, {"MO-1", "MO-2", "MRP-2027-01", b.MRP_CKN, b.MRP_SND}, bw_before)
+    b.isolation(
+        check, co, bw, {"PRO-CKN-2627-00001", "PRO-CKN-2627-00002", "MRP-2027-01", b.MRP_CKN, b.MRP_SND}, bw_before
+    )
 
     out.metrics.update(
         {

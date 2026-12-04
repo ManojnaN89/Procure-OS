@@ -142,6 +142,8 @@ def budget_rows(profile: Any) -> list[dict[str, object]]:
                     risen(p["gl"][gl]) for cc, p in b["per_month"].items() if cc_location[cc] == loc and gl in p["gl"]
                 ]
                 put("", loc, gl, period, sum(own, ZERO) if own else risen(amount))
+    for cc, gl, period, amount in b.get("one_off", []):
+        put(cc, "", gl, period, amount)
     return rows
 
 
@@ -156,7 +158,7 @@ def lock_rows(profile: Any) -> list[dict[str, object]]:
     for period in months(profile["budgets"]["periods"][0], locks["through"]):
         nxt = _shift(period, 1)
         day = cal.next_working(date(int(nxt[:4]), int(nxt[5:]), int(locks.get("day", 10))), loc)
-        at = datetime(day.year, day.month, day.day, hh, mm)
+        at = datetime(day.year, day.month, day.day, hh, mm)  # noqa: DTZ001 - the CSV below appends the plant offset
         out.append({"period": period, "locked_by": locks["by"], "locked_at": f"{at.isoformat()}+05:30",
                     "reason": locks["reason"]})  # fmt: skip
     return out
@@ -221,12 +223,18 @@ class Dataset:
         self.needs: dict[str, dict[str, date]] = {}  # order -> item -> need-by
         self.requirements: list[tuple[str, str, Decimal, date]] = []  # item, location, qty, need-by
         inputs = out / "inputs"
-        orders = {r["order_no"]: r for r in read(inputs / "production_order.csv")} if (inputs / "production_order.csv").exists() else {}
+        orders = (
+            {r["order_no"]: r for r in read(inputs / "production_order.csv")}
+            if (inputs / "production_order.csv").exists()
+            else {}
+        )
         if (inputs / "production_order_line.csv").exists():
             for r in read(inputs / "production_order_line.csv"):
                 need = date.fromisoformat(r["need_by"])
                 self.needs.setdefault(r["order_no"], {})[r["item_code"]] = need
-                self.requirements.append((r["item_code"], orders[r["order_no"]]["location_code"], Decimal(r["qty"]), need))
+                self.requirements.append(
+                    (r["item_code"], orders[r["order_no"]]["location_code"], Decimal(r["qty"]), need)
+                )
         if (inputs / "mrp_result.csv").exists():
             for r in read(inputs / "mrp_result.csv"):
                 need = date.fromisoformat(r["need_by"])
@@ -246,7 +254,9 @@ class Dataset:
             if not (p["valid_from"] <= on.isoformat() <= (p["valid_to"] or "9999") and
                     c["valid_from"] <= on.isoformat() <= (c["valid_to"] or "9999")):  # fmt: skip
                 continue
-            if (p["location_code"] and p["location_code"] != location) or (p["region_code"] and p["region_code"] != region):
+            if (p["location_code"] and p["location_code"] != location) or (
+                p["region_code"] and p["region_code"] != region
+            ):
                 continue
             return Decimal(p["price"])
         return None
@@ -264,7 +274,9 @@ class Dataset:
             for part in r["lines"].split(";"):
                 item, qty = part.split(":")
                 need = self.needs.get(r["order_no"], {}).get(item, on)
-                out.append(Line(r["order_no"], item, Decimal(qty), self.estimate(item, location, on), self.gl(item), need))
+                out.append(
+                    Line(r["order_no"], item, Decimal(qty), self.estimate(item, location, on), self.gl(item), need)
+                )
         return out
 
     def usable(self, scenario: str, step: str, item: str, location: str) -> Decimal:
@@ -283,7 +295,11 @@ class Dataset:
         return sum((Decimal(r["amount"]) for r in rows), ZERO) if rows else None
 
     def department_scope(self, department: str, location: str) -> list[str]:
-        own = [c["code"] for c in self.cost_centres if c["department_code"] == department and c["location_code"] == location]
+        own = [
+            c["code"]
+            for c in self.cost_centres
+            if c["department_code"] == department and c["location_code"] == location
+        ]
         return sorted(own or [c["code"] for c in self.cost_centres if c["location_code"] == location])
 
 
@@ -501,7 +517,9 @@ def evaluate(ds: Dataset, item_code: str, location: str, st: State, rules: list[
     m0 = _month(st.anchor.need_by) if st.anchor else now
 
     def need(month: str) -> Decimal:
-        r = sum((q for i, loc, q, d in ds.requirements if i == item_code and loc == location and _month(d) == month), ZERO)
+        r = sum(
+            (q for i, loc, q, d in ds.requirements if i == item_code and loc == location and _month(d) == month), ZERO
+        )
         return max(r, avg)
 
     through = sum((need(_shift(now, k)) for k in range(_diff(m0, now) + 1)), ZERO)
@@ -576,8 +594,13 @@ def _truth_rows(name: str, company: str, item: str, location: str, on: date, r: 
     }  # fmt: skip
     months_ = r["months"] or [None]
     return [
-        {**head, "month": c["month"] if c else "", "expected_price": f"{c['expected']:.4f}" if c else "",
-         "net_per_unit": f"{_q4(c['net']):.4f}" if c else "", "month_qty": f"{c['qty']:.4f}" if c else ""}  # fmt: skip
+        {
+            **head,
+            "month": c["month"] if c else "",
+            "expected_price": f"{c['expected']:.4f}" if c else "",
+            "net_per_unit": f"{_q4(c['net']):.4f}" if c else "",
+            "month_qty": f"{c['qty']:.4f}" if c else "",
+        }  # fmt: skip
         for c in months_
     ]
 
@@ -607,7 +630,11 @@ def forward_truth(profile: Any, ds: Dataset, out: Path) -> list[dict[str, str]]:
             write_csv(folder / "rule.csv", RULE, list(added))
         rules = list(ds.rules) + [{k: str(v) for k, v in r.items()} for r in added]  # the highest version in force wins
         stock = sc.get("stock", {"scenario": fb["stock_base"], "step": "base"})
-        lines = [ln for ln in ds.lines(stock["scenario"], stock["step"], location, on)] if stock.get("requests", True) else []
+        lines = (
+            [ln for ln in ds.lines(stock["scenario"], stock["step"], location, on)]
+            if stock.get("requests", True)
+            else []
+        )
         mine = [ln for ln in lines if ln.item == item]
         anchor = None if sc.get("preview") or not mine else max(mine, key=lambda ln: (ln.need_by, ln.order))
         left = None
@@ -657,5 +684,7 @@ def block3_problems(out: Path, profile: Any | None) -> list[str]:
         for sc in profile["forward_buy"]["scenarios"]:
             got = {b["effective_date"][:7] for b in bench if b["item_code"] == sc["item"] and b["status"] == "verified"}
             if len(got) < 6:
-                problems.append(f"forward buy {sc['name']}: {sc['item']} has {len(got)} verified monthly benchmarks, not 6")
+                problems.append(
+                    f"forward buy {sc['name']}: {sc['item']} has {len(got)} verified monthly benchmarks, not 6"
+                )
     return problems

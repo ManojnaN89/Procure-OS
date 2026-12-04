@@ -27,34 +27,31 @@ from typing import Any
 import yaml
 
 sys.path.insert(0, str(Path(__file__).parent))
-from common import Calendar, stable_hash  # noqa: E402
 import close_data  # noqa: E402
+import cutover  # noqa: E402
+import erp_mrp  # noqa: E402
+from approval_scenarios import check as check_approval  # noqa: E402
+from approval_scenarios import write_approval  # noqa: E402
+from budget_forward import (  # noqa: E402
+    block3_problems,
+    budget_rows,
+    forward_rule_rows,
+    fy_start,
+    lock_rows,
+    write_block3,
+)
+from common import Calendar, stable_hash  # noqa: E402
+from confirmation_scenarios import check as check_confirmation  # noqa: E402
+from confirmation_scenarios import write_confirmation  # noqa: E402
+from demand_scenarios import write_scenarios  # noqa: E402
 from history import simulate  # noqa: E402
 from history_check import history_problems  # noqa: E402
 from history_close import Closing  # noqa: E402
 from history_close import write as write_tables  # noqa: E402
 from history_money import Money  # noqa: E402
-from match_scenarios import write_truth as match_truth  # noqa: E402
-from approval_scenarios import check as check_approval  # noqa: E402
-from approval_scenarios import write_approval  # noqa: E402
-from period_scenarios import check as check_period  # noqa: E402
-from period_scenarios import write_period  # noqa: E402
-from quote_scenarios import check as check_quotes  # noqa: E402
-from quote_scenarios import write_quotes  # noqa: E402
-from confirmation_scenarios import check as check_confirmation  # noqa: E402
-from confirmation_scenarios import write_confirmation  # noqa: E402
+from history_plan import mrp_results, production_lines  # noqa: E402
 from invoice_scenarios import check as check_invoice  # noqa: E402
 from invoice_scenarios import write_invoice  # noqa: E402
-from payment_scenarios import write as write_payment  # noqa: E402
-from version_scenarios import check as check_versions  # noqa: E402
-from version_scenarios import write_versions  # noqa: E402
-from receipt_scenarios import write_receipts  # noqa: E402
-from demand_scenarios import write_scenarios  # noqa: E402
-from stock_scenarios import write_stock  # noqa: E402
-import cutover  # noqa: E402
-import erp_mrp  # noqa: E402
-from budget_forward import block3_problems, budget_rows, fy_start, forward_rule_rows, lock_rows, write_block3  # noqa: E402
-from history_plan import mrp_results, production_lines  # noqa: E402
 from master_files import (  # noqa: E402
     EMPTY_TABLES,
     HEADERS,
@@ -70,6 +67,16 @@ from master_files import (  # noqa: E402
     write_csv,
     write_table,
 )
+from match_scenarios import write_truth as match_truth  # noqa: E402
+from payment_scenarios import write as write_payment  # noqa: E402
+from period_scenarios import check as check_period  # noqa: E402
+from period_scenarios import write_period  # noqa: E402
+from quote_scenarios import check as check_quotes  # noqa: E402
+from quote_scenarios import write_quotes  # noqa: E402
+from receipt_scenarios import write_receipts  # noqa: E402
+from stock_scenarios import write_stock  # noqa: E402
+from version_scenarios import check as check_versions  # noqa: E402
+from version_scenarios import write_versions  # noqa: E402
 
 CATALOG = REPO / "datagen" / "catalog"
 REFERENCE = REPO / "data" / "reference"
@@ -78,7 +85,17 @@ TOP = "999999999.00"  # the open upper end of an approval band
 QTY = Decimal("0.001")
 GST_CHANGE = "2025-09-22"
 # history/stock_movement.csv's header; a company with batches but no stock history still writes the file, with no rows
-MOVEMENT_HEADER = ["id", "item_code", "location_code", "date", "type", "qty", "unit_cost", "cost_centre_code", "ref_doc"]
+MOVEMENT_HEADER = [
+    "id",
+    "item_code",
+    "location_code",
+    "date",
+    "type",
+    "qty",
+    "unit_cost",
+    "cost_centre_code",
+    "ref_doc",
+]
 
 
 class CompanyProfile:
@@ -200,9 +217,7 @@ class MasterWriter:
             )
             for row in rows:
                 if row["item_code"] == item and row["effective_to"] == "" and row["effective_from"] < start:
-                    row["effective_to"] = (
-                        date.fromisoformat(start) - timedelta(days=1)
-                    ).isoformat()
+                    row["effective_to"] = (date.fromisoformat(start) - timedelta(days=1)).isoformat()
         self.put("item_standard_price", rows)
 
     def ledger_map(self) -> None:
@@ -469,7 +484,8 @@ class MasterWriter:
                 # [reorder point, order up to, safety stock]: safety stock defaults to zero.
                 point, up_to, safety = (
                     (_qty(Decimal(str(v))) for v in [*balance["reorder"], 0][:3])
-                    if "reorder" in balance else ("", "", "")
+                    if "reorder" in balance
+                    else ("", "", "")
                 )
                 plan.append(
                     {
@@ -910,6 +926,11 @@ def check(out: Path, profile: CompanyProfile | None = None) -> list[str]:
     for code, roles in held.items():
         if len(roles & set(JOBS)) > 1 and not combined:
             problems.append(f"{code} holds {sorted(roles & set(JOBS))}: one person, one job")
+    if profile and profile.data.get("role_templates"):
+        jobs = {"manager": {"approver"}, "operations": {"requester", "store"}, "finance": {"finance", "ap"}}
+        for roles in held.values():
+            roles.update(job for role in tuple(roles) for job in jobs.get(role, ()))
+        combined = True
     for job in ("approver", "store", "ap", "finance", "buyer"):
         if not any(job in roles for roles in held.values()):
             problems.append(f"nobody holds the job '{job}'")
@@ -1113,15 +1134,27 @@ def _close_problems(t: dict[str, list[dict[str, str]]]) -> list[str]:
         by_item[r["item_code"]].append((r["effective_from"], r["effective_to"] or "9999-12-31"))
     for item, spans in by_item.items():
         spans.sort()
-        for (start, end), (next_start, _) in zip(spans, spans[1:], strict=False):
+        for (_start, end), (next_start, _) in zip(spans, spans[1:], strict=False):
             if next_start <= end:
                 problems.append(f"standard price versions of {item} overlap on {next_start}")
         if spans[0][0] > "2000-01-01":
             problems.append(f"standard prices of {item} do not start at version 1")
     purposes = [r["purpose"] for r in t["ledger_map"]]
-    for purpose in ("payable_msme", "payable_other", "gst_input_cgst", "gst_input_sgst", "gst_input_igst",
-                    "rcm_payable", "tds_payable", "advance", "grni", "freight_inward", "round_off",
-                    "msme_interest", "bank:CBA-01"):
+    for purpose in (
+        "payable_msme",
+        "payable_other",
+        "gst_input_cgst",
+        "gst_input_sgst",
+        "gst_input_igst",
+        "rcm_payable",
+        "tds_payable",
+        "advance",
+        "grni",
+        "freight_inward",
+        "round_off",
+        "msme_interest",
+        "bank:CBA-01",
+    ):
         if purpose not in purposes:
             problems.append(f"ledger_map has no row for {purpose}")
     return problems
@@ -1133,7 +1166,11 @@ def _gstr2b_problems(out: Path) -> list[str]:
     truth = out / "truth" / "truth_gstr2b.csv"
     files = sorted((out / "gst").glob("gstr2b_*.json")) if (out / "gst").is_dir() else []
     if not truth.exists() or not files:
-        return [] if not (out / "history" / "invoice.csv").exists() else ["the GSTR-2B files or their truth file are missing"]
+        return (
+            []
+            if not (out / "history" / "invoice.csv").exists()
+            else ["the GSTR-2B files or their truth file are missing"]
+        )
     known = {
         "".join(c for c in r["supplier_invoice_no"].upper() if c.isalnum())
         for r in read(out / "history" / "invoice.csv")
@@ -1307,7 +1344,10 @@ def main(argv: list[str] | None = None) -> int:
         folder = Path(args.out) if args.out else DATASETS / profile["replay"]["dataset"]
         counts = replay_data.build(profile, folder)
         problems = replay_data.problems(folder, profile)
-        print(f"wrote the replay dataset to {folder}: " + ", ".join(f"{sum(c.values())} {k} rows" for k, c in counts.items()))
+        print(
+            f"wrote the replay dataset to {folder}: "
+            + ", ".join(f"{sum(c.values())} {k} rows" for k, c in counts.items())
+        )
     elif args.company:
         profile = CompanyProfile.named(args.company)
         folder = Path(args.out) if args.out else DATASETS / profile.dataset

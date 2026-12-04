@@ -11,12 +11,12 @@ Scenarios:
   blocked); positions and the hold ledger; the holds list (fields, oldest first, filters).
 - Q3: the store holds 10 terminal boxes (RM-10) as blocked: all 200 were set aside, so the MRP plan (latest need) gives back
   10 and the store check buys it 10 more (Rs 600 on a new request).
-- Q1: H-APX-01 decided 14 usable, 6 blocked: RM-07 usable 74, blocked 6; MO-2 24 / 76, its request Rs 2,08,370; RM-06's
-  8 blocked never set aside (MO-1 RM-06 40 / 60). Refused decisions (404, 409, 422, 403) change nothing.
+- Q1: H-APX-01 decided 14 usable, 6 blocked: RM-07 usable 74, blocked 6; PRO-CKN-2627-00002 24 / 76, its request Rs 2,08,370; RM-06's
+  8 blocked never set aside (PRO-CKN-2627-00001 RM-06 40 / 60). Refused decisions (404, 409, 422, 403) change nothing.
 - A count of RM-06 counts usable stock only (the 8 blocked stay 8).
 - An inspection receipt: the castings (RM-01) marked for inspection in this company (as E18 does, the dataset's own
-  inspection items have no order to receive on), MO-1's request approved and sourced, 50 received: all 50 in quarantine,
-  `received_qty` unchanged, nothing set aside; inspected 44 accepted, 6 rejected: 44 usable and set aside for MO-1, 6
+  inspection items have no order to receive on), PRO-CKN-2627-00001's request approved and sourced, 50 received: all 50 in quarantine,
+  `received_qty` unchanged, nothing set aside; inspected 44 accepted, 6 rejected: 44 usable and set aside for PRO-CKN-2627-00001, 6
   blocked with the reject reason; an invoice for 50 is held.
 - Brightwave B0, Q2: issuing the blocked laptop or the quarantined monitors is refused (409); the burn-in passes (2
   usable): engineering's monitors 2 / 2, its request Rs 4,15,200; the blocked laptop never set aside.
@@ -56,6 +56,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -63,7 +64,9 @@ def _run(ctx: Any) -> Outcome:
     lib.capture_mail()
     client = TestClient(app)
 
-    apex = s2.Co("apex", PREFIX, client, submit=True)  # Q3 expects its shortfall on a new request, not merged into a draft
+    apex = s2.Co(
+        "apex", PREFIX, client, submit=True
+    )  # Q3 expects its shortfall on a new request, not merged into a draft
     st, rank = s2.start2(apex, check)
     bw = s2.Co("brightwave", PREFIX, client)
     bst, _ = s2.start2(bw, check)
@@ -139,7 +142,9 @@ def _q3(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     check(released == {mr_no: {"RM-10": Decimal(10)}}, f"Q3: released {body.get('released')}, expected "
           f"{{{mr_no}: {{RM-10: 10}}}}")  # fmt: skip
     check(body.get("store_check") is True, f"Q3: the hold answered store_check {body.get('store_check')}", "medium")
-    s2.agree2(check, "Q3", st, co, only=[(lbl, "RM-10") for lbl in ("MO-1", "MO-2", b.MRP_CKN)])
+    s2.agree2(
+        check, "Q3", st, co, only=[(lbl, "RM-10") for lbl in ("PRO-CKN-2627-00001", "PRO-CKN-2627-00002", b.MRP_CKN)]
+    )
     s2.check_positions(check, "Q3", co, st, [("RM-10", CKN)])
     new = co.requests_now() - before
     made = {n: co.request_lines(n) for n in new}
@@ -177,8 +182,8 @@ def _q1(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
         r = co.decide(by, hid, u, bl, why)
         check(r.status_code == want, f"Q1: a decision with {what} answered {r.status_code}, expected {want}")
     check(co.snapshot2() == snap, "Q1: refused decisions changed something")
-    mo2 = co.request_of("MO-2")
-    held_before = b.dec(co.observe2().get(("MO-2", "RM-07"), {}).get("reserved") or 0)
+    mo2 = co.request_of("PRO-CKN-2627-00002")
+    held_before = b.dec(co.observe2().get(("PRO-CKN-2627-00002", "RM-07"), {}).get("reserved") or 0)
     r = co.decide(store, lot["id"], "14", "6", "Seal face check passed; six with a cut lip")
     body = b.js(r)
     st.decide("RM-07", CKN, "quarantine", Decimal(14), Decimal(6))
@@ -189,19 +194,25 @@ def _q1(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
           and now == {}, f"Q1: the decision answered {body}, expected left 0, a blocked hold and nothing set aside "
           "by the decision itself")  # fmt: skip
     # D-4: stock handed on by a decision is set aside only when the store confirms the check it proposes, so the
-    # decision's own answer names no reservation; the 14 are checked on MO-2's line after the confirmation (agree2 below)
-    mo2_rm07 = co.observe2().get(("MO-2", "RM-07"), {}).get("reserved")
+    # decision's own answer names no reservation; the 14 are checked on PRO-CKN-2627-00002's line after the confirmation (agree2 below)
+    mo2_rm07 = co.observe2().get(("PRO-CKN-2627-00002", "RM-07"), {}).get("reserved")
     check(mo2_rm07 is not None and b.dec(mo2_rm07) == held_before + 14,
-          f"Q1: after the store confirmed, MO-2's RM-07 set aside {mo2_rm07}, expected {held_before} + 14")  # fmt: skip
+          f"Q1: after the store confirmed, PRO-CKN-2627-00002's RM-07 set aside {mo2_rm07}, expected {held_before} + 14")  # fmt: skip
     check(co.audit_count("stock.hold_decide") == decides0 + 1, "Q1: the decision is not audited once")
     obs = st.observe2()
-    check((obs[("MO-2", "RM-07")]["reserved"], obs[("MO-2", "RM-07")]["requested"]) == (Decimal(24), Decimal(76))
-          and st.request_value("MO-2", "first") == Decimal("208370"), "Q1: the oracle does not give the spec's MO-2 "
+    check((obs[("PRO-CKN-2627-00002", "RM-07")]["reserved"], obs[("PRO-CKN-2627-00002", "RM-07")]["requested"]) == (Decimal(24), Decimal(76))
+          and st.request_value("PRO-CKN-2627-00002", "first") == Decimal("208370"), "Q1: the oracle does not give the spec's PRO-CKN-2627-00002 "
           "RM-07 24 / 76 and Rs 2,08,370 (self-check)", "medium")  # fmt: skip
-    s2.agree2(check, "Q1", st, co, only=[(lbl, i) for lbl in ("MO-1", "MO-2", b.MRP_CKN) for i in ("RM-06", "RM-07")])
+    s2.agree2(
+        check,
+        "Q1",
+        st,
+        co,
+        only=[(lbl, i) for lbl in ("PRO-CKN-2627-00001", "PRO-CKN-2627-00002", b.MRP_CKN) for i in ("RM-06", "RM-07")],
+    )
     s2.check_positions(check, "Q1", co, st, [("RM-06", CKN), ("RM-07", CKN)])
     got = sum((co.request(n).get("total", b.Z) for n in mo2), b.Z)
-    check(b.money(got) == Decimal("208370"), f"Q1: MO-2's request is worth {got}, expected 2,08,370")
+    check(b.money(got) == Decimal("208370"), f"Q1: PRO-CKN-2627-00002's request is worth {got}, expected 2,08,370")
     check(co.decide(store, lot["id"], "1", "0", "again").status_code == 409, "Q1: deciding a closed hold again is not "
           "409")  # fmt: skip
     s2.check_ledger(check, "Q1", co)
@@ -217,7 +228,13 @@ def _count(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     co.confirm_checks()
     st.count("RM-06", CKN, Decimal(41))
     s2.check_positions(check, "count RM-06", co, st, [("RM-06", CKN)])
-    s2.agree2(check, "count RM-06", st, co, only=[(lbl, "RM-06") for lbl in ("MO-1", "MO-2", b.MRP_CKN)])
+    s2.agree2(
+        check,
+        "count RM-06",
+        st,
+        co,
+        only=[(lbl, "RM-06") for lbl in ("PRO-CKN-2627-00001", "PRO-CKN-2627-00002", b.MRP_CKN)],
+    )
     s2.check_ledger(check, "count RM-06", co)
 
 
@@ -245,12 +262,12 @@ def _inspection(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
 
     co.db.execute(text("update item set inspection_required = true where code = 'RM-01'"))
     co.db.commit()
-    for no in co.request_of("MO-1"):
+    for no in co.request_of("PRO-CKN-2627-00001"):
         co.approve(no)
     co.source()
     st.mark_buyer(co.with_buyer())
-    found = co.po_of("MO-1", "RM-01")
-    if not check(found is not None, "inspection: no purchase order for MO-1's castings after sourcing"):
+    found = co.po_of("PRO-CKN-2627-00001", "RM-01")
+    if not check(found is not None, "inspection: no purchase order for PRO-CKN-2627-00001's castings after sourcing"):
         return
     po, line = found
     status = co.advance_po(po)
@@ -271,17 +288,19 @@ def _inspection(check: b.Checker, co: s2.Co, st: s2.Stock) -> None:
     )
     check([(h[0], h[1], h[2], b.D(h[3])) for h in hold] == [("receipt", gr, "quarantine", Decimal(50))],
           f"inspection: RM-01 holds {hold}, expected one receipt hold of 50 in quarantine for {gr}")  # fmt: skip
-    s2.agree2(check, "inspection receipt", st, co, only=[("MO-1", "RM-01")])
+    s2.agree2(check, "inspection receipt", st, co, only=[("PRO-CKN-2627-00001", "RM-01")])
     s2.check_ledger(check, "inspection receipt", co)
     r = co.call(co.role("quality"), "POST", f"/api/receipts/{gr}/inspect",
                 {"lines": [{"line_no": line, "qty_accepted": "44", "qty_rejected": "6", "reason": "Blow holes"}]})  # fmt: skip
     check(r.status_code == 200, f"inspection: inspect answered {r.status_code}: {r.text[:200]}")
     st.held[("RM-01", CKN, "quarantine")] -= Decimal(50)
     st.held[("RM-01", CKN, "blocked")] += Decimal(6)
-    st.arrive("MO-1", "RM-01", Decimal(44))
+    st.arrive("PRO-CKN-2627-00001", "RM-01", Decimal(44))
     co.confirm_checks()
     s2.check_positions(check, "after inspection", co, st, [("RM-01", CKN)])
-    s2.agree2(check, "after inspection", st, co, fields=("need", "reserved", "issued"), only=[("MO-1", "RM-01")])
+    s2.agree2(
+        check, "after inspection", st, co, fields=("need", "reserved", "issued"), only=[("PRO-CKN-2627-00001", "RM-01")]
+    )
     received2 = b.D(co.one("select received_qty from po_line where po_no = :p and line_no = :l", p=po, l=line))
     check(received2 == received0 + 44, f"inspection: received_qty {received2}, expected {received0 + 44}")
     blocked = co.q("select reason, left_qty from stock_hold where item_code = 'RM-01' and quality = 'blocked' and "

@@ -3,7 +3,7 @@
  */
 const WorkViews = {
   labels: {
-    requester: "Requester", planner: "Planner", storekeeper: "Storekeeper", quality: "Quality inspector",
+    manager: "Manager", operations: "Operations", requester: "Requester", planner: "Planner", storekeeper: "Storekeeper", quality: "Quality inspector",
     buyer: "Buyer", plant_head: "Plant head", purchase_manager: "Purchase manager", director: "Director",
     approver: "Approver", ap: "Accounts payable", finance: "Finance", payment_preparer: "Payment Preparer", admin: "Administrator",
   },

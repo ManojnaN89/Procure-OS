@@ -138,6 +138,15 @@ def create_tenant(
         )
         s.commit()
     result = migrate_tenant(slug, script_dir=script_dir, start_ai_jobs=False)
+    if result.ok and script_dir is None:
+        from p2p.platform import numbering
+
+        engine = tenant_engine(slug)
+        try:
+            with Session(engine) as db:
+                numbering.seed_new_tenant(db)
+        finally:
+            engine.dispose()
     if result.ok and load_reference:
         from p2p.platform import reference
 

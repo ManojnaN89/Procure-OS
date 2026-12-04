@@ -142,20 +142,24 @@ def test_every_scenario_is_spelled_out_from_the_reset(apex: Truth, bw: Truth) ->
 
 def test_a0_is_the_plans_worked_example_and_held_lots_change_nothing(apex: Truth, bw: Truth) -> None:
     base = apex.made("A0", "base")
-    assert _value(base, "MO-1") == D("72930.00") and _value(base, "MO-2") == D("209700.00")
-    assert next(r for r in base if r["order_no"] == "MO-1")["lines"] == "RM-01:50;RM-06:60;RM-08:40;PK-01:30"
-    assert apex.figures("A0", "base", "MO-1", "RM-06")[0] == 40  # the 8 blocked bearings are never set aside
-    assert apex.line("A0", "base", "MO-1", "RM-06")["causes"] == "held_quality;on_order"
+    assert _value(base, "PRO-CKN-2627-00001") == D("72930.00") and _value(base, "PRO-CKN-2627-00002") == D("209700.00")
+    assert (
+        next(r for r in base if r["order_no"] == "PRO-CKN-2627-00001")["lines"] == "RM-01:50;RM-06:60;RM-08:40;PK-01:30"
+    )
+    assert (
+        apex.figures("A0", "base", "PRO-CKN-2627-00001", "RM-06")[0] == 40
+    )  # the 8 blocked bearings are never set aside
+    assert apex.line("A0", "base", "PRO-CKN-2627-00001", "RM-06")["causes"] == "held_quality;on_order"
     assert _value(bw.made("B0", "base"), "JP-2026-12/ENG") == D("440200.00")
 
 
 def test_q1_seals_passed_go_to_mo2_and_cut_its_request(apex: Truth) -> None:
     pos = apex.position("Q1-seals", "after_decision", "RM-07")
     assert (pos["usable"], pos["quarantine"], pos["blocked"]) == (74, 0, 6)
-    r = apex.figures("Q1-seals", "after_decision", "MO-2", "RM-07")
+    r = apex.figures("Q1-seals", "after_decision", "PRO-CKN-2627-00002", "RM-07")
     assert (r[0], r[5]) == (24, 76)
-    assert _value(apex.made("Q1-seals", "after_decision"), "MO-2") == D("208370.00")
-    assert apex.figures("Q1-seals", "after_decision", "MO-1", "RM-06")[0] == 40
+    assert _value(apex.made("Q1-seals", "after_decision"), "PRO-CKN-2627-00002") == D("208370.00")
+    assert apex.figures("Q1-seals", "after_decision", "PRO-CKN-2627-00001", "RM-06")[0] == 40
 
 
 def test_q2_monitors_passed_burn_in(bw: Truth) -> None:
@@ -179,7 +183,7 @@ def test_q3_crushed_boxes_give_back_the_latest_need_and_buy_it_again(apex: Truth
 
 
 def test_t1_a_late_promise_is_at_risk_not_bought_again_and_one_case(apex: Truth) -> None:
-    assert apex.figures("T1-late", "after_ack", "MO-1", "RM-01") == (0, 0, 50, 50, 0, 50)
+    assert apex.figures("T1-late", "after_ack", "PRO-CKN-2627-00001", "RM-01") == (0, 0, 50, 50, 0, 50)
     assert apex.made("T1-late", "after_ack") == []
     cases = apex.expect("T1-late", "after_ack")["open_cases"]
     assert len(cases) == 1
@@ -187,19 +191,21 @@ def test_t1_a_late_promise_is_at_risk_not_bought_again_and_one_case(apex: Truth)
     # 24 Nov 2026 (Guru Nanak Jayanti) is a holiday at Chakan: two working days from Monday 23 Nov end on 26 Nov
     assert (case["owner"], case["escalate_to"], case["due"], case["buffer_days"]) == ("U03", "U08", "2026-11-26", 0)
     for item in ("RM-03", "RM-06", "RM-08", "PK-01"):  # the rest of A0 as it was
-        assert apex.figures("T1-late", "after_ack", "MO-1", item) == apex.figures("A0", "base", "MO-1", item)
+        assert apex.figures("T1-late", "after_ack", "PRO-CKN-2627-00001", item) == apex.figures(
+            "A0", "base", "PRO-CKN-2627-00001", item
+        )
 
 
 def test_t1b_on_the_day_is_in_time(apex: Truth) -> None:
-    assert apex.figures("T1b-on-time", "after_ack", "MO-1", "RM-01") == (0, 50, 0, 0, 0, 50)
+    assert apex.figures("T1b-on-time", "after_ack", "PRO-CKN-2627-00001", "RM-01") == (0, 50, 0, 0, 0, 50)
     assert "open_cases" not in apex.expect("T1b-on-time", "after_ack")
 
 
 def test_t2_count_goes_to_the_line_at_risk_and_the_late_lot_frees_the_mrp(apex: Truth) -> None:
-    assert apex.figures("T2-count-and-arrival", "after_count", "MO-1", "RM-01")[:4] == (20, 0, 50, 30)
+    assert apex.figures("T2-count-and-arrival", "after_count", "PRO-CKN-2627-00001", "RM-01")[:4] == (20, 0, 50, 30)
     mrp = apex.figures("T2-count-and-arrival", "after_count", "MRP-2027-01/PLT-CKN", "RM-01")
     assert (mrp[0], mrp[5]) == (0, 120)
-    assert apex.figures("T2-count-and-arrival", "after_receipt", "MO-1", "RM-01")[0] == 50
+    assert apex.figures("T2-count-and-arrival", "after_receipt", "PRO-CKN-2627-00001", "RM-01")[0] == 50
     mrp = apex.figures("T2-count-and-arrival", "after_receipt", "MRP-2027-01/PLT-CKN", "RM-01")
     assert (mrp[0], mrp[5]) == (20, 100)
     made = apex.made("T2-count-and-arrival", "after_receipt")
@@ -209,14 +215,14 @@ def test_t2_count_goes_to_the_line_at_risk_and_the_late_lot_frees_the_mrp(apex: 
 
 
 def test_t3_one_working_day_of_buffer(apex: Truth) -> None:
-    assert apex.figures("T3-buffer", "after_buffer", "MO-1", "RM-01")[3] == 50
+    assert apex.figures("T3-buffer", "after_buffer", "PRO-CKN-2627-00001", "RM-01")[3] == 50
     case = apex.expect("T3-buffer", "after_buffer")["open_cases"][0]
     assert case["buffer_days"] == 1 and case["lines"][0]["latest_arrival"] == "2026-12-04"
 
 
 def test_t4_an_overdue_promise_counts_as_today(apex: Truth) -> None:
-    assert apex.figures("T4-overdue", "after_job_4dec", "MO-1", "RM-01")[1:4] == (50, 0, 0)
-    assert apex.figures("T4-overdue", "after_job_7dec", "MO-1", "RM-01")[1:4] == (0, 50, 50)
+    assert apex.figures("T4-overdue", "after_job_4dec", "PRO-CKN-2627-00001", "RM-01")[1:4] == (50, 0, 0)
+    assert apex.figures("T4-overdue", "after_job_7dec", "PRO-CKN-2627-00001", "RM-01")[1:4] == (0, 50, 50)
     case = apex.expect("T4-overdue", "after_job_7dec")["open_cases"][0]
     assert case["lines"][0]["promised"] == "2026-12-03" and case["due"] == "2026-12-09"
 
@@ -256,15 +262,15 @@ def test_s1_breakdown_needs_the_override_then_restock(apex: Truth) -> None:
 
 
 def test_s2_impeller_safety_stock_then_the_override_for_mo1(apex: Truth) -> None:
-    mo1 = apex.figures("S2-impeller-safety", "after_check", "MO-1", "RM-03")
+    mo1 = apex.figures("S2-impeller-safety", "after_check", "PRO-CKN-2627-00001", "RM-03")
     assert (mo1[0], mo1[5]) == (40, 10)
     mrp = apex.figures("S2-impeller-safety", "after_check", "MRP-2027-01/PLT-CKN", "RM-03")
     assert (mrp[0], mrp[5]) == (0, 120)
     made = apex.made("S2-impeller-safety", "after_check")
-    assert _value(made, "MO-1") == D("75130.00") and _value(made, "MRP-2027-01/PLT-CKN") == D("371690.00")
-    mo1 = apex.figures("S2-impeller-safety", "after_override", "MO-1", "RM-03")
+    assert _value(made, "PRO-CKN-2627-00001") == D("75130.00") and _value(made, "MRP-2027-01/PLT-CKN") == D("371690.00")
+    mo1 = apex.figures("S2-impeller-safety", "after_override", "PRO-CKN-2627-00001", "RM-03")
     assert (mo1[0], mo1[5]) == (50, 0)
-    assert _value(apex.made("S2-impeller-safety", "after_override"), "MO-1") == D("72930.00")
+    assert _value(apex.made("S2-impeller-safety", "after_override"), "PRO-CKN-2627-00001") == D("72930.00")
     assert apex.position("S2-impeller-safety", "after_override", "RM-03")["available"] == -10
 
 
@@ -281,7 +287,7 @@ def test_d1_a_po_bought_for_production_does_not_stop_the_restock(apex: Truth) ->
 
 
 def test_e1_the_short_closed_balance_is_bought_again_by_the_event(apex: Truth) -> None:
-    assert apex.figures("E1-short-close", "after_receipt", "MO-1", "RM-01")[0] == 30
+    assert apex.figures("E1-short-close", "after_receipt", "PRO-CKN-2627-00001", "RM-01")[0] == 30
     made = apex.made("E1-short-close", "after_close")
     assert [(r["lines"], r["value"], r["approver_code"]) for r in made] == [("RM-01:20", "13000.00", "U07")]
 
@@ -289,4 +295,4 @@ def test_e1_the_short_closed_balance_is_bought_again_by_the_event(apex: Truth) -
 def test_e2_a_rejected_request_is_bought_again_only_by_the_button(apex: Truth) -> None:
     assert apex.made("E2-rejected", "after_reject") == [] and apex.made("E2-rejected", "after_job") == []
     assert apex.expect("E2-rejected", "after_reject")["last_rejected"]
-    assert _value(apex.made("E2-rejected", "after_button"), "MO-2") == D("209700.00")
+    assert _value(apex.made("E2-rejected", "after_button"), "PRO-CKN-2627-00002") == D("209700.00")

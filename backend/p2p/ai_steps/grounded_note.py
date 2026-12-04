@@ -26,7 +26,7 @@ def note_messages(system: str, source: str) -> Messages:
     return [{"role": "system", "content": system}, {"role": "user", "content": f"<<<\n{source}\n>>>"}]
 
 
-_REF = re.compile(r"\b(?:PO|REQ|RFQ|MR|PI|GRN|MO)-[A-Z0-9][A-Z0-9/-]*", re.I)
+_REF = re.compile(r"\b(?:PO|REQ|PR|RFQ|MR|PI|GRN|MO|PRO)-[A-Z0-9][A-Z0-9/-]*", re.I)
 _UNIT = re.compile(
     r"\s*(%|percent|(?:calendar |working |business )?days?|weeks?|months?|years?|"
     r"kg(?:s)?|mt|tonnes?|litres?|meters?|metres?|mtr|nos|pieces?|pcs|ea|sets?|boxes?)\b|\s*(%)",

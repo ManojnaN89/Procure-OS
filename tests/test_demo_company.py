@@ -19,29 +19,17 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import business_today
+from p2p.agents import autopilot_policy
+from p2p.formulas.calendar import business_today, pin_today
 from p2p.main import app
-from p2p.platform import demo, routing, tenants, users
+from p2p.platform import demo, routing, settings, tenants, users
+from p2p.requests import jobs as request_jobs
 from p2p.requests import replenishment
 from p2p.sourcing import documents
 
 client = TestClient(app)
 TODAY = date(2026, 11, 6)
-LOGINS = [
-    "admin",
-    "admin2",
-    "ap",
-    "buyer",
-    "director",
-    "finance",
-    "finance2",  # U13, the second finance person who prepares payments (owner decision 1 Dec)
-    "planner",  # U11, added for the ERP→MRP flow; demo.login_role knows the Planner role
-    "planthead",
-    "production",
-    "purchasemanager",
-    "quality",
-    "store",
-]
+LOGINS = ["admin", "buyer", "finance", "manager", "operations"]
 
 
 @dataclass
@@ -58,7 +46,12 @@ def apex(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[
     slug = "apext" + uuid.uuid4().hex[:8]
     credentials = folder / "credentials"
     dataset = folder / "dataset"
-    demo.reset_company(demo.company("apex"), dataset, credentials=credentials, slug=slug)
+    # built before the per-test date pin, so pin the same day the tests use while the company is made
+    pin_today(date(2026, 11, 6))
+    try:
+        demo.reset_company(demo.company("apex"), dataset, credentials=credentials, slug=slug)
+    finally:
+        pin_today(None)
     with Session(routing.engine_for(slug)) as session:
         yield Apex(slug, session, credentials, dataset)
     routing.clear_engine_cache()
@@ -82,27 +75,13 @@ def test_the_main_demo_company_is_apex() -> None:
         demo.company("flow")
 
 
-def test_each_of_the_thirteen_people_signs_in_with_the_role_the_script_names(apex: Apex) -> None:
+def test_each_of_the_five_people_signs_in_with_the_role_the_script_names(apex: Apex) -> None:
     logins = _logins(apex.credentials)
 
     assert sorted(email.split("@")[0] for email in logins) == LOGINS
     assert all(email.endswith("@apexpumps.example") for email in logins)
     roles = sorted(role for _, role in logins.values())
-    assert roles == [
-        "AP",
-        "Admin",
-        "Approver",
-        "Approver",
-        "Approver",
-        "Buyer",
-        "Finance",
-        "Payment Preparer",
-        "Planner",
-        "Quality",
-        "Requester",
-        "Requester",  # Kavita (admin2@): one administrator is enough since D60
-        "Store",
-    ]
+    assert roles == ["Admin", "Buyer", "Finance", "Manager", "Operations"]
     for email, (password, role) in logins.items():
         signed_in = client.post("/api/auth/login", json={"email": email, "password": password})
         assert signed_in.status_code == 200, email
@@ -113,9 +92,8 @@ def test_each_of_the_thirteen_people_signs_in_with_the_role_the_script_names(ape
 def test_apex_logins_get_their_dashboard_role_and_location_scope(apex: Apex) -> None:
     logins = _logins(apex.credentials)
     for login, designation, role, approver_roles, locations in (
-        ("planthead", "Plant Head", "plant_head", ["plant_head"], ["PLT-CKN"]),
-        ("purchasemanager", "Purchase Manager", "purchase_manager", ["purchase_manager"], []),
-        ("director", "Director", "director", ["director"], []),
+        ("manager", "Manager", "manager", ["manager"], list[str]()),
+        ("operations", "Operations", "operations", list[str](), list[str]()),
         ("buyer", "Buyer", "buyer", ["buyer"], []),
     ):
         email = f"{login}@apexpumps.example"
@@ -158,11 +136,12 @@ def test_six_suppliers_can_all_be_used_one_is_a_micro_enterprise_and_one_has_the
     assert tuple(micro) == ("micro", True, 45, "24")  # in Gujarat: IGST
     contracts = db.execute(text("select code, supplier_code, status from contract")).all()
     assert [tuple(c) for c in contracts] == [("CNT-0001", "SUP-001", "active")]
-    by_status: dict[str, int] = dict(
-        db.execute(
+    by_status = {
+        str(status): int(n)
+        for status, n in db.execute(
             text("select status, count(*) from price_record where contract_code = 'CNT-0001' group by status")
-        ).all()
-    )
+        )
+    }
     assert by_status == {"active": 5, "draft": 2}  # the castings' revised rates from 1 Jan wait for a second person
 
 
@@ -174,15 +153,13 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
     assert (
         db.execute(text("select value from app_setting where key = 'replenishment_department'")).scalar_one() == "PRD"
     )
-    assert {r[0] for r in db.execute(text("select role from approver_role"))} == {
-        "plant_head",
-        "purchase_manager",
-        "director",
-        "finance_manager",
-        "buyer",  # the lowest order band's approver role (Autopilot step 3)
-    }
-    # only touchless orders act alone (the profile's `autonomy`), and the planning signals that only tell a person
-    # (migration 0262); everything else waits for a person
+    assert {r[0] for r in db.execute(text("select role from approver_role"))} == {"buyer", "manager"}
+    policy = autopilot_policy.policy_in_force(db, business_today())
+    assert policy.enabled and not policy.trial_mode
+    assert policy.autopilot_limit == Decimal("50000.00")
+    assert set(policy.person_actions) == {"mrp.run", "quote.read", "receipt.reconcile", "rfq.award"}
+    assert db.scalar(text("select count(*) from autopilot_policy_version")) == 2
+    assert settings.value(db, "auto_store_check", "false") == "true"
     auto = (
         db.execute(text("select decision_type from autonomy_setting where level = 'auto' order by 1")).scalars().all()
     )
@@ -192,7 +169,9 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
 def test_check_stock_levels_makes_one_request_for_the_v_belts_and_it_approves_itself(apex: Apex) -> None:
     result = replenishment.run(apex.db, as_of=business_today(), tenant=apex.slug, submit=True)
 
-    assert [(r.category_code, r.outcome) for r in result.requests] == [("MRO", "approved")]
+    [request] = result.requests
+    assert request.category_code == "MRO"
+    assert apex.db.scalar(text("select status from request where no = :n"), {"n": request.no}) == "approved"
     (line,) = result.requests[0].lines
     assert (line.item_code, line.qty, result.requests[0].total_value) == ("SP-01", Decimal("11"), Decimal("2310.00"))
     assert not any(r.submit_error for r in result.requests)
@@ -214,12 +193,19 @@ def test_making_the_company_twice_leaves_one_company_and_one_set_of_logins(apex:
     apex.db.close()  # its database is about to be dropped and made again
     again = demo.reset_company(demo.company("apex"), apex.dataset, credentials=apex.credentials, slug=apex.slug)
 
-    assert len(again.logins) == 13 and again.report is not None and again.report.rejected == []
-    assert len(_logins(apex.credentials)) == 13
+    assert len(again.logins) == 5 and again.report is not None and again.report.rejected == []
+    assert len(_logins(apex.credentials)) == 5
     with Session(routing.engine_for(apex.slug)) as fresh:
         assert fresh.execute(text("select count(*) from request")).scalar_one() == 0  # the earlier requests are gone
     with Session(tenants.control_engine()) as control:
         assert control.execute(text("select count(*) from tenant where slug = :s"), {"s": apex.slug}).scalar_one() == 1
+        assert (
+            control.scalar(
+                text("select count(*) from job where tenant_slug = :t and kind = :k"),
+                {"t": apex.slug, "k": request_jobs.CHECK_JOB},
+            )
+            == 0
+        )
 
 
 @pytest.mark.parametrize("host", ["db.example.com", "10.0.0.5", "192.168.1.20", "prod-db"])
@@ -251,8 +237,6 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
     )
     assert result.order is not None
     with Session(routing.engine_for(apex.slug)) as db:
-        store_id = users.user_id_by_email(apex.slug, "store@apexpumps.example")
-        assert store_id is not None
         material = db.execute(
             text(
                 "select m.no, m.requested_by, l.need_qty, l.reserved_qty from material_request m "
@@ -265,7 +249,9 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             text("select status, confirmed_by from stock_check where mr_no = :m and status = 'confirmed'"),
             {"m": material[0]},
         ).one()
-        assert check[0] == "confirmed" and check[1] == f"user:{store_id}"
+        manager = users.user_id_by_email(apex.slug, "manager@apexpumps.example")
+        assert manager is not None
+        assert check == ("confirmed", f"user:{manager}")
         request = db.execute(
             text(
                 "select r.no, r.status, r.decision_reason, sum(l.qty) from request r "
@@ -301,7 +287,8 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             ),
             {"m": material[0]},
         ).one()
-        assert confirmation == ("user", str(store_id))
+        assert confirmation == ("user", str(manager))
+        assert db.scalar(text("select count(*) from autopilot_policy_version")) == 2
 
 
 def test_veridian_has_a_year_of_stock_history_and_qa_states(tmp_path: Path) -> None:
@@ -339,3 +326,23 @@ def test_veridian_has_a_year_of_stock_history_and_qa_states(tmp_path: Path) -> N
     scenarios = json.loads((out / "truth" / "stock_scenarios.json").read_text(encoding="utf-8"))
     assert any(step["do"] == "decide_hold" for scenario in scenarios for step in scenario["steps"])
     assert any(line["item_code"] == "SV-01" for line in rows("history", "po_line"))  # the co-packer's job work
+
+
+@pytest.mark.scenario
+def test_new_tenants_issue_pr_and_pyr_while_legacy_tenant_series_still_parse(control_db: str) -> None:
+    from p2p.platform import numbering
+
+    slug = "series" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(slug, load_reference=False).ok
+    try:
+        with Session(routing.engine_for(slug)) as db:
+            assert numbering.next_number(db, "request", TODAY, location_code="PLT-CKN") == "PR-CKN-2627-00001"
+            assert numbering.next_number(db, "payment_run", TODAY) == "PYR-2627-0001"
+            db.execute(text("update number_series set prefix = 'REQ' where document_type = 'request'"))
+            db.execute(text("update number_series set prefix = 'PR' where document_type = 'payment_run'"))
+            assert numbering.next_number(db, "request", TODAY, location_code="PLT-CKN") == "REQ-CKN-2627-00002"
+            assert numbering.keep_above(db, "payment_run", "PR-2627-0042")
+            assert numbering.next_number(db, "payment_run", TODAY) == "PR-2627-0043"
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)

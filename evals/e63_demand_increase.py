@@ -6,12 +6,12 @@ import the store check runs for the changed item-locations only: free stock firs
 set aside for another order even when the changed order is needed first; what is still short goes on a NEW purchase
 request, because a submitted request never grows.
 
-- A4 (Apex, MO-1 raised from 50 to 60 pumps): no free stock for any MO-1 item (the MRP plan, needed later, keeps its
+- A4 (Apex, PRO-CKN-2627-00001 raised from 50 to 60 pumps): no free stock for any PRO-CKN-2627-00001 item (the MRP plan, needed later, keeps its
   impellers, terminal boxes and paint): a new request for 10 of each (20 bearings, 18 kg wire, 2 L paint), Rs 31,370;
-  MO-1's first request unchanged (Rs 72,930, line for line); MO-2's and the MRP plan's reservations byte for byte.
-- A4 with MO-2's request rejected first (the scope probe): the store check after the increase looks only at MO-1's
-  items, and since the check the import proposes never buys again what a person rejected (OP-16, stock_check.py), MO-2's
-  uncovered lines are not bought at all; the oracle says so (the older spec text bought MO-2's lines at MO-1's items).
+  PRO-CKN-2627-00001's first request unchanged (Rs 72,930, line for line); PRO-CKN-2627-00002's and the MRP plan's reservations byte for byte.
+- A4 with PRO-CKN-2627-00002's request rejected first (the scope probe): the store check after the increase looks only at PRO-CKN-2627-00001's
+  items, and since the check the import proposes never buys again what a person rejected (OP-16, stock_check.py), PRO-CKN-2627-00002's
+  uncovered lines are not bought at all; the oracle says so (the older spec text bought PRO-CKN-2627-00002's lines at PRO-CKN-2627-00001's items).
 - B3 (Brightwave, a fifth developer): a new request for one of each kit item (Rs 1,39,900); admin's reservations kept,
   engineering's first request unchanged.
 Each ends with the same files again and a tenant check. Mutations: the increase takes a later order's reservation; the
@@ -50,6 +50,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -63,7 +64,19 @@ def _run(ctx: Any) -> Outcome:
     plant, rank = b.start(apex, check)
     b.check_base(check, apex, plant, b.SPEC_A0, b.SPEC_A0_VALUES)
 
-    _increase(out, check, apex, plant, rank, bw, "A4", "MO-1", ("MO-2", b.MRP_CKN), SPEC_A4_NEW, Decimal("31370"))
+    _increase(
+        out,
+        check,
+        apex,
+        plant,
+        rank,
+        bw,
+        "A4",
+        "PRO-CKN-2627-00001",
+        ("PRO-CKN-2627-00002", b.MRP_CKN),
+        SPEC_A4_NEW,
+        Decimal("31370"),
+    )
     apex.reset()
     plant, rank = b.start(apex, check)
     _scope(out, check, apex, plant, rank)
@@ -72,7 +85,7 @@ def _run(ctx: Any) -> Outcome:
 
     out.metrics.update({"checks": check.done, "failed": len(check.failed)})
     out.notes.append(
-        "The scope probe (MO-2's request rejected before the increase) is this eval's own case for spec 4.2's "
+        "The scope probe (PRO-CKN-2627-00002's request rejected before the increase) is this eval's own case for spec 4.2's "
         "'store check for the changed item-locations only; all open lines at those places'."
     )
     return out
@@ -145,7 +158,9 @@ def _increase(
         ("an increase takes stock set aside for a later order", b.Rules(take_held=True)),
         ("the submitted request grown instead of a new one", b.Rules(grow_first=True)),
     ]
-    if label == "B3":  # ADM and ENG are both needed on 1 Dec: no order is later, so A4 alone can catch it (eval bug, 21 Nov)
+    if (
+        label == "B3"
+    ):  # ADM and ENG are both needed on 1 Dec: no order is later, so A4 alone can catch it (eval bug, 21 Nov)
         mutations = mutations[1:]
     for name, rules in mutations:
         wrong = b.Plant(co.dataset, rules, rank)
@@ -155,17 +170,21 @@ def _increase(
         b.mutation(check, out, f"{name} ({label})", plant.observe(), wrong.observe())
     b.compare_truth(check, co, label, before, [plant.observe()], eff)
     b.check_again(check, co, label, raw, eff)
-    docs = {"MO-1", "MO-2", "MRP-2027-01"} if co.name == "apex" else {"JP-2026-12", b.ADM, b.ENG}
+    docs = (
+        {"PRO-CKN-2627-00001", "PRO-CKN-2627-00002", "MRP-2027-01"}
+        if co.name == "apex"
+        else {"JP-2026-12", b.ADM, b.ENG}
+    )
     b.isolation(check, co, other, docs, other_before)
     out.metrics[f"{label} new request"] = {k: b.fq(v) for k, v in new.items()}
 
 
 def _scope(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dict) -> None:
-    """A4 after MO-2's request was rejected: the check after the increase buys only at the changed item-locations."""
+    """A4 after PRO-CKN-2627-00002's request was rejected: the check after the increase buys only at the changed item-locations."""
     raw, parsed = b.scenario_files(co, check, "A4")
     if not raw:
         return
-    mo2 = co.request_of("MO-2")
+    mo2 = co.request_of("PRO-CKN-2627-00002")
     for no in mo2:
         if co.request(no).get("status") == "draft":
             submitted = co.call(co.holders("buyer")[0], "POST", f"/api/requisitions/{no}/submit", {})
@@ -179,11 +198,11 @@ def _scope(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: 
             ):
                 break
     statuses = [co.request(n).get("status") for n in mo2]
-    if not check(statuses == ["rejected"], f"scope probe: MO-2's request could not be rejected ({statuses}); skipped",
+    if not check(statuses == ["rejected"], f"scope probe: PRO-CKN-2627-00002's request could not be rejected ({statuses}); skipped",
                  "medium"):  # fmt: skip
         return
-    plant.drop_covers("MO-2")
-    plant.rejected.add("MO-2")
+    plant.drop_covers("PRO-CKN-2627-00002")
+    plant.rejected.add("PRO-CKN-2627-00002")
     co.confirm_checks()
     b.agree(check, "scope probe after the rejection", plant, co)
     requests_before = {n for (n,) in co.q("select no from request")}
@@ -192,14 +211,14 @@ def _scope(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: 
     eff = plant.apply(parsed)
     b.agree(check, "scope probe after the increase", plant, co)
     made = {n for (n,) in co.q("select no from request")} - requests_before
-    bought = {x["item"]: b.D(x["buys"]) for x in b.lines_buying(co, "MO-2") if x["request_no"] in made}
-    want = {k[1]: v for k, v in eff.new.items() if k[0] == "MO-2"}
-    check(bought == want == {}, f"scope probe: the check after the increase bought {bought} for MO-2, expected "
+    bought = {x["item"]: b.D(x["buys"]) for x in b.lines_buying(co, "PRO-CKN-2627-00002") if x["request_no"] in made}
+    want = {k[1]: v for k, v in eff.new.items() if k[0] == "PRO-CKN-2627-00002"}
+    check(bought == want == {}, f"scope probe: the check after the increase bought {bought} for PRO-CKN-2627-00002, expected "
           f"nothing ({want}): the check an import proposes never buys again what a person rejected (OP-16)")  # fmt: skip
     wrong = b.Plant(co.dataset, b.Rules(rebuy_rejected=True), rank)
     wrong.store_check(tag="first")
-    wrong.drop_covers("MO-2")
-    wrong.rejected.add("MO-2")
+    wrong.drop_covers("PRO-CKN-2627-00002")
+    wrong.rejected.add("PRO-CKN-2627-00002")
     wrong.apply(parsed)
     b.mutation(check, out, "the check after an increase buys again what was rejected", plant.observe(),
                wrong.observe())  # fmt: skip

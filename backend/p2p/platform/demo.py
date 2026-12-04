@@ -35,7 +35,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import autonomy, intake
+from p2p.agents import autonomy, autopilot_policy, intake
 from p2p.approvals import workflow as approvals
 from p2p.config import REPO_ROOT
 from p2p.formulas.calendar import business_now, business_today, today_is_pinned
@@ -47,11 +47,11 @@ from p2p.masters.supplier_status import ACTIVATION_ROLE
 from p2p.orders import dispatch, quotes
 from p2p.orders import service as ordering
 from p2p.orders import workflow as order_workflow
-from p2p.platform import audit, company_state, readiness, routing, tenants, users
+from p2p.platform import audit, company_state, permissions, readiness, routing, tenants, users
 from p2p.platform.sod import user
 from p2p.receiving import quality, stock
+from p2p.requests import demand_sources, drafts, material, stock_check
 from p2p.requests import jobs as request_jobs
-from p2p.requests import stock_check
 from p2p.requests.demand import DemandReport, import_demand
 from p2p.requests.demand_files import KINDS as DEMAND_KINDS
 from p2p.sourcing import order_history
@@ -181,7 +181,23 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
     if not rebuild and dataset == demo.dataset:
         with people_file.open(encoding="utf-8-sig", newline="") as file:
             present = {row["code"] for row in csv.DictReader(file)}
-        rebuild = any(person["code"] not in present for person in demo.data.get("people", []))
+        rebuild = present != {person["code"] for person in demo.data.get("people", [])}
+        series_file = dataset / "master" / "number_series.csv"
+        if not rebuild and series_file.is_file():
+            with series_file.open(encoding="utf-8-sig", newline="") as file:
+                series = {r["document_type"]: r["prefix"] for r in csv.DictReader(file)}
+            rebuild = series.get("request") != "PR" or series.get("payment_run") != "PYR"
+        elif not series_file.is_file():
+            rebuild = True
+        if not rebuild and demo.data.get("demo_stock_checks"):
+            with (dataset / "master" / "department.csv").open(encoding="utf-8-sig", newline="") as file:
+                heads = {row["code"]: row["head_user"] for row in csv.DictReader(file)}
+            rebuild = heads != {code: str(head or "") for code, _, head in demo.data["departments"]}
+        if not rebuild and demo.data.get("autopilot_policy"):
+            with (dataset / "master" / "setting.csv").open(encoding="utf-8-sig", newline="") as file:
+                rebuild = not any(
+                    row["key"] == "auto_store_check" and row["value"] == "true" for row in csv.DictReader(file)
+                )
         if demo.data.get("mrp", {}).get("use_input_boms") and not rebuild:
             bom_file = dataset / "erp" / "bom.csv"
             if bom_file.is_file():
@@ -200,6 +216,8 @@ def ensure_dataset(dataset: Path, demo: DemoCompany) -> Path:
 # The login role of a person: the most specific job they hold in the organisation's own table.
 ROLE_ORDER = (
     ("admin", "Admin"),
+    ("manager", "Manager"),
+    ("operations", "Operations"),
     ("finance", "Finance"),
     ("payment_preparer", users.PAYMENT_PREPARER),
     ("ap", "AP"),
@@ -278,6 +296,15 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
         audit.record(
             db, audit.SYSTEM, "demo.configure", "org_setting", ACTIVATION_ROLE, after={"value": activation_role}
         )
+    for role, templates in (demo.data.get("role_templates") or {}).items():
+        db.execute(
+            text(
+                "insert into role_permission (role, action) "
+                "select distinct :role, action from role_permission where role = any(:templates) on conflict do nothing"
+            ),
+            {"role": role, "templates": templates},
+        )
+        audit.record(db, audit.SYSTEM, "demo.configure", "role_permission", role, after={"templates": templates})
     for role, actions in sorted((demo.data.get("role_permissions") or {}).items()):
         # a small team's extra permissions (the buyer who books a receipt when the store person may not), as data
         db.execute(
@@ -300,6 +327,18 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
             value_limit=Decimal(str(rule["value_limit"])), price_pct=Decimal(str(rule.get("price_pct", "2"))),
             note=rule.get("note"),
         )  # fmt: skip
+    if selection := demo.data.get("supplier_selection"):
+        from p2p.formulas.selection import Weights
+        from p2p.orders import selection_rule
+
+        selection_rule.save_rule(
+            db,
+            audit.SYSTEM,
+            effective_from=date.fromisoformat(str(selection["effective_from"])),
+            method="weighted",
+            weights=Weights(**{key: Decimal(value) for key, value in selection["weights"].items()}),
+            note="Apex supplier selection",
+        )
     _buyer_band(db, slug)
     # the operating profile decides what this company must set up before go-live (WP2); the master data import does not
     # carry it, because it is a control the company chooses, not a master row
@@ -474,7 +513,9 @@ def reset_company(
             set_stock(db, demo, slug)  # after the logins: the count is the store person's
         configure(db, demo, slug)
         configure_autonomy(db, demo)
-        request_jobs.queue_daily_check(db, slug)
+        # Populate schedules the first sweep for an empty review company after its cases are in place.
+        if not demo.data.get("autopilot_policy") or with_order or with_mrp:
+            request_jobs.queue_daily_check(db, slug)
         from p2p.platform import exception_cases  # noqa: PLC0415 - cases build on the platform
 
         exception_cases.schedule(slug)
@@ -506,7 +547,6 @@ def reset_company(
             and not with_order
             and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS)
         ):
-            # the walk-through's company starts with the files to upload, not the demand already loaded
             result.demand = import_demand(db, folder, tenant=slug)
             if result.demand.rejected:
                 first = result.demand.rejected[0]
@@ -519,6 +559,9 @@ def reset_company(
         result.credentials_file = credentials
     if state == "live":
         go_live(slug)
+    if demo.data.get("autopilot_policy"):
+        with Session(routing.engine_for(slug)) as db:
+            _publish_demo_policy(db, demo, slug)
     return result
 
 
@@ -526,7 +569,8 @@ def register_supplier_contacts(db: Session, buyer: int) -> None:
     """Provision one portal membership from each active demo supplier's primary contact."""
     from p2p.suppliers import portal  # noqa: PLC0415 - use the audited membership service
 
-    contacts = db.execute(text("""
+    contacts = db.execute(
+        text("""
         select s.code, c.email from supplier s
         left join lateral (
             select email from supplier_contact c where c.supplier_code = s.code and c.is_primary
@@ -534,7 +578,8 @@ def register_supplier_contacts(db: Session, buyer: int) -> None:
             order by c.id limit 1
         ) c on true
         where s.status = 'active' order by s.code
-    """)).all()
+    """)
+    ).all()
     for supplier, email in contacts:
         if not email or not email.lower().endswith(".example"):
             raise DemoError(f"{supplier} needs a primary .example contact for the demo portal")
@@ -571,7 +616,13 @@ def sync_from_erp(
 def _person(db: Session, slug: str, role: str) -> int:
     """The login of the person who holds a role (the store, the buyer, a requester)."""
     code = db.execute(
-        text("select user_code from org_user_role where role = :r order by user_code limit 1"), {"r": role}
+        text("select user_code from org_user_role where role = :r order by user_code limit 1"),
+        {
+            "r": "operations"
+            if role in {"store", "requester", "planner"}
+            and db.execute(text("select 1 from org_user_role where role = 'operations' limit 1")).scalar()
+            else role
+        },
     ).scalar()
     email = db.execute(text("select email from org_user where code = :c"), {"c": code}).scalar() if code else None
     found = users.user_id_by_email(slug, str(email)) if email else None
@@ -632,21 +683,28 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
     item, qty = str(block["item"]), Decimal(block["qty"])
     requester = _user(db, slug, str(block["requester"])) if "requester" in block else _person(db, slug, "requester")
     buyer = _person(db, slug, "buyer")
-    made = intake.create_from_form(
-        db,
-        requester,
-        [(item, qty)],
-        date.fromisoformat(block["need_by"]),
-        str(block["location"]),
-        block.get("reason") or "",
-        today=today,
-        tenant=slug,
-    )
-    if len(made.request_nos) == 1 and not made.material_request_nos:
-        no = made.request_nos[0]
-    elif len(made.material_request_nos) == 1 and not made.request_nos:
-        no = _confirm_opening_stock_check(db, slug, made.material_request_nos[0], today)
+    need_by = date.fromisoformat(block["need_by"])
+    location = str(block["location"])
+    reason = block.get("reason") or ""
+    no: str | None = None
+    mr_no: str | None = None
+    if demo.data.get("autopilot_policy"):
+        mr_no = seed_material_request(db, requester, [(item, qty)], location=location, need_by=need_by, reason=reason)
     else:
+        made = intake.create_from_form(
+            db, requester, [(item, qty)], need_by, location, reason, today=today, tenant=slug
+        )
+        if len(made.request_nos) == 1 and not made.material_request_nos:
+            no = made.request_nos[0]
+        elif len(made.material_request_nos) == 1 and not made.request_nos:
+            mr_no = made.material_request_nos[0]
+    if mr_no:
+        confirmed = confirm_seed_stock_check(db, demo, slug, mr_no, today)
+        requests = confirmed["requests"]
+        if len(requests) != 1:
+            raise DemoError(f"{mr_no} made {count(len(requests), 'draft request')}; the demo order needs one")
+        no = str(requests[0])
+    if no is None:
         raise DemoError(f"{item} did not make exactly one request for the demo opening order")
     approved = approvals.submit(db, slug, no, user(requester), today=today)
     if approved.status != "approved":
@@ -675,7 +733,15 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
             ),
             user(buyer),
         )  # fmt: skip
-    quotes.award(db, rfq_no, {line_no: str(block["supplier"])}, user(buyer), as_of=today, tenant=slug)
+    quotes.award(
+        db,
+        rfq_no,
+        {line_no: str(block["supplier"])},
+        user(buyer),
+        as_of=today,
+        tenant=slug,
+        reason=block.get("note") or "Opening order for the December build",
+    )
     ordered = ordering.order_request(db, slug, no, user(buyer), as_of=today)
     if not ordered.pos:
         raise DemoError(f"the demo order was not made: {'; '.join(ordered.skipped) or 'no ready line'}")
@@ -702,24 +768,88 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
     return po_no
 
 
-def _confirm_opening_stock_check(db: Session, slug: str, mr_no: str, today: date) -> str:
-    store = _person(db, slug, "store")
-    proposed = stock_check.pending(db, mr_no=mr_no)
-    if len(proposed) != 1:
-        raise DemoError(
-            f"{mr_no} has {count(len(proposed), 'stock check')} waiting; the demo order needs one to confirm"
-        )
-    check_no = str(proposed[0]["no"])
-    check_id = db.execute(text("select id from stock_check where no = :n"), {"n": check_no}).scalar_one()
-    try:
-        confirmed = stock_check.confirm(db, user(store), int(check_id), tenant=slug, today=today, submit=False)
-    except (stock_check.Stale, stock_check.StockCheckError) as exc:
-        raise DemoError(f"{check_no} could not be confirmed: {exc}") from exc
-    if len(confirmed["requests"]) != 1:
-        raise DemoError(
-            f"{check_no} made {count(len(confirmed['requests']), 'draft request')}; the demo order needs one"
-        )
-    return str(confirmed["requests"][0])
+def _publish_demo_policy(db: Session, demo: DemoCompany, slug: str) -> None:
+    if not (configured := demo.data.get("autopilot_policy")):
+        return
+    now = business_now()
+    current = autopilot_policy.policy_in_force(db, now.date())
+    values = {**current.model_dump(include=set(autopilot_policy.PolicyValues.model_fields)), **configured}
+    autopilot_policy.publish(
+        db,
+        slug,
+        audit.SYSTEM,
+        autopilot_policy.PolicyEdit(
+            **values,
+            expected_revision=current.revision,
+            effective_from=now.date(),
+            reason="Initial Apex Autopilot policy",
+        ),
+        now=now,
+    )
+    db.commit()
+
+
+def seed_material_request(
+    db: Session,
+    requester: int,
+    lines: list[tuple[str, Decimal]],
+    *,
+    location: str,
+    need_by: date,
+    reason: str,
+) -> str:
+    """Record known stock demand for the demo through the same service that intake uses."""
+    code = approvals.org_code_of(db, requester)
+    if code is None:
+        raise DemoError("The demo requester needs an organisation profile")
+    department = db.scalar(text("select department_code from org_user where code = :c"), {"c": code})
+    permissions.need(db, requester, "request.create", department=department, location=location)
+    items = drafts.item_info(db, [item for item, _ in lines])
+    demand = []
+    for item, qty in lines:
+        unit, factor = drafts.purchase_unit(items[item])
+        demand.append(demand_sources.ManualLine(item, qty, unit, qty * factor))
+    made = demand_sources.manual(
+        db,
+        user(requester),
+        person_code=code,
+        department_code=department,
+        location_code=location,
+        need_by=need_by,
+        lines=demand,
+        source="Apex demo material request",
+        today=business_today(),
+        reason=reason,
+    )
+    db.commit()
+    return made.no
+
+
+def confirm_seed_stock_check(db: Session, demo: DemoCompany, slug: str, mr_no: str, today: date) -> dict[str, Any]:
+    """Read the latest effective check, running the standard store check once if needed."""
+    latest = text(
+        "select id, no, status from stock_check where mr_no = :m and status in ('proposed', 'confirmed', 'corrected') "
+        "order by id desc limit 1"
+    )
+    row = db.execute(latest, {"m": mr_no}).first()
+    if demo.data.get("autopilot_policy") and (row is None or row.status == "proposed"):
+        material.store_check(db, tenant=slug, only_mr=mr_no, today=today, submit=False)
+        row = db.execute(latest, {"m": mr_no}).first()
+    if row is None:
+        raise DemoError(f"{mr_no} has no current stock check")
+    check_id, check_no, status = row
+    if status == "proposed":
+        role = demo.data.get("demo_stock_checks", {}).get("confirmer", "store")
+        try:
+            return stock_check.confirm(
+                db, user(_person(db, slug, role)), check_id, tenant=slug, today=today, submit=False
+            )
+        except (stock_check.Stale, stock_check.StockCheckError) as exc:
+            raise DemoError(f"{check_no} could not be confirmed: {exc}") from exc
+    check = stock_check.detail(db, check_no)
+    if check and (result := check.get("result")):
+        return dict(result)
+    raise DemoError(f"{check_no} has no confirmation result")
 
 
 def _user(db: Session, slug: str, code: str) -> int:

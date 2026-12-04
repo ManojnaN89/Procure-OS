@@ -8,12 +8,12 @@ to the open orders earliest need-by first; what is with the buyer is not touched
 purchase document holding it, owned by the buyer, escalating to the buyer's manager, due `demand_change_case_days`
 (2) working days later on the company's own calendar (working days and holidays of its location, decision of 20 Nov).
 
-- A2 (Apex): SO-1001 cancelled, MO-1 cancelled after its request was approved and sourced: released and passed on as
+- A2 (Apex): SO-1001 cancelled, PRO-CKN-2627-00001 cancelled after its request was approved and sourced: released and passed on as
   the spec's table; buyer cases (Neha Kulkarni, escalating to Sanjay Rao) for 50 castings, 60 bearings, 40 kg copper
   wire and 30 cartons, one per document; their Exceptions rows (kind, title, owner, link, next step, since, amount =
   excess x the line's price); closing (by AP 403, unknown outcome and a missing note 422, the buyer 200, again 409,
   audited); a cancelled order sent open and lines of a cancelled order refused with the spec's words. Then the store
-  cancels MO-2 by hand on Material requests (OP-17): its request, not yet with the buyer, is cut to nothing and
+  cancels PRO-CKN-2627-00002 by hand on Material requests (OP-17): its request, not yet with the buyer, is cut to nothing and
   cancelled, no case.
 - B2 (Brightwave): the December engineering intake cancelled after its request was approved and sourced: three items
   released (staying free), buyer cases (Arjun Reddy, escalating to Farah Khan) for 3 developer laptops, 4 monitors,
@@ -61,6 +61,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -209,12 +210,12 @@ def _close(check: b.Checker, co: b.Company, label: str, case: dict[str, Any]) ->
 
 
 def _a2_oracle(co: b.Company, rules: b.Rules, rank: dict, with_buyer: dict, parsed: dict) -> b.Plant:
-    """The oracle of A2 then the manual cancel of MO-2, under a set of rules (for the mutations)."""
+    """The oracle of A2 then the manual cancel of PRO-CKN-2627-00002, under a set of rules (for the mutations)."""
     p = b.Plant(co.dataset, rules, rank)
     p.store_check(tag="first")
     p.mark_buyer(with_buyer)
     p.apply(parsed)
-    _manual_cancel(p, "MO-2")
+    _manual_cancel(p, "PRO-CKN-2627-00002")
     return p
 
 
@@ -229,9 +230,9 @@ def _manual_cancel(p: b.Plant, mr: str) -> b.Effects:
 
 def _a2(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dict, other: b.Company,
         calendars: list[str]) -> None:  # fmt: skip
-    with_buyer = _setup_with_buyer(check, co, "MO-1")
+    with_buyer = _setup_with_buyer(check, co, "PRO-CKN-2627-00001")
     plant.mark_buyer(with_buyer)
-    docs = co.buyer_docs("MO-1")
+    docs = co.buyer_docs("PRO-CKN-2627-00001")
     raw, parsed = b.scenario_files(co, check, "A2")
     if not raw:
         return
@@ -251,22 +252,22 @@ def _a2(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
     check(eff.case_qty("buyer") == spec_cases, f"A2: oracle buyer cases {eff.case_qty('buyer')} (self-check)", "medium")
     spec_mo2 = b._t("RM-05 60/40, RM-06 40/160, RM-07 60/40, RM-08 50/60, RM-09 60/40, PK-01 20/80")
     spec_mrp = b._t("RM-03 60/60, RM-10 100/20, RM-11 15/9")
-    for mr, spec in (("MO-2", spec_mo2), (b.MRP_CKN, spec_mrp)):
+    for mr, spec in (("PRO-CKN-2627-00002", spec_mo2), (b.MRP_CKN, spec_mrp)):
         mine = {i: (obs[(mr, i)]["reserved"], obs[(mr, i)]["requested"]) for i in spec}
         check(mine == spec, f"A2: oracle {mr} {mine} is not the spec's (self-check)", "medium")
-    for mr, value in (("MO-2", Decimal("143280")), (b.MRP_CKN, Decimal("351990"))):
+    for mr, value in (("PRO-CKN-2627-00002", Decimal("143280")), (b.MRP_CKN, Decimal("351990"))):
         check(plant.request_value(mr) == value, f"A2: oracle value of {mr} {plant.request_value(mr)} (self-check)",
               "medium")  # fmt: skip
         got = sum((co.request(n).get("total", b.Z) for n in co.request_of(mr)), b.Z)
         check(b.money(got) == value, f"A2: {mr}'s request is worth {got}, expected {value}")
-    mr_status = co.one("select status from material_request where order_no = 'MO-1'")
-    po_status = co.one("select status from production_order where order_no = 'MO-1'")
-    req = {r[0] for r in co.q("select status from material_requirement where source_doc_no = 'MO-1'")}
-    check(mr_status == "cancelled" and po_status == "cancelled" and req == {"cancelled"}, f"A2: MO-1's material "
+    mr_status = co.one("select status from material_request where order_no = 'PRO-CKN-2627-00001'")
+    po_status = co.one("select status from production_order where order_no = 'PRO-CKN-2627-00001'")
+    req = {r[0] for r in co.q("select status from material_requirement where source_doc_no = 'PRO-CKN-2627-00001'")}
+    check(mr_status == "cancelled" and po_status == "cancelled" and req == {"cancelled"}, f"A2: PRO-CKN-2627-00001's material "
           f"request {mr_status}, order {po_status}, requirements {req}; all should be cancelled")  # fmt: skip
-    buyer_lines = [x for x in b.lines_buying(co, "MO-1") if x["status"] in b.WITH_BUYER]
+    buyer_lines = [x for x in b.lines_buying(co, "PRO-CKN-2627-00001") if x["status"] in b.WITH_BUYER]
     check(all(b.D(x["buys"]) > 0 for x in buyer_lines), "A2: the cover with the buyer was touched (it must stay)")
-    _cases(out, check, co, "A2", "MO-1", eff, docs, made, calendars)
+    _cases(out, check, co, "A2", "PRO-CKN-2627-00001", eff, docs, made, calendars)
     # refused: a cancelled order sent open again, and lines of a cancelled order
     store = co.holders("store")[0]
     before_refusals = co.snapshot()
@@ -281,31 +282,37 @@ def _a2(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
     status, answer = co.upload(store, "production_order_line", b.csv_bytes(list(line), [list(line.values())]))
     reasons = [str(x.get("reason")) for x in answer.get("rejected") or []]
     check(status == 200 and len(reasons) == 1 and "mo-1 is cancelled" in reasons[0].lower(), f"A2: a line of the "
-          f"cancelled MO-1 answered {reasons}")  # fmt: skip
+          f"cancelled PRO-CKN-2627-00001 answered {reasons}")  # fmt: skip
     check(co.snapshot() == before_refusals, "A2: refused rows changed something")
     b.check_again(check, co, "A2", raw, eff)
     buyer_cases = [c for c in made if c["owner_kind"] == "buyer"]
     if buyer_cases:
         _close(check, co, "A2", buyer_cases[0])
-    # the manual cancel of MO-2 on Material requests: its request is not with the buyer, so it is cut (OP-17)
-    mo2_mr = co.one("select no from material_request where order_no = 'MO-2'")
-    mo2_req = co.request_of("MO-2")
+    # the manual cancel of PRO-CKN-2627-00002 on Material requests: its request is not with the buyer, so it is cut (OP-17)
+    mo2_mr = co.one("select no from material_request where order_no = 'PRO-CKN-2627-00002'")
+    mo2_req = co.request_of("PRO-CKN-2627-00002")
     tasks1 = b.task_ids(co)
     r = co.call(store, "POST", f"/api/material-requests/{mo2_mr}/cancel", {"reason": "Dealer order withdrawn"})
     body = b.js(r)
-    eff2 = _manual_cancel(plant, "MO-2")
+    eff2 = _manual_cancel(plant, "PRO-CKN-2627-00002")
     co.confirm_checks()  # the stock it frees is handed on only when the store confirms the check the cancel proposes
-    check(r.status_code == 200, f"cancelling MO-2 by hand answered {r.status_code}: {r.text[:200]}")
+    check(r.status_code == 200, f"cancelling PRO-CKN-2627-00002 by hand answered {r.status_code}: {r.text[:200]}")
     check(
         sorted(body.get("requests_cancelled") or []) == sorted(mo2_req) and not body.get("cases")
         and not body.get("purchase_requests_left") and bool(body.get("requests_cut")),
-        f"cancelling MO-2 by hand: requests_cancelled {body.get('requests_cancelled')} (expected {mo2_req}), cases "
+        f"cancelling PRO-CKN-2627-00002 by hand: requests_cancelled {body.get('requests_cancelled')} (expected {mo2_req}), cases "
         f"{body.get('cases')}, purchase_requests_left {body.get('purchase_requests_left')}, requests_cut "
         f"{bool(body.get('requests_cut'))}",
     )  # fmt: skip
-    check(all(co.request(n).get("status") == "cancelled" for n in mo2_req), "MO-2's request is not cancelled")
-    check(not eff2.case_qty("buyer") and not b.new_cases(co, tasks1), "cancelling MO-2 by hand raised a case")
-    b.agree(check, "after cancelling MO-2 by hand", plant, co)
+    check(
+        all(co.request(n).get("status") == "cancelled" for n in mo2_req),
+        "PRO-CKN-2627-00002's request is not cancelled",
+    )
+    check(
+        not eff2.case_qty("buyer") and not b.new_cases(co, tasks1),
+        "cancelling PRO-CKN-2627-00002 by hand raised a case",
+    )
+    b.agree(check, "after cancelling PRO-CKN-2627-00002 by hand", plant, co)
     right = plant.observe()
     for name, rules in (
         ("a case raised for a line not yet with the buyer", b.Rules(case_for_open=True)),
@@ -313,7 +320,7 @@ def _a2(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dic
     ):
         b.mutation(check, out, name, right, _a2_oracle(co, rules, rank, with_buyer, parsed).observe())
     b.compare_truth(check, co, "A2", before, [obs], eff)
-    b.isolation(check, co, other, {"MO-1", "MO-2", "MRP-2027-01"}, other_before)
+    b.isolation(check, co, other, {"PRO-CKN-2627-00001", "PRO-CKN-2627-00002", "MRP-2027-01"}, other_before)
 
 
 def _b2(out: Outcome, check: b.Checker, co: b.Company, plant: b.Plant, rank: dict, other: b.Company,

@@ -44,12 +44,6 @@ def world(shop: Session) -> Session:  # noqa: F811
     x = shop.execute
     x(
         text(
-            "insert into number_series (document_type, prefix, scope, format, reset) "
-            "values ('request', 'REQ', 'location', '{prefix}-{loc}-{fy4}-{seq:05d}', 'fy')"
-        )
-    )
-    x(
-        text(
             "insert into item (code, name, category_code, base_uom, purchase_uom, active, stocked, standard_price) values "
             "('B1', 'Ball bearing 6205', 'C1', 'NOS', 'NOS', true, true, 120), ('B2', 'Ball bearing 6206', 'C1', 'NOS', 'NOS', true, true, 150), "
             "('F1', 'Flat file 10 inch', 'C2', 'NOS', 'NOS', true, true, 80)"

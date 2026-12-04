@@ -569,7 +569,7 @@ def to_orders(co: Any) -> Any:
 
 
 def at_risk(co: Any, check: Callable[..., bool]) -> None:
-    """Set-up (after the base state): MO-1's castings ordered and promised late, then a store check, so a material
+    """Set-up (after the base state): PRO-CKN-2627-00001's castings ordered and promised late, then a store check, so a material
     request has a line at risk. Planning explains only requests with short or at-risk lines (block 2, kept by spec 2.2:
     the figures event replaces its queueing), and the Apex base state has none, so without this no event is due at all.
     The same steps as E73's T1; what the evals check is unchanged."""
@@ -578,12 +578,12 @@ def at_risk(co: Any, check: Callable[..., bool]) -> None:
     import block1 as b
 
     ack = date(2026, 11, 23)
-    for no in co.request_of("MO-1"):
+    for no in co.request_of("PRO-CKN-2627-00001"):
         co.approve(no)
     co.source()
     co.with_buyer()
-    found = co.po_of("MO-1", "RM-01")
-    if not check(found is not None, "set-up: no castings order for MO-1 after sourcing", "medium"):
+    found = co.po_of("PRO-CKN-2627-00001", "RM-01")
+    if not check(found is not None, "set-up: no castings order for PRO-CKN-2627-00001 after sourcing", "medium"):
         return
     po = found[0]
     co.advance_po(po)

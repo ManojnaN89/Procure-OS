@@ -492,7 +492,7 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
             }
             result, replayed = confirmation.answer_authenticated_link(db, link.tenant, link, payload, code)
             if result["status"] in ("to_buyer", "to_purchase_manager", "declined"):
-                reviewer = "purchase manager" if result["status"] == "to_purchase_manager" else "buyer"
+                reviewer = "approver" if result["status"] == "to_purchase_manager" else "buyer"
                 return supplier_page(
                     f"Order {link.po_no}", f"<p>Thank you. The {reviewer} will review your answer.</p>"
                 )

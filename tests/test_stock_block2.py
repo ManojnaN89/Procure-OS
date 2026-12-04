@@ -120,11 +120,11 @@ def test_releasing_a_hold_proposes_the_stock_and_confirming_sets_it_aside(world:
     assert res.status_code == 200, res.text
     body = res.json()
     assert body["left_qty"] == "0" and body["reserved_now"] == {}  # D-4: the decision only proposes a check
-    mr = r.mr_of("MO-2")
+    mr = r.mr_of("PRO-CKN-2627-00002")
     (proposal,) = stock_check.pending(r.s, mr_no=mr)
     assert next(ln for ln in proposal["lines"] if ln["item_code"] == "RM-07")["from_stock"] == "14.0000"
 
-    # confirming it sets the 14 aside for MO-2, which is what the storekeeper would do next
+    # confirming it sets the 14 aside for PRO-CKN-2627-00002, which is what the storekeeper would do next
     reserved_before = D(
         r.s.execute(
             text("select reserved_qty from material_request_line where mr_no = :m and item_code = 'RM-07'"), {"m": mr}
@@ -236,7 +236,7 @@ def test_one_late_case_per_po_and_request_closed_only_by_who_may(world: Any) -> 
 def test_the_material_requests_screen_shows_the_late_promise(world: Any) -> None:
     r = world("T1-late")
     data = client.get("/api/material-requests", headers=_headers(r, "U02")).json()
-    mo1 = next(x for x in data["requests"] if x["order_no"] == "MO-1")
+    mo1 = next(x for x in data["requests"] if x["order_no"] == "PRO-CKN-2627-00001")
     line = next(x for x in mo1["lines"] if x["item_code"] == "RM-01")
     assert mo1["at_risk"] is True
     assert (line["timely_qty"], line["late_qty"], line["at_risk_qty"], line["latest_arrival"]) == (
@@ -285,11 +285,13 @@ def test_po_cancel_reraises_the_shortfall_as_a_draft(world: Any) -> None:
     before = set(r.requests())
     changes.cancel(r.s, r.slug, po_no, r.uid("U03"), "supplier cannot make it")
     # D-4: the cancel proposes a fresh check; the storekeeper confirms it, which raises the draft request
-    (proposal,) = [p for p in stock_check.pending(r.s) if p["mr_no"] == r.mr_of("MO-1")]
+    (proposal,) = [p for p in stock_check.pending(r.s) if p["mr_no"] == r.mr_of("PRO-CKN-2627-00001")]
     assert any(D(ln["uncovered"]) > 0 for ln in proposal["lines"])  # type: ignore[index]
     confirm_all(r.s, user(r.uid("U02")), tenant=r.slug)
     made = {no: x for no, x in r.requests().items() if no not in before}
-    assert [(x["order_no"], x["lines"], x["status"]) for x in made.values()] == [("MO-1", ["RM-01:50"], "draft")]
+    assert [(x["order_no"], x["lines"], x["status"]) for x in made.values()] == [
+        ("PRO-CKN-2627-00001", ["RM-01:50"], "draft")
+    ]
     r.s.rollback()
     assert r.s.execute(text("select outcome from supply_risk")).scalar() == "resolved"
 
@@ -297,7 +299,7 @@ def test_po_cancel_reraises_the_shortfall_as_a_draft(world: Any) -> None:
 def test_rejected_shortfall_is_not_reraised_automatically(world: Any) -> None:
     r = world("E2-rejected", upto="after_job")
     data = client.get("/api/material-requests", headers=_headers(r, "U02")).json()
-    mo2 = next(x for x in data["requests"] if x["order_no"] == "MO-2")
+    mo2 = next(x for x in data["requests"] if x["order_no"] == "PRO-CKN-2627-00002")
     rejected = r.s.execute(text("select no from request where status = 'rejected'")).scalar_one()
     assert {ln["last_rejected"] for ln in mo2["lines"] if ln["requests"]} == {rejected}
     assert {ln["last_rejected"] for ln in mo2["lines"] if not ln["requests"]} <= {None}
@@ -338,7 +340,7 @@ def _faithful(r: Run, mr: str, *, qty: str = "50", causes: list[str] | None = No
     ).scalar_one()
     po_no, _ = r.po_of("RM-01")
     answer = {
-        "summary": f"{po_no} brings {qty} motor bodies on 8 Dec, after MO-1 needs them on 5 Dec.",
+        "summary": f"{po_no} brings {qty} motor bodies on 8 Dec, after PRO-CKN-2627-00001 needs them on 5 Dec.",
         "lines": [{"line_no": line, "causes": causes or ["late_supply", "no_stock"],
                    "text": "No usable stock at the plant; ask the supplier to deliver by 5 Dec or buy elsewhere."}],
     }  # fmt: skip
@@ -356,7 +358,7 @@ def test_planning_tools_only_read(world: Any) -> None:
     assert not any(registry.get(n).writes for n in registry.names())  # type: ignore[union-attr]
     tables = ["stock_movement", "stock_hold", "material_request_line", "request_line", "po_line", "supply_risk", "task"]
     before = {t: r.s.execute(text(f"select count(*) from {t}")).scalar_one() for t in tables}  # noqa: S608
-    mr = r.mr_of("MO-1")
+    mr = r.mr_of("PRO-CKN-2627-00001")
     for name, args in (("material_request", {"mr_no": mr}), ("supply_for_line", {"mr_no": mr, "line_no": 1}),
                        ("stock_position", {"item_code": "RM-07", "location": "PLT-CKN"}),
                        ("set_aside_elsewhere", {"item_code": "RM-03", "location": "PLT-CKN"}),
@@ -371,14 +373,14 @@ def test_planning_tools_only_read(world: Any) -> None:
 def test_explanation_off_makes_no_model_call(world: Any) -> None:
     r = world("T1-late")
     gw, provider = _gateway()
-    got = planning.explain(r.s, r.slug, r.uid("U02"), r.mr_of("MO-1"), gw)
+    got = planning.explain(r.s, r.slug, r.uid("U02"), r.mr_of("PRO-CKN-2627-00001"), gw)
     assert got.status == "off" and provider.calls == [] and got.facts
 
 
 def test_a_faithful_explanation_is_accepted_and_the_same_snapshot_is_not_explained_twice(world: Any) -> None:
     r = world("T1-late")
     _switch_on(r)
-    mr = r.mr_of("MO-1")
+    mr = r.mr_of("PRO-CKN-2627-00001")
     gw, provider = _gateway(*_faithful(r, mr))
     got = planning.explain(r.s, r.slug, r.uid("U02"), mr, gw)
     assert got.status == "accepted", got.reasons
@@ -392,7 +394,7 @@ def test_a_faithful_explanation_is_accepted_and_the_same_snapshot_is_not_explain
 def test_explanation_with_an_invented_number_falls_back_to_facts(world: Any) -> None:
     r = world("T1-late")
     _switch_on(r)
-    mr = r.mr_of("MO-1")
+    mr = r.mr_of("PRO-CKN-2627-00001")
     gw, _ = _gateway(*_faithful(r, mr, qty="55"))
     got = planning.explain(r.s, r.slug, r.uid("U02"), mr, gw)
     assert got.status == "facts_only" and any("number 55" in x for x in got.reasons), got.reasons
@@ -401,15 +403,15 @@ def test_explanation_with_an_invented_number_falls_back_to_facts(world: Any) -> 
 def test_explanation_with_wrong_causes_is_refused(world: Any) -> None:
     r = world("T1-late")
     _switch_on(r)
-    mr = r.mr_of("MO-1")
+    mr = r.mr_of("PRO-CKN-2627-00001")
     gw, _ = _gateway(*_faithful(r, mr, causes=["short"]))
     got = planning.explain(r.s, r.slug, r.uid("U02"), mr, gw)
     assert got.status == "facts_only" and any("causes" in x for x in got.reasons)
 
 
 def test_unknown_documents_and_dates_are_not_trusted() -> None:
-    tool_text = json.dumps({"order": "MO-1", "need_by": "2026-12-05 (5 Dec 2026)", "need": "50"})
-    assert planning._ungrounded("MO-1 needs 50 on 5 Dec", tool_text) == []  # noqa: SLF001
+    tool_text = json.dumps({"order": "PRO-CKN-2627-00001", "need_by": "2026-12-05 (5 Dec 2026)", "need": "50"})
+    assert planning._ungrounded("PRO-CKN-2627-00001 needs 50 on 5 Dec", tool_text) == []  # noqa: SLF001
     assert planning._ungrounded("PO-CKN-2627-00009 brings it", tool_text)  # noqa: SLF001
     assert planning._ungrounded("needs 50 on 6 Dec", tool_text)  # noqa: SLF001
     assert planning._ungrounded("needs 3 of them", tool_text)  # noqa: SLF001 - no small-number exemption
@@ -417,7 +419,7 @@ def test_unknown_documents_and_dates_are_not_trusted() -> None:
 
 def test_requester_cannot_ask_for_an_explanation_and_another_company_cannot_see_it(world: Any) -> None:
     r = world("T1-late")
-    mr = r.mr_of("MO-1")
+    mr = r.mr_of("PRO-CKN-2627-00001")
     assert client.post(f"/api/material-requests/{mr}/explain", headers=_headers(r, "U01")).status_code == 403
     assert client.post(f"/api/material-requests/{mr}/explain", headers=_headers(r, "U02")).json()["status"] == "off"
     b = world("B0", name="brightwave")
@@ -439,8 +441,8 @@ def test_requester_cannot_ask_for_an_explanation_and_another_company_cannot_see_
 def test_switching_off_drops_queued_explanations(world: Any) -> None:
     r = world("T1-late")
     _switch_on(r)
-    assert planning.queue_changed(r.s, r.slug, [r.mr_of("MO-1")]) == [r.mr_of("MO-1")]
-    assert planning.queue_changed(r.s, r.slug, [r.mr_of("MO-1")]) == []  # one job per request
+    assert planning.queue_changed(r.s, r.slug, [r.mr_of("PRO-CKN-2627-00001")]) == [r.mr_of("PRO-CKN-2627-00001")]
+    assert planning.queue_changed(r.s, r.slug, [r.mr_of("PRO-CKN-2627-00001")]) == []  # one job per request
     assert planning.drop_queued(r.slug) == 1
     assert safety.ACTION == "stock.safety_override"
     assert isinstance(SafetyStockError("x", D(0), D(0)), StockError)
@@ -466,7 +468,7 @@ def test_earlier_erp_date_raises_the_late_supply_case_not_a_demand_case(world: A
 def test_a_call_to_a_tool_outside_the_six_is_not_trusted(world: Any) -> None:
     r = world("T1-late")
     _switch_on(r)
-    mr = r.mr_of("MO-1")
+    mr = r.mr_of("PRO-CKN-2627-00001")
     gw, _ = _gateway(_turn(tool="release_hold", args={"hold_id": 1, "to_usable": "1"}), *_faithful(r, mr))
     got = planning.explain(r.s, r.slug, r.uid("U02"), mr, gw)
     assert got.status == "facts_only" and any("release_hold" in x for x in got.reasons), got.reasons

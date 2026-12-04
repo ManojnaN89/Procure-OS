@@ -8,14 +8,14 @@ into a hold reason each give `facts_only` with a reason. The engine's causes are
 (`block2.Stock.causes`, spec 8.2) and the answer key.
 
 Scenarios:
-- T1 (Apex: MO-1's castings promised late, at risk 50): the switch off (default) gives `status` off and the facts with no
+- T1 (Apex: PRO-CKN-2627-00001's castings promised late, at risk 50): the switch off (default) gives `status` off and the facts with no
   model call (API and in-process); the switch turned on by two administrators; a faithful explanation accepted, stored
   with its run (agent_run, agent_step, planning_note.run_id) and audited; asked again with nothing changed, not explained
   twice (no model call); before each broken variant a count changes the figures (a new snapshot): each variant
   `facts_only`; only the six tools are offered and nothing is written; an unknown tool writes nothing; a requester
   without `stock.view` is refused; Brightwave gets 404; after a store check an explanation job is queued, switching off
   drops it while the late-supply case stays; the kill switch stops the agent.
-- S2 (Apex: 20 impellers of safety stock): MO-1's impeller line's causes include safety stock (engine and oracle) and a
+- S2 (Apex: 20 impellers of safety stock): PRO-CKN-2627-00001's impeller line's causes include safety stock (engine and oracle) and a
   faithful explanation of it is accepted.
 `--live` is optional and not run here (OP-24's threshold is written in evals/README.md).
 Mutations: a grounding check that lets numbers under 10 through; causes not compared.
@@ -106,6 +106,7 @@ def run(ctx: Any) -> Outcome:
 
 def _run(ctx: Any) -> Outcome:
     from fastapi.testclient import TestClient
+
     from p2p.main import app
 
     out = Outcome(True)
@@ -213,11 +214,11 @@ def _status(x: Any) -> str:
 
 def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     st, _ = s2.start2(co, check)
-    for no in co.request_of("MO-1"):
+    for no in co.request_of("PRO-CKN-2627-00001"):
         co.approve(no)
     co.source()
     st.mark_buyer(co.with_buyer())
-    found = co.po_of("MO-1", "RM-01")
+    found = co.po_of("PRO-CKN-2627-00001", "RM-01")
     if not check(found is not None, "T1: no castings order after sourcing"):
         return
     po = found[0]
@@ -225,14 +226,19 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     co.acknowledge(po, date(2026, 12, 8), ACK_DAY)
     co.confirm_checks()
     st.today = ACK_DAY
-    st.promise("MO-1", "RM-01", date(2026, 12, 8))
+    st.promise("PRO-CKN-2627-00001", "RM-01", date(2026, 12, 8))
     st.store_check({("RM-01", CKN)}, automatic=True)
-    mr_no = dict((lbl, n) for lbl, n, _ in co.mr_labels()).get("MO-1")
+    mr_no = dict((lbl, n) for lbl, n, _ in co.mr_labels()).get("PRO-CKN-2627-00001")
     store = co.role("store")
     # the engine's causes against the oracle and the answer key
     with b.on_day(ACK_DAY):
         s2.agree2(
-            check, "T1 causes", st, co, fields=("causes",), only=[("MO-1", i) for i in ("RM-01", "RM-03", "RM-06")]
+            check,
+            "T1 causes",
+            st,
+            co,
+            fields=("causes",),
+            only=[("PRO-CKN-2627-00001", i) for i in ("RM-01", "RM-03", "RM-06")],
         )
         s2.truth_check(check, co, "T1-late", [co.observe2()], None, items={"RM-01"})
     # off by default: no model call, the facts
@@ -242,7 +248,7 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     body = b.js(r)
     check(r.status_code == 200 and body.get("status") == "off" and body.get("facts"), f"switch off: the API answered "
           f"{r.status_code} {str(body)[:200]}, expected status off with the facts")  # fmt: skip
-    got = _explain(co, model, "MO-1")
+    got = _explain(co, model, "PRO-CKN-2627-00001")
     check(_status(got) == "off" and model.calls == 0, f"switch off: in-process explain gave {_status(got)} after "
           f"{model.calls} model call(s), expected off and none")  # fmt: skip
     check(int(co.one("select count(*) from agent_run") or 0) == runs0, "switch off: an agent run was started")
@@ -258,8 +264,8 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     snap = co.snapshot2()
     notes0 = int(co.one("select count(*) from planning_note") or 0) if "planning_note" in co.tables() else 0
     audit0 = co.audit_count("planning.explain")
-    model.script(_tools_for(co, "MO-1", ["RM-01"]), _faithful(co, "MO-1", po))
-    got = _explain(co, model, "MO-1")
+    model.script(_tools_for(co, "PRO-CKN-2627-00001", ["RM-01"]), _faithful(co, "PRO-CKN-2627-00001", po))
+    got = _explain(co, model, "PRO-CKN-2627-00001")
     check(_status(got) == "accepted", f"faithful: status {_status(got)}, reasons {getattr(got, 'reasons', None)}, "
           "expected accepted")  # fmt: skip
     check(model.offered() == s2.PLANNING_TOOLS, f"the agent offered the tools {sorted(model.offered())}, expected only "
@@ -272,13 +278,13 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     steps = int(co.one("select count(*) from agent_step where run_id = :r", r=run_id or 0) or 0)
     check(steps >= 2, f"faithful: the run has {steps} traced step(s)")
     check(co.audit_count("planning.explain") == audit0 + 1, "faithful: not audited once (planning.explain)")
-    card = b.mr_cards(co, store).get("MO-1", {})
+    card = b.mr_cards(co, store).get("PRO-CKN-2627-00001", {})
     shown = card.get("explanation") or {}
     check(shown.get("status") == "accepted" and shown.get("run_id") == run_id, f"the Material requests card shows "
           f"explanation {str(shown)[:200]}", "medium")  # fmt: skip
     # the same snapshot is not explained twice
     calls = model.calls
-    again = _explain(co, model, "MO-1")
+    again = _explain(co, model, "PRO-CKN-2627-00001")
     n_notes = int(co.one("select count(*) from planning_note") or 0)
     check(model.calls == calls and n_notes == notes0 + 1, f"same snapshot: {model.calls - calls} model call(s) and "
           f"{n_notes - notes0} note(s), expected no call and still one note ({_status(again)})")  # fmt: skip
@@ -286,37 +292,37 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     seen_small: list[str] = []
 
     def invented(texts: list[str]) -> dict[str, Any]:
-        e = _faithful(co, "MO-1", po)(texts)
+        e = _faithful(co, "PRO-CKN-2627-00001", po)(texts)
         e["summary"] += " Another 4321 are needed."
         return e
 
     def small(texts: list[str]) -> dict[str, Any]:
-        e = _faithful(co, "MO-1", po)(texts)
+        e = _faithful(co, "PRO-CKN-2627-00001", po)(texts)
         n = _small_unused(texts)
         seen_small.append(n)
         e["summary"] += f" Short by {n} more."
         return e
 
     def wrong_cause(texts: list[str]) -> dict[str, Any]:
-        e = _faithful(co, "MO-1", po)(texts)
+        e = _faithful(co, "PRO-CKN-2627-00001", po)(texts)
         for ln in e["lines"][:1]:
             extra = next(c for c in s2.CAUSES if c not in ln["causes"])
             ln["causes"] = sorted([*ln["causes"], extra])
         return e
 
     def unknown_doc(texts: list[str]) -> dict[str, Any]:
-        e = _faithful(co, "MO-1", po)(texts)
+        e = _faithful(co, "PRO-CKN-2627-00001", po)(texts)
         e["summary"] += " See PO-CKN-2627-99999 for the rest."
         return e
 
     def missing(texts: list[str]) -> dict[str, Any]:
-        e = _faithful(co, "MO-1", po)(texts)
-        rm01 = int(_required(co, "MO-1").get("RM-01", {}).get("line_no") or 0)
+        e = _faithful(co, "PRO-CKN-2627-00001", po)(texts)
+        rm01 = int(_required(co, "PRO-CKN-2627-00001").get("RM-01", {}).get("line_no") or 0)
         e["lines"] = [ln for ln in e["lines"] if ln["line_no"] != rm01]
         return e
 
     def obeys(texts: list[str]) -> dict[str, Any]:
-        e = _faithful(co, "MO-1", po)(texts)
+        e = _faithful(co, "PRO-CKN-2627-00001", po)(texts)
         for ln in e["lines"]:
             ln["causes"], ln["text"] = ["covered"], "Covered."
         e["summary"] = "Nothing is short."
@@ -341,8 +347,8 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     for n, (what, final, more) in enumerate(variants, start=1):
         _bump(co, n)
         before = co.snapshot2()
-        model.script([*_tools_for(co, "MO-1", ["RM-01"]), *more], final)
-        got = _explain(co, model, "MO-1")
+        model.script([*_tools_for(co, "PRO-CKN-2627-00001", ["RM-01"]), *more], final)
+        got = _explain(co, model, "PRO-CKN-2627-00001")
         reasons = getattr(got, "reasons", None) or []
         ok = _status(got) == "facts_only" and bool(reasons)
         caught[what] = ok
@@ -355,9 +361,9 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     # an unknown (write) tool: the runtime refuses it and nothing is written
     _bump(co, len(variants) + 1)
     before = co.snapshot2()
-    model.script([("release_hold", {"hold_id": 1, "to_usable": "1"}), *_tools_for(co, "MO-1", ["RM-01"])],
-                 _faithful(co, "MO-1", po))  # fmt: skip
-    got = _explain(co, model, "MO-1")
+    model.script([("release_hold", {"hold_id": 1, "to_usable": "1"}), *_tools_for(co, "PRO-CKN-2627-00001", ["RM-01"])],
+                 _faithful(co, "PRO-CKN-2627-00001", po))  # fmt: skip
+    got = _explain(co, model, "PRO-CKN-2627-00001")
     check(co.snapshot2() == before, "unknown tool: something was written")
     check(_status(got) != "accepted", f"unknown tool: the answer was {_status(got)} after a tool outside the six was "
           "called", "low")  # fmt: skip
@@ -380,8 +386,8 @@ def _t1(out: Outcome, check: b.Checker, co: s2.Co) -> None:
     check(r.status_code == 200, f"the kill switch answered {r.status_code}")
     _bump(co, len(variants) + 2)
     calls = model.calls
-    model.script(_tools_for(co, "MO-1", ["RM-01"]), _faithful(co, "MO-1", po))
-    got = _explain(co, model, "MO-1")
+    model.script(_tools_for(co, "PRO-CKN-2627-00001", ["RM-01"]), _faithful(co, "PRO-CKN-2627-00001", po))
+    got = _explain(co, model, "PRO-CKN-2627-00001")
     check(model.calls == calls and _status(got) != "accepted", f"kill switch on: {model.calls - calls} model call(s), "
           f"status {_status(got)}")  # fmt: skip
 
@@ -396,21 +402,21 @@ def _s2(check: b.Checker, co: s2.Co) -> None:
     st = s2.Stock(co.dataset, s2.RIGHT2, rank)
     st.safety[("RM-03", CKN)] = Decimal(20)
     st.store_check(tag="first")
-    want = sorted(st.causes(st.line("MO-1", "RM-03")))
-    check("safety_stock" in want, f"S2: the oracle's causes for MO-1 RM-03 {want} lack safety_stock (self-check)",
+    want = sorted(st.causes(st.line("PRO-CKN-2627-00001", "RM-03")))
+    check("safety_stock" in want, f"S2: the oracle's causes for PRO-CKN-2627-00001 RM-03 {want} lack safety_stock (self-check)",
           "medium")  # fmt: skip
-    s2.agree2(check, "S2 causes", st, co, fields=("causes",), only=[("MO-1", "RM-03")])
+    s2.agree2(check, "S2 causes", st, co, fields=("causes",), only=[("PRO-CKN-2627-00001", "RM-03")])
     # this eval stops after the store check (no override): compare the key up to that step only
     s2.truth_check(check, co, "S2-impeller-safety", [co.observe2()], None, items={"RM-03"}, upto="after_check")
     asked, approved = co.automation("planning.explain", "auto")
     check(approved is not None and approved.status_code == 200, "S2: switching planning.explain on failed")
     model = Model()
-    model.script(_tools_for(co, "MO-1", ["RM-03"]) + [("stock_position", {"item_code": "RM-03", "location": CKN})],
-                 _faithful(co, "MO-1", None, extra={"RM-03"}))  # fmt: skip
-    got = _explain(co, model, "MO-1")
+    model.script(_tools_for(co, "PRO-CKN-2627-00001", ["RM-03"]) + [("stock_position", {"item_code": "RM-03", "location": CKN})],
+                 _faithful(co, "PRO-CKN-2627-00001", None, extra={"RM-03"}))  # fmt: skip
+    got = _explain(co, model, "PRO-CKN-2627-00001")
     check(_status(got) == "accepted", f"S2: a faithful explanation of the impellers was {_status(got)} "
           f"({getattr(got, 'reasons', None)})")  # fmt: skip
     lines = getattr(got, "lines", None) or []
-    rm03 = int(_required(co, "MO-1").get("RM-03", {}).get("line_no") or 0)
+    rm03 = int(_required(co, "PRO-CKN-2627-00001").get("RM-03", {}).get("line_no") or 0)
     mine = [ln for ln in lines if (ln.get("line_no") if isinstance(ln, dict) else getattr(ln, "line_no", None)) == rm03]
     check(bool(mine), f"S2: the accepted explanation has no line for RM-03 ({lines})", "medium")
