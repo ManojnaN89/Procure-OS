@@ -87,7 +87,7 @@ role_templates:
 role_permissions:
   Buyer: [request.create, request.view_own, request.approve, po.approve]
   Finance: [grn.create, grn.inspect, payment.record]
-  Manager: [budget.view, budget.manage, payment.approve, advance.approve, reports.view, material.manage]
+  Manager: [budget.view, budget.manage, payment.approve, advance.approve, reports.view, material.manage, invoice.view]
 role_permissions_revoked:
   Manager: [supplier.propose, supplier.documents, contract.manage, benchmark.enter]
   Admin: [receipt.reconcile]

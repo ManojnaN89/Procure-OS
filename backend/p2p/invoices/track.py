@@ -21,7 +21,7 @@ _READS = {
     "material_request": ("material.manage", "mrp.run", "mrp.release"),
     "request": ("request.view",),
     "rfq": permissions.QUOTATIONS,
-    "po": permissions.ORDERS,
+    "po": tuple(action for action in permissions.ORDERS if action != "po.approve"),
     "goods_receipt": permissions.RECEIVING,
     "service_entry": ("grn.create", "invoice.view", "invoice.book", "invoice.match"),
     "invoice": permissions.INVOICES,

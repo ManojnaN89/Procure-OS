@@ -162,7 +162,7 @@ def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, mo
     cases = {"po_sent": [seven, eight], "awaiting_payment": [invoice]}
     monkeypatch.setattr(control_tower, "stage_items", lambda _, stage: cases.get(stage, []))
     monkeypatch.setattr(env.db, "execute", lambda *_: [("U-BUY", "Asha Shah")])
-    monkeypatch.setattr(track.Reader, "grants", {"po.approve": [(None, None)], "track.view": [(None, None)]})
+    monkeypatch.setattr(track.Reader, "grants", {"po.approve": [(None, None)], "invoice.view": [(None, None)], "track.view": [(None, None)]})
     monkeypatch.setattr(track.Reader, "person", "U-MANAGER")
     monkeypatch.setattr(
         control_tower, "_rows", lambda *_, **kw: [{"no": number, "owner": "U-BUY"} for number in kw["nos"]]
@@ -209,9 +209,10 @@ def test_manager_inbox_shows_a_legacy_budget_amount_and_matches_the_tiles_whole_
     assert amount in manager.headline(env, items, stages, 0)
 
 
-def test_po_approval_grants_read_access_only_at_the_granted_location(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_manager_reads_purchase_orders_only_at_the_granted_location(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     reader = track.Reader(env.db, env.uid)
-    monkeypatch.setattr(track.Reader, "grants", {"po.approve": [("CHAKAN", None)]})
+    # the Manager reads orders through invoice.view at a location; approval rights alone do not open every order
+    monkeypatch.setattr(track.Reader, "grants", {"invoice.view": [("CHAKAN", None)]})
     monkeypatch.setattr(reader, "scopes", lambda _, no: [("CHAKAN" if no == "PO-LOCAL" else "SANAND", None)])
 
     assert reader.can_read("po", "PO-LOCAL")
