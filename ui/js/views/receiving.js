@@ -157,7 +157,8 @@ const ReceivingView = {
       const dates = [...new Set(lines.map((line) => line.due || this.dispatchFor(order, line)?.expected_on)
         .filter(Boolean))].sort();
       const first = dates[0];
-      const bucket = first < today ? "overdue" : first === today ? "today" : dispatches.length ? "transit" :
+      const bucket = lines.some(({ due }) => due && due < today) ? "overdue" :
+        lines.some(({ due }) => due === today) ? "today" : dispatches.length ? "transit" :
         first && first <= through ? "week" : "later";
       const displayDates = [...new Map(lines.filter((line) => line.due)
         .map((line) => [`${line.due}/${line.due_source}`, line])).values()].sort((a, b) => a.due.localeCompare(b.due));
@@ -202,7 +203,10 @@ const ReceivingView = {
         chip.setAttribute("aria-pressed", String(key === active));
         chip.querySelector("span").textContent = matches.filter((row) => row.bucket === key).length;
       }
-      table.innerHTML = this.inboundTable(matches.filter((row) => !active || row.bucket === active), today);
+      const visible = matches.filter((row) => !active || row.bucket === active);
+      table.innerHTML = this.inboundTable(active === "overdue" ? this.inboundRows(
+        visible.map(({ order, lines }) => ({ ...order, lines: lines.filter(({ due }) => due && due < today) })), today,
+      ) : visible, today);
       UI.bindTable(table);
     };
     for (const chip of chips) chip.addEventListener("click", () => {
@@ -227,6 +231,10 @@ const ReceivingView = {
         late === 0 ? UI.tableText("Today", "cell-muted") : "");
   },
 
+  inboundOwner(order) {
+    return order.buyer || "Buyer";
+  },
+
   inboundTable(rows, today) {
     const canReceive = Auth.can("grn.create");
     const canRemind = Auth.can("po.send") && Auth.can("price.view");
@@ -239,12 +247,12 @@ const ReceivingView = {
         { key: "actions", label: "Action", width: canReceive && canRemind ? 196 : undefined },
       ],
       rows: rows.map(({ order, lines, first, bucket, displayDates, dispatches }) => ({
-        key: order.id, values: { order: order.id, promised: first, buyer: order.buyer },
+        key: order.id, values: { order: order.id, promised: first, buyer: this.inboundOwner(order) },
         cells: {
           order: UI.documentNumber(order.id, { href: this.orderHref(order.id), showType: false }) +
             UI.tableText(order.supplier, "cell-muted"),
           items: this.listItems(lines, "still_due"),
-          buyer: UI.tableText(order.buyer || "—"),
+          buyer: UI.tableText(this.inboundOwner(order)),
           promised: displayDates.map((line) => this.inboundDate(line, today)).join("") || "—",
           dispatch: dispatches.length ? dispatches.map((note) =>
             UI.tableText([note.lr_no && `LR ${note.lr_no}`, note.vehicle].filter(Boolean).join(" · ") || "—") +
@@ -449,12 +457,12 @@ const ReceivingView = {
       return;
     }
     const dispatch = order.dispatches?.find((note) => order.lines.some((line) => this.dispatchFor(order, line) === note));
-    const late = order.lines.some((line) => line.late);
+    const late = order.lines.some((line) => line.late && Number(line.still_due) > 0);
     const tolerances = [...new Set(order.lines.map((line) => this.tolerance(line)).filter(Boolean))];
     const header = UI.objectHeader({
       title: `Receive goods · ${order.supplier}`, number: poNo,
       status: UI.statusChip(late ? "Overdue" : dispatch ? "Dispatched" : "Awaiting receipt", late ? "waiting" : "info"),
-      owner: Auth.me?.display_name || "Store team", nextStep: "Enter what arrived and post the receipt",
+      owner: this.inboundOwner(order), nextStep: "Enter what arrived and post the receipt",
       facets: [["Ship to", this.place(order.ship_to, order.ship_to_name)],
         ["Dispatch reference", this.esc(dispatch?.lr_no || "")], ["Expected", dispatch?.expected_on ? UI.date(dispatch.expected_on) : ""],
         ["Tolerance", tolerances.length > 1 ? "Varies by item" : tolerances[0] || ""]],

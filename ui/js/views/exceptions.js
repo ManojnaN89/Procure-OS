@@ -351,18 +351,26 @@ const ExceptionsView = {
       };
       const priority = (key) => Object.keys(names).includes(key) ? Object.keys(names).indexOf(key) : Object.keys(names).length;
       const schedule = data.schedule.slice().sort((a, b) => priority(a.kind) - priority(b.kind));
+      const jobNames = {
+        ...names, send_po: "Send purchase order", ai_feed_project: "Update the AI activity feed",
+        ai_daily_digest: "AI daily digest", ai_monitor_stuck: "Check for stalled cases",
+        autopilot_rfq_close: "Close RFQs after their deadline",
+      };
+      const activity = data.running_job_heartbeat
+        ? `Worker heartbeat · ${UI.dateTime(data.running_job_heartbeat)}`
+        : data.last_job_run ? `Last job run · ${UI.dateTime(data.last_job_run)}` : "No jobs have run yet";
       host.innerHTML = UI.kpiRow([
         { label: "Ran today", value: data.ran_today, tone: "teal" },
         { label: "Failed", value: data.failed, tone: "red" },
         { label: "Waiting", value: data.waiting, tone: "blue" },
         { label: "Emails sent today", value: data.emails_sent_today, tone: "amber" },
       ], "Background job activity") + UI.card({ title: "Schedule",
-        sub: data.running_job_heartbeat ? `Last running-job heartbeat · ${UI.dateTime(data.running_job_heartbeat)}` : "Worker heartbeat · No data yet",
+        sub: activity,
         body: UI.dataTable({ label: "Background job schedule", empty: "No data yet", columns: [
           { key: "kind", label: "Job" }, { key: "last", label: "Last run" },
           { key: "next", label: "Next run" }, { key: "result", label: "Result" },
         ], rows: schedule.map((row) => ({ key: row.kind, cells: {
-          kind: UI.tableText(names[row.kind] || ({ send_po: "Send purchase order", ai_feed_project: "Update the AI activity feed" })[row.kind] || Terms.plain(row.kind)), last: row.last_run ? UI.dateTime(row.last_run) : "—",
+          kind: UI.tableText(jobNames[row.kind] || Terms.plain(row.kind)), last: row.last_run ? UI.dateTime(row.last_run) : "—",
           next: row.next_run ? UI.dateTime(row.next_run) : "—",
           result: row.status ? UI.pill(Terms.plain(row.status), row.status === "failed" ? "blocked" : "done")
             : UI.pill("Scheduled", "waiting"),

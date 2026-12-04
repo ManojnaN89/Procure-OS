@@ -135,7 +135,7 @@ def test_jobs_show_only_current_company_runs_and_hide_job_payloads(s: Setup, mon
             insert into job (tenant_slug, kind, status, run_at, finished_at) values
             (:slug, 'g5_fixture_job', 'done', '2026-12-02 06:00+05:30', '2026-12-02 06:00+05:30'),
             (:slug, 'g5_fixture_job', 'queued', '2026-12-03 06:00+05:30', null),
-            ('another-company', 'g5_other_job', 'queued', '2026-12-02 06:00+05:30', null)
+            ('another-company', 'g5_other_job', 'done', '2026-12-02 08:00+05:30', '2026-12-02 08:00+05:30')
         """),
             {"slug": s.slug},
         )
@@ -144,6 +144,8 @@ def test_jobs_show_only_current_company_runs_and_hide_job_payloads(s: Setup, mon
     assert response.status_code == 200
     result = response.json()
     assert result["ran_today"] >= 1 and result["waiting"] >= 1
+    assert result["running_job_heartbeat"] is None
+    assert datetime.fromisoformat(result["last_job_run"]) == datetime(2026, 12, 2, 6, tzinfo=IST)
     assert all(row["kind"] != "g5_other_job" for row in result["schedule"])
     job = next(row for row in result["schedule"] if row["kind"] == "g5_fixture_job")
     assert job["status"] == "done" and job["last_run"] and job["next_run"]

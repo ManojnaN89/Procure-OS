@@ -205,6 +205,76 @@ test("store purchase order numbers open a price-filtered record", () => {
   assert.equal(view.orderHref("PO-1"), "#/track/PO-1?view=document");
 });
 
+test("the overdue delivery link opens only overdue lines and the receive page shows the same buyer", async () => {
+  const nodes = new Map();
+  const node = (selector) => {
+    if (!nodes.has(selector)) nodes.set(selector, { value: "", addEventListener() {} });
+    return nodes.get(selector);
+  };
+  const orders = [
+    { id: "PO-1", buyer: "Neha Kulkarni", lines: [
+      { line_no: 1, due: "2026-12-03", still_due: "1", late: true },
+      { line_no: 2, due: "2026-12-08", still_due: "1" },
+    ] },
+    { id: "PO-2", lines: [{ line_no: 1, due: "2026-12-04", still_due: "1" }] },
+  ];
+  let header;
+  const view = load("views/receiving.js", "ReceivingView", {
+    businessToday: () => "2026-12-04", businessDate: () => "2026-12-11", escapeHtml: String,
+    Master: { recordBack: () => "", name: () => "" }, Router: {},
+    Auth: { can: () => true, me: { display_name: "Rahul" } },
+    API: { getJSON: async () => orders },
+    UI: {
+      filterChips: () => "", filterSelect: () => "", bindTable() {}, bindSearch() {}, statusChip() {},
+      objectHeader: (value) => { header = value; throw new Error("header captured"); },
+    },
+  });
+  view.inboundTable = (rows) => Array.from(rows, ({ order, lines }) =>
+    [order.id, view.inboundOwner(order), ...lines.map(({ line_no }) => line_no)].join(" ")).join("\n");
+  view.paintInbound({ querySelector: node, querySelectorAll: () => [] }, orders, { bucket: "overdue" });
+  const row = node("[data-inbound-table]").innerHTML;
+  assert.equal(row, "PO-1 Neha Kulkarni 1");
+  await assert.rejects(view.openOrder("PO-1", { isConnected: true }), /header captured/);
+  assert.ok(row.includes(header.owner));
+});
+
+test("purchase order trail sorts actual event times across offsets and leaves future steps last", () => {
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
+    UI: { recordTrail: (data) => data, date: String }, escapeHtml: String,
+  });
+  const steps = [
+    { name: "Award", done: true, event: { at: "2026-12-04T09:00:00+05:30" } },
+    { name: "Approved", done: true, event: { at: "2026-12-04T04:00:00Z" } },
+    { name: "Sent", done: true, event: { at: "2026-11-22T11:00:00Z" } },
+    { name: "Accepted", done: false },
+  ];
+  const trail = view.trail({ status: "sent" }, steps);
+  assert.deepEqual(Array.from(trail.steps, (step) => step.name), ["Sent", "Award", "Approved", "Accepted"]);
+  assert.equal(trail.steps[0].lines[0], steps[2].event.at);
+  assert.equal(trail.now, 3);
+});
+
+test("admin job schedule uses the last completed run when the worker is idle and expands job names", async () => {
+  const host = { isConnected: true, querySelector: () => ({}) };
+  const data = {
+    running_job_heartbeat: null, last_job_run: "2026-12-04T06:00:00Z",
+    schedule: [{ kind: "ai_daily_digest" }, { kind: "autopilot_rfq_close" }],
+  };
+  const view = load("views/exceptions.js", "ExceptionsView", {
+    API: { getJSON: async () => data },
+    UI: {
+      loadingState: () => "", kpiRow: () => "", dateTime: String, tableText: String, pill: String, bindTable() {},
+      card: ({ sub, body }) => sub + body, dataTable: ({ rows }) => rows.map(({ cells }) => cells.kind).join(" "),
+    },
+  });
+  await view.jobSchedule({ querySelector: () => host });
+  assert.match(host.innerHTML, /Last job run · 2026-12-04T06:00:00Z/);
+  assert.match(host.innerHTML, /AI daily digest.*Close RFQs after their deadline/);
+  data.running_job_heartbeat = "2026-12-04T07:00:00Z";
+  await view.jobSchedule({ querySelector: () => host });
+  assert.match(host.innerHTML, /Worker heartbeat · 2026-12-04T07:00:00Z/);
+});
+
 test("goods receipt returns load only the returns worklist", async () => {
   const host = { isConnected: true };
   const view = load("views/returns.js", "ReturnsView", {

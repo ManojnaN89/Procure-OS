@@ -114,18 +114,13 @@ def shortage_figure(env: Env, rows: list[dict[str, Any]], all_plans: list[Plan])
 
 def deliveries_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
     late = [r for r in lines if r["due"] and r["due"] < env.today]
-    today = [r for r in lines if r["due"] == env.today]
     tone = rules.RED if any(r["feeds_build"] for r in late) else rules.AMBER if late else ""
     if late:
         sub = f"oldest due {day(min(r['due'] for r in late), env.today)} · {late[0]['supplier']}"
-    elif lines:
-        nxt = lines[0]
-        when = f"due {day(nxt['due'], env.today)}" if nxt["due"] else "date not promised yet"
-        sub = f"next: {nxt['supplier']}, {when}"
     else:
-        sub = "no open deliveries"
-    return kpi("deliveries", "Deliveries late or due today", f"{len(late)} late · {len(today)} today", sub, tone,
-               "#/goods-receipt/inbound")  # fmt: skip
+        sub = "no overdue deliveries"
+    return kpi("deliveries", "Deliveries late", str(len(late)), sub, tone,
+               "#/goods-receipt/inbound?bucket=overdue")  # fmt: skip
 
 
 def held(env: Env) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -352,7 +347,7 @@ def board(env: Env) -> dict[str, Any]:
     may_read_plan = env.may_read("plan")
     all_plans = plans(env) if may_read_plan else []
     short = shortage_rows(env) if env.can("stock.view", "material.manage") else []
-    lines = open_lines(env)
+    lines = open_lines(env, receiving_only=True)
     holds, expiring = held(env) if env.can("stock.view") else ([], [])
     figures = [
         at_risk_figure(env, all_plans),

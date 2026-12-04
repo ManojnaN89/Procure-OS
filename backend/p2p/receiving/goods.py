@@ -187,15 +187,20 @@ def _ratio(line: dict[str, Any]) -> Decimal:
     return Decimal(line["base_qty"]) / Decimal(line["qty"]) if line["base_qty"] else Decimal(1)
 
 
+def pending_receipt_sql(order: str, line: str) -> str:
+    """Quantity already at the store, awaiting inspection. References are fixed SQL columns or parameters."""
+    return (
+        "select coalesce(sum(g.qty_received), 0) from gr_line g join goods_receipt h on h.no = g.gr_no "  # noqa: S608
+        f"where g.po_no = {order} and g.po_line_no = {line} and g.qty_accepted is null and h.status = 'posted'"
+    )
+
+
 def receipt_limit(
     db: Session, po_no: str, line: dict[str, Any], item: dict[str, Any], as_of: date, policy: Policy, *,
     include_pending: bool = True,
 ) -> ReceiptLimit:
     pending = db.scalar(
-        text(
-            "select coalesce(sum(g.qty_received), 0) from gr_line g join goods_receipt h on h.no = g.gr_no "
-            "where g.po_no = :p and g.po_line_no = :l and g.qty_accepted is null and h.status = 'posted'"
-        ),
+        text(pending_receipt_sql(":p", ":l")),
         {"p": po_no, "l": line["line_no"]},
     ) if include_pending else 0
     unit = line["uom"]

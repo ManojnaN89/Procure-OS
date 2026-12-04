@@ -10,14 +10,19 @@ from p2p.formulas.words import count
 from p2p.platform.boards.common import SUPPLIER, Env, kpi
 from p2p.platform.permissions import can
 from p2p.platform.rows import rows as _rows
+from p2p.receiving import goods, kinds
 
 RISKS = "#/purchase-orders?tab=late"
 RISK_READ = ("po.create", "po.send", "po.approve", "price.view")
 
 
-def open_lines(env: Env) -> list[dict[str, Any]]:
+def open_lines(env: Env, *, receiving_only: bool = False) -> list[dict[str, Any]]:
     """Open order lines with their due date (promised, else needed), what is left at the order price, and whether they
-    feed a production order (and the earliest need-by of that build)."""
+    feed a production order. Receiving counts only goods that have yet to arrive at the store."""
+    receiving = ""
+    if receiving_only:
+        pending = goods.pending_receipt_sql("l.po_no", "l.line_no")
+        receiving = f"and ({kinds.IS_SERVICE}) is not true and l.received_qty + ({pending}) < l.qty"
     return _rows(
         env.db,
         f"""
@@ -27,6 +32,7 @@ def open_lines(env: Env) -> list[dict[str, Any]]:
                round((l.qty - l.received_qty) * l.unit_price, 2) as value,
                b.need_by as build_need_by, b.need_by is not null as feeds_build
         from po_line l join po p on p.no = l.po_no join supplier s on s.code = p.supplier_code
+        {kinds.SERVICE_JOINS if receiving_only else ""}
         left join org_user buyer on buyer.code = p.buyer
         left join lateral (
             select min(m.need_by) as need_by from material_request_buy mb
@@ -36,6 +42,7 @@ def open_lines(env: Env) -> list[dict[str, Any]]:
         ) b on true
         where l.status = any(:line_states) and l.received_qty < l.qty
           and p.status = any(:order_states)
+          {receiving}
         order by coalesce(l.promised_date, l.need_by) nulls last, l.po_no, l.line_no
         """,  # noqa: S608 - a fixed fragment
         line_states=list(rules.DELIVERY_LINE_STATES),
