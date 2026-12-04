@@ -191,7 +191,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **email_inbox_recipient** · id* bigint, email_id int, address text, user_id? bigint, supplier_code? text, contact_id? bigint
 
-**email_message** · id* int, message_id text, in_reply_to? text, direction text, from_addr? text, to_addr? text, subject? text, body_text? text, sent_at? timestamptz, plus_tag? text, linked_type? text, linked_id? text, case_id? int, raw_document_id? int, attachment_ids jsonb, created_at timestamptz, status? text, queued_at? timestamptz, attempts int, last_error? text, sealed? text, reply_to? text, sender? text, job_kind? text, received_on? date, auth? jsonb, po_version? int, inbox_body? text, inbox_is_code bool
+**email_message** · id* int, message_id text, in_reply_to? text, direction text, from_addr? text, to_addr? text, subject? text, body_text? text, sent_at? timestamptz, plus_tag? text, linked_type? text, linked_id? text, case_id? int, raw_document_id? int, attachment_ids jsonb, created_at timestamptz, status? text, queued_at? timestamptz, attempts int, last_error? text, sealed? text, reply_to? text, sender? text, job_kind? text, received_on? date, auth? jsonb, po_version? int, inbox_body? text, inbox_is_code bool, po_retry_at? timestamptz
 
 **erp_column_map** · kind* text, version* int, columns jsonb, created_by? text, created_at timestamptz
 
