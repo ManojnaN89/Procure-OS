@@ -288,10 +288,15 @@ def holds(db: Session, *, item: str | None = None, location: str | None = None) 
         text(
             "select h.id, h.item_code, i.name as item_name, i.base_uom as uom, h.location_code, "
             "h.quality, h.qty, h.left_qty, h.reason, h.reference, h.source, h.gr_no, h.gr_line_no, h.held_by, h.held_at, "
-            "g.po_no, coalesce(s.trade_name, s.legal_name) as supplier from stock_hold h "
+            "g.po_no, coalesce(s.trade_name, s.legal_name) as supplier, "
+            "coalesce(owner.display_name, case when h.source = 'excess' then buyer.name end) as owner "
+            "from stock_hold h "
             "join item i on i.code = h.item_code "
             "left join goods_receipt g on g.no = h.gr_no left join po p on p.no = g.po_no "
             "left join supplier s on s.code = p.supplier_code "
+            "left join org_user buyer on buyer.code = p.buyer and buyer.active "
+            "left join task t on t.case_key = 'held_stock:' || h.id and t.status in ('open', 'overdue') "
+            "left join user_profile owner on owner.user_id = t.assignee "
             "where h.closed_at is null and (cast(:i as text) is null or h.item_code = :i) "
             "and (cast(:l as text) is null or h.location_code = :l) order by h.held_at, h.id"
         ),

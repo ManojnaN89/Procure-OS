@@ -429,13 +429,13 @@ const InvoicesView = {
   draftInboxRow(draft) {
     return {
       key: `draft:${draft.id}`, values: { supplier: draft.supplier || draft.filename, date: draft.date,
-        received: draft.received_on, total: draft.total, status: "Check what was read" },
+        received: draft.received_on, total: draft.total, status: "Check what was read", owner: draft.owner || "Accounts payable" },
       cells: {
         supplier: UI.recordButton(draft.supplier || draft.filename || "Invoice draft") +
           `<div class="cell-muted">${this.esc(draft.number || draft.filename || "")}</div>`,
         orders: "—", received: UI.date(draft.received_on), date: UI.date(draft.date), due: "—",
         status: UI.statusChip("Check what was read", draft.problems?.length ? "blocked" : "draft"),
-        owner: "Unassigned", total: UI.money(draft.total, true),
+        owner: this.esc(draft.owner || "Accounts payable"), total: UI.money(draft.total, true),
       },
     };
   },
@@ -446,7 +446,8 @@ const InvoicesView = {
     return {
       key: r.id,
       values: { supplier: r.supplier, date: r.date, due: r.due_date, received: r.received_on,
-        orders: (r.orders || []).join(" "), total: r.total, status: cause || r.status },
+        orders: (r.orders || []).join(" "), total: r.total, status: cause || r.status,
+        owner: r.owner || (r.to_check ? "Accounts payable" : "") },
       cells: {
         supplier: UI.recordButton(r.supplier && r.supplier !== r.supplier_code ? r.supplier : this.supplierWord(), r.supplier_code) +
           `<div class="cell-muted">${this.docNo(r.id)} · ${this.esc(r.number)}${kind && kind !== "Invoice" ? ` · ${this.esc(kind)}` : ""}</div>
@@ -456,7 +457,7 @@ const InvoicesView = {
             (r.orders?.length ? "No data yet" : "Without an order")}</div>`,
         received: UI.date(r.received_on),
         date: UI.date(r.date), due: UI.date(r.due_date), total: `<span class="u-nowrap">${UI.money(r.total, true)}</span>`,
-        owner: this.esc(r.owner || "Unassigned"),
+        owner: this.esc(r.owner || (r.to_check ? "Accounts payable" : "Unassigned")),
         status: this.recordStatus(r) + (r.next_action ? `<div class="cell-muted why-summary">${UI.documentText([cause, r.next_action].filter(Boolean).join(" · "))}</div>` : ""),
       },
     };

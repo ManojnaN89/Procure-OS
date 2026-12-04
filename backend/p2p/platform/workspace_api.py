@@ -1148,7 +1148,7 @@ def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None, min_age
     today, calendar = business_today(), reference.calendar_for(db)
     if min_age is None:
         return control_tower.tower(db, today, calendar, location)
-    return {"rows": control_tower.stuck_cases(db, today, calendar, min_age, location)}
+    return {"rows": control_tower.stuck_cases(db, today, calendar, min_age, location, ctx.user_id)}
 
 
 @router.get("/control-tower/{stage}", dependencies=[reads("control_tower")])

@@ -688,6 +688,92 @@ test("PO and RFQ PDF downloads keep the server's document filename", async () =>
   assert.deepEqual(saved, ["PO-CKN-2627-00042.pdf", "RFQ-2627-00006-S1.pdf"]);
 });
 
+test("the approval inbox shows the budget change amount and a specific stock check action", () => {
+  const view = load("views/decisions.js", "DecisionsView", {
+    UI: { dataTable: ({ rows }) => rows, money: (value) => `₹${value}`, wholeMoney: (value) => `₹${Number(value)}`,
+      recordButton: String, documentInfo: () => ({}), documentText: String, displayText: String, statusChip: String },
+    escapeHtml: String,
+  });
+  view.requester = () => "";
+  view.rowDecides = () => false;
+  view.items = [
+    { kind: "budget.adjust", record: "Budget change", kind_label: "Budget change", value: "1000.00" },
+    { kind: "store_check", record: "SC-1", what: "MR-1", kind_label: "Stock check to confirm",
+      detail: "Review the stock and shortages, then confirm the check." },
+  ];
+  const [budget, check] = view.listHtml(view.items);
+  assert.match(budget.cells.amount, /₹1000<\/span>/);
+  assert.match(check.cells.document, /Stock check to confirm.*then confirm the check/s);
+  assert.match(check.cells.actions, /Review stock check/);
+});
+
+test("the budget watch list displays the cost-centre owner and what to review", async () => {
+  const box = { isConnected: true };
+  const view = load("views/control-tower.js", "ControlTowerView", {
+    URLSearchParams, UI: { loadingState: () => "", money: String },
+    API: { getJSON: async () => ({ rows: [{ name: "Trial pump tooling", centre: true, owner: "Rahul",
+      used: "950", budget: "1000", percent: "95.00" }] }) },
+    DashKit: { workList: ({ rows }) => rows },
+  });
+  await view.renderBoardList({ querySelector: () => box }, { watch: "true" });
+  const [row] = box.innerHTML;
+  assert.equal(row.owner, "Rahul");
+  assert.equal(row.showOwner, true);
+  assert.match(row.reason, /Review commitments and spending/);
+});
+
+test("held stock rows and invoice drafts show the responsible person or role", () => {
+  const UI = { dataTable: ({ rows }) => rows.map(({ cells }) => cells.owner + " " + cells.nextStep).join(" "),
+    recordButton: String, tableText: String, date: String, statusChip: String, money: String };
+  const holds = load("views/returns.js", "ReturnsView", {
+    UI, escapeHtml: String, Auth: { can: () => false }, Master: { name: String, qty: String },
+    ReceivingView: { qualityPill: String },
+  });
+  holds.holdsRows = [
+    { id: 1, owner: "Rahul", quality: "quarantine", item_name: "Seal" },
+    { id: 2, source: "excess", quality: "quarantine", item_name: "Bearing" },
+  ];
+  assert.match(holds.holdsPanel({}), /Rahul Release the stock or block it/);
+  assert.match(holds.holdsPanel({}), /Buyer Decide whether to accept or return the excess goods/);
+
+  const invoices = load("views/invoices.js", "InvoicesView", { UI, escapeHtml: String });
+  assert.equal(invoices.draftInboxRow({ id: 1, owner: "Anil" }).cells.owner, "Anil");
+  assert.equal(invoices.draftInboxRow({ id: 2 }).cells.owner, "Accounts payable");
+});
+
+test("MSME deadline rows show who reviews overdue invoices and who schedules payments", () => {
+  const view = load("views/reconciliation.js", "ReconciliationView", {
+    Nav: { menus: [{ key: "reconciliation", tabs: [] }] }, document: { addEventListener() {} },
+  });
+  assert.equal(view.msmeHandoff({ days_late: 2 }).owner, "Finance");
+  assert.equal(view.msmeHandoff({ days_late: 2 }).nextStep, "Review the overdue invoice");
+  assert.equal(view.msmeHandoff({ days_late: 0 }).nextStep, "Schedule payment by the deadline");
+});
+
+test("unconfirmed orders show the buyer and the action for the supplier’s response", () => {
+  const table = { querySelector: () => null, querySelectorAll: () => [] };
+  let rendered;
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
+    document: { getElementById: () => table }, Auth: { can: () => false }, IntersectionObserver: class {},
+    UI: { filterChips: () => "", bindFilterChips() {}, dataTable: (data) => { rendered = data; return ""; },
+      bindTable: () => ({ search() {} }), recordButton: String, date: String, tableText: String, wholeMoney: String },
+  });
+  view.view = "answer";
+  view.rows = [
+    { id: "PO-1", supplier_answer_pending: true, buyer_name: "Neha" },
+    { id: "PO-2", supplier_answer_pending: true, supplier_change_pending: true },
+  ];
+  for (const method of ["listTitle", "autopilotLine", "supplierStageMarkup", "deliveryChip", "orderStatusChip"]) {
+    view[method] = () => "";
+  }
+  view.drawRows();
+  assert.ok(rendered.columns.some(({ label }) => label === "Next step"));
+  assert.equal(rendered.rows[0].cells.owner, "Neha");
+  assert.equal(rendered.rows[0].cells.nextStep, "Follow up for confirmation");
+  assert.equal(rendered.rows[1].cells.owner, "Buyer");
+  assert.equal(rendered.rows[1].cells.nextStep, "Review the supplier’s change");
+});
+
 test("buyer and supplier show the same cutoff wording and receipts show IST posting time", () => {
   const escapeHtml = String;
   const rupeeDigits = load("badges.js", "rupeeDigits");

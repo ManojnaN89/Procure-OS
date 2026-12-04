@@ -229,15 +229,22 @@ const PurchaseOrdersView = {
         ...(this.lateAvailable ? [{ key: "due", label: "Next due", width: 115 }] : []),
         { key: "status", label: "Status", width: 192 },
         { key: "answer", label: "Supplier's answer", width: 230, sort: false },
+        ...(view.key === "answer" ? [
+          { key: "owner", label: "Owner", width: 135 },
+          { key: "nextStep", label: "Next step", width: 190, sort: false },
+        ] : []),
         { key: "delivery", label: "Delivery", width: 125, sort: false },
         { key: "amount", label: "Total incl. GST", numeric: true, width: 145 },
       ],
       rows: shown.map((r) => ({
         key: r.id, selectable: canSend(r),
-        values: { amount: r.amount, order: r.supplier, status: r.status, date: r.created_at, due: r.deliveryDue },
+        values: { amount: r.amount, order: r.supplier, status: r.status, date: r.created_at, due: r.deliveryDue,
+          owner: r.buyer_name || "Buyer" },
         cells: {
           order: UI.recordButton(this.listTitle(r, this.itemDetails?.get(r.id)), r.id) + (r.title && r.supplier ? `<div class="cell-muted">${this.esc(r.supplier)}</div>` : "") + this.autopilotLine(r), date: UI.date(r.created_at),
           answer: this.supplierStageMarkup(r),
+          owner: UI.tableText(r.buyer_name || "Buyer"),
+          nextStep: UI.tableText(r.supplier_change_pending ? "Review the supplier’s change" : "Follow up for confirmation"),
           delivery: view.key === "late" ? r.delivery.risk.map((line) => UI.tableText(
             `Line ${line.line_no} · ${line.name} · ${line.reason} ${UI.date(line.due)}` +
             (line.need_by ? ` · needed ${UI.date(line.need_by)}` : "")

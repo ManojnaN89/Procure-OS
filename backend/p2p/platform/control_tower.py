@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from math import ceil
 from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -14,6 +15,7 @@ from p2p.formulas import kpis as rules
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.money import round_money
 from p2p.formulas.replenishment import USAGE_DAYS
+from p2p.invoices import track
 from p2p.invoices.trace import People
 from p2p.orders.spend import placed_lines
 from p2p.platform.rows import rows as _rows
@@ -285,10 +287,19 @@ CASE_OWNERS = {
 }
 
 
+CASE_RECORDS = {
+    "request_approval": "request", "sourcing": "request", "rfq_out": "rfq", "award": "rfq",
+    "po_approval": "po", "po_sent": "po", "awaiting_receipt": "po", "awaiting_invoice": "po",
+    "invoice_blocked": "invoice", "awaiting_payment": "invoice",
+}
+
+
 def stuck_cases(
-    db: Session, today: date, calendar: BusinessCalendar, min_age: int, location: str | None
+    db: Session, today: date, calendar: BusinessCalendar, min_age: int, location: str | None, user_id: int
 ) -> list[dict[str, Any]]:
     people = People(db)
+    reader = track.Reader(db, user_id)
+    can_track = "track.view" in reader.grants
     output = []
     for stage, title in STAGES:
         cases = drill(db, stage, today, calendar, None, location, min_age=min_age)
@@ -303,7 +314,11 @@ def stuck_cases(
             )
         }
         for row in cases:
-            output.append({**row, "stage": title, "owner": owners.get(row["id"]), "next_step": CASE_STEPS[stage]})
+            no = row["id"]
+            link = f"#/track/{quote(no, safe='')}?view=document" if (
+                can_track and reader.can_read(CASE_RECORDS[stage], no)
+            ) else None
+            output.append({**row, "stage": title, "owner": owners.get(no), "next_step": CASE_STEPS[stage], "link": link})
     return output
 
 

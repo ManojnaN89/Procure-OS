@@ -31,6 +31,7 @@ def _row(d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
         "filename": d["filename"],
         "supplier_code": d["supplier_code"],
         "supplier": d.get("supplier"),
+        "owner": d.get("owner"),
         "status": d["status"],
         "path": d["path"],
         "kind": d.get("kind"),
@@ -71,8 +72,9 @@ def _row(d: dict[str, Any], detail: bool = False) -> dict[str, Any]:
 
 
 _SELECT = (
-    "select d.*, coalesce(s.trade_name, s.legal_name) as supplier from invoice_draft d "
-    "left join supplier s on s.code = d.supplier_code"
+    "select d.*, coalesce(s.trade_name, s.legal_name) as supplier, u.display_name as owner from invoice_draft d "
+    "left join supplier s on s.code = d.supplier_code "
+    "left join user_profile u on u.user_id = case when d.created_by ~ '^[0-9]{1,9}$' then d.created_by::integer end"
 )
 
 

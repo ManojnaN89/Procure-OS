@@ -22,7 +22,7 @@ def budget_use(
 ) -> dict[str, Any]:
     env = Env(db, ctx, business_today(), reference.calendar_for(db))
     return {"rows": [
-        {"holder": r["holder"], "centre": r["centre"], "name": r["name"], "tone": r["tone"],
+        {"holder": r["holder"], "centre": r["centre"], "name": r["name"], "tone": r["tone"], "owner": r["owner"],
          "budget": str(r["budget"]), "used": str(r["used"]),
          "percent": manager.budget_percent(r["share"])}
         for r in manager.budgets(env)

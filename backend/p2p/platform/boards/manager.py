@@ -9,7 +9,6 @@ from p2p.agents import autopilot_activity
 from p2p.formulas import boards as rules
 from p2p.formulas.calendar import business_now
 from p2p.formulas.fy import fy_bounds
-from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.orders import presentation
 from p2p.platform import control_tower, settings, workspace_api
@@ -44,7 +43,7 @@ def decisions_figure(env: Env, items: list[dict[str, Any]]) -> dict[str, str]:
     oldest = max((int(i.get("age_days") or 0) for i in items), default=0)
     escalate = int(settings.number(env.db, "approval_escalation_days", "2"))
     tone = rules.age_tone(oldest, 1, escalate) if items else ""
-    shown = f"{len(items)} · {format_inr(total)}" if items and total else str(len(items))
+    shown = f"{len(items)} · {inr(total)}" if items and total else str(len(items))
     sub = (
         ("oldest: today" if oldest == 0 else f"oldest: {count(oldest, 'working day')}")
         if items
@@ -89,10 +88,11 @@ def budgets(env: Env) -> list[dict[str, Any]]:
         env.db,
         """
         select coalesce(b.cost_centre_code, b.location_code) as holder, b.cost_centre_code is not null as centre,
-               coalesce(c.name, l.name) as name, sum(b.amount) as budget
+               coalesce(c.name, l.name) as name, sum(b.amount) as budget, o.name as owner
         from budget b left join cost_centre c on c.code = b.cost_centre_code left join location l on l.code = b.location_code
+        left join org_user o on o.code = c.owner_user and o.active
         where b.period between :a and :z and (b.cost_centre_code is not null or b.location_code is not null)
-        group by 1, 2, 3
+        group by 1, 2, 3, 5
         """,
         **window,
     )

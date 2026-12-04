@@ -430,13 +430,14 @@ const DecisionsView = {
         const proposalRow = this.rowDecides(item);
         const paymentRun = item.kind === "payment_run.approve";
         const reviewRun = paymentRun && item.doc?.can_approve;
+        const stockCheck = item.kind === "store_check";
         return {
           key: item.identity, selectable: this.canBulk(item),
           values: { document: item.record, amount: item.value, waiting: item.age_days, due: due || "" },
           cells: {
             document: `${UI.recordButton(title, item.supplier_code || (title !== item.record ? item.record : ""), item.supplier_name)}
               <div class="buying-approval-context">
-                ${UI.documentInfo(item.record) ? "" : esc(type)}
+                ${stockCheck || !UI.documentInfo(item.record) ? esc(type) : ""}
                 ${requester ? UI.documentText(requester) : ""}
                 ${UI.statusChip(status.label, status.tone)}
               </div>${item.detail ? `<div class="cell-muted">${UI.documentText(item.detail)}</div>` : ""}${item.kind === "request_approval" && item.doc ? this.requestRowAdvice(item) : ""}`,
@@ -451,7 +452,7 @@ const DecisionsView = {
               <button type="button" class="btn btn-sm btn-primary" data-inbox-action="Approve" aria-label="Approve ${esc(item.record)}">Approve</button>
               <button type="button" class="btn btn-sm btn-danger" data-inbox-action="Reject" aria-label="Reject ${esc(item.record)}">Reject</button>
               <button type="button" class="btn btn-sm" data-row-open>Open</button>
-            </span>` : `<button type="button" class="btn btn-sm${reviewRun ? " btn-primary" : ""}" data-row-open>${reviewRun ? "Review" : "Open"}</button>`,
+            </span>` : `<button type="button" class="btn btn-sm${reviewRun ? " btn-primary" : ""}" data-row-open>${stockCheck ? "Review stock check" : reviewRun ? "Review" : "Open"}</button>`,
           },
         };
       }),

@@ -2537,6 +2537,7 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
             "mine": bool(person and (r["buyer"] == person or r["no"] in assigned)),
             "buyer_name": r["buyer_name"],
             "supplier_answer_pending": r["status"] == "sent" or r["no"] in proposed,
+            "supplier_change_pending": r["no"] in proposed,
         }
         for r in rows
     ]

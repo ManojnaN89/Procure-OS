@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.kpis import working_days_between
+from p2p.formulas.words import count
 from p2p.invoices import release
 from p2p.invoices.track import Reader
 from p2p.masters import documents_and_contracts, supplier_status
@@ -220,6 +221,11 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
             continue
         label, link = PROPOSALS.get(p["action"], ("Review change", "#/decisions"))
         asked_by = p["asked_by"]
+        value = p["value"]
+        if p["action"] == "budget.adjust" and value is None:
+            amount = (p["payload"] or {}).get("amount")
+            if amount is not None:
+                value = Decimal(str(amount))
         item = _item(
             p["action"],
             label,
@@ -227,7 +233,7 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
             record=label,
             link=link,
             detail=f"asked by {asked_by}" if asked_by else "",
-            value=p["value"],
+            value=value,
             since=p["created_at"],
             today=today,
             calendar=cal,
@@ -250,11 +256,14 @@ def _store_checks(db: Session, today: date, cal: BusinessCalendar) -> list[dict[
     return [
         _item(
             "store_check",
-            "Store check",
+            "Stock check to confirm",
             what=r["mr_no"],
             record=r["no"],
             link=f"#/store-check/{r['no']}",
-            detail=f"{r['order_no'] or 'no order'}: {r['short']} short",
+            detail=(
+                f"{r['order_no'] or 'No order'} · {count(r['short'], 'line')} short. "
+                "Review the stock and shortages, then confirm the check."
+            ),
             since=r["created_at"],
             today=today,
             calendar=cal,

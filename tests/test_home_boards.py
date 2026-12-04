@@ -16,7 +16,7 @@ from test_sourcing import PASSWORD, db  # noqa: F401 - fixtures
 
 from p2p.formulas import boards as rules
 from p2p.formulas.calendar import BusinessCalendar
-from p2p.formulas.money import format_inr
+from p2p.formulas.money import format_inr, round_rupee
 from p2p.main import app
 from p2p.platform import boards, proposals, routing, sod, users
 
@@ -375,11 +375,13 @@ def test_an_rfq_award_and_its_proposal_are_one_decision_at_the_award_value(
     (award,) = [item for item in inbox["items"] if item["record"] == "RFQ-TEST"]
     assert award["value"] == "935000.25"
     total = sum((D(item["value"]) for item in inbox["items"] if item.get("value")), D(0))
-    assert _figure(board, "decisions")["value"] == f"{inbox['total']} · {format_inr(total)}"
+    assert _figure(board, "decisions")["value"] == f"{inbox['total']} · {format_inr(round_rupee(total))}"
 
 
 def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) -> None:  # noqa: F811
     buyer = _person(db, "Buyer")
+    db.execute(text("insert into org_user (code, name, active) values ('U-BUY', 'Category Buyer', true)"))
+    db.execute(text("update item_category set buyer_user = 'U-BUY' where code = 'C1'"))
     for number, status in (("REQ-READY", "approved"), ("REQ-WAITING", "submitted")):
         db.execute(
             text(
@@ -405,7 +407,12 @@ def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) ->
     )
 
     assert row["record"] == "REQ-READY" and row["value"] == "525.25"
+    assert row["owner"] == "Category Buyer"
     assert tile["value"] == f"1 · {format_inr(D(row['value']))}"
+    db.execute(text("update org_user set active = false where code = 'U-BUY'"))
+    db.commit()
+    (unassigned,) = client.get("/api/workspace/requests-to-buy", headers=headers).json()
+    assert unassigned["owner"] == "Buyer"
 
 
 def test_an_approved_invoice_is_stuck_only_after_the_due_date_has_aged(

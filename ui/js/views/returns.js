@@ -193,16 +193,19 @@ const ReturnsView = {
       columns: [
         { key: "item", label: "Item and receipt" }, { key: "left", label: "Held", numeric: true },
         { key: "held_at", label: "Held since" }, { key: "quality", label: "Status" },
-        { key: "reason", label: "Reason" }, { key: "actions", label: "", sort: false },
+        { key: "reason", label: "Reason" }, { key: "owner", label: "Owner" },
+        { key: "nextStep", label: "Next step", sort: false }, { key: "actions", label: "", sort: false },
       ],
       rows: rows.map((hold) => {
         const first = this.holdChoices(hold)[0];
-        return { key: hold.id, values: { ...hold, item: hold.item_name, left: hold.left_qty }, cells: {
+        const { owner, nextStep } = this.holdHandoff(hold);
+        return { key: hold.id, values: { ...hold, owner, item: hold.item_name, left: hold.left_qty }, cells: {
           item: UI.recordButton(Master.name(hold.item_name, hold.item_code, "Item"), hold.item_code) +
             (hold.supplier ? UI.tableText(hold.supplier, "cell-muted") : "") +
             `<div class="cell-muted">${hold.gr_no ? UI.documentNumber(hold.gr_no) : this.esc(this.place(hold.location_code, hold.location_name))}</div>`,
           quality: ReceivingView.qualityPill(hold.quality), left: Master.qty(hold.left_qty, hold.uom), held_at: UI.date(hold.held_at),
           reason: UI.tableText(hold.reason),
+          owner: UI.tableText(owner), nextStep: UI.tableText(nextStep),
           actions: this.holdReviewLink(hold) || (first ? `<button type="button" class="btn btn-sm" data-row-open data-hold-kind="${first[0]}">${first[1]}</button>` : ""),
         } };
       }),
@@ -247,13 +250,20 @@ const ReturnsView = {
     }) : "";
     return {
       title: hold.item_name, number: hold.item_code, status: ReceivingView.qualityPill(hold.quality),
-      owner: hold.source === "excess" ? "Buyer" : "Quality / Stores",
-      nextStep: { receipt: "Inspect receipt", excess: "Decide goods above the order" }[hold.source] || "Decide held stock",
+      ...this.holdHandoff(hold),
       href: this.holdHref(hold),
       facets: [["Location", this.esc(this.place(hold.location_code, hold.location_name))], ["Receipt", receipt]],
       items: this.holdFacts(hold),
       activity: [{ title: "Stock held", detail: hold.reason, date: hold.held_at }],
     };
+  },
+
+  holdHandoff(hold) {
+    const owner = hold.owner || (hold.source === "excess" ? "Buyer" : "Quality / Stores");
+    const nextStep = hold.source === "receipt" ? "Inspect the receipt"
+      : hold.source === "excess" ? "Decide whether to accept or return the excess goods"
+      : hold.quality === "quarantine" ? "Release the stock or block it" : "Review for return or scrap";
+    return { owner, nextStep };
   },
 
   holdFacts(hold) {

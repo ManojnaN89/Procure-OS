@@ -384,6 +384,13 @@ const ReconciliationView = {
     return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   },
 
+  msmeHandoff(row) {
+    return {
+      owner: "Finance",
+      nextStep: Number(row.days_late) > 0 ? "Review the overdue invoice" : "Schedule payment by the deadline",
+    };
+  },
+
   async loadMsme(isCurrent = () => true) {
     const box = document.getElementById("msmeBox");
     if (!box) return;
@@ -429,17 +436,30 @@ const ReconciliationView = {
           ? UI.pill(`${plural(row.days_late, "day")} late`, "blocked", { dot: false })
           : UI.pill(row.days_left ? `${plural(row.days_left, "day")} left` : "due today", "waiting", { dot: false });
         const filterValue = (row) => [Number(row.days_late) > 0 ? "late" : "due_soon", Number(row.days_late) <= 0 && Number(row.days_left) === 0 ? "due_today" : ""].filter(Boolean).join("|");
-        box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table><div class="card-head"><div><h2 class="card-title">Late or due within ${this.esc(data.within)} days</h2></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>Invoice</th><th>Supplier</th><th>MSME</th><th>Total</th><th>Accepted</th><th>Limit</th><th>Deadline</th><th>Standing</th></tr></thead><tbody>${rows.map((row) => `<tr data-filter-row data-filter-primary data-filter-value="${filterValue(row)}"><td>${UI.recordButton(row.invoice)}</td><td>${UI.tableText(this.supplierName(row.supplier, row.supplier_code))}</td><td>${UI.statusChip(Terms.plain(row.msme_category), "info")}</td><td>${UI.wholeMoney(row.total)}</td><td>${UI.date(row.accepted_on)}</td><td>${this.esc(row.limit_days)} days${row.agreement ? "" : " (no agreement)"}</td><td>${UI.date(row.deadline)}</td><td>${standing(row)}</td></tr>`).join("")}</tbody></table></div></section><div data-filter-empty hidden>${UI.emptyState({ title: "No invoices in this view", text: "Choose All invoices to see every deadline.", compact: true })}</div>` : UI.emptyState({ title: "No small supplier invoice is late or due soon", icon: "ti-checks" })}`;
+        const tableRows = rows.map((row) => {
+          const { owner, nextStep } = this.msmeHandoff(row);
+          return `<tr data-filter-row data-filter-primary data-filter-value="${filterValue(row)}">
+            <td>${UI.recordButton(row.invoice)}</td><td>${UI.tableText(this.supplierName(row.supplier, row.supplier_code))}</td>
+            <td>${UI.statusChip(Terms.plain(row.msme_category), "info")}</td><td>${UI.wholeMoney(row.total)}</td>
+            <td>${UI.date(row.accepted_on)}</td><td>${this.esc(row.limit_days)} days${row.agreement ? "" : " (no agreement)"}</td>
+            <td>${UI.date(row.deadline)}</td><td>${standing(row)}</td>
+            <td>${UI.tableText(owner)}</td><td>${UI.tableText(nextStep)}</td></tr>`;
+        }).join("");
+        box.innerHTML = `${tiles}${this.filterStatus(rows.length, rows.length)}${rows.length ? `<section class="card" style="margin-top:var(--space-3);" data-filter-table>
+          <div class="card-head"><div><h2 class="card-title">Late or due within ${this.esc(data.within)} days</h2></div></div>
+          <div class="table-wrap"><table class="data-table"><thead><tr>
+            <th>Invoice</th><th>Supplier</th><th>MSME</th><th>Total</th><th>Accepted</th><th>Limit</th><th>Deadline</th>
+            <th>Standing</th><th>Owner</th><th>Next step</th></tr></thead><tbody>${tableRows}</tbody></table></div></section>
+          <div data-filter-empty hidden>${UI.emptyState({ title: "No invoices in this view", text: "Choose All invoices to see every deadline.", compact: true })}</div>`
+          : UI.emptyState({ title: "No small supplier invoice is late or due soon", icon: "ti-checks" })}`;
         this.wireFilters(box);
         const preview = document.createElement("div");
         box.append(preview);
         box.querySelectorAll("[data-row-open]").forEach((button, index) => {
           const row = rows[index];
-          const late = Number(row.days_late) > 0;
           const open = () => UI.openPreview(preview, {
             id: "msme-invoice-preview", title: this.supplierName(row.supplier, row.supplier_code),
-            number: row.invoice, status: standing(row), owner: "Finance", amount: UI.money(row.total, true),
-            nextStep: late ? "Review the overdue invoice" : "Schedule payment by the deadline",
+            number: row.invoice, status: standing(row), amount: UI.money(row.total, true), ...this.msmeHandoff(row),
             href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}` : "",
             facets: [["Deadline", UI.date(row.deadline)], ["Accepted", UI.date(row.accepted_on)]],
             items: UI.facts([["Supplier invoice", this.esc(row.number)], ["Supplier category", this.esc(Terms.plain(row.msme_category))]]),

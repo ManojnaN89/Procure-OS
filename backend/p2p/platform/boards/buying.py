@@ -29,11 +29,13 @@ def lines_to_buy(env: Env) -> list[dict[str, Any]]:
     rows = _rows(
         env.db,
         """
-        select l.request_no, l.line_no, coalesce(i.name, l.free_text, l.item_code) as name, round(l.qty * l.est_price, 2) as value, u.name as owner,
+        select l.request_no, l.line_no, coalesce(i.name, l.free_text, l.item_code) as name,
+               round(l.qty * l.est_price, 2) as value, coalesce(b.name, 'Buyer') as owner,
                coalesce(l.need_by, r.need_by) as need_by, i.default_lead_days, r.ship_to_location, r.department_code,
                r.decided_at
         from request_line l join request r on r.no = l.request_no left join item i on i.code = l.item_code
-        left join org_user u on u.code = r.owner_code
+        left join item_category c on c.code = coalesce(nullif(l.category_code, ''), i.category_code)
+        left join org_user b on b.code = c.buyer_user and b.active
         where r.status = 'approved' and l.status = 'open' and not exists (
             select 1 from sourcing_decision d where d.request_no = l.request_no and d.line_no = l.line_no)
         order by coalesce(l.need_by, r.need_by), l.request_no, l.line_no

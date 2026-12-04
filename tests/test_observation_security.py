@@ -5,8 +5,8 @@ from decimal import Decimal
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
-from test_invoices import _goods, _headers, _invoice, ledger  # noqa: F401 - fixture
-from test_orders import shop  # noqa: F401 - fixture
+from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixture
+from test_orders import _headers, shop  # noqa: F401 - fixture
 from test_read_permissions import client
 from test_receiving import _sent, store  # noqa: F401 - fixture
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
@@ -79,7 +79,7 @@ def test_track_resolves_owned_documents_without_exposing_other_requests_or_tenan
         tenants.drop_tenant(outside)
 
 
-def test_approver_reads_receipts_and_invoices_behind_their_decision(
+def test_po_approver_reads_unassigned_orders_and_the_receipts_and_invoices_behind_their_decision(
     ledger: Session,
     outbox: Outbox,  # noqa: F811 - fixtures
 ) -> None:
@@ -102,7 +102,8 @@ def test_approver_reads_receipts_and_invoices_behind_their_decision(
         response = client.get(f"/api/track/{number}/document", headers=approver)
         assert response.status_code == 200, response.text
         assert response.json()["no"] == number and response.json()["lines"]
-    assert client.get(f"/api/track/{unassigned}/document", headers=approver).status_code == 404
+    result = client.get("/api/track", params={"no": unassigned, "document": True}, headers=approver)
+    assert result.status_code == 200 and result.json()["no"] == unassigned
     response = client.get(f"/api/track/{receipt}/document", headers=approver).json()
     assert response["amount"] is None and response["amount_restricted"]
     assert all("unit_price" not in row and "amount" not in row for row in response["lines"])

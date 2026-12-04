@@ -7,15 +7,19 @@ import pytest
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST, BusinessCalendar
+from p2p.formulas.money import format_inr
+from p2p.invoices import track
 from p2p.platform import (
     board_api,
     control_tower,
+    decisions,
     exceptions,
     permissions,
     plan_progress,
     plan_tracker,
     reference,
     routing,
+    settings,
     trace_api,
     ui_api,
     workspace_api,
@@ -150,25 +154,68 @@ def test_a_requester_without_plan_permission_gets_a_visibility_message(
 
 
 def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Given cases at seven and eight working days in one control tower stage
+    # Given two orders whose approval was never assigned to the Manager, and an unreadable invoice.
     monkeypatch.setattr(reference, "calendar_for", lambda _: env.calendar)
-    seven = control_tower.Item("REQ-7", "REQ-7", None, Decimal(0), date(2026, 10, 28), "#/requisitions/REQ-7")
-    eight = control_tower.Item("REQ-8", "REQ-8", None, Decimal(0), date(2026, 10, 27), "#/requisitions/REQ-8")
-    monkeypatch.setattr(control_tower, "stage_items", lambda _, stage: [seven, eight] if stage == "sourcing" else [])
+    seven = control_tower.Item("PO-7", "PO-7", None, Decimal(0), date(2026, 10, 28), "#/purchase-orders/PO-7")
+    eight = control_tower.Item("PO-8", "PO-8", None, Decimal(0), date(2026, 10, 27), "#/purchase-orders/PO-8")
+    invoice = control_tower.Item("PI-8", "PI-8", None, Decimal(0), eight.since, "#/invoices/PI-8")
+    cases = {"po_sent": [seven, eight], "awaiting_payment": [invoice]}
+    monkeypatch.setattr(control_tower, "stage_items", lambda _, stage: cases.get(stage, []))
     monkeypatch.setattr(env.db, "execute", lambda *_: [("U-BUY", "Asha Shah")])
+    monkeypatch.setattr(track.Reader, "grants", {"po.approve": [(None, None)], "track.view": [(None, None)]})
+    monkeypatch.setattr(track.Reader, "person", "U-MANAGER")
     monkeypatch.setattr(
         control_tower, "_rows", lambda *_, **kw: [{"no": number, "owner": "U-BUY"} for number in kw["nos"]]
     )
     # When the Manager opens the tile's control tower link
-    tile = manager.stuck_figure([{"label": "Sourcing", "values": {"stuck": 1}}])
+    tile = manager.stuck_figure([{"label": "Supplier to accept", "values": {"stuck": 1}},
+                                 {"label": "Payment", "values": {"stuck": 1}}])
     age = int(parse_qs(urlsplit(tile["href"][1:]).query)["min_age"][0])
     result = workspace_api.control_tower_summary(env.db, env.ctx, min_age=age)
-    # Then the list contains exactly the eighth-day case and its record link
-    assert tile["value"] == "1"
+    # Then the PO link opens under the Manager's grant and the invoice has no unavailable link.
+    assert tile["value"] == "2"
     assert [(row["id"], row["age_days"], row["link"]) for row in result["rows"]] == [
-        ("REQ-8", 8, "#/requisitions/REQ-8"),
+        ("PO-8", 8, "#/track/PO-8?view=document"),
+        ("PI-8", 8, None),
     ]
-    assert (result["rows"][0]["owner"], result["rows"][0]["next_step"]) == ("Asha Shah", "Choose a buying route")
+    assert (result["rows"][0]["owner"], result["rows"][0]["next_step"]) == (
+        "Asha Shah", "Send the order or confirm it with the supplier",
+    )
+
+
+def test_manager_inbox_shows_a_legacy_budget_amount_and_matches_the_tiles_whole_rupees(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a budget proposal whose value was recorded only in its payload and a pending stock check.
+    now = datetime(2026, 11, 6, 10, tzinfo=IST)
+    monkeypatch.setattr(decisions, "rows", lambda *_args, **_kwargs: [
+        {"action": "budget.adjust", "id": 1, "summary": "Add ₹1,000.00", "payload": {"amount": "1000.00"},
+         "value": None, "asked_by": None, "created_at": now},
+    ])
+    (budget,) = decisions._proposals(env.db, env.uid, TODAY, env.calendar)
+    monkeypatch.setattr(decisions, "rows", lambda *_args, **_kwargs: [
+        {"no": "SC-1", "mr_no": "MR-1", "order_no": "MO-1", "short": 1, "created_at": now},
+    ])
+    (check,) = decisions._store_checks(env.db, TODAY, env.calendar)
+    monkeypatch.setattr(settings, "number", lambda *_: Decimal(2))
+    items = [budget, check, {"value": "612927.50"}]
+    stages: list[dict[str, Any]] = []
+
+    # When the Manager views the inbox and dashboard, then the amount, stock action and rupee precision agree.
+    assert budget["value"] == "1000.00"
+    assert check["kind_label"] == "Stock check to confirm" and "then confirm the check" in check["detail"]
+    amount = format_inr(613928)
+    assert manager.decisions_figure(env, items)["value"] == f"3 · {amount}"
+    assert amount in manager.headline(env, items, stages, 0)
+
+
+def test_po_approval_grants_read_access_only_at_the_granted_location(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = track.Reader(env.db, env.uid)
+    monkeypatch.setattr(track.Reader, "grants", {"po.approve": [("CHAKAN", None)]})
+    monkeypatch.setattr(reader, "scopes", lambda _, no: [("CHAKAN" if no == "PO-LOCAL" else "SANAND", None)])
+
+    assert reader.can_read("po", "PO-LOCAL")
+    assert not reader.can_read("po", "PO-REMOTE")
 
 
 def test_the_budget_watch_list_uses_the_same_annual_holders_as_the_tile(
@@ -179,6 +226,7 @@ def test_the_budget_watch_list_uses_the_same_annual_holders_as_the_tile(
         "holder": "CC-1",
         "centre": True,
         "name": "Stores",
+        "owner": "Asha Shah",
         "budget": Decimal(100),
         "used": Decimal("89.99"),
         "share": Decimal(".8999"),
@@ -200,6 +248,7 @@ def test_the_budget_watch_list_uses_the_same_annual_holders_as_the_tile(
     # Then the tile and destination include the same holder and usage
     assert tile["value"] == "1"
     assert [(row["holder"], row["percent"]) for row in result["rows"]] == [("CC-2", "90.00")]
+    assert result["rows"][0]["owner"] == "Asha Shah"
 
 
 def test_a_proposal_and_its_record_make_one_queue_row_with_a_specific_destination() -> None:
