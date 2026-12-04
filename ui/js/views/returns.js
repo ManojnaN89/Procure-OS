@@ -19,6 +19,7 @@ const ReturnsView = {
 
   async render(container, params) {
     if (params?.id) return this.renderDetail(container, params.id);
+    if (Router.context?.menu?.key === "goods-receipt") return this.renderReceiptReturns(container);
     const queue = Router.context?.tab?.key;
     const title = queue === "holds" ? "Quality holds" : queue === "returns" ? "Supplier returns" : "Quality holds and supplier returns";
     const seeHolds = Auth.can("stock.view");
@@ -105,6 +106,48 @@ const ReturnsView = {
       const claim = (claims.rows || []).find((entry) => entry.no === key);
       if (claim) UI.openPreview(claimsList, { id: "recovery-claim-preview", ...this.claimRecord(claim) }, { opener });
     } });
+  },
+
+  async renderReceiptReturns(container) {
+    container.innerHTML = `<div class="page-header page-header-row"><h1>Goods Receipt</h1></div>
+      <div class="receipt-compact-table" data-receipt-returns>${UI.loadingState(4, "Loading supplier returns…")}</div>`;
+    const host = container.querySelector("[data-receipt-returns]");
+    let rows;
+    try {
+      rows = await API.getJSON("/api/returns");
+    } catch (error) {
+      if (host.isConnected) host.innerHTML = error.status === 403 ? UI.noAccess({ what: "supplier returns", error }) :
+        UI.errorState({ title: "Supplier returns could not load", text: error.detail || "Reload to try again." });
+      return;
+    }
+    if (!host.isConnected) return;
+    host.innerHTML = UI.dataTable({
+      label: "Supplier returns", empty: "No supplier returns",
+      columns: [
+        { key: "number", label: "Return" }, { key: "supplier", label: "Supplier" },
+        { key: "items", label: "Items", sort: false }, { key: "reason", label: "Reason", sort: false },
+        { key: "raised", label: "Raised" }, { key: "status", label: "Status" },
+      ],
+      rows: rows.map((row) => {
+        const receipts = [...new Set((row.items || []).map((item) => item.gr_no).filter(Boolean))];
+        return { key: row.no, values: { number: row.no, supplier: row.supplier, raised: row.created_at, status: row.status },
+          cells: {
+            number: UI.documentNumber(row.no, { href: ReceivingView.returnHref(row.no), showType: false }) +
+              receipts.map((no) => `<div class="cell-muted">from ${UI.documentNumber(no, {
+                href: ReceivingView.recordHref(no, "receipts"), showType: false,
+              })}</div>`).join(""),
+            supplier: UI.tableText(row.supplier), items: ReceivingView.listItems(row.items), reason: UI.tableText(row.reason),
+            raised: UI.tableText([row.created_at && UI.date(row.created_at, { short: true }), row.created_by_name]
+              .filter(Boolean).join(" · ") || "—"),
+            status: row.status === "draft" ? UI.statusChip("Awaiting dispatch", "waiting") : statusBadge(row.status),
+          } };
+      }),
+    });
+    UI.bindTable(host);
+  },
+
+  returnsListHref() {
+    return Router.context?.menu?.key === "goods-receipt" ? "#/goods-receipt/returns" : "#/returns?tab=returns";
   },
 
   /** One tab failing must not hide the other jobs; a list the role may not read gives a reason for its empty table. */
@@ -617,7 +660,7 @@ const ReturnsView = {
   },
 
   async renderDetail(container, id) {
-    container.innerHTML = `<div class="page-header">${Master.recordBack("#/returns", "Quality hold and returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+    container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Supplier returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
       <div class="card"><div class="card-body">${UI.loadingState(4, "Loading the supplier return…")}</div></div>`;
     const turn = Router.turn;
     let detail;
@@ -628,7 +671,7 @@ const ReturnsView = {
       detail = row;
     } catch (error) {
       if (Router.turn !== turn) return;
-      container.innerHTML = `<div class="page-header">${Master.recordBack("#/returns", "Quality hold and returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${error && error.status === 403
+      container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Supplier returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${error && error.status === 403
         ? UI.noAccess({ what: "this return", error })
         : UI.errorState({ title: "This return could not load", text: (error && error.detail) || "It may not exist. Reload the page to try again." })}`;
       return;
@@ -661,7 +704,7 @@ const ReturnsView = {
       ["Vehicle", this.esc(detail.vehicle || "none")],
     ];
     const actions = this.detailDecisionBar(detail);
-    return `<div class="page-header">${Master.recordBack("#/returns?tab=returns", "Supplier returns")}</div>
+      return `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Supplier returns")}</div>
       ${UI.objectHeader({ ...this.returnHeader(detail), actions: this.returnActionLabel(detail) ? `<button type="button" class="btn btn-primary" data-return-action>${this.returnActionLabel(detail)}</button>` : "" })}
       <div class="doc-layout"><div class="doc-main">
         <div id="returnActions">${actions}</div>

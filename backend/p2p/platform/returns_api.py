@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
+from p2p.invoices.trace import People
 from p2p.platform import proposals, routing
 from p2p.platform.permissions import can_anywhere, reads, require
 from p2p.receiving import erp_receipts, excess, quality, returns
@@ -127,6 +128,7 @@ def _line_out(line: dict[str, Any]) -> dict[str, Any]:
 @router.get("/api/returns", dependencies=[reads("receiving")])
 def list_returns(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, Any]]:
     del ctx
+    person = People(db)
     return [
         {
             "no": r["no"],
@@ -141,6 +143,9 @@ def list_returns(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, 
             "dispatched_on": r["dispatched_on"].isoformat() if r["dispatched_on"] else None,
             "lines": r["lines"],
             "qty": format_qty(r["qty"]),
+            "items": r["returned_items"] or [],
+            "created_at": r["created_at"].isoformat(),
+            "created_by_name": person.display(person(r["created_by"])),
         }
         for r in returns.listing(db, status=status)
     ]
@@ -150,6 +155,7 @@ def list_returns(db: Db, ctx: Ctx, status: str | None = None) -> list[dict[str, 
 def get_return(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     del ctx
     found = _call(lambda: returns.detail(db, no))
+    person = People(db)
     return {
         "no": found["no"],
         "supplier": found["supplier"],
@@ -162,8 +168,11 @@ def get_return(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "challan": found["challan"],
         "vehicle": found["vehicle"],
         "dispatched_on": found["dispatched_on"].isoformat() if found["dispatched_on"] else None,
+        "created_at": found["created_at"].isoformat(),
         "created_by": found["created_by"],
+        "created_by_name": person.display(person(found["created_by"])),
         "dispatched_by": found["dispatched_by"],
+        "dispatched_by_name": person.display(person(found["dispatched_by"])),
         "lines": [_line_out(line) for line in found["lines"]],
     }
 

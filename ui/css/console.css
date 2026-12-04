@@ -230,8 +230,19 @@ button.nav-item [data-nav-disclosure] { margin-inline-start: auto; }
 
 .receipt-queue-tabs,
 .receipt-workspace > .cx-tabs { margin-bottom: var(--space-4); }
-.receipt-inbound-group { margin-bottom: var(--space-3); }
-.receipt-inbound-group > .card-body:has(.table-wrap) { padding: 0; }
+.receipt-inbound-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+.receipt-inbound-tools .table-search { margin-inline-start: auto; }
+.receipt-inbound-tools [data-filter-key="overdue"] span,
+.receipt-compact-table .receipt-late { color: var(--color-danger); font-weight: 600; }
+.receipt-compact-table .suite-table td { padding-block: 8px; }
+.receipt-compact-table [data-column="actions"] { text-align: right; white-space: nowrap; }
+.receipt-compact-table [data-column="actions"] .btn + .btn { margin-left: 6px; }
 .receipt-trail {
   display: flex;
   flex-wrap: wrap;

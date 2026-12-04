@@ -32,6 +32,53 @@ test("supplier returns opens a populated tab and skips claims without permission
   await view.render({ querySelector: () => body });
 });
 
+test("goods receipt buckets are exclusive, roll forward seven days and keep one row per order", () => {
+  const view = load("views/receiving.js", "ReceivingView", {
+    businessDate: (days, from) => new Date(Date.parse(from) + days * 86400000).toISOString().slice(0, 10),
+  });
+  const line = (due, still_due = "1") => ({ line_no: 1, due, still_due, due_source: "promised" });
+  const note = { expected_on: "2026-12-08", in_transit_lines: [1] };
+  const row = (id, lines, dispatches = []) => ({ id, lines, dispatches });
+  const rows = view.inboundRows([
+    row("overdue", [line("2026-12-03"), line("2026-12-09")], [note]),
+    row("today", [line("2026-12-04")], [note]),
+    row("transit", [line("2026-12-08")], [note]),
+    row("week", [line("2026-12-11")]),
+    row("later", [line("2026-12-12")]),
+    row("undated", [line(null)]),
+    row("complete", [line("2026-12-01", "0")]),
+  ], "2026-12-04");
+  assert.deepEqual(Array.from(rows, (entry) => [entry.order.id, entry.bucket]), [
+    ["overdue", "overdue"], ["today", "today"], ["transit", "transit"], ["week", "week"],
+    ["later", "later"], ["undated", "later"],
+  ]);
+});
+
+test("store purchase order numbers open a price-filtered record", () => {
+  const view = load("views/receiving.js", "ReceivingView", {
+    Auth: { can: (...permissions) => permissions.some((key) => ["grn.create", "track.view"].includes(key)) },
+  });
+  assert.equal(view.orderHref("PO-1"), "#/track/PO-1?view=document");
+});
+
+test("goods receipt returns load only the returns worklist", async () => {
+  const host = { isConnected: true };
+  const view = load("views/returns.js", "ReturnsView", {
+    Router: { context: { menu: { key: "goods-receipt" }, tab: { key: "returns" } } },
+    API: { getJSON: async (url) => {
+      assert.equal(url, "/api/returns");
+      return [];
+    } },
+    UI: {
+      loadingState: () => "",
+      dataTable: ({ columns }) => columns.map(({ label }) => label).join(", "),
+      bindTable: () => {},
+    },
+  });
+  await view.render({ querySelector: () => host }, {});
+  assert.equal(host.innerHTML, "Return, Supplier, Items, Reason, Raised, Status");
+});
+
 test("the MRP stock check label uses the place and leaves production orders readable", () => {
   const view = load("views/store-check.js", "StoreCheckView");
   assert.equal(view.orderLabel({
