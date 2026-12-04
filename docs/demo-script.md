@@ -191,5 +191,3 @@ The browser run exercised the sugar request through dispatch, and confirmed that
 are visible to the named roles. The API-driven populate tests verify the downstream writes; opening those records in
 the browser does not constitute replaying the transaction actions.
 
-For a focused, role-separated browser walkthrough of packaging RFQ, sugar receipt and COA, co-pack confirmation, typed
-invoice and payment, see [`handoff/veridian-downstream-walkthrough.md`](../handoff/veridian-downstream-walkthrough.md).

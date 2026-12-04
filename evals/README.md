@@ -223,8 +223,7 @@ one finding instead of a traceback. Every eval names the mutations it must catch
 | E183 | Statement periods, bank lines that are not ours, the trace and the company boundary (RC1, RC2, TN1) |
 
 When they were first written, their branch had none of blocks 9-13. The latest run against A1's final head
-(`88fd50a`) is in `evals/results/a2b-head-final.md` (30 of 40 pass); each remaining row there is a product finding, not
-an eval-support problem.
+(`88fd50a`) passed 30 of 40; each remaining row was a product finding, not an eval-support problem.
 
 E-INT support exclusion: E177's raw stale-sentence finding is excluded. Block 13 R1.6/SC3 now follows D-4: short-close
 approval sends the need back as a proposed stock check; the storekeeper confirms it, and that confirmation raises the

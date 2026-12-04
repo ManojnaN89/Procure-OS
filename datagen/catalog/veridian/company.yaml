@@ -1,7 +1,6 @@
 # Veridian Consumer Foods Private Limited: a fictional FMCG biscuit maker. Read by datagen/generator/company_profile.py.
 # Safety rules of this repo: PANs carry 0000 (never issued), phones are +91 00000 ..., emails end in .example.
-# Every number here is synthetic. The reasoning and the sources for the regulatory facts are in
-# handoff/fmcg-domain-brief.md.
+# Every number here is synthetic.
 
 dataset: veridian-v1
 description: One biscuit plant at Bengaluru with two lines and a co-packer, thirteen people, forty items (raw materials, packaging, four SKUs and their doughs), fourteen suppliers, three commodity rate contracts, twelve months of history to 31 October 2026, a four-week production plan and a formula (recipe) bill of materials with yield and batch rounding.
