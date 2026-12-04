@@ -2,18 +2,22 @@
 for and the draft purchase request it went into. Read only; one company never sees another's shortages."""
 
 import uuid
+from datetime import date
 from decimal import Decimal
+from typing import cast
+from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from stock_check_support import confirm_all
 from test_material_requests import MO1, Apex, _orders, apex, company  # noqa: F401 - fixtures
 
+from p2p.invoices.track import Reader
 from p2p.main import app
 from p2p.platform import routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
-from p2p.requests import lifecycle, material
+from p2p.requests import lifecycle, material, shortages
 
 D = Decimal
 client = TestClient(app)
@@ -27,7 +31,7 @@ def _confirmed(apex: Apex) -> None:
 def _shortages(apex: Apex) -> list[dict[str, object]]:
     resp = client.get("/api/shortages", headers=apex.headers("store", "Store"))
     assert resp.status_code == 200
-    return resp.json()
+    return cast(list[dict[str, object]], resp.json())
 
 
 def test_the_confirmed_short_lines_are_listed_with_their_order_and_request(apex: Apex) -> None:
@@ -65,7 +69,7 @@ def test_the_confirmed_short_lines_are_listed_with_their_order_and_request(apex:
     assert rm06["cost_centre_code"] == line["cost_centre_code"] and line["cost_centre_code"]
     assert D(str(rm06["request_qty"])) == D(line["qty"])
     assert rm06["request_status"] == line["status"]
-    assert [r["need_by"] for r in rows] == sorted(r["need_by"] for r in rows)
+    assert [str(r["need_by"]) for r in rows] == sorted(str(r["need_by"]) for r in rows)
 
 
 def test_the_list_is_earliest_need_by_first(apex: Apex) -> None:
@@ -78,7 +82,7 @@ def test_the_list_is_earliest_need_by_first(apex: Apex) -> None:
 
     # then the earlier need-by comes first
     assert rows[0]["order_no"] == "MO-2" and rows[0]["need_by"] == "2026-11-20"
-    assert [r["need_by"] for r in rows] == sorted(r["need_by"] for r in rows)
+    assert [str(r["need_by"]) for r in rows] == sorted(str(r["need_by"]) for r in rows)
 
 
 def test_a_line_whose_request_was_cancelled_is_absent(apex: Apex) -> None:
@@ -105,6 +109,66 @@ def test_a_requester_without_stock_view_is_refused(apex: Apex) -> None:
     resp = client.get("/api/shortages", headers=apex.headers("production", "Requester"))
 
     assert resp.status_code == 403
+    assert (
+        client.get("/api/shortages?planning=true", headers=apex.headers("production", "Requester")).status_code == 403
+    )
+
+
+def test_operations_planning_lists_stock_cover_and_short_parts_without_commercial_details(apex: Apex) -> None:
+    # given a production order with some components in stock and some to buy
+    _orders(apex, {"MO-1": ("2026-12-05", MO1)})
+    _confirmed(apex)
+
+    # when Operations reads the planning list
+    response = client.get("/api/shortages?planning=true", headers=apex.headers("store", "Store"))
+
+    # then stock and purchasing show separately, the original feed stays unchanged, and prices are absent
+    assert response.status_code == 200
+    rows = {r["item_code"]: r for r in response.json()}
+    assert set(rows) == {item for item, _ in MO1}
+    covered = rows["RM-03"]
+    assert covered["category"] == "stock" and Decimal(covered["short_qty"]) == 0
+    assert covered["document_type"] == "check" and covered["document_no"] == covered["check_no"]
+    assert covered["plant"] and covered["product_name"]
+    short = rows["RM-06"]
+    assert short["category"] == "buying" and short["document_type"] == "request"
+    assert short["document_href"] == "" and Decimal(short["short_qty"]) == 60
+    assert short["expected"] is None
+    assert all(not {"price", "unit_price", "amount", "budget", "quotes"} & row.keys() for row in rows.values())
+    assert "RM-03" not in {r["item_code"] for r in _shortages(apex)}
+
+
+def test_a_split_purchase_shows_the_late_delivery_and_the_buyers_name() -> None:
+    # given two ordered parts of one shortage, one late and one on time
+    need = date(2026, 12, 7)
+    late = date(2026, 12, 9)
+    row = {
+        "request_no": "REQ-001",
+        "request_status": "approved",
+        "short_qty": Decimal(30),
+        "need_by": need,
+        "rfq_buyer": None,
+        "owner_name": None,
+        "approver_name": None,
+    }
+    parts = [
+        {"doc_type": "po", "doc_no": "PO-001", "asked": need},
+        {"doc_type": "po", "doc_no": "PO-002", "asked": late},
+        {"doc_type": "request", "doc_no": "REQ-001", "asked": date(2026, 12, 10)},
+    ]
+    orders = {"PO-001": ("sent", None), "PO-002": ("acknowledged", "BUYER-1")}
+    reader = Mock(spec=Reader)
+    reader.can_read.return_value = False
+
+    # when purchasing cover is shown
+    result = shortages._planning_stage(row, parts, orders, {"BUYER-1": ("Neha Kulkarni", None)}, reader)
+
+    # then the recorded delivery, document and person identify the late supply
+    assert result["category"] == "late" and result["late_days"] == 2
+    assert result["expected"] == late and result["document_no"] == "PO-002"
+    assert result["stage"] == "acknowledged"
+    assert result["owner"] == "Neha Kulkarni" and result["owner_role"] == "Buyer"
+    assert not result["document_href"]
 
 
 def test_one_company_never_sees_another_s_shortages(apex: Apex) -> None:

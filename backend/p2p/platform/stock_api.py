@@ -155,9 +155,10 @@ def list_holds(db: Db, ctx: StockScreen, item_code: str | None = None, location:
 
 
 @router.get("/api/shortages")
-def list_shortages(db: Db, ctx: Viewer) -> list[dict[str, Any]]:
-    """What a storekeeper confirmed the stock cannot cover, earliest need-by first, with the request each line went into."""
-    return [{k: _shown(v) for k, v in row.items()} for row in shortages.listing(db)]
+def list_shortages(db: Db, ctx: Viewer, planning: bool = False) -> list[dict[str, Any]]:
+    """Confirmed short lines, or the production planning view including lines set aside from stock."""
+    rows = shortages.planning(db, ctx.user_id) if planning else shortages.listing(db)
+    return [{k: _shown(v) for k, v in row.items()} for row in rows]
 
 
 @router.post("/api/inventory/holds", status_code=201)
