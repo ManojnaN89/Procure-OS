@@ -122,6 +122,31 @@ test("Autopilot activity defaults to this week and expands record trails in plac
   assert.match(output.innerHTML, /No activity in this view/);
 });
 
+test("the production order opens safe purchase status and shows partial progress", () => {
+  const auth = { can: (...actions) => actions.some((action) => ["mrp.run", "material.manage"].includes(action)) };
+  const view = load("views/plan-tracker.js", "PlanTrackerView", {
+    Auth: auth,
+    plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`,
+    UI: {
+      date: (date) => date || "—",
+      documentNumber: (no, { href }) => href ? `<a href="${href}">${no}</a>` : no,
+    },
+  });
+  assert.equal(view.detailLink("#/purchase-orders/PO-1"), "");
+  assert.equal(view.detailLink("#/mrp/MRP-1"), "");
+  assert.equal(view.detailLink("#/store-check/SC-1"), "#/store-check/SC-1");
+  assert.match(view.purchaseNumber({ plan_no: "MO-1" }, "PO-1", "po"), /plan=MO-1&purchase=PO-1/);
+  const trail = view.detailTrail([
+    { name: "Imported", done: true, who: "ERP file" },
+    { name: "Parts received", progress: [8, 10] },
+    { name: "Ready to build" },
+  ]);
+  assert.match(trail, /✓/);
+  assert.match(trail, /pt-step-part/);
+  assert.match(trail, /8 of 10 parts/);
+  assert.match(trail, /is-todo[^]*?aria-hidden="true"><\/span>/);
+});
+
 test("supplier returns opens a populated tab and skips claims without permission", async () => {
   const body = { isConnected: true, querySelector: () => null };
   const view = load("views/returns.js", "ReturnsView", {

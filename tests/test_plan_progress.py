@@ -3,14 +3,20 @@ on track), the bar of its bought parts, the next step with who does it, and for 
 by stage. Read only: nothing here writes to the plan."""
 
 from datetime import date
+from decimal import Decimal
+from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from test_material_requests import Apex, apex, company  # noqa: F401 - fixtures
-from test_plan_tracker import _plan
+from test_plan_tracker import _id, _plan
 
+from p2p.formulas.material import Part as Supply
 from p2p.main import app
-from p2p.platform import plan_progress
+from p2p.platform import plan_order, plan_progress
+from p2p.platform.sod import user
+from p2p.requests import stock_check
+from p2p.requests.supply_dates import LineCover
 
 client = TestClient(app)
 
@@ -127,3 +133,79 @@ def test_the_plan_read_carries_the_progress_and_the_cards(apex: Apex) -> None:
 
     one = client.get("/api/trace/plan?plan_no=MO-1", headers=headers).json()
     assert len(one["lines"][0]["progress"]["trail"]) == 8
+
+
+def test_given_a_confirmed_check_when_stores_opens_an_order_then_it_gets_status_only(
+    apex: Apex,
+) -> None:
+    plan = _plan(apex)
+    check_id = _id(apex, plan["check_no"])
+    (request_no,) = stock_check.confirm(apex.db, user(apex.uid("store")), check_id, tenant=apex.slug)["requests"]
+    headers = apex.headers("store", "Store")
+
+    response = client.get("/api/trace/plan?plan_no=MO-1", headers=headers)
+
+    assert response.status_code == 200
+    detail = response.json()["lines"][0]["progress"]["detail"]
+    assert detail["product_code"] == "FG-01" and detail["mrp_no"] == plan["run_no"]
+    assert detail["imported_at"] and "start_date" not in detail
+    assert [step["name"] for step in detail["trail"]] == [
+        "Imported",
+        "MRP run",
+        "Released",
+        "Store check",
+        "Parts bought",
+        "Parts received",
+        "Ready to build",
+    ]
+    check = detail["trail"][3]
+    assert check["done"] and check["at"] and check["who"] == "Sunil Pawar"
+    assert any(p["no"] == request_no and p["status"] == "Draft" for p in detail["purchases"])
+    assert any(e.get("key") == "stock_check.confirm" for e in detail["events"])
+    assert all(
+        {"amount", "unit_price", "price", "quotes", "budget"}.isdisjoint(document) for document in detail["purchases"]
+    )
+
+
+def test_given_split_orders_when_the_balance_is_late_then_the_part_uses_the_second_date() -> None:
+    need = date(2026, 12, 5)
+    early, late = date(2026, 12, 3), date(2026, 12, 7)
+    cover = LineCover(need, 0)
+    orders = []
+    for number, arrival in (("PO-1", early), ("PO-2", late)):
+        cover.parts.append(Supply(Decimal(3), arrival, {"doc_type": "po", "doc_no": number, "line_no": 1}))
+        orders.append(
+            {
+                "no": number,
+                "request_no": "REQ-1",
+                "request_line_no": 1,
+                "po_line_no": 1,
+                "line_status": "open",
+                "status": "acknowledged",
+                "qty": Decimal(10),
+                "received_qty": Decimal(0),
+                "sent_at": early,
+                "promised_date": arrival,
+                "need_by": need,
+                "uom": "nos",
+                "supplier": "Apex Supply",
+                "buyer": None,
+            }
+        )
+    part = plan_progress.Part(
+        "RM-1",
+        "Casting",
+        "nos",
+        Decimal(8),
+        Decimal(6),
+        need,
+        pos=orders,
+        mr={"reserved_qty": Decimal(2), "issued_qty": Decimal(0), "mr_status": "open"},
+    )
+
+    row, purchases = plan_order._part(part, Decimal(10), [], cover, Mock(), early)
+
+    assert row["stock"] == "10" and row["set_aside"] == "2"
+    assert row["expected"] == "2026-12-07" and row["status"] == "2 days late"
+    assert row["risk"] and row["bought"] and not row["ready"]
+    assert [p["for_order"] for p in purchases] == ["3", "3"]
