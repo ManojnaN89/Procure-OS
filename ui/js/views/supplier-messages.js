@@ -112,7 +112,7 @@ const SupplierMessages = {
   },
 
   /** Fills `box` with the panel for an order ("orders") or a quotation request ("rfqs"). Only the mail is buyer-only. */
-  async mount(box, kind, ref) {
+  async mount(box, kind, ref, reminderLabel = "Chase suppliers now") {
     if (!box) return;
     if (!Auth.can("po.send")) {
       const promises = kind === "orders" ? this.promiseTable(this.orderPromises(ref), true) : "";
@@ -179,7 +179,7 @@ const SupplierMessages = {
       }))),
     }) : "";
     const chase = kind === "orders"
-      ? '<button type="button" class="btn btn-sm" id="chaseNow">Chase suppliers now</button>' : "";
+      ? `<button type="button" class="btn btn-sm" id="chaseNow">${this.esc(reminderLabel)}</button>` : "";
     box.innerHTML = `<div class="u-stack">${UI.card({
       title: "Supplier messages", id: "supplierMessagesPanel", actions: chase,
       sub: plural(messages.length, "reply", "replies"),
@@ -216,7 +216,7 @@ const SupplierMessages = {
         return;
       }
       if (out.ok) {
-        await this.mount(box, kind, ref);
+        await this.mount(box, kind, ref, reminderLabel);
         const note = box.querySelector("#chaseNote");
         const emailed = Array.isArray(out.data.emailed) ? out.data.emailed.length : 0;
         const tasks = Array.isArray(out.data.tasks) ? out.data.tasks.length : 0;
