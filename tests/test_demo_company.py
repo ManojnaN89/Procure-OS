@@ -23,6 +23,7 @@ from p2p.agents import autopilot_policy
 from p2p.formulas.calendar import business_today
 from p2p.main import app
 from p2p.platform import demo, routing, settings, tenants, users
+from p2p.requests import jobs as request_jobs
 from p2p.requests import replenishment
 from p2p.sourcing import documents
 
@@ -152,7 +153,7 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
     assert policy.enabled and not policy.trial_mode
     assert policy.autopilot_limit == Decimal("50000.00")
     assert set(policy.person_actions) == {"mrp.run", "quote.read", "receipt.reconcile", "rfq.award"}
-    assert db.scalar(text("select count(*) from autopilot_policy_version where enabled")) == 1
+    assert db.scalar(text("select count(*) from autopilot_policy_version")) == 2
     assert settings.value(db, "auto_store_check", "false") == "true"
     auto = (
         db.execute(text("select decision_type from autonomy_setting where level = 'auto' order by 1")).scalars().all()
@@ -193,6 +194,13 @@ def test_making_the_company_twice_leaves_one_company_and_one_set_of_logins(apex:
         assert fresh.execute(text("select count(*) from request")).scalar_one() == 0  # the earlier requests are gone
     with Session(tenants.control_engine()) as control:
         assert control.execute(text("select count(*) from tenant where slug = :s"), {"s": apex.slug}).scalar_one() == 1
+        assert (
+            control.scalar(
+                text("select count(*) from job where tenant_slug = :t and kind = :k"),
+                {"t": apex.slug, "k": request_jobs.CHECK_JOB},
+            )
+            == 0
+        )
 
 
 @pytest.mark.parametrize("host", ["db.example.com", "10.0.0.5", "192.168.1.20", "prod-db"])
@@ -236,7 +244,9 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             text("select status, confirmed_by from stock_check where mr_no = :m and status = 'confirmed'"),
             {"m": material[0]},
         ).one()
-        assert check[0] == "confirmed" and check[1] == "service:autopilot"
+        manager = users.user_id_by_email(apex.slug, "manager@apexpumps.example")
+        assert manager is not None
+        assert check == ("confirmed", f"user:{manager}")
         request = db.execute(
             text(
                 "select r.no, r.status, r.decision_reason, sum(l.qty) from request r "
@@ -272,7 +282,7 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             ),
             {"m": material[0]},
         ).one()
-        assert confirmation == ("service", "autopilot")
+        assert confirmation == ("user", str(manager))
         assert db.scalar(text("select count(*) from autopilot_policy_version")) == 2
 
 

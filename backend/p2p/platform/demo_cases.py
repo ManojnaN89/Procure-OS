@@ -28,6 +28,7 @@ from p2p.platform.sod import user
 from p2p.receiving import goods
 from p2p.receiving import stock as stock_service
 from p2p.requests import drafts, estimates, replenishment
+from p2p.requests import jobs as request_jobs
 
 ADMIN, MANAGER, BUYER, FINANCE, OPERATIONS = "Admin", "Manager", "Buyer", "Finance", "Operations"
 LOCATION = "PLT-CKN"
@@ -197,12 +198,17 @@ class _Run:
     def approve_order(self, po: str) -> None:
         """The person named by the order's rule approves each step."""
         while pending := self.q(
-            "select coalesce(delegate, approver) from po_approval_step where po_no = :n and status = 'pending' "
-            "order by round desc, step limit 1",
+            "select coalesce(s.delegate, s.approver), p.version from po_approval_step s "
+            "join po p on p.no = s.po_no where s.po_no = :n and s.status = 'pending' "
+            "order by s.round desc, s.step limit 1",
             n=po,
         ):
+            approver, version = pending[0]
             self.call(
-                self._designation[pending[0][0]], "POST", f"/api/purchase-orders/{po}/approve", {"comment": "Approved"}
+                self._designation[approver],
+                "POST",
+                f"/api/purchase-orders/{po}/approve",
+                {"comment": "Approved", "version": version},
             )
 
     def send_order(self, po: str, *, acknowledge: bool = True) -> None:
@@ -850,6 +856,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
         finally:
             run.db.rollback()
             _configure_setting(run.db, "po_send_requires_confirmation", send_policy)
+        request_jobs.queue_daily_check(run.db, slug)
         return run.out
     finally:
         run.db.close()

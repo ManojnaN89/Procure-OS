@@ -478,7 +478,6 @@ def reset_company(
             raise DemoError(
                 f"{count(len(result.report.rejected), 'row')} left out; first: {first.table} line {first.line}: {first.reason}"
             )
-        _publish_demo_policy(db, demo, slug)
         if (folder / "history" / "stock_movement.csv").is_file():
             result.stock = stock.import_movements(db, folder)
             if result.stock.rejected:
@@ -514,7 +513,9 @@ def reset_company(
             set_stock(db, demo, slug)  # after the logins: the count is the store person's
         configure(db, demo, slug)
         configure_autonomy(db, demo)
-        request_jobs.queue_daily_check(db, slug)
+        # Populate schedules the first sweep for an empty review company after its cases are in place.
+        if not demo.data.get("autopilot_policy") or with_order or with_mrp:
+            request_jobs.queue_daily_check(db, slug)
         from p2p.platform import exception_cases  # noqa: PLC0415 - cases build on the platform
 
         exception_cases.schedule(slug)
@@ -546,10 +547,7 @@ def reset_company(
             and not with_order
             and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS)
         ):
-            # the walk-through's company starts with the files to upload, not the demand already loaded
-            # This opening snapshot gives the review its unworked production orders.
-            # Live imports and the scheduled store check still use the company policy.
-            result.demand = import_demand(db, folder, tenant=None if demo.data.get("autopilot_policy") else slug)
+            result.demand = import_demand(db, folder, tenant=slug)
             if result.demand.rejected:
                 first = result.demand.rejected[0]
                 raise DemoError(
@@ -561,6 +559,9 @@ def reset_company(
         result.credentials_file = credentials
     if state == "live":
         go_live(slug)
+    if demo.data.get("autopilot_policy"):
+        with Session(routing.engine_for(slug)) as db:
+            _publish_demo_policy(db, demo, slug)
     return result
 
 

@@ -15,6 +15,7 @@ from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
 from p2p.main import app
 from p2p.orders.selection_rule import rule_for
 from p2p.platform import demo, demo_cases, emails, mail, routing, tenants
+from p2p.requests import jobs as request_jobs
 
 REVIEW_DAY = date(2026, 12, 4)
 BOARDS = {
@@ -44,6 +45,14 @@ def review(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterato
         pin_today(REVIEW_DAY)
         demo.reset_company(demo.company("apex"), folder / "dataset", credentials=None, slug=slug)
         result = demo_cases.populate(slug)
+        with tenants.control_session() as control:
+            assert (
+                control.scalar(
+                    text("select count(*) from job where tenant_slug = :t and kind = :k and status = 'queued'"),
+                    {"t": slug, "k": request_jobs.CHECK_JOB},
+                )
+                == 1
+            )
         with Session(routing.engine_for(slug)) as db:
             yield Review(slug, db, result)
     finally:
@@ -57,6 +66,17 @@ def review(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterato
 def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(review: Review) -> None:
     # Given the review date and an Apex reset followed by populate
     assert review.result.stopped is None, review.result.stopped
+    shortage = review.result.cases["Shortage with no price"]
+    assert review.db.execute(
+        text("""
+            select o.designation, c.status, c.confirmed_by
+            from stock_check c join material_request m on m.no = c.mr_no
+            join org_user o on o.code = m.requested_by
+            where m.no = :m and c.status in ('confirmed', 'corrected') order by c.id desc limit 1
+        """),
+        {"m": shortage},
+    ).one() == ("Operations", "confirmed", "service:autopilot")
+    assert review.db.scalar(text("select count(*) from autopilot_policy_version")) == 2
     # When each of the five people opens their own dashboard
     previous_day = business_today() if today_is_pinned() else None
     pin_today(REVIEW_DAY)
