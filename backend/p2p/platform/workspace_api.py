@@ -1137,6 +1137,7 @@ def exception_list(db: Db, ctx: Ctx, kind: str | None = None, mine: bool = False
     return {
         "as_of": today.isoformat(),
         "kinds": [{"key": k, "title": t} for k, t in exceptions.KINDS.items()],
+        "areas": [{"key": k, "title": t} for k, t in exceptions.AREAS.items()],
         "rows": rows,
     }
 
