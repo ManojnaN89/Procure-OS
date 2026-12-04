@@ -19,6 +19,8 @@ const ExceptionsView = {
 
   async render(container) {
     const { menu, params = {} } = Router.context || {};
+    this.areaPage = menu?.key === "exceptions";
+    if (this.areaPage) return this.renderAreas(container, params);
     this.approvalsPage = menu?.key === "approvals";
     this.kind = params.kind || "";
     this.mine = params.mine == null ? !this.failedJobs && !Auth.can("invoice.match", "payment.view") : params.mine === "true";
@@ -85,6 +87,60 @@ const ExceptionsView = {
     }
   },
 
+  async renderAreas(container, params) {
+    this.kind = params.kind || "";
+    this.mine = params.mine === "true";
+    this.area = params.area || "";
+    this.waiting = ["0", "3", "8"].includes(params.waiting) ? params.waiting : "";
+    this.caseRef = params.caseRef || "";
+    this.taskId = this.caseRef ? params.taskId : null;
+    this.listHref = window.location.hash || "#/exceptions";
+    this.rows = [];
+    container.innerHTML = UI.pageHeader({ title: "Exceptions" }) + `
+      <section id="excCard" class="exception-page" aria-label="Open cases">
+        <div data-exception-areas></div>
+        <div class="exception-filters" data-exception-filters hidden>
+          <div data-exception-scope>${UI.filterChips({ label: "Case scope", items: [
+            { key: "all", label: "All", active: !this.mine }, { key: "mine", label: "Mine", active: this.mine },
+          ] })}</div>
+          <div data-exception-area-filter></div>
+          ${UI.filterSelect({ label: "Waiting", name: "waiting", value: this.waiting, options: [
+            ["", "Any"], ["0", "0-2 working days"], ["3", "3-7 working days"], ["8", "8+ working days"],
+          ] })}
+          <span id="excSummary" role="status"></span>
+        </div>
+        <div id="excList" class="card">${UI.skeletonRows(6, "Loading exceptions")}</div>
+      </section>`;
+    const card = container.querySelector("#excCard");
+    const setArea = (area) => {
+      this.area = area;
+      Router.rememberFilters({ area: area || null });
+      this.applyAreas(card);
+    };
+    UI.bindFilterChips(card.querySelector("[data-exception-scope]"), (key) => {
+      this.mine = key === "mine";
+      Router.rememberFilters({ mine: String(this.mine) });
+      this.applyAreas(card);
+    });
+    card.addEventListener("change", (event) => {
+      const { name, value } = event.target;
+      if (name === "area") setArea(value);
+      if (name === "waiting") {
+        this.waiting = value;
+        Router.rememberFilters({ waiting: value || null });
+        this.applyAreas(card);
+      }
+    });
+    card.addEventListener("click", (event) => {
+      const tile = event.target.closest("[data-exception-area]");
+      if (tile) setArea(this.area === tile.dataset.exceptionArea ? "" : tile.dataset.exceptionArea);
+      const button = event.target.closest("[data-exception-record]");
+      if (button) this.preview(card, this.rows[Number(button.dataset.exceptionRecord)], button);
+    });
+    await this.load();
+    if (this.caseRef && card.isConnected && this.rows.length === 1) this.preview(card, this.rows[0]);
+  },
+
   async load() {
     const box = document.getElementById("excList");
     if (!box) return;
@@ -121,7 +177,94 @@ const ExceptionsView = {
     this.all = data.rows || [];
     this.asOf = data.as_of;
     this.kinds = data.kinds || [];
+    if (this.areaPage) {
+      this.areas = data.areas || [];
+      this.drawAreaFilters(box.closest("#excCard"));
+      return;
+    }
     this.apply();
+  },
+
+  drawAreaFilters(card) {
+    const counts = new Map(this.areas.map(({ key }) => [key, { count: 0, oldest: 0 }]));
+    for (const row of this.areaCandidates()) {
+      const tile = counts.get(row.area);
+      tile.count++;
+      tile.oldest = Math.max(tile.oldest, row.age_days);
+    }
+    card.querySelector("[data-exception-areas]").innerHTML = UI.kpiRow(this.areas.map(({ key, title }) => {
+      const { count, oldest } = counts.get(key);
+      return `<button class="kpi exception-tile" type="button" data-exception-area="${this.esc(key)}" aria-pressed="false">
+        <span class="kpi-label">${this.esc(title)}</span><span class="kpi-value">${count}</span>
+        <span class="kpi-sub" data-tone="${this.ageTone(oldest)}">${count ? `oldest ${plural(oldest, "day")}` : "—"}</span></button>`;
+    }), "Cases by area");
+    if (!counts.has(this.area)) this.area = "";
+    const filters = card.querySelector("[data-exception-filters]");
+    filters.querySelector("[data-exception-area-filter]").innerHTML = UI.filterSelect({
+      label: "Area", name: "area", value: this.area, options: [["", "All"], ...this.areas.map(({ key, title }) => [key, title])],
+    });
+    filters.hidden = false;
+    this.applyAreas(card);
+  },
+
+  areaCandidates() {
+    return this.all.filter((row) => (!this.kind || row.kind === this.kind) && (!this.caseRef || row.ref === this.caseRef)
+      && (!this.taskId || String(row.task_id) === this.taskId));
+  },
+
+  ageTone(age) {
+    return age >= 8 ? "danger" : age >= 3 ? "warning" : "neutral";
+  },
+
+  applyAreas(card) {
+    this.rows = this.areaCandidates().filter((row) => (!this.mine || row.mine) && (!this.area || row.area === this.area)
+      && (!this.waiting || this.ageTone(row.age_days) === { "0": "neutral", "3": "warning", "8": "danger" }[this.waiting]));
+    card.querySelector('select[name="area"]').value = this.area;
+    card.querySelectorAll("[data-exception-area]").forEach((tile) => {
+      tile.setAttribute("aria-pressed", String(tile.dataset.exceptionArea === this.area));
+    });
+    card.querySelectorAll("[data-exception-scope] [data-filter-key]").forEach((button) => {
+      button.setAttribute("aria-pressed", String((button.dataset.filterKey === "mine") === this.mine));
+    });
+    card.querySelector("#excSummary").textContent = plural(this.rows.length, "case");
+    card.querySelector("#excList").innerHTML = this.areaTable();
+  },
+
+  areaTable() {
+    const groups = new Map(this.areas.map(({ key }) => [key, []]));
+    this.rows.forEach((row, index) => groups.get(row.area).push({ row, index }));
+    const sections = this.areas.map(({ key, title }) => {
+      const entries = groups.get(key);
+      if (!entries.length) return "";
+      entries.sort((a, b) => b.row.age_days - a.row.age_days);
+      return `<tbody><tr class="exception-group"><th scope="rowgroup" colspan="6">${this.esc(title)}
+        <span>${entries.length}</span></th></tr>${entries.map(({ row, index }) => this.areaRow(row, index)).join("")}</tbody>`;
+    }).join("");
+    return `<div class="exception-table-wrap"><table class="exception-table" aria-label="Open cases">
+      <thead><tr>${["Case", "What is wrong", "Cause", "Owner", "Waiting", "Next step"].map((heading) =>
+        `<th scope="col">${heading}</th>`).join("")}</tr></thead>${sections}</table></div>
+      ${this.rows.length ? "" : UI.emptyState({ title: "No matching cases", compact: true })}`;
+  },
+
+  areaRow(row, index) {
+    const cause = { supplier: "External · supplier", bank: "External · bank" }[row.party] || "Internal · our team";
+    const candidate = this.recordLink({ ...row, link: row.record_link || row.link });
+    const hasRecord = candidate && (row.record_link || Router.resolve(candidate).id || /[?&](?:proposal|taskId)=/.test(candidate));
+    const href = hasRecord ? candidate : "";
+    const actionHref = row.action_link && this.recordLink({ ...row, link: row.action_link });
+    const control = (label, cls, link) => link ? `<a class="${cls}" href="${this.esc(link)}">${this.esc(label)}</a>` :
+      `<button type="button" class="${cls}" data-exception-record="${index}">${this.esc(label)}</button>`;
+    const owner = DashKit.person(row.owner_name) || "Unassigned";
+    const role = DashKit.person(row.owner_role);
+    const action = row.action_link && !actionHref ? "Review case" : row.action_label;
+    return `<tr>
+      <td>${control(row.record_no || row.ref, "exception-number", href)}
+        <div class="exception-sub">${this.esc(row.short_title || row.title || row.kind_title)}${row.amount == null ? "" : ` · ${this.esc(UI.money(row.amount, true))}`}</div></td>
+      <td>${this.esc(UI.displayText(this.reason(row, row.issue || row.reason)))}</td>
+      <td>${UI.pill(cause, cause.startsWith("Internal") ? "draft" : "info", { dot: false })}</td>
+      <td>${this.esc(owner)}${role ? `<div class="exception-sub">${this.esc(role)}</div>` : ""}</td>
+      <td><span class="exception-age" data-tone="${this.ageTone(row.age_days)}">${plural(row.age_days, "day")}</span></td>
+      <td>${control(action, "btn btn-sm", actionHref || href)}</td></tr>`;
   },
 
   apply() {
@@ -268,9 +411,9 @@ const ExceptionsView = {
     return DashKit.person(row.case?.assignee_name) || DashKit.person(row.owner) || "Unassigned";
   },
 
-  reason(row) {
-    return row.kind === "held_stock" ? String(row.reason || "").replace(/\b(\d+\.\d+)\s+of\b/g,
-      (_, quantity) => `${formatQty(quantity)} of`) : row.reason;
+  reason(row, reason = row.reason) {
+    return row.kind === "held_stock" ? String(reason || "").replace(/\b(\d+\.\d+)\s+of\b/g,
+      (_, quantity) => `${formatQty(quantity)} of`) : reason;
   },
 
   labelAction(row) {

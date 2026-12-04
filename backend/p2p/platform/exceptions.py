@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from functools import partial
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import quote
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -75,6 +76,42 @@ KINDS: dict[str, str] = {
     "stock_discrepancy": "Stock found less than the books",
     "draft_request": "Draft requests not submitted",
 }
+AREAS: dict[str, str] = {
+    "planning": "Planning", "buying": "Buying", "suppliers": "Suppliers",
+    "receiving": "Receiving", "invoices": "Invoices", "payments": "Payments",
+}  # fmt: skip
+AREA_KINDS: dict[str, tuple[str, ...]] = {
+    "planning": ("approval", "demand", "plan_changed", "below_level", "need_at_risk", "stock_check_unconfirmed",
+                 "draft_request", "job_failed"),
+    "buying": ("proposal", "order", "consolidated_source", "ai_handover", "rfq_no_response", "quote_sender_check",
+               "quote_expired", "path_case", "email_failed"),
+    "suppliers": ("supplier", "late_supply", "po_late", "po_ack_overdue", "supplier_ack_confirm", "supplier_sender_check"),
+    "receiving": ("unordered", "receipt_excess", "return_outcome", "inspection", "return_draft", "held_stock",
+                  "stock_discrepancy"),
+    "invoices": ("invoice", "invoice_authorise", "invoice_approve", "invoice_sender_check", "service"),
+    "payments": ("payment_failed", "payment_left_out", "tds_to_confirm", "payment_unsettled", "advance_unused"),
+}  # fmt: skip
+AREA_BY_KIND = {kind: area for area, kinds in AREA_KINDS.items() for kind in kinds}
+PARTY_BY_KIND: dict[str, Literal["supplier", "bank"]] = {
+    "po_late": "supplier",
+    "late_supply": "supplier",
+    "payment_failed": "bank",
+}
+CASE_ACTIONS = {
+    "approval": "Approve", "proposal": "Decide", "late_supply": "Ask to expedite", "po_late": "Send reminder",
+    "po_ack_overdue": "Send reminder", "invoice_approve": "Approve", "invoice_authorise": "Authorise",
+    "invoice": "Review invoice", "invoice_sender_check": "Read email", "service": "Confirm service",
+    "receipt_excess": "Decide excess", "return_outcome": "Decide return", "inspection": "Inspect",
+    "return_draft": "Dispatch return", "held_stock": "Review hold", "stock_discrepancy": "Check stock",
+    "payment_failed": "Pay", "payment_left_out": "Review payment run", "tds_to_confirm": "Confirm tax",
+    "payment_unsettled": "Check settlement", "advance_unused": "Recover advance",
+    "rfq_no_response": "Review replies", "quote_sender_check": "Check sender", "quote_expired": "Renew quote",
+    "path_case": "Choose buying route", "supplier_ack_confirm": "Record acknowledgement",
+    "supplier_sender_check": "Check sender", "order": "Review order", "consolidated_source": "Review order",
+    "demand": "Review change", "plan_changed": "Review plan", "below_level": "Review stock",
+    "need_at_risk": "Review shortage", "stock_check_unconfirmed": "Confirm stock check", "draft_request": "Submit request",
+    "email_failed": "Review email", "job_failed": "Review job", "ai_handover": "Review handover",
+}  # fmt: skip
 SOURCING_NEXT: dict[str, tuple[str, str]] = {  # task kind (block 6): the permission that acts, next step
     "rfq_no_response": (
         "rfq.create",
@@ -159,6 +196,13 @@ class Stuck:
     title: str | None = None
     waiting_for: str | None = None
     subject: str | None = None
+    party: Literal["internal", "supplier", "bank"] | None = None
+    action_label: str | None = None
+    record_no: str | None = None
+    record_link: str | None = None
+    action_link: str | None = None
+    short_title: str | None = None
+    issue: str | None = None
 
 
 def _day(ts: Any) -> date:
@@ -210,20 +254,26 @@ def _invoices(db: Session) -> Iterator[Stuck]:
     rows = _rows(
         db,
         "select i.no, i.supplier_invoice_no, i.total, i.received_on, i.block_reason, i.entered_by, "
+        "coalesce(s.trade_name, s.legal_name) as supplier, "
         "(select array_agg(distinct r) from match_result m, unnest(coalesce(m.reasons, array[m.reason_codes])) r "
         " where m.invoice_no = i.no and m.result = 'blocked' and m.resolved_at is null) as reasons, "
         "(select p.payload from proposal p where p.action = 'invoice.release_block' and p.status = 'pending' "
         " and p.payload->>'invoice' = i.no limit 1) as release, "
         "(select p.proposed_by_id from proposal p where p.action = 'invoice.release_block' and p.status = 'pending' "
         " and p.payload->>'invoice' = i.no limit 1) as asker "
-        "from invoice i where i.type = 'invoice' and i.status = 'blocked' and i.payment_block <> 'duplicate'",
+        "from invoice i left join supplier s on s.code = i.supplier_code "
+        "where i.type = 'invoice' and i.status = 'blocked' and i.payment_block <> 'duplicate'",
     )
     for r in rows:
         no, see = r["no"], ("invoice.view", "invoice.match", "invoice.approve")
-        common = {"kind": "invoice", "ref": no, "link": f"#/invoices/{no}", "since": r["received_on"]}
         reason = r["block_reason"] or "Blocked by the match"
         amount = Decimal(r["total"])
         reasons = list(r["reasons"] or [])
+        common = {
+            "kind": "invoice", "ref": no, "link": f"#/invoices/{no}", "since": r["received_on"],
+            "record_no": r["supplier_invoice_no"], "short_title": r["supplier"],
+            "party": "supplier" if {matching.PRICE, matching.QTY}.intersection(reasons) else "internal",
+        }  # fmt: skip
         if r["release"] is not None:
             payload = r["release"] if isinstance(r["release"], dict) else {}
             price = payload.get("kind") == "price"
@@ -242,7 +292,7 @@ def _invoices(db: Session) -> Iterator[Stuck]:
                 **common, reason=reason, owner=owner, next_step=RELEASE[2], amount=amount,
                 act="invoice.approve", see=see, people=frozenset({who}) if who else frozenset(),
                 not_by=frozenset(not_by),
-                waiting_for=str(person[0]) if person else RELEASE[0],
+                waiting_for=str(person[0]) if person else RELEASE[0], action_label="Release or reject",
                 check=partial(
                     _may_release,
                     db,
@@ -268,11 +318,14 @@ def _invoices(db: Session) -> Iterator[Stuck]:
             names = " or ".join(name_of(db, c) for c in sorted(people)) or "the requester"
             yield Stuck(
                 **common, reason=reason, owner=f"Requester: {names}", amount=amount, people=people, see=see,
+                action_label="Confirm service",
                 next_step="Confirm the service that was done (Confirm services); the invoice is then matched again",
             )  # fmt: skip
         else:
             owner, act, step = INVOICE_NEXT.get(reasons[0] if reasons else "", AP)
-            yield Stuck(**common, reason=reason, owner=owner, next_step=step, amount=amount, act=act, see=see)
+            action = "Ask for a credit note" if matching.QTY in reasons and matching.PRICE not in reasons else None
+            yield Stuck(**common, reason=reason, owner=owner, next_step=step, amount=amount, act=act, see=see,
+                        action_label=action)  # fmt: skip
 
 
 def _unordered(db: Session) -> Iterator[Stuck]:
@@ -280,32 +333,43 @@ def _unordered(db: Session) -> Iterator[Stuck]:
     for r in unordered.listing(db, open_only=True):
         no, state, po = r["no"], r["status"], r["po_no"]
         reason = f"Goods received without an order from {r['supplier']} ({r['item_name']}): {r['reason']}"
-        common = {"kind": "unordered", "ref": no, "link": "#/receive-without-order", "since": r["received_on"]}
+        common = {
+            "kind": "unordered",
+            "ref": no,
+            "link": "#/receive-without-order",
+            "since": r["received_on"],
+            "record_link": f"#/receive-without-order/{quote(no, safe='')}",
+        }
         if state == "pending":
             yield Stuck(
                 **common, reason=reason, owner="Purchase manager", act=unordered.APPROVE, see=see,
+                action_label="Approve",
                 next_step="Approve the goods (the buyer then orders them) or reject them (they go back)",
                 not_by=frozenset({str(r["posted_by"])}),
             )  # fmt: skip
         elif state == "approved":
             yield Stuck(
                 **common, reason=reason + " (approved)", owner="Buyer (not who received the goods)", act="po.create",
+                action_label="Make order",
                 see=see, next_step="Raise the order after the fact at the price agreed with the supplier",
                 check=partial(_not_received_by, db, r["received_by"]),
             )  # fmt: skip
         elif state == "rejected":
             yield Stuck(
                 **common, reason=reason + " (rejected)", owner="Store", act="grn.create", see=see,
+                action_label="Raise return",
                 next_step="Send the goods back to the supplier and record the return",
             )  # fmt: skip
         elif r["po_status"] in goods.RECEIVABLE:
             yield Stuck(
                 **common, reason=reason + f" (ordered on {po})", owner="Store", act="grn.create", see=see,
+                action_label="Post receipt",
                 next_step=f"Post the goods receipt on {po}",
             )  # fmt: skip
         else:
             yield Stuck(
                 **common, reason=reason + f" (ordered on {po}, {r['po_status']})", owner="Buyer", act="po.send",
+                action_label="Send order",
                 see=see, next_step=f"Get {po} approved and sent; the store then receives the goods on it",
             )  # fmt: skip
 
@@ -357,7 +421,10 @@ def _services(db: Session, today: date) -> Iterator[Stuck]:
 def _approvals(db: Session) -> Iterator[Stuck]:
     for r in _rows(
         db,
-        "select r.no, r.total_value, s.approver, s.delegate, s.opened_at, s.reminded_at, s.task_id from approval_step s "
+        "select r.no, r.total_value, s.approver, s.delegate, s.opened_at, s.reminded_at, s.task_id, "
+        "(select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
+        "where l.request_no = r.no and l.status <> 'cancelled' order by l.line_no limit 1) as item "
+        "from approval_step s "
         "join request r on r.no = s.request_no where s.status = 'pending' and s.round = r.approval_round "
         "and r.status = 'submitted' and s.reminded_at is not null",
     ):
@@ -367,7 +434,7 @@ def _approvals(db: Session) -> Iterator[Stuck]:
             f"Waiting for approval; reminded on {_day(r['reminded_at']):%d %b %Y} and still not decided",
             f"Approver: {name_of(db, who)}", "Approve, reject or return the request", _day(r["opened_at"]),
             amount=Decimal(r["total_value"]), people=frozenset({who}), see=("request.approve",),
-            task_id=r["task_id"],
+            task_id=r["task_id"], issue="Waiting for the Manager to approve", short_title=r["item"],
         )  # fmt: skip
 
 
@@ -460,7 +527,8 @@ def _suppliers(db: Session, today: date, calendar: BusinessCalendar) -> Iterator
         for f in alerts.RULES[rule](ctx):
             yield Stuck(
                 "supplier", f.subject_id, f.link, f"{f.title}. {f.detail}", "Buyer", step, f.since or today,
-                act=act, see=(act,),
+                act=act, see=(act,), party="supplier" if f.rule == "late_delivery" else "internal",
+                action_label="Send reminder", short_title=f.title,
             )  # fmt: skip
 
 
@@ -547,15 +615,18 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
     goods above an order are their `receipt_excess` row, and a hold on a draft return is its `return_draft` row."""
     rows = _rows(
         db,
-        "select h.id, h.item_code, h.location_code, h.quality, h.left_qty, h.held_at, "
+        "select h.id, h.item_code, h.location_code, h.quality, h.left_qty, h.held_at, h.gr_no, h.reason, "
+        "(h.quality = 'blocked' and h.source = 'decision' and parent.source = 'receipt') as rejected, "
         "coalesce(i.name, h.item_code) as item, coalesce(l.name, h.location_code) as place "
-        "from stock_hold h left join item i on i.code = h.item_code left join location l on l.code = h.location_code "
+        "from stock_hold h left join stock_hold parent on parent.id = h.parent_id "
+        "left join item i on i.code = h.item_code left join location l on l.code = h.location_code "
         "where h.closed_at is null and h.left_qty > 0 and h.source <> 'excess' and not (h.source = 'receipt' and exists ("
         "select 1 from goods_receipt g where g.no = h.gr_no and g.inspection_status = 'pending')) "
         "and not exists (select 1 from supplier_return_line rl join supplier_return r on r.no = rl.return_no "
         "where rl.hold_id = h.id and r.status = 'draft') order by h.id",
     )
     for r in rows:
+        hold_link = f"#/returns?view=holds&hold={r['id']}"
         next_step = (
             "Decide the hold: release to usable or block"
             if r["quality"] == "quarantine"
@@ -566,6 +637,12 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
             f"{r['left_qty']} of {r['item']} held at {r['place']}", "Store",
             next_step, _day(r["held_at"]), act="stock.quality", see=("stock.view", "stock.quality"),
             case_key=f"held_stock:{r['id']}",
+            party="supplier" if r["rejected"] else "internal", short_title=r["item"],
+            record_no=r["gr_no"] if r["rejected"] else None,
+            record_link=f"#/receiving/{quote(r['gr_no'], safe='')}" if r["rejected"] else hold_link,
+            action_label="Raise return" if r["rejected"] else None,
+            action_link=hold_link if r["rejected"] else None,
+            issue=f"{r['left_qty']} of {r['item']} rejected at inspection: {r['reason']}" if r["rejected"] else None,
         )  # fmt: skip
 
 
@@ -752,12 +829,24 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
     see = ("payment.approve", "payment.record", "tds.confirm")
     for r in _rows(
         db,
-        "select id, kind, title, assignee, payload, created_at, status, due_at from task "
-        "where kind = any(:k) and status in ('open', 'overdue') order by id",
+        "select t.id, t.kind, t.title, t.assignee, t.payload, t.created_at, p.run_no, "
+        "coalesce(s.trade_name, s.legal_name) as supplier_name from task t "
+        "left join payment p on p.no = t.payload->>'payment' "
+        "left join supplier s on s.code = p.supplier_code "
+        "where t.kind = any(:k) and t.status in ('open', 'overdue') order by t.id",
         k=["payment_failed", "payment_left_out"],
     ):
         code = org_code_of(db, int(r["assignee"]))
         kind = "payment_failed" if r["kind"] == "payment_failed" else "payment_left_out"
+        payload = r["payload"] or {}
+        run_no = payload.get("run") or r["run_no"]
+        reason = str(payload.get("reason") or "")
+        supplier = str(payload.get("supplier") or "")
+        bank_details = (
+            kind == "payment_failed"
+            and supplier
+            and any(word in reason.lower() for word in ("ifsc", "account number", "bank details"))
+        )
         yield Stuck(
             kind,
             str((r["payload"] or {}).get("run") or (r["payload"] or {}).get("payment") or r["id"]),
@@ -771,6 +860,11 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
             act="payment.record" if kind == "payment_failed" else "payment.approve",
             people=frozenset({code}) if code else frozenset(),
             see=see,
+            short_title=r["supplier_name"],
+            record_link=f"#/payments/runs/{quote(run_no, safe='')}" if run_no else None,
+            action_label="Fix bank details" if bank_details else None,
+            action_link=f"#/vendors/{quote(supplier, safe='')}" if bank_details else None,
+            issue=f"Payment returned by the bank: {reason}" if kind == "payment_failed" and reason else None,
         )
     for r in _rows(
         db,
@@ -796,7 +890,8 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
         )
     for r in _rows(
         db,
-        "select p.no, p.recorded_at, p.amount, p.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier "
+        "select p.no, p.run_no, p.recorded_at, p.amount, p.supplier_code, "
+        "coalesce(s.trade_name, s.legal_name) as supplier "
         "from payment p join supplier s on s.code = p.supplier_code where p.status = 'recorded' "
         "and p.recorded_at <= :d order by p.recorded_at",
         d=today,
@@ -814,6 +909,8 @@ def _payments(db: Session, today: date, calendar: BusinessCalendar) -> Iterator[
             amount=Decimal(r["amount"]),
             act="payment.record",
             see=("payment.record", "payment.view"),
+            short_title=r["supplier"],
+            record_link=f"#/payments/runs/{quote(r['run_no'], safe='')}" if r["run_no"] else None,
         )
     for r in _rows(
         db,
@@ -859,6 +956,7 @@ def _planning_signals(db: Session) -> Iterator[Stuck]:
         code = org_code_of(db, int(r["assignee"]))
         act = str(p.get("act") or "mrp.run")
         since = p.get("since")
+        late_order = p.get("order") if p.get("signal") == "po_late" else None
         below_level = p.get("signal") == "below_level"
         title = None
         if below_level:
@@ -871,6 +969,7 @@ def _planning_signals(db: Session) -> Iterator[Stuck]:
             act=act, see=(act, "stock.view", "material.manage"),
             people=frozenset({code}) if code else frozenset(), task_id=int(r["id"]),
             case_key=str(r["case_key"] or ""), title=title,
+            record_link=f"#/purchase-orders/{quote(late_order, safe='')}" if late_order else None,
         )  # fmt: skip
 
 
@@ -937,7 +1036,12 @@ def _case_fields(db: Session, s: Stuck) -> dict[str, Any] | None:
         return None
     code = org_code_of(db, int(row[1]))
     due = row[2]
-    label = name_of(db, code) if code else None
+    person = (
+        db.execute(text("select name, designation from org_user where code = :c"), {"c": code}).first()
+        if code
+        else None
+    )
+    label = str(person[0]) if person else None
     if label is None:  # a login with no person record still has an owner: its own display name
         found = db.execute(text("select display_name from user_profile where user_id = :u"), {"u": int(row[1])}).first()
         label = str(found[0]) if found and found[0] else None
@@ -945,10 +1049,32 @@ def _case_fields(db: Session, s: Stuck) -> dict[str, Any] | None:
         "task_id": row[0],
         "assignee": code or label or f"user:{row[1]}",
         "assignee_name": label or f"login {row[1]}",
+        "assignee_role": person[1] if person else None,
         "due_at": due.isoformat() if hasattr(due, "isoformat") else str(due),
         "overdue": row[3] == "overdue" or due < business_now(),
         "level": row[4],
     }
+
+
+def _owner_display(db: Session, s: Stuck, fields: dict[str, Any]) -> tuple[str | None, str | None]:
+    name = fields.get("assignee_name")
+    owner_role, separator, _ = s.owner.partition(": ")
+    role = fields.get("assignee_role") or (owner_role if separator else None)
+    if s.kind == "approval" or role == "Approver":
+        role = "Manager"
+    if name and not name.startswith("login "):
+        return name, role
+    if s.waiting_for and separator and s.kind == "invoice":
+        return s.waiting_for, role
+    if s.people:
+        people = _rows(
+            db, "select name, designation from org_user where code = any(:codes) order by name", codes=sorted(s.people)
+        )
+        if people:
+            return " or ".join(p["name"] for p in people), role or (
+                people[0]["designation"] if len(people) == 1 else None
+            )
+    return None, role or (owner_role if not fields else None)
 
 
 def for_user(
@@ -977,10 +1103,19 @@ def for_user(
         case = dict(s.case) if s.case else {}
         if fields:
             case.update(fields)
+        owner_name, owner_role = _owner_display(db, s, fields or {})
         out.append(
             {
                 "kind": s.kind, "kind_title": KINDS[s.kind], "ref": s.ref, "link": s.link, "reason": s.reason,
                 "owner": s.owner,
+                "area": AREA_BY_KIND[s.kind], "party": s.party or PARTY_BY_KIND.get(s.kind, "internal"),
+                "action_label": s.action_label or CASE_ACTIONS.get(s.kind, "Review case"),
+                "owner_name": owner_name, "owner_role": owner_role,
+                **({"record_no": s.record_no} if s.record_no else {}),
+                **({"record_link": s.record_link} if s.record_link else {}),
+                **({"action_link": s.action_link} if s.action_link else {}),
+                **({"short_title": s.short_title} if s.short_title else {}),
+                **({"issue": s.issue} if s.issue else {}),
                 "next_step": f"Waiting for {s.waiting_for}" if s.waiting_for and not acts else s.next_step,
                 "since": s.since.isoformat(),
                 "age_days": working_days_between(s.since, today, calendar),
