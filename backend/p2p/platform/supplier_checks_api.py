@@ -95,6 +95,7 @@ def new_supplier_checks(db: Db, ctx: Reviewer) -> list[SupplierCheck]:
         code = supplier["id"]
         identity_checked = supplier["identity_checked"]
         check = documents.check_supplier(db, code, today)
+        reasons = supplier_status.activation_reasons(db, code, today)
         fact = facts[code]
         result.append(
             {
@@ -104,10 +105,10 @@ def new_supplier_checks(db: Db, ctx: Reviewer) -> list[SupplierCheck]:
                 "unverified_documents": supplier["unverified_documents"],
                 "identity_checked": identity_checked,
                 "passes_check": check.ok,
-                "ready_to_activate": identity_checked and check.ok,
+                "ready_to_activate": not reasons,
                 "can_check": code in to_verify,
                 "can_activate": queue["can_activate"],
-                "reasons": ([] if identity_checked else ["Identity check is due."]) + check.blocking,
+                "reasons": reasons,
                 "pan": fact["pan"] if allowed else None,
                 "gstin": fact["gstin"] if allowed else None,
                 "bank": "Verified"

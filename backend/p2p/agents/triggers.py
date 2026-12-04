@@ -369,6 +369,23 @@ def _acknowledged(db: Session, signal: Signal) -> bool:
     )
 
 
+def _signal_run(db: Session, signal: Signal) -> tuple[int, str] | None:
+    if not signal.mr_no:
+        return None
+    row = db.execute(
+        text("""
+            select min(r.mrp_run_id), min(m.status)
+            from material_request_line l
+            left join material_requirement r on r.id = l.requirement_id
+            left join mrp_run m on m.id = r.mrp_run_id
+            where l.mr_no = :no and l.status <> 'cancelled'
+            having count(*) = count(r.mrp_run_id) and count(distinct r.mrp_run_id) = 1
+        """),
+        {"no": signal.mr_no},
+    ).first()
+    return (int(row[0]), str(row[1])) if row else None
+
+
 def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, int]:
     """Find today's signals, open one task for each and complete the tasks of the signals that have gone. Commits."""
     now = now or _now()
@@ -389,6 +406,9 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
     for signal in sorted(found, key=lambda s: s.key):
         if _open_task(db, signal.key) is not None or _acknowledged(db, signal):
             continue
+        run = _signal_run(db, signal)
+        if run and run[1] == "superseded":
+            continue
         who = _assignee(db, tenant, signal)
         if who is None:
             continue
@@ -396,7 +416,8 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
         tasks.create_task(
             db, tenant, kind=KIND, title=signal.title, assignee=who, sla_hours=days * place.hours_per_day,
             escalation_chain=demand_cases.chain(db, tenant, who),
-            payload={**signal.payload, "signal": signal.kind, "ref": signal.ref, "link": signal.link,
+            payload={**signal.payload, **({"mrp_run_id": run[0]} if run else {}),
+                     "signal": signal.kind, "ref": signal.ref, "link": signal.link,
                      "since": signal.since.isoformat(), "calendar_location": signal.location, "act": signal.act},
             calendar=place, email_note=signal.next_step, now=now.astimezone(UTC), case_key=signal.key,
             step=LABELS[signal.kind],
@@ -406,11 +427,14 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
     for row in open_signals(db):
         if row["case_key"] in wanted:
             continue
-        tasks.complete_task(db, int(row["id"]), None, now=now.astimezone(UTC))
-        audit.record(
-            db, audit.SYSTEM, "planning.trigger.resolved", "task", int(row["id"]),
-            reason="the signal has gone",
-        )  # fmt: skip
+        tasks.complete_task(
+            db,
+            int(row["id"]),
+            None,
+            now=now.astimezone(UTC),
+            reason="The condition that raised this planning signal has cleared.",
+            commit=False,
+        )
         counts["closed"] += 1
     for signal in found:
         events.emit(

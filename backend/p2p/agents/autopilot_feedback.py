@@ -39,6 +39,7 @@ def _publish(
     *,
     people: set[int | None],
     stopped: bool = False,
+    task_id: int | None = None,
 ) -> None:
     from p2p.invoices.track import Reader
 
@@ -62,7 +63,15 @@ def _publish(
         if "track.view" not in reader.grants or not reader.can_read(kind, no):
             continue
         nid = notifications.notify(
-            db, tenant, user_id, notice, title, link=f"#/track/{quote(no, safe='')}", email=False, commit=False
+            db,
+            tenant,
+            user_id,
+            notice,
+            title,
+            link=f"#/track/{quote(no, safe='')}",
+            task_id=task_id,
+            email=False,
+            commit=False,
         )
         audit.record(db, ACTOR, "notification.create", "notification", nid, after={"user_id": user_id, "kind": notice})
 
@@ -74,6 +83,7 @@ def demand(db: Session, tenant: str, before: dict[int, DemandState]) -> None:
     require_tenant(db, tenant)
     grouped: dict[tuple[str, str, str, str], set[int]] = defaultdict(set)
     people: dict[tuple[str, str, str, str], set[int | None]] = defaultdict(set)
+    task_ids: dict[tuple[str, str, str, str], set[int | None]] = defaultdict(set)
     for line in rows(
         db,
         """
@@ -117,6 +127,7 @@ def demand(db: Session, tenant: str, before: dict[int, DemandState]) -> None:
             verb, reason = ("covered" if line["covered"] else "checked"), ""
         key = line["no"], line["order_no"], verb, reason
         grouped[key].add(line["id"])
+        task_ids[key].add(line["task_id"])
         people[key].update(
             {
                 _user(line["imported_by"]),
@@ -132,11 +143,20 @@ def demand(db: Session, tenant: str, before: dict[int, DemandState]) -> None:
             title += " from stock"
         if reason:
             title += f": {reason}"
-        _publish(db, tenant, "material_request", no, title, people=people[key], stopped=verb == "held")
+        task_id = next(iter(task_ids[key])) if verb == "held" and len(task_ids[key]) == 1 else None
+        _publish(db, tenant, "material_request", no, title, people=people[key], stopped=verb == "held", task_id=task_id)
 
 
 def record(
-    db: Session, tenant: str, kind: str, no: str, title: str, *, assignee: int | None = None, stopped: bool = False
+    db: Session,
+    tenant: str,
+    kind: str,
+    no: str,
+    title: str,
+    *,
+    assignee: int | None = None,
+    stopped: bool = False,
+    task_id: int | None = None,
 ) -> None:
     require_tenant(db, tenant)
     if kind == "request":
@@ -158,7 +178,14 @@ def record(
         {"kind": kind, "no": no, "actions": [f"{kind}.create", f"{kind}.submit"]},
     ).scalars()
     _publish(
-        db, tenant, kind, no, title, people={assignee, requester, *(_user(actor) for actor in makers)}, stopped=stopped
+        db,
+        tenant,
+        kind,
+        no,
+        title,
+        people={assignee, requester, *(_user(actor) for actor in makers)},
+        stopped=stopped,
+        task_id=task_id,
     )
 
 

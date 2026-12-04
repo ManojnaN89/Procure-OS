@@ -63,6 +63,7 @@ from p2p.platform import (
     audit,
     decision_followup,
     input_policy,
+    notifications,
     po_delivery,
     quote_api,
     ratelimit,
@@ -312,15 +313,9 @@ def mark_read(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
 
 @router.post("/notifications/{notification_id}/resolve")
 def mark_resolved(notification_id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
-    updated = db.execute(
-        text(
-            "update notification set resolved = true, resolved_at = now() "  # noqa: S608
-            f"where id = :i and {_NOTIFICATION_RECIPIENT} returning id"
-        ),
-        {"i": notification_id, "u": ctx.user_id},
-    ).first()
-    db.commit()
-    return {"id": notification_id, "resolved": True} if updated else {"error": "Notification not found"}
+    if notifications.dismiss(db, ctx.user_id, notification_id):
+        return {"id": notification_id, "resolved": True}
+    return {"error": "Notification not found"}
 
 
 @router.get("/briefing")
@@ -2706,6 +2701,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if not rows:
         raise HTTPException(404, "Not found")
     r = rows[0]
+    send_state = _po_send_state(db, r)
     if not can_anywhere(db, ctx.user_id, "price.view"):
         delivery = po_delivery.detail(db, r, ctx.user_id, _PO_STATUS.get(r["status"], r["status"]))
         delivery["can_send"] = (
@@ -2714,7 +2710,10 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         if can_anywhere(db, ctx.user_id, "invoice.view"):
             delivery["invoice_progress"] = _po_invoice_status(db, no, track.Reader(db, ctx.user_id))
             delivery["confirmed_service"] = _po_confirmed_service(db, no)
-        return delivery
+        delivery["can_send"] = delivery["can_send"] and (
+            send_state["send_retryable"] or not (send_state["send_queued"] or send_state["send_error"])
+        )
+        return {**delivery, **send_state}
     lines = _rows(
         db,
         "select l.*, pr.contract_code as price_contract, pr.version as price_version, pr.valid_from as price_from, "
@@ -2919,7 +2918,13 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             )
         ],  # fmt: skip
         "ack": ack,
-        "can_send": can_dispatch and r["status"] == "approved" and not r["hold_reason"],
+        **send_state,
+        "can_send": (
+            can_dispatch
+            and r["status"] == "approved"
+            and not r["hold_reason"]
+            and (send_state["send_retryable"] or not (send_state["send_queued"] or send_state["send_error"]))
+        ),
         "can_acknowledge": can_dispatch and dispatch.waiting_ack(r),
         "can_resend_link": can_dispatch and r["status"] == "sent",
         "can_receive": r["status"] in goods.RECEIVABLE and can_anywhere(db, ctx.user_id, "grn.create"),
@@ -3609,13 +3614,27 @@ def _dispatch_action(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         raise HTTPException(409 if "does not exist" not in str(exc) else 404, str(exc)) from None
 
 
+def _po_send_state(db: Session, po: dict[str, Any]) -> dict[str, Any]:
+    from p2p.orders import po_dispatch_mail
+
+    current = po_dispatch_mail.current_mail(db, po["no"], po["version"]) if po["status"] == "approved" else None
+    return {
+        "send_error": current["last_error"] if current else None,
+        "send_retryable": bool(current and current["last_error"] and current["retryable"]),
+        "send_queued": bool(current and current["status"] == "queued"),
+    }
+
+
 @router.post("/purchase-orders/{no}/send")
 def send_purchase_order(
     no: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.send"))]
 ) -> dict[str, Any]:
-    return _dispatch_action(
-        lambda: {"sent_to": dispatch.send_po(db, no, sod.user(ctx.user_id), tenant=ctx.slug), "status": "sent"}
-    )
+    def send() -> dict[str, Any]:
+        to = dispatch.send_po(db, no, sod.user(ctx.user_id), tenant=ctx.slug, retry=True)
+        po = dict(db.execute(text("select no, version, status from po where no = :no"), {"no": no}).mappings().one())
+        return {"sent_to": to if po["status"] == "sent" else None, "status": po["status"], **_po_send_state(db, po)}
+
+    return _dispatch_action(send)
 
 
 @router.post("/purchase-orders/{no}/acknowledge")

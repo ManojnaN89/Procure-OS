@@ -398,6 +398,9 @@ const PurchaseOrdersView = {
         if (!order.can_send) throw new Error("Order is no longer ready to send");
         const result = await API.postJSON(`/api/purchase-orders/${id}/send`, {});
         if (!result.ok) throw new Error(this.detail(result.data, "Order could not be sent"));
+        if (result.data.status !== "sent") {
+          throw new Error(result.data.send_error ? `Sending failed: ${result.data.send_error}` : "Waiting to send");
+        }
         sent.push({ number: key, sentTo: result.data.sent_to || order.supplier });
       } catch (error) {
         refused.push(`${key}: ${error.message || "Order could not be sent"}`);
@@ -996,7 +999,7 @@ const PurchaseOrdersView = {
     const choices = [
       may.approve && btn("poApprove", "Approve", "ti-check"),
       may.resubmit && btn("poResubmit", "Resubmit for approval", "ti-send"),
-      may.send && btn("poSend", "Send to supplier", "ti-send"),
+      may.send && btn("poSend", po.send_error ? "Retry now" : "Send to supplier", "ti-send"),
       reminder,
       po.closure?.supply_done && invoice && `<a class="btn" href="${this.esc(this.invoiceHref(invoice))}">Open invoice</a>`,
       waitingToReceive && receive,
@@ -1023,7 +1026,10 @@ const PurchaseOrdersView = {
     const fields = !may.approve ? "" : `<dialog class="suite-confirm" id="poDecisionDialog" aria-labelledby="poDecisionTitle"><div class="suite-confirm-body">
         <h2 id="poDecisionTitle"></h2>${DecisionsView.orderDecisionFields(po, "po")}
         <p id="poDecisionMessage" class="field-error" role="alert" hidden></p></div></dialog>`;
-    return { primary, secondary: header + more, fields };
+    const sendStatus = po.send_error
+      ? `<p class="field-error" role="status">Sending failed: ${this.esc(po.send_error)}</p>`
+      : po.send_queued ? '<p role="status">Sending to the supplier</p>' : "";
+    return { primary: sendStatus + primary, secondary: header + more, fields };
   },
 
   // ------------------------------------------------------------------ the panels
@@ -1520,6 +1526,10 @@ const PurchaseOrdersView = {
       await run(button, "poChangeNote", async () => {
         const res = await API.postJSON(url("send"), {});
         if (!res.ok) throw new Error(this.detail(res.data, "The order was not sent."));
+        if (res.data.status !== "sent") {
+          await refresh();
+          return;
+        }
         UI.actionToast({ number: po.id, outcome: "sent",
           next: res.data.next || { message: "Waiting for supplier acknowledgement", next_owner: po.supplier },
           href: Auth.can("track.view") ? TrackView.href(po.id) : this.href(po) });

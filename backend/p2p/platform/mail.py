@@ -10,6 +10,23 @@ from p2p.config import get_settings
 DEFAULT_SENDER = "p2p@cbcpl.example"
 
 
+class DeliveryUncertain(OSError):
+    """SMTP stopped responding during delivery, so acceptance cannot be determined."""
+
+
+def failure_reason(exc: Exception) -> str:
+    """Describe SMTP failure without exposing server configuration or authentication details."""
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return "The mail server rejected its sign-in."
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return "The mail server refused the supplier's email address."
+    if isinstance(exc, smtplib.SMTPResponseException):
+        return f"The mail server refused the message (SMTP {exc.smtp_code})."
+    if isinstance(exc, OSError):
+        return "The mail server could not be reached."
+    return "The email could not be prepared or sent."
+
+
 def new_message_id() -> str:
     return make_msgid(domain=get_settings().mail_domain)
 
@@ -46,10 +63,21 @@ def send_email(
         maintype, _, subtype = content_type.partition("/")
         msg.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=name)
     s = get_settings()
-    with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=10) as smtp:
-        if s.smtp_starttls or s.smtp_user:
-            smtp.starttls(context=ssl.create_default_context())
-        if s.smtp_user:
-            smtp.login(s.smtp_user, s.smtp_password)
-        smtp.send_message(msg)
+    accepted = False
+    try:
+        with smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=10) as smtp:
+            if s.smtp_starttls or s.smtp_user:
+                smtp.starttls(context=ssl.create_default_context())
+            if s.smtp_user:
+                smtp.login(s.smtp_user, s.smtp_password)
+            try:
+                smtp.send_message(msg)
+            except OSError as exc:
+                if isinstance(exc, smtplib.SMTPException) and not isinstance(exc, smtplib.SMTPServerDisconnected):
+                    raise
+                raise DeliveryUncertain("The connection closed before SMTP confirmed delivery.") from exc
+            accepted = True
+    except OSError:
+        if not accepted:
+            raise
     return str(msg["Message-ID"])

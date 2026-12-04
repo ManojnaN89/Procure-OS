@@ -442,11 +442,7 @@ def authorise(
         db, actor, "invoice.authorise", "invoice", no,
         after={"authorised_by": me, "on": today, "rule": rule.code, "version": rule.version, "note": note},
     )  # fmt: skip
-    for task_id in db.execute(
-        text("select id from task where kind = :k and payload->>'invoice_no' = :n and status in ('open', 'overdue')"),
-        {"k": AUTHORISE, "n": no},
-    ).scalars():
-        tasks.complete_task(db, int(task_id), user_id, now=now)
+    tasks.close(db, AUTHORISE, {"invoice_no": no}, actor, "The bill was authorised.", now=now)
     inv = _locked(db, no)
     if not steps:
         db.execute(
@@ -621,13 +617,8 @@ def reject(db: Session, tenant: str, no: str, user_id: int, reason: str, *, now:
         ),
         {"n": no},
     )
-    for task_id in db.execute(
-        text(
-            "select id from task where payload->>'invoice_no' = :n and kind = any(:k) and status in ('open', 'overdue')"
-        ),
-        {"n": no, "k": [AUTHORISE, APPROVE]},
-    ).scalars():
-        tasks.cancel_task(db, int(task_id), user_id, reason="the bill was rejected")
+    for kind in (AUTHORISE, APPROVE):
+        tasks.close(db, kind, {"invoice_no": no}, user(user_id), "The bill was rejected.", now=now)
     audit.record(
         db, user(user_id), "invoice.reject", "invoice", no,
         before={"status": inv["status"]}, after={"status": "cancelled", "reason": words},

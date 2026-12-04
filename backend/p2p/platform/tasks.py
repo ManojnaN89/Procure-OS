@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.calendar import BusinessCalendar, sla_due
+from p2p.formulas.calendar import BusinessCalendar, business_now, sla_due
 from p2p.platform import audit, cases, notifications, reference, routing, worker
 from p2p.platform.sod import Actor
 
@@ -71,7 +71,9 @@ def create_task(
         },
     ).scalar()
     if created is None:
-        found = db.execute(text("select id from task where case_key = :k"), {"k": case_key}).scalar()
+        found = db.execute(
+            text("select id from task where case_key = :k and status in ('open', 'overdue')"), {"k": case_key}
+        ).scalar()
         if found is None:
             raise ValueError(f"the task for case {case_key} could not be opened")
         created = found
@@ -93,6 +95,7 @@ def create_task(
         "task",
         notification_title or f"New task: {title}",
         f"Due {due:%d %b %Y %H:%M}.",
+        task_id=task_id,
         email_extra=email_note,
         email=email,
     )
@@ -100,24 +103,52 @@ def create_task(
     return task_id
 
 
+def close(
+    db: Session, kind: str, subject: dict[str, Any], actor: Actor, reason: str, *, now: datetime | None = None
+) -> int:
+    """Close all open tasks owned by this subject in the caller's transaction."""
+    ids = (
+        db.execute(
+            text(
+                "select id from task where kind = :kind and payload @> cast(:subject as jsonb) "
+                "and status in ('open', 'overdue') order by id for update"
+            ),
+            {"kind": kind, "subject": json.dumps(subject)},
+        )
+        .scalars()
+        .all()
+    )
+    return sum(complete_task(db, int(i), None, actor=actor, reason=reason, now=now, commit=False) for i in ids)
+
+
 def complete_task(
-    db: Session, task_id: int, user_id: int | None, *, now: datetime | None = None, commit: bool = True
-) -> None:
-    """The task is done (by the system when no login is given)."""
-    now = now or datetime.now(UTC)
+    db: Session,
+    task_id: int,
+    user_id: int | None,
+    *,
+    now: datetime | None = None,
+    commit: bool = True,
+    reason: str | None = None,
+    actor: Actor | None = None,
+) -> bool:
+    """Complete an open task once, recording why it ended when supplied."""
+    now = now or business_now()
+    who = actor or (Actor("user", str(user_id)) if user_id is not None else audit.SYSTEM)
+    completed_by = int(who.id) if who.kind == "user" and str(who.id).isdigit() else user_id
     updated = db.execute(
         text(
             "update task set status = 'done', completed_at = :n, completed_by = :u "
             "where id = :i and status in ('open', 'overdue') returning id"
         ),
-        {"n": now, "u": user_id, "i": task_id},
+        {"n": now, "u": completed_by, "i": task_id},
     ).first()
     if updated:
-        audit.record(
-            db, Actor("user", str(user_id)) if user_id is not None else audit.SYSTEM, "task.complete", "task", task_id
-        )
+        audit.record(db, who, "task.complete", "task", task_id, reason=reason)
+        if reason:
+            notifications.resolve_task_notices(db, task_id, who, reason, now)
     if commit:
         db.commit()
+    return updated is not None
 
 
 def cancel_task(db: Session, task_id: int, user_id: int | None = None, *, reason: str = "") -> None:

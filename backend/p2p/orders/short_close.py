@@ -456,6 +456,7 @@ def _check_stale(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str
             audit.record(db, actor, "po.short_close_stale", "po", row["po_no"],
                          before={"line": line_no, "balance": str(then)},
                          after={"balance": str(now.get(line_no, Decimal(0)))})  # fmt: skip
+            tasks.close(db, KIND, {"short_close_id": row["id"]}, actor, "The order balance changed.")
             db.commit()
             raise StaleShortClose(_stale_words(line_no, then, now.get(line_no, Decimal(0))))
     return dict(row)
@@ -503,6 +504,7 @@ def _execute(db: Session, row_id: int, actor: Actor, tenant: str | None) -> dict
                "approved_by": actor.id, "lines": closed_words},
         reason=row["reason"],
     )  # fmt: skip
+    tasks.close(db, KIND, {"short_close_id": row_id}, actor, "The order balance was closed.")
     db.commit()
     _after_close(db, tenant, po, row, closed_words)
     return {"closed": po["no"]}
@@ -615,6 +617,7 @@ def _closed(db: Session, proposal_id: int, payload: dict[str, Any], actor: Actor
         {"s": fresh, "b": actor.id, "n": note, "i": payload.get("short_close_id")},
     )
     audit.record(db, actor, f"po.short_close_{fresh}", "po", row["po_no"], reason=note)
+    tasks.close(db, KIND, {"short_close_id": payload["short_close_id"]}, actor, "The short-close request ended.")
     db.commit()
     tenant = payload.get("tenant")
     if tenant and fresh == "rejected":
@@ -651,16 +654,11 @@ def withdraw(db: Session, po_no: str, short_close_id: int, user_id: int) -> dict
         text("update po_short_close set status = 'withdrawn', decided_by = :b, decided_at = now() where id = :i"),
         {"b": code, "i": short_close_id},
     )
+    tasks.close(db, KIND, {"short_close_id": short_close_id}, actor, "The buyer withdrew the short-close request.")
     audit.record(db, actor, "po.short_close_withdrawn", "po", po_no)
     db.commit()
     if row["proposal_id"]:
         proposals.withdraw(db, int(row["proposal_id"]), user_id, "the buyer took the short-close back")
-    db.execute(
-        text("update task set status = 'cancelled' where kind = :k and status in ('open', 'overdue') "
-             "and payload ->> 'short_close_id' = :i"),
-        {"k": KIND, "i": str(short_close_id)},
-    )  # fmt: skip
-    db.commit()
     return {"status": "withdrawn"}
 
 

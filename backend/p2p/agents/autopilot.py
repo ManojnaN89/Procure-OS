@@ -900,7 +900,7 @@ def may_do(
         evidence.update(assignment)
     if outcome == "allow" and stop and stop["task_id"] is not None and not stop["evidence"].get("grouped_demand_task"):
         with Session(db.connection(), join_transaction_mode="create_savepoint") as task_db:
-            tasks.complete_task(task_db, stop["task_id"], None, now=now)
+            tasks.complete_task(task_db, stop["task_id"], None, now=now, reason="Autopilot was able to continue.")
     actor = facts.get("actor", ACTOR)
     result = _write(
         db,
@@ -936,7 +936,14 @@ def may_do(
         ref = str(subject["ref"])
         message = STALE_ERP_REASON if code == "stale_data" else reason
         autopilot_feedback.record(
-            db, tenant, str(subject["type"]), ref, f"Autopilot paused {ref}: {message}", assignee=assignee, stopped=True
+            db,
+            tenant,
+            str(subject["type"]),
+            ref,
+            f"Autopilot paused {ref}: {message}",
+            assignee=assignee,
+            stopped=True,
+            task_id=task_id,
         )
     return result
 

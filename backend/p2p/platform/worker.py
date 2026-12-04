@@ -76,6 +76,7 @@ def load_handlers() -> None:
         notifications,
         outbox,
         setting_changes,
+        task_lifecycle,
         tasks,
     )
     from p2p.requests import jobs  # noqa: F401, PLC0415
@@ -243,6 +244,7 @@ def run_once(now: datetime | None = None, limit: int = 10, tenant: str | None = 
 
 def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the loop itself
     from p2p.invoices.payment_jobs import schedule_proposals  # noqa: PLC0415 - the payment jobs register here
+    from p2p.platform import task_lifecycle  # noqa: PLC0415 - daily task reconciliation
     from p2p.requests.jobs import schedule  # noqa: PLC0415 - the request jobs register with this module
 
     with tenants.control_engine().connect() as db:
@@ -250,6 +252,7 @@ def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the lo
     for slug in active:
         schedule(str(slug))
         schedule_proposals(str(slug))
+        task_lifecycle.schedule(str(slug))
     while True:
         if run_once() == 0:
             time.sleep(poll_seconds)

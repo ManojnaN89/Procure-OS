@@ -87,15 +87,19 @@ def mark_proposed(db: Session, rfq_no: str) -> None:
 
 def reopen(db: Session, rfq_no: str) -> None:
     """Out again for a new selection once no award proposal waits. Does not commit."""
-    db.execute(
+    changed = db.execute(
         text(
             "update rfq set status = 'sent' where no = :n and status = 'award_proposed' "
             "and not exists (select 1 from award_decision d where d.rfq_no = rfq.no and d.status = 'waiting') "
             "and not exists (select 1 from proposal p where p.status = 'pending' and p.action = :a "
-            "and p.payload->>'rfq' = rfq.no)"
+            "and p.payload->>'rfq' = rfq.no) returning no"
         ),
         {"n": rfq_no, "a": ACTION},
-    )
+    ).first()
+    if changed:
+        from p2p.platform import audit, tasks
+
+        tasks.close(db, "rfq_award", {"rfq_no": rfq_no}, audit.SYSTEM, "The quotation was reopened for a new award.")
 
 
 def withdraw(db: Session, rfq_no: str, user_id: int, reason: str = "") -> list[int]:

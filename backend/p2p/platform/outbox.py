@@ -18,6 +18,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session
 
 from p2p.platform import audit, crypto, email_layout, files, mail, routing, storage, tenants, worker
+from p2p.platform.sod import Actor
 
 log = logging.getLogger(__name__)
 JOB = "email"
@@ -105,25 +106,38 @@ def send_now(tenant: str, message_ids: list[str], *, engine: Engine | None = Non
             log.warning("mail %s not sent now; the job will retry", message_id, exc_info=True)
 
 
-def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: datetime | None = None) -> str:
-    """Send one queued mail: `sent`, or what it already is (`sent`, `cancelled`, `failed`), `busy` (another sender holds
-    it) or `absent` (not committed, or rolled back). An SMTP error is recorded on the row and raised."""
+def deliver(
+    db: Session,
+    message_id: str,
+    tenant: str | None = None,
+    *,
+    now: datetime | None = None,
+    force: bool = False,
+    actor: Actor = audit.SYSTEM,
+) -> str:
+    """Send one queued mail under lock. A dispatch failure leaves the PO approved and schedules its next attempt."""
     from p2p.formulas.calendar import business_now
-    from p2p.orders import autopilot_release
-    from p2p.platform import emails
+    from p2p.orders import autopilot_release, po_dispatch_mail
 
     now = now or business_now()
     entry = autopilot_release.intent(db, "mail", message_id)
     if entry:
         autopilot_release.lock_cases(db, entry["case_keys"])
         entry = autopilot_release.intent(db, "mail", message_id)
+    dispatch = db.execute(
+        text("select linked_id from email_message where message_id = :m and job_kind = :k"),
+        {"m": message_id, "k": po_dispatch_mail.KIND},
+    ).scalar()
+    if dispatch:
+        # Order changes and dispatch both take the order lock before locking the email.
+        db.execute(text("select no from po where no = :no for update"), {"no": dispatch})
     row = (
         db.execute(
-            text(
-                "select id, status, to_addr, subject, sealed, reply_to, sender, attachment_ids, linked_type, linked_id, "
-                "inbox_body is not null as kept "
-                "from email_message where message_id = :m and direction = 'out' for update skip locked"
-            ),
+            text("""
+            select id, status, to_addr, subject, sealed, reply_to, sender, attachment_ids, linked_type, linked_id,
+                   po_version, attempts, po_retry_at, inbox_body is not null as kept
+            from email_message where message_id = :m and direction = 'out' for update skip locked
+        """),
             {"m": message_id},
         )
         .mappings()
@@ -133,54 +147,74 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
         there = db.execute(text("select 1 from email_message where message_id = :m"), {"m": message_id}).first()
         db.rollback()
         return "busy" if there else "absent"
-    if row["status"] != "queued":
+    if row["status"] != "queued" and not (dispatch and force and row["status"] == "failed" and row["sealed"]):
         db.rollback()
         return str(row["status"])
-    sealed = json.loads(crypto.decrypt(str(row["sealed"])))
-    subject = str(row["subject"] or "")
-    sender = mail.sender_address(str(row["sender"] or mail.DEFAULT_SENDER))
-    html = sealed.get("html") or email_layout.text_email(subject, sealed["body"])
-    attachments = _attachments(db, tenant or tenant_of(db), row)
-    if not row["kept"]:  # a queued mail created before inbox copies were introduced
-        emails.keep_copy(db, row["id"], tenant or tenant_of(db), row["to_addr"], emails.seal_body(sealed["body"], html))
+    active_tenant = tenant or tenant_of(db)
+    if dispatch and not force and row["po_retry_at"] and row["po_retry_at"] > now:
+        po_dispatch_mail.schedule(active_tenant, message_id, row["attempts"], row["po_retry_at"])
+        db.rollback()
+        return "deferred"
     guarded = entry is not None and (entry["po_no"] is not None or entry["log_id"] is not None)
-    if guarded and entry is not None:
-        if entry["claimed_at"] is not None:
-            db.rollback()
-            return "claimed"
-        if not autopilot_release.claim(db, tenant or tenant_of(db), entry, now):
-            cancel(db, message_id, "Autopilot refused the queued transmission")
+    if guarded and entry is not None and entry["claimed_at"] is not None:
+        if dispatch and now - entry["claimed_at"] >= GRACE:
+            po_dispatch_mail.failed(
+                db,
+                active_tenant,
+                row,
+                message_id,
+                now,
+                "Delivery could not be confirmed. Check with the supplier.",
+                actor,
+                uncertain=True,
+            )
             db.commit()
-            return "cancelled"
-        db.commit()  # an ambiguous result is never retried as though the transport had not seen it
+            return "failed"
+        if dispatch:
+            schedule_sweep(active_tenant)
+        db.rollback()
+        return "claimed"
+    if dispatch and (problem := po_dispatch_mail.may_deliver(db, row, now)):
+        cancel(db, message_id, problem)
+        db.commit()
+        return "cancelled"
+    claimed = False
     try:
+        subject, sender, body, html, attachments = _message(db, active_tenant, row)
+        if guarded and entry is not None:
+            if not autopilot_release.claim(db, active_tenant, entry, now):
+                cancel(db, message_id, "Autopilot refused the queued transmission")
+                db.commit()
+                return "cancelled"
+            db.commit()  # retain the claim if the worker stops while handing off to SMTP
+            claimed = True
         mail.send_email(
-            str(row["to_addr"]), subject, str(sealed["body"]), sender=sender,
-            reply_to=row["reply_to"], message_id=message_id, attachments=attachments, html=html,
+            str(row["to_addr"]), subject, body, sender=sender, reply_to=row["reply_to"],
+            message_id=message_id, attachments=attachments, html=html,
         )  # fmt: skip
     except Exception as exc:
-        if guarded and entry is not None:
+        if claimed and entry is not None:
             autopilot_release.lock_cases(db, entry["case_keys"])
-        error = f"{type(exc).__name__}: {str(exc)[:300]}"
-        db.execute(
-            text("update email_message set attempts = attempts + 1, last_error = :e where id = :i"),
-            {"e": error, "i": row["id"]},
-        )
-        if row["linked_type"] == "rfq":  # shown on the RFQ page, as before
-            db.execute(
-                text("update rfq_supplier set send_error = :e where rfq_no = :n and message_id = :m"),
-                {"e": str(exc)[:300], "n": row["linked_id"], "m": message_id},
+        if dispatch:
+            uncertain = isinstance(exc, mail.DeliveryUncertain)
+            if claimed and not uncertain:
+                autopilot_release.retry_mail(db, message_id)
+            reason = (
+                "Delivery could not be confirmed. Check with the supplier." if uncertain else mail.failure_reason(exc)
             )
-        audit.record(db, audit.SYSTEM, "email.send_attempt_failed", "email", message_id)
-        db.commit()
-        schedule_sweep(tenant or tenant_of(db))
+            po_dispatch_mail.failed(db, active_tenant, row, message_id, now, reason, actor, uncertain=uncertain)
+            db.commit()
+            schedule_sweep(active_tenant)
+            return "failed"
+        _mail_failed(db, row, message_id, exc)
+        schedule_sweep(active_tenant)
         raise
-    if guarded and entry is not None:
+    if claimed and entry is not None:
         autopilot_release.lock_cases(db, entry["case_keys"])
     db.execute(
         text(
             "update email_message set status = 'sent', sent_at = :at, sealed = null, attempts = attempts + 1, "
-            "last_error = null, from_addr = :sender where id = :i"
+            "last_error = null, po_retry_at = null, from_addr = :sender where id = :i"
         ),
         {"i": row["id"], "at": now, "sender": sender},
     )
@@ -189,20 +223,52 @@ def deliver(db: Session, message_id: str, tenant: str | None = None, *, now: dat
             text("update rfq_supplier set send_error = null where rfq_no = :n and message_id = :m"),
             {"n": row["linked_id"], "m": message_id},
         )
-    if entry and entry["po_no"]:
+    release_mail = bool(entry and entry["po_no"])
+    if release_mail and entry is not None:
         autopilot_release.mark_sent(db, entry, now, str(row["to_addr"]))
+    if dispatch:
+        po_dispatch_mail.mark_sent(db, row, message_id, now, actor, guarded=release_mail)
     if entry and entry["log_id"] is not None:
-        autopilot_release.mark_phase_sent(db, tenant or tenant_of(db), entry, now)
+        autopilot_release.mark_phase_sent(db, active_tenant, entry, now)
     audit.record(
         db, audit.SYSTEM, "email.send", "email", message_id,
         after={"to": row["to_addr"], "subject": row["subject"], "linked": row["linked_id"]},
     )  # fmt: skip
     db.commit()
-    if entry and entry["po_no"]:
+    if dispatch or release_mail:
         from p2p.orders import delivery_reminders
 
-        delivery_reminders.schedule(tenant or tenant_of(db))
+        delivery_reminders.schedule(active_tenant)
     return "sent"
+
+
+def _message(db: Session, tenant: str, row: Any) -> tuple[str, str, str, str, list[tuple[str, str, bytes]]]:
+    from p2p.platform import emails
+
+    sealed = json.loads(crypto.decrypt(str(row["sealed"])))
+    subject = str(row["subject"] or "")
+    sender = mail.sender_address(str(row["sender"] or mail.DEFAULT_SENDER))
+    body = str(sealed["body"])
+    html = str(sealed.get("html") or email_layout.text_email(subject, body))
+    attachments = _attachments(db, tenant, row)
+    if not row["kept"]:  # a queued mail created before inbox copies were introduced
+        emails.keep_copy(db, row["id"], tenant, row["to_addr"], emails.seal_body(body, html))
+    return subject, sender, body, html, attachments
+
+
+def _mail_failed(db: Session, row: Any, message_id: str, exc: Exception) -> None:
+    error = f"{type(exc).__name__}: {str(exc)[:300]}"
+    db.execute(
+        text("update email_message set attempts = attempts + 1, last_error = :e where id = :i"),
+        {"e": error, "i": row["id"]},
+    )
+    if row["linked_type"] == "rfq":
+        db.execute(
+            text("update rfq_supplier set send_error = :e where rfq_no = :n and message_id = :m"),
+            {"e": str(exc)[:300], "n": row["linked_id"], "m": message_id},
+        )
+    audit.record(db, audit.SYSTEM, "email.send_attempt_failed", "email", message_id)
+    db.commit()
 
 
 def _attachments(db: Session, tenant: str, row: Any) -> list[tuple[str, str, bytes]]:
@@ -220,7 +286,8 @@ def cancel(db: Session, message_id: str, reason: str) -> bool:
     done = db.execute(
         text(
             "update email_message set status = 'cancelled', sealed = null, last_error = :r "
-            "where message_id = :m and status = 'queued' and not exists ("
+            "where message_id = :m and (status = 'queued' or "
+            "(status = 'failed' and job_kind = 'po_dispatch' and sealed is not null)) and not exists ("
             "select 1 from autopilot_buying_intent where channel = 'mail' and intent_ref = :m and claimed_at is not null"
             ") returning id"
         ),
@@ -251,17 +318,25 @@ def schedule_sweep(tenant: str, run_at: datetime | None = None) -> int | None:
 
 def sweep(db: Session, tenant: str, now: datetime) -> dict[str, int]:
     """Queue again each mail waiting longer than the grace time; fail one waiting a day and tell a person. Commits."""
+    from p2p.orders import po_dispatch_mail
     from p2p.platform import tasks, users  # noqa: PLC0415 - tasks send their own mail through this module
 
     rows = db.execute(
         text(
-            "select message_id, queued_at, to_addr, subject, linked_type, linked_id from email_message "
+            "select message_id, queued_at, to_addr, subject, linked_type, linked_id, job_kind, po_retry_at, attempts "
+            "from email_message "
             "where status = 'queued' and queued_at < :g order by id"
         ),
         {"g": now - GRACE},
     ).all()
     retried = failed = 0
-    for m, queued_at, to, subject, linked_type, linked_id in rows:
+    for m, queued_at, to, subject, linked_type, linked_id, kind, retry_at, attempts in rows:
+        if kind == po_dispatch_mail.KIND:
+            if retry_at is not None:
+                po_dispatch_mail.schedule(tenant, m, attempts, retry_at)
+            else:
+                worker.enqueue(tenant, JOB, {"message_id": m}, key=m)
+            continue
         if queued_at >= now - GIVE_UP:
             retried += worker.enqueue(tenant, JOB, {"message_id": m}, key=m) is not None
             continue

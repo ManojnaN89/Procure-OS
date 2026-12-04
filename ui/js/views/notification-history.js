@@ -189,7 +189,7 @@ const NotificationHistoryView = {
         ${n.resolved ? "" : `<details class="suite-overflow"><summary class="btn btn-sm" aria-label="Notification actions">
           <i class="ti ti-dots" aria-hidden="true"></i></summary><div class="suite-overflow-body">
             ${n.read ? "" : `<button type="button" class="btn btn-sm" data-read="${id}">Mark read</button>`}
-            <button type="button" class="btn btn-sm" data-resolve="${id}">Resolve</button>
+            <button type="button" class="btn btn-sm" data-resolve="${id}">Dismiss</button>
           </div></details>`}
       </div>
     </article>`;

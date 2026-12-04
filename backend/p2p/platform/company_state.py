@@ -174,6 +174,9 @@ def move(
 
         schedule(slug)
         schedule_proposals(slug)
+        from p2p.platform import task_lifecycle  # noqa: PLC0415 - schedule at go-live
+
+        task_lifecycle.schedule(slug)
     return StateChange(slug, state, to, now)
 
 

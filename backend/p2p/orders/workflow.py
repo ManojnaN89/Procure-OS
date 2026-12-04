@@ -18,7 +18,7 @@ from p2p.approvals.workflow import ApprovalError, name_of, notify_person, org_co
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.orders import approved_versions, dispatch, touchless
-from p2p.platform import audit, otp, permissions, proposals, settings, tasks, users
+from p2p.platform import audit, otp, permissions, proposals, settings, task_lifecycle, tasks, users
 from p2p.platform.sod import Actor
 
 DEFAULT_SLA_HOURS = 24
@@ -563,6 +563,7 @@ def approve(
             db, actor, "po.approved", "po", po_no, before={"status": "submitted"},
             after={"status": "approved", "version": po["version"]},
         )  # fmt: skip
+    task_lifecycle.reconcile(db, actor, subject_type="po", ref=po_no)
     db.commit()
     if following is None:
         dispatch.queue_if_automatic(db, tenant, po_no)
@@ -653,7 +654,7 @@ def send_back(
     return "draft"
 
 
-def cancel_order(db: Session, po_no: str, reason: str) -> None:
+def cancel_order(db: Session, po_no: str, reason: str, actor: Actor = audit.SYSTEM) -> None:
     """Cancel an order and give its lines back: they are ready to be ordered again."""
     db.execute(
         text("update po set status = 'cancelled', cancel_reason = :r, decision_reason = :r where no = :n"),
@@ -667,6 +668,8 @@ def cancel_order(db: Session, po_no: str, reason: str) -> None:
         ),
         {"n": po_no},
     ).all()
+    tasks.close(db, "po_short_close", {"po_no": po_no}, actor, "The purchase order was cancelled.")
+    task_lifecycle.reconcile(db, actor, subject_type="po", ref=po_no)
     db.execute(text("update po_line_source set status = 'cancelled' where po_no = :n"), {"n": po_no})
     db.execute(text("update po_line set status = 'cancelled' where po_no = :n"), {"n": po_no})
     for request_no, line_no in lines:

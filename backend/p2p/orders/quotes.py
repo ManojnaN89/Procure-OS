@@ -41,7 +41,7 @@ from p2p.formulas.suppliers import LABELS as DOCUMENT_LABELS
 from p2p.formulas.words import count
 from p2p.masters import prospects, regions
 from p2p.orders import selection_rule, short_award
-from p2p.platform import audit, input_policy, proposals, worker
+from p2p.platform import audit, input_policy, proposals, task_lifecycle, tasks, worker
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents, mrp_shares, price_history, price_review
 from p2p.suppliers import scoring
@@ -1406,6 +1406,8 @@ def award(
     complete = awarded_all == len(comp.lines)
     if complete:
         db.execute(text("update rfq set status = 'awarded' where no = :n"), {"n": rfq_no})
+        tasks.close(db, "rfq_award", {"rfq_no": rfq_no}, actor, "The quotation was awarded.")
+        task_lifecycle.reconcile(db, actor, subject_type="rfq", ref=rfq_no)
     audit.record(
         db,
         actor,

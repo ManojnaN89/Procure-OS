@@ -17,7 +17,7 @@ from p2p.approvals import budget, rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.masters import org
-from p2p.platform import audit, input_policy, notifications, permissions, tasks, worker, workflows
+from p2p.platform import audit, input_policy, notifications, permissions, task_lifecycle, tasks, worker, workflows
 from p2p.platform.sod import Actor
 from p2p.requests import structure, versions
 
@@ -772,6 +772,7 @@ def approve(
         audit.record(
             db, actor, "request.approved", "request", no, before={"status": "submitted"}, after={"status": "approved", "version": version}
         )  # fmt: skip
+    task_lifecycle.reconcile(db, actor, subject_type="request", ref=no)
     db.commit()
     if step["task_id"]:
         tasks.complete_task(db, int(step["task_id"]), user_id)

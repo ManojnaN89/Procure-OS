@@ -794,3 +794,12 @@ proposal `po.reduce_source` (a source that has all arrived closes instead).
 **AI models** are configured per company. The `ai_model_config` table holds encrypted provider keys, their display
 suffixes, and ordered model routes for each task. `model_call.provider_attempts` counts requests sent to each
 provider for the call, including retries and fallbacks. The monthly budget stays in the company settings.
+
+### Purchase order dispatch retries
+
+An initial PO dispatch email has `email_message.job_kind` set to `po_dispatch` and carries the order's `po_version`.
+The order stays approved and appears under To send until SMTP accepts the email. The outbox records each attempt and
+keeps the next scheduled attempt in `email_message.po_retry_at`. It retries after 15 minutes, one hour and four hours.
+After those retries fail, the buyer gets an email failure exception. **Retry now** attempts delivery immediately.
+If SMTP acceptance is uncertain, the buyer gets an exception to check with the supplier. The worker does not resend it.
+Regenerate `docs/database-schema.md` with `python scripts/gen_schema_doc.py` after applying tenant migration 0293.
