@@ -257,9 +257,11 @@ class MarkSwitchedRequests:
 
 @router.get("/companies")
 def companies(claims: SuperAdmin) -> dict[str, Any]:
-    """Every active company, and who the super admin is switched into now (none before the first switch)."""
+    """Every active company that is not suspended, and who the super admin is switched into now (none before the first switch)."""
     with tenants.control_session() as s:
-        rows = s.execute(select(Tenant.slug, Tenant.name).where(Tenant.active).order_by(Tenant.name)).all()
+        rows = s.execute(
+            select(Tenant.slug, Tenant.name).where(Tenant.active, Tenant.state != "suspended").order_by(Tenant.name)
+        ).all()
     current = {"tenant": claims["tenant"], "user_id": int(claims["sub"])} if claims.get("via") else None
     return {"companies": [{"slug": slug, "name": name} for slug, name in rows], "current": current}
 
