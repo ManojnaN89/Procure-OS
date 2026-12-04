@@ -937,7 +937,7 @@ const ReconciliationView = {
 };
 
 Nav.menus.find((menu) => menu.key === "reconciliation").tabs.unshift(
-  ["overview", "Reconciliation", "reconciliation-overview", { needs: "invoice.view payment.view payment.propose track.view" }],
+  ["overview", "Overview", "reconciliation-overview", { needs: "invoice.view payment.view payment.propose track.view" }],
 );
 document.addEventListener("DOMContentLoaded", () => {
   Router.register("reconciliation-overview", { render: (container) => ReconciliationView.overview(container) });

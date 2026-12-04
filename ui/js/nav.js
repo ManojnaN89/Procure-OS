@@ -512,7 +512,8 @@ const Nav = {
   },
 
   isDisclosure(menu) {
-    return menu.disclosure || menu.tabs.filter((tab) => tab.inSidebar !== false).length > 1;
+    // a heading with one page left for this person is just a link to it
+    return menu.tabs.filter((tab) => tab.inSidebar !== false).length > 1;
   },
 
   openArea(key, open) {
