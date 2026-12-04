@@ -310,13 +310,13 @@ def _short_stop(row: dict[str, Any]) -> str:
         "daily_cap": "Daily limit reached",
         "unclear_rule": "No clear rule",
         "kept_for_person": "Person required by policy",
-        "autopilot_off": "Autopilot switched off",
+        "autopilot_off": "Autopilot off",
         "work_held": "Waiting for retry",
         "segregation_of_duties": "Needs a different person",
         "unverified_reference": "Unverified supplier message",
         "action_locked": "Person always required",
         "price_jump": "Price above tolerance",
-    }.get(code, "Needs review")
+    }.get(code) or _stop_reason(row)
 
 
 def _short_done(row: dict[str, Any]) -> str:
@@ -363,11 +363,6 @@ def _chains(
         if event["action"] in {"request.approved", "mrp.release", "autopilot.po_undo"}
     }
     audited = {(event["action"], timeline.audit_record(event)) for event in events}
-    human_completions = {
-        (event["action"], timeline.audit_record(event)): event["at"]
-        for event in events
-        if event["actor_type"] == "user"
-    }
     for row in done:
         if record := row["record"]:
             station = timeline.Station(
@@ -379,16 +374,16 @@ def _chains(
     for row in handed:
         if record := row["record"]:
             station = timeline.Station(
-                _WAIT_STATIONS.get(row["action"], "Review step"),
+                _WAIT_STATIONS.get(row["action"], row["what"]),
                 record,
                 row["at"],
                 "person" if row["state"] == "closed" else "waiting",
                 _trail_reason(row),
+                short_reason=" · ".join(filter(None, [row["short_reason"], row["owner"]])),
+                handoff=True,
             )
             anchors.add(station.key)
-            human_at = human_completions.get((_COMPLETION_AUDITS.get(row["action"]), station.key))
-            if station.state == "waiting" or human_at is None or human_at < station.at:
-                stations.append(station)
+            stations.append(station)
     parents = timeline.links(db, {station.key for station in stations}, may_read)
     for event in events:
         if event["action"] == "mrp.release":
@@ -685,6 +680,14 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
     }
     completed_at = {(event["action"], timeline.audit_record(event)): event["at"] for event in audit_rows}
     grouped = group(log, audited)
+    receipts_matched_at = timeline.receipt_completions(
+        db,
+        [
+            row["id"]
+            for row in grouped["handed"]
+            if row["action"] == "receipt.reconcile" and row["subject_type"] == "po"
+        ],
+    )
     values = _values(db, grouped["done"], awards)
     # A purchase moves through several steps (request, RFQ, PO): its value counts once, at its largest.
     by_case: dict[str, Decimal] = {}
@@ -720,7 +723,8 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             "at": row["occurred_at"],
             "state": _handoff_state(
                 row,
-                completed_at.get((_COMPLETION_AUDITS.get(row["action"]), (row["subject_type"], row["subject_ref"]))),
+                receipts_matched_at.get(row["id"])
+                or completed_at.get((_COMPLETION_AUDITS.get(row["action"]), (row["subject_type"], row["subject_ref"]))),
             ),
             "details": _details(row),
             "passed": _passed(row),

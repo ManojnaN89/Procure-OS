@@ -342,6 +342,44 @@ def test_quote_progress_and_late_delivery_use_the_business_date() -> None:
     assert timeline.current("po", po, later)[:3] == ("Delivery late", "rejected", "Send reminder")
 
 
+def test_a_received_order_keeps_its_handoff_but_only_requests_an_unmatched_receipt(monkeypatch: MonkeyPatch) -> None:
+    # Given a received PO with a stop at receipt matching and no separate supplier acknowledgement.
+    key = ("po", "PO-1")
+    fact = {"status": "received", "version": 1, "due": None, "accepted_at": None}
+    monkeypatch.setattr(timeline, "facts", lambda *_: {key: fact})
+    monkeypatch.setattr(timeline, "links", lambda *_: {})
+    stop = {"task_status": "open", "resolved": False, "occurred_at": NOW}
+    with Session() as db:
+        for matched_at in (None, NOW + timedelta(minutes=1)):
+            handoff = {
+                "record": {"kind": "po", "ref": "PO-1", "version": "1"},
+                "action": "receipt.reconcile",
+                "what": "Match the receipt",
+                "state": autopilot_activity._handoff_state(stop, matched_at),
+                "at": NOW,
+                "value": None,
+                "owner": "Asha Store",
+                "why": "Autopilot was switched off",
+                "short_reason": "Autopilot off",
+                "details": "Autopilot is switched off · Policy version 1",
+                "passed": [],
+            }
+
+            # When a successful match is recorded, then the historical stop remains and the action clears.
+            _, trails = autopilot_activity._chains(db, [], [handoff], [], lambda _: True)
+            (row,) = autopilot_activity._records(db, [], [handoff], trails, business_date(NOW))
+            first, received = row["trail"]
+            assert received["label"] == "Received" and received["progress"] == "done"
+            if matched_at is None:
+                assert row["person_action"] == "Match the receipt"
+                assert (first["label"], first["progress"], first["handoff"]) == ("Match the receipt", "next", False)
+            else:
+                assert row["person_action"] is None
+                assert (first["label"], first["progress"], first["handoff"]) == ("Person took over", "done", True)
+            assert first["short_reason"] == "Autopilot off · Asha Store"
+            assert "Policy version 1" in first["reason"]
+
+
 def test_an_automatic_invoice_match_is_shown_only_to_an_invoice_reader(monkeypatch: MonkeyPatch) -> None:
     # Given two automated match audits, including a price hold, and access to only one invoice
     events = [

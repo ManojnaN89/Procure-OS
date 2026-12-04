@@ -164,21 +164,21 @@ const AutomatedReportView = (() => {
   function expanded(row) {
     const href = recordHref(row.record);
     const [, recordName] = labels[row.record.kind] || labels.default;
-    const trail = row.trail.map((step) => `<li class="apa-station" data-progress="${esc(step.progress)}">
-      <span class="apa-marker" role="img" aria-label="${{ done: "Done", partial: "In progress", next: "To come" }[step.progress]}">
+    const trail = row.trail.map((step) => `<li class="apa-station${step.handoff ? " apa-handoff" : ""}" data-progress="${esc(step.progress)}">
+      <span class="apa-marker" role="img" aria-label="${step.handoff ? "Handed over" : { done: "Done", partial: "In progress", next: "To come" }[step.progress]}">
         ${step.progress === "done" ? "✓" : ""}</span>
       <strong>${esc(step.label)}</strong>
       ${step.at ? time(step.at, step.end) : ""}
-      ${step.reason ? `<span>${esc(UI.displayText(step.reason))}</span>` : ""}
+      ${step.reason ? `<span class="apa-reason" title="${esc(UI.displayText(step.reason))}">${esc(UI.displayText(step.short_reason || step.reason))}</span>` : ""}
       ${step.due ? `<span>Due ${esc(day.format(new Date(step.due + "T00:00:00+05:30")))}</span>` : ""}
     </li>`).join("");
     return `<td colspan="6">
       <ol class="apa-track" aria-label="Activity trail">${trail}</ol>
-      <div class="apa-detail-foot">
-        <span><strong>Checks passed</strong>${row.checks_passed.length
-          ? `: ${row.checks_passed.map((check) => esc(UI.displayText(check))).join(" · ")}` : " —"}</span>
+      ${href || row.checks_passed.length ? `<div class="apa-detail-foot">
+        ${row.checks_passed.length ? `<span><strong>Checks passed</strong>:
+          ${row.checks_passed.map((check) => esc(UI.displayText(check))).join(" · ")}</span>` : ""}
         ${href ? `<a class="btn btn-sm" href="${esc(href)}">Open ${esc(recordName)}</a>` : ""}
-      </div>
+      </div>` : ""}
     </td>`;
   }
 

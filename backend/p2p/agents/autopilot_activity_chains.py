@@ -62,6 +62,16 @@ _INVOICE_MATCHES = """
         ))
     order by a.at, a.id
 """
+_RECEIPT_COMPLETIONS = """
+    select l.id, min(matched.recorded_at) as completed_at
+    from autopilot_log l
+    join po p on p.no = l.subject_ref and p.status in ('received', 'closed')
+    join autopilot_receipt_event stopped on stopped.event_key = l.attempt_key and stopped.po_no = p.no and stopped.stopped
+    join autopilot_receipt_event matched on matched.po_no = p.no and matched.receipt_ref = stopped.receipt_ref
+        and not matched.stopped and matched.recorded_at >= stopped.recorded_at
+    where l.id = any(:stop_ids)
+    group by l.id
+"""
 _LINKS = """
     with orders as (
         select no, request_no, rfq_no from po where no = any(:orders)
@@ -147,6 +157,8 @@ class Station:
     at: datetime
     state: State = "automatic"
     reason: str | None = None
+    short_reason: str | None = None
+    handoff: bool = False
 
     @property
     def key(self) -> Record:
@@ -159,6 +171,12 @@ def audit_events(db: Session, start: datetime, end: datetime) -> list[dict[str, 
 
 def invoice_matches(db: Session, start: datetime, end: datetime, plant: str | None) -> list[dict[str, Any]]:
     return rows(db, _INVOICE_MATCHES, start=start, end=end, plant=plant)
+
+
+def receipt_completions(db: Session, stop_ids: list[int]) -> dict[int, datetime]:
+    if not stop_ids:
+        return {}
+    return {row["id"]: row["completed_at"] for row in rows(db, _RECEIPT_COMPLETIONS, stop_ids=stop_ids)}
 
 
 def facts(db: Session, records: set[Record]) -> dict[Record, dict[str, Any]]:
@@ -212,15 +230,19 @@ def _po_current(row: dict[str, Any], today: date) -> tuple[str, str, str | None,
     status = row["status"]
     late = status != "received" and due is not None and due < today
     receipt = {"received": "done", "part_received": "partial"}.get(status, "next")
-    steps = [
-        _step("Supplier accepted" if accepted else "Supplier accepts", "done" if accepted else "next", at=accepted),
+    steps = []
+    if accepted or status not in {"received", "part_received"}:
+        steps.append(
+            _step("Supplier accepted" if accepted else "Supplier accepts", "done" if accepted else "next", at=accepted)
+        )
+    steps.append(
         _step(
             "Received" if status == "received" else "Receive",
             receipt,
             due=due,
             reason="Delivery late" if late else None,
-        ),
-    ]
+        )
+    )
     if late:
         return "Delivery late", "rejected", "Send reminder", steps
     if status == "received":
@@ -256,7 +278,14 @@ def record_trails(
 
     return {
         key: [
-            _step(station.label, "next" if station.state == "waiting" else "done", station.reason, at=station.at)
+            _step(
+                "Person took over" if station.handoff and station.state == "person" else station.label,
+                "next" if station.state == "waiting" else "done",
+                station.reason,
+                at=station.at,
+                short_reason=station.short_reason,
+                handoff=station.handoff and station.state == "person",
+            )
             for station in sorted(
                 (
                     item
