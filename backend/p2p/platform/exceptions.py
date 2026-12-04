@@ -619,7 +619,7 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
             if r["quality"] == "quarantine"
             else "Return it to the supplier or scrap it"
         )
-        quantity = " ".join(filter(None, (format_qty(r["left_qty"]), unit_words(r["base_uom"]))))
+        quantity = " ".join(filter(None, (format_qty(r["left_qty"]), unit_words(r.get("base_uom")))))
         yield Stuck(
             "held_stock", f"HOLD-{r['id']}", "#/inventory",
             f"{quantity} of {r['item']} held at {r['place']}", "Store",

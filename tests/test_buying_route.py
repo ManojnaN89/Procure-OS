@@ -429,7 +429,7 @@ def test_a_single_source_item_is_bought_from_its_supplier_and_above_the_threshol
     )
     assert (b.route, b.needs_agreement) == ("single_source", True) and len(b_result.proposals) == 1
     ready, notes = orders.ready_lines(shop, big, TODAY)
-    assert ready == [] and "waiting for the purchase manager" in notes[0]
+    assert ready == [] and "waiting for the approver" in notes[0]
     pid = b_result.proposals[0]
     with pytest.raises(permissions.PermissionDenied):
         proposals.approve(shop, pid, people["buyer"])  # a buyer cannot agree to it
