@@ -23,6 +23,7 @@ router = APIRouter(prefix="/api", tags=["orders"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
 Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 Buyer = Annotated[routing.TenantContext, Depends(require("po.create"))]
+PriceAccess = Depends(require("price.view"))
 
 
 def _guard(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -43,7 +44,7 @@ def _pdf(data: bytes, filename: str) -> Response:
     )
 
 
-@router.get("/purchase-orders/{no}/pdf", dependencies=[reads("orders_read")])
+@router.get("/purchase-orders/{no}/pdf", dependencies=[reads("orders_read"), PriceAccess])
 def order_pdf(no: str, db: Db, ctx: Ctx) -> Response:
     """The current version: as it was issued to the supplier, else drawn now and marked as a draft not issued."""
     try:
@@ -52,7 +53,7 @@ def order_pdf(no: str, db: Db, ctx: Ctx) -> Response:
         raise HTTPException(404, "Not found") from None
 
 
-@router.get("/purchase-orders/{no}/versions", dependencies=[reads("orders_read")])
+@router.get("/purchase-orders/{no}/versions", dependencies=[reads("orders_read"), PriceAccess])
 def order_versions(no: str, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     try:
         return versions.listing(db, no)
@@ -66,7 +67,7 @@ def _whole(value: str | None, name: str) -> int:
     return int(value)
 
 
-@router.get("/purchase-orders/{no}/versions/compare", dependencies=[reads("orders_read")])
+@router.get("/purchase-orders/{no}/versions/compare", dependencies=[reads("orders_read"), PriceAccess])
 def compare_versions(
     no: str,
     db: Db,
@@ -82,7 +83,7 @@ def compare_versions(
         raise HTTPException(exc.status, "Not found" if "does not exist" in str(exc) else str(exc)) from None
 
 
-@router.get("/purchase-orders/{no}/versions/{version}/pdf", dependencies=[reads("orders_read")])
+@router.get("/purchase-orders/{no}/versions/{version}/pdf", dependencies=[reads("orders_read"), PriceAccess])
 def version_pdf(no: str, version: int, db: Db, ctx: Ctx) -> Response:
     """The document exactly as it was mailed for that version (never drawn again)."""
     if db.execute(text("select 1 from po where no = :n"), {"n": no}).first() is None:
@@ -93,7 +94,7 @@ def version_pdf(no: str, version: int, db: Db, ctx: Ctx) -> Response:
     return _pdf(data, f"{no}-v{version}.pdf")
 
 
-@router.get("/purchase-orders/{no}/controls", dependencies=[reads("orders_read")])
+@router.get("/purchase-orders/{no}/controls", dependencies=[reads("orders_read"), PriceAccess])
 def order_controls(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     """The order's version and history, what the caller may do to it now, and the choices for a header change."""
     po = db.execute(text("select status, version from po where no = :n"), {"n": no}).first()
@@ -230,7 +231,7 @@ def cancel_order(no: str, payload: dict[str, Any], db: Db, ctx: Buyer) -> dict[s
     )
 
 
-@router.get("/purchase-orders/{no}/close-balance/preview")
+@router.get("/purchase-orders/{no}/close-balance/preview", dependencies=[PriceAccess])
 def preview_close_balance(no: str, db: Db, ctx: Buyer, lines: str | None = None) -> dict[str, Any]:
     """The chosen lines' balances and value, the risk and its flags, and who would decide (R1.2)."""
     chosen = [int(x) for x in lines.split(",") if x.strip().isdigit()] if lines else None
@@ -269,7 +270,7 @@ def withdraw_short_close(no: str, short_close_id: int, db: Db, ctx: Ctx) -> dict
 # ---- the supplier's answer: proposed changes and dispatch notes -------------------------------------
 
 
-@router.get("/purchase-orders/{no}/supplier-answer", dependencies=[reads("orders_read")])
+@router.get("/purchase-orders/{no}/supplier-answer", dependencies=[reads("orders_read"), PriceAccess])
 def supplier_answer(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     """The changes the supplier asked for (and who may decide them) and its dispatch notes."""
     if db.execute(text("select 1 from po where no = :n"), {"n": no}).first() is None:

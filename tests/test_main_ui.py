@@ -1250,7 +1250,8 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         store = open_app(browser, LAPTOP)
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/{made.waiting[0]}")
-        expect(store.get_by_role("heading", level=1, name=f"{made.waiting[0]} · Alpha Traders")).to_be_visible()
+        expect(store.get_by_role("heading", level=1, name="Alpha Traders")).to_be_visible()
+        expect(store.get_by_text("You see the delivery view of this order.")).to_be_visible()
         expect(store.locator("#advancePanel")).to_have_count(0)
         store.wait_for_load_state("networkidle")
         assert store.problems == []  # type: ignore[attr-defined]
@@ -1373,12 +1374,11 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(details.get_by_text("DC/9", exact=True)).to_be_visible()
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
-        store.get_by_role("tab", name="Terms & supplier").click()
-        store_mail = store.get_by_role("tabpanel", name="Terms & supplier")
-        expect(store_mail.get_by_text("Available to buyers.", exact=True)).to_be_visible()
-        expect(store_mail.get_by_text("Re: delivery date")).to_have_count(0)
-        expect(store_mail.get_by_text("Draft reply", exact=True)).to_have_count(0)
-        expect(store_mail.get_by_text("Chase suppliers now")).to_have_count(0)
+        expect(store.get_by_role("tab", name="Terms & supplier")).to_have_count(0)
+        store.get_by_role("tab", name=re.compile(r"^Deliveries")).click()
+        deliveries = store.get_by_role("tabpanel", name=re.compile(r"^Deliveries"))
+        expect(deliveries.get_by_role("link", name=re.compile(r"GRN-BLR-"))).to_be_visible()
+        expect(deliveries.get_by_text("DC/9", exact=True)).to_be_visible()
         assert (
             db.execute(text("select coalesce(sum(qty), 0) from stock_movement where source = 'platform'")).scalar_one()
             == 10

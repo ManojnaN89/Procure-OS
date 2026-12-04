@@ -443,6 +443,7 @@ const PurchaseOrdersView = {
   // ------------------------------------------------------------------ the document
 
   async renderDetail(container, id, refresh = false) {
+    if (!Auth.can("price.view")) return PoDeliveryView.render(container, id);
     UI.loadStyles("/css/record-page.css");
     const routeTurn = Router.turn;
     if (!refresh) container.innerHTML = `
