@@ -14,6 +14,8 @@ from test_sourcing import PASSWORD, _headers, _price, _request, db  # noqa: F401
 
 from p2p.main import app
 from p2p.platform import users
+from p2p.receiving.quality_steps import LineCheck
+from p2p.requests.request_page import item_progress
 
 D = Decimal
 client = TestClient(app)
@@ -96,7 +98,9 @@ def test_the_budget_before_this_request_and_after_add_up_to_the_budget(db: Sessi
     # then the account shows what was used before, this request and what is left, which add up to the budget
     (shown,) = page["budget"]
     assert shown["account"] == "G1 Materials"
+    assert shown["cost_centres"] == ["CC1 · Production"]
     assert D(shown["this"]) == D(15000)
+    assert D(shown["committed_after"]) == D(shown["before"]) + D(shown["this"])
     assert D(shown["before"]) + D(shown["this"]) + D(shown["after"]) == D(shown["budget"])
     assert shown["policy"] == "warn"
     assert page["summary"]["checks"][0]["title"] == "Budget has room"
@@ -123,9 +127,84 @@ def test_a_decided_request_keeps_its_trail_and_shows_the_route_sourcing_chose(db
     assert page["origin"]["kind"] == "person"
 
 
+def test_request_records_show_linked_order_items_rfq_figures_and_the_approver_name(db: Session) -> None:
+    # given a buyer reading a request approved by a named employee, with one older PO and one draft RFQ
+    buyer = _buyer(db)
+    no = _request(db, "R-RECORD", [("A", "1", None, "C1"), ("B", "5", None, "C1")])
+    _priced(db, no, "10000.25")
+    db.execute(text("insert into org_user (code, name, designation) values ('U23', 'Arjun Mehta', 'Purchase Manager')"))
+    db.execute(text("update request set version = 1 where no = :n"), {"n": no})
+    db.execute(
+        text(
+            "insert into request_version (request_no, version, status, digest, snapshot, decided_by) "
+            "values (:n, 1, 'approved', 'fixture', '{}', 'U23')"
+        ),
+        {"n": no},
+    )
+    db.execute(
+        text(
+            "insert into po (no, supplier_code, ship_to_location, status, taxable, total) "
+            "values ('PO-RECORD', 'S1', 'WH-BLR', 'sent', 10000.25, 11800.30)"
+        )
+    )
+    db.execute(
+        text(
+            "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, qty, unit_price, gst_rate, "
+            "taxable, need_by, promised_date, source) "
+            "values ('PO-RECORD', 1, :n, 1, 'A', 1, 10000.25, 18, 10000.25, '2026-11-20', '2026-11-18', 'contract')"
+        ),
+        {"n": no},
+    )
+    db.execute(
+        text(
+            "insert into rfq (no, request_no, category_code, due_date, delivery_location) "
+            "values ('RFQ-RECORD', :n, 'C1', '2026-11-15', 'WH-BLR')"
+        ),
+        {"n": no},
+    )
+    db.execute(
+        text(
+            "insert into rfq_line (rfq_no, line_no, request_no, request_line_no, qty, need_by) "
+            "values ('RFQ-RECORD', 1, :n, 2, 5, '2026-11-20')"
+        ),
+        {"n": no},
+    )
+    db.execute(text("insert into rfq_supplier (rfq_no, supplier_code) values ('RFQ-RECORD', 'S1')"))
+    db.commit()
+
+    # when the buyer opens the request
+    page = _page(db, no, buyer)
+
+    # then the actor reads by name and the document rows carry their own linked items, values, dates and counts
+    assert page["approved_by"] == "Arjun Mehta"
+    assert all("U23" not in check["detail"] for check in page["summary"]["checks"])
+    (order,) = page["trail"]["pos"]
+    assert order["item_lines"] == [1] and order["due_date"] == "2026-11-18"
+    assert order["total"] == "11800.30" and page["trail"]["po_taxable"] == "10000.25"
+    (rfq,) = page["trail"]["rfqs"]
+    assert rfq["item_lines"] == [2] and rfq["estimate"] == "50001.25"
+    assert rfq["due_date"] and (rfq["quotes"], rfq["suppliers"]) == (0, 1)
+    assert page["trail"]["item_progress"]["ordered"] == 1
+
+
 def test_a_stored_reason_is_shown_without_the_list_of_failed_route_tests() -> None:
     from p2p.requests.request_page import short_reason  # noqa: PLC0415
 
     stored = "quotation: Rs 82,800 in 30 days needs 2 quotes (failed: no contract; never bought (within 90)); asked 3"
     assert short_reason(stored) == "Rs 82,800 in 30 days needs 2 quotes; asked 3"
     assert short_reason("Contract K-1 with Alpha: Rs 100 per NOS") == "Contract K-1 with Alpha: Rs 100 per NOS"
+
+
+def test_receiving_one_part_of_a_split_item_counts_as_one_part_received_item() -> None:
+    # given one request item split across two orders, only one of which has been received and accepted
+    records = {"pos": [{"no": "PO-1", "line_links": [[1, 1]]}, {"no": "PO-2", "line_links": [[1, 1]]}]}
+    lines = [
+        LineCheck("PO-1", 1, "NOS", D(3), received=D(3), passed=D(3), accepted=D(3)),
+        LineCheck("PO-2", 1, "NOS", D(7)),
+    ]
+
+    # when the request trail counts progress
+    result = item_progress(records, lines)
+
+    # then both orders represent one request item and its receipt is partial
+    assert result == {"ordered": 1, "received": 1, "part_received": 1, "passed": 1, "inspected": 1, "stocked": 1}

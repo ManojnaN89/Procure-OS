@@ -936,17 +936,18 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(page).to_have_url(re.compile(r"/#/requisitions/REQ-"))
         document = page.locator("#appContent")
         expect(page.locator(".suite-side-modal, #requestPreviewPanel")).to_have_count(0)
-        expect(document.locator("#reqTrail")).to_contain_text("approved automatically")
+        expect(document.locator("#reqTrail")).to_contain_text("Approved automatically")
         # after the order: goods received, the quality check and what was accepted into stock
         expect(document.locator("#reqTrail li")).to_have_count(8)
-        expect(document.locator("#reqTrail li").nth(6)).to_contain_text("Quality check")
-        expect(document.locator("#reqTrail li").nth(7)).to_contain_text("Accepted into stock")
+        expect(document.locator("#reqTrail li").nth(6)).to_contain_text("Quality")
+        expect(document.locator("#reqTrail li").nth(7)).to_contain_text("In stock")
         expect(document).to_contain_text("Approved automatically")  # the history
-        expect(document).to_contain_text("R-LOW v1")
         expect(document).to_contain_text("<i>Bearing</i>")  # shown as typed
         items = document.get_by_role("table", name="Items")
         expect(items.get_by_role("cell", name="95 pcs")).to_be_visible()
-        expect(items.locator(".req-route .pill").first).to_be_visible()  # how it will be bought
+        expect(items.locator("td:nth-child(5) .pill").first).to_be_visible()  # how it will be bought
+        document.get_by_role("tab", name="Approval & budget").click()
+        expect(document.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("v1")
         expect(document.locator("i:not(.ti)")).to_have_count(0)
         expect(document.locator("#approveBtn")).to_have_count(0)
         expect(document.get_by_role("link", name="Track", exact=True)).to_have_count(0)
@@ -1012,8 +1013,11 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
         approver.goto(f"{URL}/#/requisitions/{no}")
         document = approver.locator("#appContent")
         expect(document).to_contain_text("Approved by Prakash Stores")
-        expect(document).to_contain_text("R-MID v1")
-        expect(document.locator("#reqTrail")).to_contain_text("approved by Prakash Stores")
+        expect(document.locator("#reqTrail")).to_contain_text("Prakash Stores")
+        document.get_by_role("tab", name="Approval & budget").click()
+        approval = document.get_by_role("tabpanel", name="Approval & budget")
+        expect(approval).to_contain_text("Prakash Stores")
+        expect(approval).to_contain_text("v1")
         expect(document.locator("#approveBtn")).to_have_count(0)
         approver.goto(f"{URL}/#/requisitions")
         expect(record_rows(approver, "Purchase requisitions")).to_contain_text("Approved")
@@ -1066,10 +1070,12 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         expect(request.get_by_role("button", name="Send 1 RFQ", exact=True)).to_be_visible()
         expect(request.get_by_text("Change buying route", exact=True)).to_be_visible()
         link = request.get_by_role("link", name=re.compile(r"RFQ-"))
-        expect(link.first).to_be_visible()  # the number is on the line and on the trail
+        expect(link.first).to_be_visible()  # the item links straight to its RFQ
         destinations = {href.split("?")[0] for href in link.evaluate_all("(links) => links.map(link => link.hash)")}
         direct = next(href for href in destinations if href.startswith("#/rfqs/"))
         assert destinations == {direct}  # each opens the RFQ itself, no Track link
+        request.get_by_text("Open RFQs (1)", exact=True).click()
+        expect(request.locator(".req-rfq-menu").get_by_role("link")).to_have_attribute("href", direct)
 
         # Requests to buy: one short line for the route and the next step in words, no chips
         page.get_by_role("navigation", name="Main menu", exact=True).get_by_role(
@@ -1411,7 +1417,10 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         ).one() == (9, 1)
         admin.goto(f"{URL}/#/requisitions/REQ-UI-1")
         expect(admin.get_by_role("table", name="Items", exact=True)).to_contain_text(po_no)
-        expect(admin.locator("#reqTrail")).to_contain_text(po_no)
+        admin.get_by_role("tab", name=re.compile(r"^Purchase orders")).click()
+        expect(
+            admin.get_by_role("table", name="Purchase orders", exact=True).get_by_role("link", name=po_no)
+        ).to_be_visible()
         problems = admin.problems + buyer.problems + store.problems + quality.problems  # type: ignore[attr-defined]
         assert problems == []
     finally:
