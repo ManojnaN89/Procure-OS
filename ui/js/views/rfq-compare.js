@@ -26,13 +26,16 @@ async function fillOfferEvidence(host, rfq) {
     if (!slot.isConnected) continue;
     const offer = evidence[slot.dataset.line]?.[slot.dataset.quote];
     if (!offer) continue;
+    const kind = slot.dataset.offerEvidence;
+    const ppvOnly = kind === "ppv" || kind === "line-ppv";
+    const label = kind === "line-ppv" ? "Price vs standard cost" : "PPV vs standard";
     const qty = offer.ppv_qty ? ` for ${esc(UI.quantity(offer.ppv_qty, offer.ppv.uom))}` : "";
-    const ppv = offer.ppv ? `PPV vs standard${qty} · ${PriceVariance.figure(offer.ppv, "quoted")}` : "";
+    const ppv = offer.ppv ? `${label}${qty} · ${PriceVariance.figure(offer.ppv, "quoted")}` : "";
     const why = offer.why.length > 0;
-    if (ppv && (slot.dataset.offerEvidence === "ppv" || slot.dataset.offerEvidence === "all" && !why)) {
+    if (ppv && (ppvOnly || kind === "all" && !why)) {
       slot.innerHTML = `<small>${ppv}</small>`;
     }
-    if (slot.dataset.offerEvidence === "ppv") continue;
+    if (ppvOnly) continue;
     const reasons = why ? offer.why : offer.why_not;
     if (!reasons.length) continue;
     slot.insertAdjacentHTML("beforeend", `<div class="rfq-selection-reasons${why ? "" : " rfq-compare-risk"}">
@@ -501,9 +504,9 @@ export function install(view) {
   };
   const originalWire = view.wireSources;
   const originalLineDetail = view.comparisonLineDetail;
-  view.comparisonLineDetail = function (rfq, entry, name, canPick) {
-    const detail = originalLineDetail.call(this, rfq, entry, name, canPick);
-    return detail.replace(/<\/section>\s*$/, `${offerEvidence(entry.line, entry.offer, "ppv")}</section>`);
+  view.comparisonLineDetail = function (rfq, entry) {
+    const detail = originalLineDetail.call(this, rfq, entry);
+    return detail.replace(/<\/section>\s*$/, `${offerEvidence(entry.line, entry.offer, "line-ppv")}</section>`);
   };
   view.wireSources = function (host, rfq) {
     originalWire.call(this, host, rfq);

@@ -693,7 +693,7 @@ const RfqsView = {
       { key: "supplier", label: "Supplier" }, { key: "state", label: "Status" },
       { key: "quote", label: "Quote date" }, { key: "reminders", label: "Reminders sent", numeric: true },
       { key: "date", label: "Last reminder" }, { key: "pdf", label: "RFQ PDF", sort: false },
-      { key: "actions", label: "", sort: false },
+      { key: "actions", label: "Actions", sort: false },
     ];
     const rows = r.suppliers.map((supplier) => {
       const quote = received.get(quotes.get(supplier.code)) || (supplier.display_state === "Quoted" ? supplier.responded_at : "");
@@ -705,15 +705,16 @@ const RfqsView = {
           quote: this.activityDate(quote),
           reminders: this.esc(supplier.reminders || 0), date: this.activityDate(supplier.last_reminded_at),
           pdf: `<a href="${pdf}" class="rfqPdf" data-supplier="${this.esc(supplier.code)}">${this.esc(r.id)}-${this.esc(supplier.code)}.pdf</a>`,
-          actions: `<span class="u-row">${this.supplierQuoteAction(r, supplier)}
-            ${canPreview ? `<a href="#" class="rfqPreview" data-supplier="${this.esc(supplier.code)}" data-name="${this.esc(supplier.name)}">Letter</a>` : ""}
-            ${supplier.error ? `<span class="cell-muted">${this.esc(supplier.error)}</span>` : ""}</span>`,
+          actions: `<span class="rfq-supplier-actions">${this.supplierQuoteAction(r, supplier)}
+            ${canPreview ? `<a href="#" class="btn btn-sm btn-ghost rfqPreview" data-supplier="${this.esc(supplier.code)}" data-name="${this.esc(supplier.name)}">Letter</a>` : ""}</span>
+            ${supplier.error ? `<div class="cell-muted">${this.esc(supplier.error)}</div>` : ""}`,
         },
       };
     });
-    return `<section class="card"><div data-rfq-table>${UI.dataTable({ label: "Invited suppliers", columns, rows,
+    return `<section class="card"><div data-rfq-table class="rfq-suppliers-table">${UI.dataTable({ label: "Invited suppliers", columns, rows,
       empty: "No suppliers invited" })}</div>
-      ${r.suppliers.length ? `<div class="card-foot u-row"><a href="#" class="rfqQuoteForm">Quote form (Excel)</a>
+      ${r.suppliers.length ? `<div class="card-foot u-row"><a href="#" class="rfqQuoteForm"
+        title="Fillable quotation sheet for suppliers who reply by email">Download quote form (Excel)</a>
         ${r.can_remind && r.comparison.waiting_for?.length ? '<button type="button" class="btn btn-sm" data-remind>Send reminder</button>' : ""}</div>` : ""}</section>`;
   },
 
@@ -1110,6 +1111,8 @@ const RfqsView = {
   comparisonSupplier(r, supplier, pending, canPick) {
     const { name, code, lines, quote_no: quote } = supplier;
     const first = lines[0];
+    const rfqLines = r.comparison.lines;
+    const multiple = rfqLines.length > 1;
     const hasPrices = lines.length > 0;
     const picks = pending.map((line) => lines.find((entry) => entry.line === line));
     const canChoose = canPick && picks.every((entry) => entry && this.offerChoice(entry.line, entry.offer).eligible);
@@ -1135,6 +1138,8 @@ const RfqsView = {
     const costs = total == null ? "—" : `<strong>${UI.money(total, true)}</strong>
       <div class="cell-muted">${this.freightWords(supplier)} · ${total === before ? "before GST" : "incl. GST"}</div>`;
     const price = ({ line, offer }) => `${this.esc(line.name)} · ${UI.money(offer.net_price, true)}`;
+    const choose = canChoose ? `<input type="radio" value="${this.esc(code)}" aria-label="Choose ${this.esc(name)}"
+      ${multiple ? 'name="rfq-supplier"' : `name="pick-${first.line.rfq_line_no}" data-needs-reason="${this.offerChoice(first.line, first.offer).reason}"`}${initial ? " checked" : ""}>` : "—";
     const row = `<tr data-rfq-offer data-supplier="${this.esc(code)}"${initial ? " data-rfq-recommended" : ""}>
       <th scope="row"><div class="rfq-supplier-cell"><button type="button" data-row-open aria-expanded="${initial}"
         aria-controls="${id}"><i class="ti ti-chevron-right" aria-hidden="true"></i>${this.esc(name)}</button>
@@ -1144,9 +1149,8 @@ const RfqsView = {
       <td>${delivery ? `<span class="${delivery.offset > 0 ? "rfq-risk" : ""}">${this.esc(delivery.offset <= 0 ? "On time" : delivery.text)}</span>
         ${delivery.date ? `<small class="cell-muted">${UI.date(delivery.date)}</small>` : ""}` : "—"}</td>
       <td>${this.esc(payment)}</td><td class="num">${this.esc(score ?? "—")}</td>
-      <td>${risks.length ? UI.statusChip(risks[0], "held") + (risks.length > 1 ? `<small class="cell-muted">+${risks.length - 1} more</small>` : "")
-        : hasPrices ? "—" : (supplier.display_state === "Sent" ? UI.statusChip("No reply", "sent") : this.supplierStatus(supplier))}</td>
-      <td>${canChoose ? `<input type="radio" name="rfq-supplier" value="${this.esc(code)}" aria-label="Choose ${this.esc(name)}"${initial ? " checked" : ""}>` : "—"}</td>
+      <td>${risks.length ? UI.statusChip(plural(risks.length, "risk"), "held") : UI.statusChip("No risks")}</td>
+      <td>${choose}</td>
     </tr>`;
     const facts = UI.facts([
       ["Unit prices", lines.map((entry) => `${price(entry)} × ${this.esc(UI.quantity(entry.offer.qty_offered ?? entry.line.qty, entry.line.uom))}`).join("<br>")],
@@ -1168,6 +1172,8 @@ const RfqsView = {
       const reasons = selected ? line.explanation?.reasons || [line.why] : fact?.dropped?.length ? fact.dropped : [offer.why_not];
       return reasons.filter(Boolean).slice(0, 2).map((reason) => this.quoteWords(reason, r));
     }).flat();
+    const itemChoices = multiple && canPick && hasPrices ? `<fieldset class="rfq-item-choices"><legend>Choose for each item</legend>
+      ${rfqLines.map((line) => this.comparisonPick(line, lines.find((entry) => entry.line === line)?.offer, name)).join("")}</fieldset>` : "";
     return `<tbody>${row}<tr id="${id}" class="rfq-detail-row"${initial ? "" : " hidden"}><td colspan="8">
       <div class="rfq-supplier-detail">
         ${hasPrices ? `<div class="rfq-detail-grid">${facts}<div>
@@ -1176,7 +1182,7 @@ const RfqsView = {
             ${risks.map((risk) => `<li>${UI.statusChip("Risk", "held")} ${this.esc(risk)}</li>`).join("")}</ul>
           <h3>Why this supplier</h3>${explanation.length ? [...new Set(explanation)].map((reason) => `<p>${this.esc(reason)}</p>`).join("")
             : '<p class="cell-muted">No recommendation for this supplier.</p>'}
-          ${lines.map((entry) => this.comparisonLineDetail(r, entry, name, canPick)).join("")}</div></div>` : ""}
+          ${itemChoices}${lines.map((entry) => this.comparisonLineDetail(r, entry)).join("")}</div></div>` : ""}
         ${skipped.length ? `<p class="cell-muted">Not asked · ${this.esc(skipped.map((line) => line.name).join(", "))}</p>` : ""}
         ${quote ? `<button type="button" class="btn btn-ghost btn-sm" data-preview-quote="${this.esc(quote)}">${this.esc(quote)}</button>
           ${r.comparison.suppliers.length > 1 ? `<button type="button" class="btn btn-ghost btn-sm" data-compare-document="${this.esc(quote)}">Compare documents</button>` : ""}`
@@ -1212,11 +1218,11 @@ const RfqsView = {
   },
 
   comparisonPick(line, offer, name) {
-    const { best, eligible, reason } = this.offerChoice(line, offer);
+    const choice = offer && !line.awarded ? this.offerChoice(line, offer) : null;
     const label = this.esc(`Choose ${name} for ${line.name}`);
-    return `<label class="rfq-price"><input type="radio" name="pick-${line.rfq_line_no}" value="${this.esc(offer.supplier_code)}"
-      aria-label="${label}" data-needs-reason="${reason}"${best && eligible ? " checked" : ""}${eligible ? "" : " disabled"}>
-      ${this.esc(line.name)}</label>`;
+    return `<label class="rfq-price"><input type="radio" name="pick-${line.rfq_line_no}" value="${this.esc(offer?.supplier_code)}"
+      aria-label="${label}" data-needs-reason="${choice?.reason ?? false}"${choice?.best && choice.eligible ? " checked" : ""}${choice?.eligible ? "" : " disabled"}>
+      <span>${this.esc(line.name)}</span><span>${offer?.net_price == null ? "—" : UI.money(offer.net_price, true)}</span></label>`;
   },
 
   comparisonAwarded(r, line, multiple) {
@@ -1229,9 +1235,8 @@ const RfqsView = {
       ${line.award_reason ? `<details class="more"><summary>Award reason</summary>${this.esc(this.quoteWords(line.award_reason, r))}</details>` : ""}</div>`;
   },
 
-  comparisonLineDetail(r, { line, offer }, name, canPick) {
-    const pick = canPick && !line.awarded ? this.comparisonPick(line, offer, name) : "";
-    return `<section class="rfq-supplier-line">${pick}${this.comparisonPriceHistory(r, line, offer)}</section>`;
+  comparisonLineDetail(r, { line, offer }) {
+    return `<section class="rfq-supplier-line">${this.comparisonPriceHistory(r, line, offer)}</section>`;
   },
 
   comparisonPriceHistory(r, line, offer) {
