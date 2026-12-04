@@ -341,7 +341,7 @@ def test_an_rfq_award_and_its_proposal_are_one_decision_at_the_award_value(
 ) -> None:  # noqa: F811
     manager, buyer = _person(db, "Approver"), _person(db, "Buyer")
     db.execute(
-        text("insert into org_user (code, name, email) values ('U-M', 'Anita Shah', :email)"),
+        text("insert into org_user (code, name, email, active) values ('U-M', 'Anita Shah', :email, true)"),
         {"email": f"approver{db.info['sfx']}@b.example"},
     )
     db.execute(
@@ -371,10 +371,11 @@ def test_an_rfq_award_and_its_proposal_are_one_decision_at_the_award_value(
     inbox = client.get("/api/decisions", headers=headers).json()
     board = client.get("/api/workspace/board/manager", headers=headers).json()
 
-    assert inbox["total"] == 1
-    (award,) = inbox["items"]
-    assert (award["record"], award["value"]) == ("RFQ-TEST", "935000.25")
-    assert _figure(board, "decisions")["value"] == f"1 · {format_inr(D(award['value']))}"
+    # earlier tests in this module leave other work in the same inbox; the award itself must appear once
+    (award,) = [item for item in inbox["items"] if item["record"] == "RFQ-TEST"]
+    assert award["value"] == "935000.25"
+    total = sum((D(item["value"]) for item in inbox["items"] if item.get("value")), D(0))
+    assert _figure(board, "decisions")["value"] == f"{inbox['total']} · {format_inr(total)}"
 
 
 def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) -> None:  # noqa: F811
