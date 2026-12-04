@@ -764,9 +764,12 @@ def listing(db: Session, *, status: str | None = None) -> list[dict[str, Any]]:
         for r in db.execute(
             text(
                 "select r.*, coalesce(s.trade_name, s.legal_name) as supplier, "
-                "(select count(*) from supplier_return_line l where l.return_no = r.no) as lines, "
-                "(select coalesce(sum(l.qty), 0) from supplier_return_line l where l.return_no = r.no) as qty "
+                "items.lines, items.qty, items.returned_items "
                 "from supplier_return r join supplier s on s.code = r.supplier_code "
+                "cross join lateral (select count(*) as lines, coalesce(sum(l.qty), 0) as qty, "
+                "jsonb_agg(jsonb_build_object('name', l.description, 'qty', cast(l.qty as text), "
+                "'uom', l.uom, 'gr_no', l.gr_no) order by l.line_no) as returned_items "
+                "from supplier_return_line l where l.return_no = r.no) items "
                 "where (cast(:s as text) is null or r.status = :s) order by r.created_at desc, r.no desc limit 500"
             ),
             {"s": status},

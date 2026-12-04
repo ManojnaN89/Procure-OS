@@ -3199,12 +3199,17 @@ def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         db,
         "select g.no, g.po_no, g.location_code, g.gate_entry_at, g.inspection_status, g.received_by, g.status, g.source, "
         "coalesce(s.trade_name, s.legal_name) as supplier, "
-        "items.lines, items.received_items, items.needed_by "
+        "g.inspected_by, g.inspected_at, items.lines, items.received_items, items.pending_items, items.rejections, items.needed_by, "
+        "array(select distinct rl.return_no from supplier_return_line rl where rl.gr_no = g.no order by rl.return_no) as returns "
         "from goods_receipt g join po on po.no = g.po_no join supplier s on s.code = po.supplier_code "
         "left join lateral (select count(*) as lines, "
         "jsonb_agg(jsonb_build_object('name', d.description, 'code', d.item_code, "
+        "'qty', cast(l.qty_received as text), 'uom', d.uom) order by l.po_line_no) as received_items, "
+        "jsonb_agg(jsonb_build_object('name', d.description, 'code', d.item_code, "
         "'qty', cast(l.qty_received as text), 'uom', d.uom) order by l.po_line_no) "
-        "filter (where l.qty_accepted is null or g.inspection_status <> 'pending') as received_items, "
+        "filter (where l.qty_accepted is null) as pending_items, "
+        "jsonb_agg(jsonb_build_object('qty', cast(l.qty_rejected as text), 'uom', d.uom, 'reason', l.reject_reason) "
+        "order by l.po_line_no) filter (where l.qty_rejected > 0) as rejections, "
         "min(coalesce((select min(src.need_by) from po_line_source src "
         "where src.po_no = l.po_no and src.po_line_no = l.po_line_no), d.need_by)) "
         "filter (where l.qty_accepted is null) as needed_by "
@@ -3224,10 +3229,15 @@ def list_receipts(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
             "inspection": r["inspection_status"],
             "received_by": r["received_by"],
             "received_by_name": person(r["received_by"]),
+            "inspected_by_name": person.display(person(r["inspected_by"])),
+            "inspected_at": _iso(r["inspected_at"]),
+            "return_nos": r["returns"],
+            "rejections": r["rejections"] or [],
             "status": r["status"],
             "source": r["source"],
             "lines": r["lines"],
-            "items": r["received_items"] or [],
+            "items": (r["pending_items"] if r["inspection_status"] == "pending" else r["received_items"]) or [],
+            "received_items": r["received_items"] or [],
             "needed_by": _day_iso(r["needed_by"]),
             "waiting_days": max(0, (today - r["gate_entry_at"].astimezone(IST).date()).days)
             if r["gate_entry_at"] and r["inspection_status"] == "pending"
@@ -3328,6 +3338,7 @@ def get_receipt(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "source": g["source"],
         "external_ref": g["external_ref"],
         "inspected_by": g["inspected_by"],
+        "inspected_by_name": people.display(people(g["inspected_by"])),
         "inspected_at": _iso(g["inspected_at"]),
         "reversed_on": g["reversed_on"].isoformat() if g["reversed_on"] else None,
         "reversal_reason": g["reversal_reason"],

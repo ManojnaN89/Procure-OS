@@ -1361,8 +1361,8 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/goods-receipt/inbound")
         row = store.locator("#waitingWrap").get_by_role("row").filter(has_text=po_no)
-        expect(row.get_by_role("button", name="Receive goods", exact=True)).to_have_count(0)  # the row is the action
-        row.locator("[data-row-open]").first.click()
+        expect(row).to_have_count(1)
+        row.get_by_role("link", name="Receive", exact=True).click()
         expect(store).to_have_url(re.compile(rf"#/goods-receipt/inbound/{po_no}$"))
         receive = store.locator("[data-receive-entry]")
         expect(receive.get_by_label(re.compile(r"^Received now:"))).not_to_have_value(
@@ -1858,9 +1858,8 @@ def test_the_store_receives_on_the_order_page_and_quality_inspects_on_the_receip
         sign_in(store, "store@apexpumps.example", password)
         store.goto(f"{URL}/#/goods-receipt/inbound")
         rows = store.locator("#waitingWrap").get_by_role("row").filter(has_text=po)
-        expect(rows).to_have_count(2)
-        expect(store.get_by_role("button", name="Receive goods", exact=True)).to_have_count(0)  # the row is the action
-        rows.first.locator("[data-row-open]").first.click()
+        expect(rows).to_have_count(1)
+        rows.get_by_role("link", name="Receive", exact=True).click()
         expect(store).to_have_url(re.compile(rf"#/goods-receipt/inbound/{po}$"))
         page = store.locator("[data-receive-entry]")
         received_now = page.get_by_label(re.compile(r"^Received now:"))
