@@ -180,6 +180,8 @@ def test_pending_price_release_is_reassigned_only_to_an_eligible_approver(
         lambda *_: [
             {
                 "no": "INV-TEST",
+                "supplier_invoice_no": "SUP-INV-1",
+                "supplier": "Test Supplier",
                 "received_on": TODAY,
                 "block_reason": "Price variance",
                 "total": Decimal("510.00"),
