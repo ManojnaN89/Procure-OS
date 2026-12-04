@@ -1165,6 +1165,7 @@ const DecisionsView = {
 
   /** A small table built only from the record API's rows. */
   lineTable(heads, rows, foot) {
+    if (typeof rows === "string") rows = rows ? [rows] : [];
     if (!rows.length) return "";
     return `<div class="table-wrap"><table class="data-table"><thead><tr>${heads.map((h) => `<th${h.num ? ' class="num"' : ""}>${this.esc(h.label)}</th>`).join("")}</tr></thead>
       <tbody>${rows.join("")}</tbody>${foot ? `<tfoot>${foot}</tfoot>` : ""}</table></div>`;
