@@ -416,15 +416,9 @@ def _reopen(db: Session, decision: dict[str, Any], status: str, by: str | None, 
     award_status = {"stale": "withdrawn"}.get(status, status)
     db.execute(text("update award set status = :s where decision_id = :d"), {"s": award_status, "d": decision["id"]})
     db.execute(text("update rfq set status = 'sent' where no = :n"), {"n": decision["rfq_no"]})
-    for (task_id,) in db.execute(
-        text(
-            "select id from task where kind = :kind and status in ('open', 'overdue') "
-            "and payload->>'rfq_no' = :rfq "
-            "and (payload->>'decision_id' = :decision or payload->>'decision_id' is null)"
-        ),
-        {"kind": TASK, "rfq": decision["rfq_no"], "decision": str(decision["id"])},
-    ).all():
-        tasks.complete_task(db, int(task_id), int(by) if by is not None else None, commit=False)
+    actor = Actor("user", by) if by is not None else SERVICE
+    for kind in (TASK, "rfq_award"):
+        tasks.close(db, kind, {"rfq_no": decision["rfq_no"]}, actor, "The quotation was reopened for a new award.")
     return True
 
 
@@ -523,6 +517,11 @@ def _approved(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, A
         ),
         {"d": decision["id"]},
     )
+    for kind in (TASK, "rfq_award"):
+        tasks.close(db, kind, {"rfq_no": rfq_no}, actor, "The quotation award was approved.")
+    from p2p.platform import task_lifecycle
+
+    task_lifecycle.reconcile(db, actor, subject_type="rfq", ref=rfq_no)
     made: dict[str, str] = {}
     for supplier, parts in _by_supplier(_parts(db, rfq_no, int(decision["id"]))).items():
         made[supplier] = contracts.from_award(db, rfq, decision, supplier, parts, int(actor.id))

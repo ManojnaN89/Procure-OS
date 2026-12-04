@@ -68,18 +68,46 @@ def _check_move(db: Session, code: str, current: str, to: str, today: date) -> N
     if to not in ALLOWED.get(current, set()):
         raise SupplierStatusError(f"a supplier that is {current} cannot be made {to}")
     if to == "active":
-        # a new supplier's identity comes first, then its documents: report them in that order
-        if current in NEW:
-            checked = db.execute(text("select identity_checked_at from supplier where code = :c"), {"c": code}).scalar()
-            if checked is None:
-                raise SupplierStatusError(
-                    "cannot be activated: its identity has not been checked by an independent person"
-                )
-        check = documents.check_supplier(db, code, today)
-        if not check.ok:
-            raise SupplierStatusError(
-                "cannot be activated: " + "; ".join(_dated_problems(db, code, today, check.blocking))
-            )
+        reasons = activation_reasons(db, code, today, check_identity=current in NEW)
+        if reasons:
+            raise SupplierStatusError("cannot be activated: " + "; ".join(reasons))
+
+
+def bank_check_problem(db: Session, code: str) -> str | None:
+    state = db.execute(
+        text("""
+            select case
+                when exists (select 1 from supplier_bank_candidate
+                             where supplier_code = :c and status = 'pending')
+                  or exists (select 1 from proposal where action = 'supplier.set_bank' and status = 'pending'
+                             and payload->>'supplier' = :c) then 'pending'
+                when (select status from supplier_bank_candidate where supplier_code = :c
+                      and status <> 'superseded' order by id desc limit 1) = 'rejected' then 'rejected'
+                when exists (select 1 from supplier_bank_account where supplier_code = :c and verified is not true
+                             and nullif(trim(account_no), '') is not null) then 'pending'
+            end
+        """),
+        {"c": code},
+    ).scalar()
+    if state == "rejected":
+        return "Finance rejected the bank account check. Submit corrected bank details for verification."
+    if state == "pending":
+        return "Finance must verify the bank account before activation."
+    return None
+
+
+def activation_reasons(db: Session, code: str, today: date, *, check_identity: bool = True) -> list[str]:
+    reasons = []
+    if (
+        check_identity
+        and db.execute(text("select identity_checked_at from supplier where code = :c"), {"c": code}).scalar() is None
+    ):
+        reasons.append("Its identity has not been checked by an independent person.")
+    check = documents.check_supplier(db, code, today)
+    reasons.extend(_dated_problems(db, code, today, check.blocking))
+    if problem := bank_check_problem(db, code):
+        reasons.append(problem)
+    return reasons
 
 
 def _dated_problems(db: Session, code: str, today: date, problems: list[str]) -> list[str]:
@@ -116,7 +144,9 @@ def new_suppliers(db: Session) -> list[dict[str, Any]]:
 
 
 def ready_to_activate(db: Session, supplier: dict[str, Any], today: date) -> bool:
-    return bool(supplier["identity_checked"]) and documents.check_supplier(db, supplier["id"], today).ok
+    return bool(supplier["identity_checked"]) and not activation_reasons(
+        db, supplier["id"], today, check_identity=False
+    )
 
 
 def onboarding_queue(db: Session, user_id: int, today: date, *, include_suppliers: bool = True) -> dict[str, Any]:
@@ -132,10 +162,7 @@ def onboarding_queue(db: Session, user_id: int, today: date, *, include_supplier
         if can_verify and row["id"] not in excluded and (not row["identity_checked"] or row["unverified_documents"]):
             to_verify.append(row)
         if may_activate:
-            docs = documents.check_supplier(db, row["id"], today)
-            reasons = ([] if row["identity_checked"] else ["Identity check is due."]) + _dated_problems(
-                db, row["id"], today, docs.blocking
-            )
+            reasons = activation_reasons(db, row["id"], today)
             to_activate.append({**row, "ready_to_activate": not reasons, "reasons": reasons})
     return {"can_verify": can_verify, "can_activate": may_activate, "to_verify": to_verify, "to_activate": to_activate}
 
@@ -283,6 +310,8 @@ def _apply(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]
     code, to, reason = str(payload["supplier"]), str(payload["to"]), str(payload.get("reason") or "")
     current, _ = _supplier(db, code)
     if to == "active" and current in NEW:
+        if problem := bank_check_problem(db, code):
+            raise SupplierStatusError(f"cannot be activated: {problem}")
         raise SupplierStatusError("use direct activation by the configured role (purchase manager by default)")
     _check_move(db, code, current, to, business_today())
     _write(db, code, current, to, reason, actor)

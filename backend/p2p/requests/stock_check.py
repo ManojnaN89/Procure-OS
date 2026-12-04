@@ -37,7 +37,7 @@ from p2p.formulas import material as rules
 from p2p.formulas.calendar import IST, business_now, business_today
 from p2p.formulas.money import format_qty
 from p2p.invoices.track import Reader
-from p2p.platform import audit, input_policy, notifications, permissions, settings, tasks, tenants
+from p2p.platform import audit, input_policy, notifications, permissions, settings, task_lifecycle, tasks, tenants
 from p2p.platform.sod import Actor
 from p2p.receiving import batches
 from p2p.requests import demand_changes, demand_sources, drafts, material, reservation, supply_dates
@@ -985,6 +985,7 @@ def _confirmed(
         text("update stock_check set status = :st, confirmed_by = :by, confirmed_at = now() where id = :i"),
         {"st": status, "by": actor.identity, "i": check_id},
     )
+    task_lifecycle.reconcile(db, actor, subject_type="stock_check", ref=str(head["no"]))
     audit.record(
         db,
         actor,

@@ -22,7 +22,7 @@ from p2p.formulas.calendar import IST, BusinessCalendar, business_now, business_
 from p2p.formulas.words import count
 from p2p.masters import org
 from p2p.mrp import buy_preview, exceptions, policy, quantities, release_guard, run_page
-from p2p.platform import audit, notifications, numbering, permissions, reference, tenants
+from p2p.platform import audit, notifications, numbering, permissions, reference, task_lifecycle, tenants
 from p2p.platform.sod import Actor
 from p2p.requests import demand_sources, drafts, material, reservation, stock_check
 from p2p.sourcing import route as buying_route
@@ -645,13 +645,15 @@ def run(
         "last_demand_import": last_import,
         "last_demand_change": last_change,
     }
-    db.execute(
+    superseded = db.execute(
         text("""
         update mrp_run set status = 'superseded' where status = 'done' and parameters->>'location' = :loc
-        and (plan_no is null or cast(:plan as text) is null or plan_no = :plan)
+        and (plan_no is null or cast(:plan as text) is null or plan_no = :plan) returning no
         """),
         {"loc": location, "plan": plan},
-    )
+    ).all()
+    for (run_no,) in superseded:
+        task_lifecycle.reconcile(db, actor, subject_type="mrp_run", ref=run_no)
     head = (
         db.execute(
             text(
@@ -1174,6 +1176,7 @@ def release(
         """),
         {"id": head["id"], "result": _json(result)},
     )
+    task_lifecycle.reconcile(db, actor, subject_type="mrp_run", ref=run_no)
     audit.record(db, actor, "mrp.release", "mrp_run", run_no, after={**result, "location": snapshot["location"]})
     if commit:
         db.commit()

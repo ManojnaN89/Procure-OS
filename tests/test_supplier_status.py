@@ -153,3 +153,83 @@ def test_blocking_and_reactivating_are_proposals_and_one_change_waits_at_a_time(
     proposals.approve(db, back.json()["proposal_id"], boss)
     assert _status(db, "S1") == "active"
     assert db.execute(text("select count(*) from supplier_status_history where supplier_code = 'S1'")).scalar_one() == 2
+
+
+def _bank_candidate(db: Session, code: str, status: str) -> None:
+    db.execute(
+        text("""
+            insert into supplier_bank_candidate (supplier_code, account_no, ifsc, submitted_by, channel, reason, status)
+            values (:code, '000012340000', 'DEMO0000001', 'user:99', 'staff', 'Verify supplier account', :status)
+        """),
+        {"code": code, "status": status},
+    )
+    db.commit()
+
+
+@pytest.mark.parametrize(("state", "words"), [("pending", "Finance must verify"), ("rejected", "Finance rejected")])
+def test_a_supplier_with_an_unfinished_bank_check_cannot_be_activated_directly(
+    db: Session, state: str, words: str
+) -> None:
+    pm, _ = _purchase_manager(db)
+    _bank_candidate(db, "S6", state)
+
+    response = client.post("/api/vendors/S6/status", headers=pm, json={"to": "active", "reason": "Ready"})
+
+    assert response.status_code == 409 and words in response.json()["detail"]
+    assert _status(db) == "draft"
+
+
+def test_a_bank_check_that_became_pending_after_proposal_refuses_reactivation(db: Session) -> None:
+    buyer, _, _, boss = _people(db)
+    db.execute(text("update supplier set status = 'blocked' where code = 'S1'"))
+    db.commit()
+    response = client.post("/api/vendors/S1/status", headers=buyer, json={"to": "active", "reason": "Review complete"})
+    assert response.status_code == 200
+    pid = response.json()["proposal_id"]
+    _bank_candidate(db, "S1", "pending")
+
+    proposals.approve(db, pid, boss)
+
+    assert _status(db, "S1") == "blocked"
+    assert (
+        "Finance must verify"
+        in db.execute(text("select result::text from proposal where id = :p"), {"p": pid}).scalar_one()
+    )
+
+
+def test_a_supplier_with_no_bank_account_can_still_be_activated(db: Session) -> None:
+    pm, _ = _purchase_manager(db)
+    db.execute(text("delete from supplier_bank_account where supplier_code = 'S6'"))
+    db.commit()
+
+    response = client.post(
+        "/api/vendors/S6/status", headers=pm, json={"to": "active", "reason": "Paid via intermediary"}
+    )
+
+    assert response.status_code == 200 and _status(db) == "active"
+
+
+def test_unverified_legacy_bank_details_block_supplier_activation(db: Session) -> None:
+    pm, _ = _purchase_manager(db)
+    db.execute(
+        text(
+            "insert into supplier_bank_account (supplier_code, account_no, ifsc) values ('S6', '0000990011', 'DEMO0000001')"
+        )
+    )
+    db.commit()
+
+    response = client.post("/api/vendors/S6/status", headers=pm, json={"to": "active", "reason": "Ready"})
+
+    assert response.status_code == 409 and "Finance must verify" in response.json()["detail"]
+
+
+def test_a_failed_bank_check_blocks_a_reactivation_proposal_at_creation(db: Session) -> None:
+    buyer, _, _, _ = _people(db)
+    db.execute(text("update supplier set status = 'blocked' where code = 'S1'"))
+    _bank_candidate(db, "S1", "rejected")
+
+    response = client.post("/api/vendors/S1/status", headers=buyer, json={"to": "active", "reason": "Review complete"})
+
+    assert response.status_code == 409 and "Finance rejected" in response.json()["detail"]
+    assert _status(db, "S1") == "blocked"
+    assert db.execute(text("select count(*) from proposal")).scalar_one() == 0

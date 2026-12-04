@@ -565,6 +565,15 @@ def claim(db: Session, tenant: str, entry: dict[str, Any], now: datetime) -> boo
     return True
 
 
+def retry_mail(db: Session, message_id: str) -> None:
+    """Release an SMTP claim after a confirmed failure to hand off the message."""
+    db.execute(
+        text("update autopilot_buying_intent set claimed_at = null where channel = 'mail' and intent_ref = :m"),
+        {"m": message_id},
+    )
+    audit.record(db, autopilot.ACTOR, "autopilot.outbound_retry", "mail", message_id)
+
+
 def mark_sent(db: Session, entry: dict[str, Any], now: datetime, to: str) -> None:
     if entry["po_no"] is None:
         return

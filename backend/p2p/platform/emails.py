@@ -88,6 +88,7 @@ def send_linked_email(
     document_ids: list[int] | None = None,
     button_label: str = "Open",
     company: str = "",
+    send_with_session: bool = True,
 ) -> str:
     """Queue an email whose replies will be linked back to the RFQ, PO or invoice. Does not commit: the caller commits it
     together with its own change, then calls `send_queued` (or `commit_and_send`) to send it at once; the `email` job
@@ -106,7 +107,8 @@ def send_linked_email(
         reply_to=plus_address(linked_type, linked_ref, tenant=outbox.tenant_of(db)),
         document_ids=document_ids,
     )
-    db.info.setdefault(_QUEUED, []).append(message_id)
+    if send_with_session:
+        db.info.setdefault(_QUEUED, []).append(message_id)
     return message_id
 
 

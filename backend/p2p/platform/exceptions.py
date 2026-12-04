@@ -552,7 +552,7 @@ def _email_failed(db: Session) -> Iterator[Stuck]:
     """A mail the outbox gave up on. Gone once a later mail for the same document has gone out (block 11, 5.3)."""
     rows = _rows(
         db,
-        "select id, title, assignee, payload, created_at from task where kind = 'email_failed' "
+        "select id, title, assignee, payload, created_at, case_key from task where kind = 'email_failed' "
         "and status in ('open', 'overdue') order by id",
     )
     for r in rows:
@@ -564,9 +564,14 @@ def _email_failed(db: Session) -> Iterator[Stuck]:
             and db.execute(
                 text(
                     "select 1 from email_message where direction = 'out' and linked_type = :t and linked_id = :r "
-                    "and coalesce(sent_at, queued_at) > :at limit 1"
+                    "and status = 'sent' and sent_at > :at and (not :dispatch or job_kind = 'po_dispatch') limit 1"
                 ),
-                {"t": linked, "r": str(ref), "at": r["created_at"]},
+                {
+                    "t": linked,
+                    "r": str(ref),
+                    "at": r["created_at"],
+                    "dispatch": str(r["case_key"] or "").startswith("po-dispatch:"),
+                },
             ).first()
         ):
             continue  # a newer mail for the document got through: the sweep resolves the case
@@ -582,7 +587,7 @@ def _email_failed(db: Session) -> Iterator[Stuck]:
             name_of(db, code) if code else "Not assigned",
             "Check the address in supplier records and send the document again from its page",
             _day(r["created_at"]), act=act, see=(act, "admin.settings"), task_id=r["id"],
-            case_key=f"email:{r['id']}",
+            case_key=r["case_key"] or f"email:{r['id']}",
         )  # fmt: skip
 
 

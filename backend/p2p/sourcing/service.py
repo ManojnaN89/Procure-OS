@@ -36,7 +36,18 @@ from p2p.formulas.words import count
 from p2p.masters import regions
 from p2p.mrp import policy as mrp_policy
 from p2p.orders import contracts as contract_usage
-from p2p.platform import audit, email_layout, emails, numbering, outbox, permissions, proposals, reference, worker
+from p2p.platform import (
+    audit,
+    email_layout,
+    emails,
+    numbering,
+    outbox,
+    permissions,
+    proposals,
+    reference,
+    task_lifecycle,
+    worker,
+)
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents, mrp_shares, notes, quote_sheet, rfq_document, route, templates
@@ -1729,6 +1740,8 @@ def send_rfq(
             now=now,
             message_ids=tuple(queued),
         )
+    if queued:
+        task_lifecycle.reconcile(db, actor, subject_type="rfq", ref=rfq_no)
     db.commit()  # one transaction: the RFQ stays locked until every invitation is queued
     if queued and rfq.get("autopilot_policy_revision"):
         autopilot_buying.schedule_close(outbox.tenant_of(db), rfq)

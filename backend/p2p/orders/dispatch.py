@@ -33,7 +33,7 @@ from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
 from p2p.invoices import tolerances
 from p2p.masters import suppliers as supplier_records
-from p2p.orders import delivery_reminders, document, supplier_links, versions
+from p2p.orders import document, supplier_links, versions
 from p2p.platform import audit, emails, outbox, reference, routing, worker
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
@@ -125,13 +125,15 @@ def send_po(
     *,
     tenant: str | None = None,
     now: datetime | None = None,
+    retry: bool = False,
     decision: autopilot.Decision | None = None,
 ) -> str:
-    """Email the order to the supplier's main contact and mark it sent. Returns the address it went to. With the tenant,
-    the email carries the supplier's link to answer it, and the delivery reminders are scheduled."""
+    """Queue dispatch to the supplier's main contact and return that address.
+    The outbox records delivery and moves the order to sent after SMTP accepts it.
+    """
     from p2p.agents.autopilot_policy import business_date, policy_in_force
     from p2p.formulas.calendar import business_now
-    from p2p.orders import autopilot_release
+    from p2p.orders import autopilot_release, po_dispatch_mail
 
     now = now or business_now()
     cases = autopilot_release.po_cases(db, po_no)
@@ -144,16 +146,6 @@ def send_po(
         raise DispatchError("The purchase order stage is not owned locally")
     if release and release["state"] not in {"releasing", "awaiting_approval"}:
         raise DispatchError("The Autopilot release does not permit dispatch")
-    if release:
-        prior = db.execute(
-            text("""
-            select m.to_addr from autopilot_buying_intent i join email_message m on m.message_id = i.intent_ref
-            where i.channel = 'mail' and i.po_no = :n and i.version = :v
-        """),
-            {"n": po_no, "v": po["version"]},
-        ).scalar()
-        if prior is not None:
-            return str(prior)
     if po["status"] != "approved":
         raise DispatchError(f"{po_no} is {po['status']}; only an approved order can be sent")
     if po["hold_reason"]:
@@ -182,6 +174,26 @@ def send_po(
     contact = supplier_records.order_contact(db, po["supplier_code"])
     if contact is None:
         raise DispatchError(f"the supplier {po['supplier_code']} has no email address on file")
+    active_tenant = tenant or outbox.tenant_of(db)
+    prior = po_dispatch_mail.current_mail(db, po_no, int(po["version"]))
+    if prior and retry and not release and prior["to_addr"] != contact[0] and prior["retryable"]:
+        if outbox.cancel(db, prior["message_id"], "The supplier's order email address changed."):
+            prior = None
+    if prior:
+        db.commit()
+        if retry:
+            outbox.deliver(db, prior["message_id"], active_tenant, now=now, force=True, actor=actor)
+        return str(prior["to_addr"])
+    if release:
+        cancelled = db.execute(
+            text("""
+                select m.last_error from autopilot_buying_intent i join email_message m on m.message_id = i.intent_ref
+                where i.channel = 'mail' and i.po_no = :no and i.version = :version and m.status = 'cancelled'
+            """),
+            {"no": po_no, "version": po["version"]},
+        ).first()
+        if cancelled:
+            raise DispatchError(str(cancelled.last_error or "Dispatch of this order version was cancelled."))
     lines = [
         dict(r)
         for r in db.execute(
@@ -195,14 +207,9 @@ def send_po(
     company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
     name, address = document.delivery_place(db, po["ship_to_location"])
     ship_to = f"{name} ({po['ship_to_location']})" + (f", {address}" if address else "")
-    if release:
-        with Session(db.connection(), join_transaction_mode="create_savepoint") as writer:
-            issued = versions.issue_document(writer, tenant or outbox.tenant_of(db), po_no)
-            writer.commit()
-    else:
-        issued = versions.issue_document(db, tenant or outbox.tenant_of(db), po_no)
-    if issued is None:  # sent as text; the document's failure is audited, and the order is locked again
-        po = db.execute(text("select * from po where no = :n for update"), {"n": po_no}).mappings().one()
+    with Session(db.connection(), join_transaction_mode="create_savepoint") as writer:
+        issued = versions.issue_document(writer, active_tenant, po_no)
+        writer.commit()
     version = f" (version {po['version']})" if int(po["version"]) > 1 else ""
     link = (
         supplier_links.url(supplier_links.issue(db, tenant, po_no, "respond", sent_to=contact[0])) if tenant else None
@@ -227,8 +234,10 @@ def send_po(
         linked_ref=po_no,
         supplier_code=po["supplier_code"],
         document_ids=[issued.document_id] if issued else None,
+        send_with_session=False,
     )
     versions.mail_carries(db, message_id, int(po["version"]))
+    po_dispatch_mail.prepare(db, message_id, po_no, int(po["version"]), actor)
     if release:
         active_tenant = tenant or outbox.tenant_of(db)
         log_id = decision.log_id if decision else None
@@ -244,19 +253,12 @@ def send_po(
                 message_ids=(message_id,),
             )
         db.commit()
+        if retry:
+            outbox.deliver(db, message_id, active_tenant, now=now, actor=actor)
         return str(contact[0])
     autopilot_release.associate(db, "mail", message_id, cases)
-    db.execute(
-        text("update po set status = 'sent', sent_at = now(), sent_to = :t where no = :n"),
-        {"t": contact[0], "n": po_no},
-    )
-    versions.mark_sent(db, po_no, int(po["version"]), str(contact[0]))
-    audit.record(
-        db, actor, "po.send", "po", po_no, before={"status": "approved"}, after={"status": "sent", "to": contact[0]}
-    )
-    emails.commit_and_send(db)  # the order is sent with its mail; a refused mail is retried by the email job
-    if tenant:
-        delivery_reminders.schedule(tenant)
+    db.commit()
+    outbox.deliver(db, message_id, active_tenant, now=now, actor=actor)
     return str(contact[0])
 
 

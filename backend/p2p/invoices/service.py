@@ -1133,14 +1133,8 @@ def cancel_invoice(db: Session, no: str, reason: str, user_id: int) -> None:
             ),
             {"n": no},
         )
-        for task_id in db.execute(
-            text(
-                "select id from task where payload->>'invoice_no' = :n "
-                "and kind in ('invoice_authorise', 'invoice_approve') and status in ('open', 'overdue')"
-            ),
-            {"n": no},
-        ).scalars():
-            tasks.cancel_task(db, int(task_id), user_id, reason="the bill was cancelled")
+        for kind in ("invoice_authorise", "invoice_approve"):
+            tasks.close(db, kind, {"invoice_no": no}, user(user_id), "The bill was cancelled.")
     audit.record(
         db,
         user(user_id),

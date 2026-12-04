@@ -1,11 +1,10 @@
 """Sending an approved order to the supplier, and the supplier's acknowledgement."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from outbox_support import sent_mail
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 from test_orders import TODAY, D, _headers, _logins, _price, _request, _source, shop  # noqa: F401 - fixtures
@@ -14,7 +13,8 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.agents import autonomy
 from p2p.main import app
 from p2p.orders import dispatch, service, workflow
-from p2p.platform import audit, sod, tenants, worker
+from p2p.platform import audit, exceptions, sod, tenants, worker
+from p2p.platform import outbox as mail_outbox
 
 client = TestClient(app)
 
@@ -31,6 +31,14 @@ def _approved_order(shop: Session, logins: dict[str, int], qty: str = "10") -> s
     return po_no
 
 
+def _dispatch_email(db: Session, subject: str) -> dict[str, Any]:
+    return dict(
+        db.execute(text("select * from email_message where direction = 'out' and subject = :s"), {"s": subject})
+        .mappings()
+        .one()
+    )
+
+
 def test_an_approved_order_is_emailed_to_the_supplier_with_what_it_says(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     logins = _logins(shop)
     po_no = _approved_order(shop, logins)
@@ -40,7 +48,7 @@ def test_an_approved_order_is_emailed_to_the_supplier_with_what_it_says(shop: Se
 
     assert to == "s1@supplier.example"
     (mail,) = outbox.sent
-    assert mail["subject"] == f"Purchase order {po_no}" and mail["reply_to"].startswith(f"po+{po_no}@")
+    assert mail["subject"] == f"Purchase order {po_no}" and mail["reply_to"].startswith(f"po+{po_no}+")
     body = mail["body"]
     assert "Dear Contact S1," in body and f"Order: {po_no}" in body and "Deliver to: Bengaluru store" in body
     assert "1. Bearing (A) - 10 NOS" in body and "GST 18%" in body
@@ -90,22 +98,58 @@ def test_a_held_order_a_blocked_supplier_or_missing_address_stops_the_send(shop:
     assert outbox.sent == [] and shop.execute(text("select status from po")).scalar_one() == "approved"
 
 
-def test_a_failed_email_stays_queued_and_the_email_job_sends_the_order_once(shop: Session, outbox: Outbox) -> None:  # noqa: F811
-    # the outbox (11a.1, OP-3): the order is sent with its mail kept; a mail server that refuses it now does not undo the
-    # order, the mail keeps the error and the email job sends it later, once
+def test_a_failed_po_stays_to_send_until_the_worker_retries_it(shop: Session, outbox: Outbox) -> None:
     po_no = _approved_order(shop, _logins(shop))
+    now = datetime(2026, 11, 24, 10, tzinfo=UTC)
     outbox.refuse = {"s1@supplier.example"}
 
-    assert dispatch.send_po(shop, po_no) == "s1@supplier.example"
+    assert dispatch.send_po(shop, po_no, now=now) == "s1@supplier.example"
+    assert shop.execute(text("select status from po")).scalar_one() == "approved" and outbox.sent == []
+    queued = _dispatch_email(shop, f"Purchase order {po_no}")
+    message_id = queued["message_id"]
+    assert (queued["status"], queued["attempts"]) == ("queued", 1)
+    assert queued["last_error"] == "The mail server could not be reached."
 
-    assert shop.execute(text("select status from po")).scalar_one() == "sent" and outbox.sent == []
-    queued = sent_mail(shop, f"Purchase order {po_no}")
-    assert (queued["status"], queued["attempts"]) == ("queued", 1) and "refused" in queued["last_error"]
     outbox.refuse = set()
-    worker.run_once(tenant=shop.info["slug"])
-    worker.run_once(tenant=shop.info["slug"])
+    assert mail_outbox.deliver(shop, message_id, shop.info["slug"], now=now + timedelta(minutes=14)) == "deferred"
+    ctx = worker.JobContext(0, shop.info["slug"], {"message_id": message_id}, now + timedelta(minutes=15))
+    mail_outbox._email_job(ctx)
+    mail_outbox._email_job(ctx)
+    assert shop.execute(text("select status from po")).scalar_one() == "sent"
     assert [m["to"] for m in outbox.sent if m["subject"] == f"Purchase order {po_no}"] == ["s1@supplier.example"]
-    assert sent_mail(shop, f"Purchase order {po_no}")["status"] == "sent"
+    assert _dispatch_email(shop, f"Purchase order {po_no}")["attempts"] == 2
+
+
+def test_three_failed_po_retries_create_one_buyer_exception_and_retry_now_can_clear_it(
+    shop: Session, outbox: Outbox
+) -> None:
+    logins = _logins(shop)
+    po_no = _approved_order(shop, logins)
+    now = datetime(2026, 11, 24, 10, tzinfo=UTC)
+    outbox.refuse = {"s1@supplier.example"}
+    dispatch.send_po(shop, po_no, now=now)
+    subject = f"Purchase order {po_no}"
+    for delay in (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=4)):
+        row = _dispatch_email(shop, subject)
+        assert row["po_retry_at"] == now + delay
+        now += delay
+        mail_outbox._email_job(worker.JobContext(0, shop.info["slug"], {"message_id": row["message_id"]}, now))
+
+    row = _dispatch_email(shop, subject)
+    assert (row["status"], row["attempts"], row["po_retry_at"]) == ("failed", 4, None)
+    task = shop.execute(text("select assignee, status from task where kind = 'email_failed'")).one()
+    assert task == (logins["buyer"], "open")
+    (case,) = list(exceptions._email_failed(shop))
+    assert case.ref == po_no and "could not be reached" in case.reason
+    assert shop.execute(text("select count(*) from audit_event where action = 'po.send_attempt_failed'")).scalar() == 4
+
+    outbox.refuse.clear()
+    dispatch.send_po(shop, po_no, sod.user(logins["buyer"]), now=now, retry=True)
+    assert _dispatch_email(shop, subject)["status"] == "sent"
+    assert shop.execute(text("select status from task where kind = 'email_failed'")).scalar() == "done"
+    assert (
+        shop.execute(text("select count(*) from audit_event where action = 'po.send_attempt_succeeded'")).scalar() == 1
+    )
 
 
 def test_a_fault_after_the_mail_is_queued_and_before_the_commit_leaves_no_mail_and_no_row(
@@ -116,7 +160,7 @@ def test_a_fault_after_the_mail_is_queued_and_before_the_commit_leaves_no_mail_a
     record = audit.record
 
     def fails_on_send(*args: Any, **kw: Any) -> None:
-        if args[2] == "po.send":
+        if args[2] == "po.send_requested":
             raise RuntimeError("the server stopped")
         record(*args, **kw)
 
@@ -257,3 +301,21 @@ def test_the_order_page_offers_send_and_acknowledge_to_a_buyer_only_at_the_right
     assert page["status"] == "acknowledged" and page["promised_date"] == "2026-11-19"
     assert page["lines"][0]["promised_date"] == "2026-11-19"
     assert D(page["total"]) == D("1180.00")
+
+
+def test_the_buyer_sees_the_send_failure_and_can_retry_before_the_worker(shop: Session, outbox: Outbox) -> None:
+    logins = _logins(shop)
+    po_no = _approved_order(shop, logins)
+    headers = _headers(shop.info["slug"], logins["buyer"], "Buyer")
+    path = f"/api/purchase-orders/{po_no}"
+    outbox.refuse = {"s1@supplier.example"}
+
+    refused = client.post(f"{path}/send", headers=headers)
+    assert refused.status_code == 200 and refused.json()["status"] == "approved"
+    detail = client.get(path, headers=headers).json()
+    assert detail["can_send"] and detail["send_retryable"] and detail["send_error"]
+
+    outbox.refuse.clear()
+    sent = client.post(f"{path}/send", headers=headers)
+    assert sent.status_code == 200 and sent.json()["status"] == "sent"
+    assert sent.json()["send_error"] is None
