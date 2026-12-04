@@ -104,7 +104,7 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         expect(buyer.locator("#poCloseOpen")).to_have_count(0)
         buyer.get_by_role("tab", name="Documents", exact=True).click()
         with buyer.expect_response(re.compile(r"/api/purchase-orders/PO-OC-1/pdf$")) as opened:
-            buyer.get_by_role("link", name="PO-OC-1-v1.pdf", exact=True).click()
+            buyer.get_by_role("link", name="PO-OC-1.pdf", exact=True).click()
         assert opened.value.status == 200 and opened.value.headers["content-type"] == "application/pdf"
 
         buyer.get_by_role("tab", name="History", exact=True).click()
@@ -142,7 +142,7 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         # part of the other order has arrived: it cannot be cancelled, what is still to come can be closed
         buyer.goto(f"{URL}/#/purchase-orders/PO-OC-2")
         buyer.get_by_role("tab", name="Documents", exact=True).click()
-        expect(buyer.get_by_role("link", name="PO-OC-2-v1.pdf", exact=True)).to_be_visible()
+        expect(buyer.get_by_role("link", name="PO-OC-2.pdf", exact=True)).to_be_visible()
         expect(buyer.locator("#poCancelOpen")).to_have_count(0)
         order_action(buyer, "Close balance")
         buyer.locator("#poChangeReason").fill("The supplier stopped making it")

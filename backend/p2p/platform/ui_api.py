@@ -2711,7 +2711,10 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     r = rows[0]
     send_state = _po_send_state(db, r)
     ready = r["status"] == "approved" and not r["hold_reason"]
-    sending = bool(send_state["send_queued"])
+    # queued by the send retry, or waiting in the automatic send after approval
+    sending = bool(send_state["send_queued"] and not send_state["send_error"]) or (
+        ready and no in dispatch.pending_sends(ctx.slug, [(no, r["version"])])
+    )
     if not can_anywhere(db, ctx.user_id, "price.view"):
         delivery = po_delivery.detail(db, r, ctx.user_id, _PO_STATUS.get(r["status"], r["status"]))
         delivery["sending"] = sending
@@ -2932,9 +2935,10 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             can_dispatch
             and r["status"] == "approved"
             and not r["hold_reason"]
-            and (send_state["send_retryable"] or not (send_state["send_queued"] or send_state["send_error"]))
+            and not sending
+            and (send_state["send_retryable"] or not send_state["send_error"])
         ),
-        "sending": bool(send_state["send_queued"]),
+        "sending": sending,
         "can_acknowledge": can_dispatch and dispatch.waiting_ack(r),
         "can_resend_link": can_dispatch and r["status"] == "sent",
         "can_receive": r["status"] in goods.RECEIVABLE and can_anywhere(db, ctx.user_id, "grn.create"),
