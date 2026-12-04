@@ -22,7 +22,7 @@ from p2p.main import app
 from p2p.orders import quotes
 from p2p.orders import service as ordering
 from p2p.orders.document import Pdf
-from p2p.platform import audit, emails, reference, routing, settings, tenants, users
+from p2p.platform import audit, emails, outbox, reference, routing, settings, tenants, users
 from p2p.platform.mailbox import parse_rfc822
 from p2p.platform.sod import user
 from p2p.receiving import goods
@@ -212,13 +212,47 @@ class _Run:
             )
 
     def send_order(self, po: str, *, acknowledge: bool = True) -> None:
-        self.call(BUYER, "POST", f"/api/purchase-orders/{po}/send")
+        # Autopilot sends an order in the buyer's tier by itself; only an order still waiting is sent by the buyer
+        self._release_held(po)
+        if self.q("select status from po where no = :n", n=po)[0][0] != "approved":
+            if acknowledge:
+                self.acknowledge(po)
+            return
+        try:
+            self.call(BUYER, "POST", f"/api/purchase-orders/{po}/send")
+        except demo.DemoError as exc:
+            if " is sent;" not in str(exc) and " is acknowledged;" not in str(exc):
+                raise
         if acknowledge:
             self.acknowledge(po)
+
+    def _release_held(self, po: str) -> None:
+        """Autopilot holds an order it issued for its undo window and the worker sends it after; on a pinned demo clock
+        that moment never comes, so the demo runs the same release at the end of the window."""
+        from p2p.orders import autopilot_release  # noqa: PLC0415 - only the demo needs it here
+
+        self.db.rollback()
+        version = int(self.q("select version from po where no = :n", n=po)[0][0])
+        row = autopilot_release.find(self.db, po, version)
+        if not row:
+            return
+        due = max(row["available_at"], business_now()) + timedelta(minutes=1)
+        if row["state"] in {"held", "releasing"}:
+            autopilot_release.release_due(self.db, self.slug, po, version, now=due)
+            self.db.commit()
+        # the order email waits in the outbox until the worker delivers it; delivery marks the order sent
+        for (message_id,) in self.q(
+            "select intent_ref from autopilot_buying_intent where channel = 'mail' and po_no = :n and version = :v",
+            n=po,
+            v=version,
+        ):
+            outbox.deliver(self.db, message_id, self.slug, now=due)
+            self.db.commit()
 
     def acknowledge(self, po: str, *, promised_on: date | None = None, note: str | None = None) -> None:
         """The buyer records the supplier's acknowledgement of the version it was sent, by phone: each line on the date
         ordered (a date per line, block 8)."""
+        self.send_order(po, acknowledge=False)  # a supplier acknowledges only what it was sent
         version = int(self.q("select version from po where no = :n", n=po)[0][0])
         lines = {
             str(n): (promised_on or promised or need_by).isoformat()
@@ -569,7 +603,6 @@ def _deliveries(run: _Run) -> None:
     run.out.cases["Packaging supplier has not answered"] = sent
 
     need = today + timedelta(days=7)
-    promise = reference.calendar_for_location(run.db, LOCATION).add_working_days(need, 2)
     seal = run.buy(
         "RM-07",
         60,
@@ -577,6 +610,9 @@ def _deliveries(run: _Run) -> None:
         "Mechanical seals for the next build. The supplier is waiting on rubber.",
         quote=("SUP-002", "92.00"),
     )
+    # two working days after the date on the order line, within the three a supplier may confirm without a change
+    ordered = run.q("select min(need_by) from po_line where po_no = :n", n=seal)[0][0]
+    promise = reference.calendar_for_location(run.db, LOCATION).add_working_days(ordered, 2)
     run.acknowledge(
         seal, promised_on=promise, note="Seal rubber arrived late. The supplier needs two more working days."
     )
@@ -816,7 +852,9 @@ def _import_and_mail(run: _Run) -> None:
     email_id = emails.ingest(run.db, run.slug, incoming)
     if email_id is None:
         raise demo.DemoError("The demo supplier email already exists.")
-    [draft] = reading.read_email(run.db, run.slug, email_id, Gateway(adapters={}, routes={}), as_of=run.today)
+    [draft] = reading.read_email(
+        run.db, run.slug, email_id, Gateway(adapters={}, routes={"default": []}), as_of=run.today
+    )
     run.out.cases["Supplier invoice email is missing its order reference"] = str(draft)
 
 

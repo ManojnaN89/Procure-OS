@@ -20,7 +20,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from p2p.agents import autopilot_policy
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_today, pin_today
 from p2p.main import app
 from p2p.platform import demo, routing, settings, tenants, users
 from p2p.requests import jobs as request_jobs
@@ -46,7 +46,12 @@ def apex(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[
     slug = "apext" + uuid.uuid4().hex[:8]
     credentials = folder / "credentials"
     dataset = folder / "dataset"
-    demo.reset_company(demo.company("apex"), dataset, credentials=credentials, slug=slug)
+    # built before the per-test date pin, so pin the same day the tests use while the company is made
+    pin_today(date(2026, 11, 6))
+    try:
+        demo.reset_company(demo.company("apex"), dataset, credentials=credentials, slug=slug)
+    finally:
+        pin_today(None)
     with Session(routing.engine_for(slug)) as session:
         yield Apex(slug, session, credentials, dataset)
     routing.clear_engine_cache()

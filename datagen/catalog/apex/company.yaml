@@ -107,7 +107,7 @@ approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,2026-10-31
-  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-11-01,
+  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,manager,2,2026-11-01,
   REQ-03,request,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   REQ-B1,request,0.00,10000.00,ANY,PUR,ANY,ANY,auto,1,2025-04-01,
   REQ-B2,request,10000.01,999999999.00,ANY,PUR,ANY,ANY,manager,1,2025-04-01,
