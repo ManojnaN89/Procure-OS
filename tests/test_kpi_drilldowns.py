@@ -176,7 +176,7 @@ def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, mo
     assert tile["value"] == "2"
     assert [(row["id"], row["age_days"], row["link"]) for row in result["rows"]] == [
         ("PO-8", 8, "#/track/PO-8?view=document"),
-        ("PI-8", 8, None),
+        ("PI-8", 8, "#/track/PI-8?view=document"),
     ]
     assert (result["rows"][0]["owner"], result["rows"][0]["next_step"]) == (
         "Asha Shah", "Send the order or confirm it with the supplier",
