@@ -81,3 +81,67 @@ test("a wide payments preview keeps the proposal button disabled", () => {
   view.stepSend(true);
   assert.equal(send.disabled, false);
 });
+
+test("the purchase request shows one RFQ menu, named approval, linked records and five tabs", () => {
+  const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+  const view = load("views/requisitions.js", "RequisitionsView", {
+    Auth: { can: () => true },
+    Notifications: { subscribe() {} },
+    Router: { context: { menu: {} }, resolve: () => ({}) },
+    escapeHtml: escape,
+    plural: (n, noun) => n + " " + noun + (n === 1 ? "" : "s"),
+    formatQty: (qty) => qty,
+    statusBadge: (status) => status,
+    UI: {
+      loadStyles() {},
+      documentNumber: (no, { href }) => href ? '<a href="' + href + '">' + no + '</a>' : no,
+      documentPattern: () => /\b(?:PO|RFQ)-[\w-]+/g,
+      date: (date) => date || "—",
+      dateTime: (date) => date,
+      displayText: (value) => value,
+      facts: (pairs) => pairs.flat().join(" "),
+      money: (value) => value,
+      pill: (label) => label,
+      recordEmpty: (label) => label,
+      recordFigure: (...parts) => parts.join(" "),
+      ruleWords: (rule) => rule,
+      sentenceCase: (text) => text,
+      statusChip: (label) => label,
+      tabs: (_, tabs) => tabs.map(({ label, html }) => label + html).join(""),
+      unit: (unit) => unit,
+      quantity: (qty, unit) => qty + " " + unit,
+    },
+  });
+  view.routeActions = view.forwardBuyPanel = view.pathCards = () => "";
+  view.wireApproval = view.wireBuyingActions = view.wireForwardBuy = view.wirePath = () => {};
+  const container = { querySelector: () => null, querySelectorAll: () => [] };
+  view.drawDetail(container, {
+    id: "REQ-1", status: "approved", approved_by: "U23", ship_to_name: "Plant",
+    approval: { can_copy: true }, lines: [{ line_no: 1, name: "Bearing", qty: "3", uom: "pcs" }],
+    page: {
+      origin: { kind: "mrp", label: "MRP run", ref: "MRP-1" },
+      approved_by: "Arjun Mehta", approver_role: "Purchase Manager",
+      lines: { 1: { route: { kind: "contract", decided: true } } },
+      buying: { contract: { lines: 1 }, rfq: { lines: 2 } },
+      trail: {
+        pos: [{ no: "PO-1", status: "sent", item_lines: [1], supplier_name: "Supplier" }],
+        rfqs: [
+          { no: "RFQ-1", status: "sent", quotes: 0, suppliers: 2, due_date: "2026-12-09" },
+          { no: "RFQ-2", status: "sent", quotes: 1, suppliers: 2, due_date: "2026-12-09" },
+        ],
+        item_progress: { ordered: 1, received: 1 },
+      },
+    },
+  });
+  const html = container.innerHTML;
+  assert.equal((html.match(/Open RFQs \(2\)/g) || []).length, 1);
+  assert.match(html, /Approved by Arjun Mehta, Manager/);
+  assert.doesNotMatch(html, /U23|Enter quotes for/);
+  assert.match(html, /href="#\/mrp\/MRP-1"/);
+  assert.match(html, /href="#\/purchase-orders\/PO-1"/);
+  assert.match(html, /1 RFQ has no quote yet · <a href="#\/rfqs\/RFQ-1"/);
+  assert.match(html, /2 RFQs · 1 of 4 quotes in/);
+  assert.match(html, /class="is-done"><span class="rec-step-mark" aria-hidden="true">✓/);
+  assert.match(html, /class="is-part"><span class="rec-step-mark" aria-hidden="true"><\/span>/);
+  assert.match(html, /aria-label="Items".*aria-label="Purchase orders".*aria-label="RFQs".*Approval & budget.*aria-label="History"/s);
+});

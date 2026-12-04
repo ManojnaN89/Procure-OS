@@ -1171,6 +1171,7 @@ def _request_documents(db: Session, no: str) -> list[dict[str, Any]]:
             union all
             select 'po', p.no, p.status, p.created_at from po p where p.request_no = :no
                 or exists (select 1 from po_request l where l.po_no = p.no and l.request_no = :no)
+                or exists (select 1 from po_line l where l.po_no = p.no and l.request_no = :no)
             order by created_at, no
             """,
             no=no,
@@ -1223,7 +1224,8 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     budget_check, budget_preview = budget.request_display(
         db, no, rows[0]["status"], rows[0]["budget_check"], business_today()
     )
-    locations = {place["code"]: place["name"] for place in _rows(db, "select code, name from location")}
+    places = {place["code"]: place for place in _rows(db, "select code, name, address from location")}
+    locations = {code: place["name"] for code, place in places.items()}
     codes = [b["gl_code"] for b in budget_check if b.get("gl_code")]
     account_rows = _rows(db, "select code, name from gl_account where code = any(:codes)", codes=codes) if codes else []
     accounts = {account["code"]: account["name"] for account in account_rows}
@@ -1249,6 +1251,15 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         budget_check = [check for check in budget_check if not check.get("allocations")]
         if budget_outside is not None:
             budget_outside = [line for line in budget_outside if line["part"] is None]
+    centres = sorted({code for check in budget_check for code in check.get("cost_centres", [])})
+    centre_names = (
+        {
+            centre["code"]: centre["name"]
+            for centre in _rows(db, "select code, name from cost_centre where code = any(:codes)", codes=centres)
+        }
+        if centres
+        else {}
+    )
     request_rule = rows[0]["rule_code"]
     request_version = rows[0]["rule_version"]
     approval_steps = approvals.steps_of(db, no)
@@ -1265,12 +1276,22 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         rows[0],
         place=locations.get(rows[0]["ship_to_location"]) or rows[0]["ship_to_location"],
         steps=approval_steps,
-        budget_checks=budget_check,
+        budget_checks=[
+            {
+                **check,
+                "centre_names": [
+                    f"{code} · {centre_names[code]}" if code in centre_names else code
+                    for code in check.get("cost_centres", [])
+                ],
+            }
+            for check in budget_check
+        ],
         documents=documents,
         sources=bought_for,
         duplicates=duplicate_rows,
         can_act=can_act,
         approved_by=approved_by,
+        can_read_orders=can_any(db, ctx.user_id, *SCREENS["orders_read"]),
         today=business_today(),
     )
     return {
@@ -1298,6 +1319,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "description": rows[0]["justification"],
         "ship_to": rows[0]["ship_to_location"],
         "ship_to_name": locations.get(rows[0]["ship_to_location"]),
+        "ship_to_address": places.get(rows[0]["ship_to_location"], {}).get("address"),
         "need_by": rows[0]["need_by"].isoformat() if rows[0]["need_by"] else None,
         "channel": rows[0]["channel"],
         "activity": _request_activity(db, no),
