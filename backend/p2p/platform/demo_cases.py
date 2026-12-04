@@ -13,7 +13,6 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 import p2p.platform.demo as demo
-from p2p.agents import autonomy
 from p2p.ai_steps.gateway import Gateway
 from p2p.formulas import material as material_rules
 from p2p.formulas.calendar import IST, business_now, business_today, pin_today, today_is_pinned
@@ -116,31 +115,25 @@ class _Run:
         submitted. `lines` is what is to be bought: the store is asked for that much more than it holds, so its check
         leaves exactly that to buy. Returns the request number."""
         wanted = [(code, qty + int(self.free_stock(code))) for code, qty in lines]
-        made = self.call(
-            requester,
-            "POST",
-            "/api/requisitions",
-            {
-                "lines": [{"item_code": code, "qty": str(qty)} for code, qty in wanted],
-                "need_by": self.day(7 + gap * GAP),
-                "location": LOCATION,
-                "reason": why,
-            },
+        mr = demo.seed_material_request(
+            self.db,
+            self.login(requester),
+            [(code, Decimal(qty)) for code, qty in wanted],
+            location=LOCATION,
+            need_by=date.fromisoformat(self.day(7 + gap * GAP)),
+            reason=why,
         )
-        asked = list(made.get("material_request_nos") or [])
-        if len(asked) != 1:
-            raise demo.DemoError(f"{why} should ask the store for one material request, asked {asked}")
-        confirmed = demo.confirm_seed_stock_check(self.db, self.company, self.slug, asked[0], self.today)
+        confirmed = demo.confirm_seed_stock_check(self.db, self.company, self.slug, mr, self.today)
         left = list(confirmed.get("requests") or [])
         if len(left) != 1:
-            raise demo.DemoError(f"the store check on {asked[0]} should leave one draft request, left {left}")
+            raise demo.DemoError(f"the store check on {mr} should leave one draft request, left {left}")
         no = str(left[0])
         bought = {
             str(row[0]): int(Decimal(row[1]))
             for row in self.q("select item_code, qty from request_line where request_no = :n", n=no)
         }
         if bought != dict(lines):
-            raise demo.DemoError(f"the store check on {asked[0]} should leave {lines} to buy, left {bought}")
+            raise demo.DemoError(f"the store check on {mr} should leave {lines} to buy, left {bought}")
         if submit:
             self.call(requester, "POST", f"/api/requisitions/{no}/submit", {"override_reason": "A separate job"})
         return no
@@ -490,18 +483,14 @@ def _shortage(run: _Run) -> None:
     uploaded = run.upload(ADMIN, "/api/masters/imports/item", "trial-seal.csv", "text/csv", item.encode())
     if uploaded["added"] != 1:
         raise demo.DemoError(f"trial seal master did not load: {uploaded['rejected']}")
-    made = run.call(
-        OPERATIONS,
-        "POST",
-        "/api/requisitions",
-        {
-            "lines": [{"item_code": "RM-13", "qty": "40"}],
-            "need_by": run.day(10),
-            "location": LOCATION,
-            "reason": "The new 3 HP pump needs a 25 mm seal. The item master still has no price.",
-        },
+    mr = demo.seed_material_request(
+        run.db,
+        run.login(OPERATIONS),
+        [("RM-13", Decimal(40))],
+        location=LOCATION,
+        need_by=date.fromisoformat(run.day(10)),
+        reason="The new 3 HP pump needs a 25 mm seal. The item master still has no price.",
     )
-    [mr] = made["material_request_nos"]
     result = demo.confirm_seed_stock_check(run.db, run.company, run.slug, mr, run.today)
     if result.get("requests"):
         raise demo.DemoError(f"{mr} should stay short until the new seal has a price")
@@ -843,9 +832,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
             raise demo.DemoError("reset Apex to its five-role profile before populating it")
         if run.q("select 1 from request limit 1"):
             raise demo.DemoError(f"'{slug}' already has requests; use `demo populate {slug} --reset` to start over")
-        level = run.q("select level from autonomy_setting where decision_type = 'po.issue'")
         send_policy = settings.value(run.db, "po_send_requires_confirmation", "true")
-        autonomy.configure(run.db, audit.SYSTEM, "po.issue", level="propose")
         _configure_setting(run.db, "po_send_requires_confirmation", "true")
         try:
             _shortage(run)
@@ -863,8 +850,6 @@ def populate(slug: str = demo.MAIN) -> Populated:
         finally:
             run.db.rollback()
             _configure_setting(run.db, "po_send_requires_confirmation", send_policy)
-            autonomy.configure(run.db, audit.SYSTEM, "po.issue", level=str(level[0][0]) if level else "propose")
-            run.db.commit()
         return run.out
     finally:
         run.db.close()

@@ -132,10 +132,17 @@ supplier_selection:
 autonomy:
   po.issue: auto
 
-# Seed confirmations use the live Autopilot policy. Any check it leaves open goes to Manager.
-demo_stock_checks: {autopilot: true, confirmer: manager}
+autopilot_policy:
+  enabled: true
+  trial_mode: false
+  autopilot_limit: "50000.00"
+  person_actions: [mrp.run, quote.read, receipt.reconcile, rfq.award]
+
+# Any stock check Autopilot leaves open goes to Manager.
+demo_stock_checks: {confirmer: manager}
 
 settings:
+  - [auto_store_check, "true", Run stock checks automatically]
   - [clean_match_approver, rule, A clean match is approved by the three-way match rule]
   - [auto_source_requests, "false", Buyer chooses when to source approved requests]
   - [auto_payment_run, "true", Propose the weekly payment run for Finance review]

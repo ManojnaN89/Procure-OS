@@ -19,9 +19,10 @@ from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from p2p.agents import autopilot_policy
 from p2p.formulas.calendar import business_today
 from p2p.main import app
-from p2p.platform import demo, routing, tenants, users
+from p2p.platform import demo, routing, settings, tenants, users
 from p2p.requests import replenishment
 from p2p.sourcing import documents
 
@@ -147,8 +148,12 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
         db.execute(text("select value from app_setting where key = 'replenishment_department'")).scalar_one() == "PRD"
     )
     assert {r[0] for r in db.execute(text("select role from approver_role"))} == {"buyer", "manager"}
-    # only touchless orders act alone (the profile's `autonomy`), and the planning signals that only tell a person
-    # (migration 0262); everything else waits for a person
+    policy = autopilot_policy.policy_in_force(db, business_today())
+    assert policy.enabled and not policy.trial_mode
+    assert policy.autopilot_limit == Decimal("50000.00")
+    assert set(policy.person_actions) == {"mrp.run", "quote.read", "receipt.reconcile", "rfq.award"}
+    assert db.scalar(text("select count(*) from autopilot_policy_version where enabled")) == 1
+    assert settings.value(db, "auto_store_check", "false") == "true"
     auto = (
         db.execute(text("select decision_type from autonomy_setting where level = 'auto' order by 1")).scalars().all()
     )
@@ -158,7 +163,9 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
 def test_check_stock_levels_makes_one_request_for_the_v_belts_and_it_approves_itself(apex: Apex) -> None:
     result = replenishment.run(apex.db, as_of=business_today(), tenant=apex.slug, submit=True)
 
-    assert [(r.category_code, r.outcome) for r in result.requests] == [("MRO", "approved")]
+    [request] = result.requests
+    assert request.category_code == "MRO"
+    assert apex.db.scalar(text("select status from request where no = :n"), {"n": request.no}) == "approved"
     (line,) = result.requests[0].lines
     assert (line.item_code, line.qty, result.requests[0].total_value) == ("SP-01", Decimal("11"), Decimal("2310.00"))
     assert not any(r.submit_error for r in result.requests)
@@ -266,6 +273,7 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             {"m": material[0]},
         ).one()
         assert confirmation == ("service", "autopilot")
+        assert db.scalar(text("select count(*) from autopilot_policy_version")) == 2
 
 
 def test_veridian_has_a_year_of_stock_history_and_qa_states(tmp_path: Path) -> None:
