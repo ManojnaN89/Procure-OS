@@ -817,11 +817,12 @@ const RfqsView = {
     }));
     const estimates = r.lines.map((line) => DashKit.paise(line.estimate));
     const sources = [...new Set(r.lines.map((line) => line.estimate_source?.split(" on ")[0]).filter(Boolean))];
+    const captions = { "last price paid": "Estimate from last price paid", average_paid: UI.estimateSource("average_paid") };
+    const caption = (sources.length === 1 && captions[sources[0]]) || "Total estimate";
     const total = estimates.length && estimates.every((value) => value != null)
       ? this.comparisonCost(estimates.reduce((sum, value) => sum + value, 0n)) : null;
     return `<div data-rfq-table>${UI.dataTable({ label: "Requested items", rows, columns, empty: "No items recorded" })}</div>
-      ${total == null ? "" : `<div class="card-foot rfq-estimate"><span class="cell-muted">${sources.length === 1 && sources[0] === "last price paid"
-        ? "Estimate from last price paid" : "Total estimate"}</span> <strong>${UI.money(total, true)}</strong></div>`}`;
+      ${total == null ? "" : `<div class="card-foot rfq-estimate"><span class="cell-muted">${caption}</span> <strong>${UI.money(total, true)}</strong></div>`}`;
   },
 
   supplierStatus(s) {

@@ -486,7 +486,7 @@ const InventoryView = {
     const plan = data?.restock;
     if (basis) basis.innerHTML = UI.facts([
       ["Need by", plan ? UI.date(plan.need_by) : "No data yet"],
-      ["Price basis", plan?.price_basis ? UI.tableText(plan.price_basis) : "No data yet"],
+      ["Price basis", plan?.price_basis ? UI.tableText(UI.estimateSource(plan.price_basis)) : "No data yet"],
       ["Suggested estimate", plan?.estimate == null ? "No data yet" : UI.wholeMoney(plan.estimate)],
       ["Route", plan?.route ? UI.tableText(plan.route) : "No data yet"],
     ]);

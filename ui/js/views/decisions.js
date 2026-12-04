@@ -1237,7 +1237,7 @@ const DecisionsView = {
         ["Asked", quantities("asked") || Master.qty(line.qty, line.uom)],
         ["From stock", quantities("reserved") || "No data yet"],
         ["To buy", Master.qty(line.qty, line.uom)],
-        ["Price basis", UI.documentText(line.est_source || "No data yet")],
+        ["Price basis", UI.documentText(UI.estimateSource(line.est_source) || "No data yet")],
       ]) + RequisitionsView.requestItemDetail(request, line));
     } });
   },

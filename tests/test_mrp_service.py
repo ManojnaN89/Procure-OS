@@ -5,7 +5,7 @@ hands the buy lines to the store check as net requirements (retries return the o
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from stock_check_support import copy_demo_with_login_domain
 
 from p2p.agents import autopilot
 from p2p.formulas import mrp
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import IST, business_today
 from p2p.main import app
 from p2p.mrp import release_guard, service
 from p2p.platform import audit, demo, mrp_setup_api, routing, tenants, users
@@ -196,10 +196,10 @@ def _orders(db: Session) -> None:
         no = f"PO-T-{item}"
         db.execute(
             text(
-                "insert into po (no, supplier_code, ship_to_location, status, taxable, total) "
-                "values (:no, :s, :loc, 'acknowledged', 1200, 1416)"
+                "insert into po (no, supplier_code, ship_to_location, status, taxable, total, created_at) "
+                "values (:no, :s, :loc, 'acknowledged', 1200, 1416, :created_at)"
             ),
-            {"no": no, "s": supplier, "loc": LOC},
+            {"no": no, "s": supplier, "loc": LOC, "created_at": datetime.combine(business_today(), time.min, IST)},
         )
         db.execute(
             text(

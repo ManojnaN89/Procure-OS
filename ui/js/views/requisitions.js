@@ -583,7 +583,7 @@ const RequisitionsView = {
           [item.supplier, item.basis, UI.wholeMoney(item.rate)].filter(Boolean).join(" · "), "info"));
       }
     }
-    const facts = (result?.lines || []).map((line) => [[line.item, line.basis].filter(Boolean).join(" · "), UI.wholeMoney(line.value)]);
+    const facts = (result?.lines || []).map((line) => [[line.item, UI.estimateSource(line.basis)].filter(Boolean).join(" · "), UI.wholeMoney(line.value)]);
     const budget = (result?.budget || []).map((row) => [`${row.name || "Budget"} · ${row.account}`, `${formatQty(row.used_pct)}% used · ${formatQty(row.after_pct)}% if bought`]);
     const offers = [...estimates].filter(([row, line]) => line?.free_stock != null && !items.get(row.querySelector(".req-item").value)?.direct_purchase);
     entry.querySelector("[data-req-estimate]").innerHTML = UI.card({
@@ -1772,7 +1772,7 @@ const RequisitionsView = {
   },
 
   rateSource(value, explain = false) {
-    const source = String(value || "").trim();
+    const source = String(UI.estimateSource(value) || "").trim();
     if (!source) return "No estimate recorded";
     if (source.toLowerCase() === "standard price") return explain ? "Standard price set by your company for this item" : "Standard price";
     return source.charAt(0).toUpperCase() + source.slice(1);
