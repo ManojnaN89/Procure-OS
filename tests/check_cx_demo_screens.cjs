@@ -84,7 +84,10 @@ test("Autopilot activity defaults to this week and expands record trails in plac
   const at = "2026-12-04T09:12:00+05:30";
   const po = {
     record: { kind: "po", ref: "PO-1" }, what: "Issued and sent PO", at,
-    trail: [{ label: "PO issued", at, progress: "done" }], checks_passed: ["Contract has room"],
+    trail: [{ label: "PO issued", at, progress: "done" }, {
+      label: "Person took over", at, progress: "done", handoff: true,
+      short_reason: "Autopilot off · Asha Buyer", reason: "Autopilot is switched off · Policy version 1 · Asha Buyer",
+    }, { label: "Received", progress: "done" }], checks_passed: ["Contract has room"],
   };
   const invoice = {
     record: { kind: "invoice", ref: "INV/2" }, what: "Matched; stopped at price", at,
@@ -97,6 +100,8 @@ test("Autopilot activity defaults to this week and expands record trails in plac
   assert.match(output.innerHTML, /This week: 2 actions/);
   assert.equal((output.innerHTML.match(/<table/g) || []).length, 1);
   assert.match(output.innerHTML, /Checks passed.*Contract has room/s);
+  assert.match(output.innerHTML, /apa-handoff" data-progress="done".*Person took over/s);
+  assert.match(output.innerHTML, /title="Autopilot is switched off · Policy version 1 · Asha Buyer">Autopilot off · Asha Buyer/);
   assert.match(output.innerHTML, /#\/invoices\/INV%2F2/);
   assert.doesNotMatch(output.innerHTML, /Open invoice/);
 
@@ -112,6 +117,7 @@ test("Autopilot activity defaults to this week and expands record trails in plac
   assert.equal(detail.hidden, true);
   click(false);
   assert.match(detail.innerHTML, /Open invoice/);
+  assert.doesNotMatch(detail.innerHTML, /Checks passed/);
   click(false);
   assert.equal(detail.innerHTML, "");
 

@@ -112,10 +112,26 @@
   background: var(--color-success);
   color: var(--color-surface);
 }
+.apa-station.apa-handoff .apa-marker {
+  border-color: var(--color-warning);
+  background: var(--color-warning);
+}
 .apa-station[data-progress="partial"] .apa-marker {
   border: 0;
   background: radial-gradient(circle, var(--color-surface) 50%, transparent 53%),
     conic-gradient(var(--color-success) 50%, var(--color-border-strong) 0);
+}
+.apa-reason {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  max-width: 100%;
+  overflow: hidden;
+}
+.apa-handoff .apa-reason {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .apa-detail-foot {
   justify-content: space-between;
@@ -125,4 +141,4 @@
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
 }
-.apa-detail-foot a { flex: none; }
+.apa-detail-foot a { flex: none; margin-inline-start: auto; }
