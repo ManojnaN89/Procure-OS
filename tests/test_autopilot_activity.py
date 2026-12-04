@@ -14,7 +14,9 @@ from test_sourcing import _request
 from test_sourcing import db as db
 
 from p2p.agents import autopilot_activity
+from p2p.agents import autopilot_activity_chains as timeline
 from p2p.agents.autopilot_policy import business_date
+from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.platform import autopilot_api, users
 from p2p.platform.tokens import create_access_token
@@ -191,7 +193,15 @@ def test_chains_follow_the_trigger_through_its_own_records(db: Session, monkeypa
                 "after": json.dumps({"material_requests": ["MR-1"]} if kind == "mrp_run" else {}),
             },
         )
-    _log(db, "po.issue", "stop", "PO-1", NOW + timedelta(minutes=4), code="over_limit_po")
+    _log(
+        db,
+        "po.issue",
+        "stop",
+        "PO-1",
+        NOW + timedelta(minutes=4),
+        code="over_limit_po",
+        checks=[{"code": "over_limit_po", "status": "fail", "evidence": {"limit": "50000.00", "taxable": "50001.00"}}],
+    )
     _log(db, "po.issue", "stop", "PO-2", NOW + timedelta(minutes=5), code="over_limit_po")
     db.commit()
     monkeypatch.setattr(autopilot_api, "business_now", lambda: NOW + timedelta(days=1))
@@ -221,6 +231,17 @@ def test_chains_follow_the_trigger_through_its_own_records(db: Session, monkeypa
         ("RFQ-2", "person"),
         ("PO-2", "waiting"),
     ]
+    records = {row["record"]["ref"]: row for row in response.json()["records"]}
+    assert set(records) == {"PO-1", "PO-2"}
+    assert records["PO-1"]["person_action"] == "Approve PO"
+    assert [step["label"] for step in records["PO-1"]["trail"]] == [
+        "Request drafted",
+        "Request approved",
+        "Route chosen",
+        "Issue order",
+    ]
+    assert "Above the Autopilot limit" in records["PO-1"]["trail"][-1]["reason"]
+    assert [step["label"] for step in records["PO-2"]["trail"]] == ["Quotes awarded", "Issue order"]
     assert client.get(ACTIVITY, headers=headers, params={"period": "today", "plant": "WH-BLR"}).json()["chains"] == []
 
 
@@ -251,6 +272,97 @@ def test_the_period_starts_today_on_monday_or_on_the_first() -> None:
     monday, first = date(2026, 11, 30), date(2026, 12, 1)
     assert autopilot_activity.period_range("week", monday) == (monday, monday)
     assert autopilot_activity.period_range("month", first) == (first, first)
+
+
+def test_one_record_keeps_its_latest_action_and_a_separate_live_handoff(monkeypatch: MonkeyPatch) -> None:
+    # Given an order with two automated reminders and an open review
+    db = Session()
+    order = {"kind": "po", "ref": "PO-1", "version": "1"}
+    handoff = {
+        "record": order,
+        "action": "po.issue",
+        "what": "Issue the PO",
+        "at": NOW,
+        "value": "115.01",
+        "state": "open",
+        "owner": "Asha Buyer",
+        "passed": [],
+    }
+    reminded = {
+        "record": order,
+        "action": "supplier.remind",
+        "what": "Supplier reminded",
+        "at": NOW + timedelta(minutes=2),
+        "value": None,
+        "passed": ["Supplier active"],
+    }
+    monkeypatch.setattr(
+        timeline,
+        "facts",
+        lambda *_: {
+            ("po", "PO-1"): {
+                "status": "sent",
+                "title": "Seal",
+                "accepted_at": None,
+                "due": date(2026, 12, 31),
+                "version": 1,
+                "amount": "100.00",
+                "release_state": None,
+            },
+        },
+    )
+
+    # When the activity register is built, then the latest action is shown once alongside the current status
+    records = autopilot_activity._records(db, [reminded, reminded], [handoff], {}, business_date(NOW))
+    assert len(records) == 1
+    row = records[0]
+    assert row["what"] == "Supplier reminded"
+    assert row["title"] == "Seal"
+    assert row["value"] == "115.01"
+    assert row["person_action"] == "Approve PO" and row["owner"] == "Asha Buyer"
+    assert row["status"] == "Sent, awaiting answer"
+    assert [step["progress"] for step in row["trail"]] == ["next", "next"]
+    assert row["checks_passed"] == ["Supplier active"]
+
+
+def test_quote_progress_and_late_delivery_use_the_business_date() -> None:
+    # Given a partially answered RFQ and an accepted order with a due date
+    due = date(2026, 12, 3)
+    rfq = {"status": "sent", "asked": 3, "quotes": 2, "answered": 2, "due": due}
+    po = {"status": "acknowledged", "accepted_at": NOW, "due": due}
+
+    # When today is the due date, then the quotes are partial and neither record calls for a person
+    status, _, action, trail = timeline.current("rfq", rfq, due)
+    assert (status, action, trail[0]["progress"]) == ("2 of 3 quotes in", None, "partial")
+    assert timeline.current("po", po, due)[:3] == ("Accepted by supplier", "approved", None)
+
+    # When the business date passes the due date, then a person has a next action
+    later = due + timedelta(days=1)
+    assert timeline.current("rfq", rfq, later)[2] == "Award"
+    assert timeline.current("po", po, later)[:3] == ("Delivery late", "rejected", "Send reminder")
+
+
+def test_an_automatic_invoice_match_is_shown_only_to_an_invoice_reader(monkeypatch: MonkeyPatch) -> None:
+    # Given two automated match audits, including a price hold, and access to only one invoice
+    events = [
+        {
+            "ref": "INV-1",
+            "at": NOW,
+            "after": {"result": "blocked", "reasons": ["price_variance"]},
+            "rule_version": "Match rule v2",
+            "reason": None,
+        },
+        {"ref": "INV-2", "at": NOW, "after": {"result": "matched"}, "rule_version": None, "reason": None},
+    ]
+    monkeypatch.setattr(timeline, "invoice_matches", lambda *_: events)
+    monkeypatch.setattr(invoices, "can_read", lambda _db, _uid, ref: ref == "INV-1")
+
+    # When the period is read, then the visible audit describes the real outcome
+    with Session() as db:
+        entries = autopilot_activity._invoice_activity(db, 1, NOW, NOW + timedelta(days=1), None)
+    assert [(entry["record"]["ref"], entry["what"], entry["stopped"]) for entry in entries] == [
+        ("INV-1", "Matched; stopped at price", True),
+    ]
 
 
 def _log(db: Session, action: str, decision: str, ref: str, at: datetime, **extra: Any) -> None:
@@ -352,6 +464,9 @@ def test_the_page_groups_the_period_in_words(db: Session, monkeypatch: MonkeyPat
         ("RFQ-KEEP-1", "waiting"),
         ("PO-REM-1", "automatic"),
     ]
+    assert [row["record"]["ref"] for row in page["records"]] == ["RFQ-KEEP-1", "PO-REM-1"]
+    assert page["records"][0]["person_action"] == "Send RFQ"
+    assert page["records"][0]["owner"] == "Asha Buyer"
 
     # And the week includes yesterday's reminder when yesterday is in the same week
     week = client.get(ACTIVITY, headers=headers, params={"period": "week"}).json()

@@ -3,11 +3,14 @@
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
+from p2p.formulas import boards
+from p2p.formulas.money import round_money
+from p2p.formulas.words import count
 from p2p.platform.rows import rows
 
 Record = tuple[str, str]
@@ -18,6 +21,7 @@ AUDIT_LABELS = {
     "material_request.create": "Demand raised",
     "stock_check.confirm": "Stock checked",
     "request.create": "Request drafted",
+    "request.submit": "Submitted",
     "request.approved": "Request approved",
     "sourcing.decide": "Route chosen",
     "rfq.create": "RFQ drafted",
@@ -41,10 +45,22 @@ _PERSON_STEPS = {
     "autopilot.po_undo",
 }
 _AUDIT = """
-    select id, entity, entity_id, action, at, actor_type, actor_id, after
-    from audit_event
-    where at >= :start and at < :end and action = any(:actions)
-    order by at, id
+    select a.id, a.entity, a.entity_id, a.action, a.at, a.actor_type, a.actor_id, a.after, a.rule_version,
+           u.display_name as actor_name
+    from audit_event a left join user_profile u on a.actor_type = 'user' and u.user_id::text = a.actor_id
+    where a.at >= :start and a.at < :end and a.action = any(:actions)
+    order by a.at, a.id
+"""
+_INVOICE_MATCHES = """
+    select a.entity_id as ref, a.at, a.after, a.reason, a.rule_version
+    from audit_event a
+    where a.at >= :start and a.at < :end and a.entity = 'invoice' and a.action = 'invoice.match'
+        and a.actor_type = 'service' and a.actor_id in ('autopilot', 'invoice_reading', 'rematch', 'service_entry')
+        and (cast(:plant as text) is null or exists (
+            select 1 from invoice_line l join po p on l.po_no = p.no
+            where l.invoice_no = a.entity_id and p.ship_to_location = :plant
+        ))
+    order by a.at, a.id
 """
 _LINKS = """
     with orders as (
@@ -81,6 +97,48 @@ _LINKS = """
         or l.mr_no in (select mr_no from stock_check where no = any(:checks))
 """
 
+_RECORDS = {
+    "request": """
+        select r.no, r.status, r.total_value as amount, d.name as subtitle,
+            (select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code
+             where l.request_no = r.no order by l.line_no limit 1) as title,
+            exists (select 1 from rfq_line l join rfq f on f.no = l.rfq_no
+                where l.request_no = r.no and f.status in ('draft', 'sent')) as in_rfq
+        from request r left join department d on d.code = r.department_code
+        where r.no = any(:refs)
+    """,
+    "po": """
+        select p.no, p.status, p.version, p.taxable as amount, coalesce(s.trade_name, s.legal_name) as subtitle,
+            (select l.description from po_line l where l.po_no = p.no order by l.line_no limit 1) as title,
+            case when p.acknowledged_version = p.version then p.acknowledged_at end as accepted_at,
+            (select min(coalesce(l.promised_date, l.need_by)) from po_line l
+             where l.po_no = p.no and l.status in ('open', 'part_received') and l.received_qty < l.qty) as due,
+            r.drafted_at, r.available_at, r.state as release_state
+        from po p join supplier s on s.code = p.supplier_code
+        left join autopilot_po_release r on r.po_no = p.no and r.version = p.version where p.no = any(:refs)
+    """,
+    "rfq": """
+        select f.no, f.status, f.due_date as due,
+            (select coalesce(l.description, i.name) from rfq_line l left join item i on i.code = l.item_code
+             where l.rfq_no = f.no order by l.line_no limit 1) as title,
+            (select sum(round(l.qty * r.est_price, 2)) from rfq_line l
+             left join request_line r on r.request_no = l.request_no and r.line_no = l.request_line_no
+             where l.rfq_no = f.no having bool_and(r.est_price is not null)) as amount,
+            (select count(distinct q.supplier_code) from quote q where q.rfq_no = f.no) as quotes,
+            (select count(*) from rfq_supplier s where s.rfq_no = f.no) as asked,
+            (select count(*) from rfq_supplier s where s.rfq_no = f.no
+             and (s.responded_at is not null or s.declined)) as answered
+        from rfq f where f.no = any(:refs)
+    """,
+    "invoice": """
+        select i.no, i.status, i.total as amount, coalesce(s.trade_name, s.legal_name) as subtitle,
+            (select l.description from invoice_line l where l.invoice_no = i.no order by l.line_no limit 1) as title,
+            exists (select 1 from match_result m where m.invoice_no = i.no and m.resolved_at is null
+                and 'price_variance' = any(coalesce(m.reasons, array[m.reason_codes]))) as price_variance
+        from invoice i join supplier s on s.code = i.supplier_code where i.no = any(:refs)
+    """,
+}
+
 
 @dataclass(frozen=True)
 class Station:
@@ -88,6 +146,7 @@ class Station:
     record: dict[str, Any]
     at: datetime
     state: State = "automatic"
+    reason: str | None = None
 
     @property
     def key(self) -> Record:
@@ -96,6 +155,120 @@ class Station:
 
 def audit_events(db: Session, start: datetime, end: datetime) -> list[dict[str, Any]]:
     return rows(db, _AUDIT, start=start, end=end, actions=list(AUDIT_LABELS))
+
+
+def invoice_matches(db: Session, start: datetime, end: datetime, plant: str | None) -> list[dict[str, Any]]:
+    return rows(db, _INVOICE_MATCHES, start=start, end=end, plant=plant)
+
+
+def facts(db: Session, records: set[Record]) -> dict[Record, dict[str, Any]]:
+    by_kind: dict[str, list[str]] = defaultdict(list)
+    for kind, ref in records:
+        by_kind[kind].append(ref)
+    return {
+        (kind, row["no"]): row
+        for kind, sql in _RECORDS.items()
+        if by_kind[kind]
+        for row in rows(db, sql, refs=by_kind[kind])
+    }
+
+
+def current(kind: str, row: dict[str, Any], today: date) -> tuple[str, str, str | None, list[dict[str, Any]]]:
+    """Live status, a person action if any, and milestones after the logged decision."""
+    status = str(row["status"])
+    word = status.replace("_", " ").capitalize()
+    if kind == "request" and status == "approved" and row["in_rfq"]:
+        return "In RFQ", "sent", None, [_step("Sourcing", "partial", "In RFQ")]
+    if kind == "po" and status in (*boards.DELIVERY_ORDER_STATES, "received"):
+        return _po_current(row, today)
+    if kind == "rfq" and status in {"sent", "awarded"}:
+        asked, quotes = row["asked"], row["quotes"]
+        label = f"{quotes} of {asked} quotes in" if asked else count(quotes, "quote")
+        ready = boards.ready_to_award(quotes, row["answered"], asked, row["due"], today)
+        progress = "done" if status == "awarded" or (asked and quotes >= asked) else "partial" if quotes else "next"
+        steps = [
+            _step("Quotes in", progress, label, due=row["due"]),
+            _step("Award", "done" if status == "awarded" else "next"),
+        ]
+        if status == "sent":
+            return label, "approved" if progress == "done" else "waiting", "Award" if ready else None, steps
+        return "Awarded", "approved", None, steps
+    if kind == "invoice" and status == "blocked":
+        return (
+            ("Held: price variance", "held", "Accept or reject variance", [])
+            if row["price_variance"]
+            else ("Held", "held", "Review invoice hold", [])
+        )
+    tone = "approved" if status in {"approved", "received", "matched", "paid", "closed"} else "draft"
+    return word, tone, None, []
+
+
+def _step(label: str, progress: str, reason: str | None = None, **facts: Any) -> dict[str, Any]:
+    return {"label": label, "progress": progress, "reason": reason, **facts}
+
+
+def _po_current(row: dict[str, Any], today: date) -> tuple[str, str, str | None, list[dict[str, Any]]]:
+    accepted, due = row["accepted_at"], row["due"]
+    status = row["status"]
+    late = status != "received" and due is not None and due < today
+    receipt = {"received": "done", "part_received": "partial"}.get(status, "next")
+    steps = [
+        _step("Supplier accepted" if accepted else "Supplier accepts", "done" if accepted else "next", at=accepted),
+        _step(
+            "Received" if status == "received" else "Receive",
+            receipt,
+            due=due,
+            reason="Delivery late" if late else None,
+        ),
+    ]
+    if late:
+        return "Delivery late", "rejected", "Send reminder", steps
+    if status == "received":
+        return "Received", "received", None, steps
+    if status == "part_received":
+        return "Part received", "waiting", None, steps
+    if accepted:
+        return "Accepted by supplier", "approved", None, steps
+    return "Sent, awaiting answer", "sent", None, steps
+
+
+def record_amount(row: dict[str, Any]) -> str | None:
+    value = row.get("amount")
+    return str(round_money(value)) if value is not None else None
+
+
+def subtitle(kind: str, row: dict[str, Any]) -> str | None:
+    if kind == "rfq" and row["asked"]:
+        return count(row["asked"], "supplier")
+    detail = row.get("subtitle")
+    return str(detail) if detail else None
+
+
+def record_trails(
+    stations: list[Station], parents: dict[Record, set[Record]], anchors: set[Record]
+) -> dict[Record, list[dict[str, Any]]]:
+    by_record: dict[Record, list[Station]] = defaultdict(list)
+    for station in stations:
+        by_record[station.key].append(station)
+
+    def upstream(key: Record) -> set[Record]:
+        return {key} | {ancestor for parent in parents.get(key, ()) for ancestor in upstream(parent)}
+
+    return {
+        key: [
+            _step(station.label, "next" if station.state == "waiting" else "done", station.reason, at=station.at)
+            for station in sorted(
+                (
+                    item
+                    for record in sorted(upstream(key))
+                    for item in by_record[record]
+                    if record == key or item.state != "waiting"
+                ),
+                key=lambda item: item.at,
+            )
+        ]
+        for key in anchors
+    }
 
 
 def audit_record(event: dict[str, Any]) -> Record:
@@ -107,11 +280,21 @@ def audit_record(event: dict[str, Any]) -> Record:
 def audit_station(event: dict[str, Any]) -> Station:
     kind, ref = audit_record(event)
     person = event["actor_type"] == "user" and event["action"] in _PERSON_STEPS
+    after = event["after"] or {}
+    reason = event["actor_name"] or event["rule_version"]
+    if event["action"] == "po.send" and after.get("version"):
+        reason = f"Emailed PDF v{after['version']}"
+    elif event["action"] == "sourcing.decide" and after.get("routes"):
+        rules = sorted({str(line["rule"]) for line in after["routes"].values() if line.get("rule")})
+        reason = " · ".join(rules) or reason
+    elif event["action"] == "request.submit" and after.get("rule") and after.get("version"):
+        reason = " · ".join(filter(None, [reason, f"Rule {after['rule']} v{after['version']}"]))
     return Station(
         AUDIT_LABELS[event["action"]],
         {"kind": kind, "ref": ref, "version": None},
         event["at"],
         "person" if person else "automatic",
+        reason,
     )
 
 

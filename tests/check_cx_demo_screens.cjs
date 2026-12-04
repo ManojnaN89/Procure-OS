@@ -49,6 +49,79 @@ test("Exceptions uses one area table, orders by working age and opens records di
   assert.deepEqual(Array.from(view.rows, (row) => row.ref), ["PO-11"]);
 });
 
+test("Autopilot activity defaults to this week and expands record trails in place", async () => {
+  const bindings = {};
+  const output = {
+    innerHTML: "", setAttribute() {}, removeAttribute() {},
+    addEventListener: (_, callback) => { bindings.click = callback; },
+  };
+  const body = {
+    isConnected: true,
+    querySelector: (selector) => selector === "[data-report-content]" ? output : {
+      selector, addEventListener: (_, callback) => { bindings.person = callback; },
+    },
+  };
+  const container = { innerHTML: "", querySelector: () => body };
+  const view = load("views/automated-report.js", "AutomatedReportView", {
+    URLSearchParams,
+    escapeHtml: String,
+    plural: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,
+    Auth: { can: () => true },
+    Router: { routes: {} },
+    document: { querySelector: () => true },
+    window: { getSelection: () => "" },
+    UI: {
+      filterChips: ({ label, items }) => `${label} ${items.find((item) => item.active).label}`,
+      bindFilterChips: (node, callback) => { bindings[node.selector] = callback; },
+      emptyState: ({ title }) => title,
+      loadingState: () => "",
+      money: (value) => value,
+      displayText: String,
+      pill: String,
+      statusChip: String,
+    },
+  });
+  const at = "2026-12-04T09:12:00+05:30";
+  const po = {
+    record: { kind: "po", ref: "PO-1" }, what: "Issued and sent PO", at,
+    trail: [{ label: "PO issued", at, progress: "done" }], checks_passed: ["Contract has room"],
+  };
+  const invoice = {
+    record: { kind: "invoice", ref: "INV/2" }, what: "Matched; stopped at price", at,
+    person_action: "Accept or reject variance", trail: [], checks_passed: [],
+  };
+  await view.render(container, { api: { getJSON: async (url) => {
+    assert.equal(url, "/api/autopilot/activity?period=week");
+    return { records: [po, invoice], done: [{ action: "po.issue" }], handed: [], invoice_actions: 1, invoice_stops: 1 };
+  } } });
+  assert.match(output.innerHTML, /This week: 2 actions/);
+  assert.equal((output.innerHTML.match(/<table/g) || []).length, 1);
+  assert.match(output.innerHTML, /Checks passed.*Contract has room/s);
+  assert.match(output.innerHTML, /#\/invoices\/INV%2F2/);
+  assert.doesNotMatch(output.innerHTML, /Open invoice/);
+
+  const detail = { hidden: true, innerHTML: "" };
+  const row = {
+    dataset: { apaRow: "1" }, nextElementSibling: detail, classList: { toggle() {} },
+    querySelector: () => ({ setAttribute() {} }),
+  };
+  const click = (onLink) => bindings.click({ target: {
+    closest: (selector) => selector === "a" ? onLink : row,
+  } });
+  click(true);
+  assert.equal(detail.hidden, true);
+  click(false);
+  assert.match(detail.innerHTML, /Open invoice/);
+  click(false);
+  assert.equal(detail.innerHTML, "");
+
+  bindings.person({ target: { checked: true } });
+  assert.doesNotMatch(output.innerHTML, /PO-1/);
+  assert.match(output.innerHTML, /Accept or reject variance/);
+  bindings["[data-apa-types]"]("po");
+  assert.match(output.innerHTML, /No activity in this view/);
+});
+
 test("supplier returns opens a populated tab and skips claims without permission", async () => {
   const body = { isConnected: true, querySelector: () => null };
   const view = load("views/returns.js", "ReturnsView", {
