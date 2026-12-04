@@ -76,3 +76,80 @@
   .rec-summary { grid-template-columns: 1fr; }
   .rec-summary-side { padding-left: 0; border-left: 0; }
 }
+
+/* Purchase orders use the full trail, with plain marks and a single next step. */
+.po-record .rec-head { align-items: flex-start; }
+.po-record .rec-head > div:first-child { flex: 1 1 300px; min-width: 0; }
+.po-record .rec-head-actions { justify-content: flex-end; }
+.po-record .rec-head-actions .btn, .po-now .btn { white-space: nowrap; }
+.po-total { text-align: right; margin-inline-start: var(--space-2); }
+.po-total .rec-fig-value { font-size: var(--text-2xl); }
+.po-record #poFlow { container-type: inline-size; }
+.po-record .rec-train-plain {
+  grid-template-columns: repeat(var(--rec-steps), minmax(0, 1fr));
+  padding: var(--space-4) var(--space-2) var(--space-3);
+}
+.po-record .rec-train-plain > li::before { display: block; top: 12px; }
+.po-record .rec-train-plain > li:first-child::before { display: none; }
+.po-record .rec-step-mark { width: 26px; height: 26px; margin-bottom: var(--space-1); }
+.po-record .is-now .rec-step-mark {
+  background: radial-gradient(circle, var(--color-surface) 0 4px, var(--color-primary) 5px);
+}
+.po-record .is-part .rec-step-mark {
+  border: 0;
+  background: radial-gradient(circle, var(--color-surface) 0 7px, transparent 8px),
+    conic-gradient(var(--color-success) 0 50%, var(--color-border-strong) 50% 100%);
+}
+.po-record .is-bad .rec-step-mark {
+  background: var(--color-danger);
+  border-color: var(--color-danger);
+  color: var(--color-on-status);
+  box-shadow: 0 0 0 5px var(--color-danger-soft);
+}
+.po-record .is-bad.is-part .rec-step-mark {
+  background: radial-gradient(circle, var(--color-surface) 0 7px, transparent 8px),
+    conic-gradient(var(--color-danger) 0 50%, var(--color-border-strong) 50% 100%);
+}
+.po-record .is-bad .rec-step-lines { color: var(--color-danger-text); font-weight: 600; }
+.po-record .is-todo .rec-step-name { color: var(--color-text-secondary); }
+.po-auto { color: var(--color-ai-text); font-weight: 600; }
+.po-auto::before { content: "✦ "; }
+.po-now {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+.po-record .rec-doc-tabs > [role="tabpanel"] { padding: 0; }
+.po-record .rec-doc-tabs > [role="tabpanel"] > :is(.u-stack, .more) { margin: var(--space-3); }
+.po-record .rec-doc-tabs > .cx-tabs { padding-inline: var(--space-3); }
+.po-record .rec-division .facts > div {
+  display: grid;
+  grid-template-columns: minmax(90px, 35%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.po-history th:first-child { width: 12rem; }
+.po-history th:nth-child(2) { width: 14rem; }
+.po-tax {
+  display: flex;
+  justify-content: flex-end;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-muted);
+}
+.po-tax .totals { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); width: auto; margin: 0; }
+.po-tax .totals dd { margin-inline-end: var(--space-3); }
+.po-tax .totals .grand { font-weight: 700; }
+@container (max-width: 720px) {
+  .po-record .rec-train-plain { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .po-record .rec-train-plain > li:nth-child(4n + 1)::before { display: none; }
+}
+@container (max-width: 360px) {
+  .po-record .rec-train-plain { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .po-record .rec-train-plain > li:nth-child(2n + 1)::before { display: none; }
+  .po-now { align-items: flex-start; flex-wrap: wrap; }
+}

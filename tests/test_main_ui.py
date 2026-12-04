@@ -1250,7 +1250,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         store = open_app(browser, LAPTOP)
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/{made.waiting[0]}")
-        expect(store.get_by_role("heading", level=1, name=f"{made.waiting[0]} · Alpha Traders")).to_be_visible()
+        expect(store.get_by_role("heading", level=1, name="Alpha Traders")).to_be_visible()
         expect(store.locator("#advancePanel")).to_have_count(0)
         store.wait_for_load_state("networkidle")
         assert store.problems == []  # type: ignore[attr-defined]
@@ -1262,7 +1262,12 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(row).to_contain_text("Waiting for approval")
         expect(row.get_by_role("cell", name="₹1,274", exact=True)).to_be_visible()
         row.get_by_role("button", name=re.compile(r"^Alpha Traders")).click()
-        expect(buyer.get_by_role("heading", name=f"{made.waiting[0]} · Alpha Traders")).to_be_visible()
+        expect(buyer.get_by_role("heading", level=1, name="Alpha Traders")).to_be_visible()
+        trail = buyer.get_by_role("list", name="Purchase order trail")
+        expect(trail.get_by_role("link", name="RFQ", exact=True)).to_have_attribute(
+            "href", "#/rfqs/RFQ-UI-1?tab=quotes"
+        )
+        expect(trail.get_by_role("link", name="Award", exact=True)).to_be_visible()
         expect(buyer.locator("#poNextStep")).to_contain_text("Vikram Procure")
         expect(buyer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
         expect(buyer.locator("dialog[data-row-panel]")).to_have_count(0)
@@ -1271,7 +1276,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         sign_in(admin, company.emails["Approver"])
         admin.goto(f"{URL}/#/purchase-orders")
         record_rows(admin, "Purchase orders").get_by_role("button", name=re.compile(r"^Alpha Traders")).click()
-        document = admin.get_by_role("tabpanel", name=re.compile(r"^Lines\b"))
+        document = admin.get_by_role("tabpanel", name=re.compile(r"^Items\b"))
         totals = document.locator(".totals")
         expect(totals.locator("dt")).to_have_text(["Taxable", "IGST", "Total"])  # inter-state, so no CGST
         expect(totals.locator("dd")).to_have_text(["₹1,080.00", "₹194.40", "₹1,274.40"])
@@ -1300,7 +1305,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.get_by_role("dialog", name=re.compile("^Send PO")).get_by_role("button", name="Confirm").click()
         buyer.get_by_role("tab", name="Terms & supplier", exact=True).click()
         receipts = buyer.get_by_role("tabpanel", name="Terms & supplier")
-        expect(receipts.get_by_text(re.compile(r"Sent to s1@supplier\.example"))).to_be_visible()
+        expect(receipts.get_by_text(re.compile(r"Contact S1.*s1@supplier\.example"))).to_be_visible()
         buyer.get_by_role("button", name="Record confirmation", exact=True).click()
         buyer.locator("#poAckNote").fill("Confirmed by phone")  # each line on the date ordered; how it confirmed
         buyer.locator("#poAck").click()
@@ -1339,7 +1344,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(message).to_contain_text("Draft reply")
         expect(message).to_contain_text("Thank you, please confirm the date in writing.")
         message.get_by_role("button", name="Close panel").click()
-        panel.get_by_role("button", name="Chase suppliers now", exact=True).click()
+        panel.get_by_role("button", name="Send due reminders", exact=True).click()
         expect(buyer.locator("#chaseNote")).to_contain_text(re.compile(r"\d+ reminders? emailed"))
 
         db.execute(text("update item set inspection_required = true where code = 'A'"))  # quality checks it first
@@ -1372,13 +1377,13 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         details = store.locator("details").filter(has=store.get_by_text("Receipt details", exact=True))
         expect(details.get_by_text("DC/9", exact=True)).to_be_visible()
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
-        expect(store.locator("#appContent")).to_contain_text("Received")
+        expect(store.locator("#poNextStep")).to_contain_text("Waiting for quality check")
         store.get_by_role("tab", name="Terms & supplier").click()
         store_mail = store.get_by_role("tabpanel", name="Terms & supplier")
         expect(store_mail.get_by_text("Available to buyers.", exact=True)).to_be_visible()
         expect(store_mail.get_by_text("Re: delivery date")).to_have_count(0)
         expect(store_mail.get_by_text("Draft reply", exact=True)).to_have_count(0)
-        expect(store_mail.get_by_text("Chase suppliers now")).to_have_count(0)
+        expect(store_mail.get_by_text("Send due reminders")).to_have_count(0)
         assert (
             db.execute(text("select coalesce(sum(qty), 0) from stock_movement where source = 'platform'")).scalar_one()
             == 10

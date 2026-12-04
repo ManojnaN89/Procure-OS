@@ -22,7 +22,7 @@ from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.deliveries import before_reminder_due, overdue_reminder_due, overdue_reminder_on, working_days_before
 from p2p.main import app
 from p2p.orders import confirmation, delivery_reminders, dispatch, service, supplier_links
-from p2p.platform import notifications, routing, sod, tenants, users, worker
+from p2p.platform import notifications, routing, sod, tenants, ui_api, users, worker
 
 D = Decimal
 client = TestClient(app)
@@ -122,6 +122,35 @@ def test_the_supplier_accepts_from_the_link_once_and_gets_a_link_for_the_dispatc
     again = answer(client, outbox.sent, token, {"action": "accept"})
     assert again.status_code == 409 and "works once" in again.text
     assert "record what you sent" in outbox.sent[-1]["body"] and "/supplier/" in outbox.sent[-1]["body"]
+
+
+def test_given_an_accepted_contract_order_when_delivery_is_late_then_the_po_detail_names_the_people(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a contract order accepted by the supplier's registered contact.
+    po_no, logins, token = _sent(shop, outbox)
+    shop.execute(text("update supplier_contact set role = 'Sales executive' where supplier_code = 'S1'"))
+    shop.commit()
+    assert answer(client, outbox.sent, token, {"action": "accept", "date_1": "2026-11-19"}).status_code == 200
+
+    # When Buyer and Stores read it three calendar days after the promised date.
+    monkeypatch.setattr(ui_api, "business_today", lambda: date(2026, 11, 22))
+    path = f"/api/purchase-orders/{po_no}"
+    buyer_detail = client.get(path, headers=_headers(shop.info["slug"], logins["buyer"], "Buyer"))
+    store_detail = client.get(path, headers=_headers(shop.info["slug"], logins["store"], "Store"))
+    assert buyer_detail.status_code == store_detail.status_code == 200
+
+    # Then the record identifies the people and only the Buyer can prepare a reminder.
+    po = buyer_detail.json()
+    assert po["accepted_contact"] == {"name": "Contact S1", "designation": "Sales executive"}
+    assert po["record"]["sender"] == "A Buyer"
+    assert po["record"]["approved"]["at"]
+    assert po["record"]["request"]["name"]
+    assert po["record"]["rfq"] is None and po["record"]["award"] is None
+    assert (po["delivery_due"], po["delivery_days_late"]) == ("2026-11-19", 3)
+    assert po["delivery_progress"]["covered"] == 0
+    assert po["can_remind_delivery"] is True
+    assert store_detail.json()["can_remind_delivery"] is False
 
 
 @pytest.mark.parametrize("slip", [3, 4])

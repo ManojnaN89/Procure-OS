@@ -81,3 +81,41 @@ test("a wide payments preview keeps the proposal button disabled", () => {
   view.stepSend(true);
   assert.equal(send.disabled, false);
 });
+
+test("the PO trail shows a late delivery, and adds sourcing steps only for an RFQ", () => {
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+  const rupeeDigits = load("badges.js", "rupeeDigits");
+  const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits, document: { readyState: "loading", addEventListener() {} } });
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
+    UI, escapeHtml, Auth: { can: () => true },
+    plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`,
+  });
+  const po = {
+    id: "PO-1", status: "acknowledged", request_no: "REQ-1", supplier: "Deccan Castings",
+    approved_version: 1, sent_at: "2026-11-24", acknowledged_at: "2026-11-25",
+    accepted_contact: { name: "Ramesh Patil" }, delivery_due: "2026-12-01", delivery_days_late: 3,
+    delivery_progress: { lines: 1, covered: 0, inspection_required: true },
+    record: {
+      request: { name: "Sunil Pawar", at: "2026-11-24" },
+      approved: { name: "Autopilot", at: "2026-11-24" }, sender: "Autopilot",
+    },
+    can_remind_delivery: true, supplier_contact: { email: "sales@deccan.example" },
+  };
+  const trail = view.trail(po);
+  assert.match(trail, /Ramesh Patil · Deccan Castings/);
+  assert.match(trail, /Due 1 Dec<br>3 days late/);
+  assert.match(trail, /is-now is-bad/);
+  assert.match(trail, /class="rec-step-mark" aria-hidden="true">✓</);
+  assert.doesNotMatch(trail, />RFQ<|>Award<|Not needed|class="rec-step-mark" aria-hidden="true">\d/);
+  assert.match(view.decisionParts(po, {}).primary, /mailto:[^"]+">Send reminder/);
+  assert.equal(view.decisionParts({ ...po, can_remind_delivery: false }, {}).primary, "");
+
+  const rfqTrail = view.trail({
+    ...po, rfq_no: "RFQ-2", delivery_days_late: 0,
+    receipts: [{ id: "GRN-1", status: "posted", at: "2026-12-01", inspection: "pending" }],
+  });
+  assert.match(rfqTrail, /href="#\/rfqs\/RFQ-2\?tab=quotes">RFQ/);
+  assert.match(rfqTrail, />Award</);
+  assert.match(rfqTrail, /is-now is-part/);
+  assert.match(UI.recordTrail({ label: "RFQ", steps: [{ name: "Quotes" }], now: 0 }), />1<\/span>/);
+});
