@@ -593,6 +593,7 @@ def _buyer_queue(run: _Run) -> None:
             "scope": {"locations": [LOCATION]},
             "reason": "Gujarat Bearings and Seals also supplies replacement drive belts to Chakan.",
         },
+        expect=202,  # a new category for a supplier is a proposal the Manager approves
     )
     run.call(MANAGER, "POST", f"/api/admin/proposals/{approval['proposal_id']}/approve", {})
 
