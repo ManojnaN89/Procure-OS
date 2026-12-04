@@ -1800,9 +1800,10 @@ const PurchaseOrdersView = {
           : verb === "revise" && res.data.reapproval ? "Waiting for order approval"
           : verb === "revise" && res.data.supplier_told ? "Waiting for supplier confirmation"
             : res.data.outcome || "Review the updated order";
-      UI.actionToast({ number: po.id, outcome, next: { message: destination }, href: this.href(po) });
       if (verb === "revise" && root.tagName !== "DIALOG") this.tabOf = { id: po.id, key: "versions" };
       await refresh();
+      // told only once the page shows the new state
+      UI.actionToast({ number: po.id, outcome, next: { message: destination }, href: this.href(po) });
     }, root);
   },
 
