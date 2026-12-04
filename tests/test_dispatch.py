@@ -48,7 +48,7 @@ def test_an_approved_order_is_emailed_to_the_supplier_with_what_it_says(shop: Se
 
     assert to == "s1@supplier.example"
     (mail,) = outbox.sent
-    assert mail["subject"] == f"Purchase order {po_no}" and mail["reply_to"].startswith(f"po+{po_no}@")
+    assert mail["subject"] == f"Purchase order {po_no}" and mail["reply_to"].startswith(f"po+{po_no}+")
     body = mail["body"]
     assert "Dear Contact S1," in body and f"Order: {po_no}" in body and "Deliver to: Bengaluru store" in body
     assert "1. Bearing (A) - 10 NOS" in body and "GST 18%" in body
