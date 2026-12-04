@@ -176,7 +176,7 @@ const LocationsView = {
         ["State", escapeHtml(place?.state || place?.state_code || "—")],
         ["Delivery address", escapeHtml(place?.address || "—")], ["GSTIN", escapeHtml(place?.gstin || "—")],
         ["Receiving hours", escapeHtml(place?.receiving_hours || "—")], ["Working week", escapeHtml(place?.working_days || "—")],
-        ["Plant head", escapeHtml(place?.head_name || "—")],
+        ["Head of this location", escapeHtml(place?.head_name || "—")],
         [Labels.term("department"), escapeHtml(organisations.find((unit) => unit.department && unit.department === entry.department)?.name || "—")],
         [Labels.term("cost_centre"), escapeHtml(organisations.find((unit) => unit.costCentre && unit.costCentre === entry.costCentre)?.name || "—")]]) +
         (entry.place ? this.stores(place, organisations) + UI.formSection("Holidays", ConfigUI.holidays(place?.holidays)) : ""),

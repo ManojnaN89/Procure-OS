@@ -527,7 +527,7 @@ def _answer(token: str, link: supplier_links.Link, form: dict[str, str]) -> HTML
                 raise confirmation.ConfirmationError("fill in at least one new date, quantity or price")
             ids = confirmation.answer_by_link(db, link.tenant, link, asked, form.get("reason"), code)
             buyer_waits = any(confirmation._change(db, change_id)["status"] == "proposed" for change_id in ids)
-            reviewer = "buyer" if buyer_waits else "purchase manager"
+            reviewer = "buyer" if buyer_waits else "approver"
             return supplier_page(
                 f"Order {link.po_no}",
                 f"<p>Thank you. The {reviewer} will review your answer.</p>",

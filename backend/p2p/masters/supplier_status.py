@@ -214,7 +214,7 @@ def _activation_reason(db: Session, actor: Actor, reason: str) -> str:
     uid = int(actor.id) if actor.kind == "user" and str(actor.id).isdigit() else None
     if uid is None or not can_activate(db, uid):
         raise SupplierStatusError(
-            "only the company's configured supplier activation role (purchase manager by default) can activate a supplier",
+            "only the company's configured supplier activation role can activate a supplier",
             403,
         )
     return reason
@@ -312,7 +312,7 @@ def _apply(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any]
     if to == "active" and current in NEW:
         if problem := bank_check_problem(db, code):
             raise SupplierStatusError(f"cannot be activated: {problem}")
-        raise SupplierStatusError("use direct activation by the configured role (purchase manager by default)")
+        raise SupplierStatusError("use direct activation by the configured role")
     _check_move(db, code, current, to, business_today())
     _write(db, code, current, to, reason, actor)
     db.commit()

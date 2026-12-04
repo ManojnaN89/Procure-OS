@@ -45,7 +45,7 @@ ROUTE_FIELDS: dict[str, tuple[str, str]] = {
     "reorder_within_days": ("... when the item was last bought within", "days"),
     "reorder_on_time_pct": ("... from a supplier on time at least", "pct"),
     "reorder_price_pct": ("... at a price within this of the last", "pct"),
-    "agree_above": ("A single-source buy needs the purchase manager above", "inr"),
+    "agree_above": ("A single-source buy needs the approver's agreement above", "inr"),
     "window_days": ("Values of the same item are added up over", "days"),
 }
 METHOD_NAMES = {"total_cost": "Lowest total cost", "weighted": "Weighted score"}

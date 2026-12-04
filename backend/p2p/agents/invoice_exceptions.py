@@ -30,6 +30,7 @@ from p2p.ai_steps import grounded_note
 from p2p.ai_steps.adapters import ModelError
 from p2p.ai_steps.prompts import ModelOutput
 from p2p.formulas.money import format_qty
+from p2p.formulas.words import unit_words
 from p2p.platform import audit
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
@@ -233,11 +234,11 @@ def diagnose(db: Session, invoice_no: str) -> Diagnosis | None:
     where = f"order {ln['po_no']} line {ln['po_line_no']} ({ln['item']})" if ln else "the order"
     if cause == "price_mismatch" and ln:
         why = (
-            f"The invoice charges {_n(ln['invoice_price'])} per {ln['uom']} for {ln['item']} on {where}, but the order price is "
+            f"The invoice charges {_n(ln['invoice_price'])} per {unit_words(ln['uom'])} for {ln['item']} on {where}, but the order price is "
             f"{_n(ln['order_price'])}: {_n(ln['price_var'])} more per unit, outside the tolerance."
         )
         ask = (
-            f"it charges {_n(ln['invoice_price'])} per {ln['uom']} for {ln['item']}, while order {ln['po_no']} says "
+            f"it charges {_n(ln['invoice_price'])} per {unit_words(ln['uom'])} for {ln['item']}, while order {ln['po_no']} says "
             f"{_n(ln['order_price'])}. Please send a corrected invoice at the order price, or a credit note for the difference."
         )
     elif cause == "rejected_qty_invoiced" and ln:

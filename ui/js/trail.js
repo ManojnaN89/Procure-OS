@@ -78,7 +78,7 @@ const Trace = {
       panel.innerHTML = `
         <div class="trace-panel-head">
           <div><div class="panel-title" style="margin:0;">Trace</div>
-            <div class="cell-muted" style="font-size:12px;">${escapeHtml(chain.title || `${kind} ${no}`)}</div></div>
+            <div class="cell-muted" style="font-size:12px;">${escapeHtml(UI.displayText(chain.title || `${kind} ${no}`))}</div></div>
           <button class="btn btn-sm" type="button" data-trace-close>Close</button>
         </div>
         <div class="trace-panel-body">

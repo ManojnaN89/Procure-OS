@@ -365,7 +365,7 @@ const PortalOrders = {
               <input name="unit_price-${no}" inputmode="decimal" pattern="${PortalUI.moneyPattern}"></label>
           </div></fieldset>`;
       }).join("")}
-      <p class="portal-rule-note">${this.limitWords(order, true)} Larger price changes may go to the purchase manager.</p>`;
+      <p class="portal-rule-note">${this.limitWords(order, true)} Larger price changes may need approval.</p>`;
   },
 
   dispatch(host, order, refresh) {

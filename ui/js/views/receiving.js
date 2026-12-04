@@ -998,7 +998,7 @@ const ReceivingView = {
           return;
         }
         const ask = receipt.reverse_by === "proposal"
-          ? `Ask the purchase manager to reverse all of ${receipt.id} (${plural(receipt.lines.length, "line")})?`
+          ? `Ask the approver to reverse all of ${receipt.id} (${plural(receipt.lines.length, "line")})?`
           : `Reverse all of ${receipt.id} (${plural(receipt.lines.length, "line")})? Its goods come off stock.`;
         if (!await UI.confirmAction({
           title: receipt.reverse_by === "proposal" ? "Request a reversal?" : "Reverse this receipt?",
@@ -1019,10 +1019,10 @@ const ReceivingView = {
         }
         if (result.data.proposal_id) {
           UI.actionToast({ number: receipt.id, outcome: "reversal requested",
-            next: { message: "Waiting for purchase manager approval" }, href });
+            next: { message: "Waiting for approval" }, href });
           fields.hidden = true;
           reverse.disabled = true;
-          note.textContent = "Reversal requested. Waiting for purchase manager approval.";
+          note.textContent = "Reversal requested. Waiting for approval.";
           return;
         }
         UI.actionToast({ number: receipt.id, outcome: "reversed", next: { message: "Recorded against the purchase order",

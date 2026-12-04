@@ -173,13 +173,13 @@ const WorkspaceView = {
     const rows = dashboard ? DashKit.workList({ rows: shown.map((line) => {
       const stage = (line.stages || []).find((stage) => stage.key === line.stage);
       return { record: line.plan_no, item: line.item_name || line.item_code, badge: line.stage_name,
-        reason: [line.item_code, line.qty, line.uom].filter(Boolean).join(" "),
+        reason: [line.item_code, UI.quantity(line.qty, line.uom)].filter(Boolean).join(" "),
         due: line.need_by, dueLabel: "Need by", href: stage?.href || "#/plan-tracker", action: "Next", linkOnly: true };
     }) }) : shown.map((line) => {
       const stage = (line.stages || []).find((s) => s.key === line.stage) || {};
       return `<a class="todo-row" href="${this.href(stage.href || "#/plan-tracker")}">
         <span>${planStageBadge(line.stage, "waiting")} ${this.esc(line.plan_no)} · ${this.esc(line.item_code)}
-          <span class="sub"> · ${this.esc(line.qty)} ${this.esc(line.uom)}, due ${UI.date(line.need_by)} · ${this.esc(line.stage_name)}</span></span>
+          <span class="sub"> · ${this.esc(UI.quantity(line.qty, line.uom))}, due ${UI.date(line.need_by)} · ${this.esc(line.stage_name)}</span></span>
         <span class="go">Next ›</span></a>`;
     }).join("");
     return `

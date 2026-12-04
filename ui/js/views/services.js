@@ -183,7 +183,7 @@ const ServicesView = {
     if (!entry || !entry.can_reverse) {
       box.innerHTML = UI.decisionBar({
         note: entry ? `${this.esc(entry.id)} can no longer be reversed; it is final.`
-          : "Select a confirmation to reverse it. Inside the correction window it is reversed at once; after it, the purchase manager approves.",
+          : "Select a confirmation to reverse it. Inside the correction window it is reversed at once; after it, an approver must agree.",
         label: "Reverse service confirmation",
       });
       return;

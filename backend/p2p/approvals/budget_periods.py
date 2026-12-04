@@ -216,6 +216,20 @@ class Holder:
         return f"{who} account {self.gl_code} for {month_words(self.period)}"
 
 
+def adjustment_words(db: Session, summary: str, payload: dict[str, Any]) -> str:
+    """Use the master names in adjustment summaries, including ones already stored with codes."""
+    codes = {
+        holder["cost_centre_code"]
+        for side in ("from", "to")
+        if (holder := payload.get(side)) and holder.get("cost_centre_code")
+    }
+    for code in sorted(codes):
+        name = db.execute(text("select name from cost_centre where code = :c"), {"c": code}).scalar()
+        if name:
+            summary = summary.replace(f"cost centre {code} account ", f"cost centre {name} account ")
+    return summary
+
+
 def _holder(db: Session, raw: dict[str, Any], default: Holder | None = None) -> Holder:
     gl = raw.get("gl_code") or (default.gl_code if default else None)
     period = raw.get("period") or (default.period if default else None)
@@ -280,7 +294,8 @@ def propose_adjustment(db: Session, user_id: int, body: dict[str, Any]) -> int:
         "to": to.__dict__ if to else None,
     }
     pid = proposals.propose(
-        db, user(user_id), action=ADJUST, summary=words, payload=payload, required_permission="budget.manage",
+        db, user(user_id), action=ADJUST, summary=adjustment_words(db, words, payload), payload=payload,
+        required_permission="budget.manage",
         risk="medium",
     )  # fmt: skip
     audit.record(db, user(user_id), "budget.adjust_proposed", "proposal", pid, after=payload, reason=why)

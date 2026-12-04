@@ -155,7 +155,7 @@ const FlowStrip = {
       const current = (chain.rows || []).find((r) => r.current);
       box.innerHTML = this.plan({
         stages: chain.rows || [],
-        title: chain.title,
+        title: UI.displayText(chain.title),
         current: current ? current.kind : kind,
         note: note || (current ? `${current.label}${current.who ? ` · waiting for ${current.who}` : ""}` : ""),
         trace: trace ? { kind, no } : null,

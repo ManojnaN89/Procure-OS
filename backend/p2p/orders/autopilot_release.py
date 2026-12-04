@@ -626,7 +626,7 @@ def undo_refusal(db: Session, po_no: str, actor: Actor, location: str | None) ->
     if actor.kind != "user" or not any(
         permissions.can(db, int(actor.id), right, location=location) for right in UNDO_RIGHTS
     ):
-        return "A scoped buyer or purchase manager is required"
+        return "A buyer or approver with the appropriate scope is required"
     requester = org_code_of(db, int(actor.id))
     if (
         requester

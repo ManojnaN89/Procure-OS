@@ -19,13 +19,14 @@ from urllib.parse import quote, urlencode
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.approvals import budget_periods
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import matching
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now
 from p2p.formulas.kpis import working_days_between
-from p2p.formulas.money import format_inr
+from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.payment import bank_return_reason
-from p2p.formulas.words import place_words
+from p2p.formulas.words import place_words, unit_words
 from p2p.invoices import release
 from p2p.invoices.service import asked_or_confirmed
 from p2p.orders import document as po_document
@@ -307,7 +308,7 @@ def _unordered(db: Session) -> Iterator[Stuck]:
         }
         if state == "pending":
             yield Stuck(
-                **common, reason=reason, owner="Purchase manager", act=unordered.APPROVE, see=see,
+                **common, reason=reason, owner="Approver", act=unordered.APPROVE, see=see,
                 action_label="Approve",
                 next_step="Approve the goods (the buyer then orders them) or reject them (they go back)",
                 not_by=frozenset({str(r["posted_by"])}),
@@ -412,12 +413,17 @@ def _proposals(db: Session) -> Iterator[Stuck]:
         if need not in holders:
             roles = [r[0] for r in db.execute(text("select role from role_permission where action = :a order by role"), {"a": need})]  # fmt: skip
             holders[need] = " or ".join(roles) or f"someone allowed {need}"
+        payload = p["payload"] or {}
+        summary = p["summary"]
+        if p["action"] == budget_periods.ADJUST:
+            summary = budget_periods.adjustment_words(db, summary, payload)
+        subject = proposal_subject(p["action"], payload)
         yield Stuck(
-            "proposal", f"Proposal {p['id']}", f"#/decisions?proposal={p['id']}", p["summary"], holders[need],
+            "proposal", f"Proposal {p['id']}", f"#/decisions?proposal={p['id']}", summary, holders[need],
             "Approve or reject it on Approvals", _day(p["created_at"]),
             amount=None if p["value"] is None else Decimal(p["value"]), act=need, see=(need,),
             not_by=frozenset({str(p["proposed_by_id"])}) if p["proposed_by_type"] == "user" else frozenset(),
-            subject=proposal_subject(p["action"], p["payload"] or {}),
+            subject=subject, record_no=subject or summary,
         )  # fmt: skip
 
 
@@ -598,7 +604,7 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
         db,
         "select h.id, h.item_code, h.location_code, h.quality, h.left_qty, h.held_at, h.gr_no, h.reason, "
         "(h.quality = 'blocked' and h.source = 'decision' and parent.source = 'receipt') as rejected, "
-        "coalesce(i.name, h.item_code) as item, coalesce(l.name, h.location_code) as place "
+        "coalesce(i.name, h.item_code) as item, i.base_uom, coalesce(l.name, h.location_code) as place "
         "from stock_hold h left join stock_hold parent on parent.id = h.parent_id "
         "left join item i on i.code = h.item_code left join location l on l.code = h.location_code "
         "where h.closed_at is null and h.left_qty > 0 and h.source <> 'excess' and not (h.source = 'receipt' and exists ("
@@ -613,9 +619,10 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
             if r["quality"] == "quarantine"
             else "Return it to the supplier or scrap it"
         )
+        quantity = " ".join(filter(None, (format_qty(r["left_qty"]), unit_words(r.get("base_uom")))))
         yield Stuck(
             "held_stock", f"HOLD-{r['id']}", "#/inventory",
-            f"{r['left_qty']} of {r['item']} held at {r['place']}", "Store",
+            f"{quantity} of {r['item']} held at {r['place']}", "Store",
             next_step, _day(r["held_at"]), act="stock.quality", see=("stock.view", "stock.quality"),
             case_key=f"held_stock:{r['id']}",
             party="supplier" if r["rejected"] else "internal", short_title=r["item"],
@@ -623,7 +630,7 @@ def _held_stock(db: Session) -> Iterator[Stuck]:
             record_link=f"#/receiving/{quote(r['gr_no'], safe='')}" if r["rejected"] else hold_link,
             action_label="Raise return" if r["rejected"] else None,
             action_link=hold_link if r["rejected"] else None,
-            issue=f"{r['left_qty']} of {r['item']} rejected at inspection: {r['reason']}" if r["rejected"] else None,
+            issue=f"{quantity} of {r['item']} rejected at inspection: {r['reason']}" if r["rejected"] else None,
         )  # fmt: skip
 
 

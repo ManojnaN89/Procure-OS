@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from p2p.approvals import budget_periods
 from p2p.approvals.workflow import org_code_of
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.formulas.kpis import working_days_between
@@ -60,17 +61,17 @@ def _request_approvals(db: Session, org: str, today: date, cal: BusinessCalendar
     out = []
     for r in rows(
         db,
-        f"select r.no, r.total_value, r.department_code, r.submitted_at, s.step, {drafts.REQUESTER_LABEL} as requester, "  # noqa: S608
+        f"select r.no, r.total_value, d.name as department, r.submitted_at, s.step, {drafts.REQUESTER_LABEL} as requester, "  # noqa: S608
         "(select count(*) from approval_step x where x.request_no = r.no and x.round = r.approval_round) as steps "
         "from approval_step s join request r on r.no = s.request_no left join org_user u on u.code = r.requester "
-        "where s.status = 'pending' "
+        "left join department d on d.code = r.department_code where s.status = 'pending' "
         "and s.round = r.approval_round and r.status = 'submitted' and (s.approver = :o or s.delegate = :o) "
         "order by r.submitted_at nulls last, r.no",
         o=org,
     ):
         where = [f"step {r['step']} of {r['steps']}"]
-        if r["department_code"]:
-            where.append(r["department_code"])
+        if r["department"]:
+            where.append(r["department"])
         out.append(
             _item(
                 "request_approval",
@@ -226,10 +227,13 @@ def _proposals(db: Session, user_id: int, today: date, cal: BusinessCalendar) ->
             amount = (p["payload"] or {}).get("amount")
             if amount is not None:
                 value = Decimal(str(amount))
+        summary = p["summary"]
+        if p["action"] == budget_periods.ADJUST:
+            summary = budget_periods.adjustment_words(db, summary, p["payload"] or {})
         item = _item(
             p["action"],
             label,
-            what=p["summary"][:120],
+            what=summary[:120],
             record=label,
             link=link,
             detail=f"asked by {asked_by}" if asked_by else "",

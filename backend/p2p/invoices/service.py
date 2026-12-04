@@ -23,7 +23,7 @@ from p2p.formulas.calendar import IST
 from p2p.formulas.fy import financial_year
 from p2p.formulas.gst import Registration, gst_split
 from p2p.formulas.gstin import is_valid_gstin
-from p2p.formulas.money import format_inr
+from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.orders import line_amounts
 from p2p.formulas.words import count
 from p2p.invoices import tolerances
@@ -1079,7 +1079,7 @@ def _explain(
     qty = [(ln["line_no"], v.qty_var) for ln, v in zip(lines, verdicts, strict=True) if rules.QTY in v.reasons]
     if qty:
         sentences.append(
-            "Quantity invoiced is more than was received and accepted: " + ", ".join(f"line {n} by {q}" for n, q in qty)
+            "Quantity invoiced is more than was received and accepted: " + ", ".join(f"line {n} by {format_qty(q)}" for n, q in qty)
         )
     service = [(ln["line_no"], v.qty_var) for ln, v in zip(lines, verdicts, strict=True) if rules.SERVICE in v.reasons]
     if service:

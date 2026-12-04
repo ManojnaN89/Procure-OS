@@ -372,7 +372,7 @@ const PurchaseOrdersView = {
     if (stage?.kind === "decline" && stage.change_status === "accepted"
         && this.displayStatus(r) === "cancelled") return "Choose another supplier";
     if (stage?.change_status === "proposed") return "Buyer reviews the supplier's answer";
-    if (stage?.change_status === "waiting_approval") return "Purchase manager reviews the change";
+    if (stage?.change_status === "waiting_approval") return "Approver reviews the change";
     if (this.displayStatus(r) === "sent" && stage?.kind && stage.change_status !== "rejected") return "Buyer follows up";
     return ({
       draft: "Prepare order",
@@ -384,7 +384,7 @@ const PurchaseOrdersView = {
   owner(po) {
     const status = this.displayStatus(po);
     if (po.held || po.hold_reason) return po.waiting_for || po.buyer_name || "Buyer";
-    if (po.supplierStage?.change_status === "waiting_approval") return "Purchase manager";
+    if (po.supplierStage?.change_status === "waiting_approval") return "Approver";
     if (po.supplierStage?.change_status === "proposed") return po.buyer_name || "Buyer";
     if (status === "sent" && po.supplierStage?.kind && po.supplierStage.change_status !== "rejected") return po.buyer_name || "Buyer";
     if (status === "sent") return po.supplier;
@@ -1308,7 +1308,7 @@ const PurchaseOrdersView = {
         <label>Percentage<input id="advancePct" type="number" min="0.0001" max="100" step="0.0001" value="30"></label>
         <label>Reason<input id="advanceReason" placeholder="Reason for the advance"></label>
       </div>
-      <p class="cell-muted u-mt-2 u-mb-0">Only up to the percentage the payment terms carry; the purchase manager approves it, then a run pays it.</p>
+      <p class="cell-muted u-mt-2 u-mb-0">Only up to the percentage the payment terms carry; the approver approves it, then a run pays it.</p>
       <span id="advanceNote" class="cell-muted u-warning" role="status"></span>
       ${UI.formActions({ primary: '<button type="button" class="btn btn-primary" id="requestAdvance">Request advance</button>' })}`;
   },
@@ -1359,14 +1359,14 @@ const PurchaseOrdersView = {
       const pct = percentage.value;
       if (!await UI.confirmAction({
         title: "Request an advance?", confirmLabel: "Request advance",
-        message: `Ask for an advance of ${pct}% on ${po.id} (${UI.money(po.total, true)}). The purchase manager approves it before it is paid.`,
+        message: `Ask for an advance of ${pct}% on ${po.id} (${UI.money(po.total, true)}). The approver must approve it before payment.`,
       })) return;
       const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(po.id)}/advance`, {
         pct,
         reason: find("advanceReason").value,
       });
       if (!res.ok) throw new Error(res.data.detail || "The advance was not requested.");
-      UI.actionToast({ number: po.id, outcome: "advance requested", next: { message: "Waiting for purchase manager approval" }, href: this.href(po) });
+      UI.actionToast({ number: po.id, outcome: "advance requested", next: { message: "Waiting for approval" }, href: this.href(po) });
       if (!box.isConnected) return;
       actions?.querySelector("[data-advance-open]")?.remove();
       if (canRead) this.mountAdvance(po, root);

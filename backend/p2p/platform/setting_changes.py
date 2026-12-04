@@ -262,7 +262,7 @@ def _queue_notice(
                 "insert into setup_change_notice (change_id, status, problem) values (:c, 'no_director', :p) "
                 "on conflict (change_id) do nothing"
             ),
-            {"c": change_id, "p": "no active director with an email: the change email waits until one is set up"},
+            {"c": change_id, "p": "The change email is waiting for an active contact with an email address"},
         )
         return
     email, name = found

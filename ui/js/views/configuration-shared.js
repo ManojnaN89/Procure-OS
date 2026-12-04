@@ -27,10 +27,10 @@ const ConfigUI = {
     return !date || date === "0001-01-01" || date === "2000-01-01" ? "Since setup" : prefix + UI.date(date);
   },
 
-  saveNote(version = false, notifyDirector = false) {
+  saveNote(version = false, notifyContact = false) {
     const timing = version ? "Changes with today’s date apply immediately. Future versions apply on their start date."
       : "Changes apply immediately.";
-    return `<div class="help">${timing}${notifyDirector ? " Each change is logged and the director is notified." : ""}</div>`;
+    return `<div class="help">${timing}${notifyContact ? " Each change is logged and emailed to the designated contact." : ""}</div>`;
   },
 
   header(title, actions = "", context = "Configuration") {

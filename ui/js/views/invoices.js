@@ -1164,7 +1164,7 @@ const InvoicesView = {
 
   insightFacts(i) {
     return UI.facts([
-      ["Reason", this.esc(i.reason || "")],
+      ["Reason", this.esc(UI.displayText(i.reason || ""))],
       ["Suggested next action", this.esc(i.block_why?.next_action || "")],
       ["Price variance", i.release?.variance == null ? "" : UI.wholeMoney(i.release.variance)],
       ["Release approver", this.esc(i.release?.approver_name || "")],
@@ -1658,13 +1658,13 @@ const InvoicesView = {
     const problems = (i.match || []).filter((match) => match.result === "blocked" || match.reason || (match.reasons || []).length);
     const blocked = i.status === "blocked";
     const facts = [
-      ["Invoice note", !blocked ? this.esc(i.reason || "") : ""],
+      ["Invoice note", !blocked ? this.esc(UI.displayText(i.reason || "")) : ""],
       ["Original invoice", i.duplicate_of ? this.docNo(i.duplicate_of) : ""],
       ["Possible duplicate", i.suspect_of && i.suspect_of !== i.duplicate_of ? this.docNo(i.suspect_of) : ""],
       ["Duplicate review", this.esc(i.not_duplicate_reason || "")],
       ["Release request", this.esc(i.pending_release?.summary || "")],
       ["Release", blocked && !i.release?.allowed ? this.esc(i.release?.why_not || "") : ""],
-      ...problems.filter((match) => match.line_no == null && match.detail).map((match) => ["Match exception", this.esc(match.detail)]),
+      ...problems.filter((match) => match.line_no == null && match.detail).map((match) => ["Match exception", this.esc(UI.displayText(match.detail))]),
     ].filter(([, value]) => value);
     return `
       ${i.lines?.some((line) => line.po_no) ? this.threeWayTable(i) : UI.card({
@@ -1953,7 +1953,7 @@ const InvoicesView = {
       box.innerHTML = `<aside class="trace-aside" aria-label="Invoice audit"><div class="trace-aside-head"><h2>Audit History</h2></div>
         ${rows.length ? `<ol class="trace-list">${rows.map((row) => `<li class="trace-entry is-done"><span class="trace-dot" aria-hidden="true"></span><div class="trace-body">
           <div class="trace-who">${this.esc(TrackView.actionWords(row.action))}</div><div class="trace-role">${UI.date(row.at)} · ${this.esc(UI.actor(row))}</div>
-          ${row.reason ? `<div class="trace-what">${this.esc(row.reason)}</div>` : ""}
+          ${row.reason ? `<div class="trace-what">${this.esc(UI.displayText(row.reason))}</div>` : ""}
           ${row.rule_version ? `<div class="trace-role">Rule ${this.esc(row.rule_version)}</div>` : ""}
           ${row.before || row.after ? `<details><summary class="text-xs">Changed values</summary><pre class="trace-diff">${this.esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>` : ""}
         </div></li>`).join("")}</ol>` : `<div class="state is-compact"><p class="state-text">No audit entries yet.</p></div>`}</aside>`;

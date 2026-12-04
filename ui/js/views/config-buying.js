@@ -182,7 +182,7 @@ const ConfigurationBuyingView = (() => {
     const routes = [
       ["contract", "Contract", "An active contract covers the item and quantity."],
       ["single_source", "Single source", "The item has a designated supplier."],
-      ["emergency", "Emergency", "The purchase manager agrees to the emergency direct buy."],
+      ["emergency", "Emergency", "An approver must agree to the emergency direct buy."],
       ["reorder", "Safe reorder", values.reorder_below == null ? "Use the last supplier if the reorder checks pass."
         : `Use the last supplier below ${F.money(values.reorder_below)} if the reorder checks pass.`],
       ["rfq", "Quotation", values.two_quotes_from == null ? "Ask for quotes when none of the earlier routes applies."
@@ -276,7 +276,7 @@ const ConfigurationBuyingView = (() => {
       reorder: "Reorder from the previous supplier", rfq: "Request quotations" };
     F.preview(panel.querySelector("form"), panel.querySelector("[data-preview]"), `${base}buying-route/preview`, (result) =>
       `<strong>${esc(routes[result.route] || "Route unavailable")}</strong>${result.min_quotes ? ` · ${esc(plural(result.min_quotes, "quote"))}` : ""}${
-        result.needs_agreement ? " · Purchase manager approval required" : ""}`);
+        result.needs_agreement ? " · Approval required" : ""}`);
   }
 
   function singleSource(panel, host, data, state, refresh) {

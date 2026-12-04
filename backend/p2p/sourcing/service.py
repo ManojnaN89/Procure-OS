@@ -1115,7 +1115,7 @@ def change_route(
         return _tighten(db, tenant, old, actor, reason, as_of, dispatch)
     if new_route != "direct":
         raise SourcingError(
-            "a route can be changed to 'rfq' (tighter) or to 'direct' (looser, the purchase manager agrees)"
+            "a route can be changed to 'rfq' (tighter) or to 'direct' (looser, with the approver?s agreement)"
         )
     if not supplier_code or price is None or price <= 0:
         raise SourcingError("a direct buy needs a supplier and a price")
@@ -1203,14 +1203,14 @@ def _loosen(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, Any
     if old["rfq_no"]:
         _take_off_rfq(db, str(old["rfq_no"]), request_no, line_no, actor)
     if old["proposal_id"]:
-        proposals.withdraw(db, int(old["proposal_id"]), None, "the purchase manager agreed to a direct buy instead")
+        proposals.withdraw(db, int(old["proposal_id"]), None, "the approver agreed to a direct buy instead")
         old = _decision(db, request_no, line_no)
     supplier, price = str(payload["supplier_code"]), Decimal(str(payload["price"]))
     outcome = _replacement(
         old,
         "direct",
         f"Buyer chose a direct buy from {_supplier_name(db, supplier)} at {format_inr(price)} instead of "
-        f"{payload['was']}: {payload['reason']}; the purchase manager agreed",
+        f"{payload['was']}: {payload['reason']}; the approver agreed",
     )
     outcome.route, outcome.supplier_code, outcome.price = "direct", supplier, price
     db.execute(text("delete from sourcing_decision where id = :i"), {"i": old["id"]})

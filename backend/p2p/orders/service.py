@@ -174,7 +174,7 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
         if r["method"] in ("contract", "direct"):
             if not r["agreed"]:
                 notes.append(
-                    f"line {r['line_no']} ({r['name']}): waiting for the purchase manager to agree to the direct buy"
+                    f"line {r['line_no']} ({r['name']}): waiting for the approver to agree to the direct buy"
                 )
                 continue
             rate = current_gst_rate(r["gst_rate_before"], r["gst_rate_after"], r["gst_rate_change_date"], as_of)
