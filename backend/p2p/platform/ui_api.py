@@ -1864,9 +1864,11 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     lines = _rows(
         db,
         "select l.*, d.suggested_qty, d.suggestion, sd.route, sd.route_rule, sd.reason, i.base_uom, i.attributes, "
+        "rl.est_price, rl.est_source, "
         "(select c.proposal_id from consolidation_line c where c.request_no = l.request_no "
         "and c.request_line_no = l.request_line_no order by c.proposal_id desc limit 1) as consolidation_proposal_id "
         "from rfq_line l left join period_demand_line d on d.id = l.period_line_id left join item i on i.code = l.item_code "
+        "left join request_line rl on rl.request_no = l.request_no and rl.line_no = l.request_line_no "
         "left join sourcing_decision sd on sd.request_no = l.request_no and sd.line_no = l.request_line_no "
         "where l.rfq_no = :n order by l.line_no",
         n=no,
@@ -1970,6 +1972,10 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "qty": _qty(line["qty"]),
                 "uom": line["uom"],
                 "need_by": line["need_by"].isoformat() if line["need_by"] else None,
+                "estimate": _money(round_money(line["qty"] * line["est_price"]))
+                if line["est_price"] is not None
+                else None,
+                "estimate_source": line["est_source"],
                 "whole_quantity": policy.whole(
                     line["uom"], line["attributes"] if line["uom"] == line["base_uom"] else None
                 ),
@@ -2084,6 +2090,9 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "freight": _money(s["freight"]),
                 "packing_forwarding": _money(s["packing_forwarding"]),
                 "total_before_gst": _money(s["total_before_gst"]),
+                "total_gst": _money(s["total_gst"]),
+                "total_with_gst": _money(s["total_with_gst"]),
+                "total_compared": _money(s["total_compared"]),
                 "payment_days": s["quoted_payment_days"],
                 "warranty_months": s["warranty_months"],
                 "lines_quoted": s["lines_quoted"],

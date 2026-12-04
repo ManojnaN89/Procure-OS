@@ -246,9 +246,10 @@ function controls(comparison, company) {
 function trialComparison(rfq) {
   const explanation = rfq.comparison.lines.find((line) => line.explanation?.trial)?.explanation;
   if (!explanation) return "";
-  return `<details class="card card-body"><summary>Try different comparison settings</summary>
+  return `<section class="card card-body" data-rfq-trial hidden aria-label="Try different weights">
+    <div class="rfq-panel-title"><h2>Try different weights</h2><button type="button" class="btn btn-sm" data-rfq-close-panel>Close trial</button></div>
     ${controls(rfq.comparison, { method: explanation.method, weights: explanation.trial.weights })}
-    <div data-compare-results></div></details>`;
+    <div data-compare-results></div></section>`;
 }
 
 function wireTrial(view, host, rfq) {
@@ -317,9 +318,13 @@ function awardSelection(view, host, rfq) {
     short ||= line.qualifying < rfq.comparison.min_quotes;
     override ||= picked.dataset.needsReason === "true";
   }
-  return { choices, splits, short, override, late, selectedLines,
+  const soleQuote = seenQuotes.size === 1 ? rfq.comparison.suppliers.find((quote) => seenQuotes.has(quote.quote_no)) : null;
+  const splitAward = Object.keys(splits).length > 0;
+  const inclusive = !splitAward && soleQuote?.lines_quoted === selectedLines && soleQuote.total_with_gst != null
+    ? UI.money(soleQuote.total_with_gst, true) : "";
+  return { choices, splits, short, override, late, selectedLines, inclusive,
     suppliers: [...bySupplier.values()].map(({ name, count }) => `${name} · ${plural(count, "line")}`).join(" · "),
-    value: Object.keys(splits).length ? "" : UI.money(view.comparisonCost(total), true) };
+    value: splitAward ? "" : UI.money(view.comparisonCost(total), true) };
 }
 
 function wireAward(view, host, rfq) {
@@ -338,19 +343,26 @@ function wireAward(view, host, rfq) {
     if (tab && tab.getAttribute("aria-selected") !== "true") tab.click();
     button.click();
   });
+  const supplierPicks = [...host.querySelectorAll('input[name="rfq-supplier"]')];
+  const linePicks = [...host.querySelectorAll('input[name^="pick-"]')];
+  const pending = rfq.comparison.lines.filter((line) => !line.awarded).length;
   const update = () => {
     const selection = awardSelection(view, host, rfq);
-    const { short, override, late, selectedLines, suppliers, value } = selection;
+    const { short, override, late, selectedLines, suppliers, value, inclusive } = selection;
+    for (const pick of supplierPicks) {
+      pick.checked = selectedLines === pending && Object.keys(selection.choices).length === pending
+        && Object.values(selection.choices).every((code) => code === pick.value);
+    }
     reasonLabel.hidden = !(short || override || late.size);
     reason.required = !reasonLabel.hidden;
     button.disabled = !selectedLines;
     if (top) top.disabled = !selectedLines;
-    summary.textContent = selectedLines ? [suppliers, value && `${value} quoted before GST`].filter(Boolean).join(" · ")
+    summary.textContent = selectedLines ? "Award: " + [suppliers, value && `${value} before GST${inclusive ? ` (${inclusive} incl. GST)` : ""}`].filter(Boolean).join(" · ")
       : "Choose a supplier for at least one line.";
     const selected = rfq.comparison.lines.filter((line) => selection.choices[line.rfq_line_no] || selection.splits[line.rfq_line_no]);
     const recommendation = selected.length === 1 && !selected[0].supplier_allocation
       ? view.quoteWords(selected[0].why, rfq)
-      : selected.length ? "The recommended choices are marked Best." : "";
+      : selected.length ? "The recommended choices are marked Recommended." : "";
     guidance.textContent = [
       late.size ? `Late delivery from ${[...late].join(", ")}.` : "",
       short ? "Too few qualifying quotes on the selected lines. Manager approval may be required." : "",
@@ -361,7 +373,13 @@ function wireAward(view, host, rfq) {
     note.textContent = "";
     return selection;
   };
-  for (const pick of host.querySelectorAll('input[name^="pick-"]')) pick.addEventListener("change", update);
+  for (const pick of linePicks) pick.addEventListener("change", update);
+  for (const pick of supplierPicks) pick.addEventListener("change", () => {
+    for (const input of linePicks) {
+      if (input.value === pick.value && !input.disabled) input.checked = true;
+    }
+    update();
+  });
   update();
   button.addEventListener("click", async () => {
     const { choices, splits } = update();
@@ -416,7 +434,7 @@ async function saveAward(view, host, rfq, button, note, payload) {
     const data = response.data;
     const proposed = data.status === "waiting" || data.status === "award_proposed";
     const conditional = data.conditional?.length;
-    const destination = proposed ? `Waiting for ${data.approver_name || "the purchase manager"}`
+    const destination = proposed ? `Waiting for ${data.approver_name || "the Manager"}`
       : conditional ? "Supplier team to activate the supplier before ordering"
         : data.complete ? "Purchasing to create the orders" : "Buyer to select suppliers for the remaining lines";
     const outcome = proposed ? "award proposed" : conditional ? "conditional award saved" : "suppliers selected";
@@ -429,35 +447,6 @@ async function saveAward(view, host, rfq, button, note, payload) {
   } finally {
     if (button.isConnected) button.disabled = false;
   }
-}
-
-function routeDetails(view, rfq) {
-  const lines = (rfq.lines || []).filter((line) => line.route || line.reason || line.route_rule);
-  const groups = Map.groupBy(lines, (line) => JSON.stringify([line.route, line.route_rule, line.reason]));
-  const bands = [...new Set((rfq.comparison?.lines || []).map((line) => line.explanation?.buying_rule).filter(Boolean))];
-  const minimum = rfq.comparison?.min_quotes ?? rfq.min_quotes;
-  const minimumSource = rfq.min_quotes_rule || rfq.comparison?.min_quotes_rule || "";
-  const minimumText = minimumSource.startsWith("category ")
-    ? `The ${minimumSource.slice(9)} category needs at least ${plural(minimum, "quote")}.`
-    : minimumSource === "setting min_quotes_default" ? `The company default is ${plural(minimum, "quote")}.`
-      : minimumSource ? `${ruleName(minimumSource)} requires ${plural(minimum, "quote")}.` : "";
-  if (!groups.size && !minimum) return "";
-  return `<details class="rfq-buying-explanation u-mb-2">
-    <summary>${minimum ? `Quotation · ${plural(minimum, "quote")} needed` : "Buying route"}</summary>
-    ${bands.map((band) => `<p>${words(band.replace(/buying_route/gi, "Buying rules"))}</p>`).join("")}
-    ${minimum && minimumText ? `<p>${esc(minimumText)}</p>` : ""}
-    ${[...groups.values()].map((group) => {
-      const line = group[0];
-      const reason = line.reason?.replace(/^quotation: (.*?) needs \d+ quotes?\b/i, "Estimated value over the buying window is $1")
-        .replace(" (failed: ", " (earlier routes checked: ") || view.routeWords(line);
-      return `<p>${groups.size > 1 ? `<strong>${esc(group.map((item) => item.name).join(", "))}</strong> · ` : ""}
-        ${!bands.length && line.route_rule ? `${esc(ruleName(line.route_rule))} · ` : ""}
-        ${words(reason)}</p>`;
-    }).join("")}
-    ${rfq.status === "draft" && rfq.request_no && Auth.can("rfq.create")
-      ? `<a href="#/requisitions/${encodeURIComponent(rfq.request_no)}">Change route on the request</a> · ` : ""}
-    <a href="${config}">Configuration · Buying rules</a>
-  </details>`;
 }
 
 const routes = {
@@ -514,15 +503,11 @@ export function install(view) {
   const originalLineDetail = view.comparisonLineDetail;
   view.comparisonLineDetail = function (rfq, entry, name, canPick) {
     const detail = originalLineDetail.call(this, rfq, entry, name, canPick);
-    return detail.replace(/<\/section>\s*$/, `${offerEvidence(entry.line, entry.offer)}</section>`);
+    return detail.replace(/<\/section>\s*$/, `${offerEvidence(entry.line, entry.offer, "ppv")}</section>`);
   };
   view.wireSources = function (host, rfq) {
     originalWire.call(this, host, rfq);
     void fillOfferEvidence(host, rfq);
-  };
-  const originalItems = view.itemsTable;
-  view.itemsTable = function (rfq, showTerms) {
-    return routeDetails(this, rfq) + originalItems.call(this, rfq, showTerms);
   };
   const originalInvitation = view.suppliersInsight;
   view.suppliersInsight = function (rfq, collapsed) {

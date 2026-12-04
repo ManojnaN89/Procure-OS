@@ -17,7 +17,7 @@ from test_prospects import _quote, _rfq, client, world  # noqa: F401 - fixtures
 from test_sourcing import TODAY, Outbox, _headers, db, outbox  # noqa: F401 - fixtures
 
 from p2p.orders import quotes, short_award
-from p2p.platform import permissions, proposals
+from p2p.platform import audit, permissions, proposals
 from p2p.platform.sod import user
 
 D = Decimal
@@ -196,6 +196,7 @@ def test_rfq_comparison_shows_the_supplier_quote_terms_delivery_and_exact_total(
 ) -> None:
     rfq = _rfq(world, outbox)
     replied = datetime.combine(TODAY, time(10), tzinfo=UTC)
+    world.execute(text("update supplier set gst_reg_type = 'regular' where code = 'S1'"))
     world.execute(text("insert into payment_terms (code, name, days) values ('RFQ45', '45 days', 45)"))
     world.execute(
         text("update rfq_supplier set line_nos = array[1] where rfq_no = :r and supplier_code = 'S1'"),
@@ -232,7 +233,45 @@ def test_rfq_comparison_shows_the_supplier_quote_terms_delivery_and_exact_total(
     [quote] = page["comparison"]["suppliers"]
     assert quote["quote_no"] == quote_no and quote["lines_quoted"] == 1
     assert D(quote["total_before_gst"]) == (D("8112.85") if with_terms else D("13125.35"))
+    assert D(quote["total_gst"]) == (D("1460.31") if with_terms else D("2362.56"))
+    assert D(quote["total_with_gst"]) == (D("9573.16") if with_terms else D("15487.91"))
+    basis = page["comparison"]["basis"]
+    assert D(quote["total_compared"]) == D(quote["total_before_gst" if "claimed back" in basis else "total_with_gst"])
     assert quote["payment_days"] == (45 if with_terms else None)
     assert quote["warranty_months"] == (18 if with_terms else None)
     [offer] = page["comparison"]["lines"][0]["offers"]
     assert offer["delivery_date"] == (TODAY + timedelta(days=3)).isoformat()
+
+
+def test_rfq_requested_items_show_the_estimate_for_the_quantity_requested(world: Session, outbox: Outbox) -> None:
+    # Given an RFQ for part of an estimated request line
+    rfq = _rfq(world, outbox)
+    world.execute(text("update request_line set est_price = 118.25, est_source = 'last price paid'"))
+    world.execute(text("update rfq_line set qty = 40 where rfq_no = :n"), {"n": rfq})
+    world.commit()
+
+    # When the buyer reads the RFQ
+    headers = _headers(world.info["slug"], world.info["buyer"], "Buyer")
+    response = client.get(f"/api/rfqs/{rfq}", headers=headers)
+
+    # Then the estimate uses the RFQ quantity and keeps the request line's source
+    assert response.status_code == 200, response.text
+    [line] = response.json()["lines"]
+    assert line["estimate"] == "4730.00"
+    assert line["estimate_source"] == "last price paid"
+
+
+def test_rfq_activity_identifies_the_supplier_and_sequence_for_a_reminder(world: Session, outbox: Outbox) -> None:
+    # Given a buyer's reminder for an invited supplier
+    rfq = _rfq(world, outbox)
+    buyer = world.info["buyer"]
+    audit.record(world, user(buyer), "rfq.remind", "rfq", rfq, after={"supplier": "S1", "number": 2})
+    world.commit()
+
+    # When the buyer reads the record's activity
+    response = client.get(f"/api/records/rfq/{rfq}/activity", headers=_headers(world.info["slug"], buyer, "Buyer"))
+
+    # Then the reminder has enough detail to identify it in the timeline
+    assert response.status_code == 200, response.text
+    reminder = next(row for row in response.json()["items"] if row["action"] == "rfq.remind")
+    assert {change["field"]: change["after"] for change in reminder["changes"]} == {"supplier": "S1", "number": 2}
