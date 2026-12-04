@@ -246,7 +246,9 @@ const PlanTrackerView = {
       || ["late", "at_risk", "not_planned"].includes(order.status);
     const status = detail.ready ? ["Ready", "approved"] : atRisk ? ["At risk", "waiting"] : ["On track", "sent"];
     const productCode = detail.product_code || line.item_code;
-    const mrp = detail.mrp_no ? this.detailNumber(detail.mrp_no, `#/mrp/${encodeURIComponent(detail.mrp_no)}`) : "—";
+    const erpComponents = detail.trail?.some((step) => step.name === "ERP components");
+    const planBasis = erpComponents ? "ERP components" : detail.mrp_no
+      ? `MRP ${this.detailNumber(detail.mrp_no, `#/mrp/${encodeURIComponent(detail.mrp_no)}`)}` : "";
     const bom = this.can("master.view") && productCode
       ? `<a class="btn btn-sm" href="#/boms/${encodeURIComponent(productCode)}">Bill of material</a>` : "";
     const expedition = detail.expedite;
@@ -279,7 +281,7 @@ const PlanTrackerView = {
           <p class="rec-head-line">${this.esc(formatQty(order.qty, order.uom))} · ${this.esc(order.plant_name || order.plant)}
             ${detail.start_date ? ` · build starts ${UI.date(detail.start_date, { short: true })}` : ""}
             · need by ${UI.date(order.need_by)} · from ${this.esc(detail.source || "the ERP file")}
-            ${detail.imported_at ? `of ${UI.date(detail.imported_at, { short: true })}` : ""} · plan ${mrp}</p>
+            ${detail.imported_at ? `of ${UI.date(detail.imported_at, { short: true })}` : ""}${planBasis ? ` · ${planBasis}` : ""}</p>
         </div>
         <div class="rec-head-actions">${bom}</div>
       </section>

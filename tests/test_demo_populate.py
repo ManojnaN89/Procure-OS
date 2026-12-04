@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.calendar import business_today, pin_today, today_is_pinned
 from p2p.main import app
 from p2p.orders.selection_rule import rule_for
-from p2p.platform import demo, demo_cases, emails, mail, routing, tenants
+from p2p.platform import demo, demo_cases, emails, mail, plan_progress, routing, tenants
 from p2p.requests import jobs as request_jobs
 
 REVIEW_DAY = date(2026, 12, 4)
@@ -104,6 +104,17 @@ def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(r
                     assert counts["orders-not-confirmed"] == "1"
                 elif board == "operations":
                     assert counts["production-risk"] == "2"
+                    delivery = next(tile for tile in tiles if tile["key"] == "deliveries")
+                    assert delivery["href"] == "#/goods-receipt/inbound?bucket=overdue"
+                    waiting = client.get("/api/receiving/waiting", headers=headers)
+                    assert waiting.status_code == 200, waiting.text
+                    overdue = [
+                        line
+                        for order in waiting.json()
+                        for line in order["lines"]
+                        if Decimal(line["still_due"]) > 0 and line["due"] and line["due"] < REVIEW_DAY.isoformat()
+                    ]
+                    assert overdue and int(counts["deliveries"]) == len(overdue)
                 elif board == "manager":
                     budgets = client.get("/api/workspace/budget-use?watch=true", headers=headers)
                     assert budgets.status_code == 200, budgets.text
@@ -162,6 +173,49 @@ def test_apex_issues_new_numbers_and_keeps_its_erp_production_order_numbers(revi
 def test_populate_refuses_to_layer_a_second_review_on_top(review: Review) -> None:
     with pytest.raises(demo.DemoError, match="already has requests"):
         demo_cases.populate(review.slug)
+
+
+@pytest.mark.scenario
+def test_imported_apex_requirements_plan_orders_without_creating_mrp_runs(review: Review) -> None:
+    assert review.db.scalar(text("select count(*) from mrp_run")) == 0
+    rows = plan_progress.orders(review.db, today=REVIEW_DAY)
+    assert rows
+    assert plan_progress.cards(rows)["not_planned"] == {"value": 0, "sub": "all open orders are planned"}
+    (row,) = plan_progress.orders(review.db, plan_no=rows[0]["plan_no"], today=REVIEW_DAY)
+    step = next(step for step in row["trail"] if step["key"] == "mrp")
+    assert step["done"] and step["name"] == "ERP components"
+    assert any(step["done"] and step["name"] == "ERP components" for step in row["detail"]["trail"])
+
+
+@pytest.mark.scenario
+def test_backdated_apex_order_records_match_the_award_approval_and_dispatch_sequence(review: Review) -> None:
+    po = review.result.cases["Packaging supplier has not answered"]
+    result = review.db.execute(
+        text("""
+            select a.at, p.created_at, p.approved_at, p.sent_at,
+                   v.made_at, av.approved_at as version_approved, v.sent_at as version_sent
+            from po p
+            join award a on a.rfq_no = p.rfq_no and a.supplier_code = p.supplier_code
+            join po_version v on v.po_no = p.no and v.version = p.version
+            join po_approved_version av on av.po_no = p.no and av.version = p.approved_version
+            where p.no = :po
+        """),
+        {"po": po},
+    ).one()
+    assert result.at < result.created_at < result.approved_at < result.sent_at
+    assert result.sent_at.date() < REVIEW_DAY
+    assert (result.made_at, result.version_approved, result.version_sent) == (
+        result.created_at,
+        result.approved_at,
+        result.sent_at,
+    )
+
+
+@pytest.mark.scenario
+def test_apex_v_belt_rfq_has_a_second_supplier_quote_to_compare(review: Review) -> None:
+    rfq = review.result.cases["V-belts for the standby test rig. The suppliers have responded to the enquiry."]
+    offered = review.db.scalars(text("select supplier_code from quote where rfq_no = :rfq"), {"rfq": rfq})
+    assert set(offered) == {"SUP-002", "SUP-006"}
 
 
 def test_request_and_payment_tags_recognise_new_and_legacy_document_numbers() -> None:

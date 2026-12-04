@@ -280,9 +280,13 @@ class _Run:
             pin_today(previous)
 
     def stamp(self, table: str, no: str, **hours: int) -> None:
-        _record_history_dates(
-            self.db, table, no, **{name: datetime.combine(self.today, time(hour), IST) for name, hour in hours.items()}
-        )
+        dates = {name: datetime.combine(self.today, time(hour), IST) for name, hour in hours.items()}
+        _record_history_dates(self.db, table, no, **dates)
+        if table == "po":
+            version_fields = {"created_at": "made_at", "sent_at": "sent_at", "acknowledged_at": "acknowledged_at"}
+            version_dates = {version_fields[field]: at for field, at in dates.items() if field in version_fields}
+            if version_dates:
+                _record_history_dates(self.db, "po_version", no, **version_dates)
 
     def source(self, request: str) -> None:
         self.call(BUYER, "POST", f"/api/requisitions/{request}/source")
@@ -386,6 +390,7 @@ class _Run:
             )
             if proposal := award.get("proposal_id"):
                 self.call(MANAGER, "POST", f"/api/admin/proposals/{proposal}/approve", {})
+            self.stamp("award", rfq, at=12)
         else:
             self.source(no)
         self.make_orders(no)
@@ -393,12 +398,22 @@ class _Run:
         if len(orders) != 1:
             raise demo.DemoError(f"{no} should make one purchase order, found {orders}")
         po = str(orders[0])
-        stamps = {"created_at": 13}
         if approve:
             self.approve_order(po)
-            stamps["approved_at"] = 14
         if send:
             self.send_order(po, acknowledge=False)
+        approved_at, sent_at = self.q("select approved_at, sent_at from po where no = :n", n=po)[0]
+        stamps = {"created_at": 13}
+        if approved_at:
+            stamps["approved_at"] = 14
+            self.stamp("po_approved_version", po, approved_at=14)
+            if self.q(
+                "select 1 from po_approval_step s join po p on p.no = s.po_no and p.approval_round = s.round "
+                "where s.po_no = :n and s.status = 'approved'",
+                n=po,
+            ):
+                self.stamp("po_approval_step", po, acted_at=14)
+        if sent_at:
             stamps["sent_at"] = 15
         self.stamp("po", po, **stamps)
         return po
@@ -481,6 +496,9 @@ _HISTORY_DATES = {
     "rfq_supplier": ("rfq_no", {"invited_at"}),
     "award": ("rfq_no", {"at"}),
     "po": ("no", {"created_at", "approved_at", "sent_at", "acknowledged_at", "closed_at"}),
+    "po_approved_version": ("po_no", {"approved_at"}),
+    "po_approval_step": ("po_no", {"acted_at"}),
+    "po_version": ("po_no", {"made_at", "sent_at", "acknowledged_at"}),
     "goods_receipt": ("no", {"inspected_at"}),
     "invoice": ("no", {"received_at"}),
 }
@@ -493,14 +511,21 @@ def _record_history_dates(db: Session, table: str, no: str, **dates: datetime) -
         raise demo.DemoError(f"unexpected historical date fields for {table}")
     fields = ", ".join(dates)
     assignments = ", ".join(f"{name} = :{name}" for name in dates)
+    target = f"{key} = :no"
+    if table == "po_version":
+        target += " and version = (select version from po where no = :no)"
+    if table == "po_approved_version":
+        target += " and version = (select approved_version from po where no = :no)"
+    if table == "po_approval_step":
+        target += " and status = 'approved' and round = (select approval_round from po where no = :no)"
     previous = db.execute(
-        text(f"select {fields} from {table} where {key} = :no for update"),  # noqa: S608 - fixed allowlist
+        text(f"select {fields} from {table} where {target} for update"),  # noqa: S608 - fixed allowlist
         {"no": no},
     ).mappings()
     before = [dict(row) for row in previous]
     if not before:
         raise demo.DemoError(f"{table} {no} has no historical transaction to date")
-    db.execute(text(f"update {table} set {assignments} where {key} = :no"), {"no": no, **dates})  # noqa: S608
+    db.execute(text(f"update {table} set {assignments} where {target}"), {"no": no, **dates})  # noqa: S608
     audit.record(db, audit.SYSTEM, "demo.history_date", table, no, before=before, after=dates)
     db.commit()
 
@@ -558,6 +583,19 @@ def _buyer_queue(run: _Run) -> None:
         no = run.request(item, qty, date.fromisoformat(run.day(14)), story)
         run.approve_request(no)
         run.out.cases[story] = no
+
+    approval = run.call(
+        BUYER,
+        "POST",
+        "/api/vendors/SUP-002/categories",
+        {
+            "category": "MRO",
+            "scope": {"locations": [LOCATION]},
+            "reason": "Gujarat Bearings and Seals also supplies replacement drive belts to Chakan.",
+        },
+        expect=202,  # a new category for a supplier is a proposal the Manager approves
+    )
+    run.call(MANAGER, "POST", f"/api/admin/proposals/{approval['proposal_id']}/approve", {})
 
     for item, qty, price, story in (
         (

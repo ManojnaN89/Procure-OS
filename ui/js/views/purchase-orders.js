@@ -612,10 +612,10 @@ const PurchaseOrdersView = {
     const invoice = po.invoice_progress || {};
     const status = this.displayStatus(po);
     const receipts = (po.receipts || []).filter((receipt) => receipt.status === "posted")
-      .sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+      .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
     const inspected = receipts.filter((receipt) => receipt.inspection !== "not_required");
     const checked = inspected.filter((receipt) => receipt.inspected_at)
-      .sort((a, b) => String(b.inspected_at).localeCompare(String(a.inspected_at)))[0];
+      .sort((a, b) => Date.parse(b.inspected_at) - Date.parse(a.inspected_at))[0];
     const record = po.record || {};
     const delivery = po.delivery_progress || {};
     const received = delivery.lines ? delivery.covered === delivery.lines
@@ -651,16 +651,20 @@ const PurchaseOrdersView = {
   },
 
   trail(po, steps = this.trailSteps(po)) {
+    const at = (step) => {
+      const time = Date.parse(step.event?.at);
+      return Number.isNaN(time) ? Infinity : time;
+    };
+    steps = [...steps].sort((a, b) => at(a) - at(b));
     const stopped = ["cancelled", "rejected"].includes(this.displayStatus(po));
     const now = stopped ? -1 : steps.findIndex((step) => !step.done);
     return UI.recordTrail({ label: "Purchase order trail", plain: true, now, steps: steps.map((step) => ({
       ...step,
       bad: !stopped && !step.done && Boolean(step.late || step.failed),
-      lines: step.done ? [step.event?.at && UI.date(step.event.at, { short: true }),
+      lines: [step.event?.at && UI.date(step.event.at, { short: true }),
         step.event?.name && `<span class="${step.event.name === "Autopilot" ? "po-auto" : ""}">${this.esc(step.event.name)}</span>`,
-        this.esc(step.count)]
-        : [!stopped && step.due && `Due ${UI.date(step.due, { short: true })}`,
-          !stopped && step.late && `${plural(step.late, "day")} late`, this.esc(step.count)],
+        !stopped && !step.done && step.due && `Due ${UI.date(step.due, { short: true })}`,
+        !stopped && !step.done && step.late && `${plural(step.late, "day")} late`, this.esc(step.count)],
     })) });
   },
 

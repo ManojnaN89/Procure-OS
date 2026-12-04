@@ -180,7 +180,8 @@ def background_jobs(db: Db, ctx: Ctx) -> dict[str, Any]:
                 select count(*) filter (where (finished_at at time zone 'Asia/Kolkata')::date = :today) as ran_today,
                        count(*) filter (where status = 'failed') as failed,
                        count(*) filter (where status = 'queued') as waiting,
-                       max(locked_at) filter (where status = 'running') as running_job_heartbeat
+                       max(locked_at) filter (where status = 'running') as running_job_heartbeat,
+                       max(finished_at) as last_job_run
                 from job where tenant_slug = :tenant
             """),
                 params,

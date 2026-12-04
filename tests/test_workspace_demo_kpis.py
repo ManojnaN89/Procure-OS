@@ -1,13 +1,39 @@
 from datetime import date
 from decimal import Decimal
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
 from sqlalchemy.orm import Session
 
 from p2p.invoices import price_measures
-from p2p.platform import alerts, observation, reference, workspace_api
+from p2p.platform import alerts, observation, plan_progress, reference, workspace_api
+from p2p.platform.boards import operations
 from p2p.requests import supply_cases
+
+
+def test_a_planned_production_order_needs_no_more_planning_even_without_a_run_number() -> None:
+    # Given production coverage from imported requirements.
+    row = {"plant": "Chakan", "status": "on_track"}
+
+    # When the tracker builds its summary, it describes coverage without asserting an MRP run.
+    assert plan_progress.cards([row])["not_planned"] == {"value": 0, "sub": "all open orders are planned"}
+    assert plan_progress.cards([])["not_planned"] == {"value": 0, "sub": "no open orders"}
+
+
+def test_operations_deliveries_tile_excludes_today_and_opens_the_overdue_bucket() -> None:
+    today = date(2026, 12, 4)
+    env = Mock(today=today)
+    lines: list[dict[str, Any]] = [
+        {"due": date(2026, 12, 3), "supplier": "Supplier A", "feeds_build": True},
+        {"due": today, "supplier": "Supplier B", "feeds_build": False},
+        {"due": None, "supplier": "Supplier C", "feeds_build": False},
+    ]
+
+    tile = operations.deliveries_figure(env, lines)
+
+    assert tile["value"] == "1"
+    assert tile["href"] == "#/goods-receipt/inbound?bucket=overdue"
 
 
 def test_decisions_use_the_linked_invoice_amount_and_keep_the_rfq_proposal_identity(

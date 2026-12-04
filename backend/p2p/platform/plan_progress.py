@@ -527,7 +527,7 @@ class _Progress:
         no = str(order["order_no"])
         parts = self.parts[no]
         if not self.planned(order):
-            return "not_planned", "no released MRP run"
+            return "not_planned", "no released MRP run or imported requirements"
         late = [p for p in parts if p.late]
         if late:
             first = late[0]
@@ -659,7 +659,7 @@ class _Progress:
                 )
             )
         elif planned:
-            steps.append(_step("mrp", "MRP run", True, "#/mrp", ["components from the ERP"]))
+            steps.append(_step("mrp", "ERP components", True, "#/demand", ["imported material requirements"]))
         elif draft:
             steps.append(
                 _step(
@@ -853,6 +853,9 @@ def cards(rows: list[dict[str, Any]]) -> dict[str, Any]:
     late = sum(r["status"] == "late" for r in risky)
     risk = len(risky) - late
     where = list(dict.fromkeys(r["plant"] for r in unplanned))
+    planning = "all open orders are planned" if rows else "no open orders"
+    if where:
+        planning = f"{', '.join(where)}: orders need planning"
     return {
         "open": {"value": len(rows), "sub": " · ".join(f"{n} {plant}" for plant, n in plants.items())},
         "on_track": {
@@ -861,7 +864,7 @@ def cards(rows: list[dict[str, Any]]) -> dict[str, Any]:
         },
         "not_planned": {
             "value": len(unplanned),
-            "sub": f"{', '.join(where)}: MRP not released" if unplanned else "every order has a released MRP run",
+            "sub": planning,
         },
         "late_or_risk": {
             "value": len(risky),

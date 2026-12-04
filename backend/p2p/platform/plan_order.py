@@ -331,7 +331,9 @@ def details(
         "purchases": purchases,
         "events": events,
         "expedite": expedite,
-        "trail": _trail(shown, imported, run, checks, po_records, receipts, events, people),
+        "trail": _trail(
+            shown, imported, run, checks, po_records, receipts, events, people, has_requirements=bool(material)
+        ),
     }
 
 
@@ -367,6 +369,8 @@ def _trail(
     receipts: list[dict[str, Any]],
     events: list[dict[str, Any]],
     people: People,
+    *,
+    has_requirements: bool,
 ) -> list[dict[str, Any]]:
     def latest(key: str, no: str | None = None) -> dict[str, Any]:
         return next((e for e in reversed(events) if e.get("key") == key and (no is None or e.get("no") == no)), {})
@@ -397,17 +401,27 @@ def _trail(
     total = len(parts)
     mrp_href = _href("mrp_run", run["no"]) if run else ""
     released = bool(run and (run["status"] == "released" or run["released_at"]))
+    planning = (
+        [step("ERP components", True, event=imported)]
+        if has_requirements and not released
+        else [
+            step(
+                "MRP run",
+                bool(run),
+                event=latest("mrp.run") or {"at": _iso(run["run_at"] if run else None)},
+                href=mrp_href,
+            ),
+            step(
+                "Released",
+                released,
+                event=latest("mrp.release") or {"at": _iso(run["released_at"] if run else None)},
+                href=mrp_href if released else "",
+            ),
+        ]
+    )
     return [
         step("Imported", True, event=imported),
-        step(
-            "MRP run", bool(run), event=latest("mrp.run") or {"at": _iso(run["run_at"] if run else None)}, href=mrp_href
-        ),
-        step(
-            "Released",
-            released,
-            event=latest("mrp.release") or {"at": _iso(run["released_at"] if run else None)},
-            href=mrp_href if released else "",
-        ),
+        *planning,
         step(
             "Store check",
             bool(check),
