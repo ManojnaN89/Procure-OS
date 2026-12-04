@@ -337,28 +337,32 @@ def propose(
             "rfq_no": rfq_no, "decision_id": decision_id, "approver": step.approver, "delegate": step.delegate,
             "tenant": tenant, recommendations.KEY: rec_id,
         },
-        required_permission="po.approve", value=value.total,
+        required_permission="po.approve", value=value.total, commit=False,
     )  # fmt: skip
     db.execute(
         text("update award_decision set proposal_id = :p, recommendation_id = :r where id = :d"),
         {"p": pid, "r": rec_id, "d": decision_id},
     )
     recommendations.link_proposal(db, rec_id, pid)
-    db.commit()
     if tenant:
-        _task_for_approver(db, tenant, rfq_no, step, value.total, buyer_name)
-        if capabilities.is_on(db, "sourcing"):
-            worker.enqueue(tenant, NOTE_JOB, {"decision_id": decision_id}, key=f"award_note:{decision_id}")
+        _task_for_approver(db, tenant, rfq_no, decision_id, step, value.total, buyer_name)
+    db.commit()
+    if tenant and capabilities.is_on(db, "sourcing"):
+        worker.enqueue(tenant, NOTE_JOB, {"decision_id": decision_id}, key=f"award_note:{decision_id}")
     return Proposed(decision_id, pid, step.approver, approver_name, value.total)
 
 
-def _task_for_approver(db: Session, tenant: str, rfq_no: str, step: Any, value: Decimal, buyer: str) -> None:
+def _task_for_approver(
+    db: Session, tenant: str, rfq_no: str, decision_id: int, step: Any, value: Decimal, buyer: str
+) -> None:
     for code in (step.delegate, step.approver):
         login = notifications.login_of(db, tenant, code)
         if login:
             tasks.create_task(
                 db, tenant, kind=TASK, title=f"Approve the award of {rfq_no} ({format_inr(value)})", assignee=login,
-                sla_hours=24, payload={"rfq_no": rfq_no, "link": f"#/rfqs/{rfq_no}", "proposed_by": buyer},
+                sla_hours=24, payload={
+                    "rfq_no": rfq_no, "decision_id": decision_id, "link": f"#/rfqs/{rfq_no}", "proposed_by": buyer,
+                },
             )  # fmt: skip
             return
 
@@ -398,18 +402,30 @@ def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
 # ---- deciding ----------------------------------------------------------------------------------------------------
 
 
-def _reopen(db: Session, decision: dict[str, Any], status: str, by: str | None, note: str) -> None:
+def _reopen(db: Session, decision: dict[str, Any], status: str, by: str | None, note: str) -> bool:
     """The decision ends without awards: its rows take the status, the RFQ is out again for a new selection."""
-    db.execute(
+    changed = db.execute(
         text(
             "update award_decision set status = :s, decided_by = :by, decided_at = now(), decision_note = :n "
-            "where id = :d"
+            "where id = :d and status = 'waiting' returning id"
         ),
         {"s": status, "by": by, "n": note, "d": decision["id"]},
-    )
+    ).first()
+    if changed is None:
+        return False
     award_status = {"stale": "withdrawn"}.get(status, status)
     db.execute(text("update award set status = :s where decision_id = :d"), {"s": award_status, "d": decision["id"]})
     db.execute(text("update rfq set status = 'sent' where no = :n"), {"n": decision["rfq_no"]})
+    for (task_id,) in db.execute(
+        text(
+            "select id from task where kind = :kind and status in ('open', 'overdue') "
+            "and payload->>'rfq_no' = :rfq "
+            "and (payload->>'decision_id' = :decision or payload->>'decision_id' is null)"
+        ),
+        {"kind": TASK, "rfq": decision["rfq_no"], "decision": str(decision["id"])},
+    ).all():
+        tasks.complete_task(db, int(task_id), int(by) if by is not None else None, commit=False)
+    return True
 
 
 def _tell_buyer(db: Session, tenant: str | None, decision: dict[str, Any], title: str, kind: str) -> None:
@@ -423,7 +439,8 @@ def _tell_buyer(db: Session, tenant: str | None, decision: dict[str, Any], title
 
 def go_stale(db: Session, tenant: str | None, decision: dict[str, Any], reason: str) -> None:
     """The award's basis changed: no letter, no contract; the buyer selects again. Commits."""
-    _reopen(db, decision, "stale", None, reason)
+    if not _reopen(db, decision, "stale", None, reason):
+        return
     audit.record(db, SERVICE, "award.stale", "rfq", decision["rfq_no"], after={"decision": decision["id"]},
                  reason=reason)  # fmt: skip
     db.commit()
@@ -531,7 +548,8 @@ def reject(db: Session, tenant: str, rfq_no: str, user_id: int, reason: str) -> 
         proposals.reject(db, int(decision["proposal_id"]), user_id, reason.strip())
     except proposals.ProposalError as exc:
         raise AwardError(str(exc)) from None
-    _reopen(db, decision, "rejected", str(user_id), reason.strip())
+    if not _reopen(db, decision, "rejected", str(user_id), reason.strip()):
+        raise AwardError(f"no award of {rfq_no} is waiting for a decision")
     audit.record(db, Actor("user", str(user_id)), "award.reject", "rfq", rfq_no, after={"decision": decision["id"]},
                  reason=reason.strip())  # fmt: skip
     db.commit()
@@ -545,9 +563,10 @@ def withdraw(db: Session, rfq_no: str, user_id: int, reason: str) -> None:
     decision = _waiting_or_refuse(db, rfq_no)
     if str(decision["proposed_by"]) != str(user_id):
         raise permissions.PermissionDenied("only the buyer who proposed the award withdraws it")
+    if not _reopen(db, decision, "withdrawn", str(user_id), reason.strip()):
+        raise AwardError(f"no award of {rfq_no} is waiting for a decision")
     if decision["recommendation_id"]:
         recommendations.withdraw(db, int(decision["recommendation_id"]), reason.strip())
-    _reopen(db, decision, "withdrawn", str(user_id), reason.strip())
     audit.record(db, Actor("user", str(user_id)), "award.withdraw", "rfq", rfq_no, after={"decision": decision["id"]},
                  reason=reason.strip())  # fmt: skip
     db.commit()

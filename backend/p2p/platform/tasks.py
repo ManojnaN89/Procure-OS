@@ -100,7 +100,9 @@ def create_task(
     return task_id
 
 
-def complete_task(db: Session, task_id: int, user_id: int | None, *, now: datetime | None = None) -> None:
+def complete_task(
+    db: Session, task_id: int, user_id: int | None, *, now: datetime | None = None, commit: bool = True
+) -> None:
     """The task is done (by the system when no login is given)."""
     now = now or datetime.now(UTC)
     updated = db.execute(
@@ -114,7 +116,8 @@ def complete_task(db: Session, task_id: int, user_id: int | None, *, now: dateti
         audit.record(
             db, Actor("user", str(user_id)) if user_id is not None else audit.SYSTEM, "task.complete", "task", task_id
         )
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def cancel_task(db: Session, task_id: int, user_id: int | None = None, *, reason: str = "") -> None:

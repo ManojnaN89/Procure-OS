@@ -24,6 +24,7 @@ from p2p.formulas.calendar import IST, BusinessCalendar, business_now
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import place_words
+from p2p.invoices import release
 from p2p.invoices.service import asked_or_confirmed
 from p2p.orders import document as po_document
 from p2p.orders.workflow import NO_APPROVER
@@ -159,6 +160,7 @@ class Stuck:
     title: str | None = None
     waiting_for: str | None = None
     subject: str | None = None
+    refusal: Callable[[int], str | None] | None = None  # a service's eligibility check, with the reason
 
 
 def _day(ts: Any) -> date:
@@ -176,47 +178,16 @@ def _not_received_by(db: Session, received_by: str | None, user_id: int) -> bool
 # ---- the sources ------------------------------------------------------------------------------
 
 
-def _may_release(db: Session, invoice_no: str, price: bool, named: frozenset[str], user_id: int) -> bool:
-    """A release's approver may not have asked for or confirmed the invoice, received its goods, or made a price's order."""
-    if asked_or_confirmed(db, invoice_no, user_id):
-        return False
-    me = org_code_of(db, user_id)
-    if price and me not in named:
-        return False
-    if (
-        me
-        and db.execute(
-            text(
-                "select 1 from invoice_line il join gr_line gl on gl.po_no = il.po_no and gl.po_line_no = il.po_line_no "
-                "join goods_receipt g on g.no = gl.gr_no where il.invoice_no = :n and g.received_by = :me limit 1"
-            ),
-            {"n": invoice_no, "me": me},
-        ).first()
-    ):
-        return False
-    if price:
-        from p2p.orders import workflow as po_workflow  # noqa: PLC0415 - orders builds on the platform
-
-        for (po_no,) in db.execute(
-            text("select distinct po_no from invoice_line where invoice_no = :n"), {"n": invoice_no}
-        ):
-            po = dict(db.execute(text("select * from po where no = :p"), {"p": po_no}).mappings().one())
-            if me and me in po_workflow.makers(db, po):
-                return False
-    return True
-
-
 def _invoices(db: Session) -> Iterator[Stuck]:
     rows = _rows(
         db,
         "select i.no, i.supplier_invoice_no, i.total, i.received_on, i.block_reason, i.entered_by, "
         "(select array_agg(distinct r) from match_result m, unnest(coalesce(m.reasons, array[m.reason_codes])) r "
         " where m.invoice_no = i.no and m.result = 'blocked' and m.resolved_at is null) as reasons, "
-        "(select p.payload from proposal p where p.action = 'invoice.release_block' and p.status = 'pending' "
-        " and p.payload->>'invoice' = i.no limit 1) as release, "
-        "(select p.proposed_by_id from proposal p where p.action = 'invoice.release_block' and p.status = 'pending' "
-        " and p.payload->>'invoice' = i.no limit 1) as asker "
-        "from invoice i where i.type = 'invoice' and i.status = 'blocked' and i.payment_block <> 'duplicate'",
+        "p.payload as release, p.proposed_by_id as asker, p.required_permission "
+        "from invoice i left join proposal p on p.action = 'invoice.release_block' and p.status = 'pending' "
+        "and p.payload->>'invoice' = i.no "
+        "where i.type = 'invoice' and i.status = 'blocked' and i.payment_block <> 'duplicate'",
     )
     for r in rows:
         no, see = r["no"], ("invoice.view", "invoice.match", "invoice.approve")
@@ -226,7 +197,6 @@ def _invoices(db: Session) -> Iterator[Stuck]:
         reasons = list(r["reasons"] or [])
         if r["release"] is not None:
             payload = r["release"] if isinstance(r["release"], dict) else {}
-            price = payload.get("kind") == "price"
             who = str(payload.get("approver") or "")
             waiting_for = str(payload.get("delegate") or who)
             person = (
@@ -240,16 +210,10 @@ def _invoices(db: Session) -> Iterator[Stuck]:
                 not_by.add(str(r["asker"]))
             yield Stuck(
                 **common, reason=reason, owner=owner, next_step=RELEASE[2], amount=amount,
-                act="invoice.approve", see=see, people=frozenset({who}) if who else frozenset(),
+                act=r["required_permission"], see=see, people=frozenset({who}) if who else frozenset(),
                 not_by=frozenset(not_by),
                 waiting_for=str(person[0]) if person else RELEASE[0],
-                check=partial(
-                    _may_release,
-                    db,
-                    no,
-                    price,
-                    frozenset({who, str(payload.get("delegate") or "")}) - {""},
-                ),
+                refusal=partial(release.decision_refusal, db, payload),
             )  # fmt: skip
         elif matching.SERVICE in reasons:
             people = frozenset(
@@ -906,11 +870,25 @@ def collect(db: Session, today: date, calendar: BusinessCalendar) -> list[Stuck]
 
 
 def _may_act(s: Stuck, user_id: int, me: str | None, granted: set[str]) -> bool:
-    if me is not None and me in s.people:
-        return True
-    if s.act is None or s.act not in granted or str(user_id) in s.not_by:
-        return False
-    return s.check is None or s.check(user_id)
+    return action_refusal(s, user_id, me, granted) is None
+
+
+def action_refusal(s: Stuck, user_id: int, me: str | None, granted: set[str]) -> str | None:
+    if s.refusal is None and me is not None and me in s.people:
+        return None
+    if s.act is None:
+        return "only a person assigned to this step may act"
+    if s.act not in granted:
+        return f"needs `{s.act}`"
+    if s.refusal is not None:
+        refusal = s.refusal(user_id)
+        if refusal is not None:
+            return refusal
+    if str(user_id) in s.not_by:
+        return "segregation of duties requires a different person"
+    if s.check is not None and not s.check(user_id):
+        return "this person does not meet the requirements for this step"
+    return None
 
 
 def _case_fields(db: Session, s: Stuck) -> dict[str, Any] | None:

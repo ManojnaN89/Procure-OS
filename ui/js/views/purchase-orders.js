@@ -829,6 +829,7 @@ const PurchaseOrdersView = {
       acknowledge: !!po.can_acknowledge,
       receive: !!po.can_receive,
       resend: !!po.can_resend_link,
+      resubmit: po.status === "draft" && !!c.can_resubmit,
       revise: !!c.can_revise,
       cancel: !!c.can_cancel,
       close: !!c.can_close_balance,
@@ -840,6 +841,7 @@ const PurchaseOrdersView = {
     const btn = (id, label, icon) => `<button type="button" class="btn" id="${id}"><i class="ti ${icon}" aria-hidden="true"></i>${label}</button>`;
     const choices = [
       may.approve && btn("poApprove", "Approve", "ti-check"),
+      may.resubmit && btn("poResubmit", "Resubmit for approval", "ti-send"),
       may.send && btn("poSend", "Send to supplier", "ti-send"),
       may.receive && `<a class="btn" id="poReceive" href="#/receiving/${encodeURIComponent(po.id)}" aria-label="Receive goods on ${this.esc(po.id)}"><i class="ti ti-package-import" aria-hidden="true"></i>Receive goods</a>`,
       may.acknowledge && this.openLines(po).length && btn("poAckOpen", "Record confirmation", "ti-clipboard-check"),
@@ -1424,6 +1426,15 @@ const PurchaseOrdersView = {
       await refresh();
     }));
 
+    on("poResubmit", (button) => run(button, "poChangeNote", async () => {
+      const res = await API.postJSON(url("resubmit"), { version: po.version });
+      if (!res.ok) throw new Error(this.detail(res.data, "The order could not be resubmitted."));
+      const held = res.data.status === "held";
+      UI.actionToast({ number: po.id, outcome: held ? "held" : "resubmitted for approval",
+        next: { message: held ? "Review the hold on the order" : "Waiting for approval" }, href: this.href(po),
+        kind: held ? "warning" : "success" });
+      await refresh();
+    }));
     on("poReviseOpen", () => this.reviseForm(po, controls, root, refresh));
     on("poCancelOpen", () => this.cancelForm(po, root, refresh));
     on("poCloseOpen", () => this.closeForm(po, root, refresh));

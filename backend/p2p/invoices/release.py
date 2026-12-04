@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.approvals import deputies
 from p2p.approvals import rules as approval_rules
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import matching as rules
@@ -120,7 +121,7 @@ def _buyer_step(db: Session, no: str, exclude: frozenset[str], on: date | None) 
 
 
 def decider(
-    db: Session, no: str, band: Band, entered_by: str | None, asker: int, on: date | None = None
+    db: Session, no: str, band: Band, entered_by: str | None, asker: int | None, on: date | None = None
 ) -> approval_rules.Step:
     """Who accepts the variance for its band, or why nobody may (the band says amend or ask the supplier)."""
     if band.kind == "amend":
@@ -210,11 +211,14 @@ def _po_of(db: Session, no: str) -> str | None:
     ).scalar()
 
 
-def _refused_people(db: Session, no: str, entered_by: str | None, asker: int, price_only: bool) -> frozenset[str]:
+def _refused_people(
+    db: Session, no: str, entered_by: str | None, asker: int | None, price_only: bool
+) -> frozenset[str]:
     """The people who may never approve this release (11.5.3), as organisation codes where there is one."""
     people: set[str] = set()
     entered = int(entered_by) if entered_by and entered_by.isdigit() else None
-    for code in (org_code_of(db, entered) if entered is not None else None, org_code_of(db, asker)):
+    for login in (entered, asker):
+        code = org_code_of(db, login) if login is not None else None
         if code:
             people.add(code)
     requester = {
@@ -486,8 +490,54 @@ def _receipt_person(db: Session, no: str, user_id: int) -> bool:
     )
 
 
+def _price_authority(
+    db: Session, payload: dict[str, Any], user_id: int, me: str | None, entered_by: str | None
+) -> Band | None:
+    """Return the current band when it supplies the authority for this decision."""
+    if me:
+        named = payload.get("approver")
+        if me == named:
+            return None
+        today = business_today()
+        standing_for = deputies.stands_in_for(db, user_id, cover=deputies.APPROVALS, on=today)
+        if named in standing_for:
+            if payload.get("band") == "buyer":
+                _refuse_order_maker(db, str(payload["invoice"]), me)
+            return None
+        no = str(payload["invoice"])
+        band = variance_band(db, no, today)
+        if band is not None:
+            proposed = payload.get("variance")
+            if proposed is not None and D(str(proposed)) != band.variance:
+                raise permissions.PermissionDenied("the matched price variance changed; ask for a new release")
+            asker = str(payload.get("asked_by") or "")
+            step = decider(db, no, band, entered_by, int(asker) if asker.isdigit() else None, today)
+            if me == step.approver or step.approver in standing_for:
+                if (band.kind == "buyer") != (payload.get("band") == "buyer"):
+                    need = "po.create" if band.kind == "buyer" else "invoice.approve"
+                    if not permissions.can_anywhere(db, user_id, need):
+                        raise permissions.PermissionDenied(f"the current price variance rule requires `{need}`")
+                if payload.get("band") == "buyer" and (band.kind != "buyer" or me != step.approver):
+                    _refuse_order_maker(db, no, me)
+                return band
+    raise permissions.PermissionDenied(
+        "only the named price variance approver, their active deputy, or the approver under the current rule may accept this price"
+    )
+
+
+def _refuse_order_maker(db: Session, no: str, me: str | None) -> None:
+    if not me:
+        return
+    for (po_no,) in db.execute(text("select distinct po_no from invoice_line where invoice_no = :n"), {"n": no}):
+        po = dict(db.execute(text("select * from po where no = :n"), {"n": po_no}).mappings().one())
+        if me in po_workflow.makers(db, po):
+            raise permissions.PermissionDenied(
+                "segregation of duties: a person who made the order cannot accept its price variance"
+            )
+
+
 @proposals.guard(ACTION)
-def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
+def check_decider(db: Session, payload: dict[str, Any], actor: Actor) -> None:
     """Who may never approve this release (11.5.3): a refused person leaves the proposal waiting."""
     if actor.kind != "user":
         raise permissions.PermissionDenied("only a person approves a release")
@@ -521,19 +571,18 @@ def _guard(db: Session, payload: dict[str, Any], actor: Actor) -> None:
         raise permissions.PermissionDenied(
             "segregation of duties: the person who received or inspected the goods cannot also approve the invoice"
         )
-    if payload.get("kind") == "price" and payload.get("band") != "buyer":
-        po_no = _po_of(db, no)
-        if po_no:
-            po = dict(db.execute(text("select * from po where no = :n"), {"n": po_no}).mappings().one())
-            if me and me in po_workflow.makers(db, po):
-                raise permissions.PermissionDenied(
-                    "segregation of duties: a person who made the order cannot accept its price variance"
-                )
-    if payload.get("kind") == "price" and me not in {
-        str(payload.get("approver") or ""),
-        str(payload.get("delegate") or ""),
-    }:
-        raise permissions.PermissionDenied("only the person the price variance rule names may accept this price")
+    if payload.get("kind") == "price":
+        if payload.get("band") != "buyer":
+            _refuse_order_maker(db, no, me)
+        _price_authority(db, payload, int(actor.id), me, inv[0])
+
+
+def decision_refusal(db: Session, payload: dict[str, Any], user_id: int) -> str | None:
+    try:
+        check_decider(db, payload, user(user_id))
+    except (permissions.PermissionDenied, invoices.InvoiceError) as exc:
+        return str(exc)
+    return None
 
 
 def _took_goods(db: Session, po_no: str, line_no: int, no: str) -> str | None:
@@ -589,6 +638,11 @@ def _release(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, An
                 f"{format_qty(D(ln['qty']) - available)} more than can be invoiced{detail}; match it again"
             )
     variance = D(payload.get("variance") or 0) if payload.get("kind") == "price" else D(0)
+    band = (
+        _price_authority(db, payload, int(actor.id), org_code_of(db, int(actor.id)), inv["entered_by"])
+        if payload.get("kind") == "price"
+        else None
+    )
     db.execute(
         text(
             "update invoice set status = 'approved', payment_block = 'none', block_reason = null, "
@@ -622,9 +676,10 @@ def _release(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, An
     if variance > 0:
         audit.record(
             db, actor, "invoice.variance_accepted", "invoice", no,
-            after={"variance": str(variance), "lines": sorted(price_lines), "band": payload.get("band")},
-            reason=payload.get("decision"),
-            rule_version=payload.get("rule") or "VAR-01 v1",
+            after={"variance": str(variance), "lines": sorted(price_lines),
+                   "band": band.kind if band else payload.get("band")},
+            reason=band.words if band else payload.get("decision"),
+            rule_version=band.rule_label if band else payload.get("rule") or "VAR-01 v1",
         )  # fmt: skip
     return {"invoice": no, "status": "approved", "variance": str(variance)}
 

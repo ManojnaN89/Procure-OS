@@ -22,6 +22,7 @@ from p2p.platform import audit, otp, permissions, proposals, settings, tasks, us
 from p2p.platform.sod import Actor
 
 DEFAULT_SLA_HOURS = 24
+SENT_BACK = "Sent back for changes by "
 log = logging.getLogger(__name__)
 
 
@@ -42,7 +43,8 @@ def _sla_hours(db: Session) -> Decimal:
 # price is that person's approval, not their making, so it is left out.
 _MAKERS_SQL = """
 select actor_id from audit_event
- where actor_type = 'user' and entity = 'po' and entity_id = :n and action in ('po.submit', 'po.create')
+ where actor_type = 'user' and entity = 'po' and entity_id = :n
+   and action in ('po.submit', 'po.create', 'po.resubmit_requested')
 union
 select r.changed_by from po_revision r
  where r.po_no = :n and not exists (
@@ -177,7 +179,20 @@ def refuse_inactive(db: Session, po: dict[str, Any], actor: Actor) -> None:
         raise ApprovalError(f"the supplier {po['supplier_code']} is {status}, not active: the order cannot be issued")
 
 
-def submit(db: Session, tenant: str, po_no: str, actor: Actor, *, today: date | None = None) -> str:
+def is_sent_back(status: str, decision_reason: str | None) -> bool:
+    return status == "draft" and bool(decision_reason and decision_reason.startswith(SENT_BACK))
+
+
+def submit(
+    db: Session,
+    tenant: str,
+    po_no: str,
+    actor: Actor,
+    *,
+    today: date | None = None,
+    resubmit: bool = False,
+    seen_version: int | None = None,
+) -> str:
     """Send the order for approval, or approve it on the spot when it is touchless. Returns the order's status.
 
     Only the company's touchless policy approves without a person (approval by the rule, never by the buyer). Every
@@ -190,12 +205,19 @@ def submit(db: Session, tenant: str, po_no: str, actor: Actor, *, today: date | 
     cases = autopilot_release.po_cases(db, po_no)
     autopilot_release.lock_cases(db, cases)
     po = _locked(db, po_no)
+    sent_back = is_sent_back(po["status"], po["decision_reason"])
+    if resubmit:
+        if not sent_back:
+            raise ApprovalError(f"{po_no} must be sent back before it can be resubmitted")
+        if seen_version is not None and po["version"] != seen_version:
+            raise ApprovalError(f"{po_no} has a newer version; refresh and review it again")
     release = autopilot_release.find(db, po_no, po["version"])
     policy = policy_in_force(db, today)
     if policy.po_mode != "local":
         raise ApprovalError("The purchase order stage is not owned locally")
     if (
         cases
+        and not sent_back
         and not release
         and policy.enabled
         and not policy.trial_mode
@@ -224,16 +246,18 @@ def submit(db: Session, tenant: str, po_no: str, actor: Actor, *, today: date | 
     over = [c for c in checks if c.check.status == "over"]
     budget_note = " " + budget.summary(checks) if over else ""
     if any(c.policy == "block" for c in over) and not po["budget_accepted"]:
+        if resubmit:
+            audit.record(db, actor, "po.resubmit_requested", "po", po_no)
         return _hold_for_budget(db, tenant, po_no, budget.summary(checks), actor)
     round_no = int(po["approval_round"]) + 1
-    if not release and first.is_automatic and touchless.decide(db, po_no, first, today):
+    if not sent_back and not release and first.is_automatic and touchless.decide(db, po_no, first, today):
         return _approve_by_rule(db, tenant, po_no, po, first, round_no, actor, budget_note)
     submitter = org_code_of(db, int(actor.id)) if actor.kind == "user" and str(actor.id).isdigit() else None
     try:
         rule, steps = _chain(db, po, first, today, frozenset({submitter}) if submitter else frozenset())
     except ApprovalError as exc:  # every approver the rules name made it: held, with the reason on the order (C1)
         return _hold_no_approver(db, tenant, po, str(exc), actor)
-    if release or rule is not first:
+    if sent_back or release or rule is not first:
         db.execute(text("update po set approval_tier = :t where no = :n"), {"t": touchless.tier_of(rule), "n": po_no})
     audit.record(
         db,
@@ -241,7 +265,7 @@ def submit(db: Session, tenant: str, po_no: str, actor: Actor, *, today: date | 
         "po.submit",
         "po",
         po_no,
-        before={"status": "draft"},
+        before={"status": "draft", "sent_back": True} if sent_back else {"status": "draft"},
         after={"rule": rule.code, "version": rule.version, "approvers": [s.approver for s in steps]},
         rule_version=f"{rule.code}:v{rule.version}",
     )
@@ -611,7 +635,7 @@ def send_back(
         text("update po_approval_step set status = 'cancelled' where po_no = :p and round = :r and status = 'waiting'"),
         {"p": po_no, "r": po["approval_round"]},
     )
-    why = f"Sent back for changes by {name_of(db, me)}: {reason}"
+    why = f"{SENT_BACK}{name_of(db, me)}: {reason}"
     db.execute(text("update po set status = 'draft', decision_reason = :why where no = :n"), {"why": why, "n": po_no})
     audit.record(
         db, Actor("user", str(user_id)), "po.return", "po", po_no, before={"status": "submitted"},
