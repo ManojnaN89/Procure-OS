@@ -1,18 +1,8 @@
 /** The purchase order as seen by people who work on delivery. */
 const PoDeliveryView = {
-  async render(container, id) {
-    UI.loadStyles("/css/record-page.css");
+  render(container, po) {
     UI.loadStyles("/css/po-delivery-view.css");
-    const turn = Router.turn;
-    container.innerHTML = UI.loadingState(5, "Loading the purchase order…");
-    try {
-      const po = await API.getPurchaseOrder(encodeURIComponent(id));
-      if (container.isConnected && Router.turn === turn) container.innerHTML = this.page(po);
-    } catch (error) {
-      if (!container.isConnected || Router.turn !== turn) return;
-      container.innerHTML = error.status === 403 ? UI.noAccess({ what: "this purchase order", error })
-        : UI.errorState({ title: "This purchase order could not load", text: "Reload the page to try again." });
-    }
+    container.innerHTML = this.page(po);
   },
 
   qty(value, uom) {

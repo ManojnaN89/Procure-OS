@@ -169,8 +169,9 @@ def test_an_item_carries_make_or_buy_the_lead_time_at_the_plant_and_usable_stock
     assert pump["purchase_uom"] is None
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def inventory_company(control_db: str) -> Iterator[tuple[str, Session]]:
+    """Seed the inventory dates within each test's pinned business day."""
     slug, db = _company()
     try:
         _masters(db)
@@ -467,6 +468,7 @@ def test_a_non_batch_item_keeps_its_existing_fields_and_defaults_the_new_ones(
         "name": "Printer paper",
         "description": None,
         "category_code": "STD",
+        "category_name": "General supplies",
         "kind": "goods",
         "base_uom": "NOS",
         "purchase_uom": None,

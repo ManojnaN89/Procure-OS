@@ -310,7 +310,7 @@ test("a wide payments preview keeps the proposal button disabled", () => {
 
 test("a store opens the scoped delivery page with receipt links and a buyer reminder", async () => {
   const po = {
-    id: "PO-1", version: 1, status: "part_received", supplier: "Foundry",
+    delivery_view: true, id: "PO-1", version: 1, status: "part_received", supplier: "Foundry",
     request_no: "REQ-1", requester: "Sunil", request_at: "2026-11-20",
     rfq_no: "RFQ-1", rfq_sent_at: "2026-11-21", awarded_at: "2026-11-26",
     ship_to_name: "Store", due: "2026-12-15", awaiting_delivery: true, can_receive: true,
@@ -323,7 +323,7 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
   };
   const reads = [];
   const Auth = { can: (...actions) => actions.some((action) => ["grn.create", "request.view"].includes(action)) };
-  const PoDeliveryView = load("views/po-delivery-view.js", "PoDeliveryView", {
+  const globals = {
     Auth, Router: { turn: 1 }, API: { getPurchaseOrder: async (id) => { reads.push(id); return po; } },
     UI: {
       loadStyles() {}, loadingState: () => "", pill: (label) => label, date: (iso) => iso || "",
@@ -339,8 +339,9 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
     escapeHtml: (value) => String(value ?? "").replaceAll("&", "&amp;"),
     statusBadge: () => "Partly received",
     plural: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,
-  });
-  const orders = load("views/purchase-orders.js", "PurchaseOrdersView", { Auth, PoDeliveryView });
+  };
+  const PoDeliveryView = load("views/po-delivery-view.js", "PoDeliveryView", globals);
+  const orders = load("views/purchase-orders.js", "PurchaseOrdersView", { ...globals, PoDeliveryView });
   const root = { isConnected: true };
   await orders.renderDetail(root, "PO-1");
 
