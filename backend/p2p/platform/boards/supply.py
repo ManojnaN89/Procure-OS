@@ -9,7 +9,7 @@ from p2p.formulas.words import count
 from p2p.platform.boards.common import SUPPLIER, Env, inr, kpi
 from p2p.platform.rows import rows as _rows
 
-RISKS = "#/exceptions?kind=late_supply"
+RISKS = "#/purchasing-workbench/purchase-orders?tab=late"
 
 
 def open_lines(env: Env) -> list[dict[str, Any]]:
@@ -30,10 +30,12 @@ def open_lines(env: Env) -> list[dict[str, Any]]:
             join material_request m on m.no = ml.mr_no
             where mb.request_no = l.request_no and mb.request_line_no = l.request_line_no and mb.qty > 0
         ) b on true
-        where l.status in ('open', 'part_received') and l.received_qty < l.qty
-          and p.status in ('sent', 'acknowledged', 'part_received')
+        where l.status = any(:line_states) and l.received_qty < l.qty
+          and p.status = any(:order_states)
         order by coalesce(l.promised_date, l.need_by) nulls last, l.po_no, l.line_no
         """,  # noqa: S608 - a fixed fragment
+        line_states=list(rules.DELIVERY_LINE_STATES),
+        order_states=list(rules.DELIVERY_ORDER_STATES),
     )
 
 

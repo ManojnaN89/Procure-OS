@@ -22,6 +22,12 @@ URGENT_WORKING_DAYS = 3  # a request needed within this many working days is red
 BLOCKED_RED_DAYS = 7  # an invoice blocked longer than this many working days is red
 CHECK_AMBER_DAYS = 2  # an invoice waiting to be checked longer than this is amber
 BUDGET_WATCH = Decimal("0.9")  # budgets at or above 90% used are shown
+DELIVERY_ORDER_STATES = ("sent", "acknowledged", "part_received")
+DELIVERY_LINE_STATES = ("open", "part_received")
+
+
+def ready_to_award(quotes: int, answered: int, asked: int, due: date | None, on: date) -> bool:
+    return quotes > 0 and (answered >= asked or (due is not None and due < on))
 
 
 def worst(*tones: str) -> str:

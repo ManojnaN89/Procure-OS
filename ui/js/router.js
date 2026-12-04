@@ -89,6 +89,13 @@ const Router = {
     const [path, query] = (hash.replace(/^#\//, "") || Nav.home()).split("?");
     const [key, part, record] = path.split("/");
     const params = Object.fromEntries(new URLSearchParams(query));
+    if (key === "budgets-period-close" && part === "period-close" && (!params.tab || params.tab === "month")) {
+      return { route: "close", section: "month", id: record, params, restricted: !Auth.can("payment.view") };
+    }
+    if (key === "payments" && part === "due" && params.filter === "pay_by" &&
+        !Nav.visible?.some((area) => area.key === "payments" && area.tabs.some((tab) => tab.key === "due"))) {
+      return { route: "payments", section: "due", params, restricted: !Auth.can("payment.view", "payment.approve") };
+    }
     const movedTab = part || params.tab;
     const newArea = Object.hasOwn(MOVED_NAV_TABS[key] || {}, movedTab) ? MOVED_NAV_TABS[key][movedTab] : null;
     if (newArea) {

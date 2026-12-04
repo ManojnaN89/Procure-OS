@@ -70,6 +70,9 @@ const PaymentsView = {
   async renderList(container, workSection, params) {
     // The card is the same for every role; only the form inside it is for a person who may propose a run.
     const mayPropose = this.canPropose();
+    const dueBy = workSection === "due" && params.filter === "pay_by" && /^\d{4}-\d{2}-\d{2}$/.test(params.on)
+      && /^\d{1,3}$/.test(params.window);
+    const dueThrough = dueBy ? UI.date(businessDate(Number(params.window), params.on)) : "";
     const planMax = AppConfig.inputPolicy.payment_window_max || 60;
     const title = { due: "Payments due", runs: "Payment runs", tds: "Tax at source", advances: "Advances", bank: "Bank lines" }[workSection]
       || this.pluralLabel("payment", "Payments");
@@ -78,11 +81,13 @@ const PaymentsView = {
     const headerActions = workSection === "runs" && mayPropose
       ? UI.pageActions('<a class="btn btn-primary" href="#/payments/due">Propose payment run</a>',
         Auth.can("advance.request") ? '<button type="button" class="btn" id="openRunAdvance">New advance</button>' : "")
+      : dueBy && mayPropose ? UI.pageActions(`<a class="btn" href="#/payments/due?${new URLSearchParams({ on: params.on, window: params.window, advances: "off" })}">Plan a payment run</a>`)
       : mayPropose && (!workSection || workSection === "due")
         ? UI.pageActions('<button type="submit" form="runPlanForm" class="btn btn-primary" id="planRun" disabled>Propose run</button>') : "";
     container.innerHTML = `
       ${UI.pageHeader({ title, actions: headerActions })}
-      ${!workSection || workSection === "due" ? (mayPropose ? `
+      ${dueBy ? `<p class="cell-muted">Invoices due through ${this.esc(dueThrough)}</p><div id="duePreview"></div>` :
+        !workSection || workSection === "due" ? (mayPropose ? `
           <form id="runPlanForm" class="filter-bar suite-filter-fields payment-run-plan u-mb-3" aria-label="Payment window">
           ${FinanceDisplay.dateField({ label: "Run date", id: "runDate", name: "on", value: params.on || businessToday() })}
           ${UI.filterSelect({ label: "Window", name: "preset", value: "", options: [["", "Custom"], ["week", "This week"]] })}
@@ -167,6 +172,7 @@ const PaymentsView = {
       draw[button.dataset.tab]();
     }));
     if (planForm) await this.preview();
+    if (dueBy) await this.preview(undefined, { run_date: params.on, window_days: params.window, include_advances: false });
     if (workSection !== "due") await draw[workSection || "runs"]();
   },
 
@@ -310,14 +316,14 @@ const PaymentsView = {
     };
   },
 
-  async preview(isCurrent = () => true) {
+  async preview(isCurrent = () => true, dueBySelection = null) {
     const box = document.getElementById("duePreview");
     if (!box) return;
     const form = document.getElementById("runPlanForm");
-    const read = () => this.planSelection(form);
+    const read = () => dueBySelection || this.planSelection(form);
     const selection = read();
     const basis = JSON.stringify(selection);
-    if (!selection.run_date || selection.window_days === "" || !form.checkValidity()) return;
+    if (!selection.run_date || selection.window_days === "" || (form && !form.checkValidity())) return;
     const request = this.dueRequest = {};
     this.dueBasis = null;
     const current = () => box.isConnected && this.dueRequest === request && isCurrent() && basis === JSON.stringify(read());
@@ -328,7 +334,8 @@ const PaymentsView = {
       const data = await API.getJSON(`/api/payment-runs/due?${query}`);
       if (!current()) return;
       const includeAdvances = selection.include_advances;
-      const due = data.due || [];
+      const through = dueBySelection ? businessDate(Number(selection.window_days), selection.run_date) : "";
+      const due = (data.due || []).filter((row) => !through || row.kind === "invoice" && row.pay_by <= through);
       const selected = due.filter((row) => includeAdvances || row.kind !== "advance");
       const leftOut = includeAdvances ? [] : due.filter((row) => row.kind === "advance");
       const held = data.held || [];

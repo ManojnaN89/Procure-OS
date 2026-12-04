@@ -844,8 +844,9 @@ def cards(rows: list[dict[str, Any]]) -> dict[str, Any]:
         plants[row["plant"]] = plants.get(row["plant"], 0) + 1
     on_track = [r for r in rows if r["status"] == "on_track"]
     unplanned = [r for r in rows if r["status"] == "not_planned"]
-    late = [r for r in rows if r["status"] == "late"]
-    risk = [r for r in rows if r["status"] == "at_risk"]
+    risky = [r for r in rows if r.get("production_risk", r["status"] in {"late", "at_risk"})]
+    late = sum(r["status"] == "late" for r in risky)
+    risk = len(risky) - late
     where = list(dict.fromkeys(r["plant"] for r in unplanned))
     return {
         "open": {"value": len(rows), "sub": " · ".join(f"{n} {plant}" for plant, n in plants.items())},
@@ -858,10 +859,8 @@ def cards(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "sub": f"{', '.join(where)}: MRP not released" if unplanned else "every order has a released MRP run",
         },
         "late_or_risk": {
-            "value": len(late) + len(risk),
-            "sub": " · ".join(
-                x for x in (f"{len(late)} late" if late else "", f"{len(risk)} at risk" if risk else "") if x
-            )
-            or "nothing past its order-by date",
+            "value": len(risky),
+            "sub": " · ".join(x for x in (f"{late} late" if late else "", f"{risk} at risk" if risk else "") if x)
+            or "no uncovered orders due within 14 days",
         },
     }

@@ -179,8 +179,8 @@ function businessToday() {
 }
 
 /** The business date `days` from today (negative for the past), as YYYY-MM-DD, counted on the calendar. */
-function businessDate(days = 0) {
-  const [y, m, d] = businessToday().split("-").map(Number);
+function businessDate(days = 0, from = businessToday()) {
+  const [y, m, d] = from.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + Number(days)));
   return dt.toISOString().slice(0, 10);
 }

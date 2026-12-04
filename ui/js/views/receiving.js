@@ -172,11 +172,13 @@ const ReceivingView = {
   },
 
   inboundTable(title, rows) {
+    const overdue = title === "Overdue";
     return UI.dataTable({
       label: title,
       columns: [
         { key: "order", label: "Order and supplier" },
         { key: "items", label: "Items still to come", sort: false }, { key: "expected", label: "Expected" },
+        ...(overdue ? [{ key: "owner", label: "Owner", sort: false }] : []),
         { key: "dispatch", label: "Supplier dispatch", sort: false }, { key: "action", label: "", sort: false },
       ],
       rows: rows.sort((a, b) => (a.expected || "9999").localeCompare(b.expected || "9999")).map(({ order, expected, dates, dispatches }) => ({
@@ -184,7 +186,10 @@ const ReceivingView = {
         cells: {
           order: UI.documentNumber(order.id, { href: this.orderHref(order.id) }) + UI.tableText(order.supplier, "cell-muted"),
           items: order.lines.map((line) =>
-            UI.tableText(`${Master.name(line.name, line.item_code, "Item")} · ${UI.quantity(line.still_due, line.uom, 4)}`)).join(""),
+            UI.tableText(`${Master.name(line.name, line.item_code, "Item")} · ${UI.quantity(line.still_due, line.uom, 4)}`) +
+            (overdue ? UI.tableText(line.due_source === "promised" ? `Promised ${UI.date(line.due)}` : "No promised date",
+              "cell-muted") : "")).join(""),
+          owner: overdue ? UI.tableText(order.buyer ? `Buyer · ${order.buyer}` : "Buyer") : "",
           expected: dates.length ? dates.map((date) => UI.tableText(UI.date(date))).join("") : "—",
           dispatch: dispatches.length ? dispatches.map((note) =>
             UI.tableText([`Shipped ${UI.date(note.shipped_on)}`, note.vehicle, note.lr_no && `LR ${note.lr_no}`,
@@ -193,7 +198,8 @@ const ReceivingView = {
             note.lines.filter((line) => note.in_transit_lines?.includes(line.line_no) ?? true).map((line) =>
               UI.tableText(`${line.name} · ${UI.quantity(line.qty, line.uom, 4)}`, "cell-muted")).join("")).join("")
             : UI.tableText(order.dispatches?.length ? "No shipment in transit" : "No dispatch note on file", "cell-muted"),
-          action: Auth.can("grn.create") ? `<a class="btn btn-sm btn-primary" href="${this.receiveHref(order.id)}">Receive</a>` : "",
+          action: overdue ? (this.orderHref(order.id) ? `<a class="btn btn-sm" href="${this.orderHref(order.id)}">Chase</a>` : "")
+            : Auth.can("grn.create") ? `<a class="btn btn-sm btn-primary" href="${this.receiveHref(order.id)}">Receive</a>` : "",
         },
       })),
     });

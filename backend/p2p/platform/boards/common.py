@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
+from urllib.parse import unquote, urlencode
 
 from sqlalchemy.orm import Session
 
@@ -56,6 +57,8 @@ class Row:
     icon: str = "file-text"
     since: date | None = None
     links: list[dict[str, str]] = field(default_factory=list)  # other records named in the detail
+    subject: str = ""
+    priority_date: date | None = None
 
     def wire(self) -> dict[str, Any]:
         return {
@@ -74,7 +77,13 @@ def ranked(rows: list[Row]) -> list[Row]:
     """Urgency first (red, amber, the rest), then the larger amount, then the older case."""
     return sorted(
         rows,
-        key=lambda r: (TONE_ORDER.get(r.tone, 2), -(r.amount or Decimal(0)), r.since or date.max, r.record),
+        key=lambda r: (
+            TONE_ORDER.get(r.tone, 2),
+            r.priority_date or date.max,
+            -(r.amount or Decimal(0)),
+            r.since or date.max,
+            r.record,
+        ),
     )
 
 
@@ -84,7 +93,9 @@ def merged(*groups: list[Row]) -> list[Row]:
     out: list[Row] = []
     for group in groups:
         for row in group:
-            key = row.record or row.title
+            key = row.subject or row.record or row.title
+            if key.lower().startswith("proposal "):
+                key = key.lower()
             if key in seen:
                 continue
             seen.add(key)
@@ -175,11 +186,31 @@ def decision_rows(items: list[dict[str, Any]]) -> list[Row]:
         kind = str(item.get("kind") or "")
         label = str(item.get("kind_label") or "Decision")
         what = item.get("title") or item.get("what") or item.get("supplier_name")
+        record = str(item.get("record") or "")
+        href = str(item.get("link") or "")
+        proposal = record.removeprefix("proposal ") if record.startswith("proposal ") else ""
+        path = href.split("?", 1)[0].split("/")
+        subject = (
+            unquote(path[2])
+            if proposal
+            and len(path) == 3
+            and path[1]
+            in {
+                "rfqs",
+                "invoices",
+                "purchase-orders",
+                "payments",
+            }
+            else ""
+        )
+        if proposal and href in {"", "#/decisions", "#/rfqs"}:
+            href = f"#/decisions?proposal={proposal}"
         out.append(
             Row(
                 title=f"{label}: {what}" if what else label,
-                record=str(item.get("record") or ""),
-                href=str(item.get("link") or ""),
+                record=record,
+                subject=str(item.get("subject") or subject),
+                href=href,
                 detail=str(item.get("detail") or ""),
                 reason=label,
                 amount=money(item.get("value")) or None,
@@ -198,7 +229,8 @@ def exception_rows(rows: list[dict[str, Any]]) -> list[Row]:
         Row(
             title=str(r.get("title") or r.get("kind_title") or "Case"),
             record=str(r.get("ref") or ""),
-            href=str(r.get("link") or ""),
+            href=exception_href(r),
+            subject=str(r.get("subject") or ""),
             detail=str(r.get("reason") or ""),
             reason=str(r.get("kind_title") or ""),
             tone=AMBER if (r.get("age_days") or 0) > 2 else "",
@@ -210,17 +242,30 @@ def exception_rows(rows: list[dict[str, Any]]) -> list[Row]:
     ]
 
 
-def section_rows(sections: list[dict[str, Any]]) -> list[Row]:
+def exception_href(row: dict[str, Any]) -> str:
+    href = str(row.get("link") or "")
+    if href.removeprefix("#/").split("?", 1)[0].count("/") and not href.startswith("#/exceptions"):
+        return href
+    params = {"kind": row["kind"], "caseRef": row["ref"], "mine": "false"}
+    if row.get("task_id") is not None:
+        params["taskId"] = row["task_id"]
+    return href if href.startswith("#/decisions?proposal=") else f"#/exceptions?{urlencode(params)}"
+
+
+def section_rows(sections: list[dict[str, Any]], decisions: dict[str, Row] | None = None) -> list[Row]:
     out = []
     for section in sections:
         if section["key"] in INFORM_ONLY:
             continue
         for r in section["rows"]:
+            proposal = f"proposal {r['proposal_id']}" if r.get("proposal_id") is not None else ""
+            decision = (decisions or {}).get(proposal)
             out.append(
                 Row(
                     title=f"{section['title']}: {r['label']}" if r["label"] != r["id"] else str(section["title"]),
                     record=str(r["id"]) if str(r["id"]).count("-") else "",
-                    href=str(r["link"] or section["link"]),
+                    href=decision.href if decision else str(r["link"] or section["link"]),
+                    subject=str(r.get("subject") or proposal),
                     detail=str(r.get("sub") or ""),
                     reason=str(section["title"]),
                     action="Open",
@@ -236,4 +281,5 @@ def existing_work(env: Env, *, sections: bool = True) -> list[Row]:
     decisions = workspace_api.decisions_inbox(env.db, env.ctx)["items"]
     cases = workspace_api.exception_list(env.db, env.ctx, mine=True)["rows"]
     listed = workspace_api.workspace(env.db, env.ctx, full=True)["sections"] if sections else []
-    return merged(decision_rows(decisions), exception_rows(cases), section_rows(listed))
+    rows = decision_rows(decisions)
+    return merged(rows, exception_rows(cases), section_rows(listed, {r.record: r for r in rows}))

@@ -5,53 +5,37 @@ Production orders and their parts come from the plan tracker; shortages, holds a
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
 from p2p.formulas import boards as rules
 from p2p.formulas.words import count
 from p2p.platform import plan_tracker
-from p2p.platform.boards.common import SUPPLIER, Env, Row, as_date, day, inr, joined, kpi, rec, short_place
+from p2p.platform.boards.common import SUPPLIER, Env, Row, day, inr, joined, kpi, rec, short_place
 from p2p.platform.boards.supply import open_lines
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import quality
 from p2p.requests import replenishment, shortages
 
-PLAN = "#/material-planning/plan-tracker"
-IN_STOCK = {"Issued", "Ready to issue", "Covered by stock or supply", "Received"}
-ON_ORDER = {"On order"}
+PLAN = "#/plan-tracker"
 READINESS_WEEKS = 13
 SERIES = [
     {"key": "in_stock", "label": "in stock", "color": "#1F7A44"},
     {"key": "on_way", "label": "ordered or in progress", "color": "#2F64A8"},
+    {"key": "store", "label": "waiting for the store", "color": "#798B99"},
     {"key": "short", "label": "short", "color": "#B42318"},
     {"key": "unplanned", "label": "not planned (MRP not run)", "color": "#D9A441"},
 ]
 
 
 @dataclass
-class Plan:
-    """One open production order and where its parts stand."""
-
-    no: str
-    location: str
-    need_by: date
-    planned: bool
-    in_stock: int = 0
-    on_way: int = 0
-    on_order: int = 0
-    short: int = 0
+class Plan(plan_tracker.ProductionCover):
     unplanned: int = 0
 
     @property
     def parts(self) -> int:
-        return self.in_stock + self.on_way + self.short + self.unplanned
-
-    @property
-    def covered(self) -> bool:
-        """Every part in stock or on an order; an order the MRP has not planned is not covered."""
-        return self.planned and self.short == 0 and self.on_way == self.on_order
+        return self.in_stock + self.on_way + self.store + self.short + self.unplanned
 
 
 def bill_parts(env: Env, product: str) -> int:
@@ -76,22 +60,11 @@ def bill_parts(env: Env, product: str) -> int:
 
 def plans(env: Env) -> list[Plan]:
     out = []
-    for line in plan_tracker.lines(env.db):
-        need_by = as_date(line["need_by"]) or env.today
-        mrp = next((s for s in line["stages"] if s["key"] == "mrp"), None)
-        plan = Plan(str(line["plan_no"]), str(line["location_code"]), need_by, bool(mrp and mrp["state"] == "done"))
+    _, coverage = plan_tracker.lines_and_cover(env.db, env.today)
+    for cover in coverage:
+        plan = Plan(**vars(cover))
         if not plan.planned:
-            plan.unplanned = bill_parts(env, str(line["item_code"]))
-            out.append(plan)
-            continue
-        for part in plan_tracker.lines(env.db, plan_no=plan.no)[0].get("components", []):
-            if part["stage"] in IN_STOCK:
-                plan.in_stock += 1
-            elif part["state"] == "blocked":
-                plan.short += 1
-            else:
-                plan.on_way += 1
-                plan.on_order += part["stage"] in ON_ORDER
+            plan.unplanned = bill_parts(env, plan.product_code)
         out.append(plan)
     return out
 
@@ -105,15 +78,14 @@ def place_names(env: Env) -> dict[str, str]:
 
 def at_risk_figure(env: Env, all_plans: list[Plan]) -> dict[str, str]:
     horizon = env.today + timedelta(days=rules.RISK_HORIZON_DAYS)
-    soon = [p for p in all_plans if p.need_by <= horizon]
-    risky = [p for p in soon if not p.covered]
+    risky = [p for p in all_plans if p.at_risk(env.today)]
     tone = rules.worst(*(rules.build_tone(p.need_by, env.today, env.calendar) for p in risky))
     if risky:
         first = min(risky, key=lambda p: p.need_by)
         sub = f"first starts {day(first.need_by, env.today)} · {first.no}"
     else:
         later = min((p.need_by for p in all_plans if p.need_by > horizon), default=None)
-        sub = "none start in the next 14 days" + (f" · next {day(later, env.today)}" if later else "")
+        sub = "no uncovered orders due within 14 days" + (f" · next {day(later, env.today)}" if later else "")
     return kpi("production-risk", "Production orders at risk", str(len(risky)), sub, tone, f"{PLAN}?filter=risk")
 
 
@@ -224,6 +196,12 @@ def own_rows(env: Env, all_plans: list[Plan], short: list[dict[str, Any]], lines
                 action="Run MRP", icon="sitemap", href="#/material-planning/runs", since=None,
             ))  # fmt: skip
     if env.can("material.manage"):
+        build_for_check = {
+            check: p.need_by
+            for p in sorted(all_plans, key=lambda p: p.need_by, reverse=True)
+            if p.at_risk(env.today)
+            for check in p.store_checks
+        }
         for r in _rows(
             env.db,
             "select c.no, m.no as mr_no, m.order_no, m.need_by, c.created_at, "
@@ -232,11 +210,14 @@ def own_rows(env: Env, all_plans: list[Plan], short: list[dict[str, Any]], lines
             "(select count(*) from stock_check_line l where l.check_id = c.id and l.uncovered > 0) as short "
             "from stock_check c join material_request m on m.no = c.mr_no where c.status = 'proposed' order by m.need_by",
         ):
+            build = build_for_check.get(r["no"])
+            tone = rules.build_tone(build, env.today, env.calendar) if build is not None else ""
             out.append(Row(
                 title=f"Store check: {r['mr_no']}", record=r["no"], href=f"#/store-check/{r['no']}",
                 detail=f"{r['order_no']} · {count(int(r['parts']), 'part')}, {r['set_aside']} from stock"
-                + (f", {r['short']} short" if r["short"] else ""),
-                reason="Store check", when=day(r["need_by"], env.today), note="issue from", action="Confirm",
+                + (f", {r['short']} provisionally short" if r["short"] else ""),
+                reason="Store check", tone=tone, priority_date=build, when=day(r["need_by"], env.today),
+                note="issue from", action="Confirm",
                 icon="clipboard-check", since=r["created_at"].date(),
             ))  # fmt: skip
     if env.can("grn.create"):
@@ -281,13 +262,19 @@ def own_rows(env: Env, all_plans: list[Plan], short: list[dict[str, Any]], lines
 def recommendations(env: Env, all_plans: list[Plan], holds: list[dict[str, Any]],
                     expiring: list[dict[str, Any]]) -> list[dict[str, str]]:  # fmt: skip
     out = []
-    week = [p for p in all_plans if p.planned and not p.covered and p.need_by <= env.today + timedelta(days=14)]
+    week = [p for p in all_plans if p.at_risk(env.today)]
     if week:
         short = sum(p.short for p in week)
         on_way = sum(p.on_way - p.on_order for p in week)
+        store = sum(p.store for p in week)
+        unplanned = sum(not p.planned for p in week)
+        reasons = [f"{count(n, noun)} {stage}" for n, noun, stage in (
+            (store, "part", "waiting for the store"), (short, "part", "short"),
+            (on_way, "part", "still being bought"), (unplanned, "order", "not planned"),
+        ) if n]  # fmt: skip
         out.append(rec("Production cover", f"{count(len(week), 'production order')} not covered",
-                       f"{joined([p.no for p in week])}: {count(short, 'part')} short, {count(on_way, 'part')} still "
-                       "being bought.", "Open Plan tracker", f"{PLAN}?filter=risk"))  # fmt: skip
+                       f"{joined([p.no for p in week])}: {', '.join(reasons)}.",
+                       "Open Plan tracker", f"{PLAN}?filter=risk"))  # fmt: skip
     if env.can("stock.view", "replenishment.run"):
         drafts, _ = replenishment.plan(env.db, env.today)
         lines = [line for d in drafts for line in d.lines]
@@ -332,13 +319,15 @@ def readiness_chart(env: Env, all_plans: list[Plan]) -> dict[str, Any]:
 
 
 def headline(env: Env, all_plans: list[Plan], figures: list[dict[str, str]]) -> str:
+    if not env.may_read("plan"):
+        return "Production plan is not visible to your role."
     names = place_names(env)
     risky = int(figures[0]["value"])
     unplanned: dict[str, int] = defaultdict(int)
     for p in all_plans:
         if not p.planned:
             unplanned[names.get(p.location, p.location)] += 1
-    planned_at = sorted({names.get(p.location, p.location) for p in all_plans if p.planned} - set(unplanned))
+    planned_at = sorted({names.get(p.location, p.location) for p in all_plans if p.planned})
     parts = []
     if risky:
         parts.append(
@@ -347,8 +336,15 @@ def headline(env: Env, all_plans: list[Plan], figures: list[dict[str, str]]) -> 
     for place in planned_at:
         mine = [p for p in all_plans if p.planned and names.get(p.location, p.location) == place]
         buying = sum(p.on_way - p.on_order + p.short for p in mine)
-        parts.append(f"{place}'s builds are covered." if not buying else
-                     f"{place}'s builds are planned; {count(buying, 'part')} still being bought.")  # fmt: skip
+        store = sum(p.store for p in mine)
+        stages = [f"{count(n, 'part')} {stage}" for n, stage in (
+            (store, "waiting for the store"), (buying, "still being bought"),
+        ) if n]  # fmt: skip
+        parts.append(
+            f"{place}'s planned builds have {', '.join(stages)}."
+            if stages
+            else f"{place}'s planned builds are covered."
+        )
     for place, n in sorted(unplanned.items()):
         parts.append(f"{place}'s {count(n, 'production order')} {'has' if n == 1 else 'have'} no plan yet.")
     if not parts:
@@ -357,7 +353,8 @@ def headline(env: Env, all_plans: list[Plan], figures: list[dict[str, str]]) -> 
 
 
 def board(env: Env) -> dict[str, Any]:
-    all_plans = plans(env) if env.may_read("plan") else []
+    may_read_plan = env.may_read("plan")
+    all_plans = plans(env) if may_read_plan else []
     short = shortage_rows(env) if env.can("stock.view", "material.manage") else []
     lines = open_lines(env)
     holds, expiring = held(env) if env.can("stock.view") else ([], [])
@@ -369,9 +366,9 @@ def board(env: Env) -> dict[str, Any]:
     ]
     return {
         "headline": headline(env, all_plans, figures),
-        "action": {"label": "Open Plan tracker", "href": PLAN},
-        "kpis": figures,
+        "action": {"label": "Open Plan tracker", "href": PLAN} if may_read_plan else None,
+        "kpis": figures if may_read_plan else figures[1:],
         "rows": own_rows(env, all_plans, short, lines),
         "recommendations": recommendations(env, all_plans, holds, expiring),
-        "charts": [readiness_chart(env, all_plans)],
+        "charts": [readiness_chart(env, all_plans)] if may_read_plan else [],
     }

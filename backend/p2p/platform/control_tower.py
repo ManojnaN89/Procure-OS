@@ -224,11 +224,18 @@ def tower(db: Session, today: date, calendar: BusinessCalendar, location: str | 
 
 
 def drill(
-    db: Session, stage: str, today: date, calendar: BusinessCalendar, bucket: str | None, location: str | None
+    db: Session,
+    stage: str,
+    today: date,
+    calendar: BusinessCalendar,
+    bucket: str | None,
+    location: str | None,
+    *,
+    min_age: int = 0,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item, days, b in aged(db, stage, today, calendar):
-        if bucket and b != bucket:
+        if days < min_age or (bucket and b != bucket):
             continue
         if location and item.location != location:
             continue
