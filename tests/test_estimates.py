@@ -1,9 +1,8 @@
-"""One estimate rule for every request (plan step 3): the contract price in force for the quantity, else the last price
-paid on an order that is not a draft and not cancelled, else the item's standard price; the request line keeps which one
-it used. Worked on the main demo company, Apex Pumps, for every way a request is raised: the form, the plain-words
-intake, replenishment and the store check."""
+"""One estimate rule for every request (plan step 3): contract, recent last price paid, weighted average paid, or
+standard price. The request line keeps the source. Worked on Apex Pumps for the form, the plain-words intake,
+replenishment and the store check."""
 
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 
 from sqlalchemy import text
@@ -12,8 +11,7 @@ from test_intake_agent import gateway, reading
 from test_material_requests import MO1, Apex, _check, _orders, _set_stock, apex, company  # noqa: F401 - fixtures
 
 from p2p.agents import intake
-from p2p.formulas.calendar import business_today
-from p2p.orders.quotes import last_paid
+from p2p.formulas.calendar import IST, business_today
 from p2p.platform.sod import user
 from p2p.requests import estimates, replenishment
 
@@ -42,14 +40,14 @@ def test_a_contract_in_force_today_is_the_estimate_and_one_that_ended_yesterday_
     # given the castings on contract CNT-0001 at Rs 650
     assert _estimate(apex, "RM-01") == (D(650), "contract CNT-0001")
     today = business_today()
-    paid = last_paid(apex.db, ["RM-01"]).get("RM-01")
+    _paid(apex, "RM-01", "640.00", "PO-T-CONTRACT")
 
     # when the price record ended yesterday, then the contract no longer counts
     apex.db.execute(
         text("update price_record set valid_to = :d where item_code = 'RM-01'"), {"d": today - timedelta(1)}
     )
     fallback = _estimate(apex, "RM-01")
-    assert fallback == ((paid[0], f"last price paid on {paid[1]}") if paid else (D(650), "standard price"))
+    assert fallback == (D(640), "last price paid on PO-T-CONTRACT")
 
     # when it starts today, then it counts again
     apex.db.execute(
@@ -74,7 +72,9 @@ def test_an_item_never_ordered_and_off_contract_is_estimated_at_its_standard_pri
     assert _estimate(apex, item) == (D(standard), "standard price")
 
 
-def _paid(apex: Apex, item: str, price: str, po_no: str, *, status: str = "sent", days_ago: int = 0) -> None:
+def _paid(
+    apex: Apex, item: str, price: str, po_no: str, *, status: str = "sent", days_ago: int = 0, qty: int = 1
+) -> None:
     """An order (and the request it came from) that paid `price` for the item, made `days_ago` days ago. Not committed:
     the test rolls it back."""
     x = apex.db.execute
@@ -88,23 +88,27 @@ def _paid(apex: Apex, item: str, price: str, po_no: str, *, status: str = "sent"
     x(
         text(
             "insert into request_line (request_no, line_no, item_code, qty, uom, need_by, delivery_location) "
-            "values (:r, 1, :i, 1, 'NOS', current_date, 'PLT-CKN')"
+            "values (:r, 1, :i, :qty, 'NOS', current_date, 'PLT-CKN')"
         ),
-        {"r": f"R-{po_no}", "i": item},
+        {"r": f"R-{po_no}", "i": item, "qty": qty},
     )
     x(
         text(
             "insert into po (no, supplier_code, ship_to_location, status, created_at) "
-            "values (:p, 'SUP-002', 'PLT-CKN', :s, now() - make_interval(days => :d))"
+            "values (:p, 'SUP-002', 'PLT-CKN', :s, :ordered_at)"
         ),
-        {"p": po_no, "s": status, "d": days_ago},
+        {
+            "p": po_no,
+            "s": status,
+            "ordered_at": datetime.combine(business_today() - timedelta(days_ago), time.min, IST),
+        },
     )
     x(
         text(
             "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, qty, uom, unit_price, gst_rate, "
-            "taxable, source) values (:p, 1, :r, 1, :i, 1, 'NOS', :price, 18, :price, 'award')"
+            "taxable, source) values (:p, 1, :r, 1, :i, :qty, 'NOS', :price, 18, :value, 'award')"
         ),
-        {"p": po_no, "r": f"R-{po_no}", "i": item, "price": D(price)},
+        {"p": po_no, "r": f"R-{po_no}", "i": item, "qty": qty, "price": D(price), "value": D(price) * qty},
     )
 
 
@@ -127,6 +131,14 @@ def test_the_last_price_paid_is_the_latest_order_and_never_a_cancelled_or_draft_
     _paid(apex, "RM-01", "640.00", "PO-T6")
     assert _estimate(apex, "RM-01") == (D(650), "contract CNT-0001")
     apex.db.rollback()
+
+
+def test_old_purchase_prices_are_weighted_without_cancelled_orders(apex: Apex) -> None:
+    _paid(apex, "RM-06", "41", "PO-T-OLDER", days_ago=92, qty=3)
+    _paid(apex, "RM-06", "53", "PO-T-LATEST", days_ago=91)
+    _paid(apex, "RM-06", "99", "PO-T-CANCELLED", days_ago=90, status="cancelled")
+
+    assert _estimate(apex, "RM-06") == (D("44.00"), "average_paid")
 
 
 # ---- every source uses it and keeps where it came from --------------------------------------------

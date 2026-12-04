@@ -19,7 +19,6 @@ from stock_check_support import confirm_all, copy_demo_with_login_domain
 
 from p2p.approvals import workflow
 from p2p.formulas.calendar import business_today
-from p2p.formulas.estimate import Estimate, estimated_price
 from p2p.formulas.material import earmarked, still_short, to_reserve
 from p2p.main import app
 from p2p.platform import demo, numbering, routing, tenants, users
@@ -202,21 +201,6 @@ def test_what_is_short_and_what_is_on_its_way(
     args = (D(need), D(issued), D(reserved), D(requested))
     assert still_short(*args) == D(short)
     assert earmarked(*args) == D(coming)
-
-
-def test_the_estimate_is_the_contract_then_the_last_price_paid_then_the_standard_price() -> None:
-    contract, paid = (D(650), "CNT-0001"), (D(640), "PO-1")
-    assert estimated_price(contract, paid, D(600)) == Estimate(D(650), "contract", "CNT-0001")
-    assert estimated_price(None, (D(38), "PO-7"), D(40)) == Estimate(D(38), "last price paid", "PO-7")
-    assert estimated_price(None, None, D(45)) == Estimate(D(45), "standard price")
-    assert estimated_price((D(0), "CNT-0002"), None, D(45)) == Estimate(D(45), "standard price")  # zero is no price
-    assert estimated_price(None, (D(0), "PO-8"), D(45)) == Estimate(D(45), "standard price")
-    assert estimated_price(None, None, D(0)) is None
-    assert estimated_price(None, None, None) is None
-    # the words kept with the request line
-    assert Estimate(D(650), "contract", "CNT-0001").source == "contract CNT-0001"
-    assert Estimate(D(38), "last price paid", "PO-7").source == "last price paid on PO-7"
-    assert Estimate(D(45), "standard price").source == "standard price"
 
 
 # ---- the worked example -------------------------------------------------------------------------

@@ -513,6 +513,7 @@ _DETAIL_LINES = {
                         l.need_by as due, l.est_price as unit_price,
                         case when l.est_source like 'contract %' then 'Contract price'
                              when l.est_source like 'last price paid%' then 'Last price paid'
+                             when l.est_source = 'average_paid' then 'Average paid, last 12 months'
                              when l.est_source like 'standard price%' then 'Standard price' end as price_basis
                   from request_line l left join item i on i.code = l.item_code
                   where l.request_no = :no order by l.line_no""",

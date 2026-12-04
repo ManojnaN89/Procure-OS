@@ -27,6 +27,7 @@ from p2p.approvals import deputies
 from p2p.approvals import rules as approval_rules
 from p2p.approvals.rules import AMEND, BUYER_BAND_ERROR, buyer_band, chain_roles
 from p2p.formulas.calendar import business_today
+from p2p.formulas.estimate import DEFAULT_AVERAGE_PAID_MONTHS, DEFAULT_LAST_PAID_DAYS
 from p2p.formulas.money import round_money
 from p2p.formulas.payment import DEFAULT_PAYMENT_RUN_DAY, PAYMENT_RUN_DAYS
 from p2p.invoices import tolerances as tolerance_versions
@@ -59,8 +60,8 @@ from p2p.platform.setting_changes import Change
 from p2p.platform.sod import Actor
 from p2p.platform.sod import user as user_actor
 from p2p.receiving.stock import COUNT_AUTO_DEFAULT
+from p2p.requests import estimates, material
 from p2p.requests import jobs as request_jobs
-from p2p.requests import material
 from p2p.sourcing import templates
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
@@ -153,6 +154,26 @@ APPROVER_SOURCES = ("requester_manager", "department_head", "department_head_of"
 # key -> (where it is stored, kind, label, help, default, low, high, choices)
 POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, tuple[str, ...]]] = {
     **release_guard.POLICIES,
+    estimates.LAST_PAID_DAYS: (
+        "org",
+        "int",
+        "Last purchase price lookback (days)",
+        "Use the latest purchase price for request estimates up to this many calendar days after the order date",
+        str(DEFAULT_LAST_PAID_DAYS),
+        0,
+        None,
+        (),
+    ),
+    estimates.AVERAGE_PAID_MONTHS: (
+        "org",
+        "int",
+        "Average purchase price lookback (months)",
+        "Use purchase quantities in this many calendar months to weight average prices for request estimates",
+        str(DEFAULT_AVERAGE_PAID_MONTHS),
+        0,
+        None,
+        (),
+    ),
     "ai_monthly_cost_cap_usd": (
         "org",
         "decimal",

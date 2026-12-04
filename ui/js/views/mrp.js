@@ -481,7 +481,12 @@ const MrpView = {
     let text = `Need ${formatQty(line.gross, uom)} + safety stock ${formatQty(line.safety, uom)} − in stock ${formatQty(onHand, uom)} − on order ${formatQty(line.incoming, uom)} = short ${formatQty(line.net, uom)}`;
     if (this.num(line.planned_qty) !== this.num(line.net)) text += ` → lot size ${formatQty(line.planned_qty, uom)}`;
     if (line.purchase_uom && line.purchase_uom !== uom) text += ` → buy ${formatQty(line.purchase_qty, line.purchase_uom)} ${UI.unit(line.purchase_uom)}`;
-    if (line.estimate_unit) text += ` · estimate from the ${line.estimate_source} at ${this.amount(line.estimate_unit)} per ${UI.unit(line.purchase_uom || uom)}`;
+    if (line.estimate_unit) {
+      const basis = line.estimate_source === "average_paid"
+        ? `${UI.estimateSource(line.estimate_source)} ·`
+        : `estimate from the ${line.estimate_source} at`;
+      text += ` · ${basis} ${this.amount(line.estimate_unit)} per ${UI.unit(line.purchase_uom || uom)}`;
+    }
     return this.esc(text);
   },
 

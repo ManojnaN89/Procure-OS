@@ -270,6 +270,10 @@ const UI = {
       icon + (stacked ? `<span>${type}${series}</span>` : type + series) + `</${tag}>`;
   },
 
+  estimateSource(value) {
+    return value === "average_paid" ? "Average paid, last 12 months" : value;
+  },
+
   documentText(value) {
     const text = tidyMoney(value);
     let html = "";
