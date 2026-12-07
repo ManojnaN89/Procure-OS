@@ -40,9 +40,7 @@ def _reasons(ledger_: Session, no: str) -> str:
 # ---- 1. charges -------------------------------------------------------------------------------
 
 
-def test_an_invoice_charge_not_on_the_order_blocks_the_invoice(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_an_invoice_charge_not_on_the_order_blocks_the_invoice(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given an order with no charges and another with freight of 500 at 18%
     plain, logins = _goods(ledger)
     with_freight, _ = _goods(ledger, item="B", logins=logins)
@@ -84,9 +82,7 @@ def test_a_charge_above_the_order_by_more_than_the_price_tolerance_blocks() -> N
 # ---- 2. header tax against the lines ----------------------------------------------------------
 
 
-def test_header_tax_above_the_lines_tax_blocks_as_arithmetic(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_header_tax_above_the_lines_tax_blocks_as_arithmetic(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given a received order whose line carries IGST 180.00 at 18%
     po_no, _ = _goods(ledger)
 
@@ -95,15 +91,10 @@ def test_header_tax_above_the_lines_tax_blocks_as_arithmetic(
 
     # then the invoice does not add up
     assert (done.status, done.reasons) == ("blocked", [m.ARITH])
-    assert (
-        "the lines and charges carry IGST 180.00, the invoice says 190.00"
-        in _reasons(ledger, done.no)
-    )
+    assert "the lines and charges carry IGST 180.00, the invoice says 190.00" in _reasons(ledger, done.no)
 
 
-def test_header_tax_exactly_at_the_tax_tolerance_passes_and_a_paisa_more_does_not() -> (
-    None
-):
+def test_header_tax_exactly_at_the_tax_tolerance_passes_and_a_paisa_more_does_not() -> None:
     line = m.LineSums(D("10"), D("100"), D("0"), D("1000.00"), igst=D("180.00"))
 
     def problems(igst: str) -> list[str]:
@@ -120,18 +111,14 @@ def test_header_tax_exactly_at_the_tax_tolerance_passes_and_a_paisa_more_does_no
         ).problems
 
     assert problems("181.00") == []  # exactly one rupee apart is within
-    assert problems("181.01") == [
-        "the lines and charges carry IGST 180.00, the invoice says 181.01"
-    ]
+    assert problems("181.01") == ["the lines and charges carry IGST 180.00, the invoice says 181.01"]
     assert problems("179.00") == []
 
 
 # ---- 3. reverse charge is the order's ---------------------------------------------------------
 
 
-def test_gst_charged_on_a_reverse_charge_order_blocks_the_invoice(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_gst_charged_on_a_reverse_charge_order_blocks_the_invoice(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given two received orders under reverse charge
     first, logins = _goods(ledger)
     second, _ = _goods(ledger, item="B", logins=logins)
@@ -140,9 +127,7 @@ def test_gst_charged_on_a_reverse_charge_order_blocks_the_invoice(
 
     def untaxed(po_no: str, number: str, *, flagged: bool) -> invoices.Entered:
         zero = D(0)
-        line = invoices.InvLine(
-            po_no, 1, D("10"), D("100"), cgst=zero, sgst=zero, igst=zero
-        )
+        line = invoices.InvLine(po_no, 1, D("10"), D("100"), cgst=zero, sgst=zero, igst=zero)
         data = invoices.InvoiceIn(
             supplier_code="S1", supplier_invoice_no=number, invoice_date=TODAY, supplier_gstin=S1_GSTIN,
             buyer_gstin=BUYER_GSTIN, reverse_charge=flagged, lines=[line], cgst=zero, sgst=zero, igst=zero,
@@ -165,9 +150,7 @@ def test_gst_charged_on_a_reverse_charge_order_blocks_the_invoice(
 # ---- 4. the supplier's own debit note ---------------------------------------------------------
 
 
-def test_a_supplier_debit_note_adds_to_what_is_paid(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_a_supplier_debit_note_adds_to_what_is_paid(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given an approved invoice of 1,180 and the supplier's own debit note of 118 against it, approved
     finance, _, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
@@ -187,9 +170,9 @@ def test_a_supplier_debit_note_adds_to_what_is_paid(
     run_no = _propose(ledger, finance)
 
     # then the payment is the invoice plus the note, and the note is a positive part of it
-    assert ledger.execute(
-        text("select amount from payment where run_no = :r"), {"r": run_no}
-    ).scalar_one() == D("1298.00")
+    assert ledger.execute(text("select amount from payment where run_no = :r"), {"r": run_no}).scalar_one() == D(
+        "1298.00"
+    )
     assert ledger.execute(
         text("select amount from payment_allocation where invoice_no = :n"),
         {"n": note.no},
@@ -202,9 +185,7 @@ def test_a_supplier_debit_note_adds_to_what_is_paid(
 # ---- 5. the state the supply comes from -------------------------------------------------------
 
 
-def test_branch_gstin_in_another_state_expects_igst(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_branch_gstin_in_another_state_expects_igst(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given a supplier whose master is in Karnataka (29), like the buyer, and a Maharashtra branch (27) on file
     po_no, _ = _goods(ledger)
     ledger.execute(
@@ -212,9 +193,7 @@ def test_branch_gstin_in_another_state_expects_igst(
         {"g": _gstin("29AAAAA0000A1Z")},
     )
     ledger.execute(
-        text(
-            "insert into supplier_address (supplier_code, type, gstin, state_code) values ('S1', 'branch', :g, '27')"
-        ),
+        text("insert into supplier_address (supplier_code, type, gstin, state_code) values ('S1', 'branch', :g, '27')"),
         {"g": S1_GSTIN},
     )
     ledger.commit()
@@ -230,9 +209,7 @@ def test_branch_gstin_in_another_state_expects_igst(
 # ---- 7. who may approve a run -----------------------------------------------------------------
 
 
-def test_the_goods_receiver_cannot_approve_the_run_that_pays_it(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_the_goods_receiver_cannot_approve_the_run_that_pays_it(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given an approved invoice whose goods the run's approver (U5) received
     finance, _, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
@@ -242,20 +219,13 @@ def test_the_goods_receiver_cannot_approve_the_run_that_pays_it(
     # when a run is planned, then the item is left out and nothing is left to pay
     with pytest.raises(InvoiceError, match="every item waits"):
         _propose(ledger, finance)
-    assert (
-        ledger.execute(
-            text("select in_run from invoice where no = :n"), {"n": inv_no}
-        ).scalar_one()
-        is None
-    )
+    assert ledger.execute(text("select in_run from invoice where no = :n"), {"n": inv_no}).scalar_one() is None
 
 
 # ---- 8. an invoice before the goods -----------------------------------------------------------
 
 
-def test_invoice_before_receipt_is_due_from_the_acceptance_date(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_invoice_before_receipt_is_due_from_the_acceptance_date(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given terms of 30 days from acceptance and an invoice taken in on 2 Nov before the goods
     ledger.execute(text("update payment_terms set baseline = 'acceptance'"))
     ledger.commit()
@@ -274,13 +244,9 @@ def test_invoice_before_receipt_is_due_from_the_acceptance_date(
 
 def test_the_acceptance_that_covers_the_invoice_is_its_day() -> None:
     accepted = [(date(2026, 11, 1), D("5")), (date(2026, 11, 10), D("5"))]
-    assert pay_rules.covered_on(accepted, D("0"), D("5")) == date(
-        2026, 11, 1
-    )  # exactly covered on the first
+    assert pay_rules.covered_on(accepted, D("0"), D("5")) == date(2026, 11, 1)  # exactly covered on the first
     assert pay_rules.covered_on(accepted, D("0"), D("5.0001")) == date(2026, 11, 10)
-    assert pay_rules.covered_on(accepted, D("5"), D("5")) == date(
-        2026, 11, 10
-    )  # an earlier invoice took the first
+    assert pay_rules.covered_on(accepted, D("5"), D("5")) == date(2026, 11, 10)  # an earlier invoice took the first
     assert pay_rules.covered_on(accepted, D("5"), D("6")) is None
 
 
@@ -293,9 +259,7 @@ def test_an_overlapping_service_period_is_refused(svc: Session, outbox: Outbox) 
     keeper = logins["keeper"]
 
     def confirm(start: date, end: date) -> services.Confirmed:
-        c = services.Confirmation(
-            po_no, 1, "pct", D("10"), period_from=start, period_to=end
-        )
+        c = services.Confirmation(po_no, 1, "pct", D("10"), period_from=start, period_to=end)
         return services.confirm(svc, c, keeper, as_of=TODAY)
 
     confirm(date(2026, 10, 1), date(2026, 10, 31))
@@ -328,9 +292,7 @@ def _credit(ledger_: Session, ref: str, taxable: str, number: str) -> invoices.E
     )  # fmt: skip
 
 
-def test_a_credit_note_above_its_invoice_is_refused(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_a_credit_note_above_its_invoice_is_refused(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given an invoice of 1,180 and a credit note of 118 against it
     _, inv_no = _two_suppliers(ledger)
     _credit(ledger, inv_no, "100", "CN-1")
@@ -347,9 +309,7 @@ def test_a_credit_note_above_its_invoice_is_refused(
 # ---- 11. an invoice dated before its order ----------------------------------------------------
 
 
-def test_an_invoice_dated_before_its_order_is_flagged(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_an_invoice_dated_before_its_order_is_flagged(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given two received orders dated 5 Nov, the second made after goods came without an order
     first, logins = _goods(ledger)
     second, _ = _goods(ledger, item="B", logins=logins)
@@ -384,14 +344,10 @@ def test_an_invoice_dated_before_its_order_is_flagged(
 # ---- 12. an e-invoice credit note carries its IRN ---------------------------------------------
 
 
-def test_an_einvoice_credit_note_without_irn_blocks(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_an_einvoice_credit_note_without_irn_blocks(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given an invoice of an e-invoicing supplier on file
     _, inv_no = _two_suppliers(ledger)
-    ledger.execute(
-        text("update supplier set e_invoice_applicable = true where code = 'S1'")
-    )
+    ledger.execute(text("update supplier set e_invoice_applicable = true where code = 'S1'"))
     ledger.commit()
 
     # when its credit note comes without an IRN, then it is blocked for tax
@@ -414,13 +370,9 @@ def test_an_einvoice_credit_note_without_irn_blocks(
 # ---- the plant's working week and the books -------------------------------------------------
 
 
-def test_an_invoice_due_on_a_saturday_at_a_mon_sat_plant_keeps_that_saturday(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_an_invoice_due_on_a_saturday_at_a_mon_sat_plant_keeps_that_saturday(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given the main stock location working Monday to Saturday, and net 30 from the invoice date
-    ledger.execute(
-        text("update location set working_days = 'Mon-Sat' where code = 'WH-BLR'")
-    )
+    ledger.execute(text("update location set working_days = 'Mon-Sat' where code = 'WH-BLR'"))
     ledger.commit()
     po_no, _ = _goods(ledger)
     ledger.execute(
