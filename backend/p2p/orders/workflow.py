@@ -459,7 +459,14 @@ def _hold_no_login(db: Session, tenant: str, po: dict[str, Any], who: str) -> No
     """The person whose turn it is has no working login: the order says so and the buyer is told, so it never waits
     silently. The step stays theirs; an administrator gives them a login (or changes the rules) and it goes on."""
     why = f"{name_of(db, who)} has no working login, so nobody can decide the open approval step yet."
-    db.execute(text("update po set decision_reason = :w where no = :n"), {"w": f"Waiting: {why}", "n": po["no"]})
+    db.execute(  # whatever the reason said (budget, rule) stays, after the waiting note
+        text(
+            "update po set decision_reason = :w || ' ' || regexp_replace(coalesce(decision_reason, ''), "
+            "'^Waiting: .*? has no working login, so nobody can decide the open approval step yet[.] ', '') "
+            "where no = :n"
+        ),
+        {"w": f"Waiting: {why}", "n": po["no"]},
+    )
     audit.record(db, audit.SYSTEM, "po.approver_no_login", "po", po["no"], after={"approver": who}, reason=why)
     db.commit()
     notify_person(

@@ -197,9 +197,9 @@ def submit(
     if budget.blocked(checks):
         raise ApprovalError(f"request {no} cannot be submitted: {budget.summary(checks)} The budget policy blocks it.")
     budget_note = budget.summary(checks)
-    noted = over or any(c.check.status == "warn" for c in checks)
     human_reason = ""
     unpriced = _unpriced_lines(db, no)
+    noted = over or any(c.check.status == "warn" for c in checks)
     if rule.is_automatic and policy_revision is None and (require_human or unpriced or over and _requires_budget(db)):
         # a request that is over budget, or whose value or budget cannot be known, never approves itself: it goes to
         # the first rule above the automatic band
@@ -213,6 +213,7 @@ def submit(
                 "and budget cannot be checked and a person decides it"
             )
             budget_note += f" It cannot approve itself: {human_reason}."
+            noted = True  # the budget note says what could not be checked
         else:
             human_reason = "the request is over budget and needs a person under the company budget policy"
         if over:
@@ -564,7 +565,14 @@ def _hold_no_login(db: Session, tenant: str, no: str, requester: str | None, who
     """The person whose turn it is has no working login: the request says so and the requester is told, so it never
     waits silently. The step stays theirs; an administrator gives them a login (or changes the rules) and it goes on."""
     why = f"{name_of(db, who)} has no working login, so nobody can decide the open approval step yet."
-    db.execute(text("update request set decision_reason = :w where no = :n"), {"w": f"Waiting: {why}", "n": no})
+    db.execute(  # the budget warning and the rule stay in the reason, after the waiting note
+        text(
+            "update request set decision_reason = :w || ' ' || regexp_replace(coalesce(decision_reason, ''), "
+            "'^Waiting: .*? has no working login, so nobody can decide the open approval step yet[.] ', '') "
+            "where no = :n"
+        ),
+        {"w": f"Waiting: {why}", "n": no},
+    )
     audit.record(db, audit.SYSTEM, "request.approver_no_login", "request", no, after={"approver": who}, reason=why)
     db.commit()
     notify_person(

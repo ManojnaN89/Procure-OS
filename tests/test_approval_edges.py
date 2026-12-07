@@ -101,9 +101,11 @@ def test_a_mixed_category_request_still_gets_the_category_rules_added_step(db: S
 
     # then the chemical rule's added step is there after the manager's, as for a chemicals-only request
     assert done.approvers == ["U3", "U1"]
-    both = rules.find_rule(db, "request", D("20000"), business_today(), categories=("MRO", "CHM"))
+    both = rules.find_rule(db, "request", D("20000"), business_today(), spend_type="opex", categories=("MRO", "CHM"))
     assert both.roles == ("manager", "director")
-    assert rules.find_rule(db, "request", D("20000"), business_today(), category="MRO").roles == ("manager",)
+    assert rules.find_rule(db, "request", D("20000"), business_today(), spend_type="opex", category="MRO").roles == (
+        "manager",
+    )
 
 
 # ---- 3. people who left are skipped; nobody waits silently ------------------------------------------------------

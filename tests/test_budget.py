@@ -249,7 +249,8 @@ def test_lines_with_no_budget_set_are_said_to_be_unchecked(db: Session) -> None:
     no2 = _ask(db, "R-2", "15000", gl=None)  # no GL account at all
 
     assert "No budget set for this cost centre" in _submit(db, no).reason
-    assert "No budget set for this cost centre" in _submit(db, no2).reason
+    _submit(db, no2)  # no account at all: a person decides it, and the reason says what could not be checked
+    assert "No budget set for this cost centre" in _row(db, no2)["decision_reason"]
     assert _row(db, no)["budget_check"][0]["status"] == "unchecked"
 
 
