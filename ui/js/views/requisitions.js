@@ -1168,7 +1168,7 @@ const RequisitionsView = {
 
   budgetLine(b) {
     const account = [b.gl_code, b.gl_name].filter(Boolean).join(" ");
-    const holder = b.level === "cost_centre" ? b.holder : b.location_name || b.holder;
+    const holder = b.level === "cost_centre" ? (b.cost_centre_names ? `cost centre ${b.cost_centre_names.join(", ")}` : b.holder) : b.location_name || b.holder;
     const pct = String(b.used_pct ?? "").replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
     return `${["Budget " + account, holder].filter(Boolean).join(", ")}: ${pct ? `${pct}% used after this request` : "usage unavailable"}`;
   },
@@ -2214,7 +2214,7 @@ const RequisitionsView = {
     }
     const budgets = p.budget || [];
     // Several budgets are told apart by what differs between them (account, month, cost centre), never by the same words twice
-    const fields = [(x) => x.account, (x) => x.period, (x) => x.level === "location" ? x.holder : x.cost_centres?.join(", ") || x.holder];
+    const fields = [(x) => x.account, (x) => x.period, (x) => x.level === "location" ? x.holder : (x.cost_centre_names || x.cost_centres)?.join(", ") || x.holder];
     const told = fields.filter((get) => new Set(budgets.map(get)).size > 1);
     for (const b of budgets) {
       const risk = ["over", "warn"].includes(b.status);
@@ -2345,7 +2345,7 @@ const RequisitionsView = {
   pageBudget(r, p, approval) {
     const a = r.approval || {};
     const [code, version] = [approval.step?.rule_code || a.rule_code, approval.step?.rule_version ?? a.rule_version];
-    const rule = code ? `${UI.ruleWords(code)}${version != null ? ` v${version}` : ""}` : "";
+    const rule = code ? `${UI.ruleWords(code)}${version != null ? `, version ${version}` : ""}` : "";
     const reason = p.approval_limit != null ? `Approval band for requests above ${this.amount(p.approval_limit)}`
       : p.automatic_limit_exceeded ? `${this.amount(r.amount)} is above the ${this.amount(p.auto_limit)} automatic limit`
         : p.waiting?.reason || a.band;
@@ -2358,7 +2358,7 @@ const RequisitionsView = {
     ]);
     const budget = (p.budget || []).map((b) => UI.facts([
       ["Budget line", this.esc([b.account, b.period].filter(Boolean).join(" · "))],
-      ["Cost centre", this.esc(b.cost_centres?.join(", ") || b.holder || "—")],
+      ["Cost centre", this.esc((b.cost_centre_names || b.cost_centres)?.join(", ") || b.holder || "—")],
       ["Budget total", this.amount(b.budget)],
       ["Committed before", this.amount(b.before)],
       ["This request", this.amount(b.this)],

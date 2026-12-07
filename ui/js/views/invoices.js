@@ -1955,7 +1955,7 @@ const InvoicesView = {
         ${rows.length ? `<ol class="trace-list">${rows.map((row) => `<li class="trace-entry is-done"><span class="trace-dot" aria-hidden="true"></span><div class="trace-body">
           <div class="trace-who">${this.esc(TrackView.actionWords(row.action))}</div><div class="trace-role">${UI.date(row.at)} · ${this.esc(UI.actor(row))}</div>
           ${row.reason ? `<div class="trace-what">${this.esc(UI.displayText(row.reason))}</div>` : ""}
-          ${row.rule_version ? `<div class="trace-role">Rule ${this.esc(row.rule_version)}</div>` : ""}
+          ${row.rule_version ? `<div class="trace-role">${this.esc(UI.ruleWords(row.rule_version))}</div>` : ""}
           ${row.before || row.after ? `<details><summary class="text-xs">Changed values</summary><pre class="trace-diff">${this.esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>` : ""}
         </div></li>`).join("")}</ol>` : `<div class="state is-compact"><p class="state-text">No audit entries yet.</p></div>`}</aside>`;
     } catch { if (box.isConnected) box.innerHTML = UI.errorState({ title: "Audit entries could not load", compact: true }); }

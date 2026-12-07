@@ -224,11 +224,22 @@ function plural(n, noun, many) {
   return `${n} ${Number(n) === 1 ? noun : many || noun + "s"}`;
 }
 
-// A versioned rule as it is stored on a decision ("buying_route v1 + C1 v2") in words people read
-const RULE_NAMES = { buying_route: "Buying route rule", supplier_selection: "Supplier selection rule", touchless_po: "Touchless order rule" };
+// A versioned rule as it is stored on a decision ("buying_route v1 + C1 v2", "REQ-02 v2") in words people read
+const RULE_NAMES = {
+  buying_route: "Buying route rule", supplier_selection: "Supplier selection rule", touchless_po: "Touchless order rule",
+  mrp: "MRP rule", stock_check: "Store check rule", approval: "Approval rule",
+};
+// Approval rows are coded by what they approve: REQ-02 is a request rule, PO-01 an order rule, PAY-01 a payment run rule
+const APPROVAL_RULE_NAMES = {
+  REQ: "Request approval rule", PO: "Order approval rule", PAY: "Payment approval rule",
+  ADV: "Advance approval rule", INV: "Invoice approval rule",
+};
 function ruleName(label) {
   if (!label) return "";
   // the store check's stored version reads "stock check v2 (D-5)", or "Company rule vstock check v2 (D-5)" in a trail line
-  return String(label).replace(/(?:Company rule )?v?stock[ _]check v(\d+)(?: \(D-5\))?/gi, (all, v) => `Store check rule, version ${v}`).replace(/^([a-z_]+) v(\d+)(?: \+ (\S+) v(\d+))?$/, (all, key, v, cat, cv) =>
-    RULE_NAMES[key] ? `${RULE_NAMES[key]}, version ${v}${cat ? ` (category ${cat}, version ${cv})` : ""}` : all);
+  return String(label).replace(/(?:Company rule )?v?stock[ _]check v(\d+)(?: \(D-5\))?/gi, (all, v) => `Store check rule, version ${v}`)
+    .replace(/\b(REQ|PO|PAY|ADV|INV)-\d{1,3}(?: v(\d+))?\b/g, (all, kind, v) =>
+      `${APPROVAL_RULE_NAMES[kind]}${v ? `, version ${v}` : ""}`)
+    .replace(/\b([a-z_]+) v(\d+)(?: \+ (\S+) v(\d+))?(?![\w-])/g, (all, key, v, cat, cv) =>
+      RULE_NAMES[key] ? `${RULE_NAMES[key]}, version ${v}${cat ? ` (category ${cat}, version ${cv})` : ""}` : all);
 }

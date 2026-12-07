@@ -212,7 +212,7 @@ def test_the_apex_casting_on_contract_is_issued_and_sent_with_no_buyer(tiers: Se
         "touchless.revision",  # block 4: a materially revised order is never touchless
     ]
     (mail,) = [m for m in outbox.sent if po in m["subject"]]
-    assert "Deliver to: Bengaluru store (WH-BLR)" in mail["body"]
+    assert "Deliver to: Bengaluru store" in mail["body"]
 
 
 def test_a_safe_reorder_from_the_known_supplier_is_touchless(tiers: Session, outbox: Outbox) -> None:
@@ -456,7 +456,7 @@ def test_lines_for_two_locations_become_two_orders_each_with_its_place_and_tax(t
     )
     assert "-MUM-" in mum["no"] and mum["buyer_gstin"] == "27BBBBB0000B1ZT"
     (mail,) = [m for m in outbox.sent if mum["no"] in m["subject"]]
-    assert "Deliver to: Mumbai store (WH-MUM), Dock 4, Mumbai, 400001" in mail["body"]
+    assert "Deliver to: Mumbai store, Dock 4, Mumbai, 400001" in mail["body"]
 
 
 # ---- the screens ------------------------------------------------------------------------------------------

@@ -945,6 +945,7 @@ test("Apex screen text shows readable quantities, units, dates and store check r
   const UI = load("ui-kit.js", "UI", {
     formatQty, tidyMoney: String, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} },
     businessToday: () => "2026-12-04", AppConfig: { currencyLocale: "en-IN" },
+    ruleName: load("badges.js", "ruleName", { AppConfig: {}, Intl, UI: {}, document: {} }),
   });
   assert.equal(UI.displayText("8.0000 NOS held; line 1 by 6.0000; Rs 7 per KGS"),
     "8 pcs held; line 1 by 6; Rs 7 per kg");
@@ -1031,6 +1032,39 @@ test("the store check's stored rule version reads in words wherever a trail line
   assert.equal(ruleName("stock check v2 (D-5)"), "Store check rule, version 2");
   assert.equal(ruleName("Company rule vstock check v2 (D-5)"), "Store check rule, version 2");
   assert.equal(ruleName("buying_route v1"), "Buying route rule, version 1");
+});
+
+test("an approval rule's code and every stored rule name read in words, never as the code", () => {
+  const ruleName = load("badges.js", "ruleName", { AppConfig: {}, Intl, UI: {}, document: {} });
+  assert.equal(ruleName("REQ-02 v2"), "Request approval rule, version 2");
+  assert.equal(ruleName("PO-01 v1"), "Order approval rule, version 1");
+  assert.equal(ruleName("PAY-01 v1"), "Payment approval rule, version 1");
+  assert.equal(ruleName("REQ-02"), "Request approval rule");
+  assert.equal(ruleName("buying_route v1 + C1 v2"), "Buying route rule, version 1 (category C1, version 2)");
+  assert.equal(ruleName("Sent under REQ-03 v1 and buying_route v1."), "Sent under Request approval rule, version 1 and Buying route rule, version 1.");
+  // a document number is not a rule
+  assert.equal(ruleName("PO-CKN-2627-00001 v2"), "PO-CKN-2627-00001 v2");
+});
+
+test("a supplier order that is accepted, not dispatched and past its delivery date reads Overdue", () => {
+  const pills = [];
+  const orders = load("portal/orders.js", "PortalOrders", {
+    UI: { pill: (words, tone) => { pills.push([words, tone]); return words; } },
+    PortalUI: { date: (value) => value }, businessToday: () => "2026-12-07",
+  });
+  const late = { status: "sent", answer_status: "accepted", dispatched: false, lines: [{ delivery_on: "2026-12-04" }] };
+  const future = { ...late, lines: [{ delivery_on: "2026-12-09" }] };
+  assert.equal(orders.orderStatus(late), "Overdue");
+  assert.deepEqual(pills.at(-1), ["Overdue", "blocked"]);
+  assert.equal(orders.orderStatus(future), "Accepted · deliver by 2026-12-09");
+  assert.equal(orders.orderStatus({ ...late, status: "received" }), "Received");
+  assert.equal(orders.orderStatus({ ...late, dispatched: true }), "Dispatched");
+});
+
+test("a closed RFQ shows Closed, not a due date", () => {
+  const rfqs = load("portal/rfqs.js", "PortalRFQs", { UI: { quoteDeadline: (value) => `Quotes due by ${value}` } });
+  assert.equal(rfqs.deadline({ status: "closed", quote_cutoff_at: "2026-12-12" }), "Closed");
+  assert.equal(rfqs.deadline({ status: "open", quote_cutoff_at: "2026-12-12" }), "Quotes due by 2026-12-12");
 });
 
 test("a work-queue audit row shows an email's subject, with the message id kept as the hover", () => {

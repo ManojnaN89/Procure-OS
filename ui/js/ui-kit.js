@@ -280,7 +280,9 @@ const UI = {
     if (!doc) return linked ? `<a href="${escapeHtml(href)}">${escapeHtml(number)}</a>` : escapeHtml(number);
     const tag = linked ? "a" : "span";
     const icon = `<i class="ti ti-${doc.icon}" aria-hidden="true"></i>`;
-    const type = showType ? `<span class="document-type">${doc.type}</span> ` : "";
+    // "RFQ-2627-00002" already says RFQ: the kind is not written in front of a number that starts with it
+    const said = doc.no.toUpperCase().startsWith(doc.type.toUpperCase() + "-");
+    const type = showType && !said ? `<span class="document-type">${doc.type}</span> ` : "";
     const series = `<span class="doc-no">${escapeHtml(doc.no)}</span>`;
     return `<${tag} class="document-number${stacked ? " document-label" : ""}"${linked ? ` href="${escapeHtml(href)}"` : ""} title="${escapeHtml(doc.title || doc.type)}">` +
       icon + (stacked ? `<span>${type}${series}</span>` : type + series) + `</${tag}>`;
@@ -739,7 +741,9 @@ const UI = {
     const reference = String(secondary || (!type && label) || "");
     const no = reference.match(this.documentPattern())?.[0];
     const kind = type || (no && reference.startsWith(no) ? this.documentInfo(no)?.type : "");
-    const documentLabel = [kind, reference && reference !== kind ? reference : ""].filter(Boolean).join(" ");
+    // "RFQ-2627-00002" already says what it is: the kind is not written in front of a number that starts with it
+    const named = kind && reference.toUpperCase().startsWith(kind.toUpperCase() + "-");
+    const documentLabel = [named ? "" : kind, reference && reference !== kind ? reference : ""].filter(Boolean).join(" ");
     const name = label && reference !== label ? label : kind || label;
     const detail = kind || (secondary && secondary !== label) ? documentLabel : "";
     const supporting = [detail, context].filter(Boolean).join(" · ");
@@ -1721,21 +1725,7 @@ const UI = {
 
   /** A stored rule and its version in words ("mrp v1" → "MRP rule, version 1"); an unknown label is left as stored. */
   ruleWords(raw) {
-    const text = String(raw || "").trim();
-    const stockCheck = /^stock[ _]check v(\d+)( \(D-5\))?$/i.exec(text);
-    if (stockCheck) return `Store check rule, version ${stockCheck[1]}`;
-    const found = /^([a-z_]+) v(\d+)/.exec(text);
-    if (!found) return text;
-    const names = {
-      mrp: "MRP rule",
-      stock_check: "Store check rule",
-      supplier_selection: "Supplier selection rule",
-      buying_route: "Buying route rule",
-      touchless_po: "Touchless order rule",
-      approval: "Approval rule",
-    };
-    const name = names[found[1]];
-    return name ? `${name}, version ${found[2]} (${text})` : text;
+    return ruleName(String(raw || "").trim());
   },
 
   /** Where a record came from, and when it was last brought in. Never a made-up system. */

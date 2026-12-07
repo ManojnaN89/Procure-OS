@@ -73,7 +73,7 @@ function renderMarkdownSafe(text) {
 
 const Assistant = {
   questions: {
-    buyer: ["Which quotes are ready to compare?", "Which POs are not accepted yet?", "Cheapest supplier for <item>?"],
+    buyer: ["Which quotes are ready to compare?", "Which POs are not accepted yet?", "Cheapest supplier for…"],
     manager: ["What is waiting for my approval?", "Which deliveries are at risk?", "Price variance this month?"],
     finance: ["What do I pay this week?", "Which small suppliers are near their legal deadline?", "Which invoices are blocked and why?"],
     operations: ["What is short for next week's production?", "What is below reorder point?", "What arrives this week?"],
@@ -105,8 +105,8 @@ const Assistant = {
       chip.className = "suggestion-chip";
       chip.textContent = question;
       chip.addEventListener("click", () => {
-        const needsItem = question.includes("<item>");
-        input.value = needsItem ? question.replace("<item>?", "") : question;
+        const needsItem = question.endsWith("…"); // an open question: the person types the item
+        input.value = needsItem ? question.slice(0, -1) + " " : question;
         if (needsItem) input.focus();
         else submit();
       });

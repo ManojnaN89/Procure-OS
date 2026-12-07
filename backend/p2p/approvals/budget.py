@@ -232,8 +232,21 @@ def request_display(
 ) -> tuple[list[dict[str, Any]], bool]:
     """Price an editable estimate against today's budgets. Keep the actual decision on submitted requests."""
     if status in ("draft", "returned"):
-        return [check.as_json() for check in check_request(db, request_no, today)], True
-    return saved or [], False
+        return _with_names(db, [check.as_json() for check in check_request(db, request_no, today)]), True
+    return _with_names(db, saved or []), False
+
+
+def _with_names(db: Session, checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each check also carries the names of its cost centres, so a screen shows them instead of their codes."""
+    codes = {code for check in checks for code in check.get("cost_centres", [])}
+    names: dict[str, str] = {}
+    if codes:
+        found = db.execute(text("select code, name from cost_centre where code = any(:c)"), {"c": list(codes)})
+        names = {code: name for code, name in found if name}
+    return [
+        {**check, "cost_centre_names": [names.get(code) or code for code in check.get("cost_centres", [])]}
+        for check in checks
+    ]
 
 
 def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: bool = False) -> list[GroupCheck]:
