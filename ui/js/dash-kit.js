@@ -50,7 +50,7 @@ const DashKit = (() => {
     if (value == null) return "—";
     const absolute = value < 0n ? -value : value;
     const fraction = String(absolute % 100n).padStart(2, "0");
-    return UI.money(`${value < 0n ? "-" : ""}${absolute / 100n}.${fraction}`);
+    return UI.wholeMoney(`${value < 0n ? "-" : ""}${absolute / 100n}.${fraction}`);
   }
 
   function icon(key) {

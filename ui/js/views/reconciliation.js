@@ -800,7 +800,7 @@ const ReconciliationView = {
     const actions = document.querySelector("[data-rec-actions]");
     if (mayImport && actions) actions.innerHTML = '<button type="button" class="btn btn-primary" id="bankImportOpen">Import bank statement</button>';
     body.innerHTML = `${mayImport ? `<details class="card" id="bankImport"><summary>Import bank statement</summary>
-      <div class="card-body">${PaymentsView.statementImport(mayImport)}</div></details>` : ""}
+      <div class="card-body">${PaymentsView.statementImport(null)}</div></details>` : ""}
       <section class="card"><div class="card-head"><div><h2 class="card-title">Open bank lines</h2></div>
       ${PaymentsView.canRead() ? '<div class="card-actions"><a class="btn btn-sm" href="#/payments/runs">Payment runs</a></div>' : ""}</div>
       <div id="bankBox">${UI.loadingState(4, "Loading open bank lines…")}</div></section><div id="bankPreview"></div>`;

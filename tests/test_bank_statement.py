@@ -276,3 +276,21 @@ def test_finance_imports_the_statement_over_the_api_and_others_cannot(ledger: Se
     assert uploaded.status_code == 200 and uploaded.json()["already_paid"]
     assert client.post("/api/payment-runs/statement", json={"csv": csv}).status_code == 401
     assert _code and TODAY
+
+
+def test_a_run_with_a_returned_payment_is_listed_as_such(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given a filed run with one payment, when the bank returns it
+    from p2p.invoices import settlement  # noqa: PLC0415
+
+    run_no, _, pay_no, finance, _ = _run(ledger, outbox)
+    settlement.failed(
+        ledger, pay_no, finance, reason="Account could not be located (R03)", value_date=date(2026, 11, 13),
+        evidence=settlement.Evidence(b"%PDF-1.4 return advice", "return.pdf", "application/pdf"),
+        tenant=ledger.info["slug"],
+    )  # fmt: skip
+
+    # then the run is not paid and the list says one of its payments was returned
+    assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() != "paid"
+    rows = client.get("/api/payment-runs", headers=_headers(ledger.info["slug"], finance, "Finance")).json()
+    run = next(r for r in rows if r["id"] == run_no)
+    assert (run["payments"], run["returned"]) == (1, 1)

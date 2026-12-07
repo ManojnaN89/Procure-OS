@@ -595,3 +595,8 @@ a.toast, a.toast:hover { color: var(--color-on-toast); }
 .c3-service-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); }
 .c3-service-amount { display: flex; align-items: start; gap: var(--space-2); font-variant-numeric: tabular-nums; }
 .c3-service-row .suite-stat-strip { margin-block-start: var(--space-3); }
+
+/* Invoice entry: the form never makes its card wider than the page; the items grid scrolls inside it */
+#orderInvoiceForm, #orderInvoiceForm > * { min-width: 0; }
+#invLines .table-wrap { max-width: 100%; overflow-x: auto; }
+#invLines .data-table td:first-child { white-space: nowrap; }

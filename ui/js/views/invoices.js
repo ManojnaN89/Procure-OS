@@ -185,8 +185,8 @@ const InvoicesView = {
   canMatch() { return Auth.can("invoice.match"); },
   canView() { return Auth.can("invoice.view", "invoice.book", "invoice.match", "invoice.approve", "audit.view"); },
   docNo(value) { return UI.documentNumber(value); },
-  orderLink(no) {
-    return UI.documentNumber(no, { href: Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view", "audit.view")
+  orderLink(no, showType = true) {
+    return UI.documentNumber(no, { showType, href: Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view", "audit.view")
       ? `#/purchase-orders/${encodeURIComponent(no)}` : "" });
   },
   entered(data, outcome = "entered") {
@@ -391,9 +391,9 @@ const InvoicesView = {
           label: "Invoices", open: true, minWidth: 1000, empty: view.empty,
           columns: [
             { key: "supplier", label: `${this.supplierWord()} and invoice` },
-            { key: "orders", label: "Order and receipt" }, { key: "received", label: "Received", width: 116 },
-            { key: "date", label: "Invoice date", width: 124 }, { key: "due", label: "Due date", width: 118 },
-            { key: "status", label: "Match", width: 245 }, { key: "owner", label: "Owner", width: 130 }, { key: "total", label: "Amount", numeric: true, width: 145 },
+            { key: "orders", label: "Order and receipt" }, { key: "received", label: "Received", width: 104 },
+            { key: "date", label: "Invoice date", width: 108 }, { key: "due", label: "Due date", width: 104 },
+            { key: "status", label: "Match", width: 190 }, { key: "owner", label: "Owner", width: 100 }, { key: "total", label: "Amount", numeric: true, width: 118 },
           ],
           rows: [...draftRows, ...mine.map((r) => this.listRow(r))],
         }) + limitNote + (showDrafts && draftsError ? UI.recordEmpty("Invoice drafts could not load.") : "");
@@ -453,7 +453,7 @@ const InvoicesView = {
         supplier: UI.recordButton(r.supplier && r.supplier !== r.supplier_code ? r.supplier : this.supplierWord(), r.supplier_code) +
           `<div class="cell-muted">${this.docNo(r.id)} · ${this.esc(r.number)}${kind && kind !== "Invoice" ? ` · ${this.esc(kind)}` : ""}</div>
           <div class="cell-muted">${this.esc(this.invoiceSource(r))}</div>`,
-        orders: (r.orders || []).map((no) => this.orderLink(no)).join("<br>") +
+        orders: (r.orders || []).map((no) => this.orderLink(no, false)).join("<br>") +
           `<div class="cell-muted">${(r.receipts || []).map((no) => UI.documentNumber(no, { showType: false })).join(" · ") ||
             (r.orders?.length ? "No data yet" : "Without an order")}</div>`,
         received: r.received_on ? UI.date(r.received_on) : '<span class="cell-muted">Not recorded</span>',
@@ -922,7 +922,7 @@ const InvoicesView = {
       lines.innerHTML = `<div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Item</th><th class="num">Ordered</th>
         <th class="num">Received</th><th>Eligible quantity</th><th>Invoiced quantity</th><th>Invoice unit price</th><th class="num">GST</th><th class="num">Amount</th></tr></thead><tbody>
         ${mine.map((row) => `<tr data-po="${this.esc(row.po_no)}" data-line="${this.esc(row.line_no)}" data-rate="${this.esc(row.gst_rate)}"${visible(row) ? "" : " hidden"}>
-          <td>${this.orderLink(row.po_no)}</td><td>${this.esc(row.name)}<div class="cell-muted text-xs">${this.esc(row.item_code)}</div></td>
+          <td>${this.orderLink(row.po_no, false)}</td><td>${this.esc(row.name)}<div class="cell-muted text-xs">${this.esc(row.item_code)}</div></td>
           <td class="num">${Master.qty(row.ordered, row.uom)}</td><td class="num">${Master.qty(row.received, row.uom)}</td>
           <td>${Master.qty(row.available, row.uom)}</td>
           <td><input class="il-qty u-w-input-sm" type="number" min="${row.whole_quantity ? "1" : "0.0001"}" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" data-unit="${this.esc(row.uom)}" step="${row.whole_quantity ? "1" : "0.0001"}" aria-label="Quantity for ${this.esc(row.name)}"></td>

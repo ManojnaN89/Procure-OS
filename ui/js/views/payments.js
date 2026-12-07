@@ -206,9 +206,9 @@ const PaymentsView = {
       body: `<div data-due-list>${UI.dataTable({
         label: "Due for payment", open: true, empty: "Nothing due in this window",
         columns: [{ key: "supplier", label: `${this.supplierWord()} and invoice` },
-          { key: "date", label: "Pay by", width: 115 }, { key: "total", label: "Gross", numeric: true, width: 100 },
-          { key: "tds", label: "Tax at source", numeric: true, width: 115 }, { key: "net", label: "To pay", numeric: true, width: 102 },
-          { key: "owner", label: "Owner", sort: false, width: 80 }, { key: "next", label: "Next step", sort: false, width: 170 }],
+          { key: "date", label: "Pay by", width: 105 }, { key: "total", label: "Gross", numeric: true, width: 90 },
+          { key: "tds", label: "Tax at source", numeric: true, width: 105 }, { key: "net", label: "To pay", numeric: true, width: 100 },
+          { key: "owner", label: "Owner", sort: false, width: 72 }],
         rows: rows.map((row, index) => ({
           key: index, values: { supplier: row.supplier, date: row.pay_by, total: row.total, tds: row.tds, net: row.net },
           cells: {
@@ -217,7 +217,7 @@ const PaymentsView = {
               ${row.msme ? ` ${UI.pill("MSME", "info", { dot: false })}` : ""}
               ${Number(row.discount) && row.discount_until ? ` ${UI.pill(`Discount to ${UI.date(row.discount_until)}`, "done", { dot: false })}` : ""}</div>`,
             date: UI.date(row.pay_by), total: UI.wholeMoney(row.total), tds: UI.wholeMoney(row.tds), net: UI.wholeMoney(row.net),
-            owner: "Finance", next: "Propose a payment run",
+            owner: "Finance",
           },
         })),
       })}</div>`,
@@ -425,14 +425,22 @@ const PaymentsView = {
 
   // ------------------------------------------------------------------ tab: runs
 
-  runNext(status, approver, awaitingReview) {
+  runNext(status, approver, awaitingReview, returned = 0) {
     if (awaitingReview) return "Finance reviews the run";
+    if (returned && ["file_generated", "paid"].includes(status)) return "Pay the returned payment again";
     if (status === "proposed") return approver ? `Waiting for ${approver} to approve` : "Waiting for approval";
     return ({ approved: "Make bank file", file_generated: "Reconcile payments" })[status] || "—";
   },
 
+  /** Payments of a run the bank sent back (the list carries a count, the run its payments). */
+  returnedCount(run) {
+    return run.returned ?? (run.payments || []).filter((payment) => ["failed", "reversed"].includes(payment.status)).length;
+  },
+
   runStatus(run) {
-    return run.awaiting_review ? UI.pill("Waiting for Finance review", "waiting") : this.status(run.status);
+    if (run.awaiting_review) return UI.pill("Waiting for Finance review", "waiting");
+    return this.returnedCount(run) && ["file_generated", "paid"].includes(run.status)
+      ? UI.pill("Payment returned", "blocked") : this.status(run.status);
   },
 
   async listRuns(filter = "") {
@@ -489,11 +497,11 @@ const PaymentsView = {
                 : row.created_at ? (row.automatic ? "Proposed automatically " : "Proposed ") + UI.date(row.created_at) : ""}</div>`,
               date: UI.date(row.run_date), payments: this.esc(row.payments ?? "—"),
               total: UI.wholeMoney(row.total), status: this.runStatus(row) + (["proposed", "approved", "file_generated"].includes(row.status)
-                ? `<div class="cell-muted">${this.esc(this.runNext(row.status, row.next_approver || owners.get(row.id), row.awaiting_review))}</div>` : "")
+                ? `<div class="cell-muted">${this.esc(this.runNext(row.status, row.next_approver || owners.get(row.id), row.awaiting_review, this.returnedCount(row)))}</div>` : "")
                 + (row.status === "file_generated" ? `<div class="cell-muted">${row.bank_matched} of ${row.payments} in the bank statement</div>` : ""),
               actions: this.canPropose() && row.status === "approved"
                 ? `<button type="button" class="btn btn-sm" data-file-run="${this.esc(row.id)}">Make bank file</button>`
-                : `<a class="btn btn-sm" href="${this.runHref(row.id)}">${row.status === "file_generated" ? "Reconcile payments" : "Open run"}</a>` },
+                : `<a class="btn btn-sm" href="${this.runHref(row.id)}">${row.status === "file_generated" && !this.returnedCount(row) ? "Reconcile payments" : this.returnedCount(row) ? "Review returned payment" : "Open run"}</a>` },
           })),
         }) : '<p class="cell-muted" role="status">No payment runs in this view.</p>';
         if (shown.length) UI.bindTable(wrap, { onOpen: (id, opener) => {
@@ -1136,7 +1144,8 @@ const PaymentsView = {
     const phases = { proposed: 0, approved: 1, file_generated: 3, paid: 4 };
     const settled = (run.payments || []).filter((payment) => payment.status === "settled");
     const allAdvised = settled.length && settled.every((payment) => payment.remittance_sent || !Number(payment.amount));
-    const current = run.status === "paid" && allAdvised ? 5 : (phases[run.status] ?? -1);
+    const returned = this.returnedCount(run) > 0;
+    const current = run.status === "paid" && allAdvised && !returned ? 5 : (phases[run.status] ?? -1);
     const approval = run.awaiting_review ? "After Finance review" :
       [this.pendingApprover(run), run.needs_code ? "One-time code by email" : ""].filter(Boolean).join(" · ");
     const notes = [run.created_at ? UI.date(run.created_at) : "", approval, "After approval", "Bank statement", "Remittance advice recorded"];
@@ -1144,7 +1153,7 @@ const PaymentsView = {
       label: "Payment run progress",
       stages: steps.map((name, index) => ({
         name, meta: notes[index],
-        state: current === -1 && index === 0 ? "blocked" : index < current
+        state: current === -1 && index === 0 ? "blocked" : returned && index === 3 ? "blocked" : index < current
           ? "done" : index === current ? "current" : "todo",
       })),
     });
@@ -1196,7 +1205,7 @@ const PaymentsView = {
         const controls = this.runControls(run);
         UI.refreshPanel(panel, {
           ...base, status: this.runStatus(run), amount: UI.wholeMoney(run.total),
-          owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review),
+          owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review, this.returnedCount(run)),
           items: this.runPayments(run, { includeActions: false }), insight: this.runInsight(run), activity: this.runActivity(run),
           body: this.runStage(run) + this.runTaxHold(run) + this.runTotals(run) + this.bankFilePanel(run)
             + '<div data-payment-decisions></div><div data-record-activity></div>',
@@ -1246,8 +1255,9 @@ const PaymentsView = {
       sub: "Account numbers are masked", body: `<pre id="fileText" class="bank-file">${this.esc(run.bank_preview || "")}</pre>` })}</div>`;
   },
 
+  // run is null on the Bank lines page: the statement is not tied to one run.
   statementImport(run) {
-    if (!run.has_file || !run.can_import_statement || !this.canPropose()) return "";
+    if (!this.canPropose() || (run && (!run.has_file || !run.can_import_statement))) return "";
     return `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label>
       ${UI.formActions({ primary: '<button type="submit" class="btn" id="importStmt">Import and reconcile</button>' })}
       <div id="stmtResult" class="text-sm" role="status"></div></form>`;
@@ -1273,7 +1283,7 @@ const PaymentsView = {
       ${UI.backLink("#/payments", this.pluralLabel("payment", "Payments"))}
       ${UI.objectHeader({
         title: "Payment run", number: id, status: this.runStatus(run), actions: controls.actions,
-        amount: UI.wholeMoney(run.total), owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review),
+        amount: UI.wholeMoney(run.total), owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review, this.returnedCount(run)),
         facets: [["Run date", UI.date(run.run_date)]],
       })}
       ${this.runStage(run)}
