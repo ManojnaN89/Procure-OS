@@ -240,14 +240,22 @@ def repair(tenant_slug: str, *, now: datetime | None = None) -> list[Fix]:
     return fixes
 
 
-def user_id_by_email(tenant_slug: str, email: str) -> int | None:
-    """The login of a company's user with this email, if there is one (used to link people in the organisation to logins)."""
+def user_id_by_email(tenant_slug: str, email: str, *, active_only: bool = False) -> int | None:
+    """The login of a company's user with this email, if there is one (used to link people in the organisation to logins).
+    `active_only` leaves out a deactivated login: anything that acts or is asked to act uses it."""
+    query = (
+        select(AppUser.id)
+        .join(Tenant, Tenant.id == AppUser.tenant_id)
+        .where(Tenant.slug == tenant_slug, AppUser.email == email.strip().lower())
+    )
     with Session(tenants.control_engine()) as s:
-        return s.scalar(
-            select(AppUser.id)
-            .join(Tenant, Tenant.id == AppUser.tenant_id)
-            .where(Tenant.slug == tenant_slug, AppUser.email == email.strip().lower())
-        )
+        return s.scalar(query.where(AppUser.active) if active_only else query)
+
+
+def is_active(user_id: int) -> bool:
+    """Whether the login still works: a deactivated one decides nothing, whatever link or email it comes from."""
+    with Session(tenants.control_engine()) as s:
+        return bool(s.scalar(select(AppUser.active).where(AppUser.id == user_id)))
 
 
 def finish_first_admin(slug: str, uid: int, name: str, actor: Actor) -> None:

@@ -240,7 +240,7 @@ def handle(db: Session, tenant: str, email_id: int) -> str:
         )  # fmt: skip
     if otp.needed(db, Decimal(step["amount"])):
         return outcome("needs_code", NEEDS_CODE, action=decision.action)
-    user_id = users.user_id_by_email(tenant, sender)
+    user_id = users.user_id_by_email(tenant, sender, active_only=True)  # a deactivated login decides nothing
     if user_id is None or org_code_of(db, user_id) not in (step["approver"], step["delegate"]):
         return outcome("no_login", f"Your reply could not be recorded: open the {noun} in ProcureOS to decide.")
     try:

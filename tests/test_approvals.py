@@ -358,6 +358,9 @@ def _audit(db: Session, action: str, no: str) -> list[dict]:
 
 def test_a_small_request_approves_itself_and_says_why(db: Session, logins: Logins) -> None:
     no = _request(db, "R-1", "15000.00")
+    # priced and on an account: a line with neither never lets a request approve itself (test_approval_edges.py)
+    db.execute(text("update request_line set est_price = 15000, gl_code = 'GL-CONS' where request_no = :n"), {"n": no})
+    db.commit()
 
     result = _submit(db, no)
 

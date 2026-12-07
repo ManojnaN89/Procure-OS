@@ -12,11 +12,12 @@ from p2p.platform.sod import Actor, user
 
 
 def login_of(db: Session, tenant: str, org_code: str | None) -> int | None:
-    """The login of a person in the organisation, found by the email on their record."""
+    """The working login of a person in the organisation, found by the email on their record (None when either the
+    person or the login is inactive)."""
     if not org_code:
         return None
     email = db.execute(text("select email from org_user where code = :c and active"), {"c": org_code}).scalar()
-    return users.user_id_by_email(tenant, str(email)) if email else None
+    return users.user_id_by_email(tenant, str(email), active_only=True) if email else None
 
 
 def email_of(user_id: int) -> str | None:

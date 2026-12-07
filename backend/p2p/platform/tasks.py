@@ -212,8 +212,10 @@ def _escalate(ctx: worker.JobContext) -> None:
             )
         if kind == "approval":  # the person it moves to must be able to decide it too
             from p2p.approvals import workflow  # noqa: PLC0415 - the approvals use this module
+            from p2p.orders import workflow as po_workflow  # noqa: PLC0415 - the orders use this module
 
-            workflow.on_escalated(db, ctx.tenant, task_id, new_assignee)
+            escalated = po_workflow.on_escalated if "po_no" in (payload or {}) else workflow.on_escalated
+            escalated(db, ctx.tenant, task_id, new_assignee)
         db.commit()
         notifications.notify(
             db, ctx.tenant, new_assignee, "task_escalated", f"Escalated to you: {title}", f"Due {due:%d %b %Y %H:%M}.",
