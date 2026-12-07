@@ -312,8 +312,8 @@ def list_notifications(
 def unread_count(db: Db, ctx: Ctx) -> dict[str, int]:
     n = db.execute(
         text(
-            f"select count(*) from notification where {_NOTIFICATION_RECIPIENT} and read_at is null and {_NOTICE_OPEN}"
-        ),  # noqa: S608
+            f"select count(*) from notification where {_NOTIFICATION_RECIPIENT} and read_at is null and {_NOTICE_OPEN}"  # noqa: S608
+        ),
         {"u": ctx.user_id},
     ).scalar_one()
     return {"count": int(n)}
