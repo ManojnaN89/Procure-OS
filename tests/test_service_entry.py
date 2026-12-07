@@ -21,7 +21,7 @@ from p2p.formulas import receiving as rules
 from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.orders import dispatch, workflow
-from p2p.platform import permissions, proposals, routing, tenants, users
+from p2p.platform import notifications, permissions, proposals, routing, tenants, users
 from p2p.receiving import goods, service_links, services, unordered
 from p2p.receiving.services import Confirmation, ServiceEntryError
 
@@ -266,9 +266,11 @@ def test_given_a_confirmation_link_when_it_is_used_then_it_works_once_and_an_exp
 
     assert client.get(f"/confirm-service/{token}").status_code == 200  # opening it changes nothing
     assert svc.execute(text("select count(*) from service_entry")).scalar_one() == 0
-    r = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "30"})
+    r = client.post(
+        f"/confirm-service/{token}", data={"basis": "pct", "value": "30", "code": _link_code(token, outbox)}
+    )
     assert r.status_code == 200 and "SRN-BLR-2627-00001" in r.text
-    again = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "30"})
+    again = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "30", "code": "000000"})
     assert again.status_code == 409 and "has been used" in again.text
     svc.expire_all()
     assert svc.execute(text("select qty_accepted, via from service_entry")).all() == [(D("3"), "emailed link")]
@@ -283,6 +285,38 @@ def test_given_a_confirmation_link_when_it_is_used_then_it_works_once_and_an_exp
         service_links.read(email_links.make(slug, po_no, 1, 1, logins["keeper"]))
     for_someone_else = service_links.make(slug, po_no, 1, logins["stores"], 1)
     assert client.post(f"/confirm-service/{for_someone_else}", data={"basis": "pct", "value": "10"}).status_code == 409
+
+
+def _link_code(token: str, outbox: Outbox) -> str:
+    """Ask for the link's one-time code, as the person would, and read it from their mail."""
+    assert client.post(f"/confirm-service/{token}/code").status_code == 200
+    return str(outbox.sent[-1]["body"]).split("code is ")[1][:6]
+
+
+def test_a_forwarded_service_link_cannot_confirm_without_the_requesters_code(svc: Session, outbox: Outbox) -> None:  # noqa: F811
+    po_no, logins = _service_po(svc)
+    token = service_links.make(svc.info["slug"], po_no, 1, logins["keeper"], 0)
+
+    # given someone the email was forwarded to, when they confirm without the code or with a guess, then it is refused
+    bare = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "100"})
+    assert bare.status_code == 409 and "needs a one-time code" in bare.text
+    page = client.post(
+        f"/confirm-service/{token}/code"
+    )  # whoever holds the link may ask, but the code goes to the login
+    (mail,) = [m for m in outbox.sent if "code is" in str(m["body"])]
+    code = str(mail["body"]).split("code is ")[1][:6]
+    assert page.status_code == 200 and code not in page.text and mail["to"] == notifications.email_of(logins["keeper"])
+    wrong = "000000" if code != "000000" else "111111"
+    guessed = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "100", "code": wrong})
+    assert guessed.status_code == 409 and "wrong code" in guessed.text
+    svc.expire_all()
+    assert svc.execute(text("select count(*) from service_entry")).scalar_one() == 0
+
+    # and with the requester's code it goes through, once
+    done = client.post(f"/confirm-service/{token}", data={"basis": "pct", "value": "100", "code": code})
+    assert done.status_code == 200
+    svc.expire_all()
+    assert svc.execute(text("select via from service_entry")).scalars().all() == ["emailed link"]
 
 
 def test_at_the_end_of_a_period_each_requester_gets_one_email_with_a_link_per_service(

@@ -149,8 +149,12 @@ def reverse_service(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[
 # ---- the emailed link -------------------------------------------------------------------------
 
 
+def _address_key(request: Request) -> str:
+    return f"service-link-bad:{request.client.host if request.client else 'unknown'}"
+
+
 def _bad_key(request: Request) -> str:
-    key = f"service-link-bad:{request.client.host if request.client else 'unknown'}"
+    key = _address_key(request)
     if ratelimit.count(key, WINDOW) >= MAX_BAD:
         raise LinkError("too many wrong links from this address; try again in a little while")
     return key
@@ -170,19 +174,28 @@ def _refused(message: str, status: int = 409) -> HTMLResponse:
 
 
 def _form(token: str, line: dict[str, Any], company: str, note: str = "") -> HTMLResponse:
+    code_action = f"/confirm-service/{escape(token)}/code"
+    code = (  # the one-time code goes only to the person the link names (a forwarded email cannot confirm)
+        "<label for=code>One-time code from your email</label>"
+        "<input id=code name=code type=text inputmode=numeric autocomplete=one-time-code maxlength=6 "
+        "pattern='[0-9]{6}' required>"
+        f"<p><button class=plain form=serviceCode formaction='{code_action}' formmethod=post formnovalidate>"
+        "Email me a code</button></p>"
+    )
     body = (
         f"<p>{escape(line['description'])} from {escape(line['supplier'])} on order {escape(line['po_no'])}.</p>"
         "<table><tr><th>Ordered</th><th>Confirmed so far</th><th>Order value</th></tr>"
         f"<tr><td>{escape(format_qty(line['qty']))} {escape(line['uom'] or '')}</td>"
         f"<td>{escape(format_qty(line['received_qty']))}</td><td>{escape(format_inr(line['amount']))}</td></tr></table>"
-        + (f"<p class=note>{escape(note)}</p>" if note else "")
+        + (f"<p class=note role=status>{escape(note)}</p>" if note else "")
+        + f"<form id=serviceCode method=post action='{code_action}'></form>"
         + f"<form method=post action='/confirm-service/{escape(token)}'>"
         "<p class=muted>How much of it was done? Give a percentage of the order, a quantity, or an amount in rupees.</p>"
         "<label for=basis>Measured as</label><select id=basis name=basis><option value=pct>Percent of the order</option>"
         "<option value=qty>Quantity</option><option value=amount>Amount (Rs)</option></select>"
         "<label for=value>How much (for example 100)</label><input id=value name=value inputmode=decimal required>"
         "<label for=remarks>Remarks (optional)</label><textarea id=remarks name=remarks rows=2 maxlength=500>"
-        "</textarea><p><button class=ok>Confirm</button></p></form>"
+        "</textarea>" + code + "<p><button class=ok>Confirm</button></p></form>"
         "<p class=muted>This link works once. Opening it confirms nothing.</p>"
     )
     return page(f"Confirm a service ({line['po_no']})", body, company=company)
@@ -201,6 +214,25 @@ def show_service_link(token: str, request: Request) -> HTMLResponse:
         return _refused(error.message, error.status)
 
 
+@router.post("/confirm-service/{token}/code", response_class=HTMLResponse)
+def send_service_code(token: str, request: Request) -> HTMLResponse:
+    """Email the person the link names a one-time code, then show the form again to type it in."""
+    try:
+        link = _link(token, request)
+        open_company(link.tenant)
+        with Session(routing.engine_for(link.tenant)) as db:
+            line, company = service_links.summary(db, link), notifications.company_name(db)
+            try:
+                address = service_links.send_code(db, link)
+            except LinkError as exc:
+                return _form(token, line, company, str(exc))
+    except LinkError as exc:
+        return _refused(str(exc), 400)
+    except Refused as error:
+        return _refused(error.message, error.status)
+    return _form(token, line, company, f"A code was sent to {address}. It works once and expires in 10 minutes.")
+
+
 @router.post("/confirm-service/{token}", response_class=HTMLResponse)
 def confirm_by_link(
     token: str,
@@ -208,16 +240,27 @@ def confirm_by_link(
     basis: Annotated[str, Form()],
     value: Annotated[str, Form()],
     remarks: Annotated[str, Form()] = "",
+    code: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
     try:
         link = _link(token, request)
         open_company(link.tenant)
         amount = Decimal(value.strip().replace(",", ""))
         with Session(routing.engine_for(link.tenant)) as db:
-            no = service_links.confirm(db, link, basis, amount, remarks.strip()[:500] or None, as_of=business_today())
+            no = service_links.confirm(
+                db,
+                link,
+                basis,
+                amount,
+                remarks.strip()[:500] or None,
+                code.strip()[:12] or None,
+                as_of=business_today(),
+            )
     except (InvalidOperation, ValueError):
         return _refused("the value must be a number", 422)
     except LinkError as exc:
+        if str(exc).startswith("wrong code"):  # guessing codes counts like a wrong link from this address
+            ratelimit.add(_address_key(request))
         return _refused(str(exc))
     except Refused as error:
         return _refused(error.message, error.status)

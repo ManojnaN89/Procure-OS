@@ -179,7 +179,7 @@ def _load(db: Session, proposal_id: int) -> Any:
     row = db.execute(
         text(
             "select id, action, payload, proposed_by_type, proposed_by_id, proposed_for, required_permission, document, "
-            "value, status, expires_at from proposal where id = :i for update"
+            "value, status, expires_at, execution, result from proposal where id = :i for update"
         ),
         {"i": proposal_id},
     ).first()
@@ -223,19 +223,7 @@ def approve(
     if run is None:
         db.rollback()
         raise ProposalError(f"no executor registered for '{p.action}'")
-    check = GUARDS.get(p.action)
-    if check is not None:
-        try:
-            check(db, dict(p.payload), approver)
-        except permissions.PermissionDenied:
-            db.rollback()
-            raise
-        except StaleError:
-            db.rollback()
-            raise
-        except Exception as exc:  # the action's own refusal (segregation of duties, not the named person): a 403
-            db.rollback()
-            raise permissions.PermissionDenied(str(exc)) from None
+    _guard(db, p, approver)
     _recommended(db, p, user_id, note, now)
     db.execute(
         text(
@@ -245,6 +233,54 @@ def approve(
     )
     audit.record(db, approver, "proposal.approved", "proposal", proposal_id, reason=note)
     db.commit()  # claimed: nobody else can approve it from here on
+    return _run(db, p, run, approver, proposer, note)
+
+
+def retry(db: Session, proposal_id: int, user_id: int, *, note: str | None = None) -> ProposalRef:
+    """An approved proposal whose action failed is run again, on purpose, by a person allowed to approve it: the same
+    permission, limit, segregation-of-duties and action checks as approving. The retry is claimed and committed first,
+    so two people never run it at once."""
+    p = _load(db, proposal_id)
+    if p.action in RETIRED:
+        db.rollback()
+        raise RetiredError(f"proposal {proposal_id} is retired: {RETIRED[p.action]}")
+    if p.status != "approved" or p.execution != "failed":
+        db.rollback()
+        raise ProposalError(f"proposal {proposal_id} has no failed action to retry")
+    run = EXECUTORS.get(p.action)
+    if run is None:
+        db.rollback()
+        raise ProposalError(f"no executor registered for '{p.action}'")
+    proposer = Actor(p.proposed_by_type, p.proposed_by_id, p.proposed_for)
+    approver = sod.user(user_id)
+    _authorize(db, p, user_id, proposer)
+    _guard(db, p, approver)
+    db.execute(text("update proposal set execution = null, result = null where id = :i"), {"i": proposal_id})
+    audit.record(db, approver, "proposal.retry", "proposal", proposal_id, before={"result": p.result}, reason=note)
+    db.commit()  # claimed: a second retry sees no failed action
+    return _run(db, p, run, approver, proposer, note)
+
+
+def _guard(db: Session, p: Any, approver: Actor) -> None:
+    check = GUARDS.get(p.action)
+    if check is None:
+        return
+    try:
+        check(db, dict(p.payload), approver)
+    except permissions.PermissionDenied:
+        db.rollback()
+        raise
+    except StaleError:
+        db.rollback()
+        raise
+    except Exception as exc:  # the action's own refusal (segregation of duties, not the named person): a 403
+        db.rollback()
+        raise permissions.PermissionDenied(str(exc)) from None
+
+
+def _run(db: Session, p: Any, run: Executor, approver: Actor, proposer: Actor, note: str | None) -> ProposalRef:
+    """Run a claimed proposal's action and record how it went (ok, or failed with the error, for a retry)."""
+    proposal_id = int(p.id)
     running = RUNNING.set((proposal_id, proposer))
     try:
         result = run(db, dict(p.payload), approver)

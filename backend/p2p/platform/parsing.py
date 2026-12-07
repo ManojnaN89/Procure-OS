@@ -10,8 +10,12 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from zipfile import ZipFile
 
 import openpyxl
+
+INFLATED_LIMIT = 25 * 1024 * 1024  # an Excel file whose parts unzip to more than this is refused (a zip bomb)
+ROW_LIMIT = 100_000  # rows read from one workbook, over all its sheets
 
 _converter: Any = None
 _lock = threading.Lock()
@@ -34,6 +38,16 @@ class ParsedDocument:
 
 class UnsupportedDocument(Exception):
     pass
+
+
+class TooLarge(UnsupportedDocument):
+    """The file unzips past the limit or has more rows than are read."""
+
+
+def inflated_size(data: bytes) -> int:
+    """What an Office file (a zip) would unzip to, from its own directory, before anything is unzipped."""
+    with ZipFile(io.BytesIO(data)) as archive:
+        return sum(entry.file_size for entry in archive.infolist())
 
 
 def _docling() -> Any:
@@ -74,11 +88,19 @@ def _parse_docling(data: bytes, filename: str) -> ParsedDocument:
 
 
 def _parse_xlsx(data: bytes) -> ParsedDocument:
+    if inflated_size(data) > INFLATED_LIMIT:
+        raise TooLarge("the Excel file is too large to read")
     wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     tables, parts = [], []
+    read = 0
     try:
         for ws in wb.worksheets:
-            rows = [["" if c is None else str(c) for c in row] for row in ws.iter_rows(values_only=True)]
+            rows = []
+            for row in ws.iter_rows(values_only=True):
+                read += 1
+                if read > ROW_LIMIT:
+                    raise TooLarge(f"the Excel file has more than {ROW_LIMIT:,} rows")
+                rows.append(["" if c is None else str(c) for c in row])
             rows = [r for r in rows if any(c.strip() for c in r)]
             if rows:
                 tables.append(ParsedTable(rows=rows, sheet=ws.title))

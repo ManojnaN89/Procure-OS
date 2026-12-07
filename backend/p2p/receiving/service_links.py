@@ -4,7 +4,8 @@ At the end of a period the person who asked for a service gets one email listing
 a link to a page that shows the line and asks how much was done. The link names one person and one order line, expires,
 and remembers how many confirmations the line had when it was sent: once a confirmation is made (from this link, another
 one, or the app) the link stops working. Opening it changes nothing; the confirmation is a separate button, with the same
-checks as the app, and the service entry says it came by an emailed link.
+checks as the app, and needs a one-time code emailed to the person the link names (as approval links, D-07), so a
+forwarded email cannot confirm. The service entry says it came by an emailed link.
 """
 
 import time
@@ -20,13 +21,14 @@ from sqlalchemy.orm import Session
 from p2p.approvals.email_links import EXPIRES_DAYS, LinkError
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
-from p2p.platform import audit, email_layout, notifications, outbox, public_url
+from p2p.platform import audit, email_layout, notifications, otp, outbox, public_url
 from p2p.platform.signing import SignatureError, Signer
 from p2p.receiving import services
 
 PURPOSE = "service-link"
 VIA = "emailed link"
 SIGNER = Signer(PURPOSE)
+CODES = otp.OneTimeCodes("service")
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,10 @@ class ServiceLink:
     user_id: int
     seen: int  # confirmations on the line when the link was made
     expires: int
+
+    @property
+    def ref(self) -> str:
+        return f"{self.po_no}:{self.line_no}:{self.seen}"
 
 
 def _count(db: Session, po_no: str, line_no: int) -> int:
@@ -87,10 +93,25 @@ def summary(db: Session, link: ServiceLink) -> dict[str, Any]:
     raise LinkError("this service is no longer waiting for your confirmation")
 
 
-def confirm(db: Session, link: ServiceLink, basis: str, value: Decimal, remarks: str | None, *, as_of: date) -> str:
-    """Confirm for the person the link names, with every check the app makes. Returns the service entry number."""
+def send_code(db: Session, link: ServiceLink) -> str:
+    """Email the person the link names a one-time code for this line. Returns the address it went to."""
     summary(db, link)
     try:
+        return CODES.issue(db, link.ref, link.user_id, subject=f"Your code to confirm a service on {link.po_no}")
+    except otp.CodeError as exc:
+        raise LinkError(str(exc)) from None
+
+
+def confirm(
+    db: Session, link: ServiceLink, basis: str, value: Decimal, remarks: str | None, code: str | None, *, as_of: date
+) -> str:
+    """Confirm for the person the link names, with their one-time code and every check the app makes (the code is used
+    up only when the confirmation goes through). Returns the service entry number."""
+    summary(db, link)
+    if not (code or "").strip():
+        raise LinkError("this needs a one-time code: ask for one (a code works once)")
+    try:
+        CODES.verify(db, link.ref, link.user_id, code)
         done = services.confirm(
             db,
             services.Confirmation(link.po_no, link.line_no, basis, value, remarks=remarks),
@@ -98,7 +119,7 @@ def confirm(db: Session, link: ServiceLink, basis: str, value: Decimal, remarks:
             as_of=as_of,
             via=VIA,
         )
-    except services.ServiceEntryError as exc:
+    except (services.ServiceEntryError, otp.CodeError) as exc:
         db.rollback()
         raise LinkError(str(exc)) from None
     return done.no
@@ -112,7 +133,11 @@ def compose(
     company: str = "",
 ) -> tuple[str, str]:
     """The email: each service still to confirm, with its link. A plain template; no model writes any of it."""
-    text_parts = ["Please confirm the services below were done (fully or in part). Each link works once.", ""]
+    text_parts = [
+        "Please confirm the services below were done (fully or in part). Each link works once and asks for a one-time "
+        "code sent to you.",
+        "",
+    ]
     blocks = ""
     for line in lines:
         what = f"{line['description']} from {line['supplier']} on {line['po_no']}"

@@ -292,6 +292,20 @@ def approve_proposal(proposal_id: int, body: Decision, db: Db, ctx: Ctx) -> dict
     return {"id": ref.id, "status": ref.status, "execution": ran[0], "result": ran[1]}  # did it run, and what it did
 
 
+@router.post("/proposals/{proposal_id}/retry")
+def retry_proposal(proposal_id: int, body: Decision, db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Run an approved proposal's failed action again (a person allowed to approve it; logged)."""
+    _known(db, proposal_id)
+    try:
+        ref = proposals.retry(db, proposal_id, ctx.user_id, note=body.note)
+    except permissions.PermissionDenied as exc:
+        raise HTTPException(403, str(exc)) from None
+    except proposals.ProposalError as exc:
+        raise HTTPException(409, str(exc)) from None
+    ran = db.execute(text("select execution, result from proposal where id = :i"), {"i": ref.id}).one()
+    return {"id": ref.id, "status": ref.status, "execution": ran[0], "result": ran[1]}
+
+
 @router.post("/proposals/{proposal_id}/reject")
 def reject_proposal(proposal_id: int, body: Decision, db: Db, ctx: Ctx) -> dict[str, Any]:
     _known(db, proposal_id)

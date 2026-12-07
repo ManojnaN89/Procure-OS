@@ -94,6 +94,16 @@ def test_settings_have_defaults_can_be_changed_by_an_admin_and_are_validated(env
     )
 
 
+def test_an_invalid_setting_value_is_refused_with_422(env: Env) -> None:
+    admin = env.h(env.admin, "Admin")
+    for bad in ({"stale_requisition_days": "abc"}, {"auto_replenishment": "maybe"}, {"nonsense": 1},
+                {"exception_flag_threshold_pct": 45, "currency_preset": "XYZ"}):  # fmt: skip
+        r = client.post("/api/settings", json=bad, headers=admin)
+        assert r.status_code == 422 and r.json()["error"], bad
+    # nothing of a refused save is kept, not even its valid part
+    assert client.get("/api/settings", headers=admin).json()["exception_flag_threshold_pct"] == "30"
+
+
 def test_a_changed_setting_is_logged_with_who_changed_it_and_the_old_value_and_an_unchanged_one_is_not(
     env: Env,
 ) -> None:
