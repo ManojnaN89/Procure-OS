@@ -114,6 +114,25 @@ def test_supplier_emails_use_the_configured_public_url_in_a_worker_without_serve
     assert supplier_links.url("tok") == "http://127.0.0.1:8191/supplier/tok"
 
 
+def test_no_mailed_link_is_built_from_the_request_the_server_is_answering() -> None:
+    # given the backend's source: a link in an email must come from public_url, never from the caller's host
+    # (a tunnel or proxy address the caller used would end up in a supplier's inbox)
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "backend" / "p2p"
+    reading_the_host = re.compile(
+        r"request\.base_url|request\.url_for|request\.url(?!\.path)|headers\.get\(.host|x-forwarded", re.I
+    )
+    offenders = [
+        str(path.relative_to(root))
+        for path in root.rglob("*.py")
+        if "migrations" not in path.parts and reading_the_host.search(path.read_text(encoding="utf-8"))
+    ]
+    # then no module does
+    assert offenders == [], offenders
+
+
 # ---- the email layout -------------------------------------------------------------------------------------------
 
 
