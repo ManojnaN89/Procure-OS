@@ -83,9 +83,39 @@ def test_the_api_answers_administrators_and_auditors_only(apex: str) -> None:
     assert client.get("/api/company/readiness", headers=as_store).status_code == 403
 
 
+def _single_signer(db: Session, value: str) -> None:
+    db.execute(
+        text(
+            "insert into org_setting (key, value) values ('payment_run_single_signer', :v) "
+            "on conflict (key) do update set value = excluded.value"
+        ),
+        {"v": value},
+    )
+
+
+@pytest.mark.parametrize("rule", ["SEP-14", "SEP-15", "SEP-18", "SEP-19"])
+def test_one_finance_person_for_the_run_controls_passes_only_with_the_single_signer_setting(
+    apex: str, rule: str
+) -> None:
+    # given Apex, where Finance proposes, signs and records runs
+    with Session(routing.engine_for(apex)) as db:
+        # when the setting is off, then the control needs a second person
+        _single_signer(db, "false")
+        off = _problems(readiness.check(db, apex, group="setup"), "separation")
+        # and when it is on, the control passes and a warning says one person does it all
+        _single_signer(db, "true")
+        found = readiness.check(db, apex, group="setup")
+        db.rollback()
+    assert any(f"({rule})" in p for p in off), off
+    assert not any(f"({rule})" in p for p in _problems(found, "separation"))
+    assert "separation" not in _failed(found) and found.ready
+    assert any("proposes, signs and records payment runs" in p for p in _problems(found, "payment_payers"))
+
+
 def test_a_maker_who_is_their_own_only_checker_fails_separation(apex: str) -> None:
     """Finance proposes payment runs; with the payment run rule naming Finance too, nobody else may approve them."""
     with Session(routing.engine_for(apex)) as db:
+        _single_signer(db, "false")
         db.execute(text("update approver_role set value = 'Finance' where role = 'manager'"))
         db.execute(
             text(

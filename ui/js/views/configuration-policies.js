@@ -10,7 +10,7 @@ const ConfigurationPolicies = {
     Receiving: ["receiving_buffer_days", "stock_freshness_days", "auto_store_check", "inventory_owner", "receipt_over_pct",
       "count_auto_value"],
     Invoices: ["tds_auto_confirm_zero", "tds_applicable_on_goods", "price_pct", "price_abs", "qty_pct", "tax_line_abs", "small_diff_abs", "max_invoice_age_days", "invoice_release_reason_min"],
-    Payments: ["auto_payment_run", "payment_run_day", "payment_run_window_days", "payment_run_otp_above",
+    Payments: ["auto_payment_run", "payment_run_day", "payment_run_window_days", "payment_run_otp_above", "payment_run_single_signer",
       "rtgs_from", "msme_max_days", "msme_no_agreement_days"],
     Budget: ["budget_policy", "auto_approve_requires_budget", "budget_warn_pct", "budget_block_pct", "ai_monthly_cost_cap_usd"],
     Notifications: ["ai_cost_warn_pct", "rfq_reminder_after_days", "rfq_max_reminders", "mail_authserv_id", "rfq_email_template",

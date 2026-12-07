@@ -648,6 +648,16 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         None,
         (),
     ),
+    "payment_run_single_signer": (
+        "org",
+        "bool",
+        "One finance person may review and sign a payment run",
+        "For small teams: the same finance person reviews the run and signs it; the one-time code is always required",
+        "false",
+        None,
+        None,
+        (),
+    ),
     "payment_run_day": (
         "org",
         "choice",

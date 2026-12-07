@@ -99,6 +99,42 @@ def test_marking_a_run_paid_by_hand_is_gone_and_a_reference_is_never_invented(le
     assert any(f"Payment reference: {pay_no}." in body for body in advice)
 
 
+def _return_by_the_signer(ledger: Session, outbox: Outbox) -> str:  # noqa: F811
+    """A filed run whose signer (the approver) writes down the bank's return of its payment."""
+    pin_today(date(2026, 11, 12))
+    finance, approver, _ = _people(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    run_no = _propose(ledger, finance, date(2026, 11, 12))
+    _file(ledger, outbox, run_no, finance, approver)
+    pay_no = str(ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one())
+    pin_today(date(2026, 11, 16))
+    settlement.failed(
+        ledger, pay_no, approver, reason="beneficiary account closed", value_date=date(2026, 11, 14),
+        evidence=settlement.Evidence(b"%PDF-1.4 return advice", "return.pdf", "application/pdf"),
+        tenant=ledger.info["slug"],
+    )  # fmt: skip
+    return pay_no
+
+
+def test_with_single_signer_the_signer_may_record_the_bank_return(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given the small-team setting, when the person who signed the run records its bank return
+    ledger.execute(text("insert into org_setting (key, value) values ('payment_run_single_signer', 'true')"))
+    ledger.commit()
+    pay_no = _return_by_the_signer(ledger, outbox)
+
+    # then it is recorded and the audit says one person signed and recorded
+    assert ledger.execute(text("select status from payment where no = :n"), {"n": pay_no}).scalar_one() == "failed"
+    assert ledger.execute(
+        text("select after from audit_event where action = 'payment.single_signer' and entity_id = :n"), {"n": pay_no}
+    ).scalar_one() == {"single_signer": True}
+
+
+def test_without_it_the_signer_cannot_record_the_bank_return(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    with pytest.raises(InvoiceError, match="this person approved the run"):
+        _return_by_the_signer(ledger, outbox)
+
+
 def test_a_returned_payment_reopens_its_invoices_and_a_run_pays_them_again(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given a settled payment, when the bank returns it, then the payment is failed, the invoice is approved and due
     # again, a task asks Finance to pay again, and a new run takes the same amount (Y8)

@@ -86,16 +86,17 @@ role_templates:
   Finance: [AP, Payment Preparer]
 role_permissions:
   Buyer: [request.create, request.view_own, request.approve, po.approve]
-  Finance: [grn.create, grn.inspect, payment.record]
-  Manager: [budget.view, budget.manage, payment.approve, advance.approve, reports.view, material.manage, invoice.view]
+  Finance: [grn.create, grn.inspect, payment.record, payment.approve]
+  Manager: [budget.view, budget.manage, advance.approve, reports.view, material.manage, invoice.view]
 role_permissions_revoked:
-  Manager: [supplier.propose, supplier.documents, contract.manage, benchmark.enter]
+  Manager: [supplier.propose, supplier.documents, contract.manage, benchmark.enter, payment.approve]
   Admin: [receipt.reconcile]
 supplier_activation_role: manager
 
 approver_roles:
   - [manager, designation, Manager]
   - [buyer, designation, Buyer]
+  - [finance, designation, Finance]
 
 cost_centres:
   - [CC-PRD, Production (materials), PRD, U01]
@@ -118,7 +119,7 @@ approval_rules: |
   VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
-  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,finance,1,2025-04-01,
   ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
@@ -145,6 +146,7 @@ settings:
   - [auto_store_check, "true", Run stock checks automatically]
   - [clean_match_approver, rule, A clean match is approved by the three-way match rule]
   - [auto_source_requests, "false", Buyer chooses when to source approved requests]
+  - [payment_run_single_signer, "true", One finance person reviews and signs a payment run (small team); the code is always asked]
   - [auto_payment_run, "true", Propose the weekly payment run for Finance review]
   - [budget_policy, block, Budget check result when a request exceeds the available budget (warn or block)]
   - [budget_warn_pct, "90", A request that brings the budget used to this percent or more carries a warning (decision D36)]

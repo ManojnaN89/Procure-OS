@@ -40,11 +40,12 @@ supplier_activation_role: manager  # the Manager checks a supplier's identity an
 role_permissions:
   Buyer: [grn.create]
   Approver: [grn.inspect]
+  Finance: [payment.approve]  # Finance signs payment runs; the Manager keeps advances
 # The Manager checks and activates what the Buyer prepares, so the Manager does not prepare it too (supplier changes,
 # documents, contracts, benchmarks: each two-person control keeps a second person). The administrator configures and
 # takes no part in a purchase (not even reviewing an Autopilot receipt case).
 role_permissions_revoked:
-  Approver: [supplier.propose, supplier.documents, contract.manage, benchmark.enter]
+  Approver: [supplier.propose, supplier.documents, contract.manage, benchmark.enter, payment.approve]
   Admin: [receipt.reconcile]
 regions:
 - {code: NS-GJ, name: Gujarat operations, locations: [NSW-VAD, NSW-HQ]}
@@ -86,6 +87,7 @@ approver_roles:
 - [purchase_manager, designation, Manager]
 - [director, designation, Manager]
 - [buyer, designation, Buyer]
+- [finance, designation, Finance]
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   NS-REQUEST-1,request,0.00,50000.00,ANY,ANY,ANY,ANY,auto,1,2025-12-01,
@@ -94,7 +96,7 @@ approval_rules: |
   NS-PO-2,po,50000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
   NS-PO_AMENDMENT-1,po_amendment,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
   NS-PRICE_VARIANCE-1,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
-  NS-PAYMENT_RUN-1,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
+  NS-PAYMENT_RUN-1,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,finance,1,2025-12-01,
   NS-SHORT_CLOSE-1,short_close,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
   NS-SUPPLIER_ACTIVATION-1,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
   NS-ADVANCE-1,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-12-01,
@@ -114,6 +116,7 @@ autonomy:
 # touchless orders (contract and safe-reorder lines) up to Rs 50,000 with GST, within 2% of the estimate
 touchless_rule: {effective_from: '2025-12-01', value_limit: '50000.00', price_pct: '2', note: Narmada touchless limit}
 settings:
+- [payment_run_single_signer, 'true', One finance person reviews and signs a payment run (small team); the code is always asked]
 - [auto_payment_run, 'true', Propose the weekly payment run for Finance review]
 - [budget_policy, warn, Show budget exceptions to the approver]
 - [auto_store_check, 'true', Propose the store check as soon as demand arrives]

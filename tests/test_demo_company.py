@@ -153,7 +153,7 @@ def test_nothing_is_open_yet_and_the_settings_are_in_place(apex: Apex) -> None:
     assert (
         db.execute(text("select value from app_setting where key = 'replenishment_department'")).scalar_one() == "PRD"
     )
-    assert {r[0] for r in db.execute(text("select role from approver_role"))} == {"buyer", "manager"}
+    assert {r[0] for r in db.execute(text("select role from approver_role"))} == {"buyer", "finance", "manager"}
     policy = autopilot_policy.policy_in_force(db, business_today())
     assert policy.enabled and not policy.trial_mode
     assert policy.autopilot_limit == Decimal("50000.00")

@@ -222,6 +222,34 @@ def test_the_goods_receiver_cannot_approve_the_run_that_pays_it(ledger: Session,
     assert ledger.execute(text("select in_run from invoice where no = :n"), {"n": inv_no}).scalar_one() is None
 
 
+def test_the_request_approver_cannot_approve_the_run_that_pays_it(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given an approved invoice whose request the run's approver (U5) approved
+    finance, _, _ = _people(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    request_no = ledger.execute(
+        text(
+            "select pl.request_no from invoice_line il join po_line pl on pl.po_no = il.po_no "
+            "and pl.line_no = il.po_line_no where il.invoice_no = :n"
+        ),
+        {"n": inv_no},
+    ).scalar_one()
+    assert request_no is not None
+    ledger.execute(text("delete from approval_step where request_no = :r"), {"r": request_no})
+    ledger.execute(
+        text(
+            "insert into approval_step (request_no, round, step, role, approver, status, acted_by) "
+            "values (:r, 1, 1, 'manager', 'U5', 'approved', 'U5')"
+        ),
+        {"r": request_no},
+    )
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+
+    # when a run is planned, then the item is left out and nothing is left to pay
+    with pytest.raises(InvoiceError, match="every item waits"):
+        _propose(ledger, finance)
+    assert ledger.execute(text("select in_run from invoice where no = :n"), {"n": inv_no}).scalar_one() is None
+
+
 # ---- 8. an invoice before the goods -----------------------------------------------------------
 
 

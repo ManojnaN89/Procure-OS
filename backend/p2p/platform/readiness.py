@@ -398,6 +398,11 @@ def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
     payers = chain_people(db, people, "payment_run", on)
     if not payers:
         return []
+    notice = [
+        f"{people.name(code)} proposes, signs and records payment runs (setting payment_run_single_signer)"
+        for code in sorted(payers & people.holding("payment.propose"), key=people.name)
+        if _single_signer(db)
+    ]
     others = chain_people(db, people, "price_variance", on)
     if _non_po_enabled(db, on):  # bills without an order exist only where a category may be billed so
         others |= chain_people(db, people, "non_po_invoice", on)
@@ -406,12 +411,25 @@ def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
         f"{people.name(code)} approves both a payment run and a price variance or non-PO bill: "
         "their invoices are left out of every run"
         for code in shared
-    ]
+    ] + notice
+
+
+# the run controls a small team's one finance person may hold together (setting payment_run_single_signer)
+SINGLE_SIGNER_RULES = {"SEP-14", "SEP-15", "SEP-18", "SEP-19"}
+
+
+def _single_signer(db: Session) -> bool:
+    from p2p.invoices import settlement  # noqa: PLC0415 - the setting's one reader
+
+    return settlement.single_signer(db)
 
 
 def _separation(db: Session, people: People, on: date) -> list[str]:
     problems: list[str] = []
+    single = _single_signer(db)
     for rule in SEPARATION:
+        if single and rule.code in SINGLE_SIGNER_RULES:
+            continue
         makers = _holders(db, people, rule.makers, on)
         if not makers:
             continue  # not in use
