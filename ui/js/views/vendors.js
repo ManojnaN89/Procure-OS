@@ -54,7 +54,7 @@ const VendorsView = {
     return onboarding
       ? [["", "In progress"], ["draft", "Under review"], ["prospect", "Prospects"]]
       : [["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"], ["blocked", "Blocked"],
-        ["attention", "Needs attention"], ["", "All"]];
+        ["", "All"]];
   },
 
   async list(container, onboarding, search = "") {
@@ -100,11 +100,10 @@ const VendorsView = {
     wrap.setAttribute("aria-busy", "true");
     wrap.setAttribute("data-filter-refresh", "");
     try {
-      const special = status === "attention";
       const canVerify = this.may("supplier.verify_docs");
       const [suppliers, directory, health, access] = await Promise.all([
-        API.getJSON(`/api/vendors${status && !special ? `?status=${encodeURIComponent(status)}` : ""}`),
-        status && !special ? API.getJSON("/api/vendors").catch(() => null) : null,
+        API.getJSON(`/api/vendors${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+        status ? API.getJSON("/api/vendors").catch(() => null) : null,
         !onboarding ? API.getJSON("/api/workspace/supplier-figures").catch(() => null) : null,
         this.may("supplier.activate") ? API.getJSON("/api/supplier-onboarding/queue?include_suppliers=false").catch(() => null) : null,
       ]);
@@ -112,15 +111,14 @@ const VendorsView = {
       const facts = new Map((health?.suppliers || []).map((row) => [row.id, row]));
       const matches = (row, key) => {
         if (!key) return !onboarding || ["draft", "prospect"].includes(row.status);
-        if (key === "attention") return ["expired", "expiring"].includes(facts.get(row.id)?.documents) || row.open_flags > 0;
         return row.status === key;
       };
       const rows = suppliers.filter((row) => matches(row, status));
-      const all = status && !special ? directory : suppliers;
+      const all = status ? directory : suppliers;
       document.getElementById("vendorFilters").innerHTML = UI.filterChips({ label: "Supplier status",
         items: this.listStatuses(onboarding)
           .map(([key, label]) => ({ key, label, active: key === status,
-            count: all && (health || key !== "attention") ? all.filter((row) => matches(row, key)).length : null })),
+            count: all ? all.filter((row) => matches(row, key)).length : null })),
       });
       document.getElementById("supplierSummary").textContent = plural(rows.length, "supplier");
       const canActivate = access?.can_activate;
@@ -132,7 +130,7 @@ const VendorsView = {
           { key: "supplier", label: "Supplier" },
           { key: "category", label: "Category", width: 190 },
           // a tab that names one status does not repeat it in every row
-          ...(onboarding || ["attention", ""].includes(status) ? [{ key: "status", label: "Status", width: 132 }] : []),
+          ...(onboarding || status === "" ? [{ key: "status", label: "Status", width: 132 }] : []),
           ...(onboarding ? [{ key: "contact", label: "Contact", width: 212 }, { key: "review", label: "Review", width: 170 }]
             : [{ key: "spend", label: "Ordered to date", numeric: true, width: 138 },
               { key: "score", label: "Score", numeric: true, width: 90 },

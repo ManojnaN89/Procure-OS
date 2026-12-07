@@ -49,6 +49,7 @@ from p2p.orders import (
     confirmation,
     dispatch,
     dispatch_notes,
+    manual_reminders,
     presentation,
     quotes,
     short_award,
@@ -2576,9 +2577,11 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
                 orders=[row["no"] for row in rows],
             )
         }
+    reminded = manual_reminders.last_sent(db, numbers)
     return [
         {
             **_po(r),
+            "reminded_at": _iso(reminded.get(r["no"])),
             "sending": r["no"] in sending,
             "sent_at": _iso(r["sent_at"]),
             "title": titles.get(r["no"]),
@@ -2592,6 +2595,22 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
         }
         for r in rows
     ]
+
+
+@router.get("/buyer-menu-counts")
+def buyer_menu_counts(db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.create"))]) -> dict[str, int]:
+    """The buyer's side-menu badges, from the same lists the tabs read: requests to source, orders with goods late."""
+    requests = list_requisitions(db, ctx, buying=True)
+    orders = list_purchase_orders(db, ctx)
+    return {
+        "to_source": sum(r["workflow_status"] == "approved" and r["stage"] == "sourcing" for r in requests),
+        "late": sum(
+            o["status"] in goods.RECEIVABLE
+            and not o["held"]
+            and bool(o["delivery"]["days_late"] or o["delivery"]["risk"])
+            for o in orders
+        ),
+    }
 
 
 def _po_undo(
@@ -2928,6 +2947,15 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         },
         "delivery_days_late": max(0, (today - overdue_on).days) if overdue_on else 0,
         "delivery_reminded_at": _iso(reminder),
+        "reminders": [
+            {
+                "at": _iso(row["at"]),
+                "by": _po_person(people, row["actor_id"]),
+                "to": row["sent_to"],
+                "kind": row["kind"],
+            }
+            for row in manual_reminders.history(db, no)
+        ],
         "can_remind_delivery": bool(
             contact
             and overdue_on
@@ -3734,6 +3762,18 @@ def acknowledge_purchase_order(
     except dispatch.DispatchError as exc:
         raise HTTPException(exc.status, str(exc)) from None
     return {"status": "acknowledged", "version": seen if seen is not None else current, "warnings": warnings}
+
+
+@router.post("/purchase-orders/{no}/remind")
+def remind_supplier(
+    no: str, payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.send"))]
+) -> dict[str, Any]:
+    """The buyer's "Follow up" (kind delivery) or "Remind" (kind order): the platform emails the supplier's order contact."""
+    try:
+        to = manual_reminders.send(db, ctx.slug, sod.user(ctx.user_id), no, str(payload.get("kind") or ""))
+    except manual_reminders.ReminderError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    return {"sent_to": to}
 
 
 @router.post("/purchase-orders/{no}/resend-link")

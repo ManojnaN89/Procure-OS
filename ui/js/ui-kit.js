@@ -247,17 +247,17 @@ const UI = {
   /**
    * The trail of a buying record, one shape on every screen: Request, Approved, RFQ, PO, Goods received, Invoice, Paid.
    * `facts` has one entry per step; leave a step out (null or undefined) when it does not apply, e.g. no `rfq` for a
-   * contract buy, and it is not drawn. An entry is { done, href, by, autopilot, lines, part, bad }: `autopilot` makes the
-   * Approved step say "by Autopilot", else `by` is the person. The first step not done is the current one.
+   * contract buy, and it is not drawn. An entry is { done, href, by, autopilot, lines, part, bad, title }: `autopilot` makes the
+   * Approved step say "by Autopilot", else `by` is the person. The first step not done is the current one (none when `stopped`).
    */
-  purchaseTrail({ label = "Progress", ...facts }) {
+  purchaseTrail({ label = "Progress", stopped = false, ...facts }) {
     const NAMES = { request: "Request", approved: "Approved", rfq: "RFQ", po: "PO", goods: "Goods received", invoice: "Invoice", paid: "Paid" };
     const steps = Object.entries(NAMES).filter(([key]) => facts[key]).map(([key, name]) => {
-      const { done = false, href, by, autopilot, lines = [], part = false, bad = false } = facts[key];
+      const { done = false, href, by, autopilot, lines = [], part = false, bad = false, title } = facts[key];
       const who = key === "approved" ? [[autopilot ? "by Autopilot" : by, autopilot ? "auto" : ""]] : [];
-      return { name, href, done, part, bad, who, lines };
+      return { name, href, done, part, bad, who, lines, title };
     });
-    const now = steps.findIndex((step) => !step.done);
+    const now = stopped ? -1 : steps.findIndex((step) => !step.done);
     return this.recordTrail({ label, steps, now, plain: true });
   },
 

@@ -184,6 +184,7 @@ const RequisitionsView = {
       this.rows = [...purchases, ...material.requests.map((r) => this.materialRow(r))].sort((a, b) =>
         (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0) || b.id.localeCompare(a.id));
       this.drawList();
+      Nav.loadBuyerCounts();
     } catch (error) {
       if (wrap.isConnected && turn === this.listTurn) wrap.innerHTML = error.status === 403
         ? UI.noAccess({ what: "requests", error })
@@ -2287,7 +2288,7 @@ const RequisitionsView = {
     </section>`;
   },
 
-  /** The shared trail (UI.recordTrail): Request, Approved, RFQ, PO, Goods received, Invoice, Paid; only the steps that apply. */
+  /** The shared trail (UI.purchaseTrail): Request, Approved, RFQ, PO, Goods received, Invoice, Paid; only the steps that apply. */
   pageTrail(r, p, docs, approval) {
     const total = this.liveCount(r);
     const progress = p.trail?.item_progress || {};
@@ -2297,26 +2298,24 @@ const RequisitionsView = {
     const ordered = Boolean(total && docs.ordered >= total);
     const received = progress.ordered > 0 && progress.received >= progress.ordered && !progress.part_received;
     const everyPo = (count) => inv.pos > 0 && count >= inv.pos;
-    const approver = approval.policy ? "Autopilot" : approval.name;
-    const steps = [
-      { name: "Request", done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }), this.esc(r.requested_by || "")] },
-      { name: "Approved", done: approval.approved, bad: ["rejected", "returned"].includes(approval.status),
-        lines: [approval.approved ? [approver && `by ${this.esc(approver)}`, approval.at && UI.date(approval.at, { short: true })].filter(Boolean).join(" · ")
-          : ({ rejected: "Rejected", returned: "Sent back" }[approval.status] || (p.waiting ? `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}` : ""))] },
-      (docs.liveRfqs.length || (p.buying?.rfq?.lines || 0) > 0) && { name: "RFQ", href: only(docs.liveRfqs, "rfqs"),
+    const approvedLine = approval.approved ? approval.at && UI.date(approval.at, { short: true })
+      : ({ rejected: "Rejected", returned: "Sent back" }[approval.status] || (p.waiting ? `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}` : ""));
+    const trail = UI.purchaseTrail({
+      label: "Request trail", stopped,
+      request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }), this.esc(r.requested_by || "")] },
+      approved: { done: approval.approved, bad: ["rejected", "returned"].includes(approval.status), lines: [approvedLine],
+        by: approval.name, autopilot: Boolean(approval.policy) },
+      rfq: (docs.liveRfqs.length || (p.buying?.rfq?.lines || 0) > 0) && { href: only(docs.liveRfqs, "rfqs"),
         done: docs.liveRfqs.length > 0 && !docs.openRfqs.length, part: docs.quotes > 0,
         lines: [docs.liveRfqs.length ? `${docs.quotes} of ${docs.invited} quotes` : ""] },
-      { name: "PO", href: only(docs.pos, "purchase-orders"), done: ordered, part: docs.pos.length > 0,
+      po: { href: only(docs.pos, "purchase-orders"), done: ordered, part: docs.pos.length > 0,
         lines: [docs.pos.length ? plural(docs.pos.length, "PO") : ""] },
-      { name: "Goods received", done: received, part: progress.received > 0,
+      goods: { done: received, part: progress.received > 0,
         lines: [progress.ordered ? `${progress.received || 0} of ${plural(progress.ordered, "item")}` : ""] },
-      { name: "Invoice", done: everyPo(inv.entered), part: inv.entered > 0, lines: [inv.pos ? `${inv.entered} of ${plural(inv.pos, "PO")}` : ""] },
-      { name: "Paid", done: everyPo(inv.paid), part: inv.paid > 0, lines: [inv.pos ? `${inv.paid} of ${plural(inv.pos, "PO")}` : ""] },
-    ].filter(Boolean);
-    const now = stopped ? -1 : steps.findIndex((step) => !step.done);
-    return `<section class="card req-trail" id="reqTrail" aria-label="Trail">${UI.recordTrail({
-      label: "Request trail", plain: true, now, steps,
-    })}</section>`;
+      invoice: { done: everyPo(inv.entered), part: inv.entered > 0, lines: [inv.pos ? `${inv.entered} of ${plural(inv.pos, "PO")}` : ""] },
+      paid: { done: everyPo(inv.paid), part: inv.paid > 0, lines: [inv.pos ? `${inv.paid} of ${plural(inv.pos, "PO")}` : ""] },
+    });
+    return `<section class="card req-trail" id="reqTrail" aria-label="Trail">${trail}</section>`;
   },
 
   pageTable(label, headings, rows, total = "") {

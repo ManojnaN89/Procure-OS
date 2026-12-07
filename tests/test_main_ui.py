@@ -375,9 +375,17 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": ["Home", "Master Data", "Exceptions", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
+    "Admin": [
+        "Home",
+        "Master Data",
+        "Exceptions",
+        "Configuration",
+        "Company onboarding",
+        "Integrations",
+        "Audit & Jobs",
+    ],
     "Requester": ["Home", "Purchase Requisitions"],
-    "Buyer": ["Home", "Master Data", "Requisitions", "Suppliers"],
+    "Buyer": ["Home", "Requisitions", "Suppliers"],
     "Store": ["Home", "Goods Receipt", "Inventory", "Material Requests"],
     "Quality": ["Home", "Quality Inspection", "Quality Holds"],
     "Planner": ["Home", "Material Planning", "Master Data"],

@@ -353,7 +353,7 @@ const Nav = {
         (!planning || this.permits(menuGrant[menu.key]));
       const allowed = this.tabs(menu).filter((tab) => (
         (regularMenu || (planning && ["shortages", "demand"].includes(tab.key) && (navigationRoles.has("storekeeper") || customRole)) ||
-          (menu.key === "master-data" && tab.key === "items" && Auth.can("master.view")) ||
+          (menu.key === "master-data" && tab.key === "items" && Auth.can("master.view") && !roles.includes("buyer")) ||
           (menu.key === "supplier-management" && tab.key === "vendors" && supplierPermission) ||
           (menu.key === "supplier-management" && tab.key === "contracts" && Auth.can("contract.activate")) ||
           (menu.key === "supplier-management" && ["documents", "bank"].includes(tab.key) && this.permits(tab.needs)) ||
@@ -692,7 +692,21 @@ const Nav = {
       const count = counts[link.dataset.navTab];
       badge.hidden = count == null;
       badge.textContent = count ?? "";
+      if (this.COUNT_TONES[link.dataset.navTab]) badge.dataset.tone = this.COUNT_TONES[link.dataset.navTab];
     }
+  },
+
+  /** Badges that warn (late orders) are red; the rest are plain. */
+  COUNT_TONES: { "purchase-orders": "red" },
+
+  /** The buyer's badges: requests to source and orders with goods late (nothing shown at zero). */
+  async loadBuyerCounts() {
+    if (!Auth.can("po.create") || !this.visible?.some((menu) => menu.key === "purchasing-workbench")) return;
+    try {
+      const data = await API.getJSON("/api/buyer-menu-counts");
+      const area = "purchasing-workbench";
+      this.setCounts(area, { ...this.counts?.get(area), requisitions: data.to_source || null, "purchase-orders": data.late || null });
+    } catch { /* the menu works without its badges */ }
   },
 
   reveal(key) {

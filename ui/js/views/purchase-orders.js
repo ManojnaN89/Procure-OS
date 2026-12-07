@@ -70,7 +70,7 @@ const PurchaseOrdersView = {
     container.innerHTML = `
       <div class="page-header page-header-row"><h1>Purchase orders</h1></div>
       <div class="buying-list-tools"><div id="poViews"></div>
-        <div class="table-toolbar">${Auth.me?.role_peers?.Buyer > 1 ? `<label class="u-row"><input type="checkbox" id="mineOrders"${this.mine ? " checked" : ""}> Mine</label>` : ""}
+        <div class="table-toolbar">${UI.mineSwitch("Buyer", this.mine)}
           <label class="table-search"><span class="sr-only">Search orders</span>
             <input id="listSearch" type="search" placeholder="Search orders" value="${this.esc(params.search)}"></label>
         </div>
@@ -82,12 +82,11 @@ const PurchaseOrdersView = {
       Router.rememberFilters({ search: query || null });
       this.listTable?.search(query);
     });
-    const mineBox = container.querySelector("#mineOrders");
-    if (mineBox) mineBox.onchange = (event) => {
-      this.mine = event.target.checked;
-      Router.rememberFilters({ mine: this.mine ? "1" : null });
+    UI.bindMineSwitch(container, (on) => {
+      this.mine = on;
+      Router.rememberFilters({ mine: on ? "1" : null });
       if (this.rows) this.drawRows();
-    };
+    });
     await this.loadRegister();
     const table = container.querySelector("#tableWrap");
     if (table) this.watchSupplierStages(table, () => this.loadRegister(), () => this.supplierStages(),
@@ -146,6 +145,7 @@ const PurchaseOrdersView = {
         };
       });
       this.drawRows();
+      Nav.loadBuyerCounts();
     } catch (error) {
       if (wrap.isConnected) wrap.innerHTML = error.status === 403
         ? UI.noAccess({ what: "purchase orders", error }) : UI.errorState({ title: "Purchase orders could not load" });
@@ -205,7 +205,8 @@ const PurchaseOrdersView = {
             amount: UI.wholeMoney(r.amount),
             due: this.dueCell(r),
             status: this.statusCell(r, view.key),
-            actions: action ? `<button type="button" class="btn btn-sm" data-po-action="${action.key}">${action.label}</button>` : "",
+            actions: action ? `<button type="button" class="btn btn-sm" data-po-action="${action.key}">${action.label}</button>${
+              ["remind", "followup"].includes(action.key) && r.reminded_at ? `<div class="cell-muted">${this.remindedWords(r.reminded_at)}</div>` : ""}` : "",
           },
         };
       }),
@@ -243,27 +244,25 @@ const PurchaseOrdersView = {
     };
   },
 
-  // moves to the shared words helper at merge
   /** The order's one status in words: the supplier's answer while it is open, the shortfall once goods arrive. */
   statusWords(r) {
     const status = this.displayStatus(r);
     const stage = r.supplierStage;
     const d = r.delivery;
     if (r.held) return ["On hold", "held"];
-    if (status === "cancelled" && stage?.kind === "decline") return ["Declined by supplier", "blocked"];
+    if (status === "cancelled" && stage?.kind === "decline") return [SUPPLIER_CONFIRMATION.declined.label, "blocked"];
     if (["pending", "submitted"].includes(status)) return ["Awaiting approval", "waiting"];
     if (status === "approved") return [r.sending ? "Sending to supplier" : "Ready to send", "info"];
     if (["sent", "acknowledged", "part_received"].includes(status) && d?.part_received && d.received_lines < d.active_lines) {
-      const short = d.short ? `${formatQty(d.short)} ${UI.unit(d.uom)} short` : `${plural(d.short_lines, "item")} short`;
-      return [`Partially received · ${short}`, "waiting"];
+      const short = d.short ? `${formatQty(d.short)} ${UI.unit(d.uom)}` : plural(d.short_lines, "item");
+      return [partialStatus(short), "waiting"];
     }
-    if (status === "sent") {
-      if (stage?.kind === "decline") return ["Declined by supplier", "blocked"];
-      if (r.answer?.change || stage?.change_status === "proposed" || stage?.change_status === "waiting_approval"
-        || stage?.kind === "change") return ["Change asked by supplier", "blocked"];
-      return ["Supplier to confirm", "waiting"];
+    const confirmation = (status === "sent" || status === "acknowledged") && supplierConfirmation(r);
+    if (confirmation) {
+      const change = r.answer?.change && confirmation.key === "pending";
+      const key = change ? "change" : confirmation.key;
+      return [change ? "Change asked" : confirmation.label, { pending: "waiting", confirmed: "done" }[key] || "blocked"];
     }
-    if (status === "acknowledged") return ["Confirmed by supplier", "done"];
     if (status === "received") return ["Received", "done"];
     return [Terms.plain(status), ["cancelled", "rejected"].includes(status) ? "blocked" : "draft"];
   },
@@ -301,31 +300,27 @@ const PurchaseOrdersView = {
     return null;
   },
 
-  /** The reminder email to the supplier's contact, drafted in the person's own mail app (the order page and the list share it). */
-  reminderHref(po, kind) {
-    const contact = po.supplier_contact;
-    if (!contact?.email) return "";
-    const ask = kind === "delivery"
-      ? `Please confirm the delivery date for the outstanding items on ${po.id}, due ${UI.date(po.delivery_due)}.`
-      : `Please confirm that you accept ${po.id}, sent on ${UI.date(po.sent_at)}.`;
-    const subject = `${kind === "delivery" ? "Delivery" : "Order"} reminder for ${po.id}`;
-    return `mailto:${encodeURIComponent(contact.email)}?subject=${encodeURIComponent(subject)}&amp;body=${encodeURIComponent(
-      `Dear ${contact.name || po.supplier},
-
-${ask}
-
-Thank you.`)}`;
+  /** "Reminded today" / "Reminded 2d ago": the last reminder a person sent from here. */
+  remindedWords(at) {
+    if (!at) return "";
+    const days = Math.max(0, Math.round((Date.parse(new Date().toDateString()) - Date.parse(new Date(at).toDateString())) / 864e5));
+    return days ? `Reminded ${days}d ago` : "Reminded today";
   },
 
-  /** Row "Remind" / "Follow up": confirm, read the order for its contact, and open the same reminder email. */
+  /** Ask the server to email the supplier (Follow up = delivery, Remind = order); it refuses a second one on the same day. */
+  async sendReminder(no, kind) {
+    const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(no)}/remind`, { kind });
+    if (!res.ok) throw new Error(this.detail(res.data, "The reminder was not sent."));
+    UI.actionToast({ number: no, outcome: "reminder sent", detail: res.data.sent_to, href: this.href({ id: no }) });
+  },
+
+  /** Row "Remind" / "Follow up": confirm, then the platform sends the email. */
   remindFromList(button, key) {
     UI.confirmInline(button, {
       question: `Email a reminder for ${key}?`,
       onYes: async () => {
-        const po = await API.getPurchaseOrder(encodeURIComponent(key));
-        const href = this.reminderHref(po, button.dataset.poAction === "remind" ? "order" : "delivery");
-        if (!href) throw new Error("This supplier has no contact email on file.");
-        location.href = href.replace(/&amp;/g, "&");
+        await this.sendReminder(key, button.dataset.poAction === "remind" ? "order" : "delivery");
+        await this.loadRegister();
       },
     });
   },
@@ -617,23 +612,21 @@ Thank you.`)}`;
     </div>`;
   },
 
-  // moves to the shared words helper at merge
   confirmationWords(po) {
-    const stage = po.supplierStage;
-    if (po.status === "cancelled" && stage?.kind === "decline") return "Declined";
-    if (stage?.kind === "decline") return "Declined";
-    if (stage?.change_status === "proposed" || stage?.change_status === "waiting_approval") return "Change asked";
-    if (po.acknowledged_version === po.version && po.acknowledged_at) return `Confirmed by supplier · ${UI.date(po.acknowledged_at, { short: true })}`;
-    if (po.sent_at) return "Supplier to confirm";
-    return "Not sent yet";
+    const state = supplierConfirmation(po);
+    if (!state) return "Not sent yet";
+    return state.key === "confirmed" && po.acknowledged_at
+      ? `${state.label} · ${UI.date(po.acknowledged_at, { short: true })}` : state.label;
   },
 
-  // moves to the shared words helper at merge
   receivedWords(po) {
     const lines = (po.lines || []).filter((line) => line.status !== "cancelled");
     if (lines.length === 1) {
       const [line] = lines;
-      return `${formatQty(line.received_qty)} of ${UI.quantity(line.qty, line.uom)}`;
+      const short = Number(line.qty) - Number(line.received_qty);
+      return short > 0 && Number(line.received_qty) > 0
+        ? receivedProgress(formatQty(line.received_qty), UI.quantity(line.qty, line.uom), formatQty(short))
+        : `${formatQty(line.received_qty)} of ${UI.quantity(line.qty, line.uom)}`;
     }
     const covered = po.delivery_progress?.covered;
     return lines.length ? `${covered ?? 0} of ${plural(lines.length, "item")}` : "—";
@@ -710,36 +703,37 @@ Thank you.`)}`;
     ].filter(Boolean);
   },
 
-  // UI.purchaseTrail at merge
   /** The short trail: Request, Approved, RFQ (only if there was one), PO, Goods received, Invoice, Paid. */
   trail(po, steps = this.trailSteps(po)) {
     const by = (name) => steps.find((step) => step.name === name);
     const stopped = ["cancelled", "rejected"].includes(this.displayStatus(po));
     const date = (step) => step?.event?.at && UI.date(step.event.at, { short: true });
-    const who = (step) => step?.event?.name && (step.event.name === "Autopilot" ? "by Autopilot" : this.esc(step.event.name));
     const receive = by("Receive") || by("Service");
     const quality = by("Quality");
+    const fact = (step, ...lines) => step && {
+      done: step.done, href: step.href, part: step.part, lines: [date(step), ...lines],
+      bad: !stopped && !step.done && Boolean(step.bad || step.failed),
+    };
+    const approved = fact(by("Approved"));
+    const name = by("Approved")?.event?.name;
+    if (approved) Object.assign(approved, { by: name, autopilot: name === "Autopilot" });
     const goods = receive && {
-      ...receive, name: "Goods received", done: receive.done && !quality?.failed, bad: Boolean(receive.late || quality?.failed),
+      done: receive.done && !quality?.failed, part: receive.part, href: receive.href,
+      bad: !stopped && !(receive.done && !quality?.failed) && Boolean(receive.late || quality?.failed),
       title: quality?.failed ? "Some items failed the quality check" : "",
       lines: [receive.done ? date(receive) : receive.late ? `${plural(receive.late, "day")} late` : receive.part ? "Part received"
-        : receive.due && `Due ${UI.date(receive.due, { short: true })}`],
+        : receive.due && `Due ${UI.date(receive.due, { short: true })}`].filter(Boolean),
     };
-    const line = (step, ...extra) => ({ ...step, lines: [date(step), ...extra] });
-    const list = [
-      by("Request") && line(by("Request")),
-      by("Approved") && line({ ...by("Approved"), name: "Approved" }, who(by("Approved"))),
-      by("RFQ") && line(by("RFQ")),
-      { name: "PO", done: Boolean(by("Sent")?.done), event: by("Sent")?.event, lines: [date(by("Sent"))] },
+    const invoice = by("Invoice");
+    return UI.purchaseTrail({
+      label: "Purchase order trail", stopped,
+      request: fact(by("Request")), approved, rfq: fact(by("RFQ")),
+      po: { done: Boolean(by("Sent")?.done), lines: [date(by("Sent"))].filter(Boolean) },
       goods,
-      by("Invoice") && { ...by("Invoice"), lines: [by("Invoice").done ? date(by("Invoice")) : "",
-        by("Invoice").failed ? "Blocked" : ""] },
-      by("Paid") && line(by("Paid")),
-    ].filter(Boolean);
-    const now = stopped ? -1 : list.findIndex((step) => !step.done);
-    return UI.recordTrail({ label: "Purchase order trail", plain: true, now, steps: list.map((step) => ({
-      ...step, bad: !stopped && !step.done && Boolean(step.bad || step.failed), lines: (step.lines || []).filter(Boolean),
-    })) });
+      invoice: invoice && { ...fact(invoice, invoice.failed ? "Blocked" : ""), done: invoice.done,
+        lines: [invoice.done ? date(invoice) : "", invoice.failed ? "Blocked" : ""].filter(Boolean) },
+      paid: fact(by("Paid")),
+    });
   },
 
   currentState(po, steps) {
@@ -1019,6 +1013,7 @@ Thank you.`)}`;
       ...(po.receipts || []).map((r) => ({ at: r.at, who: r.name, what: `Received ${this.recordLink(r.id, this.receiptHref(r))}` })),
       ...(po.invoice_progress?.records || []).map((i) => ({ at: i.at, who: i.name, what: `Entered invoice ${this.recordLink(i.id, this.invoiceHref(i))}` })),
       ...(po.delivery_reminded_at ? [{ at: po.delivery_reminded_at, who: "Autopilot", what: "Sent a delivery reminder" }] : []),
+      ...(po.reminders || []).map((r) => ({ at: r.at, who: r.by, what: `Reminder sent to ${this.esc(po.supplier)} · ${UI.date(r.at, { short: true })}` })),
     ];
   },
 
@@ -1081,8 +1076,7 @@ Thank you.`)}`;
     const btn = (id, label, icon) => `<button type="button" class="btn" id="${id}"><i class="ti ${icon}" aria-hidden="true"></i>${label}</button>`;
     const invoice = po.invoice_progress?.records?.find((row) => row.href && row.status !== "paid");
     const contact = po.supplier_contact;
-    const reminder = po.can_remind_delivery && contact?.email
-      ? `<a class="btn" title="Draft a reminder in your email app" href="${this.reminderHref(po, "delivery")}">Send reminder</a>` : "";
+    const reminder = po.can_remind_delivery && contact?.email ? btn("poRemind", "Send reminder", "ti-mail") : "";
     const receive = may.receive && `<a class="btn" id="poReceive" href="#/receiving/${encodeURIComponent(po.id)}">Receive</a>`;
     const delivery = po.delivery_progress;
     const waitingToReceive = !delivery || delivery.covered < delivery.lines;
@@ -1628,6 +1622,10 @@ Thank you.`)}`;
         await refresh();
       });
     });
+    on("poRemind", (button) => run(button, "poChangeNote", async () => {
+      await this.sendReminder(po.id, "delivery");
+      await refresh();
+    }));
     on("poResend", (button) => run(button, "poChangeNote", async () => {
       const res = await API.postJSON(url("resend-link"), {});
       if (!res.ok) throw new Error(this.detail(res.data, "The order was not sent again."));

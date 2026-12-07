@@ -253,20 +253,25 @@ test("the overdue delivery link opens only overdue lines and the receive page sh
   assert.ok(row.includes(header.owner));
 });
 
-test("purchase order trail sorts actual event times across offsets and leaves future steps last", () => {
-  const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
-    UI: { recordTrail: (data) => data, date: String }, escapeHtml: String,
-  });
+test("a cancelled order's trail has no current step and the supplier words come from the shared helpers", () => {
+  const escapeHtml = String;
+  const rupeeDigits = load("badges.js", "rupeeDigits");
+  const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits, document: { readyState: "loading", addEventListener() {} } });
+  const words = load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, SUPPLIER_CONFIRMATION })", { escapeHtml });
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, escapeHtml, Terms: { plain: String }, ...words,
+    plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`, formatQty: String });
   const steps = [
-    { name: "Award", done: true, event: { at: "2026-12-04T09:00:00+05:30" } },
-    { name: "Approved", done: true, event: { at: "2026-12-04T04:00:00Z" } },
-    { name: "Sent", done: true, event: { at: "2026-11-22T11:00:00Z" } },
-    { name: "Accepted", done: false },
+    { name: "Request", done: true, event: { at: "2026-11-22T11:00:00Z" } },
+    { name: "Approved", done: true, event: { at: "2026-11-23T04:00:00Z", name: "Autopilot" } },
+    { name: "Sent", done: false },
   ];
-  const trail = view.trail({ status: "sent" }, steps);
-  assert.deepEqual(Array.from(trail.steps, (step) => step.name), ["Sent", "Award", "Approved", "Accepted"]);
-  assert.equal(trail.steps[0].lines[0], steps[2].event.at);
-  assert.equal(trail.now, 3);
+  const trail = view.trail({ status: "cancelled" }, steps);
+  assert.doesNotMatch(trail, /aria-current/);
+  assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO", "Paid"].slice(0, 3));
+  assert.deepEqual(Array.from(view.statusWords({ status: "sent" })), ["Supplier to confirm", "waiting"]);
+  assert.deepEqual(Array.from(view.statusWords({ status: "acknowledged" })), ["Confirmed by supplier", "done"]);
+  assert.deepEqual(Array.from(view.statusWords({ status: "sent", supplierStage: { kind: "date", change_status: "proposed" } })), ["Change asked", "blocked"]);
+  assert.equal(view.confirmationWords({ status: "approved" }), "Not sent yet");
 });
 
 test("admin job schedule uses the last completed run when the worker is idle and expands job names", async () => {
@@ -421,6 +426,7 @@ test("the approved sidebar groups keep their first page and the moved stock link
   Nav.visible = Nav.visibleMenus();
   assert.deepEqual(labels("Purchasing Workbench"), ["Purchase requests", "RFQs & Quotations", "Purchase Orders", "Autopilot activity"]);
   assert.deepEqual(labels("Suppliers"), ["Supplier list", "Contracts"]);
+  assert.equal(menu("Master Data"), undefined, "a buyer looks items up through search and links, not the master");
   roles = ["purchase_manager"];
   grants.add("supplier.verify_docs").add("po.approve");
   Nav.visible = Nav.visibleMenus();
@@ -622,6 +628,7 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
 
 test("the purchase request shows one RFQ menu, named approval, linked records and five tabs", () => {
   const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+  const kit = load("ui-kit.js", "UI", { escapeHtml: escape, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
     Auth: { can: () => true },
     Notifications: { subscribe() {} },
@@ -631,6 +638,7 @@ test("the purchase request shows one RFQ menu, named approval, linked records an
     formatQty: (qty) => qty,
     statusBadge: (status) => status,
     UI: {
+      purchaseTrail: (facts) => kit.purchaseTrail(facts),
       loadStyles() {},
       documentNumber: (no, { href }) => href ? '<a href="' + href + '">' + no + '</a>' : no,
       documentPattern: () => /\b(?:PO|RFQ)-[\w-]+/g,
@@ -677,11 +685,10 @@ test("the purchase request shows one RFQ menu, named approval, linked records an
   assert.doesNotMatch(html, /U23|Enter quotes for/);
   assert.match(html, /href="#\/mrp\/MRP-1"/);
   assert.match(html, /href="#\/purchase-orders\/PO-1"/);
-  assert.match(html, /1 RFQ has no quote yet · <a href="#\/rfqs\/RFQ-1"/);
-  assert.match(html, /2 RFQs · 1 of 4 quotes in/);
-  assert.match(html, /class="is-done"><span class="rec-step-mark" aria-hidden="true">✓/);
-  assert.match(html, /class="is-part"><span class="rec-step-mark" aria-hidden="true"><\/span>/);
-  assert.match(html, /aria-label="Items".*aria-label="Purchase orders".*aria-label="RFQs".*Approval & budget.*aria-label="History"/s);
+  assert.match(html, /1 of 4 quotes/);
+  assert.match(html, /class="is-done">\s*<span class="rec-step-mark" aria-hidden="true">✓/);
+  assert.match(html, /class="is-now is-part"[^>]*>\s*<span class="rec-step-mark" aria-hidden="true"><\/span>/);
+  assert.match(html, /Approval &(?:amp;)? budget.*Purchase orders.*RFQs.*History/s);
 });
 
 test("the PO trail shows a late delivery, and adds sourcing steps only for an RFQ", () => {
@@ -704,12 +711,12 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
     can_remind_delivery: true, supplier_contact: { email: "sales@deccan.example" },
   };
   const trail = view.trail(po);
-  assert.match(trail, /Ramesh Patil · Deccan Castings/);
-  assert.match(trail, /Due 1 Dec<br>3 days late/);
+  assert.match(trail, /by Autopilot/);
+  assert.match(trail, /3 days late/);
   assert.match(trail, /is-now is-bad/);
   assert.match(trail, /class="rec-step-mark" aria-hidden="true">✓</);
   assert.doesNotMatch(trail, />RFQ<|>Award<|Not needed|class="rec-step-mark" aria-hidden="true">\d/);
-  assert.match(view.decisionParts(po, {}).primary, /mailto:[^"]+">Send reminder/);
+  assert.match(view.decisionParts(po, {}).primary, /id="poRemind"[^>]*>.*Send reminder/s);
   assert.equal(view.decisionParts({ ...po, can_remind_delivery: false }, {}).primary, "");
 
   const rfqTrail = view.trail({
@@ -717,7 +724,6 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
     receipts: [{ id: "GRN-1", status: "posted", at: "2026-12-01", inspection: "pending" }],
   });
   assert.match(rfqTrail, /href="#\/rfqs\/RFQ-2\?tab=quotes">RFQ/);
-  assert.match(rfqTrail, />Award</);
   assert.match(rfqTrail, /is-now is-part/);
   assert.match(UI.recordTrail({ label: "RFQ", steps: [{ name: "Quotes" }], now: 0 }), />1<\/span>/);
 });
@@ -857,28 +863,16 @@ test("MSME deadline rows show who reviews overdue invoices and who schedules pay
   assert.equal(view.msmeHandoff({ days_late: 0 }).nextStep, "Schedule payment by the deadline");
 });
 
-test("unconfirmed orders show the buyer and the action for the supplier’s response", () => {
-  const table = { querySelector: () => null, querySelectorAll: () => [] };
-  let rendered;
+test("the answer tab shows how long an unconfirmed order has waited, in place of a status chip", () => {
   const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
-    document: { getElementById: () => table }, Auth: { can: () => false }, IntersectionObserver: class {},
-    UI: { filterChips: () => "", bindFilterChips() {}, dataTable: (data) => { rendered = data; return ""; },
-      bindTable: () => ({ search() {} }), recordButton: String, date: String, tableText: String, wholeMoney: String },
+    Terms: { plain: String }, Auth: { can: () => false }, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`,
+    ...load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, SUPPLIER_CONFIRMATION })", { escapeHtml: String }),
+    UI: { tableText: String, date: String, statusChip: (label) => `chip:${label}` },
   });
-  view.view = "answer";
-  view.rows = [
-    { id: "PO-1", supplier_answer_pending: true, buyer_name: "Neha" },
-    { id: "PO-2", supplier_answer_pending: true, supplier_change_pending: true },
-  ];
-  for (const method of ["listTitle", "autopilotLine", "supplierStageMarkup", "deliveryChip", "orderStatusChip"]) {
-    view[method] = () => "";
-  }
-  view.drawRows();
-  assert.ok(rendered.columns.some(({ label }) => label === "Next step"));
-  assert.equal(rendered.rows[0].cells.owner, "Neha");
-  assert.equal(rendered.rows[0].cells.nextStep, "Follow up for confirmation");
-  assert.equal(rendered.rows[1].cells.owner, "Buyer");
-  assert.equal(rendered.rows[1].cells.nextStep, "Review the supplier’s change");
+  const row = { id: "PO-1", status: "sent", sent_at: "2026-12-01", answer: { days_waiting: 3 } };
+  assert.equal(view.statusCell(row, "answer"), "Sent 3 days ago");
+  assert.equal(view.statusCell(row, "open"), "chip:Supplier to confirm");
+  assert.equal(view.statusCell({ id: "PO-2", status: "sent", answer: { change: true } }, "open"), "chip:Change asked");
 });
 
 test("buyer and supplier show the same cutoff wording and receipts show IST posting time", () => {
@@ -971,10 +965,6 @@ test("one Approve order click opens Confirm and automatic dispatch excludes huma
   const sending = { status: "approved", sending: true, can_send: true };
   assert.equal(view.currentState(sending, [])[0], "Sending to supplier");
   assert.doesNotMatch(view.decisionParts(sending, {}).primary, /Send to supplier/);
-  const byAutopilot = view.VIEWS.find((item) => item.key === "autopilot").test;
-  assert.equal(byAutopilot({ automatic_issue: "human", sent_at: "2026-12-04", autopilot_release: { state: "sent" } }), false);
-  assert.equal(byAutopilot({ automatic_issue: "autopilot", sent_at: "2026-12-04" }), true);
-  assert.equal(byAutopilot({ automatic_issue: "autopilot" }), false);
 });
 
 test("Apex screen text shows readable quantities, units, dates and store check rules", () => {
