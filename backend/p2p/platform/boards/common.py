@@ -180,6 +180,11 @@ ICONS = {
 INFORM_ONLY = {"to_receive", "rfq_wait", "rfq_award", "to_acknowledge", "restock", "to_source"}
 
 
+def _proposal_key(proposal_id: Any) -> str:
+    """How a proposal with no record of its own (a budget change) is told apart from the next one, whichever list names it."""
+    return "" if proposal_id is None else f"proposal {proposal_id}"
+
+
 def decision_rows(items: list[dict[str, Any]]) -> list[Row]:
     out = []
     for item in items:
@@ -209,7 +214,7 @@ def decision_rows(items: list[dict[str, Any]]) -> list[Row]:
             Row(
                 title=f"{label}: {what}" if what else label,
                 record=record,
-                subject=str(item.get("subject") or subject),
+                subject=str(item.get("subject") or subject or _proposal_key(item.get("proposal_id"))),
                 href=href,
                 detail=str(item.get("detail") or ""),
                 reason=label,
@@ -230,7 +235,7 @@ def exception_rows(rows: list[dict[str, Any]]) -> list[Row]:
             title=str(r.get("title") or r.get("kind_title") or "Case"),
             record=str((r.get("subject") if r["kind"] == "proposal" else r.get("ref")) or ""),
             href=exception_href(r),
-            subject=str(r.get("subject") or ""),
+            subject=str(r.get("subject") or (str(r["ref"]).lower() if r["kind"] == "proposal" else "")),
             detail=str(r.get("issue") or r.get("reason") or ""),
             reason=str(r.get("kind_title") or ""),
             tone=AMBER if (r.get("age_days") or 0) > 2 else "",

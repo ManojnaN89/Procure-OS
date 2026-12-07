@@ -26,7 +26,7 @@ from p2p.formulas.calendar import IST, BusinessCalendar, business_now
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.payment import bank_return_reason
-from p2p.formulas.words import place_words, unit_words
+from p2p.formulas.words import job_name, place_words, unit_words
 from p2p.invoices import release
 from p2p.invoices.service import asked_or_confirmed
 from p2p.orders import document as po_document
@@ -643,9 +643,7 @@ def _job_failure_words(kind: str, error: str, attempts: int) -> tuple[str, str, 
                 "Check item quantities in the reorder settings, then run again.",
             )
         return "Daily restock", "The daily restock run stopped.", "Check the restock settings, then run again."
-    title = {"send_po": "Send purchase order", "ai_feed_project": "Update the AI activity feed"}.get(
-        kind, "Background job"
-    )
+    title = job_name(kind) if kind not in {"", "None"} else "Background job"
     return (
         title,
         f"The background job stopped after {attempts} attempts.",

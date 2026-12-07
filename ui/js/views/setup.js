@@ -54,7 +54,7 @@ const SetupView = {
       const legacyStep = !embedded && this.wizard[Number(params.step) - 1];
       const step = legacyStep ? Number(params.step) : 6;
       host.innerHTML = (legacyStep ? this.wizardNavigation(step) : "") + (step < 6 ? this.wizardContent(step, ready, people.value) :
-        `<div class="control-columns"><div class="u-stack" style="min-width:0">${this.checklistCard(checklist, params.checks, area)}${
+        `<div class="control-columns"><div class="u-stack" style="min-width:0">${this.checklistCard(checklist, params.checks, area, state.value?.state)}${
           current?.state === "cutover" || imports.value?.length || report
           ? this.cutoverCard(imports, report, current?.state === "cutover" && canLoad) : ""
         }</div><aside>${this.companyCard(state, ready, embedded)}</aside></div>`);
@@ -177,7 +177,15 @@ const SetupView = {
     });
   },
 
-  checklistCard(result, selected = "", area = null) {
+  /** A live company is never "not ready": it is live with some checks failing. */
+  readinessWords(data, companyState) {
+    if (data.ready) return "Ready";
+    if (companyState !== "live") return "Not ready";
+    const open = data.counts.blockers;
+    return open ? `Live, ${plural(open, "check")} failing` : "Live";
+  },
+
+  checklistCard(result, selected = "", area = null, companyState = "") {
     const data = result.value;
     if (!data) return UI.card({
       title: "Readiness checklist",
@@ -192,7 +200,7 @@ const SetupView = {
         '<button type="button" class="btn btn-sm" data-readiness-refresh>Check again</button>',
       body: `<div class="u-stack">${UI.kpiRow([
         { label: "Completed", value: `${done} / ${areas}` }, { label: "Blockers", value: blockers },
-        { label: "Warnings", value: warnings }, { label: "Status", value: data.ready ? "Ready" : "Not ready" },
+        { label: "Warnings", value: warnings }, { label: "Status", value: this.readinessWords(data, companyState) },
       ], "Readiness")}
         <details><summary>Readiness areas</summary><div class="btn-row" style="flex-wrap:wrap">
           ${data.areas.map((entry) => `<a class="btn btn-sm" href="#/configuration/go-live?area=${encodeURIComponent(entry.code)}">

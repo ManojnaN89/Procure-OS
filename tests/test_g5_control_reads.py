@@ -149,7 +149,7 @@ def test_jobs_show_only_current_company_runs_and_hide_job_payloads(s: Setup, mon
     assert all(row["kind"] != "g5_other_job" for row in result["schedule"])
     job = next(row for row in result["schedule"] if row["kind"] == "g5_fixture_job")
     assert job["status"] == "done" and job["last_run"] and job["next_run"]
-    assert set(job) == {"kind", "last_run", "next_run", "status"}
+    assert set(job) == {"kind", "name", "last_run", "next_run", "status"}  # the job in words, never its payload
 
 
 def test_audit_search_resolves_the_users_name_and_keeps_before_after_and_rule(s: Setup) -> None:

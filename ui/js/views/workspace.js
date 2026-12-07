@@ -18,7 +18,7 @@ const PriceVariance = {
   },
 
   basis(value, verb) {
-    const perUnit = (price) => `${tidyMoney(`Rs ${formatQty(price)}`)}/${value.uom}`;
+    const perUnit = (price) => `${tidyMoney(`Rs ${formatQty(price)}`)}/${UI.unit(value.uom)}`;
     return `Standard price${value.version == null ? "" : ` v${value.version}`} ${perUnit(value.standard)}, ${verb} at ${perUnit(value.actual)}`;
   },
 

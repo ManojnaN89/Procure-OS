@@ -10,7 +10,7 @@ from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
 from p2p.formulas.payment import bank_return_reason
-from p2p.formulas.words import count
+from p2p.formulas.words import count, working_days_words
 from p2p.invoices import reconciliation
 from p2p.invoices.service import can_read as can_read_invoices
 from p2p.platform import invoice_api, invoice_intake_api, payment_api, settings
@@ -102,7 +102,7 @@ def blocked_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
     total = sum((r["total"] or Decimal(0) for r in rows), Decimal(0))
     if rows:
         oldest = max(r["age"] for r in rows)
-        sub = f"oldest {count(oldest, 'working day')} · " + joined(sorted({str(r["payment_block"]) for r in rows}), 2)
+        sub = f"oldest {working_days_words(oldest)} · " + joined(sorted({str(r["payment_block"]) for r in rows}), 2)
     else:
         sub = "no invoice on hold"
     shown = f"{len(rows)} · {format_inr(total)}" if rows else "0"
@@ -130,7 +130,7 @@ def to_check(env: Env, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "record": "",
             "supplier": r["supplier"] or r["filename"],
             "total": money(r["total"]),
-            "since": as_date(r["received_on"]),
+            "since": as_date(r["received_on"] or r["created_at"]),
             "kind": "draft",
             "next_step": "Check the details read from the document",
             "draft_id": r["id"],
@@ -143,9 +143,7 @@ def check_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
     oldest = max((working_days_between(r["since"], env.today, env.calendar) for r in rows if r["since"]), default=0)
     drafts = sum(1 for r in rows if r["kind"] == "draft")
     if rows:
-        sub = (f"{drafts} read from email or upload · " if drafts else "") + (
-            "oldest today" if oldest == 0 else f"oldest {count(oldest, 'working day')}"
-        )
+        sub = (f"{drafts} read from email or upload · " if drafts else "") + f"oldest {working_days_words(oldest)}"
     else:
         sub = "nothing new to check"
     return kpi("to-check", "Invoices to check", str(len(rows)), sub,
@@ -182,7 +180,7 @@ def own_rows(
         out.append(Row(
             title=f"{r['supplier']}: {r['payment_block']}", record=r["no"],
             href=f"#/invoices/{r['no']}", detail=" · ".join(x for x in (r["supplier_invoice_no"], r["block_reason"]) if x),
-            reason="Blocked", tone=r["tone"], amount=r["total"], note=f"blocked {count(r['age'], 'working day')}",
+            reason="Blocked", tone=r["tone"], amount=r["total"], note=f"blocked {working_days_words(r['age'])}",
             action="Review", icon="receipt", since=r["received_on"],
         ))  # fmt: skip
     for r in checks:

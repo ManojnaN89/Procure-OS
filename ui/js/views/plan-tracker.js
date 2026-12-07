@@ -244,7 +244,8 @@ const PlanTrackerView = {
     const documents = new Set(purchases.map((doc) => doc.no));
     const atRisk = waiting.some((part) => part.risk) || order.production_risk
       || ["late", "at_risk", "not_planned"].includes(order.status);
-    const status = detail.ready ? ["Ready", "approved"] : atRisk ? ["At risk", "waiting"] : ["On track", "sent"];
+    const status = detail.ready ? ["Ready", "approved"] : order.status === "late" ? ["Late", "rejected"]
+      : atRisk ? ["At risk", "waiting"] : ["On track", "sent"];
     const productCode = detail.product_code || line.item_code;
     const erpComponents = detail.trail?.some((step) => step.name === "ERP components");
     const planBasis = erpComponents ? "ERP components" : detail.mrp_no
@@ -291,7 +292,7 @@ const PlanTrackerView = {
           ? `set aside in store by ${this.detailNumber(decodeURIComponent(checkNo), check.href)}` : "set aside in store")}
         ${figure("Being bought", order.legacy ? "—" : buying,
           orders.length ? this.esc(`${plural(orders.length, "purchase order")} · ${buySummary}`) : "No open purchase orders")}
-        ${figure("Short at build start", "—", "Build start date unavailable")}
+        ${figure("Needed by", order.need_by ? UI.date(order.need_by) : "—", "the date the parts must be in store")}
       </section>
       <section class="card" aria-label="Trail">
         ${this.detailTrail(detail.trail || [])}
@@ -330,11 +331,13 @@ const PlanTrackerView = {
       const [current, total] = step.progress || [];
       const fraction = current && total && current < total ? current / total : 0;
       const href = this.detailLink(step.href);
+      const waitsForStore = step.name === "Store check" && !step.done && Boolean(step.href);
       const label = href ? `<a class="rec-step-name" href="${this.esc(href)}">${this.esc(step.name)}</a>`
         : `<span class="rec-step-name">${this.esc(step.name)}</span>`;
       return `<li class="${step.done ? "is-done" : fraction ? "pt-step-part" : "is-todo"}">
         <span class="rec-step-mark" aria-hidden="true"${fraction ? ` style="--pt-progress:${fraction * 100}%"` : ""}>${step.done ? "✓" : ""}</span>
         ${label}<span class="sr-only"> ${step.done ? "done" : fraction ? "partly done" : "to come"}</span>
+        ${waitsForStore ? '<span class="rec-step-lines">Waiting for the store to confirm</span>' : ""}
         ${total ? `<span class="rec-step-lines">${current} of ${this.esc(plural(total, "part"))}</span>` : ""}
         ${step.at || step.done ? `<span class="rec-step-lines">${UI.date(step.at, { short: true })}<br>${this.esc(step.who || "—")}</span>` : ""}
       </li>`;

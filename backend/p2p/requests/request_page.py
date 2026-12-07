@@ -138,9 +138,13 @@ def waiting(
     who = "you" if can_act else name
     total = Decimal(head["total_value"])
     code = step["rule_code"] or head["rule_code"]
-    floor = _band_floor(db, code, step["rule_version"] or head["rule_version"])
+    version = step["rule_version"] or head["rule_version"]
+    floor = _band_floor(db, code, version)
     if floor is not None:
-        reason = f"With {who} because the estimate, {money(total)}, is above {money(floor)} (rule {code})"
+        reason = (
+            f"With {who} because the estimate, {money(total)}, is above {money(floor)} "
+            f"(company approval rule {code} v{version})"
+        )
         if auto is not None and auto == floor:
             reason += f"; up to {money(auto)} it is approved automatically"
     else:
@@ -168,6 +172,7 @@ def budgets(checks: list[dict[str, Any]], line_count: int) -> list[dict[str, Any
             {
                 "account": " ".join(p for p in (check.get("gl_code"), check.get("gl_name")) if p),
                 "holder": holder or check.get("location_name"),
+                "level": check.get("level"),
                 "period": check.get("period"),
                 "budget": str(budget),
                 "before": str(before),

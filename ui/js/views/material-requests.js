@@ -135,6 +135,8 @@ const MaterialRequestsView = {
     if (row.status !== "open") return UI.statusChip(this.STATUS[row.status] || "Closed");
     if (row.store_check_status === "sent_back") return UI.statusChip("Stock check sent back", "waiting");
     if (row.store_check_status === "rejected") return UI.statusChip("Stock check rejected", "blocked");
+    // Until the check is confirmed nothing is set aside: its figures are a proposal, these are the confirmed ones
+    if (row.store_check_status === "proposed") return UI.statusChip("Stock check to confirm", "waiting");
     if (!this.setAside(row)) return UI.statusChip("Waiting for stock", "waiting");
     if (this.shortLines(row) || row.at_risk) return UI.statusChip("Partly ready", "waiting");
     return UI.statusChip("Ready to issue", "done");
@@ -176,7 +178,7 @@ const MaterialRequestsView = {
       label: "Material requests", open: true, select: true, empty: "No material requests",
       columns: [
         { key: "order", label: "Order and material request" }, { key: "date", label: "Need by" },
-        { key: "short", label: "Short", width: 68, numeric: true }, { key: "covered", label: "Covered", width: 78, numeric: true },
+        { key: "short", label: "Lines short", width: 92, numeric: true }, { key: "covered", label: "Lines covered", width: 104, numeric: true },
         { key: "status", label: "Status", width: 120 }, { key: "actions", label: "", width: 68, sort: false },
       ],
       rows: rows.map((row) => {
@@ -192,7 +194,9 @@ const MaterialRequestsView = {
             order: UI.recordButton([`Material request ${row.no}`, row.department_name].filter(Boolean).join(" · ")) +
               `<div class="cell-muted">${UI.documentNumber(row.no)}${this.orderRef(row) ? ` · ${UI.documentNumber(this.orderRef(row))}` : ""}</div>`,
             date: UI.date(row.need_by),
-            short: this.esc(short), covered: this.esc(covered),
+            // the figures count what is set aside, and nothing is until the store check is confirmed
+            short: row.store_check_status === "proposed" ? "—" : this.esc(short),
+            covered: row.store_check_status === "proposed" ? "—" : this.esc(covered),
             status: this.workStatus(row),
             actions: this.canIssue(row) ? '<button type="button" class="btn btn-sm" data-row-open data-mr-issue>Issue</button>' :
               `<span title="${this.esc(this.issueReason(row))}"><button type="button" class="btn btn-sm" disabled>Issue</button></span>`,
@@ -353,7 +357,7 @@ const MaterialRequestsView = {
                   <td class="num">${this.esc(formatQty(l.issued_qty, l.uom))}</td>
                   <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}${Number(l.at_risk_qty) !== 0 ? `<div class="cell-muted">${this.esc(formatQty(l.at_risk_qty))} covered only by late supply</div>` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}</td>
                   <td class="cell-muted">${this.askedFor(l)}${l.last_rejected ? `<div>${UI.documentNumber(l.last_rejected)} was rejected. Run the store check to review it.</div>` : ""}</td>
-                  ${this.canIssue(r) ? `<td data-mr-batches="${this.esc(l.item_code)}">No data yet</td>` : ""}
+                  ${this.canIssue(r) ? `<td data-mr-batches="${this.esc(l.item_code)}">No open batch at this location</td>` : ""}
                 </tr>`).join("")}
             </tbody>
           </table>
@@ -382,6 +386,7 @@ const MaterialRequestsView = {
     if (r.status === "cancelled") return "Closed";
     if (r.store_check_status === "sent_back") return "Planner to review the stock check";
     if (r.store_check_status === "rejected") return "Stock check closed";
+    if (r.store_check_status === "proposed") return "Stock check waiting for confirmation · nothing is set aside until then";
     const short = r.lines.filter((l) => Number(l.short) !== 0).length;
     const late = r.lines.filter((l) => Number(l.at_risk_qty) !== 0).length;
     if (short) return plural(short, "line") + " short · " + n + " total" + (anySetAside ? " · Ready to issue" : "");

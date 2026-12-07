@@ -85,29 +85,29 @@ def test_nothing_received_leaves_every_step_not_started() -> None:
 
 def test_all_received_and_accepted_finishes_all_three_steps() -> None:
     shown = steps([_line(ordered="40", received="40", passed="40", accepted="40")])
-    assert shown["received"] == {"done": True, "lines": ["40 of 40 KGS received"]}
-    assert shown["quality"] == {"done": True, "lines": ["Accepted 40 KGS"]}
-    assert shown["stock"] == {"done": True, "lines": ["40 of 40 KGS accepted"]}
+    assert shown["received"] == {"done": True, "lines": ["40 of 40 kg received"]}
+    assert shown["quality"] == {"done": True, "lines": ["Accepted 40 kg"]}
+    assert shown["stock"] == {"done": True, "lines": ["40 of 40 kg accepted"]}
 
 
 def test_a_rejected_part_keeps_the_line_open_until_the_accepted_quantity_covers_the_order() -> None:
     no_return = steps([_line(ordered="40", received="22", passed="20", rejected="2", accepted="20")])
-    assert no_return["quality"] == {"done": False, "lines": ["Accepted 20 KGS · rejected 2 KGS"]}
-    assert no_return["stock"] == {"done": False, "lines": ["20 of 40 KGS accepted · 20 to come"]}
+    assert no_return["quality"] == {"done": False, "lines": ["Accepted 20 kg · rejected 2 kg"]}
+    assert no_return["stock"] == {"done": False, "lines": ["20 of 40 kg accepted · 20 to come"]}
     # everything ordered has come in, but 2 went back: received is done, stock is not
     returned = steps(
         [_line(ordered="40", received="40", passed="38", rejected="2", accepted="38", returned_to="Vantara")]
     )
     assert returned["received"]["done"] is True
-    assert returned["quality"] == {"done": True, "lines": ["Accepted 38 KGS", "Rejected 2 KGS · returned to Vantara"]}
-    assert returned["stock"] == {"done": False, "lines": ["38 of 40 KGS accepted · 2 to come"]}
+    assert returned["quality"] == {"done": True, "lines": ["Accepted 38 kg", "Rejected 2 kg · returned to Vantara"]}
+    assert returned["stock"] == {"done": False, "lines": ["38 of 40 kg accepted · 2 to come"]}
 
 
 def test_goods_waiting_for_inspection_hold_the_quality_check() -> None:
     shown = steps([_line(ordered="22", received="22", waiting="22")])
     assert shown["received"]["done"] is True
-    assert shown["quality"] == {"done": False, "lines": ["Waiting for inspection: 22 KGS"]}
-    assert shown["stock"] == {"done": False, "lines": ["0 of 22 KGS accepted · 22 to come"]}
+    assert shown["quality"] == {"done": False, "lines": ["Waiting for inspection: 22 kg"]}
+    assert shown["stock"] == {"done": False, "lines": ["0 of 22 kg accepted · 22 to come"]}
     # two units: counted per unit, and the lines done in full
     two = steps([_line(ordered="10", received="10", passed="10", accepted="10"), _line(ordered="5", uom="NOS")])
     assert two["stock"]["lines"] == ["1 of 2 lines accepted in full"]
@@ -122,8 +122,8 @@ def test_the_steps_read_the_receipts_the_inspection_and_the_return(store: Sessio
     (line,) = for_requests(store, ["R-A-10"])
     assert (line.received, line.passed, line.rejected, line.accepted, line.waiting) == (D(10), D(6), D(4), D(6), D(0))
     shown = steps([line])
-    assert shown["quality"]["lines"] == ["Accepted 6 NOS", "Rejected 4 NOS · returned to Alpha"]
-    assert shown["stock"] == {"done": False, "lines": ["6 of 10 NOS accepted · 4 to come"]}
+    assert shown["quality"]["lines"] == ["Accepted 6 pcs", "Rejected 4 pcs · returned to Alpha"]
+    assert shown["stock"] == {"done": False, "lines": ["6 of 10 pcs accepted · 4 to come"]}
     assert shown["receipts"] == list(line.receipts) and len(line.receipts) == 1
 
     # given seals that need inspection, received and not yet inspected
@@ -132,11 +132,11 @@ def test_the_steps_read_the_receipts_the_inspection_and_the_return(store: Sessio
     seals, _ = _sent(store, item="B", logins=logins)
     done = _receive(store, seals, "10")
     store.commit()
-    assert steps(for_requests(store, ["R-B-10"]))["quality"]["lines"] == ["Waiting for inspection: 10 NOS"]
+    assert steps(for_requests(store, ["R-B-10"]))["quality"]["lines"] == ["Waiting for inspection: 10 pcs"]
 
     # when they are inspected, the quality check is done and all ten are in stock
     goods.inspect(store, done.no, [Decision(1, D("10"), D("0"))], logins["director"], as_of=TODAY)
     store.commit()
     checked = steps(for_requests(store, ["R-B-10"]))
-    assert checked["quality"] == {"done": True, "lines": ["Accepted 10 NOS"]}
+    assert checked["quality"] == {"done": True, "lines": ["Accepted 10 pcs"]}
     assert checked["stock"]["done"] is True

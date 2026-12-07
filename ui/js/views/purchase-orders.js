@@ -623,6 +623,7 @@ const PurchaseOrdersView = {
     const approved = Boolean(po.approved_version && !["submitted", "pending", "draft", "rejected"].includes(status));
     const latest = receipts[0];
     const entered = invoice.records?.[0];
+    const blocked = Boolean(invoice.records?.some((row) => row.status === "blocked"));
     return [
       po.request_no && { name: "Request", done: true, event: record.request, href: this.requestHref(po) },
       po.rfq_no && { name: "RFQ", done: true, event: record.rfq, href: this.rfqLink(po) },
@@ -644,7 +645,7 @@ const PurchaseOrdersView = {
         part: checked && inspected.some((receipt) => receipt.inspection === "pending"),
         failed: inspected.some((receipt) => receipt.inspection === "failed"),
         event: checked && { at: checked.inspected_at, name: checked.inspector }, href: this.receiptHref(checked) },
-      { name: "Invoice", done: invoice.entered, event: entered, href: this.invoiceHref(entered),
+      { name: "Invoice", done: Boolean(invoice.entered) && !blocked, failed: blocked, event: entered, href: this.invoiceHref(entered),
         count: invoice.records?.length > 1 ? plural(invoice.records.length, "invoice") : "" },
       { name: "Paid", done: invoice.paid, event: invoice.settlement, href: invoice.settlement?.href },
     ].filter(Boolean);
@@ -691,7 +692,9 @@ const PurchaseOrdersView = {
     if (next?.name === "Receive") return ["Waiting for delivery", po.delivery_due ? `Due ${UI.date(po.delivery_due)}` : ""];
     if (next?.name === "Service") return ["Waiting for service confirmation"];
     if (next?.name === "Quality") return next.failed ? ["Quality check failed", "Some items were rejected"] : ["Waiting for quality check"];
-    if (next?.name === "Invoice") return ["Waiting for invoice"];
+    if (next?.name === "Invoice") {
+      return next.failed ? ["Invoice blocked", "Finance needs to review the invoice"] : ["Waiting for invoice"];
+    }
     if (next?.name === "Paid") {
       const invoice = po.invoice_progress?.records?.find((row) => row.status !== "paid");
       return invoice?.status === "blocked" ? ["Invoice blocked", "Finance needs to review the invoice"] : ["Waiting for payment"];
