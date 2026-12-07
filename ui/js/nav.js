@@ -177,6 +177,11 @@ const Nav = {
     this.build();
   },
 
+  /** True when this person's menu has that page; a link to a page they cannot open should not be drawn. */
+  canOpen(menuKey, tabKey) {
+    return !!this.visible?.some((area) => area.key === menuKey && area.tabs.some((tab) => tab.key === tabKey));
+  },
+
   permits(needs) {
     return !needs || Auth.can(...needs.split(" "));
   },

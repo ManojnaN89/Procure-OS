@@ -89,7 +89,7 @@ const RfqsView = {
       emptyTitle: "Nothing is waiting to be sent",
     },
     open: {
-      label: "Awaiting quotes", rows: (r) => r.status === "sent",
+      label: "Awaiting quotes", rows: (r) => r.status === "sent" && !r.ready_to_award,
       emptyTitle: "Nothing is waiting for quotes",
     },
     compare: { label: "Ready to compare", rows: (r) => r.ready_to_award },
@@ -225,15 +225,15 @@ const RfqsView = {
           quotes: this.replyDots(r), due: UI.quoteDeadline(r.quote_cutoff_at, r.due_date),
           status: (r.counter_offer_pending ? UI.statusChip("Counter-offer sent", "info") : r.status === "sent" && r.quote_count > 0
             ? UI.statusChip(`${plural(r.quote_count, "quote")} in`, "info")
-            : `${statusBadge(r.status)}<div class="cell-muted">${this.esc(this.waitsFor(r))}</div>`) +
+            : `${statusBadge(r.status)}<div class="cell-muted">${r.status === "awarded" && r.order_nos?.length ? this.orderLinks(r.order_nos) : this.esc(this.waitsFor(r))}</div>`) +
             (r.silent_suppliers && r.status === "sent"
               ? UI.tableText(`Reply date passed · ${plural(r.silent_suppliers, "supplier")} silent`, "cell-muted") : ""),
-          actions: `<button type="button" class="btn btn-sm" data-row-open>
+          actions: `<div class="rfq-row-actions"><button type="button" class="btn btn-sm" data-row-open${r.quote_count && !r.waiting_to_send ? " data-rfq-list-compare" : ""}>
             ${canSend && r.waiting_to_send ? "Send" : r.quote_count ? "Compare" : "View"}</button>
             ${r.can_remind && r.replies?.some((s) => ["Sent", "Viewed"].includes(s.state)) ?
               '<button type="button" class="btn btn-sm" data-rfq-list-reminder>Send reminder</button>' : ""}
             ${r.can_edit_invitees ? '<button type="button" class="btn btn-sm" data-row-open data-rfq-list-invite>Invite another</button>' :
-              this.prospectLink(this.itemDetails?.get(r.id))}`,
+              this.prospectLink(this.itemDetails?.get(r.id))}</div>`,
         },
       })),
       empty: view.emptyTitle || "No RFQs",
@@ -246,7 +246,7 @@ const RfqsView = {
       const name = row.querySelector(".suite-record-name");
       if (name) name.textContent = name.title = this.panelTitle(record);
       const actions = row.querySelector('[data-column="actions"]');
-      actions?.insertAdjacentHTML("beforeend", this.prospectLink(record));
+      (actions?.querySelector(".rfq-row-actions") || actions)?.insertAdjacentHTML("beforeend", this.prospectLink(record));
     });
     const button = wrap.querySelector("#confirmSelected");
     this.listTable = UI.bindTable(wrap.firstElementChild, {
@@ -297,12 +297,17 @@ const RfqsView = {
       ${UI.tableText(title, "suite-record-name")}${UI.tableText(no, "suite-record-context")}</button>`;
   },
 
+  orderLinks(numbers) {
+    return numbers.map((no) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}`, showType: false })).join(", ");
+  },
+
   waitsFor(r) {
     if (r.waiting_to_send) return "Confirm send";
     if (r.status === "draft") return "Invite suppliers";
     if (r.status === "sent") return Number(r.vendor_count) > Number(r.quote_count) ? "Supplier replies" : "Compare quotes";
-    if (r.status === "award_proposed") return "Approve award";
-    return r.status === "awarded" ? "Create order" : "—";
+    if (r.status === "award_proposed") return Auth.can("rfq.award_approve") ? "Approve award" : "Awaiting approval";
+    if (r.status !== "awarded") return "—";
+    return "Create order";
   },
 
   supplierGroup(r) {
@@ -361,7 +366,7 @@ const RfqsView = {
   },
 
   previewRfq(key, opener) {
-    const tab = opener?.hasAttribute("data-rfq-list-invite") ? "suppliers" : "";
+    const tab = opener?.hasAttribute("data-rfq-list-invite") ? "suppliers" : opener?.hasAttribute("data-rfq-list-compare") ? "quotes" : "";
     Router.go(`rfqs/${encodeURIComponent(key)}${tab ? "?tab=" + tab : ""}`);
   },
 
@@ -1577,7 +1582,7 @@ const RfqsView = {
     const input = "background:var(--surface-sunken);border:1px solid var(--border);color:var(--text-primary);border-radius:6px;padding:6px 8px;font-size:12.5px;";
     return `<div id="quoteForm" style="display:none;margin-bottom:12px;">
       ${UI.card({
-        title: "Enter a Quote a Buyer Received",
+        title: "Enter quote",
         body: `<div class="form-grid" style="margin-bottom:12px;">
           <label>Supplier<select id="qSupplier" style="${input}">${r.suppliers.map((s) => `<option value="${this.esc(s.code)}">${this.esc(s.name)}</option>`).join("")}</select></label>
           ${UI.filterDateField({ label: "Valid until", name: "qValid" })}
@@ -1588,7 +1593,7 @@ const RfqsView = {
         </div>
         <datalist id="qGstRates">${(r.gst_rates || []).map((rate) => `<option value="${this.esc(rate)}"></option>`).join("")}</datalist>
         <div class="table-wrap"><table class="table">
-          <thead><tr>${this.th("item", "Item")}${this.th("price", "Price")}<th>Discount %</th><th>GST %</th><th>Estimated delivery date</th></tr></thead>
+          <thead><tr>${this.th("item", "Item")}${this.th("price", "Price")}<th>Offered quantity</th><th>Discount %</th><th>GST %</th><th>Estimated delivery date</th></tr></thead>
           <tbody>
             ${c.lines.map((l) => {
               const whole = lineRules.get(l.rfq_line_no)?.whole_quantity;

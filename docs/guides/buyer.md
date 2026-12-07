@@ -4,23 +4,23 @@ Start on **Dashboard** for buying work that needs you. Use **Exceptions** for la
 
 ## Source an approved request
 
-1. Open **Purchasing Workbench** → **Requisitions to Source** and choose **Find suppliers** on an approved request. For reorder stock, use **Check stock levels**, review the drafts and choose **Create and submit**.
+1. Open **Purchasing Workbench** → **Purchase requests**, open an approved request and choose **Find suppliers**, then **Choose how to buy**. For reorder stock, use **Check stock levels**, review the drafts and choose **Create and submit**.
 2. If the contract price needs a review, choose **Ask for quotes** or **Buy on contract**. Give a reason when buying on the contract.
-3. In **RFQs & Quotations**, open **To send**. Select rows and choose **Send selected**, or open one RFQ and choose **Send RFQ** → **Confirm and send**.
+3. In **RFQs & Quotations**, open the **To send** view. Select rows and choose **Send selected** → **Confirm and send**.
 
 ## Check quotes and select suppliers
 
-Under **Quotes**, check each draft against its source. Choose **Confirm this quote** or **Dismiss**. To add a quote, use **Enter a quote** or **Enter another quote**, then **Save the quote**.
+Under **Quotes**, check each draft against its source. Choose **Confirm this quote** or **Dismiss**. To add a quote, choose **Record a supplier’s quote** (list or RFQ), fill in **Enter quote**, then **Save the quote**. **Awaiting quotes** lists RFQs still waiting for suppliers; **Ready to compare** lists those with enough quotes or past the closing date.
 
-Use **Compare** to see the ranking, rejected quotes and any split. In the RFQ, pick a supplier or split for each line, then choose **Select these suppliers** and give a reason if you depart from the recommendation or have too few qualifying quotes. Use **Move the closing date** to give suppliers more time or **Negotiate** to request better terms.
+Choose **Compare** on a row to open the quotes with the ranking, rejected quotes and any split. Pick a supplier or split for each line, then choose **Award** and give a reason if you depart from the recommendation or have too few qualifying quotes. Use **Change date** to give suppliers more time or **More** → **Negotiate** to request better terms. When an award needs approval, the approver decides; you cannot approve your own.
 
-For period prices, choose **New RFQ**, fill in the period and items, then choose **Make the period request**. You can also choose **Start a period RFQ** from a contract review. Once quotes are in, choose **Propose the award**. A separate approver decides.
+For period prices, choose **New RFQ**, fill in the period and items, then choose **Make the period request**. You can also choose **Start a period RFQ** from a contract review. Once quotes are in, choose **Propose award**.
 
 ## Send and manage an order
 
-- In **Purchase Orders**, open an approved order and choose **Send to supplier**. Use **Download PDF** for the document. Orders issued by Autopilot already went out.
+- In **Purchase Orders**, open an approved order and choose **Send to supplier**. The order document is under **Documents**. Orders issued by Autopilot already went out.
 - Open **Supplier's answer** to review requested changes. Use **Record confirmation** for an answer received by phone or letter, or **Send again** to resend the current order link. Use **Chase suppliers now** in **Supplier messages** to send reminders that are due.
-- Use **Revise order** and **Make a new version** to change terms, quantities or dates. Use **Versions** → **Compare** to check changes. Eligible orders can be ended with **Cancel order**. After a part delivery, use **Close balance** to review what will no longer come. Higher-risk closures go for approval.
+- Use **Revise order** and **Make a new version** to change terms, quantities or dates. Eligible orders can be ended with **Cancel order**. After a part delivery, use **Close balance** to review what will no longer come. Higher-risk closures go for approval.
 - Use **Request advance** if the order terms allow it. Another person approves it. You cannot approve your own order.
 
 ## Suppliers and contracts

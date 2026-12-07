@@ -254,6 +254,8 @@ button.dash-button { cursor: pointer; }
   overflow-wrap: anywhere;
 }
 .dash-row-owner { display: block; }
+/* a row with a reason and an owner is taller than the fixed row: let it grow so the lines do not overlap */
+.dash-row:has(.dash-row-owner), [data-kpi-rows] .dash-row { grid-template-rows: auto auto; padding-block: var(--space-2); }
 .dash-row-content .suite-record { display: block; min-height: 0; max-width: 100%; padding: 0; }
 .dash-row-content .suite-record-context { margin-block-start: 2px; }
 .dash-row-meta { grid-area: time; display: grid; grid-template-rows: auto 1.2em; min-width: 0; line-height: 1.2; }

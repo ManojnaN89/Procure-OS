@@ -517,7 +517,7 @@ function requestRouteDetails(record) {
         ${source.checks?.length ? `<ul>${source.checks.map(({ detail, passed }) =>
           `<li>${words(detail)} · ${passed ? "Met" : "Not met"}</li>`).join("")}</ul>` : ""}
         ${source.agreement === "pending" ? "<p>Waiting for the approver to agree.</p>" : ""}
-        <a href="${config}">Configuration · Buying rules</a>
+        ${Nav.canOpen("configuration", "buying-rules") ? `<a href="${config}">Configuration · Buying rules</a>` : ""}
       </details>`;
     }).join("")}</section>`;
 }

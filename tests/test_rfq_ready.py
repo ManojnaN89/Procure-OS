@@ -244,3 +244,23 @@ def test_another_company_cannot_read_the_rfq_or_its_quote_form(db: Session) -> N
 
     assert client.get(f"/api/rfqs/{rfq_no}", headers=theirs).status_code == 404
     assert client.get(f"/api/rfqs/{rfq_no}/quote-form", headers=theirs).status_code == 404
+
+
+def test_the_rfq_list_names_the_live_orders_made_from_each_rfq(db: Session) -> None:
+    # given an RFQ with one live order and one cancelled order made from it
+    h = _buyer(db)
+    _request(db, "PR-1", [("A", "5", None, "C1")])
+    rfq = _sourced(db, h, "PR-1")
+    for no, status in (("PO-1", "sent"), ("PO-2", "cancelled")):
+        db.execute(
+            text(
+                "insert into po (no, supplier_code, ship_to_location, rfq_no, status) "
+                "values (:n, 'S1', 'WH-BLR', :r, :s)"
+            ),
+            {"n": no, "r": rfq, "s": status},
+        )
+    db.commit()
+    # when the list is read
+    rows = client.get("/api/rfqs", headers=h).json()
+    # then only the live order is named, so the screen links it instead of offering to create one
+    assert next(r for r in rows if r["id"] == rfq)["order_nos"] == ["PO-1"]

@@ -40,6 +40,8 @@
   border-style: dashed;
 }
 
+.rfq-record > .rec-head { overflow: visible; }
+
 .rfq-more {
   position: relative;
 }
