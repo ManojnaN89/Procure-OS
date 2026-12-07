@@ -74,7 +74,13 @@ def sync_bank_reviews(db: Session, candidates: list[int], actor: Actor, state: s
             if row.task_id and state == "verified":
                 tasks.complete_task(domain, row.task_id, int(actor.id), now=now)
             elif row.task_id:
-                tasks.cancel_task(domain, row.task_id, reason="A newer bank submission superseded this one")
+                tasks.cancel_task(
+                    domain,
+                    row.task_id,
+                    reason="Finance rejected this bank submission"
+                    if state == "rejected"
+                    else "A newer bank submission superseded this one",
+                )
         audit.record(db, actor, f"supplier_portal.bank_{state}", "supplier_portal_submission", row.id)
 
 

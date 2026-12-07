@@ -147,15 +147,15 @@ def test_given_a_sent_service_order_when_the_requester_confirms_all_of_it_then_i
 def test_given_no_over_delivery_tolerance_when_100_01_percent_is_confirmed_then_it_is_refused_and_with_5_percent_allowed(
     svc: Session, outbox: Outbox
 ) -> None:  # noqa: F811
-    po_no, logins = _service_po(svc)
+    po_no, logins = _service_po(svc, qty="10000", price="1")  # a whole number of NOS: 100.01% of it is whole too
 
-    with pytest.raises(ServiceEntryError, match="more than the 10.0000"):
+    with pytest.raises(ServiceEntryError, match="more than the 10000.0000"):
         _confirm(svc, po_no, logins["keeper"], value="100.01")
     svc.rollback()
     svc.execute(text("update tolerance set value = '5' where key = 'receipt_over_pct'"))
     svc.commit()
 
-    assert _confirm(svc, po_no, logins["keeper"], value="100.01").qty == D("10.0010")
+    assert _confirm(svc, po_no, logins["keeper"], value="100.01").qty == D("10001.0000")
 
 
 def test_given_a_service_when_it_is_confirmed_in_parts_then_each_part_counts_until_the_order_is_full(
@@ -375,7 +375,7 @@ def _state(shop_: Session, no: str) -> str:
     return next(r["status"] for r in unordered.listing(shop_) if r["no"] == no)
 
 
-def test_given_goods_without_an_order_when_the_store_records_them_then_they_wait_outside_stock_for_the_purchase_manager(
+def test_given_goods_without_an_order_when_the_store_records_them_then_they_wait_outside_stock_for_the_approver(
     svc: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     _, logins = _sent(svc)  # the logins and an order to compare with
@@ -389,9 +389,9 @@ def test_given_goods_without_an_order_when_the_store_records_them_then_they_wait
     )
     with pytest.raises(permissions.PermissionDenied):  # the person who took them in cannot approve them
         proposals.approve(svc, pid, logins["stores"])
-    with pytest.raises(permissions.PermissionDenied):  # nor someone without the purchase manager's right
+    with pytest.raises(permissions.PermissionDenied):  # nor someone without the approver's right
         proposals.approve(svc, pid, logins["keeper"])
-    with pytest.raises(unordered.UnorderedError, match="once the purchase manager has approved"):
+    with pytest.raises(unordered.UnorderedError, match="once the approver has agreed"):
         unordered.raise_order(svc, svc.info["slug"], no, logins["buyer"], D("100"), as_of=TODAY)
 
 
