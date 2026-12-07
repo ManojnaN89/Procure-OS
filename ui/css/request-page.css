@@ -70,3 +70,6 @@
   .req-pair, .req-approval-budget { grid-template-columns: minmax(0, 1fr); }
   .req-approval-budget > div + div { border-left: 0; border-top: 1px solid var(--color-border); }
 }
+
+.req-page .data-table tfoot td { padding: 11px var(--space-4); font-size: var(--text-sm); font-weight: 600; background: var(--color-surface-muted); }
+.req-facts dd .doc-no { font-weight: 400; }

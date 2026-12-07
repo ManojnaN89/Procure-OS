@@ -44,7 +44,7 @@ const RequisitionsView = {
       title: "Requests to buy", url: "/api/workspace/requests-to-buy",
       empty: "No approved lines waiting for sourcing", subtitle: "Estimated value before GST",
     });
-    return this.renderList(container, Router.context?.workArea && Router.context.menu?.key === "purchasing-workbench", params);
+    return this.renderList(container, Router.context?.workArea && Auth.can("rfq.create", "rfq.send"), params);
   },
 
   VIEWS: [
@@ -354,7 +354,7 @@ const RequisitionsView = {
       amount: UI.wholeMoney(r.amount),
       due: late ? `<span class="req-overdue">${this.esc(UI.date(r.need_by))}</span>` : UI.date(r.need_by),
       requester: UI.tableText(this.askedBy(r)),
-      route: UI.tableText(this.routeLine(r)),
+      route: UI.tableText(this.routeWord(r)),
       status: statusBadge(r.purchase_status || r.status),
       actions: word ? `<button type="button" class="btn btn-sm btn-primary" data-req-action="${word.key}" data-req-no="${this.esc(r.id)}">${word.label}</button>` : "",
     };
@@ -395,6 +395,15 @@ const RequisitionsView = {
     } finally {
       if (button.isConnected) button.disabled = false;
     }
+  },
+
+  /** The buyer's list: the way of buying in one word ("Mixed" when the lines differ), never the server's long line. */
+  routeWord(r) {
+    const words = { contract: "Contract", direct: "Safe reorder", "single source": "Single source", emergency: "Emergency",
+      "by RFQ": "RFQ", "buyer to source": "Buyer to source", "not routed": "Not routed" };
+    const kinds = new Set(String(r.route_words || "").replace(/^will be:\s*/, "").split(" · ")
+      .map((part) => words[part.replace(/^\d+\s+/, "").replace(/\s*\(.*\)$/, "")]).filter(Boolean));
+    return kinds.size > 1 ? "Mixed" : [...kinds][0] || "Not routed";
   },
 
   /** How the request's lines are bought, in one short line the server wrote ("2 contract · 13 by RFQ (5 RFQs)"). */
@@ -2163,16 +2172,9 @@ const RequisitionsView = {
 
   pageHeader(r, p, docs) {
     const [label, tone] = this.pageStatus(r, p, docs);
-    const o = p.origin || {};
-    const origin = o.ref ? UI.documentNumber(o.ref, { href: this.originLink(o), showType: false }) : this.esc(o.by || "System");
-    const date = r.created_at ? ` on ${this.esc(UI.date(r.created_at))}` : "";
-    const place = [p.department, r.ship_to_name].filter(Boolean).map((part) => this.esc(part));
-    const subtitle = [`Raised by ${origin}${date}`, ...place].join(" · ");
-    const title = o.kind === "mrp" ? "MRP shortages" : r.title || "Purchase request";
     return `<header class="card rec-head">
-      <div><div class="rec-head-title"><h1>${this.esc(title)}</h1>
-        ${UI.statusChip(label, tone)}<span class="doc-no cell-muted">${this.esc(r.id)}</span></div>
-        <p class="rec-head-line">${subtitle}</p>${this.pageFacts(r, p)}</div>
+      <div><div class="rec-head-title"><h1 class="doc-no">${this.esc(r.id)}</h1>${UI.statusChip(label, tone)}</div>
+        ${this.pageFacts(r, p)}</div>
       <div class="rec-head-actions" id="reqActions">${this.requestActions(r).join("")}${this.pageRfqMenu(docs)}
         ${this.mainAction(r)}${this.decisionButtons(r)}</div>
     </header>`;
@@ -2239,9 +2241,14 @@ const RequisitionsView = {
   /** The header's facts: who asked, for which department, by when, for how much. */
   pageFacts(r, p) {
     const late = r.need_by && p.need_by_past;
+    const o = p.origin || {};
+    const title = o.kind === "mrp" ? "MRP shortages" : r.title || "Purchase request";
     const facts = [
+      ["Item", this.esc(title)],
+      ...(o.ref ? [["Raised from", UI.documentNumber(o.ref, { href: this.originLink(o), showType: false })]] : []),
       ["Requester", this.esc(r.requested_by || "—")],
       ["Department", this.esc(p.department || "—")],
+      ["Location", this.esc(r.ship_to_name || "—")],
       ["Due date", `<span${late ? ' class="req-overdue"' : ""}>${this.esc(UI.date(r.need_by))}</span>`],
       ["Estimated value", `<strong>${this.amount(r.amount)}</strong>`],
     ];
@@ -2254,21 +2261,19 @@ const RequisitionsView = {
     const status = approval.status;
     let line;
     if (approval.approved) {
-      const who = approval.policy ? "Autopilot" : approval.person || "an approver";
-      line = `Approved by ${this.esc(who)}${approval.at ? ` on ${this.esc(UI.date(approval.at))}` : ""}`;
+      const who = approval.policy ? "Autopilot" : approval.name || "an approver";
+      line = `Approved by ${this.esc(who)}${approval.at ? ` · ${this.esc(UI.date(approval.at, { short: true }))}` : ""}`;
     } else if (["rejected", "returned"].includes(status)) {
       line = `${status === "rejected" ? "Rejected" : "Sent back"}${approval.name ? ` by ${this.esc(approval.name)}` : ""}`;
     } else if (p.waiting) line = `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}`;
     else line = status === "draft" ? "Not submitted for approval yet" : "No approval recorded";
     const budgets = p.budget || [];
     const risk = budgets.find((b) => b.status === "over") || budgets.find((b) => b.status === "warn");
-    const budget = !budgets.length ? "" : risk
-      ? `${risk.status === "over" ? "Over budget" : "Budget nearly used"} · ${this.percent(risk.used_pct)} used`
-      : `Within budget · ${this.percent(budgets[0].used_pct)} used`;
+    const budget = risk ? `${risk.status === "over" ? "Over budget" : "Budget nearly used"} · ${this.percent(risk.used_pct)} used` : "";
     const dupes = [...new Set((r.checks?.duplicates || []).filter((d) => !d.overridden && d.other_request).map((d) => d.other_request))];
     return `<section class="card req-approved" aria-label="Approval"><h2>Approval</h2>
-      <p>${line}</p>${approval.note ? `<p class="cell-muted">${this.esc(approval.note)}</p>` : ""}
-      ${budget ? `<p>${this.tabLink("approval", budget)}</p>` : ""}
+      <p>${line}</p>
+      ${budget ? `<p class="req-risk">${this.tabLink("approval", budget)}</p>` : ""}
       ${dupes.length ? `<p class="req-risk">Possible duplicate · ${dupes.map((no) => this.linkedNumber("requisitions", no)).join(", ")}</p>` : ""}
     </section>`;
   },
@@ -2331,7 +2336,7 @@ const RequisitionsView = {
       const links = orders.length ? orders.map((no) => this.linkedNumber("purchase-orders", no))
         : rfqs.map((no) => this.linkedNumber("rfqs", no));
       return `<tr><td>${this.esc(line.line_no)}</td>
-        <td>${this.esc(line.name || "Item")} <span class="doc-no cell-muted">${this.esc(line.item_code || "")}</span></td>
+        <td title="${this.esc(line.item_code || "")}">${this.esc(line.name || "Item")}</td>
         <td class="num">${this.esc(this.quantity(line.qty, line.uom))}</td><td class="num">${this.amount(line.value)}</td>
         <td>${label ? UI.pill(label, kind === "contract" ? "brand" : "draft", { dot: false }) : "—"}</td>
         <td>${links.join(", ") || "—"}</td><td>${this.standCell(line, r)}</td></tr>`;
@@ -2381,8 +2386,9 @@ const RequisitionsView = {
       ["Approver’s note", this.esc(approval.note || "—")],
     ]);
     const budget = (p.budget || []).map((b) => UI.facts([
-      ["Budget line", this.esc([b.account, b.period].filter(Boolean).join(" · "))],
-      ["Cost centre", this.esc((b.cost_centre_names || b.cost_centres)?.join(", ") || b.holder || "—")],
+      ["Budget", this.esc(b.level === "location" ? "Plant budget" : "Company budget")],
+      ["Account", this.esc([b.account.replace(/^\d+\s+/, ""), b.period].filter(Boolean).join(" · "))],
+      ["Cost centre", this.esc((b.cost_centre_names || b.cost_centres)?.map((c) => c.replace(/^[A-Z0-9-]+ · /, "")).join(", ") || b.holder || "—")],
       ["Budget total", this.amount(b.budget)],
       ["Committed before", this.amount(b.before)],
       ["This request", this.amount(b.this)],
