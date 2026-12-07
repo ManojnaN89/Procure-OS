@@ -948,7 +948,7 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(items.get_by_role("cell", name="95 pcs")).to_be_visible()
         expect(items.locator("td:nth-child(5) .pill").first).to_be_visible()  # how it will be bought
         document.get_by_role("tab", name="Approval & budget").click()
-        expect(document.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("v1")
+        expect(document.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("version 1")
         expect(document.locator("i:not(.ti)")).to_have_count(0)
         expect(document.locator("#approveBtn")).to_have_count(0)
         expect(document.get_by_role("link", name="Track", exact=True)).to_have_count(0)
@@ -1018,7 +1018,7 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
         document.get_by_role("tab", name="Approval & budget").click()
         approval = document.get_by_role("tabpanel", name="Approval & budget")
         expect(approval).to_contain_text("Prakash Stores")
-        expect(approval).to_contain_text("v1")
+        expect(approval).to_contain_text("version 1")
         expect(document.locator("#approveBtn")).to_have_count(0)
         approver.goto(f"{URL}/#/requisitions")
         expect(record_rows(approver, "Purchase requisitions")).to_contain_text("Approved")

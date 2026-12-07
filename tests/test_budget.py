@@ -271,7 +271,9 @@ def test_a_draft_estimate_uses_the_cost_centre_budget_without_saving_an_approval
     assert _row(db, no)["budget_check"] is None
     _submit(db, no)
     saved = _row(db, no)["budget_check"]
-    assert budget.request_display(db, no, "submitted", saved, date(2026, 12, 3)) == (saved, False)
+    shown_saved, editable = budget.request_display(db, no, "submitted", saved, date(2026, 12, 3))
+    assert not editable  # the saved decision is shown as it was, only with the cost centres' names added
+    assert [{k: v for k, v in check.items() if k != "cost_centre_names"} for check in shown_saved] == saved
 
 
 def test_the_request_page_shows_the_budget_check(db: Session) -> None:  # noqa: F811
