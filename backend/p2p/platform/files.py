@@ -20,10 +20,13 @@ router = APIRouter(prefix="/api/files", tags=["files"])
 DOCUMENT_SCREEN = {
     "invoice_document": "invoices", "invoice_evidence": "invoices", "payment_evidence": "payments",
     "supplier_document": "suppliers", "bank_verification": "suppliers", "coa": "stock_read",
+    "lot_certificate": "stock_read",
     "po_version": "orders_read", "email_raw": "orders_read", "email_attachment": "orders_read",
     "portal_quote": "quotations",
     "inspection_photo": "receiving",
 }  # fmt: skip
+# What a person may upload here; services store their own kinds (an invoice's PDF, a supplier's documents).
+UPLOAD_TYPES = {"attachment", "invoice_evidence", "lot_certificate"}
 
 
 class FileOut(BaseModel):
@@ -96,6 +99,8 @@ async def upload(
     db: Annotated[Session, Depends(routing.tenant_session)],
     doc_type: str = "attachment",
 ) -> FileOut:
+    if doc_type not in UPLOAD_TYPES:
+        raise HTTPException(422, f"doc_type must be one of {', '.join(sorted(UPLOAD_TYPES))}")
     data = await file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "File is too large")
@@ -110,6 +115,23 @@ async def upload(
     )
 
 
+def _may_read(db: Session, user_id: int, doc_type: str, linked_type: str | None, linked_id: str | None) -> None:
+    """Someone else's file: the document's screen, and the record it is on as the track page would show it (a request
+    of another location is refused). A file of no known kind and on no readable record is the uploader's alone."""
+    from p2p.invoices import track  # noqa: PLC0415 - the track pages build on the email and file services
+
+    screen = DOCUMENT_SCREEN.get(doc_type)
+    if screen is not None:
+        permissions.need_screen(db, user_id, screen)
+    on_record = linked_type in track._READS and linked_id  # noqa: SLF001 - the record kinds the Reader knows
+    if on_record and not track.Reader(db, user_id).can_read(str(linked_type), str(linked_id)):
+        raise HTTPException(403, "You may not read the record this file belongs to")
+    if screen is None and not on_record:
+        if not linked_type:
+            raise HTTPException(403, "Only the person who uploaded this file may download it")
+        permissions.need_screen(db, user_id, "trace")
+
+
 @router.get("/{file_id}")
 def download(
     file_id: int,
@@ -118,7 +140,7 @@ def download(
 ) -> Response:
     row = db.execute(
         text("""
-            select d.filename, d.content_type, d.storage_key, d.doc_type, d.uploaded_by,
+            select d.filename, d.content_type, d.storage_key, d.doc_type, d.uploaded_by, d.linked_type, d.linked_id,
                 exists (
                     select 1 from email_message e where d.linked_type = 'email' and e.message_id = d.linked_id
                     and e.direction = 'in' and e.linked_type = 'rfq'
@@ -131,8 +153,8 @@ def download(
         raise HTTPException(404, "File not found")
     if row.rfq_reply and row.doc_type in {"email_raw", "email_attachment"}:
         permissions.need_screen(db, ctx.user_id, "quotations")
-    elif row.uploaded_by != ctx.user_id:  # other readers need the screen the document belongs to
-        permissions.need_screen(db, ctx.user_id, DOCUMENT_SCREEN.get(row.doc_type, "trace"))
+    elif row.uploaded_by != ctx.user_id:  # other readers need the screen and the record the document belongs to
+        _may_read(db, ctx.user_id, row.doc_type, row.linked_type, row.linked_id)
     try:
         data = storage.get_storage().get(ctx.slug, row[2])
     except storage.StorageError:

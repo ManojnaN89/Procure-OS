@@ -26,7 +26,7 @@ On `python -m p2p.cli demo reset brightwave` (logins `@brightwave.example`, same
 |---|---|---|---|
 | 1 | facilities@ | **Requests** → **New request** → **Housekeeping**, 1 → submit; once it is approved the order goes to Clean and Secure on the contract | The order for the month, sent |
 | 2 | ap@ | **Enter an invoice** for the housekeeping order before anyone confirms it | **Blocked**: "Service not confirmed" |
-| 3 | facilities@ | **Confirm services** → the housekeeping line → percent 100 → **Confirm** (or the link in the end-of-period email: `python -m p2p.cli confirm-services brightwave`) | The confirmation is listed; the blocked invoice is matched again and approved. 100.01% is refused |
+| 3 | facilities@ | **Confirm services** → the housekeeping line → percent 100 → **Confirm** (or the link in the end-of-period email: `python -m p2p.cli confirm-services brightwave`; the page emails facilities@ a one-time code to type in) | The confirmation is listed; the blocked invoice is matched again and approved. 100.01% is refused |
 | 4 | facilities@ | **Receive without order** → two laptops (LP-01) that came against a phone call, with their two serial numbers → **Record and ask the purchase manager** | Waiting; stock unchanged |
 | 5 | ithead@, then buyer@ | ithead@: **Receive without order** → **Approve**. buyer@: **Raise the order** at ₹62,000 a laptop, then send it | An order for ₹1,24,000 plus GST, linked to the receipt |
 | 6 | facilities@ | **Post the receipt** | Two laptops in stock with their serials; the same serial again is refused |

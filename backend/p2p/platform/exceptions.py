@@ -406,8 +406,12 @@ def _approvals(db: Session) -> Iterator[Stuck]:
 
 def _proposals(db: Session) -> Iterator[Stuck]:
     holders: dict[str, str] = {}
-    for p in _rows(db, "select * from proposal where status = 'pending' order by id"):
-        if p["action"] in OWN_ROWS:
+    for p in _rows(
+        db,
+        "select * from proposal where status = 'pending' or (status = 'approved' and execution = 'failed') order by id",
+    ):
+        failed = p["status"] == "approved"
+        if p["action"] in OWN_ROWS and not failed:
             continue
         need = p["required_permission"]
         if need not in holders:
@@ -418,9 +422,18 @@ def _proposals(db: Session) -> Iterator[Stuck]:
         if p["action"] == budget_periods.ADJUST:
             summary = budget_periods.adjustment_words(db, summary, payload)
         subject = proposal_subject(p["action"], payload)
+        next_step = "Approve or reject it on Approvals"
+        if failed:  # approved, but its action failed: someone allowed to approve it runs it again
+            error = str((p["result"] or {}).get("error") or "unknown error")
+            summary = f"Approved, but it did not go through ({error}): {summary}"
+            next_step = (  # a payment run is decided only on its own page, with a one-time code
+                "Fix the cause, then propose the payment run again"
+                if p["action"] == "payment_run.approve"
+                else "Fix the cause, then retry it"
+            )
         yield Stuck(
             "proposal", f"Proposal {p['id']}", f"#/decisions?proposal={p['id']}", summary, holders[need],
-            "Approve or reject it on Approvals", _day(p["created_at"]),
+            next_step, _day(p["decided_at"] if failed else p["created_at"]),
             amount=None if p["value"] is None else Decimal(p["value"]), act=need, see=(need,),
             not_by=frozenset({str(p["proposed_by_id"])}) if p["proposed_by_type"] == "user" else frozenset(),
             subject=subject, record_no=subject or summary,

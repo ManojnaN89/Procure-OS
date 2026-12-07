@@ -7,7 +7,6 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
-from zipfile import ZipFile
 
 import openpyxl
 from openpyxl.utils import get_column_letter
@@ -225,9 +224,8 @@ def _workbook_tokens(
     tables: list[parsing.ParsedTable] | None = None,
     headings: dict[str, str] = HEADINGS,
 ) -> list[dict[str, Any]]:
-    with ZipFile(io.BytesIO(data)) as archive:
-        if sum(entry.file_size for entry in archive.infolist()) > inflated_limit:
-            return []
+    if parsing.inflated_size(data) > inflated_limit:
+        return []
     workbook = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     try:
         tokens = []

@@ -12,12 +12,12 @@ from itertools import islice
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from zipfile import ZipFile
 
 import openpyxl
 from openpyxl.utils import get_column_letter
 
 from p2p.ai_steps.evidence import date_spans, number_spans
+from p2p.platform import parsing
 from p2p.sourcing.legacy_workbook import workbook_rows
 
 ROW_LIMIT = 50
@@ -123,9 +123,8 @@ class _WordHtml(HTMLParser):
 
 
 def _check_office(data: bytes) -> None:
-    with ZipFile(io.BytesIO(data)) as archive:
-        if sum(entry.file_size for entry in archive.infolist()) > OFFICE_LIMIT:
-            raise ValueError("Office document exceeds the preview limit")
+    if parsing.inflated_size(data) > OFFICE_LIMIT:
+        raise ValueError("Office document exceeds the preview limit")
 
 
 def _docx(data: bytes, marks: ReadingMarks) -> str:

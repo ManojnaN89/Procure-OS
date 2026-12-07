@@ -189,34 +189,45 @@ def get_settings(db: Db, ctx: Ctx) -> dict[str, str]:
     }
 
 
-@router.post("/settings")
+def _setting_problem(db: Session, key: str, value: str) -> str | None:
+    """Why a value cannot be saved for this setting, or None."""
+    if key == "currency_preset" and value != "INR":
+        return "currency_preset: amounts are always shown in rupees (INR)"
+    if key in BOOLEAN_SETTINGS and value not in ("true", "false"):
+        return f"{key}: choose on or off"
+    if key == "sourcing_mode" and value not in ("compare", "best_vendor"):
+        return "sourcing_mode: choose Compare quotations or Order from the best-scored vendor"
+    if (
+        key == "replenishment_department"
+        and value
+        and not db.execute(text("select 1 from department where code = :c"), {"c": value}).first()
+    ):
+        return f"replenishment_department: there is no department with the code {value}"
+    if (
+        key != "currency_preset"
+        and key not in BOOLEAN_SETTINGS | TEXT_SETTINGS
+        and not value.replace(".", "", 1).isdigit()
+    ):
+        return f"{key}: must be a number"
+    return None
+
+
+@router.post("/settings", response_model=None)
 def update_settings(
     payload: dict[str, Any], db: Db, ctx: Annotated[routing.TenantContext, Depends(require("admin.settings"))]
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
+    """Save the main app's settings; an unknown setting or a bad value saves nothing (422, with why)."""
     unknown = [k for k in payload if k not in DEFAULT_SETTINGS]
-    if unknown:
-        return {"error": f"Unknown {'setting' if len(unknown) == 1 else 'settings'}: {', '.join(unknown)}"}
+    problem = (
+        f"Unknown {'setting' if len(unknown) == 1 else 'settings'}: {', '.join(unknown)}"
+        if unknown
+        else next((p for k, v in payload.items() if (p := _setting_problem(db, k, str(v)))), None)
+    )
+    if problem:
+        return JSONResponse({"error": problem}, status_code=422)
     current = all_settings(db)
     for key, value in payload.items():
         value = str(value)
-        if key == "currency_preset" and value != "INR":
-            return {"error": "currency_preset: amounts are always shown in rupees (INR)"}
-        if key in BOOLEAN_SETTINGS and value not in ("true", "false"):
-            return {"error": f"{key}: choose on or off"}
-        if key == "sourcing_mode" and value not in ("compare", "best_vendor"):
-            return {"error": "sourcing_mode: choose Compare quotations or Order from the best-scored vendor"}
-        if (
-            key == "replenishment_department"
-            and value
-            and not db.execute(text("select 1 from department where code = :c"), {"c": value}).first()
-        ):
-            return {"error": f"replenishment_department: there is no department with the code {value}"}
-        if (
-            key != "currency_preset"
-            and key not in BOOLEAN_SETTINGS | TEXT_SETTINGS
-            and not value.replace(".", "", 1).isdigit()
-        ):
-            return {"error": f"{key}: must be a number"}
         db.execute(
             text(
                 "insert into app_setting (key, value) values (:k, :v) "

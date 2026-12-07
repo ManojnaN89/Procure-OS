@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import email_links
 from p2p.formulas.words import count
 from p2p.orders import approval_links
-from p2p.platform import routing
+from p2p.platform import ratelimit, routing
 from p2p.platform.link_pages import Refused as _Refused
 from p2p.platform.link_pages import bad_link, guard, open_company, page, refuse
 
@@ -177,6 +177,8 @@ def _decide(kind: _Kind, token: str, request: Request, action: str, reason: str,
             try:
                 status = kind.links.decide(db, link, action, reason.strip()[:500] or None, code.strip()[:12] or None)
             except email_links.LinkError as exc:
+                if str(exc).startswith("wrong code"):  # guessing codes counts like a wrong link from this address
+                    ratelimit.add(key)
                 raise _Refused(409, str(exc)) from None
     except _Refused as error:
         return _refuse(error, approval=True)

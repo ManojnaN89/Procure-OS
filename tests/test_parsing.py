@@ -76,3 +76,32 @@ def test_a_vendor_csv_becomes_a_table() -> None:
 def test_other_file_types_are_refused_clearly() -> None:
     with pytest.raises(UnsupportedDocument, match="exe"):
         parse_document(b"MZ", "setup.exe")
+
+
+def test_an_xlsx_that_inflates_past_the_limit_is_refused_by_parse_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import zipfile
+
+    import openpyxl
+
+    from p2p.platform import parsing
+
+    # given a small file whose sheet unzips past the limit, then it is refused before it is unzipped
+    bomb = io.BytesIO()
+    with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("xl/worksheets/sheet1.xml", b" " * (parsing.INFLATED_LIMIT + 1))
+    assert len(bomb.getvalue()) < 1024 * 1024
+    with pytest.raises(parsing.TooLarge, match="too large"):
+        parse_document(bomb.getvalue(), "statement.xlsx")
+
+    # and a workbook with more rows than are read is refused too
+    book = openpyxl.Workbook()
+    for n in range(5):
+        book.active.append([f"row {n}", n])
+    data = io.BytesIO()
+    book.save(data)
+    monkeypatch.setattr(parsing, "ROW_LIMIT", 4)
+    with pytest.raises(UnsupportedDocument, match="more than 4 rows"):
+        parse_document(data.getvalue(), "statement.xlsx")
+    monkeypatch.setattr(parsing, "ROW_LIMIT", 5)
+    assert len(parse_document(data.getvalue(), "statement.xlsx").tables[0].rows) == 5

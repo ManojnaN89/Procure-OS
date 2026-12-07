@@ -491,11 +491,13 @@ const ExceptionsView = {
     const button = (key, label, primary = false) =>
       `<button type="button" class="btn${primary ? " btn-primary" : ""}" data-case-action="${key}" data-task="${task}">${label}</button>`;
     const canAct = row.mine && task && !result;
-    const actions = canAct ? [
-      retry && button("requeue", "Run again", true),
-      closeAction && button(closeAction, "Close case", !retry),
-      button("recheck", "Check again", !retry && !closeAction),
-      button("reassign", "Reassign"),
+    const rerun = row.kind === "proposal" && row.mine && !result && /^Fix the cause, then retry/.test(row.next_step);
+    const actions = canAct || rerun ? [
+      rerun && button("rerun", "Retry", true),
+      canAct && retry && button("requeue", "Run again", true),
+      canAct && closeAction && button(closeAction, "Close case", !retry),
+      canAct && button("recheck", "Check again", !retry && !closeAction && !rerun),
+      canAct && button("reassign", "Reassign"),
     ].filter(Boolean).join("") : "";
     return {
       id: "excRecord", title: job?.title || row.title || row.kind_title, number: row.record_no || row.ref,
@@ -546,6 +548,16 @@ const ExceptionsView = {
       const action = button.dataset.caseAction;
       if (["reassign", "close", "email"].includes(action)) {
         await this.caseForm(button, row);
+        return;
+      }
+      if (action === "rerun") {
+        const id = String(row.ref).replace(/^Proposal /, "");
+        const res = await this.send(button, `/api/admin/proposals/${encodeURIComponent(id)}/retry`, {});
+        if (!res.ok || res.data?.execution !== "ok") {
+          this.say(button, res.detail || DashKit.text(res.data?.result?.error) || "It did not go through again.");
+          return;
+        }
+        await this.finish(button, row, { status: "Resolved", message: "It went through." });
         return;
       }
       const retry = action === "requeue";

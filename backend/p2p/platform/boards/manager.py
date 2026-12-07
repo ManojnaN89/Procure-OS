@@ -54,7 +54,12 @@ def decisions_figure(env: Env, items: list[dict[str, Any]]) -> dict[str, str]:
 
 def stages(env: Env) -> list[dict[str, Any]]:
     """Cases per manager stage in three age bands (0-2, 3-7, 8+ working days)."""
-    tower = {s["stage"]: s for s in control_tower.tower(env.db, env.today, env.calendar)["stages"]}
+    tower = {
+        s["stage"]: s
+        for s in control_tower.tower(
+            env.db, env.today, env.calendar, places=control_tower.places_for(env.db, env.uid, None)
+        )["stages"]
+    }
     out = []
     for title, keys in WAIT_STAGES:
         b = {"fresh": 0, "waiting": 0, "stuck": 0}

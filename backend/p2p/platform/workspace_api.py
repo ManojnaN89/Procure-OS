@@ -1154,9 +1154,10 @@ def decided_by_me(
 @router.get("/control-tower", dependencies=[reads("control_tower")])
 def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None, min_age: int | None = None) -> dict[str, Any]:
     today, calendar = business_today(), reference.calendar_for(db)
+    places = control_tower.places_for(db, ctx.user_id, location)
     if min_age is None:
-        return control_tower.tower(db, today, calendar, location)
-    return {"rows": control_tower.stuck_cases(db, today, calendar, min_age, location, ctx.user_id)}
+        return control_tower.tower(db, today, calendar, location, places)
+    return {"rows": control_tower.stuck_cases(db, today, calendar, min_age, location, ctx.user_id, places)}
 
 
 @router.get("/control-tower/{stage}", dependencies=[reads("control_tower")])
@@ -1173,7 +1174,8 @@ def control_tower_stage(
     if bucket and bucket not in BUCKETS:
         raise HTTPException(422, f"bucket must be one of {', '.join(BUCKETS)}")
     title = dict(control_tower.STAGES)[stage]
-    rows = control_tower.drill(db, stage, business_today(), reference.calendar_for(db), bucket, location)
+    places = control_tower.places_for(db, ctx.user_id, location)
+    rows = control_tower.drill(db, stage, business_today(), reference.calendar_for(db), bucket, location, places=places)
     if approval_summary:
         summaries = control_tower.approval_summaries(db, stage, ctx.user_id, [row["id"] for row in rows])
         for row in rows:

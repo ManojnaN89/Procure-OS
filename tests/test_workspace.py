@@ -663,6 +663,34 @@ def test_every_stage_places_its_cases_by_age_and_location_and_can_be_drilled_int
     assert client.get("/api/control-tower").status_code == 401
 
 
+def test_a_plant_scoped_approver_sees_only_their_plant_in_control_tower_tiles_and_drilldowns(
+    ledger: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # given an order waiting at WH-BLR and an approver whose role covers only another plant
+    people = _roles(ledger)
+    slug = ledger.info["slug"]
+    _sent(ledger, qty="10", price="100")
+    ledger.execute(text("insert into location (code, name) values ('WH-OTHER', 'Other store')"))
+    ledger.execute(
+        text("update user_role set scope_location = 'WH-OTHER' where user_id = :u"), {"u": people["Approver"]}
+    )
+    ledger.commit()
+    approver = _headers(slug, people["Approver"], "Approver")
+
+    # when they open the tower and its drill-downs, then the other plant's case is not there
+    tower = client.get("/api/control-tower", headers=approver).json()
+    assert sum(s["count"] for s in tower["stages"]) == 0 and tower["locations"] == ["WH-OTHER"]
+    assert client.get("/api/control-tower/po_sent", headers=approver).json()["rows"] == []
+    assert client.get("/api/control-tower/po_sent?location=WH-BLR", headers=approver).json()["rows"] == []
+    outside = client.get("/api/control-tower?location=WH-BLR", headers=approver).json()
+    assert sum(s["count"] for s in outside["stages"]) == 0
+    assert client.get("/api/control-tower?min_age=0", headers=approver).json()["rows"] == []
+
+    # and an unscoped buyer still sees it
+    buyer = _headers(slug, people["Buyer"], "Buyer")
+    assert len(client.get("/api/control-tower/po_sent", headers=buyer).json()["rows"]) == 1
+
+
 def test_a_case_moves_from_stage_to_stage_as_it_progresses(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     people = _roles(ledger)
     slug = ledger.info["slug"]

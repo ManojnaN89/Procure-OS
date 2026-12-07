@@ -540,6 +540,37 @@ def test_given_a_new_code_when_the_old_one_is_typed_then_only_the_new_one_works(
         codes.verify(db, "R-Y", logins.stores, new, now=now + timedelta(minutes=3))
 
 
+def test_codes_for_one_approval_link_stop_after_the_daily_cap_and_wrong_codes_trip_the_address_guard(
+    db: Session,
+    logins: Logins,  # noqa: F811
+    outbox: list[dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from p2p.platform import link_pages, ratelimit
+
+    no = _gasket(db, "R-O9", "20000.00")
+    token = email_links.make(db.info["slug"], no, 1, 1, logins.stores)
+    ref, now = f"{no}:1:1", datetime.now(UTC)
+
+    # given five codes asked for in a day, then a sixth is refused until the day has passed
+    for minute in range(5):
+        email_links.CODES.issue(db, ref, logins.stores, subject="code", now=now + timedelta(minutes=minute))
+    with pytest.raises(otp.CodeError, match="5 codes were sent"):
+        email_links.CODES.issue(db, ref, logins.stores, subject="code", now=now + timedelta(minutes=6))
+    assert len(_audit(db, "otp.capped", f"approval:{ref}")) == 1
+    email_links.CODES.issue(db, ref, logins.stores, subject="code", now=now + timedelta(days=1, minutes=5))
+
+    # when a wrong code is typed on the link, then it counts against the address like a wrong link
+    key = "approve-link-bad:testclient"
+    before = ratelimit.count(key, link_pages.WINDOW)
+    wrong = "000000" if _code(outbox) != "000000" else "111111"
+    refused = client.post(f"/approve/{token}", data={"action": "approve", "code": wrong})
+    assert refused.status_code == 409 and "wrong code" in refused.text
+    assert ratelimit.count(key, link_pages.WINDOW) == before + 1
+    monkeypatch.setattr(link_pages, "MAX_BAD", before + 1)
+    assert client.post(f"/approve/{token}", data={"action": "approve", "code": wrong}).status_code == 429
+
+
 # ---- a deputy while the approver is away -----------------------------------------------------------------------
 
 

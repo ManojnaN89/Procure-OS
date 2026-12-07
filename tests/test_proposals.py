@@ -213,3 +213,50 @@ def test_an_action_that_commits_part_of_its_work_and_fails_is_never_run_a_second
     with pytest.raises(ProposalError, match="already approved"):
         proposals.approve(env.db, pid, other)
     assert env.status(pid) == ("approved", "failed") and len(EXECUTED) == 1
+
+
+FLAKY: list[str] = []
+
+
+@proposals.executor("test.fails_once")
+def _fails_once(db: Session, payload: dict[str, Any], approver: Actor) -> dict[str, Any]:
+    if not FLAKY:
+        FLAKY.append("failed")
+        raise RuntimeError("bank was down")
+    EXECUTED.append({"payload": payload, "by": approver.id})
+    return {"released": payload["invoice"]}
+
+
+def test_an_approved_proposal_whose_action_fails_shows_as_an_exception_and_can_be_retried(env: Env) -> None:
+    from datetime import date
+
+    from p2p.formulas.calendar import BusinessCalendar
+    from p2p.platform import exceptions
+
+    FLAKY.clear()
+    pid = env.propose(action="test.fails_once")
+    proposals.approve(env.db, pid, env.finance)
+    assert env.status(pid) == ("approved", "failed")
+
+    # given it failed, when Finance looks at the exceptions, then it is listed with its owner and next step
+    rows = [r for r in exceptions.for_user(env.db, env.finance, date(2026, 11, 6), BusinessCalendar.of())
+            if r["ref"] == f"Proposal {pid}"]  # fmt: skip
+    assert len(rows) == 1 and rows[0]["next_step"] == "Fix the cause, then retry it" and rows[0]["mine"] is True
+    assert "bank was down" in rows[0]["reason"] and "Finance" in rows[0]["owner"]
+
+    # the proposer may not retry it (segregation of duties), nor someone without the permission
+    with pytest.raises(permissions.PermissionDenied):
+        proposals.retry(env.db, pid, env.buyer)
+    assert env.status(pid) == ("approved", "failed")
+
+    proposals.retry(env.db, pid, env.finance, note="bank is back")
+
+    assert env.status(pid) == ("approved", "ok") and len(EXECUTED) == 1
+    assert [r for r in exceptions.for_user(env.db, env.finance, date(2026, 11, 6), BusinessCalendar.of())
+            if r["ref"] == f"Proposal {pid}"] == []  # fmt: skip
+    actions = [r[0] for r in env.db.execute(
+        text("select action from audit_event where entity_id = :i and entity = 'proposal' order by id"),
+        {"i": str(pid)})]  # fmt: skip
+    assert actions[-2:] == ["proposal.retry", "proposal.executed_ok"]
+    with pytest.raises(ProposalError, match="no failed action"):
+        proposals.retry(env.db, pid, env.finance)  # once it went through there is nothing to retry

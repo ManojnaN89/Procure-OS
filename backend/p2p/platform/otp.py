@@ -1,7 +1,7 @@
 """One-time codes emailed to a person before a sensitive decision (an approval above a limit).
 
 Verification uses a keyed hash. A code expires after ten minutes, allows five wrong tries and works once; asking for a
-new one replaces the old. The code is sent straight to the person's email address, with an encrypted inbox copy.
+new one replaces the old, at most five a day for one decision and person. The code is sent straight to the person's email address, with an encrypted inbox copy.
 One instance per purpose: `OneTimeCodes("approval")` for request approvals; an order
 approval or a payment run can use its own purpose with the same rules. A code can also go to an address with no login
 (issue_to, verify_address: a supplier contact accepting a contract, D53).
@@ -69,6 +69,7 @@ class OneTimeCodes:
     resend_gap: timedelta = timedelta(seconds=30)
     digits: int = 6
     exclusive_expiry: bool = False
+    daily_cap: int = 5  # codes for one decision and person in a day, so a link cannot be used to mail-bomb or guess
 
     def _hash(self, ref: str, who: str, code: str) -> str:
         secret = get_settings().jwt_secret
@@ -122,6 +123,19 @@ class OneTimeCodes:
         ).first()
         if recent:
             raise CodeError("a code was sent a moment ago; check your mail before asking again")
+        today = db.execute(
+            text(
+                f"select count(*) from one_time_code where purpose = :p and ref = :r and {who.where()} "  # noqa: S608 - fixed text
+                "and created_at > :since"
+            ),
+            {"p": self.purpose, "r": ref, "since": now - timedelta(days=1), **who.params()},
+        ).scalar_one()
+        if today >= self.daily_cap:
+            audit.record(
+                db, who.actor, "otp.capped", "one_time_code", f"{self.purpose}:{ref}", rule_version=rule_version
+            )
+            db.commit()
+            raise CodeError(f"{self.daily_cap} codes were sent for this in the last day; try again tomorrow")
         code = f"{secrets.randbelow(10**self.digits):0{self.digits}d}"
         db.execute(
             text(

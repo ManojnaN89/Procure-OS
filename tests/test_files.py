@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from p2p.config import get_settings
 from p2p.main import app
@@ -93,3 +95,42 @@ def test_an_oversized_upload_is_refused(control_db: str) -> None:
         "/api/files", files={"file": ("big.bin", b"0" * (MAX_BYTES + 1), "application/octet-stream")}, headers=auth
     )
     assert r.status_code == 413
+
+
+def test_a_requester_cannot_download_another_locations_attachment_by_id(control_db: str) -> None:
+    # given a buyer's attachment on a request of another location
+    slug, _, buyer = _login(control_db)
+    db = Session(routing.engine_for(slug))
+    db.execute(text("insert into location (code, name) values ('L-A', 'Plant A'), ('L-B', 'Plant B')"))
+    db.execute(
+        text(
+            "insert into request (no, ship_to_location, type, channel, status, total_value) "
+            "values ('PR-B', 'L-B', 'goods', 'planning', 'submitted', 0)"
+        )
+    )
+    db.commit()
+    file_id = client.post("/api/files", files={"file": ("spec.pdf", b"plant B spec", "application/pdf")}, headers=buyer)
+    db.execute(text("update document set linked_type = 'request', linked_id = 'PR-B' where id = :i"),
+               {"i": file_id.json()["id"]})  # fmt: skip
+    db.commit()
+    requester = users.create_user(
+        slug, f"r{uuid.uuid4().hex[:6]}@example.com", "correct horse battery", "R", "Requester"
+    )
+    db.execute(text("update user_role set scope_location = 'L-A' where user_id = :u"), {"u": requester})
+    approver = users.create_user(slug, f"a{uuid.uuid4().hex[:6]}@example.com", "correct horse battery", "A", "Approver")
+    db.execute(text("update user_role set scope_location = 'L-B' where user_id = :u"), {"u": approver})
+    db.commit()
+    db.close()
+    auth = {"Authorization": f"Bearer {create_access_token(requester, slug, 'Requester')}"}
+
+    # when the requester asks for it by its number, then it is refused; its uploader still has it
+    assert client.get(f"/api/files/{file_id.json()['id']}", headers=auth).status_code == 403
+    assert client.get(f"/api/files/{file_id.json()['id']}", headers=buyer).status_code == 200
+    plant_b = {"Authorization": f"Bearer {create_access_token(approver, slug, 'Approver')}"}
+    assert client.get(f"/api/files/{file_id.json()['id']}", headers=plant_b).status_code == 200  # plant B reads it
+    # and a kind of document the upload screen does not make is refused
+    odd = client.post(
+        "/api/files?doc_type=payment_evidence", files={"file": ("x.pdf", b"x", "application/pdf")}, headers=auth
+    )
+    assert odd.status_code == 422
+    routing.clear_engine_cache()

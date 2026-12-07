@@ -18,6 +18,7 @@ from p2p.formulas.replenishment import USAGE_DAYS
 from p2p.invoices import track
 from p2p.invoices.trace import People
 from p2p.orders.spend import placed_lines
+from p2p.platform import permissions
 from p2p.platform.rows import rows as _rows
 from p2p.receiving.stock import stock_levels
 from p2p.requests import replenishment
@@ -194,12 +195,34 @@ def aged(db: Session, stage: str, today: date, calendar: BusinessCalendar) -> li
     return out
 
 
-def tower(db: Session, today: date, calendar: BusinessCalendar, location: str | None = None) -> dict[str, Any]:
+def places_for(db: Session, uid: int, location: str | None) -> list[str] | None:
+    """The places the person's control-tower roles cover (None: every place); a location outside them shows nothing."""
+    scopes = set(
+        db.execute(
+            text(
+                "select ur.scope_location from user_role ur join role_permission rp on rp.role = ur.role "
+                "where ur.user_id = :u and rp.action = any(:a)"
+            ),
+            {"u": uid, "a": list(permissions.SCREENS["control_tower"])},
+        ).scalars()
+    )
+    places = None if None in scopes else sorted(scopes)
+    if location:
+        return [location] if places is None or location in places else []
+    return places
+
+
+def _in(item: Item, location: str | None, places: list[str] | None) -> bool:
+    """A case at the location asked for (any when none) and among the person's places (every place when None)."""
+    return (location in (None, "") or item.location == location) and (places is None or item.location in places)
+
+
+def tower(
+    db: Session, today: date, calendar: BusinessCalendar, location: str | None = None, places: list[str] | None = None
+) -> dict[str, Any]:
     stages = []
     for key, title in STAGES:
-        rows = [
-            (i, d, b) for i, d, b in aged(db, key, today, calendar) if location in (None, "") or i.location == location
-        ]
+        rows = [(i, d, b) for i, d, b in aged(db, key, today, calendar) if _in(i, location, places)]
         buckets = dict.fromkeys(rules.BUCKETS, 0)
         by_location: dict[str, dict[str, Any]] = defaultdict(lambda: {"count": 0, "value": D(0)})
         for item, _, bucket in rows:
@@ -221,7 +244,11 @@ def tower(db: Session, today: date, calendar: BusinessCalendar, location: str | 
                 },
             }
         )
-    location_names = {r["code"]: r["name"] for r in _rows(db, "select code, name from location order by code")}
+    location_names = {
+        r["code"]: r["name"]
+        for r in _rows(db, "select code, name from location order by code")
+        if places is None or r["code"] in places
+    }
     return {
         "as_of": today.isoformat(),
         "locations": list(location_names),
@@ -239,12 +266,13 @@ def drill(
     location: str | None,
     *,
     min_age: int = 0,
+    places: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item, days, b in aged(db, stage, today, calendar):
         if days < min_age or (bucket and b != bucket):
             continue
-        if location and item.location != location:
+        if not _in(item, location, places):
             continue
         rows.append(
             {
@@ -302,14 +330,20 @@ CASE_RECORDS = {
 
 
 def stuck_cases(
-    db: Session, today: date, calendar: BusinessCalendar, min_age: int, location: str | None, user_id: int
+    db: Session,
+    today: date,
+    calendar: BusinessCalendar,
+    min_age: int,
+    location: str | None,
+    user_id: int,
+    places: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     people = People(db)
     reader = track.Reader(db, user_id)
     can_track = "track.view" in reader.grants
     output = []
     for stage, title in STAGES:
-        cases = drill(db, stage, today, calendar, None, location, min_age=min_age)
+        cases = drill(db, stage, today, calendar, None, location, min_age=min_age, places=places)
         if not cases:
             continue
         owners = {

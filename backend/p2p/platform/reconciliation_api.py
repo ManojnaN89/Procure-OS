@@ -14,7 +14,7 @@ from p2p.formulas.calendar import business_today
 from p2p.formulas.fy import financial_year
 from p2p.invoices import bank_statement, reconciliation, track, vendor_statement
 from p2p.invoices.service import InvoiceError
-from p2p.platform import files, ratelimit, routing, settings
+from p2p.platform import files, parsing, ratelimit, routing, settings
 from p2p.platform.permissions import can_anywhere, need_any, require
 
 router = APIRouter(prefix="/api", tags=["reconciliation"])
@@ -150,6 +150,8 @@ async def import_statement(
         )  # fmt: skip
     except InvoiceError as exc:
         raise HTTPException(404 if "does not exist" in str(exc) else 422, str(exc)) from None
+    except parsing.UnsupportedDocument as exc:  # an Excel file past the size or row limit
+        raise HTTPException(422, str(exc)) from None
     return wire({**done, "comparison": _statement_comparison(done["results"])})  # type: ignore[no-any-return]
 
 
