@@ -51,6 +51,7 @@ from p2p.invoices import bank_statement, settlement
 from p2p.main import app
 from p2p.orders import quotes
 from p2p.platform import routing, tenants, users, worker
+from p2p.platform.input_policy import PAYMENT_WINDOW_MAX
 
 PLANNER = "Demand and Production Planner"
 OPERATOR = "Biscuit Line Operator"
@@ -343,7 +344,7 @@ class _Run:
         document_id = self.file(
             ANALYST,
             name=f"coa-{batch_no}.pdf",
-            doc_type="coa",
+            doc_type="lot_certificate",
             content=f"%PDF-1.4\n% synthetic certificate of analysis for {batch_no}\n".encode(),
         )
         self.call(
@@ -421,7 +422,9 @@ class _Run:
 
         calendar = reference.calendar_for(self.db)
         day = self.today if calendar.is_working_day(self.today) else calendar.next_working_day(self.today)
-        made = self.call(FINANCE, "POST", "/api/payment-runs", {"run_date": day.isoformat(), "window_days": 120})
+        made = self.call(
+            FINANCE, "POST", "/api/payment-runs", {"run_date": day.isoformat(), "window_days": PAYMENT_WINDOW_MAX}
+        )
         return str(made.get("run") or made.get("id") or made.get("no"))
 
     def approve_run(self, run: str) -> None:

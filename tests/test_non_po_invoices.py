@@ -369,7 +369,19 @@ def test_n5_a_rejection_cancels_the_bill_tells_ap_and_frees_the_number(bills: Se
 
     row = _row(bills, done.no)
     assert row["status"] == "cancelled" and row["cancel_reason"] == "Rejected by Fin Manager: fee not agreed"
-    assert bills.execute(text("select count(*) from task where status = 'cancelled'")).scalar_one() == 1
+    # the bill's waiting task is closed, with the reason on the audit row (a closed task is done, as everywhere)
+    assert (
+        bills.execute(
+            text(
+                "select count(*) from audit_event where action = 'task.complete' and reason = 'The bill was rejected.'"
+            )
+        ).scalar_one()
+        == 1
+    )
+    assert (
+        bills.execute(text("select count(*) from task where kind = 'invoice_approve' and status = 'open'")).scalar_one()
+        == 0
+    )
     with _on(AUTH_ON):
         again = _enter(
             bills, supplier="S2", number="MG/2627/112", on=N2_ON, category="PRF", taxable="75000.00", supporting=True

@@ -867,7 +867,7 @@ def test_m2_a_mailed_bill_keeps_the_day_the_mail_was_stored(bills: Session, outb
     _enter(bills, number="SNL/2627/0458", on=date(2026, 11, 23))
     gw, _ = _gateway("{}")
     draft_id = ledger_draft(
-        bills, docs.make(_bill_spec("SNL/2627/0470", rows=[Row("Internet lease line, 100 Mbps", D(1), D("16000"), D(18))]), qr=True), gw,
+        bills, docs.make(_bill_spec("SNL/2627/0470", on=date(2026, 11, 27), rows=[Row("Internet lease line, 100 Mbps", D(1), D("16000"), D(18))]), qr=True), gw,
         auth={"verdict": "pass"}, document_id=_copy_document(bills),
     )  # fmt: skip
 
@@ -890,7 +890,7 @@ def test_a1_the_gate_is_locked_and_a_clean_bill_read_waits_for_ap(bills: Session
 @pytest.mark.parametrize("path", ["qr", "model"])
 def test_g3_a_debit_note_is_read_as_one_and_must_name_its_invoice(bills: Session, outbox: Outbox, path: str) -> None:  # noqa: F811
     original = _enter(bills, number="SNL/2627/0458", on=date(2026, 11, 23), taxable="12000.00")
-    spec = _bill_spec("SNL/DBN/0459", debit_note=True, ref_invoice=None)
+    spec = _bill_spec("SNL/DBN/0459", on=TODAY, debit_note=True, ref_invoice=None)
     qr = path == "qr"
     gw, provider = _gateway("{}" if qr else _says(spec))
     ap = bills.info["bills"]["ap"]

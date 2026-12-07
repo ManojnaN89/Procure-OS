@@ -8,12 +8,22 @@ history.py can be run again on the same plan.
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Any
 
 from common import Calendar, Rng, add_months, fy4, month_start
 
 QTY = Decimal("0.001")
+COUNTED_UNITS = {"NOS", "EA", "EACH", "SET", "PCS", "PC", "PRS", "PAIR", "UNT", "UNIT"}  # as p2p formulas/quantities
+
+
+def needed(per_product: str, products: str, unit: str) -> str:
+    """Bill quantity times products to make; a counted unit (rolls, pieces) is rounded up to a whole number, as the
+    platform takes only whole numbers of them."""
+    total = Decimal(per_product) * Decimal(products)
+    if unit.strip().upper() in COUNTED_UNITS:
+        return f"{total.to_integral_value(rounding=ROUND_CEILING).quantize(QTY)}"
+    return f"{total.quantize(QTY)}"
 
 
 def production_lines(bom: list[dict[str, str]], orders: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -25,7 +35,7 @@ def production_lines(bom: list[dict[str, str]], orders: list[dict[str, str]]) ->
         {
             "order_no": o["order_no"],
             "item_code": b["item_code"],
-            "qty": f"{(Decimal(b['qty']) * Decimal(o['qty'])).quantize(QTY)}",
+            "qty": needed(b["qty"], o["qty"], b["unit"]),
             "unit": b["unit"],
             "need_by": o["need_by"],
         }
@@ -52,7 +62,7 @@ def mrp_results(
                     "plan_no": run["plan_no"],
                     "line_no": str(n),
                     "item_code": b["item_code"],
-                    "qty": f"{(Decimal(b['qty']) * Decimal(plan['qty'])).quantize(QTY)}",
+                    "qty": needed(b["qty"], plan["qty"], b["unit"]),
                     "unit": b["unit"],
                     "need_by": run["need_by"],
                     "location_code": run.get("location_code", ""),
