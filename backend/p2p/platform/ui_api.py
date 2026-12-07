@@ -2190,6 +2190,11 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "warranty_months": s["warranty_months"],
                 "lines_quoted": s["lines_quoted"],
                 "asked_lines": s.get("asked_lines"),
+                "channel": s["channel"],
+                "deviations": s["deviations"],
+                "msme": s["msme_category"] in ("micro", "small", "medium"),
+                "history": s["history"],
+                "risks": s["risks"],
             }
             for s in comp.suppliers
         ],

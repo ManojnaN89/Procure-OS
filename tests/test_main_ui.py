@@ -1240,18 +1240,18 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         source.get_by_role("button", name="Close", exact=True).click()
 
         decision = matrix.locator("tr[data-decision]")
-        decision.locator('button[data-supplier="S2"]').click()  # not the recommended offer: a written reason
+        decision.locator('button[data-award-supplier="S2"]').click()  # not the recommended offer: a written reason
         award = buyer.get_by_role("dialog", name=re.compile(r"^Award: Bravo Supplies"))
         expect(award.get_by_label("Reason (required)")).to_be_visible()
         award.get_by_role("button", name="Award", exact=True).click()
         expect(award.get_by_text("Enter the reason for this award.")).to_be_visible()
         award.get_by_role("button", name="Cancel", exact=True).click()
-        decision.locator('button[data-supplier="S1"]').click()
+        decision.locator('button[data-award-supplier="S1"]').click()
         award = buyer.get_by_role("dialog", name=re.compile(r"^Award: Alpha Traders"))
         expect(award.get_by_label("Reason (required)")).to_have_count(0)
         award.get_by_role("button", name="Cancel", exact=True).click()
         expect(buyer.locator("[data-award-orders]")).to_have_count(0)
-        decision.locator('button[data-supplier="S1"]').click()
+        decision.locator('button[data-award-supplier="S1"]').click()
         buyer.get_by_role("dialog", name=re.compile(r"^Award: Alpha Traders")).get_by_role(
             "button", name="Award", exact=True
         ).click()

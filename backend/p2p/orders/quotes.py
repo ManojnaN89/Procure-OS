@@ -39,6 +39,7 @@ from p2p.formulas.scoring import NEUTRAL
 from p2p.formulas.sourcing import is_late
 from p2p.formulas.suppliers import LABELS as DOCUMENT_LABELS
 from p2p.formulas.words import count
+from p2p.invoices import tolerances
 from p2p.masters import prospects, regions
 from p2p.orders import selection_rule, short_award
 from p2p.platform import audit, input_policy, proposals, task_lifecycle, tasks, worker
@@ -510,6 +511,16 @@ class _VendorScores:
         return self._scores.get(code)
 
 
+def _history_numbers(vendor: scoring.SupplierScore | None) -> dict[str, str | None]:
+    """On-time delivery and rejection in percent from our own receipts (None until there is a record)."""
+    numbers = vendor.numbers() if vendor else {}
+    accepted = numbers.get("accepted_pct")
+    return {
+        "on_time_pct": numbers.get("on_time_pct"),
+        "rejection_pct": str(Decimal(100) - Decimal(accepted)) if accepted is not None else None,
+    }
+
+
 def _score_parts(
     offer: Offer, vendor: scoring.SupplierScore | None, best_cost: Decimal, longest_terms: int
 ) -> dict[str, Decimal]:
@@ -798,7 +809,7 @@ def comparison(
         for r in db.execute(
             text(
                 "select q.*, coalesce(s.trade_name, s.legal_name) as supplier_name, s.status as supplier_status, "  # noqa: S608
-                "s.gst_reg_type, s.gstin, coalesce(q.payment_terms_code, s.payment_terms_code) as payment_code, "
+                "s.gst_reg_type, s.gstin, s.msme_category, coalesce(q.payment_terms_code, s.payment_terms_code) as payment_code, "
                 "t.name as payment_name, t.advance_pct, t.days as quoted_payment_days, coalesce(t.days, 0) as payment_days, "
                 "(cast(:cat as text) is null or exists (select 1 from supplier_category c where c.supplier_code = s.code "
                 f"and c.category_code = :cat and (c.approved_from is null or c.approved_from <= :d) and {regions.approved_in_scope('c')})) as approved "
@@ -837,6 +848,7 @@ def comparison(
     linked = _flag_links(db, list(standing))
     per_line: dict[int, list[Offer]] = {}
     of_quote: dict[str, list[Offer]] = defaultdict(list)  # a quote's offers, in line order
+    line_of: dict[int, dict[str, Any]] = {}  # an offer (by id) to its RFQ line
     for line in lines:
         expected = current_gst_rate(
             line["gst_rate_before"], line["gst_rate_after"], line["gst_rate_change_date"], as_of
@@ -899,6 +911,7 @@ def comparison(
                 offer.why_not = "; ".join(offer.flags)
             offers.append(offer)
             of_quote[q["no"]].append(offer)
+            line_of[id(offer)] = line
         per_line[line["line_no"]] = offers
     # the freight and packing of a quote are one amount for the whole quote: share them over the lines it prices
     registration = {q["no"]: q["gst_reg_type"] for q in quotes}
@@ -1030,8 +1043,11 @@ def comparison(
     ]
     asked = {str(i["supplier_code"]): sorted(i["line_nos"]) for i in invited if i["line_nos"]}
     suppliers = []
+    price_tolerance = tolerances.in_force(db, as_of).decimal("supplier_price_pct", "2")
+    due_date = min((line["need_by"] for line in lines if line["need_by"]), default=None)
     for q in quotes:
         offers = of_quote.get(q["no"], [])
+        history = _history_numbers(vendors.get(q["supplier_code"]))
         charges = q["freight"] + q["packing_forwarding"]
         values = [
             offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
@@ -1058,6 +1074,19 @@ def comparison(
                 "revision": q["revision"],
                 "valid_until": q["valid_until"],
                 "remarks": q["remarks"],
+                "channel": q["channel"],
+                "deviations": q["deviations"],
+                "msme_category": q["msme_category"],
+                "history": history,
+                "risks": sel.risk_signals(
+                    prices=[(o.net_price, o.last_price, line_of[id(o)]["qty"]) for o in offers],
+                    tolerance_pct=price_tolerance,
+                    short_items=[line_of[id(o)]["description"] for o in offers if o.qty_offered is not None],
+                    valid_until=q["valid_until"],
+                    due=due_date,
+                    deviations=q["deviations"],
+                    on_time_pct=Decimal(history["on_time_pct"]) if history["on_time_pct"] is not None else None,
+                ),
                 "freight": q["freight"],
                 "packing_forwarding": q["packing_forwarding"],
                 "payment_terms_code": q["payment_terms_code"],
@@ -1294,6 +1323,7 @@ def award(
     overridden: list[int] = []
     short: list[str] = []
     late: list[str] = []
+    failing: list[str] = []  # chosen suppliers that fail a must-have: the Manager always decides these
     chosen: dict[int, list[tuple[Offer, Decimal]]] = {}
     for line_no, asked in wanted.items():
         line = by_line.get(line_no)
@@ -1325,6 +1355,7 @@ def award(
         )
         if not recommended or not all(offers[s].compliant for s, _ in parts):
             overridden.append(line_no)
+        failing.extend(offers[s].supplier_name for s, _ in parts if not offers[s].compliant)
         if line.qualifying < comp.min_quotes:
             dropped = len(line.offers) - line.qualifying
             short.append(
@@ -1340,11 +1371,14 @@ def award(
         why.extend(short)
         raise QuoteError("a reason is required: " + " and ".join(why))
     supplier_why = {str(k): by_line[k].explanation for k in chosen}
-    if short and not agreed and (above := _needs_agreement(db, rfq_no, chosen, as_of)):
+    # Too few quotes goes to the Manager above the buying route's limit; a quote failing a must-have always does.
+    above = ", ".join(dict.fromkeys(failing)) or (_needs_agreement(db, rfq_no, chosen, as_of) if short else "")
+    if (short or failing) and not agreed and above:
         short_award.mark_proposed(db, rfq_no)  # committed with the proposal
         pid = proposals.propose(
             db, actor, action=SHORT_ACTION, value=_chosen_value(chosen),
-            summary=f"Select on {rfq_no} with too few counting quotes ({above}). Reason: {reason}",
+            summary=(f"Select on {rfq_no} with a quote that fails a must-have ({above}). Reason: {reason}"
+                     if failing else f"Select on {rfq_no} with too few counting quotes ({above}). Reason: {reason}"),
             payload={
                 "rfq": rfq_no, "choices": {str(k): v for k, v in choices.items()},
                 "splits": {str(k): [[s, str(q)] for s, q in v] for k, v in (splits or {}).items()},

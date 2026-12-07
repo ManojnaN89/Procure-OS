@@ -734,7 +734,9 @@ def test_a_supplier_in_the_same_state_is_charged_cgst_and_sgst(shop: Session, ou
 def test_a_composition_supplier_charges_no_gst_at_all(shop: Session, outbox: Outbox) -> None:
     request, rfq = _sent_rfq(shop, outbox, lines=[("B", "5", None, "C1")])
     _three_quotes(shop, rfq)
-    quotes.award(shop, rfq, {1: "S3"}, sod.user(7), reason="Cheapest, delivery agreed by phone", as_of=TODAY)
+    done = quotes.award(shop, rfq, {1: "S3"}, sod.user(90007), reason="Cheapest, delivery agreed by phone", as_of=TODAY)
+    assert done.proposal_id is not None  # S3 fails a must-have: the Manager agrees first
+    proposals.approve(shop, done.proposal_id, _logins(shop)["procurement"])
 
     service.order_request(shop, shop.info["slug"], request, as_of=TODAY)
 
@@ -753,7 +755,11 @@ def test_lines_with_an_unknown_state_or_gst_rate_are_not_ordered_and_say_why(sho
     shop.execute(text("update item set gst_rate_before = null, gst_rate_after = null where code = 'A'"))
     shop.commit()
     _three_quotes(shop, rfq)
-    quotes.award(shop, rfq, {1: "S1"}, sod.user(7), reason="GSTIN to follow", as_of=TODAY)  # S1 fails a must-have
+    done = quotes.award(
+        shop, rfq, {1: "S1"}, sod.user(90007), reason="GSTIN to follow", as_of=TODAY
+    )  # S1 fails a must-have
+    assert done.proposal_id is not None
+    proposals.approve(shop, done.proposal_id, _logins(shop)["procurement"])
 
     made = service.order_request(shop, shop.info["slug"], request, as_of=TODAY)
 

@@ -181,6 +181,45 @@ def must_haves(f: OfferFacts) -> list[str]:
     return [c.detail for c in must_have_checks(f) if not c.passed and c.drops]
 
 
+ON_TIME_FLOOR = Decimal(80)  # a supplier delivering on time less often than this is a risk
+
+
+def risk_signals(
+    *,
+    prices: Sequence[tuple[Decimal, Decimal | None, Decimal]],
+    tolerance_pct: Decimal,
+    short_items: Sequence[str],
+    valid_until: date | None,
+    due: date | None,
+    deviations: str | None,
+    on_time_pct: Decimal | None,
+) -> list[str]:
+    """The risks of one supplier's quote in words, for the comparison's Risks row (never a reason to drop a quote).
+
+    `prices` holds (net price, last price paid or None, quantity) per item quoted: the quote as a whole is compared with
+    what we last paid for the same quantities, over the items that have a last price, and flagged above the tolerance.
+    """
+    out: list[str] = []
+    paid = [(p, last, q) for p, last, q in prices if last is not None]
+    now, before = (
+        sum((p * q for p, _, q in paid), Decimal(0)),
+        sum((last * q for _, last, q in paid if last), Decimal(0)),
+    )
+    if before > 0:
+        gap = ((now - before) * 100 / before).quantize(Decimal("0.1"), ROUND_HALF_UP)
+        if gap > tolerance_pct:
+            out.append(f"price {format_qty(gap)}% above last paid")
+    if short_items:
+        out.append(f"quantity short on {', '.join(short_items)}")
+    if valid_until and due and valid_until < due:
+        out.append("quote expires before the due date")
+    if deviations and deviations.strip():
+        out.append(f"deviation from our terms: {deviations.strip()}")
+    if on_time_pct is not None and on_time_pct < ON_TIME_FLOOR:
+        out.append(f"on-time delivery {format_qty(on_time_pct)}%")
+    return out
+
+
 def best_total(quotes: Sequence[tuple[str, Decimal, int]], lines: int) -> tuple[str, Decimal] | None:
     """The quote with the lowest total compared, as (supplier, total). Quotes that price every line come first: one
     that prices fewer lines is only the best when no quote prices them all."""
