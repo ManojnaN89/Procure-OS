@@ -593,8 +593,9 @@ const UI = {
     const chip = ({ key, label, count, active, description }) =>
       `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}"${description ? ` title="${esc(description)}"` : ""}>${esc(label)}
         ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`;
-    const more = items.slice(5);
-    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.slice(0, 5).map(chip).join("")}
+    const visible = items.length <= 6 ? items.length : 5; // six tabs fit; "All" stays last and in view
+    const more = items.slice(visible);
+    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.slice(0, visible).map(chip).join("")}
       ${more.length ? `<details class="suite-overflow suite-chip-overflow">
         <summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
         <div class="suite-overflow-body">${more.map(chip).join("")}</div></details>` : ""}</div>`;

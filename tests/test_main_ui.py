@@ -1294,8 +1294,9 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         order_decision = admin.get_by_role("dialog", name=re.compile(r"^Approve the order"))
         expect(order_decision.get_by_role("button", name="Send code", exact=True)).to_have_count(0)
         order_decision.get_by_role("button", name="Confirm", exact=True).click()
-        admin.get_by_role("tab", name="Approval & budget").click()
-        expect(admin.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("Approved by Vikram Procure")
+        admin.get_by_role("tab", name="History", exact=True).click()
+        admin.get_by_text("Approval and budget", exact=True).click()
+        expect(admin.get_by_role("tabpanel", name="History")).to_contain_text("Approved by Vikram Procure")
         po_no = made.waiting[0]
         db.execute(
             text(
@@ -1313,8 +1314,8 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.goto(f"{URL}/#/purchase-orders/{po_no}")
         buyer.locator("#poSend").click()  # the buyer sends the approved order
         buyer.get_by_role("dialog", name=re.compile("^Send PO")).get_by_role("button", name="Confirm").click()
-        buyer.get_by_role("tab", name="Terms & supplier", exact=True).click()
-        receipts = buyer.get_by_role("tabpanel", name="Terms & supplier")
+        buyer.get_by_role("tab", name="Delivery", exact=True).click()
+        receipts = buyer.get_by_role("tabpanel", name="Delivery")
         expect(receipts.get_by_text(re.compile(r"Contact S1.*s1@supplier\.example"))).to_be_visible()
         buyer.get_by_role("button", name="Record confirmation", exact=True).click()
         buyer.locator("#poAckNote").fill("Confirmed by phone")  # each line on the date ordered; how it confirmed
@@ -1345,7 +1346,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.goto(f"{URL}/#/my-work")  # the legacy workspace still opens the task queue
         expect(buyer.locator("#appContent")).to_contain_text("Supplier messages to read")
         buyer.locator("#appContent").get_by_role("link", name=f"{po_no}: Re: delivery date").click()
-        buyer.get_by_role("tab", name="Terms & supplier").click()
+        buyer.get_by_role("tab", name="Delivery").click()
         panel = buyer.locator("#supplierMessagesPanel")
         expect(panel).to_contain_text("Re: delivery date")
         expect(panel).to_contain_text("Needs review")
@@ -1389,7 +1390,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
         expect(store.locator(".po-delivery-state")).to_contain_text("Waiting for inspection")
-        expect(store.get_by_role("tab", name="Terms & supplier")).to_have_count(0)
+        expect(store.get_by_role("tab", name="Delivery")).to_have_count(0)
         expect(store.get_by_text("Re: delivery date")).to_have_count(0)
         expect(store.get_by_text("Draft reply", exact=True)).to_have_count(0)
         expect(store.get_by_text("Send due reminders")).to_have_count(0)

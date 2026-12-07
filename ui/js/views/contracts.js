@@ -178,6 +178,7 @@ const ContractsView = {
   },
 
   async list(container, search = "") {
+    UI.loadStyles("/css/supply-base.css");
     this.forming = false;
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -224,23 +225,28 @@ const ContractsView = {
         drawSummary();
         const shown = rows.filter(views.find(([key]) => key === current)[2]);
         wrap.innerHTML = UI.dataTable({
-          label: "Contracts", open: true, minWidth: 665,
+          label: "Contracts", open: true, minWidth: 900,
           columns: [
-            { key: "contract", label: "Contract and supplier" },
-            { key: "status", label: "Status", width: 120 },
-            { key: "used", label: "Used of ceiling", numeric: true, width: 175 },
+            { key: "contract", label: "Contract no.", width: 180 },
+            { key: "supplier", label: "Supplier" },
+            // the tab already names the state; only "All" shows it per row
+            ...(current === "all" ? [{ key: "status", label: "Status", width: 110 }] : []),
+            { key: "ceiling", label: "Ceiling", numeric: true, width: 120 },
+            { key: "used", label: "Used", numeric: true, width: 150 },
             { key: "remaining", label: "Available", numeric: true, width: 120 },
-            { key: "end", label: "Ends", width: 111 },
-            { key: "market", label: "Price vs market", sort: false },
+            { key: "end", label: "Valid till", width: 115 },
+            { key: "market", label: "Price vs market", width: 140, sort: false },
           ],
           rows: shown.map((contract) => ({
             key: contract.id,
-            values: { used: contract.used, remaining: contract.remaining, end: contract.end_date },
+            values: { ceiling: contract.value, used: contract.used, remaining: contract.remaining, end: contract.end_date,
+              supplier: contract.vendor?.name },
             cells: {
-              contract: UI.recordButton(contract.title || contract.vendor?.name || contract.id,
-                [contract.id, contract.title && contract.vendor?.name].filter(Boolean).join(" · ")),
+              contract: `<button class="suite-record" type="button" data-row-open>${UI.tableText(contract.id, "suite-record-name")}</button>`,
+              supplier: UI.tableText(contract.vendor?.name || contract.title || "—"),
               status: this.statusPill(contract.status),
-              used: this.ceilingMeter(contract),
+              ceiling: UI.wholeMoney(contract.value),
+              used: `${UI.wholeMoney(contract.used)} <span class="cell-muted">${this.usedPercent(contract)}</span>`,
               remaining: UI.wholeMoney(contract.remaining),
               end: `<span style="color:${contract.end_date < today ? "var(--color-danger-text)" :
                 contract.end_date <= expiry ? "var(--color-warning-text)" : "inherit"}">${UI.date(contract.end_date)}</span>`,
@@ -280,6 +286,11 @@ const ContractsView = {
     await Promise.all(Array.from({ length: Math.min(rows.length, 5) }, async () => {
       while (next < rows.length && active()) await run(rows[next++]);
     }));
+  },
+
+  /** "(74%)" of the ceiling used, as the server worked it out; empty when there is no ceiling. */
+  usedPercent(contract) {
+    return contract.pct_used == null ? "" : `(${formatQty(contract.pct_used)}%)`;
   },
 
   ceilingMeter(contract) {
@@ -340,8 +351,9 @@ const ContractsView = {
         UI.refreshPanel(panel, {
           ...base, status: this.statusPill(now.status), amount: UI.wholeMoney(now.value),
           owner: this.owner(now), nextStep: this.nextStep(now), facets: this.contractFacets(now),
-          items: this.priceItems(now) + this.priceComparison(market), itemsLabel: "Prices", insight: this.contractInsight(now, market), activity: this.activity(now),
-          body: '<div id="contractPreviewAction" hidden></div>',
+          items: this.priceItems(now) + this.priceComparison(market), itemsLabel: "Items and prices",
+          insight: this.contractInsight(now, market), activity: this.activity(now),
+          body: this.ordersSection(now) + this.panelLinks(now) + '<div id="contractPreviewAction" hidden></div>',
           footer: `<div id="contractDecision"></div>${now.can_manage
             ? '<button type="button" class="btn btn-sm" id="openContractPrice">Add price</button>' : ""}
             ${this.may("price.view") && this.may("rfq.create")
@@ -354,7 +366,8 @@ const ContractsView = {
           if (!latest || !row?.isConnected) return;
           Object.assign(contract, latest);
           changed = true;
-          row.querySelector('[data-column="status"]').innerHTML = this.statusPill(latest.status);
+          const state = row.querySelector('[data-column="status"]');
+          if (state) state.innerHTML = this.statusPill(latest.status);
           refreshSummary?.();
         };
         this.decision(panel.querySelector("#contractDecision"), now.id, now, refresh);
@@ -395,9 +408,32 @@ const ContractsView = {
 
   contractFacets(contract) {
     return [
-      ["Supplier", this.esc(contract.vendor?.name)], ["Starts", UI.date(contract.start_date)], ["Ends", UI.date(contract.end_date)],
-      ["Ceiling", UI.wholeMoney(contract.value)], ["Used", UI.wholeMoney(contract.used)], ["Available", UI.wholeMoney(contract.remaining)],
+      ["Ceiling", UI.wholeMoney(contract.value)], ["Used", `${UI.wholeMoney(contract.used)} ${this.usedPercent(contract)}`.trim()],
+      ["Remaining", UI.wholeMoney(contract.remaining)], ["Valid", `${UI.date(contract.start_date)} to ${UI.date(contract.end_date)}`],
+      ["Supplier", this.esc(contract.vendor?.name)],
     ];
+  },
+
+  /** The purchase orders placed against this contract (the server lists them). */
+  ordersSection(contract) {
+    const orders = contract.orders || [];
+    return UI.formSection(`Purchase orders (${orders.length})`, orders.length ? `<ul class="u-plain-list sup-list">${orders.slice(0, 6).map((order) =>
+      `<li>${UI.documentNumber(order.id, { href: `#/purchase-orders/${encodeURIComponent(order.id)}` })}
+        <span class="cell-muted">${this.esc(Terms.plain(order.status))} · ${UI.wholeMoney(order.amount)}</span></li>`).join("")}</ul>`
+      : UI.recordEmpty("No orders against this contract yet."));
+  },
+
+  /** Where the supplier answers: its own portal, opened for this company and supplier. */
+  portalHref(contract) {
+    const company = typeof Auth !== "undefined" && Auth.me?.tenant;
+    return contract.vendor?.id && company
+      ? `/portal.html?${new URLSearchParams({ company, supplier: contract.vendor.id })}` : "";
+  },
+
+  panelLinks(contract) {
+    const portal = this.portalHref(contract);
+    return `<div class="sup-links"><a class="sup-full-link" href="${this.href(contract.id)}">Open full page</a>${portal
+      ? ` <a class="sup-full-link" href="${this.esc(portal)}" target="_blank" rel="noopener">Open in supplier portal</a>` : ""}</div>`;
   },
 
   activity(contract) {
