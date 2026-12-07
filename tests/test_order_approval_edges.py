@@ -29,6 +29,7 @@ def test_an_order_approval_left_waiting_moves_to_the_approvers_manager_after_the
     reminders = shop.execute(text("select count(*) from audit_event where action = 'po.remind'")).scalar_one()
     assert reminders == 0
     assert workflow.can_act(shop, po_no, logins["director"]) is False
+    shop.rollback()  # can_act locks the order row; let the worker take it
 
     # when the reminder time and then the escalation time pass with no decision
     worker.run_once(now=task.due_at + timedelta(minutes=1))
