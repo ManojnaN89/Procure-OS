@@ -242,7 +242,11 @@ def all_flags(db: Session, code: str) -> list[dict[str, Any]]:
     return [
         {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in dict(r).items()}
         for r in db.execute(
-            text("select * from supplier_flag where supplier_code = :c order by id"), {"c": code}
+            text(
+                "select f.*, coalesce(o.trade_name, o.legal_name) as other_name from supplier_flag f "
+                "left join supplier o on o.code = f.other_ref where f.supplier_code = :c order by f.id"
+            ),
+            {"c": code},
         ).mappings()
     ]
 

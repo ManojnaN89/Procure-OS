@@ -57,7 +57,8 @@ const PortalOrders = {
   orderStatus(order) {
     const delivered = { cancelled: "Cancelled", closed: "Closed", received: "Received", part_received: "Part received" };
     let words = delivered[order.status];
-    if (!words) {
+    if (this.isOverdue(order)) words = "Overdue";
+    else if (!words) {
       if (order.answer_status === "declined") words = "Declined";
       else if (order.dispatched) words = [order.dispatched_on ? `Dispatched ${PortalUI.date(order.dispatched_on)}` : "Dispatched",
         order.expected_on ? `arriving ${PortalUI.date(order.expected_on)}` : ""].filter(Boolean).join(" · ");
@@ -67,7 +68,15 @@ const PortalOrders = {
       } else if (order.answer_status === "change_pending") words = "Change asked · waiting for buyer";
       else words = "Awaiting your answer";
     }
-    return UI.pill(words, ["cancelled", "declined"].includes(order.status) || order.answer_status === "declined" ? "blocked" : "muted");
+    const blocked = ["cancelled", "declined"].includes(order.status) || order.answer_status === "declined" || this.isOverdue(order);
+    return UI.pill(words, blocked ? "blocked" : "muted");
+  },
+
+  /** Accepted (or part delivered), still to deliver, and the delivery date has passed. */
+  isOverdue(order) {
+    const due = this.deliveryDate(order);
+    const waiting = order.status === "part_received" || (order.status === "sent" && order.answer_status === "accepted" && !order.dispatched);
+    return Boolean(due && waiting && due < businessToday());
   },
 
   open(no, tab = "") {

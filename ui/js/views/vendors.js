@@ -952,7 +952,7 @@ const VendorsView = {
         ${identity.registered_by ? `<details class="more"><summary>Registered by ${this.esc(UI.person(identity.registered_by, identity.registered_by_name, "User"))}</summary>
           <div class="help">A different person checks its identity and clears its flags.</div></details>` : ""}
         ${flags.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Flag</th><th>Matched with</th><th>What matched</th><th>State</th></tr></thead><tbody>${flags.map((flag) => `<tr>
-          <td>${this.esc(String(flag.kind).replace(/_/g, " "))}</td><td>${this.esc(flag.other_ref || "—")}</td><td>${this.esc(flag.detail || "—")}</td>
+          <td>${this.esc(String(flag.kind).replace(/_/g, " "))}</td><td>${this.esc(flag.other_name || flag.other_ref || "—")}</td><td>${this.esc(flag.detail || "—")}</td>
           <td>${flag.cleared_at ? `Cleared by ${this.esc(flag.cleared_by)}: ${this.esc(flag.clear_reason || "")}` : supplier.can_check_identity ? `<label class="field"><span>Reason for clearing the flag</span><input class="flag-reason" data-id="${flag.id}" required></label><button type="button" class="btn btn-sm flag-clear" data-id="${flag.id}">Clear flag</button>` : UI.pill("Open", "blocked")}</td>
         </tr>`).join("")}</tbody></table></div>` : ""}
         ${canCheck ? `<form id="identityCheckForm" class="form-grid" novalidate style="margin-top:var(--space-3);">
@@ -1184,13 +1184,12 @@ const VendorsView = {
         ["Supplier code", `<span class="doc-no">${this.esc(supplier.id)}</span>`],
         ["GSTIN", this.esc(fields.gstin || supplier.gstin || "—")],
         ["PAN", this.esc(fields.pan || supplier.pan || "—")],
-        ["MSME category", this.esc(fields.msme_category || supplier.msme_category || "—")],
+        ["MSME category", this.esc(this.CHOICES.msme.find(([key]) => key === (fields.msme_category || supplier.msme_category))?.[1] || "—")],
         ["Payment terms", this.esc(Terms.payment(fields.payment_terms_code || supplier.payment_terms_code))],
         ["Primary contact", this.esc(fields.contact_name || "—")],
         ["Phone", this.esc(fields.phone || "—")],
         ["Address", this.esc([fields.address, fields.city, fields.pincode].filter(Boolean).join(", ") || "—")],
       ]),
-      foot: supplier.verification_note ? this.esc(supplier.verification_note) : "",
     });
   },
 

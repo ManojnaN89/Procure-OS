@@ -49,7 +49,7 @@ def test_the_demo_company_is_ready_to_cut_over_with_warnings_only(apex: str) -> 
     assert _failed(every) == {"cutover_import"} and not every.ready
     assert before == after  # reading is not audited
     banks = _problems(every, "supplier_bank")
-    assert "SUP-001 ****0001 verified by a file, not by a person (D-01)" in banks
+    assert any(p.endswith("****0001 verified by a file, not by a person") and "SUP-001" not in p for p in banks)
     codes = [c.code for c in every.checks]
     assert {"masters", "admins", "approval_bands", "approvers", "separation", "duties", "pending_changes"} <= set(codes)
 

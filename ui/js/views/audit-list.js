@@ -52,6 +52,9 @@ const AuditList = {
   },
 
   record(value) {
+    // a stock position is keyed "item@location": say it in words, never as the key
+    const [item, place] = String(value || "").split("@");
+    if (place) return escapeHtml(`${item} at ${UI.placeName(place)}`);
     const href = TrailPageView.recordLink(value);
     return UI.documentNumber(value || "—", { href });
   },

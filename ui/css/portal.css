@@ -146,7 +146,7 @@
 .portal-page .portal-danger { color: var(--color-danger-text); }
 
 .portal-dashboard-figures { display: grid; gap: 16px; }
-.portal-dashboard-figures > .suite-kpi-row { margin-block-end: 0; }
+.portal-dashboard-figures > .suite-kpi-row { margin-block-end: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); } /* five tiles share one row */
 .portal-dashboard-figures .kpi { border-color: transparent; }
 .portal-dashboard-figures .kpi.is-warning { background: var(--color-warning-soft); }
 .portal-dashboard-figures .kpi.is-info { background: var(--color-info-soft); }

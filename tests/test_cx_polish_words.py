@@ -26,10 +26,10 @@ def test_a_blocked_invoice_explains_whole_and_fractional_quantities_without_padd
     assert [unit_words(unit) for unit in ("NOS", "kgs", "PAL", None)] == ["pcs", "kg", "PAL", ""]
 
 
-def test_a_bank_return_names_the_code_and_keeps_the_banks_detail() -> None:
-    assert bank_return_reason("(R03)") == "Account could not be located (R03)"
+def test_a_bank_return_reads_in_words_without_the_code_and_keeps_the_banks_detail() -> None:
+    assert bank_return_reason("(R03)") == "Account could not be located"
     shown = bank_return_reason("The beneficiary IFSC does not match the account (R03).")
-    assert shown == "The beneficiary IFSC does not match the account. Account could not be located (R03)."
+    assert shown == "The beneficiary IFSC does not match the account. Account could not be located."
     assert bank_return_reason(shown) == shown
     assert bank_return_reason("See bank statement") == "See bank statement"
 

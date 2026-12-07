@@ -164,7 +164,7 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     check = click_post(admin, "Test connection", "/api/erp/connections/1/test")
     assert check["ok"] and check["system"] == "SAP S/4HANA (simulated)"
     admin.get_by_role("link", name=re.compile(r"^ERP connection verified\b")).click()
-    admin.get_by_role("button", name="SAP S/4HANA (simulated): Working", exact=True).click()
+    admin.get_by_role("button", name="SAP S/4HANA: Working", exact=True).click()
     sync = click_post(admin, "Sync now", "/api/erp/sync")
     assert sync["status"] == "done", (
         f"The simulated ERP sync must complete after a successful connection test. "

@@ -206,7 +206,7 @@ def send_po(
     ]
     company = db.execute(text("select coalesce(short_name, legal_name) from company limit 1")).scalar() or "Our company"
     name, address = document.delivery_place(db, po["ship_to_location"])
-    ship_to = f"{name} ({po['ship_to_location']})" + (f", {address}" if address else "")
+    ship_to = name + (f", {address}" if address else "")
     with Session(db.connection(), join_transaction_mode="create_savepoint") as writer:
         issued = versions.issue_document(writer, active_tenant, po_no)
         writer.commit()

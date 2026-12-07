@@ -399,7 +399,7 @@ def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
     if not payers:
         return []
     notice = [
-        f"{people.name(code)} proposes, signs and records payment runs (setting payment_run_single_signer)"
+        f"{people.name(code)} proposes, signs and records payment runs (allowed for a small team)"
         for code in sorted(payers & people.holding("payment.propose"), key=people.name)
         if _single_signer(db)
     ]
@@ -516,11 +516,12 @@ def _supplier_bank(db: Session) -> list[str]:
         )
     ]
     problems += [
-        f"{code} ****{str(account)[-4:]} verified by a file, not by a person (D-01)"
-        for code, account in db.execute(
+        f"{name} ****{str(account)[-4:]} verified by a file, not by a person"
+        for name, account in db.execute(
             text(
-                "select supplier_code, account_no from supplier_bank_account where verified and verified_by is null "
-                "order by supplier_code, account_no"
+                "select coalesce(s.trade_name, s.legal_name, b.supplier_code), b.account_no from supplier_bank_account b "
+                "left join supplier s on s.code = b.supplier_code where b.verified and b.verified_by is null "
+                "order by b.supplier_code, b.account_no"
             )
         )
     ]

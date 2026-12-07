@@ -1201,8 +1201,9 @@ class DecisionTrail:
                 self.db,
                 """
                 select r.min_quotes, r.min_quotes_rule, event.at, event.phase,
-                       array_agg(s.supplier_code order by s.supplier_code) as suppliers
+                       array_agg(coalesce(sp.trade_name, sp.legal_name, s.supplier_code) order by s.supplier_code) as suppliers
                 from rfq r join rfq_supplier s on s.rfq_no = r.no
+                left join supplier sp on sp.code = s.supplier_code
                 left join email_message m on m.message_id = s.message_id and m.linked_type = 'rfq' and m.linked_id = r.no
                 cross join lateral (values (s.invited_at, 'queued'), (m.sent_at, 'sent')) event(at, phase)
                 where r.no = :n and event.at is not null

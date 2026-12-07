@@ -21,10 +21,10 @@ const Why = {
 
   approval(approval, { who, tier, note, total } = {}) {
     if (!approval?.rule_code) return this.render({ title: "Approval routing", reasons: [who, tier], note });
-    const rule = `${approval.rule_code} v${approval.rule_version}`;
+    const rule = ruleName(`${approval.rule_code} v${approval.rule_version}`);
     return this.render({
       title: "Approval routing",
-      reasons: [who, tier, approval.band ? `Band ${approval.band}` : "", `Rule ${rule}`],
+      reasons: [who, tier, approval.band ? `Band ${approval.band}` : "", rule],
       rows: [["Approval band", approval.band], ["Order total", total == null ? "" : UI.money(total, true)]],
       note,
     });

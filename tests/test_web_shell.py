@@ -267,7 +267,7 @@ def test_the_main_shell_keeps_one_dashboard_and_the_role_union(company: Company,
     [
         (
             "Buyer",
-            ["Which quotes are ready to compare?", "Which POs are not accepted yet?", "Cheapest supplier for <item>?"],
+            ["Which quotes are ready to compare?", "Which POs are not accepted yet?", "Cheapest supplier for…"],
         ),
         (
             "Approver",

@@ -45,11 +45,7 @@ const PaymentsView = {
   },
   supplierWord() { return UI.label("supplier", "Supplier"); },
   ruleText(raw) {
-    const text = UI.ruleWords(raw || "");
-    const found = /^([A-Z]+-\d+) v(\d+)$/.exec(text);
-    if (!found) return text;
-    const name = found[1].startsWith("PAY") ? "Payment approval rule" : found[1].startsWith("ADV") ? "Advance approval rule" : "Approval rule";
-    return `${name} ${found[1]}, version ${found[2]}`;
+    return UI.ruleWords(raw || "");
   },
   pluralLabel(key, fallback) {
     const labels = ((typeof Auth !== "undefined" && Auth.me) || {}).labels || {};
@@ -1543,7 +1539,7 @@ const PaymentsView = {
       box.innerHTML = `<aside class="trace-aside" aria-label="Payment run audit"><div class="trace-aside-head"><h2>Audit History</h2></div>
         ${rows.length ? `<ol class="trace-list">${rows.map((row) => `<li class="trace-entry is-done"><span class="trace-dot" aria-hidden="true"></span><div class="trace-body">
           <div class="trace-who">${this.esc(words(row.action))}</div><div class="trace-role">${UI.date(row.at)} · ${this.esc(UI.actor(row))}</div>
-          ${row.reason ? `<div class="trace-what">${this.esc(row.reason)}</div>` : ""}${row.rule_version ? `<div class="trace-role">Rule ${this.esc(row.rule_version)}</div>` : ""}
+          ${row.reason ? `<div class="trace-what">${this.esc(row.reason)}</div>` : ""}${row.rule_version ? `<div class="trace-role">${this.esc(UI.ruleWords(row.rule_version))}</div>` : ""}
           ${row.before || row.after ? `<details><summary class="text-xs">Changed values</summary><pre class="trace-diff">${this.esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>` : ""}
         </div></li>`).join("")}</ol>` : `<div class="state is-compact"><p class="state-text">No audit entries yet.</p></div>`}</aside>`;
     } catch { if (box.isConnected) box.innerHTML = UI.errorState({ title: "Audit entries could not load", compact: true }); }

@@ -480,7 +480,7 @@ def test_a_returned_payment_resolves_to_its_run_and_explains_the_bank_code(
     run = client.get("/api/payment-runs/RUN-TEST", headers=headers).json()
 
     assert lookup.json() == {"run": "RUN-TEST"}
-    assert run["payments"][0]["fail_reason"] == "Account could not be located (R03)"
+    assert run["payments"][0]["fail_reason"] == "Account could not be located"
     requester = _person(db, "Requester")
     assert (
         client.get(

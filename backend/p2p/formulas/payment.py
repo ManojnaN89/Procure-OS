@@ -266,7 +266,7 @@ def early_discount(
 
 
 def bank_return_reason(reason: str) -> str:
-    """Explain a return code and preserve any detail supplied by the bank."""
+    """Explain a return code in words (the code itself is not shown) and keep any detail supplied by the bank."""
     words = {
         "R01": "Insufficient funds",
         "R02": "Account closed",
@@ -276,7 +276,7 @@ def bank_return_reason(reason: str) -> str:
     raw = reason.strip()
     code = raw.strip("()").upper()
     if re.fullmatch(r"R[0-9]{2}", code):
-        return f"{words.get(code, 'Bank returned the payment')} ({code})"
+        return words.get(code, "Bank returned the payment")
 
     trailing = re.search(r"\s+\((R[0-9]{2})\)(\.?$)", raw, re.IGNORECASE)
     if not trailing:
@@ -285,5 +285,5 @@ def bank_return_reason(reason: str) -> str:
     label = words.get(code)
     detail = raw[: trailing.start()]
     if label is None or detail.casefold().endswith(label.casefold()):
-        return reason
-    return f"{detail.rstrip('.')}. {label} ({code}){trailing[2]}"
+        return f"{detail.rstrip('.')}{trailing[2]}"
+    return f"{detail.rstrip('.')}. {label}{trailing[2]}"

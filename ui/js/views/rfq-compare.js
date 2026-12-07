@@ -61,7 +61,9 @@ async function fillOfferEvidence(host, rfq) {
   if (!slots.length) return;
   slots.forEach((slot) => { slot.dataset.filled = ""; });
   if (!selectionReads.has(rfq)) {
-    selectionReads.set(rfq, API.getJSON(`/api/rfqs/${encodeURIComponent(rfq.id)}/selection-explanation`).catch(() => ({})));
+    // the server answers only buyers, approvers and contract owners; an auditor opening the page asks nothing
+    const mayRead = Auth.can("rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate");
+    selectionReads.set(rfq, !mayRead ? Promise.resolve({}) : API.getJSON(`/api/rfqs/${encodeURIComponent(rfq.id)}/selection-explanation`).catch(() => ({})));
   }
   const evidence = await selectionReads.get(rfq);
   for (const slot of slots) {

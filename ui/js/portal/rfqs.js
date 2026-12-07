@@ -23,11 +23,16 @@ const PortalRFQs = {
       }, (key) => { selected = key; }, { more, hook: "data-rfq-filter" }));
   },
 
+  /** A closed RFQ takes no more quotes, so it shows no due date. */
+  deadline(rfq) {
+    return rfq.status === "open" ? UI.quoteDeadline(rfq.quote_cutoff_at) : "Closed";
+  },
+
   list(rows) {
     return UI.card({ cls: "portal-list-card", body: PortalUI.table(
       ["Item and RFQ", "Items", "Status", "Quote cutoff"], rows.map((rfq) => [
         UI.recordButton(PortalUI.itemName(rfq.lines[0]) || rfq.no, rfq.no), escapeHtml(plural(rfq.lines.length, "item")),
-        UI.pill(rfq.status === "open" ? "Open" : "Closed", "muted"), UI.quoteDeadline(rfq.quote_cutoff_at),
+        UI.pill(rfq.status === "open" ? "Open" : "Closed", "muted"), this.deadline(rfq),
       ]), { keys: rows.map((rfq) => rfq.no), values: rows.map((rfq) => ({ 3: rfq.quote_cutoff_at })), open: true }),
     });
   },
@@ -53,7 +58,7 @@ const PortalRFQs = {
       <div><div class="rec-head-title"><h1>Request for quotation ${PortalUI.text(rfq.no)}</h1>
         ${UI.pill(rfq.status === "open" ? "Open" : "Closed", "muted")}</div>
         <p class="rec-head-line">${escapeHtml(plural(rfq.lines.length, "item"))}
-          · ${UI.quoteDeadline(rfq.quote_cutoff_at)}
+          · ${this.deadline(rfq)}
           ${rfq.delivery_place?.name ? " · Deliver to " + PortalUI.text(rfq.delivery_place.name) : ""}
           ${rfq.buyer_contact ? " · Buyer: " + PortalUI.text(rfq.buyer_contact.email || rfq.buyer_contact.name) : ""}</p></div>
       <div class="rec-head-actions"><button type="button" class="btn" data-rfq-download="pdf">Download RFQ (PDF)</button></div>
