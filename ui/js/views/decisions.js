@@ -204,6 +204,7 @@ const DecisionsView = {
     if (params.proposal) {
       const item = this.items.find((row) => String(this.proposalId(row)) === params.proposal);
       if (item) this.select(item.identity);
+      else wrap.insertAdjacentHTML("afterbegin", `<p class="dash-empty" role="status">This decision is not waiting for you.</p>`);
     }
   },
 

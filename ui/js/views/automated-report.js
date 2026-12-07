@@ -146,16 +146,21 @@ const AutomatedReportView = (() => {
     return `<time datetime="${esc(at)}">${esc(`${day.format(date)}, ${hour}${range}`)}</time>`;
   }
 
-  function periodSummary(data, period) {
-    const completed = (...actions) => data.done.filter((row) => actions.includes(row.action)).length;
-    const stopped = data.handed.length + data.invoice_stops;
-    const total = data.done.length + data.handed.length + data.invoice_actions;
+  function periodSummary(data, period, type = "all") {
+    const ofType = (row) => type === "all" || row.record?.kind === type;
+    const done = data.done.filter(ofType);
+    const handed = data.handed.filter(ofType);
+    const invoices = type === "all" || type === "invoice";
+    const completed = (...actions) => done.filter((row) => actions.includes(row.action)).length;
+    const stopped = handed.length + (invoices ? data.invoice_stops : 0);
+    const total = done.length + handed.length + (invoices ? data.invoice_actions : 0);
     const words = [
       [completed("po.issue", "po.send"), "PO", "sent"],
       [completed("rfq.send"), "RFQ", "sent"],
       [completed("request.approve"), "request", "approved"],
     ].filter(([count]) => count > 0).map(([count, noun, verb]) => `${plural(count, noun)} ${verb}`);
-    const periodLabel = periods.find(([key]) => key === period)[1];
+    const typeLabel = types.find(([key]) => key === type)[1];
+    const periodLabel = periods.find(([key]) => key === period)[1] + (type === "all" ? "" : `, ${typeLabel}`);
     return `<p class="apa-summary"><strong>${esc(periodLabel)}: ${esc(plural(total, "action"))}</strong>
       ${words.map((word) => ` · ${esc(word)}`).join("")}
       ${stopped ? ` · <span class="apa-stopped">${stopped} stopped for a person</span>` : ""}</p>`;
@@ -249,7 +254,7 @@ const AutomatedReportView = (() => {
       }
       visible = data.records.filter((row) =>
         (type === "all" || row.record.kind === type) && (!needsPerson || row.person_action));
-      output.innerHTML = periodSummary(data, period) + (visible.length ? table(visible)
+      output.innerHTML = periodSummary(data, period, type) + (visible.length ? table(visible)
         : UI.emptyState({ title: "No activity in this view", compact: true }));
     }
 

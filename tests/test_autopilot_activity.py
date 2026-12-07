@@ -534,3 +534,24 @@ def test_an_unknown_period_is_refused(db: Session) -> None:
     )
     headers = {"Authorization": f"Bearer {create_access_token(buyer, slug, 'Buyer')}"}
     assert client.get(ACTIVITY, headers=headers, params={"period": "year"}).status_code == 422
+
+
+def test_order_prices_are_blanked_for_a_reader_who_may_not_see_them(db: Session, monkeypatch: MonkeyPatch) -> None:
+    # Given two Autopilot orders with values, and a reader (Operations) who may see the price of only one
+    from p2p.invoices import track
+
+    monkeypatch.setattr(track.Reader, "can_read_amount", lambda _self, _kind, ref: ref == "PO-1")
+    done = [
+        {"record": {"kind": "po", "ref": "PO-1"}, "value": "5760.00"},
+        {"record": {"kind": "po", "ref": "PO-2"}, "value": "9000.00"},
+        {"record": {"kind": "request", "ref": "PR-1"}, "value": "100.00"},
+    ]
+    records = [{"record": {"kind": "po", "ref": "PO-2"}, "value": "9000.00"}]
+
+    # When the values are checked
+    complete = autopilot_activity._hide_order_prices(db, 1, done, records)
+
+    # Then the hidden order has no amount anywhere and totals are withheld
+    assert [row["value"] for row in done] == ["5760.00", None, "100.00"]
+    assert records[0]["value"] is None
+    assert complete is False

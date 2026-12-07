@@ -329,7 +329,7 @@ const InventoryView = {
         { key: "on_order", label: "On order", numeric: true },
         { key: "days_of_cover", label: "Days of cover", numeric: true },
         { key: "reorder_point", label: "Reorder point", numeric: true },
-        { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
+        { key: "status", label: "Status", width: 240 }, { key: "actions", label: "", sort: false },
       ],
       rows: lines.map((line, index) => ({
         key: index, values: { ...line, item: line.item_name, place: line.location_name || line.location_code },
@@ -340,8 +340,9 @@ const InventoryView = {
           on_hand: this.qty(line.on_hand, line.uom), reserved: this.qty(line.reserved), on_order: this.qty(line.on_order),
           days_of_cover: this.coverMeter(line),
           reorder_point: line.reorder_point == null ? UI.tableText("Not set", "cell-muted") : this.qty(line.reorder_point),
-          status: UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft") +
-            (line.runs_out_on > businessToday() ? UI.statusChip("Projects to run out " + UI.date(line.runs_out_on), "waiting") : ""),
+          status: `<span class="u-flex-wrap-chips" style="display:flex;flex-wrap:wrap;gap:4px">` +
+            UI.statusChip(this.LABELS[line.status] || line.status, this.TONE[line.status] || "draft") +
+            (line.runs_out_on > businessToday() ? UI.statusChip("Projects to run out " + UI.date(line.runs_out_on), "waiting") : "") + "</span>",
           actions: this.stockMenu(line, index),
         },
       })),

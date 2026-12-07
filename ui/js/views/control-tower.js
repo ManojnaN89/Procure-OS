@@ -336,7 +336,7 @@ const ControlTowerView = {
         key: index, values: Object.fromEntries(figures.map(([key]) => [key, row[key]])),
         cells: {
           holder: UI.recordButton(holder(row)), account: UI.tableText(this.accountName(row)),
-          status: UI.statusChip(row.over ? "Over budget" : "Within budget", row.over ? "blocked" : "done"),
+          status: UI.statusChip(...(row.over ? ["Over budget", "blocked"] : row.near ? ["Near limit", "waiting"] : ["Within budget", "done"])),
           ...Object.fromEntries(figures.map(([key]) => [key, UI.wholeMoney(row[key])])),
         },
       })),
@@ -408,7 +408,7 @@ const ControlTowerView = {
     const show = (group, budget, opener) => {
         UI.openPreview(preview, {
           id: "budget-preview", title: group.holder(budget),
-          status: UI.pill(budget.over ? "Over budget" : "Within budget", budget.over ? "blocked" : "done"),
+          status: UI.pill(...(budget.over ? ["Over budget", "blocked"] : budget.near ? ["Near limit", "waiting"] : ["Within budget", "done"])),
           owner: "Finance", amount: UI.money(budget.budget, true), nextStep: budget.over ? "Review commitments and spending" : "",
           facets: [["Account", this.esc(this.accountName(budget))], ["Available", UI.money(budget.left, true)]],
           items: UI.facts([["Held by requests", UI.money(budget.held_by_requests, true)],

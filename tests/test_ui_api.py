@@ -184,6 +184,35 @@ def test_unread_count_after_sign_in_binds_the_notification_recipient(env: Env) -
     assert response.json() == {"count": 2}
 
 
+def test_the_bell_does_not_count_a_notice_of_a_task_already_decided(env: Env) -> None:
+    # Given two unread notices about tasks, one of which has been decided without its notice being resolved
+    for status in ("open", "done"):
+        task = env.db.execute(
+            text(
+                "insert into task (kind, title, assignee, sla_hours, due_at, status) "
+                "values ('approve', :t, :u, 8, now(), :s) returning id"
+            ),
+            {"t": f"task {status}", "u": env.admin, "s": status},
+        ).scalar_one()
+        env.db.execute(
+            text(
+                "insert into notification (user_id, kind, title, related_type, related_id) "
+                "values (:u, 'task', :t, 'task', :i)"
+            ),
+            {"u": env.admin, "t": f"notice {status}", "i": str(task)},
+        )
+    env.db.commit()
+    headers = env.h(env.admin, "Admin")
+
+    # When the badge and the list are read
+    count = client.get("/api/notifications/unread-count", headers=headers).json()
+    listed = [n["message"] for n in client.get("/api/notifications", headers=headers).json()]
+
+    # Then only the notice of the open task counts and is listed
+    assert count == {"count": 1}
+    assert listed == ["notice open"]
+
+
 def test_the_trail_shows_what_an_agent_did_in_the_shape_the_interface_expects(env: Env) -> None:
     run = env.db.execute(
         text("insert into agent_run (thread_id, agent, input) values ('t-1', 'payments', 'Pay') returning id")

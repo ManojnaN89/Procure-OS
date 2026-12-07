@@ -661,7 +661,7 @@ def _bill_tasks(db: Session, user_id: int) -> list[dict[str, Any]]:
 
 def _flow(db: Session, today: date, restock_count: int) -> list[dict[str, Any]]:
     """The steps of the purchase flow in order with how many cases sit in each, for the administrator's strip."""
-    stages = control_tower.tower(db, today, reference.calendar_for(db))["stages"]
+    stages = control_tower.tower(db, today, reference.company_calendar(db))["stages"]
     closed = db.execute(text("select count(*) from po where status = 'closed'")).scalar() or 0
     steps = [{"key": "restock", "title": "Stock to reorder", "count": restock_count, "link": "#/requisitions"}]
     unsent = (
@@ -1153,7 +1153,7 @@ def decided_by_me(
 
 @router.get("/control-tower", dependencies=[reads("control_tower")])
 def control_tower_summary(db: Db, ctx: Ctx, location: str | None = None, min_age: int | None = None) -> dict[str, Any]:
-    today, calendar = business_today(), reference.calendar_for(db)
+    today, calendar = business_today(), reference.company_calendar(db)
     places = control_tower.places_for(db, ctx.user_id, location)
     if min_age is None:
         return control_tower.tower(db, today, calendar, location, places)
@@ -1175,7 +1175,9 @@ def control_tower_stage(
         raise HTTPException(422, f"bucket must be one of {', '.join(BUCKETS)}")
     title = dict(control_tower.STAGES)[stage]
     places = control_tower.places_for(db, ctx.user_id, location)
-    rows = control_tower.drill(db, stage, business_today(), reference.calendar_for(db), bucket, location, places=places)
+    rows = control_tower.drill(
+        db, stage, business_today(), reference.company_calendar(db), bucket, location, places=places
+    )
     if approval_summary:
         summaries = control_tower.approval_summaries(db, stage, ctx.user_id, [row["id"] for row in rows])
         for row in rows:

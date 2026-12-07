@@ -478,6 +478,7 @@ def variance(db: Session, today: date) -> dict[str, Any]:
         return out
 
     by_cc, by_location = used_by("cost_centre_code"), used_by("location_code")
+    warn_pct = settings.number(db, "budget_warn_pct", str(WARN_PCT))
 
     def row(budget_: Decimal, used: dict[str, Decimal]) -> dict[str, Any]:
         req, order, spent = (used.get(p, Decimal(0)) for p in PARTS)
@@ -490,6 +491,7 @@ def variance(db: Session, today: date) -> dict[str, Any]:
             "committed": _money(req + order),
             "left": _money(budget_ - held),
             "over": held > budget_,
+            "near": held <= budget_ and budget_ > 0 and held * 100 >= budget_ * warn_pct,
         }
 
     rows: list[dict[str, Any]] = []

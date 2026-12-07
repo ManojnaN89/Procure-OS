@@ -303,6 +303,20 @@ def test_the_request_page_shows_the_budget_check(db: Session) -> None:  # noqa: 
 # ---- budget against what is held and spent (the variance view) ---------------------------------
 
 
+def test_the_variance_marks_a_cost_centre_near_its_limit_by_the_warning_setting(db: Session) -> None:  # noqa: F811
+    # Given CC2 (budget 400,000) with 368,000 held (92%) and CC1 (800,000) with 50,000 held
+    _budgets(db)
+    _ask(db, "R-NEAR", "368000", cc="CC2", status="approved")
+    _ask(db, "R-FAR", "50000", cc="CC1", status="approved")
+    db.commit()
+
+    # When the variance is read at the default 90% warning
+    cc1, cc2 = budget.variance(db, TODAY)["rows"]
+
+    # Then only CC2 is near its limit, and it is not over
+    assert (cc1["near"], cc2["near"], cc2["over"]) == (False, True, False)
+
+
 def test_a_request_that_is_cancelled_or_withdrawn_gives_its_budget_back(db: Session) -> None:  # noqa: F811
     from p2p.requests import lifecycle
 

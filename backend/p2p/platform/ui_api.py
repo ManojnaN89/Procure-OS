@@ -254,6 +254,11 @@ def update_settings(
 # ---- notifications (alerts) -------------------------------------------------------------------
 
 _NOTIFICATION_RECIPIENT = "(user_id = :u or user_id is null)"
+# A notice about a task is open only while the task is: one already decided is not counted or listed.
+_NOTICE_OPEN = (
+    "not resolved and not (related_type = 'task' and exists ("
+    "select 1 from task t where t.id::text = notification.related_id and t.status in ('done', 'cancelled')))"
+)
 
 
 def _notification(r: dict[str, Any]) -> dict[str, Any]:
@@ -287,7 +292,7 @@ def list_notifications(
     if unread_only:
         where.append("read_at is null")
     if unresolved_only:
-        where.append("not resolved")
+        where.append(_NOTICE_OPEN)
     if type:
         where.append("kind = :type")
     if severity:
@@ -306,7 +311,9 @@ def list_notifications(
 @router.get("/notifications/unread-count")
 def unread_count(db: Db, ctx: Ctx) -> dict[str, int]:
     n = db.execute(
-        text(f"select count(*) from notification where {_NOTIFICATION_RECIPIENT} and read_at is null and not resolved"),  # noqa: S608
+        text(
+            f"select count(*) from notification where {_NOTIFICATION_RECIPIENT} and read_at is null and {_NOTICE_OPEN}"
+        ),  # noqa: S608
         {"u": ctx.user_id},
     ).scalar_one()
     return {"count": int(n)}

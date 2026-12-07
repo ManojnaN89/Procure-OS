@@ -17,6 +17,7 @@ from p2p.agents import autopilot_activity_chains as timeline
 from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, round_money
 from p2p.invoices import service as invoices
+from p2p.invoices import track
 from p2p.platform import permissions
 from p2p.platform.rows import rows
 
@@ -639,6 +640,20 @@ def _handoff_value(row: dict[str, Any]) -> str | None:
     return None if taxable is None else str(round_money(taxable))
 
 
+def _hide_order_prices(db: Session, uid: int, entries: list[dict[str, Any]], records: list[dict[str, Any]]) -> bool:
+    """Blank the value of every order the user may not see the price of (as on the order view).
+    Returns False when any was blanked, so totals are withheld too."""
+    reader = track.Reader(db, uid)
+    complete = True
+    for item in [*entries, *records]:
+        record = item.get("record")
+        if record and record["kind"] == "po" and item.get("value") is not None:
+            if not reader.can_read_amount("po", record["ref"]):
+                item["value"] = None
+                complete = False
+    return complete
+
+
 def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | None) -> dict[str, Any]:
     today = now.astimezone(IST).date()
     start, end = period_range(period, today)
@@ -798,6 +813,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
     oldest = min((item["since"] for item in handed if item["state"] != "closed"), default=None)
     chains, trails = _chains(db, done, handed, audit_rows, may_read)
     invoice_actions = _invoice_activity(db, uid, since, until, plant)
+    strip = _strip(db, start, end, plant, orders_sent)
     for entry in invoice_actions:
         trails.setdefault(("invoice", entry["record"]["ref"]), []).append(
             {
@@ -807,18 +823,20 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
                 "reason": _trail_reason(entry),
             }
         )
+    records = _records(db, [*done, *invoice_actions], handed, trails, today)
+    money = _hide_order_prices(db, uid, [*done, *handed], records)
     return {
         "period": period,
         "from": start,
         "to": end,
         "summary": {
             "done": len(done),
-            "done_value": str(sum(by_case.values(), Decimal("0.00"))),
+            "done_value": str(sum(by_case.values(), Decimal("0.00"))) if money else None,
             "handed": len(handed),
             "open": sum(item["state"] != "closed" for item in handed),
             "checks": len(checks),
         },
-        "strip": _strip(db, start, end, plant, orders_sent),
+        "strip": {**strip, "orders_value": strip["orders_value"] if money else None},
         "policy": _policy(db, today),
         "figures": {
             "oldest_wait_minutes": None if oldest is None else max(0, (now - oldest) // timedelta(minutes=1)),
@@ -828,7 +846,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             "undone": sum(event["action"] == "autopilot.po_undo" for event in audit_rows),
         },
         "chains": chains,
-        "records": _records(db, [*done, *invoice_actions], handed, trails, today),
+        "records": records,
         "invoice_actions": len(invoice_actions),
         "invoice_stops": sum(entry["stopped"] for entry in invoice_actions),
         "done": done,
