@@ -938,3 +938,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .suite-mine[aria-checked="true"] { color: var(--color-primary-text); }
 .suite-mine[aria-checked="true"] .suite-mine-track { background: var(--color-primary); }
 .suite-mine[aria-checked="true"] .suite-mine-track::after { transform: translateX(12px); }
+
+/* Document numbers: Inter 500 everywhere, no icon or type word in a table */
+.doc-no, .document-number .doc-no, .document-label .doc-no { font-family: var(--font-sans); font-weight: var(--weight-medium); }
+:is(.data-table, .suite-table) .document-number:not(.document-label) > i { display: none; }

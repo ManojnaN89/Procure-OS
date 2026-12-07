@@ -411,7 +411,7 @@ test("the approved sidebar groups keep their first page and the moved stock link
   assert.deepEqual(labels("Quality"), ["To inspect", "On hold", "Inspection history"]);
   assert.deepEqual(labels("Master Data"), ["Items", "Bills of material", "Locations"]);
   assert.ok(Nav.isDisclosure(menu("Planning")));
-  assert.ok(!Nav.isDisclosure(menu("Dashboard")));
+  assert.ok(!Nav.isDisclosure(menu("Home")));
   assert.equal(Router.resolve("#/material-planning").route, "mrp");
   assert.equal(Router.resolve("#/material-planning/exceptions").route, "exceptions");
   assert.equal(Router.resolve("#/inventory/reorder?location=LOC+1").redirect, "#/material-requests/reorder?location=LOC+1");
@@ -420,7 +420,7 @@ test("the approved sidebar groups keep their first page and the moved stock link
   roles = ["buyer"];
   Nav.visible = Nav.visibleMenus();
   assert.deepEqual(labels("Purchasing Workbench"), ["Purchase requests", "RFQs & Quotations", "Purchase Orders", "Autopilot activity"]);
-  assert.deepEqual(labels("Suppliers"), ["Supplier list", "Onboarding", "Contracts"]);
+  assert.deepEqual(labels("Suppliers"), ["Supplier list", "Contracts"]);
   roles = ["purchase_manager"];
   grants.add("supplier.verify_docs").add("po.approve");
   Nav.visible = Nav.visibleMenus();
@@ -443,6 +443,7 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
     window: { location: { hash: "#/dashboard" } }, CSS: { escape: String }, escapeHtml: String,
     document: {
       createElement: make,
+      querySelectorAll: () => [],
       getElementById: (id) => id === "navGroups" ? host : host.children[2].children[1],
       querySelector: () => host.children[2].children[0].children[0],
     },
@@ -452,7 +453,8 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
     { key: "approvals", label: "Approvals", tabs: [
       { key: "decisions", label: "Approval inbox", route: "decisions" },
       { key: "automated-report", label: "Autopilot activity", route: "automated-report" },
-    ] },
+      ...Array.from({ length: 7 }, (_, index) => ({ key: `more${index}`, label: `More ${index}`, route: `more${index}` })),
+    ] }, // more than 8 pages under one heading: the area keeps its disclosure
   ];
   for (const method of ["initRail", "renderSetupNotice", "syncRail", "reveal", "markTab"]) nav[method] = () => {};
   nav.companyState = async () => {};
@@ -480,6 +482,25 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
   nav.setCounts("approvals", { decisions: 3 });
   assert.equal(badge.textContent, 3);
   assert.doesNotMatch(heading.innerHTML, /nav-count/);
+});
+
+test("a heading with up to 8 pages lists them flat, one item per page with its own label", () => {
+  const make = (tag) => ({ tagName: tag.toUpperCase(), dataset: {}, children: [], innerHTML: "", setAttribute() {} });
+  const nav = load("nav.js", "Nav", { Auth: { me: {} }, Router: {}, CSS: { escape: String }, escapeHtml: String,
+    document: { createElement: make } });
+  nav.href = (area, tab) => `#/${area}/${tab.key}`;
+  const menu = { key: "purchasing-workbench", icon: "briefcase", tabs: [
+    { key: "requisitions", label: "Purchase requests", navLabel: "Requisitions", icon: "file-text" },
+    { key: "rfqs", label: "RFQs & Quotations", navLabel: "Sourcing (RFQs)" },
+  ] };
+  const items = nav.areaItem(menu, true);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].dataset.route, "purchasing-workbench");
+  assert.equal(items[1].dataset.route, undefined);
+  assert.equal(items[1].dataset.navArea, "purchasing-workbench");
+  assert.match(items[1].innerHTML, /Sourcing \(RFQs\)/);
+  assert.match(items[0].innerHTML, /ti-file-text/);
+  assert.equal(items[1].href, "#/purchasing-workbench/rfqs");
 });
 
 test("RFQ scores, standard cost and supplier actions use the quoted data", () => {

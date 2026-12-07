@@ -185,7 +185,7 @@ const InvoicesView = {
   canMatch() { return Auth.can("invoice.match"); },
   canView() { return Auth.can("invoice.view", "invoice.book", "invoice.match", "invoice.approve", "audit.view"); },
   docNo(value) { return UI.documentNumber(value); },
-  orderLink(no, showType = true) {
+  orderLink(no, showType = false) {
     return UI.documentNumber(no, { showType, href: Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view", "audit.view")
       ? `#/purchase-orders/${encodeURIComponent(no)}` : "" });
   },

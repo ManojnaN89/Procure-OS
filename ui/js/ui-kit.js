@@ -4,7 +4,7 @@
  *   UI.toast(text, kind, open)  a short message with an optional link or callback
  *   UI.confirmAction({title, message, confirmLabel, cancelLabel, danger})  resolves to true or false
  *   UI.actionToast({outcome, number, next, href, detail}) confirms an action and gives its destination
- *   UI.documentNumber(number, {href, location}) shows the document type, number and series tooltip
+ *   UI.documentNumber(number, {href, location}) shows the number (no type word unless showType) with the series tooltip
  *   UI.documentText(text)      formats document numbers in a plain-text sentence as HTML
  *   UI.pageActions(primary, secondary) groups a page action and its overflow
  *   UI.pageHeader({title, context, actions, filters}) shows actions beside the heading and filters below it
@@ -292,7 +292,7 @@ const UI = {
     return { no, type, icon, title };
   },
 
-  documentNumber(number, { href = "", location, showType = true, stacked = false } = {}) {
+  documentNumber(number, { href = "", location, showType = false, stacked = false } = {}) {
     const doc = this.documentInfo(number, location);
     const linked = typeof href === "string" && href.startsWith("#/");
     if (!doc) return linked ? `<a href="${escapeHtml(href)}">${escapeHtml(number)}</a>` : escapeHtml(number);
@@ -316,10 +316,7 @@ const UI = {
     let end = 0;
     for (const match of text.matchAll(this.documentPattern())) {
       const before = text.slice(end, match.index);
-      const doc = this.documentInfo(match[0]);
-      const lead = before.toLowerCase().trimEnd();
-      const duplicate = lead.endsWith(doc.type.toLowerCase()) || lead.endsWith(doc.type.toLowerCase() + ":");
-      html += escapeHtml(before) + this.documentNumber(match[0], { showType: !duplicate });
+      html += escapeHtml(before) + this.documentNumber(match[0]);
       end = match.index + match[0].length;
     }
     return html + escapeHtml(text.slice(end));

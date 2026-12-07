@@ -301,8 +301,10 @@ def _details(row: dict[str, Any]) -> str:
 def _short_stop(row: dict[str, Any]) -> str:
     code = row["reason_code"]
     if code in {"over_limit_request", "over_limit_po"}:
-        limit = _limit_words(row, code)
-        return limit.replace("within", "Over", 1) or "Over policy limit"
+        limit = _check(row, code).get("evidence", {}).get("limit")
+        return (
+            f"Above Autopilot limit {format_inr(round_money(limit))}" if limit is not None else "Above Autopilot limit"
+        )
     return {
         "stale_data": "ERP data out of date",
         "duplicate": "Possible duplicate request",

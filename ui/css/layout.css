@@ -483,7 +483,7 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
   #app.sidebar-collapsed { --sidebar-w: 56px; }
   .sidebar-collapsed .nav-list > .nav-group > .nav-item,
   .sidebar-collapsed :is(.suite-nav-row, .nav-foot) > .nav-item { justify-content: center; padding-inline: 0; margin-inline: var(--space-2); }
-  .sidebar-collapsed .nav-item[data-route] > span {
+  .sidebar-collapsed .nav-item:is([data-route], [data-nav-area]) > span {
     position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
   .suite-nav-sub[popover] {

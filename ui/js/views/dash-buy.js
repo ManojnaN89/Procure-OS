@@ -522,11 +522,6 @@
           const outlet = grid.querySelector("[data-buyer-figures]");
           if (current() && outlet) outlet.innerHTML = figures.sections || "";
         });
-        const { requisitions, drafts } = model.lists;
-        Nav.setCounts("purchasing-workbench", {
-          requisitions: requisitions.error ? null : requisitions.rows.length,
-          rfqs: drafts.error ? null : drafts.rows.length,
-        });
       }
       UI.bindFilterChips(grid, (key) => {
         active = key;
