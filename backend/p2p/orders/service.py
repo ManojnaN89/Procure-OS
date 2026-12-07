@@ -153,6 +153,7 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
     ).mappings()
     ready: list[ReadyLine] = []
     notes: list[str] = []
+    lapsed = lapsed_contracts(db, request_no, as_of)
     for r in rows:
         if r["held"]:
             notes.append(f"line {r['line_no']} ({r['name']}): held while a consolidation proposal waits")
@@ -171,6 +172,9 @@ def ready_lines(db: Session, request_no: str, as_of: date) -> tuple[list[ReadyLi
             "category": r["category"],
             "location": r["location"],
         }
+        if r["line_no"] in lapsed:
+            notes.append(f"line {r['line_no']} ({r['name']}): {lapsed[r['line_no']]}, so it goes back to sourcing")
+            continue
         if r["method"] in ("contract", "direct"):
             if not r["agreed"]:
                 notes.append(f"line {r['line_no']} ({r['name']}): waiting for the approver to agree to the direct buy")
@@ -272,12 +276,69 @@ def order_request(
 
         consolidation.suggest(db, as_of, actor=actor)
     expired = expired_awards(db, request_no, as_of)
+    lapsed = lapsed_contracts(db, request_no, as_of)
     lines, notes = ready_lines(db, request_no, as_of)
     result.skipped.extend(notes)
     place(db, tenant, dict(req), lines, result, actor, as_of=as_of, now=now)
     for found in expired:
         lapse_expired(db, tenant, found)
+    if lapsed:
+        back_to_sourcing(db, tenant, request_no, lapsed)
     return result
+
+
+def lapsed_contracts(db: Session, request_no: str, as_of: date) -> dict[int, str]:
+    """Contract lines not yet ordered whose price record or contract is no longer in force on the date (it expired,
+    was withdrawn or replaced after the line was sourced), each with the reason in words. The old price is never used."""
+    return {
+        int(
+            r[0]
+        ): f"the contract price it was sourced at ({r[1] or PRICE_LIST}) is no longer in force on {as_of:%d %b %Y}"
+        for r in db.execute(
+            text(
+                "select d.line_no, d.contract_code from sourcing_decision d "
+                "join request_line rl on rl.request_no = d.request_no and rl.line_no = d.line_no "
+                "left join price_record pr on pr.id = d.price_record_id "
+                "left join contract c on c.code = coalesce(pr.contract_code, d.contract_code) "
+                "where d.request_no = :n and d.method = 'contract' and rl.status = 'sourcing' and not ("
+                "(d.price_record_id is null or (pr.status = 'active' and pr.valid_from <= :d "
+                "and (pr.valid_to is null or pr.valid_to >= :d))) and (coalesce(pr.contract_code, d.contract_code) is null "
+                "or (c.status = 'active' and c.valid_from <= :d and (c.valid_to is null or c.valid_to >= :d)))) "
+                "and not exists (select 1 from po_line_source s where s.request_no = d.request_no "
+                "and s.request_line_no = d.line_no and s.status <> 'cancelled') order by d.line_no"
+            ),
+            {"n": request_no, "d": as_of},
+        )
+    }
+
+
+def back_to_sourcing(db: Session, tenant: str, request_no: str, lapsed: dict[int, str]) -> None:
+    """Contract lines whose price lapsed before their order go back to be sourced again, the way any approved line is:
+    the line is open, its old decision is gone, and the sourcing job decides it afresh on today's prices."""
+    from p2p.platform import worker  # noqa: PLC0415 - the worker loads every job module
+
+    for line_no, why in lapsed.items():
+        old = db.execute(
+            text(
+                "delete from sourcing_decision where request_no = :n and line_no = :l and method = 'contract' "
+                "returning supplier_code, contract_code, price, price_record_id"
+            ),
+            {"n": request_no, "l": line_no},
+        ).first()
+        if old is None:
+            continue
+        db.execute(
+            text("update request_line set status = 'open' where request_no = :n and line_no = :l"),
+            {"n": request_no, "l": line_no},
+        )
+        audit.record(
+            db, SERVICE, "sourcing.route_back", "request", f"{request_no}/{line_no}",
+            before={"method": "contract", "supplier": old[0], "contract": old[1], "price": str(old[2]),
+                    "price_record": old[3]},
+            after={"status": "open"}, reason=f"{why}; it is sourced again",
+        )  # fmt: skip
+    db.commit()
+    worker.enqueue(tenant, "source_request", {"request_no": request_no})
 
 
 EXPIRED_TASK = "quote_expired"

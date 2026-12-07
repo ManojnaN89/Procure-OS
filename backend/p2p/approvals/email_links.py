@@ -22,7 +22,7 @@ from p2p.approvals import budget, workflow
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
-from p2p.platform import otp, permissions, public_url
+from p2p.platform import otp, permissions, public_url, users
 from p2p.platform.signing import SignatureError, Signer
 
 EXPIRES_DAYS = 7
@@ -97,6 +97,7 @@ def _waiting(db: Session, link: Link) -> dict[str, Any]:
         or row["step_status"] != "pending"
         or me is None
         or me not in (row["approver"], row["delegate"])
+        or not users.is_active(link.user_id)  # a login deactivated after the email was sent
     ):
         raise LinkError("this request is no longer waiting for your decision (it may already be decided)")
     return dict(row)

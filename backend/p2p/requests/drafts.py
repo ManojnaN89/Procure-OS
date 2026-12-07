@@ -17,7 +17,8 @@ from p2p.agents import ai_jobs
 from p2p.approvals import budget, workflow
 from p2p.approvals import rules as approval_rules
 from p2p.formulas.calendar import IST, business_today
-from p2p.formulas.money import format_inr, round_money
+from p2p.formulas.estimate import line_value
+from p2p.formulas.money import format_inr
 from p2p.platform import audit, numbering, permissions, tasks
 from p2p.platform.sod import Actor
 
@@ -87,9 +88,8 @@ def draft_handoffs(db: Session, nos: list[str], today: date) -> dict[str, dict[s
             select r.no, r.requester, coalesce(r.requester, r.owner_code) as owner_code,
               u.name as owner_name, d.name as department_name, r.department_code, r.ship_to_location,
               r.total_value, r.type, r.requester is null and u.code = d.head_user as department_head,
-              (select case when count(distinct l.category_code) = 1
-                       and count(l.category_code) = count(*) then min(l.category_code) end
-               from request_line l where l.request_no = r.no and l.status <> 'cancelled') as category
+              (select array_agg(distinct l.category_code) from request_line l
+               where l.request_no = r.no and l.status <> 'cancelled') as categories
             from request r left join org_user u on u.code = coalesce(r.requester, r.owner_code)
             left join department d on d.code = r.department_code
             where r.no = any(:nos) and r.status in ('draft', 'returned')
@@ -111,7 +111,7 @@ def draft_handoffs(db: Session, nos: list[str], today: date) -> dict[str, dict[s
 def _approval_handoff(db: Session, row: Any, today: date) -> dict[str, str]:
     scope = {
         "spend_type": "capex" if row["type"] == "capex" else "opex",
-        "category": row["category"],
+        "categories": tuple(row["categories"] or ()),  # a mixed request meets every category's rules
         "department": row["department_code"],
         "location": row["ship_to_location"],
     }
@@ -240,7 +240,7 @@ def route(db: Session, req: DraftRequest, as_of: date) -> None:
             req.total_value,
             as_of,
             spend_type="opex",
-            category=req.category_code,
+            categories=tuple({line.category_code or req.category_code for line in req.lines}),
             department=req.department,
             location=req.location_code,
         )
@@ -351,7 +351,7 @@ def refresh(db: Session, req: DraftRequest, as_of: date) -> None:
     ).all()
     for line, row in zip(req.lines, rows, strict=True):
         line.qty, line.base_qty, line.need_by = row.qty, row.base_qty, row.need_by
-        line.value = round_money(line.qty * line.est_price)
+        line.value = line_value(line.qty, line.est_price)
     route(db, req, as_of)
 
 

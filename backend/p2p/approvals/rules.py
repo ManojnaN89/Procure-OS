@@ -16,7 +16,7 @@ How rows combine (D36):
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -59,6 +59,7 @@ class Source:
     code: str
     version: int
     why: str
+    adds: bool = False  # from a '+' row that adds the role to the chain
 
 
 @dataclass(frozen=True)
@@ -160,8 +161,30 @@ def find_rule(
     category: str | None = None,
     department: str | None = None,
     location: str | None = None,
+    categories: tuple[str | None, ...] = (),
 ) -> ApprovalRule:
-    """The chain for a document of this value on the date, from the rows that fit (see the module's note for the order)."""
+    """The chain for a document of this value on the date, from the rows that fit (see the module's note for the order).
+    `categories` (a request with lines of several categories): the chain is looked up for each, and the strictest one
+    is used, with every role a '+' row adds for any of them."""
+    if len(set(categories)) > 1:
+        each = sorted(set(categories), key=str)
+        return _strictest(
+            [
+                find_rule(
+                    db,
+                    document,
+                    value,
+                    on_date,
+                    spend_type=spend_type,
+                    category=c,
+                    department=department,
+                    location=location,
+                )  # fmt: skip
+                for c in each
+            ]
+        )
+    if categories:
+        category = categories[0]
     rows = [
         dict(r)
         for r in db.execute(
@@ -221,11 +244,41 @@ def find_rule(
         for role in added_roles:
             if role not in roles:
                 roles.append(role)
-                sources.append(Source(int(r["id"]), r["rule_code"], int(r["version"]), _why(r, value, True)))
+                sources.append(Source(int(r["id"]), r["rule_code"], int(r["version"]), _why(r, value, True), adds=True))
     return ApprovalRule(
         base["rule_code"], int(base["version"]), tuple(roles), base["min_value"], base["max_value"], tuple(sources),
         chain.strip(), base["max_pct"],
     )  # fmt: skip
+
+
+def _strictest(found: list[ApprovalRule]) -> ApprovalRule:
+    """Of the chains for each category, the one that needs a person and has the most roles of its own (the first such
+    in category order), plus every role a '+' row adds for the other categories, each role once and in order."""
+    base = max(found, key=lambda r: (not r.is_automatic, sum(not s.adds for s in r.sources)))
+    roles, sources = list(base.roles), list(base.sources)
+    for rule in found:
+        for role, source in zip(rule.roles, rule.sources, strict=True):
+            if source.adds and role not in roles:
+                roles.append(role)
+                sources.append(source)
+    # all automatic: the next band up is where the first of them ends
+    top = min(r.max_value for r in found) if not roles else base.max_value
+    return ApprovalRule(
+        base.code, base.version, tuple(roles), base.min_value, top, tuple(sources), base.chain, base.max_pct
+    )
+
+
+def request_categories(db: Session, no: str) -> tuple[str | None, ...]:
+    """The categories of a request's live lines, for the rule lookup."""
+    return tuple(
+        db.execute(
+            text(
+                "select distinct category_code from request_line where request_no = :n and status <> 'cancelled' "
+                "order by category_code"
+            ),
+            {"n": no},
+        ).scalars()
+    )
 
 
 def _one(db: Session, sql: str, **params: Any) -> str | None:
@@ -329,9 +382,26 @@ def resolve_role(
             text("select code from org_user where designation = :d and active order by code"), {"d": value}
         ).scalars()
         person = next((str(code) for code in people if eligible is None or eligible(str(code))), None)
+    if source != "designation":
+        person = active_or_manager(db, person)
     if person is None or (eligible is not None and not eligible(person)):
         raise ApprovalRuleError(f"cannot find who '{role}' is for this request ({source}); check the organisation data")
     return person
+
+
+def active_or_manager(db: Session, person: str | None) -> str | None:
+    """The person, or when they have left (inactive), their nearest manager who has not; None if nobody up the line is
+    active. Only a record marked inactive counts as left."""
+    seen: set[str] = set()
+    while person and person not in seen:
+        seen.add(person)
+        row = db.execute(
+            text("select active is not false, manager_code from org_user where code = :c"), {"c": person}
+        ).first()
+        if row is None or row[0]:
+            return person
+        person = row[1]
+    return None
 
 
 def deputy_on(db: Session, person: str, on_date: date, *, cover: str | None = None) -> str | None:
@@ -340,6 +410,7 @@ def deputy_on(db: Session, person: str, on_date: date, *, cover: str | None = No
         db,
         "select to_user from delegation where from_user = :p and start_date <= :d "
         "and (end_date is null or end_date >= :d) and (cast(:cover as text) is null or :cover = any(covers)) "
+        "and not exists (select 1 from org_user u where u.code = to_user and u.active is false) "
         "order by start_date desc, id desc limit 1",
         p=person,
         d=on_date,
@@ -363,7 +434,7 @@ def resolve_chain(
 
     The same person twice in a row is one step. The requester never approves their own request, nor does anyone in
     `exclude` (the people who made a purchase order). A person on leave on the date (a delegation) is stood in for by
-    their delegate, unless the delegate is one of them.
+    their delegate, unless the delegate is one of them or approves another step of the chain.
     """
     never = exclude | ({requester} if requester else set())
     steps: list[Step] = []
@@ -383,4 +454,6 @@ def resolve_chain(
         steps.append(Step(role, person, delegate if delegate not in never else None, source))
     if roles and not steps:
         raise ApprovalRuleError("the only approver in the chain is the requester; someone else has to approve")
-    return steps
+    # a deputy who approves another step of the chain stands in for nobody: one person never decides two steps
+    approvers = {s.approver for s in steps}
+    return [replace(s, delegate=None) if s.delegate in approvers else s for s in steps]

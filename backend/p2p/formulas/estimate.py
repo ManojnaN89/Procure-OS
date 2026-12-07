@@ -2,7 +2,7 @@
 the budget; the price paid comes later from the contract or the quotes. Every request is estimated the same way, whoever
 or whatever raised it (the form, the plain-words intake, replenishment, the store check)."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -72,3 +72,13 @@ def estimated_price(
     if standard is not None and standard > 0:
         return Estimate(round_money(standard), STANDARD)
     return None
+
+
+def line_value(qty: Decimal, price: Decimal | None) -> Decimal:
+    """A request line's estimated value, rounded to paise on its own (no price counts as nothing)."""
+    return round_money(Decimal(qty) * Decimal(price or 0))
+
+
+def request_total(lines: Iterable[tuple[Decimal, Decimal | None]]) -> Decimal:
+    """A request's estimated total: the sum of its lines, each rounded first, so it always equals the lines shown."""
+    return sum((line_value(qty, price) for qty, price in lines), Decimal(0))

@@ -330,6 +330,19 @@ def _request(
     return no
 
 
+def _price_lines(db: Session, *nos: str) -> None:
+    """Give the request's line its whole value as the estimate and an account: without them a request cannot approve
+    itself (the value and the budget would be unknown)."""
+    db.execute(
+        text(
+            "update request_line l set est_price = r.total_value, gl_code = 'GL-CONS' from request r "
+            "where r.no = l.request_no and l.request_no = any(:nos)"
+        ),
+        {"nos": list(nos)},
+    )
+    db.commit()
+
+
 def _submit(db: Session, no: str) -> workflow.Submitted:
     return workflow.submit(db, db.info["slug"], no, sod.user(1), today=TODAY)
 
@@ -358,6 +371,9 @@ def _audit(db: Session, action: str, no: str) -> list[dict]:
 
 def test_a_small_request_approves_itself_and_says_why(db: Session, logins: Logins) -> None:
     no = _request(db, "R-1", "15000.00")
+    # priced and on an account: a line with neither never lets a request approve itself (test_approval_edges.py)
+    db.execute(text("update request_line set est_price = 15000, gl_code = 'GL-CONS' where request_no = :n"), {"n": no})
+    db.commit()
 
     result = _submit(db, no)
 
@@ -395,6 +411,7 @@ def test_request_api_shows_the_completed_policy_or_person_approval(db: Session, 
     # (a Requester reads only their own requests)
     automatic = _request(db, "R-AUTO", "15000.00", requester="U4")
     human = _request(db, "R-HUMAN", "15000.01", requester="U4")
+    _price_lines(db, automatic, human)
     headers = _headers(db.info["slug"], logins.keeper, "Requester")
     # When the requests are submitted
     _submit(db, automatic)
@@ -567,6 +584,7 @@ def stock_company(control_db: str) -> Iterator[tuple[str, Session, Logins]]:
     sfx = db.info["sfx"] = uuid.uuid4().hex[:6]
     _org(db, sfx)
     db.execute(text("insert into app_setting (key, value) values ('replenishment_department', 'LOG')"))
+    db.execute(text("update item_category set default_gl = 5100"))  # the draft lines carry an account
     db.commit()
     yield slug, db, _make_logins(slug, sfx)
     db.close()
@@ -713,6 +731,7 @@ def test_a_draft_can_be_submitted_over_the_api_by_someone_allowed_to(db: Session
     slug = db.info["slug"]
     # the storekeeper's own draft: a Requester reads only their own requests
     no = _request(db, "R-22", "9000.00", requester="U4")
+    _price_lines(db, no)
     keeper = _headers(slug, logins.keeper, "Requester")  # a Requester may submit
     other = _headers(slug, logins.cfo, "Approver")  # an Approver may not
 

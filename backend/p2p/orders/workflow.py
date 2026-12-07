@@ -6,7 +6,7 @@ go back to being ready, so a buyer can order them again.
 """
 
 import logging
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -18,7 +18,7 @@ from p2p.approvals.workflow import ApprovalError, name_of, notify_person, org_co
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
 from p2p.orders import approved_versions, dispatch, touchless
-from p2p.platform import audit, otp, permissions, proposals, settings, task_lifecycle, tasks, users
+from p2p.platform import audit, notifications, otp, permissions, proposals, settings, task_lifecycle, tasks, users
 from p2p.platform.sod import Actor
 
 DEFAULT_SLA_HOURS = 24
@@ -397,39 +397,111 @@ def _hold_for_budget(db: Session, tenant: str, po_no: str, summary: str, actor: 
 
 
 def _open_step(db: Session, tenant: str, po_no: str, total: Decimal, step: int, round_no: int) -> None:
-    """Hand the step to the person whose turn it is: a task in the app and the approval email with its signed links
-    (approvals/approval_email.py), which also carries the order, so the task sends no email of its own."""
-    from p2p.approvals import approval_email  # noqa: PLC0415 - the email module reads this one
+    """Hand the step to the person whose turn it is: a task in the app that escalates after `approval_escalation_days`
+    working days, one reminder after `approval_reminder_days` (approvals/chasing.py), and the approval email with its
+    signed links (approvals/approval_email.py), which also carries the order, so the task sends no email of its own. A
+    deputy named after the order was submitted takes the step too."""
+    from p2p.approvals import approval_email, chasing  # noqa: PLC0415 - the email module reads this one
 
     row = db.execute(
         text("select approver, delegate from po_approval_step where po_no = :p and round = :r and step = :s"),
         {"p": po_no, "r": round_no, "s": step},
     ).one()
-    who = row[1] or row[0]
-    email = db.execute(text("select email from org_user where code = :c"), {"c": who}).scalar()
-    user_id = users.user_id_by_email(tenant, str(email)) if email else None
+    po = _locked(db, po_no)
+    never = makers(db, po)
+    delegate = row[1]
+    if delegate is None:
+        deputy = rules.deputy_on(db, row[0], business_today())
+        delegate = deputy if deputy not in never else None
+        if delegate:
+            db.execute(
+                text("update po_approval_step set delegate = :d where po_no = :p and round = :r and step = :s"),
+                {"d": delegate, "p": po_no, "r": round_no, "s": step},
+            )
+            audit.record(
+                db, audit.SYSTEM, "po.deputy", "po", po_no,
+                after={"step": step, "approver": row[0], "deputy": delegate}, reason="the approver named a deputy",
+            )  # fmt: skip
+    db.commit()
+    who = delegate or row[0]
+    user_id = notifications.login_of(db, tenant, who)
     if user_id is None:
-        return  # no login yet: the step waits, and shows on the order page
+        _hold_no_login(db, tenant, po, who)
+        return
+    boss = chasing.escalation_target(db, tenant, po_no, round_no, step, who, document="po", never=never)
+    now = datetime.now(UTC)
     task_id = tasks.create_task(
         db,
         tenant,
         kind="approval",
         title=f"Approve purchase order {po_no} ({format_inr(total)})",
         assignee=user_id,
-        sla_hours=_sla_hours(db),
+        sla_hours=chasing.escalation_days(db) * chasing.calendar(db).hours_per_day,
+        escalation_chain=[boss] if boss else None,
         payload={"po_no": po_no, "step": step},
         email=False,  # the approval email below carries the order and the links
+        now=now,
     )
     db.execute(
         text("update po_approval_step set task_id = :t where po_no = :p and round = :r and step = :s"),
         {"t": task_id, "p": po_no, "r": round_no, "s": step},
     )
     db.commit()
+    chasing.queue_reminder(db, tenant, po_no, round_no, step, now, document="po")
     try:
         approval_email.send_po(db, tenant, po_no, round_no, step, user_id)
     except Exception:  # noqa: BLE001 - the step is open either way; the task shows it in the app
         db.rollback()
         log.warning("approval email for %s step %s not queued", po_no, step, exc_info=True)
+
+
+def _hold_no_login(db: Session, tenant: str, po: dict[str, Any], who: str) -> None:
+    """The person whose turn it is has no working login: the order says so and the buyer is told, so it never waits
+    silently. The step stays theirs; an administrator gives them a login (or changes the rules) and it goes on."""
+    why = f"{name_of(db, who)} has no working login, so nobody can decide the open approval step yet."
+    db.execute(  # whatever the reason said (budget, rule) stays, after the waiting note
+        text(
+            "update po set decision_reason = :w || ' ' || regexp_replace(coalesce(decision_reason, ''), "
+            "'^Waiting: .*? has no working login, so nobody can decide the open approval step yet[.] ', '') "
+            "where no = :n"
+        ),
+        {"w": f"Waiting: {why}", "n": po["no"]},
+    )
+    audit.record(db, audit.SYSTEM, "po.approver_no_login", "po", po["no"], after={"approver": who}, reason=why)
+    db.commit()
+    notify_person(
+        db, tenant, po["buyer"], "po", f"{po['no']} is waiting for someone who cannot log in", why,
+        link=f"#/purchase-orders/{po['no']}",
+    )  # fmt: skip
+    db.commit()
+
+
+def on_escalated(db: Session, tenant: str, task_id: int, new_assignee: int) -> None:
+    """An order's approval task moved on (to the approver's manager, else the next approver): that person may decide the
+    step too, on the approver's behalf, and is sent the approval email. Never one of the order's makers. Nothing happens
+    if the step is no longer waiting."""
+    step = (
+        db.execute(
+            text(
+                "select s.id, s.po_no, s.round, s.step, s.approver from po_approval_step s where s.task_id = :t "
+                "and s.status = 'pending' and s.delegate is null for update of s"
+            ),
+            {"t": task_id},
+        )
+        .mappings()
+        .first()
+    )
+    me = org_code_of(db, new_assignee)
+    if step is None or me is None or me == step["approver"] or me in makers(db, _locked(db, step["po_no"])):
+        return
+    db.execute(text("update po_approval_step set delegate = :m where id = :i"), {"m": me, "i": step["id"]})
+    audit.record(
+        db, Actor("service", "escalation"), "po.escalate", "po", step["po_no"],
+        after={"step_approver": step["approver"], "may_also_decide": me}, reason="the approval waited past its time",
+    )  # fmt: skip
+    from p2p.approvals import approval_email  # noqa: PLC0415 - the email module reads this one
+
+    approval_email.send_po(db, tenant, step["po_no"], int(step["round"]), int(step["step"]), new_assignee, "escalated")
 
 
 def _acting(
@@ -454,6 +526,8 @@ def _acting(
     me = org_code_of(db, user_id)
     if me is None:
         raise ApprovalError("this login is not linked to a person in the organisation, so it cannot approve")
+    if not users.is_active(user_id):
+        raise ApprovalError("this login is deactivated, so it cannot approve")
     if me not in (step["approver"], step["delegate"]):
         raise ApprovalError(
             f"it is not your turn: {po_no} is waiting for {name_of(db, step['delegate'] or step['approver'])}"

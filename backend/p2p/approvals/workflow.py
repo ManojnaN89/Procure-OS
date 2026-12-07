@@ -15,9 +15,20 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import budget, rules
 from p2p.formulas.calendar import business_today
+from p2p.formulas.estimate import request_total
 from p2p.formulas.money import format_inr
 from p2p.masters import org
-from p2p.platform import audit, input_policy, notifications, permissions, task_lifecycle, tasks, worker, workflows
+from p2p.platform import (
+    audit,
+    input_policy,
+    notifications,
+    permissions,
+    task_lifecycle,
+    tasks,
+    users,
+    worker,
+    workflows,
+)
 from p2p.platform.sod import Actor
 from p2p.requests import structure, versions
 
@@ -131,6 +142,20 @@ def _locked(db: Session, no: str) -> dict[str, Any]:
     return dict(row)
 
 
+def _unpriced_lines(db: Session, no: str) -> list[int]:
+    """Live lines with no estimated price or no account: they count as nothing in the value and are left out of the
+    budget check, so a request with one cannot be judged by its value alone."""
+    return list(
+        db.execute(
+            text(
+                "select line_no from request_line where request_no = :n and status <> 'cancelled' "
+                "and (coalesce(est_price, 0) <= 0 or gl_code is null) order by line_no"
+            ),
+            {"n": no},
+        ).scalars()
+    )
+
+
 def _requires_budget(db: Session) -> bool:
     """Whether the company wants auto-approval only when the budget allows it (the default)."""
     value = db.execute(text("select value from org_setting where key = 'auto_approve_requires_budget'")).scalar()
@@ -157,19 +182,12 @@ def submit(
     req = _locked(db, no)
     if req["status"] not in ("draft", "returned"):
         raise ApprovalError(f"request {no} is {req['status']}; only a draft or a returned request can be submitted")
-    categories = {
-        r[0]
-        for r in db.execute(
-            text("select category_code from request_line where request_no = :n and status <> 'cancelled'"), {"n": no}
-        )
-    }
-    category = next(iter(categories)) if len(categories) == 1 else None
     spend = "capex" if req["type"] == "capex" else "opex"
     value = Decimal(req["total_value"])
 
     where: dict[str, Any] = {
         "spend_type": spend,
-        "category": category,
+        "categories": rules.request_categories(db, no),  # a mixed request meets every category's rules
         "department": req["department_code"],
         "location": req["ship_to_location"],
     }
@@ -179,16 +197,25 @@ def submit(
     if budget.blocked(checks):
         raise ApprovalError(f"request {no} cannot be submitted: {budget.summary(checks)} The budget policy blocks it.")
     budget_note = budget.summary(checks)
-    noted = over or any(c.check.status == "warn" for c in checks)
     human_reason = ""
-    if rule.is_automatic and (require_human or over and _requires_budget(db)):
-        # a request that is over budget never approves itself: it goes to the first rule above the automatic band
+    unpriced = _unpriced_lines(db, no)
+    noted = over or any(c.check.status == "warn" for c in checks)
+    if rule.is_automatic and policy_revision is None and (require_human or unpriced or over and _requires_budget(db)):
+        # a request that is over budget, or whose value or budget cannot be known, never approves itself: it goes to
+        # the first rule above the automatic band
         rule = rules.human_rule(db, "request", value, today, **where)
-        human_reason = (
-            "this request needs a person under the Autopilot approval policy"
-            if require_human
-            else "the request is over budget and needs a person under the company budget policy"
-        )
+        if require_human:
+            human_reason = "this request needs a person under the Autopilot approval policy"
+        elif unpriced:
+            human_reason = (
+                f"{'line' if len(unpriced) == 1 else 'lines'} {', '.join(map(str, unpriced))} "
+                f"{'has' if len(unpriced) == 1 else 'have'} no estimated price or account, so the request's value "
+                "and budget cannot be checked and a person decides it"
+            )
+            budget_note += f" It cannot approve itself: {human_reason}."
+            noted = True  # the budget note says what could not be checked
+        else:
+            human_reason = "the request is over budget and needs a person under the company budget policy"
         if over:
             budget_note += " It cannot approve itself, so it goes to a person."
     db.execute(
@@ -367,15 +394,12 @@ def submit_autopilot(
     )
     policy = autopilot.policy_in_force(db, on)
     spend = "capex" if req["type"] == "capex" else "opex"
-    category_rows = db.execute(
-        text("select distinct category_code from request_line where request_no = :no and status <> 'cancelled'"),
-        {"no": no},
-    ).all()
-    category = category_rows[0][0] if len(category_rows) == 1 else None
+    categories = rules.request_categories(db, no)
+    category = categories[0] if len(categories) == 1 else None
     value = Decimal(req["total_value"])
     scope = {
         "spend_type": spend,
-        "category": category,
+        "categories": categories,
         "department": req["department_code"],
         "location": req["ship_to_location"],
     }
@@ -489,7 +513,12 @@ def _open_step(db: Session, tenant: str, no: str, value: Decimal, step: int, rou
     delegate = row["delegate"]
     if delegate is None:  # a deputy named after the request was submitted takes the step too
         deputy = rules.deputy_on(db, row["approver"], business_today())
-        delegate = deputy if deputy != row["requester"] else None
+        others = db.execute(
+            text("select approver, acted_by from approval_step where request_no = :n and round = :r and step <> :s"),
+            {"n": no, "r": round_no, "s": step},
+        ).all()
+        taken = {p for pair in others for p in pair if p}  # one person never decides two steps of a round
+        delegate = deputy if deputy != row["requester"] and deputy not in taken else None
     now = datetime.now(UTC)
     db.execute(
         text(
@@ -508,7 +537,8 @@ def _open_step(db: Session, tenant: str, no: str, value: Decimal, step: int, rou
     who = delegate or row["approver"]
     user_id = notifications.login_of(db, tenant, who)
     if user_id is None:
-        return  # no login yet: the step waits, and shows on the request page
+        _hold_no_login(db, tenant, no, row["requester"], who)
+        return
     boss = chasing.escalation_target(db, tenant, no, round_no, step, who)
     task_id = tasks.create_task(
         db,
@@ -529,6 +559,27 @@ def _open_step(db: Session, tenant: str, no: str, value: Decimal, step: int, rou
     db.commit()
     approval_email.send(db, tenant, no, round_no, step, user_id)
     chasing.queue_reminder(db, tenant, no, round_no, step, now)
+
+
+def _hold_no_login(db: Session, tenant: str, no: str, requester: str | None, who: str) -> None:
+    """The person whose turn it is has no working login: the request says so and the requester is told, so it never
+    waits silently. The step stays theirs; an administrator gives them a login (or changes the rules) and it goes on."""
+    why = f"{name_of(db, who)} has no working login, so nobody can decide the open approval step yet."
+    db.execute(  # the budget warning and the rule stay in the reason, after the waiting note
+        text(
+            "update request set decision_reason = :w || ' ' || regexp_replace(coalesce(decision_reason, ''), "
+            "'^Waiting: .*? has no working login, so nobody can decide the open approval step yet[.] ', '') "
+            "where no = :n"
+        ),
+        {"w": f"Waiting: {why}", "n": no},
+    )
+    audit.record(db, audit.SYSTEM, "request.approver_no_login", "request", no, after={"approver": who}, reason=why)
+    db.commit()
+    notify_person(
+        db, tenant, requester, "request", f"Request {no} is waiting for someone who cannot log in", why,
+        link=f"#/requisitions/{no}",
+    )  # fmt: skip
+    db.commit()
 
 
 # ---- acting on a step -------------------------------------------------------------------------
@@ -554,15 +605,35 @@ def _acting(db: Session, no: str, user_id: int) -> tuple[dict[str, Any], dict[st
     me = org_code_of(db, user_id)
     if me is None:
         raise ApprovalError("this login is not linked to a person in the organisation, so it cannot approve")
+    if not users.is_active(user_id):
+        raise ApprovalError("this login is deactivated, so it cannot approve")
     if me not in (step["approver"], step["delegate"]):
         raise ApprovalError(
             f"it is not your turn: {no} is waiting for {name_of(db, step['delegate'] or step['approver'])}"
         )
     if me == req["requester"]:
         raise ApprovalError("segregation of duties: the requester cannot approve their own request")
+    if _decided_in_round(db, no, int(req["approval_round"]), me):
+        raise ApprovalError(
+            "segregation of duties: you already approved a step of this request; another person decides this one"
+        )
     if not permissions.can_anywhere(db, user_id, "request.approve"):
         raise permissions.PermissionDenied("this role may not approve requests")
     return req, dict(step), me
+
+
+def _decided_in_round(db: Session, no: str, round_no: int, person: str) -> bool:
+    """Whether the person already approved a step of this round (as approver, deputy or after an escalation)."""
+    return (
+        db.execute(
+            text(
+                "select 1 from approval_step where request_no = :n and round = :r and status = 'approved' "
+                "and acted_by = :p limit 1"
+            ),
+            {"n": no, "r": round_no, "p": person},
+        ).first()
+        is not None
+    )
 
 
 def _lower_quantities(
@@ -615,13 +686,12 @@ def _lower_quantities(
         )
         structure.rescale(db, no, line_no, old, new)  # a split line keeps each part's share of the smaller line
         changed.append({"line": line_no, "from": str(old), "to": str(new)})
-    total = db.execute(
-        text(
-            "update request set total_value = (select coalesce(round(sum(qty * coalesce(est_price, 0)), 2), 0) from request_line "
-            "where request_no = :n and status <> 'cancelled') where no = :n returning total_value"
-        ),
-        {"n": no},
-    ).scalar_one()
+    total = request_total(
+        db.execute(
+            text("select qty, est_price from request_line where request_no = :n and status <> 'cancelled'"), {"n": no}
+        ).tuples()
+    )
+    db.execute(text("update request set total_value = :t where no = :n"), {"t": total, "n": no})
     audit.record(
         db, actor, "request.quantity_edit", "request", no,
         before={"total_value": str(req["total_value"])}, after={"lines": changed, "total_value": str(total)}, reason=reason,
@@ -804,6 +874,8 @@ def on_escalated(db: Session, tenant: str, task_id: int, new_assignee: int) -> N
     me = org_code_of(db, new_assignee)
     if step is None or me is None or me == step["requester"] or me == step["approver"]:
         return
+    if _decided_in_round(db, step["request_no"], int(step["round"]), me):
+        return  # they decided an earlier step: the task waits with them, but they cannot decide this one too
     db.execute(text("update approval_step set delegate = :m where id = :i"), {"m": me, "i": step["id"]})
     audit.record(
         db, Actor("service", "escalation"), "request.escalate", "request", step["request_no"],

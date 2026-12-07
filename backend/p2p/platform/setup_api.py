@@ -1085,6 +1085,15 @@ def _person_active(db: Session, actor: Actor, args: dict[str, Any], reason: str,
         with Session(tenants.control_engine()) as s:
             s.execute(text("update app_user set active = :a where id = :i"), {"a": body.active, "i": user_id})
             s.commit()
+        # the person behind the login follows it, so the approval rules stop (or start again) naming them
+        person = db.execute(
+            text(
+                "update org_user set active = :a where lower(email) = :e and active is distinct from :a returning code"
+            ),
+            {"a": body.active, "e": str(was["email"]).strip().lower()},
+        ).scalar()
+        if person:
+            after = {**after, "person": person}
         _log(db, actor, "person", str(user_id), before, after, reason)
         db.commit()
     return change
