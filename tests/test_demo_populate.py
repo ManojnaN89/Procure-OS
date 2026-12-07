@@ -228,3 +228,96 @@ def test_request_and_payment_tags_recognise_new_and_legacy_document_numbers() ->
         tag = emails.parse_plus_tag(f"{kind}+{number}@apexpumps.example")
         assert tag == number
         assert emails._link_from_tag(tag) == (kind, number)
+
+
+@pytest.mark.scenario
+def test_every_apex_order_was_awarded_approved_sent_and_accepted_in_that_order_on_its_own_days(review: Review) -> None:
+    rows = review.db.execute(
+        text("""
+            select p.no, a.at as awarded, p.approved_at, p.sent_at, p.acknowledged_at,
+                   (select min(g.created_at) from goods_receipt g where g.po_no = p.no) as received,
+                   (select max(g.inspected_at) from goods_receipt g where g.po_no = p.no) as inspected
+            from po p left join award a on a.rfq_no = p.rfq_no and a.supplier_code = p.supplier_code
+            where p.sent_at is not null
+        """)
+    ).all()
+    assert rows
+    for po in rows:
+        steps = [
+            t for t in (po.awarded, po.approved_at, po.sent_at, po.acknowledged_at, po.received, po.inspected) if t
+        ]
+        assert steps == sorted(steps), (po.no, steps)
+
+
+@pytest.mark.scenario
+def test_backdated_apex_activity_and_receipts_carry_the_day_of_their_story(review: Review) -> None:
+    po = review.result.cases["Foundry missed dispatch"]
+    sent_at, acknowledged_at = review.db.execute(
+        text("select sent_at, acknowledged_at from po where no = :po"), {"po": po}
+    ).one()
+    activity = dict(
+        review.db.execute(
+            text(
+                "select action, at from audit_event where entity = 'po' and entity_id = :po and action in ('po.send', 'po.acknowledge')"
+            ),
+            {"po": po},
+        ).all()
+    )
+    assert activity["po.send"].date() == sent_at.date() < REVIEW_DAY
+    assert activity["po.acknowledge"].date() == acknowledged_at.date() < REVIEW_DAY
+    stale = review.db.scalar(
+        text("select count(*) from goods_receipt where created_at <> gate_entry_at")  # booked the day the goods came
+    )
+    assert stale == 0
+
+
+@pytest.mark.scenario
+def test_goods_are_received_by_the_store_never_by_the_finance_person_who_pays(review: Review) -> None:
+    designations = set(
+        review.db.scalars(text("select u.designation from goods_receipt g join org_user u on u.code = g.received_by"))
+    )
+    assert designations == {"Operations"}
+
+
+@pytest.mark.scenario
+def test_no_approval_email_waits_for_a_decision_that_was_already_made(review: Review) -> None:
+    stale = review.db.execute(
+        text("""
+            select m.linked_id from email_message m
+            where m.linked_type = 'approval' and m.status in ('queued', 'sent')
+              and not exists (
+                  select 1 from approval_step s where m.linked_id = 'request.' || s.request_no || '.' || s.round || '.'
+                      || s.step and s.status = 'pending')
+              and not exists (
+                  select 1 from po_approval_step s where m.linked_id like 'po.' || s.po_no || '.' || s.round || '.'
+                      || s.step || '.%' and s.status = 'pending')
+        """)
+    ).all()
+    assert not stale
+
+
+@pytest.mark.scenario
+def test_quotes_waiting_to_be_awarded_have_reply_dates_in_the_past(review: Review) -> None:
+    for case in (
+        "Capacitors for a December pump lot. Suppliers have quoted and the buyer must compare them.",
+        "Terminal boxes for a replacement motor batch. Suppliers have replied with prices.",
+        "V-belts for the standby test rig. The suppliers have responded to the enquiry.",
+    ):
+        due = review.db.scalar(text("select due_date from rfq where no = :n"), {"n": review.result.cases[case]})
+        assert due <= REVIEW_DAY, (case, due)
+
+
+@pytest.mark.scenario
+def test_the_micro_supplier_invoice_is_due_on_the_day_it_is_to_be_paid_by(review: Review) -> None:
+    invoice = review.result.cases["Micro supplier invoice nearing its payment deadline"]
+    due, pay_by = review.db.execute(text("select due_date, pay_by from invoice where no = :n"), {"n": invoice}).one()
+    assert pay_by in (None, due)
+    assert due.weekday() < 5
+
+
+@pytest.mark.scenario
+def test_parts_whose_store_check_is_unconfirmed_are_not_called_short(review: Review) -> None:
+    (row,) = plan_progress.orders(review.db, plan_no="PRO-CKN-2627-00001", today=REVIEW_DAY)
+    parts = row["detail"]["parts"]
+    assert parts and all(part["status"] != "Short" for part in parts if part["status"] != "In stock")
+    assert any(part["status"] == "Stock check to confirm" for part in parts)

@@ -390,3 +390,10 @@ def calendar_for_location(db: Session, location_code: str | None) -> BusinessCal
     if row is None:
         return calendar_for(db)
     return calendar_for(db, row[0], saturday_working="sat" in str(row[1] or "").lower())
+
+
+def company_calendar(db: Session) -> BusinessCalendar:
+    """The calendar a company-wide figure counts working days on: that of the company's main stock location, so a board
+    and a record page at the same plant count the same days (the default calendar leaves Saturdays out)."""
+    main = db.execute(text("select code from location where is_stock_location order by code limit 1")).scalar()
+    return calendar_for_location(db, main)

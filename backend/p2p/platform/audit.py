@@ -4,19 +4,30 @@ Every service that changes data calls record() in the same transaction.
 """
 
 import json
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.formulas.calendar import today_is_pinned
 from p2p.platform.rows import rows
 from p2p.platform.sod import Actor
 
 SYSTEM = Actor("service", "system")
 # Who switched in to act as the actor (the development super admin, platform/dev_switch.py); added to every row's `after`.
 VIA: ContextVar[str | None] = ContextVar("audit_via", default=None)
+# While a demo replays an earlier day (platform/demo_cases.py) its audit rows carry that day's time, not the wall clock.
+# A plain module value, like the pinned business date, so the request threads of the demo see it too.
+_clock: Callable[[], datetime] | None = None
+
+
+def set_clock(clock: Callable[[], datetime] | None) -> None:
+    global _clock
+    _clock = clock
 
 
 def _json(value: Any) -> str | None:
@@ -42,11 +53,13 @@ def record(
         after = {**after, "via": via} if isinstance(after, dict) else {"value": after, "via": via}
     db.execute(
         text(
-            "insert into audit_event (actor_type, actor_id, action, entity, entity_id, before, after, reason, "
-            "rule_version, model, prompt_version) values (:t, :i, :a, :e, :eid, "
-            "cast(:b as jsonb), cast(:af as jsonb), :r, :rv, :m, :pv)"
+            "insert into audit_event (at, actor_type, actor_id, action, entity, entity_id, before, after, reason, "
+            "rule_version, model, prompt_version) values (coalesce(cast(:at as timestamptz), now()), :t, :i, :a, :e, "
+            ":eid, cast(:b as jsonb), cast(:af as jsonb), :r, :rv, :m, :pv)"
         ),
         {
+            # Only on a pinned demo day: a live company's audit rows always carry the real time.
+            "at": _clock() if _clock and today_is_pinned() else None,
             "t": actor.kind,
             "i": actor.id,
             "a": action,

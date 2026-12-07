@@ -20,7 +20,7 @@ Ctx = Annotated[routing.TenantContext, Depends(routing.tenant_context)]
 def budget_use(
     db: Db, ctx: Ctx, watch: bool = False, holder: str | None = None, centre: bool | None = None
 ) -> dict[str, Any]:
-    env = Env(db, ctx, business_today(), reference.calendar_for(db))
+    env = Env(db, ctx, business_today(), reference.company_calendar(db))
     return {"rows": [
         {"holder": r["holder"], "centre": r["centre"], "name": r["name"], "tone": r["tone"], "owner": r["owner"],
          "budget": str(r["budget"]), "used": str(r["used"]),
@@ -32,7 +32,7 @@ def budget_use(
 
 @router.get("/workspace/delivery-risk-lines", dependencies=[Depends(require_any(*supply.RISK_READ))])
 def delivery_risk_lines(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
-    env = Env(db, ctx, business_today(), reference.calendar_for(db))
+    env = Env(db, ctx, business_today(), reference.company_calendar(db))
     return [
         {
             "record": r["po_no"],
@@ -51,7 +51,7 @@ def delivery_risk_lines(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
 
 @router.get("/workspace/requests-to-buy", dependencies=[Depends(require_any(*buying.BUY_READ))])
 def requests_to_buy(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
-    env = Env(db, ctx, business_today(), reference.calendar_for(db))
+    env = Env(db, ctx, business_today(), reference.company_calendar(db))
     return [
         {
             "record": r["request_no"],
@@ -70,7 +70,7 @@ def requests_to_buy(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
 
 @router.get("/workspace/imports-needing-attention", dependencies=[Depends(require_any("admin.settings"))])
 def imports_needing_attention(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
-    env = Env(db, ctx, business_today(), reference.calendar_for(db))
+    env = Env(db, ctx, business_today(), reference.company_calendar(db))
     return admin.imports(env)
 
 
