@@ -1227,9 +1227,6 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(quotes.get_by_label("Hide identical rows")).to_be_checked()
         assert matrix.locator("tbody tr[data-identical]:visible").count() == 0  # identical rows are really hidden
         assert buyer.locator("#appContent i:not(.ti)").count() == 0  # the item name is shown as typed
-        quote_no = db.execute(
-            text("select no from quote where rfq_no = 'RFQ-UI-1' and supplier_code = 'S1'")
-        ).scalar_one()
         alpha.get_by_role("button", name="Preview quotation · Alpha Traders").click()
         source = buyer.locator("#rfqQuoteSource")
         expect(source.get_by_role("columnheader", name="Unit price (INR)")).to_be_visible()
