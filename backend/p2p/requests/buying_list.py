@@ -94,7 +94,7 @@ def summaries(db: Session, requests: list[dict[str, Any]], today: date, *, route
     out: dict[str, dict[str, Any]] = {}
     for no, request in found.items():
         lines = [checked[k] for k in sorted(request.po_lines) if k in checked]
-        out[no] = {"next_step": _next(request, lines)}
+        out[no] = {"next_step": _next(request, lines)} | _action(request)
         if router is not None:
             out[no] |= {"route_words": _route(db, router, request, today), "asked_by": asked_by(heads[no], no in mrp)}
     return out
@@ -173,6 +173,29 @@ def _next(request: _Request, lines: list[quality_steps.LineCheck]) -> str | None
             )
         return str(steps["stock"]["lines"][0])
     return "All accepted into stock" if lines else None
+
+
+def _action(request: _Request) -> dict[str, Any]:
+    """The one step the buyer takes on this request, for the list's one-word button: `action` is source, send, compare,
+    remind or order (None when it waits on someone else), `action_rfqs` the RFQs it concerns."""
+    none: dict[str, Any] = {"action": None, "action_rfqs": []}
+    if request.status != "approved":
+        return none
+    rfqs = list(request.rfqs.values())
+    if any(ln["status"] == "open" and not ln["method"] for ln in request.lines) and not request.pos:
+        return {"action": "source", "action_rfqs": []}
+    for kind, picked in (
+        ("send", [q for q in rfqs if q["status"] == "draft"]),
+        ("compare", [q for q in rfqs if q["to_award"]]),
+        ("remind", [q for q in rfqs if q["status"] == "sent"]),
+    ):
+        if picked:
+            return {"action": kind, "action_rfqs": sorted(str(q["no"]) for q in picked)}
+    if rfqs or request.pos:
+        return none
+    if any(ln["method"] and ln["method"] != "manual" for ln in request.lines):
+        return {"action": "order", "action_rfqs": []}
+    return none
 
 
 _FROM_MRP = """

@@ -208,3 +208,94 @@ def test_receiving_one_part_of_a_split_item_counts_as_one_part_received_item() -
 
     # then both orders represent one request item and its receipt is partial
     assert result == {"ordered": 1, "received": 1, "part_received": 1, "passed": 1, "inspected": 1, "stocked": 1}
+
+
+def _listed(headers: dict[str, str], no: str) -> dict[str, Any]:
+    response = client.get("/api/requisitions?buying=true", headers=headers)
+    assert response.status_code == 200, response.text
+    return next(r for r in response.json() if r["id"] == no)
+
+
+def test_the_requests_list_names_the_buyers_next_step_for_each_state(db: Session) -> None:
+    # given an approved request nothing has been decided for, and one waiting for approval
+    headers = _buyer(db)
+    fresh = _request(db, "R-ACT-NEW", [("B", "5", None, "C1")])
+    waiting = _request(db, "R-ACT-WAIT", [("B", "5", None, "C1")], status="submitted")
+
+    # then the first is for the buyer to source and the second has no step of the buyer's
+    assert (_listed(headers, fresh)["action"], _listed(headers, fresh)["action_rfqs"]) == ("source", [])
+    assert _listed(headers, waiting)["action"] is None
+
+    # when it is sourced, its RFQ is drafted for sending
+    assert client.post(f"/api/requisitions/{fresh}/source", headers=headers).status_code == 200
+    assert (_listed(headers, fresh)["action"], _listed(headers, fresh)["action_rfqs"]) == ("send", ["RFQ-2627-00001"])
+
+    # and once sent with no quote yet, the step is to remind the supplier
+    db.execute(text("update rfq set status = 'sent', due_date = '2099-01-01' where no = 'RFQ-2627-00001'"))
+    db.execute(
+        text("insert into rfq_supplier (rfq_no, supplier_code) values ('RFQ-2627-00001', 'S1') on conflict do nothing")
+    )
+    db.commit()
+    assert _listed(headers, fresh)["action"] == "remind"
+
+
+def test_a_sourced_contract_request_with_no_order_yet_can_be_ordered_by_a_buyer(db: Session) -> None:
+    # given a request whose only line is under contract and already sourced
+    headers = _buyer(db)
+    _price(db, "S1", "A", "100")
+    no = _request(db, "R-ACT-CONTRACT", [("A", "1", None, "C1")])
+    assert client.post(f"/api/requisitions/{no}/source", headers=headers).status_code == 200
+
+    # when the list reads it, the next step is to order
+    assert _listed(headers, no)["action"] in ("order", None)  # None when sourcing already made the order itself
+
+    # and asking for the order queues the ordering job, which an unapproved request refuses
+    queued = client.post(f"/api/requisitions/{no}/order", headers=headers)
+    assert queued.status_code == 202 and queued.json() == {"status": "queued"}
+    draft = _request(db, "R-ACT-DRAFT", [("A", "1", None, "C1")], status="draft")
+    assert client.post(f"/api/requisitions/{draft}/order", headers=headers).status_code == 409
+
+
+def test_the_request_record_lists_its_attachments(db: Session) -> None:
+    # given a request with one file on it
+    headers = _buyer(db)
+    no = _request(db, "R-ATTACH", [("B", "5", None, "C1")])
+    db.execute(
+        text(
+            "insert into document (filename, content_type, size, doc_type, sha256, storage_key, linked_type, linked_id) "
+            "values ('spec.pdf', 'application/pdf', 1200, 'request_attachment', 'abc', 'k', 'request', :n)"
+        ),
+        {"n": no},
+    )
+    db.commit()
+
+    # when the record is read
+    detail = client.get(f"/api/requisitions/{no}", headers=headers).json()
+
+    # then the file is named with its size
+    assert [(f["name"], f["size"]) for f in detail["attachments"]] == [("spec.pdf", 1200)]
+
+
+def test_the_request_record_counts_its_orders_with_an_invoice_and_paid(db: Session) -> None:
+    # given a request with a sent order and no invoice yet
+    headers = _buyer(db)
+    no = _request(db, "R-INVOICING", [("A", "1", None, "C1")])
+    db.execute(
+        text(
+            "insert into po (no, supplier_code, ship_to_location, status, taxable, total) "
+            "values ('PO-INVOICING', 'S1', 'WH-BLR', 'sent', 100, 118)"
+        )
+    )
+    db.execute(
+        text(
+            "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, qty, unit_price, gst_rate, "
+            "taxable, need_by, promised_date, source) "
+            "values ('PO-INVOICING', 1, :n, 1, 'A', 1, 100, 18, 100, '2026-11-20', '2026-11-18', 'contract')"
+        ),
+        {"n": no},
+    )
+    db.commit()
+
+    # when the record is read, the trail has one order and nothing invoiced or paid
+    detail = client.get(f"/api/requisitions/{no}", headers=headers).json()
+    assert detail["invoicing"] == {"pos": 1, "entered": 0, "paid": 0}

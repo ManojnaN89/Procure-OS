@@ -71,6 +71,7 @@ from p2p.platform import (
     routing,
     settings,
     sod,
+    worker,
 )
 from p2p.platform import files as file_store
 from p2p.platform.permissions import (
@@ -1458,6 +1459,21 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         },
         **_forward_buy_of(db, no, rows[0]["source_ref"], ctx.user_id),
         "page": page,
+        "invoicing": _request_invoicing(db, [po["no"] for po in page["trail"]["pos"]], track.Reader(db, ctx.user_id)),
+        "attachments": [
+            {"id": f["id"], "name": f["filename"], "size": f["size"], "uploaded_at": _iso(f["created_at"])}
+            for f in request_structure.attachments(db, no)
+        ],
+    }
+
+
+def _request_invoicing(db: Session, po_nos: list[str], reader: track.Reader) -> dict[str, int]:
+    """How many of the request's orders have an invoice entered, and how many are paid, for the trail."""
+    states = [_po_invoice_status(db, no, reader) for no in po_nos]
+    return {
+        "pos": len(states),
+        "entered": sum(bool(s["entered"]) for s in states),
+        "paid": sum(bool(s["paid"]) for s in states),
     }
 
 
@@ -1725,6 +1741,20 @@ def source_requisition(
     except sourcing.SourcingError as exc:
         raise HTTPException(409, str(exc)) from None
     return sourcing.summary(result)
+
+
+@router.post("/requisitions/{no}/order", status_code=202)
+def order_requisition(
+    no: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.create"))]
+) -> dict[str, str]:
+    """Ask for purchase orders now for the request's lines that are ready (the job the worker runs by itself)."""
+    row = db.execute(text("select status from request where no = :n"), {"n": no}).first()
+    if row is None:
+        raise HTTPException(404, "Not found")
+    if row[0] != "approved":
+        raise HTTPException(409, "Only an approved request can be ordered")
+    worker.enqueue(ctx.slug, "order_request", {"request_no": no})
+    return {"status": "queued"}
 
 
 @router.post("/requisitions/{no}/lines/{line_no}/route")

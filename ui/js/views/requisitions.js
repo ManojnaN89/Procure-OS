@@ -63,6 +63,15 @@ const RequisitionsView = {
     { key: "all", label: "All", test: () => true },
   ],
 
+  /** The buyer's tabs: the specific views first, "All" last. A request is where its stage says. */
+  BUYER_VIEWS: [
+    { key: "approved", label: "To source", test: (r) => r.workflow_status === "approved" && r.stage === "sourcing" },
+    { key: "sourcing", label: "In sourcing", test: (r) => r.workflow_status === "approved" && r.stage === "quotation" },
+    { key: "ordered", label: "Ordered", test: (r) => r.stage === "order" },
+    { key: "waiting", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(r.workflow_status) },
+    { key: "all", label: "All", test: () => true },
+  ],
+
   viewKey() {
     const { tenant, user_id: user } = Auth.me || {};
     return `procureos_requests_view:${tenant || ""}:${user ?? ""}`;
@@ -210,12 +219,9 @@ const RequisitionsView = {
     const wrap = document.getElementById("tableWrap");
     if (!tabs || !wrap) return;
     const requesterOrder = ["drafts", "waiting", "approved", "all", "material", "open", "needs_me"];
-    const base = this.requester ? requesterOrder.map((key) => this.VIEWS.find((item) => item.key === key)) : this.VIEWS;
-    const views = [...base, ...(this.sourcing ? [
-      { key: "contract", label: "Contract price", test: (r) => r.buying_routes?.some((x) => x.route === "contract") },
-      { key: "rfq", label: "Needs quotes", test: (r) => r.buying_routes?.some((x) => x.route === "rfq") },
-      { key: "single_source", label: "Single source", test: (r) => r.buying_routes?.some((x) => x.route === "single_source") },
-    ] : [])].filter(({ key }) =>
+    const base = this.sourcing ? this.BUYER_VIEWS
+      : this.requester ? requesterOrder.map((key) => this.VIEWS.find((item) => item.key === key)) : this.VIEWS;
+    const views = base.filter(({ key }) =>
       (key !== "material" || this.includeMaterial) && (key !== "needs_me" || Auth.can("request.approve"))
       && (key !== "drafts" || !this.sourcing));
     const counts = Object.fromEntries(views.map((view) => [view.key, this.rows.filter(view.test).length]));
@@ -249,13 +255,11 @@ const RequisitionsView = {
     };
     const table = UI.dataTable({
       label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: this.sourcing ? 960 : 740,
-      columns: [
+      columns: this.sourcing ? this.buyerColumns() : [
         { key: "request", label: "Request and items" },
         { key: "status", label: "Status", width: 130 },
-        ...(this.sourcing ? [{ key: "route", label: "Buying route", width: 175 }] : []),
-        ...(this.sourcing ? [{ key: "due", label: "Need by", width: 100 }, { key: "requester", label: "Asked by", width: 130 }]
-          : [{ key: "stage", label: "Where it is now", width: 132 }]),
-        { key: "next", label: "Next step", width: this.sourcing ? 200 : 160 },
+        { key: "stage", label: "Where it is now", width: 132 },
+        { key: "next", label: "Next step", width: 160 },
         { key: "amount", label: "Estimate", numeric: true, width: 110 },
       ],
       rows: rows.map((r) => ({
@@ -264,14 +268,12 @@ const RequisitionsView = {
         selected: r.id === this.highlight,
         selectable: pick !== "source" || (r.workflow_status || r.status) === "approved",
         values: { request: [r.title || r.id, ...(r.purchases || []).map((p) => p.id)].join(" "), amount: r.amount, due: r.need_by },
-        cells: {
+        cells: this.sourcing ? this.buyerCells(r) : {
           request: UI.recordButton([r.title || r.id, r.items === 1 && r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : ""].filter(Boolean).join(" · "),
             r.title && r.title !== r.id ? r.id : "") + (r.material ? (r.purchases || []).map((p) =>
               `<div>${UI.documentNumber(p.id, { href: p.can_open ? this.requestHref(p.id) : this.materialHref(r.id) })}</div>`).join("") : ""),
-          route: UI.tableText(this.routeLine(r)),
           amount: UI.wholeMoney(r.amount),
           status: statusBadge(r.purchase_status || r.status),
-          due: UI.date(r.need_by), requester: UI.tableText(this.askedBy(r)),
           stage: UI.tableText(this.STAGES[this.stageOf(r)]),
           next: (r.priority === "urgent" ? UI.tableText("Urgent") : "")
             + UI.tableText(this.nextStep(r)),
@@ -299,6 +301,7 @@ const RequisitionsView = {
       },
     });
     this.listTable.search(document.getElementById("listSearch")?.value || "");
+    wrap.querySelectorAll("[data-req-action]").forEach((action) => { action.onclick = () => this.runAction(action); });
     if (highlighted) {
       wrap.querySelector(`[data-row-key="${CSS.escape(highlighted.id)}"]`)?.scrollIntoView({ block: "nearest" });
       this.scrollToHighlight = false;
@@ -324,6 +327,74 @@ const RequisitionsView = {
       const records = rows.filter((row) => keys.includes(row.id));
       return this.sendRfqs(send, rfqs, document.getElementById("reqBulkNote"), () => this.loadList(), records);
     };
+  },
+
+  /** The buyer's list, in Gemini's layout: PR no., item and quantity apart, money right, the status, one word to act. */
+  buyerColumns() {
+    return [
+      { key: "no", label: "PR no.", width: 135 },
+      { key: "item", label: "Item" },
+      { key: "qty", label: "Qty", numeric: true, width: 80 },
+      { key: "amount", label: "Est. value", numeric: true, width: 100 },
+      { key: "due", label: "Due date", width: 105 },
+      { key: "requester", label: "Requester", width: 140 },
+      { key: "route", label: "Buying route", width: 150 },
+      { key: "status", label: "Status", width: 105 },
+      { key: "actions", label: "Action", width: 84 },
+    ];
+  },
+
+  buyerCells(r) {
+    const late = r.need_by && r.need_by < businessToday() && !["order"].includes(r.stage);
+    const word = this.actionWord(r);
+    return {
+      no: `<button class="suite-record" type="button" data-row-open><span class="suite-cell-text suite-record-name doc-no">${this.esc(r.id)}</span></button>`,
+      item: UI.tableText(r.title || r.id),
+      qty: r.items === 1 && r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : "—",
+      amount: UI.wholeMoney(r.amount),
+      due: late ? `<span class="req-overdue">${this.esc(UI.date(r.need_by))}</span>` : UI.date(r.need_by),
+      requester: UI.tableText(this.askedBy(r)),
+      route: UI.tableText(this.routeLine(r)),
+      status: statusBadge(r.purchase_status || r.status),
+      actions: word ? `<button type="button" class="btn btn-sm btn-primary" data-req-action="${word.key}" data-req-no="${this.esc(r.id)}">${word.label}</button>` : "",
+    };
+  },
+
+  /** The one word for the row's next step; no word when the step is somebody else's or the person may not take it. */
+  actionWord(r) {
+    const words = { source: ["Source", "rfq.create"], send: ["Send", "rfq.send"], compare: ["Compare", "rfq.create"],
+      remind: ["Remind", "rfq.send"], order: ["Order", "po.create"] };
+    const [label, permission] = words[r.action] || [];
+    return label && Auth.can(permission) ? { key: r.action, label } : null;
+  },
+
+  /** What the row's word does: the step itself (never just opening the record), after one question where it writes. */
+  async runAction(button) {
+    const row = this.rows.find((r) => r.id === button.dataset.reqNo);
+    if (!row || button.disabled) return;
+    const note = document.getElementById("reqBulkNote");
+    const refresh = () => this.loadList();
+    const key = button.dataset.reqAction;
+    if (key === "compare") { window.location.hash = `#/rfqs/${encodeURIComponent(row.action_rfqs[0])}`; return; }
+    if (key === "send") return this.sendRfqs(button, row.action_rfqs, note, refresh, [row]);
+    const ask = {
+      source: ["Choose how to buy?", "Apply the buying rules and prepare any quotation requests for you to review.", "Source"],
+      remind: [`Remind suppliers on ${plural(row.action_rfqs.length, "quotation request")}?`, "Suppliers who have not answered get a reminder.", "Remind"],
+      order: ["Make the purchase orders?", "Orders are made for the items that are ready to buy.", "Order"],
+    }[key];
+    if (!await UI.confirmAction({ title: `${ask[0]} ${row.id}`, message: ask[1], confirmLabel: ask[2] }) || !button.isConnected) return;
+    button.disabled = true;
+    try {
+      if (key === "source") return await this.actOnSelected("source", [row.id]);
+      const results = key === "order" ? [await API.postJSON(`/api/requisitions/${encodeURIComponent(row.id)}/order`, {})]
+        : await Promise.all(row.action_rfqs.map((no) => API.postJSON(`/api/rfqs/${encodeURIComponent(no)}/remind`, {})));
+      const failed = results.find((res) => !res.ok);
+      if (failed) UI.toast(this.failWords(failed, "That could not be done."), "error");
+      else UI.toast(key === "order" ? `${row.id} · Orders are being made` : `${row.id} · Reminders sent`, "success");
+      await refresh();
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
   },
 
   /** How the request's lines are bought, in one short line the server wrote ("2 contract · 13 by RFQ (5 RFQs)"). */
@@ -2007,15 +2078,16 @@ const RequisitionsView = {
     const docs = this.pageDocuments(r, p);
     const approval = this.pageApproval(r, p);
     const active = container.querySelector('#reqRecordTabs [aria-selected="true"]')?.dataset.tab;
-    container.innerHTML = `<div class="rec-page req-page">
+    container.innerHTML = `<div class="rec-page req-page po-record">
       ${this.backLink()}${this.pageHeader(r, p, docs)}
       <div id="reqActionFields">${this.actionFields(r)}</div>
-      ${this.pageCards(r, p)}${this.pageSummary(r, p, docs, approval)}${this.pageTrail(r, p, docs, approval)}
+      ${this.pageTrail(r, p, docs, approval)}
+      <section aria-label="Items">${this.pageItems(r, p, docs)}</section>
+      <div class="req-pair">${this.pageApprovalCard(r, p, approval)}${this.pageAttachments(r)}</div>
       <div class="req-record-tabs">${UI.tabs("reqRecordTabs", [
-        { key: "items", label: "Items", count: r.lines?.length, html: this.pageItems(r, p, docs) },
-        { key: "pos", label: "Purchase orders", count: docs.pos.length, html: this.pageOrders(docs, p) },
-        { key: "rfqs", label: "RFQs", count: docs.rfqs.length, html: this.pageRfqs(docs, p) },
         { key: "approval", label: "Approval & budget", html: this.pageBudget(r, p, approval) },
+        ...(docs.pos.length ? [{ key: "pos", label: "Purchase orders", count: docs.pos.length, html: this.pageOrders(docs, p) }] : []),
+        ...(docs.rfqs.length ? [{ key: "rfqs", label: "RFQs", count: docs.rfqs.length, html: this.pageRfqs(docs, p) }] : []),
         { key: "history", label: "History", html: this.pageHistory(p) },
       ], active)}</div>
       ${this.routeActions(r)}${this.forwardBuyPanel(r)}${this.pathCards(r)}
@@ -2100,7 +2172,7 @@ const RequisitionsView = {
     return `<header class="card rec-head">
       <div><div class="rec-head-title"><h1>${this.esc(title)}</h1>
         ${UI.statusChip(label, tone)}<span class="doc-no cell-muted">${this.esc(r.id)}</span></div>
-        <p class="rec-head-line">${subtitle}</p></div>
+        <p class="rec-head-line">${subtitle}</p>${this.pageFacts(r, p)}</div>
       <div class="rec-head-actions" id="reqActions">${this.requestActions(r).join("")}${this.pageRfqMenu(docs)}
         ${this.mainAction(r)}${this.decisionButtons(r)}</div>
     </header>`;
@@ -2164,130 +2236,82 @@ const RequisitionsView = {
     return value == null ? "—" : `${this.esc(String(value).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1"))}%`;
   },
 
-  pageCards(r, p) {
-    const b = p.budget?.[0];
-    const days = p.need_by_past ? "Need-by date has passed" : p.need_by_days == null ? ""
-      : `${plural(p.need_by_days, "working day")} from today`;
-    const budget = b ? [b.account, b.period, `${this.amount(b.after)} left`].filter(Boolean).join(" · ") : "";
-    return `<section class="rec-cards" aria-label="Key figures">
-      ${UI.recordFigure("Estimate before GST", this.amount(r.amount), plural(this.liveCount(r), "item"))}
-      ${UI.recordFigure("Budget after this request", b?.used_pct != null ? `${this.percent(b.used_pct)} used` : "—",
-        this.esc(budget || "No budget recorded"), b?.status === "over" ? "over" : "")}
-      ${UI.recordFigure("Need by", this.esc(UI.date(r.need_by)), this.esc(days))}
-      ${UI.recordFigure("Deliver to", this.esc(r.ship_to_name || UI.placeName(r.ship_to) || "—"), this.esc(r.ship_to_address || ""))}
-    </section>`;
-  },
-
-  pageSummary(r, p, docs, approval) {
-    const { contract = {}, rfq = {} } = p.buying || {};
-    const received = docs.contract.filter((po) => po.status === "received").length;
-    const partial = docs.contract.filter((po) => po.status === "part_received").length;
-    const quotes = `${docs.quotes} of ${docs.invited} quotes in${docs.due ? ` · due ${UI.date(docs.due)}` : ""}`;
-    const approved = approval.approved && approval.name
-      ? ` ${approval.policy ? "Approved automatically" : `Approved by ${approval.name}`}${approval.at ? ` on ${UI.date(approval.at)}` : ""}.` : "";
-    return `<section class="card rec-summary" aria-label="Summary">
-      <div><h2>Summary</h2><p>${this.esc(UI.displayText((p.summary?.why || plural(this.liveCount(r), "item")) + approved))}</p>
-        <div class="table-wrap req-breakdown"><table class="data-table" aria-label="Buying summary"><tbody>
-          <tr><td>${UI.pill("Contract", "brand", { dot: false })}</td>
-            <td>${plural(contract.lines || 0, "item")} → ${this.tabLink("pos", plural(docs.contract.length, "PO"))}
-              ${docs.sameSupplier > 1 ? `<span class="cell-muted">(${docs.sameSupplier} share a supplier)</span>` : ""}</td>
-            <td class="num">${this.amount(contract.value)}</td><td>${received} received, ${partial} part received</td></tr>
-          <tr><td>${UI.pill("RFQ", "draft", { dot: false })}</td>
-            <td>${plural(rfq.lines || 0, "item")} → ${this.tabLink("rfqs", plural(docs.liveRfqs.length, "RFQ"))}</td>
-            <td class="num">${this.amount(rfq.value)}</td><td>${this.esc(quotes)}</td></tr>
-        </tbody></table></div></div>
-      <div class="rec-summary-side"><h2>Checks</h2>${this.pageChecks(r, p, docs, approval)}</div>
-    </section>`;
-  },
-
-  pageChecks(r, p, docs, approval) {
-    const checks = [];
-    if (approval.approved) {
-      const person = approval.policy ? "Approved automatically" : approval.person ? `Approved by ${approval.person}` : "Approved";
-      const floor = !approval.policy && p.approval_limit != null ? ` (above ${this.amount(p.approval_limit)})` : "";
-      checks.push([false, this.tabLink("approval", person + floor)]);
-    } else if (p.waiting || ["rejected", "returned"].includes(approval.status)) {
-      const status = { returned: "Sent back", rejected: "Rejected" }[approval.status];
-      const reason = status ? [status, approval.name].filter(Boolean).join(" · ")
-        : this.managerRole(p.waiting.reason) || `Waiting for ${p.waiting.name}`;
-      checks.push([true, this.tabLink("approval", UI.displayText(reason))]);
-    }
-    const budgets = p.budget || [];
-    // Several budgets are told apart by what differs between them (account, month, cost centre), never by the same words twice
-    const fields = [(x) => x.account, (x) => x.period, (x) => x.level === "location" ? x.holder : (x.cost_centre_names || x.cost_centres)?.join(", ") || x.holder];
-    const told = fields.filter((get) => new Set(budgets.map(get)).size > 1);
-    for (const b of budgets) {
-      const risk = ["over", "warn"].includes(b.status);
-      const label = b.status === "over" ? "Over budget" : risk ? "Budget nearly used" : "Within budget";
-      const which = budgets.length > 1 ? (told.length ? told : fields.slice(0, 1)).map((get) => get(b)).filter(Boolean).join(" · ") : "";
-      checks.push([risk, this.tabLink("approval", `${label} · ${this.percent(b.used_pct)} used after this request${which ? ` · ${which}` : ""}`)]);
-    }
-    if (!budgets.length && (p.summary?.checks || []).some((c) => c.title === "No budget set for these lines")) {
-      checks.push([true, this.tabLink("approval", "No budget set for these items")]);
-    }
-    const dated = docs.contract.filter((po) => po.due_date);
-    const late = dated.filter((po) => r.need_by && po.due_date > r.need_by && !["received", "closed"].includes(po.status));
-    if (late.length) {
-      const links = late.map((po) => `${this.linkedNumber("purchase-orders", po.no)} due ${this.esc(UI.date(po.due_date))}`);
-      checks.push([true, `${this.tabLink("pos", "Contract delivery after need-by")} · ${links.join(", ")}`]);
-    } else if (r.need_by && dated.length && dated.length === docs.contract.length && dated.every((po) => po.due_date <= r.need_by)) {
-      const latest = dated.map((po) => po.due_date).sort().at(-1);
-      checks.push([false, this.tabLink("pos", `Contract items due by ${UI.date(latest)} · need by ${UI.date(r.need_by)}`)]);
-    }
-    const silent = docs.openRfqs.filter((doc) => doc.status === "sent" && !doc.quotes);
-    if (silent.length) {
-      const links = silent.map((doc) => `${this.linkedNumber("rfqs", doc.no)}${doc.category ? ` ${this.esc(doc.category)}` : ""}${doc.due_date ? ` (due ${this.esc(UI.date(doc.due_date))})` : ""}`);
-      const label = `${plural(silent.length, "RFQ")} ${silent.length === 1 ? "has" : "have"} no quote yet`;
-      const heading = silent.some((doc) => this.recordLink("rfqs", doc.no)) ? label : this.tabLink("rfqs", label);
-      checks.push([true, `${heading} · ${links.join(", ")}`]);
-    }
-    const numbers = [...new Set((r.checks?.duplicates || []).filter((d) => !d.overridden && d.other_request).map((d) => d.other_request))];
-    if (numbers.length) {
-      checks.push([true, `Possible duplicate · ${numbers.map((no) => this.linkedNumber("requisitions", no)).join(", ")}`]);
-    }
-    return checks.length ? `<ul class="req-checks">${checks.map(([risk, text]) => `<li>
-      ${UI.pill(risk ? "Risk" : "Pass", risk ? "waiting" : "done", { dot: false })}<span>${text}</span></li>`).join("")}</ul>`
-      : UI.recordEmpty("No checks recorded.");
-  },
-
-  pageTrail(r, p, docs, approval) {
-    const o = p.origin || {};
-    const total = this.liveCount(r);
-    const contract = p.buying?.contract?.lines || 0;
-    const routes = Object.values(p.lines || {}).filter((line) => line.status !== "cancelled" && line.route?.decided).length;
-    const ordered = Boolean(total && docs.ordered >= total);
-    const q = p.trail?.quality || {};
-    const progress = p.trail?.item_progress || {};
-    const ratio = (value, denominator, verb) => denominator ? `${value || 0} of ${plural(denominator, "item")} ${verb}` : "To come";
-    const receipts = p.trail?.receipts || [];
-    const receipt = receipts.length === 1 ? this.recordLink("receiving", receipts[0].no) : "";
-    const contractText = `${plural(contract, "contract item")} → ${plural(docs.contract.length, "PO")}${docs.sameSupplier > 1 ? ` (${docs.sameSupplier} share a supplier)` : ""}`;
-    const rfqText = `${plural(docs.liveRfqs.length, "RFQ")} · ${docs.quotes} of ${docs.invited} quotes in`;
-    const steps = [
-      ...(o.kind && !["person", "assistant"].includes(o.kind) ? [[o.label, plural(total, "item"), true, true, "", this.originLink(o)]] : []),
-      ["Request raised", [plural(total, "item"), r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at)]
-        .filter(Boolean).join(" · "), true],
-      ["Approved", approval.approved ? [approval.name, approval.at && UI.date(approval.at)].filter(Boolean).join(" · ") || "Approved"
-        : ({ rejected: "Rejected", returned: "Sent back" }[approval.status] || (p.waiting ? `Waiting for ${p.waiting.name}` : "To come")),
-      approval.approved, Boolean(p.waiting || approval.at), "approval"],
-      ["How it is bought", docs.liveRfqs.length ? rfqText : contract ? contractText : routes ? plural(routes, "buying route") : "To come",
-        total > 0 && routes === total && !docs.openRfqs.length, routes > 0, docs.liveRfqs.length ? "rfqs" : "items"],
-      ["Purchase orders", contract && docs.contract.length && docs.contract.length === docs.pos.length ? contractText
-        : docs.pos.length ? `${plural(docs.pos.length, "PO")} · ${docs.ordered} of ${plural(total, "item")}` : "To come",
-      ordered, docs.ordered > 0, "pos"],
-      ["Goods received", [ratio(progress.received, progress.ordered, "received"), progress.part_received ? `${progress.part_received} part received` : ""].filter(Boolean).join(" · "),
-        ordered && q.received?.done, progress.received > 0, "", receipt],
-      ["Quality", ratio(progress.passed, progress.ordered, "passed"), ordered && q.quality?.done, progress.inspected > 0, "", receipt],
-      ["In stock", ratio(progress.stocked, total, "in stock"), ordered && q.stock?.done, progress.stocked > 0],
+  /** The header's facts: who asked, for which department, by when, for how much. */
+  pageFacts(r, p) {
+    const late = r.need_by && p.need_by_past;
+    const facts = [
+      ["Requester", this.esc(r.requested_by || "—")],
+      ["Department", this.esc(p.department || "—")],
+      ["Due date", `<span${late ? ' class="req-overdue"' : ""}>${this.esc(UI.date(r.need_by))}</span>`],
+      ["Estimated value", `<strong>${this.amount(r.amount)}</strong>`],
     ];
-    return `<section class="card req-trail" id="reqTrail" aria-label="Trail">
-      <ol class="rec-train" style="--rec-steps:${steps.length}">${steps.map(([title, text, done, started, key, href]) => {
-        const state = done ? "done" : started ? "part" : "future";
-        const label = href ? `<a href="${this.esc(href)}">${this.esc(title)}</a>` : key ? this.tabLink(key, title) : this.esc(title);
-        return `<li class="is-${state}"><span class="rec-step-mark" aria-hidden="true">${done ? "✓" : ""}</span>
-          <span class="sr-only">${done ? "Done" : started ? "In progress" : "To come"}</span>
-          <span class="rec-step-name">${label}</span><span class="rec-step-lines">${this.esc(text)}</span></li>`;
-      }).join("")}</ol></section>`;
+    return `<dl class="req-facts" aria-label="Request facts">${facts.map(([label, value]) =>
+      `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl>`;
+  },
+
+  /** Who approved (or Autopilot), what is still waiting, and the one budget line an approver needs; the rest is in the Approval & budget tab. */
+  pageApprovalCard(r, p, approval) {
+    const status = approval.status;
+    let line;
+    if (approval.approved) {
+      const who = approval.policy ? "Autopilot" : approval.person || "an approver";
+      line = `Approved by ${this.esc(who)}${approval.at ? ` on ${this.esc(UI.date(approval.at))}` : ""}`;
+    } else if (["rejected", "returned"].includes(status)) {
+      line = `${status === "rejected" ? "Rejected" : "Sent back"}${approval.name ? ` by ${this.esc(approval.name)}` : ""}`;
+    } else if (p.waiting) line = `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}`;
+    else line = status === "draft" ? "Not submitted for approval yet" : "No approval recorded";
+    const budgets = p.budget || [];
+    const risk = budgets.find((b) => b.status === "over") || budgets.find((b) => b.status === "warn");
+    const budget = !budgets.length ? "" : risk
+      ? `${risk.status === "over" ? "Over budget" : "Budget nearly used"} · ${this.percent(risk.used_pct)} used`
+      : `Within budget · ${this.percent(budgets[0].used_pct)} used`;
+    const dupes = [...new Set((r.checks?.duplicates || []).filter((d) => !d.overridden && d.other_request).map((d) => d.other_request))];
+    return `<section class="card req-approved" aria-label="Approval"><h2>Approval</h2>
+      <p>${line}</p>${approval.note ? `<p class="cell-muted">${this.esc(approval.note)}</p>` : ""}
+      ${budget ? `<p>${this.tabLink("approval", budget)}</p>` : ""}
+      ${dupes.length ? `<p class="req-risk">Possible duplicate · ${dupes.map((no) => this.linkedNumber("requisitions", no)).join(", ")}</p>` : ""}
+    </section>`;
+  },
+
+  pageAttachments(r) {
+    const files = r.attachments || [];
+    const kb = (size) => size >= 1048576 ? `${(size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`;
+    return `<section class="card req-attachments" aria-label="Attachments"><h2>Attachments</h2>
+      ${files.length ? `<ul class="u-list">${files.map((f) => `<li><a href="/api/files/${this.esc(f.id)}" download>${this.esc(f.name)}</a>
+        <span class="cell-muted">${this.esc(kb(f.size))}</span></li>`).join("")}</ul>` : UI.recordEmpty("No files attached.")}
+    </section>`;
+  },
+
+  /** The shared trail (UI.recordTrail): Request, Approved, RFQ, PO, Goods received, Invoice, Paid; only the steps that apply. */
+  pageTrail(r, p, docs, approval) {
+    const total = this.liveCount(r);
+    const progress = p.trail?.item_progress || {};
+    const inv = r.invoicing || { pos: 0, entered: 0, paid: 0 };
+    const only = (list, base) => list.length === 1 ? this.recordLink(base, list[0].no) : "";
+    const stopped = ["rejected", "cancelled"].includes(approval.status) || r.status === "cancelled";
+    const ordered = Boolean(total && docs.ordered >= total);
+    const received = progress.ordered > 0 && progress.received >= progress.ordered && !progress.part_received;
+    const everyPo = (count) => inv.pos > 0 && count >= inv.pos;
+    const approver = approval.policy ? "Autopilot" : approval.name;
+    const steps = [
+      { name: "Request", done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }), this.esc(r.requested_by || "")] },
+      { name: "Approved", done: approval.approved, bad: ["rejected", "returned"].includes(approval.status),
+        lines: [approval.approved ? [approver && `by ${this.esc(approver)}`, approval.at && UI.date(approval.at, { short: true })].filter(Boolean).join(" · ")
+          : ({ rejected: "Rejected", returned: "Sent back" }[approval.status] || (p.waiting ? `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}` : ""))] },
+      (docs.liveRfqs.length || (p.buying?.rfq?.lines || 0) > 0) && { name: "RFQ", href: only(docs.liveRfqs, "rfqs"),
+        done: docs.liveRfqs.length > 0 && !docs.openRfqs.length, part: docs.quotes > 0,
+        lines: [docs.liveRfqs.length ? `${docs.quotes} of ${docs.invited} quotes` : ""] },
+      { name: "PO", href: only(docs.pos, "purchase-orders"), done: ordered, part: docs.pos.length > 0,
+        lines: [docs.pos.length ? plural(docs.pos.length, "PO") : ""] },
+      { name: "Goods received", done: received, part: progress.received > 0,
+        lines: [progress.ordered ? `${progress.received || 0} of ${plural(progress.ordered, "item")}` : ""] },
+      { name: "Invoice", done: everyPo(inv.entered), part: inv.entered > 0, lines: [inv.pos ? `${inv.entered} of ${plural(inv.pos, "PO")}` : ""] },
+      { name: "Paid", done: everyPo(inv.paid), part: inv.paid > 0, lines: [inv.pos ? `${inv.paid} of ${plural(inv.pos, "PO")}` : ""] },
+    ].filter(Boolean);
+    const now = stopped ? -1 : steps.findIndex((step) => !step.done);
+    return `<section class="card req-trail" id="reqTrail" aria-label="Trail">${UI.recordTrail({
+      label: "Request trail", plain: true, now, steps,
+    })}</section>`;
   },
 
   pageTable(label, headings, rows, total = "") {
