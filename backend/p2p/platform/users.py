@@ -337,6 +337,22 @@ def role_locations(db: Session, user_id: int) -> dict[str, set[str | None]]:
     return scopes
 
 
+def role_headcount(db: Session, roles: Iterable[str]) -> dict[str, int]:
+    """For each role, how many working logins hold it (a deactivated login is not counted).
+    The screens show a "Mine" switch only when a role has more than one person."""
+    held: dict[str, set[int]] = defaultdict(set)
+    for role, user_id in db.execute(
+        text("select role, user_id from user_role where role = any(:roles)"), {"roles": list(roles)}
+    ):
+        held[role].add(user_id)
+    everyone = {uid for ids in held.values() for uid in ids}
+    with Session(tenants.control_engine()) as s:
+        working = (
+            set(s.scalars(select(AppUser.id).where(AppUser.id.in_(everyone), AppUser.active))) if everyone else set()
+        )
+    return {role: len(held[role] & working) for role in roles}
+
+
 def grant_role(
     tenant_slug: str,
     user_id: int,

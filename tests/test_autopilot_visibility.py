@@ -201,3 +201,18 @@ def test_an_open_stop_shows_its_named_owner_and_recorded_budget_check(db: Sessio
     decision = record.json()["decisions"][0]
     assert decision["owner"] == "Anika Buyer"
     assert decision["checks"][0]["evidence"]["budget"] == {"available": "40000.00", "taxable": "40500.50"}
+
+
+def test_the_activity_page_lists_an_order_in_the_undo_window_with_its_undo_right(shop: Session, monkeypatch) -> None:
+    # Given an automatic order still in its undo window and a buyer who may undo it
+    no = _draft(shop)
+    _, headers = _login(shop.info["slug"], "Window Buyer", "Buyer")
+    monkeypatch.setattr(autopilot_api, "business_now", lambda: NOW)
+
+    # When the buyer opens the activity page
+    page = client.get("/api/autopilot/activity", headers=headers)
+
+    # Then the order is listed as going out, with its closing time and the right to undo it
+    assert page.status_code == 200, page.text
+    (item,) = page.json()["outgoing"]
+    assert item["record"]["ref"] == no and item["can_undo"] is True and item["expires_at"]

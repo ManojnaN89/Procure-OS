@@ -375,18 +375,17 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": ["Dashboard", "Master Data", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
+    "Admin": ["Dashboard", "Master Data", "Exceptions", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
     "Requester": ["Dashboard", "Purchase Requisitions"],
-    "Buyer": ["Dashboard", "Purchasing Workbench", "Supplier Management", "Exceptions"],
-    "Store": ["Dashboard", "Goods Receipt", "Inventory", "Material Requests", "Exceptions"],
+    "Buyer": ["Dashboard", "Purchasing Workbench", "Supplier Management"],
+    "Store": ["Dashboard", "Goods Receipt", "Inventory", "Material Requests"],
     "Quality": ["Dashboard", "Quality Inspection", "Quality Holds"],
     "Planner": ["Dashboard", "Material Planning", "Master Data"],
-    "Approver": ["Dashboard", "Supplier Management", "Supplier checks", "Approvals", "Exceptions"],
-    "AP": ["Dashboard", "Exceptions", "Invoices", "Reconciliation"],
+    "Approver": ["Dashboard", "Supplier Management", "Supplier checks", "Approvals"],
+    "AP": ["Dashboard", "Invoices", "Reconciliation"],
     "Finance": [
         "Dashboard",
         "Supplier checks",
-        "Exceptions",
         "Reports",
         "Reconciliation",
         "Payments",

@@ -824,7 +824,17 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             }
         )
     records = _records(db, [*done, *invoice_actions], handed, trails, today)
-    money = _hide_order_prices(db, uid, [*done, *handed], records)
+    # orders Autopilot has issued that are still in the undo window: live, whatever the period
+    outgoing = [
+        {
+            "record": item["subject"],
+            "value": item["value"],
+            "expires_at": item["expires_at"],
+            "can_undo": item["can_undo"],
+        }
+        for item in autopilot_visibility._outgoing(db, uid, now, admin, plant)  # noqa: SLF001 - the dashboard's own list
+    ]
+    money = _hide_order_prices(db, uid, [*done, *handed, *outgoing], records)
     return {
         "period": period,
         "from": start,
@@ -847,6 +857,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
         },
         "chains": chains,
         "records": records,
+        "outgoing": outgoing,
         "invoice_actions": len(invoice_actions),
         "invoice_stops": sum(entry["stopped"] for entry in invoice_actions),
         "done": done,

@@ -57,10 +57,9 @@
 .nav-group { display: flex; flex-direction: column; gap: 1px; }
 .sidebar-label {
   color: var(--sidebar-fg-muted);
-  font-size: var(--type-label);
-  font-weight: var(--weight-semibold);
- 
-  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  padding: 0 var(--space-5);
   margin: var(--space-4) 0 var(--space-1);
 }
 .nav-item {
@@ -469,8 +468,8 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .suite-nav-row { display: flex; align-items: stretch; }
 .nav-list .nav-item { margin-inline: var(--space-2); padding-inline: var(--space-2); border-radius: var(--radius-sm); }
 .suite-nav-row > .nav-item { gap: var(--space-2); font-size: var(--text-sm); }
-.suite-nav-sub { margin: var(--space-1) var(--space-2) var(--space-2) var(--space-6); border-left: 1px solid var(--sidebar-border); }
-.suite-nav-sub .nav-item { margin-inline: var(--space-1) 0; font-size: var(--text-sm); min-height: 32px; gap: var(--space-1); }
+.suite-nav-sub { margin: 2px var(--space-2) var(--space-2) var(--space-6); border-left: 1px solid var(--sidebar-border); }
+.suite-nav-sub .nav-item { margin-inline: var(--space-1) 0; min-height: 34px; gap: var(--space-1); }
 .topbar .suite-nav-collapse { flex: none; }
 .nav-item.active { color: var(--sidebar-accent); }
 .suite-crumbs { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); color: var(--color-text-muted); font-size: var(--text-sm); }
@@ -519,3 +518,17 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
   #app > .topbar .topbar-company { display: inline-flex; }
   #app > .topbar .menu-btn, #app > .topbar .topbar-actions button { min-height: 44px; min-width: 44px; }
 }
+
+/* Side menu, Gemini's style: headings, 36 px rounded rows, the open page tinted, counts in small grey boxes. */
+.nav-list .nav-item { min-height: 36px; margin-inline: 8px; padding-inline: 10px; white-space: nowrap; border-radius: 8px; font-size: var(--text-base); }
+.nav-list .suite-nav-row > .nav-item { font-size: var(--text-base); }
+.nav-list .nav-item.active { background: var(--sidebar-bg-active); color: var(--sidebar-accent); font-weight: var(--weight-semibold); }
+.nav-list .nav-item .nav-count {
+  min-width: 22px; padding: 0 6px; border-radius: 6px; line-height: 20px; font-size: var(--text-xs); font-weight: var(--weight-medium);
+  background: var(--color-surface-sunken); color: var(--sidebar-fg); font-variant-numeric: tabular-nums;
+}
+.nav-list .nav-item .nav-count[data-tone="red"] { background: var(--color-danger-soft); color: var(--color-danger-text); }
+.nav-list .suite-nav-row > .nav-item.active { background: transparent; }
+.nav-list .suite-nav-row > .nav-item.active:hover { background: var(--sidebar-bg-hover); }
+.nav-list .nav-item > span:not(.nav-count) { overflow: hidden; text-overflow: ellipsis; }
+.nav-list .suite-nav-row > .nav-item.active { font-weight: var(--weight-medium); }

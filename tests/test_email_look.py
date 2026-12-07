@@ -153,7 +153,7 @@ def test_an_email_has_the_standard_head_the_teal_and_one_primary_button() -> Non
         "max-width:600px",
     ):
         assert part in html
-    assert "#0B5F6A" in html and "#2453C7" not in html and "Geist" in html
+    assert "#0B5F6A" in html and "#2453C7" not in html and "Inter" in html
     assert "prefers-color-scheme:dark" in html and "font-size:16px" in html
     assert html.count('class="em-btn"') == 1 and ">Answer the order<" in html
     assert html.index("Apex Pumps") < html.index("<h1")  # the company is the first thing
@@ -284,7 +284,7 @@ def test_the_link_page_names_the_company_first_and_the_terms_are_not_in_all_capi
     )
     html = page.body.decode()
     assert html.index("Apex Pumps") < html.index("<h1>") and "name=color-scheme" in html
-    assert re.search(r"th[{][^}]*text-transform", html) is None and "#0B5F6A" in html and "Geist" in html
+    assert re.search(r"th[{][^}]*text-transform", html) is None and "#0B5F6A" in html and "Inter" in html
 
 
 def test_the_service_page_labels_every_field() -> None:

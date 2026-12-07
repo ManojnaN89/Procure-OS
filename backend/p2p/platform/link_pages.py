@@ -36,17 +36,13 @@ STYLE = (
     "--text:#ECEDEE;--text-2:#C9CDD1;--muted:#9AA1A8;--border:#2E3235;--border-strong:#454A4F;"
     "--canvas:#121415;--surface:#1B1E20;--surface-muted:#22262A;--hover:#262A2E;--link:#6CC3CE;"
     "--success-soft:#17301F;--success-dark:#7FD39B;--warning-soft:#3A2E12;--warning-text:#F0C674;--placeholder:#7C838A}}"
-    # Geist, the app's face, served by this same backend; any machine without it falls back to the system sans.
-    "@font-face{font-family:Geist;font-style:normal;font-weight:400;font-display:swap;"
-    "src:url('/vendor/geist/geist-sans-latin-400-normal.woff2') format('woff2')}"
-    "@font-face{font-family:Geist;font-style:normal;font-weight:500;font-display:swap;"
-    "src:url('/vendor/geist/geist-sans-latin-500-normal.woff2') format('woff2')}"
-    "@font-face{font-family:Geist;font-style:normal;font-weight:600;font-display:swap;"
-    "src:url('/vendor/geist/geist-sans-latin-600-normal.woff2') format('woff2')}"
+    # Inter, the app's face, served by this same backend (variable weight); any machine without it falls back to the system sans.
+    "@font-face{font-family:Inter;font-style:normal;font-weight:100 900;font-display:swap;"
+    "src:url('/vendor/inter/inter-latin-wght-normal.woff2') format('woff2-variations')}"
     # Phone first: the base styles are the 360 px ones; the 481 px block widens the card and frees the buttons.
     "*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}"
     "body{margin:0;background:var(--canvas);color:var(--text);"
-    "font:14px/1.55 Geist,'Segoe UI',system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;"
+    "font:14px/1.55 Inter,'Segoe UI',system-ui,sans-serif;font-feature-settings:'cv02','cv03','cv04','cv11';font-variant-numeric:tabular-nums;"
     "-webkit-font-smoothing:antialiased}"
     "b,strong{font-weight:600}"
     # The brand bar and the one card.
