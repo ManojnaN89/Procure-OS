@@ -111,6 +111,8 @@
   white-space: normal; overflow-wrap: break-word; line-height: 1.3;
 }
 
+.req-list .req-overdue { color: var(--color-danger-text); }
+
 [data-run-items] tr[aria-current="true"] > td { background: var(--color-info-soft); }
 
 /* RFQ list: the row buttons wrap inside the cell instead of being cut off at the table edge */

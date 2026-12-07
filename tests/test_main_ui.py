@@ -929,11 +929,13 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(page).to_have_url(re.compile(r"/#/requisitions/REQ-"))
         document = page.locator("#appContent")
         expect(page.locator(".suite-side-modal, #requestPreviewPanel")).to_have_count(0)
-        expect(document.locator("#reqTrail")).to_contain_text("Approved automatically")
-        # after the order: goods received, the quality check and what was accepted into stock
-        expect(document.locator("#reqTrail li")).to_have_count(8)
-        expect(document.locator("#reqTrail li").nth(6)).to_contain_text("Quality")
-        expect(document.locator("#reqTrail li").nth(7)).to_contain_text("In stock")
+        expect(document.locator("#reqTrail")).to_contain_text("by Autopilot")
+        # the trail ends with the goods, the invoice and the payment
+        expect(document.locator("#reqTrail li").nth(0)).to_contain_text("Request")
+        expect(document.locator("#reqTrail li").nth(1)).to_contain_text("Approved")
+        expect(document.locator("#reqTrail li").nth(-3)).to_contain_text("Goods received")
+        expect(document.locator("#reqTrail li").nth(-2)).to_contain_text("Invoice")
+        expect(document.locator("#reqTrail li").nth(-1)).to_contain_text("Paid")
         expect(document).to_contain_text("Approved automatically")  # the history
         expect(document).to_contain_text("<i>Bearing</i>")  # shown as typed
         items = document.get_by_role("table", name="Items")
