@@ -516,6 +516,7 @@ def _history_numbers(vendor: scoring.SupplierScore | None) -> dict[str, str | No
     numbers = vendor.numbers() if vendor else {}
     accepted = numbers.get("accepted_pct")
     return {
+        "deliveries": str(numbers.get("receipts_judged", 0)),
         "on_time_pct": numbers.get("on_time_pct"),
         "rejection_pct": str(Decimal(100) - Decimal(accepted)) if accepted is not None else None,
     }

@@ -1213,13 +1213,13 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             form.get_by_role("button", name="Save the quote", exact=True).click()
 
         enter("S1", "120", "10", "5")  # net 108
-        expect(buyer.get_by_text("1 of 2 quotes in", exact=True)).to_be_visible()
+        expect(buyer.get_by_text("Quotes in (1/2)", exact=True)).to_be_visible()
         matrix = quotes.get_by_role("table", name=re.compile(r"^Quote comparison"))
         bravo = matrix.locator('th[data-supplier="S2"]')
         expect(bravo).to_contain_text("No quote yet")
         expect(bravo.get_by_role("button", name="Enter quote", exact=True)).to_be_visible()
         enter("S2", "110", "0", "3")
-        expect(buyer.get_by_text("2 of 2 quotes in", exact=True)).to_be_visible()
+        expect(buyer.get_by_text("Quotes in (2/2)", exact=True)).to_be_visible()
         alpha = matrix.locator('th[data-supplier="S1"]')
         expect(alpha.get_by_text("Recommended", exact=True)).to_be_visible()
         expect(matrix.locator("thead th[data-supplier]").first).to_have_attribute("data-supplier", "S1")  # first column
@@ -1544,7 +1544,7 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
             expect(delivery).to_have_value(promised)
         panel.get_by_role("button", name="Confirm this quote", exact=True).click()
         expect(buyer.locator("#appContent")).not_to_contain_text("Replies read from email")  # nothing left to look at
-        expect(buyer.get_by_text("1 of 1 quotes in", exact=True)).to_be_visible()
+        expect(buyer.get_by_text("Quotes in (1/1)", exact=True)).to_be_visible()
         matrix = buyer.get_by_role("table", name=re.compile(r"^Quote comparison"))
         expect(matrix.locator("thead")).to_contain_text("Recommended")
         expect(matrix).to_contain_text("₹92.50")

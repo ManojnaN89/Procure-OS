@@ -779,3 +779,8 @@ def test_the_comparison_carries_each_suppliers_risks(shop: Session, outbox: Outb
 
     by = {s["supplier_code"]: s["risks"] for s in comp.suppliers}
     assert by["S1"] == [] and by["S2"] == ["quote expires before the due date"]
+
+
+def test_a_supplier_with_no_delivery_record_has_no_percentages_and_no_on_time_risk() -> None:
+    assert quotes._history_numbers(None) == {"deliveries": "0", "on_time_pct": None, "rejection_pct": None}
+    assert _risks(on_time_pct=None) == []

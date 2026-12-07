@@ -8,6 +8,7 @@ const lines = (r) => r.comparison.lines;
 const pct = (part, whole) => {
   if (!whole) return null;
   const value = Math.round((part / whole) * 1000) / 10;
+  if (value === 0) return "Same";
   return `${value < 0 ? "−" : "+"}${Math.abs(value).toFixed(1)}%`;
 };
 const tick = (is, html) => (is ? '<span class="rfq-tick" aria-label="Best">✓</span> ' : "") + html;
@@ -119,8 +120,9 @@ function defaultRows(view, r, model) {
   const estimates = new Map((r.lines || []).map((line) => [line.line_no, line.estimate]));
   const estimate = columns.map((c) => against(c.entries, (line, o) => Number(o.value), (line) => estimates.get(line.rfq_line_no)));
   const lowestShare = (values, c) => {
-    const nums = values.filter(Boolean).map((v) => Number(v.replace("−", "-")));
-    return c.eligible && values[at(c)] && nums.length > 1 && Number(values[at(c)].replace("−", "-")) === Math.min(...nums);
+    const num = (v) => v === "Same" ? 0 : Number(v.replace("−", "-"));
+    const nums = values.filter(Boolean).map(num);
+    return c.eligible && values[at(c)] && nums.length > 1 && num(values[at(c)]) === Math.min(...nums);
   };
   const row = (group, label, cell, extra = {}) => ({ group, label, cell, ...extra });
   const rows = [row("Cost", "Total cost", (c) => ({ key: c.quote.total_compared,
@@ -130,7 +132,7 @@ function defaultRows(view, r, model) {
   for (const [label, values] of [["vs last price paid", last], ["vs estimate", estimate]]) {
     if (!values.some(Boolean)) continue;
     rows.push(row("Cost", label, (c) => ({ key: values[at(c)] ?? "—",
-      html: values[at(c)] == null ? "—" : tick(lowestShare(values, c), values[at(c)]) })));
+      html: values[at(c)] == null ? "—" : tick(lowestShare(values, c), values[at(c)] === "Same" ? `Same as ${label.replace("vs ", "")}` : values[at(c)]) })));
   }
   rows.push(row("Delivery and terms", `Delivery${due ? ` (due ${UI.date(due)})` : ""}`, (c) => {
     const t = delivered.get(c);
@@ -154,7 +156,7 @@ function defaultRows(view, r, model) {
   }));
   rows.push(row("Supplier", "On-time delivery · Rejection", (c) => {
     const h = c.quote.history || {};
-    if (h.on_time_pct == null && h.rejection_pct == null) return { key: "—", html: '<span class="rfq-muted">No record yet</span>' };
+    if (h.on_time_pct == null || !Number(h.deliveries)) return { key: "—", html: '<span class="rfq-muted">No deliveries yet</span>' };
     return { key: `${h.on_time_pct}|${h.rejection_pct}`,
       html: `${tick(onTime === c && h.on_time_pct != null, h.on_time_pct == null ? "—" : `${esc(formatQty(h.on_time_pct))}%`)} · ${
         h.rejection_pct == null ? "—" : `${esc(formatQty(h.rejection_pct))}%`}` };

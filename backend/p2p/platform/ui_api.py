@@ -1942,6 +1942,20 @@ def rfq_activity_summary(db: Db, ctx: Ctx, mine: bool = False) -> dict[str, Any]
     }
 
 
+def _latest_award(db: Session, rfq_no: str) -> dict[str, Any]:
+    """When the live award was made and by whom (the buyer, or the proposer once the Manager has approved)."""
+    row = db.execute(
+        text(
+            "select a.awarded_on, coalesce(up.display_name, ou.name, a.by_user) from award a "  # noqa: S608
+            "left join user_profile up on cast(up.user_id as text) = a.by_user "
+            "left join org_user ou on ou.code = a.by_user "
+            f"where a.rfq_no = :n and a.lapsed_at is null and {quotes.LIVE} order by a.at desc limit 1"
+        ),
+        {"n": rfq_no},
+    ).first()
+    return {"awarded_on": row[0].isoformat() if row and row[0] else None, "awarded_by": row[1] if row else None}
+
+
 @router.get("/rfqs/{no}", dependencies=[reads("quotations")])
 def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
@@ -2040,6 +2054,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "confirmed_via": r["confirmed_via"],
         "award_decision": award_approval.as_json(db, no, ctx.user_id, supplier_why_allowed=show_why),
         "award_waiting": award_waiting,
+        **_latest_award(db, no),
         "short_award_approved": any(line.awarded for line in comparison.lines) and short_award.was_approved(db, no),
         "status": r["status"],
         "category_code": r["category_code"],

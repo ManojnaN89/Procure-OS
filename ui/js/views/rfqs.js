@@ -558,18 +558,18 @@ const RfqsView = {
   },
 
   recordHead(r) {
-    const c = r.comparison;
-    const status = r.award_waiting?.can_decide ? "Waiting for you"
-      : r.status === "sent" ? `${c.quotes_received} of ${c.invited} quotes in` : ({ draft: "Draft", award_proposed: "Awaiting approval", awarded: "Awarded", cancelled: "Cancelled" }[r.status] || "Quotation");
-    const title = r.award_waiting?.can_decide ? "RFQ award" : "RFQ";
+    const status = r.award_waiting?.can_decide ? "Waiting for you" : r.status === "sent"
+      ? (r.comparison.quotes_received > 0 && !r.comparison.waiting_for?.length ? "Ready to award" : "Open for quotes")
+      : ({ draft: "Draft", award_proposed: "Awaiting approval", awarded: "Awarded", cancelled: "Cancelled" }[r.status] || "Quotation");
     const request = r.request_no && UI.documentNumber(r.request_no, { href: `#/requisitions/${encodeURIComponent(r.request_no)}` });
     const need = this.needByDates(r);
-    const facts = [request ? `For ${request}` : "", this.esc(r.delivery_location_name), UI.quoteDeadline(r.quote_cutoff_at, r.due_date),
-      need.length ? `Due ${need.map((date) => UI.date(date)).join(" / ")}` : ""];
+    const items = r.lines?.length ? plural(r.lines.length, "item") : "";
+    const facts = [this.esc(r.category_name || ""), items, request, this.esc(r.delivery_location_name),
+      r.due_date ? `Quotes due ${UI.date(r.due_date)}` : "", need.length ? `Due ${need.map((date) => UI.date(date)).join(" / ")}` : ""];
     const canPreview = r.status === "draft" && r.proposal_id && Auth.can("rfq.send");
     return `${this.backLink()}<header class="card rec-head">
-      <div><div class="rec-head-title"><h1>${title} · ${this.esc(r.category_name || this.panelTitle(r))}</h1>
-        <span class="rec-chip">${this.esc(status)}</span>${this.docNo(r.id)}</div>
+      <div><div class="rec-head-title"><h1>${this.esc(r.id)}</h1>
+        <span class="rec-chip">${this.esc(status)}</span></div>
         <p class="rec-head-line">${facts.filter(Boolean).join(" · ")}</p></div>
       <div class="rec-head-actions">
         ${canPreview ? '<button type="button" class="btn" id="rfqOpenLetter">Preview supplier letters</button>' : ""}
@@ -619,7 +619,8 @@ const RfqsView = {
       { name: `Quotes in (${c.quotes_received}/${c.invited})`, href: href + "?tab=quotes", done: quoteStageDone,
         lines: [latest ? UI.date(latest) : ""] },
       { name: "Award", href: href + "?tab=quotes", done: allAwarded || pending,
-        lines: [!allAwarded && !pending && r.due_date ? UI.quoteDeadline(r.quote_cutoff_at, r.due_date) : "", this.esc(r.owner_name)] },
+        lines: allAwarded ? [r.awarded_on ? UI.date(r.awarded_on) : "", this.esc(r.awarded_by)]
+          : pending ? [`Waiting for ${this.esc(r.award_waiting?.waiting_for || this.awardApprover(r.award_decision) || "the Manager")}`] : [] },
       ...(pending || approved ? [{ name: "Manager approval", done: approved,
         lines: [this.esc(r.award_waiting?.waiting_for || this.awardApprover(r.award_decision))] }] : []),
       ...(r.kind === "period" ? [{ name: "Rate contract", done: contracts.length > 0,
