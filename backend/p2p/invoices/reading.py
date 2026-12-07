@@ -1003,6 +1003,7 @@ def to_invoice_in(
         supplier_invoice_no=d["invoice_number"],
         invoice_date=date.fromisoformat(d["invoice_date"]),
         type=d.get("doc_type") or "invoice",
+        issuer="supplier",  # a document the supplier sent: its debit note raises what we owe
         kind=kind,
         category_code=d.get("category_code") if kind == "non_po" else None,
         cost_centre_code=d.get("cost_centre_code") if kind == "non_po" else None,
@@ -1030,8 +1031,13 @@ def to_invoice_in(
             )
             for ln in d.get("lines", [])
         ],
-        charges=[invoices.InvCharge(c["type"], D(str(c["amount"])), D(str(c.get("rate") or 0))) for c in d.get("charges", [])],
+        charges=[invoices.InvCharge(c["type"], D(str(c["amount"])), D(str(c["rate"])) if c.get("rate") not in (None, "") else _read_charge_rate(d)) for c in d.get("charges", [])],
     )  # fmt: skip
+
+
+def _read_charge_rate(d: dict[str, Any]) -> Decimal:
+    """A charge read without its rate takes the goods' highest rate, as the order's charges do."""
+    return charge_rate([D(str(ln["gst_rate"])) for ln in d.get("lines", []) if ln.get("gst_rate") not in (None, "")])
 
 
 # ---- the person's decision --------------------------------------------------------------------

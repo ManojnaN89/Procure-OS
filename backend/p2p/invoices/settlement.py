@@ -269,7 +269,7 @@ def _on_settle(db: Session, payment_no: str, user_id: int | None, on: date, how:
             budget_ledger.post_payment(db, str(a["invoice_no"]), actor, on)
             orders += _orders_of(db, str(a["invoice_no"]))
         else:
-            used = D(a["offset_used"]) + (-D(a["amount"]))
+            used = D(a["offset_used"]) + abs(D(a["amount"]))  # netted (negative) or a supplier's debit note paid
             full = used >= D(a["total"])
             db.execute(
                 text(

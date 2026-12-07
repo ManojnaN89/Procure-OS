@@ -49,7 +49,7 @@ def propose_on(db: Session, tenant: str, on: date) -> dict[str, Any] | None:
     day = settings.value(db, "payment_run_day", DEFAULT_PAYMENT_RUN_DAY)
     if PAYMENT_RUN_DAYS[on.weekday()] != day:
         return None
-    calendar = reference.calendar_for(db)
+    calendar = reference.company_calendar(db)
     run_date = on if calendar.is_working_day(on) else calendar.next_working_day(on)
     try:
         return runs.propose_run(db, run_date, None, tenant=tenant, automatic_on=on) or None

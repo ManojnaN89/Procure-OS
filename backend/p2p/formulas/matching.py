@@ -28,8 +28,12 @@ TAX_HEAD = "tax_head"  # block 10's header check: IGST where CGST and SGST are d
 GST = "gst_mismatch"
 ARITH = "arithmetic_mismatch"
 SERVICE = "service_not_confirmed"
+REVERSE = "reverse_charge_mismatch"  # the invoice's reverse charge differs from the order's, or GST is charged on it
+EARLY = "dated_before_order"  # the invoice is dated before the order it bills
 BLOCK_KIND = {
     PRICE: "match",
+    EARLY: "match",
+    REVERSE: "tax",
     QTY: "match",
     SERVICE: "match",
     ARITH: "match",
@@ -154,14 +158,22 @@ class Header:
     cgst: Decimal = Decimal(0)
     sgst: Decimal = Decimal(0)
     igst: Decimal = Decimal(0)
+    order_reverse_charge: bool | None = None  # None: not compared (a bill or a note has no order to say)
+    invoice_reverse_charge: bool = False
+    our_note: bool = False  # a debit note we raised: no IRN of the supplier's to carry
 
 
 def header_problem(h: Header) -> str | None:
     """A problem with the invoice as a whole (tax or identity), which blocks payment before any line is judged."""
     if h.supplier_gst_type in ("composition", "unregistered") and h.tax_charged > 0:
         return TAX
+    if h.order_reverse_charge is not None and (
+        h.invoice_reverse_charge != h.order_reverse_charge or (h.order_reverse_charge and h.tax_charged > 0)
+    ):
+        return REVERSE  # the order decides reverse charge; on it the supplier charges no GST
     if (
-        h.invoice_type == "invoice"
+        h.invoice_type in ("invoice", "credit_note", "debit_note")
+        and not h.our_note
         and h.e_invoice_applicable
         and h.supplier_gst_type == "regular"
         and not (h.irn or "").strip()
@@ -274,10 +286,16 @@ def check_arithmetic(
     header_tax: Decimal,
     round_off: Decimal,
     total: Decimal,
+    *,
+    heads: TaxParts | None = None,
+    charge_tax: Sequence[TaxParts] = (),
+    tax_tol: Decimal = TAX_LINE_ABS_DEFAULT,
 ) -> Arithmetic:
     """The invoice adds up: each line is quantity times price, and the totals are the sum of the parts.
 
-    A line may be out by two paise (rounding of the line); the total by one rupee (it is rounded to a rupee).
+    A line may be out by two paise (rounding of the line); the total by one rupee (it is rounded to a rupee). With
+    `heads`, each tax head of the invoice must be the lines' and charges' tax of that head within `tax_tol` (at exactly
+    the tolerance apart it passes).
     """
     out = Arithmetic()
     for n, ln in enumerate(lines, start=1):
@@ -291,4 +309,53 @@ def check_arithmetic(
         out.problems.append(
             f"taxable amount, tax and rounding make {header_taxable + header_tax + round_off}, the invoice total is {total}"
         )
+    if heads is not None:
+        parts_by_head = (
+            sum((ln.cgst for ln in lines), Decimal(0)) + sum((c.cgst for c in charge_tax), Decimal(0)),
+            sum((ln.sgst for ln in lines), Decimal(0)) + sum((c.sgst for c in charge_tax), Decimal(0)),
+            sum((ln.igst for ln in lines), Decimal(0)) + sum((c.igst for c in charge_tax), Decimal(0)),
+        )
+        for head, said, parts_tax in zip(HEADS, _parts(heads), parts_by_head, strict=True):
+            if abs(said - parts_tax) > tax_tol:
+                out.problems.append(
+                    f"the lines and charges carry {head} {_amount(parts_tax)}, the invoice says {_amount(said)}"
+                )
     return out
+
+
+@dataclass(frozen=True)
+class Charge:
+    """A freight, packing or other charge: on the invoice, or what the order allows of that type."""
+
+    type: str
+    amount: Decimal
+    gst_rate: Decimal
+
+
+def judge_charges(invoice: Sequence[Charge], order: Sequence[Charge], tol: Tolerance) -> tuple[list[str], Decimal]:
+    """The invoice's charges against the order's, type by type: a charge the order does not carry, at another GST
+    rate, or above the order's amount by more than the price tolerance (both the percentage and the rupee limit, as
+    for a line price) is a price variance. Returns the sentences and the rupee amount above the order."""
+    problems: list[str] = []
+    excess = Decimal("0.00")
+    for kind in dict.fromkeys(c.type for c in invoice):
+        billed = [c for c in invoice if c.type == kind]
+        allowed = [c for c in order if c.type == kind]
+        amount = sum((c.amount for c in billed), Decimal(0))
+        room = sum((c.amount for c in allowed), Decimal(0))
+        if not allowed or room <= 0:
+            problems.append(f"{kind} {_amount(amount)} is not on the order")
+            excess += amount
+            continue
+        rates = {c.gst_rate for c in allowed}
+        for c in billed:
+            if c.gst_rate not in rates:
+                problems.append(
+                    f"{kind} at GST {_rate(c.gst_rate)}% on the invoice, "
+                    f"{', '.join(_rate(r) + '%' for r in sorted(rates))} on the order"
+                )
+        over = amount - room
+        if over > 0 and not (over <= room * tol.price_pct / 100 and over <= tol.price_abs):
+            problems.append(f"{kind} {_amount(amount)} against {_amount(room)} on the order")
+            excess += over
+    return problems, excess.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)

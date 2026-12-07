@@ -376,8 +376,8 @@ class _Run:
                 "line_no": 1,
                 "basis": "pct",
                 "value": "100",
-                "period_from": self.day(0),
-                "period_to": self.day(30),
+                "period_from": self.day(-30),
+                "period_to": self.day(0),
                 "remarks": "Co-packing of the glucose family pack, confirmed by the planner",
             },
         )
