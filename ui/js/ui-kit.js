@@ -233,7 +233,7 @@ const UI = {
       const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
         `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${esc(chip)}</span>`).join("");
       const lines = (step.lines || []).filter(Boolean).join("<br>");
-      return `<li class="is-${state}${step.bad ? " is-bad" : ""}${step.part ? " is-part" : ""}"${state === "now" ? ' aria-current="step"' : ""}>
+      return `<li class="is-${state}${step.bad ? " is-bad" : ""}${step.part ? " is-part" : ""}"${step.title ? ` title="${esc(step.title)}"` : ""}${state === "now" ? ' aria-current="step"' : ""}>
         <span class="rec-step-mark" aria-hidden="true">${state === "skipped" ? "–" : step.bad && !(plain && step.part) ? "!" : state === "done" ? "✓" : plain ? "" : compact ? "○" : index + 1}</span>
         ${name}${state === "skipped" ? '<span class="rec-step-lines">Not needed</span>'
           : `<span class="sr-only"> (${state === "done" ? "done" : step.part ? "partly done" : state === "now" ? "now" : "to come"})</span>`}${who}

@@ -70,7 +70,7 @@ const PurchaseOrdersView = {
     container.innerHTML = `
       <div class="page-header page-header-row"><h1>Purchase orders</h1></div>
       <div class="buying-list-tools"><div id="poViews"></div>
-        <div class="table-toolbar"><label class="u-row"><input type="checkbox" id="mineOrders"${this.mine ? " checked" : ""}> Mine</label>
+        <div class="table-toolbar">${Auth.me?.role_peers?.Buyer > 1 ? `<label class="u-row"><input type="checkbox" id="mineOrders"${this.mine ? " checked" : ""}> Mine</label>` : ""}
           <label class="table-search"><span class="sr-only">Search orders</span>
             <input id="listSearch" type="search" placeholder="Search orders" value="${this.esc(params.search)}"></label>
         </div>
@@ -82,7 +82,8 @@ const PurchaseOrdersView = {
       Router.rememberFilters({ search: query || null });
       this.listTable?.search(query);
     });
-    container.querySelector("#mineOrders").onchange = (event) => {
+    const mineBox = container.querySelector("#mineOrders");
+    if (mineBox) mineBox.onchange = (event) => {
       this.mine = event.target.checked;
       Router.rememberFilters({ mine: this.mine ? "1" : null });
       if (this.rows) this.drawRows();
@@ -178,16 +179,16 @@ const PurchaseOrdersView = {
       actions: '<button type="button" class="btn btn-sm" id="poSendSelected">Send selected</button>',
     }) : "";
     const list = UI.dataTable({
-      label: "Purchase orders", select: !!bulk, open: true, minWidth: 960,
+      label: "Purchase orders", select: !!bulk, open: true, minWidth: 940,
       columns: [
-        { key: "order", label: "PO no.", width: 195 },
-        { key: "supplier", label: "Supplier", width: 160 },
-        { key: "item", label: "Item", width: 140 },
-        { key: "qty", label: "Qty", numeric: true, width: 80 },
-        { key: "amount", label: "Value", numeric: true, width: 105 },
-        { key: "due", label: "Delivery", width: 140 },
-        { key: "status", label: "Status", width: 195 },
-        { key: "actions", label: "Action", width: 90 },
+        { key: "order", label: "PO no.", width: 185 },
+        { key: "supplier", label: "Supplier", width: 135 },
+        { key: "item", label: "Item", width: 130 },
+        { key: "qty", label: "Qty", numeric: true, width: 75 },
+        { key: "amount", label: "Value", numeric: true, width: 100 },
+        { key: "due", label: "Delivery", width: 130 },
+        { key: "status", label: "Status", width: 190 },
+        { key: "actions", label: "Action", width: 85 },
       ],
       rows: shown.map((r) => {
         const first = r.first_item || r.inboundLines?.[0];
@@ -197,7 +198,7 @@ const PurchaseOrdersView = {
           key: r.id, selectable: canSend(r),
           values: { amount: r.amount, order: r.id, supplier: r.supplier, due: r.deliveryDue, qty: first?.qty },
           cells: {
-            order: `<button class="suite-record" type="button" data-row-open>${UI.tableText(r.id, "suite-record-name")}</button>` + (r.autopilot_release?.can_undo ? this.autopilotLine(r) : ""),
+            order: `<button class="suite-record" type="button" data-row-open>${`<span style="font-weight:500">${UI.tableText(r.id, "suite-record-name")}</span>`}</button>` + (r.autopilot_release?.can_undo ? this.autopilotLine(r) : ""),
             supplier: UI.tableText(r.supplier || "—"),
             item: UI.tableText(first?.name ? first.name + more : "—"),
             qty: first?.qty ? this.esc(UI.quantity(first.qty, first.uom)) : "—",
@@ -227,7 +228,8 @@ const PurchaseOrdersView = {
           question: `Send ${key} to ${byNumber.get(key)?.supplier || "the supplier"}?`,
           onYes: () => this.sendSelectedOrders([key]),
         });
-      } else location.hash = this.actionHref(action.dataset.poAction, key);
+      } else if (["remind", "followup"].includes(action.dataset.poAction)) this.remindFromList(action, key);
+      else location.hash = this.actionHref(action.dataset.poAction, key);
     }));
     wrap.querySelectorAll("[data-po-undo]").forEach((undo) => this.wireUndo(undo, byNumber.get(undo.closest("tr").dataset.rowKey),
       () => this.loadRegister()));
@@ -281,7 +283,7 @@ const PurchaseOrdersView = {
   dueCell(r) {
     if (!r.deliveryDue) return "—";
     const late = r.delivery?.days_late;
-    return `${UI.date(r.deliveryDue)}${late ? ` <span class="u-danger">· ${late}d late</span>` : ""}`;
+    return `${UI.date(r.deliveryDue, { short: true })}${late ? ` <span class="u-danger">· ${late}d late</span>` : ""}`;
   },
 
   /** One word: the next step for this row, or none. Clicking the row opens the order. */
@@ -297,6 +299,35 @@ const PurchaseOrdersView = {
     if (goods && Auth.can("grn.create")) return { key: "receive", label: "Receive" };
     if (goods && r.deliveryLate && Auth.can("po.send")) return { key: "followup", label: "Follow up" };
     return null;
+  },
+
+  /** The reminder email to the supplier's contact, drafted in the person's own mail app (the order page and the list share it). */
+  reminderHref(po, kind) {
+    const contact = po.supplier_contact;
+    if (!contact?.email) return "";
+    const ask = kind === "delivery"
+      ? `Please confirm the delivery date for the outstanding items on ${po.id}, due ${UI.date(po.delivery_due)}.`
+      : `Please confirm that you accept ${po.id}, sent on ${UI.date(po.sent_at)}.`;
+    const subject = `${kind === "delivery" ? "Delivery" : "Order"} reminder for ${po.id}`;
+    return `mailto:${encodeURIComponent(contact.email)}?subject=${encodeURIComponent(subject)}&amp;body=${encodeURIComponent(
+      `Dear ${contact.name || po.supplier},
+
+${ask}
+
+Thank you.`)}`;
+  },
+
+  /** Row "Remind" / "Follow up": confirm, read the order for its contact, and open the same reminder email. */
+  remindFromList(button, key) {
+    UI.confirmInline(button, {
+      question: `Email a reminder for ${key}?`,
+      onYes: async () => {
+        const po = await API.getPurchaseOrder(encodeURIComponent(key));
+        const href = this.reminderHref(po, button.dataset.poAction === "remind" ? "order" : "delivery");
+        if (!href) throw new Error("This supplier has no contact email on file.");
+        location.href = href.replace(/&amp;/g, "&");
+      },
+    });
   },
 
   actionHref(action, no) {
@@ -533,14 +564,10 @@ const PurchaseOrdersView = {
     const actions = this.decisionParts(po, controls);
     const steps = this.trailSteps(po);
     const [state, problem, late] = this.currentState(po, steps);
-    const request = [this.recordLink(po.request_no, this.requestHref(po)),
-      po.record?.request?.name && `by ${this.esc([po.record.request.name, po.record.request.department].filter(Boolean).join(", "))}`]
-      .filter(Boolean).join(" ");
     const lines = (po.lines || []).filter((line) => line.status !== "cancelled");
     const due = po.delivery_due || lines.map((line) => line.due).filter(Boolean).sort()[0];
-    const source = po.rfq_no ? `from ${this.recordLink(po.rfq_no, this.rfqLink(po))}`
-      : po.contract_code ? `contract ${this.recordLink(po.contract_code, this.contractHref(po))}` : "";
-    const context = [po.request_no && `For ${request}`, source];
+    const context = [this.recordLink(po.request_no, this.requestHref(po)),
+      this.recordLink(po.rfq_no || po.contract_code, po.rfq_no ? this.rfqLink(po) : this.contractHref(po))];
     const tabs = [
       { key: "order", label: "Items", count: po.lines?.length, html: this.linesCard(po) },
       { key: "supplier", label: "Delivery", html: this.termsTab(po, controls) },
@@ -572,8 +599,8 @@ const PurchaseOrdersView = {
     ]);
     return `${this.backLink()}<div class="rec-page suite-object po-record">
       <header class="card rec-head"><div>
-        <div class="rec-head-title"><h1>${this.esc(po.id)}</h1>${status}
-          <span class="cell-muted">v${this.esc(po.version)}</span></div>
+        <div class="rec-head-title"><h1 data-raw-document="${this.esc(po.id)}">${UI.documentNumber(po.id, { showType: false })}</h1>${status}
+          ${Number(po.version) > 1 ? `<span class="cell-muted">Revised · v${this.esc(po.version)}</span>` : ""}</div>
         <p class="rec-head-line">${[supplier, po.ship_to_name && this.esc(po.ship_to_name)].filter(Boolean).join(" · ")}</p>
         <p class="rec-head-line">${context.filter(Boolean).join(" · ")}</p></div>
         <div class="rec-head-actions">${actions.secondary}</div>
@@ -683,21 +710,35 @@ const PurchaseOrdersView = {
     ].filter(Boolean);
   },
 
+  // UI.purchaseTrail at merge
+  /** The short trail: Request, Approved, RFQ (only if there was one), PO, Goods received, Invoice, Paid. */
   trail(po, steps = this.trailSteps(po)) {
-    const at = (step) => {
-      const time = Date.parse(step.event?.at);
-      return Number.isNaN(time) ? Infinity : time;
-    };
-    steps = [...steps].sort((a, b) => at(a) - at(b));
+    const by = (name) => steps.find((step) => step.name === name);
     const stopped = ["cancelled", "rejected"].includes(this.displayStatus(po));
-    const now = stopped ? -1 : steps.findIndex((step) => !step.done);
-    return UI.recordTrail({ label: "Purchase order trail", plain: true, now, steps: steps.map((step) => ({
-      ...step,
-      bad: !stopped && !step.done && Boolean(step.late || step.failed),
-      lines: [step.event?.at && UI.date(step.event.at, { short: true }),
-        step.event?.name && `<span class="${step.event.name === "Autopilot" ? "po-auto" : ""}">${this.esc(step.event.name)}</span>`,
-        !stopped && !step.done && step.due && `Due ${UI.date(step.due, { short: true })}`,
-        !stopped && !step.done && step.late && `${plural(step.late, "day")} late`, this.esc(step.count)],
+    const date = (step) => step?.event?.at && UI.date(step.event.at, { short: true });
+    const who = (step) => step?.event?.name && (step.event.name === "Autopilot" ? "by Autopilot" : this.esc(step.event.name));
+    const receive = by("Receive") || by("Service");
+    const quality = by("Quality");
+    const goods = receive && {
+      ...receive, name: "Goods received", done: receive.done && !quality?.failed, bad: Boolean(receive.late || quality?.failed),
+      title: quality?.failed ? "Some items failed the quality check" : "",
+      lines: [receive.done ? date(receive) : receive.late ? `${plural(receive.late, "day")} late` : receive.part ? "Part received"
+        : receive.due && `Due ${UI.date(receive.due, { short: true })}`],
+    };
+    const line = (step, ...extra) => ({ ...step, lines: [date(step), ...extra] });
+    const list = [
+      by("Request") && line(by("Request")),
+      by("Approved") && line({ ...by("Approved"), name: "Approved" }, who(by("Approved"))),
+      by("RFQ") && line(by("RFQ")),
+      { name: "PO", done: Boolean(by("Sent")?.done), event: by("Sent")?.event, lines: [date(by("Sent"))] },
+      goods,
+      by("Invoice") && { ...by("Invoice"), lines: [by("Invoice").done ? date(by("Invoice")) : "",
+        by("Invoice").failed ? "Blocked" : ""] },
+      by("Paid") && line(by("Paid")),
+    ].filter(Boolean);
+    const now = stopped ? -1 : list.findIndex((step) => !step.done);
+    return UI.recordTrail({ label: "Purchase order trail", plain: true, now, steps: list.map((step) => ({
+      ...step, bad: !stopped && !step.done && Boolean(step.bad || step.failed), lines: (step.lines || []).filter(Boolean),
     })) });
   },
 
@@ -1041,9 +1082,7 @@ const PurchaseOrdersView = {
     const invoice = po.invoice_progress?.records?.find((row) => row.href && row.status !== "paid");
     const contact = po.supplier_contact;
     const reminder = po.can_remind_delivery && contact?.email
-      ? `<a class="btn" title="Draft a reminder in your email app" href="mailto:${encodeURIComponent(contact.email)}?subject=${encodeURIComponent(`Delivery reminder for ${po.id}`)}&amp;body=${encodeURIComponent(
-        `Dear ${contact.name || po.supplier},\n\nPlease confirm the delivery date for the outstanding items on ${po.id}, due ${UI.date(po.delivery_due)}.\n\nThank you.`
-      )}">Send reminder</a>` : "";
+      ? `<a class="btn" title="Draft a reminder in your email app" href="${this.reminderHref(po, "delivery")}">Send reminder</a>` : "";
     const receive = may.receive && `<a class="btn" id="poReceive" href="#/receiving/${encodeURIComponent(po.id)}">Receive</a>`;
     const delivery = po.delivery_progress;
     const waitingToReceive = !delivery || delivery.covered < delivery.lines;
@@ -1095,7 +1134,7 @@ const PurchaseOrdersView = {
       return what;
     };
     const columns = [
-      { key: "item", label: "Item", width: 140 }, { key: "hsn", label: "HSN" },
+      { key: "item", label: "Item", width: 130 }, { key: "hsn", label: "HSN" },
       { key: "quantity", label: "Qty", numeric: true },
       { key: "rate", label: "Rate", numeric: true, width: 112 }, { key: "gst", label: "GST", numeric: true, width: 64 },
       { key: "last", label: "Last paid", numeric: true },
@@ -1111,9 +1150,8 @@ const PurchaseOrdersView = {
       const due = line.due ? UI.tableText(`Due ${UI.date(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})`, "cell-muted") : "";
       return {
         key: line.line_no || i, cells: {
-          item: `<div>${line.item_code && Auth.can("master.view", "audit.view")
-            ? `<a href="#/items/${encodeURIComponent(line.item_code)}">${this.esc(line.name)}</a>` : this.esc(line.name)}
-            <small class="cell-muted">${this.esc(line.item_code)}</small></div>
+          item: `<div title="${this.esc(line.item_code)}">${line.item_code && Auth.can("master.view", "audit.view")
+            ? `<a href="#/items/${encodeURIComponent(line.item_code)}">${this.esc(line.name)}</a>` : this.esc(line.name)}</div>
             <details class="more"><summary>Item details</summary>
             ${UI.facts([
               ["Ordered", `${this.esc(formatQty(line.qty))} ${this.esc(UI.unit(line.uom))}`],
