@@ -103,3 +103,5 @@ def test_the_buyer_menu_counts_equal_the_list_tabs(
         and (o["delivery"]["days_late"] or o["delivery"]["risk"])
     ]  # fmt: skip
     assert counts["late"] == len(late)
+    rfqs = client.get("/api/rfqs", headers=buyer).json()
+    assert counts["ready_to_award"] == len([r for r in rfqs if r["ready_to_award"]])

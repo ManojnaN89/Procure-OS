@@ -766,11 +766,13 @@ def _run(ctx: Any) -> Outcome:
             )
             with d.step(
                 "buyer",
-                "sees one quote where two are wanted: writes the reason and clicks Select these suppliers",
+                "sees one quote where two are wanted: writes the reason and clicks Award",
             ) as page:
-                page.locator("#awardReason").fill("The only approved supplier of spares; the line needs the belts")
-                page.locator("#awardBtn").click()
-                page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
+                page.locator("button.rfq-award").first.click()  # the only quote's Award button
+                page.locator(".rfq-award-dialog [data-award-reason]").fill(
+                    "The only approved supplier of spares; the line needs the belts"
+                )
+                page.locator(".rfq-award-dialog [data-confirm]").click()
                 expect(page.locator("#appContent")).to_contain_text("Awarded")
             d.sync()
             c.same(
@@ -800,14 +802,14 @@ def _run(ctx: Any) -> Outcome:
                 cheapest = min(offers, key=lambda s: Decimal(offers[s]))
                 with d.step(
                     "buyer",
-                    f"sees {suppliers[cheapest]['trade_name']} recommended (the lowest total cost) and clicks Select these suppliers",
+                    f"sees {suppliers[cheapest]['trade_name']} recommended (the lowest total cost) and clicks Award",
                 ) as page:
                     d.go("buyer", f"rfqs/{rfq_no}")
                     expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
                         suppliers[cheapest]["trade_name"].split()[0]
                     )
-                    page.locator("#awardBtn").click()
-                    page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
+                    page.locator("button.rfq-award.btn-primary").click()  # the recommended supplier's Award button
+                    page.locator(".rfq-award-dialog [data-confirm]").click()
                     expect(page.locator("#appContent")).to_contain_text("Awarded")
                 d.mark(6)
                 d.sync()

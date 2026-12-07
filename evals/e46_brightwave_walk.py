@@ -410,16 +410,16 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 d.sync()
             cheapest = min((s for s in HEADSET_QUOTES if s in asked), key=lambda s: Decimal(HEADSET_QUOTES[s]))
             with d.step(
-                "buyer", f"sees {suppliers[cheapest]['trade_name']} recommended and clicks Select these suppliers"
+                "buyer", f"sees {suppliers[cheapest]['trade_name']} recommended and clicks Award"
             ) as page:
                 d.go("buyer", f"rfqs/{rfq_no}")
                 expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
                     suppliers[cheapest]["trade_name"].split()[0]
                 )
-                if page.locator("#awardReason").count():
-                    page.locator("#awardReason").fill("Two quotes; the cheaper one")
-                page.locator("#awardBtn").click()
-                page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
+                page.locator("button.rfq-award.btn-primary").click()  # the recommended supplier's Award button
+                if page.locator(".rfq-award-dialog [data-award-reason]").count():
+                    page.locator(".rfq-award-dialog [data-award-reason]").fill("Two quotes; the cheaper one")
+                page.locator(".rfq-award-dialog [data-confirm]").click()
                 expect(page.locator("#appContent")).to_contain_text("Awarded")
             d.mark(6)
             d.sync()

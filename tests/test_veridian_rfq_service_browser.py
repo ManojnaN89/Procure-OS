@@ -122,9 +122,11 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
         expect(buyer_page.locator("#addQuoteBtn")).to_be_visible()
 
     selected_supplier = "SUP-008" if "SUP-008" in veridian.invited else veridian.invited[0]
-    buyer_page.locator(f'input[name="pick-1"][value="{selected_supplier}"]').check()
-    buyer_page.get_by_role("button", name="Select these suppliers").click()
-    buyer_page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
+    buyer_page.locator(f'[data-award-supplier="{selected_supplier}"]').click()  # the Award button in the decision row
+    award = buyer_page.locator(".rfq-award-dialog")
+    if award.locator("[data-award-reason]").count():
+        award.locator("[data-award-reason]").fill("The supplier chosen for this run")
+    award.locator("[data-confirm]").click()
     expect(header.get_by_text("Awarded", exact=True)).to_be_visible()
     expect(buyer_page.locator("#toastHost")).to_contain_text("Moves to purchase orders")
     buyer_page.close()

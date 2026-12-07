@@ -522,7 +522,7 @@ test("RFQ scores, standard cost and supplier actions use the quoted data", () =>
     DashKit: { paise: (value) => BigInt(value.replace(".", "")) }, Why: { vendor: () => [] } };
   const view = load("views/rfqs.js", "RfqsView", globals, (source) => source.split("const rfqComparisonReady")[0]);
   const { install, standardCostFigure } = load("views/rfq-compare.js", "({ install, standardCostFigure })",
-    { ...globals, RfqsView: view }, (source) => source.replace("export function install", "function install"));
+    { ...globals, RfqsView: view }, (source) => source.replace(/^import .*$/gm, "").replace(/^export (async )?function/gm, "$1function"));
   install(view);
   const line = { rfq_line_no: 1, name: "Seal", qty: "100", uom: "pcs", recommended: "S1",
     explanation: { method: "weighted", reasons: [], trial: { weights: { price: "50.0", delivery: "30", quality: "15", payment_terms: "5" } },

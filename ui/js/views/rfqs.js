@@ -124,7 +124,7 @@ const RfqsView = {
       </div>
       <div id="periodForm"></div>
       <div class="buying-list-tools"><div id="rfqViews"></div>
-        <div class="table-toolbar"><label class="u-row"><input type="checkbox" id="rfqMine"${this.mine ? " checked" : ""}> Mine</label><label class="table-search"><span class="sr-only">Search RFQs</span>
+        <div class="table-toolbar">${UI.mineSwitch("Buyer", this.mine)}<label class="table-search"><span class="sr-only">Search RFQs</span>
           <input id="listSearch" type="search" placeholder="Search RFQs" value="${this.esc(params.search)}"></label></div>
       </div>
       <div id="confirmNote" class="note-line" role="status"></div>
@@ -132,9 +132,9 @@ const RfqsView = {
         <aside class="u-stack"><div id="rfqRecommendations"></div></aside></div>
 `;
     container.querySelector("#newPeriodRfq")?.addEventListener("click", () => this.periodForm());
-    container.querySelector("#rfqMine")?.addEventListener("change", (event) => {
-      this.mine = event.target.checked;
-      Router.rememberFilters({ mine: this.mine ? "1" : "0" });
+    UI.bindMineSwitch(container, (on) => {
+      this.mine = on;
+      Router.rememberFilters({ mine: on ? "1" : null });
       this.drawRows();
     });
     UI.bindSearch(container.querySelector("#listSearch"), (query) => {
@@ -156,9 +156,8 @@ const RfqsView = {
       ]);
       if (!wrap.isConnected || this.view !== tab) return;
       this.rows = [...new Map([...rows, ...sent.filter(this.VIEWS.compare.rows)].map((row) => [row.id, row])).values()];
-      const area = "purchasing-workbench";
-      Nav.setCounts(area, { ...Nav.counts?.get(area), rfqs: rows.length });
       this.drawRows();
+      Nav.loadBuyerCounts();
     } catch (error) {
       if (wrap.isConnected) wrap.innerHTML = error.status === 403
         ? UI.noAccess({ what: "quotations", error }) : UI.errorState({ title: "RFQs could not load" });

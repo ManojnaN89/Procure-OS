@@ -2661,10 +2661,12 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
 
 @router.get("/buyer-menu-counts")
 def buyer_menu_counts(db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.create"))]) -> dict[str, int]:
-    """The buyer's side-menu badges, from the same lists the tabs read: requests to source, orders with goods late."""
+    """The buyer's side-menu badges, from the same lists the tabs read: requests to source, quotations ready to award, orders with goods late."""
     requests = list_requisitions(db, ctx, buying=True)
     orders = list_purchase_orders(db, ctx)
+    rfqs = list_rfqs(db, ctx)
     return {
+        "ready_to_award": sum(bool(r["ready_to_award"]) for r in rfqs),
         "to_source": sum(r["workflow_status"] == "approved" and r["stage"] == "sourcing" for r in requests),
         "late": sum(
             o["status"] in goods.RECEIVABLE

@@ -699,13 +699,13 @@ const Nav = {
   /** Badges that warn (late orders) are red; the rest are plain. */
   COUNT_TONES: { "purchase-orders": "red" },
 
-  /** The buyer's badges: requests to source and orders with goods late (nothing shown at zero). */
+  /** The buyer's badges: requests to source, quotations ready to award and orders with goods late (nothing shown at zero). */
   async loadBuyerCounts() {
     if (!Auth.can("po.create") || !this.visible?.some((menu) => menu.key === "purchasing-workbench")) return;
     try {
       const data = await API.getJSON("/api/buyer-menu-counts");
       const area = "purchasing-workbench";
-      this.setCounts(area, { ...this.counts?.get(area), requisitions: data.to_source || null, "purchase-orders": data.late || null });
+      this.setCounts(area, { ...this.counts?.get(area), rfqs: data.ready_to_award || null, requisitions: data.to_source || null, "purchase-orders": data.late || null });
     } catch { /* the menu works without its badges */ }
   },
 

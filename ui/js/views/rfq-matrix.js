@@ -280,6 +280,16 @@ function decisionCell(view, r, c, canAward) {
 
 // ---- why this supplier
 
+/** One line when the award went to someone other than the recommended supplier: who, and the buyer's reason. */
+function awardedElsewhere(r, model, recommended) {
+  const others = new Set(lines(r).flatMap((line) => (line.awarded_parts || []).map((part) => part.supplier_code))
+    .filter((code) => code !== recommended.code));
+  if (!others.size) return "";
+  const names = [...others].map((code) => model.columns.find((c) => c.code === code)?.name || code);
+  const reason = lines(r).map((line) => line.award_reason).find(Boolean);
+  return `<p class="cell-muted rfq-why-awarded">Awarded to ${esc(names.join(", "))}${reason ? ` · reason: ${esc(reason)}` : ""}</p>`;
+}
+
 function whyBlock(view, r, model) {
   const c = model.columns.find((entry) => entry.recommended);
   if (!c) {
@@ -292,8 +302,8 @@ function whyBlock(view, r, model) {
   if (c.must.total && !c.must.failed.length) points.splice(3, 0, `All ${c.must.total} must-haves met`);
   const path = r.kind === "period" ? "A period award goes to the approver of its value band."
     : "Award goes on to the purchase order. A supplier that fails a must-have needs a written reason and the Purchase Manager's approval; any other choice needs a written reason.";
-  return `<section class="rfq-why-panel" aria-label="Why recommended"><div><h3>Why ${esc(c.name)}</h3>
-    <ul>${[...new Set(points)].slice(0, 4).map((point) => `<li>${esc(point)}</li>`).join("")}</ul></div>
+  return `<section class="rfq-why-panel" aria-label="Why recommended"><div><h3>Why recommended: ${esc(c.name)}</h3>
+    <ul>${[...new Set(points)].slice(0, 4).map((point) => `<li>${esc(point)}</li>`).join("")}</ul>${awardedElsewhere(r, model, c)}</div>
     <p class="cell-muted rfq-why-path">${esc(path)}</p></section>`;
 }
 
