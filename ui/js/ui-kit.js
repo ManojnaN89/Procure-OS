@@ -233,7 +233,7 @@ const UI = {
       const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
         `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${esc(chip)}</span>`).join("");
       const lines = (step.lines || []).filter(Boolean).join("<br>");
-      return `<li class="is-${state}${step.bad ? " is-bad" : ""}${step.part ? " is-part" : ""}"${state === "now" ? ' aria-current="step"' : ""}>
+      return `<li class="is-${state}${step.bad ? " is-bad" : ""}${step.part ? " is-part" : ""}"${step.title ? ` title="${esc(step.title)}"` : ""}${state === "now" ? ' aria-current="step"' : ""}>
         <span class="rec-step-mark" aria-hidden="true">${state === "skipped" ? "–" : step.bad && !(plain && step.part) ? "!" : state === "done" ? "✓" : plain ? "" : compact ? "○" : index + 1}</span>
         ${name}${state === "skipped" ? '<span class="rec-step-lines">Not needed</span>'
           : `<span class="sr-only"> (${state === "done" ? "done" : step.part ? "partly done" : state === "now" ? "now" : "to come"})</span>`}${who}
@@ -614,10 +614,10 @@ const UI = {
     const chip = ({ key, label, count, active, description }) =>
       `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}"${description ? ` title="${esc(description)}"` : ""}>${esc(label)}
         ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`;
-    // folded views go in More; "All" stays last, after it
-    const all = items.length > 5 && items.at(-1).label === "All" ? items.at(-1) : null;
-    const shown = all ? items.slice(0, 4) : items.slice(0, 5);
-    const more = all ? items.slice(4, -1) : items.slice(5);
+    // six tabs fit; past six the rest fold into More, and "All" stays last, after it
+    const all = items.length > 6 && items.at(-1).label === "All" ? items.at(-1) : null;
+    const shown = items.length <= 6 ? items : items.slice(0, 5);
+    const more = items.length <= 6 ? [] : items.slice(5, all ? -1 : undefined);
     return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${shown.map(chip).join("")}
       ${more.length ? `<details class="suite-overflow suite-chip-overflow">
         <summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>

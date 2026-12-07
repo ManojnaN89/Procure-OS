@@ -2668,6 +2668,8 @@ def _po_register_facts(
             "received": _qty(active[0]["received_qty"]) if len(active) == 1 else None,
             "ordered": _qty(active[0]["qty"]) if len(active) == 1 else None,
             "uom": active[0]["uom"] if len(active) == 1 else None,
+            "short": _qty(max(active[0]["qty"] - active[0]["received_qty"], Decimal(0))) if len(active) == 1 else None,
+            "short_lines": len(active) - sum(line["received_qty"] >= line["qty"] for line in active),
         },
     }
 

@@ -144,12 +144,12 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         buyer.get_by_role("tab", name="Documents", exact=True).click()
         expect(buyer.get_by_role("link", name="PO-OC-2.pdf", exact=True)).to_be_visible()
         expect(buyer.locator("#poCancelOpen")).to_have_count(0)
-        order_action(buyer, "Close balance")
+        order_action(buyer, "Close remaining")
         buyer.locator("#poChangeReason").fill("The supplier stopped making it")
         buyer.locator("#poCloseGo").click()
         expect(buyer.locator("#toastHost")).to_contain_text("balance closed")
-        buyer.get_by_role("tab", name="Terms & supplier").click()
-        terms = buyer.get_by_role("tabpanel", name="Terms & supplier", exact=True)
+        buyer.get_by_role("tab", name="Delivery").click()
+        terms = buyer.get_by_role("tabpanel", name="Delivery", exact=True)
         terms.get_by_text("Delivery details", exact=True).click()
         expect(terms.get_by_text("Nothing to come", exact=True)).to_be_visible()
         assert db.execute(text("select short_closed_qty from po_line where po_no = 'PO-OC-2'")).scalar_one() == 6
@@ -190,7 +190,7 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         store.get_by_role("tab", name=re.compile(r"^Deliveries\b")).click()
         expect(store.get_by_role("table", name="Deliveries", exact=True)).to_be_visible()
         expect(store.get_by_role("tab", name="Documents", exact=True, include_hidden=True)).to_have_count(0)
-        for action in ("Revise order", "Cancel order", "Close balance"):
+        for action in ("Revise order", "Cancel order", "Close remaining"):
             expect(store.get_by_role("button", name=action, exact=True, include_hidden=True)).to_have_count(0)
         assert "/api/purchase-orders/PO-OC-2/price-variance" not in store_reads
         # the refusals asked for above (a missing reason) are the only failed requests
