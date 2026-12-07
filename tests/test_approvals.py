@@ -145,7 +145,7 @@ def test_bands_read_in_words_at_whole_rupee_and_paisa_boundaries(minimum: str, m
     assert rules.band_words(D(minimum), D(maximum)) == label
 
 
-def test_narmada_routes_a_481195_request_to_its_director_and_a_po_to_the_purchase_manager(
+def test_narmada_routes_a_481195_request_and_a_po_to_its_one_approval_level_the_manager(
     db: Session, logins: "Logins"
 ) -> None:
     catalog = Path(__file__).resolve().parents[1] / "datagen" / "catalog" / "narmada" / "company.yaml"
@@ -161,23 +161,23 @@ def test_narmada_routes_a_481195_request_to_its_director_and_a_po_to_the_purchas
             """),
         [row for row in rows if row["document"] in {"request", "po"}],
     )
-    db.execute(text("update org_user set name = 'Chandrika Raval' where code = 'U1'"))
+    db.execute(text("update org_user set name = 'Chandrika Raval' where code = 'U3'"))
     no = _request(db, "REQ-VAD-2627-00001", "481195.00")
-    assert _submit(db, no).approvers == ["U1"]
+    assert _submit(db, no).approvers == ["U3"]  # the manager role: the requesting department's head
     steps = workflow.steps_of(db, no)
-    assert workflow.current_route(db, steps, "NS-REQUEST-3", 1) == (
-        "With Chandrika Raval because company approval rule NS-REQUEST-3 v1 sets this approval step "
-        "for this purchase request of ₹ 4,81,195.00 (Above ₹1,50,000)."
+    assert workflow.current_route(db, steps, "NS-REQUEST-2", 1) == (
+        "With Chandrika Raval because company approval rule NS-REQUEST-2 v1 sets this approval step "
+        "for this purchase request of ₹ 4,81,195.00 (Above ₹50,000)."
     )
-    steps[0]["route_reason"] = "rule NS-REQUEST-3 v1: old wording"
-    assert workflow.current_route(db, steps, "NS-REQUEST-3", 1) == (
-        "With Chandrika Raval because company approval rule NS-REQUEST-3 v1 set this approval step "
-        "for purchase requests (Above ₹1,50,000)."
+    steps[0]["route_reason"] = "rule NS-REQUEST-2 v1: old wording"
+    assert workflow.current_route(db, steps, "NS-REQUEST-2", 1) == (
+        "With Chandrika Raval because company approval rule NS-REQUEST-2 v1 set this approval step "
+        "for purchase requests (Above ₹50,000)."
     )
     for value in ("481195.00", "600000.00"):
         po_rule = rules.find_rule(db, "po", D(value), TODAY)
-        assert (po_rule.code, po_rule.roles) == ("NS-PO-2", ("purchase_manager",))
-    assert rules.find_rule(db, "po", D("600000.01"), TODAY).roles == ("director",)
+        assert (po_rule.code, po_rule.roles) == ("NS-PO-2", ("manager",))
+    assert rules.find_rule(db, "po", D("600000.01"), TODAY).roles == ("manager",)
 
 
 def test_a_capex_request_follows_the_capex_rule_not_the_opex_ones(db: Session) -> None:

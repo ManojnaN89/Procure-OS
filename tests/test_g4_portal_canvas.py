@@ -109,7 +109,13 @@ def test_supplier_order_amounts_come_from_the_issued_snapshot(portal_world: Port
     # Given a purchase order with one issued version and a different unsent revision.
     make, _, sent = portal_world
     company = make()
-    company.db.execute(text("insert into po (no, supplier_code, status, version) values ('PO-CANVAS', 'A', 'sent', 2)"))
+    company.db.execute(text("insert into location (code, name) values ('LOC', 'Synthetic receiving place')"))
+    company.db.execute(
+        text(
+            "insert into po (no, supplier_code, ship_to_location, status, version) "
+            "values ('PO-CANVAS', 'A', 'LOC', 'sent', 2)"
+        )
+    )
     for version, amount, sent_at in [(1, "118.00", START), (2, "236.00", None)]:
         company.db.execute(
             text("""

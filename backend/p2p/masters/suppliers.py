@@ -733,6 +733,9 @@ def reject_candidate(db: Session, code: str, candidate_id: int, user_id: int, re
     audit.record(
         db, user(user_id), "supplier.bank_rejected", "supplier", code, after={"candidate": candidate_id}, reason=reason
     )
+    from p2p.suppliers import portal_details  # noqa: PLC0415
+
+    portal_details.sync_bank_reviews(db, [candidate_id], user(user_id), "rejected")
 
 
 def candidates(db: Session, code: str) -> list[dict[str, Any]]:

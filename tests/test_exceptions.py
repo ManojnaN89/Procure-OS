@@ -121,14 +121,14 @@ def test_a_service_appears_only_after_its_due_date_and_ages_in_working_days_acro
 # ---- goods received without an order ----------------------------------------------------------
 
 
-def test_given_goods_without_an_order_then_the_purchase_manager_owns_them_then_the_buyer_once_approved(
+def test_given_goods_without_an_order_then_the_approver_owns_them_then_the_buyer_once_approved(
     svc: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     _, logins = _sent(svc)
     no = _unordered(svc, logins["stores"])
 
     row = _one(svc, logins["procurement"], "unordered")
-    assert (row["ref"], row["owner"], row["mine"]) == (no, "Purchase manager", True)
+    assert (row["ref"], row["owner"], row["mine"]) == (no, "Approver", True)
     assert row["reason"].startswith("Goods received without an order from Alpha Traders (Bearing)")
     assert row["next_step"].startswith("Approve the goods")
     assert _one(svc, logins["stores"], "unordered")["mine"] is False  # recorded them: may not approve them
@@ -239,7 +239,7 @@ def test_the_api_lists_a_persons_rows_and_a_company_never_sees_anothers(svc: Ses
     try:
         here = _headers(svc.info["slug"], logins["procurement"], "Approver")
         data = client.get("/api/exceptions?kind=unordered&mine=true", headers=here).json()
-        assert [r["owner"] for r in data["rows"]] == ["Purchase manager"]
+        assert [r["owner"] for r in data["rows"]] == ["Approver"]
         assert {"key": "invoice", "title": "Invoices blocked"} in data["kinds"]
         there = _headers(other, logins["procurement"], "Approver")
         assert client.get("/api/exceptions", headers=there).json()["rows"] == []
