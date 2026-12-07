@@ -416,7 +416,7 @@ test("the approved sidebar groups keep their first page and the moved stock link
   assert.deepEqual(labels("Quality"), ["To inspect", "On hold", "Inspection history"]);
   assert.deepEqual(labels("Master Data"), ["Items", "Bills of material", "Locations"]);
   assert.ok(Nav.isDisclosure(menu("Planning")));
-  assert.ok(!Nav.isDisclosure(menu("Home")));
+  assert.ok(!Nav.isDisclosure(menu("Dashboard")));
   assert.equal(Router.resolve("#/material-planning").route, "mrp");
   assert.equal(Router.resolve("#/material-planning/exceptions").route, "exceptions");
   assert.equal(Router.resolve("#/inventory/reorder?location=LOC+1").redirect, "#/material-requests/reorder?location=LOC+1");

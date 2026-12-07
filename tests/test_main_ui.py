@@ -375,15 +375,15 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": ["Home", "Items", "Exceptions", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
-    "Requester": ["Home", "Purchase Requisitions"],
-    "Buyer": ["Home", "Requisitions", "Suppliers"],
-    "Store": ["Home", "Planning", "Store", "Receiving", "Quality", "Items"],
-    "Quality": ["Home", "To inspect"],
-    "Planner": ["Home", "Production orders", "Items"],
-    "Approver": ["Home", "Master Data", "Suppliers", "Approvals"],
-    "AP": ["Home", "Invoices", "Overview"],
-    "Finance": ["Home", "Reconciliation", "Payments"],
+    "Admin": ["Dashboard", "Items", "Exceptions", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
+    "Requester": ["Dashboard", "Purchase Requisitions"],
+    "Buyer": ["Dashboard", "Requisitions", "Suppliers"],
+    "Store": ["Dashboard", "Planning", "Store", "Receiving", "Quality", "Items"],
+    "Quality": ["Dashboard", "To inspect"],
+    "Planner": ["Dashboard", "Production orders", "Items"],
+    "Approver": ["Dashboard", "Master Data", "Suppliers", "Approvals"],
+    "AP": ["Dashboard", "Invoices", "Overview"],
+    "Finance": ["Dashboard", "Reconciliation", "Payments"],
 }
 
 
@@ -417,9 +417,9 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     page.goto(f"{URL}/#/purchase-orders")
     expect(menu.locator("[data-nav-area][aria-current=page]")).to_have_text("Purchase orders")
 
-    menu.get_by_role("link", name="Home", exact=True).click()
+    menu.get_by_role("link", name="Dashboard", exact=True).click()
     expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
-    page.get_by_role("link", name=re.compile(r"^Requests to buy\b")).click()  # a key figure opens the list behind it
+    page.get_by_role("link", name=re.compile(r"^Requisitions to source\b")).click()  # a key figure opens the list behind it
     expect(page).to_have_url(f"{URL}/#/purchasing-workbench/requisitions")
     expect(page.get_by_role("heading", name="Requests to buy", exact=True)).to_be_visible()
 

@@ -206,7 +206,7 @@ def test_a_delivery_promised_after_its_need_by_counts_as_at_risk_for_the_buyer_a
 
     buyer = boards.build(db, _person(db, "Buyer"), "buyer")
     risk = _figure(buyer, "delivery-risk")
-    assert risk["value"] == "1 · ₹ 1,000.00" and risk["tone"] == "amber"  # no build within 10 days: amber, not red
+    assert risk["value"] == "1" and risk["tone"] == "amber"  # the buyer's figure is the count; amber: no build within 10 days
     rows = {r["record"]: r for r in buyer["queue"]}
     assert rows["PO-LATE"]["reason"] == "After need-by" and "PO-ONTIME" not in rows
 
@@ -408,7 +408,7 @@ def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) ->
 
     assert row["record"] == "REQ-READY" and row["value"] == "525.25"
     assert row["owner"] == "Category Buyer"
-    assert tile["value"] == f"1 · {format_inr(D(row['value']))}"
+    assert tile["value"] == "1"  # one measure per figure: the count (the value is in the list)
     db.execute(text("update org_user set active = false where code = 'U-BUY'"))
     db.commit()
     (unassigned,) = client.get("/api/workspace/requests-to-buy", headers=headers).json()

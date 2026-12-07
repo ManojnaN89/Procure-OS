@@ -34,7 +34,7 @@ const NAV_GROUPS = {
 
 const Nav = {
   menus: [
-    { key: "dashboard", label: "Home", icon: "layout-dashboard", tabs: [["dashboard", "Home"]] },
+    { key: "dashboard", label: "Dashboard", icon: "layout-dashboard", tabs: [["dashboard", "Dashboard"]] },
     { key: "purchase-requisitions", label: "Purchase Requisitions", icon: "clipboard-check", roles: ["requester"], tabs: [
       ["requisitions", "Purchase Requisitions"],
     ] },

@@ -67,17 +67,21 @@ def feeds_build_soon(env: Env, line: dict[str, Any]) -> bool:
     return bool(line["build_need_by"] and line["build_need_by"] <= soon)
 
 
-def risk_figure(env: Env, lines: list[dict[str, Any]], *, label: str, by_value: bool = False) -> dict[str, str]:
+def risk_figure(
+    env: Env, lines: list[dict[str, Any]], *, label: str, by_value: bool = False, with_value: bool = True
+) -> dict[str, str]:
     """Open lines overdue or promised after their need-by, as count and value; red when one feeds a build within 10
     days (for the buyer, amber otherwise)."""
     risky = visible_risks(env, lines)
     value = sum((r["value"] or Decimal(0) for r in risky), Decimal(0))
-    shown = f"{len(risky)} · {format_inr(value)}" if risky else "0"
+    shown = f"{len(risky)} · {format_inr(value)}" if risky and with_value else str(len(risky))
     soon = any(feeds_build_soon(env, r) for r in risky)
     tone = rules.RED if soon else ("" if by_value else rules.AMBER) if risky else ""
     if risky:
         overdue = sum(1 for r in risky if r["due"] and r["due"] < env.today)
-        sub = f"{count(len(risky), 'line')}: {overdue} overdue, {len(risky) - overdue} promised late · outstanding value before GST"
+        sub = f"{overdue} overdue, {len(risky) - overdue} promised late"
+        if with_value:
+            sub = f"{count(len(risky), 'line')}: {sub} · outstanding value before GST"
     else:
         sub = "nothing overdue or promised late"
     return kpi("delivery-risk", label, shown, sub, tone, RISKS)

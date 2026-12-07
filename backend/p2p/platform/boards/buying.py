@@ -7,7 +7,6 @@ from typing import Any
 
 from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
-from p2p.formulas.money import format_inr, round_money
 from p2p.formulas.words import count
 from p2p.orders import contracts, presentation
 from p2p.platform.boards import supply
@@ -103,13 +102,14 @@ def unconfirmed_orders(env: Env) -> list[dict[str, Any]]:
 
 
 def to_buy_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
-    value = sum((r["value"] or Decimal(0) for r in lines), Decimal(0))
     if lines:
         sub = f"first needed {day(lines[0]['need_by'], env.today)}" if lines[0]["need_by"] else "no need-by given"
     else:
         sub = "No approved lines waiting for sourcing"
-    shown = f"{len(lines)} · {format_inr(round_money(value))}" if lines else "0"
-    return kpi("requests-to-buy", "Requests to buy", shown, sub, rules.worst(*(r["tone"] for r in lines)), TO_BUY)
+    shown = str(len(lines))  # one measure per figure: the count; the value is in the list behind it
+    return kpi(
+        "requests-to-buy", "Requisitions to source", shown, sub, rules.worst(*(r["tone"] for r in lines)), TO_BUY
+    )
 
 
 def award_figure(env: Env, rfqs: list[dict[str, Any]]) -> dict[str, str]:
@@ -128,20 +128,19 @@ def award_figure(env: Env, rfqs: list[dict[str, Any]]) -> dict[str, str]:
         sub = f"{count(len(rfqs), 'RFQ')} open" + (f" · replies due {day(due, env.today)}" if due else "")
     else:
         sub = "no RFQ is open"
-    return kpi("quotes-to-award", "Quotes ready to award", str(len(ready)), sub, rules.worst(*tones),
+    return kpi("quotes-to-award", "RFQs ready to award", str(len(ready)), sub, rules.worst(*tones),
                f"{RFQS}?tab=compare")  # fmt: skip
 
 
 def orders_figure(env: Env, orders: list[dict[str, Any]]) -> dict[str, str]:
-    value = sum((r["total"] or Decimal(0) for r in orders), Decimal(0))
     if orders:
         first = orders[0]
         when = "sent today" if first["days"] == 0 else f"waiting {count(first['days'], 'working day')}"
         sub = f"{first['supplier']} · " + ("asks for a change" if first["changes"] else when)
     else:
         sub = "every sent order is accepted"
-    shown = f"{len(orders)} · {inr(value)}" if orders else "0"
-    return kpi("orders-not-confirmed", "Orders not confirmed", shown, sub, rules.worst(*(r["tone"] for r in orders)),
+    shown = str(len(orders))
+    return kpi("orders-not-confirmed", "Unconfirmed POs", shown, sub, rules.worst(*(r["tone"] for r in orders)),
                f"{ORDERS}?tab=answer")  # fmt: skip
 
 
@@ -158,7 +157,7 @@ def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
             record=o["no"], href=f"#/purchase-orders/{o['no']}", detail=o["supplier"],
             reason="Change asked" if o["changes"] else "Supplier to answer", tone=o["tone"], amount=o["total"],
             note="sent " + ("today" if o["days"] == 0 else f"{count(o['days'], 'working day')} ago"),
-            action="Decide" if o["changes"] else "Open order", icon="send", since=o["sent_at"].date() if o["sent_at"] else None,
+            action="Review" if o["changes"] else "Remind", icon="send", since=o["sent_at"].date() if o["sent_at"] else None,
         ))  # fmt: skip
     for r in risky:
         late = bool(r["due"] and r["due"] < env.today)
@@ -166,7 +165,7 @@ def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
             title=f"{'Late' if late else 'Promised late'}: {r['description'] or r['item_code']}", record=r["po_no"],
             href=f"#/purchase-orders/{r['po_no']}", detail=f"{r['supplier']} · needed {day(r['need_by'], env.today)}",
             reason="Overdue" if late else "After need-by", tone=rules.RED if supply.feeds_build_soon(env, r) else rules.AMBER,
-            amount=r["value"], note=f"due {day(r['due'], env.today)}", action="Chase", icon="truck-delivery", since=r["due"],
+            amount=r["value"], note=f"due {day(r['due'], env.today)}", action="Follow up", icon="truck-delivery", since=r["due"],
         ))  # fmt: skip
     by_request: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for line in lines:
@@ -308,9 +307,7 @@ def headline(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
     if risky:
         parts.append(f"{count(len(risky), 'delivery', 'deliveries')} at risk.")
     if lines:
-        parts.append(
-            f"{count(len(lines), 'approved line')} to buy, {inr(sum((r['value'] or Decimal(0) for r in lines), Decimal(0)))}."
-        )
+        parts.append(f"{count(len(lines), 'approved line')} to source.")
     ready = [r for r in rfqs if ready_to_award(env, r)]
     if ready:
         parts.append(f"{count(len(ready), 'RFQ')} ready to award.")
@@ -338,7 +335,7 @@ def board(env: Env) -> dict[str, Any]:
             to_buy_figure(env, lines),
             award_figure(env, rfqs),
             orders_figure(env, orders),
-            supply.risk_figure(env, open_lines, label="Deliveries at risk"),
+            supply.risk_figure(env, open_lines, label="Deliveries at risk", with_value=False),
         ],
         "rows": own_rows(env, lines, rfqs, orders, risky),
         "recommendations": recommendations(env, lines, rfqs),

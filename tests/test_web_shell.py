@@ -230,7 +230,7 @@ def test_a_visitor_without_a_login_is_sent_to_the_login_page(company: Company, b
 def test_the_menu_follows_the_role(company: Company, browser: Any) -> None:
     requester = open_page(browser, LAPTOP)
     sign_in(requester, company.emails["Requester"])
-    expect(_nav(requester)).to_have_text(["Home", "Purchase Requisitions"])
+    expect(_nav(requester)).to_have_text(["Dashboard", "Purchase Requisitions"])
 
     admin = open_page(browser, LAPTOP)
     sign_in(admin, company.emails["Admin"])
@@ -248,7 +248,7 @@ def test_the_main_shell_keeps_one_dashboard_and_the_role_union(company: Company,
     sign_in(page, email)
 
     menu = _nav(page)
-    names = ["Home", "Requisitions", "Suppliers"]
+    names = ["Dashboard", "Requisitions", "Suppliers"]
     expect(menu).to_have_text(names)
     expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
     expect(page.locator(".suite-kpi-row .kpi")).to_have_count(4)
