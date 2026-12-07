@@ -28,6 +28,7 @@ from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow as approvals
 from p2p.formulas import boards as board_rules
 from p2p.formulas import quantities as input_rules
+from p2p.formulas import selection
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now, business_today
 from p2p.formulas.comparison import landed_cost
 from p2p.formulas.contracts import ContractUse
@@ -1800,6 +1801,35 @@ def _rfq_for(r: dict[str, Any], requests: int | None = None) -> str:
     return str(r["request_no"])
 
 
+def _best_quotes(db: Session, rows: list[dict[str, Any]], today: date) -> dict[str, dict[str, str]]:
+    """The lowest total compared among the quotes of each RFQ that has some, counting only suppliers whose offers all
+    meet the must-haves (the most recent hundred RFQs are looked at)."""
+    found: dict[str, dict[str, str]] = {}
+    for r in rows[:100]:
+        comp = quotes.comparison_as_shown(db, r["no"], today)
+        failing = {o.supplier_code for line in comp.lines for o in line.offers if not o.compliant}
+        names = {s["supplier_code"]: s["supplier_name"] for s in comp.suppliers}
+        best = selection.best_total(
+            [
+                (s["supplier_code"], s["total_compared"], s["lines_quoted"])
+                for s in comp.suppliers
+                if s["supplier_code"] not in failing
+            ],
+            len(comp.lines),
+        )
+        if best:
+            found[r["no"]] = {"supplier": names[best[0]], "total": str(best[1])}
+    return found
+
+
+def _award_waits_for(db: Session, rfq_no: str, user_id: int) -> str:
+    """Who an award proposal waits for: the band's approver of a period award, else the Manager."""
+    decision = award_approval.as_json(db, rfq_no, user_id)
+    if decision and decision["status"] == "waiting":
+        return str(decision["delegate_name"] or decision["approver_name"] or short_award.WAITING_FOR)
+    return short_award.WAITING_FOR
+
+
 @router.get("/rfqs", dependencies=[reads("quotations")])
 def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None, tab: str | None = None) -> list[dict[str, Any]]:
     today = business_today()
@@ -1813,6 +1843,8 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None, tab: str | None = None)
         "r.sent_at, "
         "(select p.status from proposal p where p.id = r.proposal_id) as proposal_status, "
         "(select count(*) from rfq_line l where l.rfq_no = r.no) as items, "
+        "(select jsonb_agg(jsonb_build_object('name', l.description, 'qty', l.qty, 'uom', l.uom) order by l.line_no) "
+        "from rfq_line l where l.rfq_no = r.no) as lines, "
         "(select min(l.need_by) from rfq_line l where l.rfq_no = r.no and l.request_no is not null) as need_by, "
         "(select count(distinct l.request_no) from rfq_line l where l.rfq_no = r.no) as requests, "
         "(select count(*) from rfq_supplier s where s.rfq_no = r.no) as vendors, "
@@ -1844,10 +1876,19 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None, tab: str | None = None)
             calendar = reference.calendar_for_location(db, row["delivery_location"])
             row["due_date"] = cap_reply_due(row["due_date"], need_by, calendar)
     places = regions.names(db)
+    best = _best_quotes(
+        db, [r for r in rows if r["quoted"] and r["status"] in ("sent", "award_proposed", "awarded")], today
+    )
     return [
         {
             "id": r["no"],
             "title": f"{r['category'] or 'Quotation request'}: {count(r['items'], 'item')} for {_rfq_for(r)}",
+            "lines": [
+                {"name": line["name"], "qty": _qty(Decimal(str(line["qty"]))), "uom": line["uom"]}
+                for line in r["lines"] or []
+            ],
+            "best_quote": best.get(r["no"]),
+            "waiting_for": _award_waits_for(db, r["no"], ctx.user_id) if r["status"] == "award_proposed" else None,
             "kind": r["kind"],
             "type": r["type"],
             "period_from": r["period_from"].isoformat() if r["period_from"] else None,
@@ -1930,6 +1971,20 @@ def rfq_activity_summary(db: Db, ctx: Ctx, mine: bool = False) -> dict[str, Any]
         "days_to_award": _qty(round(row["days_to_award"], 1)) if row["days_to_award"] is not None else None,
         "negotiation_saving": _money(row["saving"]),
     }
+
+
+def _latest_award(db: Session, rfq_no: str) -> dict[str, Any]:
+    """When the live award was made and by whom (the buyer, or the proposer once the Manager has approved)."""
+    row = db.execute(
+        text(
+            "select a.awarded_on, coalesce(up.display_name, ou.name, a.by_user) from award a "  # noqa: S608
+            "left join user_profile up on cast(up.user_id as text) = a.by_user "
+            "left join org_user ou on ou.code = a.by_user "
+            f"where a.rfq_no = :n and a.lapsed_at is null and {quotes.LIVE} order by a.at desc limit 1"
+        ),
+        {"n": rfq_no},
+    ).first()
+    return {"awarded_on": row[0].isoformat() if row and row[0] else None, "awarded_by": row[1] if row else None}
 
 
 @router.get("/rfqs/{no}", dependencies=[reads("quotations")])
@@ -2030,6 +2085,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "confirmed_via": r["confirmed_via"],
         "award_decision": award_approval.as_json(db, no, ctx.user_id, supplier_why_allowed=show_why),
         "award_waiting": award_waiting,
+        **_latest_award(db, no),
         "short_award_approved": any(line.awarded for line in comparison.lines) and short_award.was_approved(db, no),
         "status": r["status"],
         "category_code": r["category_code"],
@@ -2180,6 +2236,11 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "warranty_months": s["warranty_months"],
                 "lines_quoted": s["lines_quoted"],
                 "asked_lines": s.get("asked_lines"),
+                "channel": s["channel"],
+                "deviations": s["deviations"],
+                "msme": s["msme_category"] in ("micro", "small", "medium"),
+                "history": s["history"],
+                "risks": s["risks"],
             }
             for s in comp.suppliers
         ],
@@ -2228,6 +2289,7 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                         "delivery_days": o.delivery_days,
                         "delivery_date": o.delivery_date.isoformat() if o.delivery_date else None,
                         "flags": o.flags,
+                        "checks": [{"name": c.name, "pass": c.passed, "detail": c.detail} for c in o.checks],
                         "compliant": o.compliant,
                         "charges": _money(o.charges),
                         "tax": _money(o.tax),

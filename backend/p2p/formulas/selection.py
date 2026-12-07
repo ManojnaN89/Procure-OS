@@ -101,31 +101,134 @@ def days_late(as_of: date, delivery_days: int | None, need_by: date | None) -> i
     return max(0, delivery_days - (need_by - as_of).days)
 
 
-def must_haves(f: OfferFacts) -> list[str]:
-    """Why a quote is dropped, one reason per must-have it fails. An empty list means it qualifies.
+@dataclass(frozen=True)
+class MustHaveCheck:
+    """One must-have of one quote: its name, whether it holds, and the words (why it fails, or what was found)."""
+
+    name: str
+    passed: bool
+    detail: str
+    drops: bool = True  # a failure drops the quote (False: shown for completeness, another check already says why)
+
+
+def must_have_checks(f: OfferFacts) -> list[MustHaveCheck]:
+    """Every must-have of a quote, passed or failed, in the order they are read.
 
     Arriving on the need-by date is on time; a quote valid until today is still valid."""
-    out: list[str] = []
-    if f.valid_until is not None and f.valid_until < f.as_of:
-        out.append(f"expired on {f.valid_until:%d %b %Y}")
-    if f.moq is not None and f.qty < f.moq:
-        out.append(f"below the supplier's minimum order of {format_qty(f.moq)}")
+    expired = f.valid_until is not None and f.valid_until < f.as_of
+    short = f.moq is not None and f.qty < f.moq
     late = days_late(f.as_of, f.delivery_days, f.need_by)
-    if late:
-        out.append(f"delivers {count(late, 'day')} after it is needed")
-    if f.expected_gst_rate is not None and f.gst_rate != f.expected_gst_rate:
-        out.append(f"GST rate {format_qty(f.gst_rate)}% differs from the expected {format_qty(f.expected_gst_rate)}%")
-    if f.supplier_status not in ("active", "prospect"):  # a prospect may quote (D-03 R1); whether it counts is apart
-        out.append(f"supplier is {f.supplier_status or 'not set up'}, not active")
-    elif not f.approved:
-        out.append(
-            f"not approved for this category at {f.location_name}"
-            if f.location_name
-            else "supplier is not approved for this category"
-        )
-    if f.gst_reg_type in REGISTERED and not f.gstin:
-        out.append("GST details missing: no GSTIN on file for a registered supplier")
+    wrong_rate = f.expected_gst_rate is not None and f.gst_rate != f.expected_gst_rate
+    status_ok = f.supplier_status in (
+        "active",
+        "prospect",
+    )  # a prospect may quote (D-03 R1); whether it counts is apart
+    gstin_missing = f.gst_reg_type in REGISTERED and not f.gstin
+    if f.location_name:
+        not_approved = f"not approved for this category at {f.location_name}"
+    else:
+        not_approved = "supplier is not approved for this category"
+    return [
+        MustHaveCheck(
+            "Quote still valid",
+            not expired,
+            f"expired on {f.valid_until:%d %b %Y}" if expired and f.valid_until else "valid on the date",
+        ),
+        MustHaveCheck(
+            "Minimum order met",
+            not short,
+            f"below the supplier's minimum order of {format_qty(f.moq)}"
+            if short and f.moq is not None
+            else "no minimum order or the minimum is met",
+        ),
+        MustHaveCheck(
+            "Delivers by the need-by date",
+            not late,
+            f"delivers {count(late, 'day')} after it is needed" if late else "on time or no date to meet",
+        ),
+        MustHaveCheck(
+            "GST rate as expected",
+            not wrong_rate,
+            f"GST rate {format_qty(f.gst_rate)}% differs from the expected {format_qty(f.expected_gst_rate)}%"
+            if wrong_rate and f.expected_gst_rate is not None
+            else "the rate matches the item's rate",
+        ),
+        MustHaveCheck(
+            "Supplier active",
+            status_ok,
+            "supplier can be bought from"
+            if status_ok
+            else f"supplier is {f.supplier_status or 'not set up'}, not active",
+        ),
+        MustHaveCheck(
+            "Approved for this category",
+            f.approved,
+            "approved for the category and place" if f.approved else not_approved,
+            drops=status_ok,  # an inactive supplier is already dropped for that
+        ),
+        MustHaveCheck(
+            "GST details on file",
+            not gstin_missing,
+            "GST details missing: no GSTIN on file for a registered supplier"
+            if gstin_missing
+            else "GSTIN on file or none needed",
+        ),
+    ]
+
+
+def must_haves(f: OfferFacts) -> list[str]:
+    """Why a quote is dropped, one reason per must-have it fails. An empty list means it qualifies."""
+    return [c.detail for c in must_have_checks(f) if not c.passed and c.drops]
+
+
+ON_TIME_FLOOR = Decimal(80)  # a supplier delivering on time less often than this is a risk
+
+
+def risk_signals(
+    *,
+    prices: Sequence[tuple[Decimal, Decimal | None, Decimal]],
+    tolerance_pct: Decimal,
+    short_items: Sequence[str],
+    valid_until: date | None,
+    due: date | None,
+    deviations: str | None,
+    on_time_pct: Decimal | None,
+) -> list[str]:
+    """The risks of one supplier's quote in words, for the comparison's Risks row (never a reason to drop a quote).
+
+    `prices` holds (net price, last price paid or None, quantity) per item quoted: the quote as a whole is compared with
+    what we last paid for the same quantities, over the items that have a last price, and flagged above the tolerance.
+    """
+    out: list[str] = []
+    paid = [(p, last, q) for p, last, q in prices if last is not None]
+    now, before = (
+        sum((p * q for p, _, q in paid), Decimal(0)),
+        sum((last * q for _, last, q in paid if last), Decimal(0)),
+    )
+    if before > 0:
+        gap = ((now - before) * 100 / before).quantize(Decimal("0.1"), ROUND_HALF_UP)
+        if gap > tolerance_pct:
+            out.append(f"price {format_qty(gap)}% above last paid")
+    if short_items:
+        out.append(f"quantity short on {', '.join(short_items)}")
+    if valid_until and due and valid_until < due:
+        out.append("quote expires before the due date")
+    if deviations and deviations.strip():
+        out.append(f"deviation from our terms: {deviations.strip()}")
+    if on_time_pct is not None and on_time_pct < ON_TIME_FLOOR:
+        out.append(f"on-time delivery {format_qty(on_time_pct)}%")
     return out
+
+
+def best_total(quotes: Sequence[tuple[str, Decimal, int]], lines: int) -> tuple[str, Decimal] | None:
+    """The quote with the lowest total compared, as (supplier, total). Quotes that price every line come first: one
+    that prices fewer lines is only the best when no quote prices them all."""
+    whole = [q for q in quotes if q[2] >= lines]
+    pool = whole or list(quotes)
+    if not pool:
+        return None
+    supplier, total, _ = min(pool, key=lambda q: (q[1], q[0]))
+    return supplier, total
 
 
 # ---- what is compared --------------------------------------------------------------------------
