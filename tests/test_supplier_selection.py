@@ -81,6 +81,40 @@ def test_each_failed_must_have_drops_the_quote_with_its_reason(change: dict[str,
     assert got.startswith(reason)
 
 
+def test_every_must_have_is_listed_with_its_result_and_the_dropping_reasons_are_the_failures() -> None:
+    # given a quote that is a day late and from a supplier not approved for the category
+    f = facts(delivery_days=15, approved=False)
+
+    checks = sel.must_have_checks(f)
+
+    # then all seven checks are there, two fail, and must_haves names exactly the failures
+    assert len(checks) == 7
+    assert [c.name for c in checks if not c.passed] == ["Delivers by the need-by date", "Approved for this category"]
+    assert [c.detail for c in checks if not c.passed and c.drops] == sel.must_haves(f)
+    assert all(c.passed for c in sel.must_have_checks(facts()))
+
+
+def test_an_inactive_supplier_fails_two_checks_but_is_dropped_for_one_reason() -> None:
+    # given a blocked supplier that is also not approved for the category
+    f = facts(supplier_status="blocked", approved=False)
+
+    # then both checks show as not met, while the quote is dropped once, for the status
+    assert [c.name for c in sel.must_have_checks(f) if not c.passed] == [
+        "Supplier active",
+        "Approved for this category",
+    ]
+    assert sel.must_haves(f) == ["supplier is blocked, not active"]
+
+
+def test_the_best_total_is_the_lowest_among_quotes_for_every_line_else_among_all() -> None:
+    quoted = [("S1", D("500"), 2), ("S2", D("300"), 1), ("S3", D("450"), 2)]
+    # given two lines, then the quote for one line only is not the best although it is the cheapest
+    assert sel.best_total(quoted, 2) == ("S3", D("450"))
+    # when nobody prices every line, the cheapest of those that priced some is shown; equal totals go by code
+    assert sel.best_total([("S2", D("300"), 1), ("S1", D("300"), 1)], 2) == ("S1", D("300"))
+    assert sel.best_total([], 1) is None
+
+
 def test_an_unregistered_supplier_needs_no_gstin_and_charges_no_gst() -> None:
     assert sel.must_haves(facts(gst_reg_type="unregistered", gstin=None, gst_rate=D(18))) == []
     assert sel.charged_rate(D(18), "unregistered") == 0 and sel.charged_rate(D(18), "composition") == 0
@@ -343,6 +377,34 @@ def test_a_quote_expiring_today_is_selected_without_a_reason(shop: Session, outb
 
 
 # ---- the written reasons -------------------------------------------------------------------------
+
+
+def test_a_quote_that_fails_a_must_have_can_be_awarded_only_with_a_written_reason_and_the_award_is_audited(
+    shop: Session, outbox: Outbox
+) -> None:
+    # given S1 is the cheapest but delivers a day late, so it fails a must-have, and S2 and S3 qualify
+    _, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "90", days=15)
+    _quote(shop, rfq, "S2", "100", days=5)
+    _quote(shop, rfq, "S3", "110", days=5)
+    (line,) = _comp(shop, rfq).lines
+    failing = next(o for o in line.offers if o.supplier_code == "S1")
+    assert not failing.compliant and [c.name for c in failing.checks if not c.passed] == [
+        "Delivers by the need-by date"
+    ]
+
+    # when the buyer awards it without a reason, then it is refused and nothing is saved
+    with pytest.raises(quotes.QuoteError, match="a reason is required"):
+        quotes.award(shop, rfq, {1: "S1"}, BUYER, as_of=TODAY)
+    assert shop.execute(text("select count(*) from award")).scalar_one() == 0
+
+    # when a reason is given, then the award is made, kept as an override with the reason, and audited
+    reason = "Stock covers the extra day and the price is much lower"
+    done = quotes.award(shop, rfq, {1: "S1"}, BUYER, reason=reason, as_of=TODAY)
+    assert done.overridden == [1] and done.awarded == {1: "S1"}
+    assert shop.execute(text("select supplier_code, reason, overridden from award")).one() == ("S1", reason, True)
+    audited = text("select count(*) from audit_event where action = 'rfq.award' and entity_id = :n")
+    assert shop.execute(audited, {"n": rfq}).scalar_one() == 1
 
 
 def test_selecting_other_than_the_cheapest_qualifying_quote_needs_a_written_reason(

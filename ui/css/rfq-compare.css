@@ -486,3 +486,62 @@
   text-align: start;
   white-space: normal;
 }
+
+/* ---- the side-by-side comparison: suppliers as columns, one table per item ---- */
+.rfq-matrix-tools #addQuoteBtn { margin-inline-end: auto; }
+.rfq-matrix-tools { display: flex; justify-content: flex-end; align-items: center; gap: var(--space-3); font-size: var(--text-sm); }
+.rfq-matrix-line { display: flex; flex-direction: column; gap: var(--space-2); }
+.rfq-matrix-line > h3 { margin: 0; font-size: var(--text-md); }
+.rfq-matrix-scroll { overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.rfq-matrix { width: 100%; border-collapse: collapse; font-size: var(--text-sm); table-layout: fixed; min-width: 640px; }
+.rfq-matrix :is(th, td) { padding: var(--space-2) var(--space-3); text-align: start; vertical-align: top; border-block-end: 1px solid var(--color-border); }
+.rfq-matrix tr:last-child :is(th, td) { border-block-end: 0; }
+.rfq-matrix .rfq-attr, .rfq-matrix tbody th[scope="row"] { width: 190px; font-weight: 500; color: var(--color-text-secondary); background: var(--color-surface); }
+.rfq-matrix tbody th[scope="row"] small { display: block; font-weight: 400; color: var(--color-text-muted); }
+.rfq-matrix thead th { background: var(--color-surface-muted); font-weight: 500; vertical-align: bottom; }
+.rfq-matrix .rfq-section th { background: var(--color-surface-muted); font-size: var(--text-xs); text-transform: none; font-weight: 600; color: var(--color-text); padding-block: var(--space-1); }
+.rfq-matrix td small { display: block; color: var(--color-text-muted); font-size: var(--text-xs); }
+.rfq-matrix .is-recommended { background: var(--color-primary-soft); }
+.rfq-matrix thead .is-recommended { background: var(--color-primary-soft); }
+.rfq-matrix td.is-ineligible, .rfq-matrix th.is-ineligible .rfq-col-name { color: var(--color-text-muted); }
+.rfq-matrix td.is-ineligible strong { font-weight: 500; }
+.rfq-col-state { min-block-size: 22px; margin-block-end: var(--space-1); font-size: var(--text-xs); }
+.rfq-col-name { display: flex; align-items: center; gap: var(--space-1); font-weight: 600; color: var(--color-text); }
+.rfq-col.is-none .rfq-col-name { color: var(--color-text-secondary); font-weight: 500; }
+.rfq-col .btn { margin-block-start: var(--space-2); }
+.rfq-muted { color: var(--color-text-muted); }
+.rfq-fail { color: var(--color-danger-text); display: inline-flex; align-items: center; gap: var(--space-1); }
+.rfq-good { color: var(--color-success-text); }
+.rfq-risk { color: var(--color-danger-text); }
+.rfq-tick { color: var(--color-success-text); font-weight: 700; }
+.rfq-delta { color: var(--color-text-muted); }
+.rfq-delta.rfq-good { color: var(--color-success-text); }
+.rfq-info { inline-size: 18px; block-size: 18px; border-radius: 50%; border: 1px solid var(--color-border-strong); background: var(--color-surface);
+  color: var(--color-text-secondary); font-size: 11px; font-style: italic; line-height: 1; cursor: pointer; padding: 0; margin-inline-start: var(--space-1); }
+.rfq-info:is(:hover, :focus-visible) { border-color: var(--color-primary); color: var(--color-primary-text); }
+.rfq-bar { display: inline-block; inline-size: 60%; block-size: 6px; border-radius: 3px; background: var(--color-border); vertical-align: middle; margin-inline-end: var(--space-2); }
+.rfq-bar i { display: block; block-size: 100%; border-radius: 3px; background: var(--color-primary); }
+.rfq-decision th, .rfq-decision td { background: var(--color-surface-muted); }
+.rfq-decision .is-recommended { background: var(--color-primary-soft); }
+.rfq-award { inline-size: 100%; }
+.rfq-award.is-dimmed { opacity: .5; }
+.rfq-award.is-dimmed:is(:hover, :focus-visible) { opacity: .85; }
+.rfq-decided { font-weight: 600; color: var(--color-success-text); }
+.rfq-split-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.rfq-noquotes { margin: 0; color: var(--color-text-secondary); }
+.rfq-waiting { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.rfq-waiting span { display: inline-flex; align-items: center; gap: var(--space-2); }
+.rfq-why-card h3 { margin: 0 0 var(--space-2); font-size: var(--text-md); }
+.rfq-why-block + .rfq-why-block { margin-block-start: var(--space-3); }
+.rfq-why-block ul { margin: var(--space-1) 0 0; padding-inline-start: 1.2em; }
+.rfq-invited > h3 { margin: 0; padding: var(--space-3) var(--space-4) 0; font-size: var(--text-md); }
+/* the pop-ups are centred dialogs, so they cannot run off the top of the screen */
+.rfq-info-dialog, .rfq-award-dialog { max-block-size: calc(100vh - 2 * var(--space-5)); overflow-y: auto; inline-size: min(34rem, calc(100vw - 2 * var(--space-4))); }
+.rfq-checks { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.rfq-checks li small { display: block; margin-inline-start: 1.4em; color: var(--color-text-muted); }
+.rfq-checks .is-pass > span { color: var(--color-success-text); }
+.rfq-checks .is-fail > span, .rfq-checks .is-fail strong { color: var(--color-danger-text); }
+.rfq-warnings { margin: var(--space-2) 0; padding-inline-start: 1.2em; color: var(--color-danger-text); }
+.rfq-award-dialog textarea { inline-size: 100%; }
+.rfq-best { font-weight: 600; margin-inline-end: var(--space-2); }

@@ -385,6 +385,7 @@ class Offer:
     why_not: str | None = None  # why it does not count (shown as a badge; it may be ranked but not selected)
     delivery_date: date | None = None
     late_by: int = 0
+    checks: list[sel.MustHaveCheck] = field(default_factory=list)  # every must-have, passed or failed
 
     @property
     def compliant(self) -> bool:
@@ -870,25 +871,30 @@ def comparison(
                 delivery_date=promised,
                 late_by=sel.days_late(quote_date, ql["delivery_days"], need_by),
             )
-            offer.flags = sel.must_haves(
-                sel.OfferFacts(
-                    as_of=as_of,
-                    qty=line["qty"],
-                    need_by=need_by,
-                    valid_until=q["valid_until"],
-                    delivery_days=days,
-                    moq=ql["moq"],
-                    gst_rate=ql["gst_rate"],
-                    expected_gst_rate=expected,
-                    supplier_status=q["supplier_status"],
-                    approved=bool(q["approved"]),
-                    gst_reg_type=q["gst_reg_type"],
-                    gstin=q["gstin"],
-                    location_name=where,
-                )
+            facts = sel.OfferFacts(
+                as_of=as_of,
+                qty=line["qty"],
+                need_by=need_by,
+                valid_until=q["valid_until"],
+                delivery_days=days,
+                moq=ql["moq"],
+                gst_rate=ql["gst_rate"],
+                expected_gst_rate=expected,
+                supplier_status=q["supplier_status"],
+                approved=bool(q["approved"]),
+                gst_reg_type=q["gst_reg_type"],
+                gstin=q["gstin"],
+                location_name=where,
             )
+            offer.checks = sel.must_have_checks(facts)
+            offer.flags = [c.detail for c in offer.checks if not c.passed and c.drops]
             if ql["delivery_days"] is not None and promised is None:
                 offer.flags.append("the quoted delivery date is outside the supported calendar")
+                offer.checks.append(
+                    sel.MustHaveCheck(
+                        "Delivery date supported", False, "the quoted delivery date is outside the supported calendar"
+                    )
+                )
             if offer.flags and offer.why_not is None:  # dropped for a must-have: say which, beside the "dropped" rank
                 offer.why_not = "; ".join(offer.flags)
             offers.append(offer)

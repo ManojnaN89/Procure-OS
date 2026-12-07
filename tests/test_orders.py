@@ -1107,6 +1107,18 @@ def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(sh
         None,
     )
     assert last["flags"] == ["delivers 6 days after it is needed"]
+    assert [c["name"] for c in last["checks"]] == [  # every must-have is listed, passed or not
+        "Quote still valid",
+        "Minimum order met",
+        "Delivers by the need-by date",
+        "GST rate as expected",
+        "Supplier active",
+        "Approved for this category",
+        "GST details on file",
+    ]
+    assert [c["name"] for c in last["checks"] if not c["pass"]] == ["Delivers by the need-by date"]
+    assert last["checks"][2]["detail"] == "delivers 6 days after it is needed"
+    assert all(c["pass"] for c in line["offers"][0]["checks"])
     s1 = line["offers"][0]
     assert (s1["supplier_code"], s1["rank"], s1["value"], s1["charges"], s1["tax"], s1["landed"], s1["cost"]) == (
         "S1",
@@ -1127,7 +1139,12 @@ def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(sh
     # a requester may not read the quotation page at all (the quotation screen's permission), so there is no comparison
     refused = client.get(f"/api/rfqs/{rfq}", headers=requester)
     assert refused.status_code == 403 and "comparison" not in refused.json()
-    assert client.get("/api/rfqs", headers=buyer).json()[0]["quote_count"] == 3
+    listed = client.get("/api/rfqs", headers=buyer).json()[0]
+    assert listed["quote_count"] == 3
+    assert [(x["name"], x["qty"]) for x in listed["lines"]] == [(line["name"], line["qty"])]
+    # the best quote is the lowest total among suppliers that meet every must-have: S3 is cheaper but delivers late
+    assert listed["best_quote"]["supplier"] == line["offers"][0]["supplier_name"]
+    assert listed["best_quote"]["total"] == "975.50"
 
 
 def test_a_buyer_enters_a_quote_and_awards_over_the_api_and_a_requester_cannot(shop: Session, outbox: Outbox) -> None:

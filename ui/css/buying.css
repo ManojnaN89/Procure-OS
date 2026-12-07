@@ -117,3 +117,8 @@
 .suite-table [data-column="actions"] .rfq-row-actions {
   display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1);
 }
+
+/* the RFQ list uses the full width; its recommendations sit below the table */
+.rfq-list-workspace { grid-template-columns: minmax(0, 1fr); }
+.rfq-list-workspace [data-column="rfq"] .suite-record-name { white-space: nowrap; }
+.rfq-list-workspace [data-column="best"] .cell-muted { display: block; }
