@@ -71,7 +71,7 @@ def stuck_figure(rows: list[dict[str, Any]]) -> dict[str, str]:
     stuck = sum(r["values"]["stuck"] for r in rows)
     worst = max(rows, key=lambda r: r["values"]["stuck"], default=None)
     sub = (
-        f"most at {worst['label'].lower()}"
+        f"{'at' if stuck == 1 else 'most at'} {worst['label'].lower()}"
         if stuck and worst
         else f"nothing waiting over {rules.STUCK_DAYS} working days"
     )

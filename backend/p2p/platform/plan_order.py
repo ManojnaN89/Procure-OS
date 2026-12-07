@@ -189,14 +189,14 @@ def _part(
         if ready
         else (f"{count(late_days, 'day')} late", "rejected")
         if late_days is not None and late_days > 0
+        else ("Stock check to confirm", "waiting")
+        if not expected and mr and mr["check_status"] in {"proposed", "confirming"}  # nothing is known to be short yet
         else ("Short", "rejected")
         if risk
         else ("Due on need-by", "waiting")
         if late_days == 0
         else ("On order", "sent")
         if expected
-        else ("Stock check to confirm", "waiting")
-        if mr and mr["check_status"] in {"proposed", "confirming"}
         else ("Awaiting supply", "waiting")
         if mr
         else ("Awaiting stock confirmation", "draft")

@@ -47,6 +47,20 @@ def _money(value: Decimal) -> Decimal:
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+class _Clock:
+    """The time on audit rows while the demo replays an earlier day: the hour of the step, a second per row."""
+
+    def __init__(self, day: date) -> None:
+        self.day, self.hour, self._rows = day, 9, 0
+
+    def at(self, hour: int) -> None:
+        self.hour, self._rows = hour, 0
+
+    def __call__(self) -> datetime:
+        self._rows += 1
+        return datetime.combine(self.day, time(self.hour), IST) + timedelta(seconds=self._rows)
+
+
 class _Run:
     def __init__(self, slug: str) -> None:
         self.slug = slug
@@ -59,6 +73,7 @@ class _Run:
         self._email: dict[str, str] = {r[1]: r[2] for r in people}
         self._designation: dict[str, str] = {r[0]: r[1] for r in people}
         self._invoice_seq = 0
+        self.clock: _Clock | None = None
         self.out = Populated(slug)
 
     # ---- plumbing -------------------------------------------------------------------------------------
@@ -149,8 +164,10 @@ class _Run:
 
     def approve_request(self, no: str) -> None:
         """Whoever the rules name for it approves (nothing to do when it approved itself)."""
+        self.at(10)
         while (who := self.waiting_on(no)) is not None:
             self.call(who, "POST", f"/api/requisitions/{no}/approve", {})
+        self._settle_approval_mail("request", no, "approval_step", "request_no")
 
     def orders_of(self, request_no: str) -> list[str]:
         return [
@@ -197,6 +214,7 @@ class _Run:
 
     def approve_order(self, po: str) -> None:
         """The person named by the order's rule approves each step."""
+        self.at(14)
         while pending := self.q(
             "select coalesce(s.delegate, s.approver), p.version from po_approval_step s "
             "join po p on p.no = s.po_no where s.po_no = :n and s.status = 'pending' "
@@ -210,9 +228,11 @@ class _Run:
                 f"/api/purchase-orders/{po}/approve",
                 {"comment": "Approved", "version": version},
             )
+        self._settle_approval_mail("po", po, "po_approval_step", "po_no")
 
     def send_order(self, po: str, *, acknowledge: bool = True) -> None:
         # Autopilot sends an order in the buyer's tier by itself; only an order still waiting is sent by the buyer
+        self.at(15)
         self._release_held(po)
         if self.q("select status from po where no = :n", n=po)[0][0] != "approved":
             if acknowledge:
@@ -253,6 +273,7 @@ class _Run:
         """The buyer records the supplier's acknowledgement of the version it was sent, by phone: each line on the date
         ordered (a date per line, block 8)."""
         self.send_order(po, acknowledge=False)  # a supplier acknowledges only what it was sent
+        self.at(16)
         version = int(self.q("select version from po where no = :n", n=po)[0][0])
         lines = {
             str(n): (promised_on or promised or need_by).isoformat()
@@ -266,18 +287,51 @@ class _Run:
             BUYER, "POST", f"/api/purchase-orders/{po}/acknowledge",
             {"version": version, "lines": lines, "note": note or "Confirmed by phone with the supplier's sales desk"},
         )  # fmt: skip
+        self.stamp("po", po, acknowledged_at=16)
 
     @contextmanager
     def on(self, day: date) -> Iterator[None]:
         previous = business_today() if today_is_pinned() else None
-        today = self.today
-        self.today = day
+        today, clock = self.today, self.clock
+        self.today, self.clock = day, _Clock(day)
         pin_today(day)
+        audit.set_clock(self.clock)
         try:
             yield
         finally:
-            self.today = today
+            self.today, self.clock = today, clock
             pin_today(previous)
+            audit.set_clock(clock)
+
+    def at(self, hour: int) -> None:
+        """The hour of the next step on a replayed day (the audit rows of the step carry it)."""
+        if self.clock:
+            self.clock.at(hour)
+
+    def _settle_approval_mail(self, kind: str, no: str, steps: str, key: str) -> None:
+        """The emails asking for a decision that has been made are stale: one still waiting to go is cancelled, one
+        already sent is marked read for its recipient. A step still waiting for its approver keeps its email."""
+        waiting = {
+            f"{kind}.{no}.{r[0]}.{r[1]}"
+            for r in self.q(f"select round, step from {steps} where {key} = :n and status = 'pending'", n=no)  # noqa: S608
+        }
+        for email_id, message_id, ref in self.q(
+            "select id, message_id, linked_id from email_message where linked_type = 'approval' "
+            "and linked_id like :p and status in ('queued', 'sent')",
+            p=f"{kind}.{no}.%",
+        ):
+            if any(str(ref).startswith(step) for step in waiting):
+                continue
+            if not outbox.cancel(self.db, message_id, "The decision was made before the email went out"):
+                self.db.execute(
+                    text(
+                        "insert into email_inbox_read (email_id, principal_kind, principal_id, read_at) "
+                        "select r.email_id, 'staff', r.user_id, now() from email_inbox_recipient r "
+                        "where r.email_id = :i and r.user_id is not null on conflict do nothing"
+                    ),
+                    {"i": email_id},
+                )
+            self.db.commit()
 
     def stamp(self, table: str, no: str, **hours: int) -> None:
         dates = {name: datetime.combine(self.today, time(hour), IST) for name, hour in hours.items()}
@@ -293,6 +347,7 @@ class _Run:
 
     def make_orders(self, no: str) -> None:
         self.db.rollback()
+        self.at(13)
         ordering.order_request(
             self.db, self.slug, no, user(self.login(BUYER)), as_of=self.today, consolidate=False, now=business_now()
         )
@@ -308,6 +363,7 @@ class _Run:
         cost_centre: str = "CC-PRD",
     ) -> str:
         self.db.rollback()
+        self.at(9)
         actor = user(self.login(requester))
         code = next(code for code, title in self._designation.items() if title == requester)
         department = str(
@@ -344,6 +400,7 @@ class _Run:
         return no
 
     def rfq(self, request: str, item: str, base: str, *, preferred: str | None = None, lead: int = 5) -> str:
+        self.at(11)
         self.source(request)
         rfq, proposal = self.rfq_of(request)
         self.send_rfq(rfq, proposal)
@@ -382,6 +439,7 @@ class _Run:
         if quote:
             supplier, price = quote
             rfq = self.rfq(no, item, price, preferred=supplier, lead=lead)
+            self.at(12)
             award = self.call(
                 BUYER,
                 "POST",
@@ -423,6 +481,7 @@ class _Run:
     ) -> str:
         actor = self.login(receiver)
         self.db.rollback()
+        self.at(10)
         receipt = goods.post_receipt(
             self.db,
             po,
@@ -432,7 +491,9 @@ class _Run:
             as_of=self.today,
             tenant=self.slug,
         )
+        self.stamp("goods_receipt", receipt.no, created_at=10)
         if receipt.pending_inspection:
+            self.at(12)
             goods.inspect(
                 self.db,
                 receipt.no,
@@ -451,6 +512,7 @@ class _Run:
     def invoice(
         self, po: str, *, price_factor: Decimal = Decimal(1), qty: Decimal | None = None, number: str | None = None
     ) -> dict[str, Any]:
+        self.at(14)
         head = self.q("select supplier_code from po where no = :n", n=po)[0]
         supplier = self.q("select gstin, e_invoice_applicable from supplier where code = :c", c=head[0])[0]
         line = self.q("select line_no, qty, unit_price from po_line where po_no = :n order by line_no limit 1", n=po)[0]
@@ -499,7 +561,7 @@ _HISTORY_DATES = {
     "po_approved_version": ("po_no", {"approved_at"}),
     "po_approval_step": ("po_no", {"acted_at"}),
     "po_version": ("po_no", {"made_at", "sent_at", "acknowledged_at"}),
-    "goods_receipt": ("no", {"inspected_at"}),
+    "goods_receipt": ("no", {"created_at", "inspected_at"}),
     "invoice": ("no", {"received_at"}),
 }
 
@@ -584,18 +646,20 @@ def _buyer_queue(run: _Run) -> None:
         run.approve_request(no)
         run.out.cases[story] = no
 
-    approval = run.call(
-        BUYER,
-        "POST",
-        "/api/vendors/SUP-002/categories",
-        {
-            "category": "MRO",
-            "scope": {"locations": [LOCATION]},
-            "reason": "Gujarat Bearings and Seals also supplies replacement drive belts to Chakan.",
-        },
-        expect=202,  # a new category for a supplier is a proposal the Manager approves
-    )
-    run.call(MANAGER, "POST", f"/api/admin/proposals/{approval['proposal_id']}/approve", {})
+    enquiry_day = _working_before(run, 6)
+    with run.on(enquiry_day):  # in force before the belt enquiry below went out
+        approval = run.call(
+            BUYER,
+            "POST",
+            "/api/vendors/SUP-002/categories",
+            {
+                "category": "MRO",
+                "scope": {"locations": [LOCATION]},
+                "reason": "Gujarat Bearings and Seals also supplies replacement drive belts to Chakan.",
+            },
+            expect=202,  # a new category for a supplier is a proposal the Manager approves
+        )
+        run.call(MANAGER, "POST", f"/api/admin/proposals/{approval['proposal_id']}/approve", {})
 
     for item, qty, price, story in (
         (
@@ -607,11 +671,13 @@ def _buyer_queue(run: _Run) -> None:
         ("RM-10", 150, "58.00", "Terminal boxes for a replacement motor batch. Suppliers have replied with prices."),
         ("SP-01", 45, "210.00", "V-belts for the standby test rig. The suppliers have responded to the enquiry."),
     ):
-        no = run.request(
-            item, qty, date.fromisoformat(run.day(15)), story, cost_centre="CC-MNT" if item == "SP-01" else "CC-PRD"
-        )
-        run.approve_request(no)
-        rfq = run.rfq(no, item, price)
+        need = date.fromisoformat(run.day(15))
+        # the enquiry went out last week and the suppliers have answered: its reply date is already past
+        with run.on(enquiry_day):
+            no = run.request(item, qty, need, story, cost_centre="CC-MNT" if item == "SP-01" else "CC-PRD")
+            run.approve_request(no)
+            run.stamp("request", no, created_at=9, submitted_at=9, decided_at=10)
+            rfq = run.rfq(no, item, price)
         run.out.cases[story] = rfq
 
 
@@ -627,7 +693,6 @@ def _deliveries(run: _Run) -> None:
             cost_centre="CC-TRY",
         )
         run.acknowledge(late, promised_on=due, note="The foundry confirmed the date but has sent no dispatch note.")
-        run.stamp("po", late, acknowledged_at=16)
     run.out.cases["Foundry missed dispatch"] = late
 
     with run.on(_working_before(run, 4)):
@@ -760,14 +825,11 @@ def _blocked_and_held(run: _Run) -> None:
         )
         for po in (price, short, reject):
             run.acknowledge(po)
-            run.stamp("po", po, acknowledged_at=16)
 
     with run.on(today - timedelta(days=2)):
         run.receive(price, 40)
         run.receive(short, 24)
-        run.out.cases["Bearings rejected with rust on the races"] = run.receive(
-            reject, 30, receiver=FINANCE, inspector=OPERATIONS, rejected=6
-        )
+        run.out.cases["Bearings rejected with rust on the races"] = run.receive(reject, 30, rejected=6)
     for po, factor, story in (
         (price, Decimal("1.08"), "Supplier billed eight percent above the order"),
         (short, Decimal(1), "Supplier billed all 30 kg after shipping only 24 kg"),
@@ -785,7 +847,6 @@ def _payable(run: _Run) -> None:
     with run.on(invoice_day - timedelta(days=12)):
         po = run.buy("RM-04", 30, invoice_day, "Impellers for the November pump lot.", requester=BUYER)
         run.acknowledge(po, promised_on=invoice_day)
-        run.stamp("po", po, acknowledged_at=16)
     with run.on(invoice_day):
         run.receive(po, 30)
         original = run.invoice(po)
@@ -834,7 +895,11 @@ def _payable(run: _Run) -> None:
 
 
 def _msme(run: _Run) -> None:
+    calendar = reference.calendar_for(run.db)
     received = run.today - timedelta(days=40)
+    # the 45-day deadline falls on a working day, so the date to pay by and the due date are one and the same
+    while not (calendar.is_working_day(received) and calendar.is_working_day(received + timedelta(days=45))):
+        received -= timedelta(days=1)
     with run.on(received - timedelta(days=8)):
         po = run.buy(
             "RM-06",
@@ -845,7 +910,6 @@ def _msme(run: _Run) -> None:
             quote=("SUP-002", "36.00"),
         )
         run.acknowledge(po, promised_on=received)
-        run.stamp("po", po, acknowledged_at=16)
     with run.on(received):
         run.receive(po, 220)
         invoice = run.invoice(po)
