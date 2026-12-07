@@ -22,8 +22,8 @@ const ErpView = {
   KINDS: [
     {
       key: "simulated",
-      name: "Simulated ERP",
-      reads: "The five CSV files a dataset's erp/ folder holds, read as if they were a client's export. It stands in until the client's own system can be reached.",
+      name: "ERP export files",
+      reads: "The five export files of the company's ERP, read from a stored folder. Used until the ERP itself can be reached.",
       posts: "Yes: the document is kept beside the exports and answered with the ERP's own number.",
     },
     {
@@ -44,8 +44,8 @@ const ErpView = {
   // no claim about a protocol, credentials, permissions or entities. Status is worked out from this company's row.
   CONNECTORS: [
     {
-      key: "sap", name: "SAP S/4HANA (simulated)", kind: "simulated",
-      line: "Released OData APIs over the synthetic SAP dataset; no real credentials.",
+      key: "sap", name: "SAP S/4HANA", kind: "simulated",
+      line: "Reads the five export files of the company's SAP.",
     },
     {
       key: "sftp", name: "SFTP folder", kind: "sftp",
@@ -258,11 +258,11 @@ const ErpView = {
     const connected = Boolean(this.connection);
     const synced = this.runs.some((run) => run.status === "done" || run.status === "partial");
     const active = !connected ? "connect" : !synced ? "sync" : "monitor";
-    return UI.stageStrip({ label: "ERP setup", stages: [
+    return `<div data-erp-stages>${UI.stageStrip({ label: "ERP setup", stages: [
       { name: "Connect", state: connected ? "done" : "current" },
       { name: "Sync", state: synced ? "done" : connected ? "current" : "todo" },
       { name: "Monitor", state: synced ? "current" : "todo" },
-    ] }) + UI.tabs("erpWizard", [
+    ] })}</div>` + UI.tabs("erpWizard", [
       { key: "connect", label: "Connect", html: this.stepConnect() },
       { key: "sync", label: "Sync", html: this.stepFirstSync() + this.syncLogCard() },
       { key: "monitor", label: "Monitor", html: this.stepFreshness() + this.stepOwnership() },
@@ -301,7 +301,7 @@ const ErpView = {
     return UI.card({
       title: this.stepTitle(1, "Connect and test", this.statusPill(c.status)),
       body: `<dl class="facts">
-          <div><dt>System</dt><dd>${this.esc(c.system || "—")}</dd></div>
+          <div><dt>System</dt><dd>${this.esc(this.systemName(c.system) || "—")}</dd></div>
           <div><dt>Kind</dt><dd>${UI.pill(kind, c.kind === "simulated" ? "info" : "done", { dot: false })}</dd></div>
           <div><dt>Status</dt><dd>${this.statusPill(c.status)}</dd></div>
           <div><dt>Last tested</dt><dd>${tested ? this.esc(tested) : `<span class="cell-muted">not tested since this page opened</span>`}</dd></div>
@@ -489,11 +489,11 @@ const ErpView = {
     }
     const kind = this.kindName(c.kind);
     return UI.card({
-      title: `${this.esc(c.system || "ERP")} ${UI.pill(kind, c.kind === "simulated" ? "info" : "done", { dot: false })}`,
-      sub: this.esc(c.name && c.name !== c.system ? c.name : "The company's ERP connection"),
+      title: `${this.esc(this.systemName(c.system) || "ERP")} ${UI.pill(kind, c.kind === "simulated" ? "info" : "done", { dot: false })}`,
+      sub: this.esc(c.name && c.name !== c.system ? this.systemName(c.name) : "The company's ERP connection"),
       body: `
         <dl class="facts">
-          <div><dt>System</dt><dd>${this.esc(c.system || "—")}</dd></div>
+          <div><dt>System</dt><dd>${this.esc(this.systemName(c.system) || "—")}</dd></div>
           <div><dt>Kind</dt><dd>${this.esc(kind)}</dd></div>
           <div><dt>Schedule</dt><dd>${this.esc(c.schedule || "—")}</dd></div>
           <div><dt>Status</dt><dd>${this.statusPill(c.status)}</dd></div>
@@ -855,7 +855,7 @@ const ErpView = {
       <td>${UI.documentNumber(r.internal_id)}</td>
       <td><span class="mono">${this.esc(r.external_key)}</span></td>
       <td>${r.label ? this.esc(r.label) : `<span class="cell-muted">—</span>`}</td>
-      <td>${this.esc(r.system)}</td>
+      <td>${this.esc(this.systemName(r.system))}</td>
       <td class="nowrap">${r.last_seen_at ? this.esc(this.exact(r.last_seen_at)) : `<span class="cell-muted">—</span>`}</td>
     </tr>`);
     return UI.card({
@@ -1245,7 +1245,7 @@ const ErpView = {
       }),
       refs: () => ({
         title: row.label || this.entityLabel(row.entity), number: row.internal_id,
-        items: facts([["ERP reference", row.external_key], ["System", row.system]]),
+        items: facts([["ERP reference", row.external_key], ["System", this.systemName(row.system)]]),
         activity: row.last_seen_at ? [{ title: "Last seen", date: row.last_seen_at }] : [],
       }),
       postings: () => ({
@@ -1470,6 +1470,16 @@ const ErpView = {
       const editor = ConfigurationAutomationView.policyEditor({ ...policy, [erpStep]: erpMode }, versions[0]?.revision ?? revision);
       ConfigurationAutomationView.openEditor(box, button, editor, () => this.loadAll());
     }));
+    // a step in the strip opens its own tab (Connect, Sync, Monitor): the strip and the tabs say the same thing
+    box.querySelectorAll("[data-erp-stages] .stage").forEach((stage, index) => {
+      const key = ["connect", "sync", "monitor"][index];
+      stage.setAttribute("role", "button");
+      stage.tabIndex = 0;
+      stage.style.cursor = "pointer";
+      const open = () => UI.showTab("erpWizard", key);
+      stage.addEventListener("click", open);
+      stage.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
+    });
     // the tab the person is on survives a sync or a test: the page redraws, and they stay where they were
     const tabs = document.getElementById("erpTabs");
     if (tabs) tabs.addEventListener("click", (e) => {
@@ -1566,6 +1576,11 @@ const ErpView = {
     if (Object.hasOwn(labels, value)) return labels[value];
     const words = String(value ?? "").replace(/_/g, " ").trim();
     return words ? words.charAt(0).toUpperCase() + words.slice(1) : "—";
+  },
+
+  /** A connection's system as people read it: the stored name may carry a "(simulated)" tag. */
+  systemName(system) {
+    return String(system || "").replace(/\s*\(simulated\)\s*$/i, "");
   },
 
   /** A connection's kind in the words the Integrations tab uses; a kind with no reader is left as stored. */
