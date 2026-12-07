@@ -375,31 +375,15 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": [
-        "Home",
-        "Master Data",
-        "Exceptions",
-        "Configuration",
-        "Company onboarding",
-        "Integrations",
-        "Audit & Jobs",
-    ],
+    "Admin": ["Home", "Items", "Exceptions", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
     "Requester": ["Home", "Purchase Requisitions"],
     "Buyer": ["Home", "Requisitions", "Suppliers"],
-    "Store": ["Home", "Goods Receipt", "Inventory", "Material Requests"],
-    "Quality": ["Home", "Quality Inspection", "Quality Holds"],
-    "Planner": ["Home", "Material Planning", "Master Data"],
-    "Approver": ["Home", "Supplier Management", "Supplier checks", "Approvals"],
-    "AP": ["Home", "Invoices", "Reconciliation"],
-    "Finance": [
-        "Home",
-        "Supplier checks",
-        "Reports",
-        "Reconciliation",
-        "Payments",
-        "Budgets & Period Close",
-        "Configuration",
-    ],
+    "Store": ["Home", "Planning", "Store", "Receiving", "Quality", "Items"],
+    "Quality": ["Home", "To inspect"],
+    "Planner": ["Home", "Production orders", "Items"],
+    "Approver": ["Home", "Master Data", "Suppliers", "Approvals"],
+    "AP": ["Home", "Invoices", "Overview"],
+    "Finance": ["Home", "Reconciliation", "Payments"],
 }
 
 
@@ -689,7 +673,7 @@ def test_the_agent_trail_shows_what_an_agent_did(company: Company, browser: Any)
     expect(steps_tab).to_have_attribute("aria-selected", "true")
     step.click()
     details = page.get_by_role("dialog", name="Lookup invoice", exact=True)
-    expect(details.get_by_role("link", name="Invoice INV-9", exact=True)).to_be_visible()
+    expect(details.get_by_role("link", name="INV-9", exact=True)).to_be_visible()
     expect(details).to_contain_text("approved for payment")
 
 

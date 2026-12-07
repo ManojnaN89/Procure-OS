@@ -300,6 +300,11 @@ const PurchaseOrdersView = {
     return null;
   },
 
+  /** The latest reminder to the supplier, from Autopilot or from a buyer. */
+  lastReminder(po) {
+    return [po.delivery_reminded_at, ...(po.reminders || []).map((r) => r.at)].filter(Boolean).sort().at(-1) || "";
+  },
+
   /** "Reminded today" / "Reminded 2d ago": the last reminder a person sent from here. */
   remindedWords(at) {
     if (!at) return "";
@@ -315,14 +320,16 @@ const PurchaseOrdersView = {
   },
 
   /** Row "Remind" / "Follow up": confirm, then the platform sends the email. */
-  remindFromList(button, key) {
-    UI.confirmInline(button, {
-      question: `Email a reminder for ${key}?`,
-      onYes: async () => {
-        await this.sendReminder(key, button.dataset.poAction === "remind" ? "order" : "delivery");
-        await this.loadRegister();
-      },
-    });
+  async remindFromList(button, key) {
+    const kind = button.dataset.poAction === "remind" ? "order" : "delivery";
+    // a dialog, not an inline question: the Action column is too narrow to hold one
+    if (!await UI.confirmAction({ title: `Email a reminder for ${key}?`, confirmLabel: "Send reminder" })) return;
+    try {
+      await this.sendReminder(key, kind);
+      await this.loadRegister();
+    } catch (error) {
+      UI.toast(error.message, "error");
+    }
   },
 
   actionHref(action, no) {
@@ -750,7 +757,7 @@ const PurchaseOrdersView = {
     if (["proposed", "waiting_approval"].includes(change)) return ["Supplier change requested",
       change === "proposed" ? "Waiting for Buyer review" : "Waiting for Manager review"];
     if (po.delivery_days_late) return [status === "part_received" ? "Waiting for the remaining delivery" : "Waiting for delivery",
-      po.delivery_reminded_at ? `Last reminder sent ${UI.date(po.delivery_reminded_at)}` : `no reminder sent to ${po.supplier} yet`,
+      this.lastReminder(po) ? `Last reminder sent ${UI.date(this.lastReminder(po))}` : `no reminder sent to ${po.supplier} yet`,
       `${plural(po.delivery_days_late, "day")} late`];
     if (status === "sent") return ["Waiting for supplier acceptance",
       po.ack_due_on ? `Confirmation due ${UI.date(po.ack_due_on)}` : "",
