@@ -1079,7 +1079,8 @@ def _explain(
     qty = [(ln["line_no"], v.qty_var) for ln, v in zip(lines, verdicts, strict=True) if rules.QTY in v.reasons]
     if qty:
         sentences.append(
-            "Quantity invoiced is more than was received and accepted: " + ", ".join(f"line {n} by {format_qty(q)}" for n, q in qty)
+            "Quantity invoiced is more than was received and accepted: "
+            + ", ".join(f"line {n} by {format_qty(q)}" for n, q in qty)
         )
     service = [(ln["line_no"], v.qty_var) for ln, v in zip(lines, verdicts, strict=True) if rules.SERVICE in v.reasons]
     if service:

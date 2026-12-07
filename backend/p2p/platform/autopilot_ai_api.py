@@ -83,7 +83,10 @@ class DecisionBody(Body):
 
 
 class AdviceBody(Body):
-    kind: Literal["request", "rfq", "contract", "supplier", "stock_item", "invoice", "material_request", "forecast"] | None = None
+    kind: (
+        Literal["request", "rfq", "contract", "supplier", "stock_item", "invoice", "material_request", "forecast"]
+        | None
+    ) = None
     ref: str | None = Field(default=None, max_length=240)
 
 
@@ -180,7 +183,9 @@ def _mutate(
     return dict(response)
 
 
-@router.get("/feed", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS, *advice_signals.ACTIONS))])
+@router.get(
+    "/feed", dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS, *advice_signals.ACTIONS))]
+)
 def feed(
     db: Db,
     ctx: Ctx,
@@ -225,7 +230,11 @@ def work_cards(body: AdviceBody, db: Db, ctx: Ctx) -> dict[str, Any]:
 
 @router.get(
     "/cards/{id}",
-    dependencies=[Depends(permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS, *advice_signals.ACTIONS, "replenishment.run"))],
+    dependencies=[
+        Depends(
+            permissions.require_any(*ai_feed.SUBJECT_READ_PERMISSIONS, *advice_signals.ACTIONS, "replenishment.run")
+        )
+    ],
 )
 def card(id: int, db: Db, ctx: Ctx) -> dict[str, Any]:
     """The decision card and its evidence, scoped to the underlying record."""

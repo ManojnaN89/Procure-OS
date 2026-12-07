@@ -254,13 +254,17 @@ function CutoverImport() {
 			});
 			void queryClient.invalidateQueries({ queryKey: ["company-readiness"] });
 		},
-		onError: (error) => setToast({ message: `${names}: ${error.message}`, failed: true }),
+		onError: (error) =>
+			setToast({ message: `${names}: ${error.message}`, failed: true }),
 	});
 	const report = load.data;
 	return (
 		<Section title="Open documents of the old system">
 			{toast ? (
-				<div role="status" className={`fixed right-6 bottom-6 z-50 max-w-sm rounded-md px-4 py-3 text-sm text-white shadow-lg ${toast.failed ? "bg-red-800" : "bg-green-800"}`}>
+				<div
+					role="status"
+					className={`fixed right-6 bottom-6 z-50 max-w-sm rounded-md px-4 py-3 text-sm text-white shadow-lg ${toast.failed ? "bg-red-800" : "bg-green-800"}`}
+				>
 					{toast.message}
 				</div>
 			) : null}
@@ -301,9 +305,23 @@ function CutoverImport() {
 					disabled={!files?.length || load.isPending}
 					onClick={() => load.mutate()}
 				>
-					{load.isPending ? <><span className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" /> Uploading…</> : dryRun ? "Check" : "Load"}
+					{load.isPending ? (
+						<>
+							<span className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" />{" "}
+							Uploading…
+						</>
+					) : dryRun ? (
+						"Check"
+					) : (
+						"Load"
+					)}
 				</Button>
-				{load.isPending ? <span role="status" className="flex items-center gap-2"><span className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" /> Checking {names}…</span> : null}
+				{load.isPending ? (
+					<span role="status" className="flex items-center gap-2">
+						<span className="size-3 animate-spin rounded-full border-2 border-current border-r-transparent" />{" "}
+						Checking {names}…
+					</span>
+				) : null}
 			</div>
 			{load.error ? (
 				<p role="alert" className="text-sm text-danger">

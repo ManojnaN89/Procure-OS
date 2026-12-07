@@ -162,7 +162,9 @@ def test_queued_po_notifies_the_buyer_once_with_the_dispatch_window(shop, outbox
 
     # Then the buyer's bell contains one actionable dispatch notice.
     (notice,) = shop.execute(
-        text("select title, link from notification where user_id = :buyer and kind = 'autopilot_progress' and link = :link"),
+        text(
+            "select title, link from notification where user_id = :buyer and kind = 'autopilot_progress' and link = :link"
+        ),
         {"buyer": buyer, "link": f"#/track/{no}"},
     ).all()
     assert notice.title.startswith(f"{no} goes to ")

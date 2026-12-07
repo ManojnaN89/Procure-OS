@@ -288,9 +288,16 @@ CASE_OWNERS = {
 
 
 CASE_RECORDS = {
-    "request_approval": "request", "sourcing": "request", "rfq_out": "rfq", "award": "rfq",
-    "po_approval": "po", "po_sent": "po", "awaiting_receipt": "po", "awaiting_invoice": "po",
-    "invoice_blocked": "invoice", "awaiting_payment": "invoice",
+    "request_approval": "request",
+    "sourcing": "request",
+    "rfq_out": "rfq",
+    "award": "rfq",
+    "po_approval": "po",
+    "po_sent": "po",
+    "awaiting_receipt": "po",
+    "awaiting_invoice": "po",
+    "invoice_blocked": "invoice",
+    "awaiting_payment": "invoice",
 }
 
 
@@ -315,10 +322,14 @@ def stuck_cases(
         }
         for row in cases:
             no = row["id"]
-            link = f"#/track/{quote(no, safe='')}?view=document" if (
-                can_track and reader.can_read(CASE_RECORDS[stage], no)
-            ) else None
-            output.append({**row, "stage": title, "owner": owners.get(no), "next_step": CASE_STEPS[stage], "link": link})
+            link = (
+                f"#/track/{quote(no, safe='')}?view=document"
+                if (can_track and reader.can_read(CASE_RECORDS[stage], no))
+                else None
+            )
+            output.append(
+                {**row, "stage": title, "owner": owners.get(no), "next_step": CASE_STEPS[stage], "link": link}
+            )
     return output
 
 

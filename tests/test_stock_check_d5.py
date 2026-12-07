@@ -476,9 +476,15 @@ def test_a_count_makes_the_stock_fresh_again(world: World) -> None:
 def test_the_person_who_asked_cannot_confirm_their_own_check(world: World) -> None:
     # given a material request raised by the storekeeper themselves
     demand = demand_sources.manual(
-        world.db, user(world.uid("store")), person_code="U02", department_code="PRD", location_code=CKN,
-        need_by=date.fromisoformat(NEED), lines=[demand_sources.ManualLine("RM-01", D(50), "NOS", D(50))],
-        source="Typed by the storekeeper", today=business_today(),
+        world.db,
+        user(world.uid("store")),
+        person_code="U02",
+        department_code="PRD",
+        location_code=CKN,
+        need_by=date.fromisoformat(NEED),
+        lines=[demand_sources.ManualLine("RM-01", D(50), "NOS", D(50))],
+        source="Typed by the storekeeper",
+        today=business_today(),
     )
     world.db.commit()
     check = stock_check.propose_one(world.db, mr_no=demand.no, tenant=world.slug)

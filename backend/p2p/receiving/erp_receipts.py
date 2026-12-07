@@ -367,10 +367,16 @@ def _check_row(db: Session, row: dict[str, Any]) -> str | None:
         return f"line {row['po_line_no']} is a service: confirm services in the app"
     try:
         item, _ = goods.check_arrival(
-            db, str(row["po_no"]), dict(line),
-            goods.LineIn(int(row["po_line_no"]), Decimal(row["qty_received"]),
-                         Decimal(row["qty_rejected"]) if row.get("qty_rejected") is not None else None),
-            row["received_on"], input_policy.load(db),
+            db,
+            str(row["po_no"]),
+            dict(line),
+            goods.LineIn(
+                int(row["po_line_no"]),
+                Decimal(row["qty_received"]),
+                Decimal(row["qty_rejected"]) if row.get("qty_rejected") is not None else None,
+            ),
+            row["received_on"],
+            input_policy.load(db),
         )
     except goods.ReceiptError as exc:
         return str(exc)

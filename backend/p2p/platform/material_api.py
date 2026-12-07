@@ -306,8 +306,10 @@ def _quantities(payload: dict[str, Any]) -> dict[int, Decimal] | None:
     if not isinstance(given, dict):
         raise HTTPException(422, "lines must map line numbers to quantities")
     try:
-        return {input_rules.integer(k, "Line number", minimum=1): input_rules.number(v, f"Line {k} quantity")
-                for k, v in given.items()}
+        return {
+            input_rules.integer(k, "Line number", minimum=1): input_rules.number(v, f"Line {k} quantity")
+            for k, v in given.items()
+        }
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -416,7 +418,9 @@ def stock_check_record(no: str, db: Db, ctx: CheckViewer) -> dict[str, Any]:
                 "id": line["mr_line_id"],
                 "item": line["item_name"],
                 "unit": line["unit"],
-                "whole_quantity": policy.whole(line["unit"], line["attributes"] if line["unit"] == line["base_uom"] else None),
+                "whole_quantity": policy.whole(
+                    line["unit"], line["attributes"] if line["unit"] == line["base_uom"] else None
+                ),
                 "qty": format_qty(line["qty"]),
                 "need_by": line["need_by"].isoformat(),
             }

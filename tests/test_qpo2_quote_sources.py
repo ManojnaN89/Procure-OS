@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import openpyxl
 import pytest
+
 from p2p.ai_steps.quote_reading import QuoteReading, ReadLine, RfqLine
 from p2p.ai_steps.runner import StepResult
 from p2p.platform import parsing, storage, ui_api
@@ -70,9 +71,7 @@ def _reply_session(monkeypatch, attachments, *, body=""):
 
 
 @pytest.mark.parametrize("long", [False, True])
-def test_email_prioritises_late_commercial_pages_and_names_everything_omitted(
-    monkeypatch, long
-):
+def test_email_prioritises_late_commercial_pages_and_names_everything_omitted(monkeypatch, long):
     attachments = {1: ("offer.pdf", b"%PDF-example")}
     pages = {1: "Bearing unit price INR 119.75", 2: "Payment terms and validity"}
     expected = []
@@ -90,13 +89,9 @@ def test_email_prioritises_late_commercial_pages_and_names_everything_omitted(
     db, draft, audit, get = _reply_session(monkeypatch, attachments)
     # The two commercial pages fit exactly. There is no budget for the later attachment.
     base = len("--- attachment offer.pdf ---\n")
-    budget = base + len(
-        "Page 24\nBearing unit price INR 119.75\nPage 25\nPayment terms and validity"
-    )
+    budget = base + len("Page 24\nBearing unit price INR 119.75\nPage 25\nPayment terms and validity")
     monkeypatch.setattr(replies, "MAX_ATTACHMENT_CHARS", budget)
-    monkeypatch.setattr(
-        parsing, "parse_document", lambda *_: parsing.ParsedDocument("", pages=pages)
-    )
+    monkeypatch.setattr(parsing, "parse_document", lambda *_: parsing.ParsedDocument("", pages=pages))
 
     def read(_, __, ___, source, **kwargs):
         assert "Bearing unit price INR 119.75" in source
@@ -130,17 +125,13 @@ def test_email_prioritises_late_commercial_pages_and_names_everything_omitted(
 
 @pytest.mark.parametrize("heading", ["Sr. No.", "S.No.", "Sl. No.", "Item No."])
 def test_portal_price_tables_accept_supplier_line_headings(monkeypatch, heading):
-    parsed = parsing.ParsedDocument(
-        "", tables=[parsing.ParsedTable([[heading, "Rate"], ["1", "119.75"]], page=4)]
-    )
+    parsed = parsing.ParsedDocument("", tables=[parsing.ParsedTable([[heading, "Rate"], ["1", "119.75"]], page=4)])
     monkeypatch.setattr(parsing, "parse_document", lambda *_: parsed)
 
     lines, evidence = portal_quotes.extract(None, RFQ, b"%PDF-example", ".pdf", {1})
 
     assert lines[0].unit_price == Decimal("119.75")
-    assert evidence == [
-        {"line_no": 1, "field": "unit_price", "token": "119.75", "locator": {"page": 4}}
-    ]
+    assert evidence == [{"line_no": 1, "field": "unit_price", "token": "119.75", "locator": {"page": 4}}]
 
 
 def test_portal_fallback_reads_a_table_on_its_page_and_reports_skipped_pages(
@@ -149,16 +140,12 @@ def test_portal_fallback_reads_a_table_on_its_page_and_reports_skipped_pages(
     base_models = ModuleType("docling.datamodel.base_models")
     base_models.DocumentStream = SimpleNamespace
     monkeypatch.setitem(sys.modules, base_models.__name__, base_models)
-    technical = SimpleNamespace(
-        text="Technical drawing " * 10, prov=[SimpleNamespace(page_no=1)]
-    )
+    technical = SimpleNamespace(text="Technical drawing " * 10, prov=[SimpleNamespace(page_no=1)])
     frame = SimpleNamespace(
         columns=["Product", "Unit price"],
         values=SimpleNamespace(tolist=lambda: [["B-001", "119.75"]]),
     )
-    table = SimpleNamespace(
-        prov=[SimpleNamespace(page_no=8)], export_to_dataframe=lambda _: frame
-    )
+    table = SimpleNamespace(prov=[SimpleNamespace(page_no=8)], export_to_dataframe=lambda _: frame)
     doc = SimpleNamespace(
         iterate_items=lambda: [(technical, 0)],
         tables=[table],
@@ -174,9 +161,7 @@ def test_portal_fallback_reads_a_table_on_its_page_and_reports_skipped_pages(
     monkeypatch.setattr(replies, "Session", lambda *_, **__: nullcontext(Mock()))
 
     def extract(_, messages, schema, **kwargs):
-        assert json.loads(messages[1]["content"])["pages"] == {
-            "8": "Product | Unit price\nB-001 | 119.75"
-        }
+        assert json.loads(messages[1]["content"])["pages"] == {"8": "Product | Unit price\nB-001 | 119.75"}
         return SimpleNamespace(
             value=schema(
                 lines=[
@@ -194,9 +179,7 @@ def test_portal_fallback_reads_a_table_on_its_page_and_reports_skipped_pages(
             )
         )
 
-    monkeypatch.setattr(
-        ui_api, "assistant_gateway", lambda: SimpleNamespace(extract=extract)
-    )
+    monkeypatch.setattr(ui_api, "assistant_gateway", lambda: SimpleNamespace(extract=extract))
     notes = []
     lines, evidence = portal_quotes.extract(
         SimpleNamespace(db=Mock()),
@@ -210,9 +193,7 @@ def test_portal_fallback_reads_a_table_on_its_page_and_reports_skipped_pages(
 
     assert lines[0].unit_price == Decimal("119.75")
     assert evidence[0]["locator"] == {"page": 8}
-    assert notes == [
-        "Page 1 of technical-offer.pdf was not read. Check the payment, validity and deviation terms."
-    ]
+    assert notes == ["Page 1 of technical-offer.pdf was not read. Check the payment, validity and deviation terms."]
 
 
 def test_email_reads_the_completed_excel_form_exactly_without_a_model(monkeypatch):
@@ -255,9 +236,7 @@ def test_email_reads_the_completed_excel_form_exactly_without_a_model(monkeypatc
     )
     monkeypatch.setattr(replies, "_payment_code", lambda *_: "NET30")
     monkeypatch.setattr(replies.input_policy, "gst_rates", lambda *_: [Decimal(18)])
-    step = Mock(
-        side_effect=AssertionError("The workbook should be read without a model")
-    )
+    step = Mock(side_effect=AssertionError("The workbook should be read without a model"))
     monkeypatch.setattr(replies, "run_step", step)
 
     assert replies.read_reply(db, "synthetic", 7, Mock(), as_of=TODAY) == 51
@@ -279,9 +258,7 @@ def test_email_reads_the_completed_excel_form_exactly_without_a_model(monkeypatc
         "2026-12-31",
         12,
     )
-    assert offer["freight_included"] and Decimal(
-        offer["packing_forwarding"]
-    ) == Decimal("17.15")
+    assert offer["freight_included"] and Decimal(offer["packing_forwarding"]) == Decimal("17.15")
     evidence = json.loads(draft["rd"])
     assert evidence["quote_sheet_fields"]["1"]["1"]["quotation_no"] == "OFFER-123"
     assert "119.75" in evidence["attachment_text"]["1"]
@@ -326,15 +303,14 @@ def test_email_fills_only_missing_values_from_prose_when_the_sheet_is_incomplete
     assert replies.read_reply(db, "synthetic", 7, Mock(), as_of=TODAY) == 51
 
     assert draft["st"] == "pending"
-    assert [
-        Decimal(line["unit_price"]) for line in json.loads(draft["pr"])["lines"]
-    ] == [Decimal("119.75"), Decimal("45.25")]
+    assert [Decimal(line["unit_price"]) for line in json.loads(draft["pr"])["lines"]] == [
+        Decimal("119.75"),
+        Decimal("45.25"),
+    ]
 
 
 def test_an_oversized_commercial_page_is_flagged_as_partly_read():
-    parsed = parsing.ParsedDocument(
-        "", pages={1: "Technical drawing", 2: "Unit price 119.75 " + "terms " * 10}
-    )
+    parsed = parsing.ParsedDocument("", pages={1: "Technical drawing", 2: "Unit price 119.75 " + "terms " * 10})
     notes = []
 
     pages = replies._offer_pages(parsed, "offer.pdf", 27, notes)

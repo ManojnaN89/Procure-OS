@@ -120,7 +120,10 @@ def test_a_live_company_keeps_its_opening_stock_and_bank_accounts(apex: Apex, tm
     _rewrite(copy / "master" / "supplier_bank_account.csv", new_account)
     with Session(routing.engine_for(apex.slug)) as db:
         report = import_masters(db, copy)
-        assert report.mode == "update" and {p.table for p in report.rejected} == {"stock_opening", "supplier_bank_account"}
+        assert report.mode == "update" and {p.table for p in report.rejected} == {
+            "stock_opening",
+            "supplier_bank_account",
+        }
         assert sorted(map(str, db.execute(text("select * from stock_opening")).all())) == opening
         assert sorted(map(str, db.execute(text("select * from supplier_bank_account")).all())) == banks
     refused = [p.reason for p in report.rejected]

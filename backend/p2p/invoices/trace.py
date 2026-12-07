@@ -151,9 +151,7 @@ def chain(db: Session, no: str) -> dict[str, Any] | None:
     if kind == "invoice":
         invoices.add(no)
     payment_seeds = _payment_seeds(db, kind, no)
-    invoices |= _set(
-        db, "select invoice_no from payment_allocation where payment_no = any(:p)", p=list(payment_seeds)
-    )
+    invoices |= _set(db, "select invoice_no from payment_allocation where payment_no = any(:p)", p=list(payment_seeds))
     invoices |= _set(db, "select no from invoice where ref_invoice_no = any(:i)", i=list(invoices))
     items = {
         "production_order": _production_orders(db, mrs, no if kind == "production_order" else None),
@@ -172,7 +170,8 @@ def chain(db: Session, no: str) -> dict[str, Any] | None:
     items["payment_run"] = [
         _item(r["no"], r["run_date"], r["status"], amount=r["total"], who=who(r["approved_by"] or r["proposed_by"]))
         for r in _rows(
-            db, "select no, run_date, status, total, approved_by, proposed_by from payment_run where no = any(:r) order by no",
+            db,
+            "select no, run_date, status, total, approved_by, proposed_by from payment_run where no = any(:r) order by no",
             r=list(runs),
         )
     ]
@@ -461,9 +460,7 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
     return out
 
 
-def _payments(
-    db: Session, invoices: set[str], pos: set[str], who: People, seeds: set[str]
-) -> list[dict[str, Any]]:
+def _payments(db: Session, invoices: set[str], pos: set[str], who: People, seeds: set[str]) -> list[dict[str, Any]]:
     serves = _linked(
         db,
         "select distinct p.no, s.request_no, s.request_line_no from payment p "

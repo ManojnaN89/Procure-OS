@@ -196,13 +196,23 @@ def pending_receipt_sql(order: str, line: str) -> str:
 
 
 def receipt_limit(
-    db: Session, po_no: str, line: dict[str, Any], item: dict[str, Any], as_of: date, policy: Policy, *,
+    db: Session,
+    po_no: str,
+    line: dict[str, Any],
+    item: dict[str, Any],
+    as_of: date,
+    policy: Policy,
+    *,
     include_pending: bool = True,
 ) -> ReceiptLimit:
-    pending = db.scalar(
-        text(pending_receipt_sql(":p", ":l")),
-        {"p": po_no, "l": line["line_no"]},
-    ) if include_pending else 0
+    pending = (
+        db.scalar(
+            text(pending_receipt_sql(":p", ":l")),
+            {"p": po_no, "l": line["line_no"]},
+        )
+        if include_pending
+        else 0
+    )
     unit = line["uom"]
     whole = item["serialised"] or policy.whole(unit, item["attributes"] if unit == item["base_uom"] else None)
     received = Decimal(line["received_qty"]) + Decimal(pending or 0)
@@ -210,7 +220,12 @@ def receipt_limit(
 
 
 def check_arrival(
-    db: Session, po_no: str, line: dict[str, Any], received: LineIn, as_of: date, policy: Policy,
+    db: Session,
+    po_no: str,
+    line: dict[str, Any],
+    received: LineIn,
+    as_of: date,
+    policy: Policy,
 ) -> tuple[dict[str, Any], rules.SplitResult]:
     """Check a delivery against the same remaining allowance used by the form and the ERP import."""
     item = _item(db, line["item_code"])
@@ -219,7 +234,9 @@ def check_arrival(
         if received.qty_received.is_finite() and received.qty_received > limit.maximum:
             raise ValueError(limit.words)
         policy.quantity(received.qty_received, line["uom"], "Quantity received", whole=limit.whole)
-        policy.quantity(received.qty_rejected or Decimal(0), line["uom"], "Quantity rejected", whole=limit.whole, zero=True)
+        policy.quantity(
+            received.qty_rejected or Decimal(0), line["uom"], "Quantity rejected", whole=limit.whole, zero=True
+        )
         arriving = rules.split(received.qty_received, received.qty_rejected)
         if item["stocked"]:
             policy.stock_quantity(
@@ -743,8 +760,12 @@ def inspect(
         # A receipt entered before whole-unit validation may already carry a fractional arrival.
         legacy_fraction = limit.whole and Decimal(waiting[line_no]["qty_received"]) % 1 != 0
         try:
-            policy.quantity(d.qty_accepted, row["uom"], "Quantity accepted", zero=True, whole=limit.whole and not legacy_fraction)
-            policy.quantity(d.qty_rejected, row["uom"], "Quantity rejected", zero=True, whole=limit.whole and not legacy_fraction)
+            policy.quantity(
+                d.qty_accepted, row["uom"], "Quantity accepted", zero=True, whole=limit.whole and not legacy_fraction
+            )
+            policy.quantity(
+                d.qty_rejected, row["uom"], "Quantity rejected", zero=True, whole=limit.whole and not legacy_fraction
+            )
         except ValueError as exc:
             raise ReceiptError(f"Line {line_no}. {exc}", status=422) from None
         room = limit.maximum

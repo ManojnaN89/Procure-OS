@@ -82,7 +82,9 @@ def test_people_only_get_their_own_sent_mail_and_codes(
             private_id = _message_id(db, private)
             other_id = _message_id(db, other)
             shared_id = _message_id(db, shared)
-            otp.OneTimeCodes("approval").issue(db, "REQ-1", uid, subject="Approval code", now=NOW + timedelta(minutes=3))
+            otp.OneTimeCodes("approval").issue(
+                db, "REQ-1", uid, subject="Approval code", now=NOW + timedelta(minutes=3)
+            )
             code_mail = db.execute(
                 text("select id, body_text, inbox_body from email_message where subject = 'Approval code'")
             ).one()
@@ -157,7 +159,9 @@ def test_smtp_uses_the_same_message_with_or_without_authentication(
     monkeypatch.setattr(mail.smtplib, "SMTP", connection)
 
     # When the platform sends both body formats
-    mail.send_email("recipient@company.example", "Test email", "Plain", html="<p>HTML</p>", message_id="<test@app.example>")
+    mail.send_email(
+        "recipient@company.example", "Test email", "Plain", html="<p>HTML</p>", message_id="<test@app.example>"
+    )
 
     # Then Gmail upgrades to TLS before authenticating; the message is the same in both modes
     connection.assert_called_once_with(settings.smtp_host, settings.smtp_port, timeout=10)

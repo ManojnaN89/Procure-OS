@@ -370,9 +370,7 @@ def test_confirming_a_reply_keeps_its_date_payment_warranty_validity_and_include
         "Seal Rs 190, GST 18%. Delivery in 7 weeks. Payment NET45. Warranty 12 months. Valid 15 days. Freight included."
     )
     shop.execute(
-        text(
-            "insert into payment_terms (code, days, baseline) values ('TEST-ACCEPT45', 45, 'acceptance_date')"
-        )
+        text("insert into payment_terms (code, days, baseline) values ('TEST-ACCEPT45', 45, 'acceptance_date')")
     )
     shop.commit()
     answer = QuoteReading(

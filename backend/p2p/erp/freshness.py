@@ -107,7 +107,7 @@ def _file_stamp(db: Session, entity: str) -> datetime | None:
     if kind is None:
         return None
     # Uploads record per-file validation counts. Connector loads use a different shape in this same history.
-    return db.execute(
+    stamp: datetime | None = db.execute(
         text("""
         select max(imported_at) from demand_import
         cross join lateral (select files -> cast(:kind as text) as summary) f
@@ -117,6 +117,7 @@ def _file_stamp(db: Session, entity: str) -> datetime | None:
     """),
         {"kind": kind},
     ).scalar_one()
+    return stamp
 
 
 def required_entities(db: Session, entities: list[str] | tuple[str, ...]) -> list[str]:

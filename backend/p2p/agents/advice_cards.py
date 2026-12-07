@@ -41,9 +41,11 @@ def verified(candidate: Wording, signal: advice_signals.Signal) -> str | None:
     source = grounded_note.source_text(signal.summary, {fact["label"]: fact["value"] for fact in signal.facts})
     ids = {fact["id"] for fact in signal.facts}
     names = [
-        fact["value"] for fact in signal.facts
+        fact["value"]
+        for fact in signal.facts
         if fact["label"] in {"Item", "Supplier", "Requester", "Approver"}
-        and isinstance(fact["value"], str) and contains_text(signal.summary, fact["value"])
+        and isinstance(fact["value"], str)
+        and contains_text(signal.summary, fact["value"])
     ]
     if (
         not words

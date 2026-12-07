@@ -149,13 +149,16 @@ class Reader:
     def _request(self, no: str) -> bool:
         if self._stores_request(no):
             return True
-        if self.has("request", no, "material.manage", "replenishment.run") and self.db.execute(
-            text("""
+        if (
+            self.has("request", no, "material.manage", "replenishment.run")
+            and self.db.execute(
+                text("""
                 select 1 from recommendation where kind = 'reorder_point' and status = 'accepted'
                   and decision_note = :no and engine_figures->>'owner_id' = :uid limit 1
             """),
-            {"no": no, "uid": str(self.user_id)},
-        ).scalar():
+                {"no": no, "uid": str(self.user_id)},
+            ).scalar()
+        ):
             return True
         if not self.person:
             return False
@@ -278,28 +281,37 @@ class Reader:
         if kind == "request":
             return self._request(no)
         if kind == "rfq" and self.has(kind, no, "decision_records.view"):
-            if self.has(kind, no, "po.approve") and self.db.execute(
-                text("""
+            if (
+                self.has(kind, no, "po.approve")
+                and self.db.execute(
+                    text("""
                     select 1 from award_decision where rfq_no = :no and decided_by = :uid
                       and status in ('approved', 'rejected') limit 1
                 """),
-                {"no": no, "uid": str(self.user_id)},
-            ).scalar():
+                    {"no": no, "uid": str(self.user_id)},
+                ).scalar()
+            ):
                 return True
-            requests = self.db.execute(
-                text("""
+            requests = (
+                self.db.execute(
+                    text("""
                     select request_no from rfq where no = :no and request_no is not null
                     union select request_no from rfq_line where rfq_no = :no and request_no is not null
                 """),
-                {"no": no},
-            ).scalars().all()
+                    {"no": no},
+                )
+                .scalars()
+                .all()
+            )
             if requests and all(self._request(request) for request in requests):
                 return True
         if kind == "material_request" and self.person and self.has(kind, no, "request.view_own"):
-            return bool(self.db.execute(
-                text("select 1 from material_request where no = :no and requested_by = :person"),
-                {"no": no, "person": self.person},
-            ).scalar())
+            return bool(
+                self.db.execute(
+                    text("select 1 from material_request where no = :no and requested_by = :person"),
+                    {"no": no, "person": self.person},
+                ).scalar()
+            )
         if kind == "invoice" and self.person and self.has(kind, no, "decision_records.view"):
             if self.db.execute(
                 text("""
@@ -426,8 +438,12 @@ class Reader:
                         "stage": kind + "_approval",
                         "title": title,
                         "items": [
-                            {"no": r["no"], "date": r["date"], "status": r["status"],
-                             "who": people.display(people(r["actor"]))}
+                            {
+                                "no": r["no"],
+                                "date": r["date"],
+                                "status": r["status"],
+                                "who": people.display(people(r["actor"])),
+                            }
                             for r in approvals
                         ],
                     },

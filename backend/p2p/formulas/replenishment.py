@@ -33,7 +33,12 @@ def shortfall(policy: str | None, position: Decimal, *, max_qty: Decimal | None,
 
 
 def purchase_quantity(
-    need_base: Decimal, *, base_per_purchase_unit: Decimal, moq: Decimal, whole: bool = False, whole_purchase: bool = False
+    need_base: Decimal,
+    *,
+    base_per_purchase_unit: Decimal,
+    moq: Decimal,
+    whole: bool = False,
+    whole_purchase: bool = False,
 ) -> Decimal:
     """The quantity to put on the request, in the unit the item is bought in.
 

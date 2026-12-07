@@ -348,7 +348,9 @@ def _set(
     old_task = row["task_id"]
     if old_task and old_task != task_id and row["source_kind"] in ("erp_mrp", "erp_pr"):
         still_held = db.execute(
-            text("select 1 from autopilot_demand_line where task_id = :task and status in ('held', 'advancing') limit 1"),
+            text(
+                "select 1 from autopilot_demand_line where task_id = :task and status in ('held', 'advancing') limit 1"
+            ),
             {"task": old_task},
         ).first()
         if still_held is None:
@@ -639,7 +641,11 @@ def _finish_group(
             no,
             now=now,
             attempt_key=attempt_key,
-            source_facts={**_source_facts(db, rows[0], now), "duplicates": [], "recommendation_id": recs[rows[0]["id"]]},
+            source_facts={
+                **_source_facts(db, rows[0], now),
+                "duplicates": [],
+                "recommendation_id": recs[rows[0]["id"]],
+            },
         )
         if stopped is not None:
             return _hold(db, tenant, rows, bases, recs, now, task_id=stopped.task_id)
@@ -800,7 +806,9 @@ def _make_direct_request(db: Session, row: dict[str, Any], today: date) -> None:
     item = drafts.item_info(db, [row["item_code"]])[row["item_code"]]
     attributes = db.scalar(text("select attributes from item where code = :item"), {"item": item["code"]})
     unit, base_unit = row["uom"], item["base_uom"]
-    qty = quantities.round_up(Decimal(row["qty"]), quantities.whole_numbers_only(unit, attributes if unit == base_unit else None))
+    qty = quantities.round_up(
+        Decimal(row["qty"]), quantities.whole_numbers_only(unit, attributes if unit == base_unit else None)
+    )
     base = need_check.base_quantity(db, item, unit, qty)
     rounded_base = quantities.round_up(base, quantities.whole_numbers_only(base_unit, attributes))
     if rounded_base != base:

@@ -665,7 +665,7 @@ def _answer_limits(ctx: PortalContext, no: str, lines: list[dict[str, Any]]) -> 
         rule = tolerances.in_force(ctx.db, on)
     except tolerances.ToleranceError:
         return
-    categories = dict(
+    categories: dict[int, str | None] = dict(
         ctx.db.execute(
             text(
                 "select l.line_no, i.category_code from po_line l left join item i on i.code = l.item_code "

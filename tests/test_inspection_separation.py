@@ -58,9 +58,13 @@ def test_given_a_company_that_lets_the_receiver_inspect_when_the_receiver_inspec
     done = goods.inspect(store, gr, [goods.Decision(1, D("10"), D("0"))], logins["stores"], as_of=TODAY)
 
     assert done.accepted == {1: D("10")}
-    assert store.execute(
-        text("select count(*) from audit_event where action = 'grn.inspect_by_receiver' and entity_id = :g"), {"g": gr}
-    ).scalar_one() == 1
+    assert (
+        store.execute(
+            text("select count(*) from audit_event where action = 'grn.inspect_by_receiver' and entity_id = :g"),
+            {"g": gr},
+        ).scalar_one()
+        == 1
+    )
 
 
 def test_given_the_same_order_when_its_buyer_or_requester_inspects_then_the_duties_are_refused(

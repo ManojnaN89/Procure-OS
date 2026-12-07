@@ -62,8 +62,11 @@ def test_a_debit_line_with_the_payments_reference_and_amount_settles_that_paymen
 def test_payment_run_activity_pages_through_run_and_settlement_events(ledger: Session, outbox: Outbox) -> None:
     run, _, pay_no, finance, _ = _run(ledger, outbox)
     statement.import_statement(
-        ledger, HEAD + f"2026-11-13,UTRACTIVITY,{pay_no},1180.00,0.00\n", finance,
-        today=date(2026, 11, 13), tenant=ledger.info["slug"],
+        ledger,
+        HEAD + f"2026-11-13,UTRACTIVITY,{pay_no},1180.00,0.00\n",
+        finance,
+        today=date(2026, 11, 13),
+        tenant=ledger.info["slug"],
     )
     headers = _headers(ledger.info["slug"], finance, "Finance")
     path = f"/api/records/payment_run/{run}/activity"

@@ -162,14 +162,19 @@ def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, mo
     cases = {"po_sent": [seven, eight], "awaiting_payment": [invoice]}
     monkeypatch.setattr(control_tower, "stage_items", lambda _, stage: cases.get(stage, []))
     monkeypatch.setattr(env.db, "execute", lambda *_: [("U-BUY", "Asha Shah")])
-    monkeypatch.setattr(track.Reader, "grants", {"po.approve": [(None, None)], "invoice.view": [(None, None)], "track.view": [(None, None)]})
+    monkeypatch.setattr(
+        track.Reader,
+        "grants",
+        {"po.approve": [(None, None)], "invoice.view": [(None, None)], "track.view": [(None, None)]},
+    )
     monkeypatch.setattr(track.Reader, "person", "U-MANAGER")
     monkeypatch.setattr(
         control_tower, "_rows", lambda *_, **kw: [{"no": number, "owner": "U-BUY"} for number in kw["nos"]]
     )
     # When the Manager opens the tile's control tower link
-    tile = manager.stuck_figure([{"label": "Supplier to accept", "values": {"stuck": 1}},
-                                 {"label": "Payment", "values": {"stuck": 1}}])
+    tile = manager.stuck_figure(
+        [{"label": "Supplier to accept", "values": {"stuck": 1}}, {"label": "Payment", "values": {"stuck": 1}}]
+    )
     age = int(parse_qs(urlsplit(tile["href"][1:]).query)["min_age"][0])
     result = workspace_api.control_tower_summary(env.db, env.ctx, min_age=age)
     # Then the PO link opens under the Manager's grant and the invoice has no unavailable link.
@@ -179,7 +184,8 @@ def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, mo
         ("PI-8", 8, "#/track/PI-8?view=document"),
     ]
     assert (result["rows"][0]["owner"], result["rows"][0]["next_step"]) == (
-        "Asha Shah", "Send the order or confirm it with the supplier",
+        "Asha Shah",
+        "Send the order or confirm it with the supplier",
     )
 
 
@@ -188,14 +194,29 @@ def test_manager_inbox_shows_a_legacy_budget_amount_and_matches_the_tiles_whole_
 ) -> None:
     # Given a budget proposal whose value was recorded only in its payload and a pending stock check.
     now = datetime(2026, 11, 6, 10, tzinfo=IST)
-    monkeypatch.setattr(decisions, "rows", lambda *_args, **_kwargs: [
-        {"action": "budget.adjust", "id": 1, "summary": "Add ₹1,000.00", "payload": {"amount": "1000.00"},
-         "value": None, "asked_by": None, "created_at": now},
-    ])
+    monkeypatch.setattr(
+        decisions,
+        "rows",
+        lambda *_args, **_kwargs: [
+            {
+                "action": "budget.adjust",
+                "id": 1,
+                "summary": "Add ₹1,000.00",
+                "payload": {"amount": "1000.00"},
+                "value": None,
+                "asked_by": None,
+                "created_at": now,
+            },
+        ],
+    )
     (budget,) = decisions._proposals(env.db, env.uid, TODAY, env.calendar)
-    monkeypatch.setattr(decisions, "rows", lambda *_args, **_kwargs: [
-        {"no": "SC-1", "mr_no": "MR-1", "order_no": "MO-1", "short": 1, "created_at": now},
-    ])
+    monkeypatch.setattr(
+        decisions,
+        "rows",
+        lambda *_args, **_kwargs: [
+            {"no": "SC-1", "mr_no": "MR-1", "order_no": "MO-1", "short": 1, "created_at": now},
+        ],
+    )
     (check,) = decisions._store_checks(env.db, TODAY, env.calendar)
     monkeypatch.setattr(settings, "number", lambda *_: Decimal(2))
     items = [budget, check, {"value": "612927.50"}]
@@ -209,7 +230,9 @@ def test_manager_inbox_shows_a_legacy_budget_amount_and_matches_the_tiles_whole_
     assert amount in manager.headline(env, items, stages, 0)
 
 
-def test_a_manager_reads_purchase_orders_only_at_the_granted_location(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_manager_reads_purchase_orders_only_at_the_granted_location(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     reader = track.Reader(env.db, env.uid)
     # the Manager reads orders through invoice.view at a location; approval rights alone do not open every order
     monkeypatch.setattr(track.Reader, "grants", {"invoice.view": [("CHAKAN", None)]})

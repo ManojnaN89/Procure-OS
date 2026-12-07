@@ -96,9 +96,7 @@ def _count(db: Session, table: str) -> int:
     return int(db.execute(text(f"select count(*) from {table}")).scalar_one())  # noqa: S608
 
 
-def _csv(
-    name: str, header: list[str], rows: list[list[str]]
-) -> dict[str, tuple[str, bytes, str]]:
+def _csv(name: str, header: list[str], rows: list[list[str]]) -> dict[str, tuple[str, bytes, str]]:
     path = Path(name)
     body = "\n".join(",".join(r) for r in [header, *rows]) + "\n"
     return {"file": (path.name, body.encode(), "text/csv")}
@@ -115,9 +113,7 @@ def _headers(slug: str, role: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(uid, slug, role)}"}
 
 
-def test_the_uploaded_file_s_name_is_kept_and_returned(
-    company: tuple[str, Session], db: Session
-) -> None:
+def test_the_uploaded_file_s_name_is_kept_and_returned(company: tuple[str, Session], db: Session) -> None:
     # given the ERP administrator's own file name for its production orders
     slug, _ = company
     admin = _headers(slug, "Store")
@@ -128,21 +124,15 @@ def test_the_uploaded_file_s_name_is_kept_and_returned(
     )
 
     # when it is loaded
-    resp = client.post(
-        "/api/demand/import/production_order", files=files, headers=admin
-    )
+    resp = client.post("/api/demand/import/production_order", files=files, headers=admin)
 
     # then the answer names the file the person uploaded, and the import is on record under it
     assert resp.status_code == 200
     body = resp.json()
     assert body["file_name"] == "acme-orders.csv"
-    source = db.execute(
-        text("select source from demand_import where id = :i"), {"i": body["import_id"]}
-    ).scalar_one()
+    source = db.execute(text("select source from demand_import where id = :i"), {"i": body["import_id"]}).scalar_one()
     assert source == "acme-orders.csv"
-    assert [
-        i["source"] for i in client.get("/api/demand/imports", headers=admin).json()
-    ] == ["acme-orders.csv"]
+    assert [i["source"] for i in client.get("/api/demand/imports", headers=admin).json()] == ["acme-orders.csv"]
 
 
 def test_the_import_result_keeps_row_reasons_and_links_to_the_production_order(
@@ -154,12 +144,7 @@ def test_the_import_result_keeps_row_reasons_and_links_to_the_production_order(
     path = "/api/demand/import/production_order"
     columns = ["order_no", "product_code", "qty", "need_by"]
     old = ["MO-REVIEW-1", "FG-01", "5", "2026-12-20"]
-    assert (
-        client.post(
-            path, headers=store, files=_csv("first.csv", columns, [old])
-        ).status_code
-        == 200
-    )
+    assert client.post(path, headers=store, files=_csv("first.csv", columns, [old])).status_code == 200
     files = _csv(
         "second.csv",
         columns,
@@ -176,9 +161,7 @@ def test_the_import_result_keeps_row_reasons_and_links_to_the_production_order(
     result = upload.json()
     detail_path = f"/api/demand/imports/{result['import_id']}"
     detail = client.get(detail_path, headers=store).json()
-    history = client.get(
-        "/api/demand/imports", headers=store, params={"import_id": result["import_id"]}
-    ).json()
+    history = client.get("/api/demand/imports", headers=store, params={"import_id": result["import_id"]}).json()
 
     # Then the new order and both reasons remain visible in history under the original upload.
     assert detail == result["documents"]
@@ -190,29 +173,18 @@ def test_the_import_result_keeps_row_reasons_and_links_to_the_production_order(
         file_result["already_loaded"],
         file_result["rejected"],
     ) == (1, 1, 1)
-    assert file_result["skipped_rows"] == [
-        {"line": 2, "reason": "Already loaded and unchanged."}
-    ]
-    assert file_result["rejected_rows"] == [
-        {"line": 4, "reason": "Quantity must be more than zero."}
-    ]
-    assert (
-        client.get(detail_path, headers=_headers(slug, "Requester")).status_code == 403
-    )
+    assert file_result["skipped_rows"] == [{"line": 2, "reason": "Already loaded and unchanged."}]
+    assert file_result["rejected_rows"] == [{"line": 4, "reason": "Quantity must be more than zero."}]
+    assert client.get(detail_path, headers=_headers(slug, "Requester")).status_code == 403
 
 
-def test_a_goods_receipt_file_is_not_loaded_as_demand(
-    company: tuple[str, Session], db: Session
-) -> None:
+def test_a_goods_receipt_file_is_not_loaded_as_demand(company: tuple[str, Session], db: Session) -> None:
     # given the receipt template the ERP screen also lists
     slug, _ = company
     admin = _headers(slug, "Store")
 
     # the template downloads from here, but the file itself is loaded by the receipt import, never as demand
-    assert (
-        client.get("/api/demand/templates/goods_receipt", headers=admin).status_code
-        == 200
-    )
+    assert client.get("/api/demand/templates/goods_receipt", headers=admin).status_code == 200
     resp = client.post(
         "/api/demand/import/goods_receipt",
         files=_csv(
@@ -226,9 +198,7 @@ def test_a_goods_receipt_file_is_not_loaded_as_demand(
     assert _count(db, "demand_import") == 0
 
 
-def test_a_check_lists_a_bad_row_and_writes_nothing(
-    company: tuple[str, Session], db: Session
-) -> None:
+def test_a_check_lists_a_bad_row_and_writes_nothing(company: tuple[str, Session], db: Session) -> None:
     # given a file with one row that cannot be loaded
     slug, _ = company
     files = _csv(
@@ -248,9 +218,7 @@ def test_a_check_lists_a_bad_row_and_writes_nothing(
     assert resp.status_code == 200
     body = resp.json()
     assert body["dry_run"] is True and body["import_id"] is None
-    assert body["rejected"] == [
-        {"line": 2, "reason": "Quantity must be more than zero."}
-    ]
+    assert body["rejected"] == [{"line": 2, "reason": "Quantity must be more than zero."}]
     for table in (
         "demand_import",
         "production_order",
@@ -260,9 +228,7 @@ def test_a_check_lists_a_bad_row_and_writes_nothing(
         assert _count(db, table) == 0, table
 
 
-def test_a_load_records_the_order_with_its_component_lines(
-    company: tuple[str, Session], db: Session
-) -> None:
+def test_a_load_records_the_order_with_its_component_lines(company: tuple[str, Session], db: Session) -> None:
     # given the ERP's order and then its component lines
     slug, _ = company
     admin = _headers(slug, "Store")
@@ -332,12 +298,7 @@ def test_only_production_planning_and_the_store_may_load_erp_demand(
     # when they open the import form and load a file, then only the business roles may proceed
     assert client.get("/api/demand/kinds", headers=headers).status_code == status
     assert client.get("/api/demand/imports", headers=headers).status_code == status
-    assert (
-        client.post(
-            "/api/demand/import/production_order", files=files, headers=headers
-        ).status_code
-        == status
-    )
+    assert client.post("/api/demand/import/production_order", files=files, headers=headers).status_code == status
     assert _count(db, "demand_import") == int(status == 200)
 
 
@@ -361,9 +322,7 @@ def test_an_erp_plan_refuses_fractional_counts_and_keeps_fractional_weights(
     loaded = client.post(path, headers=planner, files=files)
     again = client.post(path, headers=planner, files=files)
     assert loaded.status_code == 200 and loaded.json()["loaded"] == 1
-    assert loaded.json()["rejected"] == [
-        {"line": 2, "reason": "Quantity must be a whole number in NOS."}
-    ]
+    assert loaded.json()["rejected"] == [{"line": 2, "reason": "Quantity must be a whole number in NOS."}]
     assert again.status_code == 200 and again.json()["already_loaded"] == 1
 
     # Then the stored requirements keep the source number and the requests buy in the proper unit
@@ -412,16 +371,10 @@ def test_the_erp_requisition_file_loads_once_and_routes_purchases_by_value(
     slug, _ = company
     demo.configure(db, demo.company("apex"), slug)
     store = _headers(slug, "Store")
-    head_email, head_name = db.execute(
-        text("select email, name from org_user where code = 'U07'")
-    ).one()
+    head_email, head_name = db.execute(text("select email, name from org_user where code = 'U07'")).one()
     users.create_user(slug, head_email, "synthetic password", head_name, "Approver")
-    db.execute(
-        text("update autopilot_policy_version set enabled = true where revision = 1")
-    )
-    db.execute(
-        text("update stock_opening set qty = 0 where item_code in ('RM-01', 'RM-07')")
-    )
+    db.execute(text("update autopilot_policy_version set enabled = true where revision = 1"))
+    db.execute(text("update stock_opening set qty = 0 where item_code in ('RM-01', 'RM-07')"))
     db.commit()
     files = _csv(
         "ERP-PR-9001_9002_purchase_requisitions.csv",
@@ -466,25 +419,11 @@ def test_the_erp_requisition_file_loads_once_and_routes_purchases_by_value(
     )
 
     # When the person uses the wrong kind, then checks and loads under the kind offered by the wizard.
-    assert any(
-        k["kind"] == "erp_pr"
-        for k in client.get("/api/demand/kinds", headers=store).json()
-    )
-    wrong = client.post(
-        "/api/demand/import/production_order?dry_run=true", files=files, headers=store
-    )
-    assert (
-        wrong.status_code == 422
-        and "looks like an ERP purchase requisitions file" in wrong.json()["detail"]
-    )
-    check = client.post(
-        "/api/demand/import/erp_pr?dry_run=true", files=files, headers=store
-    )
-    assert (
-        check.status_code == 200
-        and check.json()["loaded"] == 2
-        and _count(db, "demand_import") == 0
-    )
+    assert any(k["kind"] == "erp_pr" for k in client.get("/api/demand/kinds", headers=store).json())
+    wrong = client.post("/api/demand/import/production_order?dry_run=true", files=files, headers=store)
+    assert wrong.status_code == 422 and "looks like an ERP purchase requisitions file" in wrong.json()["detail"]
+    check = client.post("/api/demand/import/erp_pr?dry_run=true", files=files, headers=store)
+    assert check.status_code == 200 and check.json()["loaded"] == 2 and _count(db, "demand_import") == 0
     load = client.post("/api/demand/import/erp_pr", files=files, headers=store)
     assert load.status_code == 200, load.text
 
@@ -494,10 +433,7 @@ def test_the_erp_requisition_file_loads_once_and_routes_purchases_by_value(
     assert _count(db, "material_requirement") == 2
     requests = {r["source_ref"]: r for r in loaded["documents"]["requests"]}
     assert requests["PR-9001"]["status"] == "approved"
-    assert (
-        requests["PR-9002"]["status"] == "submitted"
-        and requests["PR-9002"]["owner"] == head_name
-    )
+    assert requests["PR-9002"]["status"] == "submitted" and requests["PR-9002"]["owner"] == head_name
     amounts = dict(db.execute(text("select no, total_value from request")).all())
     assert [amounts[requests[pr]["no"]] for pr in ("PR-9001", "PR-9002")] == [
         Decimal("3800"),
@@ -508,9 +444,7 @@ def test_the_erp_requisition_file_loads_once_and_routes_purchases_by_value(
     assert _count(db, "material_requirement") == 2
 
 
-def test_mrp_plans_mo_3_after_the_erp_order_is_loaded(
-    company: tuple[str, Session], db: Session, dataset: Path
-) -> None:
+def test_mrp_plans_mo_3_after_the_erp_order_is_loaded(company: tuple[str, Session], db: Session, dataset: Path) -> None:
     # Given the made products and versioned bills supplied by the fresh Apex dataset
     slug, _ = company
     with (dataset / "erp" / "bom.csv").open(encoding="utf-8-sig", newline="") as handle:
@@ -539,9 +473,7 @@ def test_mrp_plans_mo_3_after_the_erp_order_is_loaded(
     assert Decimal(lines["RM-06"]["gross"]) == 40
 
 
-def test_one_company_never_sees_another_s_imports(
-    company: tuple[str, Session], db: Session
-) -> None:
+def test_one_company_never_sees_another_s_imports(company: tuple[str, Session], db: Session) -> None:
     # given two companies, the second with its own administrator
     slug, _ = company
     other = "db" + uuid.uuid4().hex[:8]

@@ -4,15 +4,16 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+from test_sourcing import PASSWORD, _headers, db  # noqa: F401 - fixture
+
 from p2p.formulas import supplier_master as rules
 from p2p.formulas.gstin import gstin_check_char
 from p2p.main import app
 from p2p.masters import suppliers
 from p2p.platform import proposals, tenants, users
 from p2p.platform.sod import user
-from sqlalchemy import text
-from sqlalchemy.orm import Session
-from test_sourcing import PASSWORD, _headers, db  # noqa: F401 - fixture
 
 client = TestClient(app)
 

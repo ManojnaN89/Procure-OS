@@ -17,9 +17,7 @@ def test_standard_rate_converts_to_the_document_unit_only_with_a_stored_factor(
     db = MagicMock()
     db.execute.return_value.scalar.side_effect = ["NOS", 2, "NOS"]
     db.execute.return_value.__iter__.return_value = iter([])
-    monkeypatch.setattr(
-        price_measures.standard_prices, "in_force", lambda db, item, on: D("8.50")
-    )
+    monkeypatch.setattr(price_measures.standard_prices, "in_force", lambda db, item, on: D("8.50"))
     factor = MagicMock(side_effect=[D(12), None])
     monkeypatch.setattr(price_measures.erp_uom, "factor", factor)
 
@@ -67,9 +65,7 @@ def test_order_preview_weights_the_percentage_by_standard_value_and_omits_unknow
         "COPPER": price_measures.Standard(D(850), 1, "KGS"),
         "SEAL": price_measures.Standard(D(20), 2, "NOS"),
     }
-    monkeypatch.setattr(
-        price_measures, "standard_for", lambda db, item, uom, on: standards.get(item)
-    )
+    monkeypatch.setattr(price_measures, "standard_for", lambda db, item, uom, on: standards.get(item))
 
     # When a buyer reads the order before receipt.
     result = price_measures.order_preview(db, "PO-DEMO-01")
@@ -136,9 +132,7 @@ def test_ppv_report_groups_both_offsets_and_overspend_and_uses_the_business_mont
     db.execute.return_value.one.return_value = (D("35.76"), 1)
 
     # When the report and tile read the same month.
-    ppv = price_measures.measures(
-        db, measure="ppv", on_from=ON.replace(day=1), on_to=ON
-    )["ppv"]
+    ppv = price_measures.measures(db, measure="ppv", on_from=ON.replace(day=1), on_to=ON)["ppv"]
     monthly = price_measures.monthly_ppv(db, ON)
 
     # Then each breakdown adds up to the accounting total.
@@ -160,15 +154,11 @@ def test_recommendation_uses_recorded_facts_and_keeps_dropped_quote_reasons(
 ):
     # Given a recommendation with history and quoted terms, a dearer offer, and an expired offer.
     db = MagicMock()
-    rule = selection.SelectionRule(
-        1, "total_cost", selection.Weights(D(1), D(0), D(0), D(0)), (), True
-    )
+    rule = selection.SelectionRule(1, "total_cost", selection.Weights(D(1), D(0), D(0), D(0)), (), True)
     winner = quotes.Offer("A", "Aster", "Q1", 1, D(88), D(0), D(88), D(880), D(10), 2,
                           charges=D(20), tax=D(90), landed=D(990), cost=D(900), rank=1,
                           delivery_date=date(2026, 12, 5))  # fmt: skip
-    other = quotes.Offer(
-        "B", "Birch", "Q2", 1, D(90), D(0), D(90), D(900), D(10), 3, cost=D(920), rank=2
-    )
+    other = quotes.Offer("B", "Birch", "Q2", 1, D(90), D(0), D(90), D(900), D(10), 3, cost=D(920), rank=2)
     expired = quotes.Offer("C", "Cedar", "Q3", 1, D(79), D(0), D(79), D(790), D(10), None,
                            flags=["expired on 02 December 2026"], cost=D(790))  # fmt: skip
     comparison_facts = {

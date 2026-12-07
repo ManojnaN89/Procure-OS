@@ -63,9 +63,10 @@ def test_store_can_confirm_its_erp_upload_but_not_its_own_typed_request(apex: Ap
     imported = _upload(apex, "MO-STORE-LOAD")
     (mr_no,) = imported["material_requests"]
     store = apex.uid("store")
-    assert apex.db.execute(
-        text("select created_by from material_request where no = :n"), {"n": mr_no}
-    ).scalar_one() == audit.SYSTEM.identity
+    assert (
+        apex.db.execute(text("select created_by from material_request where no = :n"), {"n": mr_no}).scalar_one()
+        == audit.SYSTEM.identity
+    )
     assert apex.db.execute(
         text("select actor_id from audit_event where action = 'demand.import' and entity_id = :id"),
         {"id": str(imported["import_id"])},
@@ -93,15 +94,19 @@ def test_store_can_confirm_its_erp_upload_but_not_its_own_typed_request(apex: Ap
 
 @pytest.mark.parametrize(("submit", "daily"), [(False, False), (False, True), (True, False), (True, True)])
 def test_confirmed_shortfall_is_submitted_or_waits_in_the_owners_worklist(
-    apex: Apex, submit: bool, daily: bool,
+    apex: Apex,
+    submit: bool,
+    daily: bool,
 ) -> None:
     keys = ("store_check_submit", "auto_store_check")
-    previous = dict(apex.db.execute(
-        text("select key, value from app_setting where key = any(:keys)"), {"keys": list(keys)}
-    ).all())
+    previous = dict(
+        apex.db.execute(text("select key, value from app_setting where key = any(:keys)"), {"keys": list(keys)}).all()
+    )
     try:
         for key, value in zip(keys, (submit, daily), strict=True):
-            apex.db.execute(text("update app_setting set value = :v where key = :k"), {"k": key, "v": str(value).lower()})
+            apex.db.execute(
+                text("update app_setting set value = :v where key = :k"), {"k": key, "v": str(value).lower()}
+            )
         apex.db.commit()
         (mr_no,) = _orders(apex, {"MO-TO-SUBMIT": ("2026-12-05", MO1)}).material_requests
         check_no = _proposed(apex, mr_no)
@@ -129,8 +134,10 @@ def test_confirmed_shortfall_is_submitted_or_waits_in_the_owners_worklist(
             assert request["approval"]["can_submit"] is True
             workspace = client.get("/api/workspace", headers=owner).json()
             assert any(
-                row["id"] == req_no for section in workspace["sections"]
-                if section["key"] == "stock_shortfall_drafts" for row in section["rows"]
+                row["id"] == req_no
+                for section in workspace["sections"]
+                if section["key"] == "stock_shortfall_drafts"
+                for row in section["rows"]
             )
             listing = client.get("/api/requisitions", headers=owner).json()
             assert any(row["id"] == req_no and row["mine"] and row["needs_me"] for row in listing)
@@ -194,17 +201,23 @@ def test_budget_uses_the_full_request_total_and_identifies_unbudgeted_cartons(ap
     (mr_no,) = _orders(apex, {"MO-BUDGET": ("2026-12-05", MO1)}).material_requests
     (no,) = _confirm(apex, _proposed(apex, mr_no))["requests"]
     carton = apex.db.execute(
-        text("select line_no, round(qty * est_price, 2) from request_line where request_no = :n and item_code = 'PK-01'"),
+        text(
+            "select line_no, round(qty * est_price, 2) from request_line where request_no = :n and item_code = 'PK-01'"
+        ),
         {"n": no},
     ).one()
-    apex.db.execute(text("update request_line set gl_code = null where request_no = :n and line_no = :l"),
-                    {"n": no, "l": carton[0]})
+    apex.db.execute(
+        text("update request_line set gl_code = null where request_no = :n and line_no = :l"), {"n": no, "l": carton[0]}
+    )
     apex.db.commit()
     workflow.submit(apex.db, apex.slug, no, user(apex.uid("production")))
     shown = client.get(f"/api/requisitions/{no}", headers=apex.headers("production", "Requester")).json()
-    assert Decimal(shown["amount"]) == apex.db.execute(
-        text("select sum(round(qty * est_price, 2)) from request_line where request_no = :n"), {"n": no}
-    ).scalar_one()
+    assert (
+        Decimal(shown["amount"])
+        == apex.db.execute(
+            text("select sum(round(qty * est_price, 2)) from request_line where request_no = :n"), {"n": no}
+        ).scalar_one()
+    )
     assert {"line_no": carton[0], "part": None, "amount": str(carton[1]), "reason": "No GL account"} in (
         shown["approval"]["budget_outside"]
     )

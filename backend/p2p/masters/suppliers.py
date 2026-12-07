@@ -404,8 +404,15 @@ def _need_bank_method(db: Session, method: str) -> None:
 
 
 def _verify_bank(
-    db: Session, code: str, account_id: int, method: str, evidence: Evidence, user_id: int,
-    *, revision: str | None = None, note: str = "",
+    db: Session,
+    code: str,
+    account_id: int,
+    method: str,
+    evidence: Evidence,
+    user_id: int,
+    *,
+    revision: str | None = None,
+    note: str = "",
 ) -> dict[str, Any]:
     row = db.execute(
         text(
@@ -510,8 +517,14 @@ def verify_banks(
         try:
             with db.begin_nested():
                 _verify_bank(
-                    db, account.code, account.account_id, method, account.evidence, user_id,
-                    revision=account.revision, note=note,
+                    db,
+                    account.code,
+                    account.account_id,
+                    method,
+                    account.evidence,
+                    user_id,
+                    revision=account.revision,
+                    note=note,
                 )
         except SupplierError as exc:
             reason = str(exc)

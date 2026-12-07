@@ -65,10 +65,15 @@ def _order_lists(ctx: PortalContext, today: date) -> dict[str, list[dict[str, An
             if due is None and (day := line.get("promised_date") or line.get("need_by")):
                 due = date.fromisoformat(day)
             if remaining > 0 and due and monday <= due <= sunday:
-                lines.append({
-                    "line_no": number, "item": line.get("description") or line.get("item_code"),
-                    "qty": format(remaining, "f"), "uom": line.get("uom"), "due_at": due,
-                })
+                lines.append(
+                    {
+                        "line_no": number,
+                        "item": line.get("description") or line.get("item_code"),
+                        "qty": format(remaining, "f"),
+                        "uom": line.get("uom"),
+                        "due_at": due,
+                    }
+                )
         if lines:
             lists["deliveries"].append({**core, "due_at": min(line["due_at"] for line in lines), "lines": lines})
     return lists
@@ -78,11 +83,16 @@ def _invoice_lists(ctx: PortalContext) -> dict[str, list[dict[str, Any]]]:
     lists: dict[str, list[dict[str, Any]]] = {"due": [], "paid": []}
     for invoice in portal.payment_items(ctx):
         paid = invoice["status"] == "paid"
-        lists["paid" if paid else "due"].append({
-            "id": invoice["id"], "no": invoice["invoice_no"], "status": invoice["status"],
-            "amount": invoice["net_paid"] if paid else invoice["gross_amount"],
-            "paid_amount": invoice["net_paid"], "due_at": invoice["paid_date"] if paid else invoice["due_date"],
-        })
+        lists["paid" if paid else "due"].append(
+            {
+                "id": invoice["id"],
+                "no": invoice["invoice_no"],
+                "status": invoice["status"],
+                "amount": invoice["net_paid"] if paid else invoice["gross_amount"],
+                "paid_amount": invoice["net_paid"],
+                "due_at": invoice["paid_date"] if paid else invoice["due_date"],
+            }
+        )
     return lists
 
 
@@ -107,7 +117,7 @@ def _bank(ctx: PortalContext) -> list[dict[str, Any]]:
 
 
 def _tasks(lists: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    actions = []
+    actions: list[dict[str, Any]] = []
     for section in ("quotes", "confirmations", "changes", "deliveries", "documents"):
         actions.extend({**row, "section": section} for row in lists[section])
     if lists["bank"] and lists["bank"][0]["status"] == "rejected":
@@ -135,7 +145,8 @@ def summary(ctx: PortalContext, now: datetime) -> dict[str, Any]:
         "bank": _bank(ctx),
     }
     return {
-        "supplier_name": name, "as_of": today,
+        "supplier_name": name,
+        "as_of": today,
         "counts": {section: len(lists[section]) for section in SECTIONS},
         "amounts": {section: _total(lists[section]) for section in ("due", "paid")},
         "bank_status": lists["bank"][0]["status"] if lists["bank"] else None,

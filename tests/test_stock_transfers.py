@@ -357,9 +357,9 @@ def test_a_blocked_lot_in_the_stock_history_loads_as_received_with_its_stock_blo
     assert report.rejected == [] and report.loaded["stock_lots"] == 1
     lot = session.execute(text("select id, status from stock_lot where batch_no = 'FAILED-01'")).one()
     assert lot.status == "received"
-    assert session.execute(text("select quality from stock_movement where lot_id = :l"), {"l": lot.id}).scalar_one() == (
-        "blocked"
-    )
+    assert session.execute(
+        text("select quality from stock_movement where lot_id = :l"), {"l": lot.id}
+    ).scalar_one() == ("blocked")
 
 
 def test_only_unreserved_usable_batches_are_transferred_in_fefo_order(store: Session, outbox: Outbox) -> None:  # noqa: F811

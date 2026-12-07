@@ -230,7 +230,9 @@ def manual(
         policy.need_by(need_by, today)
         for line in lines:
             unit, attrs = base[line.item_code]
-            policy.quantity(line.qty, line.unit, f"Quantity of {line.item_code}", attributes=attrs if line.unit == unit else None)
+            policy.quantity(
+                line.qty, line.unit, f"Quantity of {line.item_code}", attributes=attrs if line.unit == unit else None
+            )
             line.base_qty = policy.stock_quantity(line.base_qty, unit, f"Stock quantity of {line.item_code}", attrs)
     except ValueError as exc:
         raise DemandSourceError(str(exc)) from None

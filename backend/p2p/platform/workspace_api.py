@@ -497,7 +497,12 @@ def _finance(db: Session, today: date) -> list[dict[str, Any]]:
             "Invoices due: plan a payment run",
             "#/payments",
             [
-                _row(d["no"], d["no"], "#/payments", "due today" if d["due_date"] == today else f"due {d['due_date']:%d %b}")
+                _row(
+                    d["no"],
+                    d["no"],
+                    "#/payments",
+                    "due today" if d["due_date"] == today else f"due {d['due_date']:%d %b}",
+                )
                 for d in due
             ],
         )

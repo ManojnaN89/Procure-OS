@@ -262,7 +262,9 @@ def test_price_rises_are_judged_from_the_first_approved_price_and_the_variance_c
     shown = client.get(f"/api/purchase-orders/{po_no}/supplier-answer", headers=buyer).json()["changes"][0]
     assert (shown["base_value"], shown["rise_pct"]) == ("100", "2.50")
     assert shown["status"] == "waiting_approval" and not shown["can_decide"]
-    assert client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=buyer).status_code == 403
+    assert (
+        client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=buyer).status_code == 403
+    )
     shop.rollback()
     assert shop.execute(text("select value from proposal where action = 'po.supplier_price'")).scalar_one() == D(
         "25.00"

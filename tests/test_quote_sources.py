@@ -21,7 +21,9 @@ def _workbook(note: str) -> bytes:
     sheet = book.active
     assert sheet is not None
     sheet.title = "Quotation"
-    sheet.append(["Line", "Quantity", "Unit price", "GST %", "Currency", "Price includes GST", "Estimated delivery date"])
+    sheet.append(
+        ["Line", "Quantity", "Unit price", "GST %", "Currency", "Price includes GST", "Estimated delivery date"]
+    )
     sheet.append([1, 10, 118, 18, "INR", "Yes", "2026-11-15"])
     book.create_sheet("Notes").append([note])
     with io.BytesIO() as buffer:

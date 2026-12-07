@@ -40,9 +40,7 @@ class GatewayDecider:
             for s in sorted(specs, key=lambda spec: spec["function"]["name"])
         )
         instructions = [SYSTEM, *(str(m["content"]) for m in messages if m["role"] == "system")]
-        convo: list[dict[str, str]] = [
-            {"role": "system", "content": "\n\n".join([*instructions, f"Tools:\n{tools}"])}
-        ]
+        convo: list[dict[str, str]] = [{"role": "system", "content": "\n\n".join([*instructions, f"Tools:\n{tools}"])}]
         for m in messages:
             if m["role"] == "system":
                 continue

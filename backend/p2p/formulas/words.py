@@ -15,8 +15,16 @@ def place_words(name: str) -> str:
 
 
 _UNIT_WORDS = {
-    "NOS": "pcs", "PCS": "pcs", "OTH": "other", "OTHER": "other",
-    "KGS": "kg", "KG": "kg", "LTR": "litre", "LITRE": "litre", "MTR": "m", "M": "m",
+    "NOS": "pcs",
+    "PCS": "pcs",
+    "OTH": "other",
+    "OTHER": "other",
+    "KGS": "kg",
+    "KG": "kg",
+    "LTR": "litre",
+    "LITRE": "litre",
+    "MTR": "m",
+    "M": "m",
 }
 
 

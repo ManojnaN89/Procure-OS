@@ -180,7 +180,9 @@ def _lines(db: Session, requests: Sequence[str], final_prices: bool) -> list[dic
 
 
 def _charge_key(line: dict[str, Any]) -> tuple[str, tuple[str, ...], str, str | None, str | None]:
-    level = "cost_centre" if line["cost_centre_code"] else "department" if line["department_has_one"] else "cost_centres"
+    level = (
+        "cost_centre" if line["cost_centre_code"] else "department" if line["department_has_one"] else "cost_centres"
+    )
     return (line["gl_code"], tuple(line["scope"]), level,
             line["department_code"] if level == "department" else None, line["location"])  # fmt: skip
 
@@ -189,10 +191,13 @@ def outside_request(db: Session, no: str, checks: list[dict[str, Any]]) -> list[
     """Lines or parts that neither a charge budget nor a location budget covered at submission."""
     charged = {
         (c["gl_code"], tuple(c.get("cost_centres", [])), c.get("level"), c.get("department"), c.get("location"))
-        for c in checks if c.get("budget") is not None and c.get("level") != "location"
+        for c in checks
+        if c.get("budget") is not None and c.get("level") != "location"
     }
     locations = {
-        (c["gl_code"], c.get("location")) for c in checks if c.get("budget") is not None and c.get("level") == "location"
+        (c["gl_code"], c.get("location"))
+        for c in checks
+        if c.get("budget") is not None and c.get("level") == "location"
     }
     return [
         {

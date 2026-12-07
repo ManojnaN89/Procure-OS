@@ -123,7 +123,11 @@ def test_the_screen_loads_the_catalogue_and_saves_through_the_api_for_people_who
 
     made = client.post(
         "/api/requisitions",
-        json={"lines": [{"item_code": "B1", "qty": "4"}], "need_by": (business_today() + timedelta(days=7)).isoformat(), "reason": "spare"},
+        json={
+            "lines": [{"item_code": "B1", "qty": "4"}],
+            "need_by": (business_today() + timedelta(days=7)).isoformat(),
+            "reason": "spare",
+        },
         headers=requester,
     )
     assert made.status_code == 200
@@ -135,39 +139,58 @@ def test_the_screen_loads_the_catalogue_and_saves_through_the_api_for_people_who
     assert all(row["id"] != answer["id"] for row in client.get("/api/requisitions", headers=requester).json())
 
     assert (
-        client.post("/api/requisitions", json={"lines": "x", "need_by": (business_today() + timedelta(days=7)).isoformat()}, headers=requester).status_code
-        == 422
-    )
-    assert (
         client.post(
-            "/api/requisitions", json={"lines": [{"item_code": "B1"}], "need_by": (business_today() + timedelta(days=7)).isoformat()}, headers=requester
+            "/api/requisitions",
+            json={"lines": "x", "need_by": (business_today() + timedelta(days=7)).isoformat()},
+            headers=requester,
         ).status_code
         == 422
     )
     assert (
         client.post(
             "/api/requisitions",
-            json={"lines": [{"item_code": "B1", "qty": "x"}], "need_by": (business_today() + timedelta(days=7)).isoformat()},
+            json={"lines": [{"item_code": "B1"}], "need_by": (business_today() + timedelta(days=7)).isoformat()},
+            headers=requester,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/requisitions",
+            json={
+                "lines": [{"item_code": "B1", "qty": "x"}],
+                "need_by": (business_today() + timedelta(days=7)).isoformat(),
+            },
             headers=requester,
         ).status_code
         == 422
     )
     refused = client.post(
         "/api/requisitions",
-        json={"lines": [{"item_code": "NOPE", "qty": "1"}], "need_by": (business_today() + timedelta(days=7)).isoformat()},
+        json={
+            "lines": [{"item_code": "NOPE", "qty": "1"}],
+            "need_by": (business_today() + timedelta(days=7)).isoformat(),
+        },
         headers=requester,
     )
     assert refused.status_code == 422 and "NOPE" in refused.json()["detail"]
     no_such = client.post(
         "/api/requisitions",
-        json={"lines": [{"item_code": "B1", "qty": "1"}], "need_by": (business_today() + timedelta(days=7)).isoformat(), "cost_centre": "CC-NOPE"},
+        json={
+            "lines": [{"item_code": "B1", "qty": "1"}],
+            "need_by": (business_today() + timedelta(days=7)).isoformat(),
+            "cost_centre": "CC-NOPE",
+        },
         headers=requester,
     )
     assert no_such.status_code == 422 and "cost centre" in no_such.json()["detail"]
     assert (
         client.post(
             "/api/requisitions",
-            json={"lines": [{"item_code": "B1", "qty": "1"}], "need_by": (business_today() + timedelta(days=7)).isoformat()},
+            json={
+                "lines": [{"item_code": "B1", "qty": "1"}],
+                "need_by": (business_today() + timedelta(days=7)).isoformat(),
+            },
             headers=buyer,
         ).status_code
         == 403
@@ -199,8 +222,10 @@ def test_the_estimate_and_direct_draft_refuse_fractional_pieces_but_keep_fractio
     result = client.post(
         "/api/requisitions",
         headers=headers,
-        json={"lines": [{"item_code": "B1", "qty": "13"}, {"item_code": "F1", "qty": "12.36"}],
-              "need_by": (business_today() + timedelta(days=7)).isoformat()},
+        json={
+            "lines": [{"item_code": "B1", "qty": "13"}, {"item_code": "F1", "qty": "12.36"}],
+            "need_by": (business_today() + timedelta(days=7)).isoformat(),
+        },
     )
     assert result.status_code == 200, result.text
     saved = world.execute(text("select item_code, qty, base_qty from request_line order by item_code")).all()
@@ -401,14 +426,15 @@ def test_buying_excludes_drafts_and_requests_follow_both_order_lines_to_receipt(
     assert client.get(f"{url}/{no}", headers=requester).json()["status"] == "closed"
 
 
-
 def test_input_limits_warn_in_the_estimate_and_refuse_the_save(world: Session) -> None:
     world.execute(text("update item set stocked = false, standard_price = 100 where code = 'B1'"))
-    world.execute(text(
-        "insert into org_setting (key, value) values "
-        "('max_input_quantity', '20'), ('max_input_line_value', '150'), ('max_need_by_days', '30') "
-        "on conflict (key) do update set value = excluded.value"
-    ))
+    world.execute(
+        text(
+            "insert into org_setting (key, value) values "
+            "('max_input_quantity', '20'), ('max_input_line_value', '150'), ('max_need_by_days', '30') "
+            "on conflict (key) do update set value = excluded.value"
+        )
+    )
     world.commit()
     headers = _headers(world.info["slug"], _asker(world), "Requester")
     today = business_today()

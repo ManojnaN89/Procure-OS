@@ -49,8 +49,7 @@ def invented(note: Note, source: str) -> list[str]:
     if not note.summary.strip():
         bad.append("an empty summary")
     return bad + [
-        f"risk {risk!r}" for risk in note.risks
-        if not contains_text(source, normalise_text(risk).removeprefix("only "))
+        f"risk {risk!r}" for risk in note.risks if not contains_text(source, normalise_text(risk).removeprefix("only "))
     ]
 
 

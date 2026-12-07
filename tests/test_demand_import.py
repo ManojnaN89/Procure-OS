@@ -108,9 +108,7 @@ def _reasons(report: demand.DemandReport) -> dict[tuple[str, int], str]:
     return {(p.table, p.line): p.reason for p in report.rejected}
 
 
-def test_apex_input_files_load_every_order_and_material(
-    db: Session, dataset: Path
-) -> None:
+def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Path) -> None:
     # given Apex's ERP files; when they are imported
     report = demand.import_demand(db, dataset)
 
@@ -131,11 +129,7 @@ def test_apex_input_files_load_every_order_and_material(
         )
     ).one()
     assert (wire.qty, wire.need_by.isoformat()) == (D(216), "2027-01-10")
-    mo1 = db.execute(
-        text(
-            "select id, qty, need_by, location_code from production_order where order_no = 'MO-1'"
-        )
-    ).one()
+    mo1 = db.execute(text("select id, qty, need_by, location_code from production_order where order_no = 'MO-1'")).one()
     assert (mo1.qty, mo1.need_by.isoformat(), mo1.location_code) == (
         D(50),
         "2026-12-05",
@@ -154,9 +148,7 @@ def test_apex_input_files_load_every_order_and_material(
         mo1.id,
     )
     bearings = db.execute(
-        text(
-            "select qty from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-06'"
-        )
+        text("select qty from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-06'")
     ).scalar_one()
     assert bearings == 2 * 50
 
@@ -225,38 +217,23 @@ def test_bad_rows_are_listed_with_their_reasons(db: Session, tmp_path: Path) -> 
     assert reasons[("production_order", 3)].startswith("Needed by must be a date")
     assert reasons[("production_order", 4)] == "Quantity must be more than zero."
     assert reasons[("production_order", 5)] == "Fill in Order no."
+    assert reasons[("production_order", 6)] == "duplicate of line 2 (same ERP document and line)"
+    assert reasons[("production_order_line", 3)] == "Item code 'XX-99' is not in the item master."
     assert (
-        reasons[("production_order", 6)]
-        == "duplicate of line 2 (same ERP document and line)"
-    )
-    assert (
-        reasons[("production_order_line", 3)]
-        == "Item code 'XX-99' is not in the item master."
-    )
-    assert (
-        reasons[("production_order_line", 4)]
-        == "unit 'BOX' is not RM-08's unit (KGS) and no conversion from it is set"
+        reasons[("production_order_line", 4)] == "unit 'BOX' is not RM-08's unit (KGS) and no conversion from it is set"
     )
     assert reasons[("production_order_line", 5)] == "Quantity must be more than zero."
     assert "MO-8 has no header" in reasons[("production_order_line", 6)]
     assert reasons[("production_order_line", 7)] == "Quantity must be a number."
-    assert (
-        reasons[("production_order_line", 8)]
-        == "Quantity may have at most 4 decimal places."
-    )
+    assert reasons[("production_order_line", 8)] == "Quantity may have at most 4 decimal places."
     assert reasons[("demand_plan", 1)] == "demand_plan.csv: missing column Period."
     assert len(report.rejected) == 11
 
 
-def test_a_second_import_of_the_same_files_loads_nothing_and_says_so(
-    db: Session, dataset: Path
-) -> None:
+def test_a_second_import_of_the_same_files_loads_nothing_and_says_so(db: Session, dataset: Path) -> None:
     # given Apex's files already loaded
     first = demand.import_demand(db, dataset)
-    before = {
-        t: _count(db, t)
-        for t in ("production_order", "material_requirement", "product_demand")
-    }
+    before = {t: _count(db, t) for t in ("production_order", "material_requirement", "product_demand")}
 
     # when the same files are imported again
     second = demand.import_demand(db, dataset)
@@ -264,17 +241,12 @@ def test_a_second_import_of_the_same_files_loads_nothing_and_says_so(
     # then nothing new is loaded, every row is counted as loaded before, and the person is told
     assert second.rows_loaded == 0 and second.rejected == []
     assert second.already_loaded == first.rows_loaded
-    assert (
-        demand.summary(second)
-        == f"nothing new: all {first.rows_loaded} rows were loaded before"
-    )
+    assert demand.summary(second) == f"nothing new: all {first.rows_loaded} rows were loaded before"
     assert {t: _count(db, t) for t in before} == before
     assert _count(db, "demand_import") == 2  # both runs are on record
 
 
-def test_a_changed_order_is_applied_and_listed_with_what_changed(
-    db: Session, dataset: Path, tmp_path: Path
-) -> None:
+def test_a_changed_order_is_applied_and_listed_with_what_changed(db: Session, dataset: Path, tmp_path: Path) -> None:
     # given MO-1 loaded for 50 pumps
     demand.import_demand(db, dataset)
     rows = _rows(dataset / "inputs" / "production_order.csv")
@@ -289,12 +261,7 @@ def test_a_changed_order_is_applied_and_listed_with_what_changed(
     report = demand.import_demand(db, path)
 
     # then it is applied and listed with what changed; its lines (not in this file) keep their quantities
-    assert (
-        report.rows_loaded == 0
-        and report.rows_changed == 1
-        and report.already_loaded == 1
-        and report.rejected == []
-    )
+    assert report.rows_loaded == 0 and report.rows_changed == 1 and report.already_loaded == 1 and report.rejected == []
     change = report.changes[0]
     assert (change.doc_no, change.what) == ("MO-1", ["header_qty", "later"])
     assert (change.before["qty"], change.after["qty"], change.after["need_by"]) == (
@@ -305,28 +272,19 @@ def test_a_changed_order_is_applied_and_listed_with_what_changed(
     assert [p.reason for p in report.warnings] == [
         "MO-1: quantity 50 -> 60; its components were not in this import, so its material request is unchanged"
     ]
-    order = db.execute(
-        text("select qty, need_by from production_order where order_no = 'MO-1'")
-    ).one()
+    order = db.execute(text("select qty, need_by from production_order where order_no = 'MO-1'")).one()
     assert (order.qty, order.need_by.isoformat()) == (60, "2026-12-08")
     line = db.execute(
-        text(
-            "select base_qty, need_by from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-01'"
-        )
+        text("select base_qty, need_by from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-01'")
     ).one()
     assert (line.base_qty, line.need_by.isoformat()) == (
         50,
         "2026-12-08",
     )  # the date moved with the order
-    assert (
-        demand.summary(report)
-        == "loaded 0 rows; 1 changed; 1 loaded before and unchanged; 0 left out"
-    )
+    assert demand.summary(report) == "loaded 0 rows; 1 changed; 1 loaded before and unchanged; 0 left out"
 
 
-def test_a_new_line_of_a_loaded_order_attaches_to_it(
-    db: Session, dataset: Path, tmp_path: Path
-) -> None:
+def test_a_new_line_of_a_loaded_order_attaches_to_it(db: Session, dataset: Path, tmp_path: Path) -> None:
     # given MO-1 loaded; when the ERP adds a spare part line to it in a file of lines alone
     demand.import_demand(db, dataset)
     path = _write(
@@ -353,22 +311,14 @@ def test_a_new_line_of_a_loaded_order_attaches_to_it(
 
 
 def test_a_dry_run_reports_but_writes_nothing(db: Session, dataset: Path) -> None:
-    audits = int(
-        db.execute(
-            text("select count(*) from audit_event where action = 'demand.import'")
-        ).scalar_one()
-    )
+    audits = int(db.execute(text("select count(*) from audit_event where action = 'demand.import'")).scalar_one())
 
     report = demand.import_demand(db, dataset, dry_run=True)
 
     assert report.dry_run and report.rows_loaded > 0 and report.rejected == []
     for table in DEMAND_TABLES:
         assert _count(db, table) == 0, table
-    after = int(
-        db.execute(
-            text("select count(*) from audit_event where action = 'demand.import'")
-        ).scalar_one()
-    )
+    after = int(db.execute(text("select count(*) from audit_event where action = 'demand.import'")).scalar_one())
     assert after == audits
 
 
@@ -376,30 +326,19 @@ def test_every_import_is_audited_with_its_counts(db: Session, dataset: Path) -> 
     report = demand.import_demand(db, dataset, actor=user(42))
 
     row = db.execute(
-        text(
-            "select actor_type, actor_id, after from audit_event where action = 'demand.import' and entity_id = :i"
-        ),
+        text("select actor_type, actor_id, after from audit_event where action = 'demand.import' and entity_id = :i"),
         {"i": str(report.import_id)},
     ).one()
     assert (row.actor_type, row.actor_id) == ("user", "42")
     assert row.after["loaded"] == report.rows_loaded and row.after["rejected"] == 0
-    files = db.execute(
-        text("select files from demand_import where id = :i"), {"i": report.import_id}
-    ).scalar_one()
-    assert (
-        files["production_order_line"]["loaded"]
-        == report.loaded["production_order_line"]
-    )
+    files = db.execute(text("select files from demand_import where id = :i"), {"i": report.import_id}).scalar_one()
+    assert files["production_order_line"]["loaded"] == report.loaded["production_order_line"]
 
 
-def test_a_client_s_column_names_load_through_the_saved_mapping(
-    db: Session, tmp_path: Path
-) -> None:
+def test_a_client_s_column_names_load_through_the_saved_mapping(db: Session, tmp_path: Path) -> None:
     # given a client whose ERP calls the columns differently, and units in boxes of 10
     db.execute(
-        text(
-            "insert into uom_conversion (item_code, from_uom, to_uom, factor) values ('PK-01', 'BOX', 'NOS', 10)"
-        )
+        text("insert into uom_conversion (item_code, from_uom, to_uom, factor) values ('PK-01', 'BOX', 'NOS', 10)")
     )
     db.commit()
     names = {
@@ -408,12 +347,8 @@ def test_a_client_s_column_names_load_through_the_saved_mapping(
         "qty": "Order Qty",
         "need_by": "Finish Date",
     }
-    assert (
-        demand.save_mapping(db, user(1), "production_order", {"order_no": "Ord"}) == 1
-    )
-    assert (
-        demand.save_mapping(db, user(1), "production_order", names) == 2
-    )  # the latest version is used
+    assert demand.save_mapping(db, user(1), "production_order", {"order_no": "Ord"}) == 1
+    assert demand.save_mapping(db, user(1), "production_order", names) == 2  # the latest version is used
     demand.save_mapping(
         db,
         user(1),
@@ -439,9 +374,7 @@ def test_a_client_s_column_names_load_through_the_saved_mapping(
     assert report.rejected == []
     assert report.mappings == {"production_order": 2, "production_order_line": 1}
     assert db.execute(
-        text(
-            "select base_qty from material_requirement where source_doc_no = 'SAP-100'"
-        )
+        text("select base_qty from material_requirement where source_doc_no = 'SAP-100'")
     ).scalar_one() == D(20)
 
 
@@ -449,17 +382,13 @@ def test_a_mapping_to_a_column_we_do_not_have_is_refused(db: Session) -> None:
     with pytest.raises(demand.DemandError, match="colour is not a column"):
         demand.save_mapping(db, user(1), "production_order", {"colour": "Farbe"})
     with pytest.raises(demand.DemandError, match="same client column"):
-        demand.save_mapping(
-            db, user(1), "production_order", {"order_no": "X", "product_code": "X"}
-        )
+        demand.save_mapping(db, user(1), "production_order", {"order_no": "X", "product_code": "X"})
 
 
 def test_every_template_loads_as_it_is(db: Session, tmp_path: Path) -> None:
     # given our template of every kind, with its example row; when they are imported together
     for kind in KINDS:
-        (tmp_path / f"{kind}.csv").write_text(
-            demand.template_csv(kind), encoding="utf-8"
-        )
+        (tmp_path / f"{kind}.csv").write_text(demand.template_csv(kind), encoding="utf-8")
     report = demand.import_demand(db, tmp_path)
 
     # then each example row loads
@@ -467,9 +396,7 @@ def test_every_template_loads_as_it_is(db: Session, tmp_path: Path) -> None:
     assert report.loaded == dict.fromkeys(KINDS, 1)
 
 
-def test_open_requirements_come_earliest_need_by_first(
-    db: Session, dataset: Path, tmp_path: Path
-) -> None:
+def test_open_requirements_come_earliest_need_by_first(db: Session, dataset: Path, tmp_path: Path) -> None:
     demand.import_demand(db, dataset)
     _write(
         tmp_path / "mrp_result.csv",
@@ -512,9 +439,7 @@ def test_an_upload_loads_for_its_own_company_only(
     # given two companies; when the store of the first uploads its production orders
     slug, _ = company
     state = company_state.state_of
-    monkeypatch.setattr(
-        company_state, "state_of", lambda name: "live" if name == slug else state(name)
-    )
+    monkeypatch.setattr(company_state, "state_of", lambda name: "live" if name == slug else state(name))
     other = "do" + uuid.uuid4().hex[:8]
     assert tenants.create_tenant(other, load_reference=False).ok
     store = _headers(slug, "Store")
@@ -532,24 +457,14 @@ def test_an_upload_loads_for_its_own_company_only(
 
     # then the check writes nothing, the load does, and only the first company sees it
     assert checked.status_code == 200 and checked.json()["import_id"] is None
-    assert (
-        loaded.status_code == 200
-        and loaded.json()["loaded"] == 2
-        and loaded.json()["rejected"] == []
-    )
-    assert [
-        i["id"] for i in client.get("/api/demand/imports", headers=store).json()
-    ] == [loaded.json()["import_id"]]
-    assert (
-        client.get("/api/demand/imports", headers=_headers(other, "Store")).json() == []
-    )
+    assert loaded.status_code == 200 and loaded.json()["loaded"] == 2 and loaded.json()["rejected"] == []
+    assert [i["id"] for i in client.get("/api/demand/imports", headers=store).json()] == [loaded.json()["import_id"]]
+    assert client.get("/api/demand/imports", headers=_headers(other, "Store")).json() == []
     with Session(routing.engine_for(other)) as other_db:
         assert _count(other_db, "production_order") == 0
 
 
-def test_the_store_may_import_and_the_administrator_does_setup_only(
-    company: tuple[str, Session], db: Session
-) -> None:
+def test_the_store_may_import_and_the_administrator_does_setup_only(company: tuple[str, Session], db: Session) -> None:
     # the store loads the ERP's files, the administrator does setup only (0051); nobody else does
     slug, _ = company
     for role, allowed in (
@@ -558,13 +473,9 @@ def test_the_store_may_import_and_the_administrator_does_setup_only(
         ("Requester", False),
         ("Buyer", False),
     ):
-        resp = client.get(
-            "/api/demand/templates/production_order", headers=_headers(slug, role)
-        )
+        resp = client.get("/api/demand/templates/production_order", headers=_headers(slug, role))
         assert (resp.status_code == 200) == allowed, role
-    resp = client.get(
-        "/api/demand/templates/production_order", headers=_headers(slug, "Store")
-    )
+    resp = client.get("/api/demand/templates/production_order", headers=_headers(slug, "Store"))
     assert (
         resp.text.lstrip("﻿").splitlines()[0]
         == "order_no,product_code,qty,need_by,reason,location_code,status,project_code"
@@ -617,9 +528,7 @@ def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(
             r.department_code,
         )
         for r in brightwave.execute(
-            text(
-                "select * from material_requirement where source_kind = 'joiner' and status = 'open'"
-            )
+            text("select * from material_requirement where source_kind = 'joiner' and status = 'open'")
         )
     }
     want = {
@@ -634,9 +543,7 @@ def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(
 
     # and each plan and department has one material request, raised for that department
     made = brightwave.execute(
-        text(
-            "select order_no, department_code, source_kind, product_code from material_request order by order_no"
-        )
+        text("select order_no, department_code, source_kind, product_code from material_request order by order_no")
     ).all()
     assert [tuple(r) for r in made] == [
         ("JP-2026-12/ADM", "ADM", "joiner", "standard"),
@@ -646,11 +553,7 @@ def test_brightwave_joiners_become_the_items_of_their_kits_for_their_department(
 
     # and a second import loads nothing
     again = demand.import_demand(brightwave, BRIGHTWAVE)
-    assert (
-        again.rows_loaded == 0
-        and again.rejected == []
-        and again.already_loaded == len(kits) + len(plan)
-    )
+    assert again.rows_loaded == 0 and again.rejected == [] and again.already_loaded == len(kits) + len(plan)
 
 
 def test_a_joiner_plan_with_an_unknown_kit_department_or_part_person_is_left_out(

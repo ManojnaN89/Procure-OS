@@ -10,12 +10,13 @@ from urllib.parse import parse_qs
 
 import httpx
 import pytest
-from p2p.erp import dynamics365, external_ref, sync
-from p2p.erp.base import Document, PostingUnsupported
-from p2p.platform.sod import user
 from sqlalchemy import text
 from test_erp_connectors import Shop
 from test_erp_connectors import shop as shop
+
+from p2p.erp import dynamics365, external_ref, sync
+from p2p.erp.base import Document, PostingUnsupported
+from p2p.platform.sod import user
 
 STAMP = "2026-11-30T09:00:00Z"
 NEW_STAMP = "2026-12-01T09:00:00Z"

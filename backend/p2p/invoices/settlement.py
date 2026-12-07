@@ -686,7 +686,12 @@ def _return_notice(db: Session, payment_no: str, reason: str) -> None:
         "The invoices are open and will be paid again."
     )
     emails.send_linked_email(
-        db, contact[0], f"Payment {pay['no']} was returned", body, linked_type="payment", linked_ref=payment_no,
+        db,
+        contact[0],
+        f"Payment {pay['no']} was returned",
+        body,
+        linked_type="payment",
+        linked_ref=payment_no,
         supplier_code=pay["supplier_code"],
     )
     audit.record(db, audit.SYSTEM, "payment.remit", "payment", payment_no, after={"returned": True, "reason": reason})

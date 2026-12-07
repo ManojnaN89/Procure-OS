@@ -130,16 +130,18 @@ def _line_for(order: dict[str, Any], item: str | None) -> dict[str, Any] | None:
         return open_lines[0] if len(open_lines) == 1 else None
     wanted = _norm(item)
     codes = [
-        line for line in open_lines
-        if (code := line["item_code"]) and (
-            wanted == _norm(code) or _mentions_code(item, code) or f"({_norm(code)})" in item.casefold()
-        )
+        line
+        for line in open_lines
+        if (code := line["item_code"])
+        and (wanted == _norm(code) or _mentions_code(item, code) or f"({_norm(code)})" in item.casefold())
     ]
     if codes:
         return codes[0] if len(codes) == 1 else None
     names = [
-        line for line in open_lines
-        if (name := _norm(line["description"] or "")) and wanted
+        line
+        for line in open_lines
+        if (name := _norm(line["description"] or ""))
+        and wanted
         and (f" {wanted} " in f" {name} " or f" {name} " in f" {wanted} ")
     ]
     return names[0] if len(names) == 1 else None
@@ -522,7 +524,12 @@ def _on_order(
         if units - {canonical_unit(str(line["uom"]))}:
             why = f"the reply gives a different quantity unit from the order ({line['uom']})"
             task = _task(
-                db, tenant, "supplier_change", f"Check the quantity unit in the reply to {po_no}", ("Buyer",), 24,
+                db,
+                tenant,
+                "supplier_change",
+                f"Check the quantity unit in the reply to {po_no}",
+                ("Buyer",),
+                24,
                 {"po_no": po_no, "email_id": int(mail["id"]), "reason": why},
             )
             return Handled("task", kind, why, task)
@@ -1064,7 +1071,13 @@ def _send(
     if contact is None:
         return False
     message_id = emails.send_linked_email(
-        db, contact[0], subject, body, linked_type="po", linked_ref=po_no, supplier_code=supplier,
+        db,
+        contact[0],
+        subject,
+        body,
+        linked_type="po",
+        linked_ref=po_no,
+        supplier_code=supplier,
         document_ids=document_ids,
     )  # sent after the commit
     if po_version is not None:

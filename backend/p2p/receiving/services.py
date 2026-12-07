@@ -106,7 +106,9 @@ def confirm(db: Session, c: Confirmation, user_id: int, *, as_of: date, via: str
         done = rules.confirm_service(c.basis, c.value, ordered, price, room)
         policy = input_policy.load(db)
         unit = line["uom"]
-        policy.quantity(done.qty, unit, "Quantity confirmed", attributes=line["attributes"] if unit == line["base_uom"] else None)
+        policy.quantity(
+            done.qty, unit, "Quantity confirmed", attributes=line["attributes"] if unit == line["base_uom"] else None
+        )
     except ValueError as exc:
         raise ServiceQuantityError(f"Line {c.po_line_no} ({line['description']}). {exc}") from None
 

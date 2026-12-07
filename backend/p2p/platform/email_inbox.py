@@ -45,8 +45,9 @@ class Reader:
 
 
 def _message(db: Session, reader: Reader, email_id: int) -> RowMapping:
-    row = db.execute(
-        text(f"""
+    row = (
+        db.execute(
+            text(f"""
             select e.id, e.subject, e.from_addr, e.sent_at, e.linked_type, e.linked_id, e.status, e.inbox_body,
                 seen.read_at is null as unread, e.attachment_ids,
                 array(select distinct r.address from email_inbox_recipient r
@@ -56,8 +57,11 @@ def _message(db: Session, reader: Reader, email_id: int) -> RowMapping:
                 and seen.principal_kind = :kind and seen.principal_id = :principal
             where e.id = :id and {_VISIBLE}
         """),  # noqa: S608 - visibility predicates are fixed
-        {"id": email_id, **reader.params()},
-    ).mappings().first()
+            {"id": email_id, **reader.params()},
+        )
+        .mappings()
+        .first()
+    )
     if row is None:
         raise HTTPException(404, "Email not found")
     return row
@@ -65,8 +69,9 @@ def _message(db: Session, reader: Reader, email_id: int) -> RowMapping:
 
 def listing(db: Session, reader: Reader, q: str, before: int | None, limit: int) -> dict[str, Any]:
     cursor = _message(db, reader, before)["sent_at"] if before is not None else None
-    rows = db.execute(
-        text(f"""
+    rows = (
+        db.execute(
+            text(f"""
             select e.id, e.subject, e.from_addr, e.sent_at, e.linked_type, e.linked_id,
                 jsonb_array_length(e.attachment_ids) as attachment_count, seen.read_at is null as unread
             from email_message e
@@ -78,8 +83,11 @@ def listing(db: Session, reader: Reader, q: str, before: int | None, limit: int)
                     strpos(lower(concat_ws(' ', e.subject, e.from_addr, e.linked_id, e.body_text)), lower(:q)) > 0)
             order by e.sent_at desc, e.id desc limit :limit
         """),  # noqa: S608 - visibility predicate is fixed
-        {"q": q.strip(), "cursor": cursor, "before": before, "limit": limit + 1, **reader.params()},
-    ).mappings().all()
+            {"q": q.strip(), "cursor": cursor, "before": before, "limit": limit + 1, **reader.params()},
+        )
+        .mappings()
+        .all()
+    )
     return {
         "items": [dict(row) for row in rows[:limit]],
         "next_before_id": rows[limit - 1]["id"] if len(rows) > limit else None,
@@ -99,7 +107,9 @@ def detail(db: Session, reader: Reader, email_id: int) -> dict[str, Any]:
         db.execute(
             text("select id, filename, content_type, size from document where id = any(:ids) order by id"),
             {"ids": ids},
-        ).mappings().all()
+        )
+        .mappings()
+        .all()
         if ids
         else []
     )
@@ -125,9 +135,7 @@ def mark_read(db: Session, reader: Reader, email_id: int) -> None:
     db.commit()
 
 
-def attachment(
-    db: Session, reader: Reader, tenant: str, email_id: int, file_id: int, *, preview: bool
-) -> Response:
+def attachment(db: Session, reader: Reader, tenant: str, email_id: int, file_id: int, *, preview: bool) -> Response:
     row = _message(db, reader, email_id)
     if file_id not in row["attachment_ids"]:
         raise HTTPException(404, "Attachment not found")
