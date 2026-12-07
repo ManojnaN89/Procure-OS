@@ -137,6 +137,20 @@ def test_rule_evaluations_and_audit_can_be_searched(env: Env) -> None:
     assert [a["action"] for a in audit] == ["rule.publish"] and audit[0]["rule_version"] == "approval@1"
 
 
+def test_the_audit_log_leaves_out_the_demo_setup_rows(env: Env) -> None:
+    # given a company whose history holds a demo-setup row and a row of its own
+    from p2p.platform import audit
+
+    audit.record(env.db, audit.SYSTEM, "demo.configure", "role_permission", "Buyer", after={"actions": []})
+    audit.record(env.db, audit.SYSTEM, "rule.publish", "rule_table", "X-1", after={})
+    env.db.commit()
+    # when the admin reads the audit log
+    rows = client.get("/api/admin/audit", headers=env.as_admin).json()
+    # then the demo-setup row is not there and the company's own row is
+    actions = {row["action"] for row in rows}
+    assert "rule.publish" in actions and not any(action.startswith("demo.") for action in actions)
+
+
 def _propose(env: Env) -> int:
     return proposals.propose(
         env.db,

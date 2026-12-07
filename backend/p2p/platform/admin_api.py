@@ -147,7 +147,7 @@ def audit_search(
     since: datetime | None = None,
     limit: int = 100,
 ) -> Rows:
-    clauses: list[str] = []
+    clauses: list[str] = ["action not like 'demo.%'"]  # demo-setup rows are not part of a company's own history
     params: dict[str, Any] = {"n": min(limit, 500)}
     for column, value in (("entity", entity), ("entity_id", entity_id), ("action", action), ("actor_id", actor_id)):
         if value:
