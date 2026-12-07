@@ -37,12 +37,12 @@ def test_veridian_populate_settles_the_due_run_and_settle_has_nothing_left_to_do
         assert cli.main(["demo", "populate", "veridian", "--reset"]) == 0, capsys.readouterr().out
         capsys.readouterr()
 
-        # Then PR-2627-0001 is paid from one matched bank line and another settle leaves it alone.
+        # Then PYR-2627-0001 is paid from one matched bank line and another settle leaves it alone.
         with Session(routing.engine_for("veridian")) as db:
             payment = text(
                 "select r.status, r.run_date, p.status, b.id, b.status from payment_run r "
                 "join payment p on p.run_no = r.no join bank_statement_line b on b.id = p.settled_line_id "
-                "where r.no = 'PR-2627-0001'"
+                "where r.no = 'PYR-2627-0001'"
             )
             before = db.execute(payment).one()
             assert (before[0], before[1], before[2], before[4]) == (

@@ -761,8 +761,10 @@ def start_order(db: Session, demo: DemoCompany, slug: str) -> str | None:
     lines = db.execute(
         text("select line_no from po_line where po_no = :p and status in ('open', 'part_received')"), {"p": po_no}
     ).scalars()
+    # the profile's date is a day in the past once the real day has passed it: the supplier then promises today
+    promised = max(date.fromisoformat(block["promised"]), today)
     dispatch.acknowledge(
-        db, po_no, user(buyer), promised={int(n): date.fromisoformat(block["promised"]) for n in lines},
+        db, po_no, user(buyer), promised={int(n): promised for n in lines},
         note=block.get("note"), today=today, tenant=slug, via="app",
     )  # fmt: skip
     return po_no

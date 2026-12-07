@@ -100,35 +100,35 @@ def test_a_blocked_invoice_is_taken_out_at_approval_and_the_run_is_approved_for_
     assert first
 
 
-def test_a_pending_bank_change_holds_a_supplier_out_of_a_new_run_and_takes_it_out_at_the_file(
-    ledger: Session, outbox: Outbox
-) -> None:  # noqa: F811
-    # given a verified supplier, when a bank change waits for approval, then a new run does not take it,
-    # and a run already approved takes it out at the file (Y5c)
+def test_a_pending_bank_change_does_not_hold_the_verified_account_in_force_out_of_a_run(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given a verified supplier, when a bank change waits for Finance (D61), then the verified account in force stays the
+    # one paid into, and a run approved meanwhile still pays it
     finance, approver, _ = _people(ledger)
-    po_no, inv_no = _two_suppliers(ledger)
+    _, inv_no = _two_suppliers(ledger)
     _due_on(ledger, inv_no, date(2026, 11, 12))
     run_no = _propose(ledger, finance)
     buyer = users.create_user(
         ledger.info["slug"], f"bankbuyer{ledger.info['sfx']}@x.example", PASSWORD, "A Buyer", "Buyer"
     )
-    suppliers.change_bank(ledger, "S1", {"account_no": "11122233344", "ifsc": "ICIC0004321"}, user(buyer), "moved bank")
-    runs.send_code(ledger, run_no, approver)
-    with pytest.raises(InvoiceError, match="cancelled|bank change"):
-        runs.approve_step(ledger, run_no, approver, _code(outbox))
-    assert (
-        ledger.execute(text("select status, cancel_reason from payment_run where no = :r"), {"r": run_no}).scalar_one()
-        == "cancelled"
+    made = suppliers.change_bank(
+        ledger, "S1", {"account_no": "11122233344", "ifsc": "ICIC0004321"}, user(buyer), "moved bank"
     )
-    assert "bank change waiting for approval" in {h["reason"] for h in runs.held_back(ledger, date(2026, 11, 6), 7)}
-    assert po_no
+    assert made["changed"] is False and made["status"] == "pending"
+    _approve(ledger, outbox, run_no, approver)
+    assert (
+        ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() == "approved"
+    )
+    assert ledger.execute(text("select count(*) from payment where run_no = :r"), {"r": run_no}).scalar_one() == 1
 
 
 def test_an_approved_bank_change_takes_the_supplier_out_of_a_run_whose_file_was_made(
     ledger: Session, outbox: Outbox
 ) -> None:  # noqa: F811
-    # given a run with its file made (its payment names the supplier's account), when the supplier's new account is
-    # applied, then the payment leaves the run, the file is void, and the account is the new one, unverified
+    # given a run with its file made (its payment names the supplier's account), when Finance makes the supplier's new
+    # account live, then the payment leaves the run, the file is void, and the account is the new one
     finance, approver, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
     _due_on(ledger, inv_no, date(2026, 11, 12))
@@ -136,8 +136,16 @@ def test_an_approved_bank_change_takes_the_supplier_out_of_a_run_whose_file_was_
     _approve(ledger, outbox, run_no, approver)
     runs.generate_file(ledger, run_no, finance)
     assert ledger.execute(text("select bank_account_id from payment where run_no = :r"), {"r": run_no}).scalar_one()
-    suppliers._set_bank(ledger, "S1", "11122233344", "ICIC0004321", user(finance), "moved bank")
-    ledger.commit()
+    buyer = users.create_user(
+        ledger.info["slug"], f"bankbuyer{ledger.info['sfx']}@x.example", PASSWORD, "A Buyer", "Buyer"
+    )
+    candidate = suppliers.submit_bank(
+        ledger, ledger.info["slug"], "S1", user(buyer), "11122233344", "ICIC0004321", "moved bank", channel="staff"
+    )["candidate_id"]
+    suppliers.verify_candidate(
+        ledger, ledger.info["slug"], "S1", candidate, finance, "bank_letter",
+        evidence=suppliers.Evidence(ledger.info["slug"], b"%PDF-1.4", "x.pdf", "application/pdf"),
+    )  # fmt: skip
     assert ledger.execute(text("select count(*) from payment where run_no = :r"), {"r": run_no}).scalar_one() == 0
     assert ledger.execute(text("select status from payment_run where no = :r"), {"r": run_no}).scalar_one() in (
         "approved",
@@ -146,7 +154,7 @@ def test_an_approved_bank_change_takes_the_supplier_out_of_a_run_whose_file_was_
     assert ledger.execute(text("select file_text from payment_run where no = :r"), {"r": run_no}).scalar_one() is None
     assert ledger.execute(
         text("select account_no, verified from supplier_bank_account where supplier_code = 'S1'")
-    ).all() == [("11122233344", False)]
+    ).all() == [("11122233344", True)]
 
 
 def test_a_rejected_run_is_cancelled_and_its_items_are_due_again(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

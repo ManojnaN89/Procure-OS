@@ -139,7 +139,10 @@ def mark_sent(db: Session, row: Any, message_id: str, now: datetime, actor: Acto
             {"no": no, "v": version, "at": now, "to": to},
         )
         versions.mark_sent(db, no, version, to)
-        audit.record(db, actor, "po.send", "po", no, after={"status": "sent", "to": to, "version": version})
+        audit.record(
+            db, actor, "po.send", "po", no,
+            before={"status": "approved"}, after={"status": "sent", "to": to, "version": version},
+        )  # fmt: skip
     audit.record(
         db,
         actor,

@@ -24,7 +24,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from history_plan import production_lines
+from history_plan import needed, production_lines
 from master_files import read, write_csv
 
 ZERO = Decimal(0)
@@ -69,7 +69,7 @@ def scenario_files(scenario: dict[str, Any], inputs: dict[str, list[dict[str, st
                 rows.append(
                     {
                         "plan_no": run["plan_no"], "line_no": str(n), "item_code": b["item_code"],
-                        "qty": f"{(Decimal(b['qty']) * Decimal(run['qty'])).quantize(Decimal('0.001'))}",
+                        "qty": needed(b["qty"], run["qty"], b["unit"]),
                         "unit": b["unit"], "need_by": run["need_by"], "location_code": run["location_code"],
                         "basis": run["basis"], "status": "",
                     }

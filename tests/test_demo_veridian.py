@@ -346,7 +346,10 @@ def test_decisions_waits_for_the_approvers_and_the_finance_people(filled: Filled
     assert "request_approval" in kinds["Plant Head"]
     assert "payment_run.approve" in kinds["Chief Financial Officer"]
     assert "contract.price_version" in kinds["Purchase Head"]
-    assert all(kinds.values()), kinds  # nobody who decides or releases money has an empty list
+    # whoever decides has something to decide; the Finance Controller prepares and files the runs, so a run waits for
+    # the CFO and never for the person who made it
+    assert all(kinds[role] for role in ("Plant Head", "Purchase Head", "Chief Financial Officer")), kinds
+    assert "payment_run.approve" not in kinds["Finance Controller"]
 
 
 def test_the_recipes_are_there_and_the_erp_page_has_every_entity(filled: Filled) -> None:
