@@ -211,12 +211,13 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
                     where a.run_no = r.no and a.approved_by is null order by a.step limit 1
                 ) step on true
                 left join org_user o on o.code = coalesce(step.delegate, step.approver)
-                where r.status = 'proposed' and r.proposed_by <> :user_ref
+                where r.status = 'proposed' and (r.proposed_by <> :user_ref or :single)
                   and :person in (step.approver, step.delegate)
                 order by r.created_at desc, r.no desc
                 """,
                 user_ref=str(ctx.user_id),
                 person=person,
+                single=runs.single_signer(db),
             )
         ]
     rows = _rows(
@@ -367,7 +368,9 @@ def get_run(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
 
         me = org_code_of(db, ctx.user_id)
         can_approve = (
-            str(ctx.user_id) != r["proposed_by"] and me is not None and me in {current["approver"], current["delegate"]}
+            (str(ctx.user_id) != r["proposed_by"] or runs.single_signer(db))
+            and me is not None
+            and me in {current["approver"], current["delegate"]}
         )
     removed = [
         {

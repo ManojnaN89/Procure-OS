@@ -203,6 +203,75 @@ def test_manager_signs_a_system_proposed_run_with_a_code_after_finance_submits(
     assert client.get(url, headers=finance_headers).json()["has_file"] is False
 
 
+def _finance_signs(db_: Session) -> None:
+    """The company's rule names the Finance person (and nobody else) as the run's signer."""
+    db_.execute(
+        text(
+            "insert into approver_role (role, source, value) values ('finance_head', 'designation', 'Finance Manager') "
+            "on conflict (role) do nothing"
+        )
+    )
+    db_.execute(text("update approval_rule set approver_chain = 'finance_head' where document = 'payment_run'"))
+    db_.commit()
+
+
+def _signer_run(db_: Session, automatic: tuple[int, int]) -> tuple[str, int]:
+    finance, _ = automatic
+    _finance_signs(db_)
+    _bill(db_, "PI-DUE", "S1", TODAY)
+    result = payment_jobs.propose_on(db_, db_.info["slug"], TODAY)
+    assert result is not None
+    return str(result["run"]), finance
+
+
+def test_with_the_single_signer_setting_one_finance_person_reviews_and_signs_with_a_code(
+    ledger: Session, automatic: tuple[int, int], outbox: Outbox
+) -> None:
+    # Given a small team: the same Finance person reviews the run and is the one the rule names to sign it.
+    _setting(ledger, "payment_run_single_signer", "true")
+    run_no, finance = _signer_run(ledger, automatic)
+
+    # When Finance sends it for sign-off and then signs it with the emailed code
+    runs.submit_review(ledger, run_no, finance, ledger.info["slug"])
+    with pytest.raises(InvoiceError, match="one-time code"):
+        runs.approve_step(ledger, run_no, finance, None)
+    runs.send_code(ledger, run_no, finance)
+    assert runs.approve_step(ledger, run_no, finance, _code(outbox))["status"] == "approved"
+
+    # Then the approval records that one person did both
+    after = ledger.execute(
+        text("select after from audit_event where action = 'payment_run.step_approved'")
+    ).scalar_one()
+    assert after["single_signer"] is True
+
+
+def test_without_it_the_signer_cannot_review_their_own_run(ledger: Session, automatic: tuple[int, int]) -> None:
+    # Given the same run with the setting off
+    run_no, finance = _signer_run(ledger, automatic)
+
+    # When the signer tries to review and submit it, then segregation of duties refuses
+    with pytest.raises(InvoiceError, match="someone other than the signer"):
+        runs.submit_review(ledger, run_no, finance, ledger.info["slug"])
+
+
+def test_single_signer_always_needs_the_code_even_below_the_threshold(
+    ledger: Session, automatic: tuple[int, int], outbox: Outbox
+) -> None:
+    # Given the setting on and a code threshold far above the run, and a run Finance proposed by hand
+    finance, _ = automatic
+    _setting(ledger, "payment_run_single_signer", "true")
+    _setting(ledger, "payment_run_otp_above", "999999999.00")
+    _finance_signs(ledger)
+    _bill(ledger, "PI-DUE", "S1", TODAY)
+    run_no = str(runs.propose_run(ledger, TODAY, finance, include_advances=False)["run"])
+
+    # When the proposer, also the signer, signs without a code, then it is refused; with the code it is approved
+    with pytest.raises(InvoiceError, match="one-time code"):
+        runs.approve_step(ledger, run_no, finance, None)
+    runs.send_code(ledger, run_no, finance)
+    assert runs.approve_step(ledger, run_no, finance, _code(outbox))["status"] == "approved"
+
+
 def test_tds_is_previewed_and_finance_must_confirm_it_before_submitting(
     ledger: Session, automatic: tuple[int, int]
 ) -> None:

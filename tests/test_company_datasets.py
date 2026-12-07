@@ -365,7 +365,7 @@ def test_the_approval_rules_send_each_amount_to_the_right_person(company: tuple[
         assert route("request", "100000.00") == ["U03"] and route("request", "100000.01") == ["U07"]
         assert route("po", "100000.00") == ["U03"] and route("po", "100000.01") == ["U07"]
         assert route("po", "500000.01") == ["U07"]
-        assert route("price_variance", "5000") == route("payment_run", "5000") == ["U07"]
+        assert route("price_variance", "5000") == ["U07"] and route("payment_run", "5000") == ["U05"]
         assert route_capex("100000.01") == ["U07"] and route_capex("100000.00") == ["U03"]
     else:  # head of engineering U07, IT head U08, CFO U09
         assert route("request", "10000.00") == [] and route("request", "10000.01") == ["U07"]

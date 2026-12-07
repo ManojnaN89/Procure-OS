@@ -22,7 +22,7 @@ from p2p.formulas.calendar import business_now, business_today
 from p2p.formulas.money import format_inr, format_qty
 from p2p.invoices import payment, tds
 from p2p.invoices.service import InvoiceError
-from p2p.platform import audit, emails, files, tasks, users
+from p2p.platform import audit, emails, files, settings, tasks, users
 from p2p.platform.sod import Actor, user
 
 D = Decimal
@@ -55,12 +55,22 @@ def _run_people(db: Session, payment_no: str) -> set[str]:
     }
 
 
+def single_signer(db: Session) -> bool:
+    """A small team's setting: one finance person may review, sign and record a payment run."""
+    return settings.value(db, "payment_run_single_signer", "false") == "true"
+
+
 def _recorder_ok(db: Session, payment_no: str, user_id: int) -> None:
     from p2p.approvals.workflow import org_code_of  # noqa: PLC0415 - one lookup, no cycle at import
 
     me = org_code_of(db, user_id)
     if me and me in _run_people(db, payment_no):
-        raise InvoiceError("segregation of duties: this person approved the run")
+        if not single_signer(db):
+            raise InvoiceError("segregation of duties: this person approved the run")
+        audit.record(
+            db, user(user_id), "payment.single_signer", "payment", payment_no,
+            after={"single_signer": True},
+        )  # fmt: skip
     invoice_approver_ok(db, payment_no, user_id, me)
 
 

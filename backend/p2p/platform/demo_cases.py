@@ -1,5 +1,7 @@
 """Apex's manager review. Business transactions use the normal services under the five demo logins."""
 
+import json
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -17,12 +19,12 @@ from p2p.ai_steps.gateway import Gateway
 from p2p.formulas import material as material_rules
 from p2p.formulas.calendar import IST, business_now, business_today, pin_today, today_is_pinned
 from p2p.formulas.orders import current_gst_rate
-from p2p.invoices import einvoice, price_measures, reading
+from p2p.invoices import einvoice, price_measures, reading, runs
 from p2p.main import app
 from p2p.orders import quotes
 from p2p.orders import service as ordering
 from p2p.orders.document import Pdf
-from p2p.platform import audit, emails, outbox, reference, routing, settings, tenants, users
+from p2p.platform import audit, crypto, emails, outbox, reference, routing, settings, tenants, users
 from p2p.platform.mailbox import parse_rfc822
 from p2p.platform.sod import user
 from p2p.receiving import goods
@@ -104,6 +106,17 @@ class _Run:
         if r.status_code != expect:
             raise demo.DemoError(f"{designation}: {method} {path} gave {r.status_code}: {r.text[:200]}")
         return r.json()
+
+    def mailed_code(self, purpose: str) -> str:
+        """The one-time code in the latest email of this kind (the demo reads its own mail, as a person would)."""
+        [(sealed,)] = self.q(
+            "select inbox_body from email_message where linked_type = :p and inbox_is_code order by id desc limit 1",
+            p=purpose,
+        )
+        found = re.search(r"Your one-time code is (\d{6})", json.loads(crypto.decrypt(sealed))["body"])
+        if found is None:
+            raise demo.DemoError("the emailed code could not be read")
+        return found.group(1)
 
     def q(self, sql: str, **params: Any) -> list[Any]:
         self.db.rollback()
@@ -855,24 +868,15 @@ def _payable(run: _Run) -> None:
     run.out.cases["November invoice due this week"] = str(original["invoice"])
 
     with run.on(pay_day):
-        made = run.call(
-            FINANCE,
-            "POST",
-            "/api/payment-runs",
-            {
-                "run_date": pay_day.isoformat(),
-                "window_days": 0,
-                "include_advances": False,
-            },
+        # the weekly job's call: the system proposes the run, Finance reviews and signs it with the emailed code
+        run.db.rollback()
+        made = runs.propose_run(
+            run.db, pay_day, None, window_days=0, include_advances=False, tenant=run.slug, automatic_on=pay_day
         )
         run_no = str(made["run"])
-        key = "payment_run_otp_above"
-        previous = settings.value(run.db, key, "0.00")
-        _configure_setting(run.db, key, "999999999.00")
-        try:
-            run.call(MANAGER, "POST", f"/api/payment-runs/{run_no}/approve", {})
-        finally:
-            _configure_setting(run.db, key, previous)
+        run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/submit")
+        run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/code")
+        run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/approve", {"code": run.mailed_code("payment_run")})
         run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/file")
         [payment] = run.q("select no from payment where run_no = :r", r=run_no)
         reason = "Bank returned the transfer. The beneficiary IFSC does not match the account (R03)."

@@ -268,6 +268,18 @@ def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int 
             {"n": invoice_no},
         ):
             out["requester"].update(str(c) for c in r if c)
+        out["request_approver"].update(
+            str(r[0])
+            for r in db.execute(
+                text(
+                    "select distinct s.acted_by from invoice_line il "
+                    "join po_line pl on pl.po_no = il.po_no and pl.line_no = il.po_line_no "
+                    "join approval_step s on s.request_no = pl.request_no "
+                    "where il.invoice_no = :n and s.status = 'approved' and s.acted_by is not null"
+                ),
+                {"n": invoice_no},
+            )
+        )
         out["receiver"].update(
             str(r[0])
             for r in db.execute(
@@ -302,14 +314,23 @@ def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int 
     return out
 
 
+def single_signer(db: Session) -> bool:
+    """A small team's setting: one finance person may review, sign and record a run (its one reader is settlement's)."""
+    from p2p.invoices import settlement  # noqa: PLC0415 - settlement builds on this module
+
+    return settlement.single_signer(db)
+
+
 def _no_people() -> dict[str, set[str]]:
-    return {key: set() for key in ("requester", "receiver", "service", "invoice", "advance")}
+    return {key: set() for key in ("requester", "request_approver", "receiver", "service", "invoice", "advance")}
 
 
 def _why_left_out(db: Session, people: dict[str, set[str]], payer: str) -> str | None:
     name = name_of(db, payer)
     if payer in people["requester"]:
         return f"{name} asked for it and approves this run"
+    if payer in people["request_approver"]:
+        return f"{name} approved the request and approves this run"
     if payer in people["receiver"]:
         return f"{name} received the goods and approves this run"
     if payer in people["service"]:
@@ -543,7 +564,7 @@ def propose_run(
         made = _insert_supplier_payment(db, supplier, numbers, run_no, run_date, rtgs_from, preview_tds=automatic)
         if made:
             total += made[1]
-    proposer = org_code_of(db, user_id) if user_id is not None else None
+    proposer = org_code_of(db, user_id) if user_id is not None and not single_signer(db) else None
     if automatic_on is not None:
         rule, steps, total, conflicts = _automatic_chain(db, run_no, run_date, total, actor, preview_tds=True)
     else:
@@ -719,7 +740,8 @@ def submit_review(db: Session, run_no: str, user_id: int, tenant: str) -> dict[s
     for pay_no in dict.fromkeys(pay_no for pay_no, _ in _invoice_allocations(db, run_no)):
         _rebuild_payment(db, run_no, pay_no, actor)
     rule, steps, total, conflicts = _automatic_chain(db, run_no, row["run_date"], _run_total(db, run_no), actor)
-    if org_code_of(db, user_id) in {code for step in steps for code in (step.approver, step.delegate) if code}:
+    signers = {code for step in steps for code in (step.approver, step.delegate) if code}
+    if not single_signer(db) and org_code_of(db, user_id) in signers:
         raise InvoiceError("segregation of duties: someone other than the signer must review and submit this run")
     left_out.extend(conflicts)
     _send_for_approval(db, run_no, row["run_date"], total, AUTOMATIC, rule, steps, left_out)
@@ -1208,7 +1230,11 @@ def _code_ref(run_no: str, step: int, total: Decimal) -> str:
 
 
 def needs_signoff_code(db: Session, run: dict[str, Any]) -> bool:
-    return run["proposed_by"] == AUTOMATIC.id or otp.needed(db, D(run["total"]), "payment_run_otp_above")
+    return (
+        run["proposed_by"] == AUTOMATIC.id
+        or single_signer(db)
+        or otp.needed(db, D(run["total"]), "payment_run_otp_above")
+    )
 
 
 def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note: str | None = None) -> dict[str, Any]:
@@ -1255,7 +1281,8 @@ def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note:
     )
     audit.record(
         db, user(user_id), "payment_run.step_approved", "payment_run", run_no,
-        after={"step": step["step"], "role": step["role"], "code": code_id is not None}, reason=note,
+        after={"step": step["step"], "role": step["role"], "code": code_id is not None}
+        | ({"single_signer": True} if single_signer(db) else {}), reason=note,
     )  # fmt: skip
     nxt = _current_step(db, run_no)
     if nxt is not None:
