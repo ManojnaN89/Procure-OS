@@ -208,7 +208,7 @@ def decision_rows(items: list[dict[str, Any]]) -> list[Row]:
             }
             else ""
         )
-        if proposal and href in {"", "#/decisions", "#/rfqs"}:
+        if proposal and href in {"", "#/decisions", "#/rfqs", "#/budgets-period-close/budgets"}:
             href = f"#/decisions?proposal={proposal}"
         out.append(
             Row(
