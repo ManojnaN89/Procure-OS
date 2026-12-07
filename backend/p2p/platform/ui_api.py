@@ -1792,7 +1792,9 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None, tab: str | None = None)
         "order by s.supplier_code) from rfq_supplier s join supplier v on v.code = s.supplier_code "
         "where s.rfq_no = r.no) as replies, "
         "exists (select 1 from rfq_counter_offer o where o.rfq_no = r.no and o.response is null "
-        "and o.reply_by >= :today) as counter_offer_pending "
+        "and o.reply_by >= :today) as counter_offer_pending, "
+        "coalesce((select array_agg(p.no order by p.no) from po p where p.rfq_no = r.no "
+        "and p.status <> 'cancelled'), '{}') as order_nos "
         "from rfq r left join item_category c on c.code = r.category_code "
         "where (cast(:k as text) is null or r.kind = :k)" + (sent if tab == "compare" else recent),
         k=kind or None,
@@ -1825,6 +1827,7 @@ def list_rfqs(db: Db, ctx: Ctx, kind: str | None = None, tab: str | None = None)
             "replies": r["replies"] or [],
             "estimate": _money(r["estimate"]),
             "counter_offer_pending": r["counter_offer_pending"],
+            "order_nos": list(r["order_nos"]),
             "mine": r["confirmed_by"] == ctx.user_id,
             "sent_at": _iso(r["sent_at"]),
             "can_remind": r["status"] == "sent"

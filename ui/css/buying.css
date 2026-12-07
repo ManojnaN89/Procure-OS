@@ -112,3 +112,8 @@
 }
 
 [data-run-items] tr[aria-current="true"] > td { background: var(--color-info-soft); }
+
+/* RFQ list: the row buttons wrap inside the cell instead of being cut off at the table edge */
+.suite-table [data-column="actions"] .rfq-row-actions {
+  display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1);
+}
