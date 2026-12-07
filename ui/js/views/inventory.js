@@ -388,7 +388,7 @@ const InventoryView = {
 
   coverMeter(line) {
     const days = line.days_of_cover;
-    if (days == null || !Number.isFinite(Number(days))) return UI.tableText("No data yet", "cell-muted");
+    if (days == null || !Number.isFinite(Number(days))) return UI.tableText("No cover data: no usage in the last 90 days", "cell-muted");
     const tone = { blocked: "danger", waiting: "warning", done: "success" }[this.TONE[line.status]] || "info";
     return `<div aria-label="${this.esc(plural(formatQty(days), "day"))}" role="img">${UI.meter({
       value: days, max: 30, text: plural(formatQty(days), "day"), tone,

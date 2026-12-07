@@ -258,7 +258,7 @@ test("admin job schedule uses the last completed run when the worker is idle and
   const host = { isConnected: true, querySelector: () => ({}) };
   const data = {
     running_job_heartbeat: null, last_job_run: "2026-12-04T06:00:00Z",
-    schedule: [{ kind: "ai_daily_digest" }, { kind: "autopilot_rfq_close" }],
+    schedule: [{ kind: "ai_daily_digest", name: "AI daily digest" }, { kind: "autopilot_rfq_close", name: "Close RFQs after their deadline" }],
   };
   const view = load("views/exceptions.js", "ExceptionsView", {
     API: { getJSON: async () => data },
@@ -988,4 +988,71 @@ test("Opening the stock check shows a formatted need-by date in its plan strip",
   flow.plan = ({ title }) => title;
   await flow.planFor("check", "SC-000004", mount, { trace: false });
   assert.equal(mount.innerHTML, `Bearing · 50 pcs needed by ${UI.date("2026-12-05")}`);
+});
+
+test("a stock check in the approval inbox is the store team's, and nobody is shown as its requester", () => {
+  const view = load("views/decisions.js", "DecisionsView", {
+    UI: { dataTable: ({ rows }) => rows, money: String, wholeMoney: String, recordButton: String, documentInfo: () => ({}),
+      documentText: String, displayText: String, statusChip: String, person: (reference, name, fallback) => name || reference || fallback },
+    escapeHtml: String,
+  });
+  view.rowDecides = () => false;
+  const item = { kind: "store_check", record: "SC-1", what: "MR-1", owner: "Vikram Joshi", kind_label: "Stock check to confirm" };
+  view.items = [item];
+  const [row] = view.listHtml(view.items);
+  assert.equal(row.cells.owner, "Store team");
+  assert.doesNotMatch(row.cells.document, /Vikram Joshi/);
+  assert.match(row.cells.document, /Stock check to confirm/);
+  // a supplier check has no requester either: the owner is only the person looking at the list
+  assert.equal(view.requester({ kind: "supplier.check", owner: "Vikram Joshi", detail: "" }, undefined), "");
+});
+
+test("the budget watch list links each budget to its record, and the budget page opens it", async () => {
+  const box = { isConnected: true };
+  const view = load("views/control-tower.js", "ControlTowerView", {
+    URLSearchParams, UI: { loadingState: () => "", money: String }, Auth: { can: () => true },
+    API: { getJSON: async () => ({ rows: [{ name: "Trial pump tooling", centre: true, used: "950", budget: "1000", percent: "95" }] }) },
+    DashKit: { workList: ({ rows }) => rows },
+  });
+  await view.renderBoardList({ querySelector: () => box }, { watch: "true" });
+  assert.equal(box.innerHTML[0].href, "#/control-tower?tab=budgets&open=Trial%20pump%20tooling");
+});
+
+test("a live company with a failing check is live with failing checks, never just not ready", () => {
+  const view = load("views/setup.js", "SetupView", { plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}` });
+  const data = { ready: false, counts: { blockers: 1 } };
+  assert.equal(view.readinessWords(data, "live"), "Live, 1 check failing");
+  assert.equal(view.readinessWords(data, "setup"), "Not ready");
+  assert.equal(view.readinessWords({ ready: true, counts: { blockers: 0 } }, "live"), "Ready");
+});
+
+test("the store check's stored rule version reads in words wherever a trail line carries it", () => {
+  const ruleName = load("badges.js", "ruleName", { AppConfig: {}, Intl, UI: {}, document: {} });
+  assert.equal(ruleName("stock check v2 (D-5)"), "Store check rule, version 2");
+  assert.equal(ruleName("Company rule vstock check v2 (D-5)"), "Store check rule, version 2");
+  assert.equal(ruleName("buying_route v1"), "Buying route rule, version 1");
+});
+
+test("a work-queue audit row shows an email's subject, with the message id kept as the hover", () => {
+  const view = load("views/trail-page.js", "TrailPageView", { UI: { documentNumber: (value) => `doc:${value}` }, escapeHtml: String });
+  view.esc = String;
+  const row = { entity_id: "<179662377307.18792@cbcpl.example>", after: { subject: "Order PO-9", to: ["a@x.example"] } };
+  assert.match(view.documentCell(row), /title="<179662377307.18792@cbcpl.example>">Order PO-9/);
+  assert.equal(view.documentCell({ entity_id: "PO-9" }), "doc:PO-9");
+});
+
+test("an order whose invoice is blocked does not show the Invoice step as done", () => {
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
+    UI: {}, escapeHtml: String, Auth: { can: () => false }, plural: (n, noun) => `${n} ${noun}`,
+  });
+  const po = { status: "received", po_type: "goods", delivery_progress: { lines: 0 }, approved_version: 1,
+    sent_at: "2026-12-01", acknowledged_at: "2026-12-02",
+    invoice_progress: { entered: true, records: [{ status: "blocked" }] } };
+  const steps = view.trailSteps(po);
+  const invoice = steps.find((step) => step.name === "Invoice");
+  assert.equal(invoice.done, false);
+  assert.equal(invoice.failed, true);
+  assert.equal(view.currentState(po, steps)[0], "Invoice blocked");
+  const ok = view.trailSteps({ ...po, invoice_progress: { entered: true, records: [{ status: "approved" }] } });
+  assert.equal(ok.find((step) => step.name === "Invoice").done, true);
 });

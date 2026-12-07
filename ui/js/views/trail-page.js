@@ -64,6 +64,18 @@ const TrailPageView = {
   },
 
   /** A link to the record an agent worked on, when the evidence names one and the screen exists. */
+  /** An email's Message-ID is no name for a person: the subject (and who it went to) stands for it, the id is the hover. */
+  isMessageId(value) {
+    return /^<[^<>\s]+@[^<>\s]+>$/.test(String(value || "").trim());
+  },
+
+  documentCell(row) {
+    if (!this.isMessageId(row.entity_id)) return UI.documentNumber(row.entity_id || "—", { stacked: true });
+    const to = [].concat(row.after?.to || []).join(", ");
+    return `<span title="${this.esc(row.entity_id)}">${this.esc(row.after?.subject || "Email message")}</span>` +
+      (to ? `<div class="cell-muted">To ${this.esc(to)}</div>` : "");
+  },
+
   recordLink(value) {
     const key = String(value || "").trim();
     if (key.startsWith("JOB-")) return "";
@@ -230,7 +242,7 @@ const TrailPageView = {
           const [row] = rows;
           host.innerHTML = UI.card({ title: this.auditAction(row.action), body: UI.facts([
             ["Time", UI.dateTime(row.at)], ["Person", this.esc(this.auditActor(row))],
-            ["Record", UI.documentNumber(row.entity_id, { href: this.recordLink(row.entity_id) })],
+            ["Record", this.isMessageId(row.entity_id) ? this.documentCell(row) : UI.documentNumber(row.entity_id, { href: this.recordLink(row.entity_id) })],
             ["Reason", this.esc(row.reason || "")], ["Rule version", this.esc(UI.ruleWords(row.rule_version))],
           ]) + (details(row) || UI.recordEmpty("No values recorded.")) });
           return;
@@ -246,7 +258,7 @@ const TrailPageView = {
               action: UI.recordButton(this.auditAction(row.action)) + (details(row) ? `<details style="max-width:32rem">
                 <summary>Before and after</summary>${details(row)}
                 ${row.rule_version ? UI.facts([["Rule version", this.esc(UI.ruleWords(row.rule_version))]]) : ""}</details>` : ""),
-              document: UI.documentNumber(row.entity_id || "—", { stacked: true }),
+              document: this.documentCell(row),
             },
           })),
         }), foot: `<div class="page-header-row"><span class="cell-muted">${plural(rows.length, "event")}</span>
@@ -263,7 +275,7 @@ const TrailPageView = {
           const doc = this.recordLink(row.entity_id);
           const auditQuery = new URLSearchParams({ event: row.id, since, actor, action, document, autopilot: autopilot || "" });
           UI.openPreview(host, {
-            id: "audit-preview", title: this.auditAction(row.action), number: row.entity_id || "",
+            id: "audit-preview", title: this.auditAction(row.action), number: this.isMessageId(row.entity_id) ? "" : row.entity_id || "",
             href: doc || (!event ? "#/audit-jobs/audit?" + auditQuery : ""),
             openLabel: doc ? "Open document" : "Open full page",
             status: UI.pill("Recorded", "done"), owner: this.auditActor(row),
@@ -409,9 +421,9 @@ const TrailPageView = {
     if (!host.isConnected) return;
     host.insertAdjacentHTML("afterend", `<div class="form-grid u-mt-3">
       ${UI.card({ title: "Latest rule decision", body: latest.length ? `<a href="#/audit-jobs/rule-decisions">${this.esc(this.auditAction(latest[0].key))}</a>
-        <p class="cell-muted">${UI.dateTime(latest[0].at)} · ${this.esc(UI.ruleWords(latest[0].version))}</p>` : UI.recordEmpty("No data yet") })}
+        <p class="cell-muted">${UI.dateTime(latest[0].at)} · ${this.esc(UI.ruleWords(latest[0].version))}</p>` : UI.recordEmpty("No rule has decided anything yet") })}
       ${UI.card({ title: "Latest agent run", body: latestRun ? `<a href="#/audit-jobs/agent-runs/${encodeURIComponent(latestRun.id)}">${this.esc(latestRun.title)}</a>
-        <p class="cell-muted">${UI.dateTime(latestRun.at)}</p>` : UI.recordEmpty("No data yet") })}
+        <p class="cell-muted">${UI.dateTime(latestRun.at)}</p>` : UI.recordEmpty("No agent has run yet") })}
     </div>`);
   },
 

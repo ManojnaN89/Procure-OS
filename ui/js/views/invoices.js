@@ -433,7 +433,8 @@ const InvoicesView = {
       cells: {
         supplier: UI.recordButton(draft.supplier || draft.filename || "Invoice draft") +
           `<div class="cell-muted">${this.esc(draft.number || draft.filename || "")}</div>`,
-        orders: "—", received: UI.date(draft.received_on), date: UI.date(draft.date), due: "—",
+        orders: "—", received: UI.date(draft.received_on || draft.created_at), date: UI.date(draft.date),
+        due: '<span class="cell-muted">Set when booked</span>', // the payment terms give the due date once the invoice is booked
         status: UI.statusChip("Check what was read", draft.problems?.length ? "blocked" : "draft"),
         owner: this.esc(draft.owner || "Accounts payable"), total: UI.money(draft.total, true),
       },
@@ -455,8 +456,8 @@ const InvoicesView = {
         orders: (r.orders || []).map((no) => this.orderLink(no)).join("<br>") +
           `<div class="cell-muted">${(r.receipts || []).map((no) => UI.documentNumber(no, { showType: false })).join(" · ") ||
             (r.orders?.length ? "No data yet" : "Without an order")}</div>`,
-        received: UI.date(r.received_on),
-        date: UI.date(r.date), due: UI.date(r.due_date), total: `<span class="u-nowrap">${UI.money(r.total, true)}</span>`,
+        received: r.received_on ? UI.date(r.received_on) : '<span class="cell-muted">Not recorded</span>',
+        date: UI.date(r.date), due: r.due_date ? UI.date(r.due_date) : '<span class="cell-muted">Not set yet</span>', total: `<span class="u-nowrap">${UI.money(r.total, true)}</span>`,
         owner: this.esc(r.owner || (r.to_check ? "Accounts payable" : "Unassigned")),
         status: this.recordStatus(r) + (r.next_action ? `<div class="cell-muted why-summary">${UI.documentText([cause, r.next_action].filter(Boolean).join(" · "))}</div>` : ""),
       },

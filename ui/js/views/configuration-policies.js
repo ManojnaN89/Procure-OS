@@ -367,7 +367,8 @@ async function readEmailPreview() {
 }
 
 function rfqEmailPreview(template, activity, rfq) {
-  if (!rfq || !template.value) return UI.recordEmpty("No data yet");
+  if (!rfq) return UI.recordEmpty("No quotation request exists yet to show the email on");
+  if (!template.value) return UI.recordEmpty("No email wording is set yet");
   const items = rfq.lines.map((line) => [line.name, formatQty(line.qty, line.uom), UI.unit(line.uom)].filter(Boolean).join(" · "));
   const supplier = rfq.suppliers[0];
   const fields = {
@@ -404,7 +405,7 @@ function drawConfigurationEmail(entries, activity, rfq) {
   }));
   const sending = UI.card({ title: "Sending", body: activity ?
     UI.facts([["From address", escapeHtml(activity.sender)], ["Sent in the last 7 days", String(activity.sent)]]) :
-    UI.recordEmpty("No data yet") });
+    UI.recordEmpty("Email activity could not be read") });
   const template = entries.find(({ spec }) => spec.key === "rfq_email_template");
   const descriptions = [
     ["Purchase order", "Order PDF and a link to answer."],

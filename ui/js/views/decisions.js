@@ -389,7 +389,9 @@ const DecisionsView = {
       const humanRequester = /^(?:system|automatic restock)$/i.test(requester) ? "" : requester;
       return humanRequester || item.requester || doc?.submitted_by_name || doc?.owner_name || asked?.[1] || requester;
     }
-    return UI.person(doc?.requested_by || doc?.award_decision?.proposed_by || item.proposal?.proposed_by || item.owner,
+    // the owner is the person looking at the list: only a service they asked for is theirs to have requested
+    return UI.person(doc?.requested_by || doc?.award_decision?.proposed_by || item.proposal?.proposed_by ||
+      (item.kind === "service_confirmation" ? item.owner : ""),
       doc?.requested_by_name || doc?.award_decision?.proposed_by_name || asked?.[1], "");
   },
 
@@ -423,7 +425,7 @@ const DecisionsView = {
         const status = this.statusOf(item);
         const title = this.titleOf(item);
         const due = item.due || item.doc?.need_by || item.doc?.due_date;
-        const requester = this.requester(item);
+        const requester = item.kind === "store_check" ? "" : this.requester(item);
         const type = { request_approval: "Request", order_approval: "Order" }[item.kind] || item.kind_label;
         const waiting = Number(item.age_days) || 0;
         const actionable = item.doc?.approval?.can_act || item.kind === "award" && item.doc?.award_decision?.can_decide;
@@ -442,7 +444,7 @@ const DecisionsView = {
                 ${UI.statusChip(status.label, status.tone)}
               </div>${item.detail ? `<div class="cell-muted">${UI.documentText(item.detail)}</div>` : ""}${item.kind === "request_approval" && item.doc ? this.requestRowAdvice(item) : ""}`,
             amount: item.value == null ? "—" : `<span class="suite-money" title="${UI.money(item.value, true)}">${paymentRun ? UI.wholeMoney(item.value) : this.inboxAmount(item.value)}</span>`,
-            owner: esc(item.owner || "Unassigned"),
+            owner: esc(stockCheck ? "Store team" : item.owner || "Unassigned"),
             waiting: item.age_days == null ? "" : esc(this.ageWords(waiting)), due: due ? UI.date(due) : "",
             actions: proposalRow ? `<span class="buying-approval-actions">
               <button type="button" class="btn btn-sm btn-primary" data-proposal-action="approve" aria-label="Approve ${esc(item.record)}">Approve</button>
@@ -528,6 +530,7 @@ const DecisionsView = {
 
   titleOf(item, doc = item.doc) {
     if (item.kind === "payment_run.approve") return "Payment run";
+    if (item.kind === "store_check") return "Stock check to confirm";
     const record = doc?.title || doc?.lines?.[0]?.name;
     const summary = item.title || record || (this.isProposal(item) ? item.kind_label : item.what || item.kind_label);
     return UI.displayText(summary).replace(/^\S+\s+[:–—]\s+/, (prefix) => prefix.startsWith(item.record) ? "" : prefix);
@@ -1192,8 +1195,8 @@ const DecisionsView = {
       return label && [label[0].toUpperCase() + label.slice(1), sourcing.contract].filter(Boolean).join(" · ");
     }).filter(Boolean))];
     return [
-      ["Budget", budget ? this.esc(RequisitionsView.budgetLine(budget)) : "No data yet"],
-      ["Buying route", routes.length ? this.esc(routes.join(" · ")) : "No data yet"],
+      ["Budget", budget ? this.esc(RequisitionsView.budgetLine(budget)) : "No budget set for these items"],
+      ["Buying route", routes.length ? this.esc(routes.join(" · ")) : "No buying route chosen yet"],
     ];
   },
 
@@ -1236,9 +1239,9 @@ const DecisionsView = {
       const quantities = (field) => material.map((source) => Master.qty(source[field], source.uom)).join(" · ");
       RequisitionsView.expandItemRow(opener.closest("tr"), opener, () => UI.facets([
         ["Asked", quantities("asked") || Master.qty(line.qty, line.uom)],
-        ["From stock", quantities("reserved") || "No data yet"],
+        ["From stock", quantities("reserved") || "Nothing set aside from stock"],
         ["To buy", Master.qty(line.qty, line.uom)],
-        ["Price basis", UI.documentText(UI.estimateSource(line.est_source) || "No data yet")],
+        ["Price basis", UI.documentText(UI.estimateSource(line.est_source) || "No price basis recorded")],
       ]) + RequisitionsView.requestItemDetail(request, line));
     } });
   },

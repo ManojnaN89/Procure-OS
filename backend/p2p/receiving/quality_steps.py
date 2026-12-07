@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.money import format_qty
-from p2p.formulas.words import count
+from p2p.formulas.words import count, unit_words
 from p2p.mrp.buy_preview import short_name
 
 ZERO = Decimal(0)
@@ -128,16 +128,16 @@ def _returns(db: Session, po_nos: list[str]) -> dict[tuple[str, int], bool]:
 
 
 def _amounts(lines: list[LineCheck], field: str) -> str:
-    """A quantity summed per unit: '20 KGS', or '20 KGS, 5 NOS' across units."""
+    """A quantity summed per unit: '20 kg', or '20 kg, 5 pcs' across units."""
     by_unit: dict[str, Decimal] = {}
     for line in lines:
         by_unit[line.uom] = by_unit.get(line.uom, ZERO) + getattr(line, field)
-    shown = [f"{format_qty(qty)} {uom}".strip() for uom, qty in by_unit.items() if qty]
+    shown = [f"{format_qty(qty)} {unit_words(uom)}".strip() for uom, qty in by_unit.items() if qty]
     return ", ".join(shown) or "0"
 
 
 def _of(lines: list[LineCheck], field: str, verb: str, done: bool) -> str:
-    """'40 of 40 KGS accepted', '20 of 40 KGS accepted · 20 to come'; across units, the lines done in full."""
+    """'40 of 40 kg accepted', '20 of 40 kg accepted · 20 to come'; across units, the lines done in full."""
     units = {line.uom for line in lines}
     if len(units) > 1:
         full = sum(getattr(line, field) >= line.ordered for line in lines)
@@ -145,7 +145,7 @@ def _of(lines: list[LineCheck], field: str, verb: str, done: bool) -> str:
     have = sum((getattr(line, field) for line in lines), ZERO)
     ordered = sum((line.ordered for line in lines), ZERO)
     uom = lines[0].uom
-    words = f"{format_qty(have)} of {format_qty(ordered)} {uom}".strip() + f" {verb}"
+    words = f"{format_qty(have)} of {format_qty(ordered)} {unit_words(uom)}".strip() + f" {verb}"
     left = sum((max(line.ordered - getattr(line, field), ZERO) for line in lines), ZERO)
     return words if done or not left else f"{words} · {format_qty(left)} to come"
 

@@ -207,15 +207,17 @@ const PaymentsView = {
         label: "Due for payment", open: true, empty: "Nothing due in this window",
         columns: [{ key: "supplier", label: `${this.supplierWord()} and invoice` },
           { key: "date", label: "Pay by", width: 115 }, { key: "total", label: "Gross", numeric: true, width: 100 },
-          { key: "tds", label: "Tax at source", numeric: true, width: 115 }, { key: "net", label: "To pay", numeric: true, width: 102 }],
+          { key: "tds", label: "Tax at source", numeric: true, width: 115 }, { key: "net", label: "To pay", numeric: true, width: 102 },
+          { key: "owner", label: "Owner", sort: false, width: 80 }, { key: "next", label: "Next step", sort: false, width: 170 }],
         rows: rows.map((row, index) => ({
           key: index, values: { supplier: row.supplier, date: row.pay_by, total: row.total, tds: row.tds, net: row.net },
           cells: {
             supplier: UI.recordButton(row.supplier || "Supplier") + `<div class="cell-muted">
-              ${row.kind === "advance" ? "Advance on " : ""}${this.docNo(row.invoice || row.po_no)}
+              ${row.kind === "advance" || !row.invoice ? `${row.kind === "advance" ? "Advance on " : ""}${this.docNo(row.po_no)}` : this.invoiceLink(row.invoice)}
               ${row.msme ? ` ${UI.pill("MSME", "info", { dot: false })}` : ""}
               ${Number(row.discount) && row.discount_until ? ` ${UI.pill(`Discount to ${UI.date(row.discount_until)}`, "done", { dot: false })}` : ""}</div>`,
             date: UI.date(row.pay_by), total: UI.wholeMoney(row.total), tds: UI.wholeMoney(row.tds), net: UI.wholeMoney(row.net),
+            owner: "Finance", next: "Propose a payment run",
           },
         })),
       })}</div>`,
@@ -248,7 +250,7 @@ const PaymentsView = {
       id: "due-payment-preview", title: row.supplier || "Due for payment", number: row.invoice || row.po_no,
       status: UI.pill("Due", "waiting"), owner: "Finance", amount: UI.wholeMoney(row.net),
       nextStep: "Propose a payment run", href,
-      facets: [["Pay by", UI.date(row.pay_by)], ["Invoice due", UI.date(row.due_date)],
+      facets: [["Invoice", row.invoice ? this.invoiceLink(row.invoice) : ""], ["Pay by", UI.date(row.pay_by)], ["Invoice due", UI.date(row.due_date)],
         ["Small supplier deadline", row.msme_deadline ? UI.date(row.msme_deadline) : ""]],
       items: figures,
       insight: Number(row.discount) && row.discount_until ? UI.insight({

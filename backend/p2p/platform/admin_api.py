@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import advice_cards, advice_signals
 from p2p.formulas.calendar import business_now, business_today
+from p2p.formulas.words import job_name
 from p2p.masters import suppliers
 from p2p.platform import permissions, proposals, routing, setting_changes, setup_api, tenants, users
 from p2p.platform.permissions import require
@@ -215,7 +216,11 @@ def background_jobs(db: Db, ctx: Ctx) -> dict[str, Any]:
         """),
         {"today": params["today"]},
     ).scalar_one()
-    return {**counts, "emails_sent_today": sent, "schedule": [dict(row) for row in schedule]}
+    return {
+        **counts,
+        "emails_sent_today": sent,
+        "schedule": [{**row, "name": job_name(row["kind"])} for row in schedule],
+    }
 
 
 @router.get("/work-recommendation-history", dependencies=[Depends(permissions.require_any(*advice_signals.ACTIONS))])

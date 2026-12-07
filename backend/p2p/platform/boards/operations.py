@@ -240,7 +240,9 @@ def own_rows(env: Env, all_plans: list[Plan], short: list[dict[str, Any]], lines
             out.append(Row(
                 title=f"Short: {r['item_name']}", record=r["mr_no"],
                 href=f"#/material-planning/shortages?filter=waiting&search={r['mr_no']}",
-                detail=f"{format_qty(r['short_qty'])} {unit_words(r['uom'])} for {r['order_no']}", reason="No request yet", tone=r["tone"],
+                detail=f"{format_qty(r['short_qty'])} {unit_words(r['uom'])}"
+                + (f" for {r['order_no']}" if r["order_no"] and not str(r["order_no"]).startswith(str(r["mr_no"])) else ""),
+                reason="No request yet", tone=r["tone"],
                 when=day(r["need_by"], env.today), note="need-by", action="Raise request", icon="alert-triangle",
                 since=r["need_by"],
             ))  # fmt: skip

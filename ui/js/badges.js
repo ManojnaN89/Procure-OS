@@ -228,6 +228,7 @@ function plural(n, noun, many) {
 const RULE_NAMES = { buying_route: "Buying route rule", supplier_selection: "Supplier selection rule", touchless_po: "Touchless order rule" };
 function ruleName(label) {
   if (!label) return "";
-  return String(label).replace(/^([a-z_]+) v(\d+)(?: \+ (\S+) v(\d+))?$/, (all, key, v, cat, cv) =>
+  // the store check's stored version reads "stock check v2 (D-5)", or "Company rule vstock check v2 (D-5)" in a trail line
+  return String(label).replace(/(?:Company rule )?v?stock[ _]check v(\d+)(?: \(D-5\))?/gi, (all, v) => `Store check rule, version ${v}`).replace(/^([a-z_]+) v(\d+)(?: \+ (\S+) v(\d+))?$/, (all, key, v, cat, cv) =>
     RULE_NAMES[key] ? `${RULE_NAMES[key]}, version ${v}${cat ? ` (category ${cat}, version ${cv})` : ""}` : all);
 }

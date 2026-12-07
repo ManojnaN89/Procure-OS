@@ -26,7 +26,7 @@ const ControlTowerView = {
     duplicates_avoided: "Duplicates stopped",
   },
 
-  async render(container, { workSection, min_age, watch, holder, centre } = {}) {
+  async render(container, { workSection, min_age, watch, holder, centre, open } = {}) {
     if (min_age || watch || holder) {
       await this.renderBoardList(container, { min_age, watch, holder, centre });
       return;
@@ -38,7 +38,7 @@ const ControlTowerView = {
         ${UI.pageActions(mayAdjust ? '<a class="btn btn-primary" href="#/budgets-period-close/period-close?adjust=true">Propose adjustment</a>' : "",
           mayReadClose ? '<a class="btn" href="#/budgets-period-close/period-close">Open period close</a>' : "")}</div>
         <div id="ctBudgets">${Auth.can("budget.view") ? UI.loadingState(3) : UI.noAccess({ what: "budgets" })}</div>`;
-      if (Auth.can("budget.view")) await this.loadBudgets();
+      if (Auth.can("budget.view")) await this.loadBudgets(open);
       return;
     }
     this.location = "";
@@ -80,7 +80,7 @@ const ControlTowerView = {
       this.loadHeadlines(),
       this.loadTower(true),
       this.loadKpis(),
-      budgets ? this.loadBudgets() : Promise.resolve(),
+      budgets ? this.loadBudgets(open) : Promise.resolve(),
     ]);
   },
 
@@ -103,6 +103,8 @@ const ControlTowerView = {
           action: "Open record",
         } : {
           record: row.name || row.holder, badge: row.centre ? "Cost centre" : "Location", linkOnly: true,
+          href: typeof Auth !== "undefined" && Auth.can("budget.view") // the budgets page needs it
+            ? "#/control-tower?tab=budgets&open=" + encodeURIComponent(row.name || row.holder) : "",
           owner: row.owner || "Budget owner", showOwner: true,
           reason: `${UI.money(row.used, true)} of ${UI.money(row.budget, true)} spent or committed. Review commitments and spending.`,
           amount: row.percent == null ? "" : `${row.percent}% used`,
@@ -341,7 +343,8 @@ const ControlTowerView = {
     });
   },
 
-  async loadBudgets() {
+  // `open` names a budget (its cost centre or place) to show at once, as the 90% list links it
+  async loadBudgets(open) {
     const box = document.getElementById("ctBudgets");
     if (!box) return;
     let b, p, locations;
@@ -399,9 +402,10 @@ const ControlTowerView = {
         title: label,
         body: this.budgetTable(column, rows, holder),
       })).join("");
-      tables.querySelectorAll(".suite-table-scroll").forEach((table, index) => UI.bindTable(table, { onOpen: (key, opener) => {
-        const group = shown[index];
-        const budget = group.rows[Number(key)];
+      tables.querySelectorAll(".suite-table-scroll").forEach((table, index) => UI.bindTable(table, { onOpen: (key, opener) =>
+        show(shown[index], shown[index].rows[Number(key)], opener) }));
+    };
+    const show = (group, budget, opener) => {
         UI.openPreview(preview, {
           id: "budget-preview", title: group.holder(budget),
           status: UI.pill(budget.over ? "Over budget" : "Within budget", budget.over ? "blocked" : "done"),
@@ -414,10 +418,11 @@ const ControlTowerView = {
             ? '<a class="btn btn-primary" href="#/budgets-period-close/period-close?adjust=true">Propose adjustment</a>' : "",
           activity: [],
         }, { opener });
-      } }));
     };
     if (groups.length) {
       draw("all");
+      const target = open && groups.map((group) => [group, group.rows.find((row) => group.holder(row) === open)]).find(([, row]) => row);
+      if (target) show(target[0], target[1], null);
       UI.bindFilterChips(box, draw);
     } else {
       tables.innerHTML = UI.emptyState({ title: "No budget lines", compact: true });

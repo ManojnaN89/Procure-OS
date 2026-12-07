@@ -82,7 +82,7 @@ def imports(env: Env) -> list[dict[str, Any]]:
             "nextStep": "Check the rejected rows and correct the source file"
             if row["left_out"]
             else "Review the sync log before retrying",
-            "href": f"#/demand?import={row['id']}"
+            "href": f"#/demand?tab=loaded&import={row['id']}"
             if row["kind"] == "demand" and env.can("demand.import")
             else f"#/erp/{row['id']}"
             if row["kind"] == "erp"
@@ -102,8 +102,10 @@ def imports_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
         sub = f"{first['title']}, {day(as_date(first['at']), env.today)}{left}"
     else:
         sub = f"every import of the last {IMPORT_DAYS} days loaded cleanly"
+    # one import to look at opens its own left-out rows; several open the list of them
+    href = rows[0]["href"] if len(rows) == 1 and rows[0]["href"] else IMPORTS_HREF
     return kpi("imports", "Imports needing attention", str(len(rows)), sub, rules.AMBER if rows else "",
-               IMPORTS_HREF)  # fmt: skip
+               href)  # fmt: skip
 
 
 def own_rows(env: Env, failing: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> list[Row]:

@@ -8,6 +8,11 @@ def count(n: int, noun: str, plural: str | None = None) -> str:
     return f"{n} {noun if n == 1 else plural or noun + 's'}"
 
 
+def working_days_words(n: int) -> str:
+    """How long something has waited: 'today' for none, else '1 working day', '3 working days'."""
+    return "today" if n == 0 else count(n, "working day")
+
+
 def place_words(name: str) -> str:
     """Read a place named 'Plant, Chakan (Pune)' as 'Chakan plant' in a sentence."""
     plant = re.fullmatch(r"Plant, (.+?)(?: \([^()]+\))?", name, flags=re.IGNORECASE)
@@ -32,6 +37,65 @@ def unit_words(code: str | None) -> str:
     """A unit's display label, preserving units specific to the company."""
     raw = (code or "").strip()
     return _UNIT_WORDS.get(raw.upper(), raw)
+
+
+JOB_NAMES = {
+    "ai_daily_digest": "AI daily digest",
+    "ai_digest_dispatch": "Send the AI daily digest",
+    "ai_feed_project": "Update the AI activity feed",
+    "ai_monitor_stuck": "Check for stalled cases",
+    "alerts": "Raise alerts",
+    "approval_remind": "Approval chasing",
+    "approval_reply": "Read approval replies",
+    "autonomy_finish_stop": "Finish an autopilot stop",
+    "autopilot_po_release": "Release orders automatically",
+    "autopilot_rfq_close": "Close RFQs after their deadline",
+    "award_note": "Write award notes",
+    "case_sweep": "Close cases that are resolved",
+    "consolidation_expire_daily": "Expire combined-order options",
+    "delivery_reminders": "Delivery reminders",
+    "email": "Send email",
+    "email_sweep": "Retry unsent email",
+    "erp_post": "Post to the ERP",
+    "erp_sync": "Sync with the ERP",
+    "event_route": "Route business events to people",
+    "forward_buy_daily": "Look for forward buys",
+    "forward_buy_explain": "Explain forward-buy proposals",
+    "forward_buy_item": "Check an item for a forward buy",
+    "intake_email": "Read request emails",
+    "mailbox_poll": "Mailbox reading",
+    "order_closure": "Close finished orders",
+    "order_request": "Make orders for approved requests",
+    "payment_run_lapse": "Lapse payment runs nobody approved",
+    "payment_run_propose": "Propose payment runs",
+    "planning_explain": "Write planning notes",
+    "planning_triggers": "Check planning triggers",
+    "price_measures": "Measure price changes",
+    "price_review_daily": "Daily price review",
+    "price_review_item": "Review an item's price",
+    "prospect_lapse_daily": "Lapse prospect suppliers",
+    "read_counter_offer_reply": "Read counter-offer replies",
+    "read_invoice_email": "Read invoice emails",
+    "read_supplier_reply": "Read supplier replies",
+    "replenishment": "Replenishment",
+    "rfq_reminders": "Quote reminders",
+    "send_email": "Send email",
+    "send_po": "Send purchase order",
+    "setup_change_expire": "Expire setup changes nobody decided",
+    "source_request": "Sourcing",
+    "sourcing_note": "Write sourcing notes",
+    "stale_tasks": "Chase stale tasks",
+    "store_check": "Store check",
+    "supplier_chase": "Chase suppliers",
+    "supplier_message": "Read supplier messages",
+    "task_escalate": "Escalate overdue tasks",
+}
+
+
+def job_name(kind: str | None) -> str:
+    """A background job's kind in words ('event_route' reads 'Route business events to people')."""
+    raw = (kind or "").strip()
+    return JOB_NAMES.get(raw) or raw.replace("_", " ").capitalize() or "Background job"
 
 
 _BASELINE = {

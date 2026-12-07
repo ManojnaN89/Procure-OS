@@ -2,7 +2,7 @@
 const DecisionTrail = (() => {
   const title = "How the system decided";
   const esc = escapeHtml;
-  const words = (value) => UI.displayText(String(value || "")).trim();
+  const words = (value) => ruleName(UI.displayText(String(value || ""))).trim();
   const initial = (value) => value.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase());
   const phrase = (value) => words(value).replace(/[.!?]+$/, "");
 

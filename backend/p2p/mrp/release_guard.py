@@ -15,7 +15,7 @@ from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.quantities import Policy
 from p2p.formulas.replenishment import purchase_quantity
 from p2p.formulas.sourcing import pick_contract_price
-from p2p.formulas.words import count
+from p2p.formulas.words import count, unit_words
 from p2p.mrp.quantities import release_pegs
 from p2p.platform import input_policy, tenants
 from p2p.requests import drafts, estimates, replenishment
@@ -301,8 +301,8 @@ def check(
                 without_history.add(code)
             elif line["planned_qty"] * 6 > multiplier * used:
                 return held(
-                    f"{code} planned quantity {format_qty(line['planned_qty'])} {line['uom']} exceeds "
-                    f"{format_qty(multiplier)}× its average monthly use of {format_qty(round(used / 6, 4))} {line['uom']}."
+                    f"{code} planned quantity {format_qty(line['planned_qty'])} {unit_words(line['uom'])} exceeds "
+                    f"{format_qty(multiplier)}× its average monthly use of {format_qty(round(used / 6, 4))} {unit_words(line['uom'])}."
                 )
     skipped = (
         f" Quantity check skipped for {count(len(without_history), 'item')} with no usage history."

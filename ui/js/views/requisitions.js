@@ -542,13 +542,13 @@ const RequisitionsView = {
 
   costCentreOptions() {
     const centres = this.formCostCentres || [];
-    return `<option value="">${centres.length ? "Use department default" : "No cost centre set for your department"}</option>${centres.map((c) => `<option value="${this.esc(c.code)}">${this.esc(c.name)} (${this.esc(c.code)})</option>`).join("")}`;
+    return `<option value="">${centres.length ? "Use department default" : "No cost centre set for your department"}</option>${centres.map((c) => `<option value="${this.esc(c.code)}">${this.esc(c.name || c.code)}</option>`).join("")}`;
   },
 
   /** Cost-centre choices for a split stay at the line's delivery place. */
   allocationCostCentreOptions(place) {
     const centres = (this.formCostCentres || []).filter((c) => c.location_code === place);
-    return `<option value="">Choose cost centre…</option>${centres.map((c) => `<option value="${this.esc(c.code)}">${this.esc(c.name)} (${this.esc(c.code)})</option>`).join("")}`;
+    return `<option value="">Choose cost centre…</option>${centres.map((c) => `<option value="${this.esc(c.code)}">${this.esc(c.name || c.code)}</option>`).join("")}`;
   },
 
   availability(row) {
@@ -589,10 +589,10 @@ const RequisitionsView = {
     entry.querySelector("[data-req-estimate]").innerHTML = UI.card({
       title: "Estimate",
       body: facts.length ? UI.facts([...facts, ["Estimated GST", UI.money(result.gst, true)], ["Total if bought", UI.money(result.total, true)],
-        ...(budget.length ? budget : [["Budget", "No data yet"]])].map(([label, value]) => [label, this.esc(value)]))
-        : UI.recordEmpty("No data yet"),
+        ...(budget.length ? budget : [["Budget", "No budget set for these items"]])].map(([label, value]) => [label, this.esc(value)]))
+        : UI.recordEmpty("Add an item and a quantity to see the estimate"),
     }) + UI.insight({ summary: offers.length ? offers.map(([, line]) =>
-      `${line.item} has ${UI.quantity(line.free_stock, line.stock_uom)} free at the selected location. The store checks availability when you save.`).join(" ") : "No data yet" });
+      `${line.item} has ${UI.quantity(line.free_stock, line.stock_uom)} free at the selected location. The store checks availability when you save.`).join(" ") : "No stock held for these items at the selected location" });
   },
 
   async renderForm(container) {
@@ -665,7 +665,7 @@ const RequisitionsView = {
             </div>`)}
           ${UI.formSection("Attachments", '<label class="field">Add file<input type="file" id="reqAttachments" multiple></label><div data-req-attachments></div>')}
           </div>
-          <aside class="doc-side u-stack" data-req-estimate>${UI.card({ title: "Estimate", body: UI.recordEmpty("No data yet") })}</aside>
+          <aside class="doc-side u-stack" data-req-estimate>${UI.card({ title: "Estimate", body: UI.recordEmpty("Add an item and a quantity to see the estimate") })}</aside>
         </div>
         <footer class="req-form-footer">
           <div class="note-line" id="reqNote" role="status"></div>
@@ -2213,10 +2213,14 @@ const RequisitionsView = {
       checks.push([true, this.tabLink("approval", UI.displayText(reason))]);
     }
     const budgets = p.budget || [];
+    // Several budgets are told apart by what differs between them (account, month, cost centre), never by the same words twice
+    const fields = [(x) => x.account, (x) => x.period, (x) => x.level === "location" ? x.holder : x.cost_centres?.join(", ") || x.holder];
+    const told = fields.filter((get) => new Set(budgets.map(get)).size > 1);
     for (const b of budgets) {
       const risk = ["over", "warn"].includes(b.status);
       const label = b.status === "over" ? "Over budget" : risk ? "Budget nearly used" : "Within budget";
-      checks.push([risk, this.tabLink("approval", `${label} · ${this.percent(b.used_pct)} used after this request${budgets.length > 1 ? ` · ${b.account}` : ""}`)]);
+      const which = budgets.length > 1 ? (told.length ? told : fields.slice(0, 1)).map((get) => get(b)).filter(Boolean).join(" · ") : "";
+      checks.push([risk, this.tabLink("approval", `${label} · ${this.percent(b.used_pct)} used after this request${which ? ` · ${which}` : ""}`)]);
     }
     if (!budgets.length && (p.summary?.checks || []).some((c) => c.title === "No budget set for these lines")) {
       checks.push([true, this.tabLink("approval", "No budget set for these items")]);

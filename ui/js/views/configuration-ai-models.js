@@ -36,7 +36,7 @@ const AIModelsView = {
           ${provider.key_set ? "Replace or remove key" : "Set key"}</button>
           <button class="btn btn-sm" type="button" data-provider-test="${key}"
             ${configured ? "" : "disabled"}>Test connection</button></div>
-          <div class="cell-muted" data-provider-checked="${key}">Last tested · No data yet</div>
+          <div class="cell-muted" data-provider-checked="${key}">Last tested · Not tested yet</div>
           <span role="status" data-provider-result="${key}"></span></section>`;
     }).join("");
     const known = new Map([
