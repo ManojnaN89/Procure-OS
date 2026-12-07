@@ -1,34 +1,13 @@
 @import "tailwindcss";
 
-/* Geist (SIL Open Font License), the same files the main app serves from ui/vendor/geist — same origin, so the
+/* Inter (SIL Open Font License), the same files the main app serves from ui/vendor/inter — same origin, so the
    admin gets the same face; the system fonts stand in when they are not there (for example `vite dev`). */
 @font-face {
-	font-family: "Geist";
+	font-family: "Inter";
 	font-style: normal;
-	font-weight: 400;
+	font-weight: 100 900;
 	font-display: swap;
-	src: url("/vendor/geist/geist-sans-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-	font-family: "Geist";
-	font-style: normal;
-	font-weight: 500;
-	font-display: swap;
-	src: url("/vendor/geist/geist-sans-latin-500-normal.woff2") format("woff2");
-}
-@font-face {
-	font-family: "Geist";
-	font-style: normal;
-	font-weight: 600;
-	font-display: swap;
-	src: url("/vendor/geist/geist-sans-latin-600-normal.woff2") format("woff2");
-}
-@font-face {
-	font-family: "Geist";
-	font-style: normal;
-	font-weight: 700;
-	font-display: swap;
-	src: url("/vendor/geist/geist-sans-latin-700-normal.woff2") format("woff2");
+	src: url("/vendor/inter/inter-latin-wght-normal.woff2") format("woff2-variations");
 }
 @font-face {
 	font-family: "Geist Mono";
@@ -38,7 +17,7 @@
 	src: url("/vendor/geist/geist-mono-latin-400-normal.woff2") format("woff2");
 }
 
-/* The same tokens as the main app (ui/css/tokens.css): a quiet working look — Geist, a warm paper canvas, white
+/* The same tokens as the main app (ui/css/tokens.css): a quiet working look — Inter, a warm paper canvas, white
    cards with hairline borders, 14 px text, one teal for commitments. See docs/ui-guide.md. */
 :root {
 	color-scheme: light;
@@ -69,8 +48,8 @@
 	--info-text: #25508a;
 	--ring: rgba(11, 95, 106, 0.35);
 	--font-sans:
-		"Geist", "Segoe UI", system-ui, -apple-system, Roboto, Arial, "Noto Sans",
-		sans-serif;
+		"Inter", "Segoe UI", system-ui, sans-serif;
+	--font-features: "cv02", "cv03", "cv04", "cv11";
 }
 
 /* Dark: the main app's dark values (ui/css/tokens.css), cooler and dimmer. Set by data-theme before the first paint. */
@@ -160,7 +139,8 @@ a.text-primary,
 	outline-offset: 2px;
 }
 
-table {
+body {
+	font-feature-settings: var(--font-features);
 	font-variant-numeric: tabular-nums;
 }
 

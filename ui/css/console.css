@@ -461,7 +461,7 @@ a.cx-kpi:hover { border-top-color: var(--color-border-strong); }
   padding: 0;
   background: transparent;
   color: var(--color-primary-text);
-  font: 500 12.5px var(--font-mono);
+  font: 500 12.5px var(--font-sans);
   cursor: pointer;
 }
 .exception-number:hover { text-decoration: underline; }

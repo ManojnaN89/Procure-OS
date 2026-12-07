@@ -375,18 +375,17 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": ["Dashboard", "Master Data", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
-    "Requester": ["Dashboard", "Purchase Requisitions"],
-    "Buyer": ["Dashboard", "Purchasing Workbench", "Supplier Management", "Exceptions"],
-    "Store": ["Dashboard", "Goods Receipt", "Inventory", "Material Requests", "Exceptions"],
-    "Quality": ["Dashboard", "Quality Inspection", "Quality Holds"],
-    "Planner": ["Dashboard", "Material Planning", "Master Data"],
-    "Approver": ["Dashboard", "Supplier Management", "Supplier checks", "Approvals", "Exceptions"],
-    "AP": ["Dashboard", "Exceptions", "Invoices", "Reconciliation"],
+    "Admin": ["Home", "Master Data", "Exceptions", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
+    "Requester": ["Home", "Purchase Requisitions"],
+    "Buyer": ["Home", "Master Data", "Requisitions", "Suppliers"],
+    "Store": ["Home", "Goods Receipt", "Inventory", "Material Requests"],
+    "Quality": ["Home", "Quality Inspection", "Quality Holds"],
+    "Planner": ["Home", "Material Planning", "Master Data"],
+    "Approver": ["Home", "Supplier Management", "Supplier checks", "Approvals"],
+    "AP": ["Home", "Invoices", "Reconciliation"],
     "Finance": [
-        "Dashboard",
+        "Home",
         "Supplier checks",
-        "Exceptions",
         "Reports",
         "Reconciliation",
         "Payments",
@@ -415,25 +414,18 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails["Buyer"])
     menu = page.get_by_role("navigation", name="Main menu", exact=True)
-    menu.get_by_role("link", name="Purchasing Workbench", exact=True).click()
-    submenu = page.locator("#nav-purchasing-workbench")
-    expect(submenu).to_be_visible()
-    expect(submenu.locator("a > span:first-child")).to_have_text(
-        [
-            "RFQs & Quotations",
-            "Purchase Orders",
-            "Autopilot activity",
-        ]
-    )
+    menu.get_by_role("link", name="Requisitions", exact=True).click()
+    # the buyer's pages sit flat under the heading "Purchasing", not in a group of their own
+    pages = menu.locator("[data-nav-area=purchasing-workbench] > span:first-child")
+    expect(pages).to_have_text(["Requisitions", "Sourcing (RFQs)", "Purchase orders", "Autopilot log"])
     expect(page.locator("#appContent h1")).to_have_text("Requests to buy")
-    submenu.get_by_role("link", name=re.compile(r"^RFQs & Quotations")).click()
+    menu.get_by_role("link", name="Sourcing (RFQs)", exact=True).click()
     expect(page.get_by_role("heading", level=1, name="RFQs & Quotations", exact=True)).to_be_visible()
 
     page.goto(f"{URL}/#/purchase-orders")
-    expect(submenu.locator("[aria-current=page]")).to_have_text("Purchase Orders")
-    expect(page.locator("#navGroups [data-route][aria-current=page]")).to_have_text("Purchasing Workbench")
+    expect(menu.locator("[data-nav-area][aria-current=page]")).to_have_text("Purchase orders")
 
-    menu.get_by_role("link", name="Dashboard", exact=True).click()
+    menu.get_by_role("link", name="Home", exact=True).click()
     expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
     page.get_by_role("link", name=re.compile(r"^Requests to buy\b")).click()  # a key figure opens the list behind it
     expect(page).to_have_url(f"{URL}/#/purchasing-workbench/requisitions")
@@ -1080,7 +1072,7 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
 
         # Requests to buy: one short line for the route and the next step in words, no chips
         page.get_by_role("navigation", name="Main menu", exact=True).get_by_role(
-            "link", name="Purchasing Workbench", exact=True
+            "link", name="Requisitions", exact=True
         ).click()
         listed = record_rows(page, "Purchase requisitions")
         expect(listed.locator('[data-column="route"]')).to_have_text("1 by RFQ")

@@ -930,3 +930,15 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 }
 .setup-action-note { margin: 0 0 var(--space-2); }
 [data-setup-locked] { opacity: 0.55; cursor: not-allowed; }
+
+/* The "Mine" switch */
+.suite-mine { display: inline-flex; align-items: center; gap: var(--space-2); height: 32px; padding: 0 var(--space-2); background: transparent; border: 0; color: var(--color-text-secondary); font: inherit; font-size: var(--text-sm); font-weight: var(--weight-medium); cursor: pointer; }
+.suite-mine-track { position: relative; width: 28px; height: 16px; border-radius: 8px; background: var(--c-gray-300); transition: background 0.12s ease; }
+.suite-mine-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--c-white); transition: transform 0.12s ease; }
+.suite-mine[aria-checked="true"] { color: var(--color-primary-text); }
+.suite-mine[aria-checked="true"] .suite-mine-track { background: var(--color-primary); }
+.suite-mine[aria-checked="true"] .suite-mine-track::after { transform: translateX(12px); }
+
+/* Document numbers: Inter 500 everywhere, no icon or type word in a table */
+.doc-no, .document-number .doc-no, .document-label .doc-no { font-family: var(--font-sans); font-weight: var(--weight-medium); }
+:is(.data-table, .suite-table) .document-number:not(.document-label) > i { display: none; }

@@ -21,9 +21,20 @@ const SETUP_ACTIONS = [
   '[data-approve-advance]', '[data-adv-confirm]',
 ].join(", ");
 
+/** The heading each work area sits under in the side menu; a heading is drawn where the group changes. */
+const NAV_GROUPS = {
+  "purchase-requisitions": "Purchasing", "service-confirmations": "Purchasing", "purchasing-workbench": "Purchasing",
+  approvals: "Purchasing", exceptions: "",
+  "material-planning": "Operations", "material-requests": "Operations", "goods-receipt": "Operations", "quality-inspection": "Operations",
+  "master-data": "", "supplier-management": "Supply base", "supplier-checks": "Supply base",
+  "procurement-overview": "Finance", reports: "Finance", invoices: "Finance", reconciliation: "Finance", payments: "Finance",
+  "budgets-period-close": "Finance",
+  configuration: "Administration", "company-setup": "Administration", integrations: "Administration", "audit-jobs": "Administration",
+};
+
 const Nav = {
   menus: [
-    { key: "dashboard", label: "Dashboard", icon: "layout-dashboard", tabs: [["dashboard", "Dashboard"]] },
+    { key: "dashboard", label: "Home", icon: "layout-dashboard", tabs: [["dashboard", "Home"]] },
     { key: "purchase-requisitions", label: "Purchase Requisitions", icon: "clipboard-check", roles: ["requester"], tabs: [
       ["requisitions", "Purchase Requisitions"],
     ] },
@@ -58,22 +69,22 @@ const Nav = {
     ] },
     { key: "master-data", label: "Master Data", icon: "database", roles: ["planner", "storekeeper", "quality", "admin"], disclosure: true, tabs: MASTER_TABS },
     { key: "purchasing-workbench", label: "Purchasing Workbench", icon: "briefcase", roles: ["buyer"], disclosure: true, tabs: [
-      ["requisitions", "Purchase requests", "requisitions"],
-      ["rfqs", "RFQs & Quotations"],
-      ["purchase-orders", "Purchase Orders"],
+      ["requisitions", "Purchase requests", "requisitions", { navLabel: "Requisitions", icon: "file-text" }],
+      ["rfqs", "RFQs & Quotations", "rfqs", { navLabel: "Sourcing (RFQs)", icon: "scale" }],
+      ["purchase-orders", "Purchase Orders", "purchase-orders", { navLabel: "Purchase orders", icon: "shopping-cart" }],
       ["exceptions", "Automated Purchasing Exceptions", "exceptions", { inSidebar: false, needs: "rfq.create po.create po.send", kinds: [
         "supplier", "order", "consolidated_source", "late_supply", "demand", "rfq_no_response",
         "quote_sender_check", "quote_expired", "path_case", "po_ack_overdue", "supplier_ack_confirm",
         "supplier_sender_check", "receipt_excess", "po_late",
       ] }],
-      ["automated-report", "Autopilot activity", "automated-report", { needs: "rfq.create po.create po.send" }],
+      ["automated-report", "Autopilot activity", "automated-report", { needs: "rfq.create po.create po.send", navLabel: "Autopilot log", icon: "robot" }],
     ] },
     { key: "supplier-management", label: "Suppliers", icon: "building-store", roles: ["buyer", "purchase_manager"], disclosure: true, tabs: [
-      ["vendors", "Supplier list"],
+      ["vendors", "Supplier list", "vendors", { navLabel: "Suppliers", icon: "users" }],
       ["documents", "Identity and documents", "supplier-checks", { needs: "supplier.verify_docs supplier.activate", section: "documents" }],
       ["bank", "Bank account checks", "supplier-checks", { needs: "supplier.verify_bank", section: "bank", inSidebar: false }],
       ["onboarding", "Onboarding", "vendors", { needs: "supplier.propose" }],
-      ["contracts", "Contracts"],
+      ["contracts", "Contracts", "contracts", { icon: "file-certificate" }],
       ["market-prices", "Market prices", "contracts"],
       ["forward-buys", "Forward Buys", "forward-buys", { needs: "po.create price.view sourcing.route_approve" }],
     ] },
@@ -86,7 +97,7 @@ const Nav = {
       ["exceptions", "Exceptions", "exceptions", { inSidebar: false }],
       ["automated-report", "Autopilot activity", "automated-report", { roles: ["purchase_manager"], needs: "po.approve" }],
     ] },
-    { key: "exceptions", label: "Exceptions", icon: "alert-circle", tabs: [["exceptions", "Exceptions"]] },
+    { key: "exceptions", label: "Exceptions", icon: "alert-circle", roles: ["manager", "admin"], tabs: [["exceptions", "Exceptions"]] },
     { key: "procurement-overview", label: "Procurement Overview", icon: "radar-2", roles: ["plant_head", "director"], tabs: [
       ["procurement-overview", "Procurement Overview"],
       ["stock", "Plant Stock", "plant-stock", { roles: ["plant_head"], needs: "plant_operations.view" }],
@@ -330,7 +341,7 @@ const Nav = {
     const inboxPermission = supplierPermission || Auth.can("contract.activate");
     const destinations = new Set();
     return this.menus.flatMap((menu) => {
-      if (this.configurationOnly() && !["dashboard", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
+      if (this.configurationOnly() && !["dashboard", "exceptions", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
       if (menu.key === "company-setup" && !this.setupAdmin()) return [];
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
@@ -365,7 +376,7 @@ const Nav = {
         const area = tab.route === "requisitions" ? menu.key : "";
         const destination = JSON.stringify([tab.route, section, area, tab.kinds || []]);
         const otherSupplierRole = menu.key === "supplier-management" &&
-          (tab.key === "onboarding" && roles.includes("purchase_manager") && !roles.includes("buyer") ||
+          (tab.key === "onboarding" && (roles.includes("purchase_manager") || roles.includes("buyer")) ||
             tab.key === "documents" && roles.includes("buyer") && !roles.includes("purchase_manager"));
         if (tab.inSidebar === false || destinations.has(destination) ||
           otherSupplierRole ||
@@ -452,72 +463,110 @@ const Nav = {
       this.counts = new Map();
       this.expanded = new Set(WorkViews.active() === "buyer" ? ["purchasing-workbench"] : []);
     }
-    host.replaceChildren(...this.visible.filter((menu) => menu.inSidebar !== false).map((menu) => {
-      const sidebarTabs = menu.tabs.filter((tab) => tab.inSidebar !== false);
-      const disclosure = this.isDisclosure(menu);
-      const link = document.createElement(disclosure ? "button" : "a");
-      link.className = "nav-item";
-      link.title = menu.label;
-      link.dataset.route = menu.key;
-      if (disclosure) link.type = "button";
-      else {
-        link.href = this.href(menu.key, sidebarTabs[0]);
-        link.dataset.navTab = sidebarTabs[0].key;
-      }
-      link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span>`;
-      if (!disclosure) {
-        link.insertAdjacentHTML("beforeend", '<span class="nav-count" aria-hidden="true" hidden></span>');
-        return link;
-      }
-      const group = document.createElement("div");
-      group.className = "suite-nav-area";
-      const sub = document.createElement("div");
-      sub.className = "suite-nav-sub";
-      sub.id = `nav-${menu.key}`;
-      sub.hidden = !this.expanded.has(menu.key);
-      sub.innerHTML = sidebarTabs.map((tab) =>
-        `<a class="nav-item" href="${this.href(menu.key, tab)}" data-nav-tab="${tab.key}"><span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.label)}</span><span class="nav-count" hidden></span></a>`).join("");
-      const row = document.createElement("div");
-      row.className = "suite-nav-row";
-      link.insertAdjacentHTML("beforeend", '<i class="ti ti-chevron-down" data-nav-disclosure aria-hidden="true"></i>');
-      link.setAttribute("aria-controls", sub.id);
-      link.setAttribute("aria-expanded", String(!sub.hidden));
-      link.onclick = () => {
-        if (this.railCollapsed) {
-          if (this.flyout === sub) this.hideFlyout(sub);
-          else this.showFlyout(sub);
-        } else this.openArea(menu.key, sub.hidden);
-      };
-      row.append(link);
-      group.append(row, sub);
-      group.onpointerenter = () => this.showFlyout(sub);
-      group.onpointerleave = () => {
-        if (!group.matches(":focus-within")) this.hideFlyout(sub);
-      };
-      link.onfocus = () => this.showFlyout(sub);
-      group.onfocusout = (event) => {
-        if (!group.contains(event.relatedTarget)) this.hideFlyout(sub);
-      };
-      group.onkeydown = (event) => {
-        if (!this.railCollapsed) return;
-        if (event.key === "ArrowDown" && event.target === link) {
-          event.preventDefault();
-          this.showFlyout(sub);
-          sub.querySelector("a")?.focus();
-          return;
-        }
-        if (event.key !== "Escape" || this.flyout !== sub) return;
-        event.preventDefault();
-        event.stopPropagation();
-        link.focus();
-        this.hideFlyout(sub);
-      };
-      return group;
+    let heading = "";
+    const shown = this.visible.filter((menu) => menu.inSidebar !== false);
+    // pages under one heading are listed flat; a heading with more than 8 pages keeps a disclosure per area
+    const size = new Map();
+    for (const menu of shown) {
+      const group = NAV_GROUPS[menu.key] || "";
+      size.set(group, (size.get(group) || 0) + menu.tabs.filter((tab) => tab.inSidebar !== false).length);
+    }
+    host.replaceChildren(...shown.flatMap((menu) => {
+      const group = NAV_GROUPS[menu.key] || "";
+      const entries = this.areaItem(menu, !group || size.get(group) <= 8);
+      if (!group || group === heading) return entries;
+      heading = group;
+      const label = document.createElement("div");
+      label.className = "sidebar-label";
+      label.textContent = group;
+      return [label, ...entries];
     }));
     this.syncRail(true);
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);
     for (const [area, counts] of this.counts) this.setCounts(area, counts);
+  },
+
+  /** One work area in the side menu: a link, or a heading that discloses its pages. */
+  areaItem(menu, flat = false) {
+    const sidebarTabs = menu.tabs.filter((tab) => tab.inSidebar !== false);
+    if (flat && sidebarTabs.length > 1) return sidebarTabs.map((tab, index) => this.flatItem(menu, tab, index === 0));
+    return [this.areaEntry(menu, sidebarTabs)];
+  },
+
+  /** One page of an area as a menu item of its own (the first carries the area's route). */
+  flatItem(menu, tab, first) {
+    const link = document.createElement("a");
+    link.className = "nav-item";
+    link.title = tab.navLabel || tab.label;
+    link.href = this.href(menu.key, tab);
+    link.dataset.navArea = menu.key;
+    link.dataset.navTab = tab.key;
+    if (first) link.dataset.route = menu.key;
+    link.innerHTML = `<i class="ti ti-${tab.icon || menu.icon}" aria-hidden="true"></i><span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.navLabel || tab.label)}</span><span class="nav-count" aria-hidden="true" hidden></span>`;
+    return link;
+  },
+
+  areaEntry(menu, sidebarTabs) {
+    const disclosure = this.isDisclosure(menu);
+    const link = document.createElement(disclosure ? "button" : "a");
+    link.className = "nav-item";
+    link.title = menu.label;
+    link.dataset.route = menu.key;
+    if (disclosure) link.type = "button";
+    else {
+      link.href = this.href(menu.key, sidebarTabs[0]);
+      link.dataset.navTab = sidebarTabs[0].key;
+    }
+    link.innerHTML = `<i class="ti ti-${menu.icon}" aria-hidden="true"></i><span>${escapeHtml(menu.label)}</span>`;
+    if (!disclosure) {
+      link.insertAdjacentHTML("beforeend", '<span class="nav-count" aria-hidden="true" hidden></span>');
+      return link;
+    }
+    const group = document.createElement("div");
+    group.className = "suite-nav-area";
+    const sub = document.createElement("div");
+    sub.className = "suite-nav-sub";
+    sub.id = `nav-${menu.key}`;
+    sub.hidden = !this.expanded.has(menu.key);
+    sub.innerHTML = sidebarTabs.map((tab) =>
+      `<a class="nav-item" href="${this.href(menu.key, tab)}" data-nav-tab="${tab.key}"><span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.label)}</span><span class="nav-count" hidden></span></a>`).join("");
+    const row = document.createElement("div");
+    row.className = "suite-nav-row";
+    link.insertAdjacentHTML("beforeend", '<i class="ti ti-chevron-down" data-nav-disclosure aria-hidden="true"></i>');
+    link.setAttribute("aria-controls", sub.id);
+    link.setAttribute("aria-expanded", String(!sub.hidden));
+    link.onclick = () => {
+      if (this.railCollapsed) {
+        if (this.flyout === sub) this.hideFlyout(sub);
+        else this.showFlyout(sub);
+      } else this.openArea(menu.key, sub.hidden);
+    };
+    row.append(link);
+    group.append(row, sub);
+    group.onpointerenter = () => this.showFlyout(sub);
+    group.onpointerleave = () => {
+      if (!group.matches(":focus-within")) this.hideFlyout(sub);
+    };
+    link.onfocus = () => this.showFlyout(sub);
+    group.onfocusout = (event) => {
+      if (!group.contains(event.relatedTarget)) this.hideFlyout(sub);
+    };
+    group.onkeydown = (event) => {
+      if (!this.railCollapsed) return;
+      if (event.key === "ArrowDown" && event.target === link) {
+        event.preventDefault();
+        this.showFlyout(sub);
+        sub.querySelector("a")?.focus();
+        return;
+      }
+      if (event.key !== "Escape" || this.flyout !== sub) return;
+      event.preventDefault();
+      event.stopPropagation();
+      link.focus();
+      this.hideFlyout(sub);
+    };
+    return group;
   },
 
   isDisclosure(menu) {
@@ -637,7 +686,8 @@ const Nav = {
     this.counts?.set(area, counts);
     const parent = document.querySelector(`#navList [data-route="${CSS.escape(area)}"]`);
     const children = document.getElementById(`nav-${area}`)?.querySelectorAll("[data-nav-tab]") || [];
-    for (const link of [parent, ...children].filter((item) => item?.dataset.navTab)) {
+    const flat = document.querySelectorAll(`#navList [data-nav-area="${CSS.escape(area)}"]`);
+    for (const link of new Set([parent, ...children, ...flat].filter((item) => item?.dataset.navTab))) {
       const badge = link.querySelector(".nav-count");
       const count = counts[link.dataset.navTab];
       badge.hidden = count == null;
@@ -650,7 +700,7 @@ const Nav = {
     if (key === "approvals" && Router.context?.tab?.key === "exceptions") key = "exceptions";
     if (key && this.activeArea !== key) this.openArea(key, true);
     this.activeArea = key;
-    document.querySelectorAll("#navList .nav-item[data-route]").forEach((item) => {
+    document.querySelectorAll("#navList .nav-item[data-route]:not([data-nav-area])").forEach((item) => {
       const active = item.dataset.route === key;
       item.classList.toggle("active", active);
       if (active) {
@@ -661,8 +711,9 @@ const Nav = {
   },
 
   markTab(menu, active) {
-    document.querySelectorAll("#navGroups .suite-nav-sub [data-nav-tab]").forEach((link) => {
-      const current = link.closest(".suite-nav-sub").id === `nav-${menu?.key}` && link.dataset.navTab === active?.key;
+    document.querySelectorAll("#navGroups .suite-nav-sub [data-nav-tab], #navGroups [data-nav-area]").forEach((link) => {
+      const area = link.dataset.navArea ?? link.closest(".suite-nav-sub").id.replace(/^nav-/, "");
+      const current = area === menu?.key && link.dataset.navTab === active?.key;
       link.classList.toggle("active", current);
       if (current) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
@@ -680,10 +731,13 @@ const Nav = {
       host.replaceChildren();
       return;
     }
-    const base = `<span>${escapeHtml(menu.label)}</span>`;
-    const parent = (Router.context?.id || Router.context?.params?.hold) && !matchesTitle(active.label)
-      ? `<i class="ti ti-chevron-right" aria-hidden="true"></i><a href="${this.href(menu.key, active)}"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.label)}</a>` : "";
-    host.innerHTML = base + parent;
+    // a breadcrumb only on a record page ("Purchase orders ›"); a list needs none, the menu says where it is
+    if (!(Router.context?.id || Router.context?.params?.hold) || matchesTitle(active.label)) {
+      host.hidden = true;
+      host.replaceChildren();
+      return;
+    }
+    host.innerHTML = `<a href="${this.href(menu.key, active)}"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.navLabel || active.label)}</a><i class="ti ti-chevron-right" aria-hidden="true"></i>`;
     this.applyLabels();
   },
 

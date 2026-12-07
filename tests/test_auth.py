@@ -2,10 +2,12 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import text, update
+from sqlalchemy.orm import Session
 
 from p2p.main import app
 from p2p.platform import tenants, users
+from p2p.platform.control_models import AppUser
 
 client = TestClient(app)
 PASSWORD = "correct horse battery"
@@ -119,3 +121,23 @@ def test_the_lock_ends_after_fifteen_minutes(control_db: str) -> None:
     engine.dispose()
 
     assert _login(email).status_code == 200
+
+
+def test_me_counts_how_many_working_logins_hold_each_of_my_roles(control_db: str) -> None:
+    # given a buyer who is alone in the role, a second buyer and a deactivated third one
+    slug, email = _user("Buyer")
+    token = _login(email).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get("/api/auth/me", headers=headers).json()["role_peers"] == {"Buyer": 1}
+
+    # when another buyer is added
+    other_id = users.create_user(slug, f"{uuid.uuid4().hex[:8]}@example.com", PASSWORD, "Second Buyer", "Buyer")
+    # then there are two to tell apart
+    assert client.get("/api/auth/me", headers=headers).json()["role_peers"] == {"Buyer": 2}
+
+    # when that second login is deactivated
+    with Session(tenants.control_engine()) as s:
+        s.execute(update(AppUser).where(AppUser.id == other_id).values(active=False))
+        s.commit()
+    # then it no longer counts
+    assert client.get("/api/auth/me", headers=headers).json()["role_peers"] == {"Buyer": 1}

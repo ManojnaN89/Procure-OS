@@ -248,7 +248,7 @@ def test_the_main_shell_keeps_one_dashboard_and_the_role_union(company: Company,
     sign_in(page, email)
 
     menu = _nav(page)
-    names = ["Dashboard", "Purchase Requisitions", "Purchasing Workbench", "Suppliers", "Exceptions"]
+    names = ["Home", "Purchase Requisitions", "Requisitions", "Suppliers"]
     expect(menu).to_have_text(names)
     expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
     expect(page.locator(".suite-kpi-row .kpi")).to_have_count(4)

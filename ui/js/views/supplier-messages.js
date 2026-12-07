@@ -112,7 +112,7 @@ const SupplierMessages = {
   },
 
   /** Fills `box` with the panel for an order ("orders") or a quotation request ("rfqs"). Only the mail is buyer-only. */
-  async mount(box, kind, ref, reminderLabel = "Chase suppliers now") {
+  async mount(box, kind, ref, reminderLabel = `${FOLLOW_UP} with suppliers now`) {
     if (!box) return;
     if (!Auth.can("po.send")) {
       const promises = kind === "orders" ? this.promiseTable(this.orderPromises(ref), true) : "";

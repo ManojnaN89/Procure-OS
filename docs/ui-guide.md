@@ -1,7 +1,7 @@
 # UI guide
 
 The main app (`ui/`) uses the Enterprise suite direction: a shell bar, collapsible work areas, framed panels and
-compact tables. Use the tokens and components below. Geist is served from `ui/vendor/geist`.
+compact tables. Use the tokens and components below. Inter is served from `ui/vendor/inter`.
 
 ## Stylesheets (`ui/css/`, loaded in this order)
 

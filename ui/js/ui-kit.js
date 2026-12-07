@@ -4,7 +4,7 @@
  *   UI.toast(text, kind, open)  a short message with an optional link or callback
  *   UI.confirmAction({title, message, confirmLabel, cancelLabel, danger})  resolves to true or false
  *   UI.actionToast({outcome, number, next, href, detail}) confirms an action and gives its destination
- *   UI.documentNumber(number, {href, location}) shows the document type, number and series tooltip
+ *   UI.documentNumber(number, {href, location}) shows the number (no type word unless showType) with the series tooltip
  *   UI.documentText(text)      formats document numbers in a plain-text sentence as HTML
  *   UI.pageActions(primary, secondary) groups a page action and its overflow
  *   UI.pageHeader({title, context, actions, filters}) shows actions beside the heading and filters below it
@@ -244,6 +244,23 @@ const UI = {
       <ol class="rec-train${compact ? " rec-train-compact" : ""}${plain ? " rec-train-plain" : ""}" style="--rec-steps: ${steps.length}" aria-label="${esc(label)}">${items}</ol>`;
   },
 
+  /**
+   * The trail of a buying record, one shape on every screen: Request, Approved, RFQ, PO, Goods received, Invoice, Paid.
+   * `facts` has one entry per step; leave a step out (null or undefined) when it does not apply, e.g. no `rfq` for a
+   * contract buy, and it is not drawn. An entry is { done, href, by, autopilot, lines, part, bad }: `autopilot` makes the
+   * Approved step say "by Autopilot", else `by` is the person. The first step not done is the current one.
+   */
+  purchaseTrail({ label = "Progress", ...facts }) {
+    const NAMES = { request: "Request", approved: "Approved", rfq: "RFQ", po: "PO", goods: "Goods received", invoice: "Invoice", paid: "Paid" };
+    const steps = Object.entries(NAMES).filter(([key]) => facts[key]).map(([key, name]) => {
+      const { done = false, href, by, autopilot, lines = [], part = false, bad = false } = facts[key];
+      const who = key === "approved" ? [[autopilot ? "by Autopilot" : by, autopilot ? "auto" : ""]] : [];
+      return { name, href, done, part, bad, who, lines };
+    });
+    const now = steps.findIndex((step) => !step.done);
+    return this.recordTrail({ label, steps, now, plain: true });
+  },
+
   /** One small figure card of a record page: label, value (HTML) and a quiet line (HTML). */
   recordFigure(label, value, sub, tone = "") {
     return `<div class="card rec-fig${tone ? ` is-${tone}` : ""}"><div class="rec-fig-label">${escapeHtml(label)}</div>
@@ -275,7 +292,7 @@ const UI = {
     return { no, type, icon, title };
   },
 
-  documentNumber(number, { href = "", location, showType = true, stacked = false } = {}) {
+  documentNumber(number, { href = "", location, showType = false, stacked = false } = {}) {
     const doc = this.documentInfo(number, location);
     const linked = typeof href === "string" && href.startsWith("#/");
     if (!doc) return linked ? `<a href="${escapeHtml(href)}">${escapeHtml(number)}</a>` : escapeHtml(number);
@@ -299,10 +316,7 @@ const UI = {
     let end = 0;
     for (const match of text.matchAll(this.documentPattern())) {
       const before = text.slice(end, match.index);
-      const doc = this.documentInfo(match[0]);
-      const lead = before.toLowerCase().trimEnd();
-      const duplicate = lead.endsWith(doc.type.toLowerCase()) || lead.endsWith(doc.type.toLowerCase() + ":");
-      html += escapeHtml(before) + this.documentNumber(match[0], { showType: !duplicate });
+      html += escapeHtml(before) + this.documentNumber(match[0]);
       end = match.index + match[0].length;
     }
     return html + escapeHtml(text.slice(end));
@@ -588,16 +602,44 @@ const UI = {
     return this.pill(text, tones.includes(status) ? status : "draft", { dot: false });
   },
 
+  /** Tabs in one order everywhere: the specific views first, "All" always last. Order is otherwise kept. */
+  allLast(items) {
+    const isAll = (item) => item.key === "all" || item.label === "All";
+    return [...items.filter((item) => !isAll(item)), ...items.filter(isAll)];
+  },
+
   filterChips({ label, items }) {
     const esc = escapeHtml;
+    items = this.allLast(items);
     const chip = ({ key, label, count, active, description }) =>
       `<button type="button" data-filter-key="${esc(key)}" aria-pressed="${Boolean(active)}"${description ? ` title="${esc(description)}"` : ""}>${esc(label)}
         ${count == null ? "" : `<span>${esc(count)}</span>`}</button>`;
-    const more = items.slice(5);
-    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${items.slice(0, 5).map(chip).join("")}
+    // folded views go in More; "All" stays last, after it
+    const all = items.length > 5 && items.at(-1).label === "All" ? items.at(-1) : null;
+    const shown = all ? items.slice(0, 4) : items.slice(0, 5);
+    const more = all ? items.slice(4, -1) : items.slice(5);
+    return `<div class="suite-filters" role="group" aria-label="${esc(label)}">${shown.map(chip).join("")}
       ${more.length ? `<details class="suite-overflow suite-chip-overflow">
         <summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
-        <div class="suite-overflow-body">${more.map(chip).join("")}</div></details>` : ""}</div>`;
+        <div class="suite-overflow-body">${more.map(chip).join("")}</div></details>` : ""}${all ? chip(all) : ""}</div>`;
+  },
+
+  /** The "Mine" switch of a list. Drawn only when more than one working person holds the role ("Buyer", "Store"...);
+   * with one person every row is theirs. Wire it with bindMineSwitch. */
+  mineSwitch(role, on = false) {
+    if (!(Auth.me?.role_peers?.[role] > 1)) return "";
+    return `<button type="button" class="suite-mine" role="switch" aria-checked="${Boolean(on)}" data-mine-switch>
+      <span class="suite-mine-track" aria-hidden="true"></span>Mine</button>`;
+  },
+
+  bindMineSwitch(root, onChange) {
+    root.querySelectorAll("[data-mine-switch]").forEach((button) => {
+      button.onclick = () => {
+        const on = button.getAttribute("aria-checked") !== "true";
+        button.setAttribute("aria-checked", String(on));
+        onChange(on);
+      };
+    });
   },
 
   listToolbar({ chips = "", search = "", filters = "", extra = "" } = {}) {
@@ -1978,6 +2020,7 @@ UI.tabParts = function (id, tabs, active) {
   const live = tabs.filter((t) => t && t.html && String(t.html).trim());
   if (live.length < 2) return { controls: "", panels: live[0]?.html || "" };
   const on = live.some((t) => t.key === active) ? active : live[0].key;
+  live.splice(0, live.length, ...this.allLast(live));
   const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const buttons = live.map((t) => `<button type="button" role="tab" id="${id}-tab-${t.key}" data-tabs="${id}" data-tab="${t.key}"
       aria-controls="${id}-panel-${t.key}" aria-selected="${t.key === on}" tabindex="${t.key === on ? 0 : -1}" class="${t.key === on ? "is-active" : ""}">${esc(t.label)}${

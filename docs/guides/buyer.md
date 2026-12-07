@@ -19,7 +19,7 @@ For period prices, choose **New RFQ**, fill in the period and items, then choose
 ## Send and manage an order
 
 - In **Purchase Orders**, open an approved order and choose **Send to supplier**. The order document is under **Documents**. Orders issued by Autopilot already went out.
-- Open **Supplier's answer** to review requested changes. Use **Record confirmation** for an answer received by phone or letter, or **Send again** to resend the current order link. Use **Chase suppliers now** in **Supplier messages** to send reminders that are due.
+- Open **Supplier's answer** to review requested changes. Use **Record confirmation** for an answer received by phone or letter, or **Send again** to resend the current order link. Use **Follow up with suppliers now** in **Supplier messages** to send reminders that are due.
 - Use **Revise order** and **Make a new version** to change terms, quantities or dates. Eligible orders can be ended with **Cancel order**. After a part delivery, use **Close balance** to review what will no longer come. Higher-risk closures go for approval.
 - Use **Request advance** if the order terms allow it. Another person approves it. You cannot approve your own order.
 
