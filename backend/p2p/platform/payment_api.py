@@ -226,6 +226,7 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
         select r.no, r.run_date, r.status, r.total, r.created_at, r.approved_at, r.cancel_reason,
                r.proposed_by, r.proposal_id,
                (select count(*) from payment p where p.run_no = r.no) as payments,
+               (select count(*) from payment p where p.run_no = r.no and p.status in ('failed', 'reversed')) as returned,
                (select count(*) from payment p where p.run_no = r.no and p.status = 'settled'
                 and exists (select 1 from bank_statement_line b where b.payment_no = p.no
                             and b.status in ('matched', 'confirmed'))) as bank_matched,
@@ -246,6 +247,7 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
             "status": r["status"],
             "total": _money(r["total"]),
             "payments": r["payments"],
+            "returned": r["returned"],
             "cancel_reason": r["cancel_reason"],
             "created_at": r["created_at"].isoformat(),
             "approved_at": r["approved_at"].isoformat() if r["approved_at"] else None,

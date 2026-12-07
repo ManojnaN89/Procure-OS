@@ -32,7 +32,7 @@
  *   UI.kpiStrip(items, label)   an array of UI.kpi options, rendered as one count strip
  *   UI.kpiRow(items, label)     linked dashboard tiles with spacing between them
  *   UI.statStrip(items, label)  a compact strip of related figures
- *   UI.wholeMoney(value)      rounded rupees for a list or KPI; UI.money(value, true) for document amounts
+ *   UI.wholeMoney(value)      whole rupees (paise only when non-zero) for a list or KPI; UI.money(value, true) for document amounts
  *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
  *     Columns: {key, label, numeric?, sort?, width?}. Widths are pixels. One column can take the remaining space.
@@ -125,8 +125,9 @@ const UI = {
     return formatRupees(value, paise);
   },
 
+  // Whole rupees, but paise are kept when the amount has them, so a list never disagrees with its record.
   wholeMoney(value) {
-    return this.money(value);
+    return this.money(value, true).replace(/\.00$/, "");
   },
 
   displayText(value) {
