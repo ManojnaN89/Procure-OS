@@ -14,7 +14,7 @@ TEXT = "#1B1D1F"
 MUTED = "#62686F"
 BORDER = "#E2E2DC"
 CANVAS = "#F6F6F3"
-FONT = "Geist,'Segoe UI',system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif"
+FONT = "Inter,'Segoe UI',system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif"
 # Mail programs that honour a style block get the dark palette; the rest keep the inline light colours.
 _DARK = (
     "@media (prefers-color-scheme:dark){"

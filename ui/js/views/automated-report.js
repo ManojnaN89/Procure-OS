@@ -117,11 +117,6 @@ const AutomatedReportView = (() => {
 
   const periods = [["today", "Today"], ["week", "This week"], ["month", "This month"], ["recent", "Last 30 days"]];
   const types = [["all", "All"], ["request", "Requests"], ["po", "POs"], ["rfq", "RFQs"], ["invoice", "Invoices"]];
-  const labels = {
-    request: ["Request", "request"], default: ["Record", "record"], po: ["PO", "PO"], rfq: ["RFQ", "RFQ"],
-    invoice: ["Invoice", "invoice"], material_request: ["Material request", "material request"],
-    stock_check: ["Stock check", "stock check"], goods_receipt: ["Receipt", "receipt"], payment_run: ["Payment run", "payment run"],
-  };
   const clock = new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" });
   const day = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" });
 
@@ -146,71 +141,110 @@ const AutomatedReportView = (() => {
     return `<time datetime="${esc(at)}">${esc(`${day.format(date)}, ${hour}${range}`)}</time>`;
   }
 
-  function periodSummary(data, period, type = "all") {
+  /** The log in one list: orders in the undo window, what Autopilot did, and what it stopped for a person. */
+  function logRows(data) {
+    const going = (data.outgoing || []).map((item) => ({
+      kind: "going", record: item.record, at: item.expires_at, what: "Issued PO", reason: "Goes out to the supplier when the undo window closes",
+      passed: [], value: item.value, undo: item.can_undo ? item : null, expires: item.expires_at,
+    }));
+    const done = data.done.map((item) => ({ kind: "done", ...item, passed: item.passed || [] }));
+    const handed = data.handed.map((item) => ({
+      kind: item.state === "closed" ? "taken" : "stopped", ...item, reason: item.why, passed: item.passed || [],
+    }));
+    return [...going, ...done, ...handed].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  }
+
+  /** Why Autopilot stopped, grouped: "Over ₹50,000 · 2" in the order of how often. */
+  function stopReasons(handed) {
+    const counts = new Map();
+    for (const item of handed) counts.set(item.short_reason, (counts.get(item.short_reason) || 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1]);
+  }
+
+  function summary(data, period, type) {
     const ofType = (row) => type === "all" || row.record?.kind === type;
     const done = data.done.filter(ofType);
     const handed = data.handed.filter(ofType);
-    const invoices = type === "all" || type === "invoice";
-    const completed = (...actions) => done.filter((row) => actions.includes(row.action)).length;
-    const stopped = handed.length + (invoices ? data.invoice_stops : 0);
-    const total = done.length + handed.length + (invoices ? data.invoice_actions : 0);
-    const words = [
-      [completed("po.issue", "po.send"), "PO", "sent"],
-      [completed("rfq.send"), "RFQ", "sent"],
-      [completed("request.approve"), "request", "approved"],
-    ].filter(([count]) => count > 0).map(([count, noun, verb]) => `${plural(count, noun)} ${verb}`);
-    const typeLabel = types.find(([key]) => key === type)[1];
-    const periodLabel = periods.find(([key]) => key === period)[1] + (type === "all" ? "" : `, ${typeLabel}`);
-    return `<p class="apa-summary"><strong>${esc(periodLabel)}: ${esc(plural(total, "action"))}</strong>
-      ${words.map((word) => ` · ${esc(word)}`).join("")}
-      ${stopped ? ` · <span class="apa-stopped">${stopped} stopped for a person</span>` : ""}</p>`;
+    const stopped = handed.filter((row) => row.state !== "closed");
+    const periodLabel = periods.find(([key]) => key === period)[1];
+    // all types: the page's own total (a purchase counts once, at its largest step); one type: the sum of its rows
+    const value = type === "all" ? (data.summary.done_value == null ? "—" : UI.wholeMoney(data.summary.done_value))
+      : money(done.reduce((sum, row) => sum + (paise(row.value) ?? 0n), 0n));
+    const reasons = stopReasons(stopped);
+    return `<section class="apa-summary" aria-label="${esc(periodLabel)} summary">
+      ${UI.statStrip([
+        { label: `Done · ${periodLabel.toLowerCase()}`, value: done.length },
+        { label: "Value done", value },
+        { label: "Stopped for a person", value: stopped.length },
+      ], "Autopilot summary")}
+      ${reasons.length ? `<p class="apa-why"><strong>Why it stopped</strong> ${reasons.map(([reason, count]) =>
+        `<span>${esc(UI.displayText(reason))} · ${count}</span>`).join("")}</p>` : ""}</section>`;
   }
 
-  function expanded(row) {
-    const href = recordHref(row.record);
-    const [, recordName] = labels[row.record.kind] || labels.default;
-    const trail = row.trail.map((step) => `<li class="apa-station${step.handoff ? " apa-handoff" : ""}" data-progress="${esc(step.progress)}">
-      <span class="apa-marker" role="img" aria-label="${step.handoff ? "Handed over" : { done: "Done", partial: "In progress", next: "To come" }[step.progress]}">
-        ${step.progress === "done" ? "✓" : ""}</span>
-      <strong>${esc(step.label)}</strong>
-      ${step.at ? time(step.at, step.end) : ""}
-      ${step.reason ? `<span class="apa-reason" title="${esc(UI.displayText(step.reason))}">${esc(UI.displayText(step.short_reason || step.reason))}</span>` : ""}
-      ${step.due ? `<span>Due ${esc(day.format(new Date(step.due + "T00:00:00+05:30")))}</span>` : ""}
-    </li>`).join("");
-    return `<td colspan="6">
-      <ol class="apa-track" aria-label="Activity trail">${trail}</ol>
-      ${href || row.checks_passed.length ? `<div class="apa-detail-foot">
-        ${row.checks_passed.length ? `<span><strong>Checks passed</strong>:
-          ${row.checks_passed.map((check) => esc(UI.displayText(check))).join(" · ")}</span>` : ""}
-        ${href ? `<a class="btn btn-sm" href="${esc(href)}">Open ${esc(recordName)}</a>` : ""}
-      </div>` : ""}
-    </td>`;
+  const RESULT = {
+    done: ["Completed", "approved"], going: ["Going out", "sent"], stopped: ["Stopped for a person", "waiting"],
+    taken: ["A person took over", "draft"],
+  };
+
+  function remaining(expires) {
+    const minutes = Math.max(0, Math.ceil((Date.parse(expires) - Date.now()) / 60000));
+    return minutes ? `${minutes >= 60 ? `${Math.floor(minutes / 60)}h ` : ""}${minutes % 60}m left` : "Window closed";
+  }
+
+  function checksCell(row) {
+    if (!row.passed.length) return '<span class="cell-muted">—</span>';
+    const shown = row.passed.slice(0, 2).map((check) => `<li>${esc(UI.displayText(check))}</li>`).join("");
+    const more = row.passed.length > 2 ? `<li title="${esc(row.passed.slice(2).join(" · "))}">+${row.passed.length - 2} more</li>` : "";
+    return `<ul class="apa-checks"><li class="apa-checks-count">${esc(plural(row.passed.length, "check"))} passed</li>${shown}${more}</ul>`;
   }
 
   function table(rows) {
     const body = rows.map((row, index) => {
-      const { record } = row;
-      const href = recordHref(record);
-      const number = href ? `<a class="apa-record" href="${esc(href)}">${esc(record.ref)}</a>`
-        : `<span class="apa-record">${esc(record.ref)}</span>`;
-      const detailId = `apa-detail-${index}`;
-      const title = [(labels[record.kind] || labels.default)[0], row.title, row.subtitle].filter(Boolean).join(" · ");
-      return `<tr class="apa-entry${index === 0 ? " is-expanded" : ""}" data-apa-row="${index}">
-        <td><button type="button" class="apa-expand" aria-label="Activity trail for ${esc(record.ref)}"
-            aria-controls="${detailId}" aria-expanded="${index === 0}"><span aria-hidden="true">›</span></button>
-          ${number}<div class="apa-title">${esc(title)}</div></td>
-        <td>${esc(row.what)}</td>
-        <td class="num">${esc(row.value == null ? "—" : UI.money(row.value, !String(row.value).endsWith(".00")))}</td>
+      const href = row.record ? recordHref(row.record) : "";
+      const doc = !row.record ? "" : href ? `<a class="apa-record" href="${esc(href)}">${esc(row.record.ref)}</a>`
+        : `<span class="apa-record">${esc(row.record.ref)}</span>`;
+      const [result, tone] = RESULT[row.kind];
+      const detail = row.kind === "going" ? remaining(row.expires)
+        : row.kind === "stopped" ? (row.owner ? `Waiting for ${row.owner}` : "Waiting for a person")
+        : row.kind === "taken" ? (row.owner || "") : "";
+      const value = row.value == null ? "" : `<div class="apa-title">${esc(UI.wholeMoney(row.value))}</div>`;
+      const undo = row.undo ? `<button type="button" class="btn btn-sm" data-apa-undo="${index}">Undo</button>` : "";
+      return `<tr data-apa-row="${index}">
         <td class="nowrap">${time(row.at)}</td>
-        <td>${UI.pill(row.status, row.tone)}</td>
-        <td>${row.person_action ? UI.statusChip(row.person_action, "waiting") : '<span class="cell-muted">—</span>'}</td>
-      </tr><tr class="apa-detail" id="${detailId}"${index === 0 ? "" : " hidden"}>${index === 0 ? expanded(row) : ""}</tr>`;
+        <td>${esc(row.what)}<div class="apa-title">${esc(UI.displayText(row.reason || ""))}</div>${value}</td>
+        <td>${doc}</td>
+        <td>${checksCell(row)}</td>
+        <td>${UI.pill(result, tone)}${detail ? `<div class="apa-title">${esc(detail)}</div>` : ""}</td>
+        <td class="num">${undo}</td></tr>`;
     }).join("");
-    return `<div class="card table-wrap apa-table"><table class="data-table" aria-label="Autopilot activity">
-      <thead><tr><th scope="col">Record</th><th scope="col">What Autopilot did</th>
-        <th scope="col" class="num">Amount</th><th scope="col">When</th>
-        <th scope="col">Status now</th><th scope="col">Person needed</th></tr></thead>
+    return `<div class="card table-wrap apa-table"><table class="data-table" aria-label="Autopilot log">
+      <thead><tr><th scope="col">When</th><th scope="col">What Autopilot did</th><th scope="col">Document</th>
+        <th scope="col">Checks passed</th><th scope="col">Result</th><th scope="col" class="num">Undo</th></tr></thead>
       <tbody>${body}</tbody></table></div>`;
+  }
+
+  /** The Undo of an order in its window: a reason, then the order is withdrawn (the one undo the dashboard also uses). */
+  function undoRow(cell, row, api, onDone) {
+    cell.innerHTML = `<form class="apa-undo"><input name="reason" aria-label="Reason for undoing ${esc(row.record.ref)}" placeholder="Reason" required>
+      <button class="btn btn-sm" type="submit">Undo order</button><button class="btn btn-sm" type="button" data-apa-cancel>Cancel</button>
+      <span role="status" class="cell-muted"></span></form>`;
+    const form = cell.querySelector("form");
+    form.elements.reason.focus();
+    form.querySelector("[data-apa-cancel]").onclick = () => onDone(false);
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const status = form.querySelector("[role=status]");
+      const reason = form.elements.reason.value.trim();
+      if (!reason) { status.textContent = "Enter a reason"; return; }
+      try {
+        const result = await api.postJSON(`/api/purchase-orders/${encodeURIComponent(row.record.ref)}/undo`,
+          { version: row.record.version, reason });
+        if (!result.ok) throw new Error(typeof result.data?.detail === "string" ? result.data.detail : "Undo unavailable");
+        onDone(true);
+      } catch (error) {
+        status.textContent = error.message || "Undo unavailable";
+      }
+    };
   }
 
   async function render(container, params = {}) {
@@ -242,19 +276,10 @@ const AutomatedReportView = (() => {
 
     function renderRows() {
       if (!data) return;
-      if (completedOnly) {
-        const done = data.done.filter((row) => type === "all" || row.record?.kind === type);
-        output.innerHTML = `<p class="apa-summary">${esc(plural(done.length, "completed action"))}</p>` +
-          DashKit.workList({ showReason: true, empty: "No completed actions in this view", rows: done.map((row) => ({
-            record: row.record?.ref, item: row.what, reason: row.reason, time: UI.dateTime(row.at),
-            amount: row.value == null ? "" : UI.money(row.value, true),
-            href: row.record ? recordHref(row.record) : "", linkOnly: true, action: "Open record",
-          })) });
-        return;
-      }
-      visible = data.records.filter((row) =>
-        (type === "all" || row.record.kind === type) && (!needsPerson || row.person_action));
-      output.innerHTML = periodSummary(data, period, type) + (visible.length ? table(visible)
+      const ofType = (row) => type === "all" || row.record?.kind === type;
+      visible = logRows(data).filter((row) => ofType(row) && (!needsPerson || row.kind === "stopped")
+        && (!completedOnly || row.kind === "done"));
+      output.innerHTML = summary(data, period, type) + (visible.length ? table(visible)
         : UI.emptyState({ title: "No activity in this view", compact: true }));
     }
 
@@ -293,15 +318,10 @@ const AutomatedReportView = (() => {
       renderRows();
     });
     output.addEventListener("click", (event) => {
-      if (event.target.closest("a") || window.getSelection()?.toString()) return;
-      const row = event.target.closest("[data-apa-row]");
-      if (!row) return;
-      const detail = row.nextElementSibling;
-      const open = detail.hidden;
-      detail.innerHTML = open ? expanded(visible[Number(row.dataset.apaRow)]) : "";
-      detail.hidden = !open;
-      row.classList.toggle("is-expanded", open);
-      row.querySelector(".apa-expand").setAttribute("aria-expanded", String(open));
+      const button = event.target.closest("[data-apa-undo]");
+      if (!button) return;
+      const row = visible[Number(button.dataset.apaUndo)];
+      undoRow(button.closest("td"), row, api, (undone) => { if (undone) void load(); else renderRows(); });
     });
     await load();
   }

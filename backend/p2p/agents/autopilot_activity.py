@@ -301,8 +301,10 @@ def _details(row: dict[str, Any]) -> str:
 def _short_stop(row: dict[str, Any]) -> str:
     code = row["reason_code"]
     if code in {"over_limit_request", "over_limit_po"}:
-        limit = _limit_words(row, code)
-        return limit.replace("within", "Over", 1) or "Over policy limit"
+        limit = _check(row, code).get("evidence", {}).get("limit")
+        return (
+            f"Above Autopilot limit {format_inr(round_money(limit))}" if limit is not None else "Above Autopilot limit"
+        )
     return {
         "stale_data": "ERP data out of date",
         "duplicate": "Possible duplicate request",
@@ -824,7 +826,17 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
             }
         )
     records = _records(db, [*done, *invoice_actions], handed, trails, today)
-    money = _hide_order_prices(db, uid, [*done, *handed], records)
+    # orders Autopilot has issued that are still in the undo window: live, whatever the period
+    outgoing = [
+        {
+            "record": item["subject"],
+            "value": item["value"],
+            "expires_at": item["expires_at"],
+            "can_undo": item["can_undo"],
+        }
+        for item in autopilot_visibility._outgoing(db, uid, now, admin, plant)  # noqa: SLF001 - the dashboard's own list
+    ]
+    money = _hide_order_prices(db, uid, [*done, *handed, *outgoing], records)
     return {
         "period": period,
         "from": start,
@@ -847,6 +859,7 @@ def activity(db: Session, uid: int, now: datetime, period: Period, plant: str | 
         },
         "chains": chains,
         "records": records,
+        "outgoing": outgoing,
         "invoice_actions": len(invoice_actions),
         "invoice_stops": sum(entry["stopped"] for entry in invoice_actions),
         "done": done,

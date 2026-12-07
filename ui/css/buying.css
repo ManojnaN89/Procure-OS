@@ -111,9 +111,16 @@
   white-space: normal; overflow-wrap: break-word; line-height: 1.3;
 }
 
+.req-list .req-overdue { color: var(--color-danger-text); }
+
 [data-run-items] tr[aria-current="true"] > td { background: var(--color-info-soft); }
 
 /* RFQ list: the row buttons wrap inside the cell instead of being cut off at the table edge */
 .suite-table [data-column="actions"] .rfq-row-actions {
   display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1);
 }
+
+/* the RFQ list uses the full width; its recommendations sit below the table */
+.rfq-list-workspace { grid-template-columns: minmax(0, 1fr); }
+.rfq-list-workspace [data-column="rfq"] .suite-record-name { white-space: nowrap; }
+.rfq-list-workspace [data-column="best"] .cell-muted { display: block; }

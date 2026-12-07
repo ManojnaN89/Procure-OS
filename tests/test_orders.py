@@ -734,7 +734,9 @@ def test_a_supplier_in_the_same_state_is_charged_cgst_and_sgst(shop: Session, ou
 def test_a_composition_supplier_charges_no_gst_at_all(shop: Session, outbox: Outbox) -> None:
     request, rfq = _sent_rfq(shop, outbox, lines=[("B", "5", None, "C1")])
     _three_quotes(shop, rfq)
-    quotes.award(shop, rfq, {1: "S3"}, sod.user(7), reason="Cheapest, delivery agreed by phone", as_of=TODAY)
+    done = quotes.award(shop, rfq, {1: "S3"}, sod.user(90007), reason="Cheapest, delivery agreed by phone", as_of=TODAY)
+    assert done.proposal_id is not None  # S3 fails a must-have: the Manager agrees first
+    proposals.approve(shop, done.proposal_id, _logins(shop)["procurement"])
 
     service.order_request(shop, shop.info["slug"], request, as_of=TODAY)
 
@@ -753,7 +755,11 @@ def test_lines_with_an_unknown_state_or_gst_rate_are_not_ordered_and_say_why(sho
     shop.execute(text("update item set gst_rate_before = null, gst_rate_after = null where code = 'A'"))
     shop.commit()
     _three_quotes(shop, rfq)
-    quotes.award(shop, rfq, {1: "S1"}, sod.user(7), reason="GSTIN to follow", as_of=TODAY)  # S1 fails a must-have
+    done = quotes.award(
+        shop, rfq, {1: "S1"}, sod.user(90007), reason="GSTIN to follow", as_of=TODAY
+    )  # S1 fails a must-have
+    assert done.proposal_id is not None
+    proposals.approve(shop, done.proposal_id, _logins(shop)["procurement"])
 
     made = service.order_request(shop, shop.info["slug"], request, as_of=TODAY)
 
@@ -1107,6 +1113,18 @@ def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(sh
         None,
     )
     assert last["flags"] == ["delivers 6 days after it is needed"]
+    assert [c["name"] for c in last["checks"]] == [  # every must-have is listed, passed or not
+        "Quote still valid",
+        "Minimum order met",
+        "Delivers by the need-by date",
+        "GST rate as expected",
+        "Supplier active",
+        "Approved for this category",
+        "GST details on file",
+    ]
+    assert [c["name"] for c in last["checks"] if not c["pass"]] == ["Delivers by the need-by date"]
+    assert last["checks"][2]["detail"] == "delivers 6 days after it is needed"
+    assert all(c["pass"] for c in line["offers"][0]["checks"])
     s1 = line["offers"][0]
     assert (s1["supplier_code"], s1["rank"], s1["value"], s1["charges"], s1["tax"], s1["landed"], s1["cost"]) == (
         "S1",
@@ -1127,7 +1145,12 @@ def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(sh
     # a requester may not read the quotation page at all (the quotation screen's permission), so there is no comparison
     refused = client.get(f"/api/rfqs/{rfq}", headers=requester)
     assert refused.status_code == 403 and "comparison" not in refused.json()
-    assert client.get("/api/rfqs", headers=buyer).json()[0]["quote_count"] == 3
+    listed = client.get("/api/rfqs", headers=buyer).json()[0]
+    assert listed["quote_count"] == 3
+    assert [(x["name"], x["qty"]) for x in listed["lines"]] == [(line["name"], line["qty"])]
+    # the best quote is the lowest total among suppliers that meet every must-have: S3 is cheaper but delivers late
+    assert listed["best_quote"]["supplier"] == line["offers"][0]["supplier_name"]
+    assert listed["best_quote"]["total"] == "975.50"
 
 
 def test_a_buyer_enters_a_quote_and_awards_over_the_api_and_a_requester_cannot(shop: Session, outbox: Outbox) -> None:

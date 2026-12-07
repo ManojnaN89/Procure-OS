@@ -8,7 +8,7 @@
  * open tab is remembered when an action redraws the page. Secondary forms open on demand instead of sitting open.
  */
 const VendorsView = {
-  status: "",
+  status: "active",
   tabOf: null,
 
   esc(value) {
@@ -53,11 +53,12 @@ const VendorsView = {
   listStatuses(onboarding) {
     return onboarding
       ? [["", "In progress"], ["draft", "Under review"], ["prospect", "Prospects"]]
-      : [["", "All"], ["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"],
-        ["blocked", "Blocked"], ["msme", "MSME"], ["documents", "Documents expiring"], ["flags", "With open flags"]];
+      : [["active", "Active"], ["draft", "Under review"], ["prospect", "Prospects"], ["blocked", "Blocked"],
+        ["", "All"]];
   },
 
   async list(container, onboarding, search = "") {
+    UI.loadStyles("/css/supply-base.css");
     const canOnboard = this.may("supplier.propose");
     const initial = onboarding ? "" : this.status;
     container.innerHTML = `
@@ -99,11 +100,10 @@ const VendorsView = {
     wrap.setAttribute("aria-busy", "true");
     wrap.setAttribute("data-filter-refresh", "");
     try {
-      const special = ["msme", "documents", "flags"].includes(status);
       const canVerify = this.may("supplier.verify_docs");
       const [suppliers, directory, health, access] = await Promise.all([
-        API.getJSON(`/api/vendors${status && !special ? `?status=${encodeURIComponent(status)}` : ""}`),
-        status && !special ? API.getJSON("/api/vendors").catch(() => null) : null,
+        API.getJSON(`/api/vendors${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+        status ? API.getJSON("/api/vendors").catch(() => null) : null,
         !onboarding ? API.getJSON("/api/workspace/supplier-figures").catch(() => null) : null,
         this.may("supplier.activate") ? API.getJSON("/api/supplier-onboarding/queue?include_suppliers=false").catch(() => null) : null,
       ]);
@@ -111,17 +111,14 @@ const VendorsView = {
       const facts = new Map((health?.suppliers || []).map((row) => [row.id, row]));
       const matches = (row, key) => {
         if (!key) return !onboarding || ["draft", "prospect"].includes(row.status);
-        if (key === "msme") return Boolean(this.msmeBadge(facts.get(row.id)?.msme));
-        if (key === "documents") return facts.get(row.id)?.documents === "expiring";
-        if (key === "flags") return row.open_flags > 0;
         return row.status === key;
       };
       const rows = suppliers.filter((row) => matches(row, status));
-      const all = status && !special ? directory : suppliers;
+      const all = status ? directory : suppliers;
       document.getElementById("vendorFilters").innerHTML = UI.filterChips({ label: "Supplier status",
-        items: this.listStatuses(onboarding).filter(([key]) => key !== "flags" || status === key || all?.some((row) => row.open_flags != null))
+        items: this.listStatuses(onboarding)
           .map(([key, label]) => ({ key, label, active: key === status,
-            count: all && (health || !["msme", "documents"].includes(key)) ? all.filter((row) => matches(row, key)).length : null })),
+            count: all ? all.filter((row) => matches(row, key)).length : null })),
       });
       document.getElementById("supplierSummary").textContent = plural(rows.length, "supplier");
       const canActivate = access?.can_activate;
@@ -131,11 +128,14 @@ const VendorsView = {
         label: onboarding ? "Onboarding in progress" : "Suppliers", open: true, select: canSelect,
         columns: [
           { key: "supplier", label: "Supplier" },
-          { key: "status", label: "Status", width: 132 },
-          { key: "contact", label: "Contact", width: 212 },
-          { key: "spend", label: "Ordered to date", numeric: true, width: 138 }, { key: "review", label: "Review", width: 170 },
-          ...(!onboarding ? [{ key: "score", label: "Score", numeric: true }, { key: "on_time", label: "On time · 12 months", numeric: true, width: 145 },
-            { key: "documents", label: "Documents", width: 135 }] : []),
+          { key: "category", label: "Category", width: 190 },
+          // a tab that names one status does not repeat it in every row
+          ...(onboarding || status === "" ? [{ key: "status", label: "Status", width: 132 }] : []),
+          ...(onboarding ? [{ key: "contact", label: "Contact", width: 212 }, { key: "review", label: "Review", width: 170 }]
+            : [{ key: "spend", label: "Ordered to date", numeric: true, width: 138 },
+              { key: "score", label: "Score", numeric: true, width: 90 },
+              { key: "on_time", label: "On time %", numeric: true, width: 110 },
+              { key: "documents", label: "Compliance", width: 170 }]),
         ],
         rows: rows.map((row) => {
           const evidence = facts.get(row.id);
@@ -143,17 +143,16 @@ const VendorsView = {
           key: row.id, selectable: Boolean(selectable(row)), values: { spend: row.total_spend, score: evidence?.score, on_time: evidence?.on_time_pct,
             documents: evidence?.documents },
           cells: {
-            supplier: `${UI.recordButton(row.name, row.id)}${row.category ? `<div class="cell-muted">${this.esc(row.category)}</div>` : ""}
-              ${this.msmeBadge(evidence?.msme)}`,
+            supplier: `<div class="sup-name"><button class="suite-record" type="button" data-row-open title="${this.esc(row.id)}">${UI.tableText(row.name, "suite-record-name")}</button>${this.msmeTag(evidence?.msme)}</div>`,
+            category: UI.tableText(row.category || "—"),
             status: this.statusPill(row.status), contact: UI.tableText(row.email || "—"),
             spend: UI.wholeMoney(row.total_spend),
             review: UI.tableText([
               row.open_flags ? plural(row.open_flags, "flag") : "",
               this.isNew(row) ? row.identity_checked ? "Identity checked" : "Identity check due" : "",
             ].filter(Boolean).join(" · ") || "—"),
-            score: evidence?.score == null ? "—" : UI.tableText(Number(evidence.score).toLocaleString("en-IN") + " / 100"),
-            on_time: evidence?.on_time_pct == null ? "—" : UI.meter({ label: "", value: evidence.on_time_pct,
-              text: Number(evidence.on_time_pct).toLocaleString("en-IN") + "%", tone: "success" }),
+            score: evidence?.score == null ? "—" : Number(evidence.score).toLocaleString("en-IN"),
+            on_time: evidence?.on_time_pct == null ? "—" : Number(evidence.on_time_pct).toLocaleString("en-IN") + "%",
             documents: this.documentValidity(evidence),
           },
         }; }),
@@ -297,6 +296,11 @@ const VendorsView = {
     return label ? UI.statusChip(label, "info") : "";
   },
 
+  /** The small inline "MSME" tag the list shows beside a name. */
+  msmeTag(category) {
+    return category && category !== "none" ? '<span class="sup-msme-tag" title="Registered micro, small or medium enterprise">MSME</span>' : "";
+  },
+
   documentValidity(evidence) {
     if (!evidence?.documents) return UI.tableText("No data yet", "cell-muted");
     const [label, tone] = {
@@ -319,8 +323,9 @@ const VendorsView = {
     }, { opener, onClose: () => this.listTable?.select(null) });
     try {
       const key = encodeURIComponent(id);
-      const [record, profile] = await Promise.all([
+      const [record, profile, contracts, orders] = await Promise.all([
         API.getVendor(key), API.getJSON(`/api/vendors/${key}/profile`).catch(() => null),
+        API.listContracts().catch(() => []), API.listPurchaseOrders().catch(() => []),
       ]);
       if (!panel.isConnected) return;
       const documents = record.documents?.on_file || [];
@@ -338,10 +343,11 @@ const VendorsView = {
       ].filter(([allowed]) => allowed);
       UI.refreshPanel(panel, {
         id: panel.id, title: record.name, number: id, status: this.statusPill(record.status), href: this.href(id),
-        amount: UI.money(record.total_spend, true), facets: this.supplierFacets(record),
-        items, itemsLabel: "Documents",
-        activity: this.activity(record, profile), insight: this.scoreInsight(record),
-        body: '<div id="supplierPreviewAction" hidden></div>',
+        amount: UI.money(record.total_spend, true),
+        facets: [["Category", this.esc(record.category || "—")], ["Email", this.esc(record.email || "—")]],
+        nextStep: this.isNew(record) ? this.supplierFacets(record).find(([key]) => key === "Next step")?.[1] : "",
+        items, itemsLabel: "Documents", activity: this.activity(record, profile),
+        body: this.panelBody(id, record, profile, contracts, orders) + '<div id="supplierPreviewAction" hidden></div>',
         footer: `<div class="btn-row">${actions.map(([, key, label], index) => `<button class="btn btn-sm${index === 0 ? " btn-primary" : ""}"
           type="button" data-supplier-action="${key}">${label}</button>`).join("")}</div>`,
       });
@@ -380,6 +386,33 @@ const VendorsView = {
 
   href(id) {
     return `#/vendors/${encodeURIComponent(id)}`;
+  },
+
+  /** The side panel's sections: payment rule, scorecard, contracts, open orders, contact, link to the full page. */
+  panelBody(id, record, profile, contracts, orders) {
+    const score = record.score && this.hasEvidence(record.score) ? record.score : null;
+    const tile = (label, value) => `<div class="sup-tile"><span>${label}</span><strong>${value}</strong></div>`;
+    const percent = (value) => value == null ? "—" : `${this.esc(formatQty(value))}%`;
+    const msme = this.msmeBadge(profile?.fields?.msme_category);
+    const days = profile?.fields?.agreed_payment_days;
+    const own = contracts.filter((contract) => contract.vendor?.id === id && contract.status !== "expired");
+    const open = orders.filter((order) => order.supplier_code === id
+      && ["approved", "sent", "acknowledged", "part_received"].includes(order.status));
+    const contact = [profile?.fields?.contact_name, profile?.fields?.email, profile?.fields?.phone].filter(Boolean);
+    const section = (title, body) => UI.formSection(title, body);
+    return `${msme ? `<div class="sup-msme">${msme}${days != null ? ` <span>Agreed payment period ${this.esc(plural(days, "day"))}</span>` : ""}</div>` : ""}
+      ${section("Scorecard", score ? `<div class="sup-tiles">${tile("Overall", this.esc(formatQty(score.score)))}
+        ${tile("On time", percent(score.on_time_pct))}${tile("Quality", percent(score.accepted_pct))}
+        ${tile("Price", percent(String(Math.round(Number(score.price) * 100))))}</div>` : UI.recordEmpty("No deliveries yet, so no score."))}
+      ${section(`Active contracts (${own.length})`, own.length ? `<ul class="u-plain-list sup-list">${own.slice(0, 4).map((contract) =>
+        `<li>${UI.documentNumber(contract.id, { href: `#/contracts/${encodeURIComponent(contract.id)}` })}
+          <span class="cell-muted">Used ${UI.wholeMoney(contract.used)} of ${UI.wholeMoney(contract.value)} · until ${UI.date(contract.end_date)}</span></li>`).join("")}</ul>`
+        : UI.recordEmpty("No active contracts."))}
+      ${section(`Open purchase orders (${open.length})`, open.length ? `<ul class="u-plain-list sup-list">${open.slice(0, 4).map((order) =>
+        `<li>${UI.documentNumber(order.id, { href: `#/purchase-orders/${encodeURIComponent(order.id)}` })}
+          <span class="cell-muted">${UI.wholeMoney(order.amount)}</span></li>`).join("")}</ul>` : UI.recordEmpty("No open orders."))}
+      ${contact.length ? section("Contact", `<div>${this.esc(contact.join(" · "))}</div>`) : ""}
+      <a class="sup-full-link" href="${this.href(id)}">Open full page</a>`;
   },
 
   feedback(box, result) {

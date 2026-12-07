@@ -555,3 +555,17 @@ def test_order_prices_are_blanked_for_a_reader_who_may_not_see_them(db: Session,
     assert [row["value"] for row in done] == ["5760.00", None, "100.00"]
     assert records[0]["value"] is None
     assert complete is False
+
+
+def test_a_stop_over_the_limit_reads_above_autopilot_limit_in_rupees() -> None:
+    # given a stop for an order over the Autopilot limit of 50,000
+    row = _row(
+        1,
+        "po.issue",
+        "stop",
+        reason_code="over_limit_po",
+        checks=[{"code": "over_limit_po", "evidence": {"limit": "50000"}}],
+    )
+
+    # when the short reason is written, then it is in words with the amount
+    assert autopilot_activity._short_stop(row) == "Above Autopilot limit ₹ 50,000.00"

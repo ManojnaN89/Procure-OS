@@ -9,6 +9,8 @@ html, body {
   background: var(--color-bg);
   color: var(--color-text);
   font-family: var(--font-sans);
+  font-feature-settings: var(--font-features);
+  font-variant-numeric: tabular-nums;
   font-size: var(--type-body);
   line-height: var(--type-body-line);
   -webkit-font-smoothing: antialiased;

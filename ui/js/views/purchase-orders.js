@@ -1,37 +1,3 @@
-/** Load item names as register rows come into view. The register endpoints only return headers. */
-function showRegisterItemNames(root, read, paint) {
-  const pending = [];
-  let active = 0;
-  const load = () => {
-    while (active < 4 && pending.length) {
-      const row = pending.shift();
-      if (!row.isConnected) continue;
-      active += 1;
-      Promise.resolve().then(() => read(row.dataset.rowKey)).then((record) => {
-        if (record && row.isConnected) paint(row, record);
-      }).catch(() => {}).finally(() => {
-        active -= 1;
-        load();
-      });
-    }
-  };
-  const observer = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      if (!entry.target.isConnected) observer.unobserve(entry.target);
-      else if (entry.isIntersecting) {
-        observer.unobserve(entry.target);
-        pending.push(entry.target);
-      }
-    }
-    load();
-  }, { rootMargin: "120px" });
-  root.querySelectorAll("tbody tr[data-row-key]").forEach((row) => observer.observe(row));
-  return () => {
-    observer.disconnect();
-    pending.length = 0;
-  };
-}
-
 /** Purchase order worklist, preview and record. Figures and available actions come from the server. */
 const PurchaseOrdersView = {
   esc(value) {
@@ -44,52 +10,45 @@ const PurchaseOrdersView = {
 
   async render(container, params) {
     if (params && params.id) return this.renderDetail(container, params.id);
-    if (params?.tab === "late") return DashKit.readWorkList(container, {
-      title: "Deliveries at risk", url: "/api/workspace/delivery-risk-lines",
-      empty: "No deliveries at risk", subtitle: "Outstanding line value before GST",
-    });
     return this.renderList(container, params);
-  },
-
-  unmount() {
-    this.stopItemReads?.();
   },
 
   // ------------------------------------------------------------------ the register
 
   /**
-   * The register's saved views, one tab each: the whole register first (the view nobody renames), then the desks an
-   * order sits on — approval, sending, the supplier, a hold — and finally what is finished. The view a person last
-   * chose is remembered; a view with no rows is left out (except "All" and the one open now), so a tab always has
-   * something to show.
+   * The register's views, one tab each: what is open, what the delivery dates say (due this week, late), what waits for
+   * the supplier or for approval, and "All" last. The view a person last chose is remembered.
    */
   VIEWS: [
-    { key: "all", label: "All", test: () => true },
-    { key: "late", label: "Late or at risk", test: (r) => r.delivery?.risk?.length, emptyTitle: "No deliveries at risk" },
-    { key: "answer", label: "Supplier to answer", test: (r) => r.supplier_answer_pending },
-    { key: "autopilot", label: "By Autopilot", test: (r) => r.automatic_issue === "autopilot" && !!r.sent_at },
+    { key: "open", label: "Open", test: (r) => !PurchaseOrdersView.FINISHED.includes(String(r.status)) },
     {
-      key: "approve", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
+      key: "week", label: "Due this week", emptyTitle: "Nothing is due this week",
+      test: (r) => PurchaseOrdersView.expectsGoods(r) && PurchaseOrdersView.dueWithin(r, 7) && !r.deliveryLate,
+    },
+    { key: "late", label: "Late", test: (r) => PurchaseOrdersView.expectsGoods(r) && (r.deliveryLate || r.delivery?.risk?.length),
+      emptyTitle: "No deliveries are late" },
+    { key: "answer", label: "Supplier to confirm", test: (r) => r.supplier_answer_pending, emptyTitle: "Every supplier has confirmed" },
+    {
+      key: "approve", label: "Awaiting approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
       emptyTitle: "Nothing is waiting for approval",
     },
-    {
-      key: "send", label: "Approved", test: (r) => String(r.status) === "approved" && !r.held,
-      emptyTitle: "Nothing is waiting to be sent",
-    },
-    { key: "open", label: "Open", test: (r) => !["received", "closed", "cancelled", "rejected"].includes(String(r.status)) },
-    {
-      key: "supplier", label: "With supplier", test: (r) => ["sent", "acknowledged", "part_received"].includes(String(r.status)),
-      emptyTitle: "No order is with a supplier",
-    },
-    {
-      key: "hold", label: "On hold", test: (r) => !!r.held,
-      emptyTitle: "No order is on hold",
-    },
-    {
-      key: "done", label: "Finished", test: (r) => ["received", "closed", "cancelled", "rejected"].includes(String(r.status)),
-      emptyTitle: "No order is finished yet",
-    },
+    { key: "all", label: "All", test: () => true },
   ],
+
+  FINISHED: ["received", "closed", "cancelled", "rejected"],
+
+  /** True while goods are still expected from the supplier. */
+  expectsGoods(r) {
+    return ["sent", "acknowledged", "part_received"].includes(String(r.status)) && !r.held;
+  },
+
+  dueWithin(r, days) {
+    if (!r.deliveryDue) return false;
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const due = new Date(`${r.deliveryDue}T00:00:00`);
+    const gap = Math.round((due - today) / 86400000);
+    return gap >= 0 && gap <= days;
+  },
 
   VIEW_KEY: "procureos_purchase_orders_view",
 
@@ -102,17 +61,16 @@ const PurchaseOrdersView = {
   },
 
   async renderList(container, params = {}) {
-    this.stopItemReads?.();
-    this.itemDetails = new Map();
     const context = Router.context;
     if (context?.tab?.key === "purchase-orders") context.tab = { ...context.tab, label: "Purchase orders" };
-    this.view = params.tab || this.savedView() || "open";
+    const wanted = params.tab || this.savedView();
+    this.view = this.VIEWS.some(({ key }) => key === wanted) ? wanted : "open";
     this.mine = params.mine === "1";
     this.rows = null;
     container.innerHTML = `
       <div class="page-header page-header-row"><h1>Purchase orders</h1></div>
       <div class="buying-list-tools"><div id="poViews"></div>
-        <div class="table-toolbar"><label class="u-row"><input type="checkbox" id="mineOrders"${this.mine ? " checked" : ""}> Mine</label>
+        <div class="table-toolbar">${UI.mineSwitch("Buyer", this.mine)}
           <label class="table-search"><span class="sr-only">Search orders</span>
             <input id="listSearch" type="search" placeholder="Search orders" value="${this.esc(params.search)}"></label>
         </div>
@@ -124,11 +82,11 @@ const PurchaseOrdersView = {
       Router.rememberFilters({ search: query || null });
       this.listTable?.search(query);
     });
-    container.querySelector("#mineOrders").onchange = (event) => {
-      this.mine = event.target.checked;
-      Router.rememberFilters({ mine: this.mine ? "1" : null });
+    UI.bindMineSwitch(container, (on) => {
+      this.mine = on;
+      Router.rememberFilters({ mine: on ? "1" : null });
       if (this.rows) this.drawRows();
-    };
+    });
     await this.loadRegister();
     const table = container.querySelector("#tableWrap");
     if (table) this.watchSupplierStages(table, () => this.loadRegister(), () => this.supplierStages(),
@@ -187,6 +145,7 @@ const PurchaseOrdersView = {
         };
       });
       this.drawRows();
+      Nav.loadBuyerCounts();
     } catch (error) {
       if (wrap.isConnected) wrap.innerHTML = error.status === 403
         ? UI.noAccess({ what: "purchase orders", error }) : UI.errorState({ title: "Purchase orders could not load" });
@@ -200,7 +159,6 @@ const PurchaseOrdersView = {
     const rows = this.mine ? this.rows.filter((row) => row.mine) : this.rows;
     const views = this.VIEWS;
     const view = views.find((item) => item.key === this.view) || views.find((item) => item.key === "open");
-    this.stopItemReads?.();
     tabs.innerHTML = UI.filterChips({
       label: "Order views",
       items: views.map(({ key, label, test }) => ({ key, label, count: rows.filter(test).length, active: key === view.key })),
@@ -215,70 +173,65 @@ const PurchaseOrdersView = {
       tabs.querySelector(`[data-filter-key="${key}"]`)?.focus();
     });
     const shown = rows.filter(view.test);
-    const approved = this.VIEWS.find((item) => item.key === "send").test;
+    const approved = (r) => String(r.status) === "approved" && !r.held;
     const canSend = (order) => approved(order) && !order.sending;
     const bulk = Auth.can("po.send") && shown.some(canSend) ? UI.bulkBar({
       actions: '<button type="button" class="btn btn-sm" id="poSendSelected">Send selected</button>',
     }) : "";
     const list = UI.dataTable({
-      label: "Purchase orders", select: !!bulk, open: true, minWidth: 1020,
+      label: "Purchase orders", select: !!bulk, open: true, minWidth: 940,
       columns: [
-        { key: "order", label: "Order and supplier" },
-        { key: "date", label: "Placed", width: 108 },
-        { key: "place", label: "Deliver to", width: 150 },
-        ...(this.lateAvailable ? [{ key: "due", label: "Next due", width: 115 }] : []),
-        { key: "status", label: "Status", width: 192 },
-        { key: "answer", label: "Supplier's answer", width: 230, sort: false },
-        ...(view.key === "answer" ? [
-          { key: "owner", label: "Owner", width: 135 },
-          { key: "nextStep", label: "Next step", width: 190, sort: false },
-        ] : []),
-        { key: "delivery", label: "Delivery", width: 125, sort: false },
-        { key: "amount", label: "Total incl. GST", numeric: true, width: 145 },
+        { key: "order", label: "PO no.", width: 185 },
+        { key: "supplier", label: "Supplier", width: 135 },
+        { key: "item", label: "Item", width: 130 },
+        { key: "qty", label: "Qty", numeric: true, width: 75 },
+        { key: "amount", label: "Value", numeric: true, width: 100 },
+        { key: "due", label: "Delivery", width: 130 },
+        { key: "status", label: "Status", width: 190 },
+        { key: "actions", label: "Action", width: 85 },
       ],
-      rows: shown.map((r) => ({
-        key: r.id, selectable: canSend(r),
-        values: { amount: r.amount, order: r.supplier, status: r.status, date: r.created_at, due: r.deliveryDue,
-          owner: r.buyer_name || "Buyer" },
-        cells: {
-          order: UI.recordButton(this.listTitle(r, this.itemDetails?.get(r.id)), r.id) + (r.title && r.supplier ? `<div class="cell-muted">${this.esc(r.supplier)}</div>` : "") + this.autopilotLine(r), date: UI.date(r.created_at),
-          answer: this.supplierStageMarkup(r),
-          owner: UI.tableText(r.buyer_name || "Buyer"),
-          nextStep: UI.tableText(r.supplier_change_pending ? "Review the supplier’s change" : "Follow up for confirmation"),
-          delivery: view.key === "late" ? r.delivery.risk.map((line) => UI.tableText(
-            `Line ${line.line_no} · ${line.name} · ${line.reason} ${UI.date(line.due)}` +
-            (line.need_by ? ` · needed ${UI.date(line.need_by)}` : "")
-          )).join("") + UI.tableText(`Chase supplier · ${r.buyer_name || "Buyer"}`, "cell-muted") : this.deliveryChip(r),
-          place: UI.tableText(r.ship_to_name || "—"),
-          due: UI.date(r.deliveryDue),
-          amount: UI.wholeMoney(r.amount),
-          status: `${this.orderStatusChip(r)}
-            ${r.waiting_for ? `<div class="cell-muted">${this.esc(r.waiting_for)}</div>` : ""}
-            ${r.deliveryLate ? `<div>${UI.statusChip("Delivery late", "waiting")}</div>`
-              : r.dispatchReported ? '<div class="cell-muted">Dispatch reported</div>' : ""}`,
-        },
-      })),
+      rows: shown.map((r) => {
+        const first = r.first_item || r.inboundLines?.[0];
+        const more = r.line_count > 1 ? ` + ${r.line_count - 1} more` : "";
+        const action = this.rowAction(r);
+        return {
+          key: r.id, selectable: canSend(r),
+          values: { amount: r.amount, order: r.id, supplier: r.supplier, due: r.deliveryDue, qty: first?.qty },
+          cells: {
+            order: `<button class="suite-record" type="button" data-row-open>${`<span style="font-weight:500">${UI.tableText(r.id, "suite-record-name")}</span>`}</button>` + (r.autopilot_release?.can_undo ? this.autopilotLine(r) : ""),
+            supplier: UI.tableText(r.supplier || "—"),
+            item: UI.tableText(first?.name ? first.name + more : "—"),
+            qty: first?.qty ? this.esc(UI.quantity(first.qty, first.uom)) : "—",
+            amount: UI.wholeMoney(r.amount),
+            due: this.dueCell(r),
+            status: this.statusCell(r, view.key),
+            actions: action ? `<button type="button" class="btn btn-sm" data-po-action="${action.key}">${action.label}</button>${
+              ["remind", "followup"].includes(action.key) && r.reminded_at ? `<div class="cell-muted">${this.remindedWords(r.reminded_at)}</div>` : ""}` : "",
+          },
+        };
+      }),
       empty: view.emptyTitle || "No purchase orders",
       emptyActions: !rows.length && Auth.can("rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view")
         ? '<a class="btn btn-sm" href="#/rfqs">Open quotations</a>' : "",
     });
     wrap.innerHTML = `<div>${bulk}${list}</div>${shown.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
     const byNumber = new Map(shown.map((order) => [order.id, order]));
-    this.stopItemReads = showRegisterItemNames(wrap, (no) => {
-      const listed = byNumber.get(no);
-      if (listed?.first_item?.name || listed?.inboundLines?.[0]?.name || this.itemDetails?.has(no)) return null;
-      return API.getPurchaseOrder(encodeURIComponent(no));
-    }, (row, record) => {
-      this.itemDetails?.set(record.id, record);
-      const name = row.querySelector(".suite-record-name");
-      if (name) name.textContent = name.title = this.listTitle(byNumber.get(row.dataset.rowKey), record);
-    });
     const button = wrap.querySelector("#poSendSelected");
     this.listTable = UI.bindTable(wrap.firstElementChild, {
       onOpen: (key) => { location.hash = this.href({ id: key }); },
       onSelection: (keys) => { if (button) button.disabled = !keys.length; },
     });
     this.listTable.search(document.getElementById("listSearch")?.value || "");
+    wrap.querySelectorAll("[data-po-action]").forEach((action) => action.addEventListener("click", () => {
+      const key = action.closest("tr").dataset.rowKey;
+      if (action.dataset.poAction === "send") {
+        UI.confirmInline(action, {
+          question: `Send ${key} to ${byNumber.get(key)?.supplier || "the supplier"}?`,
+          onYes: () => this.sendSelectedOrders([key]),
+        });
+      } else if (["remind", "followup"].includes(action.dataset.poAction)) this.remindFromList(action, key);
+      else location.hash = this.actionHref(action.dataset.poAction, key);
+    }));
     wrap.querySelectorAll("[data-po-undo]").forEach((undo) => this.wireUndo(undo, byNumber.get(undo.closest("tr").dataset.rowKey),
       () => this.loadRegister()));
     if (button) button.onclick = () => {
@@ -289,6 +242,100 @@ const PurchaseOrdersView = {
         onYes: () => this.sendSelectedOrders(keys),
       });
     };
+  },
+
+  /** The order's one status in words: the supplier's answer while it is open, the shortfall once goods arrive. */
+  statusWords(r) {
+    const status = this.displayStatus(r);
+    const stage = r.supplierStage;
+    const d = r.delivery;
+    if (r.held) return ["On hold", "held"];
+    if (status === "cancelled" && stage?.kind === "decline") return [SUPPLIER_CONFIRMATION.declined.label, "blocked"];
+    if (["pending", "submitted"].includes(status)) return ["Awaiting approval", "waiting"];
+    if (status === "approved") return [r.sending ? "Sending to supplier" : "Ready to send", "info"];
+    if (["sent", "acknowledged", "part_received"].includes(status) && d?.part_received && d.received_lines < d.active_lines) {
+      const short = d.short ? `${formatQty(d.short)} ${UI.unit(d.uom)}` : plural(d.short_lines, "item");
+      return [partialStatus(short), "waiting"];
+    }
+    const confirmation = (status === "sent" || status === "acknowledged") && supplierConfirmation(r);
+    if (confirmation) {
+      const change = r.answer?.change && confirmation.key === "pending";
+      const key = change ? "change" : confirmation.key;
+      return [change ? "Change asked" : confirmation.label, { pending: "waiting", confirmed: "done" }[key] || "blocked"];
+    }
+    if (status === "received") return ["Received", "done"];
+    return [Terms.plain(status), ["cancelled", "rejected"].includes(status) ? "blocked" : "draft"];
+  },
+
+  /** A tab that already names the state does not repeat it as a chip: the row says who or what it waits for. */
+  statusCell(r, tab) {
+    const [label, tone] = this.statusWords(r);
+    if (tab === "approve") return UI.tableText(r.waiting_for ? `Waiting for ${r.waiting_for}` : "Waiting for an approver");
+    if (tab === "answer" && label === "Supplier to confirm") {
+      const days = r.answer?.days_waiting;
+      return UI.tableText(days ? `Sent ${plural(days, "day")} ago` : `Sent ${UI.date(r.sent_at, { short: true })}`);
+    }
+    if (tab === "hold") return UI.tableText("Price hold: a buyer reviews it");
+    return UI.statusChip(label, tone);
+  },
+
+  dueCell(r) {
+    if (!r.deliveryDue) return "—";
+    const late = r.delivery?.days_late;
+    return `${UI.date(r.deliveryDue, { short: true })}${late ? ` <span class="u-danger">· ${late}d late</span>` : ""}`;
+  },
+
+  /** One word: the next step for this row, or none. Clicking the row opens the order. */
+  rowAction(r) {
+    const status = this.displayStatus(r);
+    if (r.held) return Auth.can("po.send", "po.create") ? { key: "review", label: "Review" } : null;
+    if (["pending", "submitted"].includes(status)) return Auth.can("po.approve") ? { key: "approve", label: "Approve" } : null;
+    if (status === "approved") return Auth.can("po.send") && !r.sending ? { key: "send", label: "Send" } : null;
+    const goods = ["acknowledged", "part_received"].includes(status);
+    if (status === "sent" && Auth.can("po.send")) {
+      return r.supplier_change_pending ? { key: "review", label: "Review" } : { key: "remind", label: "Remind" };
+    }
+    if (goods && Auth.can("grn.create")) return { key: "receive", label: "Receive" };
+    if (goods && r.deliveryLate && Auth.can("po.send")) return { key: "followup", label: "Follow up" };
+    return null;
+  },
+
+  /** The latest reminder to the supplier, from Autopilot or from a buyer. */
+  lastReminder(po) {
+    return [po.delivery_reminded_at, ...(po.reminders || []).map((r) => r.at)].filter(Boolean).sort().at(-1) || "";
+  },
+
+  /** "Reminded today" / "Reminded 2d ago": the last reminder a person sent from here. */
+  remindedWords(at) {
+    if (!at) return "";
+    const days = Math.max(0, Math.round((Date.parse(new Date().toDateString()) - Date.parse(new Date(at).toDateString())) / 864e5));
+    return days ? `Reminded ${days}d ago` : "Reminded today";
+  },
+
+  /** Ask the server to email the supplier (Follow up = delivery, Remind = order); it refuses a second one on the same day. */
+  async sendReminder(no, kind) {
+    const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(no)}/remind`, { kind });
+    if (!res.ok) throw new Error(this.detail(res.data, "The reminder was not sent."));
+    UI.actionToast({ number: no, outcome: "reminder sent", detail: res.data.sent_to, href: this.href({ id: no }) });
+  },
+
+  /** Row "Remind" / "Follow up": confirm, then the platform sends the email. */
+  async remindFromList(button, key) {
+    const kind = button.dataset.poAction === "remind" ? "order" : "delivery";
+    // a dialog, not an inline question: the Action column is too narrow to hold one
+    if (!await UI.confirmAction({ title: `Email a reminder for ${key}?`, confirmLabel: "Send reminder" })) return;
+    try {
+      await this.sendReminder(key, kind);
+      await this.loadRegister();
+    } catch (error) {
+      UI.toast(error.message, "error");
+    }
+  },
+
+  actionHref(action, no) {
+    const id = encodeURIComponent(no);
+    if (action === "receive") return `#/receiving/${id}`;
+    return `#/purchase-orders/${id}${["remind", "followup", "review"].includes(action) ? "?tab=supplier" : ""}`;
   },
 
   supplierAnswerChip(answer) {
@@ -427,15 +474,6 @@ const PurchaseOrdersView = {
     note.textContent = [`${sent.length} sent`, ...refused].join(" · ");
   },
 
-  listTitle(order, record) {
-    if (order.title) return order.title;
-    const lines = (record?.lines || order.inboundLines || []).filter((line) => line.status !== "cancelled");
-    const first = lines[0] || order.first_item;
-    const count = lines.length || order.line_count;
-    const item = first?.name && [first.name, first.qty ? UI.quantity(first.qty, first.uom) : ""].filter(Boolean).join(" ");
-    return [order.supplier || "Purchase order", item && item + (count > 1 ? ` + ${count - 1} more` : "")].filter(Boolean).join(" · ");
-  },
-
   TIER_LABEL: { buyer: "Buyer", purchase_manager: "Purchase manager", purchase_head: "Purchase head", director: "Director", cfo: "CFO" },
 
   /** A tier in words, in capitals the way a title is written; "Touchless" is said once, by its badge. */
@@ -528,46 +566,47 @@ const PurchaseOrdersView = {
     const actions = this.decisionParts(po, controls);
     const steps = this.trailSteps(po);
     const [state, problem, late] = this.currentState(po, steps);
-    const request = [this.recordLink(po.request_no, this.requestHref(po)),
-      po.record?.request?.name && `by ${this.esc([po.record.request.name, po.record.request.department].filter(Boolean).join(", "))}`]
-      .filter(Boolean).join(" ");
     const lines = (po.lines || []).filter((line) => line.status !== "cancelled");
     const due = po.delivery_due || lines.map((line) => line.due).filter(Boolean).sort()[0];
-    const source = po.rfq_no ? `from ${this.recordLink(po.rfq_no, this.rfqLink(po))}`
-      : po.contract_code ? `contract ${this.recordLink(po.contract_code, this.contractHref(po))}` : "";
-    const context = [po.request_no && `For ${request}`, source,
-      lines.length === 1 ? `${this.esc(lines[0].name)} · ${this.esc(UI.quantity(lines[0].qty, lines[0].uom))}`
-        : lines.length && plural(lines.length, "item"),
-      po.ship_to_name && `deliver to ${this.esc(po.ship_to_name)}`, due && `due ${UI.date(due)}`];
+    const context = [this.recordLink(po.request_no, this.requestHref(po)),
+      this.recordLink(po.rfq_no || po.contract_code, po.rfq_no ? this.rfqLink(po) : this.contractHref(po))];
     const tabs = [
       { key: "order", label: "Items", count: po.lines?.length, html: this.linesCard(po) },
-      { key: "supplier", label: "Terms & supplier", html: this.termsTab(po, controls) },
-      { key: "approval", label: "Approval & budget", html: `<div class="u-stack"><div class="rec-division">
-        ${this.approvalCard(po)}${this.budgetCard(po)}</div>
-        <details class="more"${Router.context?.params?.trail === "1" ? " open" : ""}><summary>Approval evidence</summary><div data-po-insight>${this.orderInsight(po)}</div>
-          <div data-po-decision-trail></div></details></div>` },
+      { key: "supplier", label: "Delivery", html: this.termsTab(po, controls) },
       { key: "documents", label: "Documents", html: this.documentsTab(po) },
       { key: "versions", label: "History", html: `<div class="u-stack">
         <div data-po-history>${this.historyTable(this.milestones(po, steps))}</div>
         <div class="cell-muted" data-po-activity-status role="status"></div>
         <button type="button" class="btn btn-sm" data-po-activity-more hidden>Load more</button>
+        <details class="more"${Router.context?.params?.trail === "1" ? " open" : ""}><summary>Approval and budget</summary>
+          <div class="u-stack"><div class="rec-division">${this.approvalCard(po)}${this.budgetCard(po)}</div>
+          <div data-po-insight>${this.orderInsight(po)}</div><div data-po-decision-trail></div></div></details>
         <details class="more"><summary>Compare order versions</summary>${this.versionsCard(po)}</details>
         ${this.advanceCard(po)}</div>` },
     ];
-    const requested = Router.context?.params?.trail === "1" ? "approval" : Router.context?.params?.tab;
-    const legacy = { delivery: "supplier", invoices: "documents", lines: "order", history: "versions" };
-    const active = Router.context?.params?.trail === "1" ? "approval"
+    const requested = Router.context?.params?.trail === "1" ? "versions" : Router.context?.params?.tab;
+    const legacy = { invoices: "documents", lines: "order", history: "versions", approval: "versions", delivery: "supplier" };
+    const active = Router.context?.params?.trail === "1" ? "versions"
       : this.tabOf?.id === po.id ? this.tabOf.key : legacy[requested] || requested;
     const status = po.delivery_days_late ? UI.statusChip("Delivery late", "blocked")
       : po.invoice_progress?.paid && po.closure?.supply_done ? UI.statusChip("Paid", "done")
         : po.invoice_progress?.entered && po.closure?.supply_done ? UI.statusChip("Invoiced", "info") : this.orderStatusChip(po);
+    const supplier = po.supplier && (this.canReadSupplier()
+      ? `<a href="#/vendors/${encodeURIComponent(po.supplier_code)}">${this.esc(po.supplier)}</a>` : this.esc(po.supplier));
+    const facts = UI.facets([
+      ["Total incl. GST", UI.money(po.total, true)],
+      ["Delivery date", due ? UI.date(due) : "—"],
+      ["Supplier confirmation", this.esc(this.confirmationWords(po))],
+      ["Received", this.esc(this.receivedWords(po))],
+    ]);
     return `${this.backLink()}<div class="rec-page suite-object po-record">
       <header class="card rec-head"><div>
-        <div class="rec-head-title"><h1>${this.esc(po.supplier || "Purchase order")}</h1>${status}
-          <span class="cell-muted">${this.recordLink(po.id)} · v${this.esc(po.version)}</span></div>
+        <div class="rec-head-title"><h1 data-raw-document="${this.esc(po.id)}">${UI.documentNumber(po.id, { showType: false })}</h1>${status}
+          ${Number(po.version) > 1 ? `<span class="cell-muted">Revised · v${this.esc(po.version)}</span>` : ""}</div>
+        <p class="rec-head-line">${[supplier, po.ship_to_name && this.esc(po.ship_to_name)].filter(Boolean).join(" · ")}</p>
         <p class="rec-head-line">${context.filter(Boolean).join(" · ")}</p></div>
-        <div class="rec-head-actions">${actions.secondary}
-          <div class="po-total"><span class="cell-muted">Total incl. GST</span><div class="rec-fig-value">${UI.money(po.total, true)}</div></div></div>
+        <div class="rec-head-actions">${actions.secondary}</div>
+        <div class="po-facts">${facts}</div>
       </header>
       <section class="card" id="poFlow">${this.trail(po, steps)}
         <div class="po-now"><div id="poNextStep"><strong>${this.esc(state)}</strong>${late ? ` · <span class="u-danger">${this.esc(late)}</span>` : ""}
@@ -578,6 +617,26 @@ const PurchaseOrdersView = {
       ${this.actionAreas(po)}
       <section class="card rec-doc-tabs">${UI.tabs("poTabs", tabs, active)}</section>
     </div>`;
+  },
+
+  confirmationWords(po) {
+    const state = supplierConfirmation(po);
+    if (!state) return "Not sent yet";
+    return state.key === "confirmed" && po.acknowledged_at
+      ? `${state.label} · ${UI.date(po.acknowledged_at, { short: true })}` : state.label;
+  },
+
+  receivedWords(po) {
+    const lines = (po.lines || []).filter((line) => line.status !== "cancelled");
+    if (lines.length === 1) {
+      const [line] = lines;
+      const short = Number(line.qty) - Number(line.received_qty);
+      return short > 0 && Number(line.received_qty) > 0
+        ? receivedProgress(formatQty(line.received_qty), UI.quantity(line.qty, line.uom), formatQty(short))
+        : `${formatQty(line.received_qty)} of ${UI.quantity(line.qty, line.uom)}`;
+    }
+    const covered = po.delivery_progress?.covered;
+    return lines.length ? `${covered ?? 0} of ${plural(lines.length, "item")}` : "—";
   },
 
   recordLink(number, href = "") {
@@ -651,22 +710,37 @@ const PurchaseOrdersView = {
     ].filter(Boolean);
   },
 
+  /** The short trail: Request, Approved, RFQ (only if there was one), PO, Goods received, Invoice, Paid. */
   trail(po, steps = this.trailSteps(po)) {
-    const at = (step) => {
-      const time = Date.parse(step.event?.at);
-      return Number.isNaN(time) ? Infinity : time;
-    };
-    steps = [...steps].sort((a, b) => at(a) - at(b));
+    const by = (name) => steps.find((step) => step.name === name);
     const stopped = ["cancelled", "rejected"].includes(this.displayStatus(po));
-    const now = stopped ? -1 : steps.findIndex((step) => !step.done);
-    return UI.recordTrail({ label: "Purchase order trail", plain: true, now, steps: steps.map((step) => ({
-      ...step,
-      bad: !stopped && !step.done && Boolean(step.late || step.failed),
-      lines: [step.event?.at && UI.date(step.event.at, { short: true }),
-        step.event?.name && `<span class="${step.event.name === "Autopilot" ? "po-auto" : ""}">${this.esc(step.event.name)}</span>`,
-        !stopped && !step.done && step.due && `Due ${UI.date(step.due, { short: true })}`,
-        !stopped && !step.done && step.late && `${plural(step.late, "day")} late`, this.esc(step.count)],
-    })) });
+    const date = (step) => step?.event?.at && UI.date(step.event.at, { short: true });
+    const receive = by("Receive") || by("Service");
+    const quality = by("Quality");
+    const fact = (step, ...lines) => step && {
+      done: step.done, href: step.href, part: step.part, lines: [date(step), ...lines],
+      bad: !stopped && !step.done && Boolean(step.bad || step.failed),
+    };
+    const approved = fact(by("Approved"));
+    const name = by("Approved")?.event?.name;
+    if (approved) Object.assign(approved, { by: name, autopilot: name === "Autopilot" });
+    const goods = receive && {
+      done: receive.done && !quality?.failed, part: receive.part, href: receive.href,
+      bad: !stopped && !(receive.done && !quality?.failed) && Boolean(receive.late || quality?.failed),
+      title: quality?.failed ? "Some items failed the quality check" : "",
+      lines: [receive.done ? date(receive) : receive.late ? `${plural(receive.late, "day")} late` : receive.part ? "Part received"
+        : receive.due && `Due ${UI.date(receive.due, { short: true })}`].filter(Boolean),
+    };
+    const invoice = by("Invoice");
+    return UI.purchaseTrail({
+      label: "Purchase order trail", stopped,
+      request: fact(by("Request")), approved, rfq: fact(by("RFQ")),
+      po: { done: Boolean(by("Sent")?.done), lines: [date(by("Sent"))].filter(Boolean) },
+      goods,
+      invoice: invoice && { ...fact(invoice, invoice.failed ? "Blocked" : ""), done: invoice.done,
+        lines: [invoice.done ? date(invoice) : "", invoice.failed ? "Blocked" : ""].filter(Boolean) },
+      paid: fact(by("Paid")),
+    });
   },
 
   currentState(po, steps) {
@@ -683,7 +757,7 @@ const PurchaseOrdersView = {
     if (["proposed", "waiting_approval"].includes(change)) return ["Supplier change requested",
       change === "proposed" ? "Waiting for Buyer review" : "Waiting for Manager review"];
     if (po.delivery_days_late) return [status === "part_received" ? "Waiting for the remaining delivery" : "Waiting for delivery",
-      po.delivery_reminded_at ? `Last reminder sent ${UI.date(po.delivery_reminded_at)}` : `no reminder sent to ${po.supplier} yet`,
+      this.lastReminder(po) ? `Last reminder sent ${UI.date(this.lastReminder(po))}` : `no reminder sent to ${po.supplier} yet`,
       `${plural(po.delivery_days_late, "day")} late`];
     if (status === "sent") return ["Waiting for supplier acceptance",
       po.ack_due_on ? `Confirmation due ${UI.date(po.ack_due_on)}` : "",
@@ -869,15 +943,15 @@ const PurchaseOrdersView = {
       return chip("Supplier declined · Back to sourcing", "blocked");
     }
     if (status === "part_received" || po.delivery?.part_received && !["received", "closed", "cancelled"].includes(status)) {
-      return chip("Partly received", "waiting");
+      return chip(`Partially received${po.delivery?.short ? ` · ${formatQty(po.delivery.short)} ${UI.unit(po.delivery.uom)} short` : ""}`, "waiting");
     }
     if (status === "acknowledged") {
-      return chip(`Waiting for delivery${due ? ` · Due ${UI.date(due)}` : ""}`, "waiting");
+      return chip(`Confirmed by supplier${due ? ` · Due ${UI.date(due)}` : ""}`, "done");
     }
-    if (status === "sent" && stage?.change_status === "proposed") return chip("Waiting for buyer review", "waiting");
-    if (status === "sent" && stage?.change_status === "waiting_approval") return chip("Waiting for manager review", "waiting");
-    if (status === "sent" && stage?.kind && stage.change_status !== "rejected") return chip("Buyer to follow up", "waiting");
-    if (status === "sent") return chip("Waiting for supplier answer", "waiting");
+    if (status === "sent" && stage?.change_status === "proposed") return chip("Change asked by supplier", "blocked");
+    if (status === "sent" && stage?.change_status === "waiting_approval") return chip("Change asked by supplier", "blocked");
+    if (status === "sent" && stage?.kind && stage.change_status !== "rejected") return chip(stage.kind === "decline" ? "Declined by supplier" : "Change asked by supplier", "blocked");
+    if (status === "sent") return chip("Supplier to confirm", "waiting");
     if (status === "approved") return chip(po.sending ? "Sending to supplier" : "Ready to send to supplier", "info");
     if (["submitted", "pending"].includes(status)) return chip("Waiting for approval", "waiting");
     return neutral ? chip(Terms.plain(status), ["cancelled", "rejected"].includes(status) ? "blocked" : "draft") : statusBadge(status);
@@ -946,6 +1020,7 @@ const PurchaseOrdersView = {
       ...(po.receipts || []).map((r) => ({ at: r.at, who: r.name, what: `Received ${this.recordLink(r.id, this.receiptHref(r))}` })),
       ...(po.invoice_progress?.records || []).map((i) => ({ at: i.at, who: i.name, what: `Entered invoice ${this.recordLink(i.id, this.invoiceHref(i))}` })),
       ...(po.delivery_reminded_at ? [{ at: po.delivery_reminded_at, who: "Autopilot", what: "Sent a delivery reminder" }] : []),
+      ...(po.reminders || []).map((r) => ({ at: r.at, who: r.by, what: `Reminder sent to ${this.esc(po.supplier)} · ${UI.date(r.at, { short: true })}` })),
     ];
   },
 
@@ -1008,10 +1083,7 @@ const PurchaseOrdersView = {
     const btn = (id, label, icon) => `<button type="button" class="btn" id="${id}"><i class="ti ${icon}" aria-hidden="true"></i>${label}</button>`;
     const invoice = po.invoice_progress?.records?.find((row) => row.href && row.status !== "paid");
     const contact = po.supplier_contact;
-    const reminder = po.can_remind_delivery && contact?.email
-      ? `<a class="btn" title="Draft a reminder in your email app" href="mailto:${encodeURIComponent(contact.email)}?subject=${encodeURIComponent(`Delivery reminder for ${po.id}`)}&amp;body=${encodeURIComponent(
-        `Dear ${contact.name || po.supplier},\n\nPlease confirm the delivery date for the outstanding items on ${po.id}, due ${UI.date(po.delivery_due)}.\n\nThank you.`
-      )}">Send reminder</a>` : "";
+    const reminder = po.can_remind_delivery && contact?.email ? btn("poRemind", "Send reminder", "ti-mail") : "";
     const receive = may.receive && `<a class="btn" id="poReceive" href="#/receiving/${encodeURIComponent(po.id)}">Receive</a>`;
     const delivery = po.delivery_progress;
     const waitingToReceive = !delivery || delivery.covered < delivery.lines;
@@ -1025,27 +1097,30 @@ const PurchaseOrdersView = {
       may.acknowledge && this.openLines(po).length && btn("poAckOpen", "Record confirmation", "ti-clipboard-check"),
     ].filter(Boolean);
     const primary = choices.shift()?.replace('class="btn"', 'class="btn btn-primary"') || "";
-    const header = [
-      may.revise && btn("poReviseOpen", "Revise order", "ti-edit"),
-      may.cancel && btn("poCancelOpen", "Cancel order", "ti-x"),
-    ].filter(Boolean).join("");
-    const extra = [
+    // the next steps stay visible; "More" holds only Revise, Cancel, Close remaining and Download PDF
+    const visible = [
       ...choices,
       !waitingToReceive && receive,
       may.resend && btn("poResend", "Send again", "ti-mail-forward"),
-      may.close && btn("poCloseOpen", "Close balance", "ti-lock"),
       may.approve && btn("poSendBack", "Send back", "ti-arrow-back-up"),
       may.approve && btn("poReject", "Reject", "ti-x"),
       this.canReopen(po) && btn("poReopen", "Reopen supplier answer", "ti-arrow-back-up"),
       po.autopilot_release?.can_undo && `<button type="button" class="btn" data-po-undo>Undo</button>`,
       po.closure?.short_closes?.some((row) => row.can_withdraw) && btn("poShortWithdraw", "Withdraw balance closure", "ti-arrow-back-up"),
     ].filter(Boolean);
-    const more = extra.length ? `<details class="suite-overflow" id="poMoreActions"><summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
-      <div class="suite-overflow-body">${extra.join("")}</div></details>` : "";
+    const item = (id, label) => `<button type="button" class="btn" id="${id}">${label}</button>`;
+    const menu = [
+      may.revise && item("poReviseOpen", "Revise order"),
+      may.cancel && item("poCancelOpen", "Cancel order"),
+      may.close && item("poCloseOpen", "Close remaining"),
+      `<a class="btn" href="/api/purchase-orders/${encodeURIComponent(po.id)}/pdf" id="poDownloadPdf">Download PDF</a>`,
+    ].filter(Boolean);
+    const more = menu.length ? `<details class="suite-overflow" id="poMoreActions"><summary class="btn btn-sm">More <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
+      <div class="suite-overflow-body">${menu.join("")}</div></details>` : "";
     const fields = may.approve ? DecisionsView.orderDecisionDialog(po, "po") : "";
     const sendStatus = po.send_error
       ? `<p class="field-error" role="status">Sending failed: ${this.esc(po.send_error)}</p>` : "";
-    return { primary: sendStatus + primary, secondary: header + more, fields };
+    return { primary: sendStatus + primary, secondary: visible.join("") + more, fields };
   },
 
   // ------------------------------------------------------------------ the panels
@@ -1060,7 +1135,7 @@ const PurchaseOrdersView = {
       return what;
     };
     const columns = [
-      { key: "item", label: "Item" }, { key: "hsn", label: "HSN" },
+      { key: "item", label: "Item", width: 130 }, { key: "hsn", label: "HSN" },
       { key: "quantity", label: "Qty", numeric: true },
       { key: "rate", label: "Rate", numeric: true, width: 112 }, { key: "gst", label: "GST", numeric: true, width: 64 },
       { key: "last", label: "Last paid", numeric: true },
@@ -1076,9 +1151,8 @@ const PurchaseOrdersView = {
       const due = line.due ? UI.tableText(`Due ${UI.date(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})`, "cell-muted") : "";
       return {
         key: line.line_no || i, cells: {
-          item: `<div>${line.item_code && Auth.can("master.view", "audit.view")
-            ? `<a href="#/items/${encodeURIComponent(line.item_code)}">${this.esc(line.name)}</a>` : this.esc(line.name)}
-            <small class="cell-muted">${this.esc(line.item_code)}</small></div>
+          item: `<div title="${this.esc(line.item_code)}">${line.item_code && Auth.can("master.view", "audit.view")
+            ? `<a href="#/items/${encodeURIComponent(line.item_code)}">${this.esc(line.name)}</a>` : this.esc(line.name)}</div>
             <details class="more"><summary>Item details</summary>
             ${UI.facts([
               ["Ordered", `${this.esc(formatQty(line.qty))} ${this.esc(UI.unit(line.uom))}`],
@@ -1519,6 +1593,10 @@ const PurchaseOrdersView = {
         find("poAcceptance")?.focus();
       }
     });
+    find("poDownloadPdf")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      void this.openPdf(event.currentTarget, `/api/purchase-orders/${encodeURIComponent(po.id)}/pdf`, "poChangeNote", root);
+    });
     on("poRfqPdf", (button) => this.openPdf(button, `/api/rfqs/${encodeURIComponent(po.rfq_no)}/suppliers/${encodeURIComponent(po.supplier_code)}/pdf`, "poChangeNote", root));
     for (const button of root.querySelectorAll("[data-po-quote]")) {
       button.onclick = () => {
@@ -1551,6 +1629,10 @@ const PurchaseOrdersView = {
         await refresh();
       });
     });
+    on("poRemind", (button) => run(button, "poChangeNote", async () => {
+      await this.sendReminder(po.id, "delivery");
+      await refresh();
+    }));
     on("poResend", (button) => run(button, "poChangeNote", async () => {
       const res = await API.postJSON(url("resend-link"), {});
       if (!res.ok) throw new Error(this.detail(res.data, "The order was not sent again."));

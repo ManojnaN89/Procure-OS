@@ -33,31 +33,23 @@
 .req-rfq-menu a:hover, .req-rfq-menu a:focus-visible { background: var(--color-surface-muted); }
 .req-rfq-menu .cell-muted { text-align: right; }
 
-.req-page .rec-summary { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
-.req-breakdown {
-  margin-top: var(--space-2);
-  background: var(--color-surface);
-  border: 1px solid var(--color-ai-border);
-  border-radius: var(--radius-md);
-}
-.req-breakdown .data-table td { padding: var(--space-1) var(--space-2); font-size: var(--text-sm); }
-.req-breakdown .data-table tr:last-child td { border-bottom: 0; }
 .req-page .pill-brand { background: var(--color-primary-soft); color: var(--color-primary-text); }
-.req-checks { display: grid; gap: var(--space-1); list-style: none; margin: 0; padding: 0; }
-.req-checks li { display: grid; grid-template-columns: 3rem minmax(0, 1fr); align-items: start; gap: var(--space-2); }
-.req-checks .pill { justify-content: center; }
+.req-overdue { color: var(--color-danger-text); }
+
+/* Header facts: requester, department, due date, estimated value. */
+.req-facts { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin: var(--space-3) 0 0; }
+.req-facts div { display: grid; gap: 2px; }
+.req-facts dt { font-size: var(--text-xs); color: var(--color-text-secondary); }
+.req-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* Approval and attachments side by side. */
+.req-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.req-pair .card { padding: var(--space-3) var(--space-4); }
+.req-pair h2 { font-size: var(--text-base); margin: 0 0 var(--space-2); }
+.req-pair p { margin: 0 0 var(--space-1); }
+.req-risk { color: var(--color-warning-text); }
 
 .req-page .req-trail { overflow-x: auto; }
-.req-trail .rec-train { grid-template-columns: repeat(var(--rec-steps), minmax(6.4rem, 1fr)); }
-.req-trail .rec-train > li::before { display: block; top: 12px; }
-.req-trail .rec-train > li:first-child::before { display: none; }
-.req-trail .rec-train > li.is-part::before { background: var(--color-success); }
-.req-trail .rec-step-mark { width: 26px; height: 26px; }
-.req-trail .is-part .rec-step-mark {
-  border: 0;
-  background: radial-gradient(circle, var(--color-surface) 0 9px, transparent 10px),
-    conic-gradient(var(--color-success) 50%, var(--color-border-strong) 50%);
-}
 
 .req-record-tabs .cx-tabs { overflow-x: auto; }
 .req-record-tabs [role="tabpanel"]:not([hidden]) { margin-top: var(--space-2); }
@@ -75,6 +67,9 @@
 .req-approval-budget .facts > div { display: grid; grid-template-columns: minmax(7rem, 0.7fr) minmax(0, 1fr); }
 
 @media (max-width: 950px) {
-  .req-page .rec-summary, .req-approval-budget { grid-template-columns: minmax(0, 1fr); }
+  .req-pair, .req-approval-budget { grid-template-columns: minmax(0, 1fr); }
   .req-approval-budget > div + div { border-left: 0; border-top: 1px solid var(--color-border); }
 }
+
+.req-page .data-table tfoot td { padding: 11px var(--space-4); font-size: var(--text-sm); font-weight: 600; background: var(--color-surface-muted); }
+.req-facts dd .doc-no { font-weight: 400; }

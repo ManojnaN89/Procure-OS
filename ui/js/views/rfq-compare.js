@@ -457,15 +457,15 @@ async function fillAwardOrders(host, rfq) {
     if (!result || !trail.isConnected) return;
     trail.innerHTML = RfqsView.recordTrail(rfq, result);
     if (banner && result.orders.length) {
-      const orders = result.orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}` }));
+      const orders = result.orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}`, showType: false }));
       const label = rfq.status === "awarded" ? "Awarded" : "Some lines awarded";
-      banner.innerHTML = `<strong>${label}</strong> · ${orders.join(", ")} created`;
+      banner.innerHTML = `<strong>${label}</strong> · ${orders.join(", ")}`;
     }
     if (result.ready) return;
   }
 }
 
-async function saveAward(view, host, rfq, button, note, payload) {
+export async function saveAward(view, host, rfq, button, note, payload) {
   if (button.disabled) return;
   button.disabled = true;
   try {

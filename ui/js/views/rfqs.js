@@ -1,9 +1,5 @@
 /** Quotations, invitations, comparison, counter-offers and award decisions. */
 const RfqsView = {
-  unmount() {
-    this.stopItemReads?.();
-  },
-
   postAwardDecision(id, verb, body) {
     return API.postJSON(`/api/rfqs/${encodeURIComponent(id)}/award/${verb}`, body);
   },
@@ -89,13 +85,13 @@ const RfqsView = {
       emptyTitle: "Nothing is waiting to be sent",
     },
     open: {
-      label: "Awaiting quotes", rows: (r) => r.status === "sent" && !r.ready_to_award,
+      label: "Open for quotes", rows: (r) => r.status === "sent" && !r.ready_to_award,
       emptyTitle: "Nothing is waiting for quotes",
     },
-    compare: { label: "Ready to compare", rows: (r) => r.ready_to_award },
+    compare: { label: "Ready to award", rows: (r) => r.ready_to_award, emptyTitle: "No RFQ is ready to award" },
     counter: { label: "Counter-offer", rows: (r) => r.counter_offer_pending },
     award: {
-      label: "Award waiting", rows: (r) => r.status === "award_proposed",
+      label: "Awaiting approval", rows: (r) => r.status === "award_proposed",
       emptyTitle: "No award is waiting for approval",
     },
     awarded: {
@@ -116,8 +112,6 @@ const RfqsView = {
   },
 
   async renderList(container, params = {}) {
-    this.stopItemReads?.();
-    this.itemDetails = new Map();
     const canCreate = Auth.can("rfq.create");
     this.mine = params.mine === "1";
     this.view = Object.hasOwn(this.VIEWS, params.tab) ? params.tab : this.savedView();
@@ -126,22 +120,21 @@ const RfqsView = {
         <h1>RFQs &amp; Quotations</h1>
         <div class="page-actions">
           ${canCreate ? '<button type="button" class="btn btn-primary" id="newPeriodRfq">New RFQ</button>' : ""}
-          ${canCreate ? '<button type="button" class="btn" id="rfqEnterQuote" hidden>Record a supplier’s quote</button>' : ""}
         </div>
       </div>
-      <div id="periodForm"></div><div id="rfqQuotePicker" hidden></div>
+      <div id="periodForm"></div>
       <div class="buying-list-tools"><div id="rfqViews"></div>
-        <div class="table-toolbar"><label class="u-row"><input type="checkbox" id="rfqMine"${this.mine ? " checked" : ""}> Mine</label><label class="table-search"><span class="sr-only">Search RFQs</span>
+        <div class="table-toolbar">${UI.mineSwitch("Buyer", this.mine)}<label class="table-search"><span class="sr-only">Search RFQs</span>
           <input id="listSearch" type="search" placeholder="Search RFQs" value="${this.esc(params.search)}"></label></div>
       </div>
       <div id="confirmNote" class="note-line" role="status"></div>
-      <div class="buying-workspace"><div id="tableWrap">${UI.skeletonRows(4, "Loading RFQs")}</div>
+      <div class="buying-workspace rfq-list-workspace"><div id="tableWrap">${UI.skeletonRows(4, "Loading RFQs")}</div>
         <aside class="u-stack"><div id="rfqRecommendations"></div></aside></div>
 `;
     container.querySelector("#newPeriodRfq")?.addEventListener("click", () => this.periodForm());
-    container.querySelector("#rfqMine")?.addEventListener("change", (event) => {
-      this.mine = event.target.checked;
-      Router.rememberFilters({ mine: this.mine ? "1" : "0" });
+    UI.bindMineSwitch(container, (on) => {
+      this.mine = on;
+      Router.rememberFilters({ mine: on ? "1" : null });
       this.drawRows();
     });
     UI.bindSearch(container.querySelector("#listSearch"), (query) => {
@@ -163,9 +156,8 @@ const RfqsView = {
       ]);
       if (!wrap.isConnected || this.view !== tab) return;
       this.rows = [...new Map([...rows, ...sent.filter(this.VIEWS.compare.rows)].map((row) => [row.id, row])).values()];
-      const area = "purchasing-workbench";
-      Nav.setCounts(area, { ...Nav.counts?.get(area), rfqs: rows.length });
       this.drawRows();
+      Nav.loadBuyerCounts();
     } catch (error) {
       if (wrap.isConnected) wrap.innerHTML = error.status === 403
         ? UI.noAccess({ what: "quotations", error }) : UI.errorState({ title: "RFQs could not load" });
@@ -173,7 +165,6 @@ const RfqsView = {
   },
 
   drawRows() {
-    this.stopItemReads?.();
     const wrap = document.getElementById("tableWrap");
     const chips = document.getElementById("rfqViews");
     if (!wrap || !chips) return;
@@ -198,56 +189,44 @@ const RfqsView = {
     });
     const view = this.VIEWS[this.view];
     const shown = rows.filter(view.rows);
-    const enter = document.getElementById("rfqEnterQuote");
-    const quoteable = rows.filter((row) => row.status === "sent" && row.due_date >= businessToday());
-    if (enter) {
-      enter.hidden = !quoteable.length;
-      enter.onclick = () => this.pickQuoteRfq(quoteable, enter);
-    }
     const canSend = Auth.can("rfq.send");
     const bulk = canSend && shown.some((r) => r.waiting_to_send) ? UI.bulkBar({
       actions: '<button type="button" class="btn btn-sm" id="confirmSelected">Send selected</button>',
     }) : "";
+    const onAll = this.view === "all";
     const list = UI.dataTable({
-      label: "RFQs and quotations", select: !!bulk, open: true, minWidth: 645,
+      label: "RFQs and quotations", select: !!bulk, open: true, minWidth: 900,
       columns: [
-        { key: "rfq", label: UI.label("rfq", "RFQ") },
-        { key: "quotes", label: "Quotes", numeric: true, width: 112 },
-        { key: "due", label: "Quote cutoff", width: 180 }, { key: "status", label: "Status", width: 125 },
-        { key: "actions", label: "", sort: false, width: 145 },
+        { key: "rfq", label: UI.label("rfq", "RFQ no."), width: 170 },
+        { key: "item", label: "Item" },
+        { key: "qty", label: "Qty", numeric: true, width: 90 },
+        ...(onAll ? [{ key: "status", label: "Status", width: 150 }] : []),
+        { key: "invited", label: "Invited", numeric: true, width: 80 },
+        { key: "quotes", label: "Quotes", numeric: true, width: 80 },
+        { key: "due", label: "Closes", width: 110 },
+        { key: "best", label: "Best quote", width: 300 },
+        { key: "actions", label: "Action", sort: false, width: 130 },
       ],
       rows: shown.map((r) => ({
         key: r.id, selectable: r.waiting_to_send,
-        values: { rfq: r.title, due: r.due_date, quotes: r.quote_count },
+        values: { rfq: r.id, item: this.panelItem(r), due: r.due_date, quotes: r.quote_count, invited: r.vendor_count,
+          best: r.best_quote?.total, qty: r.lines?.length === 1 ? r.lines[0].qty : null },
         cells: {
-          rfq: this.registerRecord(this.panelTitle(this.itemDetails?.get(r.id) || r), r.id) +
-            (r.estimate == null ? "" : UI.tableText(UI.wholeMoney(r.estimate) + " estimate", "cell-muted")),
-          quotes: this.replyDots(r), due: UI.quoteDeadline(r.quote_cutoff_at, r.due_date),
-          status: (r.counter_offer_pending ? UI.statusChip("Counter-offer sent", "info") : r.status === "sent" && r.quote_count > 0
-            ? UI.statusChip(`${plural(r.quote_count, "quote")} in`, "info")
-            : `${statusBadge(r.status)}<div class="cell-muted">${r.status === "awarded" && r.order_nos?.length ? this.orderLinks(r.order_nos) : this.esc(this.waitsFor(r))}</div>`) +
-            (r.silent_suppliers && r.status === "sent"
-              ? UI.tableText(`Reply date passed · ${plural(r.silent_suppliers, "supplier")} silent`, "cell-muted") : ""),
-          actions: `<div class="rfq-row-actions"><button type="button" class="btn btn-sm" data-row-open${r.quote_count && !r.waiting_to_send ? " data-rfq-list-compare" : ""}>
-            ${canSend && r.waiting_to_send ? "Send" : r.quote_count ? "Compare" : "View"}</button>
-            ${r.can_remind && r.replies?.some((s) => ["Sent", "Viewed"].includes(s.state)) ?
-              '<button type="button" class="btn btn-sm" data-rfq-list-reminder>Send reminder</button>' : ""}
-            ${r.can_edit_invitees ? '<button type="button" class="btn btn-sm" data-row-open data-rfq-list-invite>Invite another</button>' :
-              this.prospectLink(this.itemDetails?.get(r.id))}</div>`,
+          rfq: `<button type="button" class="suite-record" data-row-open>${UI.tableText(r.id, "suite-record-name")}</button>`,
+          item: UI.tableText(this.panelItem(r)),
+          qty: r.lines?.length === 1 ? this.esc(UI.quantity(r.lines[0].qty, r.lines[0].uom)) : "—",
+          status: this.statusWords(r),
+          invited: this.esc(r.vendor_count), quotes: this.esc(`${r.quote_count}/${r.vendor_count}`),
+          due: `<span title="${this.esc(UI.quoteDeadline(r.quote_cutoff_at, r.due_date))}">${this.esc(UI.date(r.due_date))}</span>`,
+          best: r.best_quote ? `<span class="rfq-best">${this.esc(UI.money(r.best_quote.total, true))}</span>
+            <span class="cell-muted">${this.esc(r.best_quote.supplier)}</span>` : "—",
+          actions: this.rowAction(r, canSend),
         },
       })),
       empty: view.emptyTitle || "No RFQs",
       emptyActions: rows.length ? "" : '<a class="btn btn-sm" href="#/requisitions">Approved requests</a>',
     });
     wrap.innerHTML = `<div>${bulk}${list}</div>${rows.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
-    this.stopItemReads = showRegisterItemNames(wrap, (no) =>
-      this.itemDetails?.has(no) ? null : API.getRfq(encodeURIComponent(no)), (row, record) => {
-      this.itemDetails?.set(record.id, record);
-      const name = row.querySelector(".suite-record-name");
-      if (name) name.textContent = name.title = this.panelTitle(record);
-      const actions = row.querySelector('[data-column="actions"]');
-      (actions?.querySelector(".rfq-row-actions") || actions)?.insertAdjacentHTML("beforeend", this.prospectLink(record));
-    });
     const button = wrap.querySelector("#confirmSelected");
     this.listTable = UI.bindTable(wrap.firstElementChild, {
       onOpen: (key, opener) => this.previewRfq(key, opener),
@@ -264,6 +243,36 @@ const RfqsView = {
     };
   },
 
+  /** The item column: the one item, or the first and how many more. */
+  panelItem(r) {
+    const names = (r.lines || []).map((line) => line.name).filter(Boolean);
+    if (!names.length) return this.panelTitle(r);
+    return names[0] + (names.length > 1 ? ` + ${names.length - 1} more` : "");
+  },
+
+  /** The state in words, only on the All tab (the other tabs say it already). */
+  statusWords(r) {
+    if (r.counter_offer_pending) return "Counter-offer sent";
+    if (r.status === "sent") return r.ready_to_award ? "Ready to award" : "Open for quotes";
+    return { draft: r.waiting_to_send ? "To send" : "Draft", award_proposed: "Awaiting approval", awarded: "Awarded",
+      cancelled: "Cancelled" }[r.status] || "";
+  },
+
+  /** One word, the next step for the row; the row itself opens the RFQ. */
+  rowAction(r, canSend) {
+    if (r.waiting_to_send) return canSend ? '<button type="button" class="btn btn-sm" data-row-open data-rfq-list-send>Send</button>' : "";
+    if (r.status === "award_proposed") return `<span class="cell-muted">${this.esc(`Waiting for ${r.waiting_for || "the Manager"}`)}</span>`;
+    if (r.status === "awarded") return r.order_nos?.length ? this.orderLinks(r.order_nos) : "";
+    if (r.status !== "sent") return "";
+    if (r.ready_to_award) {
+      const word = Auth.can("rfq.create") ? "Award" : "Compare";
+      return `<button type="button" class="btn btn-sm" data-row-open data-rfq-list-compare>${word}</button>`;
+    }
+    const silent = r.replies?.some((s) => ["Sent", "Viewed"].includes(s.state));
+    if (r.can_remind && silent) return '<button type="button" class="btn btn-sm" data-rfq-list-reminder>Remind</button>';
+    return r.quote_count ? '<button type="button" class="btn btn-sm" data-row-open data-rfq-list-compare>Compare</button>' : "";
+  },
+
   replyDots(r) {
     const tone = { Quoted: "success", Viewed: "info", Declined: "danger", Sent: "border-strong", "To send": "border" };
     return `<div style="display:flex;justify-content:flex-end;flex-wrap:wrap;gap:3px">${(r.replies || []).map(({ supplier, state }) =>
@@ -275,21 +284,6 @@ const RfqsView = {
   prospectLink(record) {
     return record?.status === "sent" && record.comparison?.can_quote && record.prospects_to_invite?.length
       ? `<a class="btn btn-sm" href="#/rfqs/${encodeURIComponent(record.id)}?tab=suppliers">Invite another</a>` : "";
-  },
-
-  pickQuoteRfq(rows, opener) {
-    const picker = document.getElementById("rfqQuotePicker");
-    picker.hidden = false;
-    picker.innerHTML = UI.card({ title: "Record a supplier’s quote", body: `
-      <label class="field">RFQ<select data-quote-rfq>${rows.map((r) =>
-        `<option value="${this.esc(r.id)}">${this.esc(this.panelTitle(this.itemDetails?.get(r.id) || r))} · ${this.esc(r.id)}</option>`).join("")}</select></label>
-      <div class="btn-row"><button type="button" class="btn" data-cancel>Cancel</button>
-        <button type="button" class="btn btn-primary" data-go-quote>Continue</button></div>` });
-    picker.querySelector("select").focus();
-    picker.querySelector("[data-cancel]").onclick = () => { picker.hidden = true; opener.focus(); };
-    picker.querySelector("[data-go-quote]").onclick = () => {
-      Router.go("rfqs", { id: picker.querySelector("select").value, tab: "quotes", enterQuote: 1 });
-    };
   },
 
   registerRecord(title, no) {
@@ -531,27 +525,25 @@ const RfqsView = {
     const hasAwards = c.lines.some((line) => line.awarded);
     const drafts = (r.drafts || []).filter((d) => ["pending", "needs_person"].includes(d.status)).length;
     const tabs = [
-      { key: "quotes", label: "Quotes", count: drafts || c.quotes_received || "", hot: !!drafts,
-        html: `<div class="rfq-tab"><section class="card">${this.comparisonLines(r)}${this.awardBar(r)}</section>
-          ${this.draftsPanel(r)}${this.quoteForm(r)}<section id="rfqQuoteSource" class="card quote-source-panel" hidden></section>
-          ${this.noResponseCard(r)}</div>` },
-      { key: "suppliers", label: "Suppliers", count: r.suppliers.length,
-        html: `<div class="rfq-tab">${this.suppliersCard(r)}
-          ${r.can_edit_invitees ? '<button type="button" class="btn" data-edit-invitees>Edit suppliers</button>' : ""}
-          <div id="rfqInvitees" hidden></div><div id="rfqPreview" aria-live="polite"></div>
-          ${this.sendBar(r)}<div id="supplierMessagesBox"></div></div>` },
-      { key: "items", label: "Requested items", count: r.lines.length || "", html: `<div class="rfq-tab">
+      { key: "items", label: "Items", count: r.lines.length || "", html: `<div class="rfq-tab">
         <section class="card">${this.itemsTable(r)}</section><div data-rfq-related-groups></div><div id="rfqPlan"></div></div>` },
-      { key: "analysis", label: "Why recommended", html: `<div class="rfq-tab">${this.comparisonReasons(r)}</div>` },
+      { key: "quotes", label: "Quotes", count: drafts || c.quotes_received || "", hot: !!drafts,
+        html: `<div class="rfq-tab">${this.comparisonLines(r)}${this.awardBar(r)}
+          ${this.draftsPanel(r)}${this.quoteForm(r)}<section id="rfqQuoteSource" class="card quote-source-panel" hidden></section>
+          ${this.noResponseCard(r)}
+          <section class="card rfq-invited"><h3 class="card-title">Invited suppliers</h3>${this.suppliersCard(r)}
+            ${r.can_edit_invitees ? '<button type="button" class="btn" data-edit-invitees>Edit suppliers</button>' : ""}
+            <div id="rfqInvitees" hidden></div><div id="rfqPreview" aria-live="polite"></div>
+            ${this.sendBar(r)}<div id="supplierMessagesBox"></div></section></div>` },
       { key: "activity", label: "Activity", html: `<div class="rfq-tab"><section class="card" data-rfq-activity
         aria-label="Activity">${this.activityTable(this.activity(r))}</section>
         <div data-rfq-decision-trail></div></div>` },
     ];
-    const requestedTab = Router.context?.params.tab;
-    const requested = requestedTab === "details" ? "analysis" : requestedTab;
+    const requested = { suppliers: "quotes", details: "quotes", analysis: "quotes" }[Router.context?.params.tab]
+      || Router.context?.params.tab;
     const remembered = this.tabOf?.hash === window.location.hash ? this.tabOf.key : null;
     const active = [remembered, requested].find((key) => tabs.some((tab) => tab.key === key && tab.html))
-      || (Router.context?.params.trail === "1" ? "activity" : r.status === "draft" ? "suppliers" : "quotes");
+      || (Router.context?.params.trail === "1" ? "activity" : "quotes");
     return `<article class="rec-page rfq-record">${this.recordHead(r)}${this.awardWaitingBar(r)}
       ${!r.award_waiting && (r.status === "awarded" || hasAwards)
         ? `<section class="card rfq-banner" data-award-orders aria-label="Award status"><strong>${
@@ -565,25 +557,24 @@ const RfqsView = {
   },
 
   recordHead(r) {
-    const c = r.comparison;
-    const status = r.award_waiting?.can_decide ? "Waiting for you"
-      : r.status === "sent" ? `${c.quotes_received} of ${c.invited} quotes in` : ({ draft: "Draft", award_proposed: "Award waiting", awarded: "Awarded", cancelled: "Cancelled" }[r.status] || "Quotation");
-    const title = r.award_waiting?.can_decide ? "RFQ award" : "RFQ";
+    const status = r.award_waiting?.can_decide ? "Waiting for you" : r.status === "sent"
+      ? (r.comparison.quotes_received > 0 && !r.comparison.waiting_for?.length ? "Ready to award" : "Open for quotes")
+      : ({ draft: "Draft", award_proposed: "Awaiting approval", awarded: "Awarded", cancelled: "Cancelled" }[r.status] || "Quotation");
     const request = r.request_no && UI.documentNumber(r.request_no, { href: `#/requisitions/${encodeURIComponent(r.request_no)}` });
     const need = this.needByDates(r);
-    const facts = [request ? `For ${request}` : "", this.esc(r.delivery_location_name), UI.quoteDeadline(r.quote_cutoff_at, r.due_date),
-      need.length ? `Needed by ${need.map((date) => UI.date(date)).join(" / ")}` : ""];
+    const items = r.lines?.length ? plural(r.lines.length, "item") : "";
+    const facts = [this.esc(r.category_name || ""), items, request, this.esc(r.delivery_location_name),
+      r.due_date ? `Quotes due ${UI.date(r.due_date)}` : "", need.length ? `Due ${need.map((date) => UI.date(date)).join(" / ")}` : ""];
     const canPreview = r.status === "draft" && r.proposal_id && Auth.can("rfq.send");
     return `${this.backLink()}<header class="card rec-head">
-      <div><div class="rec-head-title"><h1>${title} · ${this.esc(r.category_name || this.panelTitle(r))}</h1>
-        <span class="rec-chip">${this.esc(status)}</span>${this.docNo(r.id)}</div>
+      <div><div class="rec-head-title"><h1>${this.esc(r.id)}</h1>
+        <span class="rec-chip">${this.esc(status)}</span></div>
         <p class="rec-head-line">${facts.filter(Boolean).join(" · ")}</p></div>
       <div class="rec-head-actions">
         ${canPreview ? '<button type="button" class="btn" id="rfqOpenLetter">Preview supplier letters</button>' : ""}
         ${r.kind === "period" && ["draft", "sent"].includes(r.status) && Auth.can("rfq.create")
           ? '<button type="button" class="btn" data-withdraw-rfq>Withdraw RFQ</button>' : ""}
         ${this.moreActions(r)}
-        ${this.awardAvailable(r) ? `<button type="button" class="btn btn-primary" id="awardTop">${r.kind === "period" ? "Propose award" : "Award"}</button>` : ""}
       </div></header>`;
   },
 
@@ -614,25 +605,26 @@ const RfqsView = {
     const awarded = c.lines.some((line) => line.awarded);
     const allAwarded = c.lines.length > 0 && c.lines.every((line) => line.awarded);
     const approved = r.kind === "period" ? r.award_decision?.status === "approved" : r.short_award_approved;
-    const orderLinks = orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}` }));
-    const accepted = allAwarded && ready && orders.length > 0 && orders.every((order) => order.acknowledged);
+    const orderLinks = orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}`, showType: false }));
     const contracts = r.award_decision?.contracts || [];
     const href = `#/rfqs/${encodeURIComponent(r.id)}`;
     const allQuotes = c.invited > 0 && c.quotes_received >= c.invited;
     const quoteStageDone = allQuotes || pending || awarded || (c.quotes_received > 0 && (r.closed || !c.waiting_for?.length));
     const latest = (r.quotes || []).map((q) => q.received_at || q.received_on).filter(Boolean).sort().at(-1);
     const steps = [
-      { name: "RFQ sent", href: href + "?tab=suppliers", done: sent, lines: [r.sent_at ? UI.date(r.sent_at) : ""] },
+      ...(r.request_no ? [{ name: "Request", href: `#/requisitions/${encodeURIComponent(r.request_no)}`, done: true,
+        lines: [UI.documentNumber(r.request_no, { href: `#/requisitions/${encodeURIComponent(r.request_no)}`, showType: false })] }] : []),
+      { name: "RFQ sent", href: href + "?tab=quotes", done: sent, lines: [r.sent_at ? UI.date(r.sent_at) : ""] },
       { name: `Quotes in (${c.quotes_received}/${c.invited})`, href: href + "?tab=quotes", done: quoteStageDone,
         lines: [latest ? UI.date(latest) : ""] },
       { name: "Award", href: href + "?tab=quotes", done: allAwarded || pending,
-        lines: [!allAwarded && !pending && r.due_date ? UI.quoteDeadline(r.quote_cutoff_at, r.due_date) : "", this.esc(r.owner_name)] },
+        lines: allAwarded ? [r.awarded_on ? UI.date(r.awarded_on) : "", this.esc(r.awarded_by)]
+          : pending ? [`Waiting for ${this.esc(r.award_waiting?.waiting_for || this.awardApprover(r.award_decision) || "the Manager")}`] : [] },
       ...(pending || approved ? [{ name: "Manager approval", done: approved,
         lines: [this.esc(r.award_waiting?.waiting_for || this.awardApprover(r.award_decision))] }] : []),
       ...(r.kind === "period" ? [{ name: "Rate contract", done: contracts.length > 0,
         lines: [contracts.map((no) => UI.documentNumber(no, { href: `#/contracts/${encodeURIComponent(no)}` })).join(" ? ")] }]
-        : [{ name: "Purchase order", done: allAwarded && ready && orders.length > 0, lines: [orderLinks.join(" ? ")] },
-          { name: "Supplier accepts", done: accepted }]),
+        : [{ name: "Purchase order", done: allAwarded && ready && orders.length > 0, lines: [orderLinks.join(" ? ")] }]),
     ];
     return UI.recordTrail({ title: "Trail", label: "RFQ trail", steps, now: steps.findIndex((step) => !step.done) })
       .replace('<span class="rec-step-name">Manager approval', '<span class="rec-step-name" data-rfq-approval>Manager approval');
@@ -746,7 +738,7 @@ const RfqsView = {
     const columns = [
       { key: "item", label: "Item" }, { key: "description", label: "Description" },
       { key: "quantity", label: "Qty", numeric: true }, { key: "unit", label: "Unit" },
-      { key: "need", label: "Need-by" }, { key: "estimate", label: "Estimate", numeric: true },
+      { key: "need", label: "Due date" }, { key: "estimate", label: "Estimate", numeric: true },
       { key: "request", label: "Request" },
     ];
     const rows = r.lines.map((line) => ({
@@ -2173,4 +2165,5 @@ const RfqsView = {
     });
   },
 };
-const rfqComparisonReady = import("./rfq-compare.js").then(({ install }) => install(RfqsView));
+const rfqComparisonReady = import("./rfq-compare.js").then(({ install }) => install(RfqsView))
+  .then(() => import("./rfq-matrix.js")).then(({ install }) => install(RfqsView));

@@ -30,6 +30,50 @@ function statusBadge(status) {
   const label = (status || "unknown").replace(/_/g, " ");
   return `<span class="badge badge-${escapeHtml(key)} badge-${statusTone(status)}">${escapeHtml(label.charAt(0).toUpperCase() + label.slice(1))}</span>`;
 }
+/** The one word for chasing a supplier, on every button and message. */
+const FOLLOW_UP = "Follow up";
+
+/**
+ * The supplier's confirmation of an order, as one status in four words. Null when the order has not gone to the supplier
+ * yet (nothing to confirm). `stage` is the supplier's open answer ({ kind: "accept" | "decline" | date | qty | price,
+ * change_status }); an order the buyer has recorded as confirmed (`acknowledged_at`) is confirmed whatever else follows.
+ */
+const SUPPLIER_CONFIRMATION = {
+  pending: { label: "Supplier to confirm", tone: "waiting" },
+  confirmed: { label: "Confirmed by supplier", tone: "approved" },
+  change: { label: "Change asked", tone: "waiting" },
+  declined: { label: "Declined", tone: "rejected" },
+};
+
+function supplierConfirmation(po) {
+  const stage = po?.supplierStage ?? po?.supplier_stage;
+  if (stage?.kind === "decline" && stage.change_status !== "rejected") return { key: "declined", ...SUPPLIER_CONFIRMATION.declined };
+  if (stage?.kind && !["accept", "decline"].includes(stage.kind) && stage.change_status !== "rejected" && !po.acknowledged_at) {
+    return { key: "change", ...SUPPLIER_CONFIRMATION.change };
+  }
+  const status = String(po?.status || "");
+  if (po?.acknowledged_at || ["acknowledged", "part_received", "received"].includes(status)) {
+    return { key: "confirmed", ...SUPPLIER_CONFIRMATION.confirmed };
+  }
+  if (status === "sent") return { key: "pending", ...SUPPLIER_CONFIRMATION.pending };
+  return null;
+}
+
+/** The confirmation as a status badge, or an empty string when there is none to show. */
+function supplierConfirmationBadge(po) {
+  const state = supplierConfirmation(po);
+  return state ? `<span class="badge badge-${state.tone}">${escapeHtml(state.label)}</span>` : "";
+}
+
+/** "Partially received · 40 short" (the status), or "Received 60 of 100 · 40 short" (the line); quantities as text. */
+function partialStatus(short) {
+  return `Partially received · ${short} short`;
+}
+
+function receivedProgress(received, ordered, short) {
+  return `Received ${received} of ${ordered} · ${short} short`;
+}
+
 /**
  * The plan-to-RFQ stages, in order, with the screen each one opens. This is the one vocabulary the tracker, the strip
  * on a record and the "what's next" sentence share (backend `platform/plan_tracker.py` STAGES names them the same way).

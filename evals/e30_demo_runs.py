@@ -1576,8 +1576,8 @@ def quotation_to_order(
     ) as page:
         expect(page.locator("#appContent")).to_contain_text("2 of")
         expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(suppliers[winner]["trade_name"])
-        page.locator("#awardBtn").click()
-        page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
+        page.locator("button.rfq-award.btn-primary").click()  # the Award button of the recommended supplier
+        page.locator(".rfq-award-dialog [data-confirm]").click()
         expect(page.locator("#appContent")).to_contain_text(f"Supplier selected: {suppliers[winner]['trade_name']}")
     d.sync()
     c.same("RFQ status", one(db, "select status from rfq where no = :n", n=rfq), "awarded")
@@ -2189,8 +2189,8 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
         expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
             csv_suppliers()[supplier]["trade_name"]
         )
-        page.locator("#awardBtn").click()
-        page.locator("#awardBtnYes").click()  # the inline "Are you sure?" answer
+        page.locator("button.rfq-award.btn-primary").click()  # the Award button of the recommended supplier
+        page.locator(".rfq-award-dialog [data-confirm]").click()
         expect(page.locator("#appContent")).to_contain_text("Supplier selected")
     d.sync()
     d.work()  # the worker makes the order from the award

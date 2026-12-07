@@ -49,7 +49,7 @@ test("Exceptions uses one area table, orders by working age and opens records di
   assert.deepEqual(Array.from(view.rows, (row) => row.ref), ["PO-11"]);
 });
 
-test("Autopilot activity defaults to this week and expands record trails in place", async () => {
+test("the Autopilot log has a summary on top and one row per action, with Undo only inside the undo window", async () => {
   const bindings = {};
   const output = {
     innerHTML: "", setAttribute() {}, removeAttribute() {},
@@ -68,6 +68,7 @@ test("Autopilot activity defaults to this week and expands record trails in plac
     plural: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,
     Auth: { can: () => true },
     Router: { routes: {} },
+    DashKit: { paise: (value) => BigInt(Math.round(Number(value) * 100)), inr: (value) => `Rs ${value / 100n}` },
     document: { querySelector: () => true },
     window: { getSelection: () => "" },
     UI: {
@@ -76,56 +77,70 @@ test("Autopilot activity defaults to this week and expands record trails in plac
       emptyState: ({ title }) => title,
       loadingState: () => "",
       money: (value) => value,
+      wholeMoney: (value) => `Rs ${value}`,
+      statStrip: (items) => items.map((item) => `${item.label}=${item.value}`).join(";"),
       displayText: String,
-      pill: String,
-      statusChip: String,
+      pill: (text) => `[${text}]`,
     },
   });
   const at = "2026-12-04T09:12:00+05:30";
-  const po = {
-    record: { kind: "po", ref: "PO-1" }, what: "Issued and sent PO", at,
-    trail: [{ label: "PO issued", at, progress: "done" }, {
-      label: "Person took over", at, progress: "done", handoff: true,
-      short_reason: "Autopilot off · Asha Buyer", reason: "Autopilot is switched off · Policy version 1 · Asha Buyer",
-    }, { label: "Received", progress: "done" }], checks_passed: ["Contract has room"],
-  };
-  const invoice = {
-    record: { kind: "invoice", ref: "INV/2" }, what: "Matched; stopped at price", at,
-    person_action: "Accept or reject variance", trail: [], checks_passed: [],
-  };
   await view.render(container, { api: { getJSON: async (url) => {
     assert.equal(url, "/api/autopilot/activity?period=week");
-    return { records: [po, invoice], done: [{ action: "po.issue" }], handed: [], invoice_actions: 1, invoice_stops: 1 };
+    return {
+      summary: { done_value: "46200.00" },
+      done: [{ record: { kind: "po", ref: "PO-1" }, what: "PO issued and sent", at, value: "46200.00",
+        reason: "Contract price", passed: ["Contract has room", "Budget available", "Supplier is active"] }],
+      handed: [{ record: { kind: "po", ref: "PO-2" }, what: "Issue the PO", at, why: "Above the limit",
+        short_reason: "Over Rs 50,000", owner: "Asha Buyer", state: "open" }],
+      outgoing: [{ record: { kind: "po", ref: "PO-3", version: 1 }, value: "100.00", expires_at: "2999-01-01T00:00:00Z", can_undo: true }],
+    };
   } } });
-  assert.match(output.innerHTML, /This week: 2 actions/);
-  assert.equal((output.innerHTML.match(/<table/g) || []).length, 1);
-  assert.match(output.innerHTML, /Checks passed.*Contract has room/s);
-  assert.match(output.innerHTML, /apa-handoff" data-progress="done".*Person took over/s);
-  assert.match(output.innerHTML, /title="Autopilot is switched off · Policy version 1 · Asha Buyer">Autopilot off · Asha Buyer/);
-  assert.match(output.innerHTML, /#\/invoices\/INV%2F2/);
-  assert.doesNotMatch(output.innerHTML, /Open invoice/);
-
-  const detail = { hidden: true, innerHTML: "" };
-  const row = {
-    dataset: { apaRow: "1" }, nextElementSibling: detail, classList: { toggle() {} },
-    querySelector: () => ({ setAttribute() {} }),
-  };
-  const click = (onLink) => bindings.click({ target: {
-    closest: (selector) => selector === "a" ? onLink : row,
-  } });
-  click(true);
-  assert.equal(detail.hidden, true);
-  click(false);
-  assert.match(detail.innerHTML, /Open invoice/);
-  assert.doesNotMatch(detail.innerHTML, /Checks passed/);
-  click(false);
-  assert.equal(detail.innerHTML, "");
+  assert.match(output.innerHTML, /Done · this week=1;Value done=Rs 46200.00;Stopped for a person=1/);
+  assert.match(output.innerHTML, /Why it stopped.*Over Rs 50,000 · 1/s);
+  assert.equal((output.innerHTML.match(/<tr data-apa-row/g) || []).length, 3);
+  assert.match(output.innerHTML, /3 checks passed.*Contract has room.*Budget available/s);
+  assert.match(output.innerHTML, /\[Completed\]/);
+  assert.match(output.innerHTML, /\[Stopped for a person\].*Waiting for Asha Buyer/s);
+  assert.equal((output.innerHTML.match(/data-apa-undo=/g) || []).length, 1);
+  assert.match(output.innerHTML, /#\/purchase-orders\/PO-3/);
 
   bindings.person({ target: { checked: true } });
-  assert.doesNotMatch(output.innerHTML, /PO-1/);
-  assert.match(output.innerHTML, /Accept or reject variance/);
-  bindings["[data-apa-types]"]("po");
+  assert.doesNotMatch(output.innerHTML, /PO issued and sent/);
+  assert.match(output.innerHTML, /Issue the PO/);
+  bindings["[data-apa-types]"]("rfq");
   assert.match(output.innerHTML, /No activity in this view/);
+});
+
+test("shared pieces: All is the last tab, Mine shows for a role of two or more, supplier confirmation and the buying trail read in words", () => {
+  const document = { readyState: "loading", addEventListener() {} };
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+  const Auth = { me: { role_peers: { Buyer: 2, Store: 1 } } };
+  const UI = load("ui-kit.js", "UI", { document, escapeHtml, Auth, rupeeDigits: new Intl.NumberFormat("en-IN") });
+  const labels = (items) => Array.from(UI.allLast(items), (item) => item.label);
+  assert.deepEqual(labels([{ key: "all", label: "All" }, { key: "open", label: "Open" }, { key: "late", label: "Late" }]), ["Open", "Late", "All"]);
+  const chips = UI.filterChips({ label: "Views", items: ["a", "b", "c", "d", "e", "f"].map((key) => ({ key, label: key.toUpperCase() }))
+    .concat([{ key: "all", label: "All" }]) });
+  assert.match(chips, /data-filter-key="all"/, "All stays in sight when the rest is folded into More");
+  assert.ok(chips.indexOf("suite-chip-overflow") < chips.indexOf('data-filter-key="all"'), "All comes after More");
+  assert.match(UI.mineSwitch("Buyer"), /data-mine-switch/);
+  assert.equal(UI.mineSwitch("Store"), "", "one person in the role: no switch");
+  assert.equal(UI.mineSwitch("Approver"), "");
+
+  const trail = UI.purchaseTrail({ label: "Progress", request: { done: true }, approved: { done: true, autopilot: true }, po: { done: false } });
+  assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO"]);
+  assert.match(trail, /by Autopilot/);
+  assert.match(trail, /aria-current="step"/);
+
+  const badges = load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, FOLLOW_UP })", { escapeHtml });
+  const label = (po) => badges.supplierConfirmation(po)?.label ?? null;
+  assert.equal(label({ status: "approved" }), null);
+  assert.equal(label({ status: "sent" }), "Supplier to confirm");
+  assert.equal(label({ status: "acknowledged", acknowledged_at: "2026-12-01" }), "Confirmed by supplier");
+  assert.equal(label({ status: "sent", supplierStage: { kind: "price", change_status: "proposed" } }), "Change asked");
+  assert.equal(label({ status: "sent", supplierStage: { kind: "decline", change_status: "proposed" } }), "Declined");
+  assert.equal(badges.partialStatus(40), "Partially received · 40 short");
+  assert.equal(badges.receivedProgress(60, 100, 40), "Received 60 of 100 · 40 short");
+  assert.equal(badges.FOLLOW_UP, "Follow up");
 });
 
 test("the production order opens safe purchase status and shows partial progress", () => {
@@ -238,20 +253,25 @@ test("the overdue delivery link opens only overdue lines and the receive page sh
   assert.ok(row.includes(header.owner));
 });
 
-test("purchase order trail sorts actual event times across offsets and leaves future steps last", () => {
-  const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
-    UI: { recordTrail: (data) => data, date: String }, escapeHtml: String,
-  });
+test("a cancelled order's trail has no current step and the supplier words come from the shared helpers", () => {
+  const escapeHtml = String;
+  const rupeeDigits = load("badges.js", "rupeeDigits");
+  const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits, document: { readyState: "loading", addEventListener() {} } });
+  const words = load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, SUPPLIER_CONFIRMATION })", { escapeHtml });
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, escapeHtml, Terms: { plain: String }, ...words,
+    plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`, formatQty: String });
   const steps = [
-    { name: "Award", done: true, event: { at: "2026-12-04T09:00:00+05:30" } },
-    { name: "Approved", done: true, event: { at: "2026-12-04T04:00:00Z" } },
-    { name: "Sent", done: true, event: { at: "2026-11-22T11:00:00Z" } },
-    { name: "Accepted", done: false },
+    { name: "Request", done: true, event: { at: "2026-11-22T11:00:00Z" } },
+    { name: "Approved", done: true, event: { at: "2026-11-23T04:00:00Z", name: "Autopilot" } },
+    { name: "Sent", done: false },
   ];
-  const trail = view.trail({ status: "sent" }, steps);
-  assert.deepEqual(Array.from(trail.steps, (step) => step.name), ["Sent", "Award", "Approved", "Accepted"]);
-  assert.equal(trail.steps[0].lines[0], steps[2].event.at);
-  assert.equal(trail.now, 3);
+  const trail = view.trail({ status: "cancelled" }, steps);
+  assert.doesNotMatch(trail, /aria-current/);
+  assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO", "Paid"].slice(0, 3));
+  assert.deepEqual(Array.from(view.statusWords({ status: "sent" })), ["Supplier to confirm", "waiting"]);
+  assert.deepEqual(Array.from(view.statusWords({ status: "acknowledged" })), ["Confirmed by supplier", "done"]);
+  assert.deepEqual(Array.from(view.statusWords({ status: "sent", supplierStage: { kind: "date", change_status: "proposed" } })), ["Change asked", "blocked"]);
+  assert.equal(view.confirmationWords({ status: "approved" }), "Not sent yet");
 });
 
 test("admin job schedule uses the last completed run when the worker is idle and expands job names", async () => {
@@ -405,7 +425,8 @@ test("the approved sidebar groups keep their first page and the moved stock link
   roles = ["buyer"];
   Nav.visible = Nav.visibleMenus();
   assert.deepEqual(labels("Purchasing Workbench"), ["Purchase requests", "RFQs & Quotations", "Purchase Orders", "Autopilot activity"]);
-  assert.deepEqual(labels("Suppliers"), ["Supplier list", "Onboarding", "Contracts"]);
+  assert.deepEqual(labels("Suppliers"), ["Supplier list", "Contracts"]);
+  assert.equal(menu("Master Data"), undefined, "a buyer looks items up through search and links, not the master");
   roles = ["purchase_manager"];
   grants.add("supplier.verify_docs").add("po.approve");
   Nav.visible = Nav.visibleMenus();
@@ -428,8 +449,9 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
     window: { location: { hash: "#/dashboard" } }, CSS: { escape: String }, escapeHtml: String,
     document: {
       createElement: make,
-      getElementById: (id) => id === "navGroups" ? host : host.children[1].children[1],
-      querySelector: () => host.children[1].children[0].children[0],
+      querySelectorAll: () => [],
+      getElementById: (id) => id === "navGroups" ? host : host.children[2].children[1],
+      querySelector: () => host.children[2].children[0].children[0],
     },
   });
   nav.visibleMenus = () => [
@@ -437,12 +459,14 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
     { key: "approvals", label: "Approvals", tabs: [
       { key: "decisions", label: "Approval inbox", route: "decisions" },
       { key: "automated-report", label: "Autopilot activity", route: "automated-report" },
-    ] },
+      ...Array.from({ length: 7 }, (_, index) => ({ key: `more${index}`, label: `More ${index}`, route: `more${index}` })),
+    ] }, // more than 8 pages under one heading: the area keeps its disclosure
   ];
   for (const method of ["initRail", "renderSetupNotice", "syncRail", "reveal", "markTab"]) nav[method] = () => {};
   nav.companyState = async () => {};
   nav.build();
-  const [dashboard, group] = host.children;
+  const [dashboard, label, group] = host.children; // a heading names the group of areas
+  assert.equal(label.textContent, "Purchasing");
   const [row, pages] = group.children;
   const [heading] = row.children;
   pages.previousElementSibling = row;
@@ -466,6 +490,25 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
   assert.doesNotMatch(heading.innerHTML, /nav-count/);
 });
 
+test("a heading with up to 8 pages lists them flat, one item per page with its own label", () => {
+  const make = (tag) => ({ tagName: tag.toUpperCase(), dataset: {}, children: [], innerHTML: "", setAttribute() {} });
+  const nav = load("nav.js", "Nav", { Auth: { me: {} }, Router: {}, CSS: { escape: String }, escapeHtml: String,
+    document: { createElement: make } });
+  nav.href = (area, tab) => `#/${area}/${tab.key}`;
+  const menu = { key: "purchasing-workbench", icon: "briefcase", tabs: [
+    { key: "requisitions", label: "Purchase requests", navLabel: "Requisitions", icon: "file-text" },
+    { key: "rfqs", label: "RFQs & Quotations", navLabel: "Sourcing (RFQs)" },
+  ] };
+  const items = nav.areaItem(menu, true);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].dataset.route, "purchasing-workbench");
+  assert.equal(items[1].dataset.route, undefined);
+  assert.equal(items[1].dataset.navArea, "purchasing-workbench");
+  assert.match(items[1].innerHTML, /Sourcing \(RFQs\)/);
+  assert.match(items[0].innerHTML, /ti-file-text/);
+  assert.equal(items[1].href, "#/purchasing-workbench/rfqs");
+});
+
 test("RFQ scores, standard cost and supplier actions use the quoted data", () => {
   const document = { readyState: "loading", addEventListener() {} };
   const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll('"', "&quot;");
@@ -479,7 +522,7 @@ test("RFQ scores, standard cost and supplier actions use the quoted data", () =>
     DashKit: { paise: (value) => BigInt(value.replace(".", "")) }, Why: { vendor: () => [] } };
   const view = load("views/rfqs.js", "RfqsView", globals, (source) => source.split("const rfqComparisonReady")[0]);
   const { install, standardCostFigure } = load("views/rfq-compare.js", "({ install, standardCostFigure })",
-    { ...globals, RfqsView: view }, (source) => source.replace("export function install", "function install"));
+    { ...globals, RfqsView: view }, (source) => source.replace(/^import .*$/gm, "").replace(/^export (async )?function/gm, "$1function"));
   install(view);
   const line = { rfq_line_no: 1, name: "Seal", qty: "100", uom: "pcs", recommended: "S1",
     explanation: { method: "weighted", reasons: [], trial: { weights: { price: "50.0", delivery: "30", quality: "15", payment_terms: "5" } },
@@ -585,6 +628,7 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
 
 test("the purchase request shows one RFQ menu, named approval, linked records and five tabs", () => {
   const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+  const kit = load("ui-kit.js", "UI", { escapeHtml: escape, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
     Auth: { can: () => true },
     Notifications: { subscribe() {} },
@@ -594,6 +638,7 @@ test("the purchase request shows one RFQ menu, named approval, linked records an
     formatQty: (qty) => qty,
     statusBadge: (status) => status,
     UI: {
+      purchaseTrail: (facts) => kit.purchaseTrail(facts),
       loadStyles() {},
       documentNumber: (no, { href }) => href ? '<a href="' + href + '">' + no + '</a>' : no,
       documentPattern: () => /\b(?:PO|RFQ)-[\w-]+/g,
@@ -640,11 +685,10 @@ test("the purchase request shows one RFQ menu, named approval, linked records an
   assert.doesNotMatch(html, /U23|Enter quotes for/);
   assert.match(html, /href="#\/mrp\/MRP-1"/);
   assert.match(html, /href="#\/purchase-orders\/PO-1"/);
-  assert.match(html, /1 RFQ has no quote yet · <a href="#\/rfqs\/RFQ-1"/);
-  assert.match(html, /2 RFQs · 1 of 4 quotes in/);
-  assert.match(html, /class="is-done"><span class="rec-step-mark" aria-hidden="true">✓/);
-  assert.match(html, /class="is-part"><span class="rec-step-mark" aria-hidden="true"><\/span>/);
-  assert.match(html, /aria-label="Items".*aria-label="Purchase orders".*aria-label="RFQs".*Approval & budget.*aria-label="History"/s);
+  assert.match(html, /1 of 4 quotes/);
+  assert.match(html, /class="is-done">\s*<span class="rec-step-mark" aria-hidden="true">✓/);
+  assert.match(html, /class="is-now is-part"[^>]*>\s*<span class="rec-step-mark" aria-hidden="true"><\/span>/);
+  assert.match(html, /Approval &(?:amp;)? budget.*Purchase orders.*RFQs.*History/s);
 });
 
 test("the PO trail shows a late delivery, and adds sourcing steps only for an RFQ", () => {
@@ -667,12 +711,12 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
     can_remind_delivery: true, supplier_contact: { email: "sales@deccan.example" },
   };
   const trail = view.trail(po);
-  assert.match(trail, /Ramesh Patil · Deccan Castings/);
-  assert.match(trail, /Due 1 Dec<br>3 days late/);
+  assert.match(trail, /by Autopilot/);
+  assert.match(trail, /3 days late/);
   assert.match(trail, /is-now is-bad/);
   assert.match(trail, /class="rec-step-mark" aria-hidden="true">✓</);
   assert.doesNotMatch(trail, />RFQ<|>Award<|Not needed|class="rec-step-mark" aria-hidden="true">\d/);
-  assert.match(view.decisionParts(po, {}).primary, /mailto:[^"]+">Send reminder/);
+  assert.match(view.decisionParts(po, {}).primary, /id="poRemind"[^>]*>.*Send reminder/s);
   assert.equal(view.decisionParts({ ...po, can_remind_delivery: false }, {}).primary, "");
 
   const rfqTrail = view.trail({
@@ -680,7 +724,6 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
     receipts: [{ id: "GRN-1", status: "posted", at: "2026-12-01", inspection: "pending" }],
   });
   assert.match(rfqTrail, /href="#\/rfqs\/RFQ-2\?tab=quotes">RFQ/);
-  assert.match(rfqTrail, />Award</);
   assert.match(rfqTrail, /is-now is-part/);
   assert.match(UI.recordTrail({ label: "RFQ", steps: [{ name: "Quotes" }], now: 0 }), />1<\/span>/);
 });
@@ -820,28 +863,16 @@ test("MSME deadline rows show who reviews overdue invoices and who schedules pay
   assert.equal(view.msmeHandoff({ days_late: 0 }).nextStep, "Schedule payment by the deadline");
 });
 
-test("unconfirmed orders show the buyer and the action for the supplier’s response", () => {
-  const table = { querySelector: () => null, querySelectorAll: () => [] };
-  let rendered;
+test("the answer tab shows how long an unconfirmed order has waited, in place of a status chip", () => {
   const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
-    document: { getElementById: () => table }, Auth: { can: () => false }, IntersectionObserver: class {},
-    UI: { filterChips: () => "", bindFilterChips() {}, dataTable: (data) => { rendered = data; return ""; },
-      bindTable: () => ({ search() {} }), recordButton: String, date: String, tableText: String, wholeMoney: String },
+    Terms: { plain: String }, Auth: { can: () => false }, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`,
+    ...load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, SUPPLIER_CONFIRMATION })", { escapeHtml: String }),
+    UI: { tableText: String, date: String, statusChip: (label) => `chip:${label}` },
   });
-  view.view = "answer";
-  view.rows = [
-    { id: "PO-1", supplier_answer_pending: true, buyer_name: "Neha" },
-    { id: "PO-2", supplier_answer_pending: true, supplier_change_pending: true },
-  ];
-  for (const method of ["listTitle", "autopilotLine", "supplierStageMarkup", "deliveryChip", "orderStatusChip"]) {
-    view[method] = () => "";
-  }
-  view.drawRows();
-  assert.ok(rendered.columns.some(({ label }) => label === "Next step"));
-  assert.equal(rendered.rows[0].cells.owner, "Neha");
-  assert.equal(rendered.rows[0].cells.nextStep, "Follow up for confirmation");
-  assert.equal(rendered.rows[1].cells.owner, "Buyer");
-  assert.equal(rendered.rows[1].cells.nextStep, "Review the supplier’s change");
+  const row = { id: "PO-1", status: "sent", sent_at: "2026-12-01", answer: { days_waiting: 3 } };
+  assert.equal(view.statusCell(row, "answer"), "Sent 3 days ago");
+  assert.equal(view.statusCell(row, "open"), "chip:Supplier to confirm");
+  assert.equal(view.statusCell({ id: "PO-2", status: "sent", answer: { change: true } }, "open"), "chip:Change asked");
 });
 
 test("buyer and supplier show the same cutoff wording and receipts show IST posting time", () => {
@@ -934,10 +965,6 @@ test("one Approve order click opens Confirm and automatic dispatch excludes huma
   const sending = { status: "approved", sending: true, can_send: true };
   assert.equal(view.currentState(sending, [])[0], "Sending to supplier");
   assert.doesNotMatch(view.decisionParts(sending, {}).primary, /Send to supplier/);
-  const byAutopilot = view.VIEWS.find((item) => item.key === "autopilot").test;
-  assert.equal(byAutopilot({ automatic_issue: "human", sent_at: "2026-12-04", autopilot_release: { state: "sent" } }), false);
-  assert.equal(byAutopilot({ automatic_issue: "autopilot", sent_at: "2026-12-04" }), true);
-  assert.equal(byAutopilot({ automatic_issue: "autopilot" }), false);
 });
 
 test("Apex screen text shows readable quantities, units, dates and store check rules", () => {

@@ -161,6 +161,10 @@ def test_the_order_register_and_record_show_receipts_independently_of_the_suppli
     assert row["answer"]["accepted"] is True
     assert row["delivery"]["part_received"] is True and row["delivery"]["received_lines"] == 0
     assert row["first_item"]["name"] == "Bearing"
+    # "N short" comes from the server: a quantity for a one-line order, a line count when there are several
+    delivery = row["delivery"]
+    assert delivery["short_lines"] == delivery["active_lines"] - delivery["received_lines"]
+    assert (delivery["short"] is None) == (delivery["active_lines"] != 1)
     line = next(line for line in detail.json()["lines"] if line["item_code"] == "A")
     assert line["hsn_sac"] == "8482" and Decimal(line["received_qty"]) == 2
 

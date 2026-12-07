@@ -85,6 +85,7 @@ class MeOut(BaseModel):
     approver_roles: list[str]
     locations: list[str]
     primary_role_key: WorkRoleKey | None
+    role_peers: dict[str, int]
 
 
 def _dashboard_key(role: str, designation: str | None, approver_roles: list[str]) -> WorkRoleKey | None:
@@ -275,4 +276,5 @@ def me(
         approver_roles=approver_roles,
         locations=_work_locations(db, scopes.get(role, set()), primary, person),
         primary_role_key=primary,
+        role_peers=users.role_headcount(db, scopes),
     )

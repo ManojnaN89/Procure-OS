@@ -18,11 +18,12 @@ from test_sourcing import Outbox, _auto_send, _source, db, outbox  # noqa: F401 
 from p2p.formulas import selection as sel
 from p2p.main import app
 from p2p.orders import quotes, selection_rule, service
-from p2p.platform import sod
+from p2p.platform import permissions, proposals, sod
 
 D = Decimal
 client = TestClient(app)
 BUYER = sod.user(7)
+PROPOSER = sod.user(90007)  # a buyer who is nobody else in the test company, so the Manager may approve
 NEED_BY = date(2026, 11, 20)  # every test request line is needed fourteen days after TODAY
 RULE = sel.SelectionRule(1, "total_cost", sel.Weights(D(40), D(30), D(20), D(10)), ("delivery", "vendor_score"), True)
 
@@ -79,6 +80,40 @@ def test_a_quote_expiring_today_still_qualifies_and_one_that_expired_yesterday_d
 def test_each_failed_must_have_drops_the_quote_with_its_reason(change: dict[str, object], reason: str) -> None:
     (got,) = sel.must_haves(facts(**change))
     assert got.startswith(reason)
+
+
+def test_every_must_have_is_listed_with_its_result_and_the_dropping_reasons_are_the_failures() -> None:
+    # given a quote that is a day late and from a supplier not approved for the category
+    f = facts(delivery_days=15, approved=False)
+
+    checks = sel.must_have_checks(f)
+
+    # then all seven checks are there, two fail, and must_haves names exactly the failures
+    assert len(checks) == 7
+    assert [c.name for c in checks if not c.passed] == ["Delivers by the need-by date", "Approved for this category"]
+    assert [c.detail for c in checks if not c.passed and c.drops] == sel.must_haves(f)
+    assert all(c.passed for c in sel.must_have_checks(facts()))
+
+
+def test_an_inactive_supplier_fails_two_checks_but_is_dropped_for_one_reason() -> None:
+    # given a blocked supplier that is also not approved for the category
+    f = facts(supplier_status="blocked", approved=False)
+
+    # then both checks show as not met, while the quote is dropped once, for the status
+    assert [c.name for c in sel.must_have_checks(f) if not c.passed] == [
+        "Supplier active",
+        "Approved for this category",
+    ]
+    assert sel.must_haves(f) == ["supplier is blocked, not active"]
+
+
+def test_the_best_total_is_the_lowest_among_quotes_for_every_line_else_among_all() -> None:
+    quoted = [("S1", D("500"), 2), ("S2", D("300"), 1), ("S3", D("450"), 2)]
+    # given two lines, then the quote for one line only is not the best although it is the cheapest
+    assert sel.best_total(quoted, 2) == ("S3", D("450"))
+    # when nobody prices every line, the cheapest of those that priced some is shown; equal totals go by code
+    assert sel.best_total([("S2", D("300"), 1), ("S1", D("300"), 1)], 2) == ("S1", D("300"))
+    assert sel.best_total([], 1) is None
 
 
 def test_an_unregistered_supplier_needs_no_gstin_and_charges_no_gst() -> None:
@@ -247,8 +282,11 @@ def test_saved_need_by_excludes_a_late_quote_until_the_buyer_records_an_override
         quotes.award(shop, rfq, {1: "S2"}, quotes.SERVICE, reason="Use the cheaper supplier", as_of=TODAY)
     assert shop.execute(text("select count(*) from award")).scalar_one() == 0
     reason = "The store confirmed that existing stock covers the extra day"
-    saved = quotes.award(shop, rfq, {1: "S2"}, BUYER, reason=reason, as_of=TODAY)
-    assert saved.overridden == [1]
+    saved = quotes.award(shop, rfq, {1: "S2"}, PROPOSER, reason=reason, as_of=TODAY)
+    assert (
+        saved.overridden == [1] and saved.proposal_id is not None
+    )  # a late quote fails a must-have: the Manager decides
+    proposals.approve(shop, saved.proposal_id, _logins(shop)["procurement"])
     assert shop.execute(text("select reason, overridden from award")).one() == (reason, True)
 
 
@@ -343,6 +381,92 @@ def test_a_quote_expiring_today_is_selected_without_a_reason(shop: Session, outb
 
 
 # ---- the written reasons -------------------------------------------------------------------------
+
+
+def _failing_award(shop: Session, outbox: Outbox, reason: str) -> tuple[str, int, dict[str, int]]:
+    """S1 is cheapest but a day late (fails a must-have); S2 and S3 qualify. The buyer awards S1 with a reason."""
+    _, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "90", days=15)
+    _quote(shop, rfq, "S2", "100", days=5)
+    _quote(shop, rfq, "S3", "110", days=5)
+    done = quotes.award(shop, rfq, {1: "S1"}, PROPOSER, reason=reason, as_of=TODAY)
+    assert done.proposal_id is not None
+    return rfq, done.proposal_id, _logins(shop)
+
+
+def test_a_quote_that_fails_a_must_have_needs_a_written_reason_and_the_purchase_managers_approval(
+    shop: Session, outbox: Outbox
+) -> None:
+    # given S1 is the cheapest but delivers a day late, so it fails a must-have, and S2 and S3 qualify
+    _, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "90", days=15)
+    _quote(shop, rfq, "S2", "100", days=5)
+    _quote(shop, rfq, "S3", "110", days=5)
+    (line,) = _comp(shop, rfq).lines
+    failing = next(o for o in line.offers if o.supplier_code == "S1")
+    assert not failing.compliant and [c.name for c in failing.checks if not c.passed] == [
+        "Delivers by the need-by date"
+    ]
+
+    # when the buyer awards it without a reason, then it is refused and nothing is saved
+    with pytest.raises(quotes.QuoteError, match="a reason is required"):
+        quotes.award(shop, rfq, {1: "S1"}, BUYER, as_of=TODAY)
+    assert shop.execute(text("select count(*) from award")).scalar_one() == 0
+
+    # when a reason is given, then a proposal waits for the Manager, whatever the value, and no award is made yet
+    reason = "Stock covers the extra day and the price is much lower"
+    done = quotes.award(shop, rfq, {1: "S1"}, PROPOSER, reason=reason, as_of=TODAY)
+    assert done.proposal_id is not None and done.awarded == {}
+    assert shop.execute(text("select count(*) from award")).scalar_one() == 0
+    row = shop.execute(
+        text("select action, status, required_permission, payload->>'reason' from proposal where id = :i"),
+        {"i": done.proposal_id},
+    ).one()
+    assert row == ("rfq.award_short", "pending", "sourcing.route_approve", reason)
+    assert shop.execute(text("select status from rfq where no = :n"), {"n": rfq}).scalar_one() == "award_proposed"
+
+    # and a buyer cannot approve it
+    with pytest.raises(permissions.PermissionDenied):
+        proposals.approve(shop, done.proposal_id, _logins(shop)["buyer"])
+
+
+def test_the_managers_approval_of_a_must_have_failing_award_makes_the_award_with_the_reason_and_audits_it(
+    shop: Session, outbox: Outbox
+) -> None:
+    reason = "Stock covers the extra day and the price is much lower"
+    rfq, pid, people = _failing_award(shop, outbox, reason)
+
+    proposals.approve(shop, pid, people["procurement"])
+
+    assert shop.execute(text("select supplier_code, reason, overridden from award")).one() == ("S1", reason, True)
+    assert shop.execute(text("select status from proposal where id = :i"), {"i": pid}).scalar_one() == "approved"
+    audited = text("select count(*) from audit_event where action = 'rfq.award' and entity_id = :n")
+    assert shop.execute(audited, {"n": rfq}).scalar_one() == 1
+
+
+def test_rejecting_a_must_have_failing_award_reopens_the_rfq_for_a_new_selection(shop: Session, outbox: Outbox) -> None:
+    rfq, pid, people = _failing_award(shop, outbox, "Cheapest, the extra day is fine")
+
+    proposals.reject(shop, pid, people["procurement"], "Not for a late quote")
+
+    assert shop.execute(text("select count(*) from award")).scalar_one() == 0
+    assert shop.execute(text("select status from rfq where no = :n"), {"n": rfq}).scalar_one() == "sent"
+    done = quotes.award(shop, rfq, {1: "S2"}, BUYER, as_of=TODAY)  # back to award: the recommended one goes straight
+    assert done.awarded == {1: "S2"} and done.proposal_id is None
+
+
+def test_a_qualifying_supplier_that_is_not_the_recommended_one_needs_only_a_written_reason(
+    shop: Session, outbox: Outbox
+) -> None:
+    _, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "90", days=5)
+    _quote(shop, rfq, "S2", "100", days=5)
+    _quote(shop, rfq, "S3", "110", days=5)
+
+    done = quotes.award(shop, rfq, {1: "S3"}, BUYER, reason="Closest to the plant", as_of=TODAY)
+
+    assert done.proposal_id is None and done.overridden == [1] and done.awarded == {1: "S3"}
+    assert shop.execute(text("select count(*) from proposal where action = 'rfq.award_short'")).scalar_one() == 0
 
 
 def test_selecting_other_than_the_cheapest_qualifying_quote_needs_a_written_reason(
@@ -544,7 +668,7 @@ def test_the_printable_rfq_names_the_rfq_lines_need_by_date_delivery_place_terms
         f"Quote by: {due:%d %b %Y}",
         "Delivery terms:",
         "Payment terms:",
-        f"quoting {rfq}",  # the how-to-reply step names the RFQ to quote
+        "keep the subject line",  # the how-to-reply step; the subject names the RFQ
     ):
         assert expected in page, expected
     assert client.get(f"/api/rfqs/{rfq}/suppliers/S4/pdf", headers=h).status_code == 404  # S4 was not asked
@@ -585,3 +709,78 @@ def test_apex_copper_wire_goes_to_pune_copper_at_rs_36000_for_the_40_kg_shortfal
         text("select supplier_code, taxable, cgst, sgst, total from po where request_no = :n"), {"n": no}
     ).one()
     assert made.pos and tuple(po) == ("S2", D("36000.00"), D("3240.00"), D("3240.00"), D("42480.00"))
+
+
+# ---- the risks row ---------------------------------------------------------------------------------------
+
+
+def _risks(**kw: object) -> list[str]:
+    base: dict[str, object] = {
+        "prices": [(D(100), D(100), D(5))],
+        "tolerance_pct": D(2),
+        "short_items": [],
+        "valid_until": date(2026, 12, 31),
+        "due": NEED_BY,
+        "deviations": None,
+        "on_time_pct": D(95),
+    }
+    return sel.risk_signals(**{**base, **kw})  # type: ignore[arg-type]
+
+
+def test_a_quote_with_no_risk_signal_lists_none() -> None:
+    assert _risks() == []
+
+
+@pytest.mark.parametrize(("price", "flagged"), [(D(102), False), (D("102.10"), True), (D(90), False)])
+def test_a_price_is_a_risk_only_above_the_last_price_paid_beyond_the_tolerance(price: Decimal, flagged: bool) -> None:
+    assert bool(_risks(prices=[(price, D(100), D(5))])) is flagged
+
+
+def test_the_price_signal_names_the_percentage_and_ignores_items_never_bought() -> None:
+    got = _risks(prices=[(D(105), D(100), D(2)), (D(500), None, D(9))])
+
+    assert got == ["price 5% above last paid"]
+
+
+def test_every_risk_signal_is_listed_in_words() -> None:
+    got = _risks(
+        prices=[(D("105.9"), D(100), D(1))],
+        short_items=["Seal"],
+        valid_until=NEED_BY - timedelta(days=1),
+        deviations=" 20% advance ",
+        on_time_pct=D(79),
+    )
+
+    assert got == [
+        "price 5.9% above last paid",
+        "quantity short on Seal",
+        "quote expires before the due date",
+        "deviation from our terms: 20% advance",
+        "on-time delivery 79%",
+    ]
+
+
+@pytest.mark.parametrize(("valid", "flagged"), [(NEED_BY, False), (NEED_BY - timedelta(days=1), True)])
+def test_a_quote_valid_through_the_due_date_is_not_a_risk(valid: date, flagged: bool) -> None:
+    assert bool(_risks(valid_until=valid)) is flagged
+
+
+@pytest.mark.parametrize(("on_time", "flagged"), [(D(80), False), (D("79.9"), True), (None, False)])
+def test_on_time_delivery_below_eighty_percent_is_a_risk(on_time: Decimal | None, flagged: bool) -> None:
+    assert bool(_risks(on_time_pct=on_time)) is flagged
+
+
+def test_the_comparison_carries_each_suppliers_risks(shop: Session, outbox: Outbox) -> None:
+    _, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "100")
+    _quote(shop, rfq, "S2", "110", valid=(NEED_BY - timedelta(days=2)).isoformat())
+
+    comp = _comp(shop, rfq)
+
+    by = {s["supplier_code"]: s["risks"] for s in comp.suppliers}
+    assert by["S1"] == [] and by["S2"] == ["quote expires before the due date"]
+
+
+def test_a_supplier_with_no_delivery_record_has_no_percentages_and_no_on_time_risk() -> None:
+    assert quotes._history_numbers(None) == {"deliveries": "0", "on_time_pct": None, "rejection_pct": None}
+    assert _risks(on_time_pct=None) == []
