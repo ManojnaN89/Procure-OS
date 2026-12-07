@@ -69,7 +69,7 @@ def check_run_date(db: Session, run_date: date) -> None:
     today = business_today()
     if run_date < today:
         raise InvoiceError("a run cannot be dated in the past")
-    calendar = reference.calendar_for(db)
+    calendar = reference.company_calendar(db)
     if not calendar.is_working_day(run_date):
         raise InvoiceError(_bad_date_words(db, run_date))
 
@@ -256,9 +256,8 @@ def due_advances(db: Session, po_nos: list[str] | None = None) -> list[dict[str,
 
 
 def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int | None = None) -> dict[str, set[str]]:
-    """Who already has a duty on an item: its requests' requesters and on-behalf people, the service's confirmer, the
-    invoice's approver, and the advance's requester."""
-    out: dict[str, set[str]] = {"requester": set(), "service": set(), "invoice": set(), "advance": set()}
+    """Who already has a duty on an item: its requests' requesters and on-behalf people, the goods' receivers, the service's confirmer, the invoice's approver, and the advance's requester."""
+    out = _no_people()
     if invoice_no:
         for r in db.execute(
             text(
@@ -269,6 +268,17 @@ def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int 
             {"n": invoice_no},
         ):
             out["requester"].update(str(c) for c in r if c)
+        out["receiver"].update(
+            str(r[0])
+            for r in db.execute(
+                text(
+                    "select distinct g.received_by from invoice_line il join gr_line gl on gl.po_no = il.po_no "
+                    "and gl.po_line_no = il.po_line_no join goods_receipt g on g.no = gl.gr_no "
+                    "where il.invoice_no = :n and g.status <> 'reversed' and g.received_by is not null"
+                ),
+                {"n": invoice_no},
+            )
+        )
         out["service"].update(
             str(r[0])
             for r in db.execute(
@@ -292,10 +302,16 @@ def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int 
     return out
 
 
+def _no_people() -> dict[str, set[str]]:
+    return {key: set() for key in ("requester", "receiver", "service", "invoice", "advance")}
+
+
 def _why_left_out(db: Session, people: dict[str, set[str]], payer: str) -> str | None:
     name = name_of(db, payer)
     if payer in people["requester"]:
         return f"{name} asked for it and approves this run"
+    if payer in people["receiver"]:
+        return f"{name} received the goods and approves this run"
     if payer in people["service"]:
         return f"{name} confirmed the service and approves this run"
     if payer in people["invoice"]:
@@ -427,7 +443,8 @@ def _insert_supplier_payment(
         return None
     notes = payment._approved_notes(db, supplier, set(invoices))  # noqa: SLF001 - one company, one rule for notes
     used, left = rules.offset(cash, notes)
-    amount = left + interest
+    debits = payment.supplier_debits(db, supplier, set(invoices))
+    amount = left + interest + sum((left_ for _, left_ in debits), D(0))
     pay_no = numbering.next_number(db, "payment", run_date)
     db.execute(
         text(
@@ -449,7 +466,17 @@ def _insert_supplier_payment(
             text("insert into payment_allocation (payment_no, invoice_no, amount) values (:p, :i, :a)"),
             {"p": pay_no, "i": note_no, "a": -used_amount},
         )
+    _allocate_debits(db, pay_no, debits)
     return pay_no, amount
+
+
+def _allocate_debits(db: Session, pay_no: str, debits: list[tuple[str, Decimal]]) -> None:
+    """The supplier's own debit notes are paid with its invoices: each a positive part of the payment."""
+    for note_no, left in debits:
+        db.execute(
+            text("insert into payment_allocation (payment_no, invoice_no, amount) values (:p, :i, :a)"),
+            {"p": pay_no, "i": note_no, "a": left},
+        )
 
 
 def propose_run(
@@ -789,7 +816,7 @@ def _leave_out_conflicts(
     for p in db.execute(
         text("select no, type, po_no from payment where run_no = :r order by no"), {"r": run_no}
     ).mappings():
-        people: dict[str, set[str]] = {"requester": set(), "service": set(), "invoice": set(), "advance": set()}
+        people = _no_people()
         if p["type"] == "advance":
             request_id = db.execute(
                 text("select request_id from advance where payment_no = :p"), {"p": p["no"]}
@@ -1063,7 +1090,9 @@ def _rebuild_payment(db: Session, run_no: str, pay_no: str, actor: Actor, *, pre
             text("insert into payment_allocation (payment_no, invoice_no, amount) values (:p, :i, :a)"),
             {"p": pay_no, "i": note_no, "a": -amount},
         )
-    amount = left + interest
+    debits = payment.supplier_debits(db, str(pay["supplier_code"]), set(invoices))
+    _allocate_debits(db, pay_no, debits)
+    amount = left + interest + sum((left_ for _, left_ in debits), D(0))
     if amount < 0:
         amount = D(0)
     db.execute(
@@ -1258,7 +1287,7 @@ def _sod_at_approval(db: Session, run_no: str) -> None:
     payers = _run_payers(db, run_no)
     bad: list[str] = []
     for p in db.execute(text("select no, type, po_no from payment where run_no = :r"), {"r": run_no}).mappings():
-        people: dict[str, set[str]] = {"requester": set(), "service": set(), "invoice": set(), "advance": set()}
+        people = _no_people()
         if p["type"] == "advance":
             request_id = db.execute(
                 text("select request_id from advance where payment_no = :p"), {"p": p["no"]}

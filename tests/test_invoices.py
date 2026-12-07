@@ -115,7 +115,8 @@ def test_a_problem_with_the_invoice_as_a_whole_is_found_before_the_lines() -> No
     assert m.header_problem(_header(supplier_gst_type="unregistered")) == m.TAX
     assert m.header_problem(_header(e_invoice_applicable=True)) == m.IRN
     assert m.header_problem(_header(e_invoice_applicable=True, irn="X" * 64)) is None
-    assert m.header_problem(_header(e_invoice_applicable=True, invoice_type="credit_note")) is None
+    assert m.header_problem(_header(e_invoice_applicable=True, invoice_type="credit_note")) == m.IRN
+    assert m.header_problem(_header(e_invoice_applicable=True, invoice_type="debit_note", our_note=True)) is None
     assert m.header_problem(_header(invoice_buyer_gstin="OTHER")) == m.GSTIN
     assert m.header_problem(_header(invoice_supplier_gstin="OTHER")) == m.GSTIN
     assert m.header_problem(_header(valid_supplier_gstins=frozenset({"S", "S2"}), invoice_supplier_gstin="S2")) is None

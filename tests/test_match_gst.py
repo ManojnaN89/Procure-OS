@@ -176,6 +176,8 @@ def test_a_reverse_charge_line_checks_the_rate_and_not_the_amounts(
     _intra(ledger, po_no)
     po_two, _ = _goods(ledger, qty="101", price="270", logins=logins)
     _intra(ledger, po_two)
+    ledger.execute(text("update po set reverse_charge = true"))  # reverse charge is the order's (not the invoice's)
+    ledger.commit()
 
     good = _enter(
         ledger,

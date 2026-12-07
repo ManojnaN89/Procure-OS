@@ -99,6 +99,24 @@ def confirm(db: Session, c: Confirmation, user_id: int, *, as_of: date, via: str
         )
     if c.period_from and c.period_to and c.period_to < c.period_from:
         raise ServiceEntryError("the period ends before it starts")
+    if c.period_to and c.period_to > as_of:
+        raise ServiceEntryError(f"the period ends on {c.period_to:%d %b %Y}, after today: confirm it once it is done")
+    if c.period_from or c.period_to:
+        start, end = c.period_from or c.period_to, c.period_to or c.period_from
+        earlier = db.execute(
+            text(
+                "select no, period_from, period_to from service_entry where po_no = :p and po_line_no = :l "
+                "and status <> 'reversed' and coalesce(period_from, period_to) is not null "
+                "and coalesce(period_from, period_to) <= :e and coalesce(period_to, period_from) >= :s "
+                "order by no limit 1"
+            ),
+            {"p": c.po_no, "l": c.po_line_no, "s": start, "e": end},
+        ).first()
+        if earlier is not None:
+            raise ServiceEntryError(
+                f"{earlier[0]} already confirms {earlier[1] or earlier[2]:%d %b %Y} to {earlier[2] or earlier[1]:%d %b %Y} "
+                "on this line: a period is confirmed once"
+            )
     ordered, price = Decimal(line["qty"]), Decimal(line["unit_price"])
     room = rules.room_left(ordered, Decimal(line["received_qty"]), goods.over_pct(db, line["category_code"], as_of))
     try:

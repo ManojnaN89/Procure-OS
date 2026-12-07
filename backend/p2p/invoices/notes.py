@@ -3,7 +3,8 @@
 A credit note from the supplier and a debit note from us enter `received`: another person with `invoice.approve`
 approves them (the enterer may not). An approved note is netted in a run, per supplier: the notes linked to an invoice
 in the payment first, then the rest oldest first, never more than is still to pay, so a payment is never negative. What
-is left of a note waits for the next run; a refund of a debit note is a credit line on the bank statement confirmed by
+is left of a note waits for the next run. A debit note the supplier issued (`issuer` supplier) raises what we owe: it
+is paid in full with the supplier's next payment; a refund of a debit note is a credit line on the bank statement confirmed by
 a person who may record payments. A note raised for a recovery claim settles that claim when it is fully used.
 """
 
@@ -107,8 +108,8 @@ def refund(db: Session, invoice_no: str, bank_line_id: int, amount: Decimal, use
     note = db.execute(text("select * from invoice where no = :n for update"), {"n": invoice_no}).mappings().first()
     if note is None:
         raise InvoiceError(f"{invoice_no} does not exist")
-    if note["type"] != "debit_note":
-        raise InvoiceError(f"{invoice_no} is not a debit note")
+    if note["type"] != "debit_note" or note["issuer"] != "company":
+        raise InvoiceError(f"{invoice_no} is not our debit note")
     if note["status"] not in ("approved", "paid"):
         raise InvoiceError(f"{invoice_no} is {note['status']}: only an approved debit note takes a refund")
     left = D(note["total"]) - D(note["offset_used"])

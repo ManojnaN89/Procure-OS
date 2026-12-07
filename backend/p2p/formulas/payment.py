@@ -82,6 +82,17 @@ def due_date(
     return due
 
 
+def covered_on(acceptances: Sequence[tuple[date, Decimal]], before: Decimal, qty: Decimal) -> date | None:
+    """The day an order line's acceptances first cover what earlier invoices took plus this invoice's quantity: the
+    invoice's acceptance day, also for an invoice that came before the goods. None when they never do."""
+    running = Decimal(0)
+    for day, accepted in sorted(acceptances):
+        running += accepted
+        if running >= before + qty:
+            return day
+    return None
+
+
 def pay_by(due: date, calendar: BusinessCalendar) -> date:
     """The last day a run may pay an invoice and still be on time: its due date, or the working day before it (OP-3)."""
     return calendar.on_or_before(due)

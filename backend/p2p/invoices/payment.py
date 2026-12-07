@@ -63,20 +63,60 @@ def _terms(db: Session, code: str | None) -> dict[str, Any] | None:
 
 
 def accepted_on(db: Session, invoice: dict[str, Any]) -> date:
-    """The day the goods were accepted (or the service confirmed): the latest acceptance on the order lines before the
-    invoice arrived. A bill without an order is accepted when its authoriser says the supply was received."""
+    """The day the goods were accepted (or the service confirmed) for this invoice: per line, the day the order line's
+    acceptances first covered what earlier invoices took plus this line, so an invoice that came before the goods is
+    accepted when they were; the latest of its lines. A bill without an order is accepted when its authoriser says the
+    supply was received."""
     if invoice.get("kind") == "non_po":
         return invoice["authorised_on"] or invoice["received_on"]  # type: ignore[no-any-return]
-    day = db.execute(
+    days: list[date] = []
+    taken: dict[tuple[str, int], Decimal] = {}
+    for po_no, line_no, qty in db.execute(
         text(
-            "select max(d) from (select g.accepted_on as d, l.po_no, l.po_line_no from goods_receipt g "
-            "join gr_line l on l.gr_no = g.no union all select accepted_on, po_no, po_line_no from service_entry) a "
-            "join invoice_line i on i.po_no = a.po_no and i.po_line_no = a.po_line_no "
-            "where i.invoice_no = :n and a.d is not null and a.d <= :d"
+            "select po_no, po_line_no, qty from invoice_line where invoice_no = :n and po_no is not null order by line_no"
         ),
-        {"n": invoice["no"], "d": invoice["received_on"]},
-    ).scalar()
-    return day or invoice["received_on"]  # type: ignore[no-any-return]
+        {"n": invoice["no"]},
+    ):
+        key = (str(po_no), int(line_no))
+        if key not in taken:
+            taken[key] = _invoiced_before(db, invoice, key)
+        accepted = [
+            (r[0], D(r[1]))
+            for r in db.execute(
+                text(
+                    "select g.accepted_on, l.qty_accepted from goods_receipt g join gr_line l on l.gr_no = g.no "
+                    "where l.po_no = :p and l.po_line_no = :l and g.status <> 'reversed' and g.accepted_on is not null "
+                    "and l.qty_accepted is not null union all select accepted_on, qty_accepted from service_entry "
+                    "where po_no = :p and po_line_no = :l and status <> 'reversed'"
+                ),
+                {"p": key[0], "l": key[1]},
+            )
+        ]
+        day = rules.covered_on(accepted, taken[key], D(qty)) or max((d for d, _ in accepted), default=None)
+        if day is not None:
+            days.append(day)
+        taken[key] += D(qty)
+    return max(days, default=invoice["received_on"])
+
+
+def _invoiced_before(db: Session, invoice: dict[str, Any], key: tuple[str, int]) -> Decimal:
+    """What booked invoices taken in before this one invoiced on an order line."""
+    return D(
+        db.execute(
+            text(
+                "select coalesce(sum(l.qty), 0) from invoice_line l join invoice i on i.no = l.invoice_no "
+                "where l.po_no = :p and l.po_line_no = :l and i.type = 'invoice' and i.status = any(:st) "
+                "and (i.received_on, i.no) < (:d, :n)"
+            ),
+            {
+                "p": key[0],
+                "l": key[1],
+                "st": ["approved", "part_paid", "paid"],
+                "d": invoice["received_on"],
+                "n": invoice["no"],
+            },
+        ).scalar_one()
+    )
 
 
 def _use_advances(db: Session, inv: dict[str, Any]) -> tuple[Decimal, Decimal]:
@@ -158,7 +198,7 @@ def _invoice_due(
 
 def automatic_candidates(db: Session, on: date, through: date) -> list[dict[str, Any]]:
     """Invoices due by the cutoff, including unbooked bills for the record of what was held back."""
-    calendar = reference.calendar_for(db)
+    calendar = reference.company_calendar(db)
     limits = msme_limits(db)
     rows = (
         db.execute(
@@ -223,7 +263,7 @@ def book_invoice(db: Session, no: str) -> None:
         ),
         {
             "d": due,
-            "p": rules.pay_by(due, reference.calendar_for(db)),
+            "p": rules.pay_by(due, reference.company_calendar(db)),
             "g": used_g,
             "x": used_t,
             "b": booked_at,
@@ -264,18 +304,30 @@ def bank_rates(db: Session) -> list[tuple[date, Decimal]]:
     return [(r[0], D(r[1])) for r in db.execute(text("select effective_from, rate_pct from ref_rbi_bank_rate"))]
 
 
-def _approved_notes(db: Session, supplier: str, linked_to: set[str]) -> list[tuple[str, Decimal]]:
-    """The supplier's approved notes still to use: those linked to an invoice in the payment first, then the rest,
-    oldest first. Each with what is left of it."""
+def _notes(db: Session, supplier: str, linked_to: set[str], *, owed_to_us: bool) -> list[tuple[str, Decimal]]:
+    """The supplier's approved notes still to use, those linked to an invoice in the payment first, then the rest,
+    oldest first, each with what is left of it: the ones that take money off (a credit note, our debit note) or the
+    ones that add to it (the supplier's own debit note)."""
     rows = db.execute(
         text(
-            "select no, total - offset_used as left, case when ref_invoice_no = any(:linked) then 0 else 1 end as later, "
-            "coalesce(ref_invoice_no, ''), no from invoice where supplier_code = :s and type in ('credit_note', 'debit_note') "
+            "select no, total - offset_used as left, case when ref_invoice_no = any(:linked) then 0 else 1 end as later "
+            "from invoice where supplier_code = :s and type in ('credit_note', 'debit_note') "
+            "and (type = 'credit_note' or issuer = 'company') = :ours "
             "and status = 'approved' and total - offset_used > 0 order by later, invoice_date, no"
         ),
-        {"s": supplier, "linked": list(linked_to) or [""]},
+        {"s": supplier, "linked": list(linked_to) or [""], "ours": owed_to_us},
     ).all()
     return [(str(r[0]), D(r[1])) for r in rows]
+
+
+def _approved_notes(db: Session, supplier: str, linked_to: set[str]) -> list[tuple[str, Decimal]]:
+    """The notes that take money off what is paid: the supplier's credit notes and our debit notes."""
+    return _notes(db, supplier, linked_to, owed_to_us=True)
+
+
+def supplier_debits(db: Session, supplier: str, linked_to: set[str]) -> list[tuple[str, Decimal]]:
+    """The supplier's own approved debit notes still to pay: they add to what is paid, in full, like an invoice."""
+    return _notes(db, supplier, linked_to, owed_to_us=False)
 
 
 def payable(db: Session, no: str, on: date, *, preview_tds: bool = False) -> Payable:

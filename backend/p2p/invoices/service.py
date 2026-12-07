@@ -33,6 +33,7 @@ from p2p.receiving.kinds import service_lines
 
 CLEAN_MATCH_APPROVER = "clean_match_approver"  # entered_by (default) or rule: who approves a clean three-way match
 BOOKED = ("approved", "part_paid", "paid")  # the invoice counts against what was received
+REVERSE_WORDS = "Reverse charge on the invoice differs from the order, or GST was charged on a reverse-charge supply"
 D = Decimal
 
 
@@ -84,7 +85,7 @@ class InvoiceIn:
     ack_no: str | None = None
     ack_date: date | None = None
     eway_bill_no: str | None = None
-    reverse_charge: bool = False
+    reverse_charge: bool | None = None  # None: not said on the document; the order's is taken
     channel: str = "manual"
     received_at: datetime | None = None
     taxable: Decimal | None = None
@@ -105,6 +106,7 @@ class InvoiceIn:
     no: str | None = (
         None  # an invoice of the old system loaded at cutover keeps its number; else the platform numbers it
     )
+    issuer: str | None = None  # who wrote a debit note: company (ours, the default) or supplier (raises what we owe)
 
 
 @dataclass
@@ -130,7 +132,8 @@ def _po_line(db: Session, supplier: str, po_no: str, line_no: int) -> dict[str, 
     row = (
         db.execute(
             text(
-                "select l.*, po.supplier_code, po.status as po_status, po.buyer_gstin, po.ship_to_location, i.category_code, i.base_uom, i.attributes "
+                "select l.*, po.supplier_code, po.status as po_status, po.buyer_gstin, po.ship_to_location, "
+                "po.reverse_charge as order_reverse_charge, i.category_code, i.base_uom, i.attributes "
                 "from po_line l join po on po.no = l.po_no left join item i on i.code = l.item_code "
                 "where l.po_no = :p and l.line_no = :l"
             ),
@@ -148,8 +151,22 @@ def _po_line(db: Session, supplier: str, po_no: str, line_no: int) -> dict[str, 
     return dict(row)
 
 
-def _supplier_state(sup: Mapping[str, Any]) -> str | None:
+def _supplier_state(sup: Mapping[str, Any], gstin: str | None = None) -> str | None:
+    """The state the supply is from: the GSTIN on the invoice (a branch may be in another state; it is checked against
+    the supplier's registrations), else the supplier master."""
+    if gstin:
+        return str(gstin)[:2]
     return sup["state_code"] or (str(sup["gstin"])[:2] if sup["gstin"] else None)
+
+
+def _charge_tax(
+    amount: Decimal, rate: Decimal, state: str | None, place: str | None, registration: Registration
+) -> rules.TaxParts:
+    """The tax heads of a charge, worked out from its rate and the two states (none when a state is unknown)."""
+    if not (state and place):
+        return rules.TaxParts()
+    calc = line_amounts(1, amount, rate, state, place, registration)
+    return rules.TaxParts(calc.cgst, calc.sgst, calc.igst)
 
 
 def _state_names(db: Session) -> dict[str, str]:
@@ -290,6 +307,9 @@ def enter_invoice(
         raise InvoiceError("the type must be invoice, credit_note or debit_note")
     if data.kind not in ("po", "non_po"):
         raise InvoiceInputError("the kind must be po or non_po")
+    issuer = data.issuer or ("company" if data.type == "debit_note" else "supplier")
+    if issuer not in ("company", "supplier") or (issuer == "company" and data.type != "debit_note"):
+        raise InvoiceInputError("only a debit note may be ours; everything else comes from the supplier")
     if not data.supplier_invoice_no.strip():
         raise InvoiceError("the supplier's invoice number is needed")
     # A recovery note can be unlinked, but a supplied reference must name the supplier's invoice, not another note.
@@ -349,6 +369,11 @@ def enter_invoice(
         ]
     )
     order_buyer = next((str(p["buyer_gstin"]) for p in po_lines if p and p["buyer_gstin"]), None)
+    reverse_charge = (
+        data.reverse_charge
+        if data.reverse_charge is not None
+        else any(bool(p["order_reverse_charge"]) for p in po_lines if p)
+    )
     if data.supplier_gstin and not is_valid_gstin(data.supplier_gstin):
         raise InvoiceInputError(f"{data.supplier_gstin} is not a valid GSTIN")
     supplier_gstin = (data.supplier_gstin or sup["gstin"]) if (bill or data.type != "invoice") else data.supplier_gstin
@@ -369,7 +394,7 @@ def enter_invoice(
     buyer = data.buyer_gstin or (context["location_gstin"] if context else order_buyer)
     place = data.place_of_supply or (str(buyer)[:2] if buyer else None)
     registration = Registration(sup["gst_reg_type"] or "regular")
-    state = _supplier_state(sup)
+    state = _supplier_state(sup, supplier_gstin)
     amounts = []
     for n, ln in enumerate(data.lines):
         pl = po_lines[n] if po_lines else None
@@ -397,13 +422,10 @@ def enter_invoice(
         else:
             tax = (ln.cgst or D(0), ln.sgst or D(0), ln.igst or D(0))
         amounts.append((rate, taxable, *tax))
-    charge_tax: list[tuple[D, D, D]] = []
-    for ch in data.charges:
-        if state and place:
-            calc = line_amounts(1, ch.amount, ch.gst_rate, state, place, registration)
-            charge_tax.append((calc.cgst, calc.sgst, calc.igst))
-        else:
-            charge_tax.append((D(0), D(0), D(0)))
+    charge_tax = [
+        (t.cgst, t.sgst, t.igst)
+        for t in (_charge_tax(ch.amount, ch.gst_rate, state, place, registration) for ch in data.charges)
+    ]
     taxable_total = sum((a[1] for a in amounts), D(0)) + sum((c.amount for c in data.charges), D(0))
     cgst = (
         data.cgst
@@ -425,6 +447,8 @@ def enter_invoice(
     total = data.total if data.total is not None else raw_total.quantize(D("1"))
     # rounding to the rupee is all the rounding there is: a total that is further off than that is a problem to find
     round_off = data.round_off if data.round_off is not None else raw_total.quantize(D("1")) - raw_total
+    if data.type == "credit_note" and data.ref_invoice_no and not twin and not irn_twin:
+        _check_credit_room(db, data.ref_invoice_no, total)
 
     if bill and context is not None:
         rule = context["rule"]
@@ -464,11 +488,12 @@ def enter_invoice(
     params = {
         "no": no, "t": data.type, "s": data.supplier_code, "sg": supplier_gstin, "bg": buyer, "pos": place,
         "sin": data.supplier_invoice_no.strip(), "k": key, "d": data.invoice_date, "fy": fy, "irn": data.irn or None,
-        "ack": data.ack_no, "ackd": data.ack_date, "ew": data.eway_bill_no, "rc": data.reverse_charge, "ra": received_at,
+        "ack": data.ack_no, "ackd": data.ack_date, "ew": data.eway_bill_no, "rc": reverse_charge, "ra": received_at,
         "ro": received_on, "ch": data.channel, "tx": header_taxable, "cg": cgst, "sgs": sgst, "ig": igst, "ce": data.cess,
         "rnd": round_off, "tot": total, "ref": data.ref_invoice_no, "doc": data.document_ref, "by": str(user_id),
         "kind": data.kind, "cat": data.category_code if bill else None,
         "cc": data.cost_centre_code if bill else None, "rule": context["rule"].id if bill and context else None,
+        "issuer": issuer,
         "status": "cancelled" if copy_of else "received",
         "block": "duplicate" if copy_of else "none",
         "dupo": copy_of,
@@ -490,10 +515,10 @@ def enter_invoice(
                     "supplier_invoice_no, dedupe_key, invoice_date, fy, irn, ack_no, ack_date, eway_bill_no, reverse_charge, "
                     "received_at, received_on, channel, taxable, cgst, sgst, igst, cess, round_off, total, ref_invoice_no, "
                     "document_ref, entered_by, status, payment_block, duplicate_of, block_reason, category_code, "
-                    "cost_centre_code, non_po_rule_id, suspect_of, not_duplicate_reason) values "
+                    "cost_centre_code, non_po_rule_id, suspect_of, not_duplicate_reason, issuer) values "
                     "(:no, :t, :kind, :s, :sg, :bg, :pos, :sin, :k, :d, :fy, :irn, :ack, :ackd, :ew, :rc, :ra, :ro, :ch, "
                     ":tx, :cg, :sgs, :ig, :ce, :rnd, :tot, :ref, :doc, :by, :status, :block, :dupo, :why, :cat, :cc, :rule, "
-                    ":suspect, :ndr)"
+                    ":suspect, :ndr, :issuer)"
                 ),
                 params,
             )
@@ -566,7 +591,7 @@ def enter_invoice(
     if data.type != "invoice":
         problem, words = _note_header(
             db, data, sup, buyer, place, cgst, sgst, igst,
-            order_buyer, supplier_gstin,
+            order_buyer, supplier_gstin, ours=issuer == "company",
         )  # fmt: skip
         if problem:
             db.execute(
@@ -603,12 +628,101 @@ def enter_invoice(
     return match_invoice(db, no, actor, commit=commit)
 
 
+def _check_credit_room(db: Session, ref: str, total: Decimal) -> None:
+    """A credit note may not be more than is left of its invoice after the credit notes already against it."""
+    billed = D(db.execute(text("select total from invoice where no = :n"), {"n": ref}).scalar_one())
+    earlier = D(
+        db.execute(
+            text(
+                "select coalesce(sum(total), 0) from invoice where ref_invoice_no = :n and type = 'credit_note' "
+                "and status <> 'cancelled'"
+            ),
+            {"n": ref},
+        ).scalar_one()
+    )
+    room = billed - earlier
+    if total > room:
+        raise InvoiceError(
+            f"the credit note of {format_inr(total)} is more than is left of {ref}: {format_inr(room)} of "
+            f"{format_inr(billed)} after earlier credit notes"
+        )
+
+
+def _arithmetic(
+    db: Session, inv: Any, sup: Mapping[Any, Any], lines: list[dict[str, Any]], tax_tol: Decimal
+) -> rules.Arithmetic:
+    """The invoice adds up: lines, charges, the total, and each tax head against the lines' and charges' tax."""
+    charges = db.execute(
+        text("select amount, gst_rate from invoice_charge where invoice_no = :n order by id"), {"n": inv["no"]}
+    ).all()
+    state = _supplier_state(sup, inv["supplier_gstin"])
+    place = inv["place_of_supply"] or (str(inv["buyer_gstin"])[:2] if inv["buyer_gstin"] else None)
+    registration = Registration(sup["gst_reg_type"] or "regular")
+    return rules.check_arithmetic(
+        [
+            rules.LineSums(D(x["qty"]), D(x["unit_price"]), D(x["discount"]), D(x["taxable"]), D(x["cgst"]),
+                           D(x["sgst"]), D(x["igst"]))
+            for x in lines
+        ],
+        [D(c[0]) for c in charges],
+        D(inv["taxable"]), D(inv["cgst"]) + D(inv["sgst"]) + D(inv["igst"]), D(inv["round_off"]), D(inv["total"]),
+        heads=rules.TaxParts(D(inv["cgst"]), D(inv["sgst"]), D(inv["igst"])),
+        charge_tax=[_charge_tax(D(c[0]), D(c[1]), state, place, registration) for c in charges],
+        tax_tol=tax_tol,
+    )  # fmt: skip
+
+
+def _charge_problems(db: Session, no: str, po_nos: list[str], tol: rules.Tolerance) -> tuple[list[str], Decimal]:
+    """The invoice's charges against its orders' charges, less what other booked invoices of those orders charged."""
+    billed = [
+        rules.Charge(str(r[0]), D(r[1]), D(r[2]))
+        for r in db.execute(text("select type, amount, gst_rate from invoice_charge where invoice_no = :n"), {"n": no})
+    ]
+    if not billed:
+        return [], D("0.00")
+    allowed = [
+        rules.Charge(str(r[0]), D(r[1]), D(r[2]))
+        for r in db.execute(text("select type, amount, gst_rate from po_charge where po_no = any(:p)"), {"p": po_nos})
+    ]
+    taken = db.execute(
+        text(
+            "select c.type, c.amount, c.gst_rate from invoice_charge c join invoice i on i.no = c.invoice_no "
+            "where i.no <> :n and i.type = 'invoice' and i.status = any(:st) and exists (select 1 from invoice_line l "
+            "where l.invoice_no = i.no and l.po_no = any(:p))"
+        ),
+        {"n": no, "st": list(BOOKED), "p": po_nos},
+    ).all()
+    allowed += [rules.Charge(str(r[0]), -D(r[1]), D(r[2])) for r in taken]
+    return rules.judge_charges(billed, allowed, tol)
+
+
+def _dated_before_order(db: Session, inv: Any, po_nos: list[str]) -> list[str]:
+    """The orders the invoice is dated before. An order made after the goods came without one (receipt without an
+    order) is dated after its supply by design; an old system's invoice at cutover keeps its own dates."""
+    if inv["channel"] == "cutover":
+        return []
+    out: list[str] = []
+    for po_no, created in db.execute(
+        text(
+            "select no, created_at from po where no = any(:p) and not exists "
+            "(select 1 from unordered_receipt u where u.po_no = po.no) order by no"
+        ),
+        {"p": po_nos},
+    ):
+        # an order is never dated after the day the invoice was taken in against it (a back-dated booking)
+        dated = min(created.astimezone(IST).date(), inv["received_on"])
+        if inv["invoice_date"] < dated:
+            out.append(f"The invoice is dated {inv['invoice_date']:%d %b %Y}, before {po_no} of {dated:%d %b %Y}")
+    return out
+
+
 def _note_words(problem: str | None) -> str | None:
     return {
         rules.TAX: "A supplier under the composition scheme or without GST registration cannot charge GST",
         rules.IRN: "The supplier must issue an e-invoice and this one carries no IRN",
         rules.GSTIN: "The GSTIN on the note does not match the supplier master or our registration",
         rules.GSTIN_MISSING: "GSTIN missing",
+        rules.REVERSE: REVERSE_WORDS,
     }.get(problem or "", problem)
 
 
@@ -623,6 +737,8 @@ def _note_header(
     igst: Decimal,
     order_buyer: str | None = None,
     supplier_gstin: str | None = None,
+    *,
+    ours: bool = False,
 ) -> tuple[str | None, str | None]:
     """The header checks of a credit or debit note (10.7.5): composition, GSTINs and the tax head."""
     valid = {
@@ -635,7 +751,7 @@ def _note_header(
     header = rules.Header(
         sup["gst_reg_type"], sup["e_invoice_applicable"] in (True, "true"), data.type, data.irn,
         cgst + sgst + igst, supplier_gstin, frozenset(valid), buyer, order_buyer,
-        _supplier_state(sup), place, cgst, sgst, igst,
+        _supplier_state(sup, supplier_gstin), place, cgst, sgst, igst, our_note=ours,
     )  # fmt: skip
     problem = rules.header_problem(header)
     if problem == rules.TAX_HEAD:
@@ -668,14 +784,11 @@ def _match_bill(db: Session, no: str, actor: Actor, *, commit: bool = True) -> E
     header = rules.Header(
         sup["gst_reg_type"], sup["e_invoice_applicable"] in (True, "true"), inv["type"], inv["irn"], tax,
         inv["supplier_gstin"], frozenset(valid), inv["buyer_gstin"], cc_gstin,
-        _supplier_state(dict(sup)), inv["place_of_supply"], D(inv["cgst"]), D(inv["sgst"]), D(inv["igst"]),
+        _supplier_state(dict(sup), inv["supplier_gstin"]), inv["place_of_supply"], D(inv["cgst"]), D(inv["sgst"]),
+        D(inv["igst"]),
     )  # fmt: skip
     problem = rules.header_problem(header)
-    arithmetic = rules.check_arithmetic(
-        [rules.LineSums(D(x["qty"]), D(x["unit_price"]), D(x["discount"]), D(x["taxable"])) for x in lines],
-        [D(r[0]) for r in db.execute(text("select amount from invoice_charge where invoice_no = :n"), {"n": no})],
-        D(inv["taxable"]), tax, D(inv["round_off"]), D(inv["total"]),
-    )  # fmt: skip
+    arithmetic = _arithmetic(db, inv, sup, lines, rules.TAX_LINE_ABS_DEFAULT)
     reason = problem or (rules.ARITH if arithmetic.problems else None)
     if reason:
         words = (
@@ -765,22 +878,29 @@ def expected_gst(
     return rules.TaxParts(split.cgst, split.sgst, split.igst)
 
 
+def _line_state(inv: Any, sup: Mapping[Any, Any], order_supplier_gstin: str | None) -> str | None:
+    """The state a line is supplied from: the invoice's GSTIN, else the supplier master, else the order's GSTIN."""
+    return _supplier_state(sup, inv["supplier_gstin"]) or (
+        str(order_supplier_gstin)[:2] if order_supplier_gstin else None
+    )
+
+
 def _line_gst(
     ln: Mapping[Any, Any], inv: Any, sup: Mapping[Any, Any], tol: rules.Tolerance
 ) -> tuple[list[str], rules.TaxParts]:
-    """The order's expected tax for one invoice line, and what is wrong with the line's rate and tax."""
+    """The order's expected tax for one invoice line, and what is wrong with the line's rate and tax. Reverse charge
+    is the order's, not what the invoice says."""
     order_rate = Decimal(ln["order_gst_rate"] or 0)
     taxable = Decimal(ln["taxable"])
-    supplier_state = sup["state_code"] or (str(ln["order_supplier_gstin"])[:2] if ln["order_supplier_gstin"] else None)
+    reverse = bool(ln["order_reverse_charge"])
     place = str(inv["place_of_supply"] or ln["order_buyer_gstin"] or "")[:2] or None
     expected = expected_gst(
-        order_rate=order_rate, taxable=taxable, registration=sup["gst_reg_type"], supplier_state=supplier_state,
-        place_state=place, reverse_charge=bool(inv["reverse_charge"]),
+        order_rate=order_rate, taxable=taxable, registration=sup["gst_reg_type"],
+        supplier_state=_line_state(inv, sup, ln["order_supplier_gstin"]), place_state=place, reverse_charge=reverse,
     )  # fmt: skip
     charged = rules.TaxParts(Decimal(ln["cgst"]), Decimal(ln["sgst"]), Decimal(ln["igst"]))
     messages = rules.judge_gst(
-        order_rate, Decimal(ln["gst_rate"]), expected, charged, tol.tax_line_abs,
-        compare_amounts=not bool(inv["reverse_charge"]),
+        order_rate, Decimal(ln["gst_rate"]), expected, charged, tol.tax_line_abs, compare_amounts=not reverse,
     )  # fmt: skip
     return [f"line {ln['line_no']}: {m}" for m in messages], expected
 
@@ -793,16 +913,16 @@ def gst_view(db: Session, inv: Any, ln: dict[str, Any]) -> dict[str, Any]:
         .one()
     )
     po = (
-        db.execute(text("select supplier_gstin, buyer_gstin from po where no = :p"), {"p": ln["po_no"]})
+        db.execute(text("select supplier_gstin, buyer_gstin, reverse_charge from po where no = :p"), {"p": ln["po_no"]})
         .mappings()
         .one()
     )
     order_rate = Decimal(ln["order_gst_rate"] or 0)
-    supplier_state = sup["state_code"] or (str(po["supplier_gstin"])[:2] if po["supplier_gstin"] else None)
     place = str(inv["place_of_supply"] or po["buyer_gstin"] or "")[:2] or None
     expected = expected_gst(
         order_rate=order_rate, taxable=Decimal(ln["taxable"]), registration=sup["gst_reg_type"],
-        supplier_state=supplier_state, place_state=place, reverse_charge=bool(inv["reverse_charge"]),
+        supplier_state=_line_state(inv, sup, po["supplier_gstin"]), place_state=place,
+        reverse_charge=bool(po["reverse_charge"]),
     )  # fmt: skip
     return {
         "order_rate": str(order_rate),
@@ -845,7 +965,8 @@ def match_invoice(
         for r in db.execute(
             text(
                 "select l.*, pl.unit_price as order_price, pl.received_qty, pl.item_code, pl.gst_rate as order_gst_rate, "
-                "i.category_code, po.supplier_gstin as order_supplier_gstin, po.buyer_gstin as order_buyer_gstin "
+                "i.category_code, po.supplier_gstin as order_supplier_gstin, po.buyer_gstin as order_buyer_gstin, "
+                "po.reverse_charge as order_reverse_charge "
                 "from invoice_line l join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
                 "join po on po.no = l.po_no left join item i on i.code = pl.item_code "
                 "where l.invoice_no = :n order by l.line_no"
@@ -870,8 +991,10 @@ def match_invoice(
     header = rules.Header(
         sup["gst_reg_type"], sup["e_invoice_applicable"] in (True, "true"), inv["type"], inv["irn"], tax,
         inv["supplier_gstin"], frozenset(valid_gstins), inv["buyer_gstin"], buyer_on_order,
-        _supplier_state(dict(sup)), (str(inv["buyer_gstin"])[:2] if inv["buyer_gstin"] else None),
+        _supplier_state(dict(sup), inv["supplier_gstin"]), (str(inv["buyer_gstin"])[:2] if inv["buyer_gstin"] else None),
         Decimal(inv["cgst"]), Decimal(inv["sgst"]), Decimal(inv["igst"]),
+        order_reverse_charge=any(bool(ln["order_reverse_charge"]) for ln in lines) if lines else None,
+        invoice_reverse_charge=bool(inv["reverse_charge"]),
     )  # fmt: skip
     tol_set = _tolerances(db, inv)
     tol_rows = tol_set.rows
@@ -897,7 +1020,7 @@ def match_invoice(
         # The tax head (IGST against CGST and SGST) is the header check; when it blocks, the amounts are not compared
         # again per line. A composition supplier stays its header reason.
         gst_messages: list[str] = []
-        if problem not in (rules.TAX, rules.TAX_HEAD):
+        if problem not in (rules.TAX, rules.TAX_HEAD, rules.REVERSE):
             gst_messages, _ = _line_gst(ln, inv, sup, tol)
         if gst_messages:
             verdict = rules.LineVerdict(
@@ -914,15 +1037,19 @@ def match_invoice(
     result, reason_code = rules.overall(verdicts)
     if any(d for d in gst_details):
         result, reason_code = rules.BLOCKED, reason_code or rules.GST
-    arithmetic = rules.check_arithmetic(
-        [rules.LineSums(Decimal(x["qty"]), Decimal(x["unit_price"]), Decimal(x["discount"]), Decimal(x["taxable"])) for x in lines],
-        [Decimal(r[0]) for r in db.execute(text("select amount from invoice_charge where invoice_no = :n"), {"n": no})],
-        Decimal(inv["taxable"]), tax, Decimal(inv["round_off"]), Decimal(inv["total"]),
-    )  # fmt: skip
+    arithmetic = _arithmetic(db, inv, sup, lines, rules.tolerance_for(tol_rows, None).tax_line_abs)
+    po_nos = sorted({str(x["po_no"]) for x in lines})
+    charge_words, charge_excess = _charge_problems(db, no, po_nos, rules.tolerance_for(tol_rows, None))
+    # the invoice as a whole: its charges against the order's, and its date against the order's
+    charge_words = ["Charges differ from the order: " + "; ".join(charge_words)] if charge_words else []
+    whole = [(rules.PRICE, charge_words, charge_excess), (rules.EARLY, _dated_before_order(db, inv, po_nos), D(0))]
+    whole = [w for w in whole if w[1]]
     if problem:
         result, reason_code = rules.BLOCKED, problem
     elif result != rules.BLOCKED and arithmetic.problems:
         result, reason_code = rules.BLOCKED, rules.ARITH
+    elif result != rules.BLOCKED and whole:
+        result, reason_code = rules.BLOCKED, whole[0][0]
 
     invoice_reasons: list[str] = [problem] if problem else []
     for v in verdicts:
@@ -931,6 +1058,9 @@ def match_invoice(
                 invoice_reasons.append(r)
     if not problem and arithmetic.problems and rules.ARITH not in invoice_reasons:
         invoice_reasons.insert(0, rules.ARITH)
+    for code, _, _ in whole:
+        if code not in invoice_reasons:
+            invoice_reasons.append(code)
 
     db.execute(text("delete from match_result where invoice_no = :n and resolved_at is null"), {"n": no})
     for ln, v, detail in zip(lines, verdicts, gst_details, strict=True):
@@ -961,12 +1091,28 @@ def match_invoice(
             ),
             {"n": no, "c": problem or rules.ARITH, "rs": [problem or rules.ARITH], "d": detail, "tv": tol_set.version},
         )
+    for code, sentences, excess in whole:
+        db.execute(
+            text(
+                "insert into match_result (invoice_no, result, reason_codes, reasons, variance_value, detail, rules, "
+                "tolerance_version) values (:n, 'blocked', :c, :rs, :vv, :d, 2, :tv)"
+            ),
+            {"n": no, "c": code, "rs": [code], "vv": excess, "d": "; ".join(sentences), "tv": tol_set.version},
+        )
     if result == rules.BLOCKED:
         kind = "tax" if any(rules.BLOCK_KIND.get(r) == "tax" for r in invoice_reasons) else "match"
         why = (
             rules.header_words(header, _state_names(db))
             if reason_code == rules.TAX_HEAD
-            else _explain(reason_code, lines, verdicts, gst_details, arithmetic.problems, problem)
+            else _explain(
+                reason_code,
+                lines,
+                verdicts,
+                gst_details,
+                arithmetic.problems,
+                problem,
+                [w for _, ws, _ in whole for w in ws],
+            )
         )
         db.execute(
             text(
@@ -1052,6 +1198,7 @@ def _explain(
     gst_details: list[str | None],
     arithmetic: list[str],
     header: str | None = None,
+    whole: list[str] | None = None,
 ) -> str:
     """One sentence per reason, in the order the match records them."""
     sentences: list[str] = []
@@ -1068,6 +1215,8 @@ def _explain(
             )
         elif header == rules.TAX_HEAD:
             sentences.append("The tax heads on the invoice do not match the supply: see the invoice and the order")
+        elif header == rules.REVERSE:
+            sentences.append(REVERSE_WORDS)
         else:
             sentences.append(str(header))
     price_lines = [(ln["line_no"], v) for ln, v in zip(lines, verdicts, strict=True) if rules.PRICE in v.reasons]
@@ -1093,6 +1242,7 @@ def _explain(
         sentences.append("GST differs from the order: " + "; ".join(gst))
     if arithmetic:
         sentences.extend(arithmetic)
+    sentences.extend(whole or [])
     return "; ".join(sentences) or "The invoice does not add up"
 
 
