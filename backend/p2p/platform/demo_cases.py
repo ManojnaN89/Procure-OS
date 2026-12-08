@@ -76,6 +76,7 @@ class _Run:
         self._designation: dict[str, str] = {r[0]: r[1] for r in people}
         self._invoice_seq = 0
         self.clock: _Clock | None = None
+        self.winners: dict[str, str] = {}  # the supplier each quotation request was priced for
         self.out = Populated(slug)
 
     # ---- plumbing -------------------------------------------------------------------------------------
@@ -239,6 +240,9 @@ class _Run:
 
     # ---- orders ---------------------------------------------------------------------------------------
 
+    def _code_limit(self) -> Decimal:
+        return settings.number(self.db, "approval_otp_above", "500000.00")
+
     def approve_order(self, po: str) -> None:
         """The person named by the order's rule approves each step."""
         self.at(14)
@@ -249,12 +253,13 @@ class _Run:
             n=po,
         ):
             approver, version = pending[0]
-            self.call(
-                self._designation[approver],
-                "POST",
-                f"/api/purchase-orders/{po}/approve",
-                {"comment": "Approved", "version": version},
-            )
+            who = self._designation[approver]
+            body: dict[str, Any] = {"comment": "Approved", "version": version}
+            if self.q("select 1 from po where no = :n and total > :limit", n=po, limit=self._code_limit()):
+                # above the company's limit the approver asks for an emailed code and gives it back
+                self.call(who, "POST", f"/api/purchase-orders/{po}/approval-code", {"version": version})
+                body["code"] = self.mailed_code("po_approval")
+            self.call(who, "POST", f"/api/purchase-orders/{po}/approve", body)
         self._settle_approval_mail("po", po, "po_approval_step", "po_no")
 
     def send_order(self, po: str, *, acknowledge: bool = True) -> None:
@@ -398,9 +403,10 @@ class _Run:
         reason: str,
         *,
         requester: str = OPERATIONS,
-        cost_centre: str = "CC-PRD",
+        cost_centre: str | dict[str, str] = "CC-PRD",
     ) -> str:
-        """One typed request with a line per item (the first item's category heads it), submitted by the requester."""
+        """One typed request with a line per item (the first item's category heads it), submitted by the requester.
+        `cost_centre` is one for every line or the cost centre of each item (the others stay on production)."""
         self.db.rollback()
         self.at(9)
         actor = user(self.login(requester))
@@ -434,7 +440,9 @@ class _Run:
                     category_code=item["category_code"],
                     stock_qty=quantity * factor,
                     est_source=estimate.source,
-                    cost_centre_code=cost_centre,
+                    cost_centre_code=cost_centre.get(item_code, "CC-PRD")
+                    if isinstance(cost_centre, dict)
+                    else cost_centre,
                 )
             )
         request = drafts.DraftRequest(
@@ -459,12 +467,33 @@ class _Run:
             raise demo.DemoError(f"{item} has no GST rate on {self.today}")
         return rfq, self.invited(rfq), int(gst)
 
-    def rfq(self, request: str, item: str, base: str, *, preferred: str | None = None, lead: int = 5) -> str:
+    def rfq(
+        self,
+        request: str,
+        item: str,
+        base: str,
+        *,
+        preferred: str | tuple[str, ...] | None = None,
+        lead: int = 5,
+        spread: str | None = None,
+    ) -> str:
+        """Quote every supplier asked: the preferred one (the first of several that was asked) at `base`, the others
+        Rs 2 a rank above it, or `spread` percent a rank above it."""
         rfq, invited, gst = self.open_rfq(request, item)
-        if preferred and preferred not in invited:
+        wanted = (preferred,) if isinstance(preferred, str) else tuple(preferred or ())
+        winner = next((s for s in wanted if s in invited), None)
+        if wanted and winner is None and isinstance(preferred, str):
             raise demo.DemoError(f"{preferred} was not invited to {rfq}")
+        if wanted:
+            winner = winner or invited[0]
+            self.winners[rfq] = winner
         for index, supplier in enumerate(invited, 1):
-            price = Decimal(base) if supplier == preferred else Decimal(base) + 2 * index
+            if supplier == winner:
+                price = Decimal(base)
+            elif spread:
+                price = _money(Decimal(base) * (1 + Decimal(spread) / 100 * index))
+            else:
+                price = Decimal(base) + 2 * index
             self.quote(rfq, supplier, {1: str(price)}, gst, delivery_days=lead)
         self.stamp("rfq", rfq, created_at=11, confirmed_at=11, sent_at=11)
         return rfq
@@ -495,17 +524,19 @@ class _Run:
         *,
         requester: str = OPERATIONS,
         cost_centre: str = "CC-PRD",
-        quote: tuple[str, str] | None = None,
+        quote: tuple[str | tuple[str, ...], str] | None = None,
         lead: int = 5,
         approve: bool = True,
         send: bool = True,
+        spread: str | None = None,
     ) -> str:
         no = self.request(item, qty, need, reason, requester=requester, cost_centre=cost_centre)
         self.approve_request(no)
         self.stamp("request", no, created_at=9, submitted_at=9, decided_at=10)
         if quote:
             supplier, price = quote
-            rfq = self.rfq(no, item, price, preferred=supplier, lead=lead)
+            rfq = self.rfq(no, item, price, preferred=supplier, lead=lead, spread=spread)
+            supplier = self.winners.get(rfq, str(supplier))
             self.at(12)
             award = self.call(
                 BUYER,
@@ -531,15 +562,29 @@ class _Run:
         return po
 
     def receive(
-        self, po: str, qty: int, *, receiver: str = OPERATIONS, inspector: str = FINANCE, rejected: int = 0
+        self,
+        po: str,
+        qty: int | None = None,
+        *,
+        receiver: str = OPERATIONS,
+        inspector: str = FINANCE,
+        rejected: int = 0,
     ) -> str:
+        """The store receives the order's open lines in full, the first line `qty` of it when given (`rejected` of it
+        failing inspection)."""
         actor = self.login(receiver)
         self.db.rollback()
         self.at(10)
+        wanted = {
+            int(n): Decimal(qty if qty is not None and index == 0 else left)
+            for index, (n, left) in enumerate(
+                self.q("select line_no, qty from po_line where po_no = :n and status = 'open' order by line_no", n=po)
+            )
+        }
         receipt = goods.post_receipt(
             self.db,
             po,
-            [goods.LineIn(1, Decimal(qty), Decimal(0), None)],
+            [goods.LineIn(n, got, Decimal(0), None) for n, got in wanted.items()],
             goods.Header(challan=f"DC-{po[-5:]}", remarks="Counted against the supplier's packing list"),
             actor,
             as_of=self.today,
@@ -548,13 +593,18 @@ class _Run:
         self.stamp("goods_receipt", receipt.no, created_at=10)
         if receipt.pending_inspection:
             self.at(12)
+            first = min(wanted)
             goods.inspect(
                 self.db,
                 receipt.no,
                 [
                     goods.Decision(
-                        1, Decimal(qty - rejected), Decimal(rejected), "Rust on the bearing races" if rejected else None
+                        n,
+                        wanted[n] - (rejected if n == first else 0),
+                        Decimal(rejected if n == first else 0),
+                        "Rust on the bearing races" if rejected and n == first else None,
                     )
+                    for n in receipt.pending_inspection
                 ],
                 self.login(inspector),
                 as_of=self.today,
@@ -566,10 +616,11 @@ class _Run:
     def invoice(
         self, po: str, *, price_factor: Decimal = Decimal(1), qty: Decimal | None = None, number: str | None = None
     ) -> dict[str, Any]:
+        """The supplier's invoice for every line of the order (the first line's quantity `qty` when given)."""
         self.at(14)
         head = self.q("select supplier_code from po where no = :n", n=po)[0]
         supplier = self.q("select gstin, e_invoice_applicable from supplier where code = :c", c=head[0])[0]
-        line = self.q("select line_no, qty, unit_price from po_line where po_no = :n order by line_no limit 1", n=po)[0]
+        lines = self.q("select line_no, qty, unit_price from po_line where po_no = :n order by line_no", n=po)
         buyer_gstin = self.q("select buyer_gstin from po where no = :n", n=po)[0][0]
         self._invoice_seq += 1
         number = number or f"INV-{self.today:%y%m}-{self._invoice_seq:03d}"
@@ -583,9 +634,10 @@ class _Run:
                 {
                     "po_no": po,
                     "po_line_no": line[0],
-                    "qty": str(qty if qty is not None else line[1]),
+                    "qty": str(qty if qty is not None and index == 0 else line[1]),
                     "unit_price": str(_money(Decimal(line[2]) * price_factor)),
                 }
+                for index, line in enumerate(lines)
             ],
         }
         if supplier[1]:
@@ -791,7 +843,7 @@ def _manager_queue(run: _Run) -> None:
         125,
         date.fromisoformat(run.day(18)),
         "Winding wire for the December production lot.",
-        quote=("SUP-005", "905.00"),
+        quote=("SUP-005", "858.00"),
         approve=False,
         send=False,
     )
@@ -858,7 +910,7 @@ def _blocked_and_held(run: _Run) -> None:
             today - timedelta(days=3),
             "Copper wire for the motor rewinding line.",
             requester=BUYER,
-            quote=("SUP-005", "905.00"),
+            quote=("SUP-005", "858.00"),
         )
         short = run.buy(
             "RM-08",
@@ -866,7 +918,7 @@ def _blocked_and_held(run: _Run) -> None:
             today - timedelta(days=2),
             "Copper wire for the half-HP winding line.",
             requester=BUYER,
-            quote=("SUP-003", "912.00"),
+            quote=("SUP-003", "864.00"),
         )
         reject = run.buy(
             "RM-06",
@@ -1013,6 +1065,7 @@ def _configure_setting(db: Session, key: str, value: str) -> None:
 def populate(slug: str = demo.MAIN) -> Populated:
     """Create the review queue in an empty Apex company."""
     from p2p.platform import demo_cases_buyer as buyer_cases  # noqa: PLC0415 - it builds on this module's _Run
+    from p2p.platform import demo_cases_year as year_cases  # noqa: PLC0415 - so does the year before the cases
 
     demo.require_local_database()
     with tenants.control_session() as control:
@@ -1027,6 +1080,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
         send_policy = settings.value(run.db, "po_send_requires_confirmation", "true")
         _configure_setting(run.db, "po_send_requires_confirmation", "true")
         try:
+            year = year_cases.populate(run)
             _shortage(run)
             _deliveries(run)
             _manager_queue(run)
@@ -1036,6 +1090,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
             _msme(run)
             _buyer_queue(run)
             buyer_cases.populate(run)
+            year.hand_over()
             _import_and_mail(run)
             price_measures.record(run.db, run.today)
             planned, _ = replenishment.plan(run.db, run.today)

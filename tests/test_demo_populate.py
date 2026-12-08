@@ -485,3 +485,104 @@ def test_the_buyer_sees_multi_line_requisitions_at_every_stage_each_as_one_row(r
             assert len({r["record"] for r in to_buy}) == len(to_buy) == int(card["value"]) == menu["to_source"]
     finally:
         pin_today(previous_day)
+
+
+@pytest.mark.scenario
+def test_one_requisition_makes_two_quotation_requests_and_a_contract_order_carried_to_payment(review: Review) -> None:
+    # Given the year's one requisition of a contract line, copper and cable, and the tool room's spares
+    cases = review.result.cases
+    request = cases["Requisition with two quotation requests and a contract order"]
+    # then it made two quotation requests (production's and Maintenance's lines are quoted apart) and four orders
+    assert len(review.db.scalars(text("select no from rfq where request_no = :r"), {"r": request}).all()) == 2
+    orders = review.db.execute(
+        text("select no, contract_code, status from po where request_no = :r order by no"), {"r": request}
+    ).all()
+    assert len(orders) == 4 and sum(order.contract_code is not None for order in orders) == 1
+    # and the copper of one quotation request was awarded to two suppliers, an order each
+    shared = cases["Copper line shared between two suppliers"]
+    copper = review.db.scalars(
+        text(
+            "select distinct p.supplier_code from po p join po_line l on l.po_no = p.no "
+            "where p.rfq_no = :r and l.item_code = 'RM-08'"
+        ),
+        {"r": shared},
+    ).all()
+    assert len(copper) == 2
+    # and every order was received, and at least one was invoiced and paid
+    assert {order.status for order in orders} <= {"received", "closed"}
+    nos = [order.no for order in orders]
+    assert (
+        review.db.scalar(
+            text(
+                "select count(distinct i.no) from invoice i join invoice_line l on l.invoice_no = i.no "
+                "where l.po_no = any(:p) and i.status = 'paid'"
+            ),
+            {"p": nos},
+        )
+        >= 1
+    )
+
+
+@pytest.mark.scenario
+def test_the_year_so_far_gives_a_positive_saving_budgets_in_use_and_suppliers_that_score_differently(
+    review: Review,
+) -> None:
+    from p2p.orders import savings  # noqa: PLC0415 - only these figures need it
+    from p2p.suppliers import scoring  # noqa: PLC0415
+
+    # Given the purchases received since June at prices that moved from cycle to cycle
+    net = savings.net_this_year(review.db, REVIEW_DAY)
+    # then the year's net saving is a clear positive figure of a few lakh at most
+    assert Decimal(150000) < net < Decimal(500000)
+    # and the cost centres that spend are well inside their year's budget, one is past the alert and none is absurd
+    previous_day = business_today() if today_is_pinned() else None
+    pin_today(REVIEW_DAY)
+    try:
+        with TestClient(app) as client:
+            rows = client.get("/api/workspace/budget-use", headers=_as(client, "manager")).json()["rows"]
+    finally:
+        pin_today(previous_day)
+    percent = {row["holder"]: Decimal(row["percent"]) for row in rows}
+    assert all(Decimal(30) < percent[holder] < Decimal(75) for holder in ("CC-PRD", "CC-MNT", "PLT-CKN"))
+    assert Decimal(91) < percent["CC-TRY"] < Decimal(93)
+    assert max(percent.values()) < Decimal(100)
+    # and each supplier in use has received lots behind its score, the scores differ, and the smallest firm is new
+    totals = {}
+    for code in ("SUP-001", "SUP-002", "SUP-003", "SUP-004", "SUP-005", "SUP-006"):
+        score = scoring.score_supplier(review.db, code, REVIEW_DAY)
+        assert score.numbers()["receipts_judged"] >= 4, code
+        totals[code] = score.total
+    assert len(set(totals.values())) >= 5
+    assert scoring.score_supplier(review.db, "SUP-002", REVIEW_DAY).numbers()["receipts_judged"] < 5
+
+
+@pytest.mark.scenario
+def test_finance_and_the_manager_open_on_the_figures_of_a_working_week(review: Review) -> None:
+    # Given the populated Apex company on the review day
+    previous_day = business_today() if today_is_pinned() else None
+    pin_today(REVIEW_DAY)
+    try:
+        with TestClient(app) as client:
+            finance = {
+                tile["key"]: tile["value"].split()[0]
+                for tile in client.get("/api/workspace/board/finance", headers=_as(client, "finance")).json()["kpis"]
+            }
+            manager = {
+                tile["key"]: tile["value"].split()[0]
+                for tile in client.get("/api/workspace/board/manager", headers=_as(client, "manager")).json()["kpis"]
+            }
+    finally:
+        pin_today(previous_day)
+    # then Finance has a few invoices to pay this week, one or two held, a new one to check and runs to deal with
+    assert 3 <= int(finance["to-pay"]) <= 6
+    assert 1 <= int(finance["blocked"]) <= 2
+    assert 1 <= int(finance["to-check"]) <= 3
+    assert int(finance["runs"]) >= 2
+    # and the Manager has eight to fifteen approvals waiting, one to three escalated deliveries and one budget past 80%
+    assert 8 <= int(manager["decisions"]) <= 15
+    assert 1 <= int(manager["escalated"]) <= 3
+    assert manager["budgets"] == "1"
+    # and a payment run waits for sign-off, a supplier's statement is on file and two bank lines wait to be matched
+    assert review.result.cases["Payment run waiting for sign-off"].startswith("PYR-2627-")
+    assert review.db.scalar(text("select count(*) from vendor_statement")) == 1
+    assert review.db.scalar(text("select count(*) from bank_statement_line where status = 'open'")) == 2
