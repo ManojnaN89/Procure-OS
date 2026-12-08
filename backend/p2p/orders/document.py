@@ -28,7 +28,7 @@ from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.orders import line_amounts, reverse_charge_marked
 from p2p.formulas.payment import MSME_CATEGORIES, STATUTORY_DAYS, section_label
-from p2p.formulas.words import count, delivery_terms_words, payment_terms_words
+from p2p.formulas.words import charge_words, count, delivery_terms_words, payment_terms_words
 from p2p.platform import emails, labels, outbox
 
 log = logging.getLogger(__name__)
@@ -394,7 +394,7 @@ def _line_table(doc: Pdf, lines: list[dict[str, Any]], charges: list[dict[str, A
             doc.p(_line_tax(ln), doc.small), doc.p(scheduled.strip(), doc.small),
         ])  # fmt: skip
     for charge in charges:
-        label = charge["type"].replace("_", " ").capitalize().replace("Packing forwarding", "Packing and forwarding")
+        label = charge_words(charge["type"])
         rows.append(["", doc.p(label, doc.small), "", "", "", _rs(charge["amount"]),
                      f"GST {format_qty(charge['gst_rate'])}%", ""])  # fmt: skip
     doc.add(doc.p("Delivery schedule", doc.bold))

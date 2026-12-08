@@ -23,7 +23,7 @@ from p2p.ai_steps.runner import AiStep
 from p2p.formulas.calendar import BusinessCalendar
 from p2p.formulas.money import to_decimal
 
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "4"
 
 # A quoted price outside this range of our estimate is not taken on trust: a person has to look at it. It also stops a
 # hostile email from getting a nonsense price accepted just because the number appears in the text.
@@ -63,6 +63,17 @@ class QuoteReading(BaseModel):
     packing_forwarding: Decimal | None = Field(
         default=None, description="packing and forwarding charge in rupees if stated"
     )
+    insurance: Decimal | None = Field(default=None, description="insurance charge in rupees if stated separately")
+    one_off_charge: Decimal | None = Field(
+        default=None, description="a one-off charge in rupees such as tooling or a pattern, if stated"
+    )
+    one_off_label: str | None = Field(default=None, description="what the one-off charge is for, copied from the email")
+    price_basis: Literal["firm", "linked"] | None = Field(
+        default=None, description="'linked' only if the email says the price follows the price of a metal"
+    )
+    price_metal: str | None = Field(default=None, description="the metal the price is linked to, as written")
+    price_base_rate: Decimal | None = Field(default=None, description="the base rate per unit of that metal, if stated")
+    price_base_uom: str | None = Field(default=None, description="the unit of the base rate, as written (kg, tonne)")
     decline_reason: str | None = Field(default=None, description="for a refusal: the reason, copied from the email")
     question: str | None = Field(default=None, description="for a question: the question, copied from the email")
     confidence: float = Field(ge=0, le=1, description="how sure you are of the reading, from 0 to 1")
@@ -80,14 +91,19 @@ SYSTEM = (
     '"delivery_unit": "days"|"weeks"|"working_days"|null, '
     '"price_includes_gst": boolean|null}], "valid_until": "YYYY-MM-DD"|null, "valid_days": integer|null, '
     '"payment_days": integer|null, "warranty_months": integer|null, "freight_included": boolean|null, '
-    '"freight": number|null, "packing_forwarding": number|null, "decline_reason": str|null, "question": str|null, '
+    '"freight": number|null, "packing_forwarding": number|null, "insurance": number|null, '
+    '"one_off_charge": number|null, "one_off_label": str|null, "price_basis": "firm"|"linked"|null, '
+    '"price_metal": str|null, "price_base_rate": number|null, "price_base_uom": str|null, '
+    '"decline_reason": str|null, "question": str|null, '
     '"confidence": number between 0 and 1}. '
     "intent is 'quote' when prices are given, 'decline' when the supplier says it will not quote, 'question' when it asks "
     "something before quoting, otherwise 'other'. Use the supplier's offered delivery date, not the requested date. "
     "Apply a delivery promise to each item it explicitly covers. For '7 weeks', return duration 7 and unit weeks. "
     "Copy supported units exactly (calendar days, working/business days, or weeks). Do not turn a date into a duration. "
     "Read 'valid 60 days' as valid_days, 'NET 45' as payment_days, and 'freight included' as freight_included true. "
-    "Do not treat freight included as a separate freight charge. Read warranty months only when stated in months."
+    "Do not treat freight included as a separate freight charge. Read warranty months only when stated in months. "
+    "Set price_basis to 'linked' only when the email says in so many words that the price is linked to, or follows, the "
+    "price of a metal; name the metal in price_metal. Otherwise leave price_basis empty."
 )
 
 STEP = AiStep(
@@ -109,6 +125,10 @@ STEP = AiStep(
         "warranty_months",
         "freight",
         "packing_forwarding",
+        "insurance",
+        "one_off_charge",
+        "price_metal",
+        "price_base_rate",
         "decline_reason",
         "question",
     ],
@@ -133,6 +153,9 @@ _NET = re.compile(r"\bnet\s*[-:]?\s*(\d{1,4})(?![\d/%]|[.,]\d)", re.IGNORECASE)
 _INCLUDED_FREIGHT = re.compile(
     r"\b(?:freight\s*(?::|is)?\s*included|includ(?:es|ing)\s+freight|inclusive\s+of\s+freight)\b",
     re.IGNORECASE,
+)
+_LINKED_PRICE = re.compile(
+    r"\b(?:linked|link(?:ed)?\s+to|indexed|price\s+variation|fluctuat\w*|lme|mcx|base\s+rate)\b", re.I
 )
 _RANGE_PREFIX = re.compile(r"\d+\s*(?:[-–—]|to)\s*$", re.IGNORECASE)
 
@@ -312,12 +335,26 @@ class ProposedLine:
     delivery_on: date | None = None
 
 
+def says_linked(reading: QuoteReading, source: str) -> bool:
+    """The reply itself says the price follows a metal's price: the metal is named in the text, next to wording that
+    links a price to it. The model's own reading is never enough (the price basis is firm unless the quote says so)."""
+    metal = (reading.price_metal or "").strip().casefold()
+    return bool(metal) and metal in source.casefold() and _LINKED_PRICE.search(source) is not None
+
+
 @dataclass
 class Proposal:
     lines: list[ProposedLine] = field(default_factory=list)
     valid_until: date | None = None
     freight: Decimal = Decimal(0)
     packing_forwarding: Decimal = Decimal(0)
+    insurance: Decimal = Decimal(0)
+    one_off_charge: Decimal = Decimal(0)
+    one_off_label: str | None = None
+    price_basis: str = "firm"
+    price_metal: str | None = None
+    price_base_rate: Decimal | None = None
+    price_base_uom: str | None = None
     problems: list[str] = field(default_factory=list)  # the draft cannot be applied as it stands
     assumptions: list[str] = field(default_factory=list)  # applied, but a person should know
     payment_days: int | None = None
@@ -337,8 +374,11 @@ def build_proposal(
     received_on: date | None = None,
     calendar: BusinessCalendar | None = None,
     line_numbers: list[int] | None = None,
+    source: str | None = None,
 ) -> Proposal:
-    """Turn what the model read into a quote proposal: match lines, convert prices, say what is missing or assumed."""
+    """Turn what the model read into a quote proposal: match lines, convert prices, say what is missing or assumed.
+    A price is read as linked to a metal only when `source` (the reply's text) says so."""
+    linked = reading.price_basis == "linked" and source is not None and says_linked(reading, source)
     out = Proposal(
         valid_until=reading.valid_until
         or (
@@ -348,10 +388,21 @@ def build_proposal(
         ),
         freight=to_decimal(0 if reading.freight_included else (reading.freight or 0)),
         packing_forwarding=to_decimal(reading.packing_forwarding or 0),
+        insurance=to_decimal(reading.insurance or 0),
+        one_off_charge=to_decimal(reading.one_off_charge or 0),
+        one_off_label=reading.one_off_label if reading.one_off_charge else None,
+        price_basis="linked" if linked else "firm",
+        price_metal=reading.price_metal.strip().lower() if linked and reading.price_metal else None,
+        price_base_rate=reading.price_base_rate if linked else None,
+        price_base_uom=reading.price_base_uom if linked else None,
         payment_days=reading.payment_days,
         warranty_months=reading.warranty_months,
         freight_included=reading.freight_included,
     )
+    if reading.price_basis == "linked" and not linked:
+        out.assumptions.append(
+            "The reply does not clearly say the price is linked to a metal price: read as a firm price."
+        )
     seen: dict[int, str] = {}
     by_number = {line.line_no: line for line in rfq_lines}
     for index, line in enumerate(reading.lines):

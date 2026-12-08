@@ -44,10 +44,34 @@ class SelectionRule:
     weights: Weights
     tie_break: tuple[str, ...]  # applied in order when the method's number is equal
     input_credit: bool  # the company claims GST input credit, so GST is not part of the cost compared
+    effective_from: date | None = None  # the day this version came into force (for "Rule version N, from ...")
 
     @property
     def label(self) -> str:
         return f"supplier_selection v{self.version}"
+
+
+# Why a buyer chose a supplier other than the recommended one: the pick list, in the order it is offered.
+AWARD_REASONS = {
+    "earlier_delivery": "Earlier delivery needed",
+    "quality_concern": "Quality concern with recommended",
+    "cannot_supply_full": "Recommended can't supply full quantity",
+    "commercial_terms": "Commercial terms",
+    "other": "Other",
+}
+
+
+def award_reason_words(code: str | None, note: str | None) -> str | None:
+    """The written reason kept with an award: the pick-list words, then the buyer's note. Raises ValueError for a code
+    that is not on the list or an 'Other' without a note."""
+    note = (note or "").strip()
+    if code is None:
+        return note or None
+    if code not in AWARD_REASONS:
+        raise ValueError("choose a reason from the list")
+    if code == "other" and not note:
+        raise ValueError("write the reason when you choose Other")
+    return f"{AWARD_REASONS[code]}: {note}" if note else AWARD_REASONS[code]
 
 
 def check_rule(method: str, weights: Weights, tie_break: Sequence[str]) -> list[str]:

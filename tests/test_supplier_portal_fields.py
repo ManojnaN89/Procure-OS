@@ -199,6 +199,62 @@ def test_portal_quote_terms_survive_edit_and_reach_the_buyers_comparison(portal_
     )
 
 
+def test_optional_portal_terms_reach_the_quote_and_the_buyers_comparison(portal_world):
+    # Given a supplier adds packing, insurance, a tooling charge and a price linked to copper
+    make, _, sent = portal_world
+    co = make()
+    _invite(co, "RFQ-EXTRA", "A")
+    a = _login(co, sent)
+    extra = {
+        "packing_forwarding": "40", "insurance": "25.50", "one_off_charge": "600", "one_off_label": "Tooling",
+        "price_basis": "linked", "price_metal": "copper", "price_base_rate": "780", "price_base_uom": "kg",
+    }  # fmt: skip
+    terms = {**QUOTE_TERMS, "freight_included": False, "freight": "100", **extra}
+
+    # When it submits
+    first = _quote("/rfqs/RFQ-EXTRA/quotes", a, "draft", {"rfq_revision": 1, "lines": [OFFER], **terms}, status=201)
+    result = _quote(f"/quotes/{first['id']}/submit", a, "submit", {"revision": 1})
+
+    # Then the quote keeps them and the comparison counts the charges in the delivered cost
+    row = co.db.execute(
+        text(
+            "select packing_forwarding, insurance, one_off_charge, one_off_label, price_basis, price_metal, "
+            "price_base_rate, price_base_uom, freight_included from quote where no = :q"
+        ),
+        {"q": result["quote_id"]},
+    ).one()
+    assert tuple(row) == (
+        Decimal("40"), Decimal("25.50"), Decimal("600"), "Tooling", "linked", "copper", Decimal("780"), "kg", False,
+    )  # fmt: skip
+    comparison = quotes.comparison_as_shown(co.db, "RFQ-EXTRA", START.date(), explain=True)
+    (offer,) = comparison.lines[0].offers
+    assert offer.charges == Decimal("765.50")  # freight 100 + packing 40 + insurance 25.50 + tooling 600
+    assert comparison.suppliers[0]["price_basis"] == "linked"
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"price_basis": "linked"}, "Name the metal the price is linked to."),
+        ({"price_metal": "copper"}, "Choose a price linked to a metal before giving the metal and its base rate."),
+        ({"insurance": "-1"}, "Insurance must be zero or more."),
+        ({"one_off_charge": "abc"}, "One-off charge"),
+    ],
+)
+def test_a_bad_optional_term_is_refused_with_words(portal_world, change, message):
+    make, _, sent = portal_world
+    co = make()
+    _invite(co, "RFQ-BADX", "A")
+    headers = _login(co, sent)
+
+    refused = _quote(
+        "/rfqs/RFQ-BADX/quotes", headers, "draft",
+        {"rfq_revision": 1, "lines": [OFFER], **QUOTE_TERMS, **change}, status=422,
+    )  # fmt: skip
+
+    assert message in str(refused["detail"])
+
+
 @pytest.mark.parametrize(
     "omission, message",
     [

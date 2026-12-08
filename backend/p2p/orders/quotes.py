@@ -19,7 +19,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy import text
@@ -86,6 +86,14 @@ class QuoteInput:
     delivery_terms: str | None = None
     packing_forwarding: Decimal = Decimal(0)
     freight: Decimal = Decimal(0)
+    insurance: Decimal = Decimal(0)
+    one_off_charge: Decimal = Decimal(0)  # tooling, pattern: charged once, counted in full in the delivered cost
+    one_off_label: str | None = None
+    freight_included: bool | None = None  # True: the supplier pays the freight (it is in the price); None: not said
+    price_basis: str = "firm"  # "firm", or "linked" to the price of a metal (price_metal, with its base rate per unit)
+    price_metal: str | None = None
+    price_base_rate: Decimal | None = None
+    price_base_uom: str | None = None
     warranty_months: int | None = None
     deviations: str | None = None
     document_ref: str | None = None
@@ -104,6 +112,21 @@ class QuoteInput:
 def check_valid_until(value: date | None, on: date) -> None:
     if value is not None and value < on:
         raise QuoteInputError(f"Valid until must be {on:%d %b %Y} or later.")
+
+
+def _check_price_basis(data: QuoteInput) -> None:
+    if data.price_basis not in ("firm", "linked"):
+        raise ValueError("The price basis is a firm price or a price linked to a metal.")
+    if data.price_basis == "firm":
+        if data.price_metal or data.price_base_rate is not None:
+            raise ValueError("A firm price has no metal or base rate: choose linked to a metal first.")
+        return
+    if not (data.price_metal or "").strip():
+        raise ValueError("Name the metal the price is linked to.")
+    if data.price_base_rate is not None:
+        input_rules.number(data.price_base_rate, "Base rate")
+        if data.price_base_rate < 0:
+            raise ValueError("The base rate must be zero or more.")
 
 
 def quoted_on_time(db: Session, rfq_no: str, supplier: str, due_date: date) -> bool:
@@ -252,8 +275,11 @@ def _enter_quote(
     try:
         input_rules.number(data.freight, "Freight")
         input_rules.number(data.packing_forwarding, "Packing charges")
-        if data.freight < 0 or data.packing_forwarding < 0:
-            raise ValueError("Freight and packing charges must be zero or more.")
+        input_rules.number(data.insurance, "Insurance")
+        input_rules.number(data.one_off_charge, "One-off charge")
+        if min(data.freight, data.packing_forwarding, data.insurance, data.one_off_charge) < 0:
+            raise ValueError("Freight, packing, insurance and one-off charges must be zero or more.")
+        _check_price_basis(data)
     except ValueError as exc:
         raise QuoteInputError(str(exc)) from None
 
@@ -274,9 +300,10 @@ def _enter_quote(
         text(
             "insert into quote (no, rfq_no, supplier_code, revision, received_at, valid_until, payment_terms_code, "
             "delivery_terms, packing_forwarding, freight, warranty_months, deviations, document_ref, entered_by, channel, "
-            "email_id, sender_address, contact_id, sender_auth, received_on, remarks) values "
+            "email_id, sender_address, contact_id, sender_auth, received_on, remarks, insurance, one_off_charge, "
+            "one_off_label, freight_included, price_basis, price_metal, price_base_rate, price_base_uom) values "
             "(:no, :r, :s, :rev, :at, :vu, :pt, :dt, :pf, :fr, :w, :dev, :doc, :by, :ch, :mail, :addr, :contact, "
-            "cast(:auth as jsonb), :on, :remarks)"
+            "cast(:auth as jsonb), :on, :remarks, :ins, :oo, :oolabel, :fi, :pb, :pm, :pr, :pu)"
         ),
         {
             "no": quote_no,
@@ -300,6 +327,14 @@ def _enter_quote(
             "auth": json.dumps(auth, default=str),
             "on": received_on,
             "remarks": data.remarks,
+            "ins": data.insurance,
+            "oo": data.one_off_charge,
+            "oolabel": (data.one_off_label or "").strip() or None,
+            "fi": data.freight_included,
+            "pb": data.price_basis,
+            "pm": (data.price_metal or "").strip().lower() or None,
+            "pr": data.price_base_rate,
+            "pu": (data.price_base_uom or "").strip() or None,
         },
     )
     for line in data.lines:
@@ -416,6 +451,7 @@ class LineComparison:
     split: sel.SplitPlan | None = None  # the cheapest way to share the line between suppliers, when there is one
     awarded_parts: list[tuple[str, Decimal]] = field(default_factory=list)
     award_reason: str | None = None  # the written reason kept with the award when it was not the recommendation
+    award_reason_code: str | None = None  # its pick-list code (sel.AWARD_REASONS)
     award_overridden: bool = False
     supplier_allocation: dict[str, Any] | None = None
     explanation: selection_explain.Explanation | None = None
@@ -446,6 +482,15 @@ class Comparison:
     min_quotes_rule: str | None = None  # the rule the RFQ's minimum came from, kept from when it was made (R12)
     counting: int = 0  # quotes that count toward the minimum (independent, eligible, valid)
     asked: dict[str, list[int]] = field(default_factory=dict)  # suppliers asked for some lines only, and which
+    cost_of_money_pct: Decimal = Decimal(12)  # a year: what a day of payment credit is worth (the setting)
+    shortest_credit_days: int | None = None  # the shortest credit any quote states: terms worth is measured from it
+    neutral_mark: Decimal = NEUTRAL  # the mark a supplier with no record is assumed to have
+    method: str = "total_cost"
+    weights: dict[str, Decimal] = field(default_factory=dict)  # the rule's weights (weighted method)
+    rule_version: int = 0
+    rule_from: date | None = None
+    recommended_supplier: str | None = None  # the supplier recommended on every item, when there is one
+    why_recommended: list[str] = field(default_factory=list)  # short facts that decided it, in words
 
 
 class ScreenExplanation(selection_explain.Explanation):
@@ -465,6 +510,11 @@ def _min_quotes(db: Session, category: str | None) -> int:
 def _org_setting(db: Session, key: str, default: str) -> str:
     value = db.execute(text("select value from org_setting where key = :k"), {"k": key}).scalar()
     return str(value) if value not in (None, "") else default
+
+
+def _quote_charges(q: dict[str, Any]) -> Decimal:
+    """Everything a quote adds to its goods to get them delivered: freight, packing, insurance, one-off charges."""
+    return rules.delivered_charges(q["freight"], q["packing_forwarding"], q["insurance"], q["one_off_charge"])
 
 
 def last_paid(db: Session, item_codes: list[str]) -> dict[str, tuple[Decimal, str]]:
@@ -768,6 +818,72 @@ def _route_bands(db: Session, rfq: dict[str, Any], lines: list[dict[str, Any]]) 
     return result
 
 
+FACTORS = ("price", "delivery", "quality", "payment_terms")
+
+
+def _cost_of_money(db: Session) -> Decimal:
+    return Decimal(_org_setting(db, "cost_of_money_pct", "12"))
+
+
+def _why_recommended(suppliers: list[dict[str, Any]], recommended: str | None) -> list[str]:
+    """The short facts behind the recommendation, from the other qualifying suppliers' quotes (no model)."""
+
+    def facts(s: dict[str, Any]) -> selection_explain.SupplierFacts:
+        history = s["history"]
+        on_time = history["on_time_pct"]
+        return selection_explain.SupplierFacts(
+            name=s["supplier_name"], total=s["total_compared"], credit_days=s["quoted_payment_days"],
+            on_time_pct=Decimal(on_time) if on_time is not None else None, deliveries=s["history_receipts"],
+            delivery_date=s["delivery_date"], must_met=s["must_met"], must_total=s["must_total"],
+        )  # fmt: skip
+
+    winner = next((s for s in suppliers if s["supplier_code"] == recommended), None)
+    if winner is None:
+        return []
+    others = [facts(s) for s in suppliers if s is not winner and s["must_met"] == s["must_total"]]
+    return selection_explain.why_bullets(facts(winner), others)
+
+
+def _must_haves(offers: list[Offer]) -> tuple[int, int]:
+    """(met, total) over a supplier's items: a must-have is met only when it is met on every item."""
+    names: dict[str, bool] = {}
+    for offer in offers:
+        for check in offer.checks:
+            names[check.name] = names.get(check.name, True) and check.passed
+    return sum(names.values()), len(names)
+
+
+def _supplier_score(offers: list[Offer], rule: sel.SelectionRule) -> dict[str, Any] | None:
+    """A supplier's marks and points on the weighted rule over all its items (each item counts by its value), the points
+    adding up to the score. None when the rule does not weigh or the supplier is not ranked."""
+    scored = [o for o in offers if o.score_parts is not None]
+    if rule.method != "weighted" or not scored:
+        return None
+    weight = sum((o.value for o in scored), Decimal(0))
+    marks = {
+        f: (
+            sum(((o.score_parts or {})[f] * o.value for o in scored), Decimal(0)) / weight
+            if weight > 0
+            else sum(((o.score_parts or {})[f] for o in scored), Decimal(0)) / len(scored)
+        )
+        for f in FACTORS
+    }
+    score = sel.weighted_score(rule.weights, *(marks[f] for f in FACTORS))
+    weights = [getattr(rule.weights, f) for f in FACTORS]
+    points = rules.factor_points(weights, [marks[f] for f in FACTORS], score)
+    return {
+        "score": str(score),
+        "marks": {f: str(marks[f].quantize(Decimal("0.01"), ROUND_HALF_UP)) for f in FACTORS},
+        "points": {f: str(p) for f, p in zip(FACTORS, points, strict=True)},
+    }
+
+
+def _whole_recommendation(lines: list[LineComparison]) -> str | None:
+    """The supplier recommended on every item, or None (items differ, a split, or nothing qualifies)."""
+    codes = {line.recommended for line in lines}
+    return next(iter(codes)) if len(codes) == 1 and None not in codes else None
+
+
 def comparison(
     db: Session,
     rfq_no: str,
@@ -833,16 +949,16 @@ def comparison(
         ).mappings()
     }
     awards: dict[int, list[tuple[str, Decimal]]] = defaultdict(list)
-    award_notes: dict[int, tuple[str | None, bool]] = {}
-    for line_no, supplier, qty, why, overridden in db.execute(
+    award_notes: dict[int, tuple[str | None, bool, str | None]] = {}
+    for line_no, supplier, qty, why, overridden, code in db.execute(
         text(
-            f"select rfq_line_no, supplier_code, qty, reason, overridden from award "  # noqa: S608
+            f"select rfq_line_no, supplier_code, qty, reason, overridden, reason_code from award "  # noqa: S608
             f"where rfq_no = :n and lapsed_at is null and {LIVE} order by qty desc, supplier_code"
         ),
         {"n": rfq_no},
     ):
         awards[line_no].append((supplier, qty))
-        award_notes[line_no] = (why, bool(overridden))
+        award_notes[line_no] = (why, bool(overridden), code)
     threshold = Decimal(_org_setting(db, "low_price_flag_pct", "40"))
     last = last_prices(db, sorted({line["item_code"] for line in lines if line["item_code"]}))
     vendors = _VendorScores(db, as_of)
@@ -919,7 +1035,7 @@ def comparison(
     registration = {q["no"]: q["gst_reg_type"] for q in quotes}
     for q in quotes:
         mine = of_quote.get(q["no"], [])
-        shares = rules.allocate(q["freight"] + q["packing_forwarding"], [o.value for o in mine])
+        shares = rules.allocate(_quote_charges(q), [o.value for o in mine])
         for o, share in zip(mine, shares, strict=True):
             landed = rules.landed_cost(o.value, share, sel.charged_rate(o.gst_rate, registration[q["no"]]))
             o.charges, o.tax, o.landed = landed.charges, landed.tax, landed.total
@@ -1019,8 +1135,9 @@ def comparison(
                 qualifying=_independent(counting, linked),
                 split=plan,
                 awarded_parts=parts,
-                award_reason=award_notes.get(line["line_no"], (None, False))[0],
-                award_overridden=award_notes.get(line["line_no"], (None, False))[1],
+                award_reason=award_notes.get(line["line_no"], (None, False, None))[0],
+                award_overridden=award_notes.get(line["line_no"], (None, False, None))[1],
+                award_reason_code=award_notes.get(line["line_no"], (None, False, None))[2],
                 supplier_allocation=supplier_allocation,
             )
         )
@@ -1047,11 +1164,14 @@ def comparison(
     suppliers = []
     price_tolerance = tolerances.in_force(db, as_of).decimal("supplier_price_pct", "2")
     due_date = min((line["need_by"] for line in lines if line["need_by"]), default=None)
+    stated_days = [int(q["quoted_payment_days"]) for q in quotes if q["quoted_payment_days"] is not None]
+    shortest_credit = min(stated_days, default=None)
+    cost_of_money = _cost_of_money(db)
     for q in quotes:
         offers = of_quote.get(q["no"], [])
         history = _history_numbers(vendors.get(q["supplier_code"]))
         judged = int(history["deliveries"] or 0)
-        charges = q["freight"] + q["packing_forwarding"]
+        charges = _quote_charges(q)
         values = [
             offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
             for offer in offers
@@ -1069,6 +1189,14 @@ def comparison(
             )
         else:
             gst = sum((offer.tax for offer in offers), Decimal(0))
+        total_compared = sel.total_cost(goods_value, charges, gst, credit)
+        quantities = [
+            ((o.qty_offered if o.qty_offered is not None else line_of[id(o)]["qty"]), line_of[id(o)]["uom"])
+            for o in offers
+        ]
+        one_off = rules.one_off_per_unit(q["one_off_charge"], quantities)
+        must_met, must_total = _must_haves(offers)
+        dates = [o.delivery_date for o in offers]
         suppliers.append(
             {
                 "supplier_code": q["supplier_code"],
@@ -1094,6 +1222,25 @@ def comparison(
                 ),
                 "freight": q["freight"],
                 "packing_forwarding": q["packing_forwarding"],
+                "insurance": q["insurance"],
+                "one_off_charge": q["one_off_charge"],
+                "one_off_label": q["one_off_label"],
+                "one_off_per_unit": one_off[0] if one_off else None,
+                "one_off_qty": one_off[1] if one_off else None,
+                "one_off_uom": quantities[0][1] if one_off else None,
+                "freight_included": q["freight_included"],
+                "price_basis": q["price_basis"],
+                "price_metal": q["price_metal"],
+                "price_base_rate": q["price_base_rate"],
+                "price_base_uom": q["price_base_uom"],
+                "goods_value": goods_value,
+                "must_met": must_met,
+                "must_total": must_total,
+                "delivery_date": max((d for d in dates if d), default=None) if all(dates) and dates else None,
+                "terms_worth": rules.terms_worth(
+                    total_compared, q["quoted_payment_days"], shortest_credit, cost_of_money
+                ),
+                "score_table": _supplier_score(offers, rule),
                 "payment_terms_code": q["payment_terms_code"],
                 "payment_days": q["payment_days"],
                 "quoted_payment_days": q["quoted_payment_days"],
@@ -1101,13 +1248,22 @@ def comparison(
                 "total_before_gst": before_gst,
                 "total_gst": gst,
                 "total_with_gst": before_gst + gst,
-                "total_compared": sel.total_cost(goods_value, charges, gst, credit),
+                "total_compared": total_compared,
                 "lines_quoted": sum(1 for line in lines if (q["no"], line["line_no"]) in qlines),
                 "asked_lines": asked.get(q["supplier_code"]),  # None: asked for every line
             }
         )
+    recommended = _whole_recommendation(result_lines)
     return Comparison(
         rfq_no=rfq_no,
+        cost_of_money_pct=cost_of_money,
+        shortest_credit_days=shortest_credit,
+        method=rule.method,
+        weights={f: getattr(rule.weights, f) for f in FACTORS},
+        rule_version=rule.version,
+        rule_from=rule.effective_from,
+        recommended_supplier=recommended,
+        why_recommended=_why_recommended(suppliers, recommended),
         min_quotes=rfq["min_quotes"] or _min_quotes(db, rfq["category_code"]),  # kept on the RFQ when it was made
         quotes_received=len(quotes),
         invited=len(invited),
@@ -1257,7 +1413,8 @@ def _check_split(line: LineComparison, parts: Parts) -> None:
 
 
 def _is_recommended(line: LineComparison, parts: Parts) -> bool:
-    """The choice is the recommendation: the cheapest qualifying offer, or the split the comparison recommends."""
+    """The choice is the recommendation: the offer the rule ranks first (the cheapest under total cost, the best score
+    under the weighted rule), or the split the comparison recommends."""
     if allocation := line.supplier_allocation:
         return allocation["status"] == "ready" and sorted(parts) == sorted(
             (part["supplier_code"], part["qty"]) for part in allocation["parts"]
@@ -1268,7 +1425,7 @@ def _is_recommended(line: LineComparison, parts: Parts) -> bool:
         return False
     supplier = parts[0][0]
     offer = next(o for o in line.offers if o.supplier_code == supplier)
-    return offer.compliant and supplier == line.recommended and supplier == line.cheapest
+    return offer.compliant and supplier == line.recommended
 
 
 def award(
@@ -1278,6 +1435,7 @@ def award(
     actor: Actor,
     *,
     reason: str | None = None,
+    reason_code: str | None = None,
     as_of: date,
     tenant: str | None = None,
     splits: dict[int, Parts] | None = None,
@@ -1288,10 +1446,18 @@ def award(
 ) -> AwardResult:
     """Select a supplier for RFQ lines (or share a line between suppliers, `splits`: line to supplier and quantity).
 
-    A written reason is required when a choice is not the recommended, cheapest qualifying offer (or the recommended
+    A written reason is required when a choice is not the recommended offer (or the recommended
     split), and when a line has fewer qualifying quotes than the route asked for. A selection is final for a line; the
     purchase orders follow from it, one per supplier.
+
+    The reason is the buyer's note; with a `reason_code` from the pick list (`sel.AWARD_REASONS`) the reason kept is
+    the code's words followed by the note, and the code is stored with the award.
     """
+    note = reason
+    try:
+        reason = sel.award_reason_words(reason_code, note)
+    except ValueError as exc:
+        raise QuoteError(str(exc)) from None
     rfq = db.execute(
         text("select status, request_no, kind, type from rfq where no = :n for update"), {"n": rfq_no}
     ).first()
@@ -1372,7 +1538,7 @@ def award(
     if (overridden or short) and not (reason and reason.strip()):
         why = []
         if overridden:
-            why.append("a choice is not the recommended, cheapest qualifying offer")
+            why.append("a choice is not the recommended offer")
         why.extend(short)
         raise QuoteError("a reason is required: " + " and ".join(why))
     supplier_why = {str(k): by_line[k].explanation for k in chosen}
@@ -1387,7 +1553,7 @@ def award(
             payload={
                 "rfq": rfq_no, "choices": {str(k): v for k, v in choices.items()},
                 "splits": {str(k): [[s, str(q)] for s, q in v] for k, v in (splits or {}).items()},
-                "reason": reason, "tenant": tenant, "regret_notes": regret_notes,
+                "reason": note, "reason_code": reason_code, "tenant": tenant, "regret_notes": regret_notes,
             },
             required_permission="sourcing.route_approve",
         )  # fmt: skip
@@ -1417,8 +1583,9 @@ def award(
             award_id = db.execute(
                 text(
                     "insert into award (rfq_no, rfq_line_no, supplier_code, quote_no, qty, price, reason, overridden, "
-                    "by_user, split, selection_rule, conditional, awarded_on, first_quote_price, negotiation_saving) "
-                    "values (:r, :l, :s, :q, :qty, :p, :why, :o, :by, :split, :rule, :cond, :on, :first, :saving) returning id"
+                    "by_user, split, selection_rule, conditional, awarded_on, first_quote_price, negotiation_saving, "
+                    "reason_code) values (:r, :l, :s, :q, :qty, :p, :why, :o, :by, :split, :rule, :cond, :on, :first, "
+                    ":saving, :code) returning id"
                 ),
                 {
                     "r": rfq_no,
@@ -1436,6 +1603,7 @@ def award(
                     "on": as_of,
                     "first": first,
                     "saving": saving,
+                    "code": reason_code if line_no in overridden or short else None,
                 },
             ).scalar_one()
             award_ids[str(line_no)].append(award_id)
@@ -1485,6 +1653,8 @@ def award(
             "supplier_why": supplier_why,
             "award_ids": award_ids,
             "overridden": overridden,
+            "reason_code": reason_code,
+            "reason_note": note,
             "too_few_quotes": short,
             "complete": complete,
         },
@@ -1580,7 +1750,8 @@ def _award_agreed(db: Session, payload: dict[str, Any], actor: Actor) -> dict[st
     buyer = running[1] if running else actor
     result = award(
         db, str(payload["rfq"]), {int(k): str(v) for k, v in dict(payload["choices"]).items()}, buyer,
-        reason=payload.get("reason"), as_of=business_today(), tenant=payload.get("tenant"),
+        reason=payload.get("reason"), reason_code=payload.get("reason_code"), as_of=business_today(),
+        tenant=payload.get("tenant"),
         splits={int(k): [(str(s), Decimal(q)) for s, q in v] for k, v in dict(payload.get("splits") or {}).items()},
         agreed=True, regret_notes=bool(payload.get("regret_notes", True)),
     )  # fmt: skip

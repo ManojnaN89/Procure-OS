@@ -138,6 +138,20 @@ def payment_terms_words(
     return "Immediate on receipt of invoice" if upper == "IMM" else raw.replace("_", " ")
 
 
+_CHARGES = {
+    "freight": "Freight",
+    "packing_forwarding": "Packing and forwarding",
+    "insurance": "Insurance",
+    "one_off": "One-off charge",
+    "installation": "Installation",
+}
+
+
+def charge_words(code: str) -> str:
+    """The name of an order's extra charge ('Packing and forwarding', never 'packing_forwarding')."""
+    return _CHARGES.get(code) or code.replace("_", " ").capitalize()
+
+
 def delivery_terms_words(code: str | None) -> str:
     """A stored delivery-terms code in words ('Delivered to our location', never 'for_destination')."""
     raw = (code or "").strip()

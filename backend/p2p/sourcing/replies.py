@@ -27,7 +27,7 @@ from p2p.ai_steps.quote_reading import Proposal, QuoteReading, RfqLine
 from p2p.ai_steps.runner import run_step
 from p2p.formulas import sender_auth
 from p2p.formulas.calendar import business_now, business_today
-from p2p.formulas.money import format_qty
+from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.orders import current_gst_rate
 from p2p.formulas.quantities import gst_rate
 from p2p.formulas.sourcing import is_late
@@ -647,7 +647,7 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         else None
     )
     proposal = reading_step.build_proposal(
-        reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers
+        reading, lines, received_on=received_on, calendar=calendar, line_numbers=line_numbers, source=source
     )
     proposal.problems.extend(notes)
     if proposal.payment_days is not None:
@@ -662,6 +662,14 @@ def read_reply(db: Session, tenant: str, email_id: int, gateway: Gateway | None,
         proposal.assumptions.append(f"Quoted warranty: {proposal.warranty_months} months")
     if proposal.freight_included:
         proposal.assumptions.append("Freight is included in the quoted price.")
+    if proposal.insurance:
+        proposal.assumptions.append(f"Insurance charged separately: {format_inr(proposal.insurance)}")
+    if proposal.one_off_charge:
+        what = f" ({proposal.one_off_label})" if proposal.one_off_label else ""
+        proposal.assumptions.append(f"One-off charge{what}: {format_inr(proposal.one_off_charge)}")
+    if proposal.price_basis == "linked":
+        base = f", base rate {format_inr(proposal.price_base_rate)}" if proposal.price_base_rate is not None else ""
+        proposal.assumptions.append(f"Price linked to {proposal.price_metal}{base}")
     if reading.valid_days is not None and reading.valid_until is None:
         proposal.assumptions.append(
             f"Validity of {reading.valid_days} days counted from receipt on {received_on:%d %b %Y}."
@@ -915,6 +923,16 @@ def confirm_draft(
                 valid_until=date.fromisoformat(proposal["valid_until"]) if proposal.get("valid_until") else None,
                 freight=Decimal(str(proposal.get("freight") or 0)),
                 packing_forwarding=Decimal(str(proposal.get("packing_forwarding") or 0)),
+                insurance=Decimal(str(proposal.get("insurance") or 0)),
+                one_off_charge=Decimal(str(proposal.get("one_off_charge") or 0)),
+                one_off_label=proposal.get("one_off_label"),
+                freight_included=True if proposal.get("freight_included") else None,
+                price_basis=proposal.get("price_basis") or "firm",
+                price_metal=proposal.get("price_metal"),
+                price_base_rate=Decimal(str(proposal["price_base_rate"]))
+                if proposal.get("price_base_rate") is not None
+                else None,
+                price_base_uom=proposal.get("price_base_uom"),
                 payment_terms_code=payment_code,
                 warranty_months=proposal.get("warranty_months"),
                 remarks="Freight included in the quoted price." if proposal.get("freight_included") else None,

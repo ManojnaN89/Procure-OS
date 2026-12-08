@@ -49,6 +49,15 @@ class QuoteTerms(BaseModel):
     freight_included: bool | None = None
     freight: Decimal | None = None
     warranty_months: int | None = None
+    # all optional: the supplier adds them only when they apply
+    packing_forwarding: Decimal | None = None
+    insurance: Decimal | None = None
+    one_off_charge: Decimal | None = None
+    one_off_label: str | None = Field(default=None, max_length=200)
+    price_basis: Literal["firm", "linked"] | None = None
+    price_metal: str | None = Field(default=None, max_length=60)
+    price_base_rate: Decimal | None = None
+    price_base_uom: str | None = Field(default=None, max_length=20)
 
     @field_validator("payment_days", "warranty_months", mode="before")
     @classmethod
@@ -59,13 +68,17 @@ class QuoteTerms(BaseModel):
         except ValueError as exc:
             raise portal.invalid(str(exc)) from None
 
-    @field_validator("freight", mode="before")
+    @field_validator("freight", "packing_forwarding", "insurance", "one_off_charge", "price_base_rate", mode="before")
     @classmethod
-    def freight_amount(cls, value: object) -> Decimal | None:
+    def freight_amount(cls, value: object, info: ValidationInfo) -> Decimal | None:
         if value is None:
             return None
+        label = {
+            "freight": "Freight amount", "packing_forwarding": "Packing charge", "insurance": "Insurance",
+            "one_off_charge": "One-off charge", "price_base_rate": "Base rate",
+        }[str(info.field_name)]  # fmt: skip
         try:
-            return round_money(input_rules.number(value, "Freight amount", places=2))
+            return round_money(input_rules.number(value, label, places=2))
         except ValueError as exc:
             raise portal.invalid(str(exc)) from None
 
@@ -90,7 +103,11 @@ REQUIRED_TERMS = {
     "warranty_months": "Enter warranty in months.",
     "valid_until": "Enter a valid-until date.",
 }
-TERM_FIELDS = (*REQUIRED_TERMS, "freight", "remarks")
+OPTIONAL_TERMS = (
+    "packing_forwarding", "insurance", "one_off_charge", "one_off_label",
+    "price_basis", "price_metal", "price_base_rate", "price_base_uom",
+)  # fmt: skip
+TERM_FIELDS = (*REQUIRED_TERMS, "freight", "remarks", *OPTIONAL_TERMS)
 HEADINGS = {
     "quantity": "qty",
     "qty": "qty",
@@ -345,6 +362,16 @@ def validate_offer(
                 raise ValueError("Freight amount must be zero or more.")
             if terms.get("freight_included") and freight:
                 raise ValueError("Clear the freight amount when freight is included.")
+        for name, label in (
+            ("packing_forwarding", "Packing charge"), ("insurance", "Insurance"), ("one_off_charge", "One-off charge"),
+        ):  # fmt: skip
+            if (terms.get(name) or 0) < 0:
+                raise ValueError(f"{label} must be zero or more.")
+        linked = terms.get("price_basis") == "linked"
+        if linked and not (terms.get("price_metal") or "").strip():
+            raise ValueError("Name the metal the price is linked to.")
+        if not linked and (terms.get("price_metal") or terms.get("price_base_rate") is not None):
+            raise ValueError("Choose a price linked to a metal before giving the metal and its base rate.")
         for line in lines:
             asked = offered[line.line_no]
             field = f"Line {line.line_no}"
@@ -455,11 +482,14 @@ def _insert(ctx: PortalContext, **values: Any) -> dict[str, Any]:
                 "insert into supplier_portal_quote_draft "
                 "(id, supplier_code, rfq_no, rfq_revision, author, revision, state, file_id, lines, issues, evidence, "
                 "quote_id, policy_revision, valid_until, remarks, payment_days, freight_included, freight, "
-                "warranty_months) overriding system value "
+                "warranty_months, packing_forwarding, insurance, one_off_charge, one_off_label, price_basis, "
+                "price_metal, price_base_rate, price_base_uom) overriding system value "
                 "values (coalesce(:id, nextval(pg_get_serial_sequence('supplier_portal_quote_draft', 'id'))), "
                 ":supplier, :rfq, :rfq_revision, :author, :revision, :state, :file, cast(:lines as jsonb), "
                 "cast(:issues as jsonb), cast(:evidence as jsonb), :quote, :policy, :valid_until, :remarks, "
-                ":payment_days, :freight_included, :freight, :warranty_months) returning *"
+                ":payment_days, :freight_included, :freight, :warranty_months, :packing_forwarding, :insurance, "
+                ":one_off_charge, :one_off_label, :price_basis, :price_metal, :price_base_rate, :price_base_uom) "
+                "returning *"
             ),
             params,
         )
@@ -478,7 +508,11 @@ def _insert(ctx: PortalContext, **values: Any) -> dict[str, Any]:
             "state": row["state"],
             "valid_until": row["valid_until"],
             "has_remarks": bool(row["remarks"]),
-            **{field: row[field] for field in ("payment_days", "freight_included", "freight", "warranty_months")},
+            **{
+                field: row[field]
+                for field in ("payment_days", "freight_included", "freight", "warranty_months", *OPTIONAL_TERMS)
+                if field in ("payment_days", "freight_included", "freight", "warranty_months") or row[field] is not None
+            },
         },
         reason=" ".join(issue["field"] for issue in _reading_issues(row["issues"])) or None,
         rule_version=str(ctx.policy_version.revision),
@@ -676,6 +710,15 @@ def _enter_quote(
         valid_until=row["valid_until"],
         payment_terms_code=payment_code,
         freight=row["freight"] or Decimal(0),
+        packing_forwarding=row["packing_forwarding"] or Decimal(0),
+        insurance=row["insurance"] or Decimal(0),
+        one_off_charge=row["one_off_charge"] or Decimal(0),
+        one_off_label=row["one_off_label"],
+        freight_included=row["freight_included"],
+        price_basis=row["price_basis"] or "firm",
+        price_metal=row["price_metal"],
+        price_base_rate=row["price_base_rate"],
+        price_base_uom=row["price_base_uom"],
         warranty_months=row["warranty_months"],
         remarks=remarks,
         channel="portal",

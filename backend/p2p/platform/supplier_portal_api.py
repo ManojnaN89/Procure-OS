@@ -21,7 +21,7 @@ from p2p.formulas.calendar import IST, business_now
 from p2p.formulas.comparison import allocate, landed_cost
 from p2p.formulas.fy import financial_year
 from p2p.formulas.money import round_money
-from p2p.formulas.words import delivery_terms_words
+from p2p.formulas.words import charge_words, delivery_terms_words
 from p2p.invoices import runs, tolerances
 from p2p.masters import suppliers
 from p2p.orders import confirmation, dispatch, dispatch_notes, document, quotes, supplier_links
@@ -546,7 +546,7 @@ def _order_facts(ctx: PortalContext, records: list[dict[str, Any]], *, detail: b
             else None,
             charges=[
                 {
-                    "label": "Freight" if charge["type"] == "freight" else "Packing and forwarding",
+                    "label": charge_words(charge["type"]),
                     "amount": charge["amount"],
                 }
                 for charge in snapshot.get("charges", [])

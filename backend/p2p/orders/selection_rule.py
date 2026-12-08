@@ -54,6 +54,7 @@ def _rule(row: dict[str, Any]) -> sel.SelectionRule:
         ),
         tie_break=tuple(t for t in str(row["tie_break"]).split(",") if t),
         input_credit=bool(row["input_credit"]),
+        effective_from=row["effective_from"],
     )
 
 
@@ -187,6 +188,7 @@ def save_rule(
         weights=weights or current.weights,
         tie_break=current.tie_break if tie_break is None else tie_break,
         input_credit=current.input_credit if input_credit is None else input_credit,
+        effective_from=effective_from,
     )
     problems = sel.check_rule(new.method, new.weights, new.tie_break)
     if problems:
