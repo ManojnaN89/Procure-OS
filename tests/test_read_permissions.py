@@ -135,6 +135,7 @@ HANDLER_GUARDED = {  # no permission dependency: the handler or its service asks
     "/api/reconciliation/msme/year-end-banner": "need_any in the handler",
     "/api/recovery-claims": "invoice.view or po.create, checked in the handler",
     "/api/records/{kind}/{no:path}/activity": "the requested record's read permission, checked in the handler",
+    "/api/trace/tree/{no}": "the rule of the document's own page (doc_tree.PageAccess), checked in the handler",
 }
 
 

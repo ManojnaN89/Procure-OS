@@ -7,6 +7,7 @@ from typing import Any
 
 from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
+from p2p.formulas.quantities import unit_totals
 from p2p.formulas.words import count
 from p2p.mrp import buy_preview
 from p2p.orders import contracts, presentation
@@ -60,8 +61,8 @@ def request_count(lines: list[dict[str, Any]]) -> int:
 
 
 def requisitions_to_buy(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One row per requisition for the approved lines still to source: its items, quantity (when one unit covers every
-    line), value, earliest need-by and the buyer's next step by the route of its lines."""
+    """One row per requisition for the approved lines still to source: its items, quantity (the total of each unit),
+    value, earliest need-by and the buyer's next step by the route of its lines."""
     by_request: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for line in lines:
         by_request[line["request_no"]].append(line)
@@ -69,13 +70,11 @@ def requisitions_to_buy(env: Env, lines: list[dict[str, Any]]) -> list[dict[str,
     out = []
     for no, group in by_request.items():
         group.sort(key=lambda g: g["line_no"])
-        units = {g["uom"] for g in group}
         needs = [g["need_by"] for g in group if g["need_by"]]
         out.append({
             "request_no": no, "names": [g["name"] for g in group], "owner": ", ".join(dict.fromkeys(g["owner"] for g in group)),
             "line_count": len(group), "tone": rules.worst(*(g["tone"] for g in group)),
-            "qty": sum((g["qty"] for g in group), Decimal(0)) if len(units) == 1 else None,
-            "uom": units.pop() if len(units) == 1 else None,
+            "unit_totals": unit_totals((g["uom"], g["qty"]) for g in group),
             "value": sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
             "need_by": min(needs, default=None), "step": step_of(env, router, group),
             "since": min((g["decided_at"] for g in group if g["decided_at"]), default=None),

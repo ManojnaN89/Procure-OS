@@ -84,7 +84,7 @@ def test_sunday_is_included_in_the_to_pay_card_and_monday_is_outside(env: Env, m
     # When the board builds the to-pay card (the company has set no run day)
     tile = finance.pay_figure(env, rows, [])
     # Then only Sunday's invoice is counted, as a plain count, and the card opens the Payments page's To pay tab
-    assert tile["label"] == "To pay this week" and tile["value"] == "1"
+    assert tile["label"] == "Due for payment" and tile["value"] == "1"
     assert tile["href"] == "#/payments?view=to-pay"
 
 

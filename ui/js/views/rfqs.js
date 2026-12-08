@@ -485,6 +485,7 @@ const RfqsView = {
     this.wireSources(container, r);
     this.wireAward(container, r);
     UI.loadStyles("/css/message-thread.css");
+    void TrackerTab.mount(container);
     DocTimeline.mount(container.querySelector("[data-rfq-timeline]"), `/api/rfqs/${encodeURIComponent(r.id)}/timeline`, "Nothing has happened to this request yet.", r.id);
     const thread = container.querySelector("[data-rfq-messages]");
     if (thread) void MessageThread.mount(thread, {
@@ -533,6 +534,7 @@ const RfqsView = {
             ${r.can_edit_invitees ? '<button type="button" class="btn" data-edit-invitees>Edit suppliers</button>' : ""}
             <div id="rfqInvitees" hidden></div><div id="rfqPreview" aria-live="polite"></div>
             ${this.sendBar(r)}</section></div>` },
+      TrackerTab.tab(r.id),
       { key: "activity", label: "Activity", html: `<div class="rfq-tab"><section class="card" data-rfq-activity
         aria-label="Activity" data-rfq-timeline></section><div data-rfq-decision-trail></div></div>` },
       { key: "messages", label: "Messages", html: Auth.can("rfq.send") && r.sent_at ? '<div class="rfq-tab" data-rfq-messages></div>' : "" },

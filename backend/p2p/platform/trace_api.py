@@ -1,9 +1,11 @@
 """The chain from a plan line to an RFQ: one read-only service the tracker, the strips and the trace links all read.
 
-Three reads, no writes, open to any signed-in person of the company: the plan-to-RFQ tracker, the trace of one record
-(back to its plan line and forward to the RFQ), and what happens next. The service itself is `plan_tracker`; these
-routes only shape it, and answer a missing record with a plain sentence (or, for the strip on a record page, with an
-empty chain: a record raised by hand is not on a plan line, and that is not a failure).
+Four reads, no writes. Three are open to any signed-in person of the company: the plan-to-RFQ tracker, the trace of one
+record (back to its plan line and forward to the RFQ), and what happens next. The fourth is the tree of documents on the
+Tracker tab of a purchase request, quotation request or order, shown to whoever may open that document's page. The service
+behind the first three is `plan_tracker`; these routes only shape it, and answer a missing record with a plain sentence
+(or, for the strip on a record page, with an empty chain: a record raised by hand is not on a plan line, and that is not
+a failure).
 """
 
 from typing import Annotated, Any
@@ -13,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.words import count
+from p2p.invoices import doc_tree, track
 from p2p.platform import plan_progress, plan_tracker, routing
 from p2p.platform.permissions import reads
 
@@ -78,3 +81,13 @@ def trace_next(db: Db, ctx: Ctx, kind: str, no: str, soft: bool = False) -> dict
         if soft:
             return {"on_plan": False, "message": "", "screen": None, "label": "", "stage": None, "state": None}
         raise HTTPException(404, str(exc)) from None
+
+
+@router.get("/tree/{no}")
+def document_tree(db: Db, ctx: Ctx, no: str) -> dict[str, Any]:
+    """The Tracker tab: the purchase request, its quotation requests and orders as a tree, in words (no amounts)."""
+    found = track.document_key(db, no)
+    access = doc_tree.PageAccess(db, ctx.user_id)
+    if found is None or found[0] not in doc_tree.KINDS or not access.can_open(*found):
+        raise HTTPException(404, "Document not found")
+    return doc_tree.DocumentTree(db, access, *found).build()

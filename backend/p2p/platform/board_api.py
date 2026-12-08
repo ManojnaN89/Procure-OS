@@ -6,7 +6,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.formulas.money import format_qty
 from p2p.platform import boards, reference, routing
 from p2p.platform.boards import admin, buying, finance, manager, supply
 from p2p.platform.boards.common import Env
@@ -59,8 +58,7 @@ def requests_to_buy(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
             "record": r["request_no"],
             "item": r["names"][0] + (f" and {len(r['names']) - 1} more" if len(r["names"]) > 1 else ""),
             "items": r["names"],
-            "qty": format_qty(r["qty"]) if r["qty"] is not None else None,
-            "uom": r["uom"],
+            "unit_totals": r["unit_totals"],
             "owner": r["owner"],
             "due": r["need_by"],
             "value": str(r["value"]),

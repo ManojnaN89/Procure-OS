@@ -80,6 +80,7 @@ from p2p.platform import (
 from p2p.platform import files as file_store
 from p2p.platform.permissions import (
     CONTRACTS,
+    ORDER_PAGE,
     QUOTATIONS,
     SCREENS,
     PermissionDenied,
@@ -768,8 +769,8 @@ def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> d
         "first_uom": r.get("first_uom"),
         "item_names": r.get("item_names") or [],
         "earliest_need_by": r["earliest_need_by"].isoformat() if r.get("earliest_need_by") else None,
-        # one quantity only when a single unit covers every line; otherwise the screen says "mixed"
-        "total_quantity": _qty(r.get("total_quantity")) if r.get("n_uoms") == 1 else None,
+        # the total of each unit, the unit most lines use first; the screen shows the first and marks the rest
+        "unit_totals": input_rules.unit_totals((u["uom"], Decimal(u["qty"])) for u in r.get("line_quantities") or []),
         "buying_routes": r.get("buying_routes") or [],
     }
 
@@ -813,8 +814,8 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
         " where l.request_no = r.no order by l.line_no limit 1) as first_item, "
         "(select qty from request_line where request_no = r.no order by line_no limit 1) as first_quantity, "
         "(select uom from request_line where request_no = r.no order by line_no limit 1) as first_uom, "
-        "(select sum(qty) from request_line where request_no = r.no) as total_quantity, "
-        "(select count(distinct uom) from request_line where request_no = r.no) as n_uoms, "
+        "(select coalesce(jsonb_agg(jsonb_build_object('uom', uom, 'qty', qty::text) order by line_no), '[]'::jsonb) "
+        " from request_line where request_no = r.no) as line_quantities, "
         "(select min(coalesce(l.need_by, r.need_by)) from request_line l where l.request_no = r.no) as earliest_need_by, "
         "(select coalesce(jsonb_agg(coalesce(i.name, l.free_text, l.item_code) order by l.line_no), '[]'::jsonb) "
         " from request_line l left join item i on i.code = l.item_code where l.request_no = r.no) as item_names, "
@@ -2895,13 +2896,7 @@ def _po_contact(db: Session, supplier: str, address: str | None) -> dict[str, An
 
 @router.get(
     "/purchase-orders/{no}",
-    dependencies=[
-        Depends(
-            require_any(
-                *SCREENS["orders_read"], "grn.inspect", "mrp.run", "material.manage", what="see purchase orders"
-            )
-        )
-    ],
+    dependencies=[Depends(require_any(*ORDER_PAGE, what="see purchase orders"))],
 )
 def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(db, _PO_SELECT + " where p.no = :n", n=no)

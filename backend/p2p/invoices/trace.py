@@ -283,12 +283,13 @@ def _material_requests(db: Session, mrs: set[str], who: People) -> list[dict[str
 def _requests(db: Session, requests: set[str], who: People) -> list[dict[str, Any]]:
     approved = _approvals(db, "approval_step", "request_no", requests, who)
     return [
-        _item(r["no"], r["created_at"], r["status"], qty=r["qty"], amount=r["total_value"],
-              who=who(r["requester"]) or ("System" if r["channel"] == "planning" else None),
-              detail=approved.get(r["no"], ""))
+        {**_item(r["no"], r["created_at"], r["status"], qty=r["qty"], amount=r["total_value"],
+                 who=who(r["requester"]) or ("System" if r["channel"] == "planning" else None),
+                 detail=approved.get(r["no"], "")),
+         "need_by": r["need_by"]}
         for r in _rows(
             db,
-            "select r.no, r.created_at, r.status, r.total_value, r.channel, "
+            "select r.no, r.created_at, r.status, r.total_value, r.channel, r.need_by, "
             "coalesce(nullif(btrim(r.requester), ''), nullif(btrim(r.owner_code), ''), "
             "(select nullif(v.made_by, '') from request_version v where v.request_no = r.no "
             " order by v.version limit 1), nullif(btrim(r.on_behalf_of), '')) as requester, "
@@ -303,7 +304,9 @@ def _rfqs(db: Session, requests: set[str], pos: set[str], who: People, seed: str
     out = []
     for r in _rows(
         db,
-        "select q.no, coalesce(q.sent_at, q.created_at) as at, q.status, q.buyer, "
+        "select q.no, coalesce(q.sent_at, q.created_at) as at, q.status, q.buyer, q.due_date, "
+        "(select coalesce(array_agg(x), '{}') from (select request_no as x from rfq_line where rfq_no = q.no "
+        " union select q.request_no) s where x is not null) as requests, "
         "(select count(*) from rfq_supplier s where s.rfq_no = q.no) as asked, "
         "(select count(distinct supplier_code) from quote where rfq_no = q.no) as quotes, "
         "(select case when count(*) = 1 then max(qty) end from rfq_line where rfq_no = q.no) as qty from rfq q where q.no in "
@@ -321,8 +324,9 @@ def _rfqs(db: Session, requests: set[str], pos: set[str], who: People, seed: str
         )
         won = f"; awarded to {', '.join(a['supplier_code'] for a in awards)}" if awards else ""
         out.append(
-            _item(r["no"], r["at"], r["status"], qty=r["qty"], who=who(awards[0]["by_user"] if awards else r["buyer"]),
-                  detail=f"{count(r['asked'], 'supplier')} asked, {r['quotes']} quoted{won}")
+            {**_item(r["no"], r["at"], r["status"], qty=r["qty"], who=who(awards[0]["by_user"] if awards else r["buyer"]),
+                     detail=f"{count(r['asked'], 'supplier')} asked, {r['quotes']} quoted{won}"),
+             "requests": sorted(r["requests"]), "asked": r["asked"], "quotes": r["quotes"], "due": r["due_date"]}
         )  # fmt: skip
     return out
 
@@ -340,6 +344,8 @@ def _orders(db: Session, pos: set[str], who: People, focus: frozenset[str] | Non
     for r in _rows(
         db,
         "select po.no, po.created_at, po.approved_at, po.status, po.total, po.buyer, po.version, po.touchless, "
+        "po.rfq_no, po.contract_code, "
+        "min(coalesce(l.promised_date, l.need_by)) filter (where l.status not in ('cancelled', 'closed', 'received')) as due, "
         "coalesce(s.trade_name, s.legal_name) as supplier, case when count(l.line_no) = 1 then max(l.qty) end as qty, "
         "count(distinct l.line_no) filter (where l.status <> 'cancelled') as deliveries, "
         "sum(case when l.status = 'cancelled' then 0 else greatest(l.qty - l.received_qty - l.short_closed_qty, 0) end) as to_receive, "
@@ -369,7 +375,8 @@ def _orders(db: Session, pos: set[str], who: People, focus: frozenset[str] | Non
             {**_item(r["no"], r["approved_at"] or r["created_at"], r["status"], qty=r["qty"], amount=r["total"],
                      who=who(r["buyer"]), detail="; ".join(x for x in parts if x),
                      sources=[_source_row(s) for s in shown]),
-             "to_receive": r["to_receive"], "to_invoice": r["to_invoice"], "closure": state}
+             "to_receive": r["to_receive"], "to_invoice": r["to_invoice"], "closure": state,
+             "supplier": r["supplier"], "rfq_no": r["rfq_no"], "contract": r["contract_code"], "due": r["due"]}
         )  # fmt: skip
     return out
 
@@ -441,6 +448,8 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
         db,
         "select i.no, i.type, i.supplier_invoice_no, i.invoice_date, i.status, i.total, i.entered_by, i.due_date, "
         "i.block_reason, (select case when count(*) = 1 then max(qty) end from invoice_line where invoice_no = i.no) as qty, "
+        "(select coalesce(array_agg(distinct po_no), '{}') from invoice_line where invoice_no = i.no "
+        " and po_no is not null) as orders, "
         "(select l.outcome from gstr2b_line l join gstr2b_import x on x.id = l.import_id "
         " where l.our_invoice_no = i.no and x.current order by l.id desc limit 1) as gstr2b "
         "from invoice i where i.no = any(:i) order by i.invoice_date, i.no",
@@ -454,8 +463,9 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
         if r["gstr2b"]:
             parts.append(f"GSTR-2B: {str(r['gstr2b']).replace('_', ' ')}")
         out.append(
-            _item(r["no"], r["invoice_date"], r["status"], qty=r["qty"], amount=r["total"], who=who(r["entered_by"]),
-                  detail="; ".join(parts), sources=serves.get(r["no"]))
+            {**_item(r["no"], r["invoice_date"], r["status"], qty=r["qty"], amount=r["total"], who=who(r["entered_by"]),
+                     detail="; ".join(parts), sources=serves.get(r["no"])),
+             "type": r["type"], "orders": r["orders"]}
         )  # fmt: skip
     return out
 
