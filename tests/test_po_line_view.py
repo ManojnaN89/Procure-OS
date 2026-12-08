@@ -137,15 +137,32 @@ def test_the_trail_names_how_the_request_was_approved_or_that_it_needed_no_appro
     store: Session, outbox: Outbox
 ) -> None:
     from p2p.approvals import outcome
+    from p2p.platform import audit, sod
+    from p2p.platform.sod import Actor
 
-    # Given an order whose request went through the approval rules
+    # Given an order whose request has no approval on record: it needed none, so there is no Approved step
     po_no, headers = _order(store)
+    request_no = store.execute(text("select request_no from po where no = :n"), {"n": po_no}).scalar_one()
+    assert client.get(f"/api/purchase-orders/{po_no}", headers=headers).json()["record"]["request_approval"] is None
 
-    # When the order page asks how it was approved
+    # When a person approves it, the step names them and the day is the approval's own audit row
+    approver = store.execute(text("select code, name from org_user order by code limit 1")).one()
+    store.execute(
+        text(
+            "insert into approval_step (request_no, round, step, role, approver, status, acted_by, acted_at) "
+            "values (:n, 1, 1, 'manager', :a, 'approved', :a, now())"
+        ),
+        {"n": request_no, "a": approver.code},
+    )
+    audit.record(store, sod.user(1), "request.approved", "request", request_no)
+    store.commit()
     given = client.get(f"/api/purchase-orders/{po_no}", headers=headers).json()["record"]["request_approval"]
+    assert (given["kind"], given["name"]) == ("person", approver.name) and given["at"]
 
-    # Then it is a person or the value rule, with a date; and a request nothing approved has no Approved step at all
-    assert given["kind"] in ("person", "automatic") and given["at"]
-    assert (given["kind"] == "person") == bool(given["name"])
-    assert outcome.of_request(store, "R-NO-SUCH-REQUEST") is None  # nothing approved it
+    # And a request the value rule approved is "automatic" with no name
+    audit.record(store, Actor("rule", "R1"), "request.auto_approve", "request", "R-AUTO")
+    store.commit()
+    automatic = outcome.of_request(store, "R-AUTO")
+    assert automatic is not None and (automatic["kind"], automatic["name"]) == ("automatic", None)
+    assert outcome.of_request(store, "R-NO-SUCH-REQUEST") is None
     assert outcome.of_request(store, None) is None

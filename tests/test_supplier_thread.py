@@ -261,7 +261,9 @@ def test_the_invitations_of_a_quotation_request_are_from_whoever_confirmed_sendi
         if (shop.execute(text("select count(*) from user_profile where role = 'Buyer'")).scalar_one())
         else int(_logins(shop)["buyer"])
     )
-    shop.execute(text("update rfq set confirmed_by = :u, confirmed_via = 'user' where no = :r"), {"u": buyer, "r": rfq})
+    shop.execute(
+        text("update rfq set confirmed_by = :u, confirmed_via = 'proposal' where no = :r"), {"u": buyer, "r": rfq}
+    )
     shop.commit()
 
     # When the buyer reads the thread
@@ -269,4 +271,5 @@ def test_the_invitations_of_a_quotation_request_are_from_whoever_confirmed_sendi
 
     # Then every invitation names that buyer, not an automated action
     senders = {m["sender"] for s in body["suppliers"] for m in s["messages"] if m["direction"] == "out"}
-    assert senders == {"A Buyer"}
+    named = shop.execute(text("select display_name from user_profile where user_id = :u"), {"u": buyer}).scalar_one()
+    assert senders == {named}
