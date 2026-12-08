@@ -52,24 +52,31 @@ const PaymentsView = {
     return escapeHtml((labels[key] || {}).plural || fallback);
   },
 
-  async render(container, { id, workSection, on, window, filter, advances, payment } = {}) {
+  async render(container, { id, workSection, on, window, filter, advances, payment, view, change } = {}) {
     if (!this.canRead() && !(workSection === "tds" && Auth.can("tds.confirm"))) {
       container.innerHTML = UI.errorState({ title: "Payments are not available to your role", text: "Ask an administrator for payment access if you need to plan or approve a run." });
       return;
     }
-    if (id?.startsWith("PAY-") || (!id && payment && workSection === "runs")) {
+    // the sub-paths of the old menu (`#/payments/due`, `/runs`, `/tds`) and a run's number share one position
+    if (["tds", "advances"].includes(id)) { workSection = id; id = undefined; }
+    const asView = FinancePayments.ALIASES[id];
+    if (asView && !workSection) { view = view || asView; id = undefined; }
+    if (id?.startsWith("PAY-") || (!id && payment)) {
       const number = id || payment;
       const turn = Router.turn;
       try {
         const { run } = await API.getJSON(`/api/payments/${encodeURIComponent(number)}/run`);
-        if (container.isConnected && turn === Router.turn) return this.renderRun(container, run, number);
+        if (container.isConnected && turn === Router.turn) return FinancePayments.run(container, run, number);
       } catch (error) {
         if (container.isConnected && turn === Router.turn) container.innerHTML = error.status === 403
           ? UI.noAccess({ what: "this payment", error }) : UI.errorState({ title: "Payment run could not load" });
       }
       return;
     }
-    if (id && workSection !== "advances") return this.renderRun(container, id, payment);
+    if (id && workSection !== "advances") return FinancePayments.run(container, id, payment);
+    // the plan preview of "due by" (a dashboard link) and the TDS and advance pages keep their own screens
+    const old = ["tds", "advances"].includes(workSection) || filter === "pay_by";
+    if (!old) return FinancePayments.page(container, { view, change, id, filter });
     return this.renderList(container, workSection, { on, window, filter, id, advances });
   },
 
@@ -697,7 +704,8 @@ const PaymentsView = {
     const candidate = row.candidate_id;
     const canReview = !candidate || row.review?.can_review && row.review?.status === "pending";
     const callback = row.review?.callback;
-    const form = canReview && row.methods.length ? `<form class="form-grid" data-verify-account>
+    const methods = row.review?.methods?.length ? row.review.methods : row.methods;
+    const form = canReview && methods.length ? `<form class="form-grid" data-verify-account>
       ${candidate ? `<label>Spoke to<input name="spoke_to" maxlength="160" autocomplete="off"></label>
         <label class="check-field"><input type="checkbox" name="confirmed"> They confirmed the new account ending
           ${this.esc((row.account_mask || "").slice(-4))}</label>
@@ -705,7 +713,7 @@ const PaymentsView = {
         <label>Account number on the proof<input name="confirmed_account_no" inputmode="numeric" autocomplete="off" required></label>
         <label>One-time code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" disabled required></label>` : ""}
       <label>Verification method<select name="method" required><option value="">Choose a method</option>
-        ${row.methods.map((method) => `<option value="${this.esc(method)}">${this.esc(Terms.plain(method))}</option>`).join("")}</select></label>
+        ${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(Terms.plain(method))}</option>`).join("")}</select></label>
       <label>Proof of account<input type="file" name="proof" accept=".pdf,.png,.jpg,.jpeg"${row.evidence_id ? "" : " required"}></label>
       ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary"${candidate ? " disabled" : ""}>Verify bank account</button>` })}
       <div data-bank-result role="status"></div>
@@ -754,15 +762,14 @@ const PaymentsView = {
     };
   },
 
-  wireBankReview(host, row, container) {
-    const href = "#/payments/bank-verification";
+  wireBankReview(host, row, container, { href = "#/payments/bank-verification", reload = () => this.bankVerification(container) } = {}) {
     FinanceDisplay.bindDownloads(host, href);
     const done = async (outcome) => {
       UI.actionToast({ outcome, detail: row.supplier.name, next: { message: "Bank verification queue updated" }, href });
       UI.moveToasts(host);
       if (host.tagName === "DIALOG") host.querySelector("[data-close-panel]").click();
       if (location.hash !== href) location.hash = href;
-      else await this.bankVerification(container);
+      else await reload();
     };
     const reject = host.querySelector("[data-bank-reject]");
     if (reject) reject.onsubmit = (event) => {
@@ -1110,9 +1117,10 @@ const PaymentsView = {
     }) : "";
   },
 
-  runControls(run) {
+  runControls(run, { preview = true } = {}) {
     const actions = [];
     const fields = [];
+    const reasons = [];
     if (run.can_submit_review) {
       if (run.pending_tds_invoices.length && Auth.can("tds.confirm")) {
         actions.push('<a class="btn btn-primary" href="#/payments/tds">Confirm TDS</a>');
@@ -1123,16 +1131,19 @@ const PaymentsView = {
     if (run.can_approve) {
       const approval = this.approvalControls(run);
       actions.push(approval.approve, approval.code, '<button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>');
-      fields.push(approval.fields, '<label class="field">Rejection reason<input id="rejectReason"></label>');
+      fields.push(approval.fields);
+      reasons.push('<label class="field" data-reason-field>Rejection reason<input id="rejectReason"></label>');
     }
     if (run.can_file && this.canPropose()) actions.unshift('<button type="button" class="btn btn-primary" id="makeFile">Make bank file</button>');
-    if (run.has_file && Auth.can("payment.view")) actions.push('<button type="button" class="btn" id="showFile">Show bank file</button>',
-      '<button type="button" class="btn" id="downloadFile">Download bank file</button>');
+    if (run.has_file && Auth.can("payment.view")) {
+      if (preview) actions.push('<button type="button" class="btn" id="showFile">Show bank file</button>');
+      actions.push('<button type="button" class="btn" id="downloadFile">Download bank file</button>');
+    }
     if (run.can_cancel && this.canPropose()) {
-      fields.push('<label class="field">Cancellation reason<input id="cancelReason"></label>');
+      reasons.push('<label class="field" data-reason-field>Cancellation reason<input id="cancelReason"></label>');
       actions.push('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>');
     }
-    return { actions: actions.join(""), fields: fields.join("") };
+    return { actions: actions.join(""), fields: [...fields, ...reasons].join(""), approvalFields: fields.join(""), reasons: reasons.join("") };
   },
 
   runStage(run) {

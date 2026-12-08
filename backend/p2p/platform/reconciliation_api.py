@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.fy import financial_year
-from p2p.invoices import bank_statement, reconciliation, track, vendor_statement
+from p2p.invoices import bank_statement, recon_status, reconciliation, track, vendor_statement
 from p2p.invoices.service import InvoiceError
 from p2p.platform import files, parsing, ratelimit, routing, settings
 from p2p.platform.permissions import can_anywhere, need_any, require
@@ -160,6 +160,20 @@ def bank_lines(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     """Bank statement lines no payment fitted, each with the payments it could be."""
     need_any(db, ctx.user_id, "payment.view", "payment.propose")
     return wire(bank_statement.open_lines(db))  # type: ignore[no-any-return]
+
+
+@router.get("/reconciliation/bank-lines/matched")
+def matched_bank_lines(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    """Bank statement lines a payment stands for, newest first."""
+    need_any(db, ctx.user_id, "payment.view", "payment.propose")
+    return wire(bank_statement.matched_lines(db))  # type: ignore[no-any-return]
+
+
+@router.get("/reconciliation/status")
+def status(db: Db, ctx: Ctx) -> dict[str, Any]:
+    """How many of the four checks are done for the last month that has ended."""
+    need_any(db, ctx.user_id, *BOOKS)
+    return recon_status.status(db, business_today())
 
 
 @router.post("/reconciliation/bank-lines/{line_id}/confirm")

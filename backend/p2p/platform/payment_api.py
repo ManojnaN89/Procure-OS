@@ -16,11 +16,12 @@ from sqlalchemy.orm import Session
 from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
-from p2p.invoices import advances, bank_statement, notes, runs, settlement, tds
+from p2p.invoices import advances, bank_statement, notes, runs, settlement, tds, to_pay
 from p2p.invoices.service import InvoiceError
-from p2p.masters import suppliers
+from p2p.masters import bank_changes, suppliers
 from p2p.platform import input_policy, permissions, routing
 from p2p.platform.permissions import refused, require
+from p2p.platform.reconciliation_api import wire
 from p2p.platform.rows import rows as _rows
 
 router = APIRouter(prefix="/api", tags=["payments"])
@@ -33,6 +34,7 @@ TWO_HUNDRED_TWO = (
     "a bank reference is", "the refund must", "say which rows", "a reason is needed to change",
     "the advance must", "the terms allow", "the amounts differ", "the statement needs",
 )  # fmt: skip
+MAX_CHOSEN = 500  # invoices one run may be asked for by number
 FORBIDDEN = (
     "segregation of duties",
     "this run waits",
@@ -159,6 +161,20 @@ def due(
     return result
 
 
+@router.get("/payment-runs/to-pay")
+def to_pay_list(db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Every approved invoice not yet in a run, soonest due first, with what stops it being paid now."""
+    _may_read(db, ctx)
+    return wire(to_pay.to_pay(db, business_today()))  # type: ignore[no-any-return]
+
+
+@router.get("/supplier-bank-changes")
+def bank_change_list(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    """Supplier bank-detail changes waiting for verification (account numbers masked)."""
+    _may_read(db, ctx)
+    return wire(bank_changes.pending(db))  # type: ignore[no-any-return]
+
+
 def _later_due(db: Session, run_date: date) -> dict[str, Any] | None:
     horizon = input_policy.DUE_VIEW_WINDOW_MAX
     invoices = [
@@ -226,6 +242,8 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
         select r.no, r.run_date, r.status, r.total, r.created_at, r.approved_at, r.cancel_reason,
                r.proposed_by, r.proposal_id,
                (select count(*) from payment p where p.run_no = r.no) as payments,
+               (select count(*) from payment_allocation a join payment p on p.no = a.payment_no
+                join invoice i on i.no = a.invoice_no where p.run_no = r.no and i.type = 'invoice') as invoices,
                (select count(*) from payment p where p.run_no = r.no and p.status in ('failed', 'reversed')) as returned,
                (select count(*) from payment p where p.run_no = r.no and p.status = 'settled'
                 and exists (select 1 from bank_statement_line b where b.payment_no = p.no
@@ -247,6 +265,7 @@ def list_runs(db: Db, ctx: Ctx, mine: bool = False) -> list[dict[str, Any]]:
             "status": r["status"],
             "total": _money(r["total"]),
             "payments": r["payments"],
+            "invoices": r["invoices"],
             "returned": r["returned"],
             "cancel_reason": r["cancel_reason"],
             "created_at": r["created_at"].isoformat(),
@@ -456,12 +475,25 @@ def propose(
 ) -> dict[str, Any]:
     run_date = _date(payload.get("run_date") or business_today().isoformat(), "run_date")
     window = _window(payload.get("window_days"))
-    include = payload.get("include_advances", True) not in (False, "false", "0", 0)
+    chosen = _names(payload, "invoices")
+    po_nos = _names(payload, "advances")
+    advances_only = bool(po_nos) and not chosen
+    include = payload.get("include_advances", chosen is None and po_nos is None) not in (False, "false", "0", 0)
     return _call(lambda: runs.propose_run(
         db, run_date, ctx.user_id,
-        window_days=window,
-        include_advances=include, tenant=ctx.slug,
+        window_days=window, invoice_nos=None if advances_only else chosen,
+        include_advances=include or bool(po_nos), advances_only=advances_only, po_nos=po_nos or None, tenant=ctx.slug,
     ))  # fmt: skip
+
+
+def _names(payload: dict[str, Any], key: str) -> list[str] | None:
+    """A list of document numbers the caller chose, or None when it named none."""
+    chosen = payload.get(key)
+    if chosen is not None and not (
+        isinstance(chosen, list) and len(chosen) <= MAX_CHOSEN and all(isinstance(no, str) for no in chosen)
+    ):
+        raise HTTPException(422, f"{key} must be a list of document numbers")
+    return chosen
 
 
 @router.post("/payment-runs/{no}/submit")

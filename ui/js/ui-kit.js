@@ -604,7 +604,7 @@ const UI = {
   },
 
   /** One key figure: what it counts, the number, and a quiet line under it. */
-  kpi({ label, value, sub = "", href = "", tone = "", delta = "", deltaHref = "" }) {
+  kpi({ label, value, sub = "", href = "", tone = "", delta = "", deltaHref = "", title = "" }) {
     const esc = escapeHtml;
     const separateLink = delta && deltaHref;
     const tag = href && !separateLink ? "a" : "div";
@@ -615,7 +615,7 @@ const UI = {
     const formattedDelta = esc(this.displayText(delta));
     const link = separateLink ? `<a class="kpi-delta" href="${esc(deltaHref)}">${formattedDelta}</a>` : formattedDelta;
     const supporting = [esc(this.displayText(sub)), link].filter(Boolean).join(" · ");
-    return `<${tag} class="kpi${classes}"${attrs}>
+    return `<${tag} class="kpi${classes}"${attrs}${title ? ` title="${esc(title)}"` : ""}>
       ${href && separateLink ? `<a class="kpi-main" href="${esc(href)}">${main}</a>` : main}
       <div class="kpi-sub">${supporting}</div>
     </${tag}>`;

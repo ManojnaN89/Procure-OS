@@ -3,7 +3,7 @@ statement of account against our books, and which payment a bank line is likely 
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from p2p.formulas.matching import normalize_invoice_no
@@ -206,3 +206,9 @@ def suggest(amount: Decimal, said: str, on: date | None, candidates: Sequence[Ca
         return (0 if named else 1, abs((c.on - on).days) if on else 0, c.no)
 
     return [c.no for c in sorted((c for c in candidates if c.amount == amount), key=rank)[:limit]]
+
+
+def last_ended_month(today: date) -> tuple[str, date, date]:
+    """The latest calendar month that has ended: its 'YYYY-MM', first day and last day."""
+    last = today.replace(day=1) - timedelta(days=1)
+    return f"{last.year}-{last.month:02d}", last.replace(day=1), last

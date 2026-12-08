@@ -346,6 +346,22 @@ def open_lines(db: Session) -> list[dict[str, Any]]:
     return out
 
 
+def matched_lines(db: Session, limit: int = 500) -> list[dict[str, Any]]:
+    """Bank lines a payment stands for (matched by the import or confirmed by a person), newest first, with the
+    payment and, for a confirmed line, who confirmed it."""
+    return [
+        dict(r)
+        for r in db.execute(
+            text(
+                "select id, row_no, value_date, utr, narration, amount, status, payment_no, direction, confirmed_by, "
+                "confirmed_at from bank_statement_line where status in ('matched', 'waiting', 'confirmed') "
+                "order by value_date desc nulls last, id desc limit :n"
+            ),
+            {"n": limit},
+        ).mappings()
+    ]
+
+
 def confirm(
     db: Session, line_id: int, payment_no: str, user_id: int, *, today: date, tenant: str | None = None
 ) -> dict[str, Any]:
