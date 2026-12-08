@@ -157,6 +157,7 @@ def details(db: Session, po: dict[str, Any], lines: list[dict[str, Any]], today:
     amount, pct = po_variance.total_variance(found)
     return {
         "lines": per_line,
+        "glance": _glance(live, per_line),
         "total": {
             "amount": str(amount),
             "pct": str(pct) if pct is not None else None,
@@ -164,4 +165,35 @@ def details(db: Session, po: dict[str, Any], lines: list[dict[str, Any]], today:
         }
         if found
         else None,
+    }
+
+
+def _glance(live: list[dict[str, Any]], per_line: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    """The four figures above the Delivery table: the next promised date, dispatch notes, receipts, what is outstanding."""
+    open_slots: list[tuple[str, str, dict[str, Any]]] = []
+    refs: dict[str, str] = {}
+    received_refs: dict[str, str] = {}
+    ordered = got = short = Decimal(0)
+    for line in live:
+        for slot in per_line[int(line["line_no"])]["schedule"]:
+            qty, taken = Decimal(slot["qty"]), sum((Decimal(r["qty"]) for r in slot["received"]), Decimal(0))
+            ordered, got, short = ordered + qty, got + taken, short + Decimal(slot["short"])
+            if taken < qty:
+                open_slots.append((slot["on"] or "9999-12-31", str(line["description"]), slot))
+            refs.update({r["ref"]: f"{line['description']} · {r['on']}" for r in slot["dispatched"]})
+            received_refs.update({r["ref"]: r["on"] for r in slot["received"]})
+    open_slots.sort(key=lambda item: item[0])
+    units = {line["uom"] for line in live}
+    nxt = open_slots[0] if open_slots else None
+    return {
+        "next": {"on": nxt[2]["on"], "item": nxt[1], "qty": nxt[2]["qty"]} if nxt else None,
+        "dispatch": {"count": len(refs), "latest": list(refs.values())[-1] if refs else None},
+        "receipts": {
+            "count": len(received_refs),
+            "last_on": max(received_refs.values()) if received_refs else None,
+            "received": str(got),
+            "ordered": str(ordered),
+            "uom": next(iter(units)) if len(units) == 1 else None,
+        },
+        "outstanding": {"qty": str(ordered - got), "short": str(short), "to_come": str(ordered - got - short)},
     }

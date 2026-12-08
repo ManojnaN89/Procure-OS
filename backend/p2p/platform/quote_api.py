@@ -15,6 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import recommendations
+from p2p.approvals import outcome
 from p2p.formulas.calendar import business_now, business_today
 from p2p.orders.quotes import Comparison
 from p2p.platform import emails, permissions, routing, storage, timeline
@@ -267,6 +268,7 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
     ).mappings().first()  # fmt: skip
     return {
         "closed": rfq["due_date"] < today,
+        "request_approval": outcome.of_request(db, rfq["request_no"]),
         "owner_name": owner,
         "delivery_terms": rfq["delivery_terms"],
         "payment_terms": rfq["payment_terms_proposed"],

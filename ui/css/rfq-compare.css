@@ -20,7 +20,7 @@
   clip-path: inset(50%);
 }
 
-.rfq-trail .rec-train {
+.rfq-trail .rec-train:not(.rec-train-plain) {
   grid-template-columns: repeat(var(--rec-steps), minmax(8rem, 1fr));
   min-width: max-content;
 }
@@ -29,7 +29,7 @@
   display: block;
 }
 
-.rfq-trail .is-now .rec-step-mark {
+.rfq-trail .rec-train:not(.rec-train-plain) .is-now .rec-step-mark {
   background: var(--color-surface);
   border-color: var(--color-primary) var(--color-border-strong) var(--color-border-strong) var(--color-primary);
   color: var(--color-text);

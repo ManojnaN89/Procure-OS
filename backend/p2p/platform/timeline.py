@@ -290,14 +290,15 @@ def _quotes(db: Session, who: _Who, rfq_no: str) -> list[Event]:
     for q in db.execute(
         text(
             "select q.no, q.supplier_code, q.revision, q.received_at, q.channel, q.entered_by, q.email_id, "
-            "(select count(*) from quote_line l where l.quote_no = q.no) as items from quote q where q.rfq_no = :n "
+            "(select count(*) from quote_line l where l.quote_no = q.no) as items, "
+            "(select count(*) from rfq_line f where f.rfq_no = q.rfq_no) as total from quote q where q.rfq_no = :n "
             "order by q.received_at, q.no"
         ),
         {"n": rfq_no},
     ).mappings():
         supplier = who.suppliers.get(q["supplier_code"], q["supplier_code"])
         revised = f" (revision {q['revision']})" if q["revision"] > 1 else ""
-        items = f" · {q['items']} of {q['items']} items" if q["items"] else ""
+        items = f" · {q['items']} of {q['total']} {'item' if q['total'] == 1 else 'items'}" if q["items"] else ""
         draft = drafts.get(int(q["email_id"])) if q["email_id"] else None
         if q["channel"] == "portal":
             out.append(_event(q["received_at"], (supplier, False), f"Quote received via portal{revised}{items}"))

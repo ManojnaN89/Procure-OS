@@ -490,7 +490,13 @@ const RfqsView = {
     this.showRelatedQuotations(container, r);
     this.wireSources(container, r);
     this.wireAward(container, r);
-    void this.loadActivity(container.querySelector("[data-rfq-activity]"), r);
+    UI.loadStyles("/css/message-thread.css");
+    DocTimeline.mount(container.querySelector("[data-rfq-timeline]"), `/api/rfqs/${encodeURIComponent(r.id)}/timeline`, "Nothing has happened to this request yet.");
+    const thread = container.querySelector("[data-rfq-messages]");
+    if (thread) void MessageThread.mount(thread, {
+      path: `/api/rfqs/${encodeURIComponent(r.id)}`, ref: r.id, label: "RFQ",
+      onCount: (count) => this.setTabCount("messages", count),
+    });
     const params = Router.context?.params || {};
     const quote = (r.quotes || []).find((entry) => entry.quote_no === params.quote);
     const draft = (r.drafts || []).find((entry) => String(entry.id) === params.quoteDraft);
@@ -499,7 +505,6 @@ const RfqsView = {
       id: quote?.quote_no || draft?.id || r.id, reveal: params.trail === "1",
     });
     FlowStrip.planFor("rfq", r.id, "rfqPlan"); // where this request sits on its plan line
-    SupplierMessages.mount(document.getElementById("supplierMessagesBox"), "rfqs", r.id);
   },
 
   async showRelatedQuotations(container, r) {
@@ -534,17 +539,17 @@ const RfqsView = {
           <section class="card rfq-invited"><h3 class="card-title">Invited suppliers</h3>${this.suppliersCard(r)}
             ${r.can_edit_invitees ? '<button type="button" class="btn" data-edit-invitees>Edit suppliers</button>' : ""}
             <div id="rfqInvitees" hidden></div><div id="rfqPreview" aria-live="polite"></div>
-            ${this.sendBar(r)}<div id="supplierMessagesBox"></div></section></div>` },
+            ${this.sendBar(r)}</section></div>` },
       { key: "activity", label: "Activity", html: `<div class="rfq-tab"><section class="card" data-rfq-activity
-        aria-label="Activity">${this.activityTable(this.activity(r))}</section>
-        <div data-rfq-decision-trail></div></div>` },
+        aria-label="Activity" data-rfq-timeline></section><div data-rfq-decision-trail></div></div>` },
+      { key: "messages", label: "Messages", html: Auth.can("rfq.send") && r.sent_at ? '<div class="rfq-tab" data-rfq-messages></div>' : "" },
     ];
     const requested = { suppliers: "quotes", details: "quotes", analysis: "quotes" }[Router.context?.params.tab]
       || Router.context?.params.tab;
     const remembered = this.tabOf?.hash === window.location.hash ? this.tabOf.key : null;
     const active = [remembered, requested].find((key) => tabs.some((tab) => tab.key === key && tab.html))
       || (Router.context?.params.trail === "1" ? "activity" : "quotes");
-    return `<article class="rec-page rfq-record">${this.recordHead(r)}${this.awardWaitingBar(r)}
+    return `<article class="rec-page rfq-record po-record">${this.recordHead(r)}${this.awardWaitingBar(r)}
       ${!r.award_waiting && (r.status === "awarded" || hasAwards)
         ? `<section class="card rfq-banner" data-award-orders aria-label="Award status"><strong>${
           r.status === "awarded" ? "Awarded" : "Some lines awarded"}</strong></section>` : ""}
@@ -598,36 +603,32 @@ const RfqsView = {
       || (decision.approver_name !== decision.approver && decision.approver_name) || "";
   },
 
+  /**
+   * The shared trail (Request, Approved, RFQ, PO, Goods received), only the steps that apply: no Approved step for a request
+   * that needed none, "automatically" for the value rule, a person's name otherwise; the award is part of the RFQ step.
+   */
   recordTrail(r, { orders = [], ready = false } = {}) {
     const c = r.comparison;
+    const date = (value) => (value ? UI.date(value, { short: true }) : "");
     const sent = Boolean(r.sent_at || ["sent", "award_proposed", "awarded"].includes(r.status));
-    const pending = Boolean(r.award_waiting || r.award_decision?.status === "waiting");
-    const awarded = c.lines.some((line) => line.awarded);
+    const awarded = [...new Set(c.lines.flatMap((line) => (line.awarded ? String(line.awarded).split(", ") : [])))];
     const allAwarded = c.lines.length > 0 && c.lines.every((line) => line.awarded);
-    const approved = r.kind === "period" ? r.award_decision?.status === "approved" : r.short_award_approved;
-    const orderLinks = orders.map(({ no }) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}`, showType: false }));
-    const contracts = r.award_decision?.contracts || [];
-    const href = `#/rfqs/${encodeURIComponent(r.id)}`;
     const allQuotes = c.invited > 0 && c.quotes_received >= c.invited;
-    const quoteStageDone = allQuotes || pending || awarded || (c.quotes_received > 0 && (r.closed || !c.waiting_for?.length));
-    const latest = (r.quotes || []).map((q) => q.received_at || q.received_on).filter(Boolean).sort().at(-1);
-    const steps = [
-      ...(r.request_no ? [{ name: "Request", href: `#/requisitions/${encodeURIComponent(r.request_no)}`, done: true,
-        lines: [UI.documentNumber(r.request_no, { href: `#/requisitions/${encodeURIComponent(r.request_no)}`, showType: false })] }] : []),
-      { name: "RFQ sent", href: href + "?tab=quotes", done: sent, lines: [r.sent_at ? UI.date(r.sent_at) : ""] },
-      { name: `Quotes in (${c.quotes_received}/${c.invited})`, href: href + "?tab=quotes", done: quoteStageDone,
-        lines: [latest ? UI.date(latest) : ""] },
-      { name: "Award", href: href + "?tab=quotes", done: allAwarded || pending,
-        lines: allAwarded ? [r.awarded_on ? UI.date(r.awarded_on) : "", this.esc(r.awarded_by)]
-          : pending ? [`Waiting for ${this.esc(r.award_waiting?.waiting_for || this.awardApprover(r.award_decision) || "the Manager")}`] : [] },
-      ...(pending || approved ? [{ name: "Manager approval", done: approved,
-        lines: [this.esc(r.award_waiting?.waiting_for || this.awardApprover(r.award_decision))] }] : []),
-      ...(r.kind === "period" ? [{ name: "Rate contract", done: contracts.length > 0,
-        lines: [contracts.map((no) => UI.documentNumber(no, { href: `#/contracts/${encodeURIComponent(no)}` })).join(" ? ")] }]
-        : [{ name: "Purchase order", done: allAwarded && ready && orders.length > 0, lines: [orderLinks.join(" ? ")] }]),
-    ];
-    return UI.recordTrail({ title: "Trail", label: "RFQ trail", steps, now: steps.findIndex((step) => !step.done) })
-      .replace('<span class="rec-step-name">Manager approval', '<span class="rec-step-name" data-rfq-approval>Manager approval');
+    const decided = r.request_approval;
+    const stopped = r.status === "cancelled";
+    const link = (no, href) => UI.documentNumber(no, { href, showType: false });
+    const rfqLines = [date(r.sent_at), sent && c.invited ? `${c.quotes_received} of ${c.invited} quoted` : "",
+      awarded.length ? `awarded to ${awarded.map((code) => this.esc(this.supplierName(r, code))).join(", ")}` : ""].filter(Boolean);
+    const made = orders.map(({ no }) => link(no, `#/purchase-orders/${encodeURIComponent(no)}`));
+    const received = orders.length && orders.every((o) => ["received", "closed"].includes(o.status));
+    return UI.purchaseTrail({
+      label: "RFQ trail", stopped,
+      request: r.request_no ? { done: true, href: `#/requisitions/${encodeURIComponent(r.request_no)}`, lines: [link(r.request_no)] } : null,
+      approved: decided ? { done: true, by: decided.kind === "automatic" ? "automatically" : decided.name, lines: [date(decided.at)].filter(Boolean) } : null,
+      rfq: { done: allQuotes || awarded.length > 0 || r.status === "awarded", lines: rfqLines.map((line) => (line.startsWith("awarded") ? line : this.esc(line))) },
+      po: r.kind === "period" ? null : { done: allAwarded && ready && orders.length > 0, lines: made },
+      goods: orders.length ? { done: Boolean(received), lines: [] } : null,
+    });
   },
 
   // ---- the letter each supplier gets, first on the page, and the one action that sends it (D42)
@@ -831,93 +832,11 @@ const RfqsView = {
     ];
   },
 
-  activityTable(events) {
-    const time = ({ at }) => at ? Date.parse(at) || 0 : Infinity;
-    const rows = [...events].sort((a, b) => time(a) - time(b)).map(({ at, who, action, id, href, quote, reasons }) => {
-      const link = href?.startsWith("#/") && id ? UI.documentNumber(id, { href }) : "";
-      const source = quote ? ` <button type="button" class="btn btn-sm btn-ghost" data-preview-quote="${this.esc(quote)}">${this.esc(quote)}</button>` : "";
-      return `<tr><td>${this.activityDate(at)}</td><td>${this.esc(who || "—")}</td>
-        <td>${this.esc(action)}${link ? ` · ${link}` : ""}${source}
-        ${(reasons || []).map((reason) => `<div class="cell-muted">${this.esc(reason)}</div>`).join("")}</td></tr>`;
-    }).join("");
-    return `<div class="suite-table-scroll"><table class="data-table" aria-label="Activity from first to last">
-      <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>`;
-  },
-
-  async loadActivity(host, r) {
-    const id = encodeURIComponent(r.id);
-    const view = typeof WorkViews === "undefined" ? "" : WorkViews.active();
-    const endpoint = `/api/records/rfq/${id}/activity`;
-    const results = await Promise.allSettled([
-      API.getJSON(`/api/activity/rfq/${id}?view=${encodeURIComponent(view || "")}`),
-      API.getJSON(endpoint),
-      API.getJSON(`/api/workspace/automatic/rfq/${id}`),
-      DecisionTrail.read("rfq", r.id),
-    ]);
-    if (!host.isConnected) return;
-    const [track, audit, automatic, decisionTrail] = results.map((result) => result.status === "fulfilled" ? result.value : null);
-    const events = this.activity(r);
-    for (const step of track?.events || []) {
-      if (step.id === r.id && events.some((event) => (event.at && Date.parse(event.at) === Date.parse(step.at))
-        && (event.action === step.action || event.action === "Created the RFQ" && step.action === "Created the quotation request"))) continue;
-      events.push(step);
-    }
-    const addEvidence = (evidence) => {
-      const match = events.find((event) => event.at && Date.parse(event.at) === Date.parse(evidence.at)
-        && (!event.id || event.id === r.id));
-      if (match) match.reasons = [...new Set([...(match.reasons || []), ...evidence.reasons])];
-      else events.push(evidence);
-    };
-    const addAudit = (page) => {
-      for (const row of page?.items || []) {
-        if (["rfq.send", "rfq.create", "quote.enter", "quote.submit"].includes(row.action)) continue;
-        const names = {
-          "rfq.confirm": "Confirmed the quotation request", "rfq.remind": "Sent reminder", "rfq.award": "Awarded the quotation request",
-          "rfq.extend": "Extended the closing date", "award.propose": "Proposed award",
-          "award.approve": "Approved award", "award.reject": "Rejected award",
-        };
-        const action = names[row.action] || row.action.replace(/[._]/g, " ").replace(/^rfq /, "RFQ ");
-        const facts = Object.fromEntries((row.changes || []).map(({ field, after }) => [field, after]));
-        const detail = row.action === "rfq.remind" && facts.supplier
-          ? `${facts.number == null ? "" : " " + facts.number} to ${this.supplierName(r, facts.supplier)}` : "";
-        if (events.some((event) => event.action === action && Date.parse(event.at) === Date.parse(row.at))) continue;
-        events.push({ at: row.at, who: row.actor, action: action + detail });
-      }
-    };
-    addAudit(audit);
-    for (const entry of automatic || []) {
-      addEvidence({ at: entry.at, who: "Autopilot", action: "Applied automatic rules", reasons: [entry.reason] });
-    }
-    for (const step of decisionTrail?.steps || []) {
-      addEvidence({ at: step.at, who: step.who, action: step.action, reasons: [step.checked, step.reason, step.rule].filter(Boolean) });
-    }
-    for (const decision of audit?.decisions || []) {
-      const action = { "rfq.send": "Checked RFQ sending", "rfq.award": "Checked the award" }[decision.action] || "Checked the RFQ";
-      addEvidence({ at: decision.at, who: "Autopilot", action,
-        reasons: [decision.reason, ...(decision.checks || []).map(({ code, status }) =>
-          `${code.replaceAll("_", " ")} · ${({ pass: "Pass", fail: "Fail", skip: "Skipped" })[status] || status}`)].filter(Boolean) });
-    }
-    let cursor = audit?.next_after_id;
-    const draw = () => {
-      host.innerHTML = this.activityTable(events) + (cursor ? '<div class="card-foot"><button type="button" class="btn btn-sm">Load more</button></div>' : "");
-      this.wireSources(host, r);
-      const more = host.querySelector(".card-foot button");
-      if (more) more.onclick = async () => {
-        more.disabled = true;
-        try {
-          const page = await API.getJSON(endpoint + "?after_id=" + cursor);
-          if (!host.isConnected) return;
-          addAudit(page);
-          cursor = page.next_after_id;
-          draw();
-        } catch {
-          more.textContent = "Retry loading activity";
-          more.disabled = false;
-        }
-      };
-    };
-    draw();
+  /** The number on a tab, drawn once the server has said it. */
+  setTabCount(key, count) {
+    const tab = document.getElementById(`rfqTabs-tab-${key}`);
+    if (!tab || !count || tab.querySelector(".cx-tab-count")) return;
+    tab.insertAdjacentHTML("beforeend", `<span class="cx-tab-count">${count}</span>`);
   },
 
   // ---- the quotes, line by line (the API's offers), the rule that ranked them, and the award

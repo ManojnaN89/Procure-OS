@@ -55,7 +55,7 @@ const MessageThread = {
       if (res.ok) await API.downloadResponse(res, link.dataset.msgName || "attachment");
     }));
     const thread = host.querySelector(".msg-thread");
-    if (thread) thread.scrollTop = thread.scrollHeight;
+    if (thread && thread.lastElementChild) thread.scrollTop = Math.max(0, thread.lastElementChild.offsetTop - thread.offsetTop - 8);
     this.wireReply(host, options, current);
   },
 

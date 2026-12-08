@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import ai_feed, assistant, assistant_records, assistant_stock, autonomy, intake
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import budget, deputies, order_evidence
+from p2p.approvals import outcome as request_outcome
 from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow as approvals
 from p2p.formulas import boards as board_rules
@@ -2802,6 +2803,7 @@ def _po_record_context(db: Session, po: dict[str, Any], people: People) -> dict[
     )
     approvers = str(po["approved_by"] or "").split(",")
     return {
+        "request_approval": request_outcome.of_request(db, po["request_no"]),
         "request": request[0] if request else None,
         "rfq": {"at": rfq[0]["at"], "name": _po_person(people, rfq[0]["confirmed_by"] or rfq[0]["buyer"])}
         if rfq
@@ -3158,6 +3160,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "waiting_for": r["waiting_for"],
         "request_nos": requests,
         "variance_total": view["total"],
+        "delivery_glance": view["glance"],
         "closure": closure,
         "buyer_gstin": r["buyer_gstin"],
         "supplier_gstin": r["supplier_gstin"],
