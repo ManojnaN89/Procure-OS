@@ -70,6 +70,12 @@ def check_budget(
     return BudgetCheck(status, budget, committed, requested, block_pct)
 
 
+def left_after(budget: Decimal, spent: Decimal, committed: Decimal, requested: Decimal) -> Decimal:
+    """What is left of a budget once the request counts: the budget less what is spent, what other requests and orders
+    hold, and this request. Negative when it is over."""
+    return (budget - spent - committed - requested).quantize(PAISE)
+
+
 # ---- the budget engine (task 3.7): what is used, when spend is actual, locked months and the year ---------------------
 
 PERIOD = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")

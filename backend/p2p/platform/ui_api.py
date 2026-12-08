@@ -1320,6 +1320,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         approved_by=approved_by,
         can_read_orders=can_any(db, ctx.user_id, *SCREENS["orders_read"]),
         today=business_today(),
+        budget_is_now=budget_preview,
     )
     return {
         **_requisition(rows[0], order),

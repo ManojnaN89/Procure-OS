@@ -375,7 +375,15 @@ def test_the_main_interface_asks_for_a_login_and_shows_who_is_signed_in(company:
 
 
 MENUS = {
-    "Admin": ["Dashboard", "Items", "Exceptions", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"],
+    "Admin": [
+        "Dashboard",
+        "Items",
+        "Exceptions",
+        "Configuration",
+        "Company onboarding",
+        "Integrations",
+        "Audit & Jobs",
+    ],
     "Requester": ["Dashboard", "Purchase Requisitions"],
     "Buyer": ["Dashboard", "Requisitions", "Suppliers"],
     "Store": ["Dashboard", "Planning", "Store", "Receiving", "Quality", "Items"],
@@ -410,7 +418,7 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     # the buyer's pages sit flat under the heading "Purchasing", not in a group of their own
     pages = menu.locator("[data-nav-area=purchasing-workbench] > span:first-child")
     expect(pages).to_have_text(["Requisitions", "Sourcing (RFQs)", "Purchase orders", "Autopilot log"])
-    expect(page.locator("#appContent h1")).to_have_text("Requests to buy")
+    expect(page.locator("#appContent h1")).to_have_text("Purchase requisitions")
     menu.get_by_role("link", name="Sourcing (RFQs)", exact=True).click()
     expect(page.get_by_role("heading", level=1, name="RFQs & Quotations", exact=True)).to_be_visible()
 
@@ -421,7 +429,7 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
     page.get_by_role("link", name=re.compile(r"^Open requisitions\b")).click()  # a key figure opens the list behind it
     expect(page).to_have_url(f"{URL}/#/purchasing-workbench/requisitions")
-    expect(page.get_by_role("heading", name="Requests to buy", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Purchase requisitions", exact=True)).to_be_visible()
 
 
 def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, browser: Any) -> None:
@@ -921,7 +929,7 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(page).to_have_url(re.compile(r"/#/requisitions/REQ-"))
         document = page.locator("#appContent")
         expect(page.locator(".suite-side-modal, #requestPreviewPanel")).to_have_count(0)
-        expect(document.locator("#reqTrail")).to_contain_text("by Autopilot")
+        expect(document.locator("#reqTrail")).to_contain_text("automatically")
         # the trail ends with the goods, the invoice and the payment
         expect(document.locator("#reqTrail li").nth(0)).to_contain_text("Request")
         expect(document.locator("#reqTrail li").nth(1)).to_contain_text("Approved")
@@ -932,9 +940,9 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(document).to_contain_text("<i>Bearing</i>")  # shown as typed
         items = document.get_by_role("table", name="Items")
         expect(items.get_by_role("cell", name="95 pcs")).to_be_visible()
-        expect(items.locator("td:nth-child(5) .pill").first).to_be_visible()  # how it will be bought
+        expect(items.locator("td:nth-child(6) .rq-chip").first).to_be_visible()  # how it will be bought
         document.get_by_role("tab", name="Approval & budget").click()
-        expect(document.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("version 1")
+        expect(document.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("Approved automatically")
         expect(document.locator("i:not(.ti)")).to_have_count(0)
         expect(document.locator("#approveBtn")).to_have_count(0)
         expect(document.get_by_role("link", name="Track", exact=True)).to_have_count(0)
@@ -999,12 +1007,12 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
         expect(pending).to_have_count(0)
         approver.goto(f"{URL}/#/requisitions/{no}")
         document = approver.locator("#appContent")
-        expect(document).to_contain_text("Approved by Prakash Stores")
+        expect(document.locator("#reqTrail")).to_contain_text("Approved")
         expect(document.locator("#reqTrail")).to_contain_text("Prakash Stores")
         document.get_by_role("tab", name="Approval & budget").click()
         approval = document.get_by_role("tabpanel", name="Approval & budget")
         expect(approval).to_contain_text("Prakash Stores")
-        expect(approval).to_contain_text("version 1")
+        expect(approval).to_contain_text("Approved")
         expect(document.locator("#approveBtn")).to_have_count(0)
         approver.goto(f"{URL}/#/requisitions")
         expect(record_rows(approver, "Purchase requisitions")).to_contain_text("Approved")
@@ -1048,14 +1056,16 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         record_rows(page, "Purchase requisitions").get_by_role("button").click()
         request = page.locator("#appContent")
         expect(request.locator(".rec-head-title").get_by_text("Approved", exact=True)).to_be_visible()
-        request.get_by_role("button", name="Find suppliers", exact=True).click()
+        request.get_by_role(
+            "button", name="Create RFQ", exact=True
+        ).click()  # the next step of the line, in the Items tab
         page.get_by_role("dialog", name=re.compile(r"^Choose how to buy")).get_by_role(
-            "button", name="Choose how to buy", exact=True
+            "button", name="Create RFQ", exact=True
         ).click()
         expect(page.locator("#toastHost")).to_contain_text("quotation request")
-        expect(request.get_by_role("button", name="Find suppliers", include_hidden=True)).to_have_count(0)
+        expect(request.get_by_role("button", name="Create RFQ", exact=True)).to_have_count(0)
         expect(request.get_by_role("button", name="Send 1 RFQ", exact=True)).to_be_visible()
-        expect(request.get_by_text("Change buying route", exact=True)).to_be_visible()
+        expect(request.get_by_title("Change buying route")).to_be_visible()  # per line, in the Items tab only
         link = request.get_by_role("link", name=re.compile(r"RFQ-"))
         expect(link.first).to_be_visible()  # the item links straight to its RFQ
         destinations = {href.split("?")[0] for href in link.evaluate_all("(links) => links.map(link => link.hash)")}
