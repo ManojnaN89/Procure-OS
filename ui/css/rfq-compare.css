@@ -568,6 +568,8 @@
 .rfq-matrix td.is-ineligible .rfq-checks-list li:not(.is-fail) { color: var(--color-text-muted); opacity: .7; }
 .rfq-matrix td .rfq-warn small, .rfq-matrix td small.rfq-warn { color: var(--color-warning-text, #B45309); }
 .rfq-matrix tr.rfq-total-row th, .rfq-matrix tr.rfq-total-row td { background: var(--color-surface-muted); font-weight: 600; }
+.rfq-switch { gap: 8px; }
+.page .rfq-switch input[type="checkbox"] { width: 30px; height: 17px; vertical-align: middle; }
 .rfq-switch input { flex: none; appearance: none; inline-size: 30px; block-size: 17px; border-radius: 9px; background: var(--color-border-strong, #CBD5DF); position: relative; cursor: pointer; margin: 0; transition: background .15s; }
 .rfq-switch input::after { content: ""; position: absolute; inset-block-start: 2px; inset-inline-start: 2px; inline-size: 13px; block-size: 13px; border-radius: 50%; background: #fff; transition: inset-inline-start .15s; }
 .rfq-switch input:checked { background: var(--color-primary); }

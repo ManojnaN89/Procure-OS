@@ -166,7 +166,7 @@ def must_have_checks(f: OfferFacts) -> list[MustHaveCheck]:
             else "no minimum order or the minimum is met",
         ),
         MustHaveCheck(
-            "Delivers by the need-by date",
+            "Delivers by the due date",
             not late,
             f"delivers {count(late, 'day')} after it is needed" if late else "on time or no date to meet",
         ),

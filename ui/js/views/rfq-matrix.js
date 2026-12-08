@@ -573,7 +573,7 @@ function askAward({ r, title, kind, who, mine, recommended, warnings, failures, 
 
 function awardWarnings(view, r, c, open) {
   const warnings = [];
-  if (open.some(({ offer }) => offer.flags?.some((flag) => flag.startsWith("delivers ")))) warnings.push("It delivers after the need-by date.");
+  if (open.some(({ offer }) => offer.flags?.some((flag) => flag.startsWith("delivers ")))) warnings.push("It delivers after the due date.");
   const few = open.find(({ line }) => line.qualifying < r.comparison.min_quotes);
   if (few) warnings.push(`Only ${plural(few.line.qualifying, "quote")} qualify and ${r.comparison.min_quotes} are wanted. A Manager may need to approve.`);
   if (open.length < lines(r).filter((line) => !line.awarded).length) warnings.push("It did not quote every item: the others stay open.");

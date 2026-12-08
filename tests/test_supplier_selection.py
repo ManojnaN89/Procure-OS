@@ -90,7 +90,7 @@ def test_every_must_have_is_listed_with_its_result_and_the_dropping_reasons_are_
 
     # then all seven checks are there, two fail, and must_haves names exactly the failures
     assert len(checks) == 7
-    assert [c.name for c in checks if not c.passed] == ["Delivers by the need-by date", "Approved for this category"]
+    assert [c.name for c in checks if not c.passed] == ["Delivers by the due date", "Approved for this category"]
     assert [c.detail for c in checks if not c.passed and c.drops] == sel.must_haves(f)
     assert all(c.passed for c in sel.must_have_checks(facts()))
 
@@ -405,7 +405,7 @@ def test_a_quote_that_fails_a_must_have_needs_a_written_reason_and_the_purchase_
     (line,) = _comp(shop, rfq).lines
     failing = next(o for o in line.offers if o.supplier_code == "S1")
     assert not failing.compliant and [c.name for c in failing.checks if not c.passed] == [
-        "Delivers by the need-by date"
+        "Delivers by the due date"
     ]
 
     # when the buyer awards it without a reason, then it is refused and nothing is saved

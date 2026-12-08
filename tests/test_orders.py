@@ -1116,13 +1116,13 @@ def test_the_rfq_page_data_includes_the_comparison_and_who_may_quote_or_award(sh
     assert [c["name"] for c in last["checks"]] == [  # every must-have is listed, passed or not
         "Quote still valid",
         "Minimum order met",
-        "Delivers by the need-by date",
+        "Delivers by the due date",
         "GST rate as expected",
         "Supplier active",
         "Approved for this category",
         "GST details on file",
     ]
-    assert [c["name"] for c in last["checks"] if not c["pass"]] == ["Delivers by the need-by date"]
+    assert [c["name"] for c in last["checks"] if not c["pass"]] == ["Delivers by the due date"]
     assert last["checks"][2]["detail"] == "delivers 6 days after it is needed"
     assert all(c["pass"] for c in line["offers"][0]["checks"])
     s1 = line["offers"][0]
