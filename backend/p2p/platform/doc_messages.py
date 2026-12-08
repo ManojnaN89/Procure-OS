@@ -162,16 +162,27 @@ def people_names(db: Session) -> dict[str, str]:
 
 
 def _sender_of_out(db: Session, mail: Any, names: dict[str, str]) -> tuple[str, bool]:
-    """Who sent one of our mails: the person who pressed the button (their audit row names the Message-ID, or for the
-    order itself the `po.send` row of its version), else an automated action."""
+    """Who sent one of our mails: the person or the automation that did the business action, never the delivery attempt.
+    A reply or a reminder has an audit row naming its Message-ID; the order itself has its `po.send` row for the version;
+    a quotation request goes out under whoever confirmed it, unless Autopilot did."""
     row = db.execute(
         text(
-            "select actor_type, actor_id from audit_event where entity_id = :ref and "
-            "((after->>'message' = :m or after->>'message_id' = :m) or (action = 'po.send' and :kind = 'po_dispatch' "
-            "and after->>'version' = cast(:v as text))) order by (actor_type = 'user') desc, id desc limit 1"
+            "select actor_type, actor_id from audit_event where entity_id = :ref and (after->>'message' = :m "
+            "or (action = 'po.send' and :kind = 'po_dispatch' and after->>'version' = cast(:v as text))) "
+            "order by id desc limit 1"
         ),
         {"m": mail["message_id"], "ref": mail["linked_id"], "kind": mail["job_kind"], "v": mail["po_version"]},
     ).first()
+    if row is None and mail["linked_type"] == "rfq":
+        invitation = db.execute(
+            text(
+                "select r.confirmed_by, r.confirmed_via from rfq r join rfq_supplier s on s.rfq_no = r.no "
+                "where s.message_id = :m limit 1"
+            ),
+            {"m": mail["message_id"]},
+        ).first()
+        if invitation is not None and invitation[0] and invitation[1] != "autopilot":
+            return names.get(str(invitation[0]), "A colleague"), False
     if row is not None and row[0] == "user":
         return names.get(str(row[1]).removeprefix("user:"), "A colleague"), False
     return AUTOMATED, True
@@ -219,7 +230,7 @@ def thread(db: Session, doc_type: str, ref: str) -> dict[str, Any]:
     mails = db.execute(
         text(
             "select e.id, e.message_id, e.direction, e.from_addr, e.to_addr, e.subject, e.body_text, e.status, "
-            "e.attachment_ids, e.job_kind, e.po_version, e.linked_id, coalesce(e.sent_at, e.queued_at, e.created_at) as at, "
+            "e.attachment_ids, e.job_kind, e.po_version, e.linked_type, e.linked_id, coalesce(e.sent_at, e.queued_at, e.created_at) as at, "
             "(select r.supplier_code from email_inbox_recipient r where r.email_id = e.id and r.supplier_code is not null "
             " limit 1) as recorded, "
             "(select d.supplier_code from quote_draft d where d.email_id = e.id and d.supplier_code is not null "

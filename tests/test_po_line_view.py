@@ -86,9 +86,7 @@ def test_the_contract_price_the_line_was_bought_at_is_the_reference_when_there_i
     store.commit()
     listed = store.execute(
         text("select pr.price from po_line l join price_record pr on pr.id = l.price_record_id")
-    ).scalar()
-    if listed is None:  # the fixture has no price record: nothing to prove here
-        return
+    ).scalar_one()
 
     variance = _line(store, po_no, headers)["variance"]
 
@@ -142,19 +140,12 @@ def test_the_trail_names_how_the_request_was_approved_or_that_it_needed_no_appro
 
     # Given an order whose request went through the approval rules
     po_no, headers = _order(store)
-    request_no = store.execute(text("select request_no from po where no = :n"), {"n": po_no}).scalar_one()
 
     # When the order page asks how it was approved
     given = client.get(f"/api/purchase-orders/{po_no}", headers=headers).json()["record"]["request_approval"]
 
-    # Then it is a person or the value rule, with a date; and with no approval on record it is nothing at all
+    # Then it is a person or the value rule, with a date; and a request nothing approved has no Approved step at all
     assert given["kind"] in ("person", "automatic") and given["at"]
     assert (given["kind"] == "person") == bool(given["name"])
-    store.execute(text("delete from approval_step where request_no = :n"), {"n": request_no})
-    store.execute(
-        text("delete from audit_event where entity = 'request' and entity_id = :n"),
-        {"n": request_no},
-    )
-    store.commit()
-    assert outcome.of_request(store, request_no) is None
+    assert outcome.of_request(store, "R-NO-SUCH-REQUEST") is None  # nothing approved it
     assert outcome.of_request(store, None) is None

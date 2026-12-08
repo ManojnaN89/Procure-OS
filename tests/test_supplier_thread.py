@@ -13,8 +13,9 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 from test_supplier_agent import _handle, _placed, _reading
 
 from p2p.main import app
-from p2p.platform import doc_messages, tenants, users
+from p2p.platform import audit, doc_messages, sod, tenants, users
 from p2p.platform.mailbox import IncomingMail
+from p2p.platform.sod import Actor
 
 client = TestClient(app)
 SELLER = "Contact S1 <s1@supplier.example>"
@@ -223,3 +224,49 @@ def test_a_role_without_rfq_send_cannot_reply_on_a_quotation_request(shop: Sessi
     reply = client.post(f"/api/rfqs/{rfq}/messages", json={"body": "Hi", "supplier": "S1"}, headers=store)
 
     assert reply.status_code == 403
+
+
+def test_an_order_autopilot_sent_is_an_automated_action_even_if_a_person_is_named_on_the_delivery_attempt(
+    shop: Session, outbox: Outbox
+) -> None:
+    # Given a mail of the order that Autopilot issued, and a delivery-attempt row that names a buyer
+    po_no = _placed(shop)
+    buyer = int(shop.execute(text("select user_id from user_profile where role = 'Buyer'")).scalar_one())
+    shop.execute(
+        text(
+            "insert into email_message (message_id, direction, from_addr, to_addr, subject, body_text, linked_type, "
+            "linked_id, status, queued_at, job_kind, po_version) values ('<auto@x>', 'out', 'a@x.example', "
+            "'s1@supplier.example', 'Purchase order again', 'Order', 'po', :n, 'sent', now(), 'po_dispatch', 9)"
+        ),
+        {"n": po_no},
+    )
+    audit.record(shop, Actor("service", "autopilot"), "po.send", "po", po_no, after={"version": 9})
+    audit.record(shop, sod.user(buyer), "po.send_attempt_succeeded", "po", po_no, after={"message_id": "<auto@x>"})
+    shop.commit()
+
+    # When the buyer opens the thread
+    sent = next(m for m in _thread(shop, po_no, _buyer(shop))["messages"] if m["subject"] == "Purchase order again")
+
+    # Then the sender is the automated action, as the History says, not the buyer
+    assert (sent["sender"], sent["automated"]) == (doc_messages.AUTOMATED, True)
+
+
+def test_the_invitations_of_a_quotation_request_are_from_whoever_confirmed_sending_it(
+    shop: Session, outbox: Outbox
+) -> None:
+    # Given a sent quotation request that a buyer confirmed
+    _, rfq = _sent_rfq(shop, outbox)
+    buyer = (
+        int(shop.execute(text("select user_id from user_profile where role = 'Buyer'")).scalar_one())
+        if (shop.execute(text("select count(*) from user_profile where role = 'Buyer'")).scalar_one())
+        else int(_logins(shop)["buyer"])
+    )
+    shop.execute(text("update rfq set confirmed_by = :u, confirmed_via = 'user' where no = :r"), {"u": buyer, "r": rfq})
+    shop.commit()
+
+    # When the buyer reads the thread
+    body = client.get(f"/api/rfqs/{rfq}/messages", headers=_buyer(shop)).json()
+
+    # Then every invitation names that buyer, not an automated action
+    senders = {m["sender"] for s in body["suppliers"] for m in s["messages"] if m["direction"] == "out"}
+    assert senders == {"A Buyer"}

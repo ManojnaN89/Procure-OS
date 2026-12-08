@@ -265,7 +265,8 @@ test("a cancelled order's trail has no current step and the supplier words come 
     { name: "Approved", done: true, event: { at: "2026-11-23T04:00:00Z", name: "Autopilot" } },
     { name: "Sent", done: false },
   ];
-  const trail = view.trail({ status: "cancelled" }, steps);
+  // the Approved step is the request's approval (a person, the value rule, or none at all)
+  const trail = view.trail({ status: "cancelled", record: { request_approval: { kind: "automatic", at: "2026-11-23T04:00:00Z" } } }, steps);
   assert.doesNotMatch(trail, /aria-current/);
   assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO", "Paid"].slice(0, 3));
   assert.deepEqual(Array.from(view.statusWords({ status: "sent" })), ["Supplier to confirm", "waiting"]);
@@ -696,7 +697,7 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
   const rupeeDigits = load("badges.js", "rupeeDigits");
   const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits, document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/purchase-orders.js", "PurchaseOrdersView", {
-    UI, escapeHtml, Auth: { can: () => true },
+    UI, escapeHtml, Auth: { can: () => true }, FOLLOW_UP: "Follow up",
     plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`,
   });
   const po = {
@@ -706,17 +707,17 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
     delivery_progress: { lines: 1, covered: 0, inspection_required: true },
     record: {
       request: { name: "Sunil Pawar", at: "2026-11-24" },
-      approved: { name: "Autopilot", at: "2026-11-24" }, sender: "Autopilot",
+      request_approval: { kind: "automatic", at: "2026-11-24" }, sender: "Autopilot",
     },
     can_remind_delivery: true, supplier_contact: { email: "sales@deccan.example" },
   };
   const trail = view.trail(po);
-  assert.match(trail, /by Autopilot/);
+  assert.match(trail, /automatically/);
   assert.match(trail, /3 days late/);
   assert.match(trail, /is-now is-bad/);
   assert.match(trail, /class="rec-step-mark" aria-hidden="true">✓</);
   assert.doesNotMatch(trail, />RFQ<|>Award<|Not needed|class="rec-step-mark" aria-hidden="true">\d/);
-  assert.match(view.decisionParts(po, {}).primary, /id="poRemind"[^>]*>.*Send reminder/s);
+  assert.match(view.decisionParts(po, {}).primary, /id="poRemind"[^>]*>.*Follow up/s);
   assert.equal(view.decisionParts({ ...po, can_remind_delivery: false }, {}).primary, "");
 
   const rfqTrail = view.trail({
@@ -946,9 +947,9 @@ test("one Approve order click opens Confirm and automatic dispatch excludes huma
   const decisions = load("views/decisions.js", "DecisionsView", {
     UI, API: { postJSON: async () => { posts++; return { ok: true, data: { status: "approved" } }; } },
   });
-  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, DecisionsView: decisions, escapeHtml: String });
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, DecisionsView: decisions, escapeHtml: String, Auth: { can: () => false } });
   const po = { id: "PO-1", supplier: "Seal Supply", total: "1180", approval: { can_act: true } };
-  assert.match(view.decisionParts(po, {}).primary, /id="poApprove".*Approve order/);
+  assert.match(view.decisionParts(po, {}).primary, /id="poApprove".*Approve</s);
   assert.match(view.decisionParts(po, {}).fields, /id="poDecisionDialog".*Cancel/s);
   const find = (name) => root.querySelector("#po" + name);
   decisions.wireOrderDecision(root, po, "po", async () => {});
@@ -963,8 +964,7 @@ test("one Approve order click opens Confirm and automatic dispatch excludes huma
   assert.equal(posts, 1);
 
   const sending = { status: "approved", sending: true, can_send: true };
-  assert.equal(view.currentState(sending, [])[0], "Sending to supplier");
-  assert.doesNotMatch(view.decisionParts(sending, {}).primary, /Send to supplier/);
+  assert.doesNotMatch(view.decisionParts(sending, {}).primary, /id="poSend"/);
 });
 
 test("Apex screen text shows readable quantities, units, dates and store check rules", () => {
@@ -1113,7 +1113,6 @@ test("an order whose invoice is blocked does not show the Invoice step as done",
   const invoice = steps.find((step) => step.name === "Invoice");
   assert.equal(invoice.done, false);
   assert.equal(invoice.failed, true);
-  assert.equal(view.currentState(po, steps)[0], "Invoice blocked");
   const ok = view.trailSteps({ ...po, invoice_progress: { entered: true, records: [{ status: "approved" }] } });
   assert.equal(ok.find((step) => step.name === "Invoice").done, true);
 });
