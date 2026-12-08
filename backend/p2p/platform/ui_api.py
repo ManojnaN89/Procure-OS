@@ -727,7 +727,9 @@ def count_stock(
 _REQUISITION_STATUS = {"submitted": "pending"}  # the screen calls a request waiting for approval "pending"
 
 
-def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> dict[str, Any]:
+def _requisition(
+    r: dict[str, Any], order: progress.Progress | None = None, *, being_bought: bool = False
+) -> dict[str, Any]:
     n_lines = int(r.get("n_lines") or 0)
     first = r.get("first_item")
     if first and n_lines > 1:
@@ -754,6 +756,7 @@ def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> d
         "owner_name": r.get("owner_name"),
         "stock_check_no": check,
         "status": shown_status,
+        "status_word": progress.status_word(shown_status, being_bought=being_bought),
         "workflow_status": status,
         "order_due": order.due.isoformat() if order and order.due else None,
         "priority": r["priority"],
@@ -835,7 +838,8 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
     if not only_mine:
         sql += " limit 500"
     rows = [r for r in _rows(db, sql, me=me, only_mine=only_mine, buying=buying) if reader.allows(r)]
-    order_lines = progress.by_request(db, [r["no"] for r in rows if r["status"] in ("approved", "closed")])
+    live = [r["no"] for r in rows if r["status"] in ("approved", "closed")]
+    order_lines, bought = progress.by_request(db, live), progress.being_bought(db, live)
     today = business_today()
     words = buying_list.summaries(db, rows, today, routes=buying)
     calendars: dict[str, BusinessCalendar] = {}
@@ -845,7 +849,7 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
             r["stock_shortfall"] and r["mine"] and drafts.can_submit(db, ctx.user_id, r, is_owner=True)
         )
         order = progress.summarize(part for parts in order_lines.get(r["no"], {}).values() for part in parts)
-        requisition = _requisition(r, order)
+        requisition = _requisition(r, order, being_bought=r["no"] in bought)
         submitted = r["submitted_at"]
         waited = None
         if (
@@ -1333,7 +1337,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         budget_is_now=budget_preview,
     )
     return {
-        **_requisition(rows[0], order),
+        **_requisition(rows[0], order, being_bought=no in progress.being_bought(db, [no])),
         "approved_by": approved_by,
         "owner": rows[0]["owner_code"],
         "owner_name": rows[0]["owner_name"],

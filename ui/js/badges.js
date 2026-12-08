@@ -24,10 +24,10 @@ function statusTone(status) {
   return STATUS_TONES[String(status || "").toLowerCase().replace(/[\s-]+/g, "_")] || "draft";
 }
 
-/** A status as a badge: the tone's colour, a dot and the word. Shared across every list and detail view. */
-function statusBadge(status) {
+/** A status as a badge: the tone's colour, a dot and the word (the code's own words, or `word` when the server gave one). */
+function statusBadge(status, word) {
   const key = String(status || "").toLowerCase().replace(/\s+/g, "-");
-  const label = (status || "unknown").replace(/_/g, " ");
+  const label = word || (status || "unknown").replace(/_/g, " ");
   return `<span class="badge badge-${escapeHtml(key)} badge-${statusTone(status)}">${escapeHtml(label.charAt(0).toUpperCase() + label.slice(1))}</span>`;
 }
 /** The one word for chasing a supplier, on every button and message. */

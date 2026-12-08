@@ -97,7 +97,9 @@ def test_a_request_with_two_quotation_requests_and_a_contract_order_is_one_tree(
     (root,) = tree["roots"]
     assert _shape(root) == ("R-T1", [("RFQ-T1", [("PO-T1", []), ("PO-T2", [])]), ("RFQ-T2", []), ("PO-T3", [])])
     assert tree["summary"] == "1 PR → 2 RFQs → 3 POs · 1 received · 1 paid"
-    assert root["label"] == "Bearing and 3 more" and root["status"] == "Part received"  # as the list words it
+    assert (
+        root["label"] == "Bearing and 3 more" and root["status"] == "Being bought"
+    )  # RFQ-T2 is still out, as the header words it
     rfq1, rfq2, contract = root["children"]
     assert rfq1["status"] == "Awarded" and rfq2["status"] == "Waiting for quotes (2 of 3)"
     assert [(o["label"], o["status"]) for o in rfq1["children"]] == [

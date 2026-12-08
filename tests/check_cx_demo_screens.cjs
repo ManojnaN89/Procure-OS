@@ -719,6 +719,20 @@ test("the purchase request shows one RFQ menu, linked records and the tabs Items
   assert.match(html, /Items\[items\].*Sourcing\[sourcing\].*Approval &(?:amp;)? budget\[approval\].*Tracker\[tracker\].*History\[history\]/s);
 });
 
+test("the request header says the status word the server gave, for every state", () => {
+  const view = requestPageView();
+  const header = (status, word, rfqs = []) => {
+    const container = { querySelector: () => null, querySelectorAll: () => [] };
+    view.drawDetail(container, { id: "REQ-1", status, status_word: word, approval: {}, lines: [], page: { lines: {}, buying: {}, trail: { pos: [], rfqs, item_progress: {} } } });
+    return container.innerHTML.slice(0, container.innerHTML.indexOf("req-facts"));
+  };
+  assert.match(header("approved", "Being bought", [{ no: "RFQ-1", status: "sent", quotes: 0, suppliers: 2 }]), /Being bought/);
+  assert.match(header("approved", "Approved"), /Approved/);
+  assert.match(header("pending", "Waiting for approval"), /Waiting for approval/);
+  assert.match(header("closed", "Closed"), /Closed/);
+  assert.match(header("part_received", "Part received"), /Part received/);
+});
+
 test("a step of the request trail whose count is complete is ticked, never half-filled; a part count only shows before that", () => {
   const view = requestPageView();
   const steps = (page, status = "approved") => {
