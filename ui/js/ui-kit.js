@@ -32,6 +32,7 @@
  *   UI.kpiStrip(items, label)   an array of UI.kpi options, rendered as one count strip
  *   UI.kpiRow(items, label)     linked dashboard tiles with spacing between them
  *   UI.statStrip(items, label)  a compact strip of related figures
+ *   UI.compactMoney(value)    Indian units (₹1.33 L, ₹48.6 K) with the exact amount in a tooltip; compactMoneyText for plain text
  *   UI.wholeMoney(value)      whole rupees (paise only when non-zero) for a list or KPI; UI.money(value, true) for document amounts
  *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
@@ -141,6 +142,31 @@ const UI = {
   // Whole rupees, but paise are kept when the amount has them, so a list never disagrees with its record.
   wholeMoney(value) {
     return this.money(value, true).replace(/\.00$/, "");
+  },
+
+  /** Indian units for cards, facts, lists and table cells: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr (the same rule as the server's
+   * format_compact_inr). Under ₹1,000 the full amount. Plain text; compactMoney adds the exact amount as a tooltip. */
+  compactMoneyText(value) {
+    const n = Number(value);
+    if (value == null || value === "" || !Number.isFinite(n)) return "—";
+    const sign = n < 0 ? "−" : "";
+    const a = Math.abs(n);
+    const plain = (x) => String(+x.toFixed(2));
+    if (a < 1000) return `${sign}₹${plain(a)}`;
+    const units = [[1e7, "Cr"], [1e5, "L"], [1e3, "K"]];
+    let index = units.findIndex(([size]) => a >= size);
+    let shown = +(a / units[index][0]).toFixed(2);
+    if (shown >= 100 && index > 0) {
+      index -= 1;
+      shown = +(a / units[index][0]).toFixed(2);
+    }
+    return `${sign}₹${shown} ${units[index][1]}`;
+  },
+
+  /** compactMoneyText as HTML with the exact amount in a tooltip (not for amounts under ₹1,000). */
+  compactMoney(value) {
+    const text = this.compactMoneyText(value);
+    return Math.abs(Number(value)) >= 1000 ? `<span title="${escapeHtml(this.money(value, true))}">${escapeHtml(text)}</span>` : escapeHtml(text);
   },
 
   displayText(value) {

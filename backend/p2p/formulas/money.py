@@ -52,3 +52,22 @@ def format_inr(value: Any, *, symbol: bool = True) -> str:
         groups.insert(0, head)
     grouped = ",".join([*groups, tail]) if groups else tail
     return f"{sign}{'₹ ' if symbol else ''}{grouped}.{frac}"
+
+
+def format_compact_inr(value: Any) -> str:
+    """Indian units for a card or a table cell: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr. Up to two decimals, trailing zeros
+    dropped; under ₹1,000 the amount in full. The exact amount belongs in a tooltip."""
+    v = round_money(value)
+    sign = "−" if v < 0 else ""
+    a = abs(v)
+    if a < 1000:
+        text = f"{a:.2f}".rstrip("0").rstrip(".")
+        return f"{sign}₹{text}"
+    units = ((Decimal(10_000_000), "Cr"), (Decimal(100_000), "L"), (Decimal(1000), "K"))
+    index = next(i for i, (size, _) in enumerate(units) if a >= size)
+    shown = (a / units[index][0]).quantize(PAISE, rounding=ROUND_HALF_UP)
+    if shown >= 100 and index > 0:  # 100 K is 1 L, 100 L is 1 Cr
+        index -= 1
+        shown = (a / units[index][0]).quantize(PAISE, rounding=ROUND_HALF_UP)
+    number = f"{shown:f}".rstrip("0").rstrip(".")
+    return f"{sign}₹{number} {units[index][1]}"
