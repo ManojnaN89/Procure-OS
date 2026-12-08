@@ -336,10 +336,15 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
     )
     amount = _d(payload["amount"])
     signed = {"supplement": amount, "return": -amount, "transfer": -amount}[payload["kind"]]
+    # orders the budget policy holds until a person accepts them, charged to this budget
     held = _rows(
         db,
-        "select no, total, created_at from po where hold_proposal_id = :p and status = 'held' order by created_at",
-        p=int(ref),
+        "select distinct p.no, p.total, p.created_at from po p join po_line_allocation a on a.po_no = p.no "
+        "where p.hold_proposal_id is not null and p.hold_reason ilike '%budget policy%' "
+        "and p.status in ('draft', 'submitted') and (a.cost_centre_code = :c or "
+        "exists (select 1 from cost_centre cc where cc.code = a.cost_centre_code and cc.location_code = :c)) "
+        "order by p.created_at",
+        c=code,
     )
     facts = [
         fact("Cost centre" if frm.get("cost_centre_code") else "Location", text=str(name), sub=place or ""),

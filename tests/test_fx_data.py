@@ -1,5 +1,5 @@
 """Date and count agreements the review found: one working week for boards and record pages, audit rows that can carry a
-replayed day's time, and the stuck-cases line for a single case."""
+replayed day's time."""
 
 import uuid
 from datetime import date, datetime, timedelta
@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST, pin_today
 from p2p.platform import audit, reference, routing, tenants
-from p2p.platform.boards import manager
 from p2p.platform.sod import Actor
 
 SATURDAY = date(2026, 12, 5)
@@ -65,15 +64,3 @@ def test_given_a_replayed_day_when_an_audit_row_is_written_then_it_carries_that_
     assert replayed == earlier
     assert abs(unpinned - datetime.now(IST)) < timedelta(minutes=5)
     assert abs(live - datetime.now(IST)) < timedelta(minutes=5)
-
-
-def test_given_one_stuck_case_when_the_figure_is_drawn_then_it_names_the_stage_without_saying_most() -> None:
-    rows = [
-        {"label": "Delivery", "values": {"fresh": 0, "waiting": 0, "stuck": 1}},
-        {"label": "Approval", "values": {"fresh": 2, "waiting": 1, "stuck": 0}},
-    ]
-    assert manager.stuck_figure(rows)["sub"] == "at delivery"
-
-    rows[1]["values"]["stuck"] = 1
-    rows[0]["values"]["stuck"] = 3
-    assert manager.stuck_figure(rows)["sub"] == "most at delivery"

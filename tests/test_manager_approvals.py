@@ -20,7 +20,9 @@ def _inbox(db: Session, logins: Logins) -> tuple[dict, dict]:  # type: ignore[ty
     return client.get("/api/approvals", headers=h).json(), h
 
 
-def test_a_request_waiting_for_the_approver_is_one_row_and_the_count_equals_the_rows(db: Session, logins: Logins) -> None:  # noqa: F811
+def test_a_request_waiting_for_the_approver_is_one_row_and_the_count_equals_the_rows(
+    db: Session, logins: Logins
+) -> None:  # noqa: F811
     # Given one request waiting for the stores head
     no = _big(db, "R-M1")
 
@@ -37,7 +39,9 @@ def test_a_request_waiting_for_the_approver_is_one_row_and_the_count_equals_the_
     assert sum(t["count"] for t in data["tabs"][:-1]) == data["total"]
 
 
-def test_the_decision_header_says_why_in_words_without_a_rule_code_and_shows_at_most_four_facts(db: Session, logins: Logins) -> None:  # noqa: F811
+def test_the_decision_header_says_why_in_words_without_a_rule_code_and_shows_at_most_four_facts(
+    db: Session, logins: Logins
+) -> None:  # noqa: F811
     no = _big(db, "R-M2")
     _, h = _inbox(db, logins)
 
