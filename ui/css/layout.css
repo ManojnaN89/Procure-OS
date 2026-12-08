@@ -543,3 +543,6 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .nav-list .suite-nav-row > .nav-item.active:hover { background: var(--sidebar-bg-hover); }
 .nav-list .nav-item > span:not(.nav-count) { overflow: hidden; text-overflow: ellipsis; }
 .nav-list .suite-nav-row > .nav-item.active { font-weight: var(--weight-medium); }
+
+/* a hidden menu link stays hidden: the .nav-item display rule would otherwise beat [hidden] */
+.nav-item[hidden] { display: none !important; }
