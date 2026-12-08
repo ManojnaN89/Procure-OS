@@ -15,8 +15,9 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import rules as approval_rules
 from p2p.approvals.workflow import ApprovalError
-from p2p.orders import changes, confirmation, dispatch_notes, document, short_close, versions, workflow
-from p2p.platform import routing
+from p2p.invoices import track
+from p2p.orders import changes, confirmation, dispatch_notes, document, documents_view, short_close, versions, workflow
+from p2p.platform import routing, timeline
 from p2p.platform.permissions import PermissionDenied, can_anywhere, reads, require
 from p2p.platform.sod import user
 
@@ -60,6 +61,27 @@ def order_versions(no: str, db: Db, ctx: Ctx) -> list[dict[str, Any]]:
         return versions.listing(db, no)
     except versions.VersionError:
         raise HTTPException(404, "Not found") from None
+
+
+@router.get("/purchase-orders/{no}/timeline", dependencies=[reads("orders_read"), PriceAccess])
+def order_timeline(no: str, db: Db, ctx: Ctx) -> dict[str, list[dict[str, Any]]]:
+    """The History tab: one line for each thing that happened to the order, oldest first."""
+    if db.execute(text("select 1 from po where no = :n"), {"n": no}).first() is None:
+        raise HTTPException(404, "Not found")
+    reader = track.Reader(db, ctx.user_id)
+    invoices = db.execute(
+        text("select distinct invoice_no from invoice_line where po_no = :n and invoice_no is not null"), {"n": no}
+    ).scalars()
+    readable = {str(n) for n in invoices if reader.can_read("invoice", str(n))}
+    return {"events": timeline.order_timeline(db, no, readable_invoices=readable)}
+
+
+@router.get("/purchase-orders/{no}/documents", dependencies=[reads("orders_read"), PriceAccess])
+def order_documents(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
+    """The Documents tab: versions with their PDFs, acknowledgements, dispatch notes and goods receipts."""
+    if db.execute(text("select 1 from po where no = :n"), {"n": no}).first() is None:
+        raise HTTPException(404, "Not found")
+    return documents_view.documents(db, no)
 
 
 def _whole(value: str | None, name: str) -> int:

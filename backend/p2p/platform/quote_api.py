@@ -15,9 +15,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import recommendations
+from p2p.approvals import outcome
 from p2p.formulas.calendar import business_now, business_today
 from p2p.orders.quotes import Comparison
-from p2p.platform import emails, permissions, routing, storage
+from p2p.platform import emails, permissions, routing, storage, timeline
 from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
 from p2p.sourcing import closing, negotiations, notes, quote_preview, quote_sources, reminders, rfq_document
@@ -149,6 +150,14 @@ def edit_invitees(no: str, payload: Invitees, db: Db, ctx: Sender) -> dict[str, 
     return {"suppliers": count}
 
 
+@router.get("/rfqs/{no}/timeline", dependencies=[reads("quotations")])
+def rfq_timeline(no: str, db: Db, ctx: Ctx) -> dict[str, list[dict[str, Any]]]:
+    """The Activity tab: one line for each thing that happened to the quotation request, oldest first."""
+    if db.execute(text("select 1 from rfq where no = :n"), {"n": no}).first() is None:
+        raise HTTPException(404, "RFQ not found")
+    return {"events": timeline.rfq_timeline(db, no)}
+
+
 @router.post("/rfqs/{no}/remind")
 def remind_suppliers(no: str, db: Db, ctx: Sender) -> dict[str, int]:
     rfq = db.execute(text("select delivery_location from rfq where no = :n"), {"n": no}).first()
@@ -259,6 +268,7 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
     ).mappings().first()  # fmt: skip
     return {
         "closed": rfq["due_date"] < today,
+        "request_approval": outcome.of_request(db, rfq["request_no"]),
         "owner_name": owner,
         "delivery_terms": rfq["delivery_terms"],
         "payment_terms": rfq["payment_terms_proposed"],

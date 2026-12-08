@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from p2p.agents import ai_feed, assistant, assistant_records, assistant_stock, autonomy, intake
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import budget, deputies, order_evidence
+from p2p.approvals import outcome as request_outcome
 from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow as approvals
 from p2p.formulas import boards as board_rules
@@ -50,6 +51,7 @@ from p2p.orders import (
     confirmation,
     dispatch,
     dispatch_notes,
+    line_view,
     manual_reminders,
     presentation,
     quotes,
@@ -2802,6 +2804,7 @@ def _po_record_context(db: Session, po: dict[str, Any], people: People) -> dict[
     )
     approvers = str(po["approved_by"] or "").split(",")
     return {
+        "request_approval": request_outcome.of_request(db, po["request_no"]),
         "request": request[0] if request else None,
         "rfq": {"at": rfq[0]["at"], "name": _po_person(people, rfq[0]["confirmed_by"] or rfq[0]["buyer"])}
         if rfq
@@ -2961,6 +2964,17 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         (item, uom): price_history.last_paid_at(db, item, r["ship_to_location"], uom, today, excluding=no)
         for item, uom in {(line["item_code"], line["uom"]) for line in lines if line["item_code"]}
     }
+    view = line_view.details(db, r, lines, today)
+    requests = [
+        str(n)
+        for n in db.execute(
+            text(
+                "select request_no from po_line_source where po_no = :n union select request_no from po_line "
+                "where po_no = :n and request_no is not null order by 1"
+            ),
+            {"n": no},
+        ).scalars()
+    ]
     reader = track.Reader(db, ctx.user_id)
     can_read_evidence = reader.can_read("po", no)
     own_invoices = _rows(
@@ -3145,6 +3159,9 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             for c in _rows(db, "select * from recovery_claim where po_no = :n order by no", n=no)
         ],
         "waiting_for": r["waiting_for"],
+        "request_nos": requests,
+        "variance_total": view["total"],
+        "delivery_glance": view["glance"],
         "closure": closure,
         "buyer_gstin": r["buyer_gstin"],
         "supplier_gstin": r["supplier_gstin"],
@@ -3180,6 +3197,7 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "unit_price": _money(line["unit_price"]),
                 "est_price": _money(line["est_price"]),
                 "listed_price": _money(line["listed_price"]),
+                **view["lines"].get(line["line_no"], {}),
                 "last_price": {"amount": _money(price.price), "order": price.po_no, "date": price.on.isoformat()}
                 if (price := last_prices.get((line["item_code"], line["uom"]))) is not None
                 else None,

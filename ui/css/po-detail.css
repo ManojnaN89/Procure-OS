@@ -1,0 +1,52 @@
+/* The order page: the line that says where it came from, items that open in place, the delivery table, the documents. */
+.po-record .po-from { color: var(--color-text-secondary); }
+.po-from-label { color: var(--color-text-secondary); }
+.po-record .rec-head-line b { color: var(--color-text); font-weight: 500; }
+
+.po-items td.num, .po-items th.num, .po-mini .num, .po-delivery td.num, .po-delivery th.num { text-align: right; }
+.po-xr { cursor: pointer; }
+.po-xr:hover td, .po-xr:focus-visible td { background: var(--color-surface-muted); }
+.po-car { display: inline-block; width: 14px; color: var(--color-text-muted); transition: transform .1s; }
+.po-xr.is-open .po-car { transform: rotate(90deg); }
+.po-xd > td { background: var(--color-surface-muted); padding: 14px 18px 18px 52px; }
+.po-xd[hidden] { display: none; }
+.po-xg { display: grid; gap: 16px; }
+.po-xg h4 { margin: 0 0 8px; font-size: var(--text-xs); font-weight: 600; }
+.po-sub { display: block; font-size: var(--text-xs); color: var(--color-text-secondary); font-weight: 400; }
+.po-var-good { color: var(--color-success-text); }
+.po-var-warn { color: var(--color-warning-text); }
+.po-tot td { background: var(--color-surface-muted); font-weight: 600; }
+
+.po-mini { width: auto; max-width: 640px; font-size: var(--text-xs); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 8px; border-collapse: separate; border-spacing: 0; overflow: hidden; }
+.po-mini th { font-weight: 500; color: var(--color-text-secondary); padding: 6px 10px; text-align: left; border-bottom: 1px solid var(--color-border); }
+.po-mini td { padding: 6px 10px; border-bottom: 1px solid var(--color-border); vertical-align: top; white-space: nowrap; }
+.po-mini tr:last-child td { border-bottom: 0; }
+
+.po-eq { display: flex; align-items: stretch; flex-wrap: wrap; gap: 6px; }
+.po-eq-box { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: 8px; padding: 6px 9px; }
+.po-eq-box small { display: block; font-size: var(--text-xs); color: var(--color-text-secondary); margin-bottom: 2px; }
+.po-eq-box b { font-size: var(--text-sm); font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.po-eq-op { align-self: center; color: var(--color-text-secondary); }
+.po-eq-result { background: var(--color-success-soft); }
+.po-eq-result.po-var-warn { background: var(--color-warning-soft); }
+
+.po-glance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.po-gl { padding: 11px 16px; margin: 0; }
+.po-gl > small, .po-gl > span { display: block; font-size: var(--text-xs); color: var(--color-text-secondary); }
+.po-gl b { font-size: var(--text-base); font-weight: 600; }
+
+.po-dg { margin: 0 0 var(--space-3); padding: 0; }
+.po-dg h3 { display: flex; justify-content: space-between; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--color-border); font-size: var(--text-sm); font-weight: 600; }
+.po-dg h3 span { font-weight: 400; color: var(--color-text-secondary); font-size: var(--text-xs); }
+.po-dr { display: grid; grid-template-columns: 1fr 170px 210px 76px; gap: 10px; align-items: center; padding: 9px 16px; border-bottom: 1px solid var(--color-border); font-size: var(--text-sm); }
+.po-dr:last-child { border-bottom: 0; }
+.po-dr-act { display: flex; gap: 6px; justify-content: flex-end; }
+.po-ib { display: inline-grid; place-items: center; width: 30px; height: 28px; border: 1px solid var(--color-border-strong); border-radius: 6px; background: var(--color-surface); color: var(--color-text); text-decoration: none; }
+.po-dg-empty { margin: 0; padding: 12px 16px; font-size: var(--text-sm); color: var(--color-text-secondary); }
+
+@media (max-width: 900px) { .po-glance { grid-template-columns: repeat(2, minmax(0, 1fr)); } .po-dr { grid-template-columns: 1fr; } }
+
+.po-record .rec-head-title h1 .document-number { font-size: inherit; font-weight: inherit; }
+.po-record .rec-head-title h1 { font-size: var(--text-xl); }
+.po-xg dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 24px; margin: 0; }
+.po-xg dl.facts > div { border: 0; padding: 0; }
