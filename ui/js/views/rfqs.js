@@ -258,19 +258,17 @@ const RfqsView = {
       cancelled: "Cancelled" }[r.status] || "";
   },
 
-  /** One word, the next step for the row; the row itself opens the RFQ. */
+  /** One word, the next step for the row, or none (an awarded RFQ has no next step); the row itself opens the RFQ. */
   rowAction(r, canSend) {
-    if (r.waiting_to_send) return canSend ? '<button type="button" class="btn btn-sm" data-row-open data-rfq-list-send>Send</button>' : "";
-    if (r.status === "award_proposed") return `<span class="cell-muted">${this.esc(`Waiting for ${r.waiting_for || "the Manager"}`)}</span>`;
-    if (r.status === "awarded") return r.order_nos?.length ? this.orderLinks(r.order_nos) : "";
+    if (r.waiting_to_send) return canSend ? '<button type="button" class="btn btn-sm btn-primary" data-row-open data-rfq-list-send>Send</button>' : "";
     if (r.status !== "sent") return "";
     if (r.ready_to_award) {
       const word = Auth.can("rfq.create") ? "Award" : "Compare";
-      return `<button type="button" class="btn btn-sm" data-row-open data-rfq-list-compare>${word}</button>`;
+      return `<button type="button" class="btn btn-sm btn-primary" data-row-open data-rfq-list-compare>${word}</button>`;
     }
     const silent = r.replies?.some((s) => ["Sent", "Viewed"].includes(s.state));
-    if (r.can_remind && silent) return '<button type="button" class="btn btn-sm" data-rfq-list-reminder>Remind</button>';
-    return r.quote_count ? '<button type="button" class="btn btn-sm" data-row-open data-rfq-list-compare>Compare</button>' : "";
+    if (r.can_remind && silent) return '<button type="button" class="btn btn-sm btn-warn" data-rfq-list-reminder>Remind</button>';
+    return r.quote_count ? '<button type="button" class="btn btn-sm btn-primary" data-row-open data-rfq-list-compare>Compare</button>' : "";
   },
 
   replyDots(r) {
@@ -289,10 +287,6 @@ const RfqsView = {
   registerRecord(title, no) {
     return `<button type="button" class="suite-record" data-row-open>
       ${UI.tableText(title, "suite-record-name")}${UI.tableText(no, "suite-record-context")}</button>`;
-  },
-
-  orderLinks(numbers) {
-    return numbers.map((no) => UI.documentNumber(no, { href: `#/purchase-orders/${encodeURIComponent(no)}`, showType: false })).join(", ");
   },
 
   waitsFor(r) {
@@ -836,7 +830,7 @@ const RfqsView = {
     const rows = [...events].sort((a, b) => time(a) - time(b)).map(({ at, who, action, id, href, quote, reasons }) => {
       const link = href?.startsWith("#/") && id ? UI.documentNumber(id, { href }) : "";
       const source = quote ? ` <button type="button" class="btn btn-sm btn-ghost" data-preview-quote="${this.esc(quote)}">${this.esc(quote)}</button>` : "";
-      return `<tr><td>${this.activityDate(at)}</td><td>${this.esc(who || "—")}</td>
+      return `<tr><td>${this.activityDate(at)}</td><td>${this.esc(UI.actorName(who) || "—")}</td>
         <td>${this.esc(action)}${link ? ` · ${link}` : ""}${source}
         ${(reasons || []).map((reason) => `<div class="cell-muted">${this.esc(reason)}</div>`).join("")}</td></tr>`;
     }).join("");

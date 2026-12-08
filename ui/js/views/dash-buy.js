@@ -232,7 +232,7 @@
   }
 
   const buyerTiles = [
-    { queue: "requisitions", label: "Requests to buy", tone: "teal", sub: "Request lines and stock positions" },
+    { queue: "requisitions", label: "Purchase requisitions", tone: "teal", sub: "Request lines and stock positions" },
     { queue: "drafts", label: "Quotes to review", tone: "amber", sub: "Supplier quotes and drafts" },
     { queue: "orders", label: "Orders to follow up", tone: "blue", sub: "Open order work" },
     { queue: "attention", label: "Buying stops", tone: "violet", sub: "Open cases" },
@@ -330,7 +330,7 @@
 
   window.BuyerHome = async ({ get, read: readWork, tile, link, section, inScope, exceptions }) => {
     const [requests, quotes, orders, mismatches, drafts] = await Promise.all([
-      tile("requests-to-buy", "Requests to buy", "Approved requests with lines still waiting for sourcing.", "Find a supplier", async () =>
+      tile("requests-to-buy", "Purchase requisitions", "Approved requests with lines still waiting for sourcing.", "Find a supplier", async () =>
         section("to_source", "Find suppliers").map((row) => ({ ...row, pending: true }))),
       tile("quotes-to-compare", "Quotes ready to compare", "Sent RFQs with quotes and an award still to make.", "Compare quotes and choose a supplier", async () => {
         const candidates = (await get("/api/rfqs")).filter((row) => row.status === "sent" && row.quote_count > 0);

@@ -128,7 +128,7 @@ test("shared pieces: All is the last tab, Mine shows for a role of two or more, 
 
   const trail = UI.purchaseTrail({ label: "Progress", request: { done: true }, approved: { done: true, autopilot: true }, po: { done: false } });
   assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO"]);
-  assert.match(trail, /by Autopilot/);
+  assert.match(trail, /Automated action/);
   assert.match(trail, /aria-current="step"/);
 
   const badges = load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, FOLLOW_UP })", { escapeHtml });
@@ -462,7 +462,7 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
       ...Array.from({ length: 7 }, (_, index) => ({ key: `more${index}`, label: `More ${index}`, route: `more${index}` })),
     ] }, // more than 8 pages under one heading: the area keeps its disclosure
   ];
-  for (const method of ["initRail", "renderSetupNotice", "syncRail", "reveal", "markTab"]) nav[method] = () => {};
+  for (const method of ["initRail", "mountRailToggle", "renderSetupNotice", "syncRail", "reveal", "markTab"]) nav[method] = () => {};
   nav.companyState = async () => {};
   nav.build();
   const [dashboard, label, group] = host.children; // a heading names the group of areas
@@ -711,7 +711,7 @@ test("the PO trail shows a late delivery, and adds sourcing steps only for an RF
     can_remind_delivery: true, supplier_contact: { email: "sales@deccan.example" },
   };
   const trail = view.trail(po);
-  assert.match(trail, /by Autopilot/);
+  assert.match(trail, /Automated action/);
   assert.match(trail, /3 days late/);
   assert.match(trail, /is-now is-bad/);
   assert.match(trail, /class="rec-step-mark" aria-hidden="true">✓</);
@@ -1116,4 +1116,54 @@ test("an order whose invoice is blocked does not show the Invoice step as done",
   assert.equal(view.currentState(po, steps)[0], "Invoice blocked");
   const ok = view.trailSteps({ ...po, invoice_progress: { entered: true, records: [{ status: "approved" }] } });
   assert.equal(ok.find((step) => step.name === "Invoice").done, true);
+});
+
+test("the RFQ list offers one next-step button or nothing, never a PO number", () => {
+  const view = load("views/rfqs.js", "RfqsView", { UI: {}, Auth: { can: () => true }, escapeHtml: String },
+    (source) => source.split("const rfqComparisonReady")[0]);
+  assert.equal(view.rowAction({ status: "awarded", order_nos: ["PO-1"] }, true), "");
+  assert.equal(view.rowAction({ status: "award_proposed" }, true), "");
+  assert.match(view.rowAction({ status: "sent", ready_to_award: true }, true), /btn-primary[^>]*>Award</);
+  assert.match(view.rowAction({ status: "sent", can_remind: true, quote_count: 1,
+    replies: [{ state: "Sent" }] }, true), /btn-warn[^>]*>Remind</);
+});
+
+test("the automated actor reads Automated action and links to the log only for who may read it", () => {
+  const router = { allowed: true, mayReadAutopilotLog() { return this.allowed; } };
+  const UI = load("ui-kit.js", "UI", { escapeHtml: String, Router: router, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
+  assert.equal(UI.actorName("Autopilot"), "Automated action");
+  assert.equal(UI.actorName("Asha Shah"), "Asha Shah");
+  assert.match(UI.automatedAction("PO-1"), /<a class="po-auto" href="#\/automated-report\?record=PO-1"[^>]*>Automated action<\/a>/);
+  assert.equal(UI.automatedAction(), "Automated action");
+  router.allowed = false;
+  assert.equal(UI.automatedAction("PO-1"), "Automated action");
+});
+
+test("the side menu collapse button sits in the Dashboard row and flips its chevron", () => {
+  const make = () => ({
+    dataset: {}, attrs: {}, children: [],
+    setAttribute(name, value) { this.attrs[name] = value; },
+    append(...nodes) { this.children.push(...nodes); },
+    replaceWith(node) { this.replacedBy = node; },
+    get firstElementChild() { return this.icon ||= {}; },
+  });
+  const dashboard = make();
+  const host = { querySelector: () => dashboard };
+  const doc = { createElement: make, querySelectorAll: () => [] };
+  const nav = load("nav.js", "Nav", { document: doc, Router: {}, Auth: {}, WorkViews: {}, escapeHtml: String, window: {}, CSS: {} });
+  nav.mountRailToggle(host);
+  const button = nav.railButton;
+  assert.equal(button.attrs["aria-controls"], "navList");
+  assert.ok(dashboard.replacedBy.children.includes(dashboard) && dashboard.replacedBy.children.includes(button));
+  Object.assign(nav, { railCollapsed: false, railPreference: false, railViewer: null, expandForPanel: false,
+    railApp: { classList: { toggle() {} } }, railDesktop: { matches: true }, railNarrow: { matches: false },
+    railContent: { querySelector: () => null }, hideFlyout() {} });
+  nav.syncRail(true);
+  assert.equal(button.attrs["aria-label"], "Collapse side menu");
+  assert.equal(button.icon.className, "ti ti-chevrons-left");
+  button.focus = () => {};
+  button.onclick();
+  assert.equal(button.attrs["aria-label"], "Expand side menu");
+  assert.equal(button.attrs["aria-expanded"], "false");
+  assert.equal(button.icon.className, "ti ti-chevrons-right");
 });

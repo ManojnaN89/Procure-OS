@@ -205,7 +205,7 @@ const PurchaseOrdersView = {
             amount: UI.wholeMoney(r.amount),
             due: this.dueCell(r),
             status: this.statusCell(r, view.key),
-            actions: action ? `<button type="button" class="btn btn-sm" data-po-action="${action.key}">${action.label}</button>${
+            actions: action ? `<button type="button" class="btn btn-sm ${["remind", "followup"].includes(action.key) ? "btn-warn" : "btn-primary"}" data-po-action="${action.key}">${action.label}</button>${
               ["remind", "followup"].includes(action.key) && r.reminded_at ? `<div class="cell-muted">${this.remindedWords(r.reminded_at)}</div>` : ""}` : "",
           },
         };
@@ -575,7 +575,7 @@ const PurchaseOrdersView = {
       { key: "supplier", label: "Delivery", html: this.termsTab(po, controls) },
       { key: "documents", label: "Documents", html: this.documentsTab(po) },
       { key: "versions", label: "History", html: `<div class="u-stack">
-        <div data-po-history>${this.historyTable(this.milestones(po, steps))}</div>
+        <div data-po-history>${this.historyTable(this.milestones(po, steps), po.id)}</div>
         <div class="cell-muted" data-po-activity-status role="status"></div>
         <button type="button" class="btn btn-sm" data-po-activity-more hidden>Load more</button>
         <details class="more"${Router.context?.params?.trail === "1" ? " open" : ""}><summary>Approval and budget</summary>
@@ -835,9 +835,10 @@ const PurchaseOrdersView = {
       <td>${at ? (receipt ? UI.dateTime(at, { zone: true }) : UI.date(at)) : ""}</td><td>${this.personMarkup(who)}</td></tr>`).join("");
   },
 
-  personMarkup(name) {
+  /** A person's name; the automated actor reads "Automated action" and, in a history row (`ref`), opens the log. */
+  personMarkup(name, ref) {
     const label = name === "System" || name?.startsWith("the system") ? "Autopilot" : name;
-    return label === "Autopilot" ? '<span class="po-auto">Autopilot</span>' : this.esc(label);
+    return label === "Autopilot" ? UI.automatedAction(ref) : this.esc(label);
   },
 
   termsTab(po, controls) {
@@ -982,7 +983,7 @@ const PurchaseOrdersView = {
           const stamp = represented[row.action];
           return !stamp || Date.parse(stamp) !== Date.parse(row.at);
         }).map((row) => ({ at: row.at, who: row.actor, what: UI.documentText(TrackView.actionWords(row.action)) })));
-        outlet.innerHTML = this.historyTable(events);
+        outlet.innerHTML = this.historyTable(events, po.id);
         const decision = page.decisions?.at(-1);
         if (decision && insight) insight.innerHTML = this.orderInsight(po, decision);
         cursor = page.next_after_id;
@@ -1024,10 +1025,10 @@ const PurchaseOrdersView = {
     ];
   },
 
-  historyTable(events) {
+  historyTable(events, ref) {
     if (!events.length) return UI.recordEmpty("No history recorded.");
     const rows = [...events].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map(({ at, who, what }) =>
-      `<tr><td>${at.length === 10 ? UI.date(at) : UI.dateTime(at)}</td><td>${this.personMarkup(who)}</td><td>${what}</td></tr>`);
+      `<tr><td>${at.length === 10 ? UI.date(at) : UI.dateTime(at)}</td><td>${this.personMarkup(who, ref)}</td><td>${what}</td></tr>`);
     return `<div class="table-wrap"><table class="data-table po-history" aria-label="History">
       <thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   },

@@ -119,6 +119,7 @@
 .po-record .is-todo .rec-step-name { color: var(--color-text-secondary); }
 .po-auto { color: var(--color-ai-text); font-weight: 600; }
 .po-auto::before { content: "✦ "; }
+a.po-auto::before { margin-inline-end: 0.25em; }
 .po-now {
   display: flex;
   align-items: center;

@@ -305,7 +305,7 @@ const VendorsView = {
     if (!evidence?.documents) return UI.tableText("No data yet", "cell-muted");
     const [label, tone] = {
       expired: ["Expired", "blocked"], expiring: ["Expires " + UI.date(evidence.expires_on), "waiting"],
-      unverified: ["Awaiting verification", "waiting"], verified: ["Recorded documents valid", "done"],
+      unverified: ["Awaiting verification", "waiting"], verified: ["Documents valid", "done"],
     }[evidence.documents];
     return UI.statusChip(label, tone);
   },

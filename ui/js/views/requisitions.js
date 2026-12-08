@@ -41,7 +41,7 @@ const RequisitionsView = {
     }
     if (params?.id) return this.renderDetail(container, params.id);
     if (params?.tab === "to_buy") return DashKit.readWorkList(container, {
-      title: "Requests to buy", url: "/api/workspace/requests-to-buy",
+      title: "Purchase requisitions", url: "/api/workspace/requests-to-buy",
       empty: "No approved lines waiting for sourcing", subtitle: "Estimated value before GST",
     });
     return this.renderList(container, Router.context?.workArea && Auth.can("rfq.create", "rfq.send"), params);
@@ -116,7 +116,7 @@ const RequisitionsView = {
     this.requester = !sourcing && (ownOnly || Auth.can("request.create"));
     this.highlight = params.highlight || "";
     this.scrollToHighlight = Boolean(this.highlight);
-    const title = sourcing ? "Requests to buy" : ownOnly ? "My requests" : "Purchase requests";
+    const title = sourcing ? "Purchase requisitions" : ownOnly ? "My requests" : "Purchase requests";
     const context = Router.context;
     if (context?.tab?.key === "requisitions") context.tab = { ...context.tab, label: title };
     const preferred = params.tab || this.savedView();
@@ -2093,14 +2093,15 @@ const RequisitionsView = {
       <div id="reqActionFields">${this.actionFields(r)}</div>
       ${this.pageTrail(r, p, docs, approval)}
       <section aria-label="Items">${this.pageItems(r, p, docs)}</section>
+      ${this.routeActions(r)}${this.pathCards(r)}
       <div class="req-pair">${this.pageApprovalCard(r, p, approval)}${this.pageAttachments(r)}</div>
       <div class="req-record-tabs">${UI.tabs("reqRecordTabs", [
         { key: "approval", label: "Approval & budget", html: this.pageBudget(r, p, approval) },
         ...(docs.pos.length ? [{ key: "pos", label: "Purchase orders", count: docs.pos.length, html: this.pageOrders(docs, p) }] : []),
         ...(docs.rfqs.length ? [{ key: "rfqs", label: "RFQs", count: docs.rfqs.length, html: this.pageRfqs(docs, p) }] : []),
-        { key: "history", label: "History", html: this.pageHistory(p) },
+        { key: "history", label: "History", html: this.pageHistory(p, r.id) },
       ], active)}</div>
-      ${this.routeActions(r)}${this.forwardBuyPanel(r)}${this.pathCards(r)}
+      ${this.forwardBuyPanel(r)}
     </div>`;
     const refresh = () => this.renderDetail(container, r.id, true);
     container.querySelectorAll("[data-req-tab]").forEach((link) => link.onclick = (event) => {
@@ -2262,8 +2263,7 @@ const RequisitionsView = {
     const status = approval.status;
     let line;
     if (approval.approved) {
-      const who = approval.policy ? "Autopilot" : approval.name || "an approver";
-      line = `Approved by ${this.esc(who)}${approval.at ? ` · ${this.esc(UI.date(approval.at, { short: true }))}` : ""}`;
+      line = `${approval.policy ? "Approved automatically" : `Approved by ${this.esc(approval.name || "an approver")}`}${approval.at ? ` · ${this.esc(UI.date(approval.at, { short: true }))}` : ""}`;
     } else if (["rejected", "returned"].includes(status)) {
       line = `${status === "rejected" ? "Rejected" : "Sent back"}${approval.name ? ` by ${this.esc(approval.name)}` : ""}`;
     } else if (p.waiting) line = `Waiting for ${this.esc(p.waiting.you ? "you" : p.waiting.name)}`;
@@ -2399,7 +2399,7 @@ const RequisitionsView = {
     </section>`;
   },
 
-  pageHistory(p) {
+  pageHistory(p, ref) {
     const bases = { RFQ: "rfqs", PO: "purchase-orders", GRN: "receiving", GR: "receiving", MRP: "mrp", REQ: "requisitions" };
     const title = (value) => {
       const text = UI.displayText(value);
@@ -2414,7 +2414,7 @@ const RequisitionsView = {
       return html + this.esc(text.slice(end));
     };
     const rows = (p.history || []).map((event) => `<tr><td>${event.at ? this.esc(UI.dateTime(event.at)) : "—"}</td>
-      <td>${this.esc(this.managerRole(event.by) || "—")}</td><td>${title(event.title)}
+      <td>${event.by === "Autopilot" ? UI.automatedAction(ref) : this.esc(this.managerRole(event.by) || "—")}</td><td>${title(event.title)}
       ${event.detail ? `<div class="cell-muted">${this.esc(UI.displayText(event.detail))}</div>` : ""}</td></tr>`).join("");
     return this.pageTable("History", [["When"], ["Who"], ["What"]], rows);
   },

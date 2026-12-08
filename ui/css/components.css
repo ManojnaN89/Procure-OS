@@ -37,6 +37,8 @@ a.btn, a.btn:hover { text-decoration: none; }
 .btn-ghost:hover { background: var(--color-primary-soft); border-color: transparent; color: var(--color-primary-text); }
 .btn-danger { background: var(--color-surface); border-color: var(--color-danger-soft); color: var(--color-danger-text); }
 .btn-danger:hover { background: var(--color-danger-soft); border-color: var(--color-danger); color: var(--color-danger-text); }
+.btn-warn { background: var(--color-warning-soft); border-color: var(--color-warning); color: var(--color-warning-text); }
+.btn-warn:hover { background: var(--color-warning-soft); border-color: var(--color-warning-text); color: var(--color-warning-text); filter: brightness(.97); }
 .btn-sm { min-height: 32px; padding: 0 10px; font-size: var(--text-sm); }
 .btn-sm i { font-size: 14px; }
 .btn-lg { min-height: 40px; padding: 0 16px; font-size: var(--text-md); }

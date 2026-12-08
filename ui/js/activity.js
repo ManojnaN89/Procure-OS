@@ -35,7 +35,7 @@ UI.activity = async (container, { type, id, view, milestones = "", fallback = []
     const data = await API.getJSON(`/api/activity/${encodeURIComponent(type)}/${encodeURIComponent(id)}?view=${encodeURIComponent(view || "")}`);
     if (!container.contains(host) || !container.isConnected) return;
     const now = data.current.map((step) => `<li>${record(step)}
-      ${step.who ? `<span class="record-activity-owner">${esc(step.who)}</span>` : ""}
+      ${step.who ? `<span class="record-activity-owner">${esc(UI.actorName(step.who))}</span>` : ""}
       <strong>${esc(step.action)}</strong></li>`).join("");
     const routes = { requisitions: "request", rfqs: "rfq", "purchase-orders": "po",
       "material-requests": "material_request", "store-check": "stock_check", mrp: "mrp_run",
@@ -72,7 +72,7 @@ UI.activity = async (container, { type, id, view, milestones = "", fallback = []
     annotated.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
     const events = annotated.map((step) => `<li${step.mine ? ' class="record-activity-mine"' : ""}>
       <strong>${esc(step.action)}</strong>
-      <span>${step.mine ? "You" : esc(step.who || "Person not recorded")}</span>
+      <span>${step.mine ? "You" : esc(UI.actorName(step.who) || "Person not recorded")}</span>
       <span>${record(step)}</span>
       ${step.at ? `<time datetime="${esc(step.at)}">${esc(step.at.length === 10 ? UI.date(step.at) : UI.dateTime(step.at))}</time>` : ""}
       ${step.reasons.map(automatic).join("")}
