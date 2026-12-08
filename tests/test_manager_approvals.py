@@ -99,13 +99,22 @@ def test_savings_this_year_counts_received_contract_and_last_paid_lines_net_of_a
         ("100", "contract CNT-1", "10", "10", "cancelled"),
     ]
     db.execute(
+        text("insert into supplier (code, legal_name, trade_name, status) values ('S-SV', 'Saver Co', null, 'active')")
+    )
+    db.execute(
+        text(
+            "insert into item (code, name, base_uom, purchase_uom, active, stocked) "
+            "values ('I-SV', 'Saver item', 'NOS', 'NOS', true, true)"
+        )
+    )
+    db.execute(
         text(
             "insert into request (no, ship_to_location, type, channel, status, total_value) values ('R-SV', 'WH-BLR', 'goods', 'planning', 'approved', 1)"
         )
     )
     db.execute(
         text(
-            "insert into po (no, supplier_code, ship_to_location, status) values ('PO-SV', 'S1', 'WH-BLR', 'received')"
+            "insert into po (no, supplier_code, ship_to_location, status) values ('PO-SV', 'S-SV', 'WH-BLR', 'received')"
         )
     )
     db.execute(
@@ -118,14 +127,14 @@ def test_savings_this_year_counts_received_contract_and_last_paid_lines_net_of_a
         db.execute(
             text(
                 "insert into request_line (request_no, line_no, item_code, qty, uom, est_price, est_source) "
-                "values ('R-SV', :n, 'A', :q, 'NOS', :e, :s)"
+                "values ('R-SV', :n, 'I-SV', :q, 'NOS', :e, :s)"
             ),
             {"n": n, "q": qty, "e": est, "s": source},
         )
         db.execute(
             text(
                 "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, qty, uom, unit_price, gst_rate, taxable, "
-                "received_qty, source, status) values ('PO-SV', :n, 'R-SV', :n, 'A', :q, 'NOS', :p, 18, 1, :q, 'award', :st)"
+                "received_qty, source, status) values ('PO-SV', :n, 'R-SV', :n, 'I-SV', :q, 'NOS', :p, 18, 1, :q, 'award', :st)"
             ),
             {"n": n, "q": qty, "p": price, "st": status},
         )
