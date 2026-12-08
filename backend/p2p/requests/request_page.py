@@ -24,15 +24,16 @@ from p2p.orders.quotes import last_paid
 from p2p.platform import reference
 from p2p.platform.rows import rows
 from p2p.receiving import quality_steps
+from p2p.requests import request_tabs
 from p2p.sourcing import route as buying_route
 from p2p.sourcing import service as sourcing
 
 AUTOPILOT_OUTCOME = {
-    "allow": "done by Autopilot",
+    "allow": "done automatically",
     "stop": "sent for human review",
     "trial": "trial only: a person decides",
     "external": "left to the ERP",
-    "disabled": "Autopilot is off",
+    "disabled": "automation is off",
 }
 
 
@@ -595,8 +596,11 @@ def _pct(value: Any) -> str:
     return str(value).rstrip("0").rstrip(".") if "." in str(value) else str(value)
 
 
+AUTOMATED = "Automated action"  # who the history names for a step the system took by itself
+
+
 def _autopilot(db: Session, no: str) -> list[dict[str, Any]]:
-    """What Autopilot checked on this request, in words."""
+    """What the system checked on this request, in words."""
     words = {
         "no_budget": ("budget passed", "no budget room"),
         "unclear_rule": ("rule found", "rule unclear"),
@@ -606,7 +610,7 @@ def _autopilot(db: Session, no: str) -> list[dict[str, Any]]:
     out = []
     for row in rows(
         db,
-        "select action, occurred_at, policy_revision, decision, checks, reason_text from autopilot_log "
+        "select action, occurred_at, decision, checks, reason_text from autopilot_log "
         "where subject_type = 'request' and subject_ref = :n and phase = 'decision' order by id",
         n=no,
     ):
@@ -621,21 +625,17 @@ def _autopilot(db: Session, no: str) -> list[dict[str, Any]]:
                 said.append(f"within the {amount} limit" if status == "pass" else f"above the {amount} limit")
             elif code in words:
                 said.append(words[code][0 if status == "pass" else 1])
-        title = {"request.approve": "Checked the request", "request.create": "Checked the new request"}.get(
+        action = {"request.approve": "Checked for approval", "request.create": "Checked the new request"}.get(
             row["action"], f"Checked {str(row['action']).replace('.', ' ')}"
         )
         outcome = AUTOPILOT_OUTCOME.get(row["decision"], row["decision"])
+        detail = ", ".join(said) or row["reason_text"] or ""
         out.append(
             {
-                "title": title,
-                "by": "Autopilot",
+                "title": f"{action}: {outcome}",
+                "by": AUTOMATED,
                 "at": _iso(row["occurred_at"]),
-                "detail": " · ".join(
-                    filter(
-                        None,
-                        (", ".join(said) or row["reason_text"], f"Autopilot policy v{row['policy_revision']}", outcome),
-                    )
-                ),
+                "detail": detail,
                 "now": False,
             }
         )
@@ -646,6 +646,11 @@ def _event(title: str, by: str, at: str | None, detail: str = "") -> dict[str, A
     return {"title": title, "by": by, "at": at, "detail": detail, "now": False}
 
 
+def _by_person(who: str | None) -> str:
+    """A person's name as is; the system's own names (Autopilot, Automatic, System) all read as one automated action."""
+    return AUTOMATED if not who or who in ("Autopilot", "Automatic", "System") else who
+
+
 def history(
     db: Session,
     head: dict[str, Any],
@@ -653,22 +658,24 @@ def history(
     approved_by: str | None,
     wait: dict[str, Any] | None,
     records: dict[str, Any],
+    item_count: int,
 ) -> list[dict[str, Any]]:
-    """One timeline of who did what and why: raised, submitted, Autopilot's checks, each approval decision, the RFQs,
-    orders and receipts it led to, and who it waits for now."""
+    """One timeline, one line per event (when, who, what): raised, submitted, the automatic checks, each approval
+    decision, the RFQs, orders and receipts it led to, and who it waits for now. A step the system took itself names
+    "Automated action", never a rule code."""
     no = head["no"]
-    raised_by = {"reorder": "Reorder run", "mrp": "MRP release", "store_check": "Store check"}.get(who.kind, who.by)
-    by = "System" if who.by == "Automatic" else who.by
+    by = _by_person(who.by)
     spoken = _spoken(head.get("justification"))
-    events = [_event(f"{raised_by} raised the request", by, _iso(head["created_at"]), spoken)]
-    created, submitted = head["created_at"], head.get("submitted_at")
-    if submitted and (submitted - created).total_seconds() > 60:
+    created = f"Request created with {count(item_count, 'item')}" if by != AUTOMATED else who.words
+    events = [_event(created, by, _iso(head["created_at"]), spoken)]
+    submitted = head.get("submitted_at")
+    if submitted and (submitted - head["created_at"]).total_seconds() > 60:
         events.append(_event("Submitted for approval", by, _iso(submitted)))
     events += _autopilot(db, no)
     verbs = {"approved": "Approved", "rejected": "Rejected", "returned": "Sent back"}
     for step in rows(
         db,
-        "select s.status, s.acted_at, s.comment, u.name, coalesce(u.designation, s.role) as role from approval_step s "
+        "select s.status, s.acted_at, s.comment, u.name from approval_step s "
         "left join org_user u on u.code = coalesce(s.acted_by, s.delegate, s.approver) where s.request_no = :n "
         "and s.acted_at is not null and s.status in ('approved', 'rejected', 'returned') order by s.acted_at, s.id",
         n=no,
@@ -677,28 +684,30 @@ def history(
             _event(verbs[step["status"]], step["name"] or "Approver", _iso(step["acted_at"]), step["comment"] or "")
         )
     if approved_by == "policy" and head.get("decided_at"):
-        rule = f"rule {head['rule_code']} v{head['rule_version']}" if head.get("rule_code") else "the approval rules"
-        events.append(_event("Approved automatically", rule, _iso(head["decided_at"])))
+        events.append(_event("Approved automatically", AUTOMATED, _iso(head["decided_at"])))
     for row in rows(
         db,
-        "select action, at, reason from audit_event where entity = 'request' and entity_id = :n "
-        "and action in ('request.withdraw', 'request.cancel') order by id",
+        "select a.action, a.at, a.reason, coalesce(u.display_name, o.name) as name from audit_event a "
+        "left join org_user o on a.actor_type = 'user' and o.code = a.actor_id "
+        "left join user_profile u on a.actor_type = 'user' and u.user_id::text = replace(a.actor_id, 'user:', '') "
+        "where a.entity = 'request' and a.entity_id = :n and a.action in ('request.withdraw', 'request.cancel') "
+        "order by a.id",
         n=no,
     ):
         title = "Withdrawn" if row["action"] == "request.withdraw" else "Cancelled"
-        events.append(_event(title, "", _iso(row["at"]), row["reason"] or ""))
+        events.append(_event(title, _by_person(row["name"]), _iso(row["at"]), row["reason"] or ""))
     for rfq in records["rfqs"]:
-        events.append(_event(f"{rfq['no']} made", "Sourcing", rfq["created_at"]))
+        events.append(_event(f"{rfq['no']} made", AUTOMATED, rfq["created_at"]))
         if rfq["sent_at"]:
             sent = f"{rfq['no']} sent to {count(rfq['suppliers'], 'supplier')}"
-            events.append(_event(sent, "Buyer", rfq["sent_at"]))
+            events.append(_event(sent, AUTOMATED, rfq["sent_at"]))
         if rfq["last_quote_at"]:
             quotes = f"{rfq['quotes']} of {rfq['suppliers']} quotes in for {rfq['no']}"
             events.append(_event(quotes, "Suppliers", rfq["last_quote_at"]))
     for po in records["pos"]:
-        events.append(_event(f"{po['no']} made for {po['supplier']}", "Ordering", po["created_at"]))
+        events.append(_event(f"{po['no']} made for {po['supplier']}", AUTOMATED, po["created_at"]))
         if po["sent_at"]:
-            events.append(_event(f"{po['no']} sent to {po['supplier']}", po["sent_by"] or "Ordering", po["sent_at"]))
+            events.append(_event(f"{po['no']} sent to {po['supplier']}", _by_person(po["sent_by"]), po["sent_at"]))
     for grn in records["receipts"]:
         events.append(_event(f"Goods received on {grn['no']}", grn["receiver"] or "Store", grn["created_at"]))
         if grn["inspected_at"]:
@@ -728,6 +737,7 @@ def page(
     approved_by: str | None,
     can_read_orders: bool,
     today: date,
+    budget_is_now: bool = False,
 ) -> dict[str, Any]:
     """Everything the request page adds to the request's own fields."""
     who = origin(db, head)
@@ -760,6 +770,7 @@ def page(
     floor = _band_floor(db, rule_code, rule_version)
     return {
         "origin": who.as_json(),
+        "requester": _by_person(who.by),
         "waiting": wait,
         "department": head.get("requester_label"),
         # who approved, by name, and the role of the last approval step (the trail's approval step)
@@ -775,5 +786,9 @@ def page(
         "budget": budget,
         "trail": records,
         "summary": summary(head, who, place, fields, budget, duplicates, auto, approver_name, wait),
-        "history": history(db, head, who, approved_by, wait, records),
+        "history": history(db, head, who, approved_by, wait, records, len(fields)),
+        "sourcing": request_tabs.sourcing_map(db, head["no"]),
+        "approval": request_tabs.approval_budget(
+            db, head, steps, budget_checks, automatic=approved_by == "policy", budget_is_now=budget_is_now
+        ),
     }

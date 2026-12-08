@@ -80,7 +80,7 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
         page.get_by_label("Quantity", exact=True).fill("200")
         saved = _post(page, "/api/requisitions", page.locator("#reqSave")).json()
         request_no = saved["id"]
-        expect(page.locator("#appContent h1")).to_contain_text("Purchase request")
+        expect(page.locator("#appContent h1")).to_contain_text("Bearing")
         expect(page.get_by_role("table", name="Items")).to_contain_text("Bearing")
         expect(_status(page)).to_contain_text(re.compile("draft", re.I))
         expect(page.locator("#withdrawBtn")).to_have_count(0)  # nothing to take back from approval yet
@@ -133,7 +133,7 @@ def test_a_requester_raises_withdraws_cancels_and_copies_a_request_and_exports_t
         _request_action(page, "Copy request")
         expect(page).to_have_url(re.compile(rf"#/requisitions/(?!{re.escape(request_no)}$)PR-[^/?]+$"))
         copy_no = page.url.rsplit("/", 1)[1]
-        expect(page.locator("#appContent h1")).to_contain_text("Purchase request")
+        expect(page.locator("#appContent h1")).to_contain_text("Bearing")
         expect(page.get_by_role("table", name="Items")).to_contain_text("Bearing")
         expect(_status(page)).to_contain_text(re.compile("draft", re.I))
         expect(page.locator("#appContent")).to_contain_text("Copy of")

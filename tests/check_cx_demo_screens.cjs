@@ -626,7 +626,7 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
   assert.doesNotMatch(root.innerHTML, /RFQ sent|Award|>Receive<|is-part[^>]*>\s*<span[^>]*>\d/);
 });
 
-test("the purchase request shows one RFQ menu, named approval, linked records and five tabs", () => {
+test("the purchase request shows one RFQ menu, linked records and the four tabs Items, Sourcing, Approval & budget, History", () => {
   const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
   const kit = load("ui-kit.js", "UI", { escapeHtml: escape, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
@@ -637,6 +637,8 @@ test("the purchase request shows one RFQ menu, named approval, linked records an
     plural: (n, noun) => n + " " + noun + (n === 1 ? "" : "s"),
     formatQty: (qty) => qty,
     statusBadge: (status) => status,
+    // the tab bodies have their own module; this check is about the page frame around them
+    RequisitionTabs: { items: () => "[items]", sourcing: () => "[sourcing]", approval: () => "[approval]", history: () => "[history]", wireItems() {} },
     UI: {
       purchaseTrail: (facts) => kit.purchaseTrail(facts),
       loadStyles() {},
@@ -681,14 +683,12 @@ test("the purchase request shows one RFQ menu, named approval, linked records an
   });
   const html = container.innerHTML;
   assert.equal((html.match(/Open RFQs \(2\)/g) || []).length, 1);
-  assert.match(html, /Approved by Arjun Mehta, Manager/);
   assert.doesNotMatch(html, /U23|Enter quotes for/);
-  assert.match(html, /href="#\/mrp\/MRP-1"/);
   assert.match(html, /href="#\/purchase-orders\/PO-1"/);
   assert.match(html, /1 of 4 quotes/);
   assert.match(html, /class="is-done">\s*<span class="rec-step-mark" aria-hidden="true">✓/);
   assert.match(html, /class="is-now is-part"[^>]*>\s*<span class="rec-step-mark" aria-hidden="true"><\/span>/);
-  assert.match(html, /Approval &(?:amp;)? budget.*Purchase orders.*RFQs.*History/s);
+  assert.match(html, /Items\[items\].*Sourcing\[sourcing\].*Approval &(?:amp;)? budget\[approval\].*History\[history\]/s);
 });
 
 test("the PO trail shows a late delivery, and adds sourcing steps only for an RFQ", () => {
