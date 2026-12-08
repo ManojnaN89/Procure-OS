@@ -17,7 +17,7 @@ The check runs at submit, at each approval step, and again when the order is mad
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -25,7 +25,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.budget import BLOCK_PCT, WARN_PCT, BudgetCheck, check_budget
+from p2p.approvals import system_requests
+from p2p.formulas.budget import BLOCK_PCT, WARN_PCT, BudgetCheck, budget_applies, check_budget, recheck_needed
 from p2p.formulas.fy import financial_year, fy_bounds
 from p2p.formulas.money import format_inr, round_money
 from p2p.platform import settings
@@ -33,6 +34,7 @@ from p2p.platform import settings
 CENTS = Decimal("0.01")
 PARTS = ("request", "order", "spent")
 NO_BUDGET = "No budget set for this cost centre."
+NOT_BUDGETED = "Stock from the plan: not charged to a cost centre budget."
 
 # the cost centres a line is charged to (aliases: a the line's allocation, l the line, r its request, cc a cost centre)
 _CHARGED_TO = """(cc.code = coalesce(a.cost_centre_code, l.cost_centre_code)
@@ -125,6 +127,18 @@ class GroupCheck:
         }
 
 
+def warn_pct(db: Session) -> Decimal:
+    """The one share of a budget, in percent, at which everything warns: a request's check, the Manager's card and the
+    Budgets page, the alerts (the setting `budget_warn_pct`, 90 unless the company changed it)."""
+    return settings.number(db, "budget_warn_pct", str(WARN_PCT))
+
+
+def unbudgeted(db: Session, no: str) -> bool:
+    """A request for stock from the ERP's MRP or purchase requisitions, or from a reorder point: it is not checked
+    against a cost centre budget and counts in none (`formulas.budget.budget_applies`)."""
+    return not budget_applies(system_requests.sources(db, no))
+
+
 def _policy_setting(db: Session) -> str:
     return "block" if settings.value(db, "budget_policy", "warn") == "block" else "warn"
 
@@ -189,6 +203,8 @@ def _charge_key(line: dict[str, Any]) -> tuple[str, tuple[str, ...], str, str | 
 
 def outside_request(db: Session, no: str, checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Lines or parts that neither a charge budget nor a location budget covered at submission."""
+    if unbudgeted(db, no):
+        return []
     charged = {
         (c["gl_code"], tuple(c.get("cost_centres", [])), c.get("level"), c.get("department"), c.get("location"))
         for c in checks
@@ -251,9 +267,12 @@ def _with_names(db: Session, checks: list[dict[str, Any]]) -> list[dict[str, Any
 
 def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: bool = False) -> list[GroupCheck]:
     """The same check over one request or every request an order serves (a consolidated order serves several)."""
+    requests = [no for no in requests if not unbudgeted(db, no)]
+    if not requests:
+        return []
     start, _ = fy_bounds(today)
     months = {"a": start.strftime("%Y-%m"), "b": today.strftime("%Y-%m")}
-    warn_pct = settings.number(db, "budget_warn_pct", str(WARN_PCT))
+    warn = warn_pct(db)
     block_pct = settings.number(db, "budget_block_pct", str(BLOCK_PCT))
     period = period_words(today)
     common = {"n": list(requests), **months}
@@ -299,13 +318,13 @@ def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: b
             Decimal(held["total"]) if held["n"] else None,
             sum(parts, Decimal(0)),
             requested,
-            warn_pct=warn_pct,
+            warn_pct=warn,
             block_pct=block_pct,
         )
         policy = "block" if held["blocks"] or setting_blocks else "warn"
         out.append(
             GroupCheck(
-                gl, scope, check, policy, level, location, department, period, warn_pct, parts,
+                gl, scope, check, policy, level, location, department, period, warn, parts,
                 tuple(covered.get((gl, scope, level, department, location), ())),
             )
         )  # fmt: skip
@@ -330,17 +349,20 @@ def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: b
             Decimal(held["total"]),
             sum(parts, Decimal(0)),
             requested,
-            warn_pct=warn_pct,
+            warn_pct=warn,
             block_pct=block_pct,
         )
         policy = "block" if held["blocks"] or setting_blocks else "warn"
-        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, warn_pct, parts))
+        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, warn, parts))
     return out
 
 
 def check_order(db: Session, po_no: str, today: date) -> list[GroupCheck]:
     """The budget check again, on the order's final prices, over every request the order serves (`po_request`: a
-    consolidated order serves several; each request's other lines count at their estimates)."""
+    consolidated order serves several; each request's other lines count at their estimates).
+
+    Only a budget whose commitment the final price raises above what the requests held (their estimates) is checked
+    again: the others are returned as they stand, with no new warning (`formulas.budget.recheck_needed`)."""
     requests = [
         str(r[0])
         for r in db.execute(
@@ -350,7 +372,24 @@ def check_order(db: Session, po_no: str, today: date) -> list[GroupCheck]:
     if not requests:  # an order line with no source yet: the leading request, as before
         lead = db.execute(text("select request_no from po where no = :n"), {"n": po_no}).scalar()
         requests = [str(lead)] if lead else []
-    return _check(db, requests, today, final_prices=True) if requests else []
+    if not requests:
+        return []
+    held = {_group(c): c.check.requested for c in _check(db, requests, today)}
+    return [
+        c if recheck_needed(c.check.requested, held.get(_group(c), Decimal(0))) else _calm(c)
+        for c in _check(db, requests, today, final_prices=True)
+    ]
+
+
+def _group(c: GroupCheck) -> tuple[str, tuple[str, ...], str, str | None, str | None]:
+    return (c.gl_code, c.cost_centres, c.level, c.department, c.location)
+
+
+def _calm(c: GroupCheck) -> GroupCheck:
+    """The check as it stands, but with no warning: the order does not raise what this budget holds."""
+    if c.check.status not in ("warn", "over"):
+        return c
+    return replace(c, check=replace(c.check, status="ok"))
 
 
 BILL_HELD = ("awaiting_approval", "approved", "part_paid")  # a bill counts in budget_use in these states
@@ -369,7 +408,7 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
     in_view = inv[1] in BILL_HELD
     start, _ = fy_bounds(today)
     months = {"a": start.strftime("%Y-%m"), "b": today.strftime("%Y-%m")}
-    warn_pct = settings.number(db, "budget_warn_pct", str(WARN_PCT))
+    warn = warn_pct(db)
     block_pct = settings.number(db, "budget_block_pct", str(BLOCK_PCT))
     period = period_words(today)
     setting_blocks = _policy_setting(db) == "block"
@@ -403,11 +442,11 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
             Decimal(held_rows["total"]) if held_rows["n"] else None,
             sum(parts, Decimal(0)),
             amount,
-            warn_pct=warn_pct,
+            warn_pct=warn,
             block_pct=block_pct,
         )
         policy = "block" if held_rows["blocks"] or setting_blocks else "warn"
-        out.append(GroupCheck(gl, (cc,), check, policy, "cost_centre", location, None, period, warn_pct, parts))
+        out.append(GroupCheck(gl, (cc,), check, policy, "cost_centre", location, None, period, warn, parts))
     for (gl, _cc), (amount, location) in sorted(own.items()):
         if not location:
             continue
@@ -432,17 +471,22 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
             Decimal(held_loc["total"]),
             sum(parts, Decimal(0)),
             amount,
-            warn_pct=warn_pct,
+            warn_pct=warn,
             block_pct=block_pct,
         )
         policy = "block" if held_loc["blocks"] or setting_blocks else "warn"
-        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, warn_pct, parts))
+        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, warn, parts))
     return out
 
 
 def blocked(checks: list[GroupCheck]) -> bool:
     """Over a budget whose policy blocks."""
     return any(c.check.status == "over" and c.policy == "block" for c in checks)
+
+
+def request_note(db: Session, no: str, checks: list[GroupCheck]) -> str:
+    """`summary` of a request's checks; a request for stock from the plan says it is not budgeted."""
+    return NOT_BUDGETED if unbudgeted(db, no) else summary(checks)
 
 
 def summary(checks: list[GroupCheck]) -> str:
@@ -491,7 +535,7 @@ def variance(db: Session, today: date) -> dict[str, Any]:
         return out
 
     by_cc, by_location = used_by("cost_centre_code"), used_by("location_code")
-    warn_pct = settings.number(db, "budget_warn_pct", str(WARN_PCT))
+    warn = warn_pct(db)
 
     def row(budget_: Decimal, used: dict[str, Decimal]) -> dict[str, Any]:
         req, order, spent = (used.get(p, Decimal(0)) for p in PARTS)
@@ -504,7 +548,7 @@ def variance(db: Session, today: date) -> dict[str, Any]:
             "committed": _money(req + order),
             "left": _money(budget_ - held),
             "over": held > budget_,
-            "near": held <= budget_ and budget_ > 0 and held * 100 >= budget_ * warn_pct,
+            "near": held <= budget_ and budget_ > 0 and held * 100 >= budget_ * warn,
         }
 
     rows: list[dict[str, Any]] = []

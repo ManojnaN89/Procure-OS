@@ -1439,7 +1439,9 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "routing": approvals.current_route(db, approval_steps, request_rule, request_version),
             "budget": budget_check,
             "budget_preview": budget_preview,
-            "budget_empty": budget.NO_BUDGET if budget_empty else None,
+            "budget_empty": (budget.NOT_BUDGETED if budget.unbudgeted(db, no) else budget.NO_BUDGET)
+            if budget_empty
+            else None,
             "budget_outside": budget_outside,
             "steps": [
                 {

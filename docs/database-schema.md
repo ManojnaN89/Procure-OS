@@ -417,7 +417,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **region** · code* text, name text, source_owner text
 
-**request** · no* text, requester? text, on_behalf_of? text, department_code? text, ship_to_location text, type text, priority text, project_code? text, created_at timestamptz, need_by? date, channel text, source_ref? text, justification? text, preferred_supplier? text, status text, total_value num, rule_code? text, rule_version? int, decision_reason? text, submitted_at? timestamptz, decided_at? timestamptz, approval_round int, budget_check? jsonb, owner_code? text, legal_entity_code? text, version int
+**request** · no* text, requester? text, on_behalf_of? text, department_code? text, ship_to_location text, type text, priority text, project_code? text, created_at timestamptz, need_by? date, channel text, source_ref? text, justification? text, preferred_supplier? text, status text, total_value num, rule_code? text, rule_version? int, decision_reason? text, submitted_at? timestamptz, decided_at? timestamptz, approval_round int, budget_check? jsonb, owner_code? text, legal_entity_code? text, version int, budget_exempt bool
 
 **request_check** · id* bigint, request_no text, kind text, other_request text, similarity num, detail? jsonb, flagged_at timestamptz, override_reason? text, overridden_by? text, overridden_at? timestamptz
 

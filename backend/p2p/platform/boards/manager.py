@@ -1,6 +1,6 @@
 """The Manager board (approver and oversight): four counts and the decisions that need the person most.
 
-Pending approvals, escalated deliveries, budgets at or above 80% and savings this year; below them the nearest-due
+Pending approvals, escalated deliveries, budgets at or above the warning share (90%) and savings this year; below them the nearest-due
 decisions. No sentence above the figures, no charts and no recommendations. The approvals are `approval_inbox.entries`,
 the same rows the menu badge, the bell and the inbox show, so the count never differs. Escalated deliveries and budgets
 use the predicates in `formulas/boards.py`; savings is `orders/savings.py`.
@@ -10,6 +10,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from p2p.approvals import budget
 from p2p.formulas import boards as rules
 from p2p.formulas.fy import financial_year, fy_bounds
 from p2p.formulas.kpis import working_days_between
@@ -92,18 +93,19 @@ def budgets(env: Env) -> list[dict[str, Any]]:
             **window,
         ):
             used[(centre, str(r["holder"]))] = Decimal(r["used"])
+    warn = budget.warn_pct(env.db)
     out = []
     for r in planned:
         spent = used.get((bool(r["centre"]), str(r["holder"])), Decimal(0))
-        budget = Decimal(r["budget"])
-        share = rules.budget_used_share(spent, budget)
+        limit = Decimal(r["budget"])
+        share = rules.budget_used_share(spent, limit)
         out.append(
             {
                 **r,
                 "used": spent,
-                "budget": budget,
+                "budget": limit,
                 "share": share,
-                "tone": rules.budget_tone(spent, budget),
+                "tone": rules.budget_tone(spent, limit, warn),
             }
         )
     return sorted(out, key=lambda r: -(r["share"] or Decimal(0)))
@@ -114,17 +116,18 @@ def budget_percent(share: Decimal | None) -> str | None:
 
 
 def budget_figure(env: Env, rows: list[dict[str, Any]], href: str = BUDGETS) -> dict[str, str]:
-    watched = [r for r in rows if rules.budget_needs_attention(r["used"], r["budget"])]
+    warn = budget.warn_pct(env.db)
+    watched = [r for r in rows if rules.budget_needs_attention(r["used"], r["budget"], warn)]
     top = max(watched, key=lambda r: r["share"], default=None)
     sub = (
         f"Highest {budget_percent(top['share'])}% used"
         if top
         else "no budget set"
         if not rows
-        else "Every budget below 80% used"
+        else f"Every budget below {warn:f}% used"
     )
     tone = rules.worst(*(r["tone"] or rules.AMBER for r in watched))
-    return kpi("budgets", "Budgets above 80%", str(len(watched)), sub, tone, href)
+    return kpi("budgets", f"Budgets above {warn:f}%", str(len(watched)), sub, tone, href)
 
 
 def savings_figure(env: Env) -> dict[str, str]:

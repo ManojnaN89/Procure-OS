@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.approvals import budget, rules, system_requests
+from p2p.approvals import budget, budget_owner, rules, system_requests
 from p2p.formulas.calendar import business_today
 from p2p.formulas.estimate import request_total
 from p2p.formulas.money import format_inr
@@ -203,7 +203,7 @@ def submit(
     over = [c for c in checks if c.check.status == "over"]
     if budget.blocked(checks):
         raise ApprovalError(f"request {no} cannot be submitted: {budget.summary(checks)} The budget policy blocks it.")
-    budget_note = budget.summary(checks)
+    budget_note = budget.request_note(db, no, checks)
     human_reason = ""
     unpriced = _unpriced_lines(db, no)
     noted = over or any(c.check.status == "warn" for c in checks)
@@ -236,9 +236,9 @@ def submit(
             human_reason = (
                 f"this request, created by the system from {system_origin}, needs no approval, but {human_reason}"
             )
-    db.execute(
-        text("update request set budget_check = cast(:b as jsonb) where no = :n"),
-        {"b": json.dumps([c.as_json() for c in checks]), "n": no},
+    db.execute(  # budget_use leaves a request for stock from the plan out
+        text("update request set budget_check = cast(:b as jsonb), budget_exempt = :x where no = :n"),
+        {"b": json.dumps([c.as_json() for c in checks]), "x": budget.unbudgeted(db, no), "n": no},
     )
     steps = (
         []
@@ -253,6 +253,8 @@ def submit(
             sources=rule.sources,
         )
     )
+    if steps and over:  # over budget: the budget owner decides it as well, with a written reason
+        steps += budget_owner.steps_for(db, over, req, steps, today)
     round_no = int(req["approval_round"]) + 1
     audit.record(
         db,
@@ -267,6 +269,7 @@ def submit(
             "approvers": [s.approver for s in steps],
             "rows": sorted({s.source.rule_id for s in steps if s.source}),
             "budget": budget_note,
+            **({"budget_exempt": True} if budget.unbudgeted(db, no) else {}),
             **({"system_request": system_origin} if system_approved else {}),
         },
         rule_version=f"{rule.code}:v{rule.version}",
@@ -339,6 +342,8 @@ def submit(
 
     for n, step in enumerate(steps, start=1):
         step_reason = step.source.why if step.source else None
+        if step.role == budget_owner.ROLE:
+            step_reason = budget_owner.REASON
         if human_reason and step.source:
             step_reason = (
                 f"{human_reason}. Company approval rule {step.source.code} v{step.source.version} sets this step"
@@ -410,12 +415,13 @@ def submit_autopilot(
         {"no": no},
     ).one()
     taxable = Decimal(taxable_row.taxable)
-    locked = budget_periods.is_locked(db, on.strftime("%Y-%m"))
+    unbudgeted = budget.unbudgeted(db, no)  # stock from the plan: no budget to run out of
+    locked = budget_periods.is_locked(db, on.strftime("%Y-%m")) and not unbudgeted
     checks = budget.check_request(db, no, on)
     # Each budget group compares its own exposure. One passing group cannot cover another group's deficit.
     covered = (
         taxable_row.priced is True
-        and bool(checks)
+        and (bool(checks) or unbudgeted)
         and not locked
         and all(c.check.status in ("ok", "warn") for c in checks)
     )
@@ -465,7 +471,11 @@ def submit_autopilot(
             "locked": locked,
         }
         for c in checks
-    ]
+    ] or (
+        [{"ref": "not budgeted", "level": "none", "available": taxable, "taxable": taxable, "locked": False}]
+        if unbudgeted
+        else []
+    )
     facts = {
         **source_facts,
         "request_taxable": taxable,
@@ -809,6 +819,12 @@ def approve(
         raise ApprovalError(
             f"request {no} cannot be approved now: {budget.summary(checks)} The budget policy blocks it."
         )
+    over = [c for c in checks if c.check.status == "over"]
+    if over and not (comment or "").strip() and step["approver"] in budget_owner.owners_of(db, over, req):
+        db.rollback()
+        raise ApprovalError(
+            f"request {no} is over budget: you are its budget owner, so write the reason you approve it"
+        )
     db.execute(
         text("update request set budget_check = cast(:b as jsonb) where no = :n"),
         {"b": json.dumps([c.as_json() for c in checks]), "n": no},
@@ -833,12 +849,14 @@ def approve(
             "approver": me,
             "on_behalf_of": step["approver"] if me != step["approver"] else None,
             "via": via,
-            "budget": budget.summary(checks),
+            "budget": budget.request_note(db, no, checks),
             "version": version,
         },
         reason=comment,
         rule_version=f"{req['rule_code']}:v{req['rule_version']}",
     )
+    if over:  # the budget turned over after submission: its owner decides before the request is approved
+        budget_owner.add_missing(db, req, over)
     following = db.execute(
         text(
             "update approval_step set status = 'pending' where id = (select id from approval_step where request_no = :n "

@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy
+from p2p.approvals import budget
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas.calendar import business_today
 from p2p.formulas.kpis import BUCKETS, share, working_days_between
@@ -1038,7 +1039,8 @@ def monthly_budget(db: Db, ctx: Ctx) -> dict[str, Any]:
         period=business_today().strftime("%Y-%m"),
     )
     return {
-        "rows": [{**r, "spent": str(round_money(r["spent"])), "budget": str(round_money(r["budget"]))} for r in rows]
+        "rows": [{**r, "spent": str(round_money(r["spent"])), "budget": str(round_money(r["budget"]))} for r in rows],
+        "warn_pct": str(budget.warn_pct(db)),
     }
 
 

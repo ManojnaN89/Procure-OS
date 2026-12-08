@@ -262,7 +262,8 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         "org",
         "decimal",
         "Budget warning at (% used)",
-        "A request that brings a budget to this share used or more says so to the approver",
+        "The one warning share of a budget: a request that brings it to this share used or more says so to the approver, "
+        "and the Manager dashboard, the Budgets page and the alerts count from it too",
         "90",
         0,
         100,

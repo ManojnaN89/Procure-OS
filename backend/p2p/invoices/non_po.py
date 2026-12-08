@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.approvals import budget, rules
+from p2p.approvals import budget, budget_owner, rules
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import non_po
 from p2p.formulas.calendar import business_today
@@ -144,18 +144,7 @@ def last_cost_centre(db: Session, supplier: str, category: str) -> str | None:
 def authoriser_for(db: Session, cost_centre: dict[str, Any], entered_by: str | None) -> str:
     """The cost centre's owner, else the head of its department, else the owner's manager: the first who is not the
     person who entered the bill (OP-3)."""
-    candidates: list[str] = []
-    if cost_centre.get("owner_user"):
-        candidates.append(str(cost_centre["owner_user"]))
-    if cost_centre.get("head_user"):
-        candidates.append(str(cost_centre["head_user"]))
-    if cost_centre.get("owner_user"):
-        manager = db.execute(
-            text("select manager_code from org_user where code = :c"), {"c": cost_centre["owner_user"]}
-        ).scalar()
-        if manager:
-            candidates.append(str(manager))
-    for code in candidates:
+    for code in budget_owner.candidates(db, cost_centre.get("owner_user"), cost_centre.get("head_user")):
         if code != entered_by:
             return code
     raise InvoiceError("nobody other than the person who entered this bill may authorise it: name a cost centre owner")

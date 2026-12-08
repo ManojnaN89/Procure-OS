@@ -186,10 +186,10 @@ def test_a_system_request_needs_no_approver_to_exist(db: Session, logins: Logins
     assert _submit(db, no).status == "approved"
 
 
-def test_a_system_request_over_budget_goes_to_the_manager_while_the_budget_must_allow_auto_approval(
+def test_a_system_request_for_stock_is_not_held_to_a_cost_centre_budget_so_over_what_is_left_it_still_approves_itself(
     db: Session,  # noqa: F811
 ) -> None:
-    # given CC1 with 5,000 left and a system request of 20,000 on it, setting off, auto_approve_requires_budget on
+    # given CC1 with 5,000 left and an ERP MRP request of 20,000 on it, setting off, budget required for auto-approval
     _budgets(db)
     _ask(db, "R-A", "795000", cc="CC1", status="approved")
     no = _ask(db, "R-S5", "20000", cc="CC1")
@@ -201,34 +201,10 @@ def test_a_system_request_over_budget_goes_to_the_manager_while_the_budget_must_
     # when submitted
     result = _submit(db, no)
 
-    # then a person decides it, and the reason says the system request would have needed none
-    assert (result.status, result.approvers) == ("submitted", ["U3"])
-    reason = _row(db, no)["decision_reason"]
-    assert "Over budget" in reason and "cannot approve itself" in reason
-    step = db.execute(text("select route_reason from approval_step where request_no = :n"), {"n": no}).scalar_one()
-    assert (
-        "created by the system from the ERP's MRP, needs no approval, but the request is over budget"
-        in step
-    )
-    assert _audit(db, "request.auto_approve", no) == []
-
-
-def test_a_system_request_over_budget_approves_itself_when_the_company_lets_auto_approval_ignore_the_budget(
-    db: Session,  # noqa: F811
-) -> None:
-    # given the same over-budget system request, with auto_approve_requires_budget off
-    _budgets(db)
-    _ask(db, "R-A", "795000", cc="CC1", status="approved")
-    no = _ask(db, "R-S6", "20000", cc="CC1")
-    db.execute(text("update request set channel = 'planning', source_ref = 'MR-x' where no = :n"), {"n": no})
-    db.execute(text("insert into org_setting (key, value) values ('auto_approve_requires_budget', 'false')"))
-    db.commit()
-    _material_need(db, no, "mrp", key=no)
-    _setting(db, "false")
-
-    # then it approves itself and the budget warning stays in the reason
-    result = _submit(db, no)
-    assert result.status == "approved" and "Over budget: GL G1" in result.reason
+    # then nobody has to decide it: stock from the plan has no budget to run out of, and the note says so
+    assert (result.status, result.approvers) == ("approved", [])
+    assert "Over budget" not in result.reason and "not charged to a cost centre budget" in result.reason
+    assert _row(db, no)["budget_exempt"] is True and _row(db, no)["budget_check"] == []
 
 
 def test_a_system_request_with_an_unpriced_line_still_goes_to_a_person(db: Session, logins: Logins) -> None:  # noqa: F811
