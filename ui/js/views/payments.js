@@ -61,7 +61,7 @@ const PaymentsView = {
     if (["tds", "advances"].includes(id)) { workSection = id; id = undefined; }
     const asView = FinancePayments.ALIASES[id];
     if (asView && !workSection) { view = view || asView; id = undefined; }
-    if (id?.startsWith("PAY-") || (!id && payment && workSection === "runs")) {
+    if (id?.startsWith("PAY-") || (!id && payment)) {
       const number = id || payment;
       const turn = Router.turn;
       try {

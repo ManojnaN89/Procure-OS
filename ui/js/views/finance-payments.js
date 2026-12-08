@@ -48,11 +48,10 @@ const FinancePayments = {
       <div id="payBody">${UI.loadingState(4, "Loading payments")}</div>`;
     const tabs = container.querySelector("#payTabs");
     const body = container.querySelector("#payBody");
-    const read = (path, fallback) => API.getJSON(path).catch((error) => { if (error.status === 403) throw error; return fallback; });
     let toPay;
     let changes;
     try {
-      [toPay, changes] = await Promise.all([read("/api/payment-runs/to-pay", { rows: [] }), read("/api/supplier-bank-changes", [])]);
+      [toPay, changes] = await Promise.all([API.getJSON("/api/payment-runs/to-pay"), API.getJSON("/api/supplier-bank-changes")]);
     } catch (error) {
       if (container.isConnected && turn === Router.turn) container.innerHTML = error.status === 403
         ? UI.noAccess({ what: "payments", error }) : UI.errorState({ title: "Payments could not load" });
@@ -84,7 +83,10 @@ const FinancePayments = {
       const words = left < 0 ? `${plural(-left, "day")} late` : left === 0 ? "due today" : `${plural(left, "day")} left`;
       out.push(`<span title="Legal limit ${this.esc(UI.date(row.small_deadline))}">${UI.pill(`Small supplier · ${words}`, "blocked")}</span>`);
     }
-    if (row.tax_to_confirm) out.push(`<span title="${this.esc(row.hold || "Tax at source to confirm")}">${UI.pill("Tax to confirm", "waiting")}</span>`);
+    if (row.tax_to_confirm) {
+      const pill = UI.pill("Tax to confirm", "waiting");
+      out.push(`<span title="${this.esc(row.hold || "Tax at source to confirm")}">${Auth.can("tds.confirm") ? `<a href="#/payments/tds">${pill}</a>` : pill}</span>`);
+    }
     else if (row.hold) out.push(`<span title="${this.esc(row.hold)}">${UI.pill("On hold", "held")}</span>`);
     if (row.bank_changed_on) out.push(`<span title="Bank details changed">${UI.pill(`Bank changed ${UI.date(row.bank_changed_on, { short: true })}`, "waiting")}</span>`);
     return `<div style="display:flex;gap:6px;flex-wrap:wrap">${out.join("")}</div>`;
@@ -117,12 +119,13 @@ const FinancePayments = {
           { key: "tax", label: "Tax at source", numeric: true, width: 120 }, { key: "flags", label: "Flags", sort: false },
         ],
         rows: shown.map((row) => ({
-          key: row.invoice, selectable: !row.hold,
+          key: this.rowKey(row), selectable: !row.hold,
           values: { supplier: row.supplier, due: row.due_date, amount: row.amount, tax: row.tds },
           cells: {
             supplier: UI.tableText(row.supplier),
-            invoice: UI.documentNumber(row.invoice, { href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}` : "" })
-              + `<div class="cell-muted">${this.esc(row.number || "")}</div>`,
+            invoice: row.kind === "advance" ? `Advance on ${UI.documentNumber(row.po_no)}`
+              : UI.documentNumber(row.invoice, { href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}` : "" })
+                + `<div class="cell-muted">${this.esc(row.number || "")}</div>`,
             due: row.due_date || "—", amount: UI.compactMoneySpan(row.amount),
             tax: Number(row.tds) ? UI.compactMoneySpan(row.tds) : "—", flags: this.flags(row),
           },
@@ -130,28 +133,32 @@ const FinancePayments = {
       });
       const button = host.querySelector("[data-propose-run]");
       const table = UI.bindTable(host, { onSelection: (keys) => { if (button) button.disabled = !keys.length; } });
-      if (button) button.onclick = () => this.propose(button, rows.filter((row) => table.selected().includes(row.invoice)), data.run_date);
+      if (button) button.onclick = () => this.propose(button, rows.filter((row) => table.selected().includes(this.rowKey(row))), data.run_date);
     };
     body.querySelector("[data-small-only]").addEventListener("change", (event) => { state.small = event.target.checked; draw(); });
     draw();
   },
 
+  rowKey(row) { return row.kind === "advance" ? `advance:${row.po_no}` : row.invoice; },
+
   async propose(button, picked, runDate) {
     if (!picked.length) return;
     const total = this.sumMoney(picked.map((row) => row.net));
     const changed = picked.filter((row) => row.bank_changed_on);
+    const advances = picked.filter((row) => row.kind === "advance");
     const accepted = await UI.confirmAction({
       title: "Propose payment run",
-      message: `${plural(picked.length, "invoice")} · ${UI.money(total, true)} to pay`
+      message: `${plural(picked.filter((row) => row.kind !== "advance").length, "invoice")}${advances.length ? ` · ${plural(advances.length, "advance")}` : ""} · ${UI.money(total, true)} to pay`
         + (changed.length ? ". Bank details changed in the last 30 days:" : ""),
-      links: changed.map((row) => ({ href: `#/invoices/${encodeURIComponent(row.invoice)}`, label: row.supplier,
+      links: changed.filter((row) => row.invoice).map((row) => ({ href: `#/invoices/${encodeURIComponent(row.invoice)}`, label: row.supplier,
         detail: `changed ${UI.date(row.bank_changed_on)}` })),
       confirmLabel: "Propose run",
     });
     if (!accepted) return;
     button.disabled = true;
     try {
-      const res = await API.postJSON("/api/payment-runs", { invoices: picked.map((row) => row.invoice), run_date: runDate });
+      const res = await API.postJSON("/api/payment-runs", { invoices: picked.filter((row) => row.kind !== "advance").map((row) => row.invoice),
+        advances: advances.map((row) => row.po_no), run_date: runDate });
       if (!res.ok) {
         UI.toast(res.data.detail || "The run was not proposed.", "warning");
         return;

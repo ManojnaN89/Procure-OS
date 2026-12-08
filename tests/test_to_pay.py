@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from test_advances import D, _order
 from test_invoices import TODAY, _goods, _headers, _invoice, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
 from test_payments import _due_on, _people
@@ -15,11 +16,11 @@ from test_sourcing import PASSWORD, Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.formulas import reconciliation as recon_rules
 from p2p.formulas import to_pay as rules
-from p2p.invoices import bank_statement, recon_status, runs, to_pay
+from p2p.invoices import advances, bank_statement, recon_status, runs, to_pay
 from p2p.invoices.service import InvoiceError
 from p2p.main import app
 from p2p.masters import bank_changes
-from p2p.platform import users
+from p2p.platform import proposals, users
 
 client = TestClient(app)
 FRIDAY = date(2026, 11, 6)
@@ -280,7 +281,9 @@ def test_the_api_lists_bank_changes_and_names_the_ways_to_verify_one_for_finance
 
     listing = client.get("/api/supplier-bank-changes", headers=h_fin)
     assert listing.status_code == 200
-    assert [(r["supplier_code"], r["new_account"], r["callback_at"]) for r in listing.json()] == [("S1", "****0001", None)]
+    assert [(r["supplier_code"], r["new_account"], r["callback_at"]) for r in listing.json()] == [
+        ("S1", "****0001", None)
+    ]
     assert client.get("/api/supplier-bank-changes", headers=h_none).status_code == 403
     review = client.get(f"/api/vendors/S1/bank-review/{candidate}", headers=h_fin)
     assert review.status_code == 200
@@ -303,3 +306,25 @@ def test_the_reconciliation_api_gives_the_monthly_count_and_the_matched_lines_to
     assert client.get("/api/reconciliation/bank-lines/matched", headers=h_fin).json() == []
     assert client.get("/api/reconciliation/status", headers=h_none).status_code == 403
     assert client.get("/api/reconciliation/bank-lines/matched", headers=h_none).status_code == 403
+
+
+def test_an_approved_advance_is_listed_and_paid_in_a_run_of_its_own_by_the_api(
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an approved advance of 11,505.00 on an acknowledged order, when the list is read, then it is a row of its
+    # own; when Finance proposes only that advance, then the run holds that one advance payment and no invoice
+    finance, approver, _ = _people(ledger)
+    po_no, _ = _order(ledger)
+    asked = advances.request(ledger, po_no, finance, pct=D("30"), reason="material")
+    proposals.approve(ledger, int(asked["proposal"]), approver)
+    slug = ledger.info["slug"]
+    h_fin = _headers(slug, finance, "Finance")
+
+    (row,) = [r for r in to_pay.to_pay(ledger, TODAY)["rows"] if r["kind"] == "advance"]
+    assert (row["po_no"], row["amount"], row["invoice"], row["hold"]) == (po_no, D("11505.00"), None, None)
+    proposed = client.post("/api/payment-runs", json={"advances": [po_no]}, headers=h_fin)
+
+    assert proposed.status_code == 200, proposed.text
+    page = client.get(f"/api/payment-runs/{proposed.json()['run']}", headers=h_fin).json()
+    assert [(p["kind"], p["po_no"], p["amount"]) for p in page["payments"]] == [("advance", po_no, "11505.00")]

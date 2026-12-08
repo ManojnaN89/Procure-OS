@@ -475,17 +475,25 @@ def propose(
 ) -> dict[str, Any]:
     run_date = _date(payload.get("run_date") or business_today().isoformat(), "run_date")
     window = _window(payload.get("window_days"))
-    chosen = payload.get("invoices")
+    chosen = _names(payload, "invoices")
+    po_nos = _names(payload, "advances")
+    advances_only = bool(po_nos) and not chosen
+    include = payload.get("include_advances", chosen is None and po_nos is None) not in (False, "false", "0", 0)
+    return _call(lambda: runs.propose_run(
+        db, run_date, ctx.user_id,
+        window_days=window, invoice_nos=None if advances_only else chosen,
+        include_advances=include or bool(po_nos), advances_only=advances_only, po_nos=po_nos or None, tenant=ctx.slug,
+    ))  # fmt: skip
+
+
+def _names(payload: dict[str, Any], key: str) -> list[str] | None:
+    """A list of document numbers the caller chose, or None when it named none."""
+    chosen = payload.get(key)
     if chosen is not None and not (
         isinstance(chosen, list) and len(chosen) <= MAX_CHOSEN and all(isinstance(no, str) for no in chosen)
     ):
-        raise HTTPException(422, "invoices must be a list of invoice numbers")
-    include = payload.get("include_advances", chosen is None) not in (False, "false", "0", 0)
-    return _call(lambda: runs.propose_run(
-        db, run_date, ctx.user_id,
-        window_days=window, invoice_nos=chosen,
-        include_advances=include, tenant=ctx.slug,
-    ))  # fmt: skip
+        raise HTTPException(422, f"{key} must be a list of document numbers")
+    return chosen
 
 
 @router.post("/payment-runs/{no}/submit")
