@@ -45,7 +45,7 @@ const HomeBoard = (() => {
       <div class="hb-what"><div class="hb-title">${number}</div><div class="hb-detail">${esc(UI.displayText(item.detail || ""))}</div></div>
       <div class="hb-reason">${chip(item.reason, item.tone)}</div>
       <div class="hb-due">${item.due ? esc(UI.date(item.due)) : "—"}</div>
-      <div class="hb-amount">${item.amount != null ? UI.compactMoney(item.amount) : '<span class="cell-muted">—</span>'}</div>
+      <div class="hb-amount">${item.amount != null ? UI.moneyCell(item.amount) : '<span class="cell-muted">—</span>'}</div>
       <div class="hb-act"><a class="btn btn-sm ${item.action === "Approve" ? "btn-primary" : "btn-secondary"}" href="${esc(item.href || "#")}"
         aria-label="${esc(`${item.action} ${item.record}`)}">${esc(item.action || "Review")}</a></div></li>`;
   }

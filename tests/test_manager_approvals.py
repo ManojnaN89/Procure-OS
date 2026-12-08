@@ -1,5 +1,6 @@
 """The Manager's approval inbox and decision page: one table for every decision, one count, and a header that reads in words."""
 
+from datetime import UTC
 from decimal import Decimal
 
 from fastapi.testclient import TestClient
@@ -77,11 +78,68 @@ def test_a_decided_request_leaves_the_inbox(db: Session, logins: Logins) -> None
     assert after["total"] == before - 1 and no not in [r["ref"] for r in after["rows"]]
 
 
-def test_the_savings_this_year_figure_is_the_net_of_price_drops_and_rises(db: Session) -> None:  # noqa: F811
-    from datetime import date
+def test_savings_this_year_counts_received_contract_and_last_paid_lines_net_of_a_rise_and_leaves_the_rest_out(
+    db: Session,  # noqa: F811
+) -> None:
+    from datetime import date, datetime
 
     from p2p.orders import savings
 
-    # Given nothing received this year, the net is zero, and the query runs on a company with no orders
-    assert savings.net_this_year(db, date(2026, 11, 6)) == D("0.00")
-    assert db.execute(text("select count(*) from gr_line")).scalar() is not None
+    # Given four received lines: a contract price beaten, a price that rose over the last paid, a line estimated at the
+    # standard price, and a cancelled line
+    db.execute(
+        text(
+            "insert into location (code, name, is_stock_location) values ('WH-BLR', 'Store', true) on conflict do nothing"
+        )
+    )
+    lines = [  # (est price, source, order price, qty, line status)
+        ("450", "contract CNT-1", "440", "10", "received"),
+        ("100", "last price paid on PO-0", "110", "5", "received"),
+        ("100", "standard price", "50", "10", "received"),
+        ("100", "contract CNT-1", "10", "10", "cancelled"),
+    ]
+    db.execute(
+        text(
+            "insert into request (no, ship_to_location, type, channel, status, total_value) values ('R-SV', 'WH-BLR', 'goods', 'planning', 'approved', 1)"
+        )
+    )
+    db.execute(
+        text(
+            "insert into po (no, supplier_code, ship_to_location, status) values ('PO-SV', 'S1', 'WH-BLR', 'received')"
+        )
+    )
+    db.execute(
+        text(
+            "insert into goods_receipt (no, po_no, location_code, gate_entry_at, received_by, posted_by) values ('G-SV', 'PO-SV', 'WH-BLR', :at, 'U1', 'x')"
+        ),
+        {"at": datetime(2026, 11, 6, 6, 30, tzinfo=UTC)},
+    )
+    for n, (est, source, price, qty, status) in enumerate(lines, start=1):
+        db.execute(
+            text(
+                "insert into request_line (request_no, line_no, item_code, qty, uom, est_price, est_source) "
+                "values ('R-SV', :n, 'A', :q, 'NOS', :e, :s)"
+            ),
+            {"n": n, "q": qty, "e": est, "s": source},
+        )
+        db.execute(
+            text(
+                "insert into po_line (po_no, line_no, request_no, request_line_no, item_code, qty, uom, unit_price, gst_rate, taxable, "
+                "received_qty, source, status) values ('PO-SV', :n, 'R-SV', :n, 'A', :q, 'NOS', :p, 18, 1, :q, 'award', :st)"
+            ),
+            {"n": n, "q": qty, "p": price, "st": status},
+        )
+        db.execute(
+            text(
+                "insert into gr_line (gr_no, po_no, po_line_no, qty_received, qty_accepted, qty_rejected) values ('G-SV', 'PO-SV', :n, :q, :q, 0)"
+            ),
+            {"n": n, "q": qty},
+        )
+    db.commit()
+
+    # When the year's savings are worked out
+    net = savings.net_this_year(db, date(2026, 11, 6))
+
+    # Then only the contract saving (+100.00) and the price rise (-50.00) count
+    assert net == D("50.00")
+    assert savings.net_this_year(db, date(2025, 3, 31)) == D("0.00")  # the year before has nothing received

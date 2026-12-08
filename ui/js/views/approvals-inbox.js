@@ -52,7 +52,7 @@ const ApprovalsInbox = {
           doc: `<a class="doc-no apr-doc" href="${this.esc(row.href)}">${this.esc(row.doc_no)}</a>`,
           type: UI.pill(row.type_label, "muted", { dot: false }),
           what: `<span class="apr-what" title="${this.esc(row.what)}">${this.esc(row.what || "—")}</span>`, by: UI.tableText(row.requested_by || "—"),
-          value: row.value == null ? '<span class="cell-muted">—</span>' : UI.compactMoney(row.value),
+          value: row.value == null ? '<span class="cell-muted">—</span>' : UI.moneyCell(row.value),
           due: row.due ? UI.date(row.due) : '<span class="cell-muted">—</span>', waiting: String(row.waiting),
           actions: row.action === "Approve"
             ? `<button type="button" class="btn btn-sm btn-primary" data-approve-row="${this.esc(row.href)}" aria-label="Approve ${this.esc(row.doc_no)}">Approve</button>`

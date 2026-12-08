@@ -32,7 +32,7 @@
  *   UI.kpiStrip(items, label)   an array of UI.kpi options, rendered as one count strip
  *   UI.kpiRow(items, label)     linked dashboard tiles with spacing between them
  *   UI.statStrip(items, label)  a compact strip of related figures
- *   UI.compactMoney(value)    Indian units (₹1.33 L, ₹48.6 K) with the exact amount in a tooltip; compactMoneyText for plain text
+ *   UI.compactMoney(value)    Indian units as text (₹1.33 L, ₹48.6 K); UI.moneyCell(value) adds the exact amount as a tooltip
  *   UI.wholeMoney(value)      whole rupees (paise only when non-zero) for a list or KPI; UI.money(value, true) for document amounts
  *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
@@ -144,29 +144,28 @@ const UI = {
     return this.money(value, true).replace(/\.00$/, "");
   },
 
-  /** Indian units for cards, facts, lists and table cells: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr (the same rule as the server's
-   * format_compact_inr). Under ₹1,000 the full amount. Plain text; compactMoney adds the exact amount as a tooltip. */
-  compactMoneyText(value) {
-    const n = Number(value);
-    if (value == null || value === "" || !Number.isFinite(n)) return "—";
-    const sign = n < 0 ? "−" : "";
-    const a = Math.abs(n);
-    const plain = (x) => String(+x.toFixed(2));
-    if (a < 1000) return `${sign}₹${plain(a)}`;
-    const units = [[1e7, "Cr"], [1e5, "L"], [1e3, "K"]];
-    let index = units.findIndex(([size]) => a >= size);
-    let shown = +(a / units[index][0]).toFixed(2);
-    if (shown >= 100 && index > 0) {
-      index -= 1;
-      shown = +(a / units[index][0]).toFixed(2);
-    }
-    return `${sign}₹${shown} ${units[index][1]}`;
+  /** Compact Indian units for cards, facts and table cells: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr (up to two decimals, trailing
+   * zeros dropped); under ₹1,000 the full amount. Money is a decimal string, never a float. `moneyCell` adds the exact
+   * amount as a tooltip. */
+  compactMoney(value) {
+    const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+    if (!parts) return "—";
+    const [, sign, whole, fraction = ""] = parts;
+    const paise = BigInt(whole + fraction.slice(0, 2).padEnd(2, "0")) + (fraction[2] >= "5" ? 1n : 0n);
+    const minus = sign === "-" && paise ? "−" : "";
+    if (paise < 100000n) return minus + formatRupees(`${paise / 100n}.${String(paise % 100n).padStart(2, "0")}`, true).replace(/\.00$/, "");
+    const units = [["K", 100000n], ["L", 10000000n], ["Cr", 1000000000n]];
+    let at = paise >= 1000000000n ? 2 : paise >= 10000000n ? 1 : 0;
+    const scaled = (unit) => (paise * 100n + unit / 2n) / unit; // hundredths of the unit, half up
+    let hundredths = scaled(units[at][1]);
+    if (hundredths >= 10000n && at < 2) hundredths = scaled(units[++at][1]); // 99.996 K is 1 L, not 100 K
+    const number = `${hundredths / 100n}.${String(hundredths % 100n).padStart(2, "0")}`.replace(/\.?0+$/, "");
+    return `${minus}₹${number} ${units[at][0]}`;
   },
 
-  /** compactMoneyText as HTML with the exact amount in a tooltip (not for amounts under ₹1,000). */
-  compactMoney(value) {
-    const text = this.compactMoneyText(value);
-    return Math.abs(Number(value)) >= 1000 ? `<span title="${escapeHtml(this.money(value, true))}">${escapeHtml(text)}</span>` : escapeHtml(text);
+  moneyCell(value) {
+    const exact = this.wholeMoney(value);
+    return exact === "—" ? "—" : `<span title="${escapeHtml(exact)}">${escapeHtml(this.compactMoney(value))}</span>`;
   },
 
   displayText(value) {

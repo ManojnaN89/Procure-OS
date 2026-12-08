@@ -23,8 +23,8 @@ from p2p.platform.rows import rows as _rows
 
 INBOX = "#/approvals/decisions"
 BUDGETS = "#/budgets"
-ESCALATED = "#/reports/team/stuck/escalated"
-SAVINGS = "#/reports/savings"
+ESCALATED = "#/reports?report=team&team=stuck"
+SAVINGS = "#/reports?report=savings"
 BUDGET_READ = ("budget.view", "budget.manage", "reports.view")
 SAVINGS_READ = ("reports.view", "price.view")
 QUEUE_SHOWN = 5

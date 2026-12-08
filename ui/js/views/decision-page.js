@@ -57,7 +57,7 @@ const DecisionPage = {
   },
 
   fact(f) {
-    const value = f.money != null ? UI.compactMoney(f.money) : f.date ? this.esc(UI.date(f.date)) : this.esc(f.text || "—");
+    const value = f.money != null ? UI.moneyCell(f.money) : f.date ? this.esc(UI.date(f.date)) : this.esc(f.text || "—");
     return `<div class="dec-fact${f.tone ? ` is-${this.esc(f.tone)}` : ""}"><small>${this.esc(f.label)}</small><b>${value}</b>
       <span>${f.sub ? this.esc(UI.displayText(f.sub)) : "&nbsp;"}</span></div>`;
   },
@@ -130,12 +130,11 @@ const DecisionPage = {
   varianceCell(line) {
     const v = line.variance;
     if (!v) return '<span class="cell-muted">—</span>';
-    const amount = Number(v.per_unit) * Number(v.qty);
     const sign = Number(v.pct) > 0 ? "+" : Number(v.pct) < 0 ? "−" : "";
     const words = { last_paid: `last price paid ${UI.money(v.reference_price)}${v.reference_on ? ` on ${UI.date(v.reference_on)}` : ""}`,
       contract: `contract rate ${UI.money(v.reference_price)}`, estimate: `estimate ${UI.money(v.reference_price)}` }[v.kind] || `reference ${UI.money(v.reference_price)}`;
     const tone = Number(v.pct) > 0 ? "dec-up" : Number(v.pct) < 0 ? "dec-down" : "";
-    return `<span class="${tone}">${sign}${UI.compactMoneyText(Math.abs(amount))} · ${sign}${Math.abs(Number(v.pct))}%</span><div class="cell-muted">vs ${this.esc(words)}</div>`;
+    return `<span class="${tone}">${sign}${UI.compactMoney(String(v.amount).replace(/^[-−]/, ""))} · ${sign}${String(v.pct).replace(/^[-−]/, "")}%</span><div class="cell-muted">vs ${this.esc(words)}</div>`;
   },
 
   async orderTabs(head) {
@@ -157,7 +156,7 @@ const DecisionPage = {
     const summary = list.length ? `<p class="dec-line">${plural(list.length, "quote")}${lead ? ` · ${this.esc(lead.name)} ranked first` : ""}</p>` : "";
     const quotes = list.length ? summary + this.table("Quotes", [["Supplier"], ["Total cost", "num"], ["Delivery"], ["Payment terms"], ["Score", "num"]], list.map((o) =>
       `<tr${o.recommended ? ' class="is-best"' : ""}><td>${this.esc(o.name)}${o.recommended ? ' <span class="pill pill-done pill-no-dot">Chosen</span>' : ""}</td>
-      <td class="num">${UI.compactMoney(o.cost)}</td><td>${this.esc(o.delivery || "—")}</td><td>${this.esc(o.payment || "—")}</td><td class="num">${this.esc(o.score || "—")}</td></tr>`).join(""))
+      <td class="num">${UI.moneyCell(o.cost)}</td><td>${this.esc(o.delivery || "—")}</td><td>${this.esc(o.payment || "—")}</td><td class="num">${this.esc(o.score || "—")}</td></tr>`).join(""))
       : UI.recordEmpty(po.contract_code ? `Priced from contract ${po.contract_code}; no quotes were asked.` : "No quotes are recorded for this order.");
     const files = await this.requestFiles(po.request_nos || []);
     return [
@@ -190,7 +189,7 @@ const DecisionPage = {
       const tags = [chosen.has(s.code) ? '<span class="pill pill-info pill-no-dot">Chosen</span>' : "",
         s.code === cmp.recommended_supplier ? '<span class="pill pill-done pill-no-dot">Recommended</span>' : ""].filter(Boolean).join(" ");
       const met = s.must_total != null ? `${s.must_met} of ${s.must_total} met` : "—";
-      return `<tr${bad.length && chosen.has(s.code) ? ' class="is-bad"' : ""}><td>${this.esc(s.name)} ${tags}</td><td class="num">${UI.compactMoney(s.total_compared)}</td>
+      return `<tr${bad.length && chosen.has(s.code) ? ' class="is-bad"' : ""}><td>${this.esc(s.name)} ${tags}</td><td class="num">${UI.moneyCell(s.total_compared)}</td>
         <td>${s.delivery_date ? this.esc(UI.date(s.delivery_date)) : "—"}</td><td>${s.payment_days != null ? `Net ${s.payment_days} days` : "—"}</td>
         <td><span class="${bad.length ? "dec-bad" : "dec-good"}">${this.esc(met)}</span>${bad.map((b) => `<div class="dec-bad">${this.esc(UI.displayText(b))}</div>`).join("")}</td>
         <td class="num">${this.esc(scores.get(s.code) || "—")}</td></tr>`;
@@ -199,18 +198,15 @@ const DecisionPage = {
     const summary = `<p class="dec-line">${plural(quoted.length, "quote")}${failing ? ` · the chosen supplier fails ${plural(failing, "must-have")}` : ""}</p>`;
     const lines = (rfq.lines || []).map((l) => {
       const pick = (l.offers || []).find((o) => chosen.has(o.supplier_code));
-      const reference = Number(l.estimate) || 0;
       const rate = pick ? Number(pick.net_price) : null;
-      const gap = pick && reference ? ((Number(pick.value) - reference) / reference) * 100 : null;
       return `<tr><td class="cell-muted">${l.rfq_line_no ?? l.line_no}</td><td>${this.esc(l.name)}</td><td>${this.qty(l.qty, l.uom)}</td>
         <td class="num">${rate != null ? this.money(pick.net_price) : "—"}</td><td class="num">${pick ? this.money(pick.value) : "—"}</td>
-        <td>${gap == null ? "—" : `<span class="${gap > 0 ? "dec-up" : "dec-down"}">${gap > 0 ? "+" : "−"}${Math.abs(gap).toFixed(1)}%</span>`}
-        <div class="cell-muted">vs ${this.esc(RequisitionTabs.estimateBasis(l.estimate_source) || "estimate")} ${this.money(l.estimate)}</div></td></tr>`;
+        <td><div class="cell-muted">${this.esc(RequisitionTabs.estimateBasis(l.estimate_source) || "Estimate")} ${this.money(l.estimate)}</div></td></tr>`;
     }).join("");
     const files = await this.requestFiles(rfq.request_no ? [rfq.request_no] : []);
     return [
       { key: "quotes", label: "Quotes", count: quoted.length, html: summary + this.table("Quotes", [["Supplier"], ["Total cost (delivered)", "num"], ["Delivery"], ["Payment terms"], ["Must-haves (met of total)"], ["Score", "num"]], rows) },
-      { key: "items", label: "Items", count: (rfq.lines || []).length, html: this.table("Items", [["#"], ["Item"], ["Qty"], ["Rate", "num"], ["Amount", "num"], ["Price variance"]], lines) },
+      { key: "items", label: "Items", count: (rfq.lines || []).length, html: this.table("Items", [["#"], ["Item"], ["Qty"], ["Rate", "num"], ["Amount", "num"], ["Reference price"]], lines) },
       { key: "attachments", label: "Attachments", count: files.length, html: this.files(files) },
       { key: "history", label: "History", ...this.timelineTab(`/api/rfqs/${encodeURIComponent(rfq.id)}/timeline`, "Nothing has happened to this request yet.", rfq.id) },
     ];
@@ -220,7 +216,7 @@ const DecisionPage = {
     const usage = head.usage.map((u) => `<tr><td>${this.esc(u.label)}</td><td class="num">${this.money(u.budget)}</td><td class="num">${this.money(u.spent)}</td>
       <td class="num">${this.money(u.committed)}</td><td class="num">${this.money(u.available)}</td><td class="num">${this.esc(u.used_pct)}%</td></tr>`).join("");
     const held = head.held_orders.map((o) => `<tr><td><a href="#/purchase-orders/${encodeURIComponent(o.no)}">${this.esc(o.no)}</a></td><td>${this.esc(UI.date(o.since))}</td>
-      <td class="num">${UI.compactMoney(o.amount)}</td></tr>`).join("");
+      <td class="num">${UI.moneyCell(o.amount)}</td></tr>`).join("");
     return [
       { key: "usage", label: "Usage", html: this.table("Usage", [[this.esc(head.facts[0].text || "Budget")], ["Budget", "num"], ["Actual", "num"], ["Committed", "num"], ["Available", "num"], ["Used", "num"]], usage) },
       { key: "hold", label: "Orders on hold", count: head.held_orders.length, html: this.table("Orders on hold", [["Doc no"], ["Waiting since"], ["Amount", "num"]], held) },
@@ -286,7 +282,7 @@ const DecisionPage = {
       case "award": return proposal ? { path: `${proposal}/${verb}`, body: (text) => (verb === "approve" ? { note: text } : { reason: text }) }
         : { path: `/api/rfqs/${ref}/award/${verb}`, body: (text) => (verb === "approve" ? { note: text } : { reason: text }) };
       case "stock_check": return { path: `/api/store-checks/${ref}/${verb === "return" ? "send-back" : verb === "approve" ? "confirm" : verb}`, body: (text) => (verb === "approve" ? {} : { reason: text }) };
-      case "supplier": return { path: "/api/supplier-onboarding/activate", body: (text) => ({ supplier_codes: [head.supplier_code], reason: text || "Approved from the approval inbox" }) };
+      case "supplier": return { path: "/api/supplier-onboarding/activate", body: (text) => ({ supplier_codes: [head.supplier_code], reason: text }) };
       default: return { path: `${proposal}/${verb}`, body: (text) => (verb === "approve" ? { note: text || null } : { reason: text }) };
     }
   },

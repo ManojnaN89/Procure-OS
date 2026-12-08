@@ -196,7 +196,7 @@ const Notifications = {
       <button type="button" class="notif-row is-unread" data-index="${index}">
         <span aria-hidden="true" style="width:7px;height:7px;border-radius:50%;flex:none;background:var(--color-primary)"></span>
         <span class="notification-copy"><span class="notification-message">${escapeHtml(
-          `${row.action} · ${row.doc_no} · ${row.what}${row.value != null ? " · " + UI.compactMoneyText(row.value) : ""}`)}</span></span>
+          `${row.action} · ${row.doc_no} · ${row.what}${row.value != null ? " · " + UI.compactMoney(row.value) : ""}`)}</span></span>
       </button>`).join("") : UI.emptyState({ title: "Nothing waits for you", compact: true });
     list.querySelectorAll(".notif-row").forEach((button) => button.addEventListener("click", () => {
       const row = rows[Number(button.dataset.index)];

@@ -419,7 +419,7 @@ def supplier(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any
                   checks=[{"label": "PAN", "pass": bool(s["pan"]) and not any("PAN" in r for r in reasons)},
                           {"label": "GSTIN", "pass": bool(s["gstin"]) and not any("GST" in r for r in reasons)},
                           {"label": "Bank account", "pass": bank and not s["shared_bank"]}],
-                  blocked=bool(s["shared_bank"]), supplier_code=ref, documents=_documents(db, ref))  # fmt: skip
+                  blocked=bool(s["shared_bank"]), supplier_code=ref, needs_reason=True, documents=_documents(db, ref))  # fmt: skip
 
 
 def _documents(db: Session, code: str) -> list[dict[str, Any]]:
