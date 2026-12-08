@@ -167,7 +167,49 @@ const Notifications = {
     failed ? "error" : "success");
   },
 
+  /** The Manager's bell counts and lists the decisions waiting for them (the approval inbox's own rows), not messages. */
+  decisionBell() {
+    return typeof ApprovalsFeed !== "undefined" && ApprovalsFeed.active();
+  },
+
+  showDecisionCount(count) {
+    if (!this.decisionBell() || !this.badge) return;
+    this.unreadCount = count;
+    this.updateBadge();
+    if (this.dropdown.classList.contains("open")) this.renderDecisions();
+  },
+
+  async renderDecisions() {
+    const list = this.dropdown.querySelector("#notifRows");
+    this.dropdown.querySelector(".notification-heading h2").textContent = "Approvals";
+    this.dropdown.querySelector("[data-notif-mark-all]").hidden = true;
+    this.dropdown.querySelector(".notif-dropdown-header > :not(.notification-heading)")?.setAttribute("hidden", "");
+    const footer = this.dropdown.querySelector("#notifViewAllFooter");
+    footer.href = "#/approvals/decisions";
+    footer.textContent = "All approvals";
+    if (!ApprovalsFeed.loaded) {
+      list.innerHTML = UI.loadingState(2, "Loading approvals");
+      await ApprovalsFeed.refresh();
+    }
+    const rows = ApprovalsFeed.rows.slice(0, 12);
+    list.innerHTML = rows.length ? rows.map((row, index) => `
+      <button type="button" class="notif-row is-unread" data-index="${index}">
+        <span aria-hidden="true" style="width:7px;height:7px;border-radius:50%;flex:none;background:var(--color-primary)"></span>
+        <span class="notification-copy"><span class="notification-message">${escapeHtml(
+          `${row.action} · ${row.doc_no} · ${row.what}${row.value != null ? " · " + UI.compactMoneyText(row.value) : ""}`)}</span></span>
+      </button>`).join("") : UI.emptyState({ title: "Nothing waits for you", compact: true });
+    list.querySelectorAll(".notif-row").forEach((button) => button.addEventListener("click", () => {
+      const row = rows[Number(button.dataset.index)];
+      this.closeDropdown();
+      InteractiveElements.navigateTo(row.href);
+    }));
+  },
+
   async refreshUnreadCount() {
+    if (this.decisionBell()) {
+      await ApprovalsFeed.refresh();
+      return;
+    }
     const seq = this.badgeRequest = (this.badgeRequest || 0) + 1;
     try {
       const result = await API.getUnreadNotificationCount();
@@ -180,7 +222,9 @@ const Notifications = {
   updateBadge() {
     this.badge.hidden = this.unreadCount === 0;
     this.badge.textContent = this.unreadCount > 99 ? "99+" : this.unreadCount;
-    this.bellBtn.setAttribute("aria-label", this.unreadCount ? `Notifications, ${this.unreadCount} unread` : "Notifications");
+    const decisions = this.decisionBell();
+    this.bellBtn.setAttribute("aria-label", this.unreadCount ? (decisions ? `Approvals, ${this.unreadCount} waiting` : `Notifications, ${this.unreadCount} unread`)
+      : decisions ? "Approvals" : "Notifications");
   },
 
   toggleDropdown() {
@@ -198,6 +242,7 @@ const Notifications = {
   },
 
   async renderDropdown(filter = "all", { quiet = false } = {}) {
+    if (this.decisionBell()) return this.renderDecisions();
     this.activeFilter = filter;
     const request = this.dropdownRequest = (this.dropdownRequest || 0) + 1;
     const unread = filter === "unread";

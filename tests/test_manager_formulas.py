@@ -1,0 +1,61 @@
+from datetime import date, timedelta
+from decimal import Decimal
+
+from p2p.formulas import approvals as rules
+from p2p.formulas import boards
+from p2p.formulas.calendar import BusinessCalendar
+
+D = Decimal
+TODAY = date(2026, 11, 6)  # a Friday
+CAL = BusinessCalendar.of()
+
+
+def test_a_delivery_three_working_days_late_is_escalated_and_two_is_not() -> None:
+    two = date(2026, 11, 4)  # Wednesday: Thursday and Friday have passed
+    three = date(2026, 11, 3)  # Tuesday
+    assert not boards.delivery_escalated(two, None, None, TODAY, CAL, None)
+    assert boards.delivery_escalated(three, None, None, TODAY, CAL, None)
+
+
+def test_a_late_delivery_that_feeds_a_build_within_ten_days_is_escalated_at_any_lateness() -> None:
+    due = TODAY - timedelta(days=1)
+    assert boards.delivery_escalated(due, None, None, TODAY, CAL, TODAY + timedelta(days=10))
+    assert not boards.delivery_escalated(due, None, None, TODAY, CAL, TODAY + timedelta(days=11))
+    assert not boards.delivery_escalated(due, None, None, TODAY, CAL, None)
+
+
+def test_a_delivery_promised_after_it_is_needed_is_escalated_only_when_a_build_waits_for_it() -> None:
+    need = TODAY + timedelta(days=5)
+    promised = need + timedelta(days=2)
+    assert boards.delivery_escalated(need, promised, need, TODAY, CAL, TODAY + timedelta(days=9))
+    assert not boards.delivery_escalated(need, promised, need, TODAY, CAL, None)
+    assert not boards.delivery_escalated(need, need, need, TODAY, CAL, TODAY + timedelta(days=9))  # on time
+
+
+def test_a_budget_needs_attention_from_exactly_eighty_percent() -> None:
+    assert not boards.budget_needs_attention(D("799.99"), D("1000"))
+    assert boards.budget_needs_attention(D("800"), D("1000"))
+    assert boards.budget_needs_attention(D("1200"), D("1000"))  # over the budget still counts
+    assert not boards.budget_needs_attention(D("10"), D("0"))  # no budget to measure against
+
+
+def test_the_budget_left_after_a_request_can_go_below_zero_and_the_tightest_level_decides() -> None:
+    assert rules.budget_left_after(D("1000"), D("200"), D("300"), D("600")) == D("-100.00")
+    loose = {"budget": D("10000"), "spent": D("0"), "committed": D("0"), "requested": D("500")}
+    tight = {"budget": D("1000"), "spent": D("200"), "committed": D("300"), "requested": D("400")}
+    assert rules.tightest([loose, tight]) is tight
+    assert rules.tightest([]) is None
+    assert rules.tightest([{"budget": D("0"), "spent": D("0"), "committed": D("0"), "requested": D("5")}]) is None
+
+
+def test_a_request_is_safe_in_bulk_only_with_every_budget_fine_and_every_line_priced_from_a_reference() -> None:
+    assert rules.request_within_policy(["ok", "ok"], ["contract CNT-1", "last price paid on PO-1"])
+    assert not rules.request_within_policy(["ok", "warn"], ["contract CNT-1"])
+    assert not rules.request_within_policy(["ok"], ["contract CNT-1", "standard price"])
+    assert not rules.request_within_policy(["ok"], [None])
+
+
+def test_the_reason_a_decision_is_with_you_reads_the_rule_band_without_a_rule_code() -> None:
+    assert rules.band_sentence("The estimate", "Above ₹1,00,000") == "The estimate is above ₹1,00,000"
+    assert rules.band_sentence("The estimate", "Up to ₹25,000") == "The estimate is up to ₹25,000"
+    assert rules.band_sentence("The estimate", None) == ""

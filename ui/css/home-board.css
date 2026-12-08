@@ -92,3 +92,13 @@
   .hb-row { grid-template-columns: 32px minmax(0, 1fr) auto; }
   .hb-reason, .hb-act { display: none; }
 }
+
+/* The Manager's list: type pill, Due date and Value columns, no icon tile */
+.hb-flat { grid-template-columns: minmax(0, 1fr) 150px 120px 90px 90px; }
+.hb-flat-head {
+  display: grid; grid-template-columns: minmax(0, 1fr) 150px 120px 90px 90px; gap: var(--space-3);
+  padding: 8px var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--text-sm); color: var(--color-text-muted);
+}
+.hb-flat-head .hb-amount { font-weight: 400; font-size: var(--text-sm); }
+.hb-due { font-size: 13px; font-variant-numeric: tabular-nums; }
+.hb-all { color: var(--color-link); font-size: var(--text-sm); font-weight: 600; }

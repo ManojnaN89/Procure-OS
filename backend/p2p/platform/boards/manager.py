@@ -129,7 +129,7 @@ def budget_figure(env: Env, rows: list[dict[str, Any]], href: str = BUDGETS) -> 
 
 def savings_figure(env: Env) -> dict[str, str]:
     if not env.can(*SAVINGS_READ):
-        return kpi("savings", "Savings this year", "—", "", "", "")
+        return kpi("savings", "Savings this year", "—", "", "", SAVINGS)
     net = savings.net_this_year(env.db, env.today)
     value = format_compact_inr(net)
     return kpi("savings", "Savings this year", value, f"FY {financial_year(env.today)}, net of increases", "", SAVINGS)

@@ -135,6 +135,23 @@ def _checks(db: Session, numbers: list[str]) -> dict[str, dict[str, Any]]:
     }
 
 
+def _budget_changes(db: Session, ids: list[str]) -> dict[str, str]:
+    """Whose budget changes ('Packing'); the amount is in the Value column."""
+    if not ids:
+        return {}
+    return {
+        str(r["id"]): str(r["name"])
+        for r in _rows(
+            db,
+            "select p.id, coalesce(c.name, l.name) as name from proposal p "
+            "left join cost_centre c on c.code = p.payload->'from'->>'cost_centre_code' "
+            "left join location l on l.code = p.payload->'from'->>'location_code' where p.id = any(:i)",
+            i=[int(i) for i in ids],
+        )
+        if r["name"]
+    }
+
+
 def _first(names: list[str], limit: int = 1) -> str:
     shown = [n for n in names if n][:limit]
     rest = len([n for n in names if n]) - len(shown)
@@ -155,9 +172,10 @@ def entries(db: Session, ctx: routing.TenantContext) -> list[dict[str, Any]]:
     orders = _orders(db, [r for i, t, _, r in typed if t == PURCHASE_ORDER])
     rfqs = _rfqs(db, [r for i, t, _, r in typed if t == AWARD])
     checks = _checks(db, [r for i, t, _, r in typed if t == STOCK_CHECK])
+    budgets = _budget_changes(db, [r for i, t, _, r in typed if t == BUDGET_CHANGE])
     out = []
     for item, type_key, type_label, ref in typed:
-        row = _row(item, type_key, type_label, ref, requests, orders, rfqs, checks)
+        row = _row(item, type_key, type_label, ref, requests, orders, rfqs, checks, budgets)
         out.append(row)
     return out
 
@@ -171,6 +189,7 @@ def _row(
     orders: dict[str, dict[str, Any]],
     rfqs: dict[str, dict[str, Any]],
     checks: dict[str, dict[str, Any]],
+    budgets: dict[str, str],
 ) -> dict[str, Any]:
     asked = ASKED.search(str(item.get("detail") or ""))
     what: str = str(item.get("title") or item.get("what") or "")
@@ -202,7 +221,7 @@ def _row(
     elif type_key == SUPPLIER:
         what = str(item.get("title") or item.get("what") or ref)
     elif type_key == BUDGET_CHANGE:
-        what = str(item.get("what") or "")
+        what = budgets.get(ref) or str(item.get("what") or "")
     value = item.get("value")
     return {
         "type": type_key,

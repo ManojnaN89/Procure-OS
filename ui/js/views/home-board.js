@@ -38,6 +38,18 @@ const HomeBoard = (() => {
     return text ? UI.pill(text, kind, { dot: false }) : "";
   }
 
+  /** The Manager's list: no icon tile, the type as a pill, a Due date column and compact amounts (exact in a tooltip). */
+  function flatRow(item) {
+    const number = item.href ? `<a class="hb-no" href="${esc(item.href)}">${esc(item.record)}</a>` : `<span class="hb-no">${esc(item.record)}</span>`;
+    return `<li class="hb-row hb-flat" data-href="${esc(item.href || "")}">
+      <div class="hb-what"><div class="hb-title">${number}</div><div class="hb-detail">${esc(UI.displayText(item.detail || ""))}</div></div>
+      <div class="hb-reason">${chip(item.reason, item.tone)}</div>
+      <div class="hb-due">${item.due ? esc(UI.date(item.due)) : "—"}</div>
+      <div class="hb-amount">${item.amount != null ? UI.compactMoney(item.amount) : '<span class="cell-muted">—</span>'}</div>
+      <div class="hb-act"><a class="btn btn-sm ${item.action === "Approve" ? "btn-primary" : "btn-secondary"}" href="${esc(item.href || "#")}"
+        aria-label="${esc(`${item.action} ${item.record}`)}">${esc(item.action || "Review")}</a></div></li>`;
+  }
+
   function row(item) {
     const tile = `<span class="hb-tile${item.tone ? ` is-${esc(item.tone)}` : ""}" aria-hidden="true"><i class="ti ti-${esc(item.icon || "file-text")}"></i></span>`;
     const number = item.record ? (item.href ? `<a class="hb-no" href="${esc(item.href)}">${esc(item.record)}</a>` : `<span class="hb-no">${esc(item.record)}</span>`) : "";
@@ -53,13 +65,19 @@ const HomeBoard = (() => {
         aria-label="${esc(`${item.action} ${item.record || item.title}`)}">${esc(item.action || "Open")}</a>` : ""}</div></li>`;
   }
 
-  function queue(rows) {
-    const list = rows.length ? `<ol class="hb-queue">${rows.slice(0, SHOWN).map(row).join("")}</ol>` +
-      (rows.length > SHOWN ? `<details class="hb-more"><summary>Show all (${rows.length})</summary>
-        <ol class="hb-queue">${rows.slice(SHOWN).map(row).join("")}</ol></details>` : "")
+  function queue(rows, data = {}) {
+    const flat = data.board === "manager";
+    const shown = data.queue_limit || SHOWN;
+    const draw = flat ? flatRow : row;
+    const head = flat ? `<div class="hb-flat-head" aria-hidden="true"><span></span><span></span><span>Due date</span><span class="hb-amount">Value</span><span></span></div>` : "";
+    const list = rows.length ? head + `<ol class="hb-queue">${rows.slice(0, shown).map(draw).join("")}</ol>` +
+      (rows.length > shown && !flat ? `<details class="hb-more"><summary>Show all (${rows.length})</summary>
+        <ol class="hb-queue">${rows.slice(shown).map(draw).join("")}</ol></details>` : "")
       : `<div class="hb-empty">Nothing needs you now.</div>`;
+    const counter = flat && rows.length > shown ? `${shown} of ${rows.length}` : rows.length;
+    const all = flat && data.queue_href && rows.length ? `<a class="hb-all" href="${esc(data.queue_href)}">View all ${rows.length}</a>` : "";
     return `<section class="card hb-card" aria-labelledby="hbQueueTitle"><div class="hb-card-head">
-      <div class="hb-title-row"><h2 id="hbQueueTitle">Needs you now</h2><span class="hb-count">${rows.length}</span></div></div>${list}</section>`;
+      <div class="hb-title-row"><h2 id="hbQueueTitle">Needs you now</h2><span class="hb-count">${counter}</span></div>${all}</div>${list}</section>`;
   }
 
   function recommendations(recs) {
@@ -294,10 +312,11 @@ const HomeBoard = (() => {
     }
     if (!host.isConnected) return true;
     host.innerHTML = header(data) + figures(data.kpis) +
-      `<div class="hb-columns${data.recommendations.length ? "" : " is-single"}"><div class="hb-main">${queue(data.queue)}
-        <div data-hb-autopilot></div></div>${recommendations(data.recommendations)}</div>` + charts(data.charts);
+      `<div class="hb-columns${data.recommendations.length ? "" : " is-single"}"><div class="hb-main">${queue(data.queue, data)}
+        ${data.activity === false ? "" : "<div data-hb-autopilot></div>"}</div>${recommendations(data.recommendations)}</div>` + charts(data.charts);
     host.addEventListener("click", open);
-    void autopilot(host.querySelector("[data-hb-autopilot]"));
+    const activity = host.querySelector("[data-hb-autopilot]");
+    if (activity) void autopilot(activity);
     return true;
   }
 

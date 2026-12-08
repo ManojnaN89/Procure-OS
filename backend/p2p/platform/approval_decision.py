@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas import approvals as rules
 from p2p.formulas.boards import PRODUCTION_SOON_DAYS
 from p2p.formulas.calendar import business_today
+from p2p.formulas.fy import financial_year, fy_bounds
 from p2p.formulas.money import format_compact_inr, format_qty
 from p2p.formulas.words import count, unit_words
 from p2p.platform import approval_inbox as inbox
@@ -254,8 +255,7 @@ def award(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
                 chosen.append(offer["supplier_name"])
                 chosen_value += _d(offer["value"]) if len(codes) == 1 else Decimal(0)
                 delivery["chosen"] = delivery["chosen"] or str(offer.get("delivery_date") or "")
-                if not offer.get("counts", True):
-                    failed += _failed_must_haves([offer])
+                failed += _failed_must_haves([offer])
         rec = _offer(rfq, line["rfq_line_no"], str(line.get("recommended") or ""))
         if rec:
             recommended.append(rec["supplier_name"])
@@ -307,14 +307,33 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
     )  # fmt: skip
     name = holder_name[0]["name"] if holder_name else frm.get("cost_centre_code") or frm.get("location_code")
     place = holder_name[0]["place"] if holder_name else None
+    today = business_today()
+    start, end = fy_bounds(today)
+    code = frm.get("cost_centre_code") or frm["location_code"]
+    window = {"c": code, "a": start.strftime("%Y-%m"), "z": end.strftime("%Y-%m"), "t": today.strftime("%Y-%m")}
+    # the same figures the Budgets card counts: the year's budget, spent to date, and what requests and orders hold
     current = _d(
         _rows(
             db,
-            "select coalesce(sum(amount), 0) as a from budget where gl_code = :g and period = :p "
-            "and cost_centre_code is not distinct from :c and location_code is not distinct from :l",
-            g=frm["gl_code"], p=frm["period"], c=frm.get("cost_centre_code"), l=frm.get("location_code"),
+            "select coalesce(sum(amount), 0) as a from budget where (cost_centre_code = :c or location_code = :c) and period between :a and :z",
+            **window,
         )[0]["a"]
-    )  # fmt: skip
+    )
+    used = _d(
+        _rows(
+            db,
+            "select coalesce(sum(amount), 0) as a from budget_use where (cost_centre_code = :c or location_code = :c) "
+            "and part = 'spent' and period between :a and :t",
+            **window,
+        )[0]["a"]
+    )
+    committed = _d(
+        _rows(
+            db,
+            "select coalesce(sum(amount), 0) as a from budget_use where (cost_centre_code = :c or location_code = :c) and part <> 'spent'",
+            **window,
+        )[0]["a"]
+    )
     amount = _d(payload["amount"])
     signed = {"supplement": amount, "return": -amount, "transfer": -amount}[payload["kind"]]
     held = _rows(
@@ -322,11 +341,9 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         "select no, total, created_at from po where hold_proposal_id = :p and status = 'held' order by created_at",
         p=int(ref),
     )
-    from p2p.approvals import budget_periods  # noqa: PLC0415
-
     facts = [
         fact("Cost centre" if frm.get("cost_centre_code") else "Location", text=str(name), sub=place or ""),
-        fact("Current budget", money=current, sub=budget_periods.month_words(frm["period"])),
+        fact("Current budget", money=current, sub=f"FY {financial_year(today)}"),
         fact("Change requested", money=signed, sub={"supplement": "Added", "return": "Taken off", "transfer": "Moved away"}[payload["kind"]]),
         fact("New total", money=current + signed, sub="After the change"),
     ]  # fmt: skip
@@ -335,10 +352,24 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         if held
         else []
     )  # fmt: skip
+    usage = [
+        _usage(label, budget, used, committed)
+        for label, budget in (("Now", current), ("After the change", current + signed))
+    ]
     can = {"approve": True, "return": False, "reject": True}
     return header("budget_change", ref, f"Proposal {ref}", f"Proposal {ref} · {name} · {'+' if signed > 0 else ''}{format_compact_inr(signed)}",
                   f"Raised by {p['asked_by']} · {day(p['created_at'])}", "Raising a budget needs your approval" if signed > 0 else "Changing a budget needs your approval",
-                  facts, flags, can, proposal_id=int(ref), reason=payload.get("reason"), holder=frm)  # fmt: skip
+                  facts, flags, can, proposal_id=int(ref), reason=payload.get("reason"), holder=frm, usage=usage,
+                  held_orders=[{"no": h["no"], "amount": str(h["total"]), "since": str(h["created_at"])[:10]} for h in held],
+                  history=[{"at": p["created_at"].isoformat(), "who": p["asked_by"], "what": f"Proposed: {p['summary']}"}])  # fmt: skip
+
+
+def _usage(label: str, budget: Decimal, spent: Decimal, committed: Decimal) -> dict[str, str]:
+    """One row of a budget's usage: budget, spent, held, what is left and the share used (as the board counts it)."""
+    left = budget - spent - committed
+    share = (spent + committed) / budget * 100 if budget > 0 else Decimal(0)
+    return {"label": label, "budget": str(budget), "spent": str(spent), "committed": str(committed), "available": str(left),
+            "used_pct": str(share.quantize(Decimal("0.1")))}  # fmt: skip
 
 
 # ---- supplier ---------------------------------------------------------------------------------------------------------
@@ -383,7 +414,24 @@ def supplier(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any
                   checks=[{"label": "PAN", "pass": bool(s["pan"]) and not any("PAN" in r for r in reasons)},
                           {"label": "GSTIN", "pass": bool(s["gstin"]) and not any("GST" in r for r in reasons)},
                           {"label": "Bank account", "pass": bank and not s["shared_bank"]}],
-                  blocked=bool(s["shared_bank"]), supplier_code=ref)  # fmt: skip
+                  blocked=bool(s["shared_bank"]), supplier_code=ref, documents=_documents(db, ref))  # fmt: skip
+
+
+def _documents(db: Session, code: str) -> list[dict[str, Any]]:
+
+    return [
+        {
+            "type": r["doc_type"],
+            "number": r["number"],
+            "verified": bool(r["verified"]),
+            "expires_on": str(r["expires_on"] or ""),
+        }
+        for r in _rows(
+            db,
+            "select doc_type, number, verified, expires_on from supplier_document where supplier_code = :c order by doc_type, id",
+            c=code,
+        )
+    ]
 
 
 # ---- stock check ------------------------------------------------------------------------------------------------------
@@ -420,7 +468,8 @@ def stock_check(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, 
         "reject": c["status"] == "proposed",
     }
     return header("stock_check", ref, ref, f"{ref} · Stock check for {c.get('order_no') or c['mr_no']}", "Checked by the store",
-                  "Stock set aside for a production order, and the shortfall to buy", facts, flags, can)  # fmt: skip
+                  "Stock set aside for a production order, and the shortfall to buy", facts, flags, can,
+                  history=[{"at": str(c["created_at"]), "who": "Store" if c.get("trigger") == "manual" else "Automated action", "what": "Stock checked against the order and the shortfall worked out"}])  # fmt: skip
 
 
 # ---- any other proposal -----------------------------------------------------------------------------------------------

@@ -16,7 +16,6 @@ from test_sourcing import PASSWORD, db  # noqa: F401 - fixtures
 
 from p2p.formulas import boards as rules
 from p2p.formulas.calendar import BusinessCalendar
-from p2p.formulas.money import format_inr, round_rupee
 from p2p.main import app
 from p2p.platform import boards, proposals, routing, sod, users
 
@@ -130,7 +129,7 @@ def test_every_board_draws_four_figures_for_an_empty_company_and_an_unknown_boar
         drawn = client.get(f"/api/workspace/board/{board}", headers=_headers(ctx.slug, ctx.user_id, role))
         assert drawn.status_code == 200, drawn.text
         body = drawn.json()
-        assert body["as_of"] == TODAY.isoformat() and len(body["kpis"]) == 4 and (body["headline"] or board == "buyer")  # the buyer board has no sentence
+        assert body["as_of"] == TODAY.isoformat() and len(body["kpis"]) == 4 and (body["headline"] or board in ("buyer", "manager"))  # the Buyer and Manager boards have no sentence
         assert all(k["href"].startswith("#/") for k in body["kpis"])
         assert all(c["empty"] for c in body["charts"] if c["kind"] != "line"), board  # honest empty states, no figures
     refused = client.get("/api/workspace/board/sales", headers=_headers(ctx.slug, ctx.user_id, "Admin"))
@@ -212,7 +211,7 @@ def test_a_delivery_promised_after_its_need_by_counts_as_at_risk_for_the_buyer_a
 
     ctx = _person(db, "Approver")
     manager = boards.build(db, ctx, "manager")
-    risk = _figure(manager, "delivery-risk")
+    assert _figure(manager, "escalated")["value"] == "0"  # one day late is not escalated
     details = client.get(
         "/api/workspace/delivery-risk-lines",
         headers=_headers(ctx.slug, ctx.user_id, ctx.role),
@@ -221,7 +220,6 @@ def test_a_delivery_promised_after_its_need_by_counts_as_at_risk_for_the_buyer_a
     (late,) = details.json()
     assert late["record"] == "PO-LATE" and late["value"] == "1000.00"
     assert late["reason"] == "Promised after the need-by date"
-    assert risk["value"] == "1 · ₹ 1,000.00" and "before GST" in risk["sub"]
 
 
 def test_a_sent_order_waits_amber_after_one_working_day_and_red_after_two(db: Session) -> None:  # noqa: F811
@@ -271,12 +269,10 @@ def test_budgets_at_exactly_90_and_100_percent_are_amber_and_one_above_is_red(db
     board = boards.build(db, _person(db, "Approver"), "manager")
 
     figure = _figure(board, "budgets")
-    assert figure["value"] == "3" and figure["tone"] == "red" and figure["sub"] == "CC101 at 100.10%"
+    assert figure["value"] == "3" and figure["tone"] == "red" and figure["sub"] == "Highest 100.10% used"
     by_code = {r["holder"]: r["tone"] for r in boards.manager.budgets(boards.common.Env(
         db, _person(db, "Finance"), TODAY, CAL))}  # fmt: skip
     assert by_code == {"CC90": "amber", "CC100": "amber", "CC101": "red", "CC10": ""}
-    chart = next(c for c in board["charts"] if c["key"] == "budget")
-    assert chart["plan"][-1] == "4000.0000" and D(chart["actual"][-1]) == D("3001.00")
 
 
 def test_a_production_order_with_no_plan_inside_five_working_days_is_red_and_asks_for_the_mrp(db: Session) -> None:  # noqa: F811
@@ -368,14 +364,16 @@ def test_an_rfq_award_and_its_proposal_are_one_decision_at_the_award_value(
     db.commit()
 
     headers = _headers(manager.slug, manager.user_id, "Approver")
-    inbox = client.get("/api/decisions", headers=headers).json()
+    inbox = client.get("/api/approvals", headers=headers).json()
     board = client.get("/api/workspace/board/manager", headers=headers).json()
 
-    # earlier tests in this module leave other work in the same inbox; the award itself must appear once
-    (award,) = [item for item in inbox["items"] if item["record"] == "RFQ-TEST"]
-    assert award["value"] == "935000.25"
-    total = sum((D(item["value"]) for item in inbox["items"] if item.get("value")), D(0))
-    assert _figure(board, "decisions")["value"] == f"{inbox['total']} · {format_inr(round_rupee(total))}"
+    # earlier tests in this module leave other work in the same inbox; the award itself must appear once, as one row
+    (award,) = [row for row in inbox["rows"] if row["ref"] == "RFQ-TEST"]
+    assert award["value"] == "935000.25" and award["type"] == "award"
+    (queued,) = [row for row in board["queue"] if row["record"] == "RFQ-TEST"]
+    assert D(queued["amount"]) == D("935000.25")
+    # the card, the table and the badge are one count
+    assert _figure(board, "decisions")["value"] == str(inbox["total"]) == str(client.get("/api/approvals/count", headers=headers).json()["count"])
 
 
 def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) -> None:  # noqa: F811
@@ -438,10 +436,9 @@ def test_an_approved_invoice_is_stuck_only_after_the_due_date_has_aged(
 
     headers = _headers(manager.slug, manager.user_id, "Approver")
     (case,) = client.get("/api/control-tower?min_age=8", headers=headers).json()["rows"]
-    tile = _figure(client.get("/api/workspace/board/manager", headers=headers).json(), "stuck")
 
     assert case["id"] == "PI-OVERDUE" and case["since"] == (TODAY - timedelta(days=14)).isoformat()
-    assert case["next_step"] and tile["value"] == "1"
+    assert case["next_step"]
 
 
 def test_finance_counts_the_invoice_waiting_for_authorisation_and_shows_dates_on_holds(
