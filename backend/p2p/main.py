@@ -16,6 +16,7 @@ from p2p.platform.admin_api import router as admin_router
 from p2p.platform.agent_api import router as agent_router
 from p2p.platform.ai_api import router as ai_router
 from p2p.platform.ai_models_api import router as ai_models_router
+from p2p.platform.approval_inbox_api import router as approval_inbox_router
 from p2p.platform.approval_link_api import router as approval_link_router
 from p2p.platform.auth import router as auth_router
 from p2p.platform.autopilot_ai_api import router as autopilot_ai_router
@@ -165,6 +166,7 @@ app.include_router(quote_router)
 app.include_router(order_router)
 app.include_router(agent_router)
 app.include_router(approval_link_router)
+app.include_router(approval_inbox_router)
 app.include_router(supplier_controls_router)
 app.include_router(supplier_link_router)
 app.include_router(supplier_portal_router)

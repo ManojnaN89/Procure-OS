@@ -59,6 +59,7 @@ class Row:
     links: list[dict[str, str]] = field(default_factory=list)  # other records named in the detail
     subject: str = ""
     priority_date: date | None = None
+    due: date | None = None  # the date the case is due, in a column of its own when any row has one
 
     def wire(self) -> dict[str, Any]:
         return {
@@ -67,6 +68,7 @@ class Row:
             "amount": str(self.amount) if self.amount is not None else None,
             "when": self.when, "note": self.note, "action": self.action, "icon": self.icon,
             "since": self.since.isoformat() if self.since else None, "links": self.links,
+            "due": self.due.isoformat() if self.due else None,
         }  # fmt: skip
 
 

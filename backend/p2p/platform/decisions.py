@@ -167,6 +167,7 @@ PROPOSALS = {
     "forward_buy.approve": ("Forward buy", "#/requisitions"),
     "budget.adjust": ("Budget change", "#/budgets-period-close/budgets"),
     "setup.change": ("Setup change", "#/configuration"),
+    "advance.approve": ("Advance payment", "#/payments"),
 }
 
 

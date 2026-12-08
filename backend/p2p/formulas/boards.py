@@ -116,3 +116,30 @@ def passes_budget_on(used: Decimal, budget: Decimal, start: date, on: date) -> d
         return None
     daily = used / days
     return on + timedelta(days=int((budget - used) / daily) + 1)
+
+
+ESCALATED_LATE_DAYS = 3  # a delivery this many working days late (or more) is escalated to the Manager
+BUDGET_ATTENTION = Decimal("0.8")  # the Manager's budget figure counts lines at or above 80% used
+
+
+def delivery_escalated(
+    due: date | None,
+    promised: date | None,
+    need_by: date | None,
+    on: date,
+    calendar: BusinessCalendar,
+    build_need_by: date | None,
+) -> bool:
+    """An open order line is escalated when it is 3 or more working days late, or it is at risk (late, or promised after
+    it is needed) and feeds a production order that starts within 10 days."""
+    if due is not None and due < on and working_days_between(due, on, calendar) >= ESCALATED_LATE_DAYS:
+        return True
+    if not delivery_at_risk(due, promised, need_by, on):
+        return False
+    return build_need_by is not None and build_need_by <= on + timedelta(days=PRODUCTION_SOON_DAYS)
+
+
+def budget_needs_attention(used: Decimal, budget: Decimal) -> bool:
+    """Used share (spent plus held by requests and orders) at or above 80% of a budget, over 100% included."""
+    share = budget_used_share(used, budget)
+    return share is not None and share >= BUDGET_ATTENTION

@@ -5,7 +5,9 @@ from p2p.formulas.savings import SavingLine, is_reference, line_saving, net_savi
 D = Decimal
 
 
-def line(ref: str | None, price: str, qty: str, source: str | None = "contract CNT-1", cancelled: bool = False) -> SavingLine:
+def line(
+    ref: str | None, price: str, qty: str, source: str | None = "contract CNT-1", cancelled: bool = False
+) -> SavingLine:
     return SavingLine(D(ref) if ref is not None else None, D(price), D(qty), source, cancelled)
 
 
