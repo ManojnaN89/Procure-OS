@@ -54,6 +54,7 @@ PUBLIC = {  # answered without signing in
     "/api/supplier-portal/rfqs/{no}/quotes/{quote_no}/source": "the supplier portal session and submitted quote owner",
     "/api/supplier-portal/quotes/{draft_id}": "the supplier portal session",
     "/api/supplier-portal/orders": "the supplier portal session",
+    "/api/supplier-portal/work": "the supplier portal session (the supplier's own open work)",
     "/api/supplier-portal/orders/{no}": "the supplier portal session",
     "/api/supplier-portal/orders/{no}/invoices": "the supplier portal session and the order's own supplier",
     "/api/supplier-portal/orders/{no}/versions/{version}/pdf": "the supplier portal session",
