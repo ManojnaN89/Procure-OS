@@ -163,7 +163,7 @@ def test_the_four_cards_count_new_held_to_pay_and_runs_and_carry_no_amount(db: S
 
     # Then there is no sentence, the cards read in the agreed words, and each value is a plain count
     assert board["headline"] == "" and board["recommendations"] == []
-    assert [k["label"] for k in board["kpis"]] == ["New invoices", "Held invoices", "To pay this week", "Payment runs"]
+    assert [k["label"] for k in board["kpis"]] == ["New invoices", "Held invoices", "Due for payment", "Payment runs"]
     assert [k["value"] for k in board["kpis"]] == [
         "1",
         "2",
@@ -218,9 +218,9 @@ def test_the_to_pay_card_counts_to_the_run_day_when_the_company_sets_one_and_to_
     db.commit()
     with_day = _figure(boards.build(db, finance, "finance"), "to-pay")
 
-    assert (without["label"], without["value"]) == ("To pay this week", "2")  # yesterday's and Sunday's
-    assert (with_day["label"], with_day["value"]) == ("To pay by Thursday", "3")  # and Thursday's, not Friday's
-    assert "1 invoice overdue" in with_day["sub"]
+    assert (without["label"], without["value"]) == ("Due for payment", "2")  # yesterday's and Sunday's
+    assert (with_day["label"], with_day["value"]) == ("Due for payment", "3")  # and Thursday's, not Friday's
+    assert with_day["sub"] == "This week · 1 invoice overdue"  # no run-day label
 
 
 def test_payments_due_by_week_counts_each_invoice_once_and_shows_zero_rows(db: Session) -> None:  # noqa: F811

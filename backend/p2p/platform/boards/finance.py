@@ -1,6 +1,6 @@
-"""The Finance board (accounts payable and payments): new invoices, held invoices, what to pay by the run day (small
-suppliers near their legal deadline turn it red) and the payment runs that need a person; a small table of what falls
-due by week; the cases that need Finance now."""
+"""The Finance board (accounts payable and payments): new invoices, held invoices, what is due for payment this week
+(small suppliers near their legal deadline turn it red) and the payment runs that need a person; a small table of what
+falls due by week; the cases that need Finance now."""
 
 from datetime import date, timedelta
 from decimal import Decimal
@@ -44,12 +44,10 @@ def pay_by_date(r: dict[str, Any], env: Env) -> date:
 
 
 def pay_figure(env: Env, rows: list[dict[str, Any]], msme: list[dict[str, Any]]) -> dict[str, str]:
-    """The invoices to pay by the company's run day (else by Sunday), overdue ones included. A small supplier whose
-    deadline is within the warning days turns the card red and says so."""
-    run_day = run_day_date(env)
-    limit = run_day or rules.week_end(env.today)
+    """Due for payment: the invoices to pay by the company's run day (else by Sunday), overdue ones included. A small
+    supplier whose deadline is within the warning days turns the card red and says so."""
+    limit = run_day_date(env) or rules.week_end(env.today)
     week = [r for r in rows if pay_by_date(r, env) <= limit]
-    label = f"To pay by {limit:%A}" if run_day else "To pay this week"
     overdue = [r for r in week if pay_by_date(r, env) < env.today]
     warn = int(settings.number(env.db, "msme_warn_days", "7"))
     if msme:
@@ -58,8 +56,8 @@ def pay_figure(env: Env, rows: list[dict[str, Any]], msme: list[dict[str, Any]])
     elif overdue:
         sub, tone = f"{count(len(overdue), 'invoice')} overdue", rules.RED
     else:
-        sub, tone = ("none overdue" if week else f"nothing due by {limit:%A}"), ""
-    return kpi("to-pay", label, str(len(week)), sub, tone, PAY)
+        sub, tone = ("none overdue" if week else "nothing due"), ""
+    return kpi("to-pay", "Due for payment", str(len(week)), f"This week · {sub}", tone, PAY)
 
 
 def due_weeks(env: Env, rows: list[dict[str, Any]]) -> dict[str, Any]:

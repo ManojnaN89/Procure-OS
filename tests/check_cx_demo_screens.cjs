@@ -646,7 +646,7 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
   assert.doesNotMatch(root.innerHTML, /RFQ sent|Award|>Receive<|is-part[^>]*>\s*<span[^>]*>\d/);
 });
 
-test("the purchase request shows one RFQ menu, linked records and the four tabs Items, Sourcing, Approval & budget, History", () => {
+test("the purchase request shows one RFQ menu, linked records and the tabs Items, Sourcing, Approval & budget, Tracker, History", () => {
   const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
   const kit = load("ui-kit.js", "UI", { escapeHtml: escape, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
@@ -659,6 +659,7 @@ test("the purchase request shows one RFQ menu, linked records and the four tabs 
     statusBadge: (status) => status,
     // the tab bodies have their own module; this check is about the page frame around them
     RequisitionTabs: { items: () => "[items]", sourcing: () => "[sourcing]", approval: () => "[approval]", history: () => "[history]", wireItems() {} },
+    TrackerTab: { tab: () => ({ key: "tracker", label: "Tracker", html: "[tracker]" }), mount() {} },
     UI: {
       purchaseTrail: (facts) => kit.purchaseTrail(facts),
       loadStyles() {},
@@ -708,7 +709,7 @@ test("the purchase request shows one RFQ menu, linked records and the four tabs 
   assert.match(html, /1 of 4 quotes/);
   assert.match(html, /class="is-done">\s*<span class="rec-step-mark" aria-hidden="true">✓/);
   assert.match(html, /class="is-now is-part"[^>]*>\s*<span class="rec-step-mark" aria-hidden="true"><\/span>/);
-  assert.match(html, /Items\[items\].*Sourcing\[sourcing\].*Approval &(?:amp;)? budget\[approval\].*History\[history\]/s);
+  assert.match(html, /Items\[items\].*Sourcing\[sourcing\].*Approval &(?:amp;)? budget\[approval\].*Tracker\[tracker\].*History\[history\]/s);
 });
 
 test("the PO trail shows a late delivery, and adds sourcing steps only for an RFQ", () => {
@@ -1266,25 +1267,28 @@ test("the buyer's requisition list is one row per requisition: items, one quanti
   const formatQty = load("badges.js", "formatQty");
   const UI = load("ui-kit.js", "UI", { escapeHtml, formatRupees, formatQty, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
-    Auth: { can: () => true }, Notifications: { subscribe() {} }, UI, escapeHtml, statusBadge: (status) => status,
+    Auth: { can: () => true }, Notifications: { subscribe() {} }, UI, escapeHtml, plural: load("badges.js", "plural"), statusBadge: (status) => status,
     businessToday: () => "2026-12-04",
   });
   const base = { id: "PR-1", status: "approved", stage: "sourcing", requested_by: "Asha", amount: "134800.00", need_by: "2026-12-30" };
-  const four = { ...base, items: 4, item_names: ["Pump shaft", "Ball bearing", "V-belt", "Enamel paint"], total_quantity: null,
-    first_quantity: "10", first_uom: "NOS", earliest_need_by: "2026-12-16", action: "source", buy_step: "Create RFQ" };
+  const four = { ...base, items: 4, item_names: ["Pump shaft", "Ball bearing", "V-belt", "Enamel paint"],
+    unit_totals: [{ uom: "NOS", qty: "92" }, { uom: "LTR", qty: "12.5" }], first_quantity: "10", first_uom: "NOS", earliest_need_by: "2026-12-16", action: "source", buy_step: "Create RFQ" };
   const cells = view.buyerCells(four);
 
   assert.match(cells.item, />Pump shaft and 3 more</);
   assert.match(cells.item, /title="Pump shaft\nBall bearing\nV-belt\nEnamel paint"/);  // every item in the tooltip
   assert.equal(cells.items, "4");
-  assert.equal(cells.qty, "mixed");  // pieces and litres: no single quantity
+  // pieces and litres: the unit most lines use leads, the other is marked, and the tooltip lists every unit total
+  assert.match(cells.qty, /^92 pcs <span class="cell-muted" title="92 pcs\n12\.5 litre">\+1 unit<\/span>$/);
   assert.match(cells.amount, /title="₹1,34,800\.00"[^>]*>₹1\.35 L</);
   assert.match(cells.due, /16 Dec 2026/);  // the earliest line, not the request's own date
   assert.match(cells.actions, /data-req-action="source"[^>]*>Create RFQ</);  // the step, never a bare "Source"
 
-  const same = view.buyerCells({ ...four, total_quantity: "92" });
-  assert.equal(same.qty, UI.quantity("92", "NOS"));
-  const one = view.buyerCells({ ...base, items: 1, item_names: ["Impeller"], first_quantity: "370", first_uom: "NOS", total_quantity: "370" });
+  const same = view.buyerCells({ ...four, unit_totals: [{ uom: "NOS", qty: "92" }] });
+  assert.equal(same.qty, UI.quantity("92", "NOS"));  // one unit: just the total
+  const three = view.buyerCells({ ...four, unit_totals: [{ uom: "NOS", qty: "92" }, { uom: "LTR", qty: "5" }, { uom: "KGS", qty: "3" }] });
+  assert.match(three.qty, />\+2 units</);
+  const one = view.buyerCells({ ...base, items: 1, item_names: ["Impeller"], first_quantity: "370", first_uom: "NOS", unit_totals: [{ uom: "NOS", qty: "370" }] });
   assert.match(one.item, />Impeller</);
   assert.equal(one.items, "1");
   assert.equal(one.qty, UI.quantity("370", "NOS"));
@@ -1300,4 +1304,29 @@ test("compact money reads in lakhs and crores, drops trailing zeros and keeps sm
     ["-48600", "−₹48.6 K"], [null, "—"], ["", "—"],
   ];
   for (const [value, text] of cases) assert.equal(UI.compactMoney(value), text, String(value));
+});
+
+test("the Tracker tab draws documents as a tree, with the page's own node marked and a link only where the server gave one", () => {
+  const UI = {
+    documentNumber: (no, { href } = {}) => `<${href ? "a" : "span"} class="document-number"${href ? ` href="${href}"` : ""}>${no}</${href ? "a" : "span"}>`,
+    date: (value) => ({ "2026-12-15": "15 Dec" })[value] || value,
+  };
+  const tab = load("views/tracker-tab.js", "TrackerTab", { UI, escapeHtml: (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") });
+  const po = (no, label, status, extra = {}) => ({ kind: "po", no, label, status, next: null, current: false, href: `#/purchase-orders/${no}`, children: [], ...extra });
+  const html = tab.html({ summary: "1 PR → 2 RFQs → 2 POs", roots: [{
+    kind: "request", no: "PR-1", label: "Pump shaft and 3 more", status: "Approved", next: null, current: false, href: "#/requisitions/PR-1",
+    children: [
+      { kind: "rfq", no: "RFQ-1", label: "", status: "Awarded", next: null, current: true, href: null,
+        children: [po("PO-1", "Deccan <Castings>", "Sent", { next: { label: "due", date: "2026-12-15" } })] },
+      po("PO-2", "Gujarat Bearings (contract)", "Goods received · Paid"),
+    ],
+  }] });
+
+  assert.match(html, /<p class="trk-summary">1 PR → 2 RFQs → 2 POs<\/p>/);
+  assert.match(html, /<li><div class="trk-node">\s*<a class="document-number" href="#\/requisitions\/PR-1">PR-1<\/a><span class="trk-label">Pump shaft and 3 more<\/span><span class="trk-sep">·<\/span><span class="trk-status">Approved<\/span><\/div><ul>/);
+  assert.match(html, /<div class="trk-node is-current" aria-current="true">\s*<span class="document-number">RFQ-1<\/span><span class="trk-status">Awarded<\/span>/);  // no link: the server gave none
+  assert.match(html, /Deccan &lt;Castings&gt;<\/span>.*<span class="trk-status">Sent, due 15 Dec<\/span>/s);
+  assert.match(html, /Goods received · Paid/);
+  assert.equal((html.match(/<ul>/g) || []).length, 2);  // the request's children and the RFQ's order
+  assert.doesNotMatch(html, /Line \d/);
 });

@@ -358,10 +358,13 @@ const RequisitionsView = {
     return UI.tableText(text, "", names.join("\n"));
   },
 
-  /** The quantity when one line asks for it, or when one unit covers every line; "mixed" when the units differ. */
+  /** The total of the unit most lines use; "+1 unit" in muted text, with every unit's total in the tooltip, when the
+   *  requisition has others. */
   quantityCell(r) {
-    if (this.itemCount(r) <= 1) return r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : "—";
-    return r.total_quantity ? UI.quantity(r.total_quantity, r.first_uom) : "mixed";
+    const totals = (r.unit_totals || []).map((t) => UI.quantity(t.qty, t.uom));
+    if (!totals.length) return "—";
+    if (totals.length === 1) return totals[0];
+    return `${totals[0]} <span class="cell-muted" title="${this.esc(totals.join("\n"))}">+${plural(totals.length - 1, "unit")}</span>`;
   },
 
   buyerCells(r) {
@@ -405,7 +408,7 @@ const RequisitionsView = {
           key: r.record, values: { no: r.record, item: r.items.join(" "), items: r.items.length, amount: r.value, due: r.due },
           cells: {
             no: this.prButton(r.record), item: this.itemCell(r.items, r.record), items: String(r.items.length),
-            qty: r.items.length > 1 ? (r.qty ? UI.quantity(r.qty, r.uom) : "mixed") : UI.quantity(r.qty, r.uom),
+            qty: this.quantityCell(r),
             amount: UI.compactMoneySpan(r.value), due: r.due ? UI.date(r.due) : "—", owner: UI.tableText(r.owner),
             status: statusBadge("approved"),
             actions: `<a class="btn btn-sm btn-primary" href="${this.esc(r.href)}">${this.esc(r.action)}</a>`,
@@ -2091,11 +2094,13 @@ const RequisitionsView = {
         { key: "items", label: "Items", count: this.liveCount(r), html: RequisitionTabs.items(r, p) },
         { key: "sourcing", label: "Sourcing", html: RequisitionTabs.sourcing(r, p) },
         { key: "approval", label: "Approval & budget", html: RequisitionTabs.approval(r, p) },
+        TrackerTab.tab(r.id),
         { key: "history", label: "History", html: RequisitionTabs.history(p, r.id) },
       ], active)}</div>
       ${this.forwardBuyPanel(r)}${this.pathCards(r)}
     </div>`;
     UI.loadStyles("/css/requisition-detail.css");
+    void TrackerTab.mount(container);
     const refresh = () => this.renderDetail(container, r.id, true);
     const menu = container.querySelector(".req-rfq-menu");
     menu?.addEventListener("keydown", (event) => {

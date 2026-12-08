@@ -84,7 +84,7 @@ def test_a_pending_request_names_the_department_beside_the_approval_step(monkeyp
     assert row["detail"] == "step 1 of 1 · Production"
 
 
-@pytest.mark.parametrize(("n", "phrase"), [(1, "1 invoice overdue"), (2, "2 invoices overdue")])
+@pytest.mark.parametrize(("n", "phrase"), [(1, "This week · 1 invoice overdue"), (2, "This week · 2 invoices overdue")])
 def test_the_to_pay_card_agrees_with_the_invoice_count(n: int, phrase: str, monkeypatch: pytest.MonkeyPatch) -> None:
     today = date(2026, 12, 4)
     monkeypatch.setattr(finance.settings, "value", lambda *_: "")  # no run day set

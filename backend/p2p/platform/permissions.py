@@ -311,6 +311,8 @@ SCREENS: dict[str, tuple[str, ...]] = {
     name: tuple(dict.fromkeys((*perms, AUDIT))) for name, (perms, _) in _GROUPS.items()
 }
 WORDS: dict[str, str] = {name: what for name, (_, what) in _GROUPS.items()}
+# who may open a purchase order's page (the page also serves the people who work from the order)
+ORDER_PAGE = (*SCREENS["orders_read"], "grn.inspect", "mrp.run", "material.manage")
 
 
 def reads(screen: str) -> Any:

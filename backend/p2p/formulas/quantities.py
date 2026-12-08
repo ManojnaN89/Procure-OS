@@ -1,6 +1,7 @@
 """Shared rules for quantities, input numbers and document dates."""
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
@@ -22,6 +23,18 @@ def whole_numbers_only(unit: str | None, attributes: str | None = None) -> bool:
         if isinstance(values, dict) and isinstance(flag := values.get("whole_numbers_only"), bool):
             return flag
     return (unit or "").strip().upper() in WHOLE_UNITS
+
+
+def unit_totals(lines: Iterable[tuple[str | None, Decimal]]) -> list[dict[str, str | None]]:
+    """What a document asks for, one total per unit as text: the unit most lines use first, and when units tie the one
+    that appears first. A screen shows the first and marks the rest."""
+    lines_in: dict[str | None, int] = {}
+    totals: dict[str | None, Decimal] = {}
+    for unit, qty in lines:
+        lines_in[unit] = lines_in.get(unit, 0) + 1
+        totals[unit] = totals.get(unit, Decimal(0)) + qty
+    # the sort is stable, so a tie keeps the order the units first appeared in
+    return [{"uom": unit, "qty": format_qty(totals[unit])} for unit in sorted(totals, key=lambda u: -lines_in[u])]
 
 
 def number(raw: object, field: str, *, places: int = 4, maximum: Decimal = STORAGE_MAX) -> Decimal:

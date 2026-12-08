@@ -471,10 +471,10 @@ def test_the_buyer_sees_multi_line_requisitions_at_every_stage_each_as_one_row(r
             assert "contract" in words and "single source" in words and "by RFQ" in words
             assert rows[maintenance]["action"] == "source" and rows[maintenance]["buy_step"] == "Create RFQ"
             assert rows[erp]["buy_step"] == "Create PO"  # both lines on the rate contract
-            # and a quantity shows only when one unit covers every line, the due date is the earliest line's
-            assert rows[maintenance]["total_quantity"] is None  # pieces and litres
-            assert rows[consumables]["total_quantity"] is None  # pieces and litres
-            assert rows[split]["total_quantity"] == "280"  # all pieces: 60 + 100 + 120
+            # and the quantity is the total of the unit most lines use, the others listed after it, the due date the earliest line's
+            assert len(rows[maintenance]["unit_totals"]) == 2  # pieces and litres
+            assert len(rows[consumables]["unit_totals"]) == 2  # pieces and litres
+            assert rows[split]["unit_totals"] == [{"uom": "NOS", "qty": "280"}]  # all pieces: 60 + 100 + 120
             assert rows[maintenance]["earliest_need_by"] <= rows[maintenance]["need_by"]
             # and the list to buy, the dashboard card and the menu badge all count the same requisitions
             to_buy = client.get("/api/workspace/requests-to-buy", headers=buyer).json()

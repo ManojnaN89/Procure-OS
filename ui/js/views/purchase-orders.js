@@ -542,6 +542,7 @@ const PurchaseOrdersView = {
     });
     this.wireLines(container);
     void this.mountDocuments(po, container);
+    void TrackerTab.mount(container);
     DocTimeline.mount(container.querySelector("[data-po-history]"), `/api/purchase-orders/${id}/timeline`, "Nothing has happened to this order yet.", po.id);
     const thread = container.querySelector("[data-po-messages]");
     if (thread) void MessageThread.mount(thread, {
@@ -577,6 +578,7 @@ const PurchaseOrdersView = {
       { key: "supplier", label: "Delivery", html: this.deliveryTab(po, controls) },
       { key: "documents", label: "Documents", html: this.documentsTab(po) },
       { key: "messages", label: "Messages", html: canMessage ? '<div id="poMessages" data-po-messages></div>' : "" },
+      TrackerTab.tab(po.id),
       { key: "versions", label: "History", html: '<div class="card" data-po-history></div>' },
     ];
     const requested = Router.context?.params?.tab;

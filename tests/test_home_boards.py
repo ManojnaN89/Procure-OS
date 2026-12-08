@@ -163,7 +163,7 @@ def test_an_msme_invoice_on_its_45th_day_turns_the_finance_card_red(db: Session)
 
     # Then the card to pay turns red and counts the two near the limit; the 45th day is red in the queue, the 40th amber
     pay = _figure(board, "to-pay")
-    assert pay["tone"] == "red" and pay["sub"] == "2 small supplier invoices due within 7 days"
+    assert pay["tone"] == "red" and pay["sub"] == "This week · 2 small supplier invoices due within 7 days"
     rows = {r["record"]: r for r in board["queue"]}
     assert rows["PI-LIMIT"]["tone"] == "red" and rows["PI-LIMIT"]["reason"] == "Limit reached"
     assert rows["PI-SOON"]["tone"] == "amber" and rows["PI-SOON"]["reason"] == "5 days left"
@@ -379,7 +379,11 @@ def test_an_rfq_award_and_its_proposal_are_one_decision_at_the_award_value(
     (queued,) = [row for row in board["queue"] if row["record"] == "RFQ-TEST"]
     assert D(queued["amount"]) == D("935000.25")
     # the card, the table and the badge are one count
-    assert _figure(board, "decisions")["value"] == str(inbox["total"]) == str(client.get("/api/approvals/count", headers=headers).json()["count"])
+    assert (
+        _figure(board, "decisions")["value"]
+        == str(inbox["total"])
+        == str(client.get("/api/approvals/count", headers=headers).json()["count"])
+    )
 
 
 def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) -> None:  # noqa: F811
@@ -464,12 +468,12 @@ def test_a_requisition_with_several_lines_is_one_row_and_one_count_in_the_list_t
     board = client.get("/api/workspace/board/buyer", headers=headers).json()
     menu = client.get("/api/buyer-menu-counts", headers=headers).json()
 
-    # Then each requisition is one row, with its items, its quantity only when one unit covers it, and its value
+    # Then each requisition is one row, with its items, the total of each unit, and its value
     multi, mixed = rows["REQ-MULTI"], rows["REQ-MIXED"]
     assert multi["item"] == "Bearing and 1 more" and multi["items"] == ["Bearing", "Seal"]
-    assert (multi["qty"], multi["uom"], multi["value"]) == ("7", "NOS", "132.00")  # 3 x 10.00 + 4 x 25.50
+    assert (multi["unit_totals"], multi["value"]) == ([{"uom": "NOS", "qty": "7"}], "132.00")  # 3 x 10.00 + 4 x 25.50
     assert multi["due"] == (TODAY + timedelta(days=9)).isoformat()  # the earliest line
-    assert (mixed["qty"], mixed["uom"]) == (None, None)
+    assert len(mixed["unit_totals"]) == 2  # two units: each has its own total
     assert {multi["action"], mixed["action"]} <= {"Create RFQ", "Create PO", "Ask Manager"}
     # and the card and the badge count requisitions, as the list has rows
     assert _figure(board, "requests-to-buy")["value"] == str(len(rows))
