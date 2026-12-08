@@ -46,6 +46,7 @@ from p2p.platform.labels import router as labels_router
 from p2p.platform.master_api import router as master_router
 from p2p.platform.material_api import router as material_router
 from p2p.platform.material_api import store_router
+from p2p.platform.message_api import router as message_router
 from p2p.platform.mrp_api import router as mrp_router
 from p2p.platform.mrp_setup_api import router as mrp_setup_router
 from p2p.platform.observation_api import router as observation_router
@@ -173,6 +174,7 @@ app.include_router(payment_router)
 app.include_router(reconciliation_router)
 app.include_router(observation_router)
 app.include_router(supplier_agent_router)
+app.include_router(message_router)
 app.include_router(service_entry_router)
 app.include_router(returns_router)
 app.include_router(ui_sockets)
