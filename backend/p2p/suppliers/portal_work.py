@@ -45,7 +45,7 @@ def enrich_rfqs(ctx: PortalContext, records: list[dict[str, Any]], today: date) 
         return
     rows = ctx.db.execute(
         text("""
-            select r.no, r.status as raw, i.declined, u.name as buyer_name, u.phone as buyer_phone,
+            select r.no, r.status as raw, i.declined, i.invited_at, u.name as buyer_name, u.phone as buyer_phone,
                    (select max(q.received_at) from quote q
                     where q.rfq_no = r.no and q.supplier_code = i.supplier_code) as quoted_at,
                    exists (select 1 from award a where a.rfq_no = r.no and a.supplier_code = i.supplier_code
@@ -75,10 +75,65 @@ def enrich_rfqs(ctx: PortalContext, records: list[dict[str, Any]], today: date) 
             quote_by=quote_by(record),
             days_left=states.working_days_left(quote_by(record), today, calendar) if state == states.TO_QUOTE else None,
             declined=bool(row["declined"]),
+            received_at=row["invited_at"],
             quoted_at=row["quoted_at"],
             po_no=row["po_no"] if state == states.AWARDED else None,
             buyer={"name": row["buyer_name"], "phone": row["buyer_phone"]} if row["buyer_name"] else None,
         )
+
+
+def own_quote(ctx: PortalContext, rfq_no: str) -> dict[str, Any] | None:
+    """This supplier's quote on a request as it stands (also one a buyer entered from the supplier's email), shaped like a
+    sent portal quote. Only this supplier's own quote is read."""
+    head = (
+        ctx.db.execute(
+            text("""
+                select q.no, q.received_at, q.valid_until, q.freight, q.freight_included, q.warranty_months, t.days
+                from quote q left join payment_terms t on t.code = q.payment_terms_code
+                where q.rfq_no = :r and q.supplier_code = :s order by q.revision desc, q.received_at desc limit 1
+            """),
+            {"r": rfq_no, "s": ctx.supplier},
+        )
+        .mappings()
+        .first()
+    )
+    if head is None:
+        return None
+    rows = ctx.db.execute(
+        text("""
+            select l.rfq_line_no, coalesce(l.qty, r.qty) as qty, l.unit_price, l.gst_rate, l.delivery_days, l.discount_pct
+            from quote_line l join rfq_line r on r.rfq_no = :r and r.line_no = l.rfq_line_no
+            where l.quote_no = :n order by l.rfq_line_no
+        """),
+        {"r": rfq_no, "n": head["no"]},
+    ).mappings()
+    return {
+        "id": None,
+        "status": "submitted",
+        "quote_id": head["no"],
+        "submitted_at": head["received_at"],
+        "payment_days": head["days"],
+        "freight_included": head["freight_included"],
+        "freight": format(head["freight"], "f") if head["freight"] is not None else None,
+        "warranty_months": head["warranty_months"],
+        "valid_until": head["valid_until"],
+        "has_attachment": False,
+        "issues": [],
+        "evidence": [],
+        "lines": [
+            {
+                "line_no": row["rfq_line_no"],
+                "qty": format(row["qty"], "f"),
+                "unit_price": format(row["unit_price"], "f"),
+                "currency": "INR",
+                "gst_rate": format(row["gst_rate"], "f"),
+                "price_includes_gst": False,
+                "delivery_on": None,
+                "discount_pct": format(row["discount_pct"], "f"),
+            }
+            for row in rows
+        ],
+    }
 
 
 def enrich_orders(ctx: PortalContext, records: list[dict[str, Any]], today: date) -> None:
@@ -95,8 +150,11 @@ def enrich_orders(ctx: PortalContext, records: list[dict[str, Any]], today: date
         pending = [line["delivery_on"] for line in record["lines"] if line["delivery_on"] and Decimal(line["left"]) > 0]
         any_date = [line["delivery_on"] for line in record["lines"] if line["delivery_on"]]
         due = min(pending or any_date, default=None)
+        ack = record.get("ack_due_on")
+        ack = date.fromisoformat(ack) if isinstance(ack, str) else ack
         record.update(
             state=state,
+            confirm_late_days=states.late_working_days(ack, today, calendar) if state == states.TO_CONFIRM else 0,
             due_on=due,
             late_days=states.late_working_days(date.fromisoformat(due), today, calendar)
             if due and state == states.TO_SHIP
@@ -128,6 +186,7 @@ def enrich_payments(ctx: PortalContext, items: list[dict[str, Any]], today: date
                 "invoiced": format(row["invoiced"], "f"),
                 "uom": row["uom"],
                 "received": format(row["received"], "f") if row["received"] is not None else None,
+                "difference": format(row["invoiced"] - row["received"], "f") if row["received"] is not None else None,
                 "amount": format(row["amount"], "f"),
             }
         )
@@ -152,7 +211,20 @@ def enrich_payments(ctx: PortalContext, items: list[dict[str, Any]], today: date
         if small and item["status"] != "paid" and limits is not None:
             accepted = payment.accepted_on(ctx.db, facts[item["id"]])
             deadline = pay_rules.msme_deadline(accepted, bool(supplier[1]), supplier[2], limits)
-        item.update(tab=states.invoice_tab(item["status"]), lines=lines.get(item["id"], []), msme_deadline=deadline)
+        short = next(
+            (
+                line
+                for line in lines.get(item["id"], [])
+                if line["difference"] is not None and Decimal(line["difference"]) > 0
+            ),
+            None,
+        )
+        item.update(
+            tab=states.invoice_tab(item["status"]),
+            lines=lines.get(item["id"], []),
+            msme_deadline=deadline,
+            short={"qty": short["difference"], "uom": short["uom"]} if short and item["status"] == "on_hold" else None,
+        )
 
 
 def payment_figures(items: list[dict[str, Any]], today: date, run_date: date | None) -> dict[str, Any]:
@@ -354,3 +426,22 @@ def messages(ctx: PortalContext, before: int | None, limit: int) -> dict[str, An
             }
         )
     return {"items": items, "next_before_id": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+
+def sender_name(ctx: PortalContext, email_id: int) -> str | None:
+    """The person at the buyer who wrote a message, or nothing when the system sent it."""
+    row = (
+        ctx.db.execute(
+            text(
+                "select message_id, linked_id, linked_type, job_kind, po_version from email_message "
+                "where id = :id and direction = 'out'"
+            ),
+            {"id": email_id},
+        )
+        .mappings()
+        .first()
+    )
+    if row is None:
+        return None
+    name, automated = doc_messages._sender_of_out(ctx.db, row, doc_messages.people_names(ctx.db))
+    return None if automated else name

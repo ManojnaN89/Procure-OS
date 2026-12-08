@@ -252,7 +252,8 @@ def search_messages(body: Search, ctx: Ctx) -> dict[str, Any]:
 
 @external.get("/messages/{email_id}")
 def message(email_id: int, ctx: Ctx) -> dict[str, Any]:
-    return email_inbox.detail(ctx.db, _message_reader(ctx), email_id)
+    detail = email_inbox.detail(ctx.db, _message_reader(ctx), email_id)
+    return {**detail, "from_name": portal_work.sender_name(ctx, email_id)}
 
 
 @external.get("/messages/{email_id}/thread")
@@ -309,6 +310,10 @@ def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
             text("select received_at from quote where no = :n and rfq_no = :r and supplier_code = :s"),
             {"n": quote_draft["quote_id"], "r": no, "s": ctx.supplier},
         ).scalar()
+    if not (quote_draft and quote_draft["status"] == "submitted"):
+        quote_draft = portal_work.own_quote(ctx, no) or quote_draft  # also a quote the buyer entered from an email
+    if quote_draft and quote_draft["status"] == "submitted":
+        quote_draft["figures"] = _sent_figures(quote_draft)
     result = {
         **detail,
         "quote": quote_draft,
@@ -458,6 +463,30 @@ def quote_preview(no: str, body: NewQuote, ctx: Ctx) -> dict[str, Any]:
     if not complete:
         return {"lines": [], "taxable": None, "gst": None, "total": None}
     offered = portal_quotes._canonical(complete, now.astimezone(IST).date())
+    return _figures(offered, body.freight_included, body.freight)
+
+
+def _sent_figures(sent: dict[str, Any]) -> dict[str, Any] | None:
+    """The totals of a quote already sent, priced the same way as when it was entered."""
+    if any(Decimal(line.get("discount_pct") or 0) for line in sent["lines"]):
+        return None
+    try:
+        offered = []
+        for line in sent["lines"]:
+            if line.get("qty") is None or line.get("gst_rate") is None:
+                continue
+            rate, price = Decimal(line["gst_rate"]), Decimal(line["unit_price"])
+            if line.get("price_includes_gst"):
+                price = round_money(price / (1 + rate / 100))
+            offered.append(quotes.QuoteLineInput(line["line_no"], price, gst_rate=rate, qty=Decimal(line["qty"])))
+        freight = sent.get("freight")
+        return _figures(offered, sent.get("freight_included"), Decimal(str(freight)) if freight is not None else None)
+    except (ArithmeticError, ValueError):
+        return None
+
+
+def _figures(offered: list[Any], freight_included: bool | None, freight: Decimal | None) -> dict[str, Any]:
+    """The line amounts, tax and total of an offer, as the quote itself will carry them."""
     lines = []
     bases = []
     for line in offered:
@@ -465,10 +494,10 @@ def quote_preview(no: str, body: NewQuote, ctx: Ctx) -> dict[str, Any]:
         base = round_money(line.qty * line.unit_price)
         bases.append(base)
         lines.append({"line_no": line.rfq_line_no, "amount": str(base)})
-    freight = body.freight if body.freight_included is False and body.freight is not None else Decimal(0)
+    charge = freight if freight_included is False and freight is not None else Decimal(0)
     parts = [
         landed_cost(base, share, line.gst_rate)
-        for line, base, share in zip(offered, bases, allocate(freight, bases), strict=True)
+        for line, base, share in zip(offered, bases, allocate(charge, bases), strict=True)
     ]
     taxable = sum(bases, Decimal(0))
     gst = sum((part.tax for part in parts), Decimal(0))
