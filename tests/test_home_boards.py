@@ -48,8 +48,8 @@ def test_an_msme_invoice_is_red_from_its_legal_limit_and_amber_inside_the_warnin
     [("899.99", ""), ("900", "amber"), ("1000", "amber"), ("1000.01", "red")],
 )
 def test_a_budget_is_amber_from_90_up_to_100_percent_and_red_above(used: str, tone: str) -> None:
-    assert rules.budget_tone(D(used), D("1000")) == tone
-    assert rules.budget_tone(D(used), D("0")) == ""  # no budget, nothing to measure
+    assert rules.budget_tone(D(used), D("1000"), D(90)) == tone
+    assert rules.budget_tone(D(used), D("0"), D(90)) == ""  # no budget, nothing to measure
 
 
 def test_a_delivery_is_at_risk_when_overdue_or_promised_after_its_need_by() -> None:

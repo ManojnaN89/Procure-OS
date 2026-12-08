@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.approvals import budget
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
 from p2p.formulas.deliveries import line_due
 from p2p.formulas.fy import fy_bounds
@@ -273,7 +274,7 @@ def supplier_documents(c: Context) -> list[Finding]:
 
 
 def budgets_nearly_used(c: Context) -> list[Finding]:
-    limit = c.days("budget_alert_pct", 90)
+    limit = budget.warn_pct(c.db)
     start, _ = fy_bounds(c.today)
     first, last = start.strftime("%Y-%m"), c.today.strftime("%Y-%m")
     out = []

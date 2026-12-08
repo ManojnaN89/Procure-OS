@@ -16,13 +16,10 @@ from p2p.platform import settings
 SETTING = "system_requests_need_approval"
 
 # the ERP sources whose requests need no approval here, in words (a material request's kind, a demand line's kind)
-MATERIAL_SOURCES = {
+ERP_SOURCES = {
     "mrp": "the ERP's MRP",
-    "erp_pr": "an ERP purchase requisition",
-}
-DEMAND_SOURCES = {
-    "erp_pr": "an ERP purchase requisition",
     "erp_mrp": "the ERP's MRP",
+    "erp_pr": "an ERP purchase requisition",
 }
 
 
@@ -31,11 +28,16 @@ def need_approval(db: Session) -> bool:
     return settings.value(db, SETTING, "true") != "false"
 
 
-def origin(db: Session, no: str) -> str | None:
-    """Which ERP source a request came from, in words; None when any other source (or a person) is in it."""
+def sources(db: Session, no: str) -> set[str]:
+    """The kinds of source behind a request: a material request's kind (mrp, erp_pr, production_order, joiner ...), a
+    demand line's kind (erp_mrp, erp_pr ...) or `replenishment` (a reorder point). Empty for a request a person made."""
     head: Any = db.execute(text("select channel, requester, source_ref from request where no = :n"), {"n": no}).first()
-    if head is None or head.channel != "planning" or head.requester is not None:
-        return None
+    if head is None:
+        return set()
+    if str(head.source_ref or "").startswith("replenishment:"):  # a reorder point, also when a person restocks
+        return {"replenishment"}
+    if head.channel != "planning" or head.requester is not None:
+        return set()
     material = db.scalars(
         text(
             "select distinct m.source_kind from material_request_buy b "
@@ -51,12 +53,16 @@ def origin(db: Session, no: str) -> str | None:
         ),
         {"n": no},
     ).all()
-    if str(head.source_ref or "").startswith("replenishment:"):  # a reorder point is the platform's own shortfall
+    return {str(kind) for kind in (*material, *demand)}
+
+
+def origin(db: Session, no: str) -> str | None:
+    """Which ERP source a request came from, in words; None when any other source (or a person) is in it."""
+    found = sources(db, no)
+    words = {ERP_SOURCES.get(kind) for kind in found}
+    if not found or None in words:  # any source that is not the ERP's keeps the rules
         return None
-    found = {MATERIAL_SOURCES.get(kind) for kind in material} | {DEMAND_SOURCES.get(kind) for kind in demand}
-    if None in found or not found:  # any source that is not the ERP's keeps the rules
-        return None
-    return ", ".join(sorted(str(f) for f in found))
+    return ", ".join(sorted(str(w) for w in words))
 
 
 def waived_origin(db: Session, no: str) -> str | None:

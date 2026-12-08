@@ -167,10 +167,10 @@ def _budget(db: Session, per_month: str, policy: str) -> None:
     db.commit()
 
 
-def _ordered_at_a_higher_price(db: Session) -> tuple[str, service.OrderResult]:
+def _ordered_at_a_higher_price(db: Session, price: str = "100") -> tuple[str, service.OrderResult]:
     """A request estimated at 90 a unit (900 for ten) that the contract supplies at 100 (1,000): over the estimate by
     11%, inside the 15% band, so nothing but the budget can stop it."""
-    _price(db, "S1", "A", "100")
+    _price(db, "S1", "A", price)
     request = _request(db, "R-BUD", [("A", "10", None, "C1")])
     db.execute(
         text("update request_line set gl_code = 'G1', cost_centre_code = 'CC1', est_price = 90 where request_no = :r"),
@@ -186,6 +186,18 @@ def test_an_order_that_fits_the_budget_at_its_final_price_carries_no_budget_note
 
     _, made = _ordered_at_a_higher_price(shop)
 
+    assert made.held == [] and made.waiting
+    reason = shop.execute(text("select decision_reason from po")).scalar_one()
+    assert "budget" not in reason.lower()
+
+
+def test_an_order_that_does_not_raise_what_the_request_held_gets_no_new_budget_warning(shop: Session) -> None:  # noqa: F811
+    # given 800 of budget and a request estimated at 900 (already over it), whose contract price is 85: 850 for ten
+    _budget(shop, "100", "block")
+
+    _, made = _ordered_at_a_higher_price(shop, "85")
+
+    # then the order is below what the request held, so it is not checked again: not held, no budget in the reason
     assert made.held == [] and made.waiting
     reason = shop.execute(text("select decision_reason from po")).scalar_one()
     assert "budget" not in reason.lower()

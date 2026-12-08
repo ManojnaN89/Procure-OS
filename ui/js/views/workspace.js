@@ -541,10 +541,12 @@ const WorkspaceHome = {
     if (!hasBudget && monthlyPPV?.has_data) {
       return { tiles: [approvals, cases, deliveries, { ...PriceVariance.tile(monthlyPPV), key: "ppv", rows: [] }] };
     }
-    const over = await tile("budget", "Budgets above 90%", "Current-month budgets with posted spend above 90% of the limit.",
+    const warn = budgets.warn_pct || "90"; // the company's one warning share (budget_warn_pct)
+    const share = BigInt(Math.round(Number(warn) * 100));
+    const over = await tile("budget", `Budgets above ${warn}%`, `Current-month budgets with posted spend above ${warn}% of the limit.`,
       "Review budgets", async () => {
         if (budgets.error) throw budgets.error;
-        return budgets.rows.filter((row) => paise(row.budget) > 0n && paise(row.spent) * 10n > paise(row.budget) * 9n)
+        return budgets.rows.filter((row) => paise(row.budget) > 0n && paise(row.spent) * 10000n > paise(row.budget) * share)
           .map((row) => ({ record: row.gl_code, item: UI.placeName(row.location), reason: row.cost_centre_code,
             amount: `${UI.money(row.spent, true)} of ${UI.money(row.budget, true)}`,
             href: Auth.can("budget.view") ? link("budgets-period-close/budgets") : "", action: "Open budgets" }));

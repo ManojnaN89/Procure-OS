@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget, budget_periods
 from p2p.formulas import budget as rules
 from p2p.formulas.fy import financial_year, fy_bounds
-from p2p.platform import settings
 from p2p.platform.rows import rows as _rows
 
 ZERO = Decimal("0.00")
@@ -144,7 +143,7 @@ def _plants(db: Session) -> dict[str, str]:
 
 def overview(db: Session, today: date) -> dict[str, Any]:
     """The table, its total (cost centres only: a plant budget would count the same money again) and the alerts."""
-    near = settings.number(db, "budget_near_pct", str(rules.NEAR_PCT))
+    near = budget.warn_pct(db)
     elapsed = rules.months_elapsed(fy_bounds(today)[0], today)
     plants, usage = _plants(db), _usage(db, today)
     planned = _planned(db, today)

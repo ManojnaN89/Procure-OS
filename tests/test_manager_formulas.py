@@ -19,8 +19,8 @@ D = Decimal
 @pytest.mark.parametrize(
     ("used", "budget", "status"),
     [
-        ("79.99", "100", "ok"),
-        ("80", "100", "near"),  # exactly 80% is near the limit
+        ("89.99", "100", "ok"),
+        ("90", "100", "near"),  # exactly 90% (the company's one warning share) is near the limit
         ("99.99", "100", "near"),
         ("100", "100", "over"),  # exactly 100% is over: nothing is left for the next order
         ("150", "100", "over"),
@@ -28,7 +28,7 @@ D = Decimal
         ("5", "0", "unchecked"),  # no budget set
     ],
 )
-def test_a_budget_is_near_its_limit_from_80_percent_and_over_from_100(used: str, budget: str, status: str) -> None:
+def test_a_budget_is_near_its_limit_from_90_percent_and_over_from_100(used: str, budget: str, status: str) -> None:
     assert budget_status(D(used), D(budget)) == status
 
 

@@ -158,7 +158,7 @@ def facts(db: Session, no: str, round_no: int, step_no: int, me: str | None) -> 
         "justification": req["justification"] or "",
         "rule": f"{req['rule_code']} v{req['rule_version']}",
         "lines": lines,
-        "budget": budget.summary(budget.check_request(db, no, business_today())),
+        "budget": budget.request_note(db, no, budget.check_request(db, no, business_today())),
         "why": why,
         "summary": summary,
         "otp": True,  # every decision from an email link needs a code (D-07)

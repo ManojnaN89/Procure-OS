@@ -532,17 +532,23 @@ def test_the_budgets_table_splits_committed_from_pending_and_derives_available_u
     assert page["alerts"] == []
 
 
-def test_a_budget_at_80_percent_is_near_its_limit_and_at_100_percent_over(store: Session) -> None:
-    # given a budget of 60,000 (5,000 a month) with 30,000 on an approved request and 18,000 on one waiting
+def test_a_budget_at_90_percent_is_near_its_limit_and_at_100_percent_over(store: Session) -> None:
+    # given a budget of 60,000 (5,000 a month) with 30,000 on an approved request and 24,000 on one waiting
     _budget_world(store, budget="60000")
-    store.execute(text("update request_line set est_price = 18000 where request_no = 'R-B2'"))
+    store.execute(text("update request_line set est_price = 24000 where request_no = 'R-B2'"))
     store.commit()
 
-    # when 48,000 of 60,000 is used, then exactly 80% is near the limit, and it is alerted in words
+    # when 54,000 of 60,000 is used, then exactly 90% is near the limit, and it is alerted in words
     page = budget_overview.overview(store, date(2026, 12, 8))
     row = next(r for r in page["rows"] if r["holder"] == "CC-1")
-    assert (row["used_pct"], row["status"]) == ("80.0", "near")
-    assert any("past the 80% alert" in a["text"] for a in page["alerts"])
+    assert (row["used_pct"], row["status"]) == ("90.0", "near")
+    assert any("past the 90% alert" in a["text"] for a in page["alerts"])
+
+    # and one paisa-sized step under it (53,994 of 60,000 is 89.99%) is still fine
+    store.execute(text("update request_line set est_price = 23994 where request_no = 'R-B2'"))
+    store.commit()
+    row = next(r for r in budget_overview.overview(store, date(2026, 12, 8))["rows"] if r["holder"] == "CC-1")
+    assert row["status"] == "ok"  # the status counts the unrounded share, whatever the one-decimal figure shows
 
     # and when it is 60,000 of 60,000 then it is over
     store.execute(text("update request_line set est_price = 30000 where request_no = 'R-B2'"))

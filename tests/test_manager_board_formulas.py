@@ -32,11 +32,12 @@ def test_a_delivery_promised_after_it_is_needed_is_escalated_only_when_a_build_w
     assert not boards.delivery_escalated(need, need, need, TODAY, CAL, TODAY + timedelta(days=9))  # on time
 
 
-def test_a_budget_needs_attention_from_exactly_eighty_percent() -> None:
-    assert not boards.budget_needs_attention(D("799.99"), D("1000"))
-    assert boards.budget_needs_attention(D("800"), D("1000"))
-    assert boards.budget_needs_attention(D("1200"), D("1000"))  # over the budget still counts
-    assert not boards.budget_needs_attention(D("10"), D("0"))  # no budget to measure against
+def test_a_budget_needs_attention_from_exactly_the_warning_share() -> None:
+    warn = D(90)  # the company's one warning share (budget_warn_pct)
+    assert not boards.budget_needs_attention(D("899.99"), D("1000"), warn)
+    assert boards.budget_needs_attention(D("900"), D("1000"), warn)
+    assert boards.budget_needs_attention(D("1200"), D("1000"), warn)  # over the budget still counts
+    assert not boards.budget_needs_attention(D("10"), D("0"), warn)  # no budget to measure against
 
 
 def test_the_budget_left_after_a_request_can_go_below_zero_and_the_tightest_level_decides() -> None:

@@ -1,6 +1,7 @@
 """The budget test for a request. Plain arithmetic on numbers that come from the budget and request tables."""
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -9,6 +10,24 @@ PAISE = Decimal("0.01")
 HUNDRED = Decimal(100)
 WARN_PCT = Decimal(90)  # decision D36: warn at 90% used
 BLOCK_PCT = Decimal(100)  # and over budget above 100%
+
+
+# Requisitions for stock follow the production plan and the reorder points, not a cost centre's budget: the ERP's MRP,
+# the ERP's own purchase requisitions and a reorder point. A production order's shortfall, a joiner kit, forward
+# buying and anything a person asked for are budgeted.
+UNBUDGETED_SOURCES = frozenset({"mrp", "erp_mrp", "erp_pr", "replenishment"})
+
+
+def budget_applies(sources: Collection[str]) -> bool:
+    """Whether a request is checked against budgets and counted in them. `sources` are the kinds behind it (a person's
+    request has none). Only a request made wholly of stock sources is left out: one other source keeps it checked."""
+    return not sources or any(kind not in UNBUDGETED_SOURCES for kind in sources)
+
+
+def recheck_needed(final: Decimal, estimated: Decimal) -> bool:
+    """An order is checked against the budget again only when its final price raises what is committed above what the
+    request held (the estimate); at or below it nothing is new."""
+    return final > estimated
 
 
 @dataclass(frozen=True)
@@ -157,15 +176,15 @@ def lockable(period: str, today: date, locked: set[str]) -> str | None:
 
 # ---- the Budgets page of the Purchase Manager: status, months elapsed and the year-end projection ----------------------
 
-NEAR_PCT = Decimal(80)  # a budget is "near its limit" from 80% used, "over" from 100%
 OVER_PCT = Decimal(100)
 PROJECTION_CAP_PCT = Decimal(200)  # a projection is never shown above twice the budget: early months are lumpy
 MONTH_DAYS = Decimal(365) / 12
 
 
-def budget_status(used: Decimal, budget: Decimal | None, *, near_pct: Decimal = NEAR_PCT) -> str:
-    """ok, near (80% used or more), over (100% or more), or unchecked when there is no budget. Exactly 80% is near and
-    exactly 100% is over: a budget fully used has no room left for the next order."""
+def budget_status(used: Decimal, budget: Decimal | None, *, near_pct: Decimal = WARN_PCT) -> str:
+    """ok, near (`near_pct` used or more: the company's one warning share, 90 unless changed), over (100% or more), or
+    unchecked when there is no budget. Exactly the warning share is near and exactly 100% is over: a budget fully used
+    has no room left for the next order."""
     if not budget or budget <= 0:
         return "unchecked"
     share = used * HUNDRED / budget

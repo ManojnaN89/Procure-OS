@@ -21,7 +21,6 @@ EXPIRY_DAYS = 30  # a held batch expiring within this many days needs a decision
 URGENT_WORKING_DAYS = 3  # a request needed within this many working days is red
 BLOCKED_RED_DAYS = 7  # an invoice blocked longer than this many working days is red
 CHECK_AMBER_DAYS = 2  # an invoice waiting to be checked longer than this is amber
-BUDGET_WATCH = Decimal("0.9")  # budgets at or above 90% used are shown
 DELIVERY_ORDER_STATES = ("sent", "acknowledged", "part_received")
 DELIVERY_LINE_STATES = ("open", "part_received")
 
@@ -49,14 +48,14 @@ def budget_used_share(used: Decimal, budget: Decimal) -> Decimal | None:
     return used / budget if budget > 0 else None
 
 
-def budget_tone(used: Decimal, budget: Decimal) -> str:
-    """Amber from 90% up to and including 100% of the budget, red above it."""
+def budget_tone(used: Decimal, budget: Decimal, warn_pct: Decimal) -> str:
+    """Amber from the company's warning share (`budget_warn_pct`) up to and including 100% of the budget, red above it."""
     share = budget_used_share(used, budget)
     if share is None:
         return ""
     if share > 1:
         return RED
-    return AMBER if share >= BUDGET_WATCH else ""
+    return AMBER if share * 100 >= warn_pct else ""
 
 
 def delivery_at_risk(due: date | None, promised: date | None, need_by: date | None, on: date) -> bool:
@@ -129,7 +128,6 @@ def due_slot(due: date, on: date) -> str:
 
 
 ESCALATED_LATE_DAYS = 3  # a delivery this many working days late (or more) is escalated to the Manager
-BUDGET_ATTENTION = Decimal("0.8")  # the Manager's budget figure counts lines at or above 80% used
 
 
 def delivery_escalated(
@@ -149,7 +147,7 @@ def delivery_escalated(
     return build_need_by is not None and build_need_by <= on + timedelta(days=PRODUCTION_SOON_DAYS)
 
 
-def budget_needs_attention(used: Decimal, budget: Decimal) -> bool:
-    """Used share (spent plus held by requests and orders) at or above 80% of a budget, over 100% included."""
+def budget_needs_attention(used: Decimal, budget: Decimal, warn_pct: Decimal) -> bool:
+    """Used share (spent plus held by requests and orders) at or above the warning share of a budget, over 100% included."""
     share = budget_used_share(used, budget)
-    return share is not None and share >= BUDGET_ATTENTION
+    return share is not None and share * 100 >= warn_pct
