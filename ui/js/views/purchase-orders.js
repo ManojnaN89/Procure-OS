@@ -1133,11 +1133,13 @@ const PurchaseOrdersView = {
   lineOpening(po, line, i) {
     const source = line.source === "contract"
       ? `Contract ${line.source_ref ?? ""}${line.contract ? ` · version ${line.contract.version ?? ""}` : ""}`
-      : line.source === "direct" ? `Direct buy · ${String(line.source_ref || "").replace(/_/g, " ")}` : line.source_ref ? `Quotation ${line.source_ref}` : "";
-    const standard = po.ppv?.lines?.[line.line_no] ? PriceVariance.figure(po.ppv.lines[line.line_no], "ordered") : "";
+      // a quote's own reference (RFQ-…-SUP-003-R1) is internal: name the RFQ it answered
+      : line.source === "direct" ? `Direct buy · ${String(line.source_ref || "").replace(/_/g, " ")}`
+        : line.source_ref ? `Quotation for ${String(line.source_ref).match(/^RFQ-\d+-\d+/)?.[0] || "the RFQ"}` : "";
+    // one variance only: the equation above (against the named reference price)
     const extra = UI.facts([
       ["Buying source", source ? UI.documentText(source) : ""], ["HSN / SAC", this.esc(line.hsn_sac || "")],
-      ["Needed by", line.need_by ? UI.date(line.need_by) : ""], ["Against the standard price", standard],
+      ["Due date", line.need_by ? UI.date(line.need_by) : ""],
       ["Balance closed", line.short_closed_qty && UI.compareValues(String(line.short_closed_qty), "0", true) > 0 ? this.esc(formatQty(line.short_closed_qty)) : ""],
     ]);
     return `<div class="po-xg"><div><h4>Delivery schedule</h4>${this.scheduleTable(line)}</div>
