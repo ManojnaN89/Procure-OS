@@ -5,6 +5,7 @@ from decimal import Decimal
 import pytest
 
 from p2p.formulas import selection as sel
+from p2p.formulas import selection_explain
 from p2p.formulas.selection_explain import QuoteFacts, explain
 
 D = Decimal
@@ -152,3 +153,61 @@ def test_a_split_and_no_eligible_quotes_keep_the_engine_decision() -> None:
     # Then the formula leaves the selection to the engine
     assert split["reasons"] == ["Split A and B"] and all(o["recommended"] for o in split["offers"])
     assert empty["reasons"] == ["No quotes yet"] and empty["offers"] == []
+
+
+# ---- the short facts behind the recommendation of the whole RFQ -------------------------------------
+
+
+def _facts(name: str, total: str, **given: object) -> selection_explain.SupplierFacts:
+    base: dict[str, object] = {
+        "credit_days": 30, "on_time_pct": Decimal("90"), "deliveries": 10, "delivery_date": date(2026, 12, 15),
+        "must_met": 5, "must_total": 5,
+    }  # fmt: skip
+    return selection_explain.SupplierFacts(name=name, total=Decimal(total), **{**base, **given})  # type: ignore[arg-type]
+
+
+def test_the_bullets_name_the_lead_in_cost_record_credit_and_must_haves() -> None:
+    winner = _facts("Shree", "14900", credit_days=45, on_time_pct=Decimal("97"), deliveries=34)
+    others = [_facts("Deccan", "16050"), _facts("Gujarat", "15550", credit_days=30)]
+
+    assert selection_explain.why_bullets(winner, others) == [
+        "Lowest delivered cost: ₹650 below the next",
+        "On time 97% over 34 deliveries",
+        "Longest credit: 45 days",
+        "All 5 must-haves met",
+    ]
+
+
+def test_a_winner_that_costs_more_says_so_and_does_not_claim_the_lowest() -> None:
+    winner = _facts("Shree", "15000")
+    others = [_facts("Deccan", "14000")]
+
+    bullets = selection_explain.why_bullets(winner, others)
+
+    assert bullets[0].startswith("Delivered cost ₹1,000 above the lowest (Deccan)")
+
+
+def test_a_new_supplier_is_named_as_new_not_given_a_made_up_record() -> None:
+    winner = _facts("Pune", "100", on_time_pct=None, deliveries=0)
+
+    bullets = selection_explain.why_bullets(winner, [_facts("Other", "120")])
+
+    assert "New supplier: no delivery record yet" in bullets
+    assert not any("On time" in b for b in bullets)
+
+
+def test_the_only_qualifying_quote_has_no_lead_to_claim() -> None:
+    bullets = selection_explain.why_bullets(_facts("Solo", "100"), [])
+
+    assert bullets[0] == "The only quote that meets every must-have"
+    assert not any(b.startswith(("Longest", "Earliest")) for b in bullets)
+
+
+def test_never_more_than_four_bullets_and_the_must_haves_stay() -> None:
+    winner = _facts("A", "100", credit_days=60, delivery_date=date(2026, 12, 11))
+    others = [_facts("B", "200", delivery_date=date(2026, 12, 20))]
+
+    bullets = selection_explain.why_bullets(winner, others)
+
+    assert len(bullets) == 4
+    assert bullets[-1] == "All 5 must-haves met"

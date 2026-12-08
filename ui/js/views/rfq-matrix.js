@@ -2,7 +2,8 @@
 import { saveAward } from "./rfq-compare.js";
 
 const esc = (value) => escapeHtml(value ?? "");
-const money = (value) => value == null || value === "" ? "—" : UI.money(value, true);
+const money = (value) => value == null || value === "" ? "—" : UI.wholeMoney(value);
+const day = (value) => value ? UI.date(value, { short: true }) : "—";
 const paise = (value) => DashKit.paise(value);
 const lines = (r) => r.comparison.lines;
 const pct = (part, whole) => {
@@ -13,6 +14,8 @@ const pct = (part, whole) => {
 };
 const tick = (is, html) => (is ? '<span class="rfq-tick" aria-label="Best">✓</span> ' : "") + html;
 const claimed = (r) => /claimed back/.test(r.comparison.basis || "");
+const flat = (value) => /^0(?:\.0+)?$/.test(String(value ?? "0"));
+const DETAILS = "unit prices, landed cost, warranty, GST, deviations";
 
 // ---- the suppliers as columns: recommended, then by rank, those failing a must-have, then those with no quote
 
@@ -26,30 +29,30 @@ function mustHaves(entries) {
   for (const { offer } of entries) {
     const checks = offer.checks?.length ? offer.checks
       : (offer.flags || []).map((detail) => ({ name: "Must-have", pass: false, detail }));
-    for (const check of checks) names.set(check.name, (names.get(check.name) ?? true) && check.pass);
+    for (const check of checks) {
+      const known = names.get(check.name);
+      if (!known || (known.pass && !check.pass)) names.set(check.name, { name: check.name, pass: check.pass, detail: check.detail });
+    }
   }
-  const failed = [...names].filter(([, pass]) => !pass).map(([name]) => name);
-  return { total: names.size, met: names.size - failed.length, failed };
-}
-
-function weightedScore(entries) {
-  const scored = entries.filter(({ offer }) => offer.score != null);
-  const weight = scored.reduce((sum, { offer }) => sum + Number(offer.value || 0), 0);
-  return scored.length && weight
-    ? scored.reduce((sum, { offer }) => sum + Number(offer.score) * Number(offer.value || 0), 0) / weight : null;
+  const all = [...names.values()];
+  const failed = all.filter((check) => !check.pass);
+  return { all, total: all.length, met: all.length - failed.length, failed: failed.map((check) => check.name), failures: failed };
 }
 
 function columnsOf(view, r) {
-  const weighted = view.rankingRule(r.comparison).weighted;
-  const quotes = new Map(r.comparison.suppliers.map((quote) => [quote.code, quote]));
+  const comparison = r.comparison;
+  const weighted = comparison.method ? comparison.method === "weighted" : view.rankingRule(comparison).weighted;
+  const quotes = new Map(comparison.suppliers.map((quote) => [quote.code, quote]));
   const first = lines(r)[0];
-  const recommended = first?.recommended && lines(r).every((line) => line.recommended === first.recommended) ? first.recommended : null;
+  const recommended = comparison.recommended_supplier
+    ?? (first?.recommended && lines(r).every((line) => line.recommended === first.recommended) ? first.recommended : null);
   const columns = [...quotes.values()].map((quote) => {
     const entries = supplierOffers(r, quote.code);
     const compliant = entries.length > 0 && entries.every(({ offer }) => offer.compliant);
     const counts = entries.every(({ offer }) => offer.counts !== false);
+    const score = quote.score_table?.score != null ? Number(quote.score_table.score) : null;
     return { code: quote.code, name: quote.name, quote, entries, must: mustHaves(entries), compliant, eligible: compliant && counts,
-      score: weightedScore(entries), recommended: quote.code === recommended, ineligible: !compliant };
+      score, recommended: quote.code === recommended, ineligible: !compliant };
   });
   const order = (a, b) => {
     if (weighted && a.score != null && b.score != null && a.score !== b.score) return b.score - a.score;
@@ -67,10 +70,13 @@ function columnsOf(view, r) {
 
 // ---- rows: each cell is { key, html }; a row whose keys are all equal is an identical row
 
-function lowestOf(columns, pick) {
+function bestOf(columns, pick, direction = "lowest") {
   const values = columns.filter((c) => c.eligible && pick(c) != null).map((c) => [pick(c), c]);
   if (values.length < 2) return null;
-  return values.reduce((best, entry) => entry[0] < best[0] ? entry : best)[1];
+  const better = direction === "lowest" ? (a, b) => a < b : (a, b) => a > b;
+  const best = values.reduce((top, entry) => better(entry[0], top[0]) ? entry : top)[0];
+  const winners = values.filter(([value]) => value === best);
+  return winners.length === 1 ? winners[0][1] : null;
 }
 
 function totalGap(view, c, best) {
@@ -79,7 +85,7 @@ function totalGap(view, c, best) {
   const delta = paise(c.quote.total_compared) - paise(best.quote.total_compared);
   const size = delta < 0n ? -delta : delta;
   const share = pct(Number(delta), Number(paise(best.quote.total_compared)));
-  return `<small class="rfq-delta">${delta < 0n ? "−" : "+"}${UI.money(view.comparisonCost(size), size % 100n !== 0n)}${share ? ` (${share})` : ""}</small>`;
+  return `<small class="rfq-delta">${delta < 0n ? "−" : "+"}${UI.wholeMoney(view.comparisonCost(size))}${share ? ` (${share})` : ""}</small>`;
 }
 
 /** The quoted figure against a reference over the items that have one, as a signed percentage (display only). */
@@ -105,112 +111,178 @@ function deliveryOf(view, r, c) {
 }
 
 const dueOf = (r) => lines(r).map((line) => line.need_by).filter(Boolean).sort()[0] || null;
+const num2 = (value) => (Number(value) || 0).toFixed(2);
+
+/** A basis line under the validity date, only when some supplier quoted a price linked to a metal. */
+function basisWords(quote, anyLinked) {
+  if (!anyLinked) return "";
+  if (quote.price_basis !== "linked") return '<small>Firm price</small>';
+  const rate = quote.price_base_rate != null ? ` · base ${UI.wholeMoney(quote.price_base_rate)}${quote.price_base_uom ? `/${esc(quote.price_base_uom)}` : ""}` : "";
+  return `<small class="rfq-warn">Linked to ${esc(quote.price_metal)}${rate}</small>`;
+}
+
+/** The history cells of a new supplier never show the assumed mark as if it were measured. */
+function historyCell(c, kind, weighted, neutral) {
+  const quote = c.quote, h = quote.history || {};
+  const n = Number(quote.history_receipts ?? h.deliveries ?? 0);
+  const value = kind === "on_time" ? h.on_time_pct : h.rejection_pct;
+  const mark = quote.score_table?.marks?.[kind === "on_time" ? "delivery" : "quality"];
+  if (!n || value == null) {
+    const assumed = weighted && c.eligible ? ` · ${esc(formatQty(neutral))} assumed` : "";
+    return { key: "none", html: `<span class="rfq-muted">No history${assumed}</span>` };
+  }
+  const used = quote.new_supplier && weighted && mark ? `<small>${esc(mark)} used in score</small>` : "";
+  return { key: `${value}|${n}`, value: Number(value), html: `${esc(formatQty(value))}%<small>${esc(plural(n, "delivery", "deliveries"))}</small>${used}` };
+}
 
 function defaultRows(view, r, model) {
   const { columns, weighted } = model;
+  const comparison = r.comparison;
+  const neutral = comparison.neutral_mark ?? "0.7";
   const at = (c) => columns.indexOf(c);
   const due = dueOf(r);
-  const cheapest = lowestOf(columns, (c) => paise(c.quote.total_compared));
+  const cheapest = bestOf(columns, (c) => paise(c.quote.total_compared));
   const delivered = new Map(columns.map((c) => [c, deliveryOf(view, r, c)]));
-  const earliest = lowestOf(columns.filter((c) => delivered.get(c)?.date), (c) => Date.parse(delivered.get(c).date));
-  const terms = lowestOf(columns, (c) => -(c.quote.payment_days ?? 0));
-  const onTime = lowestOf(columns, (c) => -Number(c.quote.history?.on_time_pct ?? -1));
-  const last = columns.map((c) => against(c.entries, (line, o) => Number(o.net_price) * Number(line.qty),
-    (line, o) => o.last_price == null ? null : Number(o.last_price) * Number(line.qty)));
+  const earliest = bestOf(columns.filter((c) => delivered.get(c)?.date), (c) => Date.parse(delivered.get(c).date));
+  const longest = bestOf(columns, (c) => c.quote.payment_days, "highest");
+  const worthBest = bestOf(columns, (c) => c.quote.terms_worth == null ? null : Number(c.quote.terms_worth), "highest");
   const estimates = new Map((r.lines || []).map((line) => [line.line_no, line.estimate]));
+  const estimateTotal = [...estimates.values()].filter((v) => v != null).reduce((sum, v) => sum + Number(v), 0);
   const estimate = columns.map((c) => against(c.entries, (line, o) => Number(o.value), (line) => estimates.get(line.rfq_line_no)));
+  const anyLinked = columns.some((c) => c.quote.price_basis === "linked");
+  const stated = columns.filter((c) => c.quote.terms_worth != null);
   const lowestShare = (values, c) => {
     const num = (v) => v === "Same" ? 0 : Number(v.replace("−", "-"));
     const nums = values.filter(Boolean).map(num);
     return c.eligible && values[at(c)] && nums.length > 1 && num(values[at(c)]) === Math.min(...nums);
   };
   const row = (group, label, cell, extra = {}) => ({ group, label, cell, ...extra });
-  const rows = [row("Cost", "Total cost", (c) => ({ key: c.quote.total_compared,
+  const rows = [row("Cost", "Total cost<small>delivered</small>", (c) => ({ key: c.quote.total_compared,
     html: tick(cheapest === c, `<strong class="rfq-total">${money(c.quote.total_compared)}</strong>`) + totalGap(view, c, cheapest)
       + (c.quote.lines_quoted < lines(r).length ? `<small class="rfq-risk">Quoted ${c.quote.lines_quoted} of ${lines(r).length} items</small>` : "") }),
-  { keep: true, hint: r.comparison.basis ? `Compared on ${r.comparison.basis}.` : "" })];
-  for (const [label, values] of [["vs last price paid", last], ["vs estimate", estimate]]) {
-    if (!values.some(Boolean)) continue;
-    rows.push(row("Cost", label, (c) => ({ key: values[at(c)] ?? "—",
-      html: values[at(c)] == null ? "—" : tick(lowestShare(values, c), values[at(c)] === "Same" ? `Same as ${label.replace("vs ", "")}` : values[at(c)]) })));
+  { keep: true, hint: comparison.basis ? `Compared on ${comparison.basis}.` : "" })];
+  if (estimate.some(Boolean)) {
+    rows.push(row("Cost", `vs estimate<small>estimate ${money(String(estimateTotal))}</small>`, (c) => ({ key: estimate[at(c)] ?? "—",
+      html: estimate[at(c)] == null ? "—" : tick(lowestShare(estimate, c), estimate[at(c)] === "Same" ? "Same as estimate"
+        : `<span${estimate[at(c)].startsWith("+") ? ' class="rfq-warn"' : ""}>${estimate[at(c)]}</span>`) })));
   }
-  rows.push(row("Delivery and terms", `Delivery${due ? ` (due ${UI.date(due)})` : ""}`, (c) => {
+  if (stated.length > 1 && comparison.shortest_credit_days != null) {
+    rows.push(row("Cost", `Terms worth<small>vs ${esc(`Net ${comparison.shortest_credit_days}`)} · ${esc(comparison.cost_of_money_pct)}% a year</small>`, (c) => {
+      const worth = c.quote.terms_worth;
+      if (worth == null) return { key: "—", html: "—" };
+      const html = Number(worth) > 0 ? `+${money(worth)}` : money(worth);
+      return { key: worth, html: tick(worthBest === c && Number(worth) > 0, html) };
+    }, { hint: "What the longer credit is worth against the shortest credit offered, at the company's cost of money. It is not part of the total cost." }));
+  }
+  rows.push(row("Delivery and terms", `Delivery<small>${due ? `due ${day(due)}` : "no due date"}</small>`, (c) => {
     const t = delivered.get(c);
     if (!t) return { key: "—", html: "—" };
-    return { key: `${t.date}|${t.text}`, html: tick(earliest === c, t.date ? UI.date(t.date) : "—")
+    return { key: `${t.date}|${t.text}`, html: tick(earliest === c, t.date ? day(t.date) : "—")
       + `<small${t.offset > 0 ? ' class="rfq-risk"' : ""}>${esc(t.text || "")}</small>` };
   }));
-  if (columns.some((c) => c.entries.some(({ offer }) => offer.qty_offered != null))) {
-    rows.push(row("Delivery and terms", "Quantity offered", (c) => {
-      const part = c.entries.find(({ offer }) => offer.qty_offered != null);
-      if (!part) return { key: "Full", html: "Full" };
-      const { line, offer } = part;
-      return { key: String(offer.qty_offered),
-        html: `<span class="rfq-risk">${esc(formatQty(offer.qty_offered))} of ${esc(formatQty(line.qty))}</span>`
-          + `<small>${esc(line.name)} short by ${esc(formatQty(Number(line.qty) - Number(offer.qty_offered)))}</small>` };
-    }));
-  }
   rows.push(row("Delivery and terms", "Payment terms", (c) => {
     const net = c.quote.payment_days;
-    return { key: net ?? "—", html: net == null ? "—" : tick(terms === c && net > 0, esc(net ? `Net ${net} days` : "Pay on delivery")) };
+    return { key: net ?? "—", html: net == null ? "—" : tick(longest === c && net > 0, esc(net ? `Net ${net} days` : "Pay on delivery")) };
   }));
-  rows.push(row("Supplier", "On-time delivery · Rejection", (c) => {
-    const h = c.quote.history || {};
-    if (h.on_time_pct == null || !Number(h.deliveries)) return { key: "—", html: '<span class="rfq-muted">No deliveries yet</span>' };
-    return { key: `${h.on_time_pct}|${h.rejection_pct}`,
-      html: `${tick(onTime === c && h.on_time_pct != null, h.on_time_pct == null ? "—" : `${esc(formatQty(h.on_time_pct))}%`)} · ${
-        h.rejection_pct == null ? "—" : `${esc(formatQty(h.rejection_pct))}%`}` };
+  rows.push(row("Delivery and terms", "Price valid until", (c) => {
+    const until = c.quote.valid_until;
+    const date = until ? `<span${due && until < due ? ' class="rfq-warn"' : ""}>${day(until)}</span>` : "—";
+    return { key: `${until || "—"}|${c.quote.price_basis}|${c.quote.price_metal}`, html: date + basisWords(c.quote, anyLinked) };
   }));
-  rows.push(row("Supplier", "Must-haves", (c) => {
-    const { total, met, failed } = c.must;
-    return { key: `${met}/${total}`, html: `<span class="${failed.length ? "rfq-risk" : "rfq-good"}">${failed.length ? "" : "✓ "}${
-      total ? `${met} of ${total} met` : "Not met"}</span>
-      <button type="button" class="rfq-info" data-musthave="${esc(c.code)}" aria-label="${esc(`Must-have checks for ${c.name}`)}">i</button>`
-      + (failed.length ? `<small class="rfq-risk">${esc(failed.join(" · "))}</small>` : "") };
-  }, { keep: true }));
-  rows.push(row("Supplier", "Risks", (c) => {
-    const risks = c.quote.risks || [];
-    if (!risks.length) return { key: "None", html: "None" };
-    return { key: risks.join("|"), html: `<span class="rfq-warn">${risks.length}</span>
-      <small title="${esc(risks.join("; "))}">${esc(risks.join(" · "))}</small>` };
+  rows.push(row("Delivery and terms", "Quantity offered", (c) => {
+    const part = c.entries.find(({ offer }) => offer.qty_offered != null);
+    if (!part) return { key: "Full", html: "Full" };
+    const { line, offer } = part;
+    return { key: String(offer.qty_offered),
+      html: `<span class="rfq-risk">${esc(formatQty(offer.qty_offered))} of ${esc(formatQty(line.qty))}</span>`
+        + `<small>${esc(line.name)} short by ${esc(formatQty(Number(line.qty) - Number(offer.qty_offered)))}</small>` };
+  }));
+  const history = (label, kind, direction) => {
+    const cells = columns.map((c) => historyCell(c, kind, weighted, neutral));
+    const best = bestOf(columns.filter((c) => cells[at(c)].value != null), (c) => cells[at(c)].value, direction);
+    rows.push(row("Supplier history", label, (c) => {
+      const cell = cells[at(c)];
+      return best === c ? { ...cell, html: tick(true, cell.html) } : cell;
+    }, { keep: true }));
+  };
+  history("On-time delivery", "on_time", "highest");
+  history("Rejection rate", "rejection", "lowest");
+  rows.push(row("Supplier history", "Must-haves", (c) => {
+    const { all, total, met, failures } = c.must;
+    const shown = all.map((check) => {
+      const text = check.pass ? check.name : `${check.name}: ${UI.displayText(check.detail)}`;
+      return `<li class="${check.pass ? "" : "is-fail"}" title="${esc(text)}">${esc(text)}</li>`;
+    }).join("");
+    return { key: `${met}/${total}|${failures.map((f) => f.name)}`, html: `<span class="${failures.length ? "rfq-risk" : "rfq-good"}">${failures.length ? "" : "✓ "}${
+      total ? `${met} of ${total} met` : "Not met"}</span><ul class="rfq-checks-list">${shown}</ul>` };
   }, { keep: true }));
   if (weighted) {
-    rows.push(row("Decision", "Weighted score", (c) => c.score == null ? { key: "—", html: "—" }
-      : { key: c.score, html: `<span class="rfq-bar" aria-hidden="true"><i style="width:${Math.max(0, Math.min(100, c.score))}%"></i></span>
-        <strong>${esc(formatQty(c.score.toFixed(1)))}</strong>` }, { keep: true }));
+    rows.push(row("Decision", "Score<small>of 100</small>", (c) => c.score == null
+      ? { key: "—", html: `—<small>Not ranked</small>` }
+      : { key: c.score, html: `${tick(c.rank === 1 && c.eligible, `<strong class="rfq-total">${esc(formatQty(c.score.toFixed(1)))}</strong>`)}<small>Rank ${c.rank ?? "—"}</small>` },
+    { keep: true }));
+  } else {
+    rows.push(row("Decision", "Rank", (c) => ({ key: c.rank ?? "—", html: c.rank ? `<strong class="rfq-total">${c.rank}</strong>` : "—<small>Not ranked</small>" }), { keep: true }));
   }
-  rows.push(row("Decision", "Rank", (c) => ({ key: c.rank ?? "—", html: c.rank ? `<strong>${c.rank}</strong>` : "—" }), { keep: true }));
   return rows;
 }
 
 function moreRows(view, r, model) {
   const { columns } = model;
-  const due = dueOf(r);
-  const row = (label, cell, extra = {}) => ({ label, cell, ...extra });
+  const row = (group, label, cell, extra = {}) => ({ group, label, cell, ...extra });
   const rows = lines(r).map((line) => {
     const offerOf = (c) => c.entries.find((e) => e.line === line)?.offer;
-    const best = lowestOf(columns, (c) => offerOf(c) ? Number(offerOf(c).net_price) : null);
-    return row(`${esc(line.name)} · ${esc(UI.quantity(line.qty, line.uom))}`, (c) => {
+    const best = bestOf(columns, (c) => offerOf(c) ? Number(offerOf(c).net_price) : null);
+    return row("Unit prices", `${esc(line.name)}<small>${esc(UI.quantity(line.qty, line.uom))}</small>`, (c) => {
       const offer = offerOf(c);
       if (!offer) return { key: "—", html: '<span class="rfq-muted">No quote</span>' };
-      return { key: offer.net_price, html: tick(best === c, money(offer.net_price))
+      return { key: offer.net_price, html: tick(best === c, UI.money(offer.net_price, true))
         + (Number(offer.discount_pct) ? `<small>${esc(formatQty(offer.discount_pct))}% discount</small>` : "") };
     });
   });
   const splits = lines(r).filter((line) => line.split && !line.awarded);
-  if (splits.length) rows.push(row("Split", null, { span: splits.map((line) => splitWords(view, r, line)).join("<br>") }));
-  rows.push(row("Freight", (c) => {
-    const total = paise(c.quote.freight) + paise(c.quote.packing_forwarding);
-    return { key: String(total), html: total ? money(view.comparisonCost(total)) : "Included" };
+  if (splits.length) rows.push(row("Unit prices", "Split", null, { span: splits.map((line) => splitWords(view, r, line)).join("<br>") }));
+  const goods = (c) => c.quote.goods_value;
+  const charge = (amount, included) => included ? { key: "included", html: "Included" }
+    : Number(amount) > 0 ? { key: amount, html: `+${money(amount)}` } : { key: "—", html: "—" };
+  rows.push(row("Landed cost", "Ex-works price", (c) => ({ key: goods(c), html: money(goods(c)) })));
+  rows.push(row("Landed cost", "Freight", (c) => charge(c.quote.freight, c.quote.freight_included)));
+  rows.push(row("Landed cost", "Freight paid by", (c) => {
+    const who = c.quote.freight_included ? "Supplier" : c.quote.freight_included === false || Number(c.quote.freight) > 0 ? "Us (to pay)" : "—";
+    return { key: who, html: who };
   }));
-  rows.push(row(claimed(r) ? "GST (recoverable)" : "GST", (c) => ({ key: c.quote.total_gst, html: money(c.quote.total_gst) })));
-  rows.push(row("Quote valid until", (c) => {
-    const until = c.quote.valid_until;
-    return { key: until || "—", html: until ? `<span${due && until < due ? ' class="rfq-warn"' : ""}>${UI.date(until)}</span>` : "—" };
+  rows.push(row("Landed cost", "Packing", (c) => charge(c.quote.packing_forwarding)));
+  rows.push(row("Landed cost", "Insurance", (c) => charge(c.quote.insurance)));
+  rows.push(row("Landed cost", "One-off charges", (c) => {
+    const q = c.quote;
+    if (!(Number(q.one_off_charge) > 0)) return { key: "—", html: "—" };
+    const unit = UI.unit(q.one_off_uom);
+    const per = q.one_off_per_unit ? `${UI.money(q.one_off_per_unit, true)} ${unit === "pcs" ? "each" : `per ${esc(unit)}`} over ${esc(UI.quantity(q.one_off_qty, q.one_off_uom))}` : "";
+    const what = [q.one_off_label && esc(q.one_off_label), per].filter(Boolean).join(" · ");
+    return { key: `${q.one_off_charge}|${what}`, html: `+${money(q.one_off_charge)}${what ? `<small>${what}</small>` : ""}` };
   }));
-  rows.push(row("Deviations from our terms", (c) => {
+  if (!claimed(r)) rows.push(row("Landed cost", "GST", (c) => ({ key: c.quote.total_gst, html: `+${money(c.quote.total_gst)}` })));
+  rows.push(row("Landed cost", "Delivered total", (c) => ({ key: c.quote.total_compared, html: `<strong>${money(c.quote.total_compared)}</strong>` }),
+    { keep: true, total: true }));
+  rows.push(row("Other", "Warranty", (c) => {
+    const months = c.quote.warranty_months;
+    return { key: months ?? "—", html: months == null ? "—" : esc(plural(months, "month")) };
+  }));
+  if (claimed(r)) rows.push(row("Other", "GST (recoverable)", (c) => ({ key: c.quote.total_gst, html: money(c.quote.total_gst) })));
+  rows.push(row("Other", "Deviations from our terms", (c) => {
     const text = (c.quote.deviations || "").trim();
     return { key: text || "None", html: text ? `<span class="rfq-warn">1</span><small>${esc(text)}</small>` : "None" };
+  }));
+  const last = columns.map((c) => against(c.entries, (line, o) => Number(o.net_price) * Number(line.qty),
+    (line, o) => o.last_price == null ? null : Number(o.last_price) * Number(line.qty)));
+  if (last.some(Boolean)) {
+    rows.push(row("Other", "vs last price paid", (c) => ({ key: last[columns.indexOf(c)] ?? "—",
+      html: last[columns.indexOf(c)] == null ? "—" : last[columns.indexOf(c)] === "Same" ? "Same as last price" : last[columns.indexOf(c)] })));
+  }
+  rows.push(row("Other", "Risks", (c) => {
+    const risks = c.quote.risks || [];
+    if (!risks.length) return { key: "None", html: "None" };
+    return { key: risks.join("|"), html: `<span class="rfq-warn">${risks.length}</span><small title="${esc(risks.join("; "))}">${esc(risks.join(" · "))}</small>` };
   }));
   return rows;
 }
@@ -226,18 +298,24 @@ function splitWords(view, r, line) {
   }
   const saving = Number(split.saving) ? ` saves ${money(split.saving)} on price` : "";
   const freight = Number(split.extra_freight) ? ` adds ${money(split.extra_freight)} freight` : "";
-  return `${name}Not worth it${saving || freight ? `: splitting${saving}${saving && freight ? " but" : ""}${freight}` : ""}.`;
+  return `${name}No saving${saving || freight ? `: splitting${saving}${saving && freight ? " but" : ""}${freight}` : ""}.`;
 }
 
 // ---- headers and the decision row
 
-const SOURCES = { portal: "Portal", entered: "Entered by buyer", email: "From email" };
+const SOURCES = { portal: "Portal", entered: "Entered by buyer", email: "Email, confirmed by buyer" };
 
-function heading(view, c) {
-  const state = c.recommended ? UI.statusChip("Recommended", "approved") : c.ineligible ? UI.statusChip("Must-have failed", "rejected") : "";
+function awardedCodes(r) {
+  return new Set(lines(r).flatMap((line) => (line.awarded_parts || []).map((part) => part.supplier_code)));
+}
+
+function heading(view, r, c, awarded) {
+  const state = awarded.has(c.code) ? UI.statusChip("Awarded", "sent")
+    : c.recommended ? UI.statusChip("Recommended", "approved") : c.ineligible ? UI.statusChip("Must-have failed", "rejected") : "";
+  const badges = [state, c.quote.new_supplier ? UI.statusChip("New supplier", "sent") : "", c.quote.msme ? '<span class="rfq-tag">MSME</span>' : ""].join("");
   return `<th scope="col" class="rfq-col${c.recommended ? " is-recommended" : ""}${c.ineligible ? " is-ineligible" : ""}" data-supplier="${esc(c.code)}">
-    <div class="rfq-col-state">${state}</div>
-    <div class="rfq-col-name"><span>${esc(c.name)}</span>${c.quote.msme ? '<span class="rfq-tag">MSME</span>' : ""}</div>
+    <div class="rfq-col-state">${badges}</div>
+    <div class="rfq-col-name" title="${esc(c.name)}"><span>${esc(c.name)}</span></div>
     <small class="rfq-col-source">${esc(SOURCES[c.quote.channel] || "")}${c.quote.quote_no ? view.sourceButton(c.quote.quote_no, c.name, false) : ""}</small></th>`;
 }
 
@@ -246,7 +324,7 @@ function headingNone(r, c) {
     ? `<button type="button" class="btn btn-sm" data-record-quote="${esc(c.code)}">Enter quote</button>` : "";
   return `<th scope="col" class="rfq-col is-none" data-supplier="${esc(c.code)}"><div class="rfq-col-state">${
     c.declined ? UI.statusChip("Declined", "rejected") : UI.statusChip("No quote yet", "draft")}</div>
-    <div class="rfq-col-name"><span>${esc(c.name)}</span></div>${enter}</th>`;
+    <div class="rfq-col-name" title="${esc(c.name)}"><span>${esc(c.name)}</span></div>${enter}</th>`;
 }
 
 function proposedCodes(r) {
@@ -268,26 +346,64 @@ function blocked(view, c) {
 }
 
 function decisionCell(view, r, c, canAward) {
-  const awarded = new Set(lines(r).flatMap((line) => (line.awarded_parts || []).map((part) => part.supplier_code)));
-  const done = awarded.has(c.code) ? '<span class="rfq-decided">Awarded</span>' : "";
+  const done = awardedCodes(r).has(c.code)
+    ? '<div class="rfq-decided" data-award-po><span class="rfq-muted">Order being made</span></div>' : "";
   if (r.status === "award_proposed" || r.award_waiting) return proposedCodes(r).has(c.code) ? '<span class="rfq-decided">Proposed</span>' : done;
   if (!canAward || !c.entries.some(({ line }) => !line.awarded)) return done;
   const why = blocked(view, c);
   return `<button type="button" class="btn ${c.recommended ? "btn-primary" : ""} rfq-award${c.ineligible ? " is-dimmed" : ""}"
-    data-award-supplier="${esc(c.code)}"${why ? ` disabled title="${esc(why)}"` : ""}>${r.kind === "period" ? "Propose award" : "Award"}</button>${
-    c.ineligible && !why ? '<small class="rfq-award-note">needs a reason and approval</small>' : ""}`;
+    data-award-supplier="${esc(c.code)}"${why ? ` disabled title="${esc(why)}"` : ""}>${r.kind === "period" ? "Propose" : "Award"}</button>${
+    c.ineligible && !why ? '<small class="rfq-award-note">Needs approval</small>' : ""}${why ? `<small class="rfq-award-note">${esc(why)}</small>` : ""}`;
 }
 
-// ---- why this supplier
+// ---- the award after a choice against the recommendation: one line under the title
 
-/** One line when the award went to someone other than the recommended supplier: who, and the buyer's reason. */
-function awardedElsewhere(r, model, recommended) {
-  const others = new Set(lines(r).flatMap((line) => (line.awarded_parts || []).map((part) => part.supplier_code))
-    .filter((code) => code !== recommended.code));
-  if (!others.size) return "";
-  const names = [...others].map((code) => model.columns.find((c) => c.code === code)?.name || code);
-  const reason = lines(r).map((line) => line.award_reason).find(Boolean);
-  return `<p class="cell-muted rfq-why-awarded">Awarded to ${esc(names.join(", "))}${reason ? ` · reason: ${esc(reason)}` : ""}</p>`;
+const reasonLabel = (r, line) => {
+  const found = r.comparison.award_reasons?.find((reason) => reason.code === line.award_reason_code);
+  return found && line.award_reason ? line.award_reason : (found?.label || line.award_reason || "");
+};
+
+/** "Awarded to X instead of recommended Y · reason · by Name, 4 Dec", or "" when the award followed the recommendation. */
+export function awardedInstead(view, r) {
+  const comparison = r.comparison;
+  const awarded = lines(r).filter((line) => line.awarded_parts?.length && line.award_overridden);
+  if (!awarded.length) return "";
+  const names = (codes) => [...new Set(codes)].map((code) => esc(view.supplierName(r, code))).join(", ");
+  const to = names(awarded.flatMap((line) => line.awarded_parts.map((part) => part.supplier_code)));
+  const model = comparison.recommended_supplier ?? lines(r).find((line) => line.recommended)?.recommended;
+  const instead = model ? ` instead of recommended <strong>${esc(view.supplierName(r, model))}</strong>` : "";
+  const reason = awarded.map((line) => reasonLabel(r, line)).find(Boolean);
+  const by = [r.awarded_by, r.awarded_on ? UI.date(r.awarded_on, { short: true }) : ""].filter(Boolean).join(", ");
+  return `<p class="rfq-override" data-award-override>Awarded to <strong>${to}</strong>${instead}${reason ? ` · ${esc(reason)}` : ""}${by ? ` · by ${esc(by)}` : ""}</p>`;
+}
+
+// ---- why recommended
+
+function factorTable(r, model) {
+  const comparison = r.comparison;
+  const cols = model.columns.filter((c) => c.quote.score_table);
+  if (!cols.length) return "";
+  const neutral = comparison.neutral_mark ?? "0.7";
+  const names = { price: "Price", delivery: "Delivery", quality: "Quality", payment_terms: "Terms" };
+  const mark = (c, factor) => {
+    const value = c.quote.score_table.marks[factor];
+    const n = Number(c.quote.history_receipts ?? 0);
+    if (["delivery", "quality"].includes(factor) && c.quote.new_supplier) {
+      if (!n && Number(value) === Number(neutral)) return `<span class="rfq-muted">${esc(Number(value).toFixed(2))} assumed</span>`;
+      return `${esc(value)}<small>${esc(plural(n, "delivery", "deliveries"))}</small>`;
+    }
+    return esc(value);
+  };
+  const head = cols.map((c) => `<th class="c" colspan="2" title="${esc(c.name)}">${esc(c.name)}</th>`).join("");
+  const sub = cols.map(() => '<th class="r sub2 sepl">Mark</th><th class="r sub2">Points</th>').join("");
+  const body = Object.keys(names).map((factor) => `<tr><td>${names[factor]}</td><td class="r">${esc(formatQty(comparison.weights[factor]))}</td>${
+    cols.map((c) => `<td class="r sepl">${mark(c, factor)}</td><td class="r">${esc(c.quote.score_table.points[factor])}</td>`).join("")}</tr>`).join("");
+  const total = `<tr class="tot"><td>Score</td><td class="r">${esc(formatQty(Object.values(comparison.weights).reduce((s, v) => s + Number(v), 0)))}</td>${
+    cols.map((c) => `<td class="sepl"></td><td class="r">${esc(c.quote.score_table.score)}</td>`).join("")}</tr>`;
+  const from = comparison.rule_from ? `, from ${UI.date(comparison.rule_from)}` : "";
+  return `<div class="rfq-why-head"><b>Score</b><span class="rfq-muted">Rule version ${esc(comparison.rule_version)}${from}</span></div>
+    <table class="rfq-factors"><thead><tr><th rowspan="2">Factor</th><th class="r" rowspan="2">Weight</th>${head}</tr><tr>${sub}</tr></thead>
+    <tbody>${body}${total}</tbody></table>`;
 }
 
 function whyBlock(view, r, model) {
@@ -296,15 +412,13 @@ function whyBlock(view, r, model) {
     return `<section class="rfq-why-panel" aria-label="Why recommended"><div><h3>No single supplier recommended</h3>
       <p class="cell-muted">${esc(view.passWords(r.comparison))}</p></div></section>`;
   }
-  const first = lines(r)[0];
-  const reasons = lines(r).length === 1 && first.explanation?.reasons?.length ? first.explanation.reasons : [first.why];
-  const points = reasons.filter(Boolean).map((reason) => view.quoteWords(reason, r));
-  if (c.must.total && !c.must.failed.length) points.splice(3, 0, `All ${c.must.total} must-haves met`);
-  const path = r.kind === "period" ? "A period award goes to the approver of its value band."
-    : "Award goes on to the purchase order. A supplier that fails a must-have needs a written reason and the Purchase Manager's approval; any other choice needs a written reason.";
-  return `<section class="rfq-why-panel" aria-label="Why recommended"><div><h3>Why recommended: ${esc(c.name)}</h3>
-    <ul>${[...new Set(points)].slice(0, 4).map((point) => `<li>${esc(point)}</li>`).join("")}</ul>${awardedElsewhere(r, model, c)}</div>
-    <p class="cell-muted rfq-why-path">${esc(path)}</p></section>`;
+  const comparison = r.comparison;
+  const summary = `Recommended: ${esc(c.name)} · ${model.weighted && c.score != null ? `score ${esc(formatQty(c.score.toFixed(1)))} of 100` : "lowest total cost"}`;
+  const bullets = (comparison.why_recommended || []).map((point) => `<li>${esc(point)}</li>`).join("");
+  const rule = !model.weighted && comparison.rule_version
+    ? `<p class="rfq-muted">Rule version ${esc(comparison.rule_version)}${comparison.rule_from ? `, from ${UI.date(comparison.rule_from)}` : ""}</p>` : "";
+  return `<details class="rfq-why2" data-why aria-label="Why recommended"><summary>${summary}</summary><div class="rfq-why-body">
+    ${bullets ? `<ul class="rfq-why-list">${bullets}</ul>` : ""}${model.weighted ? factorTable(r, model) : rule}</div></details>`;
 }
 
 // ---- the tab
@@ -323,6 +437,7 @@ function comparison(r) {
   }
   const canAward = view.awardAvailable(r);
   const model = columnsOf(view, r);
+  const awarded = awardedCodes(r);
   const span = model.columns.length + model.none.length + 1;
   const pad = (html) => html + model.none.map(() => "<td></td>").join("");
   const identical = (got, entry) => model.columns.length > 1 && !entry.keep && new Set(got.map((cell) => String(cell.key))).size === 1;
@@ -336,30 +451,39 @@ function comparison(r) {
     const got = cells(model, entry);
     body.push(`<tr${identical(got, entry) ? " data-identical" : ""} data-group="${esc(group)}"><th scope="row" title="${esc(entry.hint || "")}">${entry.label}</th>${
       pad(got.map((cell, i) => `<td class="${classes(model.columns[i])}">${cell.html}</td>`).join(""))}</tr>`);
-    if (entry.label === "Rank") {
+    if (entry.label === "Rank" || entry.label.startsWith("Score")) {
       body.push(`<tr class="rfq-decision" data-decision><th scope="row"><span class="sr-only">Award</span></th>${
         pad(model.columns.map((c) => `<td class="${classes(c)}">${decisionCell(view, r, c, canAward)}</td>`).join(""))}</tr>`);
     }
   }
-  const more = moreRows(view, r, model).map((entry) => {
-    if (entry.span) return `<tr data-more hidden><th scope="row">${entry.label}</th><td colspan="${span - 1}">${entry.span}</td></tr>`;
+  const more = [];
+  let moreGroup = "";
+  for (const entry of moreRows(view, r, model)) {
+    if (entry.group !== moreGroup) {
+      moreGroup = entry.group;
+      more.push(`<tr class="rfq-section" data-more hidden><th colspan="${span}" scope="colgroup">${esc(moreGroup)}</th></tr>`);
+    }
+    if (entry.span) {
+      more.push(`<tr data-more data-more-group="${esc(moreGroup)}" hidden><th scope="row">${entry.label}</th><td colspan="${span - 1}" class="rfq-muted">${entry.span}</td></tr>`);
+      continue;
+    }
     const got = cells(model, entry);
-    return `<tr data-more${identical(got, entry) ? " data-identical" : ""} hidden><th scope="row">${entry.label}</th>${
-      pad(got.map((cell, i) => `<td class="${classes(model.columns[i])}">${cell.html}</td>`).join(""))}</tr>`;
-  });
+    more.push(`<tr data-more data-more-group="${esc(moreGroup)}"${identical(got, entry) ? " data-identical" : ""}${entry.total ? ' class="rfq-total-row"' : ""} hidden><th scope="row">${entry.label}</th>${
+      pad(got.map((cell, i) => `<td class="${classes(model.columns[i])}">${cell.html}</td>`).join(""))}</tr>`);
+  }
   const rule = model.weighted ? "Ranked by <strong>weighted score</strong>"
     : `Ranked by <strong>lowest total cost</strong>${claimed(r) ? ' <span class="cell-muted">(GST not counted: input credit claimed)</span>' : ""}`;
   const waiting = model.none.length
     ? `<span class="rfq-waiting-note">${model.none.length} of ${r.suppliers.length} not quoted · ${esc(model.none.map((c) => c.name).join(", "))}</span>${
       r.can_remind && r.comparison.waiting_for?.length ? '<button type="button" class="btn btn-sm" data-remind>Remind</button>' : ""}` : "";
   return `<div class="rfq-matrix-tools"><span>${rule}</span><span class="rfq-tools-gap"></span>${waiting}${enter}
-      <label class="u-row"><input type="checkbox" data-hide-identical checked> Hide identical rows <span class="cell-muted" data-identical-count></span></label></div>
+      <label class="u-row rfq-switch"><input type="checkbox" data-hide-identical checked> Hide identical rows <span class="cell-muted" data-identical-count></span></label></div>
     <div class="rfq-matrix-scroll" tabindex="0" role="region" aria-label="Quote comparison" data-rfq-comparison>
     <table class="rfq-matrix" aria-label="Quote comparison · ${esc(r.id)}"><thead><tr><th scope="col" class="rfq-attr"><span class="sr-only">Attribute</span></th>${
-      model.columns.map((c) => heading(view, c)).join("")}${model.none.map((c) => headingNone(r, c)).join("")}</tr></thead>
+      model.columns.map((c) => heading(view, r, c, awarded)).join("")}${model.none.map((c) => headingNone(r, c)).join("")}</tr></thead>
     <tbody>${body.join("")}</tbody>
     <tbody class="rfq-more"><tr class="rfq-section"><th colspan="${span}" scope="colgroup">
-      <button type="button" class="rfq-more-toggle" data-more-toggle aria-expanded="false">▸ More details · unit prices, freight, GST, validity, deviations</button></th></tr>
+      <button type="button" class="rfq-more-toggle" data-more-toggle aria-expanded="false">▸ More details · ${DETAILS}</button></th></tr>
     ${more.join("")}</tbody></table></div>
     <p class="field-error" role="status" data-award-note></p>${whyBlock(view, r, model)}`;
 }
@@ -367,17 +491,21 @@ function comparison(r) {
 // ---- behaviour
 
 function applyHideIdentical(host) {
-  const hide = host.querySelector("[data-hide-identical]")?.checked;
+  const hide = Boolean(host.querySelector("[data-hide-identical]")?.checked);
   const open = host.querySelector("[data-more-toggle]")?.getAttribute("aria-expanded") === "true";
   let hidden = 0;
-  host.querySelectorAll("table.rfq-matrix tr[data-more]").forEach((row) => {
+  host.querySelectorAll("table.rfq-matrix tr[data-more]:not(.rfq-section)").forEach((row) => {
     const same = row.hasAttribute("data-identical");
-    row.hidden = !open || (Boolean(hide) && same);
+    row.hidden = !open || (hide && same);
     if (open && hide && same) hidden += 1;
+  });
+  host.querySelectorAll("table.rfq-matrix tr[data-more].rfq-section").forEach((section) => {
+    const own = [...host.querySelectorAll(`tr[data-more-group="${CSS.escape(section.textContent.trim())}"]`)];
+    section.hidden = !open || own.every((row) => row.hidden);
   });
   host.querySelectorAll("table.rfq-matrix tr[data-group]").forEach((row) => {
     const same = row.hasAttribute("data-identical");
-    row.hidden = Boolean(hide) && same;
+    row.hidden = hide && same;
     if (row.hidden) hidden += 1;
   });
   host.querySelectorAll("table.rfq-matrix tbody:not(.rfq-more) tr.rfq-section").forEach((section) => {
@@ -388,40 +516,30 @@ function applyHideIdentical(host) {
   if (note) note.textContent = hidden ? `(${hidden} hidden)` : "";
 }
 
-function infoDialog(c) {
-  const checks = new Map();
-  for (const { line, offer } of c.entries) {
-    const list = offer.checks?.length ? offer.checks : (offer.flags || []).map((detail) => ({ name: "Must-have", pass: false, detail }));
-    for (const check of list) {
-      const known = checks.get(check.name);
-      if (!known || (known.pass && !check.pass)) checks.set(check.name, { ...check, line: c.entries.length > 1 ? line.name : "" });
-    }
-  }
-  const dialog = document.createElement("dialog");
-  dialog.className = "suite-confirm rfq-info-dialog";
-  dialog.setAttribute("aria-label", `Must-have checks for ${c.name}`);
-  dialog.innerHTML = `<div class="suite-confirm-body"><h2>Must-have checks</h2><p>${esc(c.name)}</p>
-    <ul class="rfq-checks">${[...checks.values()].map((check) => `<li class="${check.pass ? "is-pass" : "is-fail"}">
-      <span aria-hidden="true">${check.pass ? "✓" : "✗"}</span> <strong>${esc(check.name)}</strong>
-      <small>${esc(UI.displayText(check.detail))}${check.line && !check.pass ? ` · ${esc(check.line)}` : ""}</small></li>`).join("")}</ul>
-    <div class="btn-row suite-confirm-actions"><button type="button" class="btn btn-primary" autofocus>Close</button></div></div>`;
-  dialog.querySelector("button").onclick = () => dialog.close();
-  dialog.addEventListener("close", () => dialog.remove());
-  document.body.append(dialog);
-  dialog.showModal();
-}
-
-/** Asks for the award: what it is, a written reason when one is needed, and (period RFQs) regret notes. */
-function askAward({ title, facts, warnings, reasonNeeded, confirmLabel, regret }) {
+/** Asks for the award: what it is, the reason from the list and a note when one is needed, regret notes on a period RFQ. */
+function askAward({ r, title, kind, who, mine, recommended, warnings, failures, reasonNeeded, codeNeeded, confirmLabel, regret, reasons }) {
   return new Promise((resolve) => {
     const opener = document.activeElement;
     const dialog = document.createElement("dialog");
     dialog.className = "suite-confirm rfq-award-dialog";
     dialog.setAttribute("aria-label", title);
+    const box = (label, name, quote, strong) => `<div${strong ? ' class="chosen"' : ""}>${label}<b>${esc(name)}</b>${esc(quote)}</div>`;
+    const figures = (c) => [money(c.quote.total_compared), c.quote.delivery_date ? `delivery ${day(c.quote.delivery_date)}` : "",
+      c.score != null ? `score ${formatQty(c.score.toFixed(1))}` : ""].filter(Boolean).join(" · ");
+    const compare = kind === "other" && recommended ? `<div class="rfq-cmp">${box("Awarding", mine.name, figures(mine), true)}${box("Recommended", recommended.name, figures(recommended))}</div>` : "";
+    const fail = kind === "ineligible" ? `<div class="rfq-failbox"><b>Fails ${esc(plural(failures.length, "must-have"))}</b>${
+      failures.map((check) => `<br>${esc(UI.displayText(check.detail).replace(/^./, (ch) => ch.toUpperCase()))}`).join("")}</div>
+      <p class="rfq-approval"><span class="rfq-pill-amber">Needs approval</span> Goes to the Purchase Manager before the order is made</p>` : "";
+    const list = kind === "ineligible"
+      ? `<select data-award-code aria-label="Reason"><option value="">Choose a reason</option>${reasons.map((x) => `<option value="${esc(x.code)}">${esc(x.label)}</option>`).join("")}</select>`
+      : `<div class="rfq-opts" role="radiogroup" aria-label="Reason">${reasons.map((x) => `<label class="rfq-opt"><input type="radio" name="award-code" value="${esc(x.code)}"> ${esc(x.label)}</label>`).join("")}</div>`;
     dialog.innerHTML = `<div class="suite-confirm-body"><h2>${esc(title)}</h2>
-      ${facts ? `<p>${esc(facts)}</p>` : ""}
+      <p class="rfq-dialog-sub">${esc(r.id)} · ${esc(plural(r.lines?.length || lines(r).length, "item"))}</p>
+      ${compare}${fail}
       ${warnings.length ? `<ul class="rfq-warnings">${warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
-      ${reasonNeeded ? '<label class="field">Reason (required)<textarea rows="3" data-award-reason required></textarea></label>' : ""}
+      ${reasonNeeded ? `<label class="rfq-field-label">Reason${codeNeeded ? " (required)" : ""}</label>${list}
+        <label class="field">Note<textarea rows="3" data-award-note-text></textarea></label>` : ""}
+      ${kind === "other" ? '<p><span class="rfq-pill-green">No approval needed</span></p>' : ""}
       ${regret ? '<label class="u-row"><input type="checkbox" data-award-regret checked> Send regret notes</label>' : ""}
       <p class="field-error" role="alert" data-award-error></p>
       <div class="btn-row suite-confirm-actions"><button type="button" class="btn" data-cancel>Cancel</button>
@@ -435,27 +553,26 @@ function askAward({ title, facts, warnings, reasonNeeded, confirmLabel, regret }
     dialog.querySelector("[data-cancel]").onclick = () => finish(null);
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(null); });
     dialog.querySelector("[data-confirm]").onclick = () => {
-      const reason = dialog.querySelector("[data-award-reason]")?.value.trim() || "";
-      if (reasonNeeded && !reason) {
-        dialog.querySelector("[data-award-error]").textContent = "Enter the reason for this award.";
-        dialog.querySelector("[data-award-reason]").focus();
+      const code = dialog.querySelector("[data-award-code]")?.value || dialog.querySelector('input[name="award-code"]:checked')?.value || "";
+      const noteText = dialog.querySelector("[data-award-note-text]")?.value.trim() || "";
+      const problem = !reasonNeeded ? "" : codeNeeded && !code ? "Choose a reason."
+        : code === "other" && !noteText ? "Write the reason when you choose Other."
+          : !code && !noteText ? "Enter the reason for this award." : "";
+      if (problem) {
+        dialog.querySelector("[data-award-error]").textContent = problem;
+        (dialog.querySelector("[data-award-code]") || dialog.querySelector("[data-award-note-text]"))?.focus();
         return;
       }
-      finish({ reason, regret: dialog.querySelector("[data-award-regret]")?.checked });
+      finish({ code, note: noteText, regret: dialog.querySelector("[data-award-regret]")?.checked });
     };
     document.body.append(dialog);
     dialog.showModal();
-    (dialog.querySelector("[data-award-reason]") || dialog.querySelector("[data-confirm]")).focus();
+    (dialog.querySelector("[data-award-code], [data-award-note-text]") || dialog.querySelector("[data-confirm]")).focus();
   });
 }
 
 function awardWarnings(view, r, c, open) {
   const warnings = [];
-  if (!c.compliant) {
-    warnings.push(`${c.name} does not meet: ${c.must.failed.join(", ")}. Awarding it needs the Purchase Manager's approval, with your written reason.`);
-  } else if (open.some(({ line, offer }) => view.offerChoice(line, offer).reason)) {
-    warnings.push("This is not the recommended, lowest-cost qualifying offer.");
-  }
   if (open.some(({ offer }) => offer.flags?.some((flag) => flag.startsWith("delivers ")))) warnings.push("It delivers after the need-by date.");
   const few = open.find(({ line }) => line.qualifying < r.comparison.min_quotes);
   if (few) warnings.push(`Only ${plural(few.line.qualifying, "quote")} qualify and ${r.comparison.min_quotes} are wanted. A Manager may need to approve.`);
@@ -472,41 +589,41 @@ function wireMatrix(view, host, r) {
   host.querySelector("[data-more-toggle]")?.addEventListener("click", ({ currentTarget: button }) => {
     const open = button.getAttribute("aria-expanded") !== "true";
     button.setAttribute("aria-expanded", String(open));
-    button.textContent = `${open ? "▾" : "▸"} More details · unit prices, freight, GST, validity, deviations`;
+    button.textContent = `${open ? "▾" : "▸"} More details · ${DETAILS}`;
     applyHideIdentical(host);
   });
   applyHideIdentical(host);
   const note = host.querySelector("[data-award-note]");
   area.addEventListener("click", async (event) => {
-    const info = event.target.closest("[data-musthave]");
-    if (info) {
-      const c = model.columns.find((entry) => entry.code === info.dataset.musthave);
-      if (c) infoDialog(c);
-      return;
-    }
     const award = event.target.closest("[data-award-supplier], [data-award-split]");
     if (!award || award.disabled) return;
-    let payload, facts, warnings = [], reasonNeeded = false, who;
+    const verb = r.kind === "period" ? "Propose award" : "Award";
+    let payload, who, facts = {};
     if (award.dataset.awardSplit != null) {
       const lineNo = award.dataset.awardSplit;
       const line = lines(r).find((entry) => String(entry.rfq_line_no) === lineNo);
       const parts = JSON.parse(award.dataset.parts);
       payload = { splits: { [lineNo]: parts } };
       who = `the recommended split for ${line.name}`;
-      facts = parts.map(([code, qty]) => `${view.supplierName(r, code)} ${UI.quantity(qty, line.uom)}`).join(" + ");
+      facts = { kind: "recommended", warnings: [], failures: [], reasonNeeded: false, codeNeeded: false };
     } else {
       const c = model.columns.find((entry) => entry.code === award.dataset.awardSupplier);
       const open = c.entries.filter(({ line }) => !line.awarded);
-      warnings = awardWarnings(view, r, c, open);
-      reasonNeeded = !c.compliant || warnings.length > 0;
+      const warnings = awardWarnings(view, r, c, open).filter((w) => c.compliant || !/after the need-by/.test(w));
+      const notRecommended = !c.recommended && open.some(({ line, offer }) => view.offerChoice(line, offer).reason);
+      const kind = !c.compliant ? "ineligible" : notRecommended ? "other" : "recommended";
       payload = { choices: Object.fromEntries(open.map(({ line, offer }) => [line.rfq_line_no, offer.supplier_code])) };
       who = c.name;
-      facts = `${money(c.quote.total_before_gst)} before GST · ${plural(open.length, "item")}`;
+      const extraReason = warnings.some((w) => /after the need-by|qualify and/.test(w));
+      facts = { kind, warnings, failures: c.must.failures, mine: c, recommended: model.columns.find((x) => x.recommended),
+        reasonNeeded: kind !== "recommended" || extraReason, codeNeeded: kind !== "recommended" };
     }
-    const verb = r.kind === "period" ? "Propose award" : "Award";
-    const answer = await askAward({ title: `${verb}: ${who}?`, facts, warnings, reasonNeeded, confirmLabel: verb, regret: r.kind === "period" });
+    const split = award.dataset.awardSplit != null;
+    const answer = await askAward({ r, title: split ? `${verb} ${who}` : `${verb} to ${who}`,
+      who, confirmLabel: facts.kind === "ineligible" ? "Submit" : verb, regret: r.kind === "period",
+      reasons: r.comparison.award_reasons || [], ...facts });
     if (!answer || !award.isConnected) return;
-    await saveAward(view, host, r, award, note, { ...payload, reason: answer.reason,
+    await saveAward(view, host, r, award, note, { ...payload, reason: answer.note, reason_code: answer.code || undefined,
       ...(r.kind === "period" ? { regret_notes: answer.regret !== false } : {}) });
   });
 }
@@ -515,6 +632,12 @@ export function install(view) {
   view.comparisonLines = comparison;
   view.awardBar = function (r) {
     return this.roundPending(r) ? UI.recordEmpty("Award opens when all counter-offers have a reply or the round expires.") : "";
+  };
+  const head = view.recordHead;
+  view.recordHead = function (r) {
+    const html = head.call(this, r);
+    const line = awardedInstead(this, r);
+    return line ? html.replace('<p class="rec-head-line">', `${line}<p class="rec-head-line">`) : html;
   };
   const wire = view.wireAward;
   view.wireAward = function (host, rfq) {

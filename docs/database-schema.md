@@ -113,7 +113,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **autopilot_supplier_answer** · po_no* text, po_version* int, source* text, source_ref* text, result jsonb
 
-**award** · rfq_no text, rfq_line_no int, supplier_code text, quote_no text, qty num, price num, reason? text, overridden bool, by_user? text, at timestamptz, split bool, selection_rule? text, conditional bool, lapsed_at? timestamptz, lapse_reason? text, awarded_on? date, id* bigint, status text, decision_id? bigint, first_quote_price? num, negotiation_saving? num
+**award** · rfq_no text, rfq_line_no int, supplier_code text, quote_no text, qty num, price num, reason? text, overridden bool, by_user? text, at timestamptz, split bool, selection_rule? text, conditional bool, lapsed_at? timestamptz, lapse_reason? text, awarded_on? date, id* bigint, status text, decision_id? bigint, first_quote_price? num, negotiation_saving? num, reason_code? text
 
 **award_decision** · id* bigint, rfq_no text, round int, status text, proposed_by text, proposed_at timestamptz, reason? text, value_taxable num, cgst num, sgst num, igst num, value_total num, rule_code? text, rule_version? int, approver? text, delegate? text, proposal_id? bigint, recommendation_id? int, regret_notes bool, note? text, note_source? text, decided_by? text, decided_at? timestamptz, decision_note? text
 
@@ -387,7 +387,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **purchase_case** · id* int, ref text, state text, title? text, data jsonb, created_at timestamptz, updated_at timestamptz
 
-**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date, remarks? text
+**quote** · no* text, rfq_no text, supplier_code text, revision int, received_at timestamptz, valid_until? date, payment_terms_code? text, delivery_terms? text, packing_forwarding num, freight num, warranty_months? int, deviations? text, document_ref? text, entered_by? text, channel text, email_id? int, sender_address? text, contact_id? bigint, sender_auth? jsonb, received_on date, remarks? text, insurance num, one_off_charge num, one_off_label? text, freight_included? bool, price_basis text, price_metal? text, price_base_rate? num, price_base_uom? text
 
 **quote_draft** · id* bigint, rfq_no text, supplier_code? text, email_id bigint, intent? text, status text, reading? jsonb, proposal? jsonb, problems jsonb, assumptions jsonb, confidence? num, model? text, prompt_version? text, quote_no? text, created_at timestamptz, decided_by? text, decided_at? timestamptz, decision_note? text
 
@@ -495,7 +495,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **supplier_portal_policy_version** · revision* int, effective_from date, policy jsonb, finance_review_sla_hours int, created_by? bigint, created_at timestamptz, reason text
 
-**supplier_portal_quote_draft** · id* bigint, supplier_code text, rfq_no text, rfq_revision int, author bigint, revision* int, state text, file_id? bigint, lines jsonb, issues jsonb, evidence jsonb, quote_id? text, policy_revision int, valid_until? date, remarks? text, payment_days? int, freight_included? bool, freight? num, warranty_months? int
+**supplier_portal_quote_draft** · id* bigint, supplier_code text, rfq_no text, rfq_revision int, author bigint, revision* int, state text, file_id? bigint, lines jsonb, issues jsonb, evidence jsonb, quote_id? text, policy_revision int, valid_until? date, remarks? text, payment_days? int, freight_included? bool, freight? num, warranty_months? int, packing_forwarding? num, insurance? num, one_off_charge? num, one_off_label? text, price_basis? text, price_metal? text, price_base_rate? num, price_base_uom? text
 
 **supplier_portal_rate_hit** · bucket text, hit_at timestamptz
 

@@ -469,7 +469,7 @@ def test_a_qualifying_supplier_that_is_not_the_recommended_one_needs_only_a_writ
     assert shop.execute(text("select count(*) from proposal where action = 'rfq.award_short'")).scalar_one() == 0
 
 
-def test_selecting_other_than_the_cheapest_qualifying_quote_needs_a_written_reason(
+def test_selecting_other_than_the_recommended_quote_needs_a_written_reason(
     shop: Session, outbox: Outbox
 ) -> None:
     # given the company compares on a weighted score with payment terms only: S1 gives 30 days, S2 none
@@ -491,15 +491,12 @@ def test_selecting_other_than_the_cheapest_qualifying_quote_needs_a_written_reas
     assert (line.recommended, line.cheapest) == ("S1", "S2")
     assert line.why.startswith("Best score (100.0 of 100) among 2 qualifying offers")
     assert "payment terms 100; weights 0/0/0/100" in line.why
-    for pick in ("S1", "S2"):  # neither is both the recommendation and the cheapest
-        with pytest.raises(quotes.QuoteError, match="a reason is required: a choice is not the recommended"):
-            quotes.award(shop, rfq, {1: pick}, BUYER, as_of=TODAY)
-    quotes.award(shop, rfq, {1: "S1"}, BUYER, reason="Thirty days of credit is worth Rs 50", as_of=TODAY)
-    assert shop.execute(text("select reason, overridden, selection_rule from award")).one() == (
-        "Thirty days of credit is worth Rs 50",
-        True,
-        "supplier_selection v2",
-    )
+    # the recommendation needs no reason even though it is not the cheapest; the cheaper one is the choice that does
+    with pytest.raises(quotes.QuoteError, match="a reason is required: a choice is not the recommended"):
+        quotes.award(shop, rfq, {1: "S2"}, BUYER, as_of=TODAY)
+    done = quotes.award(shop, rfq, {1: "S1"}, BUYER, as_of=TODAY)
+    assert done.overridden == []
+    assert shop.execute(text("select overridden, selection_rule from award")).one() == (False, "supplier_selection v2")
 
 
 def test_a_dropped_quote_with_longer_credit_does_not_set_the_scale_of_the_payment_terms(

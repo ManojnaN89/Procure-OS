@@ -35,10 +35,54 @@ def allocate(total: Decimal, shares: Sequence[Decimal]) -> list[Decimal]:
     return parts
 
 
+def delivered_charges(*charges: Decimal | None) -> Decimal:
+    """What a quote adds to the goods to get them to our door and ready to use: freight, packing, insurance and one-off
+    charges such as tooling, all in full (a missing charge is nothing)."""
+    return round_money(sum((c for c in charges if c), Decimal(0)))
+
+
+def one_off_per_unit(
+    amount: Decimal, quantities: Sequence[tuple[Decimal, str | None]]
+) -> tuple[Decimal, Decimal] | None:
+    """A one-off charge spread over the quantity bought, as (amount per unit, quantity): only when there is a charge,
+    a quantity above zero and every item is counted in the same unit (otherwise there is no honest per-unit figure)."""
+    units = {unit for _, unit in quantities}
+    total = sum((q for q, _ in quantities), Decimal(0))
+    if amount <= 0 or total <= 0 or len(units) != 1:
+        return None
+    return (amount / total).quantize(PAISA, rounding=ROUND_HALF_UP), total
+
+
+def terms_worth(
+    total: Decimal, days: int | None, shortest_days: int | None, annual_rate_pct: Decimal
+) -> Decimal | None:
+    """What a quote's payment credit is worth against the shortest credit on offer, at the company's cost of money: the
+    total times the extra days over 365 times the yearly rate. None when the quote states no credit (an unstated term is
+    not zero days)."""
+    if days is None or shortest_days is None:
+        return None
+    return round_money(total * Decimal(days - shortest_days) / 365 * annual_rate_pct / 100)
+
+
+def factor_points(weights: Sequence[Decimal], marks: Sequence[Decimal], score: Decimal) -> list[Decimal]:
+    """Each factor's share of a weighted score, to one decimal, adding up to the score exactly (the leftover tenths after
+    rounding down go to the biggest remainders, the earlier factor first when two are equal)."""
+    tenth = Decimal("0.1")
+    total_weight = sum(weights, Decimal(0))
+    if total_weight <= 0:
+        return [Decimal(0).quantize(tenth) for _ in weights]
+    raw = [w * m / total_weight * 100 for w, m in zip(weights, marks, strict=True)]
+    parts = [r.quantize(tenth, rounding=ROUND_DOWN) for r in raw]
+    left = max(0, int((score - sum(parts, Decimal(0))) / tenth))
+    for i in sorted(range(len(raw)), key=lambda i: (-(raw[i] - parts[i]), i))[:left]:
+        parts[i] += tenth
+    return parts
+
+
 @dataclass(frozen=True)
 class Landed:
     value: Decimal  # quantity times the net price
-    charges: Decimal  # this line's share of the quote's freight and packing
+    charges: Decimal  # this line's share of the quote's freight, packing, insurance and one-off charges
     tax: Decimal
     total: Decimal
 

@@ -248,3 +248,68 @@ def explain(
             for o in offers
         ],
     }
+
+
+# ---- why one supplier is recommended for the whole RFQ (the short bullets above the factor table) ------------------
+
+
+@dataclass(frozen=True)
+class SupplierFacts:
+    """What a supplier's quote as a whole offers, for the bullets: its delivered total, credit, record and must-haves."""
+
+    name: str
+    total: Decimal
+    credit_days: int | None
+    on_time_pct: Decimal | None
+    deliveries: int  # receipts judged in the last 12 months
+    delivery_date: date | None  # when its last item is promised
+    must_met: int
+    must_total: int
+
+
+def _rs(value: Decimal) -> str:
+    return format_inr(round_money(value)).replace("₹ ", "₹").removesuffix(".00")
+
+
+def _day(value: date) -> str:
+    return f"{value.day} {value:%b}"
+
+
+def _cost_bullet(winner: SupplierFacts, others: Sequence[SupplierFacts]) -> str:
+    if not others:
+        return "The only quote that meets every must-have"
+    gap = min(o.total for o in others) - winner.total
+    if gap > 0:
+        return f"Lowest delivered cost: {_rs(gap)} below the next"
+    if gap == 0:
+        return "Joint lowest delivered cost"
+    lowest = min(others, key=lambda o: o.total)
+    return f"Delivered cost {_rs(-gap)} above the lowest ({lowest.name}), outweighed by the other factors"
+
+
+def why_bullets(winner: SupplierFacts, others: Sequence[SupplierFacts]) -> list[str]:
+    """Three or four short facts that decided the recommendation, from the quotes (no model): cost against the others,
+    the delivery record, credit or delivery date where the winner leads, and the must-haves. `others` are the other
+    suppliers that qualify."""
+    bullets = [_cost_bullet(winner, others)]
+    if winner.on_time_pct is not None and winner.deliveries > 0:
+        bullets.append(
+            f"On time {format_qty(winner.on_time_pct)}% over {count(winner.deliveries, 'delivery', 'deliveries')}"
+        )
+    elif winner.deliveries == 0:
+        bullets.append("New supplier: no delivery record yet")
+    leads = []
+    if winner.credit_days and others and all(winner.credit_days > (o.credit_days or 0) for o in others):
+        leads.append(f"Longest credit: {count(winner.credit_days, 'day')}")
+    if (
+        winner.delivery_date
+        and others
+        and all(o.delivery_date and winner.delivery_date < o.delivery_date for o in others)
+    ):
+        leads.append(f"Earliest delivery: {_day(winner.delivery_date)}")
+    must = (
+        [f"All {winner.must_total} must-haves met"]
+        if winner.must_total and winner.must_met == winner.must_total
+        else []
+    )
+    return [*bullets, *leads[: max(0, 4 - len(bullets) - len(must))], *must]

@@ -403,6 +403,17 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         95,
         (),
     ),
+    "cost_of_money_pct": (
+        "org",
+        "decimal",
+        "Cost of money (percent a year)",
+        "What a day of payment credit is worth when quotes are compared: a quote's terms worth is its total times the "
+        "extra credit days over 365 times this rate (it is shown, never added to the total cost)",
+        "12",
+        0,
+        100,
+        (),
+    ),
     "score_weight_price": (
         "org",
         "int",

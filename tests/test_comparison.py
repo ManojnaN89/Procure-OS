@@ -96,3 +96,92 @@ def test_a_threshold_of_zero_switches_the_question_off() -> None:
 
 def test_with_nothing_to_compare_with_there_is_no_question() -> None:
     assert c.price_questions(D("1"), None, [], D("40")) == []
+
+
+# ---- delivered cost, terms worth, one-off per unit, factor points (the RFQ comparison) --------------
+
+
+def test_delivered_charges_add_freight_packing_insurance_and_one_off_in_full() -> None:
+    assert c.delivered_charges(D("450"), D("100"), D("25.50"), D("600")) == D("1175.50")
+
+
+def test_a_missing_charge_is_nothing_not_an_error() -> None:
+    assert c.delivered_charges(None, D("0"), None, None) == D("0.00")
+    assert c.delivered_charges() == D("0.00")
+
+
+@pytest.mark.parametrize(
+    ("total", "days", "shortest", "rate", "expected"),
+    [
+        ("14900", 45, 15, "12", "146.96"),  # 14900 x 30/365 x 12%
+        ("16050", 30, 15, "12", "79.15"),
+        ("15900", 15, 15, "12", "0.00"),  # the shortest credit is worth nothing against itself
+        ("10000", 365, 0, "12", "1200.00"),  # a full year at the rate is the rate
+        ("10000", 1, 0, "12", "3.29"),  # one day: 3.2877 rounds to the paisa
+        ("10000", 30, 15, "0", "0.00"),  # a rate of zero values nothing
+        ("0", 90, 15, "12", "0.00"),
+    ],
+)
+def test_terms_worth_is_the_total_times_the_extra_days_over_365_at_the_rate(
+    total: str, days: int, shortest: int, rate: str, expected: str
+) -> None:
+    assert c.terms_worth(D(total), days, shortest, D(rate)) == D(expected)
+
+
+def test_a_quote_with_no_stated_credit_has_no_terms_worth_not_zero() -> None:
+    assert c.terms_worth(D("1000"), None, 15, D("12")) is None
+    assert c.terms_worth(D("1000"), 30, None, D("12")) is None
+
+
+@pytest.mark.parametrize(
+    ("amount", "quantities", "expected"),
+    [
+        ("600", [("200", "pcs")], ("3.00", "200")),
+        ("600", [("150", "pcs"), ("50", "pcs")], ("3.00", "200")),  # two items in the same unit share it
+        ("100", [("3", "pcs")], ("33.33", "3")),
+        ("0", [("200", "pcs")], None),  # no charge, no per-unit figure
+        ("600", [("0", "pcs")], None),  # no quantity
+        ("600", [("100", "pcs"), ("20", "kg")], None),  # mixed units: no honest per-unit figure
+        ("600", [], None),
+    ],
+)
+def test_a_one_off_charge_per_unit_only_when_there_is_one_unit_to_spread_it_over(
+    amount: str, quantities: list[tuple[str, str]], expected: tuple[str, str] | None
+) -> None:
+    got = c.one_off_per_unit(D(amount), [(D(q), u) for q, u in quantities])
+
+    assert got == (None if expected is None else (D(expected[0]), D(expected[1])))
+
+
+@pytest.mark.parametrize(
+    ("marks", "score"),
+    [
+        (["1", "0.97", "0.95", "1"], "98.4"),  # 50 + 29.1 + 14.25 + 5 = 98.35 -> 98.4
+        (["0.934", "0.7", "0.7", "0.333"], "79.9"),
+        (["1", "1", "1", "1"], "100.0"),
+        (["0", "0", "0", "0"], "0.0"),
+    ],
+)
+def test_factor_points_add_up_to_the_score_exactly(marks: list[str], score: str) -> None:
+    from p2p.formulas.selection import Weights, weighted_score
+
+    weights = Weights(D("50"), D("30"), D("15"), D("5"))
+    m = [D(x) for x in marks]
+    shown = weighted_score(weights, *m)
+    assert shown == D(score)
+
+    points = c.factor_points([weights.price, weights.delivery, weights.quality, weights.payment_terms], m, shown)
+
+    assert sum(points) == shown
+    assert all(p == p.quantize(D("0.1")) for p in points)
+
+
+def test_leftover_tenths_go_to_the_biggest_remainders() -> None:
+    # three equal factors of 33.333...: the odd tenth goes to the first
+    points = c.factor_points([D(1), D(1), D(1)], [D(1), D(1), D(1)], D("100.0"))
+
+    assert points == [D("33.4"), D("33.3"), D("33.3")]
+
+
+def test_no_weight_gives_no_points() -> None:
+    assert c.factor_points([D(0), D(0)], [D(1), D(1)], D("0.0")) == [D("0.0"), D("0.0")]

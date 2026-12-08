@@ -738,3 +738,68 @@ def test_the_rfq_page_shows_the_drafts_and_the_buyer_confirms_or_dismisses_them(
         client.post(f"/api/quote-drafts/{draft_id}/confirm", json={}, headers=buyer).status_code == 409
     )  # already applied
     assert client.post(f"/api/quote-drafts/{draft_id}/dismiss", json={}, headers=buyer).status_code == 409
+
+
+# ---- the new optional terms: insurance, one-off charge, a price linked to a metal ---------------------
+
+_LINKED = (
+    "Seal Rs 190, GST 18%. Delivery in 4 days. Insurance Rs 30. Tooling charge Rs 600, one time. "
+    "Our price is linked to the copper price, base rate Rs 780 per kg."
+)
+
+
+def _linked_reading(metal: str = "copper") -> QuoteReading:
+    return QuoteReading(
+        intent="quote", confidence=0.95, insurance=D(30), one_off_charge=D(600), one_off_label="Tooling",
+        price_basis="linked", price_metal=metal, price_base_rate=D(780), price_base_uom="kg",
+        lines=[ReadLine(item="Seal", unit_price=D(190), gst_rate=D(18), delivery_days=4)],
+    )  # fmt: skip
+
+
+def test_a_price_is_read_as_linked_only_when_the_reply_says_so() -> None:
+    proposal = build_proposal(_linked_reading(), LINES + [RfqLine(4, None, "Seal", D(5), D(18))], source=_LINKED)
+
+    assert (proposal.price_basis, proposal.price_metal, proposal.price_base_rate, proposal.price_base_uom) == (
+        "linked", "copper", D(780), "kg",
+    )  # fmt: skip
+    assert (proposal.insurance, proposal.one_off_charge, proposal.one_off_label) == (D(30), D(600), "Tooling")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Seal Rs 190, GST 18%. Delivery in 4 days. Copper supply is tight.",  # the metal, but nothing linking the price
+        "Seal Rs 190, GST 18%. Our price is linked to the market.",  # linked, but the metal is not named
+        "Seal Rs 190, GST 18%.",
+    ],
+)
+def test_the_model_saying_linked_is_not_enough_the_price_stays_firm_and_the_person_is_told(source: str) -> None:
+    proposal = build_proposal(_linked_reading(), [RfqLine(4, None, "Seal", D(5), D(18))], source=source)
+
+    assert (proposal.price_basis, proposal.price_metal, proposal.price_base_rate) == ("firm", None, None)
+    assert any("read as a firm price" in note for note in proposal.assumptions)
+
+
+def test_without_the_reply_text_a_linked_reading_is_not_trusted() -> None:
+    proposal = build_proposal(_linked_reading(), [RfqLine(4, None, "Seal", D(5), D(18))])
+
+    assert proposal.price_basis == "firm"
+
+
+def test_confirming_a_reply_with_these_terms_keeps_them_on_the_quote(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    _, rfq = _sent_rfq(shop, outbox)
+    draft = _read(shop, _inbox(shop, rfq, SELLER, _LINKED), _gateway(_as_json(_linked_reading()))[0])
+
+    assert draft is not None
+    row = _draft(shop, draft)
+    assert row["status"] == "pending", row["problems"]
+    assert any("Price linked to copper" in a for a in row["assumptions"])
+    replies.confirm_draft(shop, shop.info["slug"], draft, sod.user(7), as_of=TODAY)
+
+    quote = shop.execute(
+        text(
+            "select insurance, one_off_charge, one_off_label, price_basis, price_metal, price_base_rate, price_base_uom "
+            "from quote"
+        )
+    ).one()
+    assert tuple(quote) == (D(30), D(600), "Tooling", "linked", "copper", D(780), "kg")

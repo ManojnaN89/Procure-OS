@@ -542,12 +542,17 @@ def _create_po(
     ]
     charges = [charge for line in lines for charge in line.charges if charge[1] > 0]
     for quote_no in sorted(_quoted_charges(lines) if charge_quotes is None else charge_quotes):
-        freight, packing = db.execute(
-            text("select freight, packing_forwarding from quote where no = :n"), {"n": quote_no}
+        freight, packing, insurance, one_off = db.execute(
+            text("select freight, packing_forwarding, insurance, one_off_charge from quote where no = :n"),
+            {"n": quote_no},
         ).one()
         charges.extend(
-            (kind, amt) for kind, amt in (("freight", freight), ("packing_forwarding", packing)) if amt and amt > 0
-        )
+            (kind, amt)
+            for kind, amt in (
+                ("freight", freight), ("packing_forwarding", packing), ("insurance", insurance), ("one_off", one_off),
+            )
+            if amt and amt > 0
+        )  # fmt: skip
     rate = charge_rate([ln.gst_rate for ln in lines])
     charge_parts: list[tuple[str, Decimal, LineAmounts]] = [
         (

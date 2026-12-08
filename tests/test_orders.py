@@ -316,7 +316,7 @@ def test_a_quote_is_stored_as_a_revision_and_marks_the_supplier_as_replied(shop:
         ({"gst": "101"}, "Line 1 GST rate must be one of 0%, .*18%"),  # only a reference GST rate
         ({"gst": "-1"}, "Line 1 GST rate must be one of 0%, .*18%"),
         ({"days": -2}, "Line 1 delivery days must be at least 0"),
-        ({"freight": "-1"}, "Freight and packing charges must be zero or more"),
+        ({"freight": "-1"}, "Freight, packing, insurance and one-off charges must be zero or more"),
         ({"line": 9}, "line 9 is not on"),
     ],
 )

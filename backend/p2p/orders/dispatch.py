@@ -30,7 +30,7 @@ from p2p.formulas import deliveries
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr, format_qty
-from p2p.formulas.words import count
+from p2p.formulas.words import charge_words, count
 from p2p.invoices import tolerances
 from p2p.masters import suppliers as supplier_records
 from p2p.orders import document, supplier_links, versions
@@ -91,10 +91,7 @@ def _body(
         + (f", needed by {ln['need_by']:%d %b %Y}" if ln["need_by"] else "")
         for n, ln in enumerate(lines, start=1)
     )
-    extra = "".join(
-        f"\n     {'Freight' if c['type'] == 'freight' else 'Packing and forwarding'}: {format_inr(c['amount'])}"
-        for c in charges
-    )
+    extra = "".join(f"\n     {charge_words(c['type'])}: {format_inr(c['amount'])}" for c in charges)
     tax = po["cgst"] + po["sgst"] + po["igst"]
     return (
         f"Dear {contact or 'Sir or Madam'},\n\n"

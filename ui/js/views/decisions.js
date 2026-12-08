@@ -1256,7 +1256,7 @@ const DecisionsView = {
       <td class="num">${this.esc(UI.money(l.taxable, true))}</td>
     </tr>`);
     (po.charges || []).forEach((c) => rows.push(`<tr>
-      <td>${c.type === "freight" ? "Freight" : "Packing and forwarding"}<div class="cell-muted">${this.esc(c.gst_rate)}% GST</div></td>
+      <td>${chargeName(c.type)}<div class="cell-muted">${this.esc(c.gst_rate)}% GST</div></td>
       <td></td><td class="num">${this.esc(UI.money(c.amount, true))}</td>
     </tr>`));
     return `
