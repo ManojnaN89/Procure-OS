@@ -1,5 +1,6 @@
-"""Requests the system writes (shortfalls, reorder points, ERP requisitions) skip approval when the company setting
-`system_requests_need_approval` is false; requests a person typed in never do. The fixture's automatic band is up to
+"""Requests that come from the ERP (its requisitions, its MRP results) skip approval when the company setting
+`system_requests_need_approval` is false; a person's request, the platform's own shortfalls (stock check, reorder point)
+and forward buying never do. The fixture's automatic band is up to
 15,000; above it the manager (U3, head of Stores) approves."""
 
 import pytest
@@ -24,14 +25,16 @@ def _setting(db: Session, value: str | None) -> None:
 
 
 def _planned(db: Session, no: str, value: str, *, requester: str | None = None, source_ref: str | None = None) -> str:
-    """A priced request written the way the platform writes its own (channel planning), by default a restock."""
+    """A priced request written the way the platform writes its own (channel planning), by default for the ERP's MRP."""
     _request(db, no, value)
     _priced(db, no, value)
     db.execute(
         text("update request set channel = 'planning', requester = :r, source_ref = :s where no = :n"),
-        {"n": no, "r": requester, "s": source_ref or f"replenishment:{TODAY}:abc"},
+        {"n": no, "r": requester, "s": source_ref or f"MR-{no}"},
     )
     db.commit()
+    if source_ref is None:
+        _material_need(db, no, "mrp", key=no)
     return no
 
 
@@ -90,10 +93,10 @@ def test_a_system_request_above_the_automatic_band_approves_itself_and_history_s
     assert result.status == "approved" and result.approvers == []
     assert _steps(db, no) == 0
     assert _row(db, no)["status"] == "approved"
-    assert _row(db, no)["decision_reason"].startswith(WHY.format("reorder-point replenishment"))
+    assert _row(db, no)["decision_reason"].startswith(WHY.format("the ERP's MRP"))
     (auto,) = _audit(db, "request.auto_approve", no)
-    assert auto["reason"].startswith(WHY.format("reorder-point replenishment"))
-    assert auto["after"]["system_request"] == "reorder-point replenishment" and auto["actor_type"] == "rule"
+    assert auto["reason"].startswith(WHY.format("the ERP's MRP"))
+    assert auto["after"]["system_request"] == "the ERP's MRP" and auto["actor_type"] == "rule"
     assert _audit(db, "request.submit", no)[0]["after"]["approvers"] == []
     version = db.execute(text("select status, decided_by from request_version where request_no = :n"), {"n": no}).one()
     assert version.status == "approved" and version.decided_by.startswith("rule ")
@@ -150,24 +153,26 @@ def test_an_assistant_draft_and_a_forward_buy_are_not_counted_as_system_requests
     assert _submit(db, no).approvers == ["U3"]
 
 
-def test_a_shortfall_request_counts_as_system_made_unless_a_person_s_own_need_is_in_it(
+def test_only_an_erp_request_skips_approval_and_the_platform_s_own_shortfalls_keep_it(
     db: Session,
     logins: Logins,  # noqa: F811
 ) -> None:
-    # given two shortfall requests above the band: one buys for a production order, one also for a person's manual need
-    plant = _planned(db, "R-M1", "20000.00", source_ref="MR-PO1")
-    _material_need(db, plant, "production_order", key="PO1")
-    mixed = _planned(db, "R-M2", "20000.00", source_ref="MR-PO2")
-    _material_need(db, mixed, "production_order", key="PO2")
+    # given requests above the band, setting off: one for the ERP's MRP, one for a production order's stock-check
+    # shortfall, one reorder-point restock, and one mixing the ERP's MRP with a person's manual need
+    erp = _planned(db, "R-M1", "20000.00")
+    shortfall = _planned(db, "R-M2", "20000.00", source_ref="MR-PO2")
+    _material_need(db, shortfall, "production_order", key="PO2")
+    restock = _planned(db, "R-M3", "20000.00", source_ref=f"replenishment:{TODAY}:abc")
+    mixed = _planned(db, "R-M4", "20000.00")
     _material_need(db, mixed, "manual", key="MAN1", by="U4")
     _setting(db, "false")
 
     # when submitted
-    first, second = _submit(db, plant), _submit(db, mixed)
+    results = [_submit(db, no) for no in (erp, shortfall, restock, mixed)]
 
-    # then the production order's shortfall approves itself and the mixed one keeps the rules
-    assert first.status == "approved" and "a production order's material shortfall" in first.reason
-    assert (second.status, second.approvers) == ("submitted", ["U3"])
+    # then only the ERP's request approves itself; the others go to the manager
+    assert results[0].status == "approved" and "the ERP's MRP" in results[0].reason
+    assert [(r.status, r.approvers) for r in results[1:]] == [("submitted", ["U3"])] * 3
 
 
 def test_a_system_request_needs_no_approver_to_exist(db: Session, logins: Logins) -> None:  # noqa: F811
@@ -188,8 +193,9 @@ def test_a_system_request_over_budget_goes_to_the_manager_while_the_budget_must_
     _budgets(db)
     _ask(db, "R-A", "795000", cc="CC1", status="approved")
     no = _ask(db, "R-S5", "20000", cc="CC1")
-    db.execute(text("update request set channel = 'planning', source_ref = 'replenishment:x' where no = :n"), {"n": no})
+    db.execute(text("update request set channel = 'planning', source_ref = 'MR-x' where no = :n"), {"n": no})
     db.commit()
+    _material_need(db, no, "mrp", key=no)
     _setting(db, "false")
 
     # when submitted
@@ -201,7 +207,7 @@ def test_a_system_request_over_budget_goes_to_the_manager_while_the_budget_must_
     assert "Over budget" in reason and "cannot approve itself" in reason
     step = db.execute(text("select route_reason from approval_step where request_no = :n"), {"n": no}).scalar_one()
     assert (
-        "created by the system from reorder-point replenishment, needs no approval, but the request is over budget"
+        "created by the system from the ERP's MRP, needs no approval, but the request is over budget"
         in step
     )
     assert _audit(db, "request.auto_approve", no) == []
@@ -214,9 +220,10 @@ def test_a_system_request_over_budget_approves_itself_when_the_company_lets_auto
     _budgets(db)
     _ask(db, "R-A", "795000", cc="CC1", status="approved")
     no = _ask(db, "R-S6", "20000", cc="CC1")
-    db.execute(text("update request set channel = 'planning', source_ref = 'replenishment:x' where no = :n"), {"n": no})
+    db.execute(text("update request set channel = 'planning', source_ref = 'MR-x' where no = :n"), {"n": no})
     db.execute(text("insert into org_setting (key, value) values ('auto_approve_requires_budget', 'false')"))
     db.commit()
+    _material_need(db, no, "mrp", key=no)
     _setting(db, "false")
 
     # then it approves itself and the budget warning stays in the reason

@@ -1,10 +1,9 @@
-"""Requests the system writes (not typed in by a person) and the company setting that lets them skip approval.
+"""Requests that come from the ERP, and the company setting that lets them skip approval.
 
-The plan behind a shortfall, a reorder point or an ERP requisition was approved already; the control sits at the order.
-When `system_requests_need_approval` is false such a request approves itself at any value. A request a person typed in
-(the form, an email, plain words, a person's own material request or restock, an assistant draft) always follows the
-approval rules. Only these sources count as the system's; any other, or a person's line combined into the request,
-keeps the rules.
+The owner's rule (8 Dec 2026): a requisition the ERP raised (an ERP purchase requisition, an MRP result) was approved
+upstream, so when `system_requests_need_approval` is false it approves itself at any value. Everything else follows the
+approval rules: a request a person typed in, the platform's own shortfalls (a production order's stock check, a reorder
+point, a joiner plan) and forward buying. A request mixing an ERP line with any other source keeps the rules.
 """
 
 from typing import Any
@@ -16,18 +15,14 @@ from p2p.platform import settings
 
 SETTING = "system_requests_need_approval"
 
-# the sources the system acts on by itself, in words (a material request's kind, a demand line's kind)
+# the ERP sources whose requests need no approval here, in words (a material request's kind, a demand line's kind)
 MATERIAL_SOURCES = {
-    "production_order": "a production order's material shortfall",
-    "mrp": "MRP",
-    "joiner": "a joiner plan",
+    "mrp": "the ERP's MRP",
     "erp_pr": "an ERP purchase requisition",
 }
 DEMAND_SOURCES = {
     "erp_pr": "an ERP purchase requisition",
-    "erp_mrp": "MRP",
-    "joiner_plan": "a joiner plan",
-    "reorder_point": "reorder-point replenishment",
+    "erp_mrp": "the ERP's MRP",
 }
 
 
@@ -37,7 +32,7 @@ def need_approval(db: Session) -> bool:
 
 
 def origin(db: Session, no: str) -> str | None:
-    """Where a system-made request came from, in words; None when a person had a hand in it or the source is unknown."""
+    """Which ERP source a request came from, in words; None when any other source (or a person) is in it."""
     head: Any = db.execute(text("select channel, requester, source_ref from request where no = :n"), {"n": no}).first()
     if head is None or head.channel != "planning" or head.requester is not None:
         return None
@@ -56,10 +51,10 @@ def origin(db: Session, no: str) -> str | None:
         ),
         {"n": no},
     ).all()
+    if str(head.source_ref or "").startswith("replenishment:"):  # a reorder point is the platform's own shortfall
+        return None
     found = {MATERIAL_SOURCES.get(kind) for kind in material} | {DEMAND_SOURCES.get(kind) for kind in demand}
-    if str(head.source_ref or "").startswith("replenishment:"):
-        found.add("reorder-point replenishment")
-    if None in found or not found:  # a source that is not the system's (a person's manual need) keeps the rules
+    if None in found or not found:  # any source that is not the ERP's keeps the rules
         return None
     return ", ".join(sorted(str(f) for f in found))
 
