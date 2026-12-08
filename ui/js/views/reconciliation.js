@@ -128,7 +128,71 @@ const ReconciliationView = {
     return this.vendorRead;
   },
 
-  async render(container, { workSection, id, no } = {}) {
+  // ---------------------------------------------------------------- the page: four checks, one tab each
+
+  CHECKS: [
+    ["statements", "Supplier statements"], ["gst", "GST credit check"],
+    ["goods", "Goods received, no invoice"], ["bank", "Bank reconciliation"],
+  ],
+  // the old sub-paths and the check each now shows
+  ALIASES: {
+    statements: "statements", "supplier-statements": "statements", gst: "gst", gstr2b: "gst", goods: "goods", grni: "goods",
+    bank: "bank", msme: "msme", trace: "trace",
+  },
+
+  href(view, extra = {}) {
+    return `#/reconciliation?${new URLSearchParams({ view, ...extra })}`;
+  },
+
+  canSee(key) {
+    if (key === "bank") return Auth.can("payment.view", "payment.propose", "payment.record");
+    return Auth.can("invoice.view", "payment.view");
+  },
+
+  async render(container, { workSection, id, no, view, statement, gst } = {}) {
+    const asked = this.ALIASES[view] || this.ALIASES[id];
+    if (["msme", "trace"].includes(asked) || (!view && !asked && ["msme", "trace"].includes(workSection))) {
+      return this.renderOld(container, { workSection: asked || workSection, id: undefined, no: no || (asked === "trace" && id !== "trace" ? id : undefined) });
+    }
+    const turn = Router.turn;
+    const visible = this.CHECKS.filter(([key]) => this.canSee(key));
+    if (!visible.length) { container.innerHTML = UI.noAccess({ what: "reconciliation" }); return; }
+    const active = visible.some(([key]) => key === asked) ? asked : visible[0][0];
+    container.innerHTML = `${UI.pageHeader({ title: "Reconciliation", actions: '<div class="page-actions" data-rec-actions data-close-actions></div>' })}
+      <div class="cell-muted" data-rec-strip role="status"></div><div id="recTabs"></div>
+      <div id="recBody">${UI.loadingState(4, "Loading reconciliation")}</div>`;
+    const read = (path, fallback) => API.getJSON(path).catch(() => fallback);
+    const [counts, status, imports] = await Promise.all([
+      read("/api/reconciliation/counts", {}), read("/api/reconciliation/status", null),
+      Auth.can("invoice.view") ? read("/api/gst/gstr2b", []) : [],
+    ]);
+    if (!container.isConnected || turn !== Router.turn) return;
+    const differing = imports.filter((row) => Number(row.documents) > Number((row.outcomes || {}).matched || 0)).length;
+    const numbers = { statements: counts.statements, gst: differing, goods: counts.grni, bank: counts.bank };
+    const strip = container.querySelector("[data-rec-strip]");
+    if (status) {
+      strip.textContent = `${UI.month(status.period)} · ${status.done} of ${status.total} reconciled`;
+      strip.title = status.checks.map((check) => `${check.label}: ${check.done ? "done" : "open"}`).join(", ");
+    }
+    const tabs = container.querySelector("#recTabs");
+    const open = (key) => {
+      tabs.innerHTML = UI.filterChips({ label: "Reconciliation checks", items: visible.map(([name, label]) =>
+        ({ key: name, label, count: numbers[name] ?? null, active: name === key })) });
+      UI.bindFilterChips(tabs, (next) => {
+        Router.rememberFilters({ view: next, statement: null, gst: null });
+        open(next);
+      });
+      container.querySelector("[data-rec-actions]").innerHTML = "";
+      const body = container.querySelector("#recBody");
+      body.innerHTML = "";
+      void ({ statements: () => this.statements(body, statement), gst: () => CloseView.gst(body, gst),
+        goods: () => this.grni(body), bank: () => this.bank(body) }[key])();
+    };
+    open(active);
+  },
+
+  /** The two pages the four checks do not cover (small suppliers' deadlines, tracing one document). */
+  async renderOld(container, { workSection, id, no } = {}) {
     const active = workSection || "grni";
     container.innerHTML = `
       <div class="page-header page-header-row">
@@ -230,7 +294,7 @@ const ReconciliationView = {
         <div class="card-body">${this.withheld("Received not invoiced is not shown to your role.")}</div></section>`;
       return;
     }
-    body.innerHTML = `<form id="grniFilters" class="form-grid">
+    body.innerHTML = `<form id="grniFilters" class="filter-bar suite-filter-fields u-mb-3">
       ${FinanceDisplay.dateField({ label: "As of", id: "grniDate", name: "as_of", value: businessToday() })}
       ${UI.filterSelect({ label: "Supplier", name: "supplier", options: [["", "All suppliers"]], value: "" })}
       </form><div id="grniBox"></div>`;
@@ -280,14 +344,14 @@ const ReconciliationView = {
       const count = (key) => lines.filter((line) => this.grniKinds(line).includes(key)).length;
       box.innerHTML = UI.kpiStrip([
         { label: "Order lines", value: lines.length, sub: UI.date(data.as_of) },
-        ...amounts.map(([key, label]) => ({ label, value: UI.wholeMoney(data[key]), sub: plural(count(key), "line") })),
+        ...amounts.map(([key, label]) => ({ label, value: UI.compactMoney(data[key]), title: UI.money(data[key], true), sub: plural(count(key), "line") })),
       ], "Receipt and invoice position") + UI.filterChips({
         label: "Filter order lines",
         items: [{ key: "all", label: "All", active: true }, ...amounts.map(([key, label]) => ({ key, label }))],
       }) + '<div class="u-stack" data-grni-tables></div><div data-grni-preview></div>';
       const host = box.querySelector("[data-grni-tables]");
       const cols = amounts.map(([key, label]) => ({ key, label, numeric: true }));
-      const cells = (row) => Object.fromEntries(amounts.map(([key]) => [key, UI.wholeMoney(row[key])]));
+      const cells = (row) => Object.fromEntries(amounts.map(([key]) => [key, UI.compactMoneySpan(row[key])]));
       const draw = (filter) => {
         const shown = lines.filter((line) => filter === "all" || this.grniKinds(line).includes(filter));
         const visibleSuppliers = new Set(shown.map((line) => line.supplier_code));
@@ -310,8 +374,8 @@ const ReconciliationView = {
             cells: { item: UI.recordButton(line.description || "Item", line.item_code) +
                 `<div class="cell-muted">${UI.tableText(this.supplierName(line.supplier, line.supplier_code))}</div>`,
               order: `${UI.documentNumber(line.po_no, { stacked: true })}<div class="cell-muted">Item ${this.esc(line.line_no)}</div>`,
-              received: `${this.esc(formatQty(line.received_qty))} · ${UI.wholeMoney(line.received_value)}`,
-              invoiced: `${this.esc(formatQty(line.invoiced_qty))} · ${UI.wholeMoney(line.invoiced_value)}`,
+              received: `${this.esc(formatQty(line.received_qty))} · ${UI.compactMoneySpan(line.received_value)}`,
+              invoiced: `${this.esc(formatQty(line.invoiced_qty))} · ${UI.compactMoneySpan(line.invoiced_value)}`,
               since: UI.date(line.since), age: this.esc(line.age_days), ...cells(line) },
           })),
         })}</div>` });
@@ -483,7 +547,7 @@ const ReconciliationView = {
       return;
     }
     if (id) {
-      body.innerHTML = UI.backLink("#/reconciliation/supplier-statements", "Supplier statements") +
+      body.innerHTML = UI.backLink(this.href("statements"), "Supplier statements") +
         '<div id="statementAction"></div><div id="stmtImportResult" role="status"></div><div id="stmtResult" data-full-statement></div>';
       await this.loadVendors();
       if (!body.isConnected) return;
@@ -493,7 +557,7 @@ const ReconciliationView = {
     }
     await this.loadVendors();
     if (!document.body.contains(body)) return;
-    body.innerHTML = `<div id="statementAction"></div><div id="stmtImportResult" role="status"></div><div id="stmtResult"></div><section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Statements Imported</h2></div></div><div id="stmtList">${UI.loadingState(4, "Loading supplier statements…")}</div></section>`;
+    body.innerHTML = `<div id="statementAction"></div><div id="stmtImportResult" role="status"></div><div id="stmtResult"></div><div id="stmtList">${UI.loadingState(4, "Loading supplier statements…")}</div>`;
     this.statementImport(body);
     await this.loadStatements();
   },
@@ -504,7 +568,7 @@ const ReconciliationView = {
     const mayImport = Auth.can("invoice.book");
     const actions = document.querySelector("[data-rec-actions]");
     if (actions) actions.innerHTML = mayImport
-      ? '<button type="button" class="btn btn-primary" id="stmtOpen">Upload supplier statement</button>' : "";
+      ? '<button type="button" class="btn btn-primary" id="stmtOpen">Import</button>' : "";
     box.innerHTML = `<details class="card"><summary>Import supplier statement</summary>
       <div class="card-body">${UI.decisionBar({
         note: mayImport ? "" : "Read only",
@@ -538,7 +602,7 @@ const ReconciliationView = {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      UI.actionToast({ outcome: "Statement template downloaded", next: { message: "Fill it in and import it here" }, href: "#/reconciliation/supplier-statements" });
+      UI.actionToast({ outcome: "Statement template downloaded", next: { message: "Fill it in and import it here" }, href: this.href("statements") });
     } catch {
       this.note("stmtNote", "The statement template could not be downloaded. Reload the page to try again.");
     }
@@ -579,7 +643,7 @@ const ReconciliationView = {
       return;
     }
     input.value = "";
-    const href = `#/reconciliation/supplier-statements/${encodeURIComponent(data.id)}`;
+    const href = this.href("statements", { statement: data.id });
     const message = data.already_imported ? "Stored comparison opened" : `${plural(data.results?.length || 0, "statement line")} compared`;
     const result = document.getElementById("stmtImportResult");
     if (result) result.innerHTML = UI.callout("success", "Statement comparison ready",
@@ -596,13 +660,10 @@ const ReconciliationView = {
       const rows = await API.getJSON("/api/reconciliation/vendor-statements");
       const review = rows.filter((row) => Number(row.amount_differs) || Number(row.only_theirs) || Number(row.only_ours)).length;
       const kind = (row) => Number(row.amount_differs) || Number(row.only_theirs) || Number(row.only_ours) ? "review" : "matched";
-      const tiles = UI.kpiStrip([
-        { label: "Statements", value: rows.length }, { label: "Need review", value: review },
-        { label: "Fully matched", value: rows.length - review },
-      ], "Supplier statement status") + this.tiles([
-        { label: "All statements", value: rows.length, filter: "all", active: true },
+      const tiles = this.tiles([
         { label: "Needs review", value: review, filter: "review", tone: review ? "warning" : "" },
-        { label: "Fully matched", value: rows.length - review, filter: "matched" },
+        { label: "Matched", value: rows.length - review, filter: "matched" },
+        { label: "All", value: rows.length, filter: "all", active: true },
       ], "Filter supplier statements");
       if (!list.isConnected) return;
       const numeric = [["lines", "Lines"], ["matched", "Matched"], ["amount_differs", "Amount differs"],
@@ -657,7 +718,7 @@ const ReconciliationView = {
       id: "statement-preview", title: this.supplierName(statement.supplier, statement.supplier_code),
       status: UI.pill(open.length ? "Needs review" : "Reviewed", open.length ? "waiting" : "done"),
       owner: open.length ? "Accounts payable" : "", nextStep: open.length ? "Review differences" : "",
-      href: `#/reconciliation/supplier-statements/${encodeURIComponent(statement.id)}`,
+      href: this.href("statements", { statement: statement.id }),
       facets: [["From", UI.date(statement.period_from)], ["To", UI.date(statement.period_to)],
         ["Imported", statement.imported_at ? UI.date(statement.imported_at) : ""], ["Needs review", this.esc(open.length)]],
       activity: statement.imported_at ? [{ title: "Statement imported", date: statement.imported_at }] : [],
@@ -701,7 +762,7 @@ const ReconciliationView = {
         label: "Explain supplier statement difference",
       })}<div id="stmtExplainNote" class="field-error" role="alert"></div></div></section>`;
       document.getElementById("stmtImportAnother").addEventListener("click", () => {
-        if (host.hasAttribute("data-full-statement")) { location.hash = "#/reconciliation/supplier-statements"; return; }
+        if (host.hasAttribute("data-full-statement")) { location.hash = this.href("statements"); return; }
         host.querySelector("[data-close-panel]")?.click();
         const form = document.querySelector("#statementAction details");
         if (form) { form.open = true; form.querySelector("select")?.focus(); }
@@ -726,7 +787,7 @@ const ReconciliationView = {
       const rows = all.filter((row) => String(row.id) !== String(id)).slice(0, 4);
       if (!rows.length) return;
       host.innerHTML = `<ul class="u-plain-list u-stack">${rows.map((row) =>
-        `<li><a href="#/reconciliation/supplier-statements/${encodeURIComponent(row.id)}">${this.esc(this.supplierName(row.supplier, row.supplier_code))}</a>
+        `<li><a href="${this.esc(this.href("statements", { statement: row.id }))}">${this.esc(this.supplierName(row.supplier, row.supplier_code))}</a>
           · ${UI.date(row.period_to)}</li>`).join("")}</ul>`;
     } catch { /* Leave the empty state in place. */ }
   },
@@ -779,7 +840,7 @@ const ReconciliationView = {
         return;
       }
       UI.actionToast({ outcome: "Difference explained", next: { message: "The note is on the supplier statement" },
-        href: `#/reconciliation/supplier-statements/${encodeURIComponent(id)}` });
+        href: this.href("statements", { statement: id }) });
       const statement = await API.getJSON(`/api/reconciliation/vendor-statements/${encodeURIComponent(id)}`);
       if (button.isConnected) this.showStatement(statement);
       if (document.getElementById("stmtList")) this.loadStatements();
@@ -791,25 +852,18 @@ const ReconciliationView = {
   // ---------------------------------------------------------------- bank lines
 
   async bank(body) {
-    // The card stays for every role; the queue needs payment.view or payment.propose.
-    if (!Auth.can("payment.view", "payment.propose", "payment.record")) {
-      body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Open Bank Lines</h2></div></div><div class="card-body">${this.withheld("Bank lines are not shown to your role.")}</div></section>`;
-      return;
-    }
     const mayImport = Auth.can("payment.propose");
     const actions = document.querySelector("[data-rec-actions]");
-    if (mayImport && actions) actions.innerHTML = '<button type="button" class="btn btn-primary" id="bankImportOpen">Import bank statement</button>';
+    if (mayImport && actions) actions.innerHTML = '<button type="button" class="btn btn-primary" id="bankImportOpen">Import</button>';
     body.innerHTML = `${mayImport ? `<details class="card" id="bankImport"><summary>Import bank statement</summary>
       <div class="card-body">${PaymentsView.statementImport(null)}</div></details>` : ""}
-      <section class="card"><div class="card-head"><div><h2 class="card-title">Open bank lines</h2></div>
-      ${PaymentsView.canRead() ? '<div class="card-actions"><a class="btn btn-sm" href="#/payments/runs">Payment runs</a></div>' : ""}</div>
-      <div id="bankBox">${UI.loadingState(4, "Loading open bank lines…")}</div></section><div id="bankPreview"></div>`;
+      <div id="bankTabs"></div><div id="bankBox">${UI.loadingState(4, "Loading bank lines…")}</div><div id="bankPreview"></div>`;
     actions?.querySelector("#bankImportOpen")?.addEventListener("click", () => {
       const importBox = body.querySelector("#bankImport");
       importBox.open = true;
       importBox.querySelector("#stmtFile").focus();
     });
-    PaymentsView.wireStatementImport(body, { href: "#/reconciliation/bank", refresh: () => this.loadBank() });
+    PaymentsView.wireStatementImport(body, { href: this.href("bank"), refresh: () => this.loadBank() });
     await this.loadBank();
   },
 
@@ -817,59 +871,91 @@ const ReconciliationView = {
     const box = document.getElementById("bankBox");
     if (!box) return;
     try {
-      const rows = await API.getJSON("/api/reconciliation/bank-lines");
-      this.bankRows = rows;
-      const debit = rows.filter((row) => row.direction !== "credit").length;
-      const credit = rows.length - debit;
-      const suggested = rows.filter((row) => row.suggestions.length).length;
-      const tiles = this.tiles([
-        { label: "All open lines", value: rows.length, filter: "all", active: true },
-        { label: "Debit lines", value: debit, filter: "debit" },
-        { label: "Credit lines", value: credit, filter: "credit", tone: credit ? "warning" : "" },
-        { label: "Suggested payment", value: suggested, filter: "suggested" },
-        { label: "No suggested payment", value: rows.length - suggested, filter: "unsuggested", tone: rows.length - suggested ? "warning" : "" },
-      ], "Filter open bank lines");
-      const groups = (row) => [row.direction === "credit" ? "credit" : "debit",
-        row.suggestions.length ? "suggested" : "unsuggested"];
+      const [open, matched] = await Promise.all([API.getJSON("/api/reconciliation/bank-lines"), API.getJSON("/api/reconciliation/bank-lines/matched")]);
       if (!box.isConnected) return;
-      box.innerHTML = tiles + '<div data-bank-table></div>';
-      const host = box.querySelector("[data-bank-table]");
+      this.bankRows = open;
+      const tabs = document.getElementById("bankTabs");
       const draw = (key) => {
-        const shown = rows.filter((row) => key === "all" || groups(row).includes(key));
-        host.innerHTML = UI.dataTable({
-          label: "Open bank lines", open: true, minWidth: 810, empty: "No unmatched bank lines",
-          columns: [{ key: "reference", label: "Bank line" }, { key: "date", label: "Date" },
-            { key: "direction", label: "Direction" }, { key: "amount", label: "Amount", numeric: true },
-            { key: "reason", label: "Reason" }, { key: "status", label: "Status" }],
-          rows: shown.map((row) => ({
-            key: row.id, values: { date: row.value_date, amount: row.amount },
-            cells: {
-              reference: UI.recordButton(row.narration || "Bank line", row.utr), date: UI.date(row.value_date),
-              direction: row.direction === "credit" ? "Credit" : "Debit", amount: UI.wholeMoney(row.amount),
-              reason: UI.tableText(row.why || "—"),
-              status: UI.statusChip(row.suggestions.length ? "Match suggested" : "Unmatched", row.suggestions.length ? "info" : "waiting"),
-            },
-          })),
-        });
-        UI.bindTable(host, { onOpen: (id, opener) => {
-          const row = shown.find((entry) => String(entry.id) === id);
-          UI.openPreview(document.getElementById("bankPreview"), {
-            id: "bank-line-preview", title: "Bank line", number: row.utr || "",
-            status: UI.statusChip("Unmatched", "waiting"),
-            amount: UI.money(row.amount, true), owner: "Finance", nextStep: "Review the bank line",
-            facets: [["Date", UI.date(row.value_date)], ["Narration", this.esc(row.narration || "")]],
-            items: row.suggestions.length ? row.suggestions.map((payment) => `<div>${UI.documentNumber(payment)}</div>`).join("") : UI.recordEmpty("No suggested payments."),
-            insight: row.why ? UI.insight({ summary: row.why, recommendation: Boolean(row.suggestions.length) }) : "",
-            activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [], footer: '<div id="bankAction"></div>',
-          }, { opener });
-          this.bankAction(row);
-        } });
+        this.bankView = key;
+        tabs.innerHTML = UI.filterChips({ label: "Bank lines", items: [
+          { key: "matched", label: "Matched", count: matched.length, active: key === "matched" },
+          { key: "unmatched", label: "Unmatched", count: open.length, active: key === "unmatched" },
+        ] });
+        UI.bindFilterChips(tabs, draw);
+        if (key === "matched") this.drawMatchedBank(box, matched);
+        else this.drawOpenBank(box, open);
       };
-      draw("all");
-      UI.bindFilterChips(box, draw);
+      draw(this.bankView || (open.length || !matched.length ? "unmatched" : "matched"));
     } catch (error) {
-      box.innerHTML = this.error("Open bank lines could not load", error, "bank lines");
+      box.innerHTML = this.error("Bank lines could not load", error, "bank lines");
     }
+  },
+
+  bankLine(row) {
+    return `${UI.tableText(row.narration || "Bank line")}${row.utr ? `<div class="cell-muted">${this.esc(row.utr)}</div>` : ""}`;
+  },
+
+  drawMatchedBank(box, rows) {
+    const how = { matched: "Automatic", waiting: "Waiting for the payment", confirmed: "Confirmed by a person" };
+    box.innerHTML = UI.dataTable({
+      label: "Matched bank lines", minWidth: 760, empty: "No matched bank lines",
+      columns: [{ key: "line", label: "Bank line" }, { key: "date", label: "Date", width: 120 },
+        { key: "amount", label: "Amount", numeric: true, width: 120 }, { key: "payment", label: "Payment", width: 190 },
+        { key: "how", label: "Matched" }],
+      rows: rows.map((row) => ({
+        key: row.id, values: { date: row.value_date, amount: row.amount },
+        cells: { line: this.bankLine(row), date: row.value_date || "—", amount: UI.compactMoneySpan(row.amount),
+          payment: row.payment_no ? UI.documentNumber(row.payment_no, { href: PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "" }) : "—",
+          how: UI.statusChip(how[row.status] || row.status, row.status === "waiting" ? "waiting" : "done") },
+      })),
+    });
+    UI.bindTable(box);
+  },
+
+  drawOpenBank(box, rows) {
+    const mayConfirm = Auth.can("payment.propose");
+    const single = (row) => mayConfirm && row.direction !== "credit" && row.suggestions.length === 1;
+    box.innerHTML = UI.dataTable({
+      label: "Unmatched bank lines", open: true, minWidth: 800, empty: "No unmatched bank lines",
+      columns: [{ key: "line", label: "Bank line" }, { key: "date", label: "Date", width: 120 },
+        { key: "direction", label: "Direction", width: 90 }, { key: "amount", label: "Amount", numeric: true, width: 120 },
+        { key: "suggested", label: "Suggested payment", width: 190 }, { key: "actions", label: "Action", sort: false, width: 100 }],
+      rows: rows.map((row) => ({
+        key: row.id, values: { date: row.value_date, amount: row.amount },
+        cells: { line: this.bankLine(row), date: row.value_date || "—", direction: row.direction === "credit" ? "Credit" : "Debit",
+          amount: UI.compactMoneySpan(row.amount),
+          suggested: row.suggestions.length ? row.suggestions.map((no) => UI.documentNumber(no)).join(" ") : "—",
+          actions: single(row) ? `<button type="button" class="btn btn-sm btn-primary" data-bank-confirm="${this.esc(row.id)}">Confirm</button>`
+            : `<button type="button" class="btn btn-sm" data-row-open>Review</button>` },
+      })),
+    });
+    UI.bindTable(box, { onOpen: (id, opener) => {
+      const row = rows.find((entry) => String(entry.id) === id);
+      UI.openPreview(document.getElementById("bankPreview"), {
+        id: "bank-line-preview", title: "Bank line", number: row.utr || "",
+        status: UI.statusChip("Unmatched", "waiting"),
+        amount: UI.money(row.amount, true), owner: "Finance", nextStep: "Review the bank line",
+        facets: [["Date", UI.date(row.value_date)], ["Narration", this.esc(row.narration || "")]],
+        items: row.suggestions.length ? row.suggestions.map((payment) => `<div>${UI.documentNumber(payment)}</div>`).join("") : UI.recordEmpty("No suggested payments."),
+        insight: row.why ? UI.insight({ summary: row.why, recommendation: Boolean(row.suggestions.length) }) : "",
+        activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [], footer: '<div id="bankAction"></div>',
+      }, { opener });
+      this.bankAction(row);
+    } });
+    box.querySelectorAll("[data-bank-confirm]").forEach((button) => button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const row = rows.find((entry) => String(entry.id) === button.dataset.bankConfirm);
+      const payment = row.suggestions[0];
+      UI.confirmInline(button, {
+        question: `Match to ${payment}?`, yesLabel: "Confirm",
+        onYes: async () => {
+          const result = await API.postJSON(`/api/reconciliation/bank-lines/${encodeURIComponent(row.id)}/confirm`, { payment });
+          if (!result.ok) throw new Error(result.data.detail || "The payment was not confirmed.");
+          UI.actionToast({ outcome: "settled", number: payment, next: { message: "Bank statement matched to the payment" }, href: this.href("bank") });
+          await this.loadBank();
+        },
+      });
+    }));
   },
 
   bankAction(row) {
@@ -895,7 +981,7 @@ const ReconciliationView = {
     }) + `<div id="bankActionNote" class="field-error" role="alert"></div>`;
     const say = (message) => this.note("bankActionNote", message);
     const saved = (outcome, message, number) => {
-      UI.actionToast({ outcome, number, next: { message }, href: "#/reconciliation/bank" });
+      UI.actionToast({ outcome, number, next: { message }, href: this.href("bank") });
       box.closest("dialog")?.querySelector("[data-close-panel]").click();
       void this.loadBank();
     };

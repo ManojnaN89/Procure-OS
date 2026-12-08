@@ -811,7 +811,7 @@ const CloseView = {
     // The tab and its two cards stay for every role; reading the comparisons needs invoice.view.
     const mayRead = Auth.can("invoice.view");
     if (mayRead && id) {
-      body.innerHTML = UI.backLink("#/reconciliation/gstr2b", "GSTR-2B") + '<div id="gstResult" data-full-gst></div>';
+      body.innerHTML = UI.backLink(ReconciliationView.href("gst"), "GST credit check") + '<div id="gstResult" data-full-gst></div>';
       await this.openGst(id);
       return;
     }
@@ -859,7 +859,7 @@ const CloseView = {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      UI.actionToast({ outcome: "GSTR-2B template downloaded", next: { message: "Fill it in and import it here" }, href: "#/reconciliation/gstr2b" });
+      UI.actionToast({ outcome: "GSTR-2B template downloaded", next: { message: "Fill it in and import it here" }, href: ReconciliationView.href("gst") });
     } catch {
       this.note("gstNote", "The GSTR-2B template could not be downloaded. Reload the page to try again.");
     }
@@ -884,7 +884,7 @@ const CloseView = {
       return;
     }
     input.value = "";
-    const href = data.id == null ? "#/reconciliation/gstr2b" : `#/reconciliation/gstr2b/${encodeURIComponent(data.id)}`;
+    const href = ReconciliationView.href("gst", data.id == null ? {} : { gst: data.id });
     const message = data.already_imported ? "Stored comparison opened" : `${plural(data.results?.length || 0, "document")} compared`;
     document.getElementById("gstImportResult").innerHTML = UI.callout("success", "GSTR-2B comparison ready",
       `<p>${this.esc(message)}</p><a href="${href}">Open comparison</a>`);
@@ -954,7 +954,7 @@ const CloseView = {
     const complete = data.results.every((row) => row.outcome === "matched");
     const options = {
       id: "gstr-preview", title: "GSTR-2B comparison", number: data.gstin,
-      href: data.id == null ? "" : `#/reconciliation/gstr2b/${encodeURIComponent(data.id)}`,
+      href: data.id == null ? "" : ReconciliationView.href("gst", { gst: data.id }),
       status: UI.pill(complete ? "Matched" : "Differences", complete ? "done" : "waiting"),
       owner: complete ? "" : "Accounts payable", nextStep: complete ? "" : "Review differences",
       facets: [["Period", UI.month(data.period)]], items: '<div data-gst-detail></div>',

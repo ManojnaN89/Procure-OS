@@ -1024,6 +1024,7 @@ class BankRejection(BaseModel):
 @router.get("/vendors/{code}/bank-review/{candidate}")
 def review_candidate(code: str, candidate: PositiveInt, db: Db, ctx: Finance) -> dict[str, Any]:
     review = portal_details.bank_candidate_review(db, ctx.user_id, code, candidate)
+    review["methods"] = suppliers.verification_methods(db)  # the ways Finance may verify it, for the form
     if permissions.can_anywhere(db, ctx.user_id, "payment.view"):
         review["held"] = [
             {"id": item["no"], "due_date": item["due_date"], "amount": str(item["total"])}

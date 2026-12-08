@@ -143,6 +143,32 @@ const UI = {
     return this.money(value, true).replace(/\.00$/, "");
   },
 
+  /** Compact Indian units for cards, lists and cells: ₹48.6 K, ₹1.33 L, ₹2.4 Cr (up to 2 decimals, trailing zeros
+   * dropped); under ₹1,000 the full amount. Worked on the decimal text, never a float. */
+  compactMoney(value) {
+    const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+    if (!parts) return "—";
+    const [, sign, whole, fraction = ""] = parts;
+    const paise = BigInt(whole) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, "0")) + (fraction[2] >= "5" ? 1n : 0n);
+    const minus = sign === "-" && paise ? "−" : "";
+    if (paise < 100000n) return minus + this.wholeMoney(value).replace(/^−/, "");
+    const units = [["Cr", 1000000000n], ["L", 10000000n], ["K", 100000n]];
+    let pick = units.find(([, size]) => paise >= size);
+    let scaled = (paise * 100n + pick[1] / 2n) / pick[1];  // hundredths of the unit, rounded half up
+    const next = units[units.indexOf(pick) - 1];
+    if (next && scaled * pick[1] >= next[1] * 100n) {  // 99.999 L is ₹1 Cr
+      pick = next;
+      scaled = (paise * 100n + pick[1] / 2n) / pick[1];
+    }
+    const text = `${scaled / 100n}.${String(scaled % 100n).padStart(2, "0")}`.replace(/\.?0+$/, "");
+    return `${minus}₹${text} ${pick[0]}`;
+  },
+
+  /** The compact amount with the exact one in its tooltip. */
+  compactMoneySpan(value) {
+    return `<span title="${escapeHtml(this.money(value, true))}">${escapeHtml(this.compactMoney(value))}</span>`;
+  },
+
   displayText(value) {
     return tidyMoney(value)
       .replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w-])/g, (date) => this.date(date))
@@ -577,7 +603,7 @@ const UI = {
   },
 
   /** One key figure: what it counts, the number, and a quiet line under it. */
-  kpi({ label, value, sub = "", href = "", tone = "", delta = "", deltaHref = "" }) {
+  kpi({ label, value, sub = "", href = "", tone = "", delta = "", deltaHref = "", title = "" }) {
     const esc = escapeHtml;
     const separateLink = delta && deltaHref;
     const tag = href && !separateLink ? "a" : "div";
@@ -588,7 +614,7 @@ const UI = {
     const formattedDelta = esc(this.displayText(delta));
     const link = separateLink ? `<a class="kpi-delta" href="${esc(deltaHref)}">${formattedDelta}</a>` : formattedDelta;
     const supporting = [esc(this.displayText(sub)), link].filter(Boolean).join(" · ");
-    return `<${tag} class="kpi${classes}"${attrs}>
+    return `<${tag} class="kpi${classes}"${attrs}${title ? ` title="${esc(title)}"` : ""}>
       ${href && separateLink ? `<a class="kpi-main" href="${esc(href)}">${main}</a>` : main}
       <div class="kpi-sub">${supporting}</div>
     </${tag}>`;

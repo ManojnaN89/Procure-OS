@@ -17,7 +17,7 @@ def pending(db: Session) -> list[dict[str, Any]]:
         text(
             """
             select c.id, c.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, c.account_no, c.ifsc,
-                   c.channel, c.submitted_by, c.submitted_at,
+                   c.channel, c.submitted_by, c.submitted_at, c.evidence_document_id,
                    (select a.account_no from supplier_bank_account a where a.supplier_code = c.supplier_code
                       and a.verified order by a.verified_on desc nulls last, a.id desc limit 1) as old_account,
                    (select e.at from audit_event e where e.entity = 'supplier_bank_candidate'
@@ -37,7 +37,7 @@ def pending(db: Session) -> list[dict[str, Any]]:
                 "old_account": mask(r["old_account"]) if r["old_account"] else None,
                 "new_account": mask(r["account_no"]), "ifsc": r["ifsc"],
                 "requested_by": r["person"] or ("The supplier" if r["channel"] == "portal" else "Staff"),
-                "channel": r["channel"], "submitted_at": r["submitted_at"],
+                "channel": r["channel"], "submitted_at": r["submitted_at"], "evidence_id": r["evidence_document_id"],
                 "callback_at": r["callback_at"],
             }
         )  # fmt: skip
