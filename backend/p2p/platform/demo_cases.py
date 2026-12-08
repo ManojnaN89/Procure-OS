@@ -201,7 +201,19 @@ class _Run:
     def invited(self, rfq: str) -> list[str]:
         return [r[0] for r in self.q("select supplier_code from rfq_supplier where rfq_no = :n order by 1", n=rfq)]
 
-    def quote(self, rfq: str, supplier: str, prices: dict[int, str], gst: int, *, delivery_days: int = 5) -> None:
+    def quote(
+        self,
+        rfq: str,
+        supplier: str,
+        prices: dict[int, str],
+        gst: int,
+        *,
+        delivery_days: int = 5,
+        max_qty: dict[int, int] | None = None,
+        **terms: Any,
+    ) -> None:
+        """A buyer enters a supplier's quote; `max_qty` is what a supplier can supply of a line when less than asked and
+        `terms` are the quote's own terms (freight, packing_forwarding, insurance, one_off_charge, price_basis ...)."""
         self.db.rollback()
         quotes.enter_quote(
             self.db,
@@ -215,9 +227,11 @@ class _Run:
                         unit_price=Decimal(price),
                         gst_rate=Decimal(gst),
                         delivery_days=delivery_days,
+                        qty=Decimal((max_qty or {})[line]) if line in (max_qty or {}) else None,
                     )
                     for line, price in prices.items()
                 ],
+                **terms,
             ),
             user(self.login(BUYER)),
             now=datetime.combine(self.today, time(12), IST),
@@ -375,6 +389,18 @@ class _Run:
         requester: str = OPERATIONS,
         cost_centre: str = "CC-PRD",
     ) -> str:
+        return self.request_lines([(item_code, qty)], need, reason, requester=requester, cost_centre=cost_centre)
+
+    def request_lines(
+        self,
+        wanted: list[tuple[str, int]],
+        need: date,
+        reason: str,
+        *,
+        requester: str = OPERATIONS,
+        cost_centre: str = "CC-PRD",
+    ) -> str:
+        """One typed request with a line per item (the first item's category heads it), submitted by the requester."""
         self.db.rollback()
         self.at(9)
         actor = user(self.login(requester))
@@ -382,55 +408,83 @@ class _Run:
         department = str(
             self.db.execute(text("select department_code from org_user where code = :c"), {"c": code}).scalar_one()
         )
-        item = drafts.item_info(self.db, [item_code])[item_code]
-        unit, factor = drafts.purchase_unit(item)
-        quantity = Decimal(qty)
-        estimate = estimates.for_item(self.db, item_code, unit, quantity, self.today, item["standard_price"], LOCATION)
-        if estimate is None:
-            raise demo.DemoError(f"{item_code} has no estimate on {self.today}")
-        line = drafts.DraftLine(
-            item_code,
-            item["name"],
-            quantity,
-            unit,
-            quantity * factor,
-            estimate.price,
-            _money(quantity * estimate.price),
-            need,
-            item["gl"],
-            reason,
-            category_code=item["category_code"],
-            stock_qty=quantity * factor,
-            est_source=estimate.source,
-            cost_centre_code=cost_centre,
-        )
+        info = drafts.item_info(self.db, [item for item, _ in wanted])
+        lines = []
+        for item_code, qty in wanted:
+            item = info[item_code]
+            unit, factor = drafts.purchase_unit(item)
+            quantity = Decimal(qty)
+            estimate = estimates.for_item(
+                self.db, item_code, unit, quantity, self.today, item["standard_price"], LOCATION
+            )
+            if estimate is None:
+                raise demo.DemoError(f"{item_code} has no estimate on {self.today}")
+            lines.append(
+                drafts.DraftLine(
+                    item_code,
+                    item["name"],
+                    quantity,
+                    unit,
+                    quantity * factor,
+                    estimate.price,
+                    _money(quantity * estimate.price),
+                    need,
+                    item["gl"],
+                    reason,
+                    category_code=item["category_code"],
+                    stock_qty=quantity * factor,
+                    est_source=estimate.source,
+                    cost_centre_code=cost_centre,
+                )
+            )
         request = drafts.DraftRequest(
-            LOCATION, item["category_code"], "normal", [line], department=department, requester=code
+            LOCATION, info[wanted[0][0]]["category_code"], "normal", lines, department=department, requester=code
         )
         no = drafts.write(self.db, actor, request, as_of=self.today, source_ref=reason, justification=reason)
         self.db.commit()
         self.call(requester, "POST", f"/api/requisitions/{no}/submit", {"override_reason": reason})
         return no
 
-    def rfq(self, request: str, item: str, base: str, *, preferred: str | None = None, lead: int = 5) -> str:
+    def open_rfq(self, request: str, item: str) -> tuple[str, list[str], int]:
+        """Source the request, send its quotation request and say who was asked and the item's GST rate today."""
         self.at(11)
         self.source(request)
         rfq, proposal = self.rfq_of(request)
         self.send_rfq(rfq, proposal)
-        invited = self.invited(rfq)
-        if preferred and preferred not in invited:
-            raise demo.DemoError(f"{preferred} was not invited to {rfq}")
         before, after, change = self.q(
             "select gst_rate_before, gst_rate_after, gst_rate_change_date from item where code = :i", i=item
         )[0]
         gst = current_gst_rate(Decimal(before), Decimal(after), change, self.today)
         if gst is None:
             raise demo.DemoError(f"{item} has no GST rate on {self.today}")
+        return rfq, self.invited(rfq), int(gst)
+
+    def rfq(self, request: str, item: str, base: str, *, preferred: str | None = None, lead: int = 5) -> str:
+        rfq, invited, gst = self.open_rfq(request, item)
+        if preferred and preferred not in invited:
+            raise demo.DemoError(f"{preferred} was not invited to {rfq}")
         for index, supplier in enumerate(invited, 1):
             price = Decimal(base) if supplier == preferred else Decimal(base) + 2 * index
-            self.quote(rfq, supplier, {1: str(price)}, int(gst), delivery_days=lead)
+            self.quote(rfq, supplier, {1: str(price)}, gst, delivery_days=lead)
         self.stamp("rfq", rfq, created_at=11, confirmed_at=11, sent_at=11)
         return rfq
+
+    def stamp_order(self, po: str) -> None:
+        """Date an order's own steps (made, approved, sent) on the day the story is told."""
+        approved_at, sent_at = self.q("select approved_at, sent_at from po where no = :n", n=po)[0]
+        stamps = {"created_at": 13}
+        if approved_at:
+            stamps["approved_at"] = 14
+            self.stamp("po_approved_version", po, approved_at=14)
+            if self.q(
+                "select 1 from po_approval_step s join po p on p.no = s.po_no and p.approval_round = s.round "
+                "where s.po_no = :n and s.status = 'approved'",
+                n=po,
+            ):
+                self.stamp("po_approval_step", po, acted_at=14)
+        if sent_at:
+            stamps["sent_at"] = 15
+        self.stamp("po", po, **stamps)
 
     def buy(
         self,
@@ -473,20 +527,7 @@ class _Run:
             self.approve_order(po)
         if send:
             self.send_order(po, acknowledge=False)
-        approved_at, sent_at = self.q("select approved_at, sent_at from po where no = :n", n=po)[0]
-        stamps = {"created_at": 13}
-        if approved_at:
-            stamps["approved_at"] = 14
-            self.stamp("po_approved_version", po, approved_at=14)
-            if self.q(
-                "select 1 from po_approval_step s join po p on p.no = s.po_no and p.approval_round = s.round "
-                "where s.po_no = :n and s.status = 'approved'",
-                n=po,
-            ):
-                self.stamp("po_approval_step", po, acted_at=14)
-        if sent_at:
-            stamps["sent_at"] = 15
-        self.stamp("po", po, **stamps)
+        self.stamp_order(po)
         return po
 
     def receive(
@@ -972,6 +1013,8 @@ def _configure_setting(db: Session, key: str, value: str) -> None:
 
 def populate(slug: str = demo.MAIN) -> Populated:
     """Create the review queue in an empty Apex company."""
+    from p2p.platform import demo_cases_buyer as buyer_cases  # noqa: PLC0415 - it builds on this module's _Run
+
     demo.require_local_database()
     with tenants.control_session() as control:
         if control.execute(text("select 1 from tenant where slug = :s"), {"s": slug}).first() is None:
@@ -993,6 +1036,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
             _blocked_and_held(run)
             _msme(run)
             _buyer_queue(run)
+            buyer_cases.populate(run)
             _import_and_mail(run)
             price_measures.record(run.db, run.today)
             planned, _ = replenishment.plan(run.db, run.today)

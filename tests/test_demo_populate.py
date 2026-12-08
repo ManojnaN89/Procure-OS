@@ -99,9 +99,11 @@ def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(r
                 assert len(tiles) == 4
                 counts = {tile["key"]: tile["value"].split()[0] for tile in tiles}
                 if board == "buyer":
-                    assert counts["requests-to-buy"] == "2"
+                    # the two approved lines of the older cases and the ERP requisition, not yet sourced
+                    assert counts["requests-to-buy"] == "3"
                     assert counts["quotes-to-award"] == "3"
-                    assert counts["orders-not-confirmed"] == "1"
+                    # the packaging order nobody answered and the shafts the foundry asks a higher price on
+                    assert counts["orders-not-confirmed"] == "2"
                 elif board == "operations":
                     assert counts["production-risk"] == "2"
                     delivery = next(tile for tile in tiles if tile["key"] == "deliveries")
@@ -321,3 +323,113 @@ def test_parts_whose_store_check_is_unconfirmed_are_not_called_short(review: Rev
     parts = row["detail"]["parts"]
     assert parts and all(part["status"] != "Short" for part in parts if part["status"] != "In stock")
     assert any(part["status"] == "Stock check to confirm" for part in parts)
+
+
+def _as(client: TestClient, login: str) -> dict[str, str]:
+    signed = client.post("/api/auth/login", json={"email": f"{login}@apexpumps.example", "password": demo.DEV_PASSWORD})
+    assert signed.status_code == 200, signed.text
+    return {"Authorization": "Bearer " + signed.json()["access_token"]}
+
+
+@pytest.mark.scenario
+def test_every_buyer_situation_of_the_new_screens_has_a_case_in_apex(review: Review) -> None:
+    # Given the populated Apex company and the Buyer and the Manager signed in
+    cases = review.result.cases
+    previous_day = business_today() if today_is_pinned() else None
+    pin_today(REVIEW_DAY)
+    try:
+        with TestClient(app) as client:
+            buyer, manager = _as(client, "buyer"), _as(client, "manager")
+
+            def comparison(rfq: str) -> dict:  # type: ignore[type-arg]
+                got = client.get(f"/api/rfqs/{rfq}", headers=buyer)
+                assert got.status_code == 200, got.text
+                return got.json()["comparison"]  # type: ignore[no-any-return]
+
+            # then an RFQ was awarded to an eligible supplier the rule did not recommend, with its coded reason
+            elsewhere = cases["RFQ awarded to a supplier other than the recommended one"]
+            (line,) = comparison(elsewhere)["lines"]
+            assert line["award_reason_code"] == "earlier_delivery" and line["awarded"] != line["recommended"]
+            timeline = client.get(f"/api/rfqs/{elsewhere}/timeline", headers=buyer).json()
+            assert "instead of recommended" in " ".join(str(e["what"]) for group in timeline.values() for e in group)
+
+            # and an award to a quote that fails a must-have waits in the Manager's inbox as a proposal
+            waiting = cases["RFQ award waiting for the Manager (a quote fails a must-have)"]
+            status = review.db.scalar(text("select status from rfq where no = :n"), {"n": waiting})
+            assert status == "award_proposed"
+            pending = review.db.scalars(
+                text(
+                    "select id from proposal where action = 'rfq.award_short' and status = 'pending' "
+                    "and payload->>'rfq' = :n"
+                ),
+                {"n": waiting},
+            ).all()
+            assert len(pending) == 1
+            inbox = client.get("/api/decisions", headers=manager).json()
+            assert waiting in [item["record"] for item in inbox["items"]]
+
+            # and one requisition is split between a contract order and an RFQ, one line shared by two suppliers
+            request = cases["Requisition split between an RFQ and a contract order"]
+            page = client.get(f"/api/requisitions/{request}", headers=buyer).json()["page"]
+            contract, shared, single = page["sourcing"]
+            assert contract["rfq"] is None and len(contract["orders"]) == 1
+            assert shared["rfq"]["no"] == single["rfq"]["no"] == cases["Capacitor line shared between two suppliers"]
+            assert len(shared["orders"]) == 2 and len(single["orders"]) == 1
+            assert len({o["supplier"] for o in shared["orders"]}) == 2
+
+            # and a quote read from an email waits for the Buyer, beside a typed quote linked to copper with charges
+            mixed = cases["Quote with a price linked to copper and extra charges"]
+            draft = review.db.scalar(text("select status from quote_draft where rfq_no = :n"), {"n": mixed})
+            assert draft == "pending"
+            copper = next(s for s in comparison(mixed)["suppliers"] if s["price_basis"] == "linked")
+            assert copper["price_metal"] == "copper" and Decimal(copper["one_off_charge"]) > 0
+            assert Decimal(copper["insurance"]) > 0 and Decimal(copper["packing_forwarding"]) > 0
+
+            # and one comparison holds a supplier with a long history beside new ones
+            history = {
+                s["code"]: (s["history_receipts"], s["new_supplier"]) for s in comparison(elsewhere)["suppliers"]
+            }
+            assert history["SUP-001"][0] >= 5 and not history["SUP-001"][1]
+            assert any(new for _, new in history.values())
+
+            # and a supplier asks for a price change on an order whose thread holds our follow-up and its reply
+            order = cases["Supplier asks for a price change on an order"]
+            changes = review.db.scalars(text("select status from po_change where po_no = :n"), {"n": order}).all()
+            assert changes == ["proposed"]
+            board = client.get("/api/workspace/board/buyer", headers=buyer).json()
+            assert next(r for r in board["queue"] if r["record"] == order)["action"] == "Review"
+            thread = client.get(f"/api/purchase-orders/{order}/messages", headers=buyer).json()["suppliers"][0]
+            assert [m["direction"] for m in thread["messages"]][-2:] == ["out", "in"] and thread["unanswered"] == 1
+    finally:
+        pin_today(previous_day)
+
+
+@pytest.mark.scenario
+def test_the_approval_rule_follows_where_a_request_came_from(review: Review) -> None:
+    cases = review.result.cases
+
+    def decision(no: str) -> tuple[str, str]:
+        row = review.db.execute(
+            text("select status, coalesce(decision_reason, '') from request where no = :n"), {"n": no}
+        ).one()
+        return str(row[0]), str(row[1])
+
+    # the ERP's requisition approved itself at a value above the Manager's band, with the system's reason
+    status, why = decision(cases["ERP purchase requisition approved by the system"])
+    assert status == "approved" and why.startswith("Created by the system from an ERP purchase requisition")
+    # a typed request and a store-check shortfall of about the same value wait for the Manager
+    for case in ("Typed request waiting for the Manager", "Store-check shortfall request waiting for the Manager"):
+        status, why = decision(cases[case])
+        assert status == "submitted" and "Waiting for approval by" in why, case
+    # and the dashboard names the next step of the approved, unsourced lines as the requisition page does:
+    # a contract line is Create PO, no contract is Create RFQ, a single-source item is Ask Manager
+    previous_day = business_today() if today_is_pinned() else None
+    pin_today(REVIEW_DAY)
+    try:
+        with TestClient(app) as client:
+            board = client.get("/api/workspace/board/buyer", headers=_as(client, "buyer")).json()
+    finally:
+        pin_today(previous_day)
+    actions = {r["record"]: r["action"] for r in board["queue"] if r["reason"] == "To source"}
+    assert actions[cases["ERP purchase requisition approved by the system"]] == "Create PO"
+    assert set(actions.values()) == {"Create PO", "Create RFQ", "Ask Manager"}
