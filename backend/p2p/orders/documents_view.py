@@ -33,7 +33,8 @@ def _versions(db: Session, po_no: str, supplier: str) -> tuple[list[dict[str, An
                 "at": v["sent_at"] or v["made_at"],
                 "by": v["made_by_name"],
                 "note": said.get(int(v["version"])) or ("As first sent" if int(v["version"]) == 1 else v["reason"]),
-                "has_file": bool(v["document"]),
+                "has_file": bool(v["document"])
+                or bool(v["current"]),  # the current one is drawn live until it is issued
             }
         )
         if v["acknowledged_at"]:
@@ -108,6 +109,14 @@ def documents(db: Session, po_no: str) -> dict[str, Any]:
         {"n": po_no},
     ).scalar_one()
     sent, acknowledged = _versions(db, po_no, str(supplier))
+    if not sent:  # an order made before versions were kept still has its document
+        row = db.execute(
+            text(
+                "select p.version, p.created_at, b.name from po p left join org_user b on b.code = p.buyer where p.no = :n"
+            ),
+            {"n": po_no},
+        ).one()
+        sent = [{"version": row[0], "current": True, "at": _iso(row[1]), "by": row[2], "note": None, "has_file": True}]
     return {
         "versions": sent,
         "acknowledgements": acknowledged,

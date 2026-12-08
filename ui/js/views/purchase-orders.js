@@ -300,10 +300,6 @@ const PurchaseOrdersView = {
     return null;
   },
 
-  /** The latest reminder to the supplier, from Autopilot or from a buyer. */
-  lastReminder(po) {
-    return [po.delivery_reminded_at, ...(po.reminders || []).map((r) => r.at)].filter(Boolean).sort().at(-1) || "";
-  },
 
   /** "Reminded today" / "Reminded 2d ago": the last reminder a person sent from here. */
   remindedWords(at) {
@@ -754,38 +750,6 @@ const PurchaseOrdersView = {
     });
   },
 
-  currentState(po, steps) {
-    const status = this.displayStatus(po);
-    const change = po.supplierStage?.change_status;
-    if (["cancelled", "rejected"].includes(status)) {
-      return [Terms.plain(status), po.cancel_reason || this.nowNote(po)];
-    }
-    if (status === "closed") return ["Order closed", po.closure?.blockers?.[0]?.words];
-    if (po.hold_reason) return ["On hold", po.hold_reason];
-    if (["pending", "submitted"].includes(status)) return ["Waiting for approval", this.nowNote(po)];
-    if (status === "draft") return ["Draft", "Waiting to be submitted for approval"];
-    if (status === "approved") return po.sending ? ["Sending to supplier"] : ["Ready to send", "Waiting to be sent to the supplier"];
-    if (["proposed", "waiting_approval"].includes(change)) return ["Supplier change requested",
-      change === "proposed" ? "Waiting for Buyer review" : "Waiting for Manager review"];
-    if (po.delivery_days_late) return [status === "part_received" ? "Waiting for the remaining delivery" : "Waiting for delivery",
-      this.lastReminder(po) ? `Last reminder sent ${UI.date(this.lastReminder(po))}` : `no reminder sent to ${po.supplier} yet`,
-      `${plural(po.delivery_days_late, "day")} late`];
-    if (status === "sent") return ["Waiting for supplier acceptance",
-      po.ack_due_on ? `Confirmation due ${UI.date(po.ack_due_on)}` : "",
-      po.ack_days_late ? `${plural(po.ack_days_late, "day")} late` : ""];
-    const next = steps.find((step) => !step.done);
-    if (next?.name === "Receive") return ["Waiting for delivery", po.delivery_due ? `Due ${UI.date(po.delivery_due)}` : ""];
-    if (next?.name === "Service") return ["Waiting for service confirmation"];
-    if (next?.name === "Quality") return next.failed ? ["Quality check failed", "Some items were rejected"] : ["Waiting for quality check"];
-    if (next?.name === "Invoice") {
-      return next.failed ? ["Invoice blocked", "Finance needs to review the invoice"] : ["Waiting for invoice"];
-    }
-    if (next?.name === "Paid") {
-      const invoice = po.invoice_progress?.records?.find((row) => row.status !== "paid");
-      return invoice?.status === "blocked" ? ["Invoice blocked", "Finance needs to review the invoice"] : ["Waiting for payment"];
-    }
-    return ["Paid", po.closure?.blockers?.[0]?.words];
-  },
 
   rfqLink(po, tab = "quotes") {
     return po.rfq_no && Auth.can("rfq.create", "rfq.send", "po.approve", "contract.manage", "contract.activate", "audit.view")
@@ -1046,33 +1010,6 @@ const PurchaseOrdersView = {
     return Boolean(po.supplierStage?.can_reopen && Auth.can("po.send"));
   },
 
-  /** One sentence: who acts next, or what happened last. Plain text; the flow strip escapes it. */
-  nowNote(po) {
-    const s = this.displayStatus(po);
-    if (s === "sent" && po.supplierStage?.change_status === "proposed") return "The buyer reviews the supplier’s answer.";
-    if (s === "sent" && po.supplierStage?.change_status === "waiting_approval") return "The Manager reviews the supplier’s change.";
-    if (s === "cancelled" && po.supplierStage?.kind === "decline" && po.supplierStage.change_status === "accepted") {
-      return "The supplier declined. The buyer chooses another supplier.";
-    }
-    // a stopped strip already says "Cancelled" or "Rejected"; it adds only what the person does not know yet
-    if (s === "cancelled") return "";
-    if (s === "rejected") return "no supplier was sent it.";
-    if (po.hold_reason) return UI.displayText(po.hold_reason);
-    if (s === "pending" || s === "submitted") {
-      return po.waiting_for ? `Waiting for ${po.waiting_for} to approve version ${po.version}.` : `Waiting for an approver for version ${po.version}.`;
-    }
-    if (s === "approved") return po.sending ? "The system is sending this order." : "Approved: a buyer sends it to the supplier.";
-    if (s === "sent") {
-      const due = po.ack_due_on ? ` Confirmation ${po.ack_overdue ? "was" : "is"} due on ${UI.date(po.ack_due_on)}.` : "";
-      if (po.ack_overdue) return `The supplier has not confirmed this order yet.${due}`;
-      return `Sent to the supplier on ${UI.date(po.sent_at)}; waiting for it to confirm the delivery dates.${due}`;
-    }
-    if (s === "acknowledged") return `The supplier confirmed version ${po.acknowledged_version} on ${UI.date(po.acknowledged_at)}; waiting for the goods.`;
-    if (s === "part_received") return "Part of the goods have arrived; the store receives the rest.";
-    if (s === "received") return "All the goods have arrived.";
-    if (s === "closed") return "what was still to come was closed.";
-    return "";
-  },
 
   // ------------------------------------------------------------------ the one action bar
 
@@ -1406,25 +1343,6 @@ const PurchaseOrdersView = {
     </section>`;
   },
 
-  orderInsight(po, decision) {
-    const checks = po.touchless_checks || [];
-    const rule = po.touchless_rule && UI.ruleWords(po.touchless_rule);
-    const item = po.lines?.find((line) => line.status !== "cancelled")?.name;
-    const facts = [item, po.supplier, po.total == null ? "" : UI.wholeMoney(po.total)].filter(Boolean).join(" · ");
-    const reason = po.hold_reason || po.cancel_reason || decision?.reason || po.touchless_note || this.nowNote(po);
-    const summary = [facts, reason].filter(Boolean).join(". ");
-    const triggered = [po.touchless ? "Autopilot" : po.buyer_name, po.created_at && UI.date(po.created_at)].filter(Boolean).join(" · ");
-    const policyChecks = (decision?.checks || []).map(({ code, status }) =>
-      [Terms.plain(code), this.esc({ pass: "Passed", fail: "Not met", skip: "Skipped" }[status] || Terms.plain(status))]);
-    const canApprove = po.approval?.can_act;
-    const recommendation = canApprove ? "" : Why.awards(po.supplier_recommendations);
-    return UI.insight({ summary: UI.displayText(summary),
-      details: UI.facts([["Checked by", this.esc(triggered)], ["Rule", this.esc(rule)],
-        ["Policy version", this.esc(decision?.policy_revision)], ...policyChecks])
-        + checks.map(({ detail, passed }) => `<p>${UI.documentText(detail)} · ${passed ? "Passed" : "Not met"}</p>`).join("")
-        + (recommendation ? `<details class="more"><summary>Supplier recommendation</summary>${recommendation}</details>` : ""),
-    }) + (canApprove ? DecisionsView.orderEvidence(po) : "");
-  },
 
   /**
    * Advances are a payment concern. The card is drawn for every role, so the page looks the same to everyone; a role
@@ -2156,7 +2074,6 @@ const PurchaseOrdersView = {
     const waiting = changes.filter((c) => c.status === "proposed" || c.status === "waiting_approval");
     if (waiting.length) {
       this.setTabCount("supplier", waiting.length, waiting.some((c) => c.can_decide));
-      this.setNow(this.changeNow(waiting[0]));
     }
     if (!changes.length) { box.innerHTML = ""; return; }
     box.innerHTML = `<section class="card">
@@ -2242,16 +2159,5 @@ const PurchaseOrdersView = {
     </div>`;
   },
 
-  /** The one sentence over the page when a change waits: what was asked, and who it waits for. */
-  changeNow(c) {
-    const who = c.can_decide ? "It is yours to decide." : c.waiting_for ? `It waits for ${c.waiting_for}.` : "";
-    return `The supplier asked for a change: ${c.what}.${who ? ` ${who}` : ""}`;
-  },
 
-  /** Replaces the flow strip's own sentence with one that knows what this order's page has read. */
-  setNow(text) {
-    if (!text) return;
-    const next = document.getElementById("poNextStep");
-    if (next) next.innerHTML = `<strong>Review supplier change</strong> · ${this.esc(text)}`;
-  },
 };

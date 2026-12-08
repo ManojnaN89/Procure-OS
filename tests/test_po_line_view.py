@@ -41,7 +41,11 @@ def test_with_no_earlier_purchase_the_variance_is_against_the_estimate(store: Se
 
     # Then the reference is the estimate and the variance is (100 - 90) x 10 = 100.00, 11.1 percent
     assert variance["kind"] == "estimate" and variance["reference_on"] is None
-    assert (D(variance["per_unit"]), D(variance["amount"]), variance["pct"]) == (D("10"), D("100.00"), "11.1")
+    assert (D(variance["per_unit"]), D(variance["amount"]), variance["pct"]) == (
+        D("10"),
+        D("100.00"),
+        "11.1",
+    )
 
 
 def test_the_last_price_paid_before_the_order_beats_the_estimate_and_names_its_date(
@@ -50,7 +54,10 @@ def test_the_last_price_paid_before_the_order_beats_the_estimate_and_names_its_d
     # Given an earlier purchase of the item at 95.00 for the same place, and a later one that must not count
     po_no, headers = _order(store)
     place = store.execute(text("select ship_to_location from po")).scalar_one()
-    for number, day, price in (("OLD-1", "2026-10-01", "95"), ("LATE-1", "2026-12-20", "50")):
+    for number, day, price in (
+        ("OLD-1", "2026-10-01", "95"),
+        ("LATE-1", "2026-12-20", "50"),
+    ):
         store.execute(
             text(
                 "insert into order_history (po_no, line_no, item_code, location_code, ordered_on, qty, uom, unit_price) "
@@ -100,7 +107,12 @@ def test_a_receipt_short_of_the_promised_date_shows_in_the_schedule_and_the_tota
     (slot,) = order["lines"][0]["schedule"]
 
     # Then the slot is short by 4 with the receipt named, and the order's total variance is the line's
-    assert (slot["on"], D(slot["qty"]), slot["state"], D(slot["short"])) == ("2026-11-20", D("10"), "short", D("4"))
+    assert (slot["on"], D(slot["qty"]), slot["state"], D(slot["short"])) == (
+        "2026-11-20",
+        D("10"),
+        "short",
+        D("4"),
+    )
     assert [(r["ref"].startswith("GRN"), D(r["qty"])) for r in slot["received"]] == [(True, D("6"))]
     assert D(order["variance_total"]["amount"]) == D(order["lines"][0]["variance"]["amount"])
     assert order["request_nos"]
@@ -121,3 +133,28 @@ def test_the_documents_are_grouped_with_the_receipt_and_the_version_with_who_and
     (receipt,) = groups["receipts"]
     assert receipt["no"].startswith("GRN") and receipt["note"].endswith("6 of 10") and receipt["by"]
     assert groups["acknowledgements"] == [] and groups["dispatch_notes"] == []
+
+
+def test_the_trail_names_how_the_request_was_approved_or_that_it_needed_no_approval(
+    store: Session, outbox: Outbox
+) -> None:
+    from p2p.approvals import outcome
+
+    # Given an order whose request went through the approval rules
+    po_no, headers = _order(store)
+    request_no = store.execute(text("select request_no from po where no = :n"), {"n": po_no}).scalar_one()
+
+    # When the order page asks how it was approved
+    given = client.get(f"/api/purchase-orders/{po_no}", headers=headers).json()["record"]["request_approval"]
+
+    # Then it is a person or the value rule, with a date; and with no approval on record it is nothing at all
+    assert given["kind"] in ("person", "automatic") and given["at"]
+    assert (given["kind"] == "person") == bool(given["name"])
+    store.execute(text("delete from approval_step where request_no = :n"), {"n": request_no})
+    store.execute(
+        text("delete from audit_event where entity = 'request' and entity_id = :n"),
+        {"n": request_no},
+    )
+    store.commit()
+    assert outcome.of_request(store, request_no) is None
+    assert outcome.of_request(store, None) is None

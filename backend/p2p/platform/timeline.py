@@ -354,10 +354,12 @@ def _awards(db: Session, who: _Who, rfq_no: str) -> list[Event]:
         for supplier, lines in by_supplier.items():
             name = who.suppliers.get(supplier, supplier)
             what = f"Awarded {_items(db, rfq_no, sorted(lines))} to {name}"
-            recommended = {
-                next((o["supplier"] for o in (after.get("ranking") or {}).get(str(n), []) if o.get("rank") == 1), None)
-                for n in lines if n in overridden
-            } - {supplier, None}  # fmt: skip
+            recommended: set[str] = set()
+            for n in lines:
+                ranked = (after.get("ranking") or {}).get(str(n), []) if n in overridden else []
+                first = next((str(o["supplier"]) for o in ranked if o.get("rank") == 1), None)
+                if first and first != supplier:
+                    recommended.add(first)
             if recommended:
                 what += f" instead of recommended {_names(sorted(who.suppliers.get(c, c) for c in recommended))}"
                 if row["reason"]:

@@ -1199,13 +1199,13 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
             form.get_by_role("button", name="Save the quote", exact=True).click()
 
         enter("S1", "120", "10", "5")  # net 108
-        expect(buyer.get_by_text("Quotes in (1/2)", exact=True)).to_be_visible()
+        expect(buyer.get_by_text("1 of 2 quoted", exact=True)).to_be_visible()
         matrix = quotes.get_by_role("table", name=re.compile(r"^Quote comparison"))
         bravo = matrix.locator('th[data-supplier="S2"]')
         expect(bravo).to_contain_text("No quote yet")
         expect(bravo.get_by_role("button", name="Enter quote", exact=True)).to_be_visible()
         enter("S2", "110", "0", "3")
-        expect(buyer.get_by_text("Quotes in (2/2)", exact=True)).to_be_visible()
+        expect(buyer.get_by_text("2 of 2 quoted", exact=True)).to_be_visible()
         alpha = matrix.locator('th[data-supplier="S1"]')
         expect(alpha.get_by_text("Recommended", exact=True)).to_be_visible()
         expect(matrix.locator("thead th[data-supplier]").first).to_have_attribute("data-supplier", "S1")  # first column
@@ -1266,8 +1266,8 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(trail.get_by_role("link", name="RFQ", exact=True)).to_have_attribute(
             "href", "#/rfqs/RFQ-UI-1?tab=quotes"
         )
-        expect(trail.get_by_role("link", name="Award", exact=True)).to_be_visible()
-        expect(buyer.locator("#poNextStep")).to_contain_text("Vikram Procure")
+        expect(trail.get_by_text("Award", exact=True)).to_have_count(0)  # the award is part of the RFQ step
+        expect(buyer.locator(".rec-head")).to_contain_text("Vikram Procure")
         expect(buyer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
         expect(buyer.locator("dialog[data-row-panel]")).to_have_count(0)
 
@@ -1283,9 +1283,9 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         order_decision = admin.get_by_role("dialog", name=re.compile(r"^Approve the order"))
         expect(order_decision.get_by_role("button", name="Send code", exact=True)).to_have_count(0)
         order_decision.get_by_role("button", name="Confirm", exact=True).click()
-        admin.get_by_role("tab", name="History", exact=True).click()
-        admin.get_by_text("Approval and budget", exact=True).click()
-        expect(admin.get_by_role("tabpanel", name="History")).to_contain_text("Approved by Vikram Procure")
+        admin.locator("#poMoreActions").get_by_text("More", exact=True).click()
+        admin.get_by_role("button", name="Approval and budget", exact=True).click()
+        expect(admin.locator("[data-record-preview]")).to_contain_text("Approved by Vikram Procure")
         po_no = made.waiting[0]
         db.execute(
             text(
@@ -1305,16 +1305,17 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.get_by_role("dialog", name=re.compile("^Send PO")).get_by_role("button", name="Confirm").click()
         buyer.get_by_role("tab", name="Delivery", exact=True).click()
         receipts = buyer.get_by_role("tabpanel", name="Delivery")
+        receipts.get_by_text("Terms and supplier", exact=True).click()
         expect(receipts.get_by_text(re.compile(r"Contact S1.*s1@supplier\.example"))).to_be_visible()
-        buyer.get_by_role("button", name="Record confirmation", exact=True).click()
+        buyer.get_by_role("button", name="Confirm", exact=True).click()
         buyer.locator("#poAckNote").fill("Confirmed by phone")  # each line on the date ordered; how it confirmed
         buyer.locator("#poAck").click()
         buyer.get_by_role("dialog", name="Record the supplier confirmation?").get_by_role(
             "button", name="Confirm"
         ).click()
-        expect(receipts.get_by_text(re.compile(r"Acknowledged version 1"))).to_be_visible()
-        expect(receipts.get_by_text("Supplier accepted", exact=True)).to_be_visible()
-        expect(receipts.get_by_text("Nothing from the supplier yet", exact=True)).to_have_count(0)
+        expect(buyer.locator(".rec-head")).to_contain_text("Confirmed by supplier")
+        buyer.get_by_role("tab", name="History", exact=True).click()
+        expect(buyer.locator("[data-po-history]")).to_contain_text("Recorded the supplier's confirmation of version 1")
 
         # the supplier wrote about the order and the agent left it for a person: the buyer sees it on the order and in My work
         email_id = db.execute(
@@ -1335,17 +1336,13 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.goto(f"{URL}/#/my-work")  # the legacy workspace still opens the task queue
         expect(buyer.locator("#appContent")).to_contain_text("Supplier messages to read")
         buyer.locator("#appContent").get_by_role("link", name=f"{po_no}: Re: delivery date").click()
-        buyer.get_by_role("tab", name="Delivery").click()
-        panel = buyer.locator("#supplierMessagesPanel")
-        expect(panel).to_contain_text("Re: delivery date")
-        expect(panel).to_contain_text("Needs review")
-        panel.get_by_role("button", name="Re: delivery date", exact=True).click()
-        message = buyer.locator("#supplierMessagePanel")
-        expect(message).to_contain_text("Draft reply")
-        expect(message).to_contain_text("Thank you, please confirm the date in writing.")
-        message.get_by_role("button", name="Close panel").click()
-        panel.get_by_role("button", name="Send due reminders", exact=True).click()
-        expect(buyer.locator("#chaseNote")).to_contain_text(re.compile(r"\d+ reminders? emailed"))
+        buyer.get_by_role("tab", name=re.compile(r"^Messages")).click()
+        thread = buyer.locator("[data-po-messages]")
+        expect(thread.get_by_role("log")).to_contain_text("Read by system")
+        expect(thread.get_by_role("button", name="Send", exact=True)).to_be_disabled()  # nothing written yet
+        thread.get_by_role("textbox").fill("Thank you, the date is fine.")
+        thread.get_by_role("button", name="Send", exact=True).click()
+        expect(thread.get_by_role("log")).to_contain_text("Thank you, the date is fine.")
 
         db.execute(text("update item set inspection_required = true where code = 'A'"))  # quality checks it first
         db.commit()
@@ -1531,7 +1528,7 @@ def test_the_buyer_checks_a_reply_read_from_email_corrects_one_value_and_confirm
             expect(delivery).to_have_value(promised)
         panel.get_by_role("button", name="Confirm this quote", exact=True).click()
         expect(buyer.locator("#appContent")).not_to_contain_text("Replies read from email")  # nothing left to look at
-        expect(buyer.get_by_text("Quotes in (1/1)", exact=True)).to_be_visible()
+        expect(buyer.get_by_text("1 of 1 quoted", exact=True)).to_be_visible()
         matrix = buyer.get_by_role("table", name=re.compile(r"^Quote comparison"))
         expect(matrix.locator("thead")).to_contain_text("Recommended")
         expect(matrix).to_contain_text("₹92.50")
