@@ -44,7 +44,7 @@ const FinancePayments = {
   async page(container, params = {}) {
     const turn = Router.turn;
     const view = params.change ? "bank" : this.viewOf(params);
-    container.innerHTML = `${UI.pageHeader({ title: "Payments" })}<div id="payTabs"></div>
+    container.innerHTML = `${UI.pageHeader({ title: "Payments", fixed: true })}<div id="payTabs"></div>
       <div id="payBody">${UI.loadingState(4, "Loading payments")}</div>`;
     const tabs = container.querySelector("#payTabs");
     const body = container.querySelector("#payBody");

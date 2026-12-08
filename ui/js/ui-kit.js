@@ -7,7 +7,7 @@
  *   UI.documentNumber(number, {href, location}) shows the number (no type word unless showType) with the series tooltip
  *   UI.documentText(text)      formats document numbers in a plain-text sentence as HTML
  *   UI.pageActions(primary, secondary) groups a page action and its overflow
- *   UI.pageHeader({title, context, actions, filters}) shows actions beside the heading and filters below it
+ *   UI.pageHeader({title, context, actions, filters, fixed}) shows actions beside the heading and filters below it; fixed keeps the title when a menu tab opens the page
  *   UI.backLink(href, label)    "← Purchase orders" above a document's title
  *   UI.callout(kind, title, html)  a hold, an error or a tip explained in words (kind: info, warning, danger, success)
  *   UI.pill(text, tone)         a status pill (draft, waiting, done, blocked, info, ai)
@@ -525,10 +525,10 @@ const UI = {
     return `<div class="page-actions">${actions.length > 2 ? this.overflowActions(actions.join("")) : actions.join("")}${primary || ""}</div>`;
   },
 
-  pageHeader({ title, context = "", actions = "", filters = "" }) {
+  pageHeader({ title, context = "", actions = "", filters = "", fixed = false }) {
     return `<header class="page-header page-header-row suite-page-header">
       <div>${context ? `<div class="page-context">${escapeHtml(this.displayText(context))}</div>` : ""}
-      <h1>${escapeHtml(this.sentenceCase(title))}</h1></div>${actions}</header>
+      <h1${fixed ? " data-fixed-title" : ""}>${escapeHtml(this.sentenceCase(title))}</h1></div>${actions}</header>
       ${filters ? `<div class="page-filter-slot">${filters}</div>` : ""}`;
   },
 

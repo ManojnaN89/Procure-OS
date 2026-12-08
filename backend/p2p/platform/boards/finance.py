@@ -258,6 +258,7 @@ def board(env: Env) -> dict[str, Any]:
         "rows": own_rows(env, msme, held, checks),
         "recommendations": [],
         "charts": [due_weeks(env, due)],
+        "activity": False,  # automated actions are in the log, not on the Finance dashboard
     }
 
 

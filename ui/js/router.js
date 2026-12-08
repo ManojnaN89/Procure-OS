@@ -247,7 +247,7 @@ const Router = {
     const { menu, tab, route, id, params, workArea, section } = context;
     if (!workArea && !params.tab) return;
     const heading = container.querySelector("h1");
-    if (heading && workArea && !id && !tab.term) {
+    if (heading && workArea && !id && !tab.term && !heading.hasAttribute("data-fixed-title")) {
       const subpage = section !== tab.section && tab.sections?.find(([key]) => key === section);
       heading.textContent = subpage ? subpage[1] : tab.label;
     }

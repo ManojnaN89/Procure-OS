@@ -158,7 +158,7 @@ const ReconciliationView = {
     const visible = this.CHECKS.filter(([key]) => this.canSee(key));
     if (!visible.length) { container.innerHTML = UI.noAccess({ what: "reconciliation" }); return; }
     const active = visible.some(([key]) => key === asked) ? asked : visible[0][0];
-    container.innerHTML = `${UI.pageHeader({ title: "Reconciliation", actions: '<div class="page-actions" data-rec-actions data-close-actions></div>' })}
+    container.innerHTML = `${UI.pageHeader({ title: "Reconciliation", fixed: true, actions: '<div class="page-actions" data-rec-actions data-close-actions></div>' })}
       <div class="cell-muted" data-rec-strip role="status"></div><div id="recTabs"></div>
       <div id="recBody">${UI.loadingState(4, "Loading reconciliation")}</div>`;
     const read = (path, fallback) => API.getJSON(path).catch(() => fallback);
@@ -207,7 +207,7 @@ const ReconciliationView = {
     const books = Auth.can("invoice.view", "payment.view");
     const tabs = this.TABS.filter(([key]) => key === "bank" ? Auth.can("payment.view", "payment.propose")
       : key === "trace" ? Auth.can("track.view") : books);
-    container.innerHTML = UI.pageHeader({ title: "Reconciliation" }) + '<div id="recTabs"></div>';
+    container.innerHTML = UI.pageHeader({ title: "Reconciliation", fixed: true }) + '<div id="recTabs"></div>';
     const host = container.querySelector("#recTabs");
     if (!tabs.length) {
       host.innerHTML = UI.noAccess({ what: "reconciliation" });
