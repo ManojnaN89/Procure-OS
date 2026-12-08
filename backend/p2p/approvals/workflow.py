@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.approvals import budget, rules
+from p2p.approvals import budget, rules, system_requests
 from p2p.formulas.calendar import business_today
 from p2p.formulas.estimate import request_total
 from p2p.formulas.money import format_inr
@@ -162,6 +162,13 @@ def _requires_budget(db: Session) -> bool:
     return value != "false"
 
 
+def budget_needs_person(db: Session, no: str, checks: list[budget.GroupCheck]) -> bool:
+    """A request that is unpriced, or over budget while the company wants budget for auto-approval, never approves
+    itself, whatever its value or source."""
+    over = any(c.check.status == "over" for c in checks)
+    return bool(_unpriced_lines(db, no)) or over and _requires_budget(db)
+
+
 # ---- submit -----------------------------------------------------------------------------------
 
 
@@ -200,7 +207,14 @@ def submit(
     human_reason = ""
     unpriced = _unpriced_lines(db, no)
     noted = over or any(c.check.status == "warn" for c in checks)
-    if rule.is_automatic and policy_revision is None and (require_human or unpriced or over and _requires_budget(db)):
+    # a request the system wrote needs no approval when the company says so, unless the budget needs a person
+    system_origin = None if policy_revision is not None or require_human else system_requests.waived_origin(db, no)
+    system_approved = system_origin is not None and not budget_needs_person(db, no, checks)
+    if (
+        (rule.is_automatic or system_origin)
+        and policy_revision is None
+        and (require_human or budget_needs_person(db, no, checks))
+    ):
         # a request that is over budget, or whose value or budget cannot be known, never approves itself: it goes to
         # the first rule above the automatic band
         rule = rules.human_rule(db, "request", value, today, **where)
@@ -218,13 +232,17 @@ def submit(
             human_reason = "the request is over budget and needs a person under the company budget policy"
         if over:
             budget_note += " It cannot approve itself, so it goes to a person."
+        if system_origin:
+            human_reason = (
+                f"this request, created by the system from {system_origin}, needs no approval, but {human_reason}"
+            )
     db.execute(
         text("update request set budget_check = cast(:b as jsonb) where no = :n"),
         {"b": json.dumps([c.as_json() for c in checks]), "n": no},
     )
     steps = (
         []
-        if policy_revision is not None
+        if policy_revision is not None or system_approved
         else rules.resolve_chain(
             db,
             rule.roles,
@@ -249,6 +267,7 @@ def submit(
             "approvers": [s.approver for s in steps],
             "rows": sorted({s.source.rule_id for s in steps if s.source}),
             "budget": budget_note,
+            **({"system_request": system_origin} if system_approved else {}),
         },
         rule_version=f"{rule.code}:v{rule.version}",
     )
@@ -258,11 +277,16 @@ def submit(
         db, no, actor, reason="submitted", round_no=round_no, rule_code=rule.code, rule_version=rule.version
     )
 
-    if rule.is_automatic or policy_revision is not None:
+    if rule.is_automatic or policy_revision is not None or system_approved:
         reason = (
             f"Auto-approved under rule {rule.code} v{rule.version}: {format_inr(value)} is within the automatic limit "
             f"of {format_inr(rule.max_value)}. {budget_note}"
         )
+        if system_approved:
+            reason = (
+                f"Created by the system from {system_origin}; company setting: system requests need no approval. "
+                f"{budget_note}"
+            )
         if policy_revision is not None:
             reason = f"Autopilot policy v{policy_revision} approved {format_inr(taxable or Decimal(0))}. {budget_note}"
         db.execute(
@@ -286,7 +310,7 @@ def submit(
                 "policy_revision": policy_revision,
             }
             if policy_revision is not None
-            else {"status": "approved"},
+            else {"status": "approved", **({"system_request": system_origin} if system_approved else {})},
             reason=reason,
             rule_version=f"autopilot:v{policy_revision}"
             if policy_revision is not None
@@ -305,7 +329,10 @@ def submit(
             tenant,
             req,
             f"Request {no} approved",
-            "It was within the automatic limit, so it was approved at once. The buyer takes it from here.",
+            "The system created it and the company setting needs no approval for it, so it was approved at once. "
+            "The buyer takes it from here."
+            if system_approved
+            else "It was within the automatic limit, so it was approved at once. The buyer takes it from here.",
             decision="approved",
         )
         return Submitted(no, "approved", rule.code, rule.version, reason, [])
@@ -404,9 +431,12 @@ def submit_autopilot(
         "location": req["ship_to_location"],
     }
     route_facts: list[dict[str, Any]]
+    # a system-made request needs no approval when the company says so (unless the budget needs a person): over the
+    # Autopilot limit it is approved like any other, and no human chain has to resolve for it
+    no_approval = system_requests.waived_origin(db, no) is not None and not budget_needs_person(db, no, checks)
     try:
         rule = rules.find_rule(db, "request", value, on, **scope)
-        if source_facts.get("source_kind") == "erp_pr" and taxable > policy.autopilot_limit:
+        if source_facts.get("source_kind") == "erp_pr" and taxable > policy.autopilot_limit and not no_approval:
             # A matrix row alone is not a usable human route. Hold the imported request if
             # its configured chain cannot be resolved, so the ERP load can still complete.
             if rule.is_automatic:
@@ -466,7 +496,9 @@ def submit_autopilot(
     )
     policy_actor = Actor("rule", "autopilot.request")
     if taxable > policy.autopilot_limit and decision.reason_code == "over_limit_request":
-        submit(db, tenant, no, policy_actor, today=on, require_human=True, now=now)
+        submit(db, tenant, no, policy_actor, today=on, require_human=not no_approval, now=now)
+        if no_approval and decision.task_id is not None:  # the stop for a person is not needed now
+            tasks.complete_task(db, decision.task_id, None, now=now)
         return None
     if decision.allowed and covered:
         submit(
