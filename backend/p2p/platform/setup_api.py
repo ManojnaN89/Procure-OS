@@ -245,6 +245,18 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
         None,
         (),
     ),
+    "system_requests_need_approval": (
+        "org",
+        "bool",
+        "System-made requests need approval",
+        "Off: a request the system creates (a material shortfall, a reorder point, an ERP requisition, a joiner plan) "
+        "needs no approval, because the plan was approved already; control stays at the order. A request typed in by a "
+        "person always follows the approval rules",
+        "true",
+        None,
+        None,
+        (),
+    ),
     "budget_warn_pct": (
         "org",
         "decimal",

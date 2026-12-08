@@ -14,7 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import ai_jobs
-from p2p.approvals import budget, workflow
+from p2p.approvals import budget, system_requests, workflow
 from p2p.approvals import rules as approval_rules
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.estimate import line_value
@@ -120,6 +120,8 @@ def _approval_handoff(db: Session, row: Any, today: date) -> dict[str, str]:
         checks = budget.check_request(db, row["no"], today)
         if budget.blocked(checks):
             return {"approval_note": "The budget blocks submission."}
+        if system_requests.waived_origin(db, row["no"]) and not workflow.budget_needs_person(db, row["no"], checks):
+            return {"approval_note": "Created by the system: needs no approval under the company setting."}
         if (
             rule.is_automatic and any(c.check.status == "over" for c in checks) and workflow._requires_budget(db)  # noqa: SLF001 - the same budget gate as submitting
         ):
