@@ -24,8 +24,9 @@ const HomeBoard = (() => {
     const placeLabel = names.length > 1 ? plural(names.length, "location") : names[0];
     const places = placeLabel ? ` · ${placeLabel}` : "";
     const action = data.action ? `<a class="btn btn-primary" href="${esc(data.action.href)}">${esc(data.action.label)}${arrow}</a>` : "";
+    const title = data.headline ? `<h1>${esc(UI.displayText(data.headline))}</h1>` : "";
     return `<header class="hb-head"><div><div class="hb-date">${esc(day + places)}</div>
-      <h1>${esc(UI.displayText(data.headline))}</h1></div>${action}</header>`;
+      ${title}</div>${action}</header>`;
   }
 
   function figures(kpis) {
@@ -41,11 +42,11 @@ const HomeBoard = (() => {
     const tile = `<span class="hb-tile${item.tone ? ` is-${esc(item.tone)}` : ""}" aria-hidden="true"><i class="ti ti-${esc(item.icon || "file-text")}"></i></span>`;
     const number = item.record ? (item.href ? `<a class="hb-no" href="${esc(item.href)}">${esc(item.record)}</a>` : `<span class="hb-no">${esc(item.record)}</span>`) : "";
     const others = (item.links || []).map((link) => `<a class="hb-no" href="${esc(link.href)}">${esc(link.no)}</a>`);
-    const detail = [number, esc(UI.displayText(item.detail || "")), ...others].filter(Boolean).join(" · ");
+    const detail = [number ? esc(UI.displayText(item.title || "")) : "", esc(UI.displayText(item.detail || "")), ...others].filter(Boolean).join(" · ");
     const figure = item.amount != null ? esc(UI.money(item.amount)) : esc(item.when || "");
     const note = item.note ? `<div class="hb-note">${esc(UI.displayText(item.note))}</div>` : "";
     return `<li class="hb-row" data-href="${esc(item.href || "")}">${tile}
-      <div class="hb-what"><div class="hb-title">${esc(UI.displayText(item.title))}</div>${detail ? `<div class="hb-detail">${detail}</div>` : ""}</div>
+      <div class="hb-what"><div class="hb-title">${number || esc(UI.displayText(item.title))}</div>${detail ? `<div class="hb-detail">${detail}</div>` : ""}</div>
       <div class="hb-reason">${chip(item.reason, item.tone)}</div>
       <div class="hb-amount">${figure}${note}</div>
       <div class="hb-act">${item.href ? `<a class="btn btn-sm btn-secondary" href="${esc(item.href)}"

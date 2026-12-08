@@ -2718,7 +2718,7 @@ def _po_register_facts(
                         "name": line["name"],
                         "due": _day_iso(expected),
                         "need_by": _day_iso(needed),
-                        "reason": "Overdue" if expected and expected < today else "Promised late",
+                        "reason": "Overdue" if expected and expected < today else "Delayed delivery",
                     }
                 )
     return {

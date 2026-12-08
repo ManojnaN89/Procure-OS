@@ -130,7 +130,7 @@ def test_every_board_draws_four_figures_for_an_empty_company_and_an_unknown_boar
         drawn = client.get(f"/api/workspace/board/{board}", headers=_headers(ctx.slug, ctx.user_id, role))
         assert drawn.status_code == 200, drawn.text
         body = drawn.json()
-        assert body["as_of"] == TODAY.isoformat() and len(body["kpis"]) == 4 and body["headline"]
+        assert body["as_of"] == TODAY.isoformat() and len(body["kpis"]) == 4 and (body["headline"] or board == "buyer")  # the buyer board has no sentence
         assert all(k["href"].startswith("#/") for k in body["kpis"])
         assert all(c["empty"] for c in body["charts"] if c["kind"] != "line"), board  # honest empty states, no figures
     refused = client.get("/api/workspace/board/sales", headers=_headers(ctx.slug, ctx.user_id, "Admin"))
@@ -208,7 +208,7 @@ def test_a_delivery_promised_after_its_need_by_counts_as_at_risk_for_the_buyer_a
     risk = _figure(buyer, "delivery-risk")
     assert risk["value"] == "1" and risk["tone"] == "amber"  # the buyer's figure is the count; amber: no build within 10 days
     rows = {r["record"]: r for r in buyer["queue"]}
-    assert rows["PO-LATE"]["reason"] == "After need-by" and "PO-ONTIME" not in rows
+    assert rows["PO-LATE"]["reason"] == "Delayed delivery" and "PO-ONTIME" not in rows
 
     ctx = _person(db, "Approver")
     manager = boards.build(db, ctx, "manager")

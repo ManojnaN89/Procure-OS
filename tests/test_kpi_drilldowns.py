@@ -70,7 +70,7 @@ def test_the_purchase_order_tab_exposes_each_risky_line_and_its_cause(env: Env) 
     listed = ui_api._po_register_facts(order, now, lines, None, False)["delivery"]["risk"]
     # Then both identify the same lines, with separate overdue and promised-late reasons
     assert [row["line_no"] for row in risky] == [row["line_no"] for row in listed] == [1, 2]
-    assert [row["reason"] for row in listed] == ["Overdue", "Promised late"]
+    assert [row["reason"] for row in listed] == ["Overdue", "Delayed delivery"]
     assert supply.RISKS.endswith("purchase-orders?tab=late")
 
 

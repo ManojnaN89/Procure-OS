@@ -43,6 +43,7 @@
 .hb-title { font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; }
 .hb-detail { font-size: var(--text-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
 .hb-no { font-size: 12.5px; font-weight: 500; }
+.hb-title .hb-no { font-size: inherit; font-weight: 600; }
 .hb-reason { min-width: 0; }
 .hb-reason .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .hb-amount { text-align: end; font-weight: 600; font-size: 13.5px; font-variant-numeric: tabular-nums; }

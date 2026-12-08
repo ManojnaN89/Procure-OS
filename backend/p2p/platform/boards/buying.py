@@ -107,9 +107,7 @@ def to_buy_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
     else:
         sub = "No approved lines waiting for sourcing"
     shown = str(len(lines))  # one measure per figure: the count; the value is in the list behind it
-    return kpi(
-        "requests-to-buy", "Requisitions to source", shown, sub, rules.worst(*(r["tone"] for r in lines)), TO_BUY
-    )
+    return kpi("requests-to-buy", "Open requisitions", shown, sub, rules.worst(*(r["tone"] for r in lines)), TO_BUY)
 
 
 def award_figure(env: Env, rfqs: list[dict[str, Any]]) -> dict[str, str]:
@@ -128,7 +126,7 @@ def award_figure(env: Env, rfqs: list[dict[str, Any]]) -> dict[str, str]:
         sub = f"{count(len(rfqs), 'RFQ')} open" + (f" · replies due {day(due, env.today)}" if due else "")
     else:
         sub = "no RFQ is open"
-    return kpi("quotes-to-award", "RFQs ready to award", str(len(ready)), sub, rules.worst(*tones),
+    return kpi("quotes-to-award", "Quotes to evaluate", str(len(ready)), sub, rules.worst(*tones),
                f"{RFQS}?tab=compare")  # fmt: skip
 
 
@@ -140,7 +138,7 @@ def orders_figure(env: Env, orders: list[dict[str, Any]]) -> dict[str, str]:
     else:
         sub = "every sent order is accepted"
     shown = str(len(orders))
-    return kpi("orders-not-confirmed", "Unconfirmed POs", shown, sub, rules.worst(*(r["tone"] for r in orders)),
+    return kpi("orders-not-confirmed", "POs not acknowledged", shown, sub, rules.worst(*(r["tone"] for r in orders)),
                f"{ORDERS}?tab=answer")  # fmt: skip
 
 
@@ -155,16 +153,16 @@ def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
         out.append(Row(
             title=titles.get(o["no"], "Purchase order"),
             record=o["no"], href=f"#/purchase-orders/{o['no']}", detail=o["supplier"],
-            reason="Change asked" if o["changes"] else "Supplier to answer", tone=o["tone"], amount=o["total"],
+            reason="Change asked" if o["changes"] else "Not acknowledged", tone=o["tone"], amount=o["total"],
             note="sent " + ("today" if o["days"] == 0 else f"{count(o['days'], 'working day')} ago"),
             action="Review" if o["changes"] else "Remind", icon="send", since=o["sent_at"].date() if o["sent_at"] else None,
         ))  # fmt: skip
     for r in risky:
         late = bool(r["due"] and r["due"] < env.today)
         out.append(Row(
-            title=f"{'Late' if late else 'Promised late'}: {r['description'] or r['item_code']}", record=r["po_no"],
+            title=r["description"] or r["item_code"], record=r["po_no"],
             href=f"#/purchase-orders/{r['po_no']}", detail=f"{r['supplier']} · needed {day(r['need_by'], env.today)}",
-            reason="Overdue" if late else "After need-by", tone=rules.RED if supply.feeds_build_soon(env, r) else rules.AMBER,
+            reason="Overdue" if late else "Delayed delivery", tone=rules.RED if supply.feeds_build_soon(env, r) else rules.AMBER,
             amount=r["value"], note=f"due {day(r['due'], env.today)}", action="Follow up", icon="truck-delivery", since=r["due"],
         ))  # fmt: skip
     by_request: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -172,10 +170,10 @@ def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
         by_request[line["request_no"]].append(line)
     for no, group in by_request.items():
         out.append(Row(
-            title=f"Buy: {joined([g['name'] for g in group], 2)}", record=no, href=f"#/requisitions/{no}",
+            title=joined([g["name"] for g in group], 2), record=no, href=f"#/requisitions/{no}",
             detail=count(len(group), "line") + " approved, not sourced", reason="To source",
             tone=rules.worst(*(g["tone"] for g in group)), amount=sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
-            note=f"need-by {day(min(g['need_by'] for g in group if g['need_by']), env.today)}"
+            note=f"needed {day(min(g['need_by'] for g in group if g['need_by']), env.today)}"
             if any(g["need_by"] for g in group) else "", action="Source", icon="file-text",
             since=group[0]["decided_at"].date() if group[0]["decided_at"] else None,
         ))  # fmt: skip
@@ -301,27 +299,6 @@ def supply_chart(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any
     }  # fmt: skip
 
 
-def headline(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], orders: list[dict[str, Any]],
-             risky: list[dict[str, Any]]) -> str:  # fmt: skip
-    parts = []
-    if risky:
-        parts.append(f"{count(len(risky), 'delivery', 'deliveries')} at risk.")
-    if lines:
-        parts.append(f"{count(len(lines), 'approved line')} to source.")
-    ready = [r for r in rfqs if ready_to_award(env, r)]
-    if ready:
-        parts.append(f"{count(len(ready), 'RFQ')} ready to award.")
-    elif rfqs:
-        back = sum(1 for r in rfqs if r["quotes"])
-        parts.append(f"{count(len(rfqs), 'RFQ')} out for quotes, {back or 'none'} back yet.")
-    first_need = min((r["need_by"] for r in rfqs if r["need_by"]), default=None)
-    if first_need and not ready:
-        parts.append(f"The first of them is needed by {day(first_need, env.today)}.")
-    if orders and len(parts) < 3:
-        parts.append(f"{count(len(orders), 'order')} not confirmed by the supplier.")
-    return " ".join(parts) or "Nothing waits for buying today."
-
-
 def board(env: Env) -> dict[str, Any]:
     lines = lines_to_buy(env)
     rfqs = open_rfqs(env) if env.may_read("quotations") else []
@@ -329,7 +306,7 @@ def board(env: Env) -> dict[str, Any]:
     open_lines = supply.open_lines(env) if env.can(*supply.RISK_READ) else []
     risky = supply.visible_risks(env, open_lines)
     return {
-        "headline": headline(env, lines, rfqs, orders, risky),
+        "headline": "",  # the owner asked for no sentence above the figures: they already say it
         "action": {"label": "Open RFQs", "href": RFQS},
         "kpis": [
             to_buy_figure(env, lines),

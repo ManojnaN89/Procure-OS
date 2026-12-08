@@ -419,7 +419,7 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
 
     menu.get_by_role("link", name="Dashboard", exact=True).click()
     expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
-    page.get_by_role("link", name=re.compile(r"^Requisitions to source\b")).click()  # a key figure opens the list behind it
+    page.get_by_role("link", name=re.compile(r"^Open requisitions\b")).click()  # a key figure opens the list behind it
     expect(page).to_have_url(f"{URL}/#/purchasing-workbench/requisitions")
     expect(page.get_by_role("heading", name="Requests to buy", exact=True)).to_be_visible()
 

@@ -79,9 +79,9 @@ def risk_figure(
     tone = rules.RED if soon else ("" if by_value else rules.AMBER) if risky else ""
     if risky:
         overdue = sum(1 for r in risky if r["due"] and r["due"] < env.today)
-        sub = f"{overdue} overdue, {len(risky) - overdue} promised late"
+        sub = f"{overdue} overdue, {len(risky) - overdue} delayed"
         if with_value:
             sub = f"{count(len(risky), 'line')}: {sub} · outstanding value before GST"
     else:
-        sub = "nothing overdue or promised late"
+        sub = "nothing overdue or delayed"
     return kpi("delivery-risk", label, shown, sub, tone, RISKS)
