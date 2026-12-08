@@ -144,8 +144,9 @@ const UI = {
     return this.money(value, true).replace(/\.00$/, "");
   },
 
-  /** Compact Indian units for cards, lists and cells: ₹48.6 K, ₹1.33 L, ₹2.4 Cr (up to 2 decimals, trailing zeros
-   * dropped); under ₹1,000 the full amount. Worked on the decimal text, never a float. */
+  /** Compact Indian units for cards, facts and table cells: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr (up to two decimals, trailing
+   * zeros dropped); under ₹1,000 the full amount. Money is a decimal string, never a float. `moneyCell` adds the exact
+   * amount as a tooltip. */
   compactMoney(value) {
     const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
     if (!parts) return "—";
@@ -168,6 +169,11 @@ const UI = {
   /** The compact amount with the exact one in its tooltip. */
   compactMoneySpan(value) {
     return `<span title="${escapeHtml(this.money(value, true))}">${escapeHtml(this.compactMoney(value))}</span>`;
+  },
+
+  moneyCell(value) {
+    const exact = this.wholeMoney(value);
+    return exact === "—" ? "—" : `<span title="${escapeHtml(exact)}">${escapeHtml(this.compactMoney(value))}</span>`;
   },
 
   displayText(value) {

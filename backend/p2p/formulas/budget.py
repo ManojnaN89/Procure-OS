@@ -153,3 +153,45 @@ def lockable(period: str, today: date, locked: set[str]) -> str | None:
         if earlier not in locked:
             return f"lock {earlier} first"
     return None
+
+
+# ---- the Budgets page of the Purchase Manager: status, months elapsed and the year-end projection ----------------------
+
+NEAR_PCT = Decimal(80)  # a budget is "near its limit" from 80% used, "over" from 100%
+OVER_PCT = Decimal(100)
+PROJECTION_CAP_PCT = Decimal(200)  # a projection is never shown above twice the budget: early months are lumpy
+MONTH_DAYS = Decimal(365) / 12
+
+
+def budget_status(used: Decimal, budget: Decimal | None, *, near_pct: Decimal = NEAR_PCT) -> str:
+    """ok, near (80% used or more), over (100% or more), or unchecked when there is no budget. Exactly 80% is near and
+    exactly 100% is over: a budget fully used has no room left for the next order."""
+    if not budget or budget <= 0:
+        return "unchecked"
+    share = used * HUNDRED / budget
+    if share >= OVER_PCT:
+        return "over"
+    return "near" if share >= near_pct else "ok"
+
+
+def months_elapsed(fy_start: date, today: date) -> Decimal:
+    """Months of the financial year that have passed, counting the part of the current month: 1 April is the first day
+    of month one, so the figure is (days from 1 April to today, inclusive) / 30.4167, never less than one month (the
+    first weeks say too little to project from) and never more than twelve."""
+    days = Decimal((today - fy_start).days + 1) / MONTH_DAYS
+    return min(Decimal(12), max(Decimal(1), days))
+
+
+def projected_year_end(actual: Decimal, committed: Decimal, elapsed: Decimal, budget: Decimal | None = None) -> Decimal:
+    """Where the year ends if spending goes on at the pace so far: actual per elapsed month x 12, plus what open orders
+    and approved requests still hold. It is never below what is already actual plus committed (those are certain), and
+    when a budget is known never above `PROJECTION_CAP_PCT` of it. In paise, half up."""
+    if elapsed <= 0:
+        raise ValueError("elapsed months must be above zero")
+    certain = actual + committed
+    value = max(actual / elapsed * 12 + committed, certain)
+    if budget is not None and budget > 0:
+        value = max(
+            min(value, budget * PROJECTION_CAP_PCT / HUNDRED), certain
+        )  # the cap never cuts into the certain part
+    return value.quantize(PAISE, rounding=ROUND_HALF_UP)

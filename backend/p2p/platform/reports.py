@@ -58,7 +58,9 @@ def _spend(lines: list[dict[str, Any]], group: str) -> list[dict[str, Any]]:
     return [{"label": key[1], "amount": round_money(buckets[key]), "orders": len(orders[key])} for key in keys]
 
 
-def _market(db: Session, item: str, uom: str, location: str | None, category: str | None, on: date) -> Decimal | None:
+def market_price(
+    db: Session, item: str, uom: str, location: str | None, category: str | None, on: date
+) -> Decimal | None:
     if not location:
         return None
     try:
@@ -84,7 +86,7 @@ def _savings(db: Session, locations: list[str] | None, start: date, end: date) -
         key = item, uom, place, category, on
         if key not in baselines:
             last = price_history.last_paid_at(db, item, place, uom, on - timedelta(days=1))
-            baselines[key] = (last.price if last else None, _market(db, item, uom, place, category, on))
+            baselines[key] = (last.price if last else None, market_price(db, item, uom, place, category, on))
         for basis, price in zip(("last_price", "market"), baselines[key], strict=True):
             if price is not None:
                 totals[day, basis] += ppv.saving(line["qty"], line["unit_price"], price)
