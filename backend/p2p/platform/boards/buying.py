@@ -8,11 +8,13 @@ from typing import Any
 from p2p.formulas import boards as rules
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.words import count
+from p2p.mrp import buy_preview
 from p2p.orders import contracts, presentation
 from p2p.platform.boards import supply
 from p2p.platform.boards.common import SUPPLIER, Env, Row, day, inr, joined, kpi, rec, supplier_name
 from p2p.platform.permissions import can
 from p2p.platform.rows import rows as _rows
+from p2p.sourcing import route as buying_route
 
 RFQS = "#/purchasing-workbench/rfqs"
 ORDERS = "#/purchasing-workbench/purchase-orders"
@@ -31,7 +33,9 @@ def lines_to_buy(env: Env) -> list[dict[str, Any]]:
         select l.request_no, l.line_no, coalesce(i.name, l.free_text, l.item_code) as name,
                round(l.qty * l.est_price, 2) as value, coalesce(b.name, 'Buyer') as owner,
                coalesce(l.need_by, r.need_by) as need_by, i.default_lead_days, r.ship_to_location, r.department_code,
-               r.decided_at
+               r.decided_at, l.item_code, l.qty, l.uom, l.est_price, i.standard_price, r.priority,
+               coalesce(nullif(l.category_code, ''), i.category_code) as category,
+               coalesce(l.delivery_location, r.ship_to_location) as delivery_location
         from request_line l join request r on r.no = l.request_no left join item i on i.code = l.item_code
         left join item_category c on c.code = coalesce(nullif(l.category_code, ''), i.category_code)
         left join org_user b on b.code = c.buyer_user and b.active
@@ -47,6 +51,16 @@ def lines_to_buy(env: Env) -> list[dict[str, Any]]:
             r["tone"] = rules.request_tone(r["need_by"], r["default_lead_days"], env.today, env.calendar)
             out.append(r)
     return out
+
+
+def step_of(env: Env, router: buying_route.Router, group: list[dict[str, Any]]) -> str:
+    """The row's action: the requisition page's step name for the lines' buying route; a request whose lines go
+    different ways shows the first step in the order RFQ, ask the Manager, order."""
+    steps = {
+        buy_preview.route_of(env.db, router, g, env.today, emergency=g["priority"] == "emergency")[1].step
+        for g in group
+    }
+    return next(step for step in buy_preview.STEP_ORDER if step in steps)
 
 
 def open_rfqs(env: Env) -> list[dict[str, Any]]:
@@ -168,13 +182,14 @@ def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
     by_request: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for line in lines:
         by_request[line["request_no"]].append(line)
+    router = buying_route.Router(env.db, env.today)
     for no, group in by_request.items():
         out.append(Row(
             title=joined([g["name"] for g in group], 2), record=no, href=f"#/requisitions/{no}",
             detail=count(len(group), "line") + " approved, not sourced", reason="To source",
             tone=rules.worst(*(g["tone"] for g in group)), amount=sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
             note=f"needed {day(min(g['need_by'] for g in group if g['need_by']), env.today)}"
-            if any(g["need_by"] for g in group) else "", action="Source", icon="file-text",
+            if any(g["need_by"] for g in group) else "", action=step_of(env, router, group), icon="file-text",
             since=group[0]["decided_at"].date() if group[0]["decided_at"] else None,
         ))  # fmt: skip
     for f in rfqs:

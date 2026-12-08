@@ -409,6 +409,11 @@ def test_only_approved_unsourced_lines_open_from_requests_to_buy(db: Session) ->
     assert row["record"] == "REQ-READY" and row["value"] == "525.25"
     assert row["owner"] == "Category Buyer"
     assert tile["value"] == "1"  # one measure per figure: the count (the value is in the list)
+    # the dashboard row names the step as the requisition page names it for the line, not a generic "Source"
+    page_step = client.get("/api/requisitions/REQ-READY", headers=headers).json()["page"]["lines"]["1"]["route"]["step"]
+    board = client.get("/api/workspace/board/buyer", headers=headers).json()
+    (queued,) = [r for r in board["queue"] if r["record"] == "REQ-READY"]
+    assert queued["action"] == page_step and page_step in {"Create RFQ", "Create PO", "Ask Manager"}
     db.execute(text("update org_user set active = false where code = 'U-BUY'"))
     db.commit()
     (unassigned,) = client.get("/api/workspace/requests-to-buy", headers=headers).json()

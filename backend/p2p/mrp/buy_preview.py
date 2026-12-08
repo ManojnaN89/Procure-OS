@@ -37,6 +37,15 @@ def short_name(name: str | None, code: str) -> str:
     return words[0] if words else code
 
 
+STEP_LABELS = {"rfq": "Create RFQ", "single_source": "Ask Manager", "emergency": "Ask Manager"}  # else "Create PO"
+STEP_ORDER = ("Create RFQ", "Ask Manager", "Create PO")
+
+
+def next_step(kind: str) -> str:
+    """The buyer's next step for a line bought this way, as the requisition page and the dashboard name it."""
+    return STEP_LABELS.get(kind, "Create PO")
+
+
 @dataclass(frozen=True)
 class Route:
     kind: str  # the buying route; manual when nobody can be bought from directly
@@ -45,6 +54,10 @@ class Route:
     contract: str | None
     label: str
     reason: str
+
+    @property
+    def step(self) -> str:
+        return next_step(self.kind)
 
     @property
     def group(self) -> str:
@@ -58,6 +71,7 @@ class Route:
             "contract": self.contract,
             "label": self.label,
             "reason": self.reason,
+            "step": self.step,
             "group": self.group,
         }
 

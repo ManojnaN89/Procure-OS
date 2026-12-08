@@ -50,9 +50,8 @@ const RequisitionTabs = {
   nextStep(r, p, line) {
     const state = r.workflow_status || r.status;
     if (state !== "approved" || line.status === "cancelled" || line.order_status || line.source?.po_no) return null;
-    const kind = p.lines?.[line.line_no]?.route?.kind;
     if (!line.source) {
-      const label = { rfq: "Create RFQ", single_source: "Ask Manager", emergency: "Ask Manager" }[kind] || "Create PO";
+      const label = p.lines?.[line.line_no]?.route?.step || "Create PO";
       return r.approval?.can_source ? { step: "source", label } : null;
     }
     if (!Auth.can("po.create")) return null;
