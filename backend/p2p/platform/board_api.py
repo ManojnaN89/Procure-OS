@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_qty
-from p2p.platform import boards, reference, routing
+from p2p.platform import boards, permissions, reference, routing
 from p2p.platform.boards import admin, buying, finance, manager, supply
 from p2p.platform.boards.common import Env
 from p2p.platform.permissions import require_any
@@ -77,7 +77,9 @@ def imports_needing_attention(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
     return admin.imports(env)
 
 
-@router.get("/workspace/finance-menu-counts")
+@router.get(
+    "/workspace/finance-menu-counts", dependencies=[Depends(require_any(*permissions.INVOICES, *permissions.PAYMENTS))]
+)
 def finance_menu_counts(db: Db, ctx: Ctx) -> dict[str, int]:
     """Finance's side-menu badges and tab counts: the same figures as the cards of the Finance dashboard."""
     return finance.menu_counts(Env(db, ctx, business_today(), reference.company_calendar(db)))
