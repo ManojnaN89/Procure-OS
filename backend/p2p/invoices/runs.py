@@ -553,8 +553,14 @@ def propose_run(
         due, left_out = _automatic_selection(db, automatic_on, window)
         advances: list[dict[str, Any]] = []
     else:
-        due = [] if advances_only else (
-            _chosen_invoices(db, run_date, invoice_nos) if invoice_nos is not None else due_invoices(db, run_date, window)
+        due = (
+            []
+            if advances_only
+            else (
+                _chosen_invoices(db, run_date, invoice_nos)
+                if invoice_nos is not None
+                else due_invoices(db, run_date, window)
+            )
         )
         advances = due_advances(db, po_nos) if (include_advances or advances_only) else []
     if not due and not advances:

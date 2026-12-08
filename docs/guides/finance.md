@@ -4,14 +4,15 @@ Start on **Dashboard** for due payments and runs that need action.
 
 ## Propose a payment run
 
-1. Open **Payments** → **Due**. Set the date and days ahead in **Payment window**. Review the selected invoices and advances, small-supplier deadlines, discounts, tax and the reasons under **On hold**.
-2. Choose **Propose run**. The named approver decides using a one-time code. The person who proposes the run cannot approve it.
+1. Open **Payments** → **To pay**. Every approved invoice not yet in a run is listed by due date. Filter by **Overdue**, **This week**, **Next week** or **Later**, or tick **Small suppliers only**. A red flag shows a small supplier's legal deadline; **On hold** and **Tax to confirm** rows cannot be chosen.
+2. Tick the invoices and choose **Propose run**. The dialog shows the count, the total and any supplier whose bank details changed in the last 30 days. The named approver decides using a one-time code. The person who proposes the run cannot approve it.
 
 ## Pay and reconcile
 
-1. Open **Payments** → **Runs**. On the approved run, choose **Make bank file** on its run date. Use **Show bank file** to preview it and **Download bank file** for the bank.
-2. Open a payment in the run and choose **Record payment**. Enter the real bank reference and value date. Attach proof if there is no reference.
-3. Go to **Reconciliation** → **Bank Lines** → **Import bank statement**, choose the CSV and use **Import and reconcile**. Review any unmatched line. Use **Confirm payment** when the line can be matched or **Record bank return** when the bank returned the payment.
+1. Open **Payments** → **Payment runs** and open the run. On the approved run, choose **Make bank file** on its run date, then **Download bank file** for the bank.
+2. On the **Payments** tab choose **Record paid** on a line. Enter the real bank reference and value date. Attach proof if there is no reference. A returned payment shows **Pay again** and **Fix bank details**.
+3. Go to **Reconciliation** → **Bank reconciliation** → **Import**, choose the CSV and use **Import and reconcile**. Under **Unmatched**, choose **Confirm** when one payment fits the line, or **Review** for the rest. **Matched** lists lines already settled.
+4. The line at the top of **Reconciliation** counts how many of its four checks are done for the last month: **Supplier statements**, **GST credit check**, **Goods received, no invoice** and **Bank reconciliation**.
 
 A confirmed bank line settles the payment. The run approver cannot record or settle its payments.
 

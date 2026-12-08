@@ -1117,7 +1117,7 @@ const PaymentsView = {
     }) : "";
   },
 
-  runControls(run, { files = true } = {}) {
+  runControls(run, { preview = true } = {}) {
     const actions = [];
     const fields = [];
     const reasons = [];
@@ -1135,8 +1135,10 @@ const PaymentsView = {
       reasons.push('<label class="field" data-reason-field>Rejection reason<input id="rejectReason"></label>');
     }
     if (run.can_file && this.canPropose()) actions.unshift('<button type="button" class="btn btn-primary" id="makeFile">Make bank file</button>');
-    if (files && run.has_file && Auth.can("payment.view")) actions.push('<button type="button" class="btn" id="showFile">Show bank file</button>',
-      '<button type="button" class="btn" id="downloadFile">Download bank file</button>');
+    if (run.has_file && Auth.can("payment.view")) {
+      if (preview) actions.push('<button type="button" class="btn" id="showFile">Show bank file</button>');
+      actions.push('<button type="button" class="btn" id="downloadFile">Download bank file</button>');
+    }
     if (run.can_cancel && this.canPropose()) {
       reasons.push('<label class="field" data-reason-field>Cancellation reason<input id="cancelReason"></label>');
       actions.push('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>');

@@ -40,9 +40,11 @@ def _gst(db: Session, period: str) -> bool:
     registered = db.execute(text("select count(*) from gst_registration")).scalar_one()
     if not registered:
         return False
-    imports = db.execute(
-        text("select outcomes from gstr2b_import where period = :p and current"), {"p": period}
-    ).scalars().all()
+    imports = (
+        db.execute(text("select outcomes from gstr2b_import where period = :p and current"), {"p": period})
+        .scalars()
+        .all()
+    )
     if len(imports) < registered:
         return False
     return all(sum(v for k, v in (o or {}).items() if k != "matched") == 0 for o in imports)
@@ -72,5 +74,6 @@ def status(db: Session, today: date) -> dict[str, Any]:
     return {
         "period": period,
         "checks": [{"key": key, "label": label, "done": done[key]} for key, label in CHECKS],
-        "done": sum(done.values()), "total": len(CHECKS),
+        "done": sum(done.values()),
+        "total": len(CHECKS),
     }

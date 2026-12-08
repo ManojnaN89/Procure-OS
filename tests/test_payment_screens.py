@@ -53,12 +53,16 @@ def test_finance_can_find_an_approved_invoice_and_see_past_the_payment_window(
     page.locator('[data-filter-key="needs_ap"]').click()
     expect(page.get_by_text("No invoices waiting for you", exact=True)).to_be_visible()
 
-    page.goto(f"{URL}/#/payments/due?on=2026-11-06&window=7")
-    expect(page.get_by_text("1 invoice due later", exact=False)).to_be_visible()
-    page.get_by_role("link", name="Show all due").click()
-    expect(page.locator("#runWindow")).to_have_value("68")
-    expect(page.get_by_role("table", name="Due for payment")).to_contain_text(invoice)
-    expect(page.locator("#planRun")).to_be_disabled()
+    # an invoice due long after the payment window is on the To pay list, under Later, and can be chosen for a run
+    page.goto(f"{URL}/#/payments?view=to-pay")
+    table = page.get_by_role("table", name="Invoices to pay", exact=True)
+    expect(table).to_contain_text(invoice)
+    page.locator('[data-filter-key="next_week"]').click()
+    expect(page.get_by_text("Nothing to pay", exact=True)).to_be_visible()
+    page.locator('[data-filter-key="later"]').click()
+    expect(table).to_contain_text(invoice)
+    table.get_by_role("row").filter(has_text=invoice).get_by_role("checkbox").check()
+    expect(page.get_by_role("button", name="Propose run", exact=True)).to_be_enabled()
     expect(page.locator("#nav-payments").get_by_text("Bank Verification", exact=True)).to_have_count(0)
 
 
@@ -116,7 +120,6 @@ def test_finance_imports_the_statement_and_the_matching_run_is_settled(
     # the right statement settles the payment and the page shows it
     _upload(page, HEAD + f"2026-11-05,UTRSCREEN1,{pay_no},1180.00,\n")
     settled = page.get_by_role("row").filter(has_text="Settled by the bank")
-    settled.locator("summary").first.click()
     expect(settled.get_by_text("UTRSCREEN1", exact=True)).to_be_visible()
     ledger.rollback()
     assert ledger.execute(text("select status from payment_run")).scalar_one() == "paid"

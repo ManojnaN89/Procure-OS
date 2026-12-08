@@ -43,7 +43,7 @@ const FinancePayments = {
 
   async page(container, params = {}) {
     const turn = Router.turn;
-    const view = this.viewOf(params);
+    const view = params.change ? "bank" : this.viewOf(params);
     container.innerHTML = `${UI.pageHeader({ title: "Payments" })}<div id="payTabs"></div>
       <div id="payBody">${UI.loadingState(4, "Loading payments")}</div>`;
     const tabs = container.querySelector("#payTabs");
@@ -322,7 +322,7 @@ const FinancePayments = {
       columns: [{ key: "supplier", label: UI.label("supplier", "Supplier") }, { key: "invoice", label: "Invoice" },
         { key: "account", label: "Account" }, { key: "mode", label: "Mode", width: 80 },
         { key: "amount", label: "Amount", numeric: true, width: 120 }, { key: "tax", label: "Tax at source", numeric: true, width: 120 },
-        { key: "status", label: "Status" }, { key: "actions", label: "Action", sort: false }],
+        { key: "utr", label: "Reference" }, { key: "status", label: "Status" }, { key: "actions", label: "Action", sort: false, width: 240 }],
       rows: (run.payments || []).map((payment) => {
         const state = PaymentsView.paymentState(payment, run);
         const first = payment.invoices?.[0];
@@ -339,6 +339,7 @@ const FinancePayments = {
               : payment.po_no ? `Advance on ${PaymentsView.docNo(payment.po_no)}` : PaymentsView.docNo(payment.id),
             account: this.esc(payment.account_mask || "—"), mode: this.esc((payment.mode || "").toUpperCase()),
             amount: UI.money(payment.amount, true), tax: Number(payment.tds) ? UI.money(payment.tds, true) : "—",
+            utr: payment.utr ? PaymentsView.docNo(payment.utr) : "—",
             status: `<span title="${this.esc(payment.fail_reason || "")}">${PaymentsView.status(state)}</span>`, actions,
           },
         };
@@ -349,23 +350,23 @@ const FinancePayments = {
   drawRun(container, run, payment) {
     const P = PaymentsView;
     const reload = () => this.run(container, run.id, payment);
-    const controls = P.runControls(run, { files: false });
+    const controls = P.runControls(run, { preview: false });
     const failed = (run.payments || []).filter((entry) => ["failed", "reversed"].includes(entry.status));
     const approvals = (run.steps || []).map((step) => ({ ...step, status: step.approved_at ? "approved" : "pending" }));
     const forms = (run.payments || []).map((entry) => {
       const html = P.paymentForms(entry, run);
       return html && `<div data-pay-form-for="${this.esc(entry.id)}" hidden>${html}</div>`;
     }).join("");
+    const statement = P.statementImport(run);
     const panels = {
       payments: `${failed.length ? UI.callout("warning", "Payment failed", `<ul class="u-plain-list">${failed.map((entry) =>
         `<li>${this.esc(entry.supplier)} · ${this.esc(entry.fail_reason || "Returned by the bank")}</li>`).join("")}</ul>`) : ""}
-        <div data-run-items>${this.paymentRows(run)}</div>${forms}
+        <div data-run-items>${this.paymentRows(run)}</div>${forms}${statement ? UI.card({ title: "Bank statement", body: statement }) : ""}
         ${(run.removed || []).length ? UI.card({ title: "Left out", body: `<ul class="u-plain-list">${run.removed.map((item) =>
           `<li>${P.docNo(item.item)} · ${this.esc(item.reason)}</li>`).join("")}</ul>` }) : ""}`,
       approval: approvals.length ? UI.approvalSteps(approvals, { pending: "Waiting", approved: "Approved", rejected: "Rejected" })
         : UI.recordEmpty("No approval steps."),
-      file: `${run.has_file && Auth.can("payment.view") ? '<div class="btn-row"><button type="button" class="btn" id="downloadFile">Download</button></div>' : ""}
-        ${P.bankFilePanel(run)}${run.has_file ? "" : UI.recordEmpty("No bank file yet.")}${P.statementImport(run)}`,
+      file: `${P.bankFilePanel(run)}${run.has_file ? "" : UI.recordEmpty("No bank file yet.")}`,
       activity: `${UI.timeline(P.runActivity(run))}<div data-payment-decisions></div><div data-record-activity></div>
         <div data-autopilot-activity></div><div id="runAudit"></div>`,
     };

@@ -117,7 +117,8 @@ def test_a_run_is_dated_on_the_next_working_day_when_today_is_a_holiday(ledger: 
 
 
 def test_a_run_takes_only_the_invoices_chosen_even_when_the_other_is_not_due_yet(
-    ledger: Session, outbox: Outbox  # noqa: F811
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     # given two approved invoices, one due next month, when Finance names the later one, then the run holds only it
     finance, _, _ = _people(ledger)
@@ -135,7 +136,9 @@ def test_a_choice_of_nothing_or_of_an_invoice_that_is_held_is_refused(ledger: Se
     # given a blocked invoice, when it is chosen or the choice is empty, then no run is made
     finance, _, _ = _people(ledger)
     first, _ = _two_invoices(ledger)
-    ledger.execute(text("update invoice set payment_block = 'manual', block_reason = 'price' where no = :n"), {"n": first})
+    ledger.execute(
+        text("update invoice set payment_block = 'manual', block_reason = 'price' where no = :n"), {"n": first}
+    )
     ledger.commit()
 
     with pytest.raises(InvoiceError, match="choose at least one"):
@@ -146,7 +149,8 @@ def test_a_choice_of_nothing_or_of_an_invoice_that_is_held_is_refused(ledger: Se
 
 
 def test_the_api_lists_what_to_pay_and_proposes_the_chosen_invoices_for_a_payer_only(
-    ledger: Session, outbox: Outbox  # noqa: F811
+    ledger: Session,
+    outbox: Outbox,  # noqa: F811
 ) -> None:
     # given two approved invoices, when Finance reads the list and proposes one, then the run holds that one;
     # a login with no payment permission can neither read the list nor propose
@@ -233,7 +237,10 @@ def test_the_month_counts_a_check_done_only_when_there_is_something_checked_and_
     done = recon_status.status(ledger, TODAY)
     assert done["period"] == "2026-10" and done["total"] == 4
     assert {c["key"]: c["done"] for c in done["checks"]} == {
-        "statements": False, "gst": False, "goods": True, "bank": True,
+        "statements": False,
+        "gst": False,
+        "goods": True,
+        "bank": True,
     }
     assert done["done"] == 2
 
@@ -245,3 +252,54 @@ def test_the_month_counts_a_check_done_only_when_there_is_something_checked_and_
     )
     ledger.commit()
     assert {c["key"]: c["done"] for c in recon_status.status(ledger, TODAY)["checks"]}["bank"] is False
+
+
+# ---- the API around them ----------------------------------------------------------------------------
+
+
+def test_the_api_lists_bank_changes_and_names_the_ways_to_verify_one_for_finance_only(
+    ledger: Session,
+) -> None:
+    # given a pending change entered by someone else, when Finance reads the list and the review, then the account is
+    # masked and the review names how it may be verified; a login with no payment permission gets neither
+    from p2p.masters import suppliers
+
+    finance, _, _ = _people(ledger)
+    ledger.execute(
+        text(
+            "insert into supplier_bank_candidate (supplier_code, account_no, ifsc, submitted_by, channel, reason, status) "
+            "values ('S1', '77770001', 'HDFC0000002', '1', 'staff', 'moved bank', 'pending')"
+        )
+    )
+    candidate = ledger.execute(text("select max(id) from supplier_bank_candidate")).scalar_one()
+    ledger.commit()
+    slug = ledger.info["slug"]
+    h_fin = _headers(slug, finance, "Finance")
+    nobody = users.create_user(slug, f"bc{ledger.info['sfx']}@x.example", PASSWORD, "A Requester", "Requester")
+    h_none = _headers(slug, nobody, "Requester")
+
+    listing = client.get("/api/supplier-bank-changes", headers=h_fin)
+    assert listing.status_code == 200
+    assert [(r["supplier_code"], r["new_account"], r["callback_at"]) for r in listing.json()] == [("S1", "****0001", None)]
+    assert client.get("/api/supplier-bank-changes", headers=h_none).status_code == 403
+    review = client.get(f"/api/vendors/S1/bank-review/{candidate}", headers=h_fin)
+    assert review.status_code == 200
+    assert review.json()["methods"] == suppliers.verification_methods(ledger) != []
+
+
+def test_the_reconciliation_api_gives_the_monthly_count_and_the_matched_lines_to_readers_only(
+    ledger: Session,
+) -> None:
+    # given Finance and a login with no payment or invoice permission, when each reads the count and matched lines,
+    # then Finance gets them and the other is refused
+    finance, _, _ = _people(ledger)
+    slug = ledger.info["slug"]
+    h_fin = _headers(slug, finance, "Finance")
+    nobody = users.create_user(slug, f"rc{ledger.info['sfx']}@x.example", PASSWORD, "A Requester", "Requester")
+    h_none = _headers(slug, nobody, "Requester")
+
+    status = client.get("/api/reconciliation/status", headers=h_fin)
+    assert status.status_code == 200 and status.json()["period"] == "2026-10" and status.json()["total"] == 4
+    assert client.get("/api/reconciliation/bank-lines/matched", headers=h_fin).json() == []
+    assert client.get("/api/reconciliation/status", headers=h_none).status_code == 403
+    assert client.get("/api/reconciliation/bank-lines/matched", headers=h_none).status_code == 403
