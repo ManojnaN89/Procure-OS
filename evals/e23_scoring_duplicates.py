@@ -17,7 +17,7 @@ REQUIREMENT = (
     "no worse than the cheapest; a request that repeats another is flagged and an ordinary one is not"
 )
 IST = timezone(timedelta(hours=5, minutes=30))
-NEUTRAL, PRIOR, NEUTRAL_PRICE = Fraction(7, 10), 3, Fraction(8, 10)
+NEUTRAL, PRIOR, NEUTRAL_PRICE = Fraction(7, 10), 5, Fraction(8, 10)  # owner decision 8 Dec 2026: prior weight 5
 
 
 def columns(db, table: str) -> set[str]:
@@ -147,9 +147,11 @@ def run(ctx) -> Outcome:
     receipts = {r["no"]: when(r["gate_entry_at"]).astimezone(IST).date() for r in history("goods_receipt")}
     deliveries: dict[str, list[bool]] = defaultdict(list)
     shares: dict[str, list[Fraction]] = defaultdict(list)
+    # only the last 12 months count: the same calendar day a year before (29 Feb falls back to 28 Feb)
+    start = as_of.replace(year=as_of.year - 1, day=min(as_of.day, 28 if as_of.month == 2 else as_of.day))
     for g in history("gr_line"):
         sup, day = po_supplier[g["po_no"]], receipts[g["gr_no"]]
-        if day > as_of:
+        if day > as_of or day < start:
             continue
         p = promised.get((g["po_no"], g["po_line_no"]))
         if p:
