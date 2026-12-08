@@ -2662,12 +2662,16 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
 @router.get("/buyer-menu-counts")
 def buyer_menu_counts(db: Db, ctx: Annotated[routing.TenantContext, Depends(require("po.create"))]) -> dict[str, int]:
     """The buyer's side-menu badges, from the same lists the tabs read: requests to source, quotations ready to award, orders with goods late."""
-    requests = list_requisitions(db, ctx, buying=True)
+    from p2p.platform.boards import buying as buying_board  # noqa: PLC0415 - the board package imports this module's peers
+    from p2p.platform.boards.common import Env  # noqa: PLC0415
+
+    # the same approved lines the dashboard card and the "to buy" tab count
+    to_source = buying_board.lines_to_buy(Env(db, ctx, business_today(), reference.company_calendar(db)))
     orders = list_purchase_orders(db, ctx)
     rfqs = list_rfqs(db, ctx)
     return {
         "ready_to_award": sum(bool(r["ready_to_award"]) for r in rfqs),
-        "to_source": sum(r["workflow_status"] == "approved" and r["stage"] == "sourcing" for r in requests),
+        "to_source": len(to_source),
         "late": sum(
             o["status"] in goods.RECEIVABLE
             and not o["held"]

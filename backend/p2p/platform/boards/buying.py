@@ -138,7 +138,7 @@ def orders_figure(env: Env, orders: list[dict[str, Any]]) -> dict[str, str]:
     else:
         sub = "every sent order is accepted"
     shown = str(len(orders))
-    return kpi("orders-not-confirmed", "POs not acknowledged", shown, sub, rules.worst(*(r["tone"] for r in orders)),
+    return kpi("orders-not-confirmed", "Unacknowledged POs", shown, sub, rules.worst(*(r["tone"] for r in orders)),
                f"{ORDERS}?tab=answer")  # fmt: skip
 
 

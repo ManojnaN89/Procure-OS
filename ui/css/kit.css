@@ -41,7 +41,7 @@
 }
 
 /* A key figure: what it counts, the number, and one quiet line under it. White cards; colour only for bad news
-   (amber = needs attention, red = a problem), shown on the number and a small dot, never as a filled background. */
+   (amber = needs attention, red = a problem), shown on the number and a strip on the left edge, never as a filled background. */
 .kpi {
   display: grid; align-content: start; gap: 2px; min-width: 0; padding: var(--space-3) var(--space-4);
   background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-xl);
@@ -58,9 +58,9 @@ a.kpi:hover, .kpi:has(a.kpi-main:hover) { border-color: var(--color-primary); bo
 .kpi-delta { color: inherit; }
 .kpi:is(.is-amber, .is-warning) { --kpi-fg: var(--color-warning-text); }
 .kpi:is(.is-red, .is-danger) { --kpi-fg: var(--color-danger-text); }
-.kpi:is(.is-amber, .is-warning, .is-red, .is-danger) .kpi-label::before {
-  content: ""; inline-size: 7px; block-size: 7px; border-radius: 50%; background: var(--kpi-fg); flex: none;
-}
+/* urgency: a thin strip on the left edge in the number's colour (red = may stop production, amber = soon) */
+.kpi:is(.is-amber, .is-warning, .is-red, .is-danger) { box-shadow: inset 3px 0 0 var(--kpi-fg), 0 1px 2px rgba(16, 39, 51, 0.04); }
+a.kpi:is(.is-amber, .is-warning, .is-red, .is-danger):hover { box-shadow: inset 3px 0 0 var(--kpi-fg), 0 2px 8px rgba(16, 39, 51, 0.08); }
 .kpi:is(.is-violet, .is-ai) { border-color: var(--color-ai-border); }
 
 /* ======================================================================
