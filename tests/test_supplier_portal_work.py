@@ -19,6 +19,24 @@ WORK_KEYS = {
 }  # fmt: skip
 
 
+# What each list may carry for a supplier: its own records and the words around them, never an internal field.
+RFQ_KEYS = {
+    "id", "no", "revision", "status", "quote_cutoff_at", "lines", "state", "tab", "quote_by", "days_left", "declined",
+    "received_at", "quoted_at", "po_no", "buyer",
+}  # fmt: skip
+ORDER_KEYS = {
+    "id", "no", "version", "status", "answer_status", "lines", "pdf_url", "total", "taxable", "gst", "charges",
+    "deliver_to", "payment_terms", "buyer", "buyer_phone", "contract", "dispatched", "dispatched_on", "expected_on",
+    "delivery_terms", "sent_at", "answered_at", "can_dispatch", "state", "confirm_late_days", "due_on", "late_days",
+}  # fmt: skip
+PAYMENT_KEYS = {
+    "id", "invoice_no", "status", "invoice_date", "gross_amount", "tds_deducted", "currency", "net_paid", "due_date",
+    "paid_date", "payments", "holds", "orders", "discount", "tab", "lines", "msme_deadline", "short",
+}  # fmt: skip
+INVOICE_LINE_KEYS = {"line_no", "item", "invoiced", "uom", "received", "difference", "amount"}
+MESSAGE_KEYS = {"id", "subject", "sent_at", "linked_type", "linked_id", "attachment_count", "unread", "from_name"}
+
+
 def _plant(db):
     db.execute(text("insert into location (code, name) values ('PORTAL-PLANT', 'Fixture plant')"))
 
@@ -214,6 +232,10 @@ def test_another_supplier_never_sees_or_reaches_this_suppliers_work(portal_world
     assert theirs["items"] == [] and theirs["buyers"] == []
     assert mine["counts"]["total"] == 3
     assert all(set(row) <= WORK_KEYS for row in mine["items"])
+    assert all(set(row) <= RFQ_KEYS for row in _get("/rfqs", a)["items"])
+    assert all(set(row) <= ORDER_KEYS for row in _get("/orders", a)["items"])
+    assert all(set(row) <= PAYMENT_KEYS for row in _get("/payments", a)["items"])
+    assert all(set(line) <= INVOICE_LINE_KEYS for row in _get("/payments", a)["items"] for line in row["lines"])
     assert held["tab"] == "on_hold" and held["status"] == "on_hold"
     for path in ("/rfqs/RFQ-A", "/orders/PO-A", "/rfqs/RFQ-A/pdf"):
         assert client.get(PATH + path, headers=b).status_code == 404, path
@@ -260,6 +282,9 @@ def test_messages_list_only_what_a_person_wrote_and_marks_it_unread_until_opened
     # Then only the person's message is listed, as unread, with who wrote it, and the work list counts it once
     assert [row["subject"] for row in listed] == ["When can you dispatch?"]
     assert listed[0]["unread"] is True and listed[0]["from_name"]
+    assert all(set(row) <= MESSAGE_KEYS for row in listed)
+    searched = client.post(f"{PATH}/messages/search", headers=headers, json={"q": "dispatch"}).json()["items"]
+    assert [row["subject"] for row in searched] == ["When can you dispatch?"]  # search is limited to the same messages
     assert work["counts"]["messages"] == 1 and [r["type"] for r in work["items"]] == ["message"]
     assert client.post(f"{PATH}/messages/{listed[0]['id']}/read", headers=headers).status_code == 204
     assert _get("/work", headers)["counts"]["messages"] == 0

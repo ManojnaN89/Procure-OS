@@ -7,8 +7,7 @@ const PortalSignIn = {
     host.innerHTML = UI.card({ cls: "portal-login", body: `
       ${PortalUI.heading("Open your purchase order")}
       <form class="portal-form" id="portalSignIn">
-        <p class="muted">${masked ? `Enter the code sent to <strong>${escapeHtml(masked)}</strong>.`
-          : "We’ll send a code to the address that received this order."}</p>
+        ${masked ? `<p class="muted">Code sent to <strong>${escapeHtml(masked)}</strong></p>` : ""}
         <label>Email code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]+" maxlength="32" required></label>
         <div class="btn-row">
           <button class="btn${masked ? " btn-primary" : ""}" type="submit" value="verify">Open order</button>

@@ -169,6 +169,66 @@ def test_supplier_portal_quote_and_order_are_full_pages_with_a_decision_bar(brow
         context.close()
 
 
+def test_a_supplier_opening_an_order_from_its_email_sees_that_order_only(browser: Any, server: Any) -> None:
+    # Given an emailed order link and a service that sends a code and opens only that order
+    context = browser.new_context(viewport=LAPTOP)
+    page = context.new_page()
+    order = {
+        "id": 1,
+        "no": "PO-LINK-1",
+        "version": 1,
+        "status": "sent",
+        "answer_status": "unanswered",
+        "state": "to_confirm",
+        "order_link_only": True,
+        "due_on": "2027-01-05",
+        "late_days": 0,
+        "confirm_late_days": 0,
+        "payment_terms": "30 days from invoice",
+        "total": "118000.00",
+        "taxable": "100000.00",
+        "gst": "18000.00",
+        "buyer": "Neha Kulkarni",
+        "sent_at": "2026-12-03T09:30:00Z",
+        "lines": [
+            {"line_no": 1, "item_name": "Valve", "qty": "2", "uom": "EA", "unit_price": "50000.00", "taxable": "100000.00",
+             "delivery_on": "2027-01-05"}
+        ],
+    }  # fmt: skip
+
+    def mock_portal(route: Route) -> None:
+        path = route.request.url.split("/api/supplier-portal")[1]
+        if path == "/auth/order-link/code":
+            route.fulfill(status=202, json={"sent_to": "s****@supplier.example"})
+        elif path == "/auth/order-link/verify":
+            route.fulfill(json={"token": "link-session", "expires_at": "2027-01-01T00:00:00Z", "order": "PO-LINK-1"})
+        elif path == "/orders/PO-LINK-1":
+            route.fulfill(json=order)
+        else:
+            route.fulfill(status=404, json={"detail": "Open the purchase order from your email.", "code": "not_found"})
+
+    page.route("**/api/supplier-portal/**", mock_portal)
+    try:
+        # When the supplier asks for a code, enters it and opens the order
+        page.goto(f"{URL}/portal.html#/order-link/abc.def")
+        page.get_by_role("button", name="Email me a code").click()
+        page.get_by_label("Email code").fill("123456")
+        page.get_by_role("button", name="Open order").click()
+
+        # Then only that order is shown: no menu, no way back to a list, no shipping, and Confirm asks who is confirming
+        expect(page.get_by_role("heading", name="PO-LINK-1", exact=False)).to_be_visible()
+        expect(page.locator("#portalNav")).to_be_hidden()
+        expect(page.get_by_role("link", name="Orders", exact=True)).to_have_count(0)
+        expect(page.get_by_role("button", name="Ship", exact=True)).to_have_count(0)
+        expect(page.get_by_role("tab", name="Invoices")).to_have_count(0)
+        page.get_by_role("button", name="Confirm", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Confirm PO-LINK-1")
+        expect(dialog.locator("[name=acceptor_name]")).to_be_visible()
+        expect(dialog.locator("[name=acceptor_designation]")).to_be_visible()
+    finally:
+        context.close()
+
+
 OPTIONAL_VIEW_SCRIPTS = {
     f"/js/views/{name}.js"
     for name in (

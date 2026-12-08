@@ -389,7 +389,7 @@ def unread_messages(ctx: PortalContext) -> list[dict[str, Any]]:
             return found
 
 
-def messages(ctx: PortalContext, before: int | None, limit: int) -> dict[str, Any]:
+def messages(ctx: PortalContext, before: int | None, limit: int, query: str = "") -> dict[str, Any]:
     """The messages people at the buyer wrote to this supplier (not the order, quotation or sign-in emails), newest
     first, with who wrote each. Opening one uses the portal's message route."""
     rows = (
@@ -403,11 +403,12 @@ def messages(ctx: PortalContext, before: int | None, limit: int) -> dict[str, An
                 where {PERSON_MESSAGE}
                   and exists (select 1 from email_inbox_recipient r where r.email_id = e.id and r.supplier_code = :s
                               and not e.inbox_is_code)
+                  and (:q = '' or strpos(lower(concat_ws(' ', e.subject, e.linked_id, e.body_text)), lower(:q)) > 0)
                   and (cast(:before as integer) is null
                        or (e.sent_at, e.id) < (select x.sent_at, x.id from email_message x where x.id = :before))
                 order by e.sent_at desc, e.id desc limit :limit
             """),  # noqa: S608 - fixed predicates
-            {"principal": ctx.user_id, "s": ctx.supplier, "before": before, "limit": limit + 1},
+            {"principal": ctx.user_id, "s": ctx.supplier, "before": before, "limit": limit + 1, "q": query.strip()},
         )
         .mappings()
         .all()

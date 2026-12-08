@@ -247,7 +247,7 @@ def messages(ctx: Ctx, before_id: Before = None) -> dict[str, Any]:
 
 @external.post("/messages/search")
 def search_messages(body: Search, ctx: Ctx) -> dict[str, Any]:
-    return email_inbox.listing(ctx.db, _message_reader(ctx), body.q, body.before_id, ctx.policy.page_default)
+    return portal_work.messages(ctx, body.before_id, ctx.policy.page_default, body.q)
 
 
 @external.get("/messages/{email_id}")
