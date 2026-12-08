@@ -455,7 +455,7 @@ const InvoicesView = {
 
   /** A money cell in compact units with the exact amount in the tooltip. */
   moneyCell(value) {
-    return `<span class="u-nowrap" title="${this.esc(UI.money(value, true))}">${this.esc(UI.compactMoney(value))}</span>`;
+    return `<span class="u-nowrap">${UI.compactMoneySpan(value)}</span>`;
   },
 
   /** The cell that opens the row: the document number as its name, with nothing written under it. */
@@ -1365,7 +1365,7 @@ const InvoicesView = {
     const diff = i.order_difference == null ? null : Number(i.order_difference);
     const against = diff == null ? (isBill ? "No order price to compare" : "")
       : diff > 0 ? `${UI.compactMoney(diff)} above the order` : diff < 0 ? `${UI.compactMoney(-diff)} below the order` : "Same as the order";
-    const money = `<span title="${this.esc(UI.money(i.total, true))}">${this.esc(UI.compactMoney(i.total))}</span>`;
+    const money = UI.compactMoneySpan(i.total);
     return [
       UI.recordFigure("Purchase order", orders.length ? orders.map((no) => this.orderLink(no)).join(", ") : "None",
         i.kind === "non_po" ? "Bill without an order" : ""),

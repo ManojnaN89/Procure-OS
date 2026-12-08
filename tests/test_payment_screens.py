@@ -48,10 +48,10 @@ def test_finance_can_find_an_approved_invoice_and_see_past_the_payment_window(
 
     page = open_app(browser, LAPTOP)
     sign_in(page, f"fin{ledger.info['sfx']}@x.example")
-    page.goto(f"{URL}/#/invoices")
-    expect(page.locator(f'[data-id="{invoice}"]')).to_be_visible()
-    page.locator('[data-filter-key="needs_ap"]').click()
-    expect(page.get_by_text("No invoices waiting for you", exact=True)).to_be_visible()
+    page.goto(f"{URL}/#/invoices?tab=all")
+    expect(page.locator(f'[data-id="{invoice}"]')).to_be_visible()  # approved invoices are found under All
+    page.locator('[data-filter-key="new"]').click()
+    expect(page.get_by_text("Nothing new to confirm", exact=True)).to_be_visible()
 
     page.goto(f"{URL}/#/payments/due?on=2026-11-06&window=7")
     expect(page.get_by_text("1 invoice due later", exact=False)).to_be_visible()

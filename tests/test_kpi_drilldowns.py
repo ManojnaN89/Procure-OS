@@ -86,7 +86,7 @@ def test_sunday_is_included_in_the_to_pay_card_and_monday_is_outside(env: Env, m
     tile = finance.pay_figure(env, rows, [])
     # Then only Sunday's invoice is counted, as a plain count, and the card opens the Payments page's To pay tab
     assert tile["label"] == "To pay this week" and tile["value"] == "1"
-    assert tile["href"] == "#/payments?tab=to_pay"
+    assert tile["href"] == "#/payments?view=to-pay"
 
 
 def test_stores_waiting_inside_the_horizon_match_the_tracker_card_and_lead_the_queue(

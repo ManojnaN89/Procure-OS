@@ -144,21 +144,30 @@ const UI = {
     return this.money(value, true).replace(/\.00$/, "");
   },
 
-  /**
-   * Compact Indian units for cards, facts, lists and table cells: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr (up to two decimals,
-   * trailing zeros dropped); under ₹1,000 the full amount. Show the exact amount in a `title` (UI.money(value, true)).
-   */
+  /** Compact Indian units for cards, lists and cells: ₹48.6 K, ₹1.33 L, ₹2.4 Cr (up to 2 decimals, trailing zeros
+   * dropped); under ₹1,000 the full amount. Worked on the decimal text, never a float. */
   compactMoney(value) {
-    const number = Number(value);
-    if (value == null || value === "" || !Number.isFinite(number)) return "—";
-    const sign = number < 0 ? "-" : "";
-    const abs = Math.abs(number);
-    if (abs < 1000) return `${sign}${this.money(abs, abs % 1 !== 0)}`;
-    const units = [[1e7, "Cr"], [1e5, "L"], [1e3, "K"]];
-    let at = units.findIndex(([size]) => abs >= size);
-    let scaled = +(abs / units[at][0]).toFixed(2);
-    if (scaled >= 100 && at > 0) scaled = +(abs / units[--at][0]).toFixed(2); // 99.996 K is ₹1 L, not 100 K
-    return `${sign}₹${scaled.toLocaleString("en-IN", { maximumFractionDigits: 2 })} ${units[at][1]}`;
+    const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+    if (!parts) return "—";
+    const [, sign, whole, fraction = ""] = parts;
+    const paise = BigInt(whole) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, "0")) + (fraction[2] >= "5" ? 1n : 0n);
+    const minus = sign === "-" && paise ? "−" : "";
+    if (paise < 100000n) return minus + this.wholeMoney(value).replace(/^−/, "");
+    const units = [["Cr", 1000000000n], ["L", 10000000n], ["K", 100000n]];
+    let pick = units.find(([, size]) => paise >= size);
+    let scaled = (paise * 100n + pick[1] / 2n) / pick[1];  // hundredths of the unit, rounded half up
+    const next = units[units.indexOf(pick) - 1];
+    if (next && scaled * pick[1] >= next[1] * 100n) {  // 99.999 L is ₹1 Cr
+      pick = next;
+      scaled = (paise * 100n + pick[1] / 2n) / pick[1];
+    }
+    const text = `${scaled / 100n}.${String(scaled % 100n).padStart(2, "0")}`.replace(/\.?0+$/, "");
+    return `${minus}₹${text} ${pick[0]}`;
+  },
+
+  /** The compact amount with the exact one in its tooltip. */
+  compactMoneySpan(value) {
+    return `<span title="${escapeHtml(this.money(value, true))}">${escapeHtml(this.compactMoney(value))}</span>`;
   },
 
   displayText(value) {

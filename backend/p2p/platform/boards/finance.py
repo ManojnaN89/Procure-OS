@@ -17,8 +17,8 @@ from p2p.platform.boards.common import SUPPLIER, Env, Row, as_date, day, inr, kp
 from p2p.platform.reconciliation_api import BOOKS
 from p2p.platform.rows import rows as _rows
 
-PAY = "#/payments?tab=to_pay"
-RUNS = "#/payments?tab=runs"
+PAY = "#/payments?view=to-pay"
+RUNS = "#/payments?view=runs"
 NEW = "#/invoices?tab=new"
 HOLD = "#/invoices?tab=hold"
 DUE_DAYS = 120  # how far ahead the table of what falls due looks
@@ -200,7 +200,7 @@ def own_rows(
         waiting = r["status"] == "proposed"
         out.append(Row(
             title=f"Payment run {'waiting for approval' if waiting else 'with its bank file to send'}", record=r["no"],
-            href=f"#/payments/runs/{r['no']}", reason="Waiting for approval" if waiting else "Bank file",
+            href=f"#/payments/{r['no']}", reason="Waiting for approval" if waiting else "Bank file",
             amount=r["total"], note=f"run date {day(r['run_date'], env.today)}", action="Open", icon="credit-card",
             since=r["run_date"],
         ))  # fmt: skip
@@ -235,7 +235,7 @@ def own_rows(
                           "from bank_statement_line where status = 'open'")[0]  # fmt: skip
     if lines["n"] and env.can("payment.propose", "payment.record"):
         out.append(Row(
-            title="Bank lines to confirm", href="#/reconciliation?tab=bank", detail="from the bank statements imported",
+            title="Bank lines to confirm", href="#/reconciliation?view=bank", detail="from the bank statements imported",
             reason="Bank reconciliation", when=count(int(lines["n"]), "line"), note=inr(lines["total"]), action="Confirm",
             icon="building-bank", since=lines["since"],
         ))  # fmt: skip

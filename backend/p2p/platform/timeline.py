@@ -513,14 +513,17 @@ def invoice_timeline(db: Session, invoice_no: str) -> list[Event]:
             events.append(_event(p["decided_at"], who.person(p["decided_by"]), f"Release declined{note}"))
     for pay in db.execute(
         text(
-            "select p.no, p.status, a.amount - a.discount as amount, p.recorded_at, p.recorded_by, p.failed_at "
+            "select p.no, a.amount - a.discount as amount, p.recorded_at, p.recorded_by, p.failed_at, p.failed_by "
             "from payment_allocation a join payment p on p.no = a.payment_no where a.invoice_no = :n "
-            "and p.recorded_at is not null order by p.recorded_at, p.no"
+            "and (p.recorded_at is not null or p.failed_at is not null) order by p.created_at, p.no"
         ),
         {"n": invoice_no},
     ).mappings():
-        what = f"Payment {pay['no']} of {format_inr(pay['amount'])} recorded"
-        events.append(_event(pay["recorded_at"], who.person(pay["recorded_by"]), what))
-        if pay["status"] == "failed" and pay["failed_at"]:
-            events.append(_event(pay["failed_at"], (AUTOMATED, True), f"Payment {pay['no']} came back from the bank"))
+        if pay["recorded_at"]:
+            what = f"Payment {pay['no']} of {format_inr(pay['amount'])} recorded"
+            events.append(_event(pay["recorded_at"], who.person(pay["recorded_by"]), what))
+        if pay["failed_at"]:
+            events.append(
+                _event(pay["failed_at"], who.person(pay["failed_by"]), f"Payment {pay['no']} came back from the bank")
+            )
     return sorted(events, key=lambda e: e["at"] or "")

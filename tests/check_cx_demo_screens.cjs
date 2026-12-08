@@ -1261,7 +1261,7 @@ test("compact money reads in lakhs and crores, drops trailing zeros and keeps sm
   const cases = [
     ["864", "₹864"], ["999.5", "₹999.50"], ["1000", "₹1 K"], ["48600", "₹48.6 K"], ["14386", "₹14.39 K"],
     ["99999.6", "₹1 L"], ["100000", "₹1 L"], ["133000", "₹1.33 L"], ["9999999", "₹1 Cr"], ["24000000", "₹2.4 Cr"],
-    ["-48600", "-₹48.6 K"], [null, "—"], ["", "—"],
+    ["-48600", "−₹48.6 K"], [null, "—"], ["", "—"],
   ];
   for (const [value, text] of cases) assert.equal(UI.compactMoney(value), text, String(value));
 });
