@@ -213,6 +213,22 @@ def due_invoices(db: Session, run_date: date, window_days: int | None = None) ->
     return out
 
 
+def _chosen_invoices(db: Session, run_date: date, numbers: list[str]) -> list[dict[str, Any]]:
+    """The invoices Finance chose, in the order given; one that may not be paid in a run stops the whole choice."""
+    chosen = list(dict.fromkeys(numbers))
+    if not chosen:
+        raise InvoiceError("choose at least one invoice for the run")
+    for no in chosen:
+        problem = invoice_problem(db, no, run_date, 0, ignore_window=True)
+        if problem:
+            raise InvoiceError(f"{no} cannot be paid in a run: {problem}")
+    found = {
+        str(r["no"]): dict(r)
+        for r in db.execute(text("select no, supplier_code from invoice where no = any(:n)"), {"n": chosen}).mappings()
+    }
+    return [found[no] for no in chosen]
+
+
 def held_back(db: Session, run_date: date, window_days: int | None = None) -> list[dict[str, Any]]:
     """The invoices that are approved and near their date but held back, with the reason in plain words."""
     window = window_days if window_days is not None else int(settings.value(db, "payment_run_window_days", "7"))
@@ -509,10 +525,12 @@ def propose_run(
     include_advances: bool = True,
     advances_only: bool = False,
     po_nos: list[str] | None = None,
+    invoice_nos: list[str] | None = None,
     tenant: str | None = None,
     automatic_on: date | None = None,
 ) -> dict[str, Any]:
-    """Prepare a run for Finance review when made by the system, or for sign-off when made by Finance."""
+    """Prepare a run for Finance review when made by the system, or for sign-off when made by Finance. Finance may name
+    the invoices to pay (each must be payable now, whatever its due date); otherwise the run takes what is due."""
     automatic = user_id is None
     if automatic != (automatic_on is not None):
         raise ValueError("an automatic payment run needs its payment day and the service actor")
@@ -535,7 +553,9 @@ def propose_run(
         due, left_out = _automatic_selection(db, automatic_on, window)
         advances: list[dict[str, Any]] = []
     else:
-        due = [] if advances_only else due_invoices(db, run_date, window)
+        due = [] if advances_only else (
+            _chosen_invoices(db, run_date, invoice_nos) if invoice_nos is not None else due_invoices(db, run_date, window)
+        )
         advances = due_advances(db, po_nos) if (include_advances or advances_only) else []
     if not due and not advances:
         raise NothingDue("nothing is due: no approved invoice or advance falls in this window")
