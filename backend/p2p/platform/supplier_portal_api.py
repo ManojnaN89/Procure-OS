@@ -58,7 +58,16 @@ from p2p.platform.supplier_portal_auth import (
     verify_code,
 )
 from p2p.sourcing import negotiations, quote_sheet, quote_sources, rfq_document
-from p2p.suppliers import portal, portal_dashboard, portal_details, portal_invoices, portal_quotes, scoring
+from p2p.suppliers import (
+    portal,
+    portal_dashboard,
+    portal_decline,
+    portal_details,
+    portal_invoices,
+    portal_quotes,
+    portal_work,
+    scoring,
+)
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -180,6 +189,7 @@ def dashboard(ctx: Ctx) -> dict[str, Any]:
         {
             "out_of_five": str(round_money(score.total / 20)),
             "on_time_pct": score.numbers()["on_time_pct"],
+            "deliveries": history.receipts,
             "accepted_pct": (
                 str(round_money(100 * history.accepted_shares / history.receipt_lines))
                 if history.receipt_lines
@@ -209,13 +219,30 @@ def dashboard_list(section: str, ctx: Ctx, after_id: After = 0, limit: int | Non
     return portal_dashboard.work_list(ctx, section, after_id, limit, business_now())
 
 
+@external.get("/work")
+def work(ctx: Ctx) -> dict[str, Any]:
+    """What waits for the supplier: one list that the menu badges, the dashboard and the bell are all counted from."""
+    rfq_rows = portal_work.every_page(ctx, lambda after, size: rfqs(ctx, after, size))
+    order_rows = portal_work.every_page(ctx, lambda after, size: orders(ctx, after, size))
+    invoice_rows = portal_work.every_page(ctx, lambda after, size: _payments_page(ctx, after, size))
+    return {
+        **portal_work.build(
+            rfqs=rfq_rows,
+            orders=order_rows,
+            invoices=invoice_rows,
+            unread=portal_work.unread_messages(ctx),
+        ),
+        "buyers": portal_work.buyers(rfq_rows, order_rows),
+    }
+
+
 def _message_reader(ctx: PortalContext) -> email_inbox.Reader:
     return email_inbox.Reader("supplier", ctx.user_id, ctx.actor, ctx.supplier, ctx.contact_id, ctx.email)
 
 
 @external.get("/messages")
 def messages(ctx: Ctx, before_id: Before = None) -> dict[str, Any]:
-    return email_inbox.listing(ctx.db, _message_reader(ctx), "", before_id, ctx.policy.page_default)
+    return portal_work.messages(ctx, before_id, ctx.policy.page_default)
 
 
 @external.post("/messages/search")
@@ -264,7 +291,10 @@ def message_attachment(email_id: int, file_id: int, ctx: Ctx, preview: bool = Fa
 
 @external.get("/rfqs")
 def rfqs(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
-    return portal.rfqs(ctx, after_id, limit, business_now())
+    now = business_now()
+    result = portal.rfqs(ctx, after_id, limit, now)
+    portal_work.enrich_rfqs(ctx, result["items"], now.astimezone(IST).date())
+    return result
 
 
 @external.get("/rfqs/{no}")
@@ -279,7 +309,7 @@ def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
             text("select received_at from quote where no = :n and rfq_no = :r and supplier_code = :s"),
             {"n": quote_draft["quote_id"], "r": no, "s": ctx.supplier},
         ).scalar()
-    return {
+    result = {
         **detail,
         "quote": quote_draft,
         "counter_offers": offers,
@@ -289,6 +319,8 @@ def rfq(no: str, ctx: Ctx) -> dict[str, Any]:
         and not quotes.revision_requires_counter_offer(ctx.db, no, ctx.supplier, on, detail["terms"]["quote_by"]),
         "quote_upload_limit_bytes": ctx.policy.max_upload_bytes,
     }
+    portal_work.enrich_rfqs(ctx, [result], on)
+    return result
 
 
 @external.get("/rfqs/{no}/quote-form")
@@ -388,6 +420,15 @@ def quote_source(
 
 class Revision(BaseModel):
     revision: PositiveInt
+
+
+class Decline(Revision):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@external.post("/rfqs/{no}/decline")
+def decline_rfq(no: str, body: Decline, ctx: Ctx, key: Key) -> dict[str, Any]:
+    return portal_decline.decline_rfq(ctx, no, reason=body.reason, revision=body.revision, key=key, now=business_now())
 
 
 class QuoteEdit(Revision, portal_quotes.QuoteTerms):
@@ -513,7 +554,7 @@ def _order_facts(ctx: PortalContext, records: list[dict[str, Any]], *, detail: b
     rows = ctx.db.execute(
         text("""
             select p.no, v.version, v.snapshot, v.payment_offer, v.sent_at, v.acknowledged_at, l.name as place,
-                   l.address, l.city, l.pincode, l.receiving_hours, u.email as buyer_email,
+                   l.address, l.city, l.pincode, l.receiving_hours, u.email as buyer_email, u.phone as buyer_phone,
                    coalesce(v.snapshot ->> 'ship_to_location',
                             case when p.version = v.version then p.ship_to_location end) as ship_to_location,
                    p.version = v.version as is_current, shipment.shipped_on, shipment.expected_on,
@@ -554,6 +595,7 @@ def _order_facts(ctx: PortalContext, records: list[dict[str, Any]], *, detail: b
             deliver_to=issued["place"],
             payment_terms=issued["terms"],
             buyer=issued["buyer"],
+            buyer_phone=issued["buyer_phone"],
             contract=snapshot.get("contract_code"),
             dispatched=issued["dispatched"],
             dispatched_on=issued["shipped_on"],
@@ -606,6 +648,7 @@ def _order_facts(ctx: PortalContext, records: list[dict[str, Any]], *, detail: b
 def orders(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
     result = portal.orders(ctx, after_id, limit)
     _order_facts(ctx, result["items"])
+    portal_work.enrich_orders(ctx, result["items"], business_now().astimezone(IST).date())
     return result
 
 
@@ -656,6 +699,7 @@ def order(no: str, ctx: Ctx, view: bool = False) -> dict[str, Any]:
         )
     ):
         _answer_limits(ctx, no, result["lines"])
+    portal_work.enrich_orders(ctx, [result], business_now().astimezone(IST).date())
     return result
 
 
@@ -833,9 +877,8 @@ async def send_invoice(no: str, request: Request, ctx: Ctx, key: Key) -> dict[st
     )
 
 
-@external.get("/payments")
-def payments(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
-    result = portal.payments(ctx, after_id, limit)
+def _payments_page(ctx: PortalContext, after: int, limit: int | None) -> dict[str, Any]:
+    result = portal.payments(ctx, after, limit)
     ids = [row["id"] for row in result["items"]]
     if not ids:
         return result
@@ -858,7 +901,13 @@ def payments(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[st
         match = by_id[item["id"]]
         item["orders"] = match["orders"] or []
         item["discount"] = str(match["discount"]) if match["discount"] is not None else None
+    portal_work.enrich_payments(ctx, result["items"], business_now().astimezone(IST).date())
     return result
+
+
+@external.get("/payments")
+def payments(ctx: Ctx, after_id: After = 0, limit: int | None = None) -> dict[str, Any]:
+    return _payments_page(ctx, after_id, limit)
 
 
 @external.get("/payments/summary")
@@ -890,7 +939,13 @@ def payment_summary(ctx: Ctx) -> dict[str, Any]:
             .mappings()
             .first()
         )
+    figures = portal_work.payment_figures(
+        portal_work.every_page(ctx, lambda after, size: _payments_page(ctx, after, size)),
+        day,
+        next_payment["run_date"] if next_payment else None,
+    )
     return {
+        **figures,
         "fy": fy,
         "next_amount": str(next_payment["amount"]) if next_payment else None,
         "next_date": next_payment["run_date"] if next_payment else None,
