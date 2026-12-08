@@ -105,9 +105,11 @@ class SupplierScore:
 def histories(
     db: Session, as_of: date | None = None, *, start: date | None = None, locations: list[str] | None = None
 ) -> dict[str, History]:
-    """One pass over the receipts and orders: every supplier's delivery and quality record up to a date."""
+    """One pass over the receipts and orders: every supplier's delivery and quality record up to a date. Without an
+    explicit `start` only the last 12 months before the date count (`rules.history_start`)."""
     out: dict[str, History] = {}
     cutoff = as_of or date(9999, 12, 31)
+    start = start or rules.history_start(as_of or business_today())
     for supplier, on_time, late in db.execute(
         text(
             "select po.supplier_code, (g.gate_entry_at at time zone :tz)::date <= l.promised_date, "
@@ -119,7 +121,7 @@ def histories(
             "and (cast(:locations as text[]) is null or "
             "(po.ship_to_location = any(:locations) and g.location_code = any(:locations)))"
         ),
-        {"tz": TZ_NAME, "f": start or date.min, "c": cutoff, "locations": locations},
+        {"tz": TZ_NAME, "f": start, "c": cutoff, "locations": locations},
     ):
         h = out.setdefault(supplier, History())
         h.receipts += 1
@@ -134,7 +136,7 @@ def histories(
             "and (cast(:locations as text[]) is null or "
             "(po.ship_to_location = any(:locations) and g.location_code = any(:locations)))"
         ),
-        {"tz": TZ_NAME, "f": start or date.min, "c": cutoff, "locations": locations},
+        {"tz": TZ_NAME, "f": start, "c": cutoff, "locations": locations},
     ):
         h = out.setdefault(supplier, History())
         h.receipt_lines += 1
@@ -146,7 +148,7 @@ def histories(
             "select supplier_code from po where sent_at is not null and (sent_at at time zone :tz)::date between :f and :c "
             "and (cast(:locations as text[]) is null or ship_to_location = any(:locations))"
         ),
-        {"tz": TZ_NAME, "f": start or date.min, "c": cutoff, "locations": locations},
+        {"tz": TZ_NAME, "f": start, "c": cutoff, "locations": locations},
     ):
         out.setdefault(supplier, History()).orders += 1
     for supplier, quick, issue in _ack_versions(db, as_of or business_today(), start=start, locations=locations):
