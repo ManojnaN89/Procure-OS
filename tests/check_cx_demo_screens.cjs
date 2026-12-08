@@ -903,12 +903,10 @@ test("buyer and supplier show the same cutoff wording and receipts show IST post
     (source) => source.split("const rfqComparisonReady")[0]);
   assert.match(buyer.extendCard({ due_date: "2026-12-11", quote_cutoff_at: cutoff }), due);
   const supplier = load("portal/rfqs.js", "PortalRFQs", {
-    UI, escapeHtml, plural: () => "1 item",
-    PortalUI: { itemName: () => "Bearing", table: (_, rows) => rows.flat().join(" ") },
+    UI, escapeHtml, plural: () => "1 item", PortalUI: { days: (n) => `${n} working days` },
   });
-  assert.match(supplier.list([{ no: "RFQ-1", lines: [{}], status: "open", quote_cutoff_at: cutoff }]), due);
-  const dashboard = load("portal/dashboard.js", "PortalDashboard", { UI });
-  assert.match(dashboard.date("quotes", { due_at: cutoff }), due);
+  assert.match(supplier.status({ state: "to_quote", days_left: 2 }), /Closes in 2 working days/);
+  assert.match(UI.quoteDeadline(cutoff), due);
   assert.match(UI.dateTime("2026-12-11T07:17:00Z", { zone: true }), /11 Dec 2026.*12:47 pm IST/);
 });
 
@@ -1090,25 +1088,27 @@ test("an approval rule's code and every stored rule name read in words, never as
   assert.equal(ruleName("PO-CKN-2627-00001 v2"), "PO-CKN-2627-00001 v2");
 });
 
-test("a supplier order that is accepted, not dispatched and past its delivery date reads Overdue", () => {
+test("a supplier order to ship that is past its delivery date says how many working days late", () => {
   const pills = [];
   const orders = load("portal/orders.js", "PortalOrders", {
     UI: { pill: (words, tone) => { pills.push([words, tone]); return words; } },
-    PortalUI: { date: (value) => value }, businessToday: () => "2026-12-07",
+    PortalUI: { short: (value) => value, days: (n) => `${n} working days` },
   });
-  const late = { status: "sent", answer_status: "accepted", dispatched: false, lines: [{ delivery_on: "2026-12-04" }] };
-  const future = { ...late, lines: [{ delivery_on: "2026-12-09" }] };
-  assert.equal(orders.orderStatus(late), "Overdue");
-  assert.deepEqual(pills.at(-1), ["Overdue", "blocked"]);
-  assert.equal(orders.orderStatus(future), "Accepted · deliver by 2026-12-09");
-  assert.equal(orders.orderStatus({ ...late, status: "received" }), "Received");
-  assert.equal(orders.orderStatus({ ...late, dispatched: true }), "Dispatched");
+  assert.equal(orders.status({ state: "to_ship", late_days: 4 }), "4 working days late");
+  assert.deepEqual(pills.at(-1), ["4 working days late", "blocked"]);
+  assert.equal(orders.status({ state: "to_ship", late_days: 0 }), "To ship");
+  assert.equal(orders.status({ state: "to_confirm" }), "To confirm");
+  assert.equal(orders.status({ state: "closed", status: "received" }), "Received");
+  assert.equal(orders.status({ state: "shipped", dispatched_on: "2026-12-04" }), "Shipped 2026-12-04");
 });
 
-test("a closed RFQ shows Closed, not a due date", () => {
-  const rfqs = load("portal/rfqs.js", "PortalRFQs", { UI: { quoteDeadline: (value) => `Quotes due by ${value}` } });
-  assert.equal(rfqs.deadline({ status: "closed", quote_cutoff_at: "2026-12-12" }), "Closed");
-  assert.equal(rfqs.deadline({ status: "open", quote_cutoff_at: "2026-12-12" }), "Quotes due by 2026-12-12");
+test("a closed RFQ shows Closed, an awarded one its order", () => {
+  const rfqs = load("portal/rfqs.js", "PortalRFQs", {
+    UI: { pill: (words) => words }, escapeHtml: String, PortalUI: { days: String, short: String },
+  });
+  assert.equal(rfqs.status({ state: "closed" }), "Closed");
+  assert.match(rfqs.status({ state: "awarded", po_no: "PO-1" }), /Awarded.*PO-1/);
+  assert.equal(rfqs.status({ state: "not_awarded" }), "Not awarded");
 });
 
 test("a work-queue audit row shows an email's subject, with the message id kept as the hover", () => {

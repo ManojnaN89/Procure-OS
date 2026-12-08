@@ -6,7 +6,7 @@ const PortalUI = {
     unanswered: ["Awaiting answer", "waiting"], accepted: ["Accepted", "done"], declined: ["Declined", "blocked"],
     change_pending: ["Change under review", "waiting"], change_applied: ["Change applied", "done"],
     needs_review: ["Draft", "draft"], submitted: ["Submitted", "done"],
-    paid: ["Paid", "done"], part_paid: ["Part paid", "info"], awaiting_payment: ["Awaiting payment", "waiting"],
+    paid: ["Paid", "done"], part_paid: ["Part paid", "info"], awaiting_payment: ["Approved", "info"],
     payment_issue: ["Payment issue", "blocked"], on_hold: ["On hold", "waiting"], pending: ["Pending review", "waiting"],
     verified: ["Verified", "done"], rejected: ["Rejected", "blocked"], unverified: ["Awaiting verification", "waiting"],
     superseded: ["Replaced", "muted"], expired: ["Expired", "blocked"],
@@ -71,6 +71,70 @@ const PortalUI = {
       data.set(field.name, iso);
     }
     return data;
+  },
+
+  /** An exact amount inside a table cell: the table keeps its paise (a list shows compact amounts instead). */
+  exact(value, currency = "INR") {
+    return `<span data-money-paise>${escapeHtml(this.money(value, currency))}</span>`;
+  },
+
+  /** The document number of a list row, as the button that opens the row. */
+  docButton(no) {
+    return `<button class="suite-record" type="button" data-row-open>${UI.documentNumber(no)}</button>`;
+  },
+
+  /** A list: UI.dataTable with the portal's habits (rows open on click, a minimum width that keeps columns readable). */
+  grid(label, columns, rows, { open = true, empty = "No records" } = {}) {
+    const minWidth = columns.reduce((sum, column) => sum + (column.width || 160), 0);
+    return UI.dataTable({ label, columns, rows, open, minWidth, empty });
+  },
+
+  /** A list amount: compact Indian units with the exact amount in the tooltip. Document lines and totals use `money`. */
+  cell(value) { return value === null || value === undefined || value === "" ? "—" : UI.compactMoneySpan(value); },
+
+  /** A short date for a list ("10 Dec"); the year is added when it is not this year's. */
+  short(value) {
+    if (!value) return "—";
+    const year = String(value).slice(0, 4);
+    return UI.date(value, { short: year === String(businessToday()).slice(0, 4) }) ;
+  },
+
+  days(n) { return n === 0 ? "today" : plural(n, "working day"); },
+
+  facts(parts) { return `<p class="portal-facts-line">${parts.filter(Boolean).join(" · ")}</p>`; },
+  fact(label, value) {
+    return value === null || value === undefined || value === "" ? "" : `${escapeHtml(label)} <b>${escapeHtml(value)}</b>`;
+  },
+  buyerFact(buyer) {
+    return buyer?.name ? `Buyer <b>${escapeHtml(buyer.name)}</b>${buyer.phone ? " · " + escapeHtml(buyer.phone) : ""}` : "";
+  },
+
+  /** The top bar of a record page: what is asked of the supplier on the left, the decision on the right. */
+  dbar(note, actions) {
+    return `<div class="portal-dbar"><div class="portal-dbar-note">${note}</div><div class="portal-dbar-actions">${actions}</div></div>`;
+  },
+
+  /** A form in a dialog: its own Cancel and one action; the action runs with the form data and the dialog closes after it. */
+  dialog({ title, sub = "", body, submit = "Send", danger = false, onSubmit }) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "portal-dialog";
+    dialog.setAttribute("aria-labelledby", "portal-dialog-title");
+    dialog.innerHTML = `<form class="portal-form">
+      <header><h2 id="portal-dialog-title">${escapeHtml(title)}</h2>${sub ? `<p>${escapeHtml(sub)}</p>` : ""}</header>
+      <div class="portal-dialog-body">${body}</div>${this.notice()}
+      <footer><button type="button" class="btn" data-cancel>Cancel</button>
+        <button type="submit" class="btn ${danger ? "btn-danger" : "btn-primary"}">${escapeHtml(submit)}</button></footer></form>`;
+    document.body.append(dialog);
+    const close = () => { if (dialog.open) dialog.close(); dialog.remove(); };
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
+    dialog.querySelector("[data-cancel]").onclick = close;
+    this.bind(dialog.querySelector("form"), async (data, button, notice) => {
+      await onSubmit(data, dialog.querySelector("form"), notice);
+      close();
+    }, { uploadFeedback: false });
+    dialog.showModal();
+    dialog.querySelector("input:not([type=hidden]):not([readonly]):not([disabled]), textarea, select")?.focus();
+    return dialog;
   },
 
   text(value) { return value === null || value === undefined || value === "" ? "—" : escapeHtml(value); },

@@ -225,6 +225,14 @@ def test_supplier_messages_are_isolated_even_when_suppliers_share_an_address(por
         )
         company.db.commit()
         assert outbox.deliver(company.db, wire_id, now=START + timedelta(minutes=1)) == "sent"
+        company.db.execute(  # a person at the buyer wrote it: only such messages are listed on the portal's Messages
+            text(
+                "insert into audit_event (actor_type, actor_id, action, entity, entity_id, after) "
+                "values ('user', :u, 'po.message_sent', 'po', 'PO-1', cast(:a as jsonb))"
+            ),
+            {"u": f"user:{company.buyer}", "a": f'{{"message": "{wire_id}"}}'},
+        )
+        company.db.commit()
         return company.db.execute(
             text("select id from email_message where message_id = :m"), {"m": wire_id}
         ).scalar_one()
@@ -233,19 +241,20 @@ def test_supplier_messages_are_isolated_even_when_suppliers_share_an_address(por
     order = send(apex, "A", "Order for A", address)
     send(birch, "A", "Order in Birch")
 
-    # Then any authenticated contact of A sees A's order, and only the recipient sees each sign-in code
+    # Then any authenticated contact of A sees A's order (a sign-in code is not a message), and only the recipient opens a code
     path = f"{PATH}/messages"
     rows = client.get(path, headers=owner).json()["items"]
-    assert [row["subject"] for row in rows] == ["Order for A", "Supplier portal sign-in"]
-    assert [row["subject"] for row in client.get(path, headers=other).json()["items"]] == [
-        "Order for B",
-        "Supplier portal sign-in",
-    ]
-    assert [row["subject"] for row in client.get(path, headers=foreign).json()["items"]] == [
-        "Order in Birch",
-        "Supplier portal sign-in",
-    ]
-    signin = f"{path}/{rows[1]['id']}"
+    assert [row["subject"] for row in rows] == ["Order for A"]
+    assert [row["subject"] for row in client.get(path, headers=other).json()["items"]] == ["Order for B"]
+    assert [row["subject"] for row in client.get(path, headers=foreign).json()["items"]] == ["Order in Birch"]
+    signin_id = apex.db.execute(
+        text(
+            "select e.id from email_message e join email_inbox_recipient r on r.email_id = e.id and r.supplier_code = 'A' "
+            "where e.inbox_is_code and r.address = :a order by e.id limit 1"
+        ),
+        {"a": CONTACT},
+    ).scalar_one()
+    signin = f"{path}/{signin_id}"
     assert owner_code in client.get(signin, headers=owner).json()["body_text"]
     assert client.get(signin, headers=colleague).status_code == 404
     assert client.get(signin, headers=other).status_code == 404

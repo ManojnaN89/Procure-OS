@@ -251,24 +251,23 @@ def _respond_form(
 def _dispatch_form(token: str, po: dict[str, Any], lines: list[dict[str, Any]], note: str = "") -> str:
     rows = "".join(
         f"<tr><td>{escape(ln['description'])}</td><td>{escape(format_qty(ln['left']))} {escape(ln['uom'] or '')}</td>"
-        f"<td><input name=ship_{ln['line_no']} inputmode=decimal aria-label='Quantity shipped on line {ln['line_no']}'></td></tr>"
+        f"<td><input name=ship_{ln['line_no']} inputmode=decimal value='{escape(format_qty(ln['left']))}' "
+        f"aria-label='Quantity shipped on line {ln['line_no']}'></td></tr>"
         for ln in lines
         if ln["left"] > 0
     )
     today = business_today().isoformat()
     return (
-        (f"<p class=note>{escape(note)}</p>" if note else "")
-        + f"<p>Record what you have shipped against order {escape(po['no'])}, so that {escape(po['company'])}'s store "
-        "expects it.</p>"
+        (f"<p class=note>{escape(note)}</p>" if note else "") + f"<p class=muted>{escape(po['company'])}</p>"
         f"<form method=post action='/supplier/{escape(token)}'>"
-        f"<table><tr><th>Item</th><th>Still to ship</th><th>Shipped now</th></tr>{rows}</table>"
-        f"<label for=shipped_on>Date shipped</label><input type=date id=shipped_on name=shipped_on value={today} required>"
-        "<label for=expected_on>Expected to arrive (optional)</label><input type=date id=expected_on name=expected_on>"
+        f"<table><tr><th>Item</th><th>Left to ship</th><th>Shipping now</th></tr>{rows}</table>"
+        f"<label for=shipped_on>Dispatch date</label><input type=date id=shipped_on name=shipped_on value={today} required>"
+        "<label for=expected_on>Expected arrival</label><input type=date id=expected_on name=expected_on>"
         "<label for=vehicle>Vehicle number</label><input id=vehicle name=vehicle maxlength=60>"
-        "<label for=lr_no>LR or AWB number</label><input id=lr_no name=lr_no maxlength=60>"
-        "<label for=invoice_no>Your invoice number (optional)</label><input id=invoice_no name=invoice_no maxlength=60>"
-        "<p><button class=ok name=action value=dispatch>Record the dispatch</button></p></form>"
-        "<p class=muted>This link works once. If you ship part now, you get a link for the rest.</p>"
+        "<label for=lr_no>LR number</label><input id=lr_no name=lr_no maxlength=60>"
+        "<label for=invoice_no>Invoice number (optional)</label><input id=invoice_no name=invoice_no maxlength=60>"
+        "<p><button class=ok name=action value=dispatch>Send dispatch note</button></p></form>"
+        "<p class=muted>This link works once.</p>"
     )
 
 
@@ -343,9 +342,7 @@ def _form(
                 status,
                 po["company"],
             )  # fmt: skip
-    return supplier_page(
-        f"Dispatch against order {po['no']}", _dispatch_form(token, po, lines, note), status, po["company"]
-    )
+    return supplier_page(f"Ship {po['no']}", _dispatch_form(token, po, lines, note), status, po["company"])
 
 
 @router.get("/supplier/{token}", response_class=HTMLResponse)

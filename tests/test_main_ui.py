@@ -21,7 +21,7 @@ LAPTOP = {"width": 1366, "height": 800}
 PHONE = {"width": 390, "height": 844}
 
 
-def test_supplier_portal_quote_and_order_are_full_pages_with_tabs(browser: Any, server: Any) -> None:
+def test_supplier_portal_quote_and_order_are_full_pages_with_a_decision_bar(browser: Any, server: Any) -> None:
     # Given a supplier session with an open RFQ and a new order.
     context = browser.new_context(viewport=LAPTOP)
     context.add_init_script(
@@ -31,24 +31,49 @@ def test_supplier_portal_quote_and_order_are_full_pages_with_tabs(browser: Any, 
     )
     page = context.new_page()
     rfq = {
+        "id": 1,
         "no": "RFQ-TEST-1",
         "revision": 1,
         "status": "open",
+        "state": "to_quote",
+        "tab": "to_quote",
+        "days_left": 2,
+        "quote_by": "2026-12-10",
+        "received_at": "2026-12-01T05:00:00Z",
+        "buyer": {"name": "Neha Kulkarni", "phone": "+91 00000 00003"},
         "quote_cutoff_at": "2026-12-10T11:30:00Z",
         "can_revise_quote": True,
         "quote_upload_limit_bytes": 10485760,
-        "lines": [{"line_no": 1, "description": "Valve", "qty": "2", "uom": "EA", "need_by": "2027-01-05"}],
+        "lines": [
+            {
+                "line_no": 1,
+                "description": "Valve",
+                "qty": "2",
+                "uom": "EA",
+                "need_by": "2027-01-05",
+                "whole_quantity": True,
+            }
+        ],
         "terms": {"payment": "30 days from invoice", "delivery": "Deliver to Gate 2"},
-        "gst_rates": ["18"],
+        "gst_rates": ["5.000", "18.000"],
     }
     order = {
+        "id": 1,
         "no": "PO-TEST-1",
         "version": 1,
         "status": "sent",
         "answer_status": "unanswered",
+        "state": "to_confirm",
+        "due_on": "2027-01-05",
+        "late_days": 0,
+        "confirm_late_days": 0,
         "payment_terms": "30 days from invoice",
         "answer_receipt": None,
         "total": "118000.00",
+        "taxable": "100000.00",
+        "gst": "18000.00",
+        "buyer": "Neha Kulkarni",
+        "sent_at": "2026-12-03T09:30:00Z",
         "lines": [
             {
                 "line_no": 1,
@@ -56,11 +81,17 @@ def test_supplier_portal_quote_and_order_are_full_pages_with_tabs(browser: Any, 
                 "qty": "2",
                 "uom": "EA",
                 "unit_price": "50000.00",
+                "taxable": "100000.00",
                 "delivery_on": "2027-01-05",
                 "slip_days": 3,
                 "price_rise_pct": "2",
             }
         ],
+    }
+    work = {
+        "counts": {"rfqs": 1, "orders": 1, "payments": 0, "messages": 0, "total": 2},
+        "items": [],
+        "buyers": [],
     }
 
     def mock_portal(route: Route) -> None:
@@ -85,9 +116,17 @@ def test_supplier_portal_quote_and_order_are_full_pages_with_tabs(browser: Any, 
         else:
             route.fulfill(
                 json={
-                    "/details": {"name": "Sample supplier", "company_name": "Sample buyer"},
+                    "/details": {
+                        "name": "Sample supplier",
+                        "company_name": "Sample buyer",
+                        "contacts": [],
+                        "documents": [],
+                    },
+                    "/work": work,
                     "/rfqs/RFQ-TEST-1": rfq,
-                    "/orders": {"items": [order, {**order, "no": "PO-TEST-2", "answer_status": "accepted"}]},
+                    "/orders": {
+                        "items": [order, {**order, "no": "PO-TEST-2", "answer_status": "accepted", "state": "shipped"}]
+                    },
                     "/orders/PO-TEST-1": order,
                     "/orders/PO-TEST-1/invoices": [],
                 }[path]
@@ -95,44 +134,97 @@ def test_supplier_portal_quote_and_order_are_full_pages_with_tabs(browser: Any, 
 
     page.route("**/api/supplier-portal/**", mock_portal)
     try:
-        # When a supplier prices an item and switches to the terms.
+        # When a supplier prices an item, the totals come from the server and the decision bar holds the actions.
         page.goto(f"{URL}/portal.html#/rfqs/RFQ-TEST-1")
         page.get_by_label("Unit price in rupees").fill("50000")
-        page.get_by_label("GST rate %").fill("18")
-        page.get_by_label("Your delivery date").fill("5 Jan 2027")
+        page.get_by_label("GST rate %").select_option(label="18%")
         expect(page.locator("[data-line-amount]")).to_contain_text("1,00,000")
-        page.get_by_role("switch", name="Can’t supply Valve").check()
-        expect(page.locator("[data-line-amount]")).to_have_text("Not quoted")
-        page.get_by_role("switch", name="Can’t supply Valve").uncheck()
-        page.get_by_role("tab", name="2 · Terms").click()
-        expect(page.get_by_label("Unit price in rupees")).to_be_hidden()
-        page.get_by_label("Payment terms (days)").fill("30")
-        page.get_by_label("Freight", exact=True).select_option("yes")
-        page.get_by_label("Valid until", exact=True).fill("20 Jan 2027")
+        expect(page.get_by_role("button", name="Can’t quote")).to_be_visible()
+        page.get_by_label("Payment days").fill("30")
+        page.locator("[name=freight_included]").select_option("yes")
+        page.locator("[name=valid_until]").fill("20 Jan 2027")
+        page.get_by_label("Warranty (months)").fill("12")
         page.get_by_role("button", name="Submit quote").click()
-        quote_dialog = page.get_by_role("dialog", name="Send your quote?")
+        quote_dialog = page.get_by_role("dialog", name="Submit your quote?")
         expect(quote_dialog).to_contain_text("₹1,18,000")
         quote_dialog.get_by_role("button", name="Cancel").click()
 
         # Then a refused answer keeps its text and shows the service's reason.
         page.goto(f"{URL}/portal.html#/orders")
-        page.get_by_role("tab", name="Accepted").click()
-        expect(page.get_by_text("Accepted · deliver by", exact=False)).to_be_visible()
-        page.get_by_role("tab", name="New").click()
+        page.locator("[data-filter-key=waiting]").click()
+        expect(page.get_by_text("PO-TEST-2", exact=False)).to_be_visible()
+        page.locator("[data-filter-key=to-do]").click()
         page.get_by_role("button", name="PO-TEST-1", exact=False).click()
-        page.get_by_text("Ask for a change", exact=True).click()
-        expect(page.get_by_label("Your name")).to_be_hidden()
-        page.get_by_label("New date", exact=False).fill("9 Jan 2027")
-        page.get_by_label("Reason for the changes").fill("The store is closed on our original delivery day.")
-        page.get_by_role("button", name="Send change request").click()
-        page.get_by_role("dialog").get_by_role("button", name="Confirm", exact=True).click()
-        expect(page.get_by_text("Choose a working delivery day.", exact=True)).to_be_visible()
-        expect(page.get_by_label("Reason for the changes")).to_have_value(
-            "The store is closed on our original delivery day."
-        )
-        page.get_by_role("tab", name="Lines").click()
-        expect(page.get_by_role("button", name="Send change request")).to_be_hidden()
+        page.get_by_role("button", name="Ask change", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Ask change on PO-TEST-1")
+        dialog.locator("[name=delivery_on-1]").fill("9 Jan 2027")
+        dialog.locator("[name=reason]").fill("The store is closed on our original delivery day.")
+        dialog.get_by_role("button", name="Send", exact=True).click()
+        expect(dialog.get_by_text("Choose a working delivery day.", exact=True)).to_be_visible()
+        expect(dialog.locator("[name=reason]")).to_have_value("The store is closed on our original delivery day.")
+        dialog.get_by_role("button", name="Cancel").click()
+        page.get_by_role("tab", name="Dispatch").click()
         expect(page.get_by_role("tabpanel")).to_have_count(1)
+    finally:
+        context.close()
+
+
+def test_a_supplier_opening_an_order_from_its_email_sees_that_order_only(browser: Any, server: Any) -> None:
+    # Given an emailed order link and a service that sends a code and opens only that order
+    context = browser.new_context(viewport=LAPTOP)
+    page = context.new_page()
+    order = {
+        "id": 1,
+        "no": "PO-LINK-1",
+        "version": 1,
+        "status": "sent",
+        "answer_status": "unanswered",
+        "state": "to_confirm",
+        "order_link_only": True,
+        "due_on": "2027-01-05",
+        "late_days": 0,
+        "confirm_late_days": 0,
+        "payment_terms": "30 days from invoice",
+        "total": "118000.00",
+        "taxable": "100000.00",
+        "gst": "18000.00",
+        "buyer": "Neha Kulkarni",
+        "sent_at": "2026-12-03T09:30:00Z",
+        "lines": [
+            {"line_no": 1, "item_name": "Valve", "qty": "2", "uom": "EA", "unit_price": "50000.00", "taxable": "100000.00",
+             "delivery_on": "2027-01-05"}
+        ],
+    }  # fmt: skip
+
+    def mock_portal(route: Route) -> None:
+        path = route.request.url.split("/api/supplier-portal")[1]
+        if path == "/auth/order-link/code":
+            route.fulfill(status=202, json={"sent_to": "s****@supplier.example"})
+        elif path == "/auth/order-link/verify":
+            route.fulfill(json={"token": "link-session", "expires_at": "2027-01-01T00:00:00Z", "order": "PO-LINK-1"})
+        elif path == "/orders/PO-LINK-1":
+            route.fulfill(json=order)
+        else:
+            route.fulfill(status=404, json={"detail": "Open the purchase order from your email.", "code": "not_found"})
+
+    page.route("**/api/supplier-portal/**", mock_portal)
+    try:
+        # When the supplier asks for a code, enters it and opens the order
+        page.goto(f"{URL}/portal.html#/order-link/abc.def")
+        page.get_by_role("button", name="Email me a code").click()
+        page.get_by_label("Email code").fill("123456")
+        page.get_by_role("button", name="Open order").click()
+
+        # Then only that order is shown: no menu, no way back to a list, no shipping, and Confirm asks who is confirming
+        expect(page.get_by_role("heading", name="PO-LINK-1", exact=False)).to_be_visible()
+        expect(page.locator("#portalNav")).to_be_hidden()
+        expect(page.get_by_role("link", name="Orders", exact=True)).to_have_count(0)
+        expect(page.get_by_role("button", name="Ship", exact=True)).to_have_count(0)
+        expect(page.get_by_role("tab", name="Invoices")).to_have_count(0)
+        page.get_by_role("button", name="Confirm", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Confirm PO-LINK-1")
+        expect(dialog.locator("[name=acceptor_name]")).to_be_visible()
+        expect(dialog.locator("[name=acceptor_designation]")).to_be_visible()
     finally:
         context.close()
 

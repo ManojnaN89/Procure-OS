@@ -27,44 +27,53 @@
   <script defer src="/js/badges.js"></script>
   <script defer src="/js/ui-kit.js"></script>
   <script defer src="/js/dash-kit.js"></script>
-  <script defer src="/js/inbox.js"></script>
   <script defer src="/js/portal/api.js"></script>
   <script defer src="/js/portal/shared.js"></script>
   <script defer src="/js/portal/auth.js"></script>
   <script defer src="/js/quote-sources.js"></script>
+  <script defer src="/js/portal/work.js"></script>
   <script defer src="/js/portal/rfqs.js"></script>
   <script defer src="/js/portal/orders.js"></script>
-  <script defer src="/js/portal/account.js"></script>
+  <script defer src="/js/portal/payments.js"></script>
+  <script defer src="/js/portal/messages.js"></script>
+  <script defer src="/js/portal/company.js"></script>
   <script defer src="/js/portal/dashboard.js"></script>
   <script defer src="/js/portal/app.js"></script>
 </head>
 <body>
   <a class="skip-link" href="#appContent">Skip to the content</a>
-  <header class="portal-header">
-    <div class="portal-bar">
+  <div class="portal-shell" id="portalShell">
+    <header class="portal-header">
       <a class="brand shell-brand" href="#/dashboard" aria-label="ProcureOS Supplier Portal">
         <span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="wordmark">Procure<span>OS</span></span>
-        <span class="portal-brand-label"><strong id="portalCompany" hidden></strong><span>Supplier portal</span></span>
       </a>
-      <nav class="portal-nav" id="portalNav" aria-label="Supplier portal" hidden>
-        <a class="tab" href="#/dashboard">Dashboard</a>
-        <a class="tab" href="#/rfqs">RFQs</a>
-        <a class="tab" href="#/orders" aria-label="Purchase Orders">Orders</a>
-        <a class="tab" href="#/payments" aria-label="Payment Status">Payments</a>
-        <a class="tab" href="#/messages">Messages</a>
-        <a class="tab" href="#/details" aria-label="Supplier Profile">Profile</a>
-      </nav>
-      <div class="portal-identity" id="portalIdentity" hidden><strong></strong><span></span></div>
-      <div class="portal-actions">
-        <a class="btn" href="/" id="portalStaffSignIn">Staff sign-in</a>
-        <button type="button" class="icon-btn" id="themeBtn" aria-label="Switch theme"><i class="ti ti-moon" aria-hidden="true"></i></button>
-        <button type="button" class="btn" id="portalLogout" hidden>Sign out</button>
+      <strong class="portal-company" id="portalCompany" hidden></strong>
+      <span class="portal-buyer-chip" id="portalBuyer" hidden></span>
+      <span class="portal-grow"></span>
+      <div class="portal-bell" id="portalBell" hidden>
+        <button type="button" class="icon-btn" id="portalBellBtn" aria-label="To do" aria-expanded="false" aria-controls="portalBellBox">
+          <i class="ti ti-bell" aria-hidden="true"></i><span class="portal-bell-count" id="portalBellCount" hidden></span></button>
+        <div class="portal-bell-box" id="portalBellBox" hidden></div>
       </div>
-    </div>
-  </header>
-  <main id="appContent" class="page portal-page" tabindex="-1">
-    <noscript>Enable JavaScript to use the supplier portal.</noscript>
-  </main>
+      <div class="portal-identity" id="portalIdentity" hidden><strong></strong></div>
+      <a class="btn" href="/" id="portalStaffSignIn">Staff sign-in</a>
+      <button type="button" class="icon-btn" id="themeBtn" aria-label="Switch theme"><i class="ti ti-moon" aria-hidden="true"></i></button>
+      <button type="button" class="btn" id="portalLogout" hidden>Sign out</button>
+    </header>
+    <nav class="sidebar portal-side" id="portalNav" aria-label="Supplier portal" hidden>
+      <div class="nav-list">
+        <a class="nav-item" href="#/dashboard" data-route="dashboard"><i class="ti ti-layout-dashboard" aria-hidden="true"></i><span>Dashboard</span></a>
+        <a class="nav-item" href="#/rfqs" data-route="rfqs"><i class="ti ti-file-search" aria-hidden="true"></i><span>RFQs</span><span class="nav-count" data-count="rfqs" hidden></span></a>
+        <a class="nav-item" href="#/orders" data-route="orders"><i class="ti ti-package" aria-hidden="true"></i><span>Orders</span><span class="nav-count" data-count="orders" hidden></span></a>
+        <a class="nav-item" href="#/payments" data-route="payments"><i class="ti ti-receipt" aria-hidden="true"></i><span>Payments</span><span class="nav-count" data-count="payments" hidden></span></a>
+        <a class="nav-item" href="#/messages" data-route="messages"><i class="ti ti-message" aria-hidden="true"></i><span>Messages</span><span class="nav-count" data-count="messages" hidden></span></a>
+        <a class="nav-item" href="#/company" data-route="company"><i class="ti ti-building" aria-hidden="true"></i><span>Company</span></a>
+      </div>
+    </nav>
+    <main id="appContent" class="page portal-page" tabindex="-1">
+      <noscript>Enable JavaScript to use the supplier portal.</noscript>
+    </main>
+  </div>
 </body>
 </html>

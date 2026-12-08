@@ -1,12 +1,18 @@
 const PortalApp = {
+  routes: { dashboard: "Dashboard", rfqs: "RFQs", orders: "Orders", payments: "Payments", messages: "Messages", company: "Company" },
+
   init() {
+    this.shell = document.getElementById("portalShell");
     this.host = document.getElementById("appContent");
     this.nav = document.getElementById("portalNav");
     this.logout = document.getElementById("portalLogout");
     this.company = document.getElementById("portalCompany");
+    this.buyer = document.getElementById("portalBuyer");
     this.identity = document.getElementById("portalIdentity");
     this.staff = document.getElementById("portalStaffSignIn");
+    this.bell = document.getElementById("portalBell");
     this.logout.addEventListener("click", () => this.signOut());
+    this.bindBell();
     PortalAPI.onExpired = (session) => {
       if (this.signingOut) return;
       PortalSignIn.reset();
@@ -22,12 +28,28 @@ const PortalApp = {
     this.show();
   },
 
+  bindBell() {
+    const button = document.getElementById("portalBellBtn");
+    const box = document.getElementById("portalBellBox");
+    const close = () => { box.hidden = true; button.setAttribute("aria-expanded", "false"); };
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      box.hidden = !box.hidden;
+      button.setAttribute("aria-expanded", String(!box.hidden));
+      if (!box.hidden) PortalWork.get().catch(() => {});
+    });
+    box.addEventListener("click", (event) => { if (event.target.closest("a")) close(); });
+    document.addEventListener("click", (event) => { if (!this.bell.contains(event.target)) close(); });
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+  },
+
   show(message = "") {
-    this.disposeInbox?.();
-    this.disposeInbox = null;
     const orderLink = location.hash.match(/^#\/order-link\/([\w.-]+)(\/view)?$/);
     const signedIn = Boolean(PortalAPI.session) && !orderLink;
-    this.nav.hidden = !signedIn || Boolean(PortalAPI.session?.order);
+    const menu = signedIn && !PortalAPI.session?.order;
+    this.shell.dataset.nav = menu ? "on" : "off";
+    this.nav.hidden = !menu;
+    this.bell.hidden = !menu;
     this.logout.hidden = !signedIn;
     this.staff.hidden = signedIn;
     this.updateIdentity();
@@ -44,23 +66,30 @@ const PortalApp = {
       document.title = "Sign in · Supplier Portal";
       PortalSignIn.render(page, message);
     } else {
-      let [route, id, tab] = (location.hash.slice(2) || "dashboard").split("/");
-      if (!["dashboard", "rfqs", "orders", "payments", "messages", "details"].includes(route)) route = "dashboard";
-      try { id = id ? decodeURIComponent(id) : ""; } catch { id = ""; }
-      this.nav.querySelectorAll("a").forEach((link) => {
-        if (link.hash === `#/${route}`) {
-          link.setAttribute("aria-current", "page");
-          document.title = `${link.textContent} · Supplier Portal`;
-        } else link.removeAttribute("aria-current");
+      let [route, first = "", second = ""] = (location.hash.slice(2) || "dashboard").split("/");
+      if (route === "details") route = "company";
+      if (!Object.hasOwn(this.routes, route)) route = "dashboard";
+      const decode = (value) => { try { return decodeURIComponent(value); } catch { return ""; } };
+      [first, second] = [decode(first), decode(second)];
+      this.nav.querySelectorAll("[data-route]").forEach((link) => {
+        const on = link.dataset.route === route;
+        link.classList.toggle("active", on);
+        if (on) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
       });
-      if (route === "dashboard") PortalDashboard.render(page, id);
-      if (route === "rfqs") PortalRFQs.render(page, id);
-      if (route === "orders") PortalOrders.render(page, id, tab === "dispatch" ? tab : "");
-      if (route === "payments") PortalAccount.payments(page, id);
-      if (route === "messages") this.disposeInbox = this.messages(page, id);
-      if (route === "details") PortalAccount.profile(page, id);
+      document.title = `${this.routes[route]} · Supplier Portal`;
+      PortalWork.invalidate();
+      ({
+        dashboard: () => PortalDashboard.render(page),
+        rfqs: () => PortalRFQs.render(page, first),
+        orders: () => PortalOrders.render(page, first, second),
+        payments: () => PortalPayments.render(page, first),
+        messages: () => PortalMessages.render(page, first),
+        company: () => PortalCompany.render(page, first),
+      })[route]();
+      PortalWork.get().catch(() => {});
     }
-    if (document.activeElement !== this.logout && !page.querySelector("dialog[open]")) this.host.focus({ preventScroll: true });
+    if (!page.querySelector("dialog[open]")) this.host.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   },
 
@@ -68,68 +97,29 @@ const PortalApp = {
     const session = PortalAPI.session;
     if (this.identitySession === session) return;
     this.identitySession = session;
-    this.identity.hidden = this.company.hidden = true;
-    this.company.textContent = "";
+    this.identity.hidden = this.company.hidden = this.buyer.hidden = true;
+    this.company.textContent = this.buyer.textContent = "";
     this.contact = "";
     if (!session || session.order) return;
     PortalUI.profileDetails().then((details) => {
       if (!details || PortalAPI.session !== session) return;
       this.contact = details.contact_name || "";
-      this.company.textContent = details.company_name || "";
-      this.company.hidden = !details.company_name;
-      this.identity.children[0].textContent = details.name || "";
-      this.identity.children[1].textContent = this.contact;
-      this.identity.hidden = !details.name;
-      PortalDashboard.greet(this.host);
+      this.company.textContent = details.name || "";
+      this.company.hidden = !details.name;
+      this.buyer.textContent = details.company_name || "";
+      this.buyer.hidden = !details.company_name;
+      this.identity.firstElementChild.textContent = this.contact;
+      this.identity.hidden = !this.contact;
     }).catch(() => {
       if (PortalAPI.session === session) this.identitySession = null;
     });
   },
 
-  messages(page, id) {
-    const inbox = document.createElement("div");
-    inbox.className = "portal-stack";
-    page.append(inbox);
-    const dispose = Inbox.mount(inbox, {
-      title: "Messages",
-      path: "/messages",
-      firstId: id,
-      full: Boolean(id),
-      split: true,
-      instantSearch: true,
-      recordHref: (messageId) => `#/messages/${encodeURIComponent(messageId)}`,
-      linkedDocument: ({ linked_type, linked_id }) => {
-        const route = linked_type === "po" ? "orders" : linked_type === "rfq" ? "rfqs" : "";
-        if (route && linked_id) return { number: linked_id, href: `#/${route}/${encodeURIComponent(linked_id)}` };
-      },
-      backHref: "#/messages",
-      backLabel: "Back to messages",
-      request: (path, options) => PortalAPI.response(path, options),
-    });
-    const reader = inbox.querySelector("[data-inbox-record]");
-    if (!reader) return dispose;
-    if (id) {
-      const thread = document.createElement("div");
-      thread.className = "portal-thread";
-      reader.after(thread);
-      void PortalUI.load(thread, "Loading related messages", () => PortalAPI.json(`/messages/${encodeURIComponent(id)}/thread`),
-        (messages) => {
-          if (!messages.length) { thread.replaceChildren(); return; }
-          thread.innerHTML = UI.card({ title: "Related messages", body: `<ol class="portal-profile-list">${messages.map((message) =>
-            `<li><div><a href="#/messages/${encodeURIComponent(message.id)}">${escapeHtml(message.subject || "(No subject)")}</a>
-            <small>${PortalUI.text(message.from_addr)} · ${PortalUI.date(message.sent_at, true)}</small>
-            <details><summary>Read message</summary>${Inbox.body(message.body_text, null)}</details></div></li>`).join("")}</ol>` });
-        });
-    }
-    return dispose;
-  },
-
   async signOut() {
-    this.disposeInbox?.();
-    this.disposeInbox = null;
     this.signingOut = true;
     this.logout.disabled = true;
     this.nav.hidden = true;
+    this.bell.hidden = true;
     this.host.innerHTML = UI.loadingState(2, "Signing out…");
     let message = "You’re signed out.";
     try {
@@ -139,6 +129,7 @@ const PortalApp = {
     } finally {
       PortalAPI.clear();
       PortalSignIn.reset();
+      PortalWork.invalidate();
       this.signingOut = false;
       this.logout.disabled = false;
       this.show(message);

@@ -13,7 +13,7 @@ Use **Dashboard** to see the work for your role. Open **Exceptions** when a case
 | AP | Enter invoices, work mismatches and reconcile supplier statements | **Invoices**, **Reconciliation** |
 | Finance | Prepare runs, verify supplier bank details and reconcile payments | **Payments**, **Bank Lines**, **Budgets & Period Close** |
 | Admin | Manage people, policies, automation and the ERP connection | **Configuration**, **Integrations**, **Audit & Jobs** |
-| Supplier | Submit quotes, confirm orders, check payment status and send bank updates for verification | In the supplier portal, open **RFQs**, **Orders**, **Payments** or **Profile** |
+| Supplier | Submit quotes, confirm orders, check payment status and send bank updates for verification | In the supplier portal, open **RFQs**, **Orders**, **Payments**, **Messages** or **Company** |
 
 ## Separate duties
 
