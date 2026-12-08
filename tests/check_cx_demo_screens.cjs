@@ -1223,7 +1223,7 @@ test("the purchase order list splits late into Overdue and Delayed delivery, eac
   assert.equal(view.SERVER_TABS.answer, "answer");
 });
 
-test("the Buyer's and the Manager's side menus have no Emails link; the other roles keep it", () => {
+test("the Buyer's, Manager's and Finance side menus have no Emails link; the other roles keep it", () => {
   const emails = { hidden: false };
   let active = "buyer";
   const make = (tag) => ({
@@ -1253,6 +1253,9 @@ test("the Buyer's and the Manager's side menus have no Emails link; the other ro
   nav.build();
   assert.equal(emails.hidden, true); // the Manager has no mailbox
   active = "finance";
+  nav.build();
+  assert.equal(emails.hidden, true);
+  active = "operations";
   nav.build();
   assert.equal(emails.hidden, false);
 });
