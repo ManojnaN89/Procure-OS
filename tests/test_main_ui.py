@@ -410,7 +410,7 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     # the buyer's pages sit flat under the heading "Purchasing", not in a group of their own
     pages = menu.locator("[data-nav-area=purchasing-workbench] > span:first-child")
     expect(pages).to_have_text(["Requisitions", "Sourcing (RFQs)", "Purchase orders", "Autopilot log"])
-    expect(page.locator("#appContent h1")).to_have_text("Requests to buy")
+    expect(page.locator("#appContent h1")).to_have_text("Purchase requisitions")
     menu.get_by_role("link", name="Sourcing (RFQs)", exact=True).click()
     expect(page.get_by_role("heading", level=1, name="RFQs & Quotations", exact=True)).to_be_visible()
 
@@ -421,7 +421,7 @@ def test_the_buying_submenu_opens_existing_screens_and_old_links_highlight_the_r
     expect(page.get_by_role("heading", name="Needs you now", exact=True)).to_be_visible()
     page.get_by_role("link", name=re.compile(r"^Open requisitions\b")).click()  # a key figure opens the list behind it
     expect(page).to_have_url(f"{URL}/#/purchasing-workbench/requisitions")
-    expect(page.get_by_role("heading", name="Requests to buy", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Purchase requisitions", exact=True)).to_be_visible()
 
 
 def test_the_top_bar_keeps_company_place_and_sync_on_one_line(company: Company, browser: Any) -> None:
@@ -921,7 +921,7 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(page).to_have_url(re.compile(r"/#/requisitions/REQ-"))
         document = page.locator("#appContent")
         expect(page.locator(".suite-side-modal, #requestPreviewPanel")).to_have_count(0)
-        expect(document.locator("#reqTrail")).to_contain_text("by Autopilot")
+        expect(document.locator("#reqTrail")).to_contain_text("Automated action")
         # the trail ends with the goods, the invoice and the payment
         expect(document.locator("#reqTrail li").nth(0)).to_contain_text("Request")
         expect(document.locator("#reqTrail li").nth(1)).to_contain_text("Approved")

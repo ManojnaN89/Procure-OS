@@ -250,7 +250,7 @@ const AutomatedReportView = (() => {
   async function render(container, params = {}) {
     loadStyles();
     const query = { ...Object.fromEntries(new URLSearchParams(params.id || "")), ...params };
-    let period = periods.some(([key]) => key === query.period) ? query.period : query.from ? "month" : "week";
+    let period = periods.some(([key]) => key === query.period) ? query.period : query.from ? "month" : query.record ? "recent" : "week";
     const completedOnly = query.view === "done";
     let type = "all";
     let needsPerson = false;
@@ -278,8 +278,9 @@ const AutomatedReportView = (() => {
       if (!data) return;
       const ofType = (row) => type === "all" || row.record?.kind === type;
       visible = logRows(data).filter((row) => ofType(row) && (!needsPerson || row.kind === "stopped")
-        && (!completedOnly || row.kind === "done"));
-      output.innerHTML = summary(data, period, type) + (visible.length ? table(visible)
+        && (!completedOnly || row.kind === "done") && (!query.record || row.record?.ref === query.record));
+      const only = query.record ? `<p class="cell-muted" data-apa-record>Showing ${esc(query.record)} only · <a href="#/automated-report">Show all</a></p>` : "";
+      output.innerHTML = only + summary(data, period, type) + (visible.length ? table(visible)
         : UI.emptyState({ title: "No activity in this view", compact: true }));
     }
 

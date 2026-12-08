@@ -16,7 +16,7 @@ Operations runs planning, raises purchase requests, confirms stock checks, recei
 
 New purchase requests use `PR-CKN-2627-00001` and payment runs use `PYR-2627-0001`. The production orders use the ERP's `PRO-CKN-2627-00001` format. Supplier selection scores price at 50%, delivery at 30%, quality at 15% and payment terms at 5%.
 
-For an ERP-to-MRP rehearsal, run `python -m p2p.cli demo reset apex --mrp`. Admin opens the ERP connection and syncs, Operations opens **MRP**, runs planning, releases the buy lines and confirms the stock check. Buyer opens **Requests to buy**, sources the approved lines, and confirms sending the RFQs from **Quotations**.
+For an ERP-to-MRP rehearsal, run `python -m p2p.cli demo reset apex --mrp`. Admin opens the ERP connection and syncs, Operations opens **MRP**, runs planning, releases the buy lines and confirms the stock check. Buyer opens **Purchase requisitions**, sources the approved lines, and confirms sending the RFQs from **Quotations**.
 
 ## Services and goods with no order (Brightwave)
 

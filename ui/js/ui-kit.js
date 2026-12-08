@@ -115,6 +115,19 @@ const UI = {
     return (/\s/.test(key) && !/[:@]/.test(key)) || /^[A-Z][a-z]{2,}$/.test(key) ? key : fallback;
   },
 
+  /** The automated actor is called "Automated action" in a record's history and trail; the Autopilot log keeps its name. */
+  actorName(name) {
+    return name === "Autopilot" ? "Automated action" : name;
+  },
+
+  /** "Automated action" for a record's history: a link to the log entries for that record when the person may read the log. */
+  automatedAction(ref) {
+    const label = this.actorName("Autopilot");
+    return ref && Router.mayReadAutopilotLog()
+      ? `<a class="po-auto" href="#/automated-report?record=${encodeURIComponent(ref)}" title="Open the Autopilot log for ${escapeHtml(ref)}">${label}</a>`
+      : label;
+  },
+
   actor(row) {
     if (row.actor_type === "user") return this.person(row.actor_id, row.actor_name, "User");
     return row.actor_name || ({ supplier: "Supplier", agent: "Assistant", model: "Assistant",
@@ -248,13 +261,13 @@ const UI = {
    * The trail of a buying record, one shape on every screen: Request, Approved, RFQ, PO, Goods received, Invoice, Paid.
    * `facts` has one entry per step; leave a step out (null or undefined) when it does not apply, e.g. no `rfq` for a
    * contract buy, and it is not drawn. An entry is { done, href, by, autopilot, lines, part, bad, title }: `autopilot` makes the
-   * Approved step say "by Autopilot", else `by` is the person. The first step not done is the current one (none when `stopped`).
+   * Approved step say "Automated action", else `by` is the person. The first step not done is the current one (none when `stopped`).
    */
   purchaseTrail({ label = "Progress", stopped = false, ...facts }) {
     const NAMES = { request: "Request", approved: "Approved", rfq: "RFQ", po: "PO", goods: "Goods received", invoice: "Invoice", paid: "Paid" };
     const steps = Object.entries(NAMES).filter(([key]) => facts[key]).map(([key, name]) => {
       const { done = false, href, by, autopilot, lines = [], part = false, bad = false, title } = facts[key];
-      const who = key === "approved" ? [[autopilot ? "by Autopilot" : by, autopilot ? "auto" : ""]] : [];
+      const who = key === "approved" ? [[autopilot ? this.actorName("Autopilot") : by, autopilot ? "auto" : ""]] : [];
       return { name, href, done, part, bad, who, lines, title };
     });
     const now = stopped ? -1 : steps.findIndex((step) => !step.done);

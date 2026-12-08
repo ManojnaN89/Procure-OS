@@ -621,16 +621,21 @@ def _autopilot(db: Session, no: str) -> list[dict[str, Any]]:
                 said.append(f"within the {amount} limit" if status == "pass" else f"above the {amount} limit")
             elif code in words:
                 said.append(words[code][0 if status == "pass" else 1])
-        action = {"request.approve": "checked it", "request.create": "checked the new request"}.get(
-            row["action"], f"checked {str(row['action']).replace('.', ' ')}"
+        title = {"request.approve": "Checked the request", "request.create": "Checked the new request"}.get(
+            row["action"], f"Checked {str(row['action']).replace('.', ' ')}"
         )
         outcome = AUTOPILOT_OUTCOME.get(row["decision"], row["decision"])
         out.append(
             {
-                "title": f"Autopilot {action}",
-                "by": ", ".join(said) or row["reason_text"],
+                "title": title,
+                "by": "Autopilot",
                 "at": _iso(row["occurred_at"]),
-                "detail": f"Autopilot policy v{row['policy_revision']} · {outcome}",
+                "detail": " · ".join(
+                    filter(
+                        None,
+                        (", ".join(said) or row["reason_text"], f"Autopilot policy v{row['policy_revision']}", outcome),
+                    )
+                ),
                 "now": False,
             }
         )

@@ -292,9 +292,7 @@ const Router = {
       if (this.turn !== turn) return;
       const overview = route === "procurement-overview";
       // whoever may read the Autopilot log (autopilot_api.LOG_READ) opens its activity page from the dashboard
-      const mayReport = Auth.can("admin.settings", "admin.rules", "rfq.create", "rfq.send", "po.create", "po.send", "mrp.run",
-        "material.manage", "request.approve", "grn.create", "budget.manage") ||
-        Auth.can("po.approve") && WorkViews.keys().some((key) => ["director", "purchase_manager"].includes(key));
+      const mayReport = this.mayReadAutopilotLog();
       if (restricted || overview && !menu || route === "automated-report" && !menu && !mayReport) {
         container.innerHTML = UI.noAccess({ what: "this work area" });
         this.title();
@@ -362,6 +360,13 @@ const Router = {
       item?.scrollIntoView({ block: "nearest" });
     }
     if (route === "close") fill("#closeFy", params.fy);
+  },
+
+  /** Whoever may read the Autopilot log (autopilot_api.LOG_READ). */
+  mayReadAutopilotLog() {
+    return Auth.can("admin.settings", "admin.rules", "rfq.create", "rfq.send", "po.create", "po.send", "mrp.run",
+      "material.manage", "request.approve", "grn.create", "budget.manage") ||
+      Auth.can("po.approve") && WorkViews.keys().some((key) => ["director", "purchase_manager"].includes(key));
   },
 
   unavailable(container, title, text) {
