@@ -53,6 +53,36 @@ def lines_to_buy(env: Env) -> list[dict[str, Any]]:
     return out
 
 
+def request_count(lines: list[dict[str, Any]]) -> int:
+    """How many purchase requisitions the lines belong to: the one count the dashboard card, the menu badge and the
+    list of requisitions to buy all show."""
+    return len({line["request_no"] for line in lines})
+
+
+def requisitions_to_buy(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One row per requisition for the approved lines still to source: its items, quantity (when one unit covers every
+    line), value, earliest need-by and the buyer's next step by the route of its lines."""
+    by_request: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for line in lines:
+        by_request[line["request_no"]].append(line)
+    router = buying_route.Router(env.db, env.today)
+    out = []
+    for no, group in by_request.items():
+        group.sort(key=lambda g: g["line_no"])
+        units = {g["uom"] for g in group}
+        needs = [g["need_by"] for g in group if g["need_by"]]
+        out.append({
+            "request_no": no, "names": [g["name"] for g in group], "owner": ", ".join(dict.fromkeys(g["owner"] for g in group)),
+            "line_count": len(group), "tone": rules.worst(*(g["tone"] for g in group)),
+            "qty": sum((g["qty"] for g in group), Decimal(0)) if len(units) == 1 else None,
+            "uom": units.pop() if len(units) == 1 else None,
+            "value": sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
+            "need_by": min(needs, default=None), "step": step_of(env, router, group),
+            "since": min((g["decided_at"] for g in group if g["decided_at"]), default=None),
+        })  # fmt: skip
+    return sorted(out, key=lambda r: (r["need_by"] is None, r["need_by"], r["request_no"]))
+
+
 def step_of(env: Env, router: buying_route.Router, group: list[dict[str, Any]]) -> str:
     """The row's action: the requisition page's step name for the lines' buying route; a request whose lines go
     different ways shows the first step in the order RFQ, ask the Manager, order."""
@@ -60,7 +90,7 @@ def step_of(env: Env, router: buying_route.Router, group: list[dict[str, Any]]) 
         buy_preview.route_of(env.db, router, g, env.today, emergency=g["priority"] == "emergency")[1].step
         for g in group
     }
-    return next(step for step in buy_preview.STEP_ORDER if step in steps)
+    return buy_preview.first_step(steps)
 
 
 def open_rfqs(env: Env) -> list[dict[str, Any]]:
@@ -119,8 +149,8 @@ def to_buy_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
     if lines:
         sub = f"first needed {day(lines[0]['need_by'], env.today)}" if lines[0]["need_by"] else "no need-by given"
     else:
-        sub = "No approved lines waiting for sourcing"
-    shown = str(len(lines))  # one measure per figure: the count; the value is in the list behind it
+        sub = "No approved requisitions waiting for sourcing"
+    shown = str(request_count(lines))  # one measure per figure: the requisitions; the value is in the list behind it
     return kpi("requests-to-buy", "Open requisitions", shown, sub, rules.worst(*(r["tone"] for r in lines)), TO_BUY)
 
 
@@ -179,18 +209,12 @@ def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
             reason="Overdue" if late else "Delayed delivery", tone=rules.RED if supply.feeds_build_soon(env, r) else rules.AMBER,
             amount=r["value"], note=f"due {day(r['due'], env.today)}", action="Follow up", icon="truck-delivery", since=r["due"],
         ))  # fmt: skip
-    by_request: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for line in lines:
-        by_request[line["request_no"]].append(line)
-    router = buying_route.Router(env.db, env.today)
-    for no, group in by_request.items():
+    for r in requisitions_to_buy(env, lines):
         out.append(Row(
-            title=joined([g["name"] for g in group], 2), record=no, href=f"#/requisitions/{no}",
-            detail=count(len(group), "line") + " approved, not sourced", reason="To source",
-            tone=rules.worst(*(g["tone"] for g in group)), amount=sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
-            note=f"needed {day(min(g['need_by'] for g in group if g['need_by']), env.today)}"
-            if any(g["need_by"] for g in group) else "", action=step_of(env, router, group), icon="file-text",
-            since=group[0]["decided_at"].date() if group[0]["decided_at"] else None,
+            title=joined(r["names"], 2), record=r["request_no"], href=f"#/requisitions/{r['request_no']}",
+            detail=count(r["line_count"], "line") + " approved, not sourced", reason="To source", tone=r["tone"],
+            amount=r["value"], note=f"needed {day(r['need_by'], env.today)}" if r["need_by"] else "",
+            action=r["step"], icon="file-text", since=r["since"].date() if r["since"] else None,
         ))  # fmt: skip
     for f in rfqs:
         ready = ready_to_award(env, f)

@@ -13,7 +13,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from p2p.formulas.words import count
-from p2p.mrp.buy_preview import route_of, short_name
+from p2p.mrp.buy_preview import Route, first_step, route_of, short_name
 from p2p.mrp.run_page import day
 from p2p.platform.rows import rows
 from p2p.receiving import quality_steps
@@ -63,6 +63,12 @@ class _Request:
     rfqs: dict[str, dict[str, Any]] = field(default_factory=dict)
     pos: dict[str, dict[str, Any]] = field(default_factory=dict)
     po_lines: set[tuple[str, int]] = field(default_factory=set)
+    previews: dict[int, Route] = field(default_factory=dict)  # the route sourcing would give a line, by line number
+
+    def preview(self, db: Session, router: buying_route.Router, line: dict[str, Any], today: date) -> Route:
+        if line["line_no"] not in self.previews:
+            self.previews[line["line_no"]] = route_of(db, router, line, today, emergency=self.emergency)[1]
+        return self.previews[line["line_no"]]
 
 
 def summaries(db: Session, requests: list[dict[str, Any]], today: date, *, routes: bool) -> dict[str, dict[str, Any]]:
@@ -96,7 +102,11 @@ def summaries(db: Session, requests: list[dict[str, Any]], today: date, *, route
         lines = [checked[k] for k in sorted(request.po_lines) if k in checked]
         out[no] = {"next_step": _next(request, lines)} | _action(request)
         if router is not None:
-            out[no] |= {"route_words": _route(db, router, request, today), "asked_by": asked_by(heads[no], no in mrp)}
+            out[no] |= {
+                "route_words": _route(db, router, request, today),
+                "asked_by": asked_by(heads[no], no in mrp),
+                "buy_step": _buy_step(db, router, request, today),
+            }
     return out
 
 
@@ -118,11 +128,20 @@ def _route(db: Session, router: buying_route.Router, request: _Request, today: d
         return route_words(kinds, rfqs)
     if request.status not in OPEN_REQUEST or not lines:
         return "Not routed yet"
-    previews = [route_of(db, router, ln, today, emergency=request.emergency)[1] for ln in lines]
+    previews = [request.preview(db, router, ln, today) for ln in lines]
     kinds = [kind_of(p.kind, None) for p in previews]
     # sourcing makes one RFQ per category at a delivery place (D44)
     rfqs = len({(ln["category"], ln["delivery_location"]) for ln, k in zip(lines, kinds, strict=True) if k == "rfq"})
     return "will be: " + route_words(kinds, rfqs)
+
+
+def _buy_step(db: Session, router: buying_route.Router, request: _Request, today: date) -> str | None:
+    """The buyer's step on the lines still to source ('Create RFQ', 'Ask Manager', 'Create PO'; the first of them when
+    the lines go different ways, as the dashboard names it); None when no line waits for sourcing."""
+    if _action(request)["action"] != "source":
+        return None
+    waiting = [ln for ln in request.lines if ln["status"] == "open" and not ln["method"]]
+    return first_step(request.preview(db, router, ln, today).step for ln in waiting)
 
 
 def _next(request: _Request, lines: list[quality_steps.LineCheck]) -> str | None:

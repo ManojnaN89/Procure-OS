@@ -766,6 +766,10 @@ def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> d
         "needs_me": bool(r.get("needs_me")),
         "first_quantity": _qty(r.get("first_quantity")),
         "first_uom": r.get("first_uom"),
+        "item_names": r.get("item_names") or [],
+        "earliest_need_by": r["earliest_need_by"].isoformat() if r.get("earliest_need_by") else None,
+        # one quantity only when a single unit covers every line; otherwise the screen says "mixed"
+        "total_quantity": _qty(r.get("total_quantity")) if r.get("n_uoms") == 1 else None,
         "buying_routes": r.get("buying_routes") or [],
     }
 
@@ -809,6 +813,11 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
         " where l.request_no = r.no order by l.line_no limit 1) as first_item, "
         "(select qty from request_line where request_no = r.no order by line_no limit 1) as first_quantity, "
         "(select uom from request_line where request_no = r.no order by line_no limit 1) as first_uom, "
+        "(select sum(qty) from request_line where request_no = r.no) as total_quantity, "
+        "(select count(distinct uom) from request_line where request_no = r.no) as n_uoms, "
+        "(select min(coalesce(l.need_by, r.need_by)) from request_line l where l.request_no = r.no) as earliest_need_by, "
+        "(select coalesce(jsonb_agg(coalesce(i.name, l.free_text, l.item_code) order by l.line_no), '[]'::jsonb) "
+        " from request_line l left join item i on i.code = l.item_code where l.request_no = r.no) as item_names, "
         "(select jsonb_agg(distinct jsonb_build_object('route', coalesce(d.route, d.method), "
         "'quotes', coalesce(q.min_quotes, d.min_quotes), 'supplier', coalesce(s.trade_name, s.legal_name), "
         "'supplier_code', d.supplier_code, 'rfq', d.rfq_no, "
@@ -2715,7 +2724,7 @@ def buyer_menu_counts(db: Db, ctx: Annotated[routing.TenantContext, Depends(requ
     rfqs = list_rfqs(db, ctx)
     return {
         "ready_to_award": sum(bool(r["ready_to_award"]) for r in rfqs),
-        "to_source": len(to_source),
+        "to_source": buying_board.request_count(to_source),
         "late": sum(  # the Overdue and Delayed delivery tabs together
             o["status"] in goods.RECEIVABLE
             and not o["held"]

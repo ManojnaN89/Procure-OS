@@ -8,6 +8,9 @@ Each case is made the way people make it, through the real API or service under 
   award waits for the Manager;
 - one requisition with three lines: a contract line (its own order), and two RFQ lines, one of them shared between two
   suppliers (the Sourcing tab of the requisition);
+- the multi-line requisitions of a plant: four spares for a pump overhaul on three buying routes, not yet sourced; the
+  short components of one job on one requisition waiting for the Manager; two consumables in one quotation request
+  with the replies in;
 - an RFQ with a quote the Buyer typed (price linked to copper, packing, insurance and a one-off charge) and a quote read
   from a supplier's email that waits for the Buyer to confirm;
 - an order the supplier asked a price change on, with the email thread of that order (our follow-up, the reply);
@@ -74,8 +77,10 @@ def _recommended(run: _Run, rfq: str, line: int = 1) -> str:
     return str(found)
 
 
-def _open_request(run: _Run, wanted: list[tuple[str, int]], need_in: int, story: str) -> str:
-    no = run.request_lines(wanted, date.fromisoformat(run.day(need_in)), story)
+def _open_request(
+    run: _Run, wanted: list[tuple[str, int]], need_in: int, story: str, *, cost_centre: str = "CC-PRD"
+) -> str:
+    no = run.request_lines(wanted, date.fromisoformat(run.day(need_in)), story, cost_centre=cost_centre)
     run.approve_request(no)
     run.stamp("request", no, created_at=9, submitted_at=9, decided_at=10)
     return no
@@ -168,6 +173,43 @@ def _split_requisition(run: _Run) -> None:
         raise demo.DemoError(f"{no} should make three orders, made {orders}")
     run.out.cases["Requisition split between an RFQ and a contract order"] = no
     run.out.cases["Capacitor line shared between two suppliers"] = rfq
+
+
+def _overhaul_spares(run: _Run) -> None:
+    """The maintenance team's spares for a pump overhaul, approved and not yet sourced: one requisition, four lines on
+    three routes (the shafts are on the rate contract, the paint has one qualified supplier, the rest go to quotation)."""
+    no = _open_request(
+        run, [("RM-05", 10), ("RM-06", 60), ("SP-01", 12), ("RM-11", 20)], 12,
+        "Spares for the line 2 pump overhaul: shafts, bearings, V-belts and the repaint.", cost_centre="CC-MNT",
+    )  # fmt: skip
+    run.out.cases["Maintenance requisition with four spares on three routes"] = no
+
+
+def _job_shortfall(run: _Run) -> None:
+    """Everything the 3 HP pump lot is short of, asked for in one material request: the store check leaves one purchase
+    requisition with a line for each short component, and it waits for the Manager."""
+    no = run.stocked_request(
+        [("RM-12", 80), ("CA-01", 150), ("FA-01", 200), ("RM-10", 120)],
+        "Short components for the 3 HP pump lot: casings, cable, fastener kits and terminal boxes.",
+        gap=1,
+    )
+    if run.waiting_on(no) != MANAGER:
+        raise demo.DemoError(f"{no} should wait for the Manager")
+    run.out.cases["Production shortfall requisition with four short components"] = no
+
+
+def _consumables_quotes(run: _Run) -> None:
+    """Two shop consumables in one quotation request: the suppliers have replied and the Buyer compares both lines."""
+    with run.on(_working_before(run, 6)):  # the enquiry went out last week: its reply date is already past
+        no = _open_request(
+            run, [("SP-02", 40), ("SP-03", 60)], 21,
+            "Lathe inserts and hydraulic oil for the tool room. Both asked together.", cost_centre="CC-MNT",
+        )  # fmt: skip
+        rfq, invited, gst = run.open_rfq(no, "SP-02")
+        for index, supplier in enumerate(invited, 1):
+            run.quote(rfq, supplier, {1: str(140 + 2 * index), 2: str(180 + 3 * index)}, gst, delivery_days=5)
+        run.stamp("rfq", rfq, created_at=11, confirmed_at=11, sent_at=11)
+    run.out.cases["Two consumables in one quotation request"] = rfq
 
 
 _EMAIL = (
@@ -270,6 +312,7 @@ def _approval_by_origin(run: _Run) -> None:
     csv = (
         "pr_no,line_no,item_code,qty,unit,need_by,location_code,department_code,basis,status\n"
         f"PR-4711,10,RM-04,400,NOS,{need},{LOCATION},PRD,gross,\n"
+        f"PR-4711,20,RM-03,150,NOS,{need},{LOCATION},PRD,gross,\n"
     )
     loaded = run.upload(OPERATIONS, "/api/demand/import/erp_pr", "erp-pr.csv", "text/csv", csv.encode())
     (made,) = loaded["documents"]["requests"]
@@ -295,3 +338,6 @@ def populate(run: _Run) -> None:
     _quotes_by_email_and_linked_price(run)
     _price_change_and_thread(run)
     _approval_by_origin(run)
+    _overhaul_spares(run)
+    _job_shortfall(run)
+    _consumables_quotes(run)

@@ -1237,3 +1237,33 @@ test("the Buyer's side menu has no Emails link; the other roles keep it", () => 
   nav.build();
   assert.equal(emails.hidden, false);
 });
+
+test("the buyer's requisition list is one row per requisition: items, one quantity only when the units agree, the route's step", () => {
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const formatRupees = load("badges.js", "formatRupees");
+  const formatQty = load("badges.js", "formatQty");
+  const UI = load("ui-kit.js", "UI", { escapeHtml, formatRupees, formatQty, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
+  const view = load("views/requisitions.js", "RequisitionsView", {
+    Auth: { can: () => true }, Notifications: { subscribe() {} }, UI, escapeHtml, statusBadge: (status) => status,
+    businessToday: () => "2026-12-04",
+  });
+  const base = { id: "PR-1", status: "approved", stage: "sourcing", requested_by: "Asha", amount: "134800.00", need_by: "2026-12-30" };
+  const four = { ...base, items: 4, item_names: ["Pump shaft", "Ball bearing", "V-belt", "Enamel paint"], total_quantity: null,
+    first_quantity: "10", first_uom: "NOS", earliest_need_by: "2026-12-16", action: "source", buy_step: "Create RFQ" };
+  const cells = view.buyerCells(four);
+
+  assert.match(cells.item, />Pump shaft and 3 more</);
+  assert.match(cells.item, /title="Pump shaft\nBall bearing\nV-belt\nEnamel paint"/);  // every item in the tooltip
+  assert.equal(cells.items, "4");
+  assert.equal(cells.qty, "mixed");  // pieces and litres: no single quantity
+  assert.match(cells.amount, /title="₹1,34,800\.00"[^>]*>₹1\.35 L</);
+  assert.match(cells.due, /16 Dec 2026/);  // the earliest line, not the request's own date
+  assert.match(cells.actions, /data-req-action="source"[^>]*>Create RFQ</);  // the step, never a bare "Source"
+
+  const same = view.buyerCells({ ...four, total_quantity: "92" });
+  assert.equal(same.qty, UI.quantity("92", "NOS"));
+  const one = view.buyerCells({ ...base, items: 1, item_names: ["Impeller"], first_quantity: "370", first_uom: "NOS", total_quantity: "370" });
+  assert.match(one.item, />Impeller</);
+  assert.equal(one.items, "1");
+  assert.equal(one.qty, UI.quantity("370", "NOS"));
+});

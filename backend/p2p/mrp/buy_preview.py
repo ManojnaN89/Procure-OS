@@ -2,6 +2,7 @@
 last price paid, else standard price), the buying route the versioned rule gives it as sourcing would, the suppliers
 likely to be asked and the last price paid. Read only; every number is worked out here, never in the screen."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -39,6 +40,12 @@ def short_name(name: str | None, code: str) -> str:
 
 STEP_LABELS = {"rfq": "Create RFQ", "single_source": "Ask Manager", "emergency": "Ask Manager"}  # else "Create PO"
 STEP_ORDER = ("Create RFQ", "Ask Manager", "Create PO")
+
+
+def first_step(steps: Iterable[str]) -> str:
+    """The one step a request shows when its lines go different ways: the first in the order RFQ, Manager, order."""
+    found = set(steps)
+    return next(step for step in STEP_ORDER if step in found)
 
 
 def next_step(kind: str) -> str:

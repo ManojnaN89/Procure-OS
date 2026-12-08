@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
+from p2p.formulas.money import format_qty
 from p2p.platform import boards, reference, routing
 from p2p.platform.boards import admin, buying, manager, supply
 from p2p.platform.boards.common import Env
@@ -51,20 +52,22 @@ def delivery_risk_lines(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
 
 @router.get("/workspace/requests-to-buy", dependencies=[Depends(require_any(*buying.BUY_READ))])
 def requests_to_buy(db: Db, ctx: Ctx) -> list[dict[str, Any]]:
+    """One row per purchase requisition with approved lines still to source (the count the card and the menu show)."""
     env = Env(db, ctx, business_today(), reference.company_calendar(db))
     return [
         {
             "record": r["request_no"],
-            "item": f"Line {r['line_no']} · {r['name']}",
-            "reason": "Approved line waiting for sourcing",
+            "item": r["names"][0] + (f" and {len(r['names']) - 1} more" if len(r["names"]) > 1 else ""),
+            "items": r["names"],
+            "qty": format_qty(r["qty"]) if r["qty"] is not None else None,
+            "uom": r["uom"],
             "owner": r["owner"],
-            "nextStep": "Choose a buying route",
             "due": r["need_by"],
-            "value": str(r["value"]) if r["value"] is not None else None,
+            "value": str(r["value"]),
             "href": f"#/requisitions/{r['request_no']}",
-            "action": "Open request",
+            "action": r["step"],
         }
-        for r in buying.lines_to_buy(env)
+        for r in buying.requisitions_to_buy(env, buying.lines_to_buy(env))
     ]
 
 

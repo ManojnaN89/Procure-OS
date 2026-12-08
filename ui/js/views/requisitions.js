@@ -40,10 +40,7 @@ const RequisitionsView = {
       return this.renderMaterialDetail(container, decodeURIComponent(params.id));
     }
     if (params?.id) return this.renderDetail(container, params.id);
-    if (params?.tab === "to_buy") return DashKit.readWorkList(container, {
-      title: "Purchase requisitions", url: "/api/workspace/requests-to-buy",
-      empty: "No approved lines waiting for sourcing", subtitle: "Estimated value before GST",
-    });
+    if (params?.tab === "to_buy") return this.renderToBuy(container);
     return this.renderList(container, Router.context?.workArea && Auth.can("rfq.create", "rfq.send"), params);
   },
 
@@ -268,7 +265,9 @@ const RequisitionsView = {
         highlight: r.id === this.highlight || recent(r),
         selected: r.id === this.highlight,
         selectable: pick !== "source" || (r.workflow_status || r.status) === "approved",
-        values: { request: [r.title || r.id, ...(r.purchases || []).map((p) => p.id)].join(" "), amount: r.amount, due: r.need_by },
+        values: { request: [r.title || r.id, ...(r.purchases || []).map((p) => p.id)].join(" "), amount: r.amount,
+          due: this.sourcing ? r.earliest_need_by || r.need_by : r.need_by,
+          item: (r.item_names || []).join(" "), items: this.itemCount(r), no: r.id },
         cells: this.sourcing ? this.buyerCells(r) : {
           request: UI.recordButton([r.title || r.id, r.items === 1 && r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : ""].filter(Boolean).join(" · "),
             r.title && r.title !== r.id ? r.id : "") + (r.material ? (r.purchases || []).map((p) =>
@@ -330,30 +329,52 @@ const RequisitionsView = {
     };
   },
 
-  /** The buyer's list, in Gemini's layout: PR no., item and quantity apart, money right, the status, one word to act. */
+  /** The buyer's list: one row per requisition (never per line), its items, quantity, value and earliest due date apart. */
   buyerColumns() {
     return [
-      { key: "no", label: "PR no.", width: 135 },
+      { key: "no", label: "PR no.", width: 126 },
       { key: "item", label: "Item" },
-      { key: "qty", label: "Qty", numeric: true, width: 80 },
-      { key: "amount", label: "Est. value", numeric: true, width: 100 },
-      { key: "due", label: "Due date", width: 105 },
-      { key: "requester", label: "Requester", width: 140 },
-      { key: "route", label: "Buying route", width: 150 },
-      { key: "status", label: "Status", width: 105 },
-      { key: "actions", label: "Action", width: 84 },
+      { key: "items", label: "Items", numeric: true, width: 56 },
+      { key: "qty", label: "Qty", numeric: true, width: 84 },
+      { key: "amount", label: "Value", numeric: true, width: 84 },
+      { key: "due", label: "Due date", width: 100 },
+      { key: "requester", label: "Requester", width: 100 },
+      { key: "route", label: "Route", width: 124 },
+      { key: "status", label: "Status", width: 100 },
+      { key: "actions", label: "Action", width: 112 },
     ];
   },
 
+  prButton(id) {
+    return `<button class="suite-record" type="button" data-row-open><span class="suite-cell-text suite-record-name doc-no">${this.esc(id)}</span></button>`;
+  },
+
+  itemCount(r) { return (r.item_names || []).length || Number(r.items) || 0; },
+
+  /** "Ball bearing 6204 and 3 more", with every item in the tooltip; one item shows just its name. */
+  itemCell(names, fallback) {
+    if (!names?.length) return UI.tableText(fallback);
+    const text = names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0];
+    return UI.tableText(text, "", names.join("\n"));
+  },
+
+  /** The quantity when one line asks for it, or when one unit covers every line; "mixed" when the units differ. */
+  quantityCell(r) {
+    if (this.itemCount(r) <= 1) return r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : "—";
+    return r.total_quantity ? UI.quantity(r.total_quantity, r.first_uom) : "mixed";
+  },
+
   buyerCells(r) {
-    const late = r.need_by && r.need_by < businessToday() && !["order"].includes(r.stage);
+    const due = r.earliest_need_by || r.need_by;
+    const late = due && due < businessToday() && !["order"].includes(r.stage);
     const word = this.actionWord(r);
     return {
-      no: `<button class="suite-record" type="button" data-row-open><span class="suite-cell-text suite-record-name doc-no">${this.esc(r.id)}</span></button>`,
-      item: UI.tableText(r.title || r.id),
-      qty: r.items === 1 && r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : "—",
-      amount: UI.wholeMoney(r.amount),
-      due: late ? `<span class="req-overdue">${this.esc(UI.date(r.need_by))}</span>` : UI.date(r.need_by),
+      no: this.prButton(r.id),
+      item: this.itemCell(r.item_names, r.title || r.id),
+      items: String(this.itemCount(r) || "—"),
+      qty: this.quantityCell(r),
+      amount: UI.compactMoneySpan(r.amount),
+      due: late ? `<span class="req-overdue">${this.esc(UI.date(due))}</span>` : UI.date(due),
       requester: UI.tableText(this.askedBy(r)),
       route: UI.tableText(this.routeWord(r)),
       status: statusBadge(r.purchase_status || r.status),
@@ -361,9 +382,46 @@ const RequisitionsView = {
     };
   },
 
+  /** The approved requisitions still to source, one row each: what the dashboard card and the menu badge count. */
+  async renderToBuy(container) {
+    const title = "Purchase requisitions";
+    const context = Router.context;
+    if (context?.tab?.key === "requisitions") context.tab = { ...context.tab, label: title };
+    container.innerHTML = UI.pageHeader({ title }) + '<div class="card" data-to-buy>' + UI.loadingState(3) + "</div>";
+    const box = container.querySelector("[data-to-buy]");
+    try {
+      const rows = await API.getJSON("/api/workspace/requests-to-buy");
+      if (!box.isConnected) return;
+      const columns = [
+        { key: "no", label: "PR no.", width: 130 }, { key: "item", label: "Item" },
+        { key: "items", label: "Items", numeric: true, width: 56 }, { key: "qty", label: "Qty", numeric: true, width: 84 },
+        { key: "amount", label: "Value", numeric: true, width: 84 }, { key: "due", label: "Due date", width: 100 },
+        { key: "owner", label: "Owner", width: 130 }, { key: "status", label: "Status", width: 100 },
+        { key: "actions", label: "Action", width: 112 },
+      ];
+      box.innerHTML = UI.dataTable({
+        label: title, open: true, columns, minWidth: 900, empty: "No approved requisitions waiting for sourcing",
+        rows: rows.map((r) => ({
+          key: r.record, values: { no: r.record, item: r.items.join(" "), items: r.items.length, amount: r.value, due: r.due },
+          cells: {
+            no: this.prButton(r.record), item: this.itemCell(r.items, r.record), items: String(r.items.length),
+            qty: r.items.length > 1 ? (r.qty ? UI.quantity(r.qty, r.uom) : "mixed") : UI.quantity(r.qty, r.uom),
+            amount: UI.compactMoneySpan(r.value), due: r.due ? UI.date(r.due) : "—", owner: UI.tableText(r.owner),
+            status: statusBadge("approved"),
+            actions: `<a class="btn btn-sm btn-primary" href="${this.esc(r.href)}">${this.esc(r.action)}</a>`,
+          },
+        })),
+      });
+      UI.bindTable(box.firstElementChild, { onOpen: (key) => { window.location.hash = this.requestHref(key); } });
+    } catch (error) {
+      if (box.isConnected) box.innerHTML = error.status === 403
+        ? UI.noAccess({ what: "purchase requisitions", error }) : UI.errorState({ title: title + " could not load" });
+    }
+  },
+
   /** The one word for the row's next step; no word when the step is somebody else's or the person may not take it. */
   actionWord(r) {
-    const words = { source: ["Source", "rfq.create"], send: ["Send", "rfq.send"], compare: ["Compare", "rfq.create"],
+    const words = { source: [r.buy_step || "Source", "rfq.create"], send: ["Send", "rfq.send"], compare: ["Compare", "rfq.create"],
       remind: ["Remind", "rfq.send"], order: ["Order", "po.create"] };
     const [label, permission] = words[r.action] || [];
     return label && Auth.can(permission) ? { key: r.action, label } : null;
@@ -379,7 +437,8 @@ const RequisitionsView = {
     if (key === "compare") { window.location.hash = `#/rfqs/${encodeURIComponent(row.action_rfqs[0])}`; return; }
     if (key === "send") return this.sendRfqs(button, row.action_rfqs, note, refresh, [row]);
     const ask = {
-      source: ["Choose how to buy?", "Apply the buying rules and prepare any quotation requests for you to review.", "Source"],
+      source: ["Choose how to buy?", "Apply the buying rules and prepare any quotation requests for you to review.",
+        row.buy_step || "Source"],
       remind: [`Remind suppliers on ${plural(row.action_rfqs.length, "quotation request")}?`, "Suppliers who have not answered get a reminder.", "Remind"],
       order: ["Make the purchase orders?", "Orders are made for the items that are ready to buy.", "Order"],
     }[key];

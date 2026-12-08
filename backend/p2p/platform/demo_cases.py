@@ -779,9 +779,8 @@ def _deliveries(run: _Run) -> None:
 def _manager_queue(run: _Run) -> None:
     day = _working_before(run, 9)
     with run.on(day):
-        stuck = run.request(
-            "RM-01",
-            180,
+        stuck = run.request_lines(
+            [("RM-01", 180), ("RM-02", 90)],
             date.fromisoformat(run.day(28)),
             "Motor bodies for the next build. The Manager is waiting for the revised production schedule.",
         )

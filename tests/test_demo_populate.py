@@ -99,9 +99,10 @@ def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(r
                 assert len(tiles) == 4
                 counts = {tile["key"]: tile["value"].split()[0] for tile in tiles}
                 if board == "buyer":
-                    # the two approved lines of the older cases and the ERP requisition, not yet sourced
-                    assert counts["requests-to-buy"] == "3"
-                    assert counts["quotes-to-award"] == "3"
+                    # the two approved requests of the older cases, the ERP requisition and the maintenance
+                    # requisition of four lines, not yet sourced: counted as requisitions, not as lines
+                    assert counts["requests-to-buy"] == "4"
+                    assert counts["quotes-to-award"] == "4"
                     # the packaging order nobody answered and the shafts the foundry asks a higher price on
                     assert counts["orders-not-confirmed"] == "2"
                 elif board == "operations":
@@ -433,3 +434,54 @@ def test_the_approval_rule_follows_where_a_request_came_from(review: Review) -> 
     actions = {r["record"]: r["action"] for r in board["queue"] if r["reason"] == "To source"}
     assert actions[cases["ERP purchase requisition approved by the system"]] == "Create PO"
     assert set(actions.values()) == {"Create PO", "Create RFQ", "Ask Manager"}
+
+
+@pytest.mark.scenario
+def test_the_buyer_sees_multi_line_requisitions_at_every_stage_each_as_one_row(review: Review) -> None:
+    # Given the populated Apex company: requisitions of several lines waiting for sourcing, approval, quotes and orders
+    cases = review.result.cases
+    maintenance = cases["Maintenance requisition with four spares on three routes"]
+    shortfall = cases["Production shortfall requisition with four short components"]
+    split = cases["Requisition split between an RFQ and a contract order"]
+    stuck = cases["Request waiting over seven working days"]
+    erp = cases["ERP purchase requisition approved by the system"]
+    consumables = review.db.scalar(
+        text("select request_no from rfq_line where rfq_no = :n limit 1"),
+        {"n": cases["Two consumables in one quotation request"]},
+    )
+    lines = {
+        no: review.db.scalar(text("select count(*) from request_line where request_no = :n"), {"n": no})
+        for no in (maintenance, shortfall, split, stuck, erp, consumables)
+    }
+    assert lines == {maintenance: 4, shortfall: 4, split: 3, stuck: 2, erp: 2, consumables: 2}
+    previous_day = business_today() if today_is_pinned() else None
+    pin_today(REVIEW_DAY)
+    try:
+        with TestClient(app) as client:
+            buyer = _as(client, "buyer")
+            # When the Buyer opens the list of purchase requisitions
+            rows = {r["id"]: r for r in client.get("/api/requisitions?buying=true", headers=buyer).json()}
+            # Then each is one row naming its items, at the stage its lines have reached
+            assert [len(rows[no]["item_names"]) for no in lines] == [4, 4, 3, 2, 2, 2]
+            assert rows[maintenance]["stage"] == "sourcing" and rows[maintenance]["status"] == "approved"
+            assert rows[shortfall]["workflow_status"] == "pending"
+            assert rows[consumables]["stage"] == "quotation" and rows[split]["stage"] == "order"
+            # and the maintenance spares go three ways, so its one step is the first of them
+            words = rows[maintenance]["route_words"]
+            assert "contract" in words and "single source" in words and "by RFQ" in words
+            assert rows[maintenance]["action"] == "source" and rows[maintenance]["buy_step"] == "Create RFQ"
+            assert rows[erp]["buy_step"] == "Create PO"  # both lines on the rate contract
+            # and a quantity shows only when one unit covers every line, the due date is the earliest line's
+            assert rows[maintenance]["total_quantity"] is None  # pieces and litres
+            assert rows[consumables]["total_quantity"] is None  # pieces and litres
+            assert rows[split]["total_quantity"] == "280"  # all pieces: 60 + 100 + 120
+            assert rows[maintenance]["earliest_need_by"] <= rows[maintenance]["need_by"]
+            # and the list to buy, the dashboard card and the menu badge all count the same requisitions
+            to_buy = client.get("/api/workspace/requests-to-buy", headers=buyer).json()
+            board = client.get("/api/workspace/board/buyer", headers=buyer).json()
+            card = next(k for k in board["kpis"] if k["key"] == "requests-to-buy")
+            menu = client.get("/api/buyer-menu-counts", headers=buyer).json()
+            assert maintenance in {r["record"] for r in to_buy}
+            assert len({r["record"] for r in to_buy}) == len(to_buy) == int(card["value"]) == menu["to_source"]
+    finally:
+        pin_today(previous_day)
