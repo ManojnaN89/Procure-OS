@@ -2716,10 +2716,10 @@ def buyer_menu_counts(db: Db, ctx: Annotated[routing.TenantContext, Depends(requ
     return {
         "ready_to_award": sum(bool(r["ready_to_award"]) for r in rfqs),
         "to_source": len(to_source),
-        "late": sum(
+        "late": sum(  # the Overdue and Delayed delivery tabs together
             o["status"] in goods.RECEIVABLE
             and not o["held"]
-            and bool(o["delivery"]["days_late"] or o["delivery"]["risk"])
+            and bool(o["delivery"]["overdue"] or o["delivery"]["delayed"])
             for o in orders
         ),
     }
@@ -2769,6 +2769,8 @@ def _po_register_facts(
                         "reason": "Overdue" if expected and expected < today else "Delayed delivery",
                     }
                 )
+    # the dashboard's words: overdue is past its date; delayed is promised after the date it is needed, not yet past
+    overdue = over > 0 or any(r["reason"] == "Overdue" for r in risk)
     return {
         "first_item": {
             "name": lines[0]["name"],
@@ -2790,6 +2792,8 @@ def _po_register_facts(
         },
         "delivery": {
             "risk": risk,
+            "overdue": overdue,
+            "delayed": bool(risk) and not overdue,
             "due": _day_iso(due),
             "days_late": max(0, over),
             "dispatched": dispatched,

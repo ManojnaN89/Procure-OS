@@ -16,8 +16,8 @@ const PurchaseOrdersView = {
   // ------------------------------------------------------------------ the register
 
   /**
-   * The register's views, one tab each: what is open, what the delivery dates say (due this week, late), what waits for
-   * the supplier or for approval, and "All" last. The view a person last chose is remembered.
+   * The register's views, one tab each: what is open, what the delivery dates say (due this week, overdue, delayed
+   * delivery), what waits for the supplier or for approval, and "All" last. The view a person last chose is remembered.
    */
   VIEWS: [
     { key: "open", label: "Open", test: (r) => !PurchaseOrdersView.FINISHED.includes(String(r.status)) },
@@ -25,8 +25,11 @@ const PurchaseOrdersView = {
       key: "week", label: "Due this week", emptyTitle: "Nothing is due this week",
       test: (r) => PurchaseOrdersView.expectsGoods(r) && PurchaseOrdersView.dueWithin(r, 7) && !r.deliveryLate,
     },
-    { key: "late", label: "Late", test: (r) => PurchaseOrdersView.expectsGoods(r) && (r.deliveryLate || r.delivery?.risk?.length),
-      emptyTitle: "No deliveries are late" },
+    // the dashboard's words: overdue is past its date; delayed is promised after the date it is needed (not yet past)
+    { key: "overdue", label: "Overdue", test: (r) => PurchaseOrdersView.expectsGoods(r) && r.deliveryLate,
+      emptyTitle: "No deliveries are overdue" },
+    { key: "delayed", label: "Delayed delivery", test: (r) => PurchaseOrdersView.expectsGoods(r) && r.deliveryDelayed,
+      emptyTitle: "No deliveries are delayed" },
     { key: "answer", label: "Supplier to confirm", test: (r) => r.supplier_answer_pending, emptyTitle: "Every supplier has confirmed" },
     {
       key: "approve", label: "Awaiting approval", test: (r) => ["pending", "submitted"].includes(String(r.status)),
@@ -36,6 +39,9 @@ const PurchaseOrdersView = {
   ],
 
   FINISHED: ["received", "closed", "cancelled", "rejected"],
+
+  /** Tabs read from the server's own list (`/api/purchase-orders?tab=`); both delivery tabs use its delivery list. */
+  SERVER_TABS: { overdue: "late", delayed: "late", answer: "answer" },
 
   /** True while goods are still expected from the supplier. */
   expectsGoods(r) {
@@ -63,7 +69,8 @@ const PurchaseOrdersView = {
   async renderList(container, params = {}) {
     const context = Router.context;
     if (context?.tab?.key === "purchase-orders") context.tab = { ...context.tab, label: "Purchase orders" };
-    const wanted = params.tab || this.savedView();
+    const asked = params.tab || this.savedView();
+    const wanted = asked === "late" ? "overdue" : asked; // the one Late tab became Overdue and Delayed delivery
     this.view = this.VIEWS.some(({ key }) => key === wanted) ? wanted : "open";
     this.mine = params.mine === "1";
     this.rows = null;
@@ -122,7 +129,7 @@ const PurchaseOrdersView = {
       const tab = this.view;
       const [orders, worklist, inbound, stages] = await Promise.all([
         API.listPurchaseOrders(),
-        ["late", "answer"].includes(tab) ? API.getJSON(`/api/purchase-orders?tab=${tab}`) : [],
+        this.SERVER_TABS[tab] ? API.getJSON(`/api/purchase-orders?tab=${this.SERVER_TABS[tab]}`) : [],
         Auth.can("grn.create", "po.create", "grn.inspect")
           ? API.getJSON("/api/receiving/waiting").catch(() => null) : null,
         this.supplierStages(),
@@ -138,7 +145,8 @@ const PurchaseOrdersView = {
         return {
           ...order,
           supplierStage: stages?.[order.id],
-          deliveryLate: Boolean(order.delivery?.days_late || delivery?.lines.some((line) => line.late)),
+          deliveryLate: Boolean(order.delivery?.overdue || delivery?.lines.some((line) => line.late)),
+          deliveryDelayed: Boolean(order.delivery?.delayed),
           deliveryDue: order.delivery?.due || dates[0],
           dispatchReported: Boolean(order.delivery?.dispatched || delivery?.dispatches?.length),
           inboundLines: delivery?.lines,
@@ -164,7 +172,7 @@ const PurchaseOrdersView = {
       items: views.map(({ key, label, test }) => ({ key, label, count: rows.filter(test).length, active: key === view.key })),
     });
     UI.bindFilterChips(tabs, async (key) => {
-      const reload = [this.view, key].some((tab) => ["late", "answer"].includes(tab));
+      const reload = [this.view, key].some((tab) => this.SERVER_TABS[tab]);
       this.view = key;
       this.rememberView(key);
       Router.rememberFilters({ tab: key });
@@ -193,7 +201,7 @@ const PurchaseOrdersView = {
       rows: shown.map((r) => {
         const first = r.first_item || r.inboundLines?.[0];
         const more = r.line_count > 1 ? ` + ${r.line_count - 1} more` : "";
-        const action = this.rowAction(r);
+        const action = this.rowAction(r, view.key);
         return {
           key: r.id, selectable: canSend(r),
           values: { amount: r.amount, order: r.id, supplier: r.supplier, due: r.deliveryDue, qty: first?.qty },
@@ -286,9 +294,10 @@ const PurchaseOrdersView = {
   },
 
   /** One word: the next step for this row, or none. Clicking the row opens the order. */
-  rowAction(r) {
+  rowAction(r, tab) {
     const status = this.displayStatus(r);
     if (r.held) return Auth.can("po.send", "po.create") ? { key: "review", label: "Review" } : null;
+    if (["overdue", "delayed"].includes(tab) && Auth.can("po.send")) return { key: "followup", label: "Follow up" };
     if (["pending", "submitted"].includes(status)) return Auth.can("po.approve") ? { key: "approve", label: "Approve" } : null;
     if (status === "approved") return Auth.can("po.send") && !r.sending ? { key: "send", label: "Send" } : null;
     const goods = ["acknowledged", "part_received"].includes(status);
@@ -296,7 +305,7 @@ const PurchaseOrdersView = {
       return r.supplier_change_pending ? { key: "review", label: "Review" } : { key: "remind", label: "Remind" };
     }
     if (goods && Auth.can("grn.create")) return { key: "receive", label: "Receive" };
-    if (goods && r.deliveryLate && Auth.can("po.send")) return { key: "followup", label: "Follow up" };
+    if (goods && (r.deliveryLate || r.deliveryDelayed) && Auth.can("po.send")) return { key: "followup", label: "Follow up" };
     return null;
   },
 

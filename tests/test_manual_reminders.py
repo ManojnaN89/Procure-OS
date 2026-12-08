@@ -1,7 +1,7 @@
 """A buyer's "Remind" and "Follow up" on an order: the platform emails the supplier, writes the audit row, shows it in the
 order's history, and refuses a second one the same day. The menu badges equal what the list tabs show."""
 
-from datetime import date
+from datetime import date, timedelta
 
 from confirmation_support import audits, send_p
 from fastapi.testclient import TestClient
@@ -100,8 +100,36 @@ def test_the_buyer_menu_counts_equal_the_list_tabs(
     late = [
         o for o in orders
         if o["status"] in ("sent", "acknowledged", "part_received") and not o["held"]
-        and (o["delivery"]["days_late"] or o["delivery"]["risk"])
+        and (o["delivery"]["overdue"] or o["delivery"]["delayed"])
     ]  # fmt: skip
     assert counts["late"] == len(late)
     rfqs = client.get("/api/rfqs", headers=buyer).json()
     assert counts["ready_to_award"] == len([r for r in rfqs if r["ready_to_award"]])
+
+
+def test_a_late_delivery_is_overdue_or_delayed_never_both_and_the_menu_badge_counts_each_order_once(
+    shop: Session,
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # Given a sent order whose supplier promised a date after the date we need it, still ahead of us
+    po_no, logins, _ = send_p(shop, outbox, on=SENT)
+    need = shop.execute(text("select min(need_by) from po_line where po_no = :n"), {"n": po_no}).scalar_one()
+    shop.execute(
+        text("update po_line set promised_date = :d where po_no = :n"), {"d": need + timedelta(days=3), "n": po_no}
+    )
+    shop.commit()
+    pin_today(need - timedelta(days=2))
+    buyer = _headers(shop.info["slug"], logins["buyer"], "Buyer")
+
+    def delivery() -> dict[str, object]:
+        orders = client.get("/api/purchase-orders", headers=buyer).json()
+        return next(o for o in orders if o["id"] == po_no)["delivery"]  # type: ignore[no-any-return]
+
+    # When the buyer reads the list, then it is delayed, not overdue, and the badge counts it
+    assert (delivery()["overdue"], delivery()["delayed"]) == (False, True)
+    assert client.get("/api/buyer-menu-counts", headers=buyer).json()["late"] == 1
+
+    # When the promised date has passed too, then it is overdue only, and the badge still counts it once
+    pin_today(need + timedelta(days=4))
+    assert (delivery()["overdue"], delivery()["delayed"]) == (True, False)
+    assert client.get("/api/buyer-menu-counts", headers=buyer).json()["late"] == 1

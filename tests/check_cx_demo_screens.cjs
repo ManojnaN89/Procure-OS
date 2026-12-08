@@ -1184,3 +1184,56 @@ test("the award against the recommendation reads as one line with the reason in 
   line.award_overridden = false;
   assert.equal(awardedInstead(view, rfq), "");
 });
+
+test("the purchase order list splits late into Overdue and Delayed delivery, each with Follow up, and All stays last", () => {
+  const can = (...rights) => rights.some((right) => ["po.send", "po.create"].includes(right));
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI: {}, escapeHtml: String, Auth: { can }, Terms: { plain: String } });
+  const keys = Array.from(view.VIEWS, (item) => item.key);
+  assert.deepEqual(keys, ["open", "week", "overdue", "delayed", "answer", "approve", "all"]);
+  assert.deepEqual(Array.from(view.VIEWS.filter((item) => ["overdue", "delayed"].includes(item.key)), (item) => item.label),
+    ["Overdue", "Delayed delivery"]);
+  const [overdue, delayed] = ["overdue", "delayed"].map((key) => view.VIEWS.find((item) => item.key === key).test);
+  const late = { status: "acknowledged", deliveryLate: true, deliveryDelayed: false };
+  const slipping = { status: "acknowledged", deliveryLate: false, deliveryDelayed: true };
+  assert.ok(overdue(late) && !delayed(late));
+  assert.ok(delayed(slipping) && !overdue(slipping));
+  // a sent order that is also late is followed up on those tabs (Remind stays for the unanswered order elsewhere)
+  assert.equal(view.rowAction({ ...late, status: "sent" }, "overdue").label, "Follow up");
+  assert.equal(view.rowAction({ ...slipping, status: "sent" }, "delayed").label, "Follow up");
+  assert.equal(view.rowAction(slipping, "open").label, "Follow up");
+  assert.equal(view.rowAction({ status: "sent" }, "open").label, "Remind");
+  assert.equal(view.SERVER_TABS.overdue, "late");
+  assert.equal(view.SERVER_TABS.delayed, "late");
+  assert.equal(view.SERVER_TABS.answer, "answer");
+});
+
+test("the Buyer's side menu has no Emails link; the other roles keep it", () => {
+  const emails = { hidden: false };
+  let active = "buyer";
+  const make = (tag) => ({
+    tagName: tag.toUpperCase(), dataset: {}, children: [], attrs: {},
+    setAttribute(name, value) { this.attrs[name] = value; },
+    insertAdjacentHTML(_, html) { this.innerHTML += html; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    querySelector() { return this.children[0]; },
+  });
+  const host = make("div");
+  const nav = load("nav.js", "Nav", {
+    Auth: { me: {} }, Router: {}, WorkViews: { active: () => active },
+    window: { location: { hash: "#/dashboard" } }, CSS: { escape: String }, escapeHtml: String,
+    document: {
+      createElement: make, querySelectorAll: () => [],
+      getElementById: () => host,
+      querySelector: (selector) => selector.includes("emails") ? emails : null,
+    },
+  });
+  nav.visibleMenus = () => [{ key: "dashboard", label: "Dashboard", tabs: [{ key: "dashboard", route: "dashboard" }] }];
+  for (const method of ["initRail", "mountRailToggle", "renderSetupNotice", "syncRail", "reveal", "markTab"]) nav[method] = () => {};
+  nav.companyState = async () => {};
+  nav.build();
+  assert.equal(emails.hidden, true);
+  active = "manager";
+  nav.build();
+  assert.equal(emails.hidden, false);
+});
