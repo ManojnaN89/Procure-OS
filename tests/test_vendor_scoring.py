@@ -25,7 +25,9 @@ TODAY = date(2026, 11, 6)
 
 def test_few_observations_are_pulled_towards_the_neutral_value() -> None:
     assert rules.smoothed(D(0), D(0)) == D("0.7")  # no history: neutral
-    assert rules.smoothed(D(4), D(4)).quantize(D("0.000001")) == D("0.871429")  # four good ones are not perfect
+    # four good ones are not perfect: (4 + 5 * 0.7) / 9
+    assert rules.smoothed(D(4), D(4)).quantize(D("0.000001")) == D("0.833333")
+    assert rules.smoothed(D(5), D(5)) == D("0.85")  # (5 + 5 * 0.7) / (5 + 5): five good ones, half the way to perfect
     assert rules.smoothed(D(400), D(400)).quantize(D("0.01")) == D("1.00")  # a long record is believed
 
 
@@ -38,7 +40,9 @@ def test_the_lowest_price_scores_one_and_a_dearer_one_the_best_price_over_its_ow
 
 def test_delivery_is_eighty_percent_on_time_receipts_and_twenty_percent_quick_acknowledgements() -> None:
     assert rules.delivery_score(0, 0, 0, 0) == D("0.7")
-    assert rules.delivery_score(6, 6, 0, 0) == D("0.8") * D("0.9") + D("0.2") * D("0.7")
+    # on-time part (6 + 5 * 0.7) / (6 + 5) = 0.863636; 0.8 * 0.863636 + 0.2 * 0.7 = 0.830909
+    assert rules.delivery_score(6, 6, 0, 0).quantize(D("0.000001")) == D("0.830909")
+    assert rules.quality_score(D(0), 0) == D("0.7")  # a new supplier is exactly neutral on quality too
 
 
 def test_the_total_is_the_weighted_average_in_hundreds_and_zero_weights_give_zero() -> None:
@@ -120,8 +124,13 @@ def test_a_reliable_supplier_beats_a_late_one_and_one_that_rejects_a_third_of_wh
 
     scores = scoring.score_all(db, TODAY)
 
-    assert (scores["S1"].total, scores["S3"].total, scores["S2"].total) == (D("84.4"), D("80.4"), D("63.1"))
-    assert scores["S4"].total == D("74.0")  # no history at all: neutral, in between
+    # Five imagined neutral observations (k = 5), price neutral 0.8, weights 40/40/20:
+    #   S1: delivery 0.8 * (6 + 3.5) / 11 + 0.2 * 0.7 = 0.830909, quality (6 + 3.5) / 11 = 0.863636
+    #       -> 32 + 33.236 + 17.273 = 82.5
+    #   S3: quality (6 * 0.7 + 3.5) / 11 = 0.7 -> 32 + 33.236 + 14 = 79.2
+    #   S2: delivery 0.8 * 3.5 / 11 + 0.14 = 0.394545 -> 32 + 15.782 + 17.273 = 65.1
+    assert (scores["S1"].total, scores["S3"].total, scores["S2"].total) == (D("82.5"), D("79.2"), D("65.1"))
+    assert scores["S4"].total == D("74.0")  # no history at all: exactly neutral (32 + 28 + 14), in between
     one = scores["S2"].numbers()
     assert (one["receipts_judged"], one["on_time"], one["on_time_pct"], one["late_days_average"]) == (
         6,
@@ -137,6 +146,32 @@ def test_only_what_had_happened_by_the_date_counts(db: Session) -> None:  # noqa
 
     assert scoring.histories(db, date(2026, 8, 20))["S1"].receipts == 3
     assert scoring.histories(db, TODAY)["S1"].receipts == 6
+
+
+def test_a_receipt_exactly_12_months_old_counts_and_one_day_older_does_not(db: Session) -> None:  # noqa: F811
+    _history(db, "S1", 1)  # received on 1 Aug 2026
+    on_the_day = scoring.histories(db, date(2027, 8, 1))  # that is exactly 12 months before: the first day that counts
+    day_after = scoring.histories(db, date(2027, 8, 2))  # 12 months and 1 day old
+
+    assert on_the_day["S1"].receipts == 1 and on_the_day["S1"].receipt_lines == 1
+    assert "S1" not in day_after or (day_after["S1"].receipts, day_after["S1"].receipt_lines) == (0, 0)
+    assert rules.history_start(date(2027, 8, 1)) == date(2026, 8, 1)
+    assert rules.history_start(date(2028, 2, 29)) == date(2027, 2, 28)  # a shorter month: its last day
+
+
+def test_a_supplier_whose_record_is_all_older_than_12_months_scores_as_a_new_one(db: Session) -> None:  # noqa: F811
+    _history(db, "S1", 6)  # 1 Aug to 5 Sep 2026, all on time
+
+    later = scoring.score_all(db, date(2027, 9, 6))  # the last of them is then more than 12 months old
+
+    assert later["S1"].history.receipts == 0
+    assert later["S1"].total == later["S4"].total == D("74.0")  # exactly neutral: 32 + 28 + 14
+
+
+def test_five_good_deliveries_score_half_way_between_neutral_and_perfect() -> None:
+    assert rules.quality_score(D(5), 5) == D("0.85")  # (5 * 0.7 + 5) / (5 + 5)
+    assert rules.quality_score(D(0), 0) == D("0.7")
+    assert rules.is_new_supplier(4) and not rules.is_new_supplier(5)
 
 
 def test_quick_acknowledgement_counts_and_a_slow_one_does_not(db: Session) -> None:  # noqa: F811
@@ -165,7 +200,7 @@ def test_the_company_sets_the_weights(db: Session) -> None:  # noqa: F811
     _history(db, "S1", 6, late=5)
     _history(db, "S2", 6)
     _price(db, "S1", "A", "100", contract=None)
-    _price(db, "S2", "A", "200", contract=None)
+    _price(db, "S2", "A", "150", contract=None)  # half as dear again: price score 100 / 150 = 0.667
     default = scoring.score_all(db, TODAY)
     db.execute(
         text(
@@ -176,8 +211,9 @@ def test_the_company_sets_the_weights(db: Session) -> None:  # noqa: F811
 
     by_price = scoring.score_all(db, TODAY)
 
-    assert default["S2"].total > default["S1"].total  # the record outweighs a price twice as high
-    assert (by_price["S1"].total, by_price["S2"].total) == (D("100.0"), D("50.0"))
+    # S2: 40 * 0.667 + 40 * 0.830909 + 20 * 0.863636 = 77.2; S1: 40 + 40 * 0.394545 + 17.273 = 73.1
+    assert default["S2"].total > default["S1"].total  # the record outweighs a price half as high again
+    assert (by_price["S1"].total, by_price["S2"].total) == (D("100.0"), D("66.7"))
 
 
 def test_a_supplier_that_is_no_longer_active_has_a_score_but_is_not_ranked(db: Session) -> None:  # noqa: F811
@@ -200,7 +236,7 @@ def test_ranking_orders_by_score_then_price_then_code(db: Session) -> None:  # n
         "S3",
         "S4",
         "S2",
-    ]  # 88.4, then S3 and S4 tied at 78.0 (the code decides), then 71.1
+    ]  # 86.5 (36 + 33.236 + 17.273), then S3 and S4 tied at 78.0 (the code decides), then 73.1 (40 + 15.782 + 17.273)
     assert ranked == sorted(ranked, key=lambda r: (-r.total, r.price, r.supplier_code))
     assert scoring.rank(db, [], TODAY) == []
     tie = scoring.rank(db, [("S4", D("100")), ("S3", D("100"))], TODAY)
@@ -371,9 +407,9 @@ def test_the_vendor_page_shows_the_numbers_behind_the_score(shop: Session, outbo
 
     s = client.get("/api/vendors/S2", headers=h).json()
 
-    assert s["score"]["score"] == "63.1" and s["score"]["on_time"] == 0 and s["score"]["receipts_judged"] == 6
+    assert s["score"]["score"] == "65.1" and s["score"]["on_time"] == 0 and s["score"]["receipts_judged"] == 6
     assert s["score"]["weights"] == {"price": "40", "delivery": "40", "quality": "20"}
-    assert s["risk"]["risk_level"] == "medium" and s["risk"]["risk_score"] == "36.9"
+    assert s["risk"]["risk_level"] == "medium" and s["risk"]["risk_score"] == "34.9"
     assert s["risk"]["late_delivery_rate_pct"] == "100.0" and "6 delivery lines" in s["risk"]["basis"]
     new = client.get("/api/vendors/S4", headers=h).json()
     assert new["score"]["score"] == "74.0" and new["score"]["on_time_pct"] is None  # no history: neutral and says so

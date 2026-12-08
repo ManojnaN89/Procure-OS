@@ -1,16 +1,22 @@
 """A supplier's score: price, delivery and quality, each between 0 and 1, combined by weights into 0 to 100.
 
 Plain arithmetic on counts and prices that come from our own orders and receipts. A supplier with little history is
-pulled towards a neutral value (a few imagined average observations), so one good delivery does not outrank a long record.
+pulled towards a neutral value (five imagined average observations), so one good delivery does not outrank a long record.
+Only the last 12 months of receipts and order answers count.
 """
 
 from dataclasses import dataclass
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
+
+from p2p.formulas.period import add_months
 
 ONE = Decimal(1)
 NEUTRAL = Decimal("0.7")  # what a supplier with no history is assumed to be worth, on each of delivery and quality
 NEUTRAL_PRICE = Decimal("0.8")  # a supplier with no price to compare
-PRIOR_OBSERVATIONS = Decimal(3)  # the weight of that assumption, in observations
+PRIOR_OBSERVATIONS = Decimal(5)  # the weight of that assumption, in observations
+HISTORY_MONTHS = 12  # receipts and order answers older than this do not count
+NEW_SUPPLIER_BELOW = 5  # a supplier with fewer judged deliveries than this is shown as new
 ON_TIME_SHARE_OF_DELIVERY = Decimal("0.8")  # delivery is 80% on-time receipts and 20% on-time acceptance of orders
 
 
@@ -23,6 +29,16 @@ class Weights:
     @property
     def total(self) -> Decimal:
         return self.price + self.delivery + self.quality
+
+
+def history_start(as_of: date) -> date:
+    """The first day that counts: the same day 12 months before `as_of` (a receipt exactly 12 months old counts, one
+    day older does not; 29 Feb counts back to 28 Feb)."""
+    return add_months(as_of, -HISTORY_MONTHS)
+
+
+def is_new_supplier(judged_deliveries: int) -> bool:
+    return judged_deliveries < NEW_SUPPLIER_BELOW
 
 
 def smoothed(good: Decimal, observations: Decimal) -> Decimal:

@@ -781,6 +781,24 @@ def test_the_comparison_carries_each_suppliers_risks(shop: Session, outbox: Outb
     assert by["S1"] == [] and by["S2"] == ["quote expires before the due date"]
 
 
+def test_the_comparison_counts_each_suppliers_deliveries_and_marks_one_with_fewer_than_five_as_new(
+    shop: Session, outbox: Outbox
+) -> None:
+    # given S1 with five deliveries on time and S2 with four, S3 with none, all in the last 12 months
+    _bought(shop, "A", "S1", "10", days_ago=40, on_time=5, po="PO-OLD-1")
+    _bought(shop, "A", "S2", "10", days_ago=40, on_time=4, po="PO-OLD-2")
+    _, rfq = _one_line(shop, outbox)
+    for code in ("S1", "S2", "S3"):
+        _quote(shop, rfq, code, "100")
+
+    # when the buyer opens the comparison
+    comp = _comp(shop, rfq)
+
+    # then each supplier shows the deliveries counted; five is established, fewer is new
+    by = {s["supplier_code"]: (s["history_receipts"], s["new_supplier"]) for s in comp.suppliers}
+    assert by == {"S1": (5, False), "S2": (4, True), "S3": (0, True)}
+
+
 def test_a_supplier_with_no_delivery_record_has_no_percentages_and_no_on_time_risk() -> None:
     assert quotes._history_numbers(None) == {"deliveries": "0", "on_time_pct": None, "rejection_pct": None}
     assert _risks(on_time_pct=None) == []

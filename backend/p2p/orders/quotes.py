@@ -30,6 +30,7 @@ from p2p.approvals.rules import ApprovalRuleError
 from p2p.formulas import buying_route, selection_explain
 from p2p.formulas import comparison as rules
 from p2p.formulas import quantities as input_rules
+from p2p.formulas import scoring as scoring_rules
 from p2p.formulas import selection as sel
 from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_inr, format_qty, round_money
@@ -1049,6 +1050,7 @@ def comparison(
     for q in quotes:
         offers = of_quote.get(q["no"], [])
         history = _history_numbers(vendors.get(q["supplier_code"]))
+        judged = int(history["deliveries"] or 0)
         charges = q["freight"] + q["packing_forwarding"]
         values = [
             offer.value if offer.qty_offered is None else round_money(offer.qty_offered * offer.net_price)
@@ -1079,6 +1081,8 @@ def comparison(
                 "deviations": q["deviations"],
                 "msme_category": q["msme_category"],
                 "history": history,
+                "history_receipts": judged,  # deliveries counted in the score (last 12 months)
+                "new_supplier": scoring_rules.is_new_supplier(judged),
                 "risks": sel.risk_signals(
                     prices=[(o.net_price, o.last_price, line_of[id(o)]["qty"]) for o in offers],
                     tolerance_pct=price_tolerance,
