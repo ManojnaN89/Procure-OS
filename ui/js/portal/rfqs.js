@@ -209,6 +209,25 @@ const PortalRFQs = {
         <input id="quote-freight" name="freight" data-freight-amount inputmode="decimal"
           pattern="${PortalUI.moneyPattern}" value="${draft?.freight == null ? "" : escapeHtml(PortalUI.money(draft.freight).slice(1))}">
       </div></section>
+      <section><h3>Other charges and price basis <span class="cell-muted">(optional)</span></h3><div class="portal-term-grid">
+        <label for="quote-packing">Packing and forwarding (₹)</label>
+        <input id="quote-packing" name="packing_forwarding" inputmode="decimal" pattern="${PortalUI.moneyPattern}" value="${draft?.packing_forwarding == null ? "" : escapeHtml(PortalUI.money(draft.packing_forwarding).slice(1))}">
+        <label for="quote-insurance">Insurance (₹)</label>
+        <input id="quote-insurance" name="insurance" inputmode="decimal" pattern="${PortalUI.moneyPattern}" value="${draft?.insurance == null ? "" : escapeHtml(PortalUI.money(draft.insurance).slice(1))}">
+        <label for="quote-oneoff">One-off charge, such as tooling (₹)</label>
+        <input id="quote-oneoff" name="one_off_charge" inputmode="decimal" pattern="${PortalUI.moneyPattern}" value="${draft?.one_off_charge == null ? "" : escapeHtml(PortalUI.money(draft.one_off_charge).slice(1))}">
+        <label for="quote-oneoff-label">One-off charge is for</label>
+        <input id="quote-oneoff-label" name="one_off_label" maxlength="200" value="${escapeHtml(draft?.one_off_label)}">
+        <label for="quote-basis">Price basis</label><select id="quote-basis" name="price_basis">
+          <option value="firm"${draft?.price_basis === "linked" ? "" : " selected"}>Firm price</option>
+          <option value="linked"${draft?.price_basis === "linked" ? " selected" : ""}>Linked to a metal price</option></select>
+        <label for="quote-metal" data-linked>Metal</label>
+        <input id="quote-metal" name="price_metal" maxlength="60" data-linked value="${escapeHtml(draft?.price_metal)}">
+        <label for="quote-base-rate" data-linked>Base rate (₹ per unit)</label>
+        <input id="quote-base-rate" name="price_base_rate" inputmode="decimal" pattern="${PortalUI.moneyPattern}" data-linked value="${draft?.price_base_rate == null ? "" : escapeHtml(PortalUI.money(draft.price_base_rate).slice(1))}">
+        <label for="quote-base-uom" data-linked>Unit of the base rate</label>
+        <input id="quote-base-uom" name="price_base_uom" maxlength="20" data-linked value="${escapeHtml(draft?.price_base_uom)}">
+      </div></section>
       <section><h3>Warranty &amp; validity</h3><div class="portal-term-grid">
         <label for="quote-warranty">Warranty (months)</label>
         <input id="quote-warranty" type="number" name="warranty_months" min="0" step="1" value="${escapeHtml(draft?.warranty_months)}">
@@ -265,7 +284,13 @@ const PortalRFQs = {
     return { lines, payment_days: data.get("payment_days") || null,
       freight_included: data.get("freight_included") ? data.get("freight_included") === "yes" : null,
       freight: data.get("freight")?.trim().replaceAll(",", "") || null, warranty_months: data.get("warranty_months") || null,
-      valid_until: data.get("valid_until") || null, remarks: data.get("remarks")?.trim() || null };
+      valid_until: data.get("valid_until") || null, remarks: data.get("remarks")?.trim() || null,
+      ...Object.fromEntries(["packing_forwarding", "insurance", "one_off_charge", "price_base_rate"]
+        .map((name) => [name, data.get(name)?.trim().replaceAll(",", "") || null])),
+      one_off_label: data.get("one_off_label")?.trim() || null,
+      price_basis: data.get("price_basis") === "linked" ? "linked" : "firm",
+      price_metal: data.get("price_basis") === "linked" ? data.get("price_metal")?.trim() || null : null,
+      price_base_uom: data.get("price_basis") === "linked" ? data.get("price_base_uom")?.trim() || null : null };
   },
 
   summary(rfq, figures, offer) {
@@ -297,6 +322,12 @@ const PortalRFQs = {
       form.elements.freight.disabled = hidden;
     };
     updateFreight();
+    const updateBasis = () => {
+      const hidden = form.elements.price_basis.value !== "linked";
+      form.querySelectorAll("[data-linked]").forEach((node) => { node.hidden = hidden; });
+    };
+    updateBasis();
+    form.elements.price_basis.onchange = updateBasis;
     fields.forEach((row) => {
       const skip = row.querySelector("[role=switch]");
       const update = () => {

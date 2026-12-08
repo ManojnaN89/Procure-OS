@@ -521,7 +521,6 @@ const RfqsView = {
 
   page(r) {
     const c = r.comparison;
-    const hasAwards = c.lines.some((line) => line.awarded);
     const drafts = (r.drafts || []).filter((d) => ["pending", "needs_person"].includes(d.status)).length;
     const tabs = [
       { key: "items", label: "Items", count: r.lines.length || "", html: `<div class="rfq-tab">
@@ -544,9 +543,6 @@ const RfqsView = {
     const active = [remembered, requested].find((key) => tabs.some((tab) => tab.key === key && tab.html))
       || (Router.context?.params.trail === "1" ? "activity" : "quotes");
     return `<article class="rec-page rfq-record po-record">${this.recordHead(r)}${this.awardWaitingBar(r)}
-      ${!r.award_waiting && (r.status === "awarded" || hasAwards)
-        ? `<section class="card rfq-banner" data-award-orders aria-label="Award status"><strong>${
-          r.status === "awarded" ? "Awarded" : "Some lines awarded"}</strong></section>` : ""}
       ${r.award_decision && !r.award_waiting ? this.awardPanel(r) : ""}
       <section class="card rfq-trail" data-rfq-trail>${this.recordTrail(r)}</section>${UI.tabs("rfqTabs", tabs, active)}
       ${this.trialComparison(r)}
@@ -1090,7 +1086,7 @@ const RfqsView = {
     const best = allocated || offer.supplier_code === line.recommended;
     const eligible = offer.counts !== false && offer.qty_offered == null
       && !offer.flags?.some((flag) => flag.startsWith("expired")) && (!allocation || allocated);
-    return { best, eligible, reason: !allocated && (!best || offer.supplier_code !== line.cheapest) };
+    return { best, eligible, reason: !allocated && !best };
   },
 
   comparisonPick(line, offer, name) {
@@ -1495,6 +1491,14 @@ const RfqsView = {
           <label>Packing<input type="number" min="0" step="0.01" id="qPacking" style="${input}"></label>
           <label>Payment terms<select id="qTerms"><option value="">Supplier’s usual terms</option></select></label>
           <label>Warranty (months)<input type="number" min="0" step="1" id="qWarranty" style="${input}"></label>
+          <label>Freight paid by<select id="qFreightBy"><option value="">Not stated</option><option value="supplier">Supplier (in the price)</option><option value="us">Us (charged separately)</option></select></label>
+          <label>Insurance<input type="number" min="0" step="0.01" id="qInsurance" style="${input}"></label>
+          <label>One-off charge<input type="number" min="0" step="0.01" id="qOneOff" style="${input}"></label>
+          <label>One-off charge for<input type="text" id="qOneOffLabel" maxlength="200" placeholder="Tooling, pattern" style="${input}"></label>
+          <label>Price basis<select id="qBasis"><option value="firm">Firm price</option><option value="linked">Linked to a metal price</option></select></label>
+          <label data-linked hidden>Metal<input type="text" id="qMetal" maxlength="60" placeholder="Copper, steel" style="${input}"></label>
+          <label data-linked hidden>Base rate<input type="number" min="0" step="0.01" id="qBaseRate" style="${input}"></label>
+          <label data-linked hidden>Per<input type="text" id="qBaseUom" maxlength="20" placeholder="kg" style="${input}"></label>
         </div>
         <datalist id="qGstRates">${(r.gst_rates || []).map((rate) => `<option value="${this.esc(rate)}"></option>`).join("")}</datalist>
         <div class="table-wrap"><table class="table">
@@ -1851,6 +1855,10 @@ const RfqsView = {
     on("addQuoteBtn", () => openQuote());
     if (Router.context?.params.enterQuote === "1") openQuote(Router.context.params.supplier);
     on("cancelQuote", () => { const form = document.getElementById("quoteForm"); if (form) form.style.display = "none"; });
+    const basis = document.getElementById("qBasis");
+    basis?.addEventListener("change", () => {
+      document.querySelectorAll("#quoteForm [data-linked]").forEach((field) => { field.hidden = basis.value !== "linked"; });
+    });
     on("saveQuote", async ({ currentTarget: button }) => {
       const validUntil = this.readDate(document, "qValid", true);
       if (validUntil === null) return;
@@ -1897,6 +1905,14 @@ const RfqsView = {
         warranty_months: warranty.value,
         freight: document.getElementById("qFreight").value,
         packing_forwarding: document.getElementById("qPacking").value,
+        freight_paid_by: document.getElementById("qFreightBy").value,
+        insurance: document.getElementById("qInsurance").value,
+        one_off_charge: document.getElementById("qOneOff").value,
+        one_off_label: document.getElementById("qOneOffLabel").value,
+        price_basis: document.getElementById("qBasis").value,
+        ...(document.getElementById("qBasis").value === "linked" ? {
+          price_metal: document.getElementById("qMetal").value, price_base_rate: document.getElementById("qBaseRate").value,
+          price_base_uom: document.getElementById("qBaseUom").value } : {}),
         lines: rows,
       }, "quoteNote", "The quote was not saved.");
       if (res.ok) {

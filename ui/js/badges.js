@@ -268,6 +268,15 @@ function plural(n, noun, many) {
   return `${n} ${Number(n) === 1 ? noun : many || noun + "s"}`;
 }
 
+// The name of an order's extra charge: "Packing and forwarding", never "packing_forwarding"
+const CHARGE_NAMES = {
+  freight: "Freight", packing_forwarding: "Packing and forwarding", insurance: "Insurance",
+  one_off: "One-off charge", installation: "Installation",
+};
+function chargeName(type) {
+  return CHARGE_NAMES[type] || String(type || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+}
+
 // A versioned rule as it is stored on a decision ("buying_route v1 + C1 v2", "REQ-02 v2") in words people read
 const RULE_NAMES = {
   buying_route: "Buying route rule", supplier_selection: "Supplier selection rule", touchless_po: "Touchless order rule",

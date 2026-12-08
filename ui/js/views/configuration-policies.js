@@ -3,7 +3,7 @@ const ConfigurationPolicies = {
     Requests: ["combine_window_days", "demand_change_case_days", "duplicate_window_days", "auto_replenishment", "store_check_submit",
       "auto_submit_stock_check_requests", "system_requests_need_approval", "max_input_quantity", "max_input_line_value", "max_need_by_days", "whole_number_units"],
     Sourcing: ["identity_check_methods", "prospect_qualification_days", "public_mail_domains", "default_rfq_response_days",
-      "rfq_supplier_count", "min_quotes_default", "low_price_flag_pct", "score_weight_price", "score_weight_delivery",
+      "rfq_supplier_count", "min_quotes_default", "low_price_flag_pct", "cost_of_money_pct", "score_weight_price", "score_weight_delivery",
       "score_weight_quality", "supplier_activation_role", "bank_verification_methods"],
     Orders: ["po_terms_template", "supplier_ack_due_days", "supplier_date_days", "po_send_requires_confirmation",
       "price_band_pct", "approval_otp_above", "supplier_change_pct", "supplier_price_pct", "supplier_price_buyer_pct"],

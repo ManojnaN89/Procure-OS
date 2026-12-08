@@ -1159,7 +1159,7 @@ const PurchaseOrdersView = {
         <td class="num">${v ? `<span class="${this.varianceTone(v.amount)}">${this.signed(v.amount)}</span><small class="po-sub ${this.varianceTone(v.amount)}">${this.signedPct(v.pct)}</small>` : '<span class="cell-muted">—</span>'}</td></tr>
         <tr class="po-xd${open ? " is-open" : ""}"${open ? "" : " hidden"}><td colspan="9">${cancelled ? '<p class="cell-muted u-m-0">This item was cancelled.</p>' : this.lineOpening(po, line, i)}</td></tr>`;
     });
-    (po.charges || []).forEach((charge) => rows.push(`<tr><td></td><td></td><td>${charge.type === "freight" ? "Freight" : "Packing and forwarding"}</td>
+    (po.charges || []).forEach((charge) => rows.push(`<tr><td></td><td></td><td>${chargeName(charge.type)}</td>
       <td></td><td></td><td class="num">${this.esc(formatQty(charge.gst_rate))}%</td><td class="num">${UI.money(charge.amount, true)}</td><td></td><td></td></tr>`));
     const total = po.variance_total ? `<tr class="po-tot"><td colspan="8">Variance on the whole order${po.variance_total.missing
       ? ` <small class="cell-muted">(${plural(po.variance_total.missing, "item")} without an earlier price or estimate)</small>` : ""}</td>
@@ -2035,7 +2035,7 @@ const PurchaseOrdersView = {
     const body = [
       ...(data.header || []).map((f) => row(this.esc(f.label), f)),
       ...(data.lines || []).flatMap((l) => l.fields.map((f) => row(`Line ${this.esc(l.line_no)}: ${this.esc(f.label)}`, f))),
-      ...(data.charges || []).flatMap((c) => c.fields.map((f) => row(`${c.type === "freight" ? "Freight" : "Packing and forwarding"}: ${this.esc(f.label)}`, f))),
+      ...(data.charges || []).flatMap((c) => c.fields.map((f) => row(`${chargeName(c.type)}: ${this.esc(f.label)}`, f))),
     ].join("");
     out.innerHTML = body
       ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>What</th><th>Version ${this.esc(data.from)}</th><th>Version ${this.esc(data.to)}</th></tr></thead><tbody>${body}</tbody></table></div>`

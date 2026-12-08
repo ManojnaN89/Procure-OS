@@ -1221,6 +1221,11 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(matrix.locator("thead th[data-supplier]").first).to_have_attribute("data-supplier", "S1")  # first column
         expect(matrix).to_contain_text("₹108.00")  # 108 beats 110
         expect(quotes.get_by_label("Hide identical rows")).to_be_checked()
+        expect(quotes.locator("details[data-why] summary")).to_contain_text("Recommended: Alpha Traders")
+        quotes.get_by_role("button", name=re.compile(r"^▸ More details")).click()  # landed cost sits under More details
+        expect(matrix.get_by_role("rowheader", name="Delivered total")).to_be_visible()
+        quotes.get_by_role("button", name=re.compile(r"^▾ More details")).click()
+        expect(matrix.get_by_role("rowheader", name="Delivered total")).to_be_hidden()
         assert matrix.locator("tbody tr[data-identical]:visible").count() == 0  # identical rows are really hidden
         assert buyer.locator("#appContent i:not(.ti)").count() == 0  # the item name is shown as typed
         alpha.get_by_role("button", name="Preview quotation · Alpha Traders").click()
@@ -1234,22 +1239,23 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
 
         decision = matrix.locator("tr[data-decision]")
         decision.locator('button[data-award-supplier="S2"]').click()  # not the recommended offer: a written reason
-        award = buyer.get_by_role("dialog", name=re.compile(r"^Award: Bravo Supplies"))
-        expect(award.get_by_label("Reason (required)")).to_be_visible()
+        award = buyer.get_by_role("dialog", name=re.compile(r"^Award to Bravo Supplies"))
+        expect(award.get_by_role("radiogroup", name="Reason")).to_be_visible()
         award.get_by_role("button", name="Award", exact=True).click()
-        expect(award.get_by_text("Enter the reason for this award.")).to_be_visible()
+        expect(award.get_by_text("Choose a reason.")).to_be_visible()
         award.get_by_role("button", name="Cancel", exact=True).click()
         decision.locator('button[data-award-supplier="S1"]').click()
-        award = buyer.get_by_role("dialog", name=re.compile(r"^Award: Alpha Traders"))
-        expect(award.get_by_label("Reason (required)")).to_have_count(0)
+        award = buyer.get_by_role("dialog", name=re.compile(r"^Award to Alpha Traders"))
+        expect(award.get_by_role("radiogroup", name="Reason")).to_have_count(0)
         award.get_by_role("button", name="Cancel", exact=True).click()
         expect(buyer.locator("[data-award-orders]")).to_have_count(0)
         decision.locator('button[data-award-supplier="S1"]').click()
-        buyer.get_by_role("dialog", name=re.compile(r"^Award: Alpha Traders")).get_by_role(
+        buyer.get_by_role("dialog", name=re.compile(r"^Award to Alpha Traders")).get_by_role(
             "button", name="Award", exact=True
         ).click()
-        expect(buyer.locator("[data-award-orders]")).to_contain_text("Awarded")
-        expect(decision.locator("td").filter(has_text="Awarded")).to_have_count(1)
+        expect(buyer.locator("[data-award-override]")).to_have_count(0)  # it followed the recommendation
+        expect(matrix.locator('thead th[data-supplier="S1"]')).to_contain_text("Awarded")  # said once, in the column
+        expect(decision.locator("[data-award-po]")).to_have_count(1)  # the order link goes in the decision row
         assert company.db.execute(text("select status from rfq where no = 'RFQ-UI-1'")).scalar_one() == "awarded"
 
         made = orders.order_request(db, company.slug, "REQ-UI-1", as_of=today)  # what the worker does after an award

@@ -1166,3 +1166,21 @@ test("the side menu collapse button sits in the Dashboard row and flips its chev
   assert.equal(button.attrs["aria-expanded"], "false");
   assert.equal(button.icon.className, "ti ti-chevrons-right");
 });
+
+test("the award against the recommendation reads as one line with the reason in words, and a followed one says nothing", () => {
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const globals = { escapeHtml, UI: { date: (value) => value === "2026-12-04" ? "4 Dec" : value, wholeMoney: (v) => `₹${v}` },
+    DashKit: { paise: (v) => BigInt(v) }, plural: (n, noun) => `${n} ${noun}s`, formatQty: String };
+  const { awardedInstead } = load("views/rfq-matrix.js", "({ awardedInstead })", globals,
+    (source) => source.replace(/^import .*$/gm, "").replace(/^export function/gm, "function"));
+  const view = { supplierName: (r, code) => ({ S1: "Shree Wires", S2: "Gujarat Bearings" })[code] };
+  const line = { awarded_parts: [{ supplier_code: "S2" }], award_overridden: true,
+    award_reason_code: "earlier_delivery", award_reason: "Earlier delivery needed: Line 3 stops on 14 Dec" };
+  const rfq = { awarded_by: "Neha Kulkarni", awarded_on: "2026-12-04",
+    comparison: { recommended_supplier: "S1", lines: [line], award_reasons: [{ code: "earlier_delivery", label: "Earlier delivery needed" }] } };
+
+  assert.match(awardedInstead(view, rfq), /Awarded to <strong>Gujarat Bearings<\/strong> instead of recommended <strong>Shree Wires<\/strong> · Earlier delivery needed: Line 3 stops on 14 Dec · by Neha Kulkarni, 4 Dec/);
+  assert.doesNotMatch(awardedInstead(view, rfq), /earlier_delivery/);
+  line.award_overridden = false;
+  assert.equal(awardedInstead(view, rfq), "");
+});
