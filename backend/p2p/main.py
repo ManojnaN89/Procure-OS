@@ -43,6 +43,7 @@ from p2p.platform.guides_api import router as guides_router
 from p2p.platform.invoice_api import router as invoice_router
 from p2p.platform.invoice_intake_api import router as invoice_intake_router
 from p2p.platform.labels import router as labels_router
+from p2p.platform.manager_api import router as manager_router
 from p2p.platform.master_api import router as master_router
 from p2p.platform.material_api import router as material_router
 from p2p.platform.material_api import store_router
@@ -145,6 +146,7 @@ app.include_router(autopilot_buying_router)
 app.include_router(autopilot_demand_router)
 app.include_router(autopilot_receipt_router)
 app.include_router(budget_router)
+app.include_router(manager_router)
 app.include_router(forward_buy_router)
 app.include_router(close_router)
 app.include_router(ui_router)

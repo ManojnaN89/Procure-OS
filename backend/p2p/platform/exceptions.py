@@ -1100,6 +1100,36 @@ def _owner_display(db: Session, s: Stuck, fields: dict[str, Any]) -> tuple[str |
     return None, role or (owner_role if not fields else None)
 
 
+def present(db: Session, s: Stuck, acts: bool, today: date, calendar: BusinessCalendar) -> dict[str, Any]:
+    """One stuck case as the screens show it: its reason, owner, next step, age in working days and its case."""
+    fields = _case_fields(db, s)
+    case = dict(s.case) if s.case else {}
+    if fields:
+        case.update(fields)
+    owner_name, owner_role = _owner_display(db, s, fields or {})
+    return (
+        {
+            "kind": s.kind, "kind_title": KINDS[s.kind], "ref": s.ref, "link": s.link, "reason": s.reason,
+            "owner": s.owner,
+            "area": AREA_BY_KIND[s.kind], "party": s.party or PARTY_BY_KIND.get(s.kind, "internal"),
+            "action_label": s.action_label or CASE_ACTIONS.get(s.kind, "Review case"),
+            "owner_name": owner_name, "owner_role": owner_role,
+            **({"record_no": s.record_no} if s.record_no else {}),
+            **({"record_link": s.record_link} if s.record_link else {}),
+            **({"action_link": s.action_link} if s.action_link else {}),
+            **({"short_title": s.short_title} if s.short_title else {}),
+            **({"issue": s.issue} if s.issue else {}),
+            "next_step": f"Waiting for {s.waiting_for}" if s.waiting_for and not acts else s.next_step,
+            "since": s.since.isoformat(),
+            "age_days": working_days_between(s.since, today, calendar),
+            "amount": None if s.amount is None else str(s.amount), "mine": acts, "case": case or None,
+            "task_id": (fields or {}).get("task_id") or s.task_id,
+            **({"title": s.title} if s.title else {}),
+            **({"subject": s.subject} if s.subject else {}),
+        }
+    )  # fmt: skip
+
+
 def for_user(
     db: Session,
     user_id: int,
@@ -1122,31 +1152,18 @@ def for_user(
         acts = _may_act(s, user_id, me, granted)
         if mine and not acts:
             continue
-        fields = _case_fields(db, s)
-        case = dict(s.case) if s.case else {}
-        if fields:
-            case.update(fields)
-        owner_name, owner_role = _owner_display(db, s, fields or {})
-        out.append(
-            {
-                "kind": s.kind, "kind_title": KINDS[s.kind], "ref": s.ref, "link": s.link, "reason": s.reason,
-                "owner": s.owner,
-                "area": AREA_BY_KIND[s.kind], "party": s.party or PARTY_BY_KIND.get(s.kind, "internal"),
-                "action_label": s.action_label or CASE_ACTIONS.get(s.kind, "Review case"),
-                "owner_name": owner_name, "owner_role": owner_role,
-                **({"record_no": s.record_no} if s.record_no else {}),
-                **({"record_link": s.record_link} if s.record_link else {}),
-                **({"action_link": s.action_link} if s.action_link else {}),
-                **({"short_title": s.short_title} if s.short_title else {}),
-                **({"issue": s.issue} if s.issue else {}),
-                "next_step": f"Waiting for {s.waiting_for}" if s.waiting_for and not acts else s.next_step,
-                "since": s.since.isoformat(),
-                "age_days": working_days_between(s.since, today, calendar),
-                "amount": None if s.amount is None else str(s.amount), "mine": acts, "case": case or None,
-                "task_id": (fields or {}).get("task_id") or s.task_id,
-                **({"title": s.title} if s.title else {}),
-                **({"subject": s.subject} if s.subject else {}),
-            }
-        )  # fmt: skip
+        out.append(present(db, s, acts, today, calendar))
     out.sort(key=lambda r: (-r["age_days"], r["since"], r["kind"], r["ref"]))
     return out
+
+
+def with_cases(db: Session, today: date, calendar: BusinessCalendar) -> list[tuple[dict[str, Any], Stuck]]:
+    """Every stuck case in the company, each as shown and as found (who acts, the people named), oldest first."""
+    out = [(present(db, s, False, today, calendar), s) for s in collect(db, today, calendar)]
+    out.sort(key=lambda pair: (-pair[0]["age_days"], pair[0]["since"], pair[0]["kind"], pair[0]["ref"]))
+    return out
+
+
+def everything(db: Session, today: date, calendar: BusinessCalendar) -> list[dict[str, Any]]:
+    """Every stuck case in the company, read only, oldest first (the Purchase Manager's view of the team's work)."""
+    return [row for row, _ in with_cases(db, today, calendar)]

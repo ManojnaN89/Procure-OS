@@ -143,6 +143,30 @@ const UI = {
     return this.money(value, true).replace(/\.00$/, "");
   },
 
+  /** Compact Indian units for cards, facts and table cells: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr (up to two decimals, trailing
+   * zeros dropped); under ₹1,000 the full amount. Money is a decimal string, never a float. `moneyCell` adds the exact
+   * amount as a tooltip. */
+  compactMoney(value) {
+    const parts = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+    if (!parts) return "—";
+    const [, sign, whole, fraction = ""] = parts;
+    const paise = BigInt(whole + fraction.slice(0, 2).padEnd(2, "0")) + (fraction[2] >= "5" ? 1n : 0n);
+    const minus = sign === "-" && paise ? "−" : "";
+    if (paise < 100000n) return minus + formatRupees(`${paise / 100n}.${String(paise % 100n).padStart(2, "0")}`, true).replace(/\.00$/, "");
+    const units = [["K", 100000n], ["L", 10000000n], ["Cr", 1000000000n]];
+    let at = paise >= 1000000000n ? 2 : paise >= 10000000n ? 1 : 0;
+    const scaled = (unit) => (paise * 100n + unit / 2n) / unit; // hundredths of the unit, half up
+    let hundredths = scaled(units[at][1]);
+    if (hundredths >= 10000n && at < 2) hundredths = scaled(units[++at][1]); // 99.996 K is 1 L, not 100 K
+    const number = `${hundredths / 100n}.${String(hundredths % 100n).padStart(2, "0")}`.replace(/\.?0+$/, "");
+    return `${minus}₹${number} ${units[at][0]}`;
+  },
+
+  moneyCell(value) {
+    const exact = this.wholeMoney(value);
+    return exact === "—" ? "—" : `<span title="${escapeHtml(exact)}">${escapeHtml(this.compactMoney(value))}</span>`;
+  },
+
   displayText(value) {
     return tidyMoney(value)
       .replace(/(?<![\w-])\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?![\w-])/g, (date) => this.date(date))
