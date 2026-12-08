@@ -68,11 +68,13 @@ def test_the_main_app_asks_for_a_company_and_user_first_then_switches_from_the_t
 
     expect(page.locator(".user-badge .who")).to_have_text("Buyer Person")
     expect(page.locator(".user-badge .role")).to_have_text("Buyer")
-    expect(page.locator("#navList").get_by_role("link", name="Emails")).to_be_visible()
+    # the Buyer reads supplier mail in the Messages tab of an RFQ or order
+    expect(page.locator("#navList").get_by_role("link", name="Emails")).to_have_count(0)
     expect(page.locator(".dev-switch #devUser")).to_have_value(str(company.ids["Buyer"]))
 
     page.locator(".dev-switch #devUser").select_option(label="Approver Person — Approver")
     expect(page.locator(".user-badge .who")).to_have_text("Approver Person")
+    expect(page.locator("#navList").get_by_role("link", name="Emails")).to_be_visible()
     page.goto(f"{URL}/#/emails")
     expect(page.get_by_role("heading", name="Emails")).to_be_visible()
     assert page.errors == []  # type: ignore[attr-defined]

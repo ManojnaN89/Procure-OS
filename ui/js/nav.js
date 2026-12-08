@@ -482,6 +482,9 @@ const Nav = {
       return [label, ...entries];
     }));
     this.mountRailToggle(host);
+    // the Buyer reads supplier mail in the Messages tab of an RFQ or order; the Emails page stays for the other roles
+    const emails = document.querySelector('#navFoot [data-route="emails"]');
+    if (emails) emails.hidden = WorkViews.active() === "buyer";
     this.syncRail(true);
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);
