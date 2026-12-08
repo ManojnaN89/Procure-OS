@@ -481,6 +481,7 @@ const Nav = {
       label.textContent = group;
       return [label, ...entries];
     }));
+    this.mountRailToggle(host);
     this.syncRail(true);
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);
@@ -583,9 +584,35 @@ const Nav = {
     else this.expanded.delete(key);
   },
 
+  /** The collapse button: at the right end of the Dashboard row (below its icon when the menu is narrow). */
+  mountRailToggle(host) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "nav-rail-toggle";
+    button.setAttribute("aria-controls", "navList");
+    button.innerHTML = '<i class="ti" aria-hidden="true"></i>';
+    button.onclick = () => this.toggleRail();
+    const link = host.querySelector('a.nav-item[data-route="dashboard"]') || host.querySelector(":scope > a.nav-item");
+    const row = document.createElement("div");
+    row.className = "suite-nav-top";
+    if (link) link.replaceWith(row);
+    else host.prepend(row);
+    row.append(...(link ? [link, button] : [button]));
+    this.railButton = button;
+  },
+
+  toggleRail() {
+    this.railPreference = !this.railCollapsed;
+    this.expandForPanel = this.autoCollapse && !this.railPreference;
+    try {
+      if (this.railViewer) localStorage.setItem(this.railViewer, String(this.railPreference));
+    } catch { /* storage blocked */ }
+    this.syncRail();
+    this.railButton.focus();
+  },
+
   initRail() {
-    if (this.railButton) return;
-    this.railButton = document.getElementById("navCollapse");
+    if (this.railApp) return;
     this.railApp = document.getElementById("app");
     this.railContent = document.getElementById("appContent");
     this.railDesktop = window.matchMedia("(width > 900px)");
@@ -612,19 +639,12 @@ const Nav = {
     this.railContent.addEventListener("click", guard, true);
     this.railContent.addEventListener("auxclick", guard, true);
     this.railContent.addEventListener("submit", guard, true);
-    this.railButton.onclick = () => {
-      this.railPreference = !this.railCollapsed;
-      this.expandForPanel = this.autoCollapse && !this.railPreference;
-      try {
-        if (this.railViewer) localStorage.setItem(this.railViewer, String(this.railPreference));
-      } catch { /* storage blocked */ }
-      sync();
-    };
     document.getElementById("navList").addEventListener("scroll", () => this.placeFlyout(this.flyout));
     window.addEventListener("resize", () => this.placeFlyout(this.flyout));
   },
 
   syncRail(rebuilt = false) {
+    if (!this.railButton) return;
     const onList = !Router.context?.id;
     this.autoCollapse = this.railDesktop.matches && this.railNarrow.matches &&
       (this.railContent.querySelector(".suite-split .suite-side:not([hidden], [hidden] *)") != null ||
@@ -639,6 +659,7 @@ const Nav = {
     this.railButton.setAttribute("aria-expanded", String(!collapsed));
     this.railButton.setAttribute("aria-label", label);
     this.railButton.title = label;
+    this.railButton.firstElementChild.className = `ti ti-chevrons-${collapsed ? "right" : "left"}`;
     document.querySelectorAll("#navGroups .suite-nav-sub").forEach((sub) => {
       const link = sub.previousElementSibling.firstElementChild;
       if (collapsed) {
