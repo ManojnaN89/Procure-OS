@@ -13,13 +13,15 @@ from p2p.formulas.words import count
 from p2p.invoices import trace
 from p2p.platform import permissions
 from p2p.platform.request_reads import MINE, RequestReader
+from p2p.requests import progress
 
 KINDS = ("request", "rfq", "po")
 SHORT = {"request": "PR", "rfq": "RFQ", "po": "PO"}
 PAGES = {"request": "requisitions", "rfq": "rfqs", "po": "purchase-orders"}
+# a request's other statuses (sent, part received, closed ...) are worded as the list's and the header's badge words them
 REQUEST_WORDS = {
     "draft": "Draft", "submitted": "Waiting for approval", "approved": "Approved", "returned": "Returned",
-    "rejected": "Rejected", "cancelled": "Cancelled", "closed": "Ordered",  # closed: every line is on an order
+    "rejected": "Rejected", "cancelled": "Cancelled",
 }  # fmt: skip
 ORDER_WORDS = {
     "draft": "Draft", "submitted": "Waiting for approval", "pending": "Waiting for approval", "approved": "Approved",
@@ -65,6 +67,10 @@ def request_titles(db: Session, nos: list[str]) -> dict[str, str]:
     return {no: f"{n[0]} and {len(n) - 1} more" if len(n) > 1 else n[0] for no, n in names.items()}
 
 
+def request_words(status: str) -> str:
+    return REQUEST_WORDS.get(status) or status.replace("_", " ").capitalize()
+
+
 def invoice_words(invoices: list[dict[str, Any]]) -> str:
     """Where the supplier's invoices on one order stand: Paid, Part paid, Invoiced, or nothing yet."""
     bills = [i for i in invoices if i["type"] == "invoice" and i["status"] != "cancelled"]
@@ -93,10 +99,24 @@ class DocumentTree:
         self.access, self.kind, self.no = access, kind, no
         self.requests, self.rfqs, self.orders = (stages.get(k, {}) for k in KINDS)
         self.titles = request_titles(db, list(self.requests))
+        self.request_status = self._request_status(db)
         self.bills: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for bill in stages.get("invoice", {}).values():
             for po_no in bill["orders"]:
                 self.bills[po_no].append(bill)
+
+    def _request_status(self, db: Session) -> dict[str, str]:
+        """Each request's status as the list and the header word it (`progress.shown_status`)."""
+        nos = [no for no, doc in self.requests.items() if doc["status"] in ("approved", "closed")]
+        lines, ordered = progress.by_request(db, nos), progress.ordered_requests(db, nos)
+        return {
+            no: progress.shown_status(
+                doc["status"],
+                progress.summarize(part for parts in lines.get(no, {}).values() for part in parts),
+                ordered_line=no in ordered,
+            )
+            for no, doc in self.requests.items()
+        }
 
     def build(self) -> dict[str, Any]:
         roots = [self._request(no) for no in self._root_requests()]
@@ -129,7 +149,7 @@ class DocumentTree:
         direct = [o for o in orders if o["rfq_no"] not in {q["no"] for q in asked}]
         doc = self.requests[no]
         open_ = doc["status"] in ("draft", "submitted", "approved")
-        return self._node("request", doc, self.titles.get(no, ""), REQUEST_WORDS.get(doc["status"], doc["status"]),
+        return self._node("request", doc, self.titles.get(no, ""), request_words(self.request_status[no]),
                           ("needed by", doc["need_by"]) if open_ else None, under + [self._order(o) for o in direct])  # fmt: skip
 
     def _rfq(self, doc: dict[str, Any], orders: list[dict[str, Any]]) -> dict[str, Any]:

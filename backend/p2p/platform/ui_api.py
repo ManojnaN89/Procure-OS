@@ -741,9 +741,7 @@ def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> d
     status = _REQUISITION_STATUS.get(r["status"], r["status"])
     if status not in ("approved", "closed"):
         order = None
-    shown_status = order.status if order else status
-    if order is None and status == "closed" and r.get("stage") == "order":
-        shown_status = "ordered"
+    shown_status = progress.shown_status(status, order, ordered_line=r.get("stage") == "order")
     return {
         "id": r["no"],
         "title": title,

@@ -32,6 +32,28 @@ def summarize(parts: Iterable[Progress]) -> Progress | None:
     return None
 
 
+def shown_status(status: str, order: Progress | None, *, ordered_line: bool = False) -> str:
+    """The one status a request shows on every screen (list, header, tracker): once it is approved, where its orders
+    stand (sent, part received, closed ...); a request every line of which is on an order but with no order read yet
+    is 'ordered'; any other status is its own."""
+    if status not in ("approved", "closed"):
+        return status
+    if order:
+        return order.status
+    return "ordered" if status == "closed" and ordered_line else status
+
+
+def ordered_requests(db: Session, numbers: list[str]) -> set[str]:
+    """Which of the requests have a line that is on an order (the request stage 'order')."""
+    if not numbers:
+        return set()
+    rows = db.execute(
+        text("select distinct request_no from request_line where request_no = any(:n) and status = 'ordered'"),
+        {"n": numbers},
+    )
+    return {str(no) for (no,) in rows}
+
+
 def by_request(db: Session, numbers: list[str]) -> dict[str, dict[int, list[Progress]]]:
     """A row per order part, or an unplaced row for any open request line without an order."""
     if not numbers:

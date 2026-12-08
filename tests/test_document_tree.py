@@ -97,7 +97,7 @@ def test_a_request_with_two_quotation_requests_and_a_contract_order_is_one_tree(
     (root,) = tree["roots"]
     assert _shape(root) == ("R-T1", [("RFQ-T1", [("PO-T1", []), ("PO-T2", [])]), ("RFQ-T2", []), ("PO-T3", [])])
     assert tree["summary"] == "1 PR → 2 RFQs → 3 POs · 1 received · 1 paid"
-    assert root["label"] == "Bearing and 3 more" and root["status"] == "Approved"
+    assert root["label"] == "Bearing and 3 more" and root["status"] == "Part received"  # as the list words it
     rfq1, rfq2, contract = root["children"]
     assert rfq1["status"] == "Awarded" and rfq2["status"] == "Waiting for quotes (2 of 3)"
     assert [(o["label"], o["status"]) for o in rfq1["children"]] == [
@@ -210,3 +210,36 @@ def test_whoever_can_open_a_documents_page_sees_its_tree_and_nobody_else_does(db
     assert seen["PO-T1"]["href"] is None and seen["RFQ-T1"]["href"] is None
     # and an approver, who may open orders but not requests, gets the order's tree
     assert _tree(db, "PO-T1", "Approver").status_code == 200
+
+
+def _closed_request_on_one_order(db: Session, no: str, order_status: str) -> None:
+    _request(db, no, [("A", "1", None, "C1")], status="closed")
+    db.execute(text("update request_line set status = 'ordered' where request_no = :n"), {"n": no})
+    _order(db, f"PO-{no}", "S2", {no: 1}, order_status, contract="K-ACTIVE")
+    db.commit()
+
+
+def test_a_request_is_worded_in_the_tracker_as_it_is_in_its_header_and_the_list(db: Session) -> None:  # noqa: F811
+    # Given requests whose every line is on an order that is sent, received and closed
+    words = {"sent": "Sent", "received": "Received", "closed": "Closed"}
+    for n, order_status in enumerate(words, start=1):
+        _closed_request_on_one_order(db, f"R-W{n}", order_status)
+
+    for n, (order_status, word) in enumerate(words.items(), start=1):
+        # When the buyer reads the request's page (header status) and the root of its Tracker tab
+        header = client.get(f"/api/requisitions/R-W{n}", headers=_as(db, "Buyer")).json()["status"]
+        root = _tree(db, f"R-W{n}").json()["roots"][0]
+
+        # Then both say the order's state in the same word: a request whose orders are all closed is Closed
+        assert header == order_status and root["status"] == word, order_status
+
+
+def test_a_request_with_every_line_on_an_order_not_yet_read_is_ordered_in_the_tracker(db: Session) -> None:  # noqa: F811
+    # Given a closed request whose line is on an order that is still a draft
+    _closed_request_on_one_order(db, "R-W5", "draft")
+
+    # When the buyer opens its Tracker tab
+    root = _tree(db, "R-W5").json()["roots"][0]
+
+    # Then the request is Ordered, as the list says
+    assert root["status"] == "Ordered"
