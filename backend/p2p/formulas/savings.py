@@ -46,6 +46,11 @@ def reference_basis(est_source: str | None) -> str | None:
     return None
 
 
+def is_reference(est_source: str | None) -> bool:
+    """Whether an estimate was a contract price or the last price paid (a standard price or an average is not)."""
+    return reference_basis(est_source) in ("contract", "last_paid")
+
+
 @dataclass(frozen=True)
 class SavingLine:
     """What the formula needs of one order line."""

@@ -465,7 +465,7 @@ test("sidebar group buttons disclose pages and counts stay on the page links", (
   });
   const host = make("div");
   const nav = load("nav.js", "Nav", {
-    Auth: { me: {} }, Router: {}, WorkViews: { active: () => "buyer" },
+    Auth: { me: {} }, Router: {}, WorkViews: { active: () => "buyer", keys: () => ["buyer"] },
     window: { location: { hash: "#/dashboard" } }, CSS: { escape: String }, escapeHtml: String,
     document: {
       createElement: make,
@@ -1223,7 +1223,7 @@ test("the purchase order list splits late into Overdue and Delayed delivery, eac
   assert.equal(view.SERVER_TABS.answer, "answer");
 });
 
-test("the Buyer's side menu has no Emails link; the other roles keep it", () => {
+test("the Buyer's and the Manager's side menus have no Emails link; the other roles keep it", () => {
   const emails = { hidden: false };
   let active = "buyer";
   const make = (tag) => ({
@@ -1236,7 +1236,7 @@ test("the Buyer's side menu has no Emails link; the other roles keep it", () => 
   });
   const host = make("div");
   const nav = load("nav.js", "Nav", {
-    Auth: { me: {} }, Router: {}, WorkViews: { active: () => active },
+    Auth: { me: {} }, Router: {}, WorkViews: { active: () => active, keys: () => [active] },
     window: { location: { hash: "#/dashboard" } }, CSS: { escape: String }, escapeHtml: String,
     document: {
       createElement: make, querySelectorAll: () => [],
@@ -1250,6 +1250,9 @@ test("the Buyer's side menu has no Emails link; the other roles keep it", () => 
   nav.build();
   assert.equal(emails.hidden, true);
   active = "manager";
+  nav.build();
+  assert.equal(emails.hidden, true); // the Manager has no mailbox
+  active = "finance";
   nav.build();
   assert.equal(emails.hidden, false);
 });

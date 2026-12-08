@@ -324,8 +324,28 @@ const Nav = {
     document.getElementById("setupActionNote").hidden = !lock || !root.querySelector("[data-setup-locked]");
   },
 
+  /** The Manager's menu: Dashboard, Approvals, Budgets, Reports (Budgets and Reports are pages of their own at #/budgets
+   * and #/reports). Documents and suppliers open as full pages or side cards from links and search, not from the menu. */
+  managerMenus() {
+    const find = (key) => this.menus.find((menu) => menu.key === key);
+    const page = (key, label, icon) => ({ key, label, icon, inSidebar: true, tabs: [{ key, label, route: key }] });
+    const approvals = find("approvals");
+    return [
+      { ...find("dashboard"), inSidebar: true, tabs: this.tabs(find("dashboard")) },
+      { ...approvals, inSidebar: true, tabs: this.tabs(approvals).filter((tab) => tab.key === "decisions").map((tab) => ({ ...tab, label: "Approvals" })) },
+      page("budgets", "Budgets", "wallet"),
+      page("reports", "Reports", "chart-bar"),
+    ];
+  },
+
+  isManager() {
+    const roles = WorkViews.keys();
+    return roles.length > 0 && roles.every((key) => key === "manager");
+  },
+
   visibleMenus() {
     const roles = WorkViews.keys();
+    if (this.isManager()) return this.managerMenus();
     const customRole = roles.some((key) => !Object.hasOwn(WorkViews.labels, key));
     const navigationRoles = new Set(roles);
     if (roles.includes("operations")) for (const key of ["requester", "planner", "storekeeper", "quality"]) navigationRoles.add(key);
@@ -479,11 +499,11 @@ const Nav = {
     // pages under one heading are listed flat; a heading with more than 8 pages keeps a disclosure per area
     const size = new Map();
     for (const menu of shown) {
-      const group = finance ? "" : NAV_GROUPS[menu.key] || "";
+      const group = finance || this.isManager() ? "" : NAV_GROUPS[menu.key] || "";
       size.set(group, (size.get(group) || 0) + menu.tabs.filter((tab) => tab.inSidebar !== false).length);
     }
     host.replaceChildren(...shown.flatMap((menu) => {
-      const group = finance ? "" : NAV_GROUPS[menu.key] || "";
+      const group = finance || this.isManager() ? "" : NAV_GROUPS[menu.key] || "";
       const entries = this.areaItem(menu, !group || size.get(group) <= 8);
       if (!group || group === heading) return entries;
       heading = group;
@@ -493,10 +513,9 @@ const Nav = {
       return [label, ...entries];
     }));
     this.mountRailToggle(host);
-    // the Buyer reads supplier mail in the Messages tab of an RFQ or order, Finance works from its four pages; the
-    // Emails page stays for the other roles
+    // the Buyer reads supplier mail in the Messages tab of an RFQ or order; Finance works from its four pages and the Manager has no mailbox; the Emails page stays for the others
     const emails = document.querySelector('#navFoot [data-route="emails"]');
-    if (emails) emails.hidden = ["buyer", "finance"].includes(WorkViews.active());
+    if (emails) emails.hidden = ["buyer", "finance", "manager"].includes(WorkViews.active());
     this.syncRail(true);
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);

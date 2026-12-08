@@ -7,7 +7,6 @@ import pytest
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import IST, BusinessCalendar
-from p2p.formulas.money import format_inr
 from p2p.invoices import track
 from p2p.platform import (
     board_api,
@@ -217,15 +216,13 @@ def test_manager_inbox_shows_a_legacy_budget_amount_and_matches_the_tiles_whole_
     )
     (check,) = decisions._store_checks(env.db, TODAY, env.calendar)
     monkeypatch.setattr(settings, "number", lambda *_: Decimal(2))
-    items = [budget, check, {"value": "612927.50"}]
-    stages: list[dict[str, Any]] = []
+    rows = [{"waiting": 0}, {"waiting": 0}, {"waiting": 3}]
 
     # When the Manager views the inbox and dashboard, then the amount, stock action and rupee precision agree.
     assert budget["value"] == "1000.00"
     assert check["kind_label"] == "Stock check to confirm" and "then confirm the check" in check["detail"]
-    amount = format_inr(613928)
-    assert manager.decisions_figure(env, items)["value"] == f"3 · {amount}"
-    assert amount in manager.headline(env, items, stages, 0)
+    figure = manager.decisions_figure(env, rows)
+    assert figure["value"] == "3" and figure["sub"] == "Oldest 3 working days"  # the count only; the amounts are in the list
 
 
 def test_a_manager_reads_purchase_orders_only_at_the_granted_location(

@@ -12,6 +12,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from p2p.formulas import savings as rules
+from p2p.formulas.fy import fy_bounds
 from p2p.formulas.report_shapes import month_key, months_between
 from p2p.platform.rows import rows as _rows
 
@@ -67,3 +68,9 @@ def net_savings(
         "standard_gap": rules.net_total([standard_gap]),
         "left_out": left_out,
     }
+
+
+def net_this_year(db: Session, today: date) -> Decimal:
+    """The Manager's card: net savings of the financial year the day falls in, to that day (the Savings report's figure)."""
+    start, end = fy_bounds(today)
+    return Decimal(net_savings(db, None, start, min(end, today))["net"])

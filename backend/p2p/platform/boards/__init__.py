@@ -22,6 +22,9 @@ BOARDS: dict[str, Callable[[Env], dict[str, Any]]] = {
 }
 
 
+OWN_QUEUE = {"manager"}  # one list for the Manager: the approval inbox, so its count is the inbox count
+
+
 def places(db: Session) -> list[str]:
     """The company's plants by display name for the date line."""
     return [
@@ -32,9 +35,10 @@ def places(db: Session) -> list[str]:
 def build(db: Session, ctx: routing.TenantContext, board: str) -> dict[str, Any]:
     env = Env(db, ctx, business_today(), reference.company_calendar(db))
     drawn = BOARDS[board](env)
-    # the administrator's workspace lists the whole flow; their board keeps to configuration; Finance's own rows already
-    # name every run, hold and new invoice, so the workspace sections would only repeat the cards
-    rows = ranked(merged(drawn.pop("rows"), existing_work(env, sections=board not in ("admin", "finance"))))
+    if board in OWN_QUEUE:  # the board's own rows are the whole queue, in the order the board gave
+        rows = drawn.pop("rows")
+    else:  # the administrator's board keeps to configuration; Finance's rows already name every run, hold and new invoice
+        rows = ranked(merged(drawn.pop("rows"), existing_work(env, sections=board not in ("admin", "finance"))))
     return {
         "board": board,
         "as_of": env.today.isoformat(),

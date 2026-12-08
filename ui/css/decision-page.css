@@ -1,0 +1,52 @@
+/* One decision as a full page (js/views/decision-page.js): sticky bar, title, why, up to four facts, flags, tabs. */
+.dec-page { display: flex; flex-direction: column; gap: var(--space-3); }
+.dec-bar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+  padding: var(--space-2) 0; background: var(--color-bg, var(--color-surface)); border-bottom: 1px solid var(--color-border);
+}
+.dec-back { font-weight: 600; color: var(--color-link); margin-inline-end: auto; }
+.dec-grow { flex: 1; }
+.dec-pos { color: var(--color-text-muted); font-size: var(--text-sm); margin-inline-start: var(--space-1); }
+.dec-title { display: flex; align-items: baseline; gap: var(--space-3); flex-wrap: wrap; }
+.dec-title h1 { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 700; }
+.dec-who { color: var(--color-text-muted); font-size: var(--text-sm); }
+.dec-why { margin: 0; color: var(--color-text-secondary); }
+.dec-why b { color: var(--color-text); font-weight: 600; }
+.dec-facts { display: grid; grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr)); gap: var(--space-3); }
+.dec-fact {
+  display: flex; flex-direction: column; gap: 2px; padding: var(--space-3) var(--space-4); background: var(--color-surface);
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg);
+}
+.dec-fact small { color: var(--color-text-muted); font-size: var(--text-sm); }
+.dec-fact b { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.dec-fact > span { color: var(--color-text-muted); font-size: var(--text-sm); }
+.dec-fact.is-bad b, .dec-fact.is-warn b { color: var(--color-danger-text); }
+.dec-fact.is-good b { color: var(--color-success-text, var(--color-primary)); }
+.dec-flag {
+  display: flex; align-items: center; gap: var(--space-2); padding: 10px var(--space-4); border-radius: var(--radius-lg);
+  border: 1px solid var(--color-warning-border, var(--color-border)); background: var(--color-warning-soft); color: var(--color-warning-text);
+}
+.dec-flag.is-red { background: var(--color-danger-soft); color: var(--color-danger-text); border-color: var(--color-danger-border, var(--color-border)); }
+.dec-flag i { inline-size: 8px; block-size: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.dec-tabs { margin-top: var(--space-2); }
+.dec-card { margin-top: var(--space-3); }
+.dec-line { margin: var(--space-3) 0 0; color: var(--color-text-secondary); }
+.dec-checks { margin: var(--space-3) 0 0; display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.dec-up { color: var(--color-warning-text); font-weight: 600; }
+.dec-down, .dec-good { color: var(--color-success-text, var(--color-primary)); }
+.dec-bad, .dec-card td.dec-bad { color: var(--color-danger-text); font-weight: 600; }
+.dec-total td { font-weight: 600; }
+tr.is-best td { background: var(--color-primary-soft); }
+tr.is-bad td { background: var(--color-danger-soft); }
+.dec-compare { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); margin: var(--space-3) 0; }
+.dec-compare small { display: block; color: var(--color-text-muted); }
+.dec-dialog .suite-confirm-body { display: flex; flex-direction: column; gap: var(--space-3); min-width: min(520px, 90vw); }
+.btn-link { background: none; border: 0; padding: 0; color: var(--color-link); font-weight: 600; cursor: pointer; }
+@media (max-width: 900px) { .dec-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* the approvals table */
+.apr-list .cx-tabs { margin-bottom: var(--space-3); }
+.apr-doc { font-weight: 500; white-space: nowrap; color: var(--color-link); }
+.apr-list .suite-bulk { margin-bottom: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
+
+.apr-what { display: block; white-space: normal; overflow-wrap: anywhere; }
