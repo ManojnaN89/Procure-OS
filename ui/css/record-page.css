@@ -36,6 +36,8 @@
 .rec-fig.is-stock .rec-fig-value { color: var(--color-success-text); }
 .rec-fig.is-over .rec-fig-value { color: var(--color-danger-text); }
 
+.rec-flags { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+
 /* Summary: written by code from the figures, never by a model. */
 .rec-summary { display: grid; grid-template-columns: 1.4fr 1fr; gap: var(--space-6); padding: var(--space-4) var(--space-5); background: var(--color-ai-soft); border-color: var(--color-ai-border); }
 .rec-summary h2, .rec-summary h3 { margin: 0 0 var(--space-2); font-size: var(--text-sm); font-weight: 600; color: var(--color-ai-text); }

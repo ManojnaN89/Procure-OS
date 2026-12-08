@@ -12,7 +12,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.formulas.money import format_qty
+from p2p.formulas.invoice_holds import REASON_WORDS
+from p2p.formulas.money import format_inr, format_qty
 from p2p.orders import changes
 from p2p.platform.doc_messages import AUTOMATED, KIND_WORDS, people_names
 
@@ -438,4 +439,91 @@ def rfq_timeline(db: Session, rfq_no: str) -> list[Event]:
                 f"Told {who.suppliers.get(r['supplier_code'], r['supplier_code'])} that the order went to another supplier",
             )
         )
+    return sorted(events, key=lambda e: e["at"] or "")
+
+
+# ---- the invoice ---------------------------------------------------------------------------------------------------
+
+INVOICE_ACTIONS = (
+    "invoice.enter", "invoice.match", "invoice.duplicate", "invoice.not_duplicate", "invoice.authorise",
+    "invoice.approve", "invoice.reject", "invoice.cancel", "invoice.release_block", "invoice.supplier_asked",
+    "invoice.query_sent", "invoice.variance_accepted",
+)  # fmt: skip
+CHANNEL_WORDS = {
+    "manual": "entered by hand",
+    "upload": "read from an uploaded document",
+    "email": "read from an email",
+    "portal": "sent through the supplier portal",
+}
+
+
+def _invoice_match_line(who: _Who, row: dict[str, Any]) -> Event:
+    after = row["after"] or {}
+    reasons = [REASON_WORDS.get(str(code), str(code).replace("_", " ")) for code in after.get("reasons") or []]
+    if after.get("result") == "blocked":
+        return _event(
+            row["at"], who.actor(row["actor_type"], row["actor_id"]), "Held: " + (", ".join(reasons) or "match failed")
+        )
+    if after.get("status") == "approved":
+        return _event(
+            row["at"], (AUTOMATED, True), "Matched to the order and receipt; approved for payment by the match rule"
+        )
+    return _event(row["at"], who.actor(row["actor_type"], row["actor_id"]), "Matched to the order and receipt")
+
+
+def _invoice_audit_line(who: _Who, row: dict[str, Any]) -> Event | None:
+    action, after, reason = row["action"], row["after"] or {}, row["reason"]
+    if action == "invoice.match":
+        return _invoice_match_line(who, row)
+    suffix = f": {reason}" if reason else ""
+    what = {
+        "invoice.enter": f"Invoice {CHANNEL_WORDS.get(str(after.get('channel')), 'entered')}",
+        "invoice.duplicate": f"Possible duplicate of {after.get('duplicate_of')}",
+        "invoice.not_duplicate": f"Marked as not a duplicate{suffix}",
+        "invoice.authorise": "Authorised",
+        "invoice.approve": "Approved for payment",
+        "invoice.reject": f"Rejected{suffix}",
+        "invoice.cancel": f"Cancelled{suffix}",
+        "invoice.release_block": f"Released for payment{suffix}",
+        "invoice.supplier_asked": "Asked the supplier for a corrected invoice or a credit note",
+        "invoice.query_sent": "Sent a query to the supplier",
+        "invoice.variance_accepted": "Price difference accepted",
+    }.get(action)
+    return _event(row["at"], who.actor(row["actor_type"], row["actor_id"]), what) if what else None
+
+
+def invoice_timeline(db: Session, invoice_no: str) -> list[Event]:
+    """The invoice's timeline: entered, matched or held, release asked and decided, approved, cancelled."""
+    who = _Who(db)
+    events = [e for row in _audit(db, "invoice", invoice_no, INVOICE_ACTIONS) if (e := _invoice_audit_line(who, row))]
+    for p in db.execute(
+        text(
+            "select created_at, proposed_by_type, proposed_by_id, summary, status, decided_by, decided_at, decision_note "
+            "from proposal where action = 'invoice.release_block' and payload->>'invoice' = :n order by id"
+        ),
+        {"n": invoice_no},
+    ).mappings():
+        events.append(
+            _event(
+                p["created_at"], who.actor(p["proposed_by_type"], p["proposed_by_id"]), f"Release asked: {p['summary']}"
+            )
+        )
+        if p["status"] == "rejected":
+            note = f": {p['decision_note']}" if p["decision_note"] else ""
+            events.append(_event(p["decided_at"], who.person(p["decided_by"]), f"Release declined{note}"))
+    for pay in db.execute(
+        text(
+            "select p.no, a.amount - a.discount as amount, p.recorded_at, p.recorded_by, p.failed_at, p.failed_by "
+            "from payment_allocation a join payment p on p.no = a.payment_no where a.invoice_no = :n "
+            "and (p.recorded_at is not null or p.failed_at is not null) order by p.created_at, p.no"
+        ),
+        {"n": invoice_no},
+    ).mappings():
+        if pay["recorded_at"]:
+            what = f"Payment {pay['no']} of {format_inr(pay['amount'])} recorded"
+            events.append(_event(pay["recorded_at"], who.person(pay["recorded_by"]), what))
+        if pay["failed_at"]:
+            events.append(
+                _event(pay["failed_at"], who.person(pay["failed_by"]), f"Payment {pay['no']} came back from the bank")
+            )
     return sorted(events, key=lambda e: e["at"] or "")

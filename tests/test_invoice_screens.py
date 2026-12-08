@@ -14,7 +14,7 @@ from test_web_shell import URL, browser, server  # noqa: F401 - fixtures
 from p2p.platform import users
 
 
-def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_do_next(
+def test_the_on_hold_tab_lists_each_held_invoice_with_its_reason_and_who_it_waits_for(
     ledger: Any,
     outbox: Outbox,
     server: Any,
@@ -23,10 +23,10 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     slug, sfx = ledger.info["slug"], ledger.info["sfx"]
     ap = f"ap{sfx}@x.example"
     users.create_user(slug, ap, PASSWORD, "An AP Clerk", "AP")
-    # a price 6% over the order price: blocked, and the fix is a corrected invoice
+    # a price 6% over the order price: held, and the fix is a corrected invoice from the supplier
     price_po, logins = _goods(ledger, qty="10", price="1000")
     blocked = _invoice(ledger, price_po, "10", "1060", number="INV-PRICE")
-    # a clean invoice for the same supplier: it must not appear on the Blocked tab
+    # a clean invoice for the same supplier: it must not appear on the On hold tab
     clean_po, _ = _goods(ledger, qty="11", price="100", logins=logins)
     clean = _invoice(ledger, clean_po, "11", "100", number="INV-CLEAN")
     assert (blocked.status, clean.status) == ("blocked", "approved")
@@ -35,27 +35,29 @@ def test_the_blocked_tab_lists_each_blocked_invoice_with_its_reason_and_what_to_
     sign_in(page, ap)
     page.goto(f"{URL}/#/invoices")
     views = page.get_by_role("group", name="Invoice views")
-    expect(views.locator(":scope > button")).to_have_count(4)
-    views.get_by_role("button", name=re.compile(r"^Blocked\b")).click()
+    expect(views.locator(":scope > button")).to_have_count(3)  # New, On hold, All (last)
+    views.locator('[data-s="hold"]').click()
 
     row = record_rows(page, "Invoices")
     expect(row).to_have_count(1)
     expect(row).to_contain_text(blocked.no)
-    expect(row).to_contain_text("Blocked")
-    why = row.locator(".why-summary")
-    expect(why).to_contain_text("Price mismatch")
-    expect(why).to_contain_text("Ask the supplier for a corrected invoice")
+    expect(row).to_contain_text("Price above the order")
+    expect(row).to_contain_text("Supplier")  # waiting for
+    expect(row.get_by_role("button", name="Follow up")).to_be_visible()
     expect(page.locator("#tableWrap")).not_to_contain_text(clean.no)
-    # opening it shows why, with the match result per line
-    row.get_by_role("button").click()
+    # opening it shows why in one sentence, the flag with the percent, and the match result per line
+    row.get_by_role("button", name=re.compile(blocked.no)).click()
     expect(page).to_have_url(re.compile(rf"#/invoices/{blocked.no}$"))
-    expect(page.get_by_role("alert").filter(has_text="Payment blocked")).to_be_visible()
+    expect(page.get_by_text("Price above the order. Waiting for Supplier.", exact=True)).to_be_visible()
+    expect(page.get_by_text(re.compile(r"^Price above the order by 6% \(allowed 2%\)$"))).to_be_visible()
     match = page.get_by_role("table", name="Three-way match", exact=True)
     expect(match.get_by_text("Price above tolerance", exact=True)).to_be_visible()
     expect(page.get_by_role("tabpanel")).to_have_count(1)
-    page.get_by_role("tab", name="Lines & tax").click()
-    expect(page.get_by_role("tabpanel", name="Lines & tax")).to_be_visible()
+    page.get_by_role("tab", name=re.compile(r"^Items")).click()
+    expect(page.get_by_role("tabpanel", name=re.compile(r"^Items"))).to_be_visible()
     expect(match).to_be_hidden()
+    page.get_by_role("tab", name="History").click()
+    expect(page.get_by_text("Held: Price above the order")).to_be_visible()
     assert page.problems == []  # type: ignore[attr-defined]
 
 

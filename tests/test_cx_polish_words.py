@@ -84,14 +84,16 @@ def test_a_pending_request_names_the_department_beside_the_approval_step(monkeyp
     assert row["detail"] == "step 1 of 1 · Production"
 
 
-@pytest.mark.parametrize(("n", "phrase"), [(1, "1 invoice falls due"), (2, "2 invoices fall due")])
-def test_a_payment_plan_agrees_with_the_invoice_count(n: int, phrase: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("n", "phrase"), [(1, "1 invoice overdue"), (2, "2 invoices overdue")])
+def test_the_to_pay_card_agrees_with_the_invoice_count(n: int, phrase: str, monkeypatch: pytest.MonkeyPatch) -> None:
     today = date(2026, 12, 4)
-    monkeypatch.setattr(Env, "can", lambda *_: False)
+    monkeypatch.setattr(finance.settings, "value", lambda *_: "")  # no run day set
+    monkeypatch.setattr(finance.settings, "number", lambda *_: Decimal(7))
+    yesterday = {"pay_by": "2026-12-03", "net": "100.00"}
     with Session() as db:
         env = Env(db, TenantContext("apex", 1, "Finance"), today, BusinessCalendar())
-        (plan,) = finance.recommendations(env, [{"pay_by": today, "net": "100.00"}] * n, [], [])
-    assert plan["why"].startswith(phrase)
+        card = finance.pay_figure(env, [yesterday] * n, [])
+    assert card["value"] == str(n) and card["sub"] == phrase
 
 
 def test_the_payment_queue_says_due_today_only_on_the_due_date(monkeypatch: pytest.MonkeyPatch) -> None:

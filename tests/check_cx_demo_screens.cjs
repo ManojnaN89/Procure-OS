@@ -381,7 +381,7 @@ test("the duplicate menus stay routable and a requester still sees their requisi
   let roles = ["buyer", "requester", "finance"];
   const nav = load("nav.js", "Nav", {
     Auth: { can: () => true },
-    WorkViews: { keys: () => roles, labels: { buyer: "", requester: "", finance: "" } },
+    WorkViews: { keys: () => roles, active: () => roles[0], labels: { buyer: "", requester: "", finance: "" } },
     document: { getElementById: () => ({ content: { querySelector: () => null } }) },
   });
   const menu = (key) => nav.visibleMenus().find((entry) => entry.key === key);
@@ -391,6 +391,25 @@ test("the duplicate menus stay routable and a requester still sees their requisi
   assert.equal(menu("purchase-requisitions").inSidebar, true);
 });
 
+test("Finance's menu is Dashboard, Invoices, Payments, Reconciliation, each one link; others keep their pages", () => {
+  const grants = new Set(["invoice.view", "invoice.book", "payment.view", "payment.propose", "tds.confirm", "supplier.verify_bank", "gst.reconcile"]);
+  let active = "finance";
+  const nav = load("nav.js", "Nav", {
+    Auth: { can: (...permissions) => permissions.some((key) => grants.has(key)) },
+    WorkViews: { keys: () => ["finance"], active: () => active, labels: { finance: "" } },
+    document: { getElementById: () => ({ content: { querySelector: () => null } }) },
+  });
+  const sidebar = () => nav.visibleMenus().filter((entry) => entry.inSidebar !== false).map((entry) => entry.label + ":" +
+    entry.tabs.filter((tab) => tab.inSidebar !== false).length);
+  // (the stub's catalog has no permissions, so the administration menus show too: only the work menus are compared)
+  assert.equal(sidebar().slice(0, 4).join(" "), "Dashboard:1 Invoices:1 Payments:1 Reconciliation:1");
+  const payments = nav.visibleMenus().find((entry) => entry.key === "payments");
+  assert.equal(payments.tabs[0].key, "payments");
+  assert.ok(payments.tabs.slice(1).every((tab) => tab.inSidebar === false) && payments.tabs.some((tab) => tab.key === "due"));
+  active = "buyer"; // another view of the same person keeps the older pages
+  assert.ok(nav.visibleMenus().find((entry) => entry.key === "payments").tabs.filter((tab) => tab.inSidebar !== false).length > 1);
+});
+
 test("the approved sidebar groups keep their first page and the moved stock links resolve", () => {
   let roles = ["planner", "storekeeper", "quality"];
   const grants = new Set(["master.view", "grn.inspect", "grn.create", "stock.view", "material.manage", "mrp.run",
@@ -398,7 +417,7 @@ test("the approved sidebar groups keep their first page and the moved stock link
   const Auth = { can: (...permissions) => permissions.some((key) => grants.has(key)) };
   const catalog = fs.readFileSync(path.join(__dirname, "../ui/index.html"), "utf8");
   const { Nav, MOVED_NAV_TABS } = load("nav.js", "({ Nav, MOVED_NAV_TABS })", {
-    Auth, WorkViews: { keys: () => roles, labels: Object.fromEntries(
+    Auth, WorkViews: { keys: () => roles, active: () => roles[0], labels: Object.fromEntries(
       ["planner", "storekeeper", "quality", "buyer", "purchase_manager"].map((role) => [role, role])) },
     document: { getElementById: () => ({ content: { querySelector: (selector) => {
       const route = selector.split('"')[1];
@@ -850,9 +869,6 @@ test("held stock rows and invoice drafts show the responsible person or role", (
   assert.match(holds.holdsPanel({}), /Rahul Release the stock or block it/);
   assert.match(holds.holdsPanel({}), /Buyer Decide whether to accept or return the excess goods/);
 
-  const invoices = load("views/invoices.js", "InvoicesView", { UI, escapeHtml: String });
-  assert.equal(invoices.draftInboxRow({ id: 1, owner: "Anil" }).cells.owner, "Anil");
-  assert.equal(invoices.draftInboxRow({ id: 2 }).cells.owner, "Accounts payable");
 });
 
 test("MSME deadline rows show who reviews overdue invoices and who schedules payments", () => {
@@ -1266,4 +1282,16 @@ test("the buyer's requisition list is one row per requisition: items, one quanti
   assert.match(one.item, />Impeller</);
   assert.equal(one.items, "1");
   assert.equal(one.qty, UI.quantity("370", "NOS"));
+});
+
+test("compact money reads in lakhs and crores, drops trailing zeros and keeps small amounts whole", () => {
+  const rupeeDigits = load("badges.js", "rupeeDigits");
+  const formatRupees = load("badges.js", "formatRupees", { rupeeDigits });
+  const UI = load("ui-kit.js", "UI", { escapeHtml: String, rupeeDigits, formatRupees, document: { readyState: "loading", addEventListener() {} } });
+  const cases = [
+    ["864", "₹864"], ["999.5", "₹999.50"], ["1000", "₹1 K"], ["48600", "₹48.6 K"], ["14386", "₹14.39 K"],
+    ["99999.6", "₹1 L"], ["100000", "₹1 L"], ["133000", "₹1.33 L"], ["9999999", "₹1 Cr"], ["24000000", "₹2.4 Cr"],
+    ["-48600", "−₹48.6 K"], [null, "—"], ["", "—"],
+  ];
+  for (const [value, text] of cases) assert.equal(UI.compactMoney(value), text, String(value));
 });

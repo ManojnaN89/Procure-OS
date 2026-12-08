@@ -391,7 +391,7 @@ MENUS = {
     "Planner": ["Dashboard", "Production orders", "Items"],
     "Approver": ["Dashboard", "Master Data", "Suppliers", "Approvals"],
     "AP": ["Dashboard", "Invoices", "Overview"],
-    "Finance": ["Dashboard", "Reconciliation", "Payments"],
+    "Finance": ["Dashboard", "Payments", "Reconciliation"],
 }
 
 

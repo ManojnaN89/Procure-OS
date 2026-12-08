@@ -148,6 +148,7 @@ const TopBar = {
   await AppConfig.load();
   Nav.build();
   Nav.loadBuyerCounts();
+  Nav.loadFinanceCounts();
   TopBar.workViews();
 
   // reconcile the optimistic boot-time guess (localStorage) with the real setting

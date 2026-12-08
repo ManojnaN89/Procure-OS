@@ -130,7 +130,11 @@ def test_every_board_draws_four_figures_for_an_empty_company_and_an_unknown_boar
         drawn = client.get(f"/api/workspace/board/{board}", headers=_headers(ctx.slug, ctx.user_id, role))
         assert drawn.status_code == 200, drawn.text
         body = drawn.json()
-        assert body["as_of"] == TODAY.isoformat() and len(body["kpis"]) == 4 and (body["headline"] or board == "buyer")  # the buyer board has no sentence
+        assert (
+            body["as_of"] == TODAY.isoformat()
+            and len(body["kpis"]) == 4
+            and (body["headline"] or board in ("buyer", "finance"))
+        )  # the buyer and finance boards have no sentence
         assert all(k["href"].startswith("#/") for k in body["kpis"])
         assert all(c["empty"] for c in body["charts"] if c["kind"] != "line"), board  # honest empty states, no figures
     refused = client.get("/api/workspace/board/sales", headers=_headers(ctx.slug, ctx.user_id, "Admin"))
@@ -158,12 +162,12 @@ def test_an_msme_invoice_on_its_45th_day_turns_the_finance_card_red(db: Session)
     # When finance opens its board
     board = boards.build(db, _person(db, "Finance"), "finance")
 
-    # Then the card counts the two near the limit and is red; the 45th day is red in the queue, the 40th amber
-    msme = _figure(board, "msme")
-    assert msme["tone"] == "red" and "2 invoices" in msme["sub"] and "1,500" in msme["value"]
+    # Then the card to pay turns red and counts the two near the limit; the 45th day is red in the queue, the 40th amber
+    pay = _figure(board, "to-pay")
+    assert pay["tone"] == "red" and pay["sub"] == "2 small supplier invoices due within 7 days"
     rows = {r["record"]: r for r in board["queue"]}
-    assert rows["PI-LIMIT"]["tone"] == "red" and rows["PI-LIMIT"]["reason"] == "MSME · limit reached"
-    assert rows["PI-SOON"]["tone"] == "amber" and rows["PI-SOON"]["reason"] == "MSME · 5 days left"
+    assert rows["PI-LIMIT"]["tone"] == "red" and rows["PI-LIMIT"]["reason"] == "Limit reached"
+    assert rows["PI-SOON"]["tone"] == "amber" and rows["PI-SOON"]["reason"] == "5 days left"
     assert "PI-LATER" not in rows
     assert board["queue"][0]["record"] == "PI-LIMIT"  # the most urgent first
 
@@ -178,7 +182,7 @@ def test_a_blocked_invoice_turns_red_after_seven_working_days(db: Session) -> No
     )  # 8 working days
     db.commit()
     blocked = _figure(boards.build(db, ctx, "finance"), "blocked")
-    assert blocked["tone"] == "red" and blocked["value"].startswith("1 · ")
+    assert blocked["tone"] == "red" and blocked["value"] == "1"
 
 
 def _order(db: Session, no: str, *, need_by: date, promised: date | None, sent_days_ago: int = 0) -> None:  # noqa: F811
@@ -206,7 +210,9 @@ def test_a_delivery_promised_after_its_need_by_counts_as_at_risk_for_the_buyer_a
 
     buyer = boards.build(db, _person(db, "Buyer"), "buyer")
     risk = _figure(buyer, "delivery-risk")
-    assert risk["value"] == "1" and risk["tone"] == "amber"  # the buyer's figure is the count; amber: no build within 10 days
+    assert (
+        risk["value"] == "1" and risk["tone"] == "amber"
+    )  # the buyer's figure is the count; amber: no build within 10 days
     rows = {r["record"]: r for r in buyer["queue"]}
     assert rows["PO-LATE"]["reason"] == "Delayed delivery" and "PO-ONTIME" not in rows
 
