@@ -74,21 +74,19 @@ def test_the_purchase_order_tab_exposes_each_risky_line_and_its_cause(env: Env) 
     assert supply.RISKS.endswith("purchase-orders?tab=late")
 
 
-def test_sunday_is_included_in_the_payment_drilldown_and_monday_is_outside(env: Env) -> None:
+def test_sunday_is_included_in_the_to_pay_card_and_monday_is_outside(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(finance.settings, "value", lambda *_: "")  # no run day set
+    monkeypatch.setattr(finance.settings, "number", lambda *_: Decimal(7))
     # Given approved invoices payable on Sunday and Monday, even if Monday has a discount
     rows = [
         {"pay_by": "2026-11-08", "net": "100.00", "discount": "0.00"},
         {"pay_by": "2026-11-09", "net": "900.00", "discount": "10.00"},
     ]
-    # When the board builds the weekly tile
-    tile = finance.pay_figure(env, rows)
-    # Then only Sunday's invoice is counted and the link opens the same payment window
-    assert tile["value"].startswith("1 ")
-    assert parse_qs(urlsplit(tile["href"][1:]).query) == {
-        "on": ["2026-11-06"],
-        "window": ["2"],
-        "filter": ["pay_by"],
-    }
+    # When the board builds the to-pay card (the company has set no run day)
+    tile = finance.pay_figure(env, rows, [])
+    # Then only Sunday's invoice is counted, as a plain count, and the card opens the Payments page's To pay tab
+    assert tile["label"] == "To pay this week" and tile["value"] == "1"
+    assert tile["href"] == "#/payments?tab=to_pay"
 
 
 def test_stores_waiting_inside_the_horizon_match_the_tracker_card_and_lead_the_queue(

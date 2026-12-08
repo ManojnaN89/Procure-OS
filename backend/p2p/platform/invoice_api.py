@@ -17,6 +17,7 @@ from p2p.approvals.workflow import name_of
 from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
+from p2p.formulas.invoice_holds import hold_words, invoice_flags, order_difference, queue_of, waiting_for
 from p2p.formulas.matching import judge_line, tolerance_for
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.orders import LineAmounts, order_totals, variance_pct
@@ -25,7 +26,7 @@ from p2p.invoices import release as releases
 from p2p.invoices import service as invoices
 from p2p.invoices.trace import People
 from p2p.orders import invoice_price
-from p2p.platform import input_policy, routing
+from p2p.platform import input_policy, routing, settings, timeline
 from p2p.platform.permissions import INVOICES, can_anywhere, reads, refused, require
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import kinds
@@ -186,12 +187,14 @@ def preview_order_invoice(
     }  # fmt: skip
 
 
-def _block_why(db: Session, invoice: dict[str, Any]) -> dict[str, str | None] | None:
+def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = False) -> dict[str, str | None] | None:
     if invoice["status"] != "blocked":
         return None
     block = invoice["payment_block"]
     cause = str(block).replace("_", " ").capitalize()
+    code = str(block)
     action: str | None
+    fix: str | None = None
     if block == "duplicate":
         action = "Review the original invoice"
     else:
@@ -199,11 +202,18 @@ def _block_why(db: Session, invoice: dict[str, Any]) -> dict[str, str | None] | 
         action = invoice_exceptions.NEXT_ACTION.get(found.fix) if found else None
         if found:
             cause = found.cause.replace("_", " ").capitalize()
+            code, fix = found.cause, found.fix
     if invoice["block_reason"] == "GSTIN missing":
         cause = "GSTIN missing"
     elif cause in {"Wrong gstin", "Gstin mismatch"}:
         cause = "GSTIN does not match"
-    return {"cause": cause, "next_action": action, "detail": invoice["block_reason"]}
+    return {
+        "cause": cause,
+        "next_action": action,
+        "detail": invoice["block_reason"],
+        "words": hold_words(code, cause),
+        "waiting_for": waiting_for(fix, release_pending=release_pending, duplicate=block == "duplicate"),
+    }
 
 
 @router.get("/invoices")
@@ -236,12 +246,21 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
 
     people = People(db)
     limits = payment.msme_limits(db)
+    releasing = {
+        r["invoice"]
+        for r in _rows(
+            db,
+            "select payload->>'invoice' as invoice from proposal "
+            "where action = 'invoice.release_block' and status = 'pending'",
+        )
+    }
     return [
         {
-            "to_check": r["status"] in {"received", "matched", "awaiting_authorisation", "awaiting_approval"},
+            "queue": queue_of(r["status"]),
+            "to_check": queue_of(r["status"]) == "new",
             "owner": people.display(people(r["approver"] or r["authoriser"] or r["entered_by"])),
             "next_action": why["next_action"]
-            if (why := _block_why(db, r))
+            if (why := _block_why(db, r, r["no"] in releasing))
             else {
                 "received": "Check and match the invoice",
                 "matched": "Review the match",
@@ -453,7 +472,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     can_work = can_anywhere(db, ctx.user_id, "invoice.match")
     can_authorise, can_approve = non_po.may(db, no, ctx.user_id) if i["kind"] == "non_po" else (False, False)
     checks = budget.check_invoice(db, no, business_today()) if i["kind"] == "non_po" else []
-    return {
+    detail: dict[str, Any] = {
         "id": i["no"],
         "type": i["type"],
         "kind": i["kind"],
@@ -470,7 +489,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "status": i["status"],
         "block": i["payment_block"],
         "reason": i["block_reason"],
-        "block_why": _block_why(db, i),
+        "block_why": _block_why(db, i, bool(pending)),
         "duplicate_of": i["duplicate_of"],
         "suspect_of": i["suspect_of"],
         "not_duplicate_reason": i["not_duplicate_reason"],
@@ -576,6 +595,32 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "can_authorise": can_authorise,
         "can_approve": can_approve,
     }
+    deadline = (detail["payment"] or {}).get("msme_deadline")
+    detail["flags"] = invoice_flags(
+        detail["match"],
+        duplicate_of=i["duplicate_of"],
+        suspect_of=i["suspect_of"],
+        msme_deadline=date.fromisoformat(deadline) if deadline else None,
+        status=i["status"],
+        today=business_today(),
+        warn_days=int(settings.number(db, "msme_warn_days", "7")),
+    )
+    ordered = [
+        None if (m["basis"] or {}).get("compared_taxable") is None else Decimal(m["basis"]["compared_taxable"])
+        for m in detail["match"]
+        if m["line_no"] is not None
+    ]
+    difference = order_difference(Decimal(str(i["taxable"])), ordered) if len(ordered) == len(lines) else None
+    detail["order_difference"] = _money(difference)
+    return detail
+
+
+@router.get("/invoices/{no}/timeline")
+def invoice_timeline(no: str, db: Db, ctx: Ctx) -> dict[str, list[dict[str, Any]]]:
+    """The History tab: one line for each thing that happened to the invoice, oldest first."""
+    if not invoices.can_read(db, ctx.user_id, no):
+        raise refused(*INVOICES)
+    return {"events": timeline.invoice_timeline(db, no)}
 
 
 def _error(call: Callable[[], dict[str, Any]]) -> dict[str, Any]:

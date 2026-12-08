@@ -33,6 +33,7 @@
  *   UI.kpiRow(items, label)     linked dashboard tiles with spacing between them
  *   UI.statStrip(items, label)  a compact strip of related figures
  *   UI.wholeMoney(value)      whole rupees (paise only when non-zero) for a list or KPI; UI.money(value, true) for document amounts
+ *   UI.compactMoney(value)    ₹1.33 L, ₹48.6 K, ₹2.4 Cr (two decimals at most); under ₹1,000 in full; exact amount goes in a title
  *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
  *     Columns: {key, label, numeric?, sort?, width?}. Widths are pixels. One column can take the remaining space.
@@ -141,6 +142,23 @@ const UI = {
   // Whole rupees, but paise are kept when the amount has them, so a list never disagrees with its record.
   wholeMoney(value) {
     return this.money(value, true).replace(/\.00$/, "");
+  },
+
+  /**
+   * Compact Indian units for cards, facts, lists and table cells: ₹1 L, ₹1.33 L, ₹48.6 K, ₹2.4 Cr (up to two decimals,
+   * trailing zeros dropped); under ₹1,000 the full amount. Show the exact amount in a `title` (UI.money(value, true)).
+   */
+  compactMoney(value) {
+    const number = Number(value);
+    if (value == null || value === "" || !Number.isFinite(number)) return "—";
+    const sign = number < 0 ? "-" : "";
+    const abs = Math.abs(number);
+    if (abs < 1000) return `${sign}${this.money(abs, abs % 1 !== 0)}`;
+    const units = [[1e7, "Cr"], [1e5, "L"], [1e3, "K"]];
+    let at = units.findIndex(([size]) => abs >= size);
+    let scaled = +(abs / units[at][0]).toFixed(2);
+    if (scaled >= 100 && at > 0) scaled = +(abs / units[--at][0]).toFixed(2); // 99.996 K is ₹1 L, not 100 K
+    return `${sign}₹${scaled.toLocaleString("en-IN", { maximumFractionDigits: 2 })} ${units[at][1]}`;
   },
 
   displayText(value) {

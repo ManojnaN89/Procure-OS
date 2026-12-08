@@ -258,6 +258,8 @@ const InvoicesView = {
 
   /** The list views, and which server rows each one shows. `data-s` is what the tests and scripts click. */
   VIEWS: {
+    new: { label: "New", rows: (r) => r.queue === "new", empty: "Nothing new to confirm" },
+    hold: { label: "On hold", rows: (r) => r.queue === "hold", empty: "No invoice on hold" },
     all: { label: "All", rows: () => true, empty: "No invoices" },
     needs_ap: {
       label: "Open",
@@ -312,23 +314,39 @@ const InvoicesView = {
     },
   },
 
-  INBOX_TABS: ["all", "needs_ap", "to_check", "blocked", "approved"],
+  /** The three tabs of the register. New and On hold are the queues the dashboard counts; All has a status filter. */
+  INBOX_TABS: ["new", "hold", "all"],
+  TAB_LABELS: { new: "New", hold: "On hold", all: "All" },
+  /** Older addresses and links: the tab (and status) each now opens. */
+  TAB_ALIASES: {
+    to_check: { tab: "new" }, drafts: { tab: "new" }, needs_ap: { tab: "new" }, awaiting_approval: { tab: "new" },
+    blocked: { tab: "hold" }, wait_receipt: { tab: "hold" },
+    approved: { tab: "all", status: "approved" }, paid: { tab: "all", status: "paid" },
+    cancelled: { tab: "all", status: "cancelled" }, non_po: { tab: "all" },
+  },
+  STATUS_FILTER: ["approved", "part_paid", "paid", "cancelled"],
+
+  /** Which tab a link or the router asks for, and the status for All. */
+  requestedView(params) {
+    const asked = params?.filter || params?.tab;
+    const alias = this.TAB_ALIASES[asked] || (this.INBOX_TABS.includes(asked) ? { tab: asked } : { tab: "new" });
+    return { tab: alias.tab, status: params?.status || alias.status || "" };
+  },
 
   async renderList(container) {
     const params = Router.context?.params;
-    const requested = params?.filter || params?.tab;
-    const tabs = [...this.INBOX_TABS];
-    if (requested && Object.hasOwn(this.VIEWS, requested) && !tabs.includes(requested)) tabs.push(requested);
-    let selectedView = tabs.includes(requested) ? requested : "all";
+    const wanted = this.requestedView(params);
+    let selectedView = wanted.tab;
+    let status = wanted.status;
     container.innerHTML = `
-      <div class="page-header"><h1>${this.pluralLabel("invoice", "Invoices")}</h1></div>
-      ${this.canBook() ? this.uploadBar() : '<p class="help">Only AP enters an invoice</p>'}
+      <div class="page-header page-header-row"><h1>${this.pluralLabel("invoice", "Invoices")}</h1>${this.canBook() ? this.uploadBar() : ""}</div>
       <div class="buying-list-tools">
         <div id="invFilter">
-          ${UI.filterChips({ label: "Invoice views", items: tabs.map((key) => ({ key, label: this.VIEWS[key].label, count: 0, active: key === selectedView })) })}
+          ${UI.filterChips({ label: "Invoice views", items: this.INBOX_TABS.map((key) => ({ key, label: this.TAB_LABELS[key], count: 0, active: key === selectedView })) })}
         </div>
         <div class="table-toolbar">
-        ${Auth.can("invoice.approve", "invoice.match") ? '<label class="check-field"><input type="checkbox" data-invoice-mine> Mine</label>' : ""}
+        <label class="field" data-invoice-status hidden><span class="sr-only">Status</span><select data-invoice-status-select aria-label="Status">
+          <option value="">Any status</option>${this.STATUS_FILTER.map((key) => `<option value="${key}">${this.esc(this.STATUS[key])}</option>`).join("")}</select></label>
         <label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search invoices</span>
           <input type="search" placeholder="Invoice or supplier" id="listSearch" data-invoice-search></label>
         </div>
@@ -343,12 +361,12 @@ const InvoicesView = {
     let turn = 0;
     let table;
     const search = container.querySelector("[data-invoice-search]");
-    const onlyMine = container.querySelector("[data-invoice-mine]");
     const filter = container.querySelector("#invFilter");
+    const statusBox = container.querySelector("[data-invoice-status]");
+    const statusSelect = container.querySelector("[data-invoice-status-select]");
     filter.querySelectorAll("[data-filter-key]").forEach((button) => { button.dataset.s = button.dataset.filterKey; });
-    let assigned;
-    if (onlyMine) onlyMine.checked = Router.context?.params?.mine === "true";
     search.value = Router.context?.params?.search || "";
+    statusSelect.value = this.STATUS_FILTER.includes(status) ? status : "";
     UI.bindSearch(search, (query) => {
       Router.rememberFilters({ search: query || null });
       table?.search(query);
@@ -356,11 +374,10 @@ const InvoicesView = {
     const load = async (viewKey) => {
       const wrap = document.getElementById("tableWrap");
       if (!wrap) return;
-      const view = this.VIEWS[viewKey] || this.VIEWS.all;
       const current = ++turn;
       if (!register) wrap.innerHTML = UI.loadingState(4, "Loading invoices");
       try {
-        // one read of the register; the views group it (the server works out each held invoice's next step)
+        // one read of the register; the tabs group it by the server's own queue
         if (!register) {
           const [invoices, draftRows] = await Promise.all([
             API.getJSON("/api/invoices"),
@@ -372,37 +389,28 @@ const InvoicesView = {
           register = invoices;
           drafts = draftRows;
         }
-        if (onlyMine?.checked && !assigned) {
-          const queue = await DashKit.approvals(API);
-          if (!wrap.isConnected || turn !== current) return;
-          assigned = new Set(queue.items.filter((item) => item.link?.startsWith("#/invoices/")).map((item) => item.record));
-          if (queue.error && !assigned.size) throw queue.error;
-        }
         if (!wrap.isConnected || turn !== current) return;
-        const rows = onlyMine?.checked ? register.filter((row) => assigned.has(row.id)) : register;
-        this.paintCounts(rows, filter, onlyMine?.checked ? 0 : drafts.length);
-        const mine = rows.filter(view.rows);
-        const showDrafts = !onlyMine?.checked && ["to_check", "all"].includes(viewKey);
-        const draftRows = showDrafts ? drafts.map((draft) => this.draftInboxRow(draft)) : [];
-        const limitNote = rows.length === 500
-          ? `<div class="card-foot cell-muted">First 500 records</div>`
-          : "";
+        this.paintCounts(register, filter, drafts.length);
+        statusBox.hidden = viewKey !== "all";
+        const view = this.VIEWS[viewKey];
+        const mine = register.filter((row) => view.rows(row) && (viewKey !== "all" || !status || row.status === status));
+        const draftRows = viewKey === "new" ? drafts.map((draft) => this.draftInboxRow(draft)) : [];
+        const limitNote = register.length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : "";
         wrap.innerHTML = UI.dataTable({
           label: "Invoices", open: true, minWidth: 1000, empty: view.empty,
-          columns: [
-            { key: "supplier", label: `${this.supplierWord()} and invoice` },
-            { key: "orders", label: "Order and receipt" }, { key: "received", label: "Received", width: 104 },
-            { key: "date", label: "Invoice date", width: 108 }, { key: "due", label: "Due date", width: 104 },
-            { key: "status", label: "Match", width: 190 }, { key: "owner", label: "Owner", width: 100 }, { key: "total", label: "Amount", numeric: true, width: 118 },
-          ],
-          rows: [...draftRows, ...mine.map((r) => this.listRow(r))],
-        }) + limitNote + (showDrafts && draftsError ? UI.recordEmpty("Invoice drafts could not load.") : "");
+          columns: this.listColumns(viewKey),
+          rows: [...draftRows, ...mine.map((r) => this.listRow(r, viewKey))],
+        }) + limitNote + (viewKey === "new" && draftsError ? UI.recordEmpty("Invoice drafts could not load.") : "");
         table = UI.bindTable(wrap, {
           onOpen: (key) => {
             location.hash = key.startsWith("draft:") ? this.draftHref(key.slice(6)) : `#/invoices/${encodeURIComponent(key)}`;
           },
         });
         wrap.querySelectorAll("[data-row-key]").forEach((row) => { row.dataset.id = row.dataset.rowKey; });
+        wrap.querySelectorAll("[data-invoice-act]").forEach((button) => button.addEventListener("click", () => {
+          const key = button.closest("tr").dataset.rowKey;
+          location.hash = key.startsWith("draft:") ? this.draftHref(key.slice(6)) : `#/invoices/${encodeURIComponent(key)}`;
+        }));
         table.search(search.value);
       } catch (error) {
         register = null;
@@ -412,61 +420,108 @@ const InvoicesView = {
     };
     UI.bindFilterChips(filter, (key) => {
       selectedView = key;
-      Router.rememberFilters({ filter: key === "all" ? null : key, tab: null });
+      if (key !== "all") status = "";
+      statusSelect.value = status;
+      Router.rememberFilters({ tab: key === "new" ? null : key, filter: null, status: status || null });
       return load(key);
     });
-    onlyMine?.addEventListener("change", () => {
-      Router.rememberFilters({ mine: onlyMine.checked ? "true" : null });
+    statusSelect.addEventListener("change", () => {
+      status = statusSelect.value;
+      Router.rememberFilters({ status: status || null });
       load(selectedView);
     });
     await load(selectedView);
+    Nav.loadFinanceCounts?.();
+  },
+
+  /** The columns of each tab: separate columns, one status, the next step as one word. */
+  listColumns(viewKey) {
+    const supplier = { key: "supplier", label: this.supplierWord() };
+    const no = { key: "no", label: "Invoice no", width: 150 };
+    const amount = { key: "total", label: "Amount", numeric: true, width: 105 };
+    const action = { key: "actions", label: "Action", width: 105, sort: false };
+    if (viewKey === "hold") {
+      return [{ key: "doc", label: "Doc no", width: 140 }, supplier, no, amount, { key: "hold", label: "Hold", width: 215 },
+        { key: "waiting", label: "Waiting for", width: 120 }, { key: "due", label: "Due date", width: 105 }, action];
+    }
+    if (viewKey === "new") {
+      return [{ key: "doc", label: "Doc no", width: 140 }, supplier, no, { key: "received", label: "Received", width: 110 },
+        { key: "source", label: "Source", width: 150 }, amount, action];
+    }
+    return [{ key: "doc", label: "Doc no", width: 140 }, supplier, no, { key: "orders", label: "PO", width: 160 },
+      { key: "date", label: "Invoice date", width: 110 }, { key: "due", label: "Due date", width: 105 }, amount,
+      { key: "status", label: "Status", width: 160 }];
+  },
+
+  /** A money cell in compact units with the exact amount in the tooltip. */
+  moneyCell(value) {
+    return `<span class="u-nowrap" title="${this.esc(UI.money(value, true))}">${this.esc(UI.compactMoney(value))}</span>`;
+  },
+
+  /** The cell that opens the row: the document number as its name, with nothing written under it. */
+  openButton(text) {
+    return `<button class="suite-record" type="button" data-row-open><span style="font-weight:500">${UI.tableText(text, "suite-record-name")}</span></button>`;
+  },
+
+  actionButton(label) {
+    return `<button type="button" class="btn btn-sm" data-invoice-act>${this.esc(label)}</button>`;
   },
 
   draftHref(id) {
-    return `#/invoices?tab=drafts&draft=${encodeURIComponent(id)}`;
+    return `#/invoices?tab=new&draft=${encodeURIComponent(id)}`;
   },
 
   draftInboxRow(draft) {
+    const name = draft.supplier || draft.filename || "Invoice draft";
     return {
-      key: `draft:${draft.id}`, values: { supplier: draft.supplier || draft.filename, date: draft.date,
-        received: draft.received_on, total: draft.total, status: "Check what was read", owner: draft.owner || "Accounts payable" },
+      key: `draft:${draft.id}`,
+      values: { supplier: name, no: draft.number, received: draft.received_on, total: draft.total, doc: "", source: "" },
       cells: {
-        supplier: UI.recordButton(draft.supplier || draft.filename || "Invoice draft") +
-          `<div class="cell-muted">${this.esc(draft.number || draft.filename || "")}</div>`,
-        orders: "—", received: UI.date(draft.received_on || draft.created_at), date: UI.date(draft.date),
-        due: '<span class="cell-muted">Set when booked</span>', // the payment terms give the due date once the invoice is booked
-        status: UI.statusChip("Check what was read", draft.problems?.length ? "blocked" : "draft"),
-        owner: this.esc(draft.owner || "Accounts payable"), total: UI.money(draft.total, true),
+        doc: this.openButton("Not booked"),
+        supplier: UI.tableText(name),
+        no: this.esc(draft.number || "—"),
+        received: UI.date(draft.received_on || draft.created_at),
+        source: this.esc(this.draftSource(draft)),
+        total: this.moneyCell(draft.total),
+        actions: this.canBook() ? this.actionButton("Confirm") : "",
       },
     };
   },
 
-  listRow(r) {
-    const kind = r.kind === "non_po" ? "Without an order" : this.TYPE[r.type];
-    const cause = r.status === "blocked" ? r.block_why?.cause : "";
+  draftSource(draft) {
+    const source = { upload: "Upload", email: "Email", portal: "Supplier portal" };
+    return draft.path === "qr" ? "E-invoice QR" : source[draft.source] || "Document";
+  },
+
+  listRow(r, viewKey = "all") {
+    const cause = r.status === "blocked" ? r.block_why : null;
+    const orders = (r.orders || []).map((no) => this.orderLink(no, false)).join(" ") || '<span class="cell-muted">Without an order</span>';
     return {
       key: r.id,
-      values: { supplier: r.supplier, date: r.date, due: r.due_date, received: r.received_on,
-        orders: (r.orders || []).join(" "), total: r.total, status: cause || r.status,
-        owner: r.owner || (r.to_check ? "Accounts payable" : "") },
+      values: { supplier: r.supplier, no: r.number, date: r.date, due: r.due_date, received: r.received_on,
+        orders: (r.orders || []).join(" "), total: r.total, status: r.status, doc: r.id,
+        hold: cause?.words, waiting: cause?.waiting_for, source: this.invoiceSource(r) },
       cells: {
-        supplier: UI.recordButton(r.supplier && r.supplier !== r.supplier_code ? r.supplier : this.supplierWord(), r.supplier_code) +
-          `<div class="cell-muted">${this.docNo(r.id)} · ${this.esc(r.number)}${kind && kind !== "Invoice" ? ` · ${this.esc(kind)}` : ""}</div>
-          <div class="cell-muted">${this.esc(this.invoiceSource(r))}</div>`,
-        orders: (r.orders || []).map((no) => this.orderLink(no, false)).join("<br>") +
-          `<div class="cell-muted">${(r.receipts || []).map((no) => UI.documentNumber(no, { showType: false })).join(" · ") ||
-            (r.orders?.length ? "No data yet" : "Without an order")}</div>`,
-        received: r.received_on ? UI.date(r.received_on) : '<span class="cell-muted">Not recorded</span>',
-        date: UI.date(r.date), due: r.due_date ? UI.date(r.due_date) : '<span class="cell-muted">Not set yet</span>', total: `<span class="u-nowrap">${UI.money(r.total, true)}</span>`,
-        owner: this.esc(r.owner || (r.to_check ? "Accounts payable" : "Unassigned")),
-        status: this.recordStatus(r) + (r.next_action ? `<div class="cell-muted why-summary">${UI.documentText([cause, r.next_action].filter(Boolean).join(" · "))}</div>` : ""),
+        doc: this.openButton(r.id),
+        supplier: UI.tableText(r.supplier && r.supplier !== r.supplier_code ? r.supplier : this.supplierWord()),
+        no: this.esc(r.number),
+        orders,
+        received: r.received_on ? UI.date(r.received_on) : "—",
+        source: this.esc(this.invoiceSource(r)),
+        date: UI.date(r.date),
+        due: r.due_date ? UI.date(r.due_date) : '<span class="cell-muted">Not set yet</span>',
+        total: this.moneyCell(r.total),
+        hold: this.esc(cause?.words || ""),
+        waiting: this.esc(cause?.waiting_for || ""),
+        status: this.recordStatus(r),
+        actions: viewKey === "hold" ? this.actionButton("Follow up")
+          : r.to_check && this.canBook() ? this.actionButton("Confirm") : r.to_check ? this.actionButton("Open") : "",
       },
     };
   },
 
   recordStatus(invoice) {
-    const cause = invoice.status === "blocked" ? invoice.block_why?.cause : "";
-    return UI.statusChip(cause ? `Blocked: ${cause.toLowerCase()}` : this.STATUS[invoice.status] || Terms.plain(invoice.status),
+    return UI.statusChip(invoice.status === "blocked" ? "On hold" : this.STATUS[invoice.status] || Terms.plain(invoice.status),
       invoice.status === "blocked" ? "blocked" : "draft");
   },
 
@@ -477,13 +532,13 @@ const InvoicesView = {
   },
 
   paintCounts(rows, filter, drafts = 0) {
-    Object.entries(this.VIEWS).forEach(([key, view]) => {
+    for (const key of this.INBOX_TABS) {
       const count = filter.querySelector(`[data-s="${key}"] span`);
-      if (!count) return;
-      const n = rows.filter(view.rows).length + (["to_check", "all"].includes(key) ? drafts : 0);
+      if (!count) continue;
+      const n = rows.filter(this.VIEWS[key].rows).length + (key === "new" ? drafts : 0);
       count.textContent = String(n);
-      count.hidden = !n;
-    });
+      count.hidden = key === "all" ? false : !n;
+    }
   },
 
   async paintClaims() {
@@ -507,18 +562,18 @@ const InvoicesView = {
   },
 
   uploadBar() {
-    return `<div class="card card-body rec-upload u-mb-3" data-invoice-drop>
-      <span>Drop invoice PDFs or photos here</span>
-      <button type="button" class="btn btn-sm" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload invoices</button>
+    return `<div class="page-actions" data-invoice-drop>
       <a class="btn btn-sm" id="newInvoice" href="#/invoices/new">Enter manually</a>
+      <button type="button" class="btn btn-sm btn-primary" id="uploadInvoice"><i class="ti ti-upload" aria-hidden="true"></i>Upload invoices</button>
       <input type="file" multiple id="invFile" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp" class="sr-only" aria-label="Invoice documents" tabindex="-1">
-      <span id="invUploadResult" role="status"></span>
+      <span id="invUploadResult" class="sr-only" role="status"></span>
     </div>`;
   },
 
   bindUpload(container) {
-    const target = container.querySelector("[data-invoice-drop]");
-    if (!target) return;
+    const actions = container.querySelector("[data-invoice-drop]");
+    if (!actions) return;
+    const target = actions;
     const file = target.querySelector("#invFile");
     const choose = target.querySelector("#uploadInvoice");
     const status = target.querySelector("#invUploadResult");
@@ -554,8 +609,9 @@ const InvoicesView = {
     };
     choose.onclick = () => file.click();
     file.onchange = () => { void upload([...file.files]); };
-    target.ondragover = (event) => { event.preventDefault(); };
-    target.ondrop = (event) => { event.preventDefault(); void upload([...event.dataTransfer.files]); };
+    // a file dropped anywhere on the page is read too
+    container.ondragover = (event) => { event.preventDefault(); };
+    container.ondrop = (event) => { event.preventDefault(); void upload([...event.dataTransfer.files]); };
   },
 
   async renderDraftPage(container, id) {
@@ -1147,42 +1203,6 @@ const InvoicesView = {
     ];
   },
 
-  matchSummary(i) {
-    const match = i.match || [];
-    const blocked = match.filter((row) => row.result === "blocked");
-    const reasons = [...new Set(blocked.flatMap((row) => row.reasons?.length ? row.reasons : [row.reason]).filter(Boolean))];
-    const cause = i.block_why?.cause || reasons.map((reason) => this.REASON[reason] || Terms.plain(reason)).join(" · ");
-    return i.status === "blocked" ? (cause ? `Payment is on hold. ${cause}.` : "Payment is on hold pending review.")
-      : match.some((row) => row.result === "within_tolerance") ? "The recorded differences are within the match tolerance."
-        : match.some((row) => row.result === "matched") ? "The recorded match checks passed."
-        : i.kind === "non_po" ? "This invoice was entered without a purchase order. It follows the non-order approval workflow."
-          : "A match result has yet to be recorded.";
-  },
-
-  recordInsight(i) {
-    return UI.insight({ summary: this.matchSummary(i), details: this.insightFacts(i) });
-  },
-
-  insightFacts(i) {
-    return UI.facts([
-      ["Reason", this.esc(UI.displayText(i.reason || ""))],
-      ["Suggested next action", this.esc(i.block_why?.next_action || "")],
-      ["Price variance", i.release?.variance == null ? "" : UI.wholeMoney(i.release.variance)],
-      ["Release approver", this.esc(i.release?.approver_name || "")],
-    ]);
-  },
-
-  activity(i) {
-    const events = (i.steps || []).filter((step) => step.acted_at).map((step) => ({
-      title: DecisionsView.statusWords(step.status), detail: step.name, date: step.acted_at,
-    }));
-    if (i.received_on) events.unshift({ title: "Invoice received", date: i.received_on });
-    if (i.authorised_on && !events.some((event) => event.date === i.authorised_on)) {
-      events.push({ title: "Invoice authorised", date: i.authorised_on });
-    }
-    return events;
-  },
-
   async renderDetail(container, id) {
     const turn = Router.turn;
     const back = UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"));
@@ -1200,10 +1220,10 @@ const InvoicesView = {
       return;
     }
     if (!container.isConnected || turn !== Router.turn) return;
-    if (this.detailRecord !== id) this.detailTab = Router.context?.params?.tab || "match";
+    if (this.detailRecord !== id) this.detailTab = Router.context?.params?.tab || (i.status === "blocked" ? "match" : "items");
     this.detailRecord = id;
     this.drawDetail(container, i);
-    AutopilotUI.mountRecord(container, "invoice", i.id);
+    Nav.loadFinanceCounts?.();
   },
 
   /**
@@ -1227,40 +1247,42 @@ const InvoicesView = {
     return name ? `Read only · ${this.esc(name)}` : "Read only";
   },
 
-  /** The action bar: one primary action for the person, a reason field only when an action needs it. */
+  /** The action bar: one primary action for the person, a reason field only when an action needs it. In the page
+   * header (`header`) the buttons are one word each and the rarer ones sit under More. */
   detailActions(i, { decisionOnly = false, header = false } = {}) {
     const noteApprove = ["credit_note", "debit_note"].includes(i.type) && i.status === "received" && Auth.can("invoice.approve");
     const actions = [];
     const more = [];
     let primary = false;
     const cls = () => { if (primary) return "btn"; primary = true; return "btn btn-primary"; };
-    if (header && i.payment?.can_plan) actions.push(`<button type="button" class="${cls()}" id="invPlanPayment">Add to payment run</button>`);
+    const word = (full, short) => header ? short : full;
+    if (header && i.payment?.can_plan) actions.push(`<button type="button" class="${cls()}" id="invPlanPayment">Pay</button>`);
     if (i.can_authorise) actions.push(`<button type="button" class="${cls()}" id="invAuthorise"><i class="ti ti-check" aria-hidden="true"></i>Authorise</button>`);
     if (i.can_approve || noteApprove) actions.push(`<button type="button" class="${cls()}" id="invApprove"><i class="ti ti-check" aria-hidden="true"></i>${i.type === "invoice" ? "Approve" : "Approve note"}</button>`);
     if (i.can_authorise || i.can_approve) more.push(`<button type="button" class="btn btn-danger" id="invReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>`);
     if (!decisionOnly && i.status === "blocked" && (this.canMatch() || Auth.can("invoice.approve"))) {
-      actions.push(`<button type="button" class="${cls()}" id="invContact"><i class="ti ti-mail" aria-hidden="true"></i>Contact supplier</button>`);
+      actions.push(`<button type="button" class="${cls()}" id="invContact"><i class="ti ti-mail" aria-hidden="true"></i>${word("Contact supplier", "Contact")}</button>`);
     }
     if (i.can_act && !decisionOnly) {
-      if (i.release && i.release.allowed) actions.push(`<button type="button" class="${cls()}" id="invRelease"><i class="ti ti-lock-open" aria-hidden="true"></i>Propose release</button>`);
-      if (i.status === "blocked") actions.push(`<button type="button" class="btn" id="invExplain"><i class="ti ti-sparkles" aria-hidden="true"></i>Analyse hold</button>`);
-      actions.push(`<button type="button" class="${cls()}" id="invRematch"><i class="ti ti-refresh" aria-hidden="true"></i>Match again</button>`);
-      more.push(`<button type="button" class="btn btn-danger" id="invCancel"><i class="ti ti-x" aria-hidden="true"></i>Cancel invoice</button>`);
+      if (i.release && i.release.allowed) actions.push(`<button type="button" class="${cls()}" id="invRelease"><i class="ti ti-lock-open" aria-hidden="true"></i>${word("Propose release", "Release")}</button>`);
+      if (i.status === "blocked") (header ? more : actions).push(`<button type="button" class="btn" id="invExplain"><i class="ti ti-sparkles" aria-hidden="true"></i>${word("Analyse hold", "Analyse")}</button>`);
+      actions.push(`<button type="button" class="${cls()}" id="invRematch"><i class="ti ti-refresh" aria-hidden="true"></i>${word("Match again", "Rematch")}</button>`);
+      more.push(`<button type="button" class="btn btn-danger" id="invCancel"><i class="ti ti-x" aria-hidden="true"></i>${word("Cancel invoice", "Cancel")}</button>`);
     }
     const notes = !decisionOnly && this.canBook() && i.type === "invoice" && i.kind !== "non_po" && !["cancelled", "paid"].includes(i.status);
     if (notes) {
-      actions.push(`<button type="button" class="btn" id="invCredit">Credit note</button>`);
-      actions.push(`<button type="button" class="btn" id="invDebit">Debit note</button>`);
+      (header ? more : actions).push(`<button type="button" class="btn" id="invCredit">Credit note</button>`);
+      (header ? more : actions).push(`<button type="button" class="btn" id="invDebit">Debit note</button>`);
+    }
+    if (header) {
+      // two buttons show, everything else is under More
+      const shown = actions.slice(0, 2);
+      const rest = [...actions.slice(2), ...more];
+      return shown.length || rest.length
+        ? `<div class="page-actions">${shown.join("")}${rest.length ? UI.overflowActions(rest.join("")) : ""}</div>` : "";
     }
     actions.push(...more);
-    const release = actions.find((action) => action.includes('id="invRelease"'));
-    let actionGroup = actions.length ? UI.pageActions(actions[0], actions.slice(1)) : "";
-    if (release && header) {
-      const visible = new Set([actions[0], release]);
-      const extra = actions.filter((action) => !visible.has(action));
-      actionGroup = `<div class="page-actions">${[...visible].join("")}${extra.length ? UI.overflowActions(extra.join("")) : ""}</div>`;
-    }
-    if (header) return actionGroup;
+    const actionGroup = actions.length ? UI.pageActions(actions[0], actions.slice(1)) : "";
     if (!actions.length) {
       return UI.decisionBar({ label: "Invoice actions", note: this.readOnlyNote(i), fields: this.noteForms(i, true) });
     }
@@ -1323,51 +1345,99 @@ const InvoicesView = {
     </div>`;
   },
 
+  /** The one sentence under the title: why the invoice waits and for whom, or what to do next. */
+  recordSentence(i) {
+    if (i.status === "blocked") {
+      const why = i.block_why || {};
+      const who = i.pending_release ? "Release asked, waiting for the Manager" : `Waiting for ${why.waiting_for || "Finance"}`;
+      return `${why.words || i.reason || "Match needs review"}. ${who}.`;
+    }
+    if (i.status === "approved") return `Approved for payment${i.due_date ? `, due ${UI.date(i.due_date)}` : ""}.`;
+    if (i.status === "paid") return "Paid.";
+    if (i.status === "cancelled") return "Cancelled.";
+    return `${this.recordNext(i) || this.deciderOf(i)}.`.replace(/\.\.$/, ".");
+  },
+
+  /** At most four facts: the order, the goods receipt, the amount against the order, the due date. */
+  recordFacts(i) {
+    const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
+    const isBill = i.type === "invoice" && i.kind === "po";
+    const diff = i.order_difference == null ? null : Number(i.order_difference);
+    const against = diff == null ? (isBill ? "No order price to compare" : "")
+      : diff > 0 ? `${UI.compactMoney(diff)} above the order` : diff < 0 ? `${UI.compactMoney(-diff)} below the order` : "Same as the order";
+    const money = `<span title="${this.esc(UI.money(i.total, true))}">${this.esc(UI.compactMoney(i.total))}</span>`;
+    return [
+      UI.recordFigure("Purchase order", orders.length ? orders.map((no) => this.orderLink(no)).join(", ") : "None",
+        i.kind === "non_po" ? "Bill without an order" : ""),
+      isBill ? UI.recordFigure("Goods receipt", i.receipts?.length ? i.receipts.map((no) => UI.documentNumber(no)).join(", ") : "None yet",
+        "", i.receipts?.length ? "" : "over") : "",
+      UI.recordFigure("Amount", money, this.esc(against), diff > 0 ? "over" : ""),
+      UI.recordFigure("Due date", i.due_date ? UI.date(i.due_date) : "Not set",
+        i.payment?.pay_by && i.payment.pay_by !== i.due_date ? `Pay by ${UI.date(i.payment.pay_by)}` : ""),
+    ].filter(Boolean).join("");
+  },
+
+  /** What is wrong, as chips; nothing when nothing is. The figures are the server's. */
+  recordFlags(i) {
+    const flags = i.flags || [];
+    return flags.length ? `<div class="rec-flags" aria-label="Flags">${flags.map((flag) =>
+      UI.pill(flag.text, flag.tone === "red" ? "blocked" : "waiting", { dot: false })).join("")}</div>` : "";
+  },
+
+  /** The item lines with their totals; the tax at source to confirm sits underneath when there is any. */
+  itemsTab(i) {
+    const rows = (i.lines || []).map((line) => ({
+      key: line.line_no,
+      values: { qty: line.qty, price: line.unit_price, taxable: line.taxable },
+      cells: {
+        item: `<strong>${this.esc(line.name || "Item")}</strong>${line.po_no ? `<div class="cell-muted">${this.orderLink(line.po_no)}</div>` : ""}`,
+        qty: `${this.esc(formatQty(line.qty))} <span class="cell-muted">${this.esc(UI.unit(line.uom))}</span>`,
+        price: UI.money(line.unit_price, true), gst: this.rate(line.gst_rate), taxable: UI.money(line.taxable, true),
+      },
+    }));
+    const table = UI.dataTable({
+      label: "Invoice items", minWidth: 560,
+      columns: [{ key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true }, { key: "price", label: "Rate", numeric: true },
+        { key: "gst", label: "GST", numeric: true, sort: false }, { key: "taxable", label: "Amount", numeric: true }],
+      rows,
+    });
+    const totals = this.docTotals([["Taxable", i.taxable], ["CGST", i.cgst], ["SGST", i.sgst], ["IGST", i.igst], ["Round off", i.round_off], ["Total", i.total]]);
+    return `<div class="u-stack" data-invoice-match>${table}${totals}<div id="invTds"></div></div>`;
+  },
+
   drawDetail(container, i) {
     const id = i.id;
     const blocked = i.status === "blocked";
-    const problems = (i.match || []).filter((match) => match.result === "blocked");
     const actions = this.detailActions(i, { header: true });
+    const documents = i.documents || [];
     const tabs = [
-      { key: "match", label: "Three-way match", html: this.matchTab(i) },
-      { key: "lines", label: "Lines & tax", html: `<div class="u-stack">${this.matchTable(i)}${this.taxTab(i)}</div>` },
-      { key: "documents", label: "Documents", html: `<div class="u-stack">${this.documentTab(i)}${UI.facts(this.invoiceFacts(i))}</div>` },
-      { key: "payment", label: "Payment", html: this.paymentTab(i) },
-      { key: "history", label: "History", html: `<div class="u-stack">${this.approvalAndBudget(i)}
-        <div data-record-activity></div>${UI.timeline(this.activity(i))}<div data-autopilot-activity></div><div id="invoiceAudit"></div>
-        ${Auth.can("track.view") ? '<div id="invoiceTrace"></div>' : ""}</div>` },
+      { key: "items", label: "Items", count: i.lines?.length || 0, html: this.itemsTab(i) },
+      { key: "match", label: "Match", html: this.matchTab(i) },
+      { key: "attachments", label: "Attachments", count: documents.length, html: this.documentTab(i) },
+      { key: "history", label: "History", html: `<div class="u-stack">${this.approvalAndBudget(i)}<div data-inv-history></div></div>` },
     ];
-    const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
-    const isBill = i.type === "invoice" && i.kind === "po";
     const showSchedule = i.type === "invoice" && ["approved", "part_paid", "paid"].includes(i.status);
+    const run = showSchedule && i.payment?.run ? ` In payment run ${this.paymentRun(i.payment.run)}.` : "";
     container.innerHTML = `
       ${UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"))}
       <div class="rec-page">
-        <header class="card rec-head"><div><div class="cell-muted">${this.esc(this.TYPE[i.type] || "Invoice")} · ${this.esc(id)}</div>
-          <div class="rec-head-title"><h1>${this.esc(i.supplier || "Invoice")}</h1>
-          ${UI.statusChip(this.STATUS[i.status] || Terms.plain(i.status), blocked ? "blocked" : "draft")}</div>
-          <p class="rec-head-line">${[this.esc(i.number), UI.date(i.date), ...orders.map((no) => this.orderLink(no))].filter(Boolean).join(" · ")}</p></div>
-          <div><span class="cell-muted">Total incl. GST</span><div class="rec-fig-value">${UI.money(i.total, true)}</div></div>
+        <header class="card rec-head"><div>
+          <div class="rec-head-title"><h1>${UI.documentNumber(id, { showType: false })} · ${this.esc(i.supplier || "Invoice")} · ${UI.money(i.total, true)}</h1>
+          ${UI.statusChip(blocked ? "On hold" : this.STATUS[i.status] || Terms.plain(i.status), blocked ? "blocked" : "draft")}</div>
+          <p class="rec-head-line">${this.esc(this.recordSentence(i))}${run}</p>
+          <p class="rec-head-line">${[`Supplier invoice ${this.esc(i.number)}`, UI.date(i.date)].filter(Boolean).join(" · ")}</p></div>
+          <div class="rec-head-actions">${actions}</div>
         </header>
-        <section class="card">${this.invoiceTrail(i, isBill)}</section>
-        ${blocked ? this.heldBanner(i, problems) : ""}
-        ${actions || showSchedule ? `<section class="card rec-decision page-header-row">
-          ${showSchedule ? `<div>
-            <h2>${i.payment?.run ? "In a payment run" : this.esc(this.recordNext(i))}</h2>
-            ${UI.facts([["Due date", i.due_date ? UI.date(i.due_date) : "Not set"],
-              ["Invoice amount", UI.money(i.total, true)], ["Payment run", this.paymentRun(i.payment?.run) ||
-                (i.payment?.can_plan ? "" : "No current payment run")]])}</div>`
-            : `<p>${this.esc(blocked ? i.block_why?.next_action || "Review the reason for the hold."
-              : this.recordNext(i) || this.deciderOf(i))}</p>`}
-          ${actions}</section>` : ""}
+        <section class="rec-cards" aria-label="Key facts">${this.recordFacts(i)}</section>
+        ${this.recordFlags(i)}
         <div id="invNote" class="field-error text-sm" role="status"></div>
         <section class="card rec-doc-tabs">${UI.tabs("invoiceTabs", tabs, this.detailTab)}</section>
       </div>`;
     const rememberTab = (event) => {
       if (event.target.dataset.tab) this.detailTab = event.target.dataset.tab;
     };
-    container.querySelector("#invoiceTabs").addEventListener("focusin", rememberTab);
-    container.querySelector("#invoiceTabs").addEventListener("click", rememberTab);
+    container.querySelector("#invoiceTabs")?.addEventListener("focusin", rememberTab);
+    container.querySelector("#invoiceTabs")?.addEventListener("click", rememberTab);
     this.wireDetail(container, i);
     container.querySelector("#invPlanPayment")?.addEventListener("click", async () => {
       if (!await UI.confirmAction({ title: "Open the payment planner?",
@@ -1376,49 +1446,13 @@ const InvoicesView = {
       const on = i.payment.pay_by > today ? i.payment.pay_by : today;
       location.hash = `#/payments/due?on=${encodeURIComponent(on)}`;
     });
-    void UI.activity(container.querySelector("[data-record-activity]"), { type: "invoice", id });
+    DocTimeline.mount(container.querySelector("[data-inv-history]"), `/api/invoices/${encodeURIComponent(id)}/timeline`,
+      "Nothing has happened to this invoice yet.", id);
     this.bindMatch(container);
     FinanceDisplay.bindDownloads(container, `#/invoices/${encodeURIComponent(id)}`);
     this.loadInvoiceTds(id);
-    this.loadInvoiceTrace(container, id);
-    this.loadInvoiceAudit(container, id);
     if (blocked) this.loadDiagnosis(container, id, i);
     UI.enhanceTables(container);
-  },
-
-  invoiceTrail(i, isBill) {
-    const blocked = i.status === "blocked";
-    const paid = i.status === "paid";
-    const steps = [
-      ...(isBill ? [{ name: "Goods or services received", done: Boolean(i.receipts?.length ||
-        i.match?.some((row) => UI.compareValues(row.basis?.received_qty || "0", "0", true) > 0)) }] : []),
-      { name: "Invoice entered", done: true },
-      { name: isBill ? (blocked ? "Match blocked" : "Matched") : "Checked",
-        done: !blocked && ((i.match || []).some((row) => ["matched", "within_tolerance"].includes(row.result)) ||
-          (!isBill && Boolean(i.authorised_on))), bad: blocked },
-      { name: "Approved for payment", done: ["approved", "part_paid", "paid"].includes(i.status) },
-      { name: "Paid", done: paid },
-    ];
-    return UI.recordTrail({ label: "Invoice trail", steps,
-      now: i.status === "cancelled" ? -1 : steps.findIndex((step) => !step.done), compact: true });
-  },
-
-  paymentTab(i) {
-    const p = i.payment;
-    return `<div class="u-stack"><div class="rec-division">
-      ${UI.recordFigure("Due date", UI.date(i.due_date), p?.pay_by && p.pay_by !== i.due_date ? `Pay by ${UI.date(p.pay_by)}` : "")}
-      ${p?.msme_deadline ? UI.recordFigure("Small supplier deadline", UI.date(p.msme_deadline),
-        "Based on acceptance and the supplier’s payment agreement") : ""}
-      ${p?.tds_amount != null ? UI.recordFigure("Tax deducted at source", UI.money(p.tds_proposed ?? p.tds_amount, true),
-        p.tds_status === "proposed" ? "Proposed amount · waiting for confirmation" : "") : ""}
-      </div>
-      ${UI.card({ title: "Payment run and payments", body:
-        UI.facts([["Current payment run", this.paymentRun(p?.run) || "No current payment run"]]) +
-        (p?.recorded?.length ? `<ul class="u-list">${p.recorded.map((row) =>
-          `<li>${UI.documentNumber(row.no)} · ${UI.money(row.amount, true)} · ${this.esc(Terms.plain(row.status))}
-            ${row.value_date ? ` · ${UI.date(row.value_date)}` : ""} ${row.run_no ? ` · ${this.paymentRun(row.run_no)}` : ""}</li>`).join("")}</ul>`
-          : UI.recordEmpty("No payment recorded yet.")) })}
-      <div id="invTds"></div></div>`;
   },
 
   paymentRun(no) {
@@ -1528,8 +1562,8 @@ const InvoicesView = {
         fail("A supplier query is not available for this invoice.");
         return;
       }
+      field("invAdvice").hidden = false;
       UI.showTabOf(field("invAdvice"));
-      field("invAdvice").querySelectorAll("details").forEach((details) => { details.open = true; });
       field("invQSubject").focus();
     }));
     on("invExplain", (button) => this.busy(button, async () => {
@@ -1672,8 +1706,8 @@ const InvoicesView = {
         title: i.kind === "non_po" ? "Bill totals" : "Note totals",
         body: this.docTotals([["Taxable", i.taxable], ["CGST", i.cgst], ["SGST", i.sgst], ["IGST", i.igst], ["Total", i.total]]),
       })}
-      ${facts.length ? `<details class="card card-body"><summary>Match evidence</summary>${UI.facts(facts)}</details>` : ""}
-      ${blocked ? `<div id="invAdvice">${this.recordInsight(i)}</div>` : ""}
+      ${facts.length ? `<div class="card card-body">${UI.facts(facts)}</div>` : ""}
+      ${blocked ? '<div id="invAdvice" hidden></div>' : ""}
       ${i.can_act && i.release?.options?.length ? `<details class="card card-body"><summary>Resolve the price difference</summary>
         <label class="field">Reason or note<textarea id="invVarianceNote" rows="2"></textarea></label>
         <div class="btn-row"><button type="button" class="btn" id="invAmendPo">Propose a change to the order</button>
@@ -1698,25 +1732,13 @@ const InvoicesView = {
     `;
   },
 
-  /** The held banner: the server's reason, who decides a release, and the next step in the server's words. */
-  heldBanner(i, problems) {
-    const codes = [...new Set(problems.flatMap((match) => match.reasons?.length ? match.reasons : (match.reason ? [match.reason] : [])))];
-    const cause = i.block_why?.cause || codes.map((code) => this.REASON[code] || Terms.plain(code)).join(", ") || i.reason;
-    return UI.callout("danger", "Payment blocked", UI.facts([
-      ["Reason", this.esc(cause || "—")],
-      ["Next step", this.esc(i.pending_release ? "Release awaiting approval" : i.block_why?.next_action || "")],
-      ["Approver", this.esc(i.release?.allowed ? i.release.approver_name || "Authorised approver" : "")],
-      ["Price variance", i.release?.kind === "price" && i.release.variance ? UI.money(i.release.variance, true) : ""],
-    ]));
-  },
-
   threeWayTable(i) {
     const amount = (value) => value == null ? "—" : UI.money(value, true);
     const qty = (value, unit) => value == null ? "—" : this.esc(UI.quantity(value, unit));
     const verdict = (label, bad) => UI.statusChip(label, bad ? "blocked" : "draft");
     const header = (i.match || []).findLast((row) => row.line_no == null && row.result === "blocked");
     const gstSkipped = (header?.reasons || []).some((reason) => ["tax_head", "tax_not_allowed"].includes(reason));
-    return '<p class="cell-muted">Order and receipt quantities are current. Results show the recorded match.</p>' + UI.dataTable({
+    return UI.dataTable({
       label: "Three-way match", minWidth: 800,
       columns: [
         { key: "item", label: "Item" }, { key: "order", label: "Ordered" },
@@ -1751,12 +1773,8 @@ const InvoicesView = {
                 ? `${this.rate(match.gst.invoice_rate)} billed · ${this.rate(match.gst.order_rate)} on the order`
                 : `${amount(match.gst.charged_total)} billed · ${amount(match.gst.expected_total)} expected`}</span></div>`
               : '<div class="cell-muted">Line GST check unavailable</div>'}
-            ${match.tolerance && b.price_pct_limit != null ? `<details><summary>Tolerances used</summary><p class="cell-muted">
-              Price increase up to ${this.rate(b.price_pct_limit)} and up to ${amount(b.price_abs_limit)} per line.
-              Quantity up to ${this.rate(b.qty_pct_limit)} above the accepted balance available to invoice.
-              GST rates must match. ${i.reverse_charge ? "Reverse charge uses the rate check."
-                : `Each GST component may differ by up to ${amount(b.gst_abs_limit)} per line.`}
-              Version ${this.esc(match.tolerance.version)} from ${UI.date(match.tolerance.effective_from)}.</p></details>` : ""}
+            ${match.tolerance && b.price_pct_limit != null ? `<div class="cell-muted">Allowed: price up to ${this.rate(b.price_pct_limit)} and ${amount(b.price_abs_limit)} per line,
+              quantity up to ${this.rate(b.qty_pct_limit)} above the accepted balance</div>` : ""}
             ${match.detail ? `<div class="cell-muted">${UI.documentText(match.detail)}</div>` : ""}
             ${match.resolution ? `<div class="cell-muted">${UI.documentText(match.resolution)}</div>` : ""}
           </div>`,
@@ -1823,34 +1841,6 @@ const InvoicesView = {
     };
   },
 
-  /** Tax: the GST the invoice charged against what the order's rates expect, and the tax at source to confirm. */
-  taxTab(i) {
-    const gstLines = (i.match || []).filter((match) => match.gst && match.line_no !== null);
-    // a charged figure that differs from the expected one: the server's own two figures compared, nothing worked out
-    const charged = (expected, value) => Number(expected) === Number(value) ? UI.money(value, true) : `<span class="u-danger u-strong">${UI.money(value, true)}</span>`;
-    return `<div class="u-stack">
-      ${UI.card({
-        title: "Tax on This Invoice",
-        body: `${i.charges?.length ? UI.facts(i.charges.map((charge) => [
-          this.esc(Terms.plain(charge.type)), `${UI.money(charge.amount, true)} · ${this.rate(charge.gst_rate)} GST`,
-        ])) : ""}
-          ${this.docTotals([["Taxable", i.taxable], ["CGST", i.cgst], ["SGST", i.sgst], ["IGST", i.igst], ["Round off", i.round_off], ["Total", i.total]])}
-          ${gstLines.length ? `<div class="table-wrap u-mt-3"><table class="data-table"><thead><tr><th>Line</th><th class="num">Invoice rate</th><th class="num">Order rate</th><th class="num">Expected CGST</th><th class="num">Charged CGST</th><th class="num">Expected SGST</th><th class="num">Charged SGST</th><th class="num">Expected IGST</th><th class="num">Charged IGST</th></tr></thead><tbody>
-            ${gstLines.map((match) => {
-              const line = (i.lines || []).find((ln) => ln.line_no === match.line_no) || {};
-              const gst = match.gst;
-              return `<tr><td>${this.esc(line.name || `Line ${match.line_no}`)}</td><td class="num">${this.rate(gst.invoice_rate)}</td><td class="num">${this.rate(gst.order_rate)}</td>
-                <td class="num">${UI.money(gst.expected.cgst, true)}</td><td class="num">${charged(gst.expected.cgst, gst.charged.cgst)}</td>
-                <td class="num">${UI.money(gst.expected.sgst, true)}</td><td class="num">${charged(gst.expected.sgst, gst.charged.sgst)}</td>
-                <td class="num">${UI.money(gst.expected.igst, true)}</td><td class="num">${charged(gst.expected.igst, gst.charged.igst)}</td></tr>`;
-            }).join("")}</tbody></table></div>
-            `
-          : `<p class="help">No line-by-line GST check was recorded for this invoice${i.kind === "non_po" ? "; a bill without an order carries the GST its lines state" : ""}.</p>`}
-          ${i.tolerance_version ? `<p class="help">Judged under tolerance version ${this.esc(i.tolerance_version)}${i.match_rules != null ? ` and match rules ${this.esc(i.match_rules)}` : ""}.</p>` : ""}`,
-      })}
-    </div>`;
-  },
-
   /** The supplier's documents: the evidence on this invoice, shown beside the list when the API gives the file. */
   documentTab(i) {
     const documents = i.documents || [];
@@ -1860,24 +1850,21 @@ const InvoicesView = {
         ${this.esc(doc.filename)}</button></li>`).join("")}</ul>` : UI.recordEmpty("No supplier document on file.");
   },
 
-  /** History: where this invoice sits in the order's chain, and who did what to it. */
+  /** The supplier query: the diagnosis's draft of the message, ready to send. Only a person who may query sees it. */
   showInvoiceAdvice(diagnosis, id, container, invoice) {
     const field = (name) => container.querySelector("#" + name);
     const box = field("invAdvice");
     if (!box || !diagnosis) return;
-    const canQuery = this.canMatch() || Auth.can("invoice.approve");
-    const body = `${canQuery ? `<details><summary>Draft a query to the supplier</summary><form id="invoiceQueryForm" class="u-stack u-mt-2">
+    if (!(this.canMatch() || Auth.can("invoice.approve"))) {
+      box.innerHTML = "";
+      return;
+    }
+    box.innerHTML = UI.card({ title: "Ask the supplier", body: `<form id="invoiceQueryForm" class="u-stack">
         <label class="field">Subject<input id="invQSubject" value="${this.esc((diagnosis.vendor_email || {}).subject || diagnosis.vendor_subject || "")}" required></label>
         <label class="field">Message<textarea id="invQBody" rows="6" required>${this.esc((diagnosis.vendor_email || {}).body || diagnosis.vendor_body || "")}</textarea></label>
-        ${UI.formActions({ primary: `<button type="submit" class="btn btn-sm" id="invQSend">Send query to supplier</button>` })}
+        ${UI.formActions({ primary: `<button type="submit" class="btn btn-sm" id="invQSend">Send</button>` })}
         <div id="invQNote" class="text-sm" role="status"></div>
-      </form></details>` : `<p class="help">Only AP or an invoice approver sends a supplier query; your role can read the diagnosis.</p>`}`;
-    const match = invoice ? this.matchSummary(invoice) : "";
-    const summary = diagnosis.explanation || match;
-    const matchDetails = match && match !== summary ? `<p>${UI.documentText(match)}</p>` : "";
-    box.innerHTML = UI.insight({
-      summary, details: matchDetails + (invoice ? this.insightFacts(invoice) : "") + body, recommendation: true,
-    });
+      </form>` });
     const form = field("invoiceQueryForm");
     if (form) form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -1901,63 +1888,15 @@ const InvoicesView = {
   async loadInvoiceTds(id) {
     const box = document.getElementById("invTds");
     if (!box) return;
-    if (!Auth.can("tds.confirm")) {
-      box.innerHTML = `<p class="help">Only finance confirms tax at source.</p>`;
-      return;
-    }
+    if (!Auth.can("tds.confirm")) return;
     try {
       const rows = (await API.getJSON("/api/tds?status=proposed")).filter((row) => row.invoice === id);
       if (!document.body.contains(box)) return;
-      if (!rows.length) {
-        box.innerHTML = `<p class="help">No tax at source has been proposed for this invoice.</p>`;
-        return;
-      }
+      if (!rows.length) return;
       box.innerHTML = UI.card({ title: "Tax at Source to Confirm", body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Section</th><th>Base</th><th>Rate</th><th>Amount</th><th>Basis</th></tr></thead><tbody>
         ${rows.map((row) => `<tr><td>${this.esc(row.section)}<div class="cell-muted text-xs">${this.esc(row.section_code)}</div></td><td>${UI.money(row.base, true)}</td><td>${this.rate(row.rate)}</td><td>${UI.money(row.amount, true)}</td><td class="cell-muted text-xs">${this.esc(row.words)}</td></tr>`).join("")}
-      </tbody></table></div><p class="help"><a href="#/payments?tab=tds">Confirm TDS in Payments</a></p>` });
+      </tbody></table></div>` });
       UI.enhanceTables(box);
-    } catch { if (document.body.contains(box)) box.innerHTML = `<p class="help">TDS could not load. Reload the page.</p>`; }
-  },
-
-  async loadInvoiceTrace(container, id) {
-    const box = document.getElementById("invoiceTrace");
-    if (!box) return;
-    try {
-      const trace = await API.getJSON(`/api/trace/${encodeURIComponent(id)}`);
-      if (!document.body.contains(box)) return;
-      const entries = trace.stages.flatMap((stage) => [
-        ...stage.items.map((item) => `<li class="trace-entry is-done"><span class="trace-dot" aria-hidden="true"></span><div class="trace-body">
-          <div class="trace-who">${TrackView.number(item)}</div>
-          <div class="trace-role">${this.esc(stage.title)}${item.date ? ` · ${UI.date(item.date)}` : ""}</div>
-          ${item.status ? `<div class="trace-what">${TrackView.status(item.status)}</div>` : ""}
-        </div></li>`),
-        ...(stage.restricted ? [`<li class="trace-entry"><span class="trace-dot" aria-hidden="true"></span>
-          <div class="trace-body"><div class="trace-who">Restricted</div><div class="trace-role">${this.esc(stage.title)}</div></div></li>`] : []),
-      ]);
-      box.innerHTML = `<aside class="trace-aside" aria-label="Order trace"><div class="trace-aside-head"><h2>Order Trace</h2>${TrackView.link(id)}</div>
-        ${entries.length ? `<ol class="trace-list">${entries.join("")}</ol>` : `<div class="state is-compact"><p class="state-text">No linked order, receipt or payment was found for this document.</p></div>`}</aside>`;
-    } catch {
-      if (document.body.contains(box)) box.innerHTML = UI.card({ title: "Order Trace", body: `<p class="help">The linked order trace is not available for this invoice.</p>` });
-    }
-  },
-
-  async loadInvoiceAudit(container, id) {
-    const box = document.getElementById("invoiceAudit");
-    if (!box) return;
-    if (!Auth.can("audit.view")) {
-      box.innerHTML = `<p class="help">Only an administrator reads the audit trail.</p>`;
-      return;
-    }
-    try {
-      const rows = await API.getJSON(`/api/admin/audit?entity=invoice&entity_id=${encodeURIComponent(id)}&limit=100`);
-      if (!document.body.contains(box)) return;
-      box.innerHTML = `<aside class="trace-aside" aria-label="Invoice audit"><div class="trace-aside-head"><h2>Audit History</h2></div>
-        ${rows.length ? `<ol class="trace-list">${rows.map((row) => `<li class="trace-entry is-done"><span class="trace-dot" aria-hidden="true"></span><div class="trace-body">
-          <div class="trace-who">${this.esc(TrackView.actionWords(row.action))}</div><div class="trace-role">${UI.date(row.at)} · ${this.esc(UI.actor(row))}</div>
-          ${row.reason ? `<div class="trace-what">${this.esc(UI.displayText(row.reason))}</div>` : ""}
-          ${row.rule_version ? `<div class="trace-role">${this.esc(UI.ruleWords(row.rule_version))}</div>` : ""}
-          ${row.before || row.after ? `<details><summary class="text-xs">Changed values</summary><pre class="trace-diff">${this.esc(JSON.stringify({ before: row.before, after: row.after }, null, 2))}</pre></details>` : ""}
-        </div></li>`).join("")}</ol>` : `<div class="state is-compact"><p class="state-text">No audit entries yet.</p></div>`}</aside>`;
-    } catch { if (box.isConnected) box.innerHTML = UI.errorState({ title: "Audit entries could not load", compact: true }); }
+    } catch { /* the tax at source is confirmed under Payments; the page works without it */ }
   },
 };

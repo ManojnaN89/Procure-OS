@@ -32,6 +32,9 @@ const NAV_GROUPS = {
   configuration: "Administration", "company-setup": "Administration", integrations: "Administration", "audit-jobs": "Administration",
 };
 
+/** Finance's menu is Dashboard, Invoices, Payments, Reconciliation: these two are one page each. */
+const FINANCE_PAGES = ["payments", "reconciliation"];
+
 const Nav = {
   menus: [
     { key: "dashboard", label: "Dashboard", icon: "layout-dashboard", tabs: [["dashboard", "Dashboard"]] },
@@ -114,6 +117,13 @@ const Nav = {
     { key: "invoices", label: "Invoices", icon: "file-invoice", roles: ["ap"], tabs: [
       ["invoices", "Invoices"],
     ] },
+    { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance", "payment_preparer"], disclosure: true, tabs: [
+      ["due", "Due for payment", "payments", { needs: "payment.propose tds.confirm", section: "due" }],
+      ["tds", "TDS", "payments", { needs: "payment.propose tds.confirm", section: "tds" }],
+      ["runs", "Payment runs", "payments", { section: "runs" }],
+      ["advances", "Advance payments", "payments", { section: "advances" }],
+      ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank", section: "bank-changes" }],
+    ] },
     { key: "reconciliation", label: "Reconciliation", icon: "scale", roles: ["ap", "finance", "payment_preparer"], disclosure: true, tabs: [
       ["grni", "Received not invoiced", "reconciliation", { needs: "invoice.view payment.view", section: "grni" }],
       ["bank", "Bank Lines", "reconciliation", { roles: ["finance", "payment_preparer"], needs: "payment.view payment.propose", section: "bank" }],
@@ -121,13 +131,6 @@ const Nav = {
       ["msme", "MSME dues", "reconciliation", { section: "msme" }],
       ["trace", "Order Trace", "reconciliation", { needs: "track.view", section: "trace" }],
       ["gstr2b", "GSTR-2B Reconciliation", "close", { roles: ["ap"], needs: "gst.reconcile", section: "gst" }],
-    ] },
-    { key: "payments", label: "Payments", icon: "credit-card", roles: ["finance", "payment_preparer"], disclosure: true, tabs: [
-      ["due", "Due for payment", "payments", { needs: "payment.propose tds.confirm", section: "due" }],
-      ["tds", "TDS", "payments", { needs: "payment.propose tds.confirm", section: "tds" }],
-      ["runs", "Payment runs", "payments", { section: "runs" }],
-      ["advances", "Advance payments", "payments", { section: "advances" }],
-      ["bank-verification", "Bank Verification", "vendors", { needs: "supplier.verify_bank", section: "bank-changes" }],
     ] },
     { key: "budgets-period-close", label: "Budgets & Period Close", icon: "lock-square", roles: ["finance"], tabs: [
       ["budgets", "Budgets", "control-tower", { needs: "budget.view budget.manage", section: "budgets" }],
@@ -340,6 +343,7 @@ const Nav = {
     const supplierPermission = Auth.can("supplier.activate", "supplier.verify_docs");
     const inboxPermission = supplierPermission || Auth.can("contract.activate");
     const destinations = new Set();
+    const financeView = WorkViews.active() === "finance";
     return this.menus.flatMap((menu) => {
       if (this.configurationOnly() && !["dashboard", "exceptions", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
       if (menu.key === "company-setup" && !this.setupAdmin()) return [];
@@ -386,6 +390,12 @@ const Nav = {
         destinations.add(destination);
         return tab;
       });
+      if (financeView && FINANCE_PAGES.includes(menu.key) && tabs.length) {
+        // Finance has one page each for Payments and Reconciliation, with its own tabs; the older pages stay
+        // reachable by their addresses but are not in the menu
+        const [head] = this.tabs({ tabs: [[menu.key, menu.label, menu.key]] });
+        if (this.permits(head.needs)) tabs.splice(0, tabs.length, head, ...tabs.map((tab) => ({ ...tab, inSidebar: false })));
+      }
       const first = tabs.find((tab) => tab.inSidebar !== false);
       return tabs.length ? [{ ...menu, inSidebar: inSidebar && !!first,
         tabs: first ? [first, ...tabs.filter((tab) => tab !== first)] : tabs }] : [];
@@ -464,15 +474,16 @@ const Nav = {
       this.expanded = new Set(WorkViews.active() === "buyer" ? ["purchasing-workbench"] : []);
     }
     let heading = "";
+    const finance = WorkViews.active() === "finance"; // four items need no heading
     const shown = this.visible.filter((menu) => menu.inSidebar !== false);
     // pages under one heading are listed flat; a heading with more than 8 pages keeps a disclosure per area
     const size = new Map();
     for (const menu of shown) {
-      const group = NAV_GROUPS[menu.key] || "";
+      const group = finance ? "" : NAV_GROUPS[menu.key] || "";
       size.set(group, (size.get(group) || 0) + menu.tabs.filter((tab) => tab.inSidebar !== false).length);
     }
     host.replaceChildren(...shown.flatMap((menu) => {
-      const group = NAV_GROUPS[menu.key] || "";
+      const group = finance ? "" : NAV_GROUPS[menu.key] || "";
       const entries = this.areaItem(menu, !group || size.get(group) <= 8);
       if (!group || group === heading) return entries;
       heading = group;
@@ -482,9 +493,10 @@ const Nav = {
       return [label, ...entries];
     }));
     this.mountRailToggle(host);
-    // the Buyer reads supplier mail in the Messages tab of an RFQ or order; the Emails page stays for the other roles
+    // the Buyer reads supplier mail in the Messages tab of an RFQ or order, Finance works from its four pages; the
+    // Emails page stays for the other roles
     const emails = document.querySelector('#navFoot [data-route="emails"]');
-    if (emails) emails.hidden = WorkViews.active() === "buyer";
+    if (emails) emails.hidden = ["buyer", "finance"].includes(WorkViews.active());
     this.syncRail(true);
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);
@@ -730,6 +742,18 @@ const Nav = {
       const data = await API.getJSON("/api/buyer-menu-counts");
       const area = "purchasing-workbench";
       this.setCounts(area, { ...this.counts?.get(area), rfqs: data.ready_to_award || null, requisitions: data.to_source || null, "purchase-orders": data.late || null });
+    } catch { /* the menu works without its badges */ }
+  },
+
+  /** Finance's badges: Invoices (new and held) and Payments (to pay and runs), the dashboard cards' own figures (zero shows nothing). */
+  async loadFinanceCounts() {
+    if (WorkViews.active() !== "finance" || !this.visible?.some((menu) => FINANCE_PAGES.includes(menu.key) || menu.key === "invoices")) return;
+    try {
+      const data = await API.getJSON("/api/workspace/finance-menu-counts");
+      this.financeCounts = data;
+      this.setCounts("invoices", { invoices: data.invoices || null });
+      this.setCounts("payments", { payments: data.payments || null });
+      document.dispatchEvent(new CustomEvent("finance-counts", { detail: data }));
     } catch { /* the menu works without its badges */ }
   },
 

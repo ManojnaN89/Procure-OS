@@ -25,10 +25,10 @@ def test_how_long_something_waited_says_today_for_none(days: int, words: str) ->
     assert working_days_words(days) == words
 
 
-def test_the_blocked_invoice_tile_says_oldest_today_not_zero_working_days() -> None:
+def test_the_held_invoice_tile_says_oldest_today_not_zero_working_days() -> None:
     env: Any = SimpleNamespace()
-    rows = [{"total": Decimal("1000"), "age": 0, "payment_block": "Price differs", "tone": ""}]
-    assert finance.blocked_figure(env, rows)["sub"].startswith("oldest today · ")
+    rows = [{"total": Decimal("1000"), "age": 0, "reason_words": "Price above the order", "tone": ""}]
+    assert finance.held_figure(env, rows)["sub"] == "oldest today"
 
 
 def test_two_budget_changes_each_show_once_in_needs_you_now() -> None:

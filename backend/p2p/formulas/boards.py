@@ -116,3 +116,13 @@ def passes_budget_on(used: Decimal, budget: Decimal, start: date, on: date) -> d
         return None
     daily = used / days
     return on + timedelta(days=int((budget - used) / daily) + 1)
+
+
+def due_slot(due: date, on: date) -> str:
+    """Where a pay-by date sits for the table of payments due: before today, the rest of this week (to Sunday), next
+    week, or later."""
+    if due < on:
+        return "overdue"
+    if due <= week_end(on):
+        return "week"
+    return "next" if due <= week_end(on) + timedelta(days=7) else "later"

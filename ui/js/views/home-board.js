@@ -255,7 +255,21 @@ const HomeBoard = (() => {
 
   const DRAW = { weeks: weeksChart, hbars: hbarsChart, line: lineChart, bullets: bulletsChart };
 
+  /** A small table in place of a chart (Finance: payments due by week): a label, a count and a compact amount. */
+  function tableCard(chart) {
+    if (chart.empty) {
+      return `<section class="card hb-card" data-chart="${esc(chart.key)}"><div class="hb-card-head"><h2>${esc(chart.title)}</h2></div>
+        <div class="hb-empty">${esc(chart.empty)}</div></section>`;
+    }
+    const rows = chart.rows.map((row) => `<tr${row.tone ? ` class="is-${esc(row.tone)}"` : ""}><th scope="row">${esc(row.label)}</th>
+      <td class="num">${esc(row.count)}</td><td class="num" title="${esc(UI.money(row.amount, true))}">${esc(UI.compactMoney(row.amount))}</td></tr>`);
+    return `<section class="card hb-card" data-chart="${esc(chart.key)}"><div class="hb-card-head"><h2>${esc(chart.title)}</h2></div>
+      <table class="hb-table"><thead><tr>${chart.columns.map((name, i) => `<th scope="col"${i ? ' class="num"' : ""}>${esc(name)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.join("")}</tbody></table></section>`;
+  }
+
   function chartCard(chart) {
+    if (chart.kind === "table") return tableCard(chart);
     const empty = Boolean(chart.empty); // the server says, in words, when there is nothing to draw
     const series = chart.kind === "line" ? chart.series.map((s) => ({ ...s, line: !s.dash }))
       : chart.kind === "bullets" ? chart.series.filter((s) => s.key === "ok" || chart.bars.some((bar) => bar.tone === "red")) : chart.series;
