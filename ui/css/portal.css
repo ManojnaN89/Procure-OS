@@ -205,3 +205,4 @@ dialog.portal-dialog::backdrop { background: rgba(15, 30, 40, 0.45); }
 .portal-title .portal-doc { font-family: inherit; letter-spacing: normal; }
 .portal-fields { align-items: start; }
 .portal-form textarea, .portal-form input { font: inherit; }
+.portal-person small { display: block; }

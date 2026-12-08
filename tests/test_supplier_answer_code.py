@@ -243,6 +243,30 @@ def test_a_refused_date_leaves_the_order_portal_session_usable(shop: Session, ou
     assert accepted.status_code == 200 and accepted.json()["status"] == "accepted"
 
 
+def test_an_order_link_session_reaches_only_its_own_order_and_no_work_list(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    # Given a supplier signed in from one order's emailed link
+    po_no, _, token = send_p(shop, outbox)
+    auth = "/api/supplier-portal/auth/order-link"
+    assert client.post(f"{auth}/code", json={"token": token}).status_code == 202
+    login = client.post(f"{auth}/verify", json={"token": token, "code": code_from(outbox.sent)})
+    assert login.status_code == 200, login.text
+    headers = {"Authorization": f"Bearer {login.json()['token']}"}
+
+    # When it asks for the lists, the work list, the figures, the company details or to decline a request
+    others = ("/work", "/orders", "/rfqs", "/payments", "/payments/summary", "/messages", "/details", "/dashboard")
+    refused = {path: client.get("/api/supplier-portal" + path, headers=headers).status_code for path in others}
+    decline = client.post(
+        "/api/supplier-portal/rfqs/RFQ-1/decline",
+        headers={**headers, "Idempotency-Key": "d"},
+        json={"revision": 1, "reason": "No"},
+    )
+
+    # Then only its own order opens
+    assert set(refused.values()) == {404}, refused
+    assert decline.status_code == 404
+    assert client.get(f"/api/supplier-portal/orders/{po_no}", headers=headers).status_code == 200
+
+
 def test_given_a_small_supplier_when_the_po_is_opened_then_it_shows_the_frozen_terms_and_msme_limit(
     shop: Session, outbox: Outbox
 ) -> None:
@@ -309,6 +333,7 @@ def test_the_dispatch_link_needs_no_code(shop: Session, outbox: Outbox) -> None:
     no_code = client.post(f"/supplier/{dispatch_token}/code")
 
     assert page.status_code == 200 and "Email me a code" not in page.text
+    assert "Left to ship" in page.text and "Send dispatch note" in page.text
     assert no_code.status_code == 409 and "needs no code" in no_code.text
     done = client.post(f"/supplier/{dispatch_token}", data={"action": "dispatch", "ship_1": "10"})
     assert done.status_code == 200

@@ -71,8 +71,10 @@ const PortalOrders = {
     const refresh = async (active) => {
       const order = await read();
       const invoices = await this.readInvoices(order);
-      PortalWork.invalidate();
-      PortalWork.get().catch(() => {});
+      if (!order.order_link_only) {
+        PortalWork.invalidate();
+        PortalWork.get().catch(() => {});
+      }
       if (host.isConnected) this.paintDetail(host, order, invoices, refresh, read, active);
     };
     return PortalUI.load(host, "Loading the order…", async () => {

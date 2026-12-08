@@ -201,8 +201,11 @@ def enrich_payments(ctx: PortalContext, items: list[dict[str, Any]], today: date
     facts = {
         row["portal_id"]: dict(row)
         for row in ctx.db.execute(
-            text("select portal_id, no, kind, authorised_on, received_on from invoice where portal_id = any(:ids)"),
-            {"ids": ids},
+            text(
+                "select portal_id, no, kind, authorised_on, received_on from invoice "
+                "where supplier_code = :s and portal_id = any(:ids)"
+            ),
+            {"s": ctx.supplier, "ids": ids},
         ).mappings()
         if small
     }

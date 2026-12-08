@@ -8,9 +8,11 @@ const PortalDashboard = {
       body.innerHTML = `${this.tiles(work, payments)}
         ${UI.card({ cls: "portal-list-card", title: `To do <span class="portal-count">${work.counts.total}</span>`, body: this.todo(work.items) })}
         <div class="portal-three">${this.nextPayment(payments)}${this.record(dashboard.score)}${this.buyers(work.buyers)}</div>`;
-      PortalUI.bindTables(body);
       const table = body.querySelector(".suite-table-scroll");
-      if (table) UI.bindTable(table, { onOpen: (key) => { location.hash = PortalWork.href(work.items[Number(key)]); } });
+      if (table) {
+        table.dataset.portalBound = "";
+        UI.bindTable(table, { onOpen: (key) => { location.hash = PortalWork.href(work.items[Number(key)]); } });
+      }
     });
   },
 

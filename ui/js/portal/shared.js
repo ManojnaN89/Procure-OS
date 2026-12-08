@@ -118,8 +118,9 @@ const PortalUI = {
   dialog({ title, sub = "", body, submit = "Send", danger = false, onSubmit }) {
     const dialog = document.createElement("dialog");
     dialog.className = "portal-dialog";
+    dialog.setAttribute("aria-labelledby", "portal-dialog-title");
     dialog.innerHTML = `<form class="portal-form">
-      <header><h2>${escapeHtml(title)}</h2>${sub ? `<p>${escapeHtml(sub)}</p>` : ""}</header>
+      <header><h2 id="portal-dialog-title">${escapeHtml(title)}</h2>${sub ? `<p>${escapeHtml(sub)}</p>` : ""}</header>
       <div class="portal-dialog-body">${body}</div>${this.notice()}
       <footer><button type="button" class="btn" data-cancel>Cancel</button>
         <button type="submit" class="btn ${danger ? "btn-danger" : "btn-primary"}">${escapeHtml(submit)}</button></footer></form>`;

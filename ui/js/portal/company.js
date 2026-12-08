@@ -30,7 +30,7 @@ const PortalCompany = {
       ${UI.card({ title: "Contacts", cls: "portal-list-card", body: contacts.length ? PortalUI.grid("Contacts", [
         { key: "name", label: "Name", width: 220 }, { key: "role", label: "Role", width: 180 }, { key: "phone", label: "Phone", width: 180 }, { key: "email", label: "Email" },
       ], contacts.map((contact, index) => ({ key: index, cells: {
-        name: escapeHtml(contact.name || "—"), role: escapeHtml(contact.role || "—"), phone: escapeHtml(contact.phone || "—"), email: escapeHtml(contact.email || "—"),
+        name: escapeHtml(contact.name || "—"), role: escapeHtml(contact.role ? UI.sentenceCase(contact.role) : "—"), phone: escapeHtml(contact.phone || "—"), email: escapeHtml(contact.email || "—"),
       } })), { open: false }) : UI.emptyState({ title: "No contacts on file", compact: true }) })}
       ${UI.card({ title: "Documents", cls: "portal-list-card", actions: '<button type="button" class="btn btn-sm" data-add-document>Add document</button>',
         body: '<div data-documents></div>' })}`;
