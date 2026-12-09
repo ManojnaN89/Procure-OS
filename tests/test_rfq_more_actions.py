@@ -485,6 +485,13 @@ def test_the_comparison_workbook_is_the_pages_comparison(
     assert {row[0] for row in total_rows[1:]} == {"S1", "S2"}
     assert next(row for row in total_rows if row[0] == "S2")[12] == pytest.approx(950)  # compared, as on the page
 
+    # a supplier name that looks like a formula stays text in the download
+    shop.execute(text("update supplier set trade_name = '=1+1' where code = 'S1'"))
+    shop.commit()
+    guarded = openpyxl.load_workbook(io.BytesIO(quotes.comparison_workbook(shop, rfq, TODAY)))
+    named = [c for page in guarded for row in page.iter_rows() for c in row if c.value == "=1+1"]
+    assert named and all(c.data_type == "s" for c in named)
+
 
 # ---- over the API, and another company's RFQ is not theirs to download ----------------------------------------------
 

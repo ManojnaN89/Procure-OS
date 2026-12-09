@@ -1479,6 +1479,12 @@ def comparison_workbook(db: Session, rfq_no: str, today: date) -> bytes:
     ):
         totals.column_dimensions[get_column_letter(column)].width = width
     totals.freeze_panes = "A2"
+    # text from people and suppliers stays text: a name starting with "=" must never become a formula
+    for page in (sheet, totals):
+        for row in page.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
     buffer = io.BytesIO()
     book.save(buffer)
     return buffer.getvalue()
