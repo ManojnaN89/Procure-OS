@@ -27,6 +27,8 @@ from p2p.requests import jobs as request_jobs
 from p2p.requests import replenishment
 from p2p.sourcing import documents
 
+pytestmark = pytest.mark.shipped_demo  # the company as `demo reset` leaves it
+
 client = TestClient(app)
 TODAY = date(2026, 11, 6)
 LOGINS = ["admin", "buyer", "finance", "manager", "operations"]

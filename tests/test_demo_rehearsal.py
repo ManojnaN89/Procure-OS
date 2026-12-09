@@ -30,6 +30,8 @@ from p2p.platform.sod import user
 from p2p.requests import demand_sources, jobs, stock_check
 from p2p.sourcing import service
 
+pytestmark = pytest.mark.shipped_demo  # the company as `demo reset` leaves it
+
 client = TestClient(app)
 
 

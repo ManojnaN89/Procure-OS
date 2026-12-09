@@ -17,6 +17,8 @@ from p2p.orders.selection_rule import rule_for
 from p2p.platform import demo, demo_cases, emails, mail, plan_progress, routing, tenants
 from p2p.requests import jobs as request_jobs
 
+pytestmark = pytest.mark.shipped_demo  # the company as `demo reset` leaves it
+
 REVIEW_DAY = date(2026, 12, 4)
 BOARDS = {
     "admin": "admin",

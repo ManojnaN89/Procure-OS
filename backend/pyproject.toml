@@ -34,5 +34,6 @@ markers = [
     "odoo_live: the pinned local Odoo Community test service with owner credentials",
     "sap_sandbox: opted-in live SAP Business Accelerator Hub reads",
     "sap_test_system: opted-in SAP non-production purchase order proof",
+    "shipped_demo: builds Apex as `demo reset` leaves it (its Autopilot policy, five people), not the scenario company",
 ]
 filterwarnings = ["ignore:Using `httpx` with `starlette.testclient`"]

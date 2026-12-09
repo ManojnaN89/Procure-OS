@@ -32,6 +32,8 @@ INSERT_ONLY = {
     "autopilot_receipt_event",
     "autopilot_rfq_policy_version",
     "autopilot_supplier_answer",
+    "email_inbox_read",
+    "email_inbox_recipient",
     "erp_freshness_policy_version",
     "erp_sync_policy_version",
     "mrp_exception",
@@ -39,6 +41,7 @@ INSERT_ONLY = {
     "mrp_policy_version",
     "mrp_supplier_share_version",
     "need_check_policy_version",
+    "po_supplier_acceptance",
     "setup_change",
     "supplier_portal_policy_version",
     "supplier_portal_quote_draft",
@@ -129,6 +132,7 @@ def test_what_only_the_owner_may_do_is_refused_to_the_app(control_db: str) -> No
             )
         )
         conn.commit()
+        rows = conn.execute(text("select count(*) from audit_event")).scalar_one()
         # when the app tries what only the owner could, then Postgres refuses it (42501) and nothing changes
         for table in ("audit_event", "setup_change"):
             for statement in (f"update {table} set reason = 'x'", f"delete from {table}", f"truncate {table}"):
@@ -143,7 +147,7 @@ def test_what_only_the_owner_may_do_is_refused_to_the_app(control_db: str) -> No
         )
         _refused(conn, "create table probe (id int)", "permission denied for schema public")
         _refused(conn, "create role probe_role", "permission denied to create role")
-        assert conn.execute(text("select count(*) from audit_event")).scalar_one() == 1
+        assert conn.execute(text("select count(*) from audit_event")).scalar_one() == rows
         # while select and insert on business tables work
         conn.execute(text("insert into region (code, name) values ('R1', 'North')"))
         assert conn.execute(text("select name from region where code = 'R1'")).scalar_one() == "North"
