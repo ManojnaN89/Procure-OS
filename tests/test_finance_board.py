@@ -187,7 +187,9 @@ def test_a_run_whose_payment_the_bank_sent_back_is_counted_once_as_failed_not_as
             {"n": no, "d": TODAY, "u": str(finance.user_id)},
         )
     db.execute(
-        text("insert into payment (no, run_no, supplier_code, amount, status) values ('PAY-A', 'RUN-A', 'S1', 50, 'failed')")
+        text(
+            "insert into payment (no, run_no, supplier_code, amount, status) values ('PAY-A', 'RUN-A', 'S1', 50, 'failed')"
+        )
     )
     db.commit()
 

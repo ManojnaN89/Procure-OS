@@ -785,9 +785,7 @@ def test_given_a_go_live_date_when_a_statement_has_older_lines_then_only_those_w
     total = ledger.execute(text("select total from invoice where no = :n"), {"n": inv.no}).scalar_one()
     monkeypatch.setattr(vendor_statement, "_live_on", lambda db: date(2026, 3, 1))
     data = (
-        "date,type,document_no,amount,reference\n"
-        f"2026-01-20,invoice,OLD-1,{total},\n"
-        "2026-01-25,invoice,OLD-2,500.00,\n"
+        f"date,type,document_no,amount,reference\n2026-01-20,invoice,OLD-1,{total},\n2026-01-25,invoice,OLD-2,500.00,\n"
     ).encode()
 
     got = vendor_statement.import_statement(ledger, "S1", data, "old.csv", 1)

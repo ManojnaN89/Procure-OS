@@ -164,8 +164,8 @@ OPEN_RUN = (
 
 def run_counts(env: Env) -> dict[str, int]:
     """Payment runs waiting for approval and with a bank file to send, and payments the bank sent back."""
-    by_status = {r["status"]: int(r["n"]) for r in _rows(
-        env.db, f"select status, count(*) as n from payment_run where {OPEN_RUN} group by status")}  # noqa: S608 - fixed text
+    sql = f"select status, count(*) as n from payment_run where {OPEN_RUN} group by status"  # noqa: S608 - fixed text
+    by_status = {r["status"]: int(r["n"]) for r in _rows(env.db, sql)}
     failed = _rows(env.db, "select count(*) as n from payment where status = 'failed'")[0]["n"]
     return {"approval": by_status.get("proposed", 0),
             "file": by_status.get("approved", 0) + by_status.get("file_generated", 0), "failed": int(failed)}  # fmt: skip

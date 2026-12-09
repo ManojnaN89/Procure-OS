@@ -251,7 +251,7 @@ const InvoicesView = {
     UI.loadStyles("/css/record-page.css");
     const draft = Router.context?.params?.draft;
     if (draft) return this.renderDraftPage(container, draft);
-    if (params && params.id === "new") return this.renderEntry(container, params.po);
+    if (params && params.id === "new") return this.renderEntry(container, params.po, params.fromDraft);
     if (params && params.id) return this.renderDetail(container, params.id);
     return this.renderList(container);
   },
@@ -695,6 +695,9 @@ const InvoicesView = {
       ${input("Duplicate review reason, if needed", "drDuplicate", draft.not_duplicate_reason, "")}
       ${draft.lines?.some((line) => line.po_no) ? '<label class="field">Linked goods receipts<input readonly value="—" data-draft-receipt></label>' : ""}
     </div>`;
+    const editable = this.canBook() && ["pending", "needs_person"].includes(draft.status);
+    const noLines = !draft.lines?.length;
+    const manualHref = `#/invoices/new?fromDraft=${encodeURIComponent(id)}`;
     const fieldCell = (line, pos, key, label, cls, value, extra = "") => `<td><input class="${cls}" data-pos="${pos}"
       type="number" min="0" step="any" aria-label="Line ${pos + 1} ${label}" value="${this.esc(value ?? "")}" ${extra}>
       ${chip(line[key], `lines[${pos}].${key}`)}</td>`;
@@ -711,13 +714,12 @@ const InvoicesView = {
           `data-exact-price="${this.esc(line.unit_price ?? "")}"`)}
         <td class="num">${UI.money(line.taxable, true)}${chip(line.taxable, `lines[${pos}].taxable`)}</td>
         ${fieldCell(line, pos, "gst_rate", "GST rate", "dr-gst", line.gst_rate)}</tr>`).join("")}
-      </tbody></table></div>` : UI.recordEmpty("No lines were read. Use manual entry if you cannot complete this draft.");
+      </tbody></table></div>` : UI.recordEmpty("No lines were read") + (editable ? `<a class="btn" href="${manualHref}">Enter manually from this draft</a>` : "");
     const taxFields = [["Taxable", "taxable", "taxable_total"], ["CGST", "cgst"], ["SGST", "sgst"], ["IGST", "igst"], ["Total", "total"]];
     const tax = UI.facts(taxFields.map(([label, key, source]) => [label,
       `${UI.money(draft[key], true)} ${chip(draft[key], source || key)}`]));
     const warnings = problems.length ? UI.callout("warning", "Check against the document",
       `<ul class="u-list">${problems.map((problem) => `<li>${this.esc(problem)}</li>`).join("")}</ul>`) : "";
-    const editable = this.canBook() && ["pending", "needs_person"].includes(draft.status);
     const checkForm = `<form id="draftReviewForm" class="u-stack">
       <p class="cell-muted u-m-0">${readSource} · ${confidence}</p>
       ${warnings}
@@ -726,7 +728,7 @@ const InvoicesView = {
         { key: "lines", label: "Lines", count: draft.lines?.length, html: lines },
         { key: "tax", label: "Totals & tax", html: tax },
       ], "header")}
-      ${editable ? UI.formActions({ primary: '<button type="submit" class="btn btn-primary" id="draftConfirm">Enter invoice</button>',
+      ${editable ? UI.formActions({ primary: `<button type="${noLines ? "button" : "submit"}" class="btn btn-primary" id="draftConfirm">${noLines ? "Enter manually" : "Enter invoice"}</button>`,
         secondary: '<button type="button" class="btn" id="draftDismiss">Dismiss draft</button>' }) : ""}
       ${draft.invoice ? `<p>${UI.documentNumber(draft.invoice, { href: `#/invoices/${encodeURIComponent(draft.invoice)}` })}</p>` : ""}
       <div id="draftReviewNote" class="field-error text-sm" role="status"></div>
@@ -745,6 +747,8 @@ const InvoicesView = {
       reviewForm.querySelectorAll("input, select").forEach((field) => { field.disabled = true; });
       return;
     }
+    // nothing to enter here without lines: the manual form takes the header (a plain button, so the empty fields do not block it)
+    if (noLines) box.querySelector("#draftConfirm").addEventListener("click", () => { location.hash = manualHref; });
     this.draftFields(box).forEach((field) => {
       const source = field.closest("td, [data-draft-field]")?.querySelector("[data-draft-source]");
       const readValue = field.value;
@@ -833,7 +837,7 @@ const InvoicesView = {
     UI.enhanceTables(preview);
   },
 
-  async renderEntry(container, po) {
+  async renderEntry(container, po, fromDraft) {
     if (!this.canBook()) {
       // the two sections of the entry page stay; only the person who may enter an invoice gets the forms
       container.innerHTML = `
@@ -850,10 +854,12 @@ const InvoicesView = {
       })}
       <div id="entryBox">${UI.loadingState(4, "Loading invoice entry")}</div>`;
     document.getElementById("invKind").addEventListener("change", (event) => {
-      if (event.target.value === "non_po") this.renderBillEntry(container);
+      if (event.target.value === "non_po") this.renderBillEntry(container, fromDraft);
       else this.renderOrderEntry(container, po);
     });
-    await this.renderOrderEntry(container, po);
+    if (!fromDraft) { await this.renderOrderEntry(container, po); return; }
+    document.getElementById("invKind").value = "non_po"; // an emailed bill with no order lines is entered as a bill
+    await this.renderBillEntry(container, fromDraft);
   },
 
   async renderOrderEntry(container, po) {
@@ -1050,26 +1056,36 @@ const InvoicesView = {
     return res.data.id;
   },
 
-  async renderBillEntry(container) {
+  /** The header of a draft that has no lines: what the bill form starts with, and its source document as the bill copy. */
+  async draftForBill(id) {
+    try {
+      const draft = await API.getJSON(`/api/invoice-drafts/${encodeURIComponent(id)}`);
+      const copy = draft.document_id ? await FinanceDisplay.file(draft.document_id).catch(() => null) : null;
+      return { draft, copy };
+    } catch { return { draft: null, copy: null }; }
+  },
+
+  async renderBillEntry(container, fromDraft) {
     const box = document.getElementById("entryBox");
     if (!box) return;
+    const { draft, copy: draftCopy } = fromDraft ? await this.draftForBill(fromDraft) : {};
     let vendors = [];
     try { vendors = (await API.getJSON("/api/vendors?status=active")).map((vendor) => [vendor.code || vendor.id, vendor.name || vendor.legal_name]); }
     catch { box.innerHTML = UI.errorState({ title: "Suppliers could not load", text: "Reload the page; if it still fails, tell your administrator." }); return; }
-    const line = () => `<tr><td><input class="bl-desc" placeholder="What was supplied" aria-label="Line description"></td><td><input class="bl-qty" type="number" min="0.0001" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" step="0.0001" value="1" aria-label="Line quantity"></td><td><input class="bl-price" type="number" min="0" step="any" aria-label="Line unit price"></td><td><input class="bl-rate" type="number" min="0" step="any" placeholder="GST %" aria-label="Line GST rate"></td><td><button type="button" class="icon-btn" data-remove-bill-line aria-label="Remove item" title="Remove item"><i class="ti ti-trash" aria-hidden="true"></i></button></td></tr>`;
+    const line = (price = "") => `<tr><td><input class="bl-desc" placeholder="What was supplied" aria-label="Line description"></td><td><input class="bl-qty" type="number" min="0.0001" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" step="0.0001" value="1" aria-label="Line quantity"></td><td><input class="bl-price" type="number" min="0" step="any" value="${this.esc(price)}" aria-label="Line unit price"></td><td><input class="bl-rate" type="number" min="0" step="any" placeholder="GST %" aria-label="Line GST rate"></td><td><button type="button" class="icon-btn" data-remove-bill-line aria-label="Remove item" title="Remove item"><i class="ti ti-trash" aria-hidden="true"></i></button></td></tr>`;
     box.innerHTML = UI.card({
       title: "Bill Without a Purchase Order",
       body: `<form id="billInvoiceForm">
         <div class="form-grid">
-          <label>${this.supplierWord()}<select id="blSupplier">${vendors.map(([code, name]) => `<option value="${this.esc(code)}">${this.esc(name)}</option>`).join("")}</select></label>
-          <label>Supplier's bill number<input id="blNo" required></label>
-          ${FinanceDisplay.dateField({ label: "Bill date", id: "blDate", value: this.today(), max: this.today(), min: AppConfig.inputPolicy.earliest_invoice_date })}
+          <label>${this.supplierWord()}<select id="blSupplier">${vendors.map(([code, name]) => `<option value="${this.esc(code)}"${code === draft?.supplier_code ? " selected" : ""}>${this.esc(name)}</option>`).join("")}</select></label>
+          <label>Supplier's bill number<input id="blNo" value="${this.esc(draft?.number || "")}" required></label>
+          ${FinanceDisplay.dateField({ label: "Bill date", id: "blDate", value: draft?.date || this.today(), max: this.today(), min: AppConfig.inputPolicy.earliest_invoice_date })}
           <label>Category<select id="blCategory"></select></label>
           <label>${UI.label("cost_centre", "Cost centre")}<input id="blCC"></label>
           <label>GL account<input id="blGL"></label>
         </div>
         <p id="blLimit" class="help"></p>
-        <div class="table-wrap u-mt-3"><table class="data-table"><thead><tr><th>Description</th><th>Quantity</th><th>Unit price</th><th>GST %</th><th></th></tr></thead><tbody>${line()}</tbody></table></div>
+        <div class="table-wrap u-mt-3"><table class="data-table"><thead><tr><th>Description</th><th>Quantity</th><th>Unit price</th><th>GST %</th><th></th></tr></thead><tbody>${line(draft?.taxable ?? "")}</tbody></table></div>
         <button type="button" class="btn btn-sm u-mt-2" id="blAdd">Add item</button>
         <div class="form-grid u-mt-3">
           <label>Bill copy (required)<input id="blCopy" type="file" accept=".pdf,.png,.jpg,.jpeg,.tif,.tiff,.bmp" required></label>
@@ -1080,6 +1096,11 @@ const InvoicesView = {
         <div id="blDup" class="form-grid u-mt-2" hidden><label>Duplicate review reason<input id="blDupReason"></label><button type="button" class="btn" id="blDupOk">Enter with this reason</button></div>
       </form>`,
     });
+    if (draftCopy) { // the draft's own document goes in as the bill copy
+      const attached = new DataTransfer();
+      attached.items.add(new File([draftCopy.blob], draftCopy.filename || draft.filename || "bill", { type: draftCopy.blob.type }));
+      document.getElementById("blCopy").files = attached.files;
+    }
     document.getElementById("blAdd").addEventListener("click", () => document.querySelector("#billInvoiceForm tbody").insertAdjacentHTML("beforeend", line()));
     box.querySelector("tbody").addEventListener("click", (event) => {
       const remove = event.target.closest("[data-remove-bill-line]");
@@ -1156,7 +1177,13 @@ const InvoicesView = {
           not_duplicate_reason: reason || null,
           lines,
         });
-        if (res.ok) { this.entered(res.data); return; }
+        if (res.ok) {
+          if (fromDraft) { // the invoice exists now: a failed dismissal must not look like a failed entry
+            await API.postJSON(`/api/invoice-drafts/${encodeURIComponent(fromDraft)}/dismiss`, { note: `Entered manually as ${res.data.invoice}` }).catch(() => null);
+          }
+          this.entered(res.data);
+          return;
+        }
         note.textContent = res.data.detail || "The bill was not entered.";
         if ((res.data.detail || "").includes("may be the same bill")) document.getElementById("blDup").hidden = false;
       } catch (error) { note.textContent = error.message || "The bill could not be entered."; }

@@ -877,4 +877,6 @@ def go_live(slug: str, since: date | None = None) -> None:
     if not found.ready:
         raise DemoError(f"not ready: {', '.join(found.blockers)}")
     at = datetime.combine(since, time(12), tzinfo=UTC) if since else None
-    company_state.move(slug, "live", actor=audit.SYSTEM, reason="demo company made from its profile", path="demo", at=at)
+    company_state.move(
+        slug, "live", actor=audit.SYSTEM, reason="demo company made from its profile", path="demo", at=at
+    )
