@@ -287,6 +287,41 @@ def order_request(
     return result
 
 
+def order_together(
+    db: Session,
+    tenant: str,
+    request_lines: list[tuple[str, int]],
+    actor: Actor,
+    *,
+    as_of: date,
+    now: datetime | None = None,
+) -> OrderResult:
+    """One order per supplier (and set of terms, delivery place and tax treatment) for the chosen lines of several
+    requests, whose route is already decided: the buyer's "Create one PO". The lines named are ordered; the rest of
+    their requests is left alone."""
+    from p2p.agents.autopilot_policy import policy_in_force
+    from p2p.orders import autopilot_release
+
+    nos = sorted({no for no, _ in request_lines})
+    result = OrderResult(nos[0])
+    if policy_in_force(db, as_of).po_mode != "local":
+        result.skipped.append("purchase orders are made in the ERP, not here")
+        return result
+    autopilot_release.lock_cases(db, autopilot_release.request_cases(db, nos))
+    db.execute(text("select pg_advisory_xact_lock(hashtext('ordering'))"))
+    wanted = set(request_lines)
+    lines: list[ReadyLine] = []
+    for no in nos:
+        ready, notes = ready_lines(db, no, as_of)
+        lines += [line for line in ready if (line.request_no, line.request_line_no) in wanted]
+        result.skipped.extend(notes)
+    if lines:
+        first = min(lines, key=lambda line: (line.need_by or date.max, line.request_no, line.request_line_no))
+        req = dict(db.execute(text("select * from request where no = :n"), {"n": first.request_no}).mappings().one())
+        place(db, tenant, req, lines, result, actor, as_of=as_of, now=now)
+    return result
+
+
 def lapsed_contracts(db: Session, request_no: str, as_of: date) -> dict[int, str]:
     """Contract lines not yet ordered whose price record or contract is no longer in force on the date (it expired,
     was withdrawn or replaced after the line was sourced), each with the reason in words. The old price is never used."""

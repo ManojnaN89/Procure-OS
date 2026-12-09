@@ -8,6 +8,8 @@ Each case is made the way people make it, through the real API or service under 
   award waits for the Manager;
 - one requisition with three lines: a contract line (its own order), and two RFQ lines, one of them shared between two
   suppliers (the Sourcing tab of the requisition);
+- two approved requisitions for the same item, not sourced: the Buyer's dashboard offers to combine them into one RFQ
+  (mechanical seals, no contract) and into one order (the 0.5 HP castings, on the rate contract);
 - the multi-line requisitions of a plant: four spares for a pump overhaul on three buying routes, not yet sourced; the
   short components of one job on one requisition waiting for the Manager; two consumables in one quotation request
   with the replies in;
@@ -185,6 +187,27 @@ def _overhaul_spares(run: _Run) -> None:
     run.out.cases["Maintenance requisition with four spares on three routes"] = no
 
 
+def _combine_requisitions(run: _Run) -> None:
+    """Two approved requisitions for the same item that nobody has sourced yet, twice: seals bought by quotation (each
+    line is over the value a direct reorder allows) and castings on the rate contract. The Buyer's Combine cards."""
+    seals = [
+        _open_request(run, [("RM-07", qty)], need, story, cost_centre=centre)
+        for qty, need, story, centre in (
+            (300, 14, "Mechanical seals for the 1 HP lot.", "CC-PRD"),
+            (280, 16, "Mechanical seals for the pump overhaul stock.", "CC-MNT"),
+        )
+    ]
+    castings = [
+        _open_request(run, [("RM-02", qty)], need, story, cost_centre=centre)
+        for qty, need, story, centre in (
+            (20, 13, "0.5 HP motor body castings for the December lot.", "CC-PRD"),
+            (15, 15, "0.5 HP motor body castings for the spares kits.", "CC-MNT"),
+        )
+    ]
+    run.out.cases["Two requisitions for the same quoted item, not sourced"] = ", ".join(seals)
+    run.out.cases["Two requisitions for the same contract item, not sourced"] = ", ".join(castings)
+
+
 def _job_shortfall(run: _Run) -> None:
     """Everything the 3 HP pump lot is short of, asked for in one material request: the store check leaves one purchase
     requisition with a line for each short component, and it waits for the Manager."""
@@ -339,5 +362,6 @@ def populate(run: _Run) -> None:
     _price_change_and_thread(run)
     _approval_by_origin(run)
     _overhaul_spares(run)
+    _combine_requisitions(run)
     _job_shortfall(run)
     _consumables_quotes(run)

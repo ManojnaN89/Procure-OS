@@ -16,6 +16,7 @@ to automatic (agents/autonomy.py LOCKED); the reminders on a confirmed RFQ run b
 import json
 import logging
 import re
+from collections.abc import Collection
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -425,8 +426,10 @@ def source_request(
     dispatch: bool = True,
     queue_orders: bool = True,
     autopilot_attempt: tuple[datetime, str, str] | None = None,
+    only_lines: Collection[int] | None = None,
 ) -> SourcingResult:
-    """Decide how every open line of an approved request is bought, make the RFQs and send them (or propose sending)."""
+    """Decide how every open line of an approved request (or only the lines named) is bought, make the RFQs and send
+    them (or propose sending)."""
     db.execute(text("select pg_advisory_xact_lock(hashtext('sourcing'))"))
     found = db.execute(text("select * from request where no = :n for update"), {"n": request_no}).mappings().first()
     if found is None:
@@ -445,9 +448,10 @@ def source_request(
                 "from request_line rl join request r on r.no = rl.request_no "
                 "left join item i on i.code = rl.item_code where rl.request_no = :n "
                 "and rl.status = 'open' and not exists (select 1 from sourcing_decision d "
-                "where d.request_no = rl.request_no and d.line_no = rl.line_no) order by rl.line_no"
+                "where d.request_no = rl.request_no and d.line_no = rl.line_no) "
+                "and (cast(:only as int[]) is null or rl.line_no = any(cast(:only as int[]))) order by rl.line_no"
             ),
-            {"n": request_no},
+            {"n": request_no, "only": sorted(only_lines) if only_lines is not None else None},
         ).mappings()
     ]
     result = SourcingResult(request_no)

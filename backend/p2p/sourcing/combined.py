@@ -106,6 +106,29 @@ def _group(rows: list[dict[str, Any]]) -> tuple[str, str | None, str, str | None
     return str(first["item_code"]), first["item_uom"], str(first["category"] or ""), first["location"]
 
 
+def checked(
+    db: Session, request_lines: list[tuple[str, int]]
+) -> tuple[list[dict[str, Any]], str, str | None, str, str | None]:
+    """The lines (read and checked) of one combined RFQ and their item, purchase unit, category and place."""
+    pairs = list(dict.fromkeys(request_lines))
+    if len({no for no, _ in pairs}) < 2:
+        raise CombinedError("a combined RFQ joins the lines of at least two requests")
+    rows = [_row(db, no, line) for no, line in pairs]
+    item, uom, category, location = _group(rows)
+    if not category:
+        raise CombinedError(f"{item} has no category: nobody can be found to quote it")
+    return rows, item, uom, category, location
+
+
+def blocker(db: Session, request_lines: list[tuple[str, int]]) -> str | None:
+    """Why these lines cannot be quoted together, in words; None when one combined RFQ can take them."""
+    try:
+        checked(db, request_lines)
+    except CombinedError as exc:
+        return str(exc)
+    return None
+
+
 def create(
     db: Session,
     tenant: str,
@@ -122,13 +145,7 @@ def create(
     """
     del tenant  # the RFQ is in the session's company; kept in the signature like the other sourcing services
     db.execute(text("select pg_advisory_xact_lock(hashtext('sourcing'))"))
-    pairs = list(dict.fromkeys(request_lines))
-    if len({no for no, _ in pairs}) < 2:
-        raise CombinedError("a combined RFQ joins the lines of at least two requests")
-    rows = [_row(db, no, line) for no, line in pairs]
-    item, uom, category, location = _group(rows)
-    if not category:
-        raise CombinedError(f"{item} has no category: nobody can be found to quote it")
+    rows, item, _uom, category, location = checked(db, request_lines)
 
     rule = route.rule_for(db, category, as_of)
     value = sum((Decimal(r["qty"]) * Decimal(r["est_price"] or 0) for r in rows), Decimal(0))

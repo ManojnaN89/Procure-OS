@@ -313,14 +313,14 @@ def test_a_production_order_with_no_plan_inside_five_working_days_is_red_and_ask
     assert [b["label"] for b in chart["bars"]] == ["MO-SOON", "MO-LATER"] and chart["bars"][0]["week"] == "2026-11-09"
 
 
-def test_two_requests_asking_for_the_same_item_are_offered_as_one_rfq(db: Session) -> None:  # noqa: F811
+def _two_requests_for_item_a(db: Session, status: str) -> None:
     for no in ("R-ONE", "R-TWO"):
         db.execute(
             text(
                 "insert into request (no, ship_to_location, type, channel, status, total_value) "
-                "values (:n, 'WH-BLR', 'goods', 'planning', 'submitted', 500)"
+                "values (:n, 'WH-BLR', 'goods', 'planning', :s, 500)"
             ),
-            {"n": no},
+            {"n": no, "s": status},
         )
         db.execute(
             text(
@@ -331,11 +331,52 @@ def test_two_requests_asking_for_the_same_item_are_offered_as_one_rfq(db: Sessio
         )
     db.commit()
 
-    recs = boards.build(db, _person(db, "Buyer"), "buyer")["recommendations"]
 
-    (combine,) = [r for r in recs if r["area"] == "Combine"]
-    assert combine["figure"] == "1 shared item · ₹ 1,000.00"
-    assert combine["why"] == "R-ONE and R-TWO both ask for Bearing. Both wait for approval."
+def _combine_cards(db: Session) -> list[dict[str, Any]]:
+    recs = boards.build(db, _person(db, "Buyer"), "buyer")["recommendations"]
+    return [r for r in recs if r.get("kind") == "combine"]
+
+
+def test_requests_still_waiting_for_approval_are_not_offered_for_combining(db: Session) -> None:  # noqa: F811
+    # Given two requests for the same item that nobody has approved yet
+    _two_requests_for_item_a(db, "submitted")
+
+    # When the buyer's recommendations are drawn
+    # Then there is no Combine card: a buyer combines what is approved, not what may still change
+    assert _combine_cards(db) == []
+
+
+def test_two_approved_requisitions_for_one_item_are_one_card_with_a_title_a_line_and_links(db: Session) -> None:  # noqa: F811
+    # Given two approved requests for the same item, neither sourced
+    _two_requests_for_item_a(db, "approved")
+
+    # When the buyer's recommendations are drawn
+    (card,) = _combine_cards(db)
+
+    # Then the card says what to combine, in words, and names the requisitions as links
+    assert card["area"] == "Combine 2 requisitions"
+    assert card["figure"] == "Bearing · ₹ 1,000.00"
+    assert [x["no"] for x in card["links"]] == ["R-ONE", "R-TWO"]
+    assert [x["href"] for x in card["links"]] == ["#/requisitions/R-ONE", "#/requisitions/R-TWO"]
+    assert "shared item" not in card["figure"] + card["why"]
+    assert card["how"] in {"rfq", "po", ""}
+    assert [(x["request_no"], x["line_no"]) for x in card["lines"]] == [("R-ONE", 1), ("R-TWO", 1)]
+
+
+def test_a_line_that_already_has_a_buying_decision_leaves_the_combine_card(db: Session) -> None:  # noqa: F811
+    # Given the two approved requests, one of whose lines the buyer already sourced
+    _two_requests_for_item_a(db, "approved")
+    db.execute(
+        text(
+            "insert into sourcing_decision (request_no, line_no, method, uom, reason, route, decided_on) "
+            "values ('R-ONE', 1, 'rfq', 'NOS', 'x', 'rfq', :d)"
+        ),
+        {"d": TODAY},
+    )
+    db.commit()
+
+    # Then only one open line is left for the item and nothing is shared
+    assert _combine_cards(db) == []
 
 
 def test_an_rfq_award_and_its_proposal_are_one_decision_at_the_award_value(

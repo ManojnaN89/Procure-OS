@@ -100,8 +100,15 @@ def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(r
                 counts = {tile["key"]: tile["value"].split()[0] for tile in tiles}
                 if board == "buyer":
                     # the two approved requests of the older cases, the ERP requisition and the maintenance
-                    # requisition of four lines, not yet sourced: counted as requisitions, not as lines
-                    assert counts["requests-to-buy"] == "4"
+                    # requisition of four lines, and the four requisitions of the combine cases, not yet sourced:
+                    # counted as requisitions, not as lines
+                    assert counts["requests-to-buy"] == "8"
+                    cards = {
+                        c["links"][0]["no"]: c for c in response.json()["recommendations"] if c.get("kind") == "combine"
+                    }
+                    # two approved requisitions for the same item each: one RFQ for the seals, one order for the castings
+                    assert {c["how"] for c in cards.values()} == {"rfq", "po"}
+                    assert all(c["area"] == "Combine 2 requisitions" for c in cards.values())
                     assert counts["quotes-to-award"] == "4"
                     # the packaging order nobody answered and the shafts the foundry asks a higher price on
                     assert counts["orders-not-confirmed"] == "2"
