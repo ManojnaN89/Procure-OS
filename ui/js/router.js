@@ -3,7 +3,7 @@ const Router = {
   routes: {
     "my-work": WorkspacePage,
     dashboard: Dashboard,
-    decisions: DecisionsView,
+    decisions: ApprovalsInbox,
     decision: DecisionPage,
     "control-tower": ControlTowerView,
     exceptions: ExceptionsView,
@@ -226,7 +226,6 @@ const Router = {
       return { render: PaymentsView.bankVerification.bind(PaymentsView) };
     }
     if (route === "audit") return { render: TrailPageView.audit.bind(TrailPageView) };
-    if (route === "decisions" && ApprovalsFeed.active()) return ApprovalsInbox;
     if (Object.hasOwn(this.routes, route)) return this.routes[route];
     return this.optionalView(route);
   },

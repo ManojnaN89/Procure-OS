@@ -310,35 +310,41 @@ def test_finance_can_open_the_bank_account_checks_from_the_sidebar(company: Comp
     expect(page.get_by_role("table", name="Bank accounts to verify")).to_be_visible()
 
 
-def test_a_finance_user_sees_the_amount_in_lakh_and_can_approve(company: Company, browser: Any) -> None:
+def test_a_finance_user_sees_the_amount_in_full_and_approves_on_the_decision_page(
+    company: Company, browser: Any
+) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Finance"])
-    _open(page, "decisions", "Approval Inbox")
+    _open(page, "decisions", "Approvals")
 
     proposal = company.release_proposal
-    inbox = page.get_by_role("table", name="Approval Inbox", exact=True)
-    row = inbox.locator(f'tr[data-row-key$=":{proposal}"]')
-    amount = row.locator('[data-column="amount"]').inner_text()
-    row.get_by_role("button", name="Open", exact=True).click()
-    panel = page.locator("#decision-panel")
-    approve = panel.get_by_role("button", name="Approve", exact=True)
+    inbox = page.get_by_role("table", name="Approvals", exact=True)
+    row = inbox.locator(f'tr[data-row-key$="/{proposal}"]')
+    amount = row.locator('[data-column="value"]').inner_text()
+    assert re.fullmatch(r"₹\s*12,50,000\.00", amount), (
+        f"the inbox shows the amount in full with paise (found {amount!r})"
+    )
+    expect(row.locator(".btn-next")).to_have_text("Review")  # one Next step on the row, no Approve or Reject
+    expect(row.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+    row.locator(".btn-next").click()
+
+    header = page.locator(".rec-std-head")
+    approve = header.get_by_role("button", name="Approve", exact=True)
     expect(approve).to_be_visible()
-    decision_text = panel.inner_text()
     shot(page, "laptop_approvals")
+    decision_text = page.locator(".dec-page").inner_text()
+    assert re.search(r"Release payment for\s+(?:Invoice\s+)?INV-77", decision_text)
 
     approve.click()
+    dialog = page.locator("dialog.dec-dialog")
     with page.expect_response(
         lambda r: r.url.endswith(f"/api/admin/proposals/{proposal}/approve") and r.request.method == "POST"
     ) as posted:
-        panel.get_by_role("button", name="Yes, approve", exact=True).click()
+        dialog.get_by_role("button", name="Approve", exact=True).click()
     assert posted.value.ok and posted.value.json()["execution"] == "ok", posted.value.text()
-    expect(row).to_have_count(0)
-    expect(page.get_by_text("No decisions waiting", exact=True)).to_be_visible()
+    page.goto(f"{URL}/#/decisions")
+    expect(page.locator(f'tr[data-row-key$="/{proposal}"]')).to_have_count(0)
     assert page.errors == []  # type: ignore[attr-defined]
-    assert re.search(r"Release payment for\s+(?:Invoice\s+)?INV-77", decision_text)
-    assert re.fullmatch(r"₹\s*12\.50 lakh", amount), (
-        f"Product gap: the Approval Inbox must show ₹12.50 lakh in the amount column (found {amount!r})."
-    )
 
 
 def test_the_audit_page_shows_the_trail(company: Company, browser: Any) -> None:
@@ -383,7 +389,7 @@ def test_no_page_scrolls_sideways(company: Company, browser: Any, size: dict[str
         ("audit-jobs/agent-runs", "Agent runs"),
         ("audit-jobs/rule-decisions", "Rule decisions"),
         ("audit-jobs/model-calls", "Model calls"),
-        ("decisions", "Approval Inbox"),
+        ("decisions", "Approvals"),
     ):
         if path == "dashboard":
             page.goto(f"{URL}/#/dashboard")

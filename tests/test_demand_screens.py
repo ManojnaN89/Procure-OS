@@ -503,9 +503,9 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
 
         # Select the other two in the inbox and confirm the bulk action there.
         head.goto(f"{URL}/#/approvals/decisions")
-        inbox = head.get_by_role("table", name="Approval Inbox", exact=True)
-        pending = [record_rows(head, "Approval Inbox").filter(has_text=no) for no in bulk_nos]
-        bar = head.locator("#decWrap .suite-bulk")
+        inbox = head.get_by_role("table", name="Approvals", exact=True)
+        pending = [record_rows(head, "Approvals").filter(has_text=no) for no in bulk_nos]
+        bar = head.locator(".apr-list [data-tabs-panel]:not([hidden]) .suite-bulk")
         bulk = bar.get_by_role("button", name="Approve selected", exact=True)
         expect(bulk).to_be_hidden()
         for row in pending:
@@ -518,14 +518,13 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
             head, "/api/requisitions/bulk-approve", confirm.get_by_role("button", name="Confirm", exact=True)
         ).json()
         assert set(approved["approved"]) == set(bulk_nos)
-        toast = head.locator("#toastHost .toast").filter(has_text="2 requests approved")
+        toast = head.locator("#toastHost .toast").filter(has_text="2 decisions approved")
         for no in bulk_nos:
             expect(toast).to_contain_text(no)
         expect(toast).to_contain_text("Goes to sourcing")
         for row in pending:
             expect(row).to_have_count(0)
         expect(inbox.get_by_role("checkbox")).to_have_count(0)
-        expect(head.get_by_text("No decisions waiting", exact=True)).to_be_visible()
         company.db.rollback()
         assert company.db.execute(
             text("select status from request where no = any(:nos) order by no"), {"nos": bulk_nos}

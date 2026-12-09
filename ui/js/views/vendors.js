@@ -687,7 +687,7 @@ const VendorsView = {
       <div id="supplierFeedback" role="status"></div>
       ${pending ? UI.callout("warning", "Status change pending", `<details><summary>Proposed status change</summary>
         <div>${this.esc(pending.summary)}</div></details>
-        ${Auth.can("request.approve", "po.approve", "invoice.approve", "payment.approve", "supplier.activate") ? '<a href="#/decisions">Approval Inbox</a>' : ""}`) : ""}
+        ${Auth.can("request.approve", "po.approve", "invoice.approve", "payment.approve", "supplier.activate") ? '<a href="#/decisions">Approvals</a>' : ""}`) : ""}
       <div id="supplierStatus"></div>
       ${UI.tabs("vendorTabs", tabs, this.tabOf?.id === id ? this.tabOf.key : "overview")}`;
     container.querySelector("#changeSupplierStatus")?.addEventListener("click", (event) => {
