@@ -15,10 +15,11 @@ from test_sourcing import outbox as outbox
 from p2p.agents import autopilot
 from p2p.approvals import rules
 from p2p.approvals import workflow as approval
+from p2p.formulas.calendar import IST
 from p2p.formulas.orders import line_amounts
 from p2p.orders import autopilot_release, presentation
+from p2p.platform import activity_api, sod
 from p2p.platform import outbox as delivery
-from p2p.platform import sod
 from p2p.sourcing.autopilot_buying import advance_buying
 
 D = Decimal
@@ -206,3 +207,31 @@ def test_buyer_undo_reopens_the_need_and_returns_the_same_task_on_replay(shop, o
     assert result == repeat
     assert result["status"] == "undone"
     assert shop.execute(text("select status from po where no = :n"), {"n": no}).scalar_one() == "cancelled"
+
+
+def test_a_held_draft_says_when_the_system_issues_it_and_stops_saying_it_once_undone(shop, outbox):
+    # Given a draft order in its timed hold and the buyer
+    buyer = _logins(shop)["buyer"]
+    no = _draft(shop)
+    draft = {"kind": "po", "id": no, "status": "draft"}
+
+    # When the page asks for the next step, and again after the buyer undoes the order
+    team, action, _ = activity_api._handoff(shop, draft)
+    autopilot_release.undo_release(
+        shop, shop.info["slug"], no, 1, sod.user(buyer), "Need was withdrawn", now=NOW + timedelta(minutes=10)
+    )
+    after = activity_api._handoff(shop, {**draft, "status": "cancelled"})
+
+    # Then it names the issue time in the business time zone, not "Prepare and submit"
+    issue_at = (NOW + timedelta(minutes=120)).astimezone(IST)
+    assert team == "Purchasing" and action.startswith(f"Issues automatically at {issue_at:%H:%M}")
+    assert after[1] == "Cancelled"
+
+
+@pytest.mark.parametrize(
+    ("kind", "version", "label"),
+    [("quotes", "category RAW", "Quotation (category RAW)"), ("quotes", 2, "Quotation v2"), ("budget", 3, "Budget v3")],
+)
+def test_pure_a_quotation_rule_that_names_its_source_has_no_version_letter(kind, version, label):
+    # Given a policy decision's rule, then the label is the name and either its version or its source
+    assert activity_api._policy_rule_label(kind, version) == label

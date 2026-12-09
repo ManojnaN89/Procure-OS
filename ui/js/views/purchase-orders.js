@@ -395,7 +395,7 @@ const PurchaseOrdersView = {
       ? `Approved by ${this.tierLabel(order.human_approval_role)} · sent automatically`
       : (release?.state === "sent" || order.touchless) && order.automatic_issue === "autopilot" ? "Issued by Autopilot"
       : release?.state === "sent" ? "Sent automatically"
-      : ["held", "releasing", "awaiting_approval"].includes(release?.state) ? "Prepared by Autopilot"
+      : ["held", "releasing", "awaiting_approval"].includes(release?.state) ? "Prepared automatically"
       : release ? `Autopilot · ${this.words(release.state)}` : "";
     if (!state) return "";
     return `<div class="cell-muted"><i class="ti ti-sparkles" aria-hidden="true"></i> ${this.esc(state)}${release?.can_undo ?
@@ -404,13 +404,13 @@ const PurchaseOrdersView = {
 
   wireUndo(button, order, refresh) {
     button?.addEventListener("click", () => {
-      const reason = window.prompt("Why are you undoing this Autopilot order?")?.trim();
+      const reason = window.prompt("Why are you stopping this order from being issued automatically?")?.trim();
       if (!reason) return;
       UI.confirmInline(button, { question: `Undo ${order.id}?`, onYes: async () => {
         const res = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(order.id)}/undo`,
           { version: order.autopilot_release.version, reason });
         if (!res.ok) throw Error(this.detail(res.data, "The order could not be undone."));
-        UI.actionToast({ number: order.id, outcome: "Autopilot order undone", next: { message: "Buyer reviews the order" },
+        UI.actionToast({ number: order.id, outcome: "Automatic issue stopped", next: { message: "Buyer reviews the order" },
           href: this.href(order) });
         await refresh();
       } });
@@ -1068,7 +1068,8 @@ const PurchaseOrdersView = {
       may.approve && btn("poSendBack", "Return", "ti-arrow-back-up"),
       may.approve && btn("poReject", "Reject", "ti-x"),
       this.canReopen(po) && btn("poReopen", "Reopen", "ti-arrow-back-up"),
-      po.autopilot_release?.can_undo && `<button type="button" class="btn" data-po-undo>Undo</button>`,
+      po.autopilot_release?.state === "held" && `<span class="cell-muted" id="poIssueAt">Issues automatically at ${UI.dateTime(po.autopilot_release.until, { zone: true })}</span>`,
+      po.autopilot_release?.can_undo && `<button type="button" class="btn" data-po-undo title="Stop the automatic issue: this order is cancelled and a task for the buyer is made">Undo</button>`,
       po.closure?.short_closes?.some((row) => row.can_withdraw) && btn("poShortWithdraw", "Withdraw", "ti-arrow-back-up"),
     ].filter(Boolean);
     const item = (id, label) => `<button type="button" class="btn" id="${id}">${label}</button>`;

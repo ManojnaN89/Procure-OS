@@ -1,6 +1,7 @@
 """A read-only view of the work that led to a record and where it stands now."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 from urllib.parse import quote
@@ -9,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from p2p.formulas import matching as match_rules
+from p2p.formulas.calendar import IST
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.touchless import PRICE_LIST
 from p2p.formulas.words import count
@@ -598,6 +600,23 @@ def _rule(code: Any, version: Any = None) -> str:
     return " ".join(part for part in (str(code or ""), f"v{version}" if version is not None else "") if part)
 
 
+POLICY_RULE_NAMES = {
+    "budget": "Budget",
+    "contract": "Contract",
+    "price": "Price",
+    "quotes": "Quotation",
+    "rules": "Company rule",
+}
+
+
+def _policy_rule_label(kind: Any, version: Any) -> str:
+    name = POLICY_RULE_NAMES.get(str(kind), "Rule")
+    # a quotation rule names where its minimum came from ("category RAW"), not a version number
+    if kind == "quotes" and not str(version).isdigit():
+        return _rule(f"{name} ({version})")
+    return _rule(name, version)
+
+
 def _quantity(value: Any) -> str:
     number, dot, fraction = format_qty(value).partition(".")
     sign = "-" if number.startswith("-") else ""
@@ -818,18 +837,7 @@ class DecisionTrail:
             labels = [_rule("Autopilot policy", row["policy_revision"])]
             for rule in row["rules"] or []:
                 if isinstance(rule, dict) and rule.get("version") is not None:
-                    labels.append(
-                        _rule(
-                            {
-                                "budget": "Budget",
-                                "contract": "Contract",
-                                "price": "Price",
-                                "quotes": "Quotation",
-                                "rules": "Company rule",
-                            }.get(str(rule.get("type")), "Rule"),
-                            rule["version"],
-                        )
-                    )
+                    labels.append(_policy_rule_label(rule.get("type"), rule["version"]))
             self.add(
                 row["at"],
                 action,
@@ -1592,6 +1600,17 @@ TERMINAL = {
 EARLIER_TEAMS = {4: "Purchasing", 5: "Purchasing", 6: "Stores", 7: "Accounts", 8: "Finance"}
 
 
+def _automatic_issue_at(db: Session, po_no: str) -> datetime | None:
+    """When a draft order in its timed hold is issued by the system, in the business time zone."""
+    found = rows(
+        db,
+        "select r.available_at from autopilot_po_release r join po on po.no = r.po_no and po.version = r.version "
+        "where r.po_no = :n and r.state = 'held' and po.status = 'draft'",
+        n=po_no,
+    )
+    return found[0]["available_at"].astimezone(IST) if found else None
+
+
 def _handoff(db: Session, doc: dict[str, Any]) -> tuple[str, str, str | None]:
     kind, status = doc["kind"], doc["status"]
     if kind == "po" and doc.get("response") in {"declined", "to_buyer", "to_purchase_manager"} and status != "closed":
@@ -1619,6 +1638,8 @@ def _handoff(db: Session, doc: dict[str, Any]) -> tuple[str, str, str | None]:
     if kind == "payment" and doc.get("run_status") in NEXT["payment_run"] and status == "planned":
         return _handoff(db, {**doc, "kind": "payment_run", "id": doc["run_no"], "status": doc["run_status"]})
     team, action = NEXT[kind].get(status, ("", TERMINAL.get(status, "Review the record")))
+    if kind == "po" and status == "draft" and (issue_at := _automatic_issue_at(db, doc["id"])):
+        action = f"Issues automatically at {issue_at:%H:%M} unless the buyer stops it"
     if team == "Approver" and kind in APPROVAL_OWNER:
         found = rows(db, APPROVAL_OWNER[kind], n=doc["id"])
         return team, action, found[0]["owner"] if found else None
