@@ -128,7 +128,7 @@ test("shared pieces: All is the last tab, Mine shows for a role of two or more, 
 
   const trail = UI.purchaseTrail({ label: "Progress", request: { done: true }, approved: { done: true, autopilot: true }, po: { done: false } });
   assert.deepEqual([...trail.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO"]);
-  assert.match(trail, /Automated action/);
+  assert.match(trail, /Autopilot/);
   assert.match(trail, /aria-current="step"/);
   assert.doesNotMatch(UI.purchaseTrail({ request: { done: true, part: true } }), /is-part|partly done/, "a finished step is only done");
   assert.match(UI.purchaseTrail({ request: { done: false, part: true } }), /is-now is-part[\s\S]*partly done/);
@@ -152,7 +152,7 @@ test("the production order opens safe purchase status and shows partial progress
     plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`,
     UI: {
       date: (date) => date || "—",
-      documentNumber: (no, { href }) => href ? `<a href="${href}">${no}</a>` : no,
+      documentNumber: (no, { href } = {}) => href ? `<a href="${href}">${no}</a>` : no,
     },
   });
   assert.equal(view.detailLink("#/purchase-orders/PO-1"), "");
@@ -659,13 +659,15 @@ function requestPageView() {
     plural: (n, noun) => n + " " + noun + (n === 1 ? "" : "s"),
     formatQty: (qty) => qty,
     statusBadge: (status) => status,
+    businessToday: () => "2026-12-04",
     // the tab bodies have their own module; this check is about the page frame around them
-    RequisitionTabs: { items: () => "[items]", sourcing: () => "[sourcing]", approval: () => "[approval]", history: () => "[history]", wireItems() {} },
+    RequisitionTabs: { items: () => "[items]", history: () => "[history]", wireItems() {}, nextStep: () => null },
     TrackerTab: { tab: () => ({ key: "tracker", label: "Tracker", html: "[tracker]" }), mount() {} },
-    UI: {
+    // the real kit (record header, Next step, money), with the simple stand-ins below
+    UI: Object.assign(Object.create(kit), {
       purchaseTrail: (facts) => kit.purchaseTrail(facts),
       loadStyles() {},
-      documentNumber: (no, { href }) => href ? '<a href="' + href + '">' + no + '</a>' : no,
+      documentNumber: (no, { href } = {}) => href ? '<a href="' + href + '">' + no + '</a>' : no,
       documentPattern: () => /\b(?:PO|RFQ)-[\w-]+/g,
       date: (date) => date || "—",
       dateTime: (date) => date,
@@ -681,18 +683,18 @@ function requestPageView() {
       tabs: (_, tabs) => tabs.map(({ label, html }) => label + html).join(""),
       unit: (unit) => unit,
       quantity: (qty, unit) => qty + " " + unit,
-    },
+    }),
   });
   view.routeActions = view.forwardBuyPanel = view.pathCards = () => "";
   view.wireApproval = view.wireBuyingActions = view.wireForwardBuy = view.wirePath = () => {};
   return view;
 }
 
-test("the purchase request shows one RFQ menu, linked records and the tabs Items, Sourcing, Approval & budget, Tracker, History", () => {
+test("the purchase request page: the standard header with one next step and More, linked records, the tabs Items, Tracker, History and no Approval tab", () => {
   const view = requestPageView();
   const container = { querySelector: () => null, querySelectorAll: () => [] };
   view.drawDetail(container, {
-    id: "REQ-1", status: "approved", approved_by: "U23", ship_to_name: "Plant",
+    id: "REQ-1", status: "approved", approved_by: "U23", ship_to_name: "Plant", mine: true, amount: "13876.80", title: "Bearing",
     approval: { can_copy: true }, lines: [{ line_no: 1, name: "Bearing", qty: "3", uom: "pcs" }],
     page: {
       origin: { kind: "mrp", label: "MRP run", ref: "MRP-1" },
@@ -710,13 +712,23 @@ test("the purchase request shows one RFQ menu, linked records and the tabs Items
     },
   });
   const html = container.innerHTML;
-  assert.equal((html.match(/Open RFQs \(2\)/g) || []).length, 1);
-  assert.doesNotMatch(html, /U23|Enter quotes for/);
+  assert.doesNotMatch(html, /Open RFQs|U23|Enter quotes for/, "no button that only opens a page");
+  assert.match(html, /<header class="rec-std-head">/);
+  assert.equal((html.match(/REQ-1/g) || []).length, 1, "the number once");
+  assert.match(html, /<span class="rec-std-value"><span class="list-money" data-money-paise>13876.80<\/span>/, "the value once, as money");
+  assert.deepEqual([...html.matchAll(/<dt>([^<]+)<\/dt>/g)].map((m) => m[1]), ["Requester", "Department", "Deliver to", "Due", "Source"]);
+  assert.match(html, /<dt>Source<\/dt><dd>MRP run MRP-1<\/dd>/);
+  // one primary: the RFQs are out and not ready to award, so the buyer reminds the suppliers
+  assert.equal((html.match(/btn-next/g) || []).length, 1);
+  assert.match(html, /<button type="button" class="btn btn-sm btn-next" data-record-step="remind-suppliers" data-rfqs="RFQ-1 RFQ-2"[^>]*>Remind<\/button>/);
+  assert.match(html, /<summary class="btn btn-sm">More[\s\S]*Copy request[\s\S]*Download PDF/);
+  assert.match(html, /<div class="rec-std-trail"><div class="req-trail" id="reqTrail"[^>]*>\s*<ol class="rec-train rec-train-compact/);
   assert.match(html, /href="#\/purchase-orders\/PO-1"/);
   assert.match(html, /1 of 4 quotes/);
   assert.match(html, /class="is-done">\s*<span class="rec-step-mark" aria-hidden="true">✓/);
   assert.match(html, /class="is-now is-part"[^>]*>\s*<span class="rec-step-mark" aria-hidden="true"><\/span>/);
-  assert.match(html, /Items\[items\].*Sourcing\[sourcing\].*Approval &(?:amp;)? budget\[approval\].*Tracker\[tracker\].*History\[history\]/s);
+  assert.match(html, /Items\[items\]Tracker\[tracker\]History\[history\]/);
+  assert.doesNotMatch(html, /Sourcing|Approval &(?:amp;)? budget|\[approval\]/, "the approval is a Tracker step and History rows, no tab");
 });
 
 test("the request header says the status word the server gave, for every state", () => {
@@ -724,7 +736,7 @@ test("the request header says the status word the server gave, for every state",
   const header = (status, word, rfqs = []) => {
     const container = { querySelector: () => null, querySelectorAll: () => [] };
     view.drawDetail(container, { id: "REQ-1", status, status_word: word, approval: {}, lines: [], page: { lines: {}, buying: {}, trail: { pos: [], rfqs, item_progress: {} } } });
-    return container.innerHTML.slice(0, container.innerHTML.indexOf("req-facts"));
+    return container.innerHTML.slice(0, container.innerHTML.indexOf("rec-std-facts"));
   };
   assert.match(header("approved", "Being bought", [{ no: "RFQ-1", status: "sent", quotes: 0, suppliers: 2 }]), /Being bought/);
   assert.match(header("approved", "Approved"), /Approved/);
@@ -1276,16 +1288,18 @@ test("the RFQ list offers one next-step button or nothing, never a PO number", (
     replies: [{ state: "Sent" }] }, true), /btn-warn[^>]*>Remind</);
 });
 
-test("the automated actor reads Automated action and links to the log only for who may read it", () => {
+test("the automated actor reads Autopilot on every page and links to the log only for who may read it", () => {
   const router = { allowed: true, mayReadAutopilotLog() { return this.allowed; } };
   const UI = load("ui-kit.js", "UI", { escapeHtml: String, Router: router, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
-  assert.equal(UI.actorName("Autopilot"), "Automated action");
+  assert.equal(UI.actorName("Autopilot"), "Autopilot");
+  assert.equal(UI.actorName("Automated action"), "Autopilot", "the server's older name reads the same");
   assert.equal(UI.actorName("Asha Shah"), "Asha Shah");
+  assert.ok(UI.isAutomatedActor("Automated action") && UI.isAutomatedActor("Autopilot") && !UI.isAutomatedActor("Asha Shah"));
   const star = '<span class="ap-star" aria-hidden="true">✦</span>';
-  assert.match(UI.automatedAction("PO-1"), new RegExp(`<a class="po-auto" href="#/automated-report\\?record=PO-1"[^>]*>${star}Automated action</a>`));
-  assert.equal(UI.automatedAction(), `<span class="po-auto">${star}Automated action</span>`);
+  assert.match(UI.automatedAction("PO-1"), new RegExp(`<a class="po-auto" href="#/automated-report\\?record=PO-1"[^>]*>${star}Autopilot</a>`));
+  assert.equal(UI.automatedAction(), `<span class="po-auto">${star}Autopilot</span>`);
   router.allowed = false;
-  assert.equal(UI.automatedAction("PO-1"), `<span class="po-auto">${star}Automated action</span>`);
+  assert.equal(UI.automatedAction("PO-1"), `<span class="po-auto">${star}Autopilot</span>`);
 });
 
 test("the side menu collapse button sits in the Dashboard row; collapsed it shows three bars in the same place", () => {
@@ -1398,37 +1412,105 @@ test("the Buyer's, Manager's and Finance side menus have no Emails link; the oth
   assert.equal(emails.hidden, false);
 });
 
-test("the buyer's requisition list is one row per requisition: items, one quantity only when the units agree, the route's step", () => {
+function buyerListView() {
   const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
-  const formatRupees = load("badges.js", "formatRupees");
+  const rupeeDigits = load("badges.js", "rupeeDigits");
+  const formatRupees = load("badges.js", "formatRupees", { rupeeDigits });
   const formatQty = load("badges.js", "formatQty");
-  const UI = load("ui-kit.js", "UI", { escapeHtml, formatRupees, formatQty, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
+  const UI = load("ui-kit.js", "UI", { escapeHtml, formatRupees, formatQty, rupeeDigits, tidyMoney: load("badges.js", "tidyMoney", { rupeeDigits }),
+    businessToday: () => "2026-12-04", Router: { mayReadAutopilotLog: () => true }, document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
     Auth: { can: () => true }, Notifications: { subscribe() {} }, UI, escapeHtml, plural: load("badges.js", "plural"), statusBadge: (status) => status,
-    businessToday: () => "2026-12-04",
+    businessToday: () => "2026-12-04", RfqsView: { ROUTE_WORDS: {} },
   });
-  const base = { id: "PR-1", status: "approved", stage: "sourcing", requested_by: "Asha", amount: "134800.00", need_by: "2026-12-30" };
+  return { view, UI };
+}
+
+test("the buyer's requisitions: tabs in flow order with To source first to open, one work-list table, the state column named by the tab", () => {
+  const { view, UI } = buyerListView();
+  assert.deepEqual([...view.BUYER_VIEWS.map((v) => v.label)], ["Waiting for approval", "To source", "Getting quotes", "Ordered", "All"]);
+  assert.deepEqual([...view.BUYER_VIEWS.map((v) => v.state)], ["Waiting for", "Route", "Quotes", "Delivery", "Status"]);
+  assert.match(fs.readFileSync(path.join(__dirname, "../ui/js/views/requisitions.js"), "utf8"), /this\.tab = sourcing \? params\.tab \|\| "approved"/, "To source opens first");
+  assert.doesNotMatch(view.BUYER_VIEWS.map((v) => v.label).join(" "), /In sourcing|Mine/);
+
+  for (const tab of view.BUYER_VIEWS) {
+    const columns = view.buyerColumns(tab);
+    assert.deepEqual([...columns.map((c) => c.label)], ["PR no.", "Item", "Qty", "Due", "Requester", tab.state, "Value", "Next step"]);
+    assert.deepEqual([...columns.map((c) => c.type || null)], ["doc", null, "qty", "date", "person", "status", "money", null], "typed columns; the item takes the rest");
+  }
+  const W = UI.COLUMN_WIDTHS;
+  assert.ok(view.REQUESTER_WIDTH >= W.person, "wide enough for a full name");
+  assert.ok(W.doc + W.qty + W.date + view.REQUESTER_WIDTH + W.status + W.money + W.next + 200 <= 1062, "the item keeps 200 px at 1440, menu open");
+
+  // Ordered holds only orders still open; received and closed requests are in All
+  const ordered = view.BUYER_VIEWS.find((v) => v.key === "ordered");
+  assert.equal(ordered.test({ stage: "order", status: "acknowledged" }), true);
+  assert.equal(ordered.test({ stage: "order", status: "received" }), false);
+  assert.equal(ordered.test({ stage: "order", status: "closed" }), false);
+});
+
+test("the buyer's requisition row: +N more items, N items in mixed units, the person or the Autopilot star, paise kept, one Next step", () => {
+  const { view, UI } = buyerListView();
+  const base = { id: "PR-1", workflow_status: "approved", status: "approved", stage: "sourcing", requester_name: "Rahul Deshmukh", amount: "13876.80", need_by: "2026-12-30" };
   const four = { ...base, items: 4, item_names: ["Pump shaft", "Ball bearing", "V-belt", "Enamel paint"],
-    unit_totals: [{ uom: "NOS", qty: "92" }, { uom: "LTR", qty: "12.5" }], first_quantity: "10", first_uom: "NOS", earliest_need_by: "2026-12-16", action: "source", buy_step: "Create RFQ" };
-  const cells = view.buyerCells(four);
+    unit_totals: [{ uom: "NOS", qty: "92" }, { uom: "LTR", qty: "12.5" }], line_quantities: [{ qty: "80", uom: "NOS" }, { qty: "2", uom: "NOS" }, { qty: "10", uom: "NOS" }, { qty: "12.5", uom: "LTR" }],
+    earliest_need_by: "2026-12-16", action: "source", buy_step: "Create RFQ" };
+  const cells = view.buyerCells(four, "approved");
 
-  assert.match(cells.item, />Pump shaft and 3 more</);
-  assert.match(cells.item, /title="Pump shaft\nBall bearing\nV-belt\nEnamel paint"/);  // every item in the tooltip
-  assert.equal(cells.items, "4");
-  // pieces and litres: the unit most lines use leads, the other is marked, and the tooltip lists every unit total
-  assert.match(cells.qty, /^92 pcs <span class="cell-muted" title="92 pcs\n12\.5 litre">\+1 unit<\/span>$/);
-  assert.match(cells.amount, /title="₹1,34,800\.00"[^>]*>₹1\.35 L</);
-  assert.match(cells.due, /16 Dec 2026/);  // the earliest line, not the request's own date
-  assert.equal(cells.actions, undefined);  // no Action column: the buyer opens the requisition to act
+  assert.match(cells.item, />Pump shaft <span class="cell-muted">\+3 more<\/span>/);
+  assert.match(cells.item, /title="Pump shaft\nBall bearing\nV-belt\nEnamel paint"/, "every item on hover");
+  assert.match(cells.qty, /^<span class="cell-muted" title="Pump shaft 80 pcs\nBall bearing 2 pcs\nV-belt 10 pcs\nEnamel paint 12\.5 litre">4 items<\/span>$/, "pieces and litres are never added");
+  assert.equal(view.buyerCells({ ...four, unit_totals: [{ uom: "NOS", qty: "92" }] }).qty, UI.quantity("92", "NOS"), "one unit: its total");
+  assert.equal(cells.due, "2026-12-16", "the earliest line; the work list writes it as 16 Dec");
+  assert.match(cells.requester, />Rahul Deshmukh</);
+  assert.doesNotMatch(cells.requester, /ap-star|Stock check/);
+  assert.equal(cells.amount, '<span class="list-money" data-money-paise>₹13,876.80</span>');
+  assert.equal(cells.items, undefined, "no Items count column");
 
-  const same = view.buyerCells({ ...four, unit_totals: [{ uom: "NOS", qty: "92" }] });
-  assert.equal(same.qty, UI.quantity("92", "NOS"));  // one unit: just the total
-  const three = view.buyerCells({ ...four, unit_totals: [{ uom: "NOS", qty: "92" }, { uom: "LTR", qty: "5" }, { uom: "KGS", qty: "3" }] });
-  assert.match(three.qty, />\+2 units</);
-  const one = view.buyerCells({ ...base, items: 1, item_names: ["Impeller"], first_quantity: "370", first_uom: "NOS", unit_totals: [{ uom: "NOS", qty: "370" }] });
-  assert.match(one.item, />Impeller</);
-  assert.equal(one.items, "1");
-  assert.equal(one.qty, UI.quantity("370", "NOS"));
+  const system = view.buyerCells({ ...four, requester_name: null, owner_name: "Rahul Deshmukh", stock_check_no: "SC-000007" }, "approved");
+  assert.match(system.requester, /title="Raised by stock check SC-000007; Rahul Deshmukh owns it\."><span class="ap-star" aria-hidden="true">✦<\/span>Rahul Deshmukh</);
+  assert.match(view.buyerCells({ ...four, requester_name: null, owner_name: "Asha", asked_by: "MRP release" }).requester, /Raised by an MRP release; Asha owns it/);
+});
+
+test("every buyer row has exactly one Next step: Remind, the buying route's step, Compare or Remind, Follow up, View", () => {
+  const { view } = buyerListView();
+  const row = (extra) => ({ id: "PR-1", workflow_status: "approved", status: "approved", stage: "sourcing", requester_name: "A", amount: "1", item_names: ["X"], ...extra });
+  const step = (r) => {
+    const tab = view.BUYER_VIEWS.find((v) => v.key !== "all" && v.test(r))?.key || "all";
+    const html = view.buyerCells(r, tab).actions;
+    assert.equal((html.match(/btn-next/g) || []).length, 1, `one button: ${html}`);
+    assert.doesNotMatch(html, /btn-primary|btn-warn/);
+    return html;
+  };
+  assert.match(step(row({ workflow_status: "submitted", status: "submitted", stage: "approval", waiting_for: "Vikram Joshi" })), /data-req-step="remind-approver"[^>]*>Remind</);
+  assert.match(step(row({ action: "source", buy_step: "Create PO" })), /data-req-step="source"[^>]*>Create PO</);
+  assert.match(step(row({ action: "source", buy_step: "Ask Manager" })), />Ask Manager</);
+  assert.match(step(row({ action: "source", buy_step: "Create RFQ" })), />Create RFQ</);
+  assert.match(step(row({ action: "order" })), /data-req-step="order"[^>]*>Create PO</);
+  const quoting = { stage: "quotation", quotes: { in: 2, asked: 3, closes: "2026-12-15" } };
+  assert.match(step(row({ ...quoting, action: "compare", action_rfqs: ["RFQ-9"] })), /<a class="btn btn-sm btn-next" href="#\/rfqs\/RFQ-9\?tab=quotes">Compare</);
+  assert.match(step(row({ ...quoting, action: "remind", action_rfqs: ["RFQ-9", "RFQ-10"] })), /data-req-step="remind-suppliers"[^>]*data-rfqs="RFQ-9 RFQ-10"[^>]*>Remind</);
+  const order = (status, confirmed = true) => row({ stage: "order", status: "acknowledged", orders: [{ no: "PO-7", status, confirmed, due: "2026-12-16" }] });
+  assert.match(step(order("acknowledged")), /data-req-step="follow-up"[^>]*data-po="PO-7" data-kind="delivery"[^>]*>Follow up</);
+  assert.match(step(order("sent", false)), /data-po="PO-7" data-kind="order"/, "not yet confirmed: the order reminder");
+  assert.match(step(order("submitted")), /href="#\/purchase-orders\/PO-7">Follow up</, "an order not with the supplier opens the order");
+  assert.match(step(row({ stage: "order", status: "received" })), /href="#\/requisitions\/PR-1">View</, "a request that is done: View");
+  assert.match(step(row({ workflow_status: "rejected", status: "rejected", stage: "ended" })), />View</);
+});
+
+test("the buyer's state column says the tab's own detail, never the tab's name; a chip only when someone must act", () => {
+  const { view } = buyerListView();
+  const r = { id: "PR-1", workflow_status: "approved", status: "approved", amount: "1" };
+  const text = (extra, tab) => view.stateCell({ ...r, ...extra }, tab);
+  assert.match(text({ workflow_status: "submitted", waiting_for: "Vikram Joshi", submitted_at: "2026-11-28T04:00:00Z", waiting_working_days: 4 }, "waiting"),
+    /<span class="status-plain" title="Waiting for Vikram Joshi for 4 working days, since 28 Nov\.">Vikram Joshi · 28 Nov<\/span>/);
+  assert.match(text({ stage: "sourcing", route_words: "will be: 2 contract" }, "approved"), /status-plain[^>]*>Contract</);
+  assert.match(text({ stage: "quotation", quotes: { in: 2, asked: 3, closes: "2026-12-15" } }, "sourcing"), /title="2 of 3 suppliers quoted · closes 15 Dec\.?[^"]*">2 of 3 in</);
+  assert.match(text({ stage: "quotation", quotes: { in: 3, asked: 3, ready: 1 } }, "sourcing"), /pill[^>]*>Ready to award</);
+  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-16" }] }, "ordered"), /status-plain[^>]*>Due 16 Dec</);
+  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-01" }] }, "ordered"), /pill-rejected[^>]*>Late · 1 Dec</);
+  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "sent", confirmed: false }] }, "ordered"), /pill[^>]*>Supplier to confirm</);
+  assert.doesNotMatch(text({ stage: "sourcing" }, "approved"), /To source|Approved/, "To source does not repeat its own name");
 });
 
 test("compact money reads in lakhs and crores, drops trailing zeros and keeps small amounts whole", () => {

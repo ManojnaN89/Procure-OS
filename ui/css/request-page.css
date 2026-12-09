@@ -1,75 +1,26 @@
-/* Purchase request record. Shared record and UI kit styles supply the card, figures, tables and tabs. */
-.req-page .rec-head { align-items: flex-start; padding-block: var(--space-3); }
-.req-page .rec-head-actions { gap: var(--space-2); }
-.req-page .rec-cards .rec-fig:last-child .rec-fig-value { font-size: var(--text-base); }
+/* Purchase request record: the standard header (css/standards.css), the approver's decision under it, the tabs.
+   Shared record and UI kit styles supply the card, tables and tabs. */
 .req-page #reqActionFields:not(:has(#actionNote:not(:empty), #reasonBox:not([hidden]), #lowerBox:not([hidden]))) { display: none; }
-
-.req-rfq-menu { position: relative; }
-.req-rfq-menu > summary { list-style: none; }
-.req-rfq-menu > summary::-webkit-details-marker { display: none; }
-.req-rfq-menu > ul {
-  position: absolute;
-  z-index: 5;
-  inset: calc(100% + 6px) 0 auto auto;
-  width: max-content;
-  max-width: min(23rem, 80vw);
-  max-height: 22rem;
-  overflow: auto;
-  list-style: none;
-  margin: 0;
-  padding: var(--space-1);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-md);
-}
-.req-rfq-menu a {
-  display: flex;
-  gap: var(--space-3);
-  justify-content: space-between;
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
-}
-.req-rfq-menu a:hover, .req-rfq-menu a:focus-visible { background: var(--color-surface-muted); }
-.req-rfq-menu .cell-muted { text-align: right; }
-
-.req-page .pill-brand { background: var(--color-primary-soft); color: var(--color-primary-text); }
 .req-overdue { color: var(--color-danger-text); }
+.req-system { cursor: help; }
 
-/* Header facts: requester, department, due date, estimated value. */
-.req-facts { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin: var(--space-3) 0 0; }
-.req-facts div { display: grid; gap: 2px; }
-.req-facts dt { font-size: var(--text-xs); color: var(--color-text-secondary); }
-.req-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+/* The approver's decision, only for the person whose turn it is. */
+.req-decision { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block: 0 var(--space-3); }
 
-/* Approval and attachments side by side. */
-.req-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
-.req-pair .card { padding: var(--space-3) var(--space-4); }
-.req-pair h2 { font-size: var(--text-base); margin: 0 0 var(--space-2); }
-.req-pair p { margin: 0 0 var(--space-1); }
-.req-risk { color: var(--color-warning-text); }
-
-.req-page .req-trail { overflow-x: auto; }
+/* The one-line trail in the header: the record page's own step lines and big marks give way to the compact trail. */
+.req-page .rec-std-trail .rec-train-compact { display: flex; grid-template-columns: none; padding: 0; }
+.req-page .rec-std-trail .rec-train-compact > li { flex-direction: row; align-items: center; white-space: nowrap; }
+.req-page .rec-std-trail .rec-train-compact > li::before { display: none; }
+.req-page .rec-std-trail .rec-step-mark { width: 16px; height: 16px; margin: 0; }
+.req-page .rec-std-trail .rec-step-lines { display: inline-flex; gap: 4px; overflow-wrap: normal; white-space: nowrap; }
+.req-page .rec-std-trail .rec-step-lines br { display: none; }
 
 .req-record-tabs .cx-tabs { overflow-x: auto; }
 .req-record-tabs [role="tabpanel"]:not([hidden]) { margin-top: var(--space-2); }
-.req-record-tabs tfoot td { background: var(--color-surface-muted); font-weight: 600; }
-.req-approval-budget { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.req-approval-budget > div + div { border-left: 1px solid var(--color-border); }
-.req-approval-budget h2 {
-  font-size: var(--text-base);
-  margin: 0;
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 1px solid var(--color-border);
-}
-.req-approval-budget .facts { margin: 0; padding: var(--space-3) var(--space-4); }
-.req-approval-budget .facts + .facts { border-top: 1px solid var(--color-border); }
-.req-approval-budget .facts > div { display: grid; grid-template-columns: minmax(7rem, 0.7fr) minmax(0, 1fr); }
-
-@media (max-width: 950px) {
-  .req-pair, .req-approval-budget { grid-template-columns: minmax(0, 1fr); }
-  .req-approval-budget > div + div { border-left: 0; border-top: 1px solid var(--color-border); }
-}
-
 .req-page .data-table tfoot td { padding: 11px var(--space-4); font-size: var(--text-sm); font-weight: 600; background: var(--color-surface-muted); }
-.req-facts dd .doc-no { font-weight: 400; }
+
+/* Download PDF prints the record alone: no menu, top bar or controls. */
+@media print {
+  .sidebar, .topbar, #workTabs, .nav-backdrop, .rec-head-actions, .req-decision, .cx-tabs, .back-link { display: none !important; }
+  .req-record-tabs [role="tabpanel"][hidden] { display: none; }
+}

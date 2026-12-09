@@ -1017,7 +1017,7 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         expect(row).to_have_count(1)
         expect(row).to_contain_text("Approved")
         expect(row.get_by_role("cell", name="₹9,500", exact=True)).to_be_visible()
-        row.get_by_role("button").click()  # a request opens as its full page, never a side panel
+        row.locator("[data-row-open]").first.click()  # a request opens as its full page, never a side panel
         expect(page).to_have_url(re.compile(r"/#/requisitions/REQ-"))
         document = page.locator("#appContent")
         expect(page.locator(".suite-side-modal, #requestPreviewPanel")).to_have_count(0)
@@ -1033,8 +1033,9 @@ def test_a_buyer_checks_stock_and_a_small_request_approves_itself(company: Compa
         items = document.get_by_role("table", name="Items")
         expect(items.get_by_role("cell", name="95 pcs")).to_be_visible()
         expect(items.locator("td:nth-child(6) .rq-chip").first).to_be_visible()  # how it will be bought
-        document.get_by_role("tab", name="Approval & budget").click()
-        expect(document.get_by_role("tabpanel", name="Approval & budget")).to_contain_text("Approved automatically")
+        # the approval is a Tracker step and History rows: no tab of its own
+        expect(document.get_by_role("tab", name="Approval & budget")).to_have_count(0)
+        expect(document.get_by_role("tab", name="Tracker", exact=True)).to_be_visible()
         expect(document.locator("i:not(.ti)")).to_have_count(0)
         expect(document.locator("#approveBtn")).to_have_count(0)
         expect(document.get_by_role("link", name="Track", exact=True)).to_have_count(0)
@@ -1073,9 +1074,9 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
         expect(row.get_by_role("cell", name="Waiting for Prakash Stores", exact=True)).to_be_visible()
         no = row.get_attribute("data-row-key")
         assert no
-        row.get_by_role("button").click()
+        row.locator("[data-row-open]").first.click()
         buyer_page = buyer.locator("#appContent")
-        expect(buyer_page.locator(".rec-head")).to_contain_text("Waiting for Prakash Stores")
+        expect(buyer_page.locator(".rec-std-head")).to_contain_text("Waiting for Prakash Stores")
         expect(buyer_page.locator("#approveBtn")).to_have_count(0)
 
         approver = open_app(browser, LAPTOP)
@@ -1101,10 +1102,11 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
         document = approver.locator("#appContent")
         expect(document.locator("#reqTrail")).to_contain_text("Approved")
         expect(document.locator("#reqTrail")).to_contain_text("Prakash Stores")
-        document.get_by_role("tab", name="Approval & budget").click()
-        approval = document.get_by_role("tabpanel", name="Approval & budget")
-        expect(approval).to_contain_text("Prakash Stores")
-        expect(approval).to_contain_text("Approved")
+        expect(document.get_by_role("tab", name="Approval & budget")).to_have_count(0)
+        document.get_by_role("tab", name="History", exact=True).click()
+        history = document.get_by_role("tabpanel", name="History")
+        expect(history).to_contain_text("Prakash Stores")
+        expect(history).to_contain_text("Approved")
         expect(document.locator("#approveBtn")).to_have_count(0)
         approver.goto(f"{URL}/#/requisitions")
         expect(record_rows(approver, "Purchase requisitions")).to_contain_text("Approved")
@@ -1145,35 +1147,36 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         page.locator("#createDraftsBtn").click()
         expect(page.locator("#replenishPanel")).to_contain_text("1 approved automatically")
 
-        record_rows(page, "Purchase requisitions").get_by_role("button").click()
+        record_rows(page, "Purchase requisitions").locator("[data-row-open]").first.click()
         request = page.locator("#appContent")
-        expect(request.locator(".rec-head-title").get_by_text("Approved", exact=True)).to_be_visible()
-        request.get_by_role(
-            "button", name="Create RFQ", exact=True
-        ).click()  # the next step of the line, in the Items tab
+        expect(request.locator(".rec-std-status").get_by_text("Approved", exact=True)).to_be_visible()
+        request.get_by_role("button", name="Create RFQ", exact=True).click()  # the buyer's one next step, in the header
         page.get_by_role("dialog", name=re.compile(r"^Choose how to buy")).get_by_role(
             "button", name="Create RFQ", exact=True
         ).click()
         expect(page.locator("#toastHost")).to_contain_text("quotation request")
         expect(request.get_by_role("button", name="Create RFQ", exact=True)).to_have_count(0)
-        expect(request.get_by_role("button", name="Send 1 RFQ", exact=True)).to_be_visible()
+        expect(request.get_by_role("button", name="Send RFQ", exact=True)).to_be_visible()
         expect(request.get_by_title("Change buying route")).to_be_visible()  # per line, in the Items tab only
-        link = request.get_by_role("link", name=re.compile(r"RFQ-"))
-        expect(link.first).to_be_visible()  # the item links straight to its RFQ
+        expect(request.get_by_text("Open RFQs", exact=False)).to_have_count(0)  # no button that only opens a page
+        request.get_by_role("tab", name="Tracker", exact=True).click()
+        link = request.get_by_role("tabpanel", name="Tracker").get_by_role("link", name=re.compile(r"RFQ-"))
+        expect(link.first).to_be_visible()  # the Tracker links straight to the RFQ
         destinations = {href.split("?")[0] for href in link.evaluate_all("(links) => links.map(link => link.hash)")}
         direct = next(href for href in destinations if href.startswith("#/rfqs/"))
         assert destinations == {direct}  # each opens the RFQ itself, no Track link
-        request.get_by_text("Open RFQs (1)", exact=True).click()
-        expect(request.locator(".req-rfq-menu").get_by_role("link")).to_have_attribute("href", direct)
 
         # Requests to buy: one short line for the route and the next step in words, no chips
         page.get_by_role("navigation", name="Main menu", exact=True).get_by_role(
             "link", name="Requisitions", exact=True
         ).click()
+        page.get_by_role("button", name=re.compile(r"^Getting quotes")).click()
         listed = record_rows(page, "Purchase requisitions")
-        expect(listed.locator('[data-column="route"]')).to_have_text("1 by RFQ")
-        expect(listed.locator('[data-column="next"]')).to_have_text("Send 1 RFQ")
-        expect(listed.locator('[data-column="route"] .pill, [data-column="route"] button')).to_have_count(0)
+        expect(listed.locator('[data-column="state"]')).to_have_text("RFQ to send")
+        expect(listed.locator('[data-column="actions"] .btn-next')).to_have_count(1)  # one Next step per row
+        expect(
+            listed.locator('[data-column="actions"]').get_by_role("link", name="Review", exact=True)
+        ).to_have_attribute("href", direct)
 
         page.goto(f"{URL}/#/rfqs")
         row = page.locator("#tableWrap tbody tr[data-row-key]")

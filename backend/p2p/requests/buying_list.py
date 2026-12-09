@@ -64,6 +64,7 @@ class _Request:
     rfqs: dict[str, dict[str, Any]] = field(default_factory=dict)
     pos: dict[str, dict[str, Any]] = field(default_factory=dict)
     po_lines: set[tuple[str, int]] = field(default_factory=set)
+    po_due: dict[str, date] = field(default_factory=dict)  # the earliest date a line of each order is due
     previews: dict[int, Route] = field(default_factory=dict)  # the route sourcing would give a line, by line number
 
     def preview(self, db: Session, router: buying_route.Router, line: dict[str, Any], today: date) -> Route:
@@ -92,6 +93,8 @@ def summaries(db: Session, requests: list[dict[str, Any]], today: date, *, route
             request = found[str(po["request_no"])]
             request.pos.setdefault(str(po["no"]), po)
             request.po_lines.add((str(po["no"]), int(po["line_no"])))
+            if po["due"] and (str(po["no"]) not in request.po_due or po["due"] < request.po_due[str(po["no"])]):
+                request.po_due[str(po["no"])] = po["due"]
     checked = {
         (c.po_no, c.line_no): c for c in quality_steps.for_lines(db, {k for r in found.values() for k in r.po_lines})
     }
@@ -108,6 +111,8 @@ def summaries(db: Session, requests: list[dict[str, Any]], today: date, *, route
                     "route_words": _route(db, router, request, today),
                     "asked_by": asked_by(heads[no], no in mrp),
                     "buy_step": _buy_step(db, router, request, today),
+                    "quotes": _quotes(request),
+                    "orders": _orders(request),
                 }
     return out
 
@@ -144,6 +149,38 @@ def _buy_step(db: Session, router: buying_route.Router, request: _Request, today
         return None
     waiting = [ln for ln in request.lines if ln["status"] == "open" and not ln["method"]]
     return first_step(request.preview(db, router, ln, today).step for ln in waiting)
+
+
+def _quotes(request: _Request) -> dict[str, Any] | None:
+    """The quotation requests of the list's Quotes column: quotes in of suppliers asked, the first closing date of those
+    still open, and how many are ready to award or wait for the award's approval. None without a quotation request."""
+    rfqs = list(request.rfqs.values())
+    if not rfqs:
+        return None
+    closes = sorted(q["due_date"] for q in rfqs if q["status"] == "sent" and q["due_date"])
+    return {
+        "in": sum(int(q["quotes_in"]) for q in rfqs),
+        "asked": sum(int(q["asked"]) for q in rfqs),
+        "closes": closes[0].isoformat() if closes else None,
+        "ready": sum(1 for q in rfqs if q["to_award"]),
+        "proposed": sum(1 for q in rfqs if q["status"] == "award_proposed"),
+        "draft": sum(1 for q in rfqs if q["status"] == "draft"),
+    }
+
+
+def _orders(request: _Request) -> list[dict[str, Any]]:
+    """The live orders of the list's Delivery column and its Follow up: number, status, whether the supplier confirmed,
+    and the earliest date a line is due."""
+    return [
+        {
+            "no": no,
+            "status": str(po["status"]),
+            "confirmed": po["acknowledged_at"] is not None,
+            "due": request.po_due[no].isoformat() if no in request.po_due else None,
+            "supplier": short_name(po["supplier"], str(po["supplier_code"])),
+        }
+        for no, po in sorted(request.pos.items())
+    ]
 
 
 def _next(request: _Request, lines: list[quality_steps.LineCheck]) -> str | None:
@@ -239,6 +276,7 @@ _LINES = """
 _RFQS = """
     select distinct on (x.request_no, q.no) x.request_no, q.no, q.status, q.due_date,
            (select min(l.need_by) from rfq_line l where l.rfq_no = q.no) as need_by,
+           quotes.n as quotes_in, asked.n as asked,
            q.status = 'sent' and quotes.n > 0 and (q.due_date < :today or quotes.n >= asked.n) as to_award
     from (
         select request_no, rfq_no from sourcing_decision where request_no = any(:n) and rfq_no is not null

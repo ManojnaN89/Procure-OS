@@ -60,13 +60,16 @@ const RequisitionsView = {
     { key: "all", label: "All", test: () => true },
   ],
 
-  /** The buyer's tabs: the specific views first, "All" last. A request is where its stage says. */
+  /**
+   * The buyer's tabs in the order the work flows, "All" last; To source is the default. A request is where its stage
+   * says; Ordered holds only orders still open. `state` heads the one column that changes with the tab.
+   */
   BUYER_VIEWS: [
-    { key: "approved", label: "To source", test: (r) => r.workflow_status === "approved" && r.stage === "sourcing" },
-    { key: "sourcing", label: "In sourcing", test: (r) => r.workflow_status === "approved" && r.stage === "quotation" },
-    { key: "ordered", label: "Ordered", test: (r) => r.stage === "order" },
-    { key: "waiting", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(r.workflow_status) },
-    { key: "all", label: "All", test: () => true },
+    { key: "waiting", label: "Waiting for approval", state: "Waiting for", test: (r) => ["pending", "submitted"].includes(r.workflow_status) },
+    { key: "approved", label: "To source", state: "Route", test: (r) => r.workflow_status === "approved" && r.stage === "sourcing" },
+    { key: "sourcing", label: "Getting quotes", state: "Quotes", test: (r) => r.workflow_status === "approved" && r.stage === "quotation" },
+    { key: "ordered", label: "Ordered", state: "Delivery", test: (r) => r.stage === "order" && !["received", "closed"].includes(r.status) },
+    { key: "all", label: "All", state: "Status", test: () => true },
   ],
 
   viewKey() {
@@ -117,9 +120,10 @@ const RequisitionsView = {
     const context = Router.context;
     if (context?.tab?.key === "requisitions") context.tab = { ...context.tab, label: title };
     const preferred = params.tab || this.savedView();
-    this.tab = sourcing ? params.tab || "open"
+    this.tab = sourcing ? params.tab || "approved"
       : ({ mine_open: "open", mine: "all" })[preferred] || preferred || (this.requester ? "all" : "open");
-    this.mine = ownOnly || params.mine === "1" || ["mine", "mine_open"].includes(params.tab);
+    // the buyer's list has no Mine filter: one buyer holds every row
+    this.mine = !sourcing && (ownOnly || params.mine === "1" || ["mine", "mine_open"].includes(params.tab));
     this.includeMaterial = material;
     this.listTable = null;
     const canRun = Auth.can("replenishment.run");
@@ -135,7 +139,7 @@ const RequisitionsView = {
       ${sourcing ? '<div id="requestRecommendations"></div>' : ""}
       <div class="buying-list-tools">
         <div id="reqTabs"></div><div class="table-toolbar">
-          ${!ownOnly && Auth.can("request.view", "audit.view") ? `<label class="u-row"><input type="checkbox" id="mineRequests"${this.mine ? " checked" : ""}> Mine</label>` : ""}
+          ${!sourcing && !ownOnly && Auth.can("request.view", "audit.view") ? `<label class="u-row"><input type="checkbox" id="mineRequests"${this.mine ? " checked" : ""}> Mine</label>` : ""}
           <label class="table-search"><span class="sr-only">Search requests</span><input id="listSearch" type="search" placeholder="Search requests" value="${this.esc(params.search)}"></label>
         </div>
       </div>
@@ -164,15 +168,13 @@ const RequisitionsView = {
       const query = new URLSearchParams();
       if (this.mine) query.set("mine", "true");
       if (this.sourcing) query.set("buying", "true");
-      // the rows are drawn without waiting for the quotation requests: they only decide the "Send RFQs" button
-      const rfqsRead = this.sourcing ? this.readRfqs() : null;
+      // the buyer's rows carry their own next step (the server's action, RFQs and orders): no read of /api/rfqs
       const [rows, material] = await Promise.all([
         API.getJSON(`/api/requisitions${query.size ? `?${query}` : ""}`),
         this.includeMaterial ? API.getJSON("/api/material-requests/mine?worklist=true") : { requests: [] },
       ]);
       if (!wrap.isConnected || turn !== this.listTurn) return;
       for (const row of rows) row.rfq_work = this.quotationWork(row, new Map());
-      rfqsRead?.then((rfqs) => { for (const row of rows) row.rfq_work = this.quotationWork(row, rfqs); });
       const materialByPurchase = new Map(material.requests.flatMap((r) => (r.purchases || []).map((p) => [p.id, r.no])));
       const purchases = rows.filter((r) => {
         const materialNo = materialByPurchase.get(r.id);
@@ -231,7 +233,8 @@ const RequisitionsView = {
       view = views.find((item) => ["drafts", "waiting", "approved", "all"].includes(item.key) && item.test(highlighted));
       this.tab = view.key;
     }
-    const pick = this.sourcing && Auth.can("rfq.create", "rfq.send") ? "source"
+    // the buyer's bulk action (choose how to buy) only on To source; on Getting quotes each row's Review opens its RFQ to send
+    const pick = this.sourcing && Auth.can("rfq.create") && view.key === "approved" ? "source"
       : view.key === "needs_me" && Auth.can("request.approve") ? "approve" : "";
     const rows = this.rows.filter(view.test);
     tabs.innerHTML = UI.filterChips({
@@ -245,17 +248,17 @@ const RequisitionsView = {
       this.drawList();
       tabs.querySelector(`[data-filter-key="${key}"]`)?.focus();
     });
-    const primaryBulk = pick === "approve" || this.sourcing && Auth.can("rfq.create");
+    const primaryBulk = Boolean(pick);
     const bulk = pick ? UI.bulkBar({ actions: (primaryBulk ? `<button type="button" class="btn btn-sm" data-req-bulk>${pick === "source" ? "Choose how to buy" : "Approve selected"}</button>` : "")
-      + (this.sourcing && Auth.can("rfq.send") ? '<button type="button" class="btn btn-sm" data-req-send-rfqs disabled>Send RFQs</button>' : "") }) : "";
+}) : "";
     const now = Date.now();
     const recent = (r) => {
       const age = now - Date.parse(r.created_at);
       return !r.material && age >= 0 && age < 5 * 60 * 1000;
     };
     const table = UI.dataTable({
-      label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: this.sourcing ? 960 : 740,
-      columns: this.sourcing ? this.buyerColumns() : [
+      label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: this.sourcing ? undefined : 740, worklist: this.sourcing,
+      columns: this.sourcing ? this.buyerColumns(view) : [
         { key: "request", label: "Request and items" },
         { key: "status", label: "Status", width: 130 },
         { key: "stage", label: "Where it is now", width: 132 },
@@ -269,8 +272,9 @@ const RequisitionsView = {
         selectable: pick !== "source" || (r.workflow_status || r.status) === "approved",
         values: { request: [r.title || r.id, ...(r.purchases || []).map((p) => p.id)].join(" "), amount: r.amount,
           due: this.sourcing ? r.earliest_need_by || r.need_by : r.need_by,
-          item: (r.item_names || []).join(" "), items: this.itemCount(r), no: r.id },
-        cells: this.sourcing ? this.buyerCells(r) : {
+          item: (r.item_names || []).join(" "), items: this.itemCount(r), no: r.id,
+          requester: this.sourcing ? this.requesterName(r) : undefined, state: this.sourcing ? this.stateText(r, view.key) : undefined },
+        cells: this.sourcing ? this.buyerCells(r, view.key) : {
           request: UI.recordButton([r.title || r.id, r.items === 1 && r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : ""].filter(Boolean).join(" · "),
             r.title && r.title !== r.id ? r.id : "") + (r.material ? (r.purchases || []).map((p) =>
               `<div>${UI.documentNumber(p.id, { href: p.can_open ? this.requestHref(p.id) : this.materialHref(r.id) })}</div>`).join("") : ""),
@@ -285,9 +289,6 @@ const RequisitionsView = {
     });
     wrap.innerHTML = `<div class="card req-list">${bulk}${table}</div>${rows.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
     const button = wrap.querySelector("[data-req-bulk]");
-    const send = wrap.querySelector("[data-req-send-rfqs]");
-    const sendable = (keys) => [...new Set(rows.filter((row) => keys.includes(row.id))
-      .flatMap((row) => this.sendableRfqs(row)))];
     this.listTable = UI.bindTable(wrap.firstElementChild, {
       onOpen: (key, opener) => this.previewRequest(key, opener),
       onSelection: (keys) => {
@@ -295,14 +296,10 @@ const RequisitionsView = {
           button.disabled = !keys.length;
           button.classList.toggle("btn-primary", Boolean(keys.length));
         }
-        if (send) {
-          const pending = sendable(keys).length;
-          send.disabled = !pending;
-          send.textContent = pending ? `Send RFQs · ${pending}` : "Send RFQs";
-        }
       },
     });
     this.listTable.search(document.getElementById("listSearch")?.value || "");
+    if (this.sourcing) this.wireRowSteps(wrap, rows);
     if (highlighted) {
       wrap.querySelector(`[data-row-key="${CSS.escape(highlighted.id)}"]`)?.scrollIntoView({ block: "nearest" });
       this.scrollToHighlight = false;
@@ -321,29 +318,28 @@ const RequisitionsView = {
         finally { if (button.isConnected) button.disabled = false; }
       }
     };
-    if (send) send.onclick = () => {
-      const keys = this.listTable.selected();
-      const rfqs = sendable(keys);
-      if (!rfqs.length) return;
-      const records = rows.filter((row) => keys.includes(row.id));
-      return this.sendRfqs(send, rfqs, document.getElementById("reqBulkNote"), () => this.loadList(), records);
-    };
   },
 
-  /** The buyer's list: one row per requisition (never per line), its items, quantity, value and earliest due date apart. */
-  buyerColumns() {
+  /**
+   * The buyer's list, one work-list table on every tab (ui/STANDARDS.md): one row per requisition (never per line),
+   * PR no. · Item · Qty · Due · Requester · the tab's state column · Value · Next step. The requester column is wide
+   * enough for a full name.
+   */
+  buyerColumns(view) {
     return [
-      { key: "no", label: "PR no.", width: 126 },
+      { key: "no", label: "PR no.", type: "doc" },
       { key: "item", label: "Item" },
-      { key: "items", label: "Items", numeric: true, width: 56 },
-      { key: "qty", label: "Qty", numeric: true, width: 84 },
-      { key: "amount", label: "Value", numeric: true, width: 84 },
-      { key: "due", label: "Due date", width: 100 },
-      { key: "requester", label: "Requester", width: 100 },
-      { key: "route", label: "Route", width: 124 },
-      { key: "status", label: "Status", width: 100 },
+      { key: "qty", label: "Qty", type: "qty" },
+      { key: "due", label: "Due", type: "date" },
+      { key: "requester", label: "Requester", type: "person", width: this.REQUESTER_WIDTH },
+      { key: "state", label: view?.state || "Status", type: "status" },
+      { key: "amount", label: "Value", type: "money" },
+      UI.nextStepColumn(),
     ];
   },
+
+  /** Wide enough for "Rahul Deshmukh" with the Autopilot star before it. */
+  REQUESTER_WIDTH: 140,
 
   prButton(id) {
     return `<button class="suite-record" type="button" data-row-open><span class="suite-cell-text suite-record-name doc-no">${this.esc(id)}</span></button>`;
@@ -351,36 +347,185 @@ const RequisitionsView = {
 
   itemCount(r) { return (r.item_names || []).length || Number(r.items) || 0; },
 
-  /** "Ball bearing 6204 and 3 more", with every item in the tooltip; one item shows just its name. */
+  /** "Ball bearing 6204 +3 more", with every item on hover; one item shows just its name. */
   itemCell(names, fallback) {
     if (!names?.length) return UI.tableText(fallback);
-    const text = names.length > 1 ? `${names[0]} and ${names.length - 1} more` : names[0];
-    return UI.tableText(text, "", names.join("\n"));
+    if (names.length === 1) return UI.tableText(names[0]);
+    return `<span class="suite-cell-text" title="${this.esc(names.join("\n"))}">${this.esc(names[0])} <span class="cell-muted">+${names.length - 1} more</span></span>`;
   },
 
-  /** The total of the unit most lines use; "+1 unit" in muted text, with every unit's total in the tooltip, when the
-   *  requisition has others. */
+  /** One unit: its total ("410 pcs"). Lines in different units: "4 items", with each line's quantity on hover. */
   quantityCell(r) {
     const totals = (r.unit_totals || []).map((t) => UI.quantity(t.qty, t.uom));
     if (!totals.length) return "—";
     if (totals.length === 1) return totals[0];
-    return `${totals[0]} <span class="cell-muted" title="${this.esc(totals.join("\n"))}">+${plural(totals.length - 1, "unit")}</span>`;
+    const names = r.item_names || r.items || [];
+    const lines = (r.line_quantities || []).map((q, i) => `${names[i] || "Item"} ${UI.quantity(q.qty, q.uom)}`);
+    const count = this.itemCount(r) || lines.length || totals.length;
+    return `<span class="cell-muted" title="${this.esc((lines.length ? lines : totals).join("\n"))}">${this.esc(plural(count, "item"))}</span>`;
   },
 
-  buyerCells(r) {
+  /** Who asked: the person. A request the system made shows its owner with the Autopilot star, the reason on hover. */
+  requesterName(r) {
+    return r.requester_name || r.owner_name || "Autopilot";
+  },
+
+  systemReason(r) {
+    const why = { "MRP release": "Raised by an MRP release", "Automatic reorder": "Raised by the automatic reorder run" }[r.asked_by]
+      || (r.stock_check_no ? `Raised by stock check ${r.stock_check_no}` : "Raised by the system");
+    return r.owner_name ? `${why}; ${r.owner_name} owns it.` : `${why}.`;
+  },
+
+  requesterCell(r) {
+    if (r.requester_name) return UI.tableText(r.requester_name);
+    return `<span class="suite-cell-text req-system" title="${this.esc(this.systemReason(r))}">${UI.autopilotStar()}${this.esc(this.requesterName(r))}</span>`;
+  },
+
+  /** The tab's own state, never the tab's name again: [text, chip tone or "" for plain words, hover reason]. */
+  stateOf(r, tab) {
+    if (tab === "all") {
+      const own = this.buyerTab(r);
+      if (own === "waiting") return ["Waiting for approval", "waiting", `Waiting for ${r.waiting_for || "approval"}.`];
+      if (own === "approved") return ["To source", "", this.routeLine(r)];
+      tab = own || "all";
+    }
+    if (tab === "waiting") {
+      const day = r.submitted_at ? UI.listDate(String(r.submitted_at).slice(0, 10)) : "";
+      const days = r.waiting_working_days != null ? ` for ${plural(r.waiting_working_days, "working day")}` : "";
+      return [`${r.waiting_for || "Approver"}${day ? ` · ${day}` : ""}`, "", `Waiting for ${r.waiting_for || "approval"}${days}${day ? `, since ${day}` : ""}.`];
+    }
+    if (tab === "approved") return [this.routeWord(r), "", this.routeLine(r)];
+    if (tab === "sourcing") {
+      const q = r.quotes || {};
+      if (q.ready) return ["Ready to award", "waiting", r.next_step || ""];
+      if (q.proposed) return ["Award with Manager", "", r.next_step || ""];
+      if (r.action === "send") return ["RFQ to send", "waiting", r.next_step || ""];
+      const closes = q.closes ? ` · closes ${UI.listDate(q.closes)}` : "";
+      return [`${q.in || 0} of ${q.asked || 0} in`, "", `${q.in || 0} of ${plural(q.asked || 0, "supplier")} quoted${closes}. ${r.next_step || ""}`.trim()];
+    }
+    if (tab === "ordered") return this.deliveryState(r);
+    return [r.status_word || UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), "", r.next_step || ""];
+  },
+
+  /** Where the open orders stand, the one most in need of a person first. */
+  deliveryState(r) {
+    const orders = (r.orders || []).filter((o) => !["received", "closed"].includes(o.status));
+    const has = (...statuses) => orders.some((o) => statuses.includes(o.status));
+    const reason = r.next_step || "";
+    if (has("draft", "submitted")) return ["PO to approve", "waiting", `The purchase order waits for its approval. ${reason}`.trim()];
+    if (has("approved")) return ["PO to send", "waiting", reason];
+    if (orders.some((o) => o.status === "sent" && !o.confirmed)) return ["Supplier to confirm", "waiting", reason];
+    const due = orders.map((o) => o.due).filter(Boolean).sort()[0] || r.order_due;
+    const late = due && due < businessToday();
+    const when = due ? `Due ${UI.listDate(due)}. ` : "";
+    if (has("part_received")) return ["Part received", "waiting", `${when}${reason}`.trim()];
+    if (late) return [`Late · ${UI.listDate(due)}`, "rejected", `Confirmed by the supplier, due ${UI.listDate(due)}. ${reason}`.trim()];
+    return [due ? `Due ${UI.listDate(due)}` : "Confirmed", "", `Confirmed by the supplier. ${when}${reason}`.trim()];
+  },
+
+  stateText(r, tab) { return this.stateOf(r, tab)[0]; },
+
+  stateCell(r, tab) {
+    const [text, tone, reason] = this.stateOf(r, tab);
+    return UI.statusChip(text, tone || "draft", { act: Boolean(tone), reason });
+  },
+
+  /** The first tab (not All) the request sits on; "" for a request that is done or stopped. */
+  buyerTab(r) {
+    return this.BUYER_VIEWS.find((view) => view.key !== "all" && view.test(r))?.key || "";
+  },
+
+  /**
+   * The row's one next step, from the tab the request sits on: Remind the approver; Create PO, Create RFQ or Ask
+   * Manager (the buying route); Compare once quotes are ready, else Remind the suppliers; Follow up an open order; View
+   * for a request that is done. { verb, step } runs an existing service from the list; { verb, href } opens a page.
+   */
+  buyerStep(r) {
+    const open = { verb: "View", href: this.requestHref(r.id) };
+    const rfqs = r.action_rfqs || [];
+    const rfqHref = (no, tab = "") => `#/rfqs/${encodeURIComponent(no)}${tab ? `?tab=${tab}` : ""}`;
+    switch (this.buyerTab(r)) {
+      case "waiting": return { verb: "Remind", step: "remind-approver" };
+      case "approved":
+        if (r.action === "source") return { verb: r.buy_step || "Create RFQ", step: "source" };
+        if (r.action === "order") return { verb: "Create PO", step: "order" };
+        return open;
+      case "sourcing": {
+        if (r.action === "compare" && rfqs.length) return { verb: "Compare", href: rfqHref(rfqs[0], "quotes") };
+        if (r.action === "remind" && rfqs.length) return { verb: "Remind", step: "remind-suppliers", rfqs };
+        if (r.action === "send" && rfqs.length) return { verb: "Review", href: rfqHref(rfqs[0]) };
+        const quoted = (r.buying_routes || []).map((route) => route.rfq).find(Boolean);
+        return r.quotes?.proposed && quoted ? { verb: "Compare", href: rfqHref(quoted, "quotes") } : open;
+      }
+      case "ordered": {
+        const orders = r.orders || [];
+        const held = orders.filter((o) => ["sent", "acknowledged", "part_received"].includes(o.status));
+        if (held.length === 1) {
+          const [po] = held;
+          return { verb: "Follow up", step: "follow-up", po: po.no, kind: po.status === "sent" && !po.confirmed ? "order" : "delivery" };
+        }
+        const first = held[0] || orders.find((o) => !["received", "closed"].includes(o.status));
+        return { verb: "Follow up", href: held.length > 1 || !first ? this.requestHref(r.id) : `#/purchase-orders/${encodeURIComponent(first.no)}` };
+      }
+      default: return open;
+    }
+  },
+
+  buyerCells(r, tab = "all") {
     const due = r.earliest_need_by || r.need_by;
-    const late = due && due < businessToday() && !["order"].includes(r.stage);
+    const late = due && due < businessToday() && r.stage !== "order";
+    const step = this.buyerStep(r);
     return {
       no: this.prButton(r.id),
       item: this.itemCell(r.item_names, r.title || r.id),
-      items: String(this.itemCount(r) || "—"),
       qty: this.quantityCell(r),
-      amount: UI.compactMoneySpan(r.amount),
-      due: late ? `<span class="req-overdue">${this.esc(UI.date(due))}</span>` : UI.date(due),
-      requester: UI.tableText(this.askedBy(r)),
-      route: UI.tableText(this.routeWord(r)),
-      status: statusBadge(r.purchase_status || r.status, r.status_word),
+      due: !due ? "—" : late ? `<span class="req-overdue">${this.esc(UI.listDate(due))}</span>` : due,
+      requester: this.requesterCell(r),
+      state: this.stateCell(r, tab),
+      amount: UI.listMoney(r.amount),
+      actions: UI.nextStep(step.verb, step.href ? { href: step.href }
+        : { data: { reqStep: step.step, req: r.id, rfqs: (step.rfqs || []).join(" "), po: step.po || "", kind: step.kind || "" } }),
     };
+  },
+
+  /** The Next step buttons that run a service from the list; each confirms first and reads the list again after. */
+  wireRowSteps(root, rows) {
+    root.querySelectorAll("button[data-req-step]").forEach((button) => {
+      button.onclick = () => this.rowStep(button, rows.find((r) => r.id === button.dataset.req));
+    });
+  },
+
+  async rowStep(button, r) {
+    if (!r || button.disabled) return;
+    const { reqStep: step, po, kind } = button.dataset;
+    const rfqs = (button.dataset.rfqs || "").split(" ").filter(Boolean);
+    const id = encodeURIComponent(r.id);
+    const asks = {
+      "remind-approver": { title: `Remind ${r.waiting_for || "the approver"} about ${r.id}?`, confirmLabel: "Send reminder" },
+      source: { title: `Choose how to buy ${r.id}?`, confirmLabel: button.textContent.trim(),
+        message: "Apply the buying rules to the items not yet routed and prepare any quotation requests for you to review." },
+      order: { title: `Make the purchase orders for ${r.id}?`, message: "Orders are made for the items that are ready to buy.", confirmLabel: "Create PO" },
+    };
+    if (step === "remind-suppliers") return this.remindSuppliers(button, rfqs);
+    if (step === "follow-up") return this.followUp(button, po, kind);
+    if (!asks[step] || !await UI.confirmAction(asks[step]) || !button.isConnected) return;
+    if (step === "source") {
+      button.disabled = true;
+      try { await this.actOnSelected("source", [r.id]); } finally { if (button.isConnected) button.disabled = false; }
+      return;
+    }
+    const href = this.highlightHref(r.id);
+    if (step === "remind-approver") {
+      const res = await this.send(button, `/api/requisitions/${id}/remind-approver`, {}, null, "");
+      return res.ok ? UI.actionToast({ outcome: "Reminder sent", number: r.id, detail: res.data.reminded, href })
+        : UI.toast(this.failWords(res, "The reminder was not sent."), "error");
+    }
+    if (step === "order") {
+      const res = await this.send(button, `/api/requisitions/${id}/order`, {}, null, "");
+      if (!res.ok) return UI.toast(this.failWords(res, "The orders could not be made."), "error");
+      UI.toast(`${r.id} · Orders are being made`, "success", href);
+      return this.loadList();
+    }
   },
 
   /** The approved requisitions still to source, one row each: what the dashboard card and the menu badge count. */
@@ -1760,21 +1905,85 @@ const RequisitionsView = {
     });
   },
 
+  /** The header's More: Copy request and Download PDF, and Withdraw or Cancel where the person may. */
   requestActions(r) {
     const a = r.approval || {};
     return [
+      a.can_copy && r.mine ? '<button type="button" class="btn btn-sm" id="copyBtn">Copy request</button>' : "",
+      '<button type="button" class="btn btn-sm" id="reqPdfBtn">Download PDF</button>',
       a.can_withdraw ? '<button type="button" class="btn btn-sm" id="withdrawBtn">Withdraw</button>' : "",
       a.can_cancel ? '<button type="button" class="btn btn-sm" id="cancelReqBtn">Cancel request</button>' : "",
-      a.can_remind ? '<button type="button" class="btn btn-sm" id="remindBtn">Send reminder</button>' : "",
-      a.can_copy && r.mine ? '<button type="button" class="btn btn-sm" id="copyBtn">Copy request</button>' : "",
     ].filter(Boolean);
   },
 
-  mainAction(r) {
-    if (r.approval?.can_submit) return `<button type="button" class="btn btn-primary" id="submitBtn">
-      ${r.status === "returned" ? "Resubmit for approval" : "Submit for approval"}</button>`;
-    const rfqs = this.sendableRfqs(r);
-    return rfqs.length ? `<button type="button" class="btn btn-primary" id="reqSendRfqs">Send ${plural(rfqs.length, "RFQ")}</button>` : "";
+  /**
+   * The person's one next step on the record, in the list's words: Submit; Remind the approver; Create RFQ, Ask Manager
+   * or Create PO (the buying route); Send RFQ; Compare once quotes are ready, else Remind the suppliers; Follow up an
+   * order with the supplier. Null when nothing is theirs to do (an approver decides in the area under the header).
+   */
+  recordStep(r, p, docs) {
+    const a = r.approval || {};
+    if (a.can_submit) return { verb: r.status === "returned" ? "Resubmit" : "Submit", id: "submitBtn", title: "Submit for approval" };
+    if (a.can_act) return null;
+    if (a.can_remind) return { verb: "Remind", id: "remindBtn", title: "Remind the approver" };
+    if (a.can_source) {
+      const steps = (r.lines || []).filter((line) => line.status !== "cancelled" && !line.source)
+        .map((line) => p.lines?.[line.line_no]?.route?.step).filter(Boolean);
+      return { verb: steps[0] || "Create RFQ", data: { lineStep: "source" } };
+    }
+    if ((r.lines || []).some((line) => RequisitionTabs.nextStep(r, p, line)?.step === "order")) return { verb: "Create PO", data: { lineStep: "order" } };
+    if (this.sendableRfqs(r).length) return { verb: "Send RFQ", id: "reqSendRfqs" };
+    const sent = docs.liveRfqs.filter((doc) => doc.status === "sent");
+    const ready = sent.filter((doc) => doc.quotes > 0 && (doc.quotes >= doc.suppliers || (doc.due_date && doc.due_date < businessToday())));
+    if (ready.length && Auth.can("rfq.create")) return { verb: "Compare", href: `#/rfqs/${encodeURIComponent(ready[0].no)}?tab=quotes` };
+    if (sent.length && Auth.can("rfq.send")) return { verb: "Remind", data: { recordStep: "remind-suppliers", rfqs: sent.map((doc) => doc.no).join(" ") }, title: "Remind the suppliers" };
+    const held = docs.pos.filter((doc) => ["sent", "acknowledged", "part_received"].includes(doc.status));
+    if (!held.length || !Auth.can("po.send")) return null;
+    if (held.length > 1) return { verb: "Follow up", data: { recordStep: "tracker" }, title: "Open the orders in the Tracker" };
+    return { verb: "Follow up", data: { recordStep: "follow-up", po: held[0].no, kind: held[0].status === "sent" ? "order" : "delivery" } };
+  },
+
+  recordPrimary(r, p, docs) {
+    const step = this.recordStep(r, p, docs);
+    return step ? UI.nextStep(step.verb, { href: step.href || "", data: step.data || {}, id: step.id || "", title: step.title || "" }) : "";
+  },
+
+  /** The record's own steps (remind the suppliers, follow up an order, open the Tracker) and Download PDF. */
+  wireRecordStep(r, root, refresh) {
+    root.querySelector("#reqPdfBtn")?.addEventListener("click", () => window.print());
+    root.querySelectorAll("[data-record-step]").forEach((button) => {
+      button.onclick = async () => {
+        const { recordStep: step, po, kind } = button.dataset;
+        if (step === "tracker") return UI.showTab("reqRecordTabs", "tracker");
+        const rfqs = (button.dataset.rfqs || "").split(" ").filter(Boolean);
+        if (step === "remind-suppliers" && await this.remindSuppliers(button, rfqs)) await refresh();
+        if (step === "follow-up" && await this.followUp(button, po, kind)) await refresh();
+      };
+    });
+  },
+
+  /** Asks, then emails the suppliers who have not quoted (the RFQ reminder service). True when it went. */
+  async remindSuppliers(button, rfqs) {
+    if (!rfqs.length || !await UI.confirmAction({ title: `Remind the suppliers who have not quoted on ${rfqs.join(", ")}?`, confirmLabel: "Send reminder" })
+      || !button.isConnected) return false;
+    let sent = 0;
+    for (const no of rfqs) {
+      const res = await this.send(button, `/api/rfqs/${encodeURIComponent(no)}/remind`, {}, null, "");
+      if (!res.ok) { UI.toast(this.failWords(res, `${no}: the reminder was not sent.`), "error"); return false; }
+      sent += Number(res.data.sent) || 0;
+    }
+    UI.actionToast({ outcome: "Reminder sent", number: rfqs.join(", "), detail: sent ? plural(sent, "supplier") : "No supplier was due a reminder",
+      href: `#/rfqs/${encodeURIComponent(rfqs[0])}` });
+    return true;
+  },
+
+  /** Asks, then emails the supplier holding the order (Follow up: the order's reminder service). True when it went. */
+  async followUp(button, po, kind) {
+    if (!po || !await UI.confirmAction({ title: `Email a reminder for ${po}?`, confirmLabel: "Send reminder" }) || !button.isConnected) return false;
+    const res = await this.send(button, `/api/purchase-orders/${encodeURIComponent(po)}/remind`, { kind }, null, "");
+    if (!res.ok) { UI.toast(this.failWords(res, "The reminder was not sent."), "error"); return false; }
+    UI.actionToast({ outcome: "Reminder sent", number: po, detail: res.data.sent_to, href: `#/purchase-orders/${encodeURIComponent(po)}` });
+    return true;
   },
 
   wireBuyingActions(r, root, refresh) {
@@ -2054,14 +2263,14 @@ const RequisitionsView = {
     const docs = this.pageDocuments(r, p);
     const approval = this.pageApproval(r, p);
     const active = container.querySelector('#reqRecordTabs [aria-selected="true"]')?.dataset.tab;
+    const decision = this.decisionButtons(r);
+    // the approval is a step of the Tracker and rows of History: no tab of its own
     container.innerHTML = `<div class="rec-page req-page po-record">
-      ${this.backLink()}${this.pageHeader(r, p, docs)}
+      ${this.backLink()}${this.pageHeader(r, p, docs, approval)}
+      ${decision ? `<div class="req-decision" id="reqActions">${decision}</div>` : ""}
       <div id="reqActionFields">${this.actionFields(r)}</div>
-      ${this.pageTrail(r, p, docs, approval)}
       <div class="req-record-tabs">${UI.tabs("reqRecordTabs", [
         { key: "items", label: "Items", count: this.liveCount(r), html: RequisitionTabs.items(r, p) },
-        { key: "sourcing", label: "Sourcing", html: RequisitionTabs.sourcing(r, p) },
-        { key: "approval", label: "Approval & budget", html: RequisitionTabs.approval(r, p) },
         TrackerTab.tab(r.id),
         { key: "history", label: "History", html: RequisitionTabs.history(p, r.id) },
       ], active)}</div>
@@ -2070,14 +2279,9 @@ const RequisitionsView = {
     UI.loadStyles("/css/requisition-detail.css");
     void TrackerTab.mount(container);
     const refresh = () => this.renderDetail(container, r.id, true);
-    const menu = container.querySelector(".req-rfq-menu");
-    menu?.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || !menu.open) return;
-      menu.open = false;
-      menu.querySelector("summary").focus();
-    });
     this.wireApproval(r, container, refresh);
     this.wireBuyingActions(r, container, refresh);
+    this.wireRecordStep(r, container, refresh);
     RequisitionTabs.wireItems(r, container, refresh);
     this.wireForwardBuy(r.forward_buy, container, refresh);
     this.wirePath(r, container, refresh);
@@ -2106,42 +2310,51 @@ const RequisitionsView = {
 
   STATUS_TONES: { draft: "draft", returned: "waiting", rejected: "rejected", cancelled: "draft", approved: "approved", closed: "draft" },
 
-  /** The header's status: the server's word for the request (the list and the Tracker say the same one), with a tone. */
+  /** The header's status: the server's word for the request (the list and the Tracker say the same one), with a tone;
+   *  a chip only while someone must act on it (waiting for approval, sent back), else plain words. */
   pageStatus(r, p, docs) {
     const status = r.workflow_status || r.status;
     const tone = ["pending", "submitted"].includes(status) ? "waiting"
       : status === "approved" && docs.openRfqs.length ? "info" : this.STATUS_TONES[r.status] || "info";
-    return [r.status_word || UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), tone];
+    return [r.status_word || UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), tone, ["pending", "submitted", "returned"].includes(status)];
   },
 
+  /** The approver's decision: shown under the header only to the person whose turn it is. */
   decisionButtons(r) {
     if (!r.approval?.can_act) return "";
-    return `<button type="button" class="btn btn-danger" id="rejectBtn">Reject</button>
-      <button type="button" class="btn" id="returnBtn">Send back</button>
+    return `<button type="button" class="btn btn-primary rec-main-action" id="approveBtn">Approve</button>
       <button type="button" class="btn" id="lowerBtn">Approve less</button>
-      <button type="button" class="btn btn-primary rec-main-action" id="approveBtn">Approve</button>`;
+      <button type="button" class="btn" id="returnBtn">Send back</button>
+      <button type="button" class="btn btn-danger" id="rejectBtn">Reject</button>`;
   },
 
-  pageHeader(r, p, docs) {
-    const [label, tone] = this.pageStatus(r, p, docs);
-    return `<header class="card rec-head">
-      <div><div class="rec-head-title"><h1><span class="doc-no">${this.esc(r.id)}</span><span class="req-title"> · ${this.esc(r.title || "Purchase requisition")}</span></h1>${UI.statusChip(label, tone)}</div>
-        ${this.pageFacts(r, p)}</div>
-      <div class="rec-head-actions" id="reqActions">${this.requestActions(r).join("")}${this.pageRfqMenu(docs)}
-        ${this.mainAction(r)}${this.decisionButtons(r)}</div>
-    </header>`;
+  /**
+   * The header (`UI.recordHeader`): number, title, value and status once; Requester, Department, Deliver to, Due and
+   * Source; the one-line trail; the person's one next step; Copy request, Download PDF and the rest under More.
+   */
+  pageHeader(r, p, docs, approval) {
+    const [label, tone, act] = this.pageStatus(r, p, docs);
+    return `<div class="req-head">${UI.recordHeader({
+      number: r.id, title: r.title || "Purchase requisition", value: UI.listMoney(r.amount),
+      status: UI.statusChip(label, tone, { act }), facts: this.pageFacts(r, p),
+      trail: this.pageTrail(r, p, docs, approval), primary: this.recordPrimary(r, p, docs), more: this.requestActions(r),
+    })}</div>`;
   },
 
-  pageRfqMenu(docs) {
-    const links = docs.liveRfqs.filter((doc) => this.recordLink("rfqs", doc.no));
-    if (!links.length) return "";
-    return `<details class="req-rfq-menu"><summary class="btn btn-sm btn-primary">
-      Open RFQs (${links.length}) <i class="ti ti-chevron-down" aria-hidden="true"></i></summary>
-      <ul>${links.map((doc) => `<li><a href="${this.esc(this.recordLink("rfqs", doc.no))}">
-        <span class="doc-no">${this.esc(doc.no)}</span>
-        <span class="cell-muted">${this.esc(doc.category ? doc.category + " · " : "")}${doc.quotes} of ${doc.suppliers} quotes</span>
-      </a></li>`).join("")}</ul>
-    </details>`;
+  /** Where the request came from, in a word or two: Manual, MRP run MRP-…, Store check SC-…, Production order PR-…. */
+  sourceWords(p) {
+    const o = p.origin || {};
+    if (!o.kind || o.kind === "person") return "Manual";
+    if (o.kind === "assistant") return "Assistant";
+    return [o.label, o.ref].filter(Boolean).join(" ");
+  },
+
+  /** The requester: the person, or for a request the system made its owner with the Autopilot star (the reason on hover). */
+  requesterFact(r, p) {
+    if (p.requester && !UI.isAutomatedActor(p.requester)) return this.esc(p.requester);
+    if (!p.requester && r.requested_by) return this.esc(r.requested_by);
+    const why = p.origin?.words || "Raised by the system";
+    return `<span class="req-system" tabindex="0" title="${this.esc(r.owner_name ? `${why}; ${r.owner_name} owns it.` : `${why}.`)}">${UI.autopilotStar()}${this.esc(r.owner_name || "Autopilot")}</span>`;
   },
 
   pageDocuments(r, p) {
@@ -2190,18 +2403,16 @@ const RequisitionsView = {
     return value == null ? "—" : `${this.esc(String(value).replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1"))}%`;
   },
 
-  /** The header's facts: who asked, for which department and where, how much, and by when. */
+  /** The header's facts: who asked, for which department, where it goes, by when and where it came from. */
   pageFacts(r, p) {
     const late = r.need_by && p.need_by_past;
-    const facts = [
-      ["Requester", this.esc(p.requester || r.requested_by || "—")],
+    return [
+      ["Requester", this.requesterFact(r, p)],
       ["Department", this.esc(p.department || "—")],
-      ["Location", this.esc(r.ship_to_name || "—")],
-      ["Value", `<strong>${this.amount(r.amount)}</strong>`],
-      ["Due date", `<span${late ? ' class="req-overdue"' : ""}>${this.esc(UI.date(r.need_by))}</span>`],
+      ["Deliver to", this.esc(r.ship_to_name || "—")],
+      ["Due", `<span${late ? ' class="req-overdue"' : ""}>${this.esc(UI.date(r.need_by))}</span>`],
+      ["Source", this.esc(this.sourceWords(p))],
     ];
-    return `<dl class="req-facts" aria-label="Request facts">${facts.map(([label, value]) =>
-      `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl>`;
   },
 
   pageAttachments(r) {
@@ -2230,10 +2441,10 @@ const RequisitionsView = {
     const awarded = docs.liveRfqs.length && docs.liveRfqs.every((doc) => doc.status === "awarded")
       ? [...new Set(docs.pos.filter((doc) => doc.item_lines?.some((line) => quoted.has(line))).map((doc) => doc.supplier))].join(", ") : "";
     const trail = UI.purchaseTrail({
-      label: "Request trail", stopped,
+      label: "Request trail", stopped, compact: true,
       request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }), this.esc(r.requested_by || "")] },
       // a request the system made needs no approval, so it has no Approved step; a person's approval or the value rule's shows
-      approved: !(approval.policy && p.requester === "Automated action") && { done: approval.approved,
+      approved: !(approval.policy && UI.isAutomatedActor(p.requester)) && { done: approval.approved,
         bad: ["rejected", "returned"].includes(approval.status), lines: [approvedLine],
         by: approval.policy ? "automatically" : approval.name },
       rfq: (docs.liveRfqs.length || (p.buying?.rfq?.lines || 0) > 0) && { href: only(docs.liveRfqs, "rfqs"),
@@ -2246,7 +2457,7 @@ const RequisitionsView = {
       invoice: { done: everyPo(inv.entered), part: inv.entered > 0, lines: [inv.pos ? `${inv.entered} of ${plural(inv.pos, "PO")}` : ""] },
       paid: { done: everyPo(inv.paid), part: inv.paid > 0, lines: [inv.pos ? `${inv.paid} of ${plural(inv.pos, "PO")}` : ""] },
     });
-    return `<section class="card req-trail" id="reqTrail" aria-label="Trail">${trail}</section>`;
+    return `<div class="req-trail" id="reqTrail" aria-label="Trail">${trail}</div>`;
   },
 
   getMaterial(no) {

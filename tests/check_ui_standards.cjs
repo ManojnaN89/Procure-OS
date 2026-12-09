@@ -134,7 +134,7 @@ test("the Autopilot star is the one mark for the system: History, trail, message
   assert.equal(UI.autopilotStar(), STAR);
   assert.match(UI.automatedAction("", "ProcureOS"), new RegExp(`^<span class="po-auto">${STAR}ProcureOS</span>$`));
   const trail = UI.purchaseTrail({ request: { done: true }, approved: { done: true, autopilot: true }, po: {} });
-  assert.match(trail, new RegExp(`<span class="rec-chip is-auto">${STAR}Automated action</span>`));
+  assert.match(trail, new RegExp(`<span class="rec-chip is-auto">${STAR}Autopilot</span>`));
   assert.match(UI.purchaseTrail({ compact: true, request: { done: true }, po: {} }), /rec-train-compact/);
   for (const file of ["css/record-page.css", "css/requisition-detail.css", "css/standards.css"]) {
     assert.doesNotMatch(ui(file), /content: "(✦|\\2726)/, `${file} draws no second star`);
