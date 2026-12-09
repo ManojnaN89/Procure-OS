@@ -383,13 +383,6 @@ const FinancePayments = {
     this.drawRun(container, run, payment);
   },
 
-  /** "NEFT", "RTGS" and the rest in words a person reads, the bank's own code in the hover. */
-  methodWords(mode) {
-    const code = String(mode || "").toUpperCase();
-    const words = { NEFT: "Bank transfer", RTGS: "Bank transfer (large)", IMPS: "Instant transfer", UPI: "UPI", CHEQUE: "Cheque" }[code];
-    return words ? `<span title="${this.esc(code)}">${this.esc(words)}</span>` : this.esc(code || "—");
-  },
-
   /** The one button of a payment in a run: Confirm to record it paid, Review to correct it or look at a failed one, else View. */
   paymentStep(payment, run, mayRecord) {
     const first = payment.invoices?.[0];
@@ -406,7 +399,7 @@ const FinancePayments = {
     return UI.dataTable({
       label: "Payments in this run", empty: "No payments in this run", worklist: true,
       columns: [{ key: "supplier", label: UI.label("supplier", "Supplier") }, { key: "invoice", label: "Invoice", type: "doc" },
-        { key: "account", label: "Account", width: 100 }, { key: "mode", label: "Method", width: 110 },
+        { key: "account", label: "Account", width: 100 },
         { key: "utr", label: "Bank reference", width: 130 }, { key: "status", label: "Status", type: "status" },
         { key: "tax", label: "Tax at source", type: "money" }, { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
       rows: (run.payments || []).map((payment) => {
@@ -420,7 +413,7 @@ const FinancePayments = {
             supplier: UI.tableText(payment.supplier, "", [payment.supplier, payment.msme ? "Small supplier" : ""].filter(Boolean).join(" · ")),
             invoice: first ? `<span title="Supplier's invoice ${this.esc(first.number || "")}${this.esc(more)}">${PaymentsView.invoiceLink(first.id)}</span>`
               : payment.po_no ? `<span title="Advance on ${this.esc(payment.po_no)}">${PaymentsView.docNo(payment.po_no)}</span>` : PaymentsView.docNo(payment.id),
-            account: this.esc(payment.account_mask || "—"), mode: this.methodWords(payment.mode),
+            account: `<span title="${this.esc(String(payment.mode || "").toUpperCase())}">${this.esc(payment.account_mask || "—")}</span>`,
             utr: payment.utr ? PaymentsView.docNo(payment.utr) : "—",
             status: UI.statusChip(PaymentsView.STATUS[state] || state, failed ? "blocked" : "draft", { act: failed, reason: payment.fail_reason || "" }),
             tax: Number(payment.tds) ? `<span title="${this.esc(FinKit.hint("tax_at_source"))}">${UI.listMoney(payment.tds)}</span>` : "—",

@@ -708,7 +708,7 @@
           reason: row.kind === "non_po" ? "No purchase order" : "",
           owner: row.status === "awaiting_authorisation" ? "Cost centre authoriser"
             : row.status === "awaiting_approval" ? "Invoice approver" : "Accounts payable",
-          due: row.due_date, since: row.date, params: { id: row.id }, action: "Open invoice",
+          due: row.due_date, since: row.date, params: { id: row.id }, action: "Review invoice",
         })),
       })),
       receipts: source("Receipts Awaiting Invoices", ["invoice.view"], async () => ({
@@ -852,7 +852,7 @@
           if (!step) return [];
           return [{ record: run.id, reason: step.next, owner: step.owner, amount: UI.money(run.total),
             since: run.approved_at || run.created_at, due: run.run_date, href: link("payments/runs", run.id),
-            action: "Open run", pending: run.can_submit_review || run.can_approve || Boolean(run.can_file && Auth.can("payment.propose")) ||
+            action: "Review run", pending: run.can_submit_review || run.can_approve || Boolean(run.can_file && Auth.can("payment.propose")) ||
               ["Import the bank statement", "Review payment recording"].includes(step.next) }];
         });
       }),
@@ -862,7 +862,7 @@
       Auth.can("invoice.book") ? read("/api/invoice-drafts", []).then((rows) =>
         rows.map((row) => ({ record: row.number || row.filename || `Draft ${row.id}`, item: row.supplier,
             since: row.received_on || row.created_at, href: link("invoices", "", { tab: "drafts", draftId: row.id }),
-            action: "Check invoice draft" }))) : [],
+            action: "Confirm draft" }))) : [],
       Auth.can("invoice.match") ? read("/api/invoices", []).then((rows) =>
         rows.filter((row) => row.type === "invoice" && row.status === "received").map((row) => ({
           record: row.id, item: row.supplier, since: row.received_on, href: link("invoices", row.id), action: "Match",
@@ -976,7 +976,7 @@
           record: run.id, amount: money(run.total), badge: step.state, tone: "info", documentType: "Payment run",
           decisionId: run.can_approve ? `payment_run.approve:${run.id}` : "",
           reason: step.next, owner: step.owner, due: run.run_date, dueLabel: "Run",
-          params: { id: run.id, step: step.next }, action: "Open run",
+          params: { id: run.id, step: step.next }, action: "Review run",
           })) };
       }),
       bank: source(FinKit.label("bank_checks"), BANK_READ, async () => ({
@@ -1046,7 +1046,7 @@
               reason: row.status === "future" ? "Wait for month end" : row.status === "open" ? (ready ? "Finance can close" : "Review period close")
                 : locker ? `Locked by ${locker}` : "",
               owner: "Finance", time: row.locked_at ? stamp(row.locked_at) : "",
-              params: { period: row.period }, action: "Open period",
+              params: { period: row.period }, action: "Review period",
             };
           }),
         };

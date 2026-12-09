@@ -146,7 +146,7 @@ test("payment run page: the controls split into one primary and More; History is
     can_record: true });
   assert.deepEqual([...verbsOf(table)], ["Confirm", "Review", "Review"]);
   assert.deepEqual(require("./ops_support.cjs").listProblems(table, { rows: 3 }), []);
-  assert.match(table, /title="NEFT">Bank transfer</, "the method in words, the bank's code on hover");
+  assert.match(table, /title="NEFT">/, "the bank's method code is on the account's hover");
 });
 
 test("bank account checks: one name everywhere, Verify for the person who may, View for a reader, History from the change's own timeline", () => {

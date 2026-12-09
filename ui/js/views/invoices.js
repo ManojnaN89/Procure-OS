@@ -1426,13 +1426,13 @@ const InvoicesView = {
     const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
     const isBill = i.type === "invoice" && i.kind === "po";
     const diff = i.order_difference == null ? null : Number(i.order_difference);
-    const against = diff == null || diff === 0 ? "" : `${UI.money(String(Math.abs(diff)), true)} ${diff > 0 ? "above" : "below"} the order`;
+    const money = diff ? UI.money(String(Math.abs(diff)), true) : "";
     return [
-      ["Supplier's invoice", [this.esc(i.number), UI.listDate(i.date)].filter(Boolean).join(" · ")],
-      ["Order", orders.length ? orders.map((no) => this.orderLink(no)).join(", ") : i.kind === "non_po" ? "Bill without an order" : "None"],
+      ["Supplier's invoice", this.esc(i.number)],
+      ["Order", orders.length ? orders.map((no) => this.orderLink(no)).join(", ") : i.kind === "non_po" ? "Without an order" : "None"],
       isBill ? ["Goods receipt", i.receipts?.length ? i.receipts.map((no) => UI.documentNumber(no)).join(", ") : "None yet"] : ["", ""],
-      ["Due", i.due_date ? UI.listDate(i.due_date) + (i.payment?.pay_by && i.payment.pay_by !== i.due_date ? ` · pay by ${UI.listDate(i.payment.pay_by)}` : "") : "Not set"],
-      ["Against the order", against],
+      ["Due", i.due_date ? UI.listDate(i.due_date) : "Not set"],
+      [diff > 0 ? "Above the order" : "Below the order", diff ? money : ""],
     ];
   },
 
