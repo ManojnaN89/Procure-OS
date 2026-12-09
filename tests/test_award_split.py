@@ -278,6 +278,25 @@ def test_the_reason_names_the_recommended_supplier_when_it_is_not_the_cheapest_s
     assert plan.reason({"S2": "Shree", "S3": "Deccan"}).endswith("all to Shree")
 
 
+def test_the_autopilot_close_selects_only_what_quotes_auto_award_would() -> None:
+    from p2p.sourcing import autopilot_buying
+
+    plain = _open_lines(1)[0]
+    assert autopilot_buying._recommended(plain) == [("S1", D(10))]
+    # a line that sharing would save on (here 1%, below the rule's percent) waits for the buyer
+    saving = quotes.LineComparison(2, 2, None, "Item 2", D(10), "NOS", None, [], "S2", "x")
+    saving.split = sel.plan_split(D(10), [sel.SplitOffer("S1", D(99), D(0), D(5), None, D(0)), _offer("S2")])
+    assert saving.split is not None and saving.split.saving > 0 and not saving.split.worthwhile
+    assert autopilot_buying._recommended(saving) == []
+    # so does a line that is shared because it saves enough, one nobody covers, and one the supplier limit changed
+    shared = quotes.LineComparison(3, 3, None, "Item 3", D(10), "NOS", None, [], None, "x")
+    shared.split = sel.plan_split(D(10), [sel.SplitOffer("S1", D(90), D(0), D(5), None, D(0)), _offer("S2")])
+    assert shared.split is not None and shared.split.worthwhile
+    assert autopilot_buying._recommended(shared) == []
+    capped = quotes.LineComparison(4, 4, None, "Item 4", D(10), "NOS", None, [], "S5", "x", capped=True)
+    assert autopilot_buying._recommended(capped) == []
+
+
 # ---- awarding before the deadline -------------------------------------------------------------------------
 
 

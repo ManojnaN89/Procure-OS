@@ -294,8 +294,8 @@ def _recommended(line: quotes.LineComparison) -> list[tuple[str, Decimal]]:
             if allocation["status"] == "ready"
             else []
         )
-    if line.split_recommended and line.split:
-        return [(p.supplier_code, p.qty) for p in line.split.parts]
+    if line.split_saves or line.capped:
+        return []  # a line that sharing would save on, or that the supplier limit changed, waits for the buyer
     return [(line.recommended, line.qty)] if line.recommended else []
 
 
