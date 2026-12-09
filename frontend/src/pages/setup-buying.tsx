@@ -1,14 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
+import { Actor } from "../components/ui/autopilot-star";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { LoadState } from "../components/ui/state";
-import { Table, Td, Th } from "../components/ui/table";
+import { MoneyTd, MoneyTh, Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime, formatInr } from "../lib/format";
-import { actorName, plainWords } from "../lib/words";
+import { plainWords } from "../lib/words";
 import { RemoveButton, type Shared, select, useChange } from "./setup-shared";
 
 // The buying rules: each is versioned. A change is a new version from a date; an old version is never edited, so a
@@ -128,6 +130,14 @@ function RuleState({
 	);
 }
 
+/** Oldest version first, so the history reads in the order things happened. */
+function oldestFirst(versions: Version[]): Version[] {
+	return [...versions].sort(
+		(a, b) =>
+			a.effective_from.localeCompare(b.effective_from) || a.version - b.version,
+	);
+}
+
 export function RuleFrame({
 	title,
 	current,
@@ -148,7 +158,7 @@ export function RuleFrame({
 				<CardBody className="text-sm">{current}</CardBody>
 			</Card>
 			<Card className="mb-4">
-				<CardHeader>Versions</CardHeader>
+				<CardHeader>History</CardHeader>
 				<Table>
 					<thead>
 						<tr>
@@ -160,7 +170,7 @@ export function RuleFrame({
 						</tr>
 					</thead>
 					<tbody>
-						{versions.map((v) => (
+						{oldestFirst(versions).map((v) => (
 							<tr key={`${v.version}-${v.effective_from}`}>
 								<Td>
 									Version {v.version}{" "}
@@ -173,7 +183,7 @@ export function RuleFrame({
 								</Td>
 								<Td>{history(v)}</Td>
 								<Td>
-									{actorName(v.by)}
+									<Actor by={v.by} />
 									{v.at ? (
 										<div className="text-xs text-muted-foreground">
 											{formatDateTime(v.at)}
@@ -499,8 +509,8 @@ export function SupplierSelection(shared: Shared) {
 							weightsText(row.weights),
 							`tie-break ${tieText(row.tie_break)}`,
 							row.input_credit ? "GST credit claimed" : "GST counted",
-							`split at ${row.split_min_saving_pct}% saving`,
-							`at most ${row.max_suppliers} suppliers`,
+							`split only if it saves at least ${row.split_min_saving_pct}%`,
+							`most ${row.max_suppliers} suppliers in one award`,
 						].join("; ")}
 					</div>
 				);
@@ -574,7 +584,7 @@ export function SupplierSelection(shared: Shared) {
 						/>
 						We claim GST input credit (GST not counted in the cost)
 					</label>
-					<Field label="Split an award only if it saves at least (%)">
+					<Field label="Split only if it saves at least (%)">
 						<Input
 							name="split_min_saving_pct"
 							inputMode="decimal"
@@ -933,7 +943,7 @@ export function SingleSource(shared: Shared) {
 								<Th>Supplier</Th>
 								<Th>Why</Th>
 								<Th>Marked by</Th>
-								<Th />
+								<NextStepTh />
 							</tr>
 						</thead>
 						<tbody>
@@ -948,12 +958,12 @@ export function SingleSource(shared: Shared) {
 									<Td>{m.supplier_name ?? m.supplier_code}</Td>
 									<Td>{m.reason ?? ""}</Td>
 									<Td>
-										{m.marked_by}
+										<Actor by={m.marked_by} />
 										<div className="text-xs text-muted-foreground">
 											{formatDateTime(m.marked_at)}
 										</div>
 									</Td>
-									<Td>
+									<NextStepTd>
 										<RemoveButton
 											shared={shared}
 											name={`Stop treating ${m.item_name ?? m.item_code} as single source`}
@@ -961,7 +971,7 @@ export function SingleSource(shared: Shared) {
 											body="From now on this item goes through the normal buying route, with quotations where the route asks for them, instead of being bought straight from its supplier."
 											onRemove={(why) => clear(m.item_code, why)}
 										/>
-									</Td>
+									</NextStepTd>
 								</tr>
 							))}
 						</tbody>
@@ -1269,7 +1279,7 @@ export function NonPoRules(shared: Shared) {
 							<tr>
 								<Th>Category</Th>
 								<Th>Version</Th>
-								<Th className="text-right">Highest bill</Th>
+								<MoneyTh>Highest bill</MoneyTh>
 								<Th>Supporting document</Th>
 								<Th>In force</Th>
 							</tr>
@@ -1288,9 +1298,9 @@ export function NonPoRules(shared: Shared) {
 											) : null}
 										</Td>
 										<Td>{v ? `Version ${v.version}` : "no rule"}</Td>
-										<Td className="text-right whitespace-nowrap">
+										<MoneyTd label="Highest bill">
 											{v ? shown("inr", v.max_value) : "-"}
-										</Td>
+										</MoneyTd>
 										<Td>{v?.supporting_doc ?? "-"}</Td>
 										<Td>
 											{v ? (
