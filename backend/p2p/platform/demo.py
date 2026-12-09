@@ -26,7 +26,6 @@ machine. Running it twice leaves one company and one set of logins.
 import csv
 import importlib.util
 import shutil
-import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -452,6 +451,8 @@ def _buyer_band(db: Session, slug: str) -> None:
 
 # the days a demand file asks goods by; a profile writes them for its own story's days (below)
 DEMAND_DATE_COLUMNS = ("need_by", "need_date", "start_date", "promised_date")
+# also moved, in the copy a reset loads: the demand plan's month, and the worked answer's order-by day
+SHIFTED_ALSO = ("period", "order_by")
 
 
 def _story_reset_day(demo: DemoCompany) -> date | None:
@@ -489,35 +490,52 @@ def _earliest_demand_day(folder: Path, *, include_erp: bool) -> date | None:
     return min(found) if found else None
 
 
-def _shifted_dataset(folder: Path, days: int) -> Path:
-    """A copy of the dataset with every demand day moved `days` later, so the story keeps its gaps from today."""
-    made = Path(tempfile.mkdtemp(prefix="demo-dates-"))
-    target = made / "dataset"
-    shutil.copytree(folder, target)
-    paths = sorted((target / "inputs").glob("*.csv"))
-    paths += [target / "erp" / "production_plan.csv", target / "erp" / "open_pos.csv"]
-    for path in paths:
-        if not path.is_file():
-            continue
-        with path.open(encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
-            fields = list(reader.fieldnames or [])
-            rows = list(reader)
-        columns = [column for column in DEMAND_DATE_COLUMNS if column in fields]
-        if not columns:
-            continue
-        for row in rows:
-            for column in columns:
-                value = (row.get(column) or "").strip()
-                if value:
-                    try:
-                        row[column] = (date.fromisoformat(value) + timedelta(days=days)).isoformat()
-                    except ValueError:
-                        pass
-        with path.open("w", encoding="utf-8", newline="") as handle:
-            writer = csv.DictWriter(handle, fieldnames=fields, lineterminator="\n")
-            writer.writeheader()
-            writer.writerows(rows)
+def _later(value: str, days: int, column: str) -> str:
+    """One demand cell moved `days` later: a day by the days, a month like 2026-12 to the month its first day lands in."""
+    try:
+        if column == "period":
+            return (date.fromisoformat(f"{value}-01") + timedelta(days=days)).strftime("%Y-%m")
+        return (date.fromisoformat(value) + timedelta(days=days)).isoformat()
+    except ValueError:
+        return value
+
+
+def _shift_file(path: Path, days: int) -> None:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        fields = list(reader.fieldnames or [])
+        rows = list(reader)
+    columns = [column for column in (*DEMAND_DATE_COLUMNS, *SHIFTED_ALSO) if column in fields]
+    if not columns:
+        return
+    for row in rows:
+        for column in columns:
+            if value := (row.get(column) or "").strip():
+                row[column] = _later(value, days, column)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, lineterminator="\n", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _shifted_dataset(folder: Path, days: int, slug: str) -> Path:
+    """The ERP's files (`erp/`, `inputs/`) with every demand day moved `days` later, so the story keeps its gaps from
+    today. It lives beside the dataset (a git-ignored folder), made again at each reset of the company: with the ERP
+    connection pointing at it, a later Sync now reads the same dates."""
+    target = folder.parent / f".shifted-{slug}" / folder.name
+    shutil.rmtree(target.parent, ignore_errors=True)
+    try:
+        for part in ("erp", "inputs"):
+            if (folder / part).is_dir():
+                shutil.copytree(folder / part, target / part)
+        paths = sorted((target / "inputs").glob("*.csv"))
+        paths += [target / "erp" / name for name in ("production_plan.csv", "open_pos.csv", "mrp_expected.csv")]
+        for path in paths:
+            if path.is_file():
+                _shift_file(path, days)
+    except BaseException:
+        shutil.rmtree(target.parent, ignore_errors=True)
+        raise
     return target
 
 
@@ -628,7 +646,7 @@ def reset_company(
             if earliest is not None and earliest < today - timedelta(days=grace):
                 reset_day = _story_reset_day(demo)
                 days = (today - reset_day).days if reset_day and today > reset_day else (today - earliest).days
-                shifted = _shifted_dataset(folder, days)
+                shifted = _shifted_dataset(folder, days, slug)
                 demand_folder = shifted
         try:
             if with_mrp:
@@ -646,15 +664,19 @@ def reset_company(
                 and not with_order
                 and any((demand_folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS)
             ):
-                result.demand = import_demand(db, demand_folder, tenant=slug)
+                result.demand = import_demand(db, demand_folder, tenant=slug, source_name=folder.name)
                 if result.demand.rejected:
                     first = result.demand.rejected[0]
                     raise DemoError(
                         f"{count(len(result.demand.rejected), 'demand row')} left out; first: "
                         f"{first.table} line {first.line}: {first.reason}"
                     )
-        finally:
+        except BaseException:
             if shifted is not None:
+                shutil.rmtree(shifted.parent, ignore_errors=True)
+            raise
+        finally:
+            if shifted is not None and not with_mrp:  # the ERP connection keeps reading the copy it was made from
                 shutil.rmtree(shifted.parent, ignore_errors=True)
     if credentials is not None:
         _write_credentials(credentials, slug, written)

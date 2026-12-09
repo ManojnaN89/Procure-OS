@@ -23,6 +23,7 @@ from p2p.agents import autopilot_policy
 from p2p.formulas.calendar import business_today, pin_today
 from p2p.main import app
 from p2p.platform import demo, routing, settings, tenants, users
+from p2p.platform.sod import user
 from p2p.requests import jobs as request_jobs
 from p2p.requests import replenishment
 from p2p.sourcing import documents
@@ -346,5 +347,99 @@ def test_new_tenants_issue_pr_and_pyr_while_legacy_tenant_series_still_parse(con
             assert numbering.keep_above(db, "payment_run", "PR-2627-0042")
             assert numbering.next_number(db, "payment_run", TODAY) == "PR-2627-0043"
     finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)
+
+
+def _write_csv(path: Path, header: str, *rows: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+
+
+def test_a_shifted_copy_moves_the_month_the_order_by_day_and_survives_an_extra_cell(tmp_path: Path) -> None:
+    """Given demand files with a plan month, the worked answer and a row with an extra cell, when the dates move 100 days,
+    then the month, need_date and order_by move, the extra cell is dropped and the source is left as it was."""
+    source = tmp_path / "ds"
+    _write_csv(
+        source / "inputs" / "demand_plan.csv", "plan_no,qty,period", "DP-1,5,2026-12", "DP-2,6,2027-01,stray cell"
+    )
+    _write_csv(source / "erp" / "mrp_expected.csv", "item_code,need_date,order_by", "X,2026-12-10,2026-12-04")
+    _write_csv(source / "erp" / "production_plan.csv", "order_no,need_by", "MO-1,2026-12-10")
+
+    shifted = demo._shifted_dataset(source, 100, "t")
+
+    def read(root: Path, name: str) -> list[dict[str, str]]:
+        with (root / name).open(encoding="utf-8", newline="") as f:
+            return list(csv.DictReader(f))
+
+    assert [r["period"] for r in read(shifted, "inputs/demand_plan.csv")] == ["2027-03", "2027-04"]
+    assert read(shifted, "erp/mrp_expected.csv") == [
+        {"item_code": "X", "need_date": "2027-03-20", "order_by": "2027-03-14"}
+    ]
+    assert read(shifted, "erp/production_plan.csv")[0]["need_by"] == "2027-03-20"
+    assert read(source, "inputs/demand_plan.csv")[0]["period"] == "2026-12"
+    assert shifted.parent == tmp_path / ".shifted-t"
+
+
+def test_a_failed_shift_leaves_no_folder_behind(tmp_path: Path) -> None:
+    """Given a dataset whose file cannot be rewritten, when the copy is made, then the error shows and nothing is left."""
+    source = tmp_path / "ds"
+    _write_csv(source / "inputs" / "demand_plan.csv", "plan_no,qty,period", "DP-1,5,2026-12")
+    (source / "inputs" / "bad.csv").write_bytes(b"\xff\xfe\x00bad")  # not text: reading it fails
+
+    with pytest.raises(UnicodeDecodeError):
+        demo._shifted_dataset(source, 10, "t")
+
+    assert not (tmp_path / ".shifted-t").exists()
+
+
+def test_a_reset_after_the_story_days_loads_shifted_demand_under_the_datasets_name(
+    control_db: str, tmp_path: Path
+) -> None:
+    """Given the real day is long past the plan's days, when the company is reset, then the import is named after the
+    dataset, its rows load and no temporary copy is left."""
+    slug = "bwdem" + uuid.uuid4().hex[:8]
+    pin_today(date(2027, 3, 1))
+    try:
+        demo.reset_company(demo.company("brightwave"), tmp_path / "bw-stale", credentials=None, slug=slug)
+        with Session(routing.engine_for(slug)) as db:
+            assert db.scalar(text("select source from demand_import order by id desc limit 1")) == "bw-stale"
+            assert db.scalar(text("select loaded from demand_import order by id desc limit 1")) > 0
+        assert not (tmp_path / f".shifted-{slug}").exists()
+    finally:
+        pin_today(None)
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)
+
+
+def test_the_erp_connection_keeps_a_folder_of_shifted_files_so_a_later_sync_still_reads_them(
+    control_db: str, tmp_path: Path
+) -> None:
+    """Given the plan's days have passed, when Brightwave is reset from the ERP, then the connection's folder exists, holds
+    dates from today and a second Sync now finds its files."""
+    from p2p.erp import sync as erp_sync  # noqa: PLC0415
+
+    slug = "bwshf" + uuid.uuid4().hex[:8]
+    dataset = tmp_path / "bw-stale"
+    pin_today(date(2027, 3, 1))
+    try:
+        demo.reset_company(demo.company("brightwave"), dataset, credentials=None, slug=slug, with_mrp=True)
+        with Session(routing.engine_for(slug)) as db:
+            config = db.scalar(text("select config from erp_connection order by id limit 1"))
+            folder = Path(config["dataset"])
+            assert folder.is_dir() and folder != dataset
+            with (folder / "erp" / "production_plan.csv").open(encoding="utf-8", newline="") as f:
+                plan_days = {r["need_by"] for r in csv.DictReader(f)}
+            assert plan_days and min(plan_days) > "2026-12-31"  # moved on from December 2026
+            with (folder / "erp" / "mrp_expected.csv").open(encoding="utf-8", newline="") as f:
+                expected = list(csv.DictReader(f))
+            assert expected and all(r["order_by"] <= r["need_date"] and r["need_date"] > "2026-12-31" for r in expected)
+            actor = user(demo._person(db, slug, "admin"))
+            again = erp_sync.sync(
+                db, actor, connection_id=int(db.scalar(text("select id from erp_connection"))), trigger="test"
+            )
+            assert again["status"] != "failed", {k: again[k] for k in ("status", "note", "outcome_counts")}
+    finally:
+        pin_today(None)
         routing.clear_engine_cache()
         tenants.drop_tenant(slug)
