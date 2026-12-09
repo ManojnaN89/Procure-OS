@@ -114,7 +114,7 @@ same from document to document:
 |---|---|---|---|
 | ERP sync (done by the reset) | admin | five entities synced, two stock rows refused | the BOM register lists the eight recipes |
 | MRP over the recipes, release, store check | planner, store | `MRP-2627-0001`, `SC-000001` | maida 3,156 KGS needed, 2,000 on hand, 1,000 incoming |
-| One requisition made by the system (the MRP release), which needs no approval at any value | planner | `PR-BLR-2627-00002` | ₹6,36,239.72, the sum of its lines at the estimate |
+| One requisition approved by the CFO | planner, CFO | `PR-BLR-2627-00002` | ₹6,36,239.72, the sum of its lines at the estimate |
 | Three touchless orders on the rate contracts | the rule, no buyer | maida `PO-BLR-2627-00002`, sugar `-00003`, palm oil `-00004` | 1,000 KGS at ₹38.50 = ₹40,425; 1,000 KGS at ₹46 = ₹48,300; 500 KGS at ₹112 = ₹58,800 |
 | Packaging RFQ: three quotes, the recommendation awarded, order sent | packaging buyer, purchase head | `RFQ-2627-00003`, `PO-BLR-2627-00005` | the order total is the awarded prices plus GST |
 | Sugar received by batch with expiry, COA verified by a second person, QA release | store, quality | `GRN-BLR-2627-00001`, batch `SUG-<yymm>-0001` | 1,000 KGS received, 1,000 accepted |
@@ -129,6 +129,7 @@ A payment run is dated a working day that is not in the past. The Veridian run (
 
 | Role | What waits | Document |
 |---|---|---|
+| Plant head | a pest-control request, ₹18,000 | `PR-BLR-2627-00003` |
 | CFO, purchase head | the payment run for the palm oil invoice (₹58,800) waits for the code | `PR-2627-0002` |
 | Purchase head | the new price from 1 January 2027 on the palm oil contract | `CNT-0002` |
 | Whoever the price variance rule names | the co-packer billed ₹36 for a ₹34 order; AP asked for the release | `PI-2627-000002` |
@@ -136,7 +137,7 @@ A payment run is dated a working day that is not in the past. The Veridian run (
 | QA | the maida lot received and in quarantine, no certificate or inspection yet | `GRN-BLR-2627-00002` |
 | Store | the ERP's three open orders to receive, and the packaging order | |
 
-The ₹18,000 pest-control request (`PR-BLR-2627-00003`) is typed in by a person at Rs 50,000.00 or less, so it is approved automatically and does not wait for the Plant Head. The co-pack service is confirmed and not invoiced yet ("received, not invoiced" on Reconciliation). All the suppliers are
+The co-pack service is confirmed and not invoiced yet ("received, not invoiced" on Reconciliation). All the suppliers are
 in Karnataka, so every order is CGST and SGST and there is no tax at source on the sugar: a service invoice (194C) and one
 supplier in another state would add those cases.
 
@@ -154,8 +155,8 @@ the business day to 6 November 2026. It leaves the production plan in the simula
    **3,156 KGS**; **2,000 KGS** available and **1,000 KGS** incoming leave **156 KGS** net. The **1,000 KGS**
    purchase lot is what carries to the material request.
 3. **Store and planner:** The store confirms the proposed check. MRP already counted stock and incoming supply, so
-   the store does not deduct either again. The planner submits the linked **₹6,36,239.72** requisition. The MRP
-   release made it, so it needs no approval at any value, however large it is; there is no CFO approval step.
+   the store does not deduct either again. The planner submits the linked **₹6,36,239.72** requisition; the **CFO**
+   approves it because its total exceeds ₹1 lakh.
 4. **Worker and raw-material buyer:** The worker creates and sends the separate maida PO: **1,000 KGS at ₹38.50** on
    **CNT-0003** with **Cauvery Roller Flour Mills**, **₹40,425 including GST**. The buyer opens it and sees **Touchless**.
    The ₹1 lakh PO band applies to this supplier order, not to the requisition the CFO approved. No limits or demand
@@ -172,15 +173,14 @@ balances; a previous receipt, reservation or ERP sync can change the quantity av
 2. **Store (`store@`)** — Open the proposed **Store check** for that material number and confirm it. The verified
    fixture sets aside **700 KGS** and makes one draft purchase request for **1,000 KGS**. Record the `REQ-…` number.
 3. **Planner** — Reload **Requests** to see **Checked by the store**. Open the linked requisition by its number and
-   select **Submit for approval**. The store check made this request for the shortage, so it is made by the system
-   and needs no approval at any value (and it is under Rs 50,000 in any case); no Plant Head approval is needed.
+   select **Submit for approval**. **Plant Head (`planthead@`)** opens the request and selects **Approve**.
 4. **System → raw-material buyer (`rmbuyer@`)** — Let the job worker run. Open the linked **Purchase order** and
    check **Touchless**, supplier **Tungabhadra Sugar Works**, `CNT-0001`, and **₹48,300** including GST. The system
    issues and sends the order; the buyer does not have to confirm dispatch.
 
 ```text
 Planner saves material need → Store confirms 700 KGS from stock → Draft PR for 1,000 KGS
-    → Planner submits → Approved automatically (made by the system) → System issues and sends the ₹48,300 PO
+    → Planner submits → Plant Head approves → System issues and sends the ₹48,300 PO
 ```
 
 To show the ERP separately, sign in as `admin@`, open **Data → Integrations**, select **SAP S/4HANA (simulated)**,

@@ -19,7 +19,7 @@ A confirmed bank line settles the payment. The run approver cannot record or set
 ## Waiting for goods and held invoices
 
 - An invoice for goods not yet received reads "Waiting for goods" and waits by itself. It is not in your work: you do not see it in your counts or your lists, only in All and in search, and it can never be paid while it waits. When the goods are received and accepted it clears by itself and appears in New. A nightly check also clears waiting invoices.
-- A held invoice goes to whoever can fix it, as one task: a price above the order to the buyer, a service not confirmed to the requester, goods late to the buyer, and goods shipped but not received to the store. The reason shows in small grey words.
+- A held invoice goes to whoever can fix it, as one task: a price above the order to the buyer, a service not confirmed to the requester, goods late to the buyer, and goods shipped but not received to Operations (the people who receive). The reason shows in small grey words.
 
 ## Tax, bank accounts and advances
 

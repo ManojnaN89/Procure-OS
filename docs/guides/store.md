@@ -19,7 +19,7 @@ A store check for a manual request uses free stock at its location after existin
 2. Choose **Review receipt**, check the figures and choose **Post receipt**. Goods needing inspection go to quarantine. Ask Quality to inspect them. Excess goods wait for the buyer. When received goods are accepted, an invoice that was waiting for them clears by itself.
 3. To correct a posted receipt, open it in **Goods Receipts** and use **Reverse receipt** with a reason. After the correction window use **Propose reversal** when offered. If goods were issued or an invoice matched, check with the buyer and AP.
 
-If a supplier says goods have shipped but no receipt is recorded, the held invoice task comes to the store, with the reason in small grey words.
+If a supplier says goods have shipped but no receipt is recorded, the held invoice task comes to Operations (the people who receive), with the reason in small grey words.
 
 For goods without an order, go to **Unordered Receipts** and choose **Record goods**. The purchase manager decides and the buyer raises the order. Once it has been sent, open the record and choose **Post the goods receipt**. For a rejected case, enter the challan and vehicle and choose **Mark returned**.
 
