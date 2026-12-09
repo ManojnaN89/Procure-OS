@@ -303,7 +303,7 @@ const PlanTrackerView = {
         ${UI.tabs("ptOrderTabs", [
           { key: "parts", label: "Parts", count: parts.length, html: order.legacy ? this.legacyParts(order.components) : this.detailParts(order, parts) },
           { key: "purchases", label: "Purchases", count: documents.size, html: this.detailPurchases(order, purchases) },
-          { key: "activity", label: "Activity", html: '<div data-plan-activity></div>' },
+          { key: "activity", label: "History", html: '<div data-plan-activity></div>' },
         ], focus ? "purchases" : "parts")}
       </section>
     </article>`;
@@ -420,7 +420,7 @@ const PlanTrackerView = {
             : event.at ? UI.dateTime(event.at) : "—"}</td>
           <td>${this.esc(event.who || "—")}</td><td>${this.esc(event.text)}
           ${event.no ? this.detailNumber(event.no, event.href) : ""}</td></tr>`).join("");
-      host.querySelector("[data-plan-events]").innerHTML = this.detailTable("Activity", [["When"], ["Who"], ["What"]], body);
+      host.querySelector("[data-plan-events]").innerHTML = this.detailTable("History", [["When"], ["Who"], ["What"]], body);
     };
     if (!sorted.length) {
       host.innerHTML = UI.emptyState({ title: "No activity recorded yet", compact: true, icon: "ti-history" });

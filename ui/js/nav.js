@@ -41,8 +41,8 @@ const Nav = {
     { key: "purchase-requisitions", label: "Purchase Requisitions", icon: "clipboard-check", roles: ["requester"], tabs: [
       ["requisitions", "Purchase Requisitions"],
     ] },
-    { key: "service-confirmations", label: "Service Confirmations", icon: "checklist", tabs: [
-      ["services", "Service Confirmations"],
+    { key: "service-confirmations", label: "Service confirmations", icon: "checklist", tabs: [
+      ["services", "Service confirmations"],
     ] },
     { key: "material-planning", label: "Planning", icon: "sitemap", roles: ["planner"], disclosure: true, tabs: [
       ["plan-tracker", "Production orders"],
@@ -56,13 +56,13 @@ const Nav = {
     { key: "material-requests", label: "Store", icon: "packages", roles: ["storekeeper"], disclosure: true, tabs: [
       ["material-requests", "Material requests"], ["store-check", "Stock checks"],
       ["stock", "Stock", "inventory", { section: "stock" }],
-      ["reorder", "Below reorder point", "inventory", { section: "reorder" }],
+      ["reorder", "Below reorder level", "inventory", { section: "reorder" }],
       ["batches", "Batches", "inventory", { section: "batches", needs: "stock.view" }],
     ] },
     { key: "goods-receipt", label: "Receiving", icon: "truck-delivery", roles: ["storekeeper"], disclosure: true, tabs: [
       ["inbound", "Expected deliveries", "receiving"],
       ["receipts", "Goods receipts", "receiving"],
-      ["unordered", "Unordered Receipts", "receive-without-order", { inSidebar: false }],
+      ["unordered", "Receive without order", "receive-without-order", { inSidebar: false }],
       ["returns", "Returns to supplier", "returns"],
     ] },
     { key: "quality-inspection", label: "Quality", icon: "clipboard-check", roles: ["quality"], disclosure: true, tabs: [
@@ -80,7 +80,7 @@ const Nav = {
         "quote_sender_check", "quote_expired", "path_case", "po_ack_overdue", "supplier_ack_confirm",
         "supplier_sender_check", "receipt_excess", "po_late",
       ] }],
-      ["automated-report", "Autopilot activity", "automated-report", { needs: "rfq.create po.create po.send", navLabel: "Autopilot log", icon: "robot" }],
+      ["automated-report", "Autopilot activity", "automated-report", { needs: "rfq.create po.create po.send", navLabel: "Autopilot log", glyph: "✦" }],
     ] },
     { key: "supplier-management", label: "Suppliers", icon: "building-store", roles: ["buyer", "purchase_manager"], disclosure: true, tabs: [
       ["vendors", "Supplier list", "vendors", { navLabel: "Suppliers", icon: "users" }],
@@ -538,7 +538,8 @@ const Nav = {
     link.dataset.navArea = menu.key;
     link.dataset.navTab = tab.key;
     if (first) link.dataset.route = menu.key;
-    link.innerHTML = `<i class="ti ti-${tab.icon || menu.icon}" aria-hidden="true"></i><span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.navLabel || tab.label)}</span><span class="nav-count" aria-hidden="true" hidden></span>`;
+    const icon = tab.glyph ? `<i class="nav-glyph" aria-hidden="true">${tab.glyph}</i>` : `<i class="ti ti-${tab.icon || menu.icon}" aria-hidden="true"></i>`;
+    link.innerHTML = `${icon}<span${tab.term ? ` data-label="${tab.term}"` : ""}>${escapeHtml(tab.navLabel || tab.label)}</span><span class="nav-count" aria-hidden="true" hidden></span>`;
     return link;
   },
 

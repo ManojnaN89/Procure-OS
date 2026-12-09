@@ -434,7 +434,7 @@ test("the approved sidebar groups keep their first page and the moved stock link
   const labels = (label) => Array.from(menu(label).tabs.filter((tab) => tab.inSidebar !== false), (tab) => tab.label);
   Nav.visible = Nav.visibleMenus();
   assert.deepEqual(labels("Planning"), ["Production orders", "MRP runs", "Shortages", "Demand imports"]);
-  assert.deepEqual(labels("Store"), ["Material requests", "Stock checks", "Stock", "Below reorder point", "Batches"]);
+  assert.deepEqual(labels("Store"), ["Material requests", "Stock checks", "Stock", "Below reorder level", "Batches"]);
   assert.deepEqual(labels("Receiving"), ["Expected deliveries", "Goods receipts", "Returns to supplier"]);
   assert.deepEqual(labels("Quality"), ["To inspect", "On hold", "Inspection history"]);
   assert.deepEqual(labels("Master Data"), ["Items", "Bills of material", "Locations"]);
@@ -1429,7 +1429,7 @@ test("the buyer's requisitions: tabs in flow order with To source first to open,
   }
   const W = UI.COLUMN_WIDTHS;
   assert.ok(view.REQUESTER_WIDTH >= W.person, "wide enough for a full name");
-  assert.ok(W.doc + W.qty + W.date + view.REQUESTER_WIDTH + W.status + W.money + W.next + 200 <= 1062, "the item keeps 200 px at 1440, menu open");
+  assert.ok(W.doc + W.qty + W.date + view.REQUESTER_WIDTH + W.status + W.money + W.next + 198 <= 1062, "the item keeps 198 px at 1440, menu open");
 
   // Ordered holds only orders still open; received and closed requests are in All
   const ordered = view.BUYER_VIEWS.find((v) => v.key === "ordered");

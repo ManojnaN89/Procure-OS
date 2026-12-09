@@ -2,6 +2,7 @@
    the Tracker and the Autopilot star. Loaded on every page, after the kit. */
 
 /* ---- The Autopilot star: the one mark for anything done by the system ---- */
+.nav-item i.nav-glyph { font-style: normal; line-height: 1; }
 .ap-star { color: var(--color-ai-text); font-size: 0.85em; margin-inline-end: 0.3em; }
 .po-auto { color: var(--color-ai-text); font-weight: 600; }
 

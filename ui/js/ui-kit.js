@@ -61,6 +61,7 @@
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
  *     facets are [label, escaped HTML] pairs. status, actions, body and footer are escaped HTML.
  *   UI.timeline(items)         items: [{title, date?, detail?}], in the caller's order
+ *   UI.historyTable(items)     the same items (plus who?) as the History table (When, Who, What), oldest first
  * Screen standards (ui/STANDARDS.md)
  *   UI.autopilotStar()          the ✦ for anything done by the system; UI.automatedAction(ref) carries it
  *   UI.nextStep(verb, {href, data, title}) and UI.nextStepColumn()  one soft button per row of a work list
@@ -686,10 +687,10 @@ const UI = {
 
   /**
    * Column widths of a work list by what the column holds (`type` on a `dataTable` column); the item column takes the
-   * rest. doc, qty, person, date, status, money and next add up to 848 px, so the item column keeps 200 px in the
+   * rest. doc, qty, person, date, status, money and next add up to 856 px, so the item column keeps 206 px in the
    * 1,062 px card at 1440 with the menu open; a tab that adds select or route drops another column.
    */
-  COLUMN_WIDTHS: { select: 36, doc: 160, qty: 88, date: 92, person: 132, route: 96, status: 152, money: 116, next: 108 },
+  COLUMN_WIDTHS: { select: 36, doc: 160, qty: 88, date: 100, person: 132, route: 96, status: 152, money: 116, next: 108 },
 
   /** A date in a list: "23 Dec", with the year only when it is not this year. */
   listDate(value) {
@@ -1244,8 +1245,8 @@ const UI = {
     const total = amount === "" || amount == null || amount === "—" ? "" :
       /^[-+]?\d+(?:\.\d+)?$/.test(String(amount)) ? this.money(amount) : this.displayText(amount);
     const itemSection = items ? itemsLabel ? this.formSection(itemsLabel, items) : items : "";
-    const activityBody = Array.isArray(activity) ? activity.length ? this.timeline(activity.slice(-3)) : "" : activity;
-    const activitySection = activityBody ? this.formSection("Activity", activityBody) : "";
+    const activityBody = Array.isArray(activity) ? activity.length ? this.historyTable(activity) : "" : activity;
+    const activitySection = activityBody ? this.formSection("History", activityBody) : "";
     const actions = document.createElement("template");
     actions.innerHTML = footer.trim();
     const hasActions = this.panelHasActions(actions.content);
@@ -1630,6 +1631,13 @@ const UI = {
     return `<ol class="suite-timeline">${items.map(({ title, date, detail }) =>
       `<li><div><strong>${this.documentText(title)}</strong>${detail ? `<div class="cell-muted">${this.documentText(detail)}</div>` : ""}</div>
         ${date ? `<time>${escapeHtml(this.date(date))}</time>` : ""}</li>`).join("")}</ol>`;
+  },
+
+  /** The History table (When, Who, What, oldest first) of `items` [{title, date?, who?, detail?}], for a side panel; `detail` goes under the What. */
+  historyTable(items) {
+    const events = items.map(({ title, date, detail, who }) => ({ at: date, who: who || "—", what: title, detail: detail && detail !== who ? detail : "" }))
+      .sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+    return typeof DocTimeline === "undefined" ? this.timeline(items) : DocTimeline.table(events, "Nothing has happened yet.");
   },
 
   formSection(title, body) {

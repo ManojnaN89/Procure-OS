@@ -724,9 +724,9 @@ const ReturnsView = {
 
   returnActivity(detail) {
     return [
-      { title: "Return created", date: detail.created_at, detail: UI.person(detail.created_by, detail.created_by_name) },
+      { title: "Return created", date: detail.created_at, who: UI.person(detail.created_by, detail.created_by_name) },
       ...(detail.dispatched_on ? [{ title: "Return dispatched", date: detail.dispatched_on,
-        detail: UI.person(detail.dispatched_by, detail.dispatched_by_name) }] : []),
+        who: UI.person(detail.dispatched_by, detail.dispatched_by_name) }] : []),
       ...(detail.status === "cancelled" ? [{ title: "Draft cancelled" }] : []),
     ];
   },
@@ -768,13 +768,8 @@ const ReturnsView = {
     }
     if (Router.turn !== turn) return;
     container.innerHTML = this.detailDocument(detail);
+    void DocTimeline.mountIn(container);
     this.wireDetail(detail);
-  },
-
-  /** The return's own history from its dates (the same read as its preview); switch here when a timeline endpoint exists. */
-  returnEvents(detail) {
-    return this.returnActivity(detail).map((item) => ({ at: item.date, who: item.detail || "—", what: item.title }))
-      .sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
   },
 
   detailDocument(detail) {
@@ -806,7 +801,7 @@ const ReturnsView = {
       ${UI.tabs("returnRecord", [
         { key: "items", label: "Items", html: items },
         { key: "details", label: "Details", html: UI.card({ body: UI.facts(facts) }) },
-        { key: "history", label: "History", html: DocTimeline.table(this.returnEvents(detail), "Nothing has happened yet.", detail.no) },
+        { key: "history", label: "History", html: DocTimeline.tab(`/api/returns/${encodeURIComponent(detail.no)}/timeline`, "Nothing has happened yet.", detail.no) },
       ], "items")}`;
   },
 

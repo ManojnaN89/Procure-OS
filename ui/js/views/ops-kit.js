@@ -3,11 +3,20 @@
  * timeline endpoint of its own yet, and the item and status words of a work-list row. The standard pieces themselves
  * (work-list table, Next step, record header) come from ui-kit.js; nothing here restyles them.
  *
- * History: each record's page calls `OpsKit.mountHistory(root, type, id, fallback)`. It reads the existing
- * `/api/activity/{type}/{id}` feed (oldest first) and draws it with `DocTimeline.table`. When a proper timeline
- * endpoint exists for a record, change `historyEvents` for that type only.
+ * History: each record's page calls `OpsKit.mountHistory(root, type, id, fallback)`. A record with a timeline endpoint
+ * of its own (`TIMELINES`) is drawn by `DocTimeline.mount` from that endpoint, the same table as every other record.
+ * A record without one still reads the `/api/activity/{type}/{id}` feed (oldest first) and draws it with
+ * `DocTimeline.table`.
  */
 const OpsKit = {
+  /** The History endpoint of each record type that has one (platform/record_history_api.py), by the record's number. */
+  TIMELINES: {
+    goods_receipt: (no) => `/api/receipts/${encodeURIComponent(no)}/timeline`,
+    material_request: (no) => `/api/material-requests/${encodeURIComponent(no)}/timeline`,
+    service_entry: (no) => `/api/services/entries/${encodeURIComponent(no)}/timeline`,
+    stock_check: (no) => `/api/store-checks/${encodeURIComponent(no)}/timeline`,
+  },
+
   /** The History tab for `UI.tabs`; `mountHistory` fills it once the page is in the document. */
   historyTab(label = "History") {
     return { key: "history", label, html: `<div data-ops-history>${UI.loadingState(3, "Loading the history…")}</div><div data-ops-trail></div>` };
@@ -25,15 +34,18 @@ const OpsKit = {
   },
 
   /**
-   * Draw the History tab inside `root`. `fallback` ([{title, detail, date}], the record's own dates) is shown when
-   * the feed is empty or the person may not read it, so the tab never holds only an error.
+   * Draw the History tab inside `root`: from the record's own timeline endpoint when it has one. For a record without
+   * one, `fallback` ([{title, detail, date}], the record's own dates) is shown when the feed is empty or the person
+   * may not read it, so the tab never holds only an error.
    */
   async mountHistory(root, type, id, fallback = [], empty = "Nothing has happened yet.") {
     const host = root?.querySelector("[data-ops-history]");
     if (!host) return;
     // "How the system decided" stays under the table when the record has decision steps (it hides itself when it has none)
     if (typeof DecisionTrail !== "undefined") void DecisionTrail.mount(root.querySelector("[data-ops-trail]"), { type, id });
-    const own = fallback.map((item) => ({ at: item.date, who: item.detail || "—", what: item.title }));
+    const timeline = this.TIMELINES[type];
+    if (timeline) return DocTimeline.mount(host, timeline(id), empty, id);
+    const own = fallback.map((item) => ({ at: item.date, who: item.who || item.detail || "—", what: item.title }));
     try {
       const events = await this.historyEvents(type, id);
       // the feed follows the whole chain; when it holds nothing of this record itself, add the record's own dates
