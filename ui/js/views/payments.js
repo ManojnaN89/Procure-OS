@@ -35,6 +35,7 @@ const PaymentsView = {
   canRecord() { return Auth.can("payment.record"); },
   docNo(value) { return UI.documentNumber(value); },
   runHref(id) { return `#/payments/${encodeURIComponent(id)}`; },
+  invoiceHref(id) { return `#/invoices/${encodeURIComponent(id)}`; },
   invoiceLink(id) {
     return UI.documentNumber(id, { href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(id)}` : "" });
   },
@@ -114,7 +115,7 @@ const PaymentsView = {
       ) : ""}
       ${workSection ? "" : `<div class="tabs" id="paymentTabs" role="tablist" aria-label="Payment views">
         <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="runs">Runs</button>
-        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="tds">TDS to confirm</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-tab="tds" title="${this.esc(FinKit.hint("tax_at_source"))}">Tax at source</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="advances">Advances</button>
         <button type="button" class="tab" role="tab" aria-selected="false" data-tab="bank">Bank lines</button>
       </div>`}
@@ -244,7 +245,7 @@ const PaymentsView = {
   dueDetails(host, row, opener) {
     const amount = (key) => row[key] == null ? "" : UI.wholeMoney(row[key]);
     const figures = UI.facts([
-      ["Gross amount", amount("total")], ["TDS", amount("tds")], ["Credit", amount("credit")], ["Advance", amount("advance")],
+      ["Gross amount", amount("total")], ["Tax at source", amount("tds")], ["Credit", amount("credit")], ["Advance", amount("advance")],
       ["Discount", amount("discount")], ["Interest", amount("interest")],
     ]);
     const href = row.invoice && InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}`
@@ -269,7 +270,7 @@ const PaymentsView = {
     return UI.card({
       title: "Excluded advances",
       body: rows.length
-        ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>For</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Total</th><th>TDS</th><th>To pay</th></tr></thead><tbody>
+        ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>For</th><th data-label="supplier">${this.supplierWord()}</th><th>Pay by</th><th>Total</th><th>Tax at source</th><th>To pay</th></tr></thead><tbody>
             ${rows.map((row) => `<tr><td>Advance on ${InvoicesView.orderLink(row.po_no)}</td>
               <td>${UI.nameAndCode(this.heldSupplier(row), row.supplier_code)}</td><td>${row.pay_by ? UI.date(row.pay_by) : "—"}</td>
               <td>${UI.wholeMoney(row.total)}</td><td>${row.tds ? UI.wholeMoney(row.tds) : "—"}</td><td>${UI.wholeMoney(row.net)}</td></tr>`).join("")}
@@ -829,7 +830,7 @@ const PaymentsView = {
     };
   },
 
-  // ------------------------------------------------------------------ tab: TDS to confirm
+  // ------------------------------------------------------------------ tab: tax at source to confirm
 
   async tds(container) {
     const body = document.getElementById("paymentBody");
@@ -844,27 +845,27 @@ const PaymentsView = {
       const rows = await API.getJSON("/api/tds?status=proposed");
       if (!document.body.contains(body)) return;
       body.innerHTML = rows.length ? UI.card({
-        title: "TDS to confirm",
+        title: FinKit.term("tax_at_source").replace("</span>", " to confirm</span>"),
         body: `<form id="tdsForm">${UI.dataTable({
-          label: "TDS to confirm", select: true, open: true, minWidth: 685,
-          columns: [{ key: "supplier", label: this.supplierWord() }, { key: "invoice", label: "Invoice" },
-            { key: "section", label: "Section" }, { key: "base", label: "Base", numeric: true },
-            { key: "rate", label: "Rate", numeric: true }, { key: "amount", label: "TDS", numeric: true }],
+          label: "Tax at source to confirm", select: true, open: true, worklist: true,
+          columns: [{ key: "supplier", label: this.supplierWord() }, { key: "invoice", label: "Invoice", type: "doc" },
+            { key: "section", label: "Section", width: 200 }, { key: "base", label: "Base", type: "money" },
+            { key: "rate", label: "Rate", numeric: true, width: 80 }, { key: "amount", label: "Tax at source", type: "money" }, UI.nextStepColumn()],
           rows: rows.map((row) => ({
             key: row.id, values: { base: row.base, rate: row.rate, amount: row.amount },
             cells: { supplier: UI.recordButton(row.supplier || "Supplier"),
-              invoice: this.invoiceLink(row.invoice) +
-                (row.invoice_no ? ` <span class="cell-muted">${this.esc(row.invoice_no)}</span>` : ""),
-              section: UI.tableText(row.section) + ` <span class="cell-muted">${this.esc(row.section_code)}</span>`,
-              base: UI.wholeMoney(row.base), rate: `${this.esc(formatQty(row.rate))}%`, amount: UI.wholeMoney(row.amount) },
+              invoice: `<span title="Supplier's invoice ${this.esc(row.invoice_no || "")}">${this.invoiceLink(row.invoice)}</span>`,
+              section: UI.tableText(`${row.section} · ${row.section_code}`),
+              base: UI.listMoney(row.base), rate: `${this.esc(formatQty(row.rate))}%`, amount: UI.listMoney(row.amount),
+              actions: UI.nextStep("Confirm", { data: { rowOpen: "" } }) },
           })),
         })}
-          ${UI.decisionBar({ label: "Confirm TDS",
+          ${UI.decisionBar({ label: "Confirm tax at source",
             fields: '<label class="field">Change section<input id="tdsSection"></label><label class="field">Reason<input id="tdsReason"></label>',
             actions: '<button type="submit" class="btn btn-primary" disabled>Confirm selected</button>',
           })}
           <div id="tdsNote" class="field-error text-sm" role="status"></div></form><div data-tds-preview></div>`,
-      }) : UI.emptyState({ title: "No TDS to confirm", compact: true });
+      }) : UI.emptyState({ title: "No tax at source to confirm", compact: true });
       const form = document.getElementById("tdsForm");
       const submit = form?.querySelector('button[type="submit"]');
       const table = form && UI.bindTable(form, {
@@ -1106,33 +1107,51 @@ const PaymentsView = {
     }) : "";
   },
 
+  /**
+   * The controls of a payment run. `actions` is the old joined markup (the side panel); `parts` is the same buttons one by one,
+   * in order, so the run page can show one primary and put the rest under More: {html, primary, code} (`code` is the
+   * "Email me a code" button, which belongs beside the one-time code field).
+   */
   runControls(run, { preview = true } = {}) {
-    const actions = [];
+    const parts = [];
     const fields = [];
     const reasons = [];
+    const add = (html, flags = {}) => parts.push({ html, primary: html.includes("btn-primary"), ...flags });
     if (run.can_submit_review) {
       if (run.pending_tds_invoices.length && Auth.can("tds.confirm")) {
-        actions.push('<a class="btn btn-primary" href="#/payments/tds">Confirm TDS</a>');
+        add('<a class="btn btn-primary" href="#/payments/tds">Confirm tax at source</a>');
       } else if (!run.pending_tds_invoices.length) {
-        actions.push('<button type="button" class="btn btn-primary" id="submitRunReview">Send for sign-off</button>');
+        add('<button type="button" class="btn btn-primary" id="submitRunReview">Send for sign-off</button>');
       }
     }
     if (run.can_approve) {
       const approval = this.approvalControls(run);
-      actions.push(approval.approve, approval.code, '<button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>');
+      add(approval.approve);
+      if (approval.code) add(approval.code, { code: true });
+      add('<button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>');
       fields.push(approval.fields);
       reasons.push('<label class="field" data-reason-field>Rejection reason<input id="rejectReason"></label>');
     }
-    if (run.can_file && this.canPropose()) actions.unshift('<button type="button" class="btn btn-primary" id="makeFile">Make bank file</button>');
+    if (run.can_file && this.canPropose()) parts.unshift({ html: '<button type="button" class="btn btn-primary" id="makeFile">Make bank file</button>', primary: true });
     if (run.has_file && Auth.can("payment.view")) {
-      if (preview) actions.push('<button type="button" class="btn" id="showFile">Show bank file</button>');
-      actions.push('<button type="button" class="btn" id="downloadFile">Download bank file</button>');
+      if (preview) add('<button type="button" class="btn" id="showFile">Show bank file</button>');
+      add('<button type="button" class="btn" id="downloadFile">Download bank file</button>', { download: true });
     }
     if (run.can_cancel && this.canPropose()) {
       reasons.push('<label class="field" data-reason-field>Cancellation reason<input id="cancelReason"></label>');
-      actions.push('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>');
+      add('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>');
     }
-    return { actions: actions.join(""), fields: [...fields, ...reasons].join(""), approvalFields: fields.join(""), reasons: reasons.join("") };
+    return { actions: parts.map((part) => part.html).join(""), parts, fields: [...fields, ...reasons].join(""),
+      approvalFields: fields.join(""), reasons: reasons.join("") };
+  },
+
+  /** The run page's header buttons: the one next step (Download bank file when nothing else is due) and the rest for More. */
+  runHeaderActions(controls) {
+    const shown = controls.parts.filter((part) => !part.code);
+    const primary = shown.find((part) => part.primary) || shown.find((part) => part.download);
+    const style = (part) => (part === primary && !part.primary ? part.html.replace('class="btn"', 'class="btn btn-primary"') : part.html);
+    return { primary: primary ? style(primary) : "", more: shown.filter((part) => part !== primary).map((part) => part.html),
+      code: controls.parts.find((part) => part.code)?.html || "" };
   },
 
   runStage(run) {
@@ -1229,7 +1248,7 @@ const PaymentsView = {
 
   runTaxHold(run) {
     const pending = run.pending_tds_invoices || [];
-    return pending.length ? UI.callout("warning", "TDS needs confirmation",
+    return pending.length ? UI.callout("warning", "Tax at source needs confirmation",
       pending.map((id) => this.invoiceLink(id)).join(", ")) : "";
   },
 
@@ -1468,7 +1487,7 @@ const PaymentsView = {
           <span class="cell-muted">${this.esc(invoice.number)}${invoice.type && invoice.type !== "invoice" ? ` · ${this.esc(Terms.plain(invoice.type))}` : ""}</span>
           ${UI.facets([["Allocated", UI.money(invoice.amount, true)], ["Discount", Number(invoice.discount) ? UI.money(invoice.discount, true) : ""]])}</li>`).join("")}</ul>` : ""}
         ${UI.facts([["Payment amount", UI.money(payment.amount, true)], ["Payment method", this.esc((payment.mode || "").toUpperCase())],
-          ["TDS", Number(payment.tds) ? UI.money(payment.tds, true) : ""], ["MSME interest", Number(payment.interest) ? UI.money(payment.interest, true) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Settled", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<button type="button" class="btn btn-sm" data-finance-file="${this.esc(payment.evidence)}"
+          ["Tax at source", Number(payment.tds) ? UI.money(payment.tds, true) : ""], ["Small supplier interest", Number(payment.interest) ? UI.money(payment.interest, true) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Settled", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<button type="button" class="btn btn-sm" data-finance-file="${this.esc(payment.evidence)}"
           data-filename="payment-proof">Download proof</button>` : ""]])}
         ${payment.status === "failed" ? UI.facts([["Owner", this.esc(payment.owner_name || "Unassigned")],
           ["Next step", "Review the bank return and schedule the replacement payment"]]) : ""}
