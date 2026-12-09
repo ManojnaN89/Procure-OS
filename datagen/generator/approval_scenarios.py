@@ -12,7 +12,7 @@ The rules, as the plan and the block 4 spec say them:
 - a change is measured from the last approved version: price up, quantity up, a need-by moved more than
   `supplier_date_days` either way, a total above the approved band's top, a higher total; any of these is material and
   is approved again; a change while the order waits for approval restarts it too;
-- a supplier's price is judged from the first approved price: within when new - base <= base x `supplier_price_pct` /
+- a supplier's price is judged from the first approved price: within when new - base <= base x `supplier_price_buyer_pct` /
   100 (exact); out of it, the price variance is (new - base) x qty, half up to paise;
 - approving an order needs a one-time code when its total is above `approval_otp_above`.
 """
@@ -77,7 +77,7 @@ class Company:
             for role, value in designation.items()
         }
         values = {k: v for k, v, *_ in data["tolerances"][0]["values"]}
-        self.price_pct = Decimal(values["supplier_price_pct"])
+        self.price_pct = Decimal(values["supplier_price_buyer_pct"])  # what the buyer may accept alone
         self.date_days = int(values["supplier_date_days"])
         settings = {k: v for k, v, *_ in data["settings"]}
         self.code_above = Decimal(settings["approval_otp_above"])

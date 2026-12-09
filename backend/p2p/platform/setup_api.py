@@ -913,7 +913,7 @@ _HELP = {
     "po.issue": "Issues and sends a contract or safe-reorder order within the buyer's tier and the touchless limit, "
     "with no buyer",
     "invoice.read": "Enters a clean reading of a supplier's invoice without AP",
-    "supplier.change": "Applies eligible delivery dates and small price rises, and records quantity commitments",
+    "supplier.change": "Applies eligible delivery date changes and records quantity commitments; a price rise always waits for the buyer (only a lower price can be applied)",
     "supplier.remind": "Reminds a supplier that has not acknowledged an order, or still owes part of a delivery",
     "planning.explain": "Writes a plain-words explanation of a material request's shortages from the engine's figures "
     "(Act within the limits turns it on; it never changes stock, requests or orders)",

@@ -252,12 +252,17 @@ const PurchaseOrdersView = {
     };
   },
 
-  /** The order's one status in words: the supplier's answer while it is open, the shortfall once goods arrive. */
+  /**
+   * The order's one status in words: the supplier's answer while it is open, the shortfall once goods arrive. The list
+   * and the order's header both read this and nothing else; lateness is not a status, it is told by the due date.
+   */
   statusWords(r) {
     const status = this.displayStatus(r);
     const stage = r.supplierStage;
     const d = r.delivery;
     if (r.held) return ["On hold", "held"];
+    if (r.closure?.supply_done && r.invoice_progress?.paid) return ["Paid", "done"];
+    if (r.closure?.supply_done && r.invoice_progress?.entered) return ["Invoiced", "info"];
     if (status === "cancelled" && stage?.kind === "decline") return [SUPPLIER_CONFIRMATION.declined.label, "blocked"];
     if (["pending", "submitted"].includes(status)) return ["Awaiting approval", "waiting"];
     if (status === "approved") return [r.sending ? "Sending to supplier" : "Ready to send", "info"];
@@ -584,16 +589,14 @@ const PurchaseOrdersView = {
     const requested = Router.context?.params?.tab;
     const legacy = { invoices: "documents", lines: "order", history: "versions", approval: "versions", delivery: "supplier" };
     const active = this.tabOf?.id === po.id ? this.tabOf.key : legacy[requested] || requested;
-    const status = po.delivery_days_late ? UI.statusChip("Delivery late", "blocked")
-      : po.invoice_progress?.paid && po.closure?.supply_done ? UI.statusChip("Paid", "done")
-        : po.invoice_progress?.entered && po.closure?.supply_done ? UI.statusChip("Invoiced", "info") : this.orderStatusChip(po);
+    const status = UI.statusChip(...this.statusWords(po));
     const supplier = this.esc(po.supplier || "");
     const received = lines.length ? this.esc(this.receivedWords(po)) : "";
     const facts = [
       ["Waiting for", ["pending", "submitted"].includes(String(po.status)) && po.waiting_for ? this.esc(po.waiting_for) : ""],
       ["Delivery to", this.esc(po.ship_to_name || "")],
       ["Payment terms", this.esc(po.terms?.payment || Terms.payment(po.payment_terms) || "")],
-      ["Next delivery", due ? UI.date(due) : ""],
+      ["Next delivery", due ? UI.date(due) + (po.delivery_days_late ? ` · ${plural(po.delivery_days_late, "day")} late` : "") : ""],
     ].map(([label, value]) => value && `${label} <b>${value}</b>`).filter(Boolean);
     if (po.sent_at) facts.push(`<b>${this.esc(this.confirmationWords(po))}${Number(po.version) > 1 ? ` · version ${this.esc(po.version)}` : ""}</b>`);
     if (received) facts.push(`<b>${received}</b>`);
@@ -992,30 +995,6 @@ const PurchaseOrdersView = {
   receiptShort(line) {
     return line.received_qty != null && line.qty != null
       && UI.compareValues(String(line.received_qty), String(line.qty), true) < 0;
-  },
-
-  orderStatusChip(po, neutral = false) {
-    const chip = (label, tone) => UI.statusChip(label, neutral && !["blocked", "held"].includes(tone) ? "draft" : tone);
-    if (po.held) return chip("On hold", "held");
-    const status = this.displayStatus(po);
-    const stage = po.supplierStage;
-    const due = po.deliveryDue || this.openLines(po).map((line) => line.promised_date || line.need_by).filter(Boolean).sort()[0];
-    if (status === "cancelled" && stage?.kind === "decline" && stage.change_status === "accepted") {
-      return chip("Supplier declined · Back to sourcing", "blocked");
-    }
-    if (status === "part_received" || po.delivery?.part_received && !["received", "closed", "cancelled"].includes(status)) {
-      return chip(`Partially received${po.delivery?.short ? ` · ${formatQty(po.delivery.short)} ${UI.unit(po.delivery.uom)} short` : ""}`, "waiting");
-    }
-    if (status === "acknowledged") {
-      return chip(`Confirmed by supplier${due ? ` · Due ${UI.date(due)}` : ""}`, "done");
-    }
-    if (status === "sent" && stage?.change_status === "proposed") return chip("Change asked by supplier", "blocked");
-    if (status === "sent" && stage?.change_status === "waiting_approval") return chip("Change asked by supplier", "blocked");
-    if (status === "sent" && stage?.kind && stage.change_status !== "rejected") return chip(stage.kind === "decline" ? "Declined by supplier" : "Change asked by supplier", "blocked");
-    if (status === "sent") return chip("Supplier to confirm", "waiting");
-    if (status === "approved") return chip(po.sending ? "Sending to supplier" : "Ready to send to supplier", "info");
-    if (["submitted", "pending"].includes(status)) return chip("Waiting for approval", "waiting");
-    return neutral ? chip(Terms.plain(status), ["cancelled", "rejected"].includes(status) ? "blocked" : "draft") : statusBadge(status);
   },
 
   canReopen(po) {
@@ -2122,23 +2101,16 @@ const PurchaseOrdersView = {
     });
   },
 
-  /** One change: the line, the old value beside the asked one, the tolerance, the supplier's reason and one decision bar. */
+  /** One change: the line, the old value beside the asked one, the supplier's reason and one decision bar. */
   changeBlock(c) {
     const id = this.esc(c.id);
     const priceNote = c.kind === "price" && c.rise_pct !== null && c.rise_pct !== undefined
       ? `<div class="cell-muted">${this.esc(c.rise_pct)}% above the first approved price ${UI.money(c.base_value, true)}</div>`
       : "";
-    const tolerance = c.kind === "price" && c.status === "proposed"
-      ? `<div class="cell-muted">${c.within_tolerance
-        ? (c.can_decide ? "Within the price tolerance: yours to accept" : "Within the price tolerance")
-        : "Above the price tolerance. Accepting sends it to the Manager."}</div>`
-      : "";
     const decision = c.can_decide
       ? UI.decisionBar({
         label: "Decide this change",
-        note: c.kind === "price" && !c.within_tolerance
-          ? "Accepting this price makes a new version and sends it to the Manager."
-          : "Accepting makes a new version, which the supplier confirms again. Rejecting tells the supplier and the order stands.",
+        note: "Accepting makes a new version, which goes through the order's approval and which the supplier confirms again. Rejecting tells the supplier and the order stands.",
         fields: `<label class="field">Reason (needed to reject)
           <input class="chg-note" id="chg-note-${id}" placeholder="Rejection reason"></label>`,
         actions: `<button type="button" class="btn btn-primary chg-yes">Accept</button>
@@ -2165,7 +2137,7 @@ const PurchaseOrdersView = {
           </tr></tbody>
         </table>
       </div>
-      ${priceNote}${tolerance}
+      ${priceNote}
       ${c.reason ? `<div class="cell-muted u-mt-2">“${this.esc(c.reason)}”</div>` : ""}
       ${c.waiting_for ? `<div class="cell-muted">Waiting for ${this.esc(c.waiting_for)}</div>` : ""}
       ${c.decision_note ? `<div class="cell-muted">${this.esc(c.decision_note)}</div>` : ""}

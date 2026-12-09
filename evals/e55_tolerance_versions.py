@@ -15,7 +15,7 @@ exactly at 1 Jul 2026; two copies of one bearings order are invoiced 3% over the
 an administrator proposes version 3 from tomorrow (the second administrator approves it, the maker cannot, a start in the
 past or before the latest start is refused, a second change waits behind the first), and re-matching past invoices keeps
 their result and version; an invoice received tomorrow is judged under version 3; the audit row carries `tolerance vN`;
-Brightwave's version 2 (1 Jan 2027, IT hardware rupee tolerance 1000) is not used on 31 Dec; each company sees only its
+Brightwave's version 3 (1 Jan 2027, IT hardware rupee tolerance 1000) is not used on 31 Dec; each company sees only its
 own versions. Two broken rules (the latest version instead of the dated one; the version not stored) must be told apart.
 """
 
@@ -750,7 +750,7 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
             f"{done.no}: audit rule_version {trail}, expected 'tolerance v3; match rules 2'",
         )
 
-    # ---- 5. Brightwave: version 2 waits for 1 Jan 2027; each company sees only its own versions ----------------------
+    # ---- 5. Brightwave: version 3 waits for 1 Jan 2027; each company sees only its own versions ----------------------
     bw = Company("brightwave", "e55", client)
     cleanup.callback(bw.db.close)
     bw_tol = Tolerances(
@@ -766,18 +766,18 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         bw_seen == want_bw,
         f"Brightwave's screen shows {bw_seen}, its files say {want_bw} (another company's versions must never show)",
     )
-    check(bw_tol.on(date(2026, 12, 31)) == 1 and bw_tol.on(date(2027, 1, 1)) == 2,
-          f"Brightwave's files do not put version 2 on 1 Jan 2027: {[(v.number, v.start) for v in bw_tol.versions]}", "medium")  # fmt: skip
+    check(bw_tol.on(date(2026, 12, 31)) == 2 and bw_tol.on(date(2027, 1, 1)) == 3,
+          f"Brightwave's files do not put version 3 on 1 Jan 2027: {[(v.number, v.start) for v in bw_tol.versions]}", "medium")  # fmt: skip
     check(
-        bw_tol.value(2, "price_abs", "ITH") == D("1000.00"),
-        "Brightwave version 2 has no ITH price_abs 1000.00 row",
+        bw_tol.value(3, "price_abs", "ITH") == D("1000.00"),
+        "Brightwave version 3 has no ITH price_abs 1000.00 row",
         "medium",
     )
     apex_seen = {
         (int(v["version"]), str(v["effective_from"])) for v in versions(h["admin"])
     }
     check(
-        not (apex_seen & {(2, "2027-01-01")}) and (2, "2026-07-01") not in bw_seen,
+        not (apex_seen & {(3, "2027-01-01")}) and (2, "2026-07-01") not in bw_seen,
         "a company sees another company's tolerance versions",
     )
     bw_src = next(

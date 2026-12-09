@@ -72,12 +72,14 @@ def _setting_tolerance(db: Session, key: str, default: str) -> Decimal:
 
 
 def price_tolerance(db: Session) -> Decimal:
-    return _setting_tolerance(db, "supplier_price_pct", "2")
+    return _setting_tolerance(db, "supplier_price_pct", "0")
 
 
 def _price_limits(rule: tolerances.ToleranceSet, category: str | None) -> tuple[Decimal, Decimal]:
-    automatic = rule.decimal("supplier_price_pct", "2", category)
-    buyer = rule.decimal("supplier_price_buyer_pct", str(automatic), category)
+    """The rise nobody has to decide (`supplier_price_pct`, owner decision 9 Dec: zero, a rise is always the buyer's) and
+    the rise the buyer may accept alone (`supplier_price_buyer_pct`, 2% unless the company says otherwise)."""
+    automatic = rule.decimal("supplier_price_pct", "0", category)
+    buyer = rule.decimal("supplier_price_buyer_pct", "2", category)
     return automatic, max(automatic, buyer)
 
 
@@ -137,6 +139,19 @@ def _parse(kind: str, value: str | None, line_no: int | None) -> str:
     return str(number)
 
 
+def _already_asked(db: Session, po_no: str, version: int, kind: str, line_no: int, new: str) -> bool:
+    """The same change on the same line of this version is already waiting for a decision: the same ask read twice
+    (an email and its reading, a supplier writing again) is one change for the buyer, not two."""
+    waiting = db.execute(
+        text(
+            "select new_value from po_change where po_no = :p and po_version = :v and po_line_no = :l and kind = :k "
+            "and status in ('proposed', 'waiting_approval')"
+        ),
+        {"p": po_no, "v": version, "l": line_no, "k": kind},
+    ).scalars()
+    return any(v == new or (kind != "date" and Decimal(v) == Decimal(new)) for v in waiting)
+
+
 def propose(
     db: Session,
     tenant: str,
@@ -190,6 +205,9 @@ def propose(
         if new == old or (item.kind != "date" and Decimal(new) == Decimal(old)):
             db.rollback()
             raise ConfirmationError(f"line {item.line_no}: the {item.kind} asked for is the one on the order")
+        if _already_asked(db, po_no, po["version"], item.kind, int(line["line_no"]), new):
+            db.rollback()
+            raise ConfirmationError(f"line {item.line_no}: the {item.kind} asked for is already with the buyer")
         within, base, manager = None, None, False
         if item.kind == "price":  # judged from the first approved price, so small rises add up (DF-08)
             first = approved_versions.base_price(db, po_no, int(line["line_no"]))
@@ -197,9 +215,9 @@ def propose(
             category = db.execute(
                 text("select category_code from item where code = :item"), {"item": line["item_code"]}
             ).scalar()
-            automatic, buyer = _price_limits(rule, category)
-            within = judge.judge_price(Decimal(base), Decimal(new), automatic).ok
-            manager = price_needs_manager or not judge.judge_price(Decimal(base), Decimal(new), buyer).ok
+            _, buyer = _price_limits(rule, category)
+            within = judge.judge_price(Decimal(base), Decimal(new), buyer).ok
+            manager = price_needs_manager  # the buyer decides every price change, whatever its size (owner, 9 Dec)
         rows.append(
             {"kind": item.kind, "line": item.line_no, "old": old, "new": new, "within": within, "base": base,
              "manager": manager}
@@ -414,7 +432,9 @@ def _answer_changes(
             if price > Decimal("99999999999999.9999") or price != price.quantize(Decimal("0.0001")):
                 raise ConfirmationError(f"Line {line_no} exceeds the supported unit price precision.")
             first = approved_versions.base_price(db, po["no"], line_no) or Decimal(current)
-            automatic, buyer = _price_limits(rule, category)
+            # Owner, 9 Dec: a price rise is never accepted automatically, whatever the tolerance row says or when it
+            # starts: only a lower price (or the same) can be applied by the Autopilot; a rise is the buyer's.
+            automatic = Decimal(0)
             price_check = judge.judge_price(first, price, automatic)
             if price_check.ok and line["item_code"]:
                 # The amended order itself is not evidence of a price paid before it was issued.
@@ -437,8 +457,7 @@ def _answer_changes(
                     why = "A prior paid price is required to accept a price amendment automatically."
             else:
                 if not price_check.ok:
-                    decider = "the buyer" if judge.judge_price(first, price, buyer).ok else "the approver"
-                    why = f"The price is above the {format_qty(automatic)}% automatic limit. {decider.capitalize()} decides."
+                    why = "Every supplier price rise is decided by the buyer."
                 else:
                     why = "A prior paid price is required to check this price."
         if why:
@@ -1224,24 +1243,9 @@ def decide(
             db.rollback()
             raise ConfirmationError("a reason is needed to reject a change")
         return _reject(db, tenant, ch, user_id, why)
-    if ch["kind"] == "price":
-        category = db.execute(
-            text("select i.category_code from po_line l left join item i on i.code = l.item_code "
-                 "where l.po_no = :po and l.line_no = :line"),
-            {"po": ch["po_no"], "line": ch["po_line_no"]},
-        ).scalar()  # fmt: skip
-        tolerance = tolerances.in_force(db, business_today())
-        automatic, buyer = _price_limits(tolerance, category)
-        base, new = Decimal(ch["base_value"] or ch["old_value"]), Decimal(ch["new_value"])
-        within_auto = judge.judge_price(base, new, automatic).ok
-        if not judge.judge_price(base, new, buyer).ok or _maker_raises_price(db, ch, user_id):
-            return _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=not within_auto)
-        if not within_auto:
-            why = f"Buyer accepted the supplier price within {format_qty(buyer)}% ({tolerance.label})."
-            return _apply(
-                db, tenant, ch, user_id, f"{why} {note}".strip() if note else why,
-                approved_by=user(user_id), rule_label=tolerance.label,
-            )  # fmt: skip
+    if ch["kind"] == "price" and _maker_raises_price(db, ch, user_id):
+        # the buyer of the order is one who made it: another person decides (segregation of duties); never automatically
+        return _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
     if ch["kind"] == "decline":
         return _accept_decline(db, tenant, ch, user_id, note)
     return _apply(db, tenant, ch, user_id, note)

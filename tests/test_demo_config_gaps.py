@@ -144,8 +144,8 @@ def test_amend_po_applies_under_both_caps_and_sends_other_rises_to_the_manager(
         assert ledger.scalar(text("select version from po where no = :po"), {"po": po_no}) == original_version
 
 
-@pytest.mark.parametrize(("price", "route"), [("102", "automatic"), ("105", "buyer"), ("105.01", "manager")])
-def test_supplier_price_rises_use_three_bands(
+@pytest.mark.parametrize(("price", "route"), [("102", "buyer"), ("105", "buyer"), ("105.01", "buyer")])
+def test_supplier_price_rises_are_the_buyers_whatever_their_size(
     shop: Session,  # noqa: F811
     outbox: Outbox,  # noqa: F811
     price: str,
@@ -168,26 +168,11 @@ def test_supplier_price_rises_use_three_bands(
     assert done.status_code == 200
     shop.rollback()
 
-    if route == "automatic":
-        assert shop.scalar(text("select unit_price from po_line where po_no = :po"), {"po": po_no}) == D(price)
-        reason = shop.scalar(text("select reason from audit_event where action = 'po.supplier_amendment'"))
-        assert "Approved automatically" in reason
-        return
     change = shop.execute(text("select id, status, proposal_id from po_change")).one()
-    if route == "buyer":
-        assert change.status == "proposed" and change.proposal_id is None
-        applied = confirmation.decide(shop, shop.info["slug"], change.id, logins["buyer"], accept=True)
-        assert applied["status"] == "accepted"
-        assert shop.scalar(text("select unit_price from po_line where po_no = :po"), {"po": po_no}) == D(price)
-    else:
-        assert change.status == "waiting_approval"
-        assert (
-            shop.scalar(
-                text("select payload->>'approver' from proposal where id = :id"),
-                {"id": change.proposal_id},
-            )
-            == "U5"
-        )
+    assert route == "buyer" and change.status == "proposed" and change.proposal_id is None
+    applied = confirmation.decide(shop, shop.info["slug"], change.id, logins["buyer"], accept=True)
+    assert applied["status"] == "accepted"
+    assert shop.scalar(text("select unit_price from po_line where po_no = :po"), {"po": po_no}) == D(price)
 
 
 @pytest.mark.parametrize(("day", "accepted"), [(date(2026, 11, 26), True), (date(2026, 11, 27), False)])

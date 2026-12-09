@@ -1,6 +1,7 @@
 """The invoice screens' API: what can be invoiced, entering an invoice, the exceptions, releasing a block, and the two
 decisions on a bill without an order (authorise, approve, reject)."""
 
+import json
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
@@ -14,6 +15,7 @@ from p2p.agents import invoice_exceptions
 from p2p.approvals import budget
 from p2p.approvals.rules import band_label
 from p2p.approvals.workflow import name_of
+from p2p.formulas import matching
 from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
@@ -225,6 +227,28 @@ def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = Fal
     }
 
 
+def _releasing(db: Session) -> set[str]:
+    """The invoices a release of the block has been asked for (a person decides, so they are not only waiting)."""
+    return {
+        r["invoice"]
+        for r in _rows(
+            db,
+            "select payload->>'invoice' as invoice from proposal "
+            "where action = 'invoice.release_block' and status = 'pending'",
+        )
+    }
+
+
+def waiting_numbers(db: Session) -> set[str]:
+    """The held invoices that only wait for their goods: the one reading every Finance count and list uses to leave
+    them out (the invoice list's `queue` is `waiting` for exactly these)."""
+    releasing = _releasing(db)
+    held = _rows(
+        db, "select no, status, payment_block, block_reason from invoice where status = 'blocked' and type = 'invoice'"
+    )
+    return {r["no"] for r in held if (why := _block_why(db, r, r["no"] in releasing)) and why["waiting"]}
+
+
 @router.get("/invoices")
 def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None = None) -> list[dict[str, Any]]:
     if not invoices.can_read(db, ctx.user_id):
@@ -241,6 +265,14 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
         "exists (select 1 from invoice_draft d where d.invoice_no = i.no and d.path = 'qr') as from_qr, "
         "array(select distinct l.po_no from invoice_line l where l.invoice_no = i.no "
         "and l.po_no is not null order by l.po_no) as orders, "
+        "(select p.buyer from invoice_line l join po p on p.no = l.po_no where l.invoice_no = i.no "
+        "order by p.no limit 1) as buyer, "
+        "(i.status = 'approved' and exists (select 1 from audit_event a where a.entity = 'invoice' "
+        "and a.entity_id = i.no and a.action = 'invoice.match' and a.after->>'result' = 'blocked') "
+        "and not exists (select 1 from audit_event a where a.entity = 'invoice' and a.entity_id = i.no "
+        "and a.action = 'invoice.match' and a.after->>'result' = 'blocked' "
+        "and a.after->'reasons' is distinct from cast(:qty_only as jsonb)) "
+        "and not exists (select 1 from payment_allocation p where p.invoice_no = i.no)) as goods_arrived, "
         "array(select distinct g.no from invoice_line l join gr_line gl on gl.po_no = l.po_no "
         "and gl.po_line_no = l.po_line_no join goods_receipt g on g.no = gl.gr_no "
         "where l.invoice_no = i.no and g.status = 'posted' and gl.qty_accepted > coalesce(gl.qty_excess, 0) "
@@ -251,32 +283,35 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
         "order by i.created_at desc, i.no desc limit 500",
         st=status,
         k=kind,
+        qty_only=json.dumps([matching.QTY]),
     )
 
     people = People(db)
     limits = payment.msme_limits(db)
-    releasing = {
-        r["invoice"]
-        for r in _rows(
-            db,
-            "select payload->>'invoice' as invoice from proposal "
-            "where action = 'invoice.release_block' and status = 'pending'",
-        )
-    }
+    releasing = _releasing(db)
+    out = []
+    for r in rows:
+        why = _block_why(db, r, r["no"] in releasing)
+        waiting = bool(why and why["waiting"])
+        out.append(r | {"why": why, "queue": queue_of(r["status"], waiting, r["goods_arrived"])})
     return [
         {
-            "queue": queue_of(r["status"]),
-            "to_check": queue_of(r["status"]) == "new",
+            "queue": r["queue"],
+            "to_check": r["queue"] == "new",
+            "goods_arrived": r["goods_arrived"],
+            "buyer": people(r["buyer"]),
             "owner": people.display(people(r["approver"] or r["authoriser"] or r["entered_by"])),
             "next_action": why["next_action"]
-            if (why := _block_why(db, r, r["no"] in releasing))
+            if (why := r["why"])
+            else "Goods received: the invoice is ready to pay"
+            if r["goods_arrived"]
             else {
                 "received": "Check and match the invoice",
                 "matched": "Review the match",
                 "awaiting_authorisation": "Verify the supply and authorise the invoice",
                 "awaiting_approval": "Review and decide on the invoice",
             }.get(r["status"]),
-            "block_why": why,
+            "block_why": r["why"],
             "id": r["no"],
             "type": r["type"],
             "kind": r["kind"],
@@ -303,7 +338,7 @@ def list_invoices(db: Db, ctx: Ctx, status: str | None = None, kind: str | None 
             )
             else None,
         }
-        for r in rows
+        for r in out
     ]
 
 

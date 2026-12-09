@@ -146,7 +146,7 @@ def test_supplier_order_amounts_come_from_the_issued_snapshot(portal_world: Port
     assert result.json()["delivery_terms"] == "Delivered to our location"
     assert result.json()["ack_due_on"]
     assert result.json()["lines"][0]["slip_days"] == 3
-    assert Decimal(result.json()["lines"][0]["price_rise_pct"]) == Decimal("2")
+    assert Decimal(result.json()["lines"][0]["price_rise_pct"]) == Decimal("0")
     assert client.get(f"{PATH}/orders/PO-CANVAS", headers=other).status_code == 404
 
 

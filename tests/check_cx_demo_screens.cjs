@@ -1479,3 +1479,39 @@ test("a draft request held for a person shows the reason on its page, in words",
   assert.match(held, /Held for review, not submitted[\s\S]*No budget set for cost centre CC-PRD \/ GL 5240/);
   assert.doesNotMatch(none, /Held for review/);
 });
+
+test("an invoice only waiting for goods is not in On hold, but All shows it with its status, since when, its order and the buyer", () => {
+  const escapeHtml = String;
+  const UI = { date: (value) => `3 Dec 2026(${value})`, statusChip: (label, tone) => `<chip ${tone}>${label}</chip>`, tableText: String,
+    compactMoneySpan: String, label: (_, word) => word, documentNumber: String, displayText: String };
+  const view = load("views/invoices.js", "InvoicesView", { UI, escapeHtml, Terms: { plain: String }, Auth: { can: () => true } });
+  const base = { supplier: "Deccan", supplier_code: "S1", number: "N1", orders: ["PO-1"], received_on: "2026-12-03", date: "2026-12-03", total: "100", status: "blocked" };
+  const waiting = { ...base, id: "PI-1", queue: "waiting", buyer: "Neha Kulkarni", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } };
+  const priced = { ...base, id: "PI-2", queue: "hold", block_why: { words: "Price above the order", waiting: false, waiting_for: "Supplier" } };
+
+  assert.deepEqual([waiting, priced].filter(view.VIEWS.hold.rows).map((r) => r.id), ["PI-2"]);
+  assert.deepEqual([waiting, priced].filter(view.VIEWS.all.rows).map((r) => r.id), ["PI-1", "PI-2"]);
+  const row = view.listRow(waiting, "all");
+  assert.match(row.cells.status, /Waiting for goods/);
+  assert.match(row.cells.status, /since 3 Dec 2026\(2026-12-03\) · buyer Neha Kulkarni/);
+  assert.match(row.cells.orders, /PO-1/);
+  assert.equal(row.values.buyer, "Neha Kulkarni");
+  assert.doesNotMatch(view.listRow(priced, "all").cells.status, /since/);  // an ordinary hold is a red On hold chip with its reason
+});
+
+test("an order's header reads its status from the one function the list uses, so a late part delivery is the same words in both", () => {
+  const escapeHtml = String;
+  const rupeeDigits = load("badges.js", "rupeeDigits");
+  const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits, document: { readyState: "loading", addEventListener() {} } });
+  const words = load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, SUPPLIER_CONFIRMATION })", { escapeHtml });
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI, escapeHtml, Terms: { plain: String }, ...words,
+    plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`, formatQty: String });
+  // 24 of 30 accepted and the last 6 past their date: the record carries the same `delivery` facts as the list row
+  const order = { status: "part_received", acknowledged_at: "2026-11-20", delivery_days_late: 7,
+    delivery: { part_received: true, received_lines: 0, active_lines: 1, short: "6", uom: "NOS", days_late: 7 } };
+  const [label, tone] = view.statusWords(order);
+  assert.equal(label, "Partially received · 6 pcs short");
+  assert.equal(tone, "waiting");
+  assert.equal(view.orderStatusChip, undefined);  // the header has no status of its own
+  assert.deepEqual(Array.from(view.statusWords({ status: "acknowledged", closure: { supply_done: true }, invoice_progress: { paid: true } })), ["Paid", "done"]);
+});

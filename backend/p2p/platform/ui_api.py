@@ -737,9 +737,6 @@ def _requisition(
     else:
         title = first or r["justification"] or f"Request for {r['ship_to_location']}"
     check = r.get("stock_check_no")
-    requester = r.get("requester_name")
-    if check:
-        requester = " · ".join(filter(None, (f"Stock check {check}", requester or r.get("owner_name"))))
     status = _REQUISITION_STATUS.get(r["status"], r["status"])
     if status not in ("approved", "closed"):
         order = None
@@ -750,9 +747,7 @@ def _requisition(
         "reason": r["justification"],
         "items": n_lines,
         "amount": str(r["total_value"]),
-        "requested_by": requester
-        or r.get("requester_label")
-        or ("System" if r.get("stock_shortfall") else "Automatic restock"),
+        "requested_by": request_page.requested_by(r),
         "owner_name": r.get("owner_name"),
         "stock_check_no": check,
         "status": shown_status,
@@ -810,6 +805,7 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
         f"({drafts.STOCK_SHORTFALL}) as stock_shortfall, "
         f"({combining.PERSONAL_SHORTFALL}) as personal_shortfall, "
         f"{drafts.STOCK_CHECK_ORIGIN} as stock_check_no, "
+        "(select d.name from department d where d.code = r.department_code) as requester_label, "
         "(select count(*) from request_line l where l.request_no = r.no) as n_lines, "
         "(select coalesce(i.name, l.free_text) from request_line l left join item i on i.code = l.item_code "
         " where l.request_no = r.no order by l.line_no limit 1) as first_item, "
@@ -2762,9 +2758,9 @@ def _po_undo(
     }
 
 
-def _po_register_facts(
-    head: dict[str, Any], now: datetime, lines: list[dict[str, Any]], change: dict[str, Any] | None, dispatched: bool
-) -> dict[str, Any]:
+def _po_delivery(head: dict[str, Any], now: datetime, lines: list[dict[str, Any]], dispatched: bool) -> dict[str, Any]:
+    """Where the goods stand: what is late, what is at risk, how much is in. The list and the order's own header both
+    read their delivery status from this one reading of the lines."""
     active = [line for line in lines if line["status"] != "cancelled"]
     due = next_due(active)
     today = now.date()
@@ -2791,6 +2787,28 @@ def _po_register_facts(
     # the dashboard's words: overdue is past its date; delayed is promised after the date it is needed, not yet past
     overdue = over > 0 or any(r["reason"] == "Overdue" for r in risk)
     return {
+        "risk": risk,
+        "overdue": overdue,
+        "delayed": bool(risk) and not overdue,
+        "due": _day_iso(due),
+        "days_late": max(0, over),
+        "dispatched": dispatched,
+        "received_lines": sum(line["received_qty"] >= line["qty"] for line in active),
+        "part_received": any(line["received_qty"] > 0 for line in active),
+        "active_lines": len(active),
+        "received": _qty(active[0]["received_qty"]) if len(active) == 1 else None,
+        "ordered": _qty(active[0]["qty"]) if len(active) == 1 else None,
+        "uom": active[0]["uom"] if len(active) == 1 else None,
+        "short": _qty(max(active[0]["qty"] - active[0]["received_qty"], Decimal(0))) if len(active) == 1 else None,
+        "short_lines": len(active) - sum(line["received_qty"] >= line["qty"] for line in active),
+    }
+
+
+def _po_register_facts(
+    head: dict[str, Any], now: datetime, lines: list[dict[str, Any]], change: dict[str, Any] | None, dispatched: bool
+) -> dict[str, Any]:
+    today = now.date()
+    return {
         "first_item": {
             "name": lines[0]["name"],
             "qty": _qty(lines[0]["qty"]),
@@ -2809,22 +2827,7 @@ def _po_register_facts(
             "accepted": head["acknowledged_version"] == head["version"],
             "change": change,
         },
-        "delivery": {
-            "risk": risk,
-            "overdue": overdue,
-            "delayed": bool(risk) and not overdue,
-            "due": _day_iso(due),
-            "days_late": max(0, over),
-            "dispatched": dispatched,
-            "received_lines": sum(line["received_qty"] >= line["qty"] for line in active),
-            "part_received": any(line["received_qty"] > 0 for line in active),
-            "active_lines": len(active),
-            "received": _qty(active[0]["received_qty"]) if len(active) == 1 else None,
-            "ordered": _qty(active[0]["qty"]) if len(active) == 1 else None,
-            "uom": active[0]["uom"] if len(active) == 1 else None,
-            "short": _qty(max(active[0]["qty"] - active[0]["received_qty"], Decimal(0))) if len(active) == 1 else None,
-            "short_lines": len(active) - sum(line["received_qty"] >= line["qty"] for line in active),
-        },
+        "delivery": _po_delivery(head, now, lines, dispatched),
     }
 
 
@@ -3081,6 +3084,17 @@ def get_purchase_order(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             else None
         ),
         "delivery_due": _day_iso(overdue_on),
+        "delivery": _po_delivery(
+            r,
+            business_now(),
+            [{**line, "name": line["description"]} for line in lines],
+            bool(
+                db.execute(
+                    text("select 1 from dispatch_note where po_no = :n and po_version = :v limit 1"),
+                    {"n": no, "v": r["version"]},
+                ).first()
+            ),
+        ),
         "delivery_progress": {
             "lines": len(delivery_lines),
             "covered": sum(line["received_qty"] + line["short_closed_qty"] >= line["qty"] for line in delivery_lines),
