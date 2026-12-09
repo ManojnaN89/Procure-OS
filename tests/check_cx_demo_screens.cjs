@@ -1562,7 +1562,8 @@ test("a draft request held for a person shows the reason on its page, in words",
 test("an invoice only waiting for goods is not in On hold, but All shows it with its status, since when, its order and the buyer", () => {
   const escapeHtml = String;
   const UI = { date: (value) => `3 Dec 2026(${value})`, statusChip: (label, tone) => `<chip ${tone}>${label}</chip>`, tableText: String,
-    compactMoneySpan: String, label: (_, word) => word, documentNumber: String, displayText: String };
+    compactMoneySpan: String, label: (_, word) => word, documentNumber: String, displayText: String,
+    listMoney: String, nextStep: (verb) => `[${verb}]`, nextStepColumn: () => ({ key: "actions" }) };
   const view = load("views/invoices.js", "InvoicesView", { UI, escapeHtml, Terms: { plain: String }, Auth: { can: () => true } });
   const base = { supplier: "Deccan", supplier_code: "S1", number: "N1", orders: ["PO-1"], received_on: "2026-12-03", date: "2026-12-03", total: "100", status: "blocked" };
   const waiting = { ...base, id: "PI-1", queue: "waiting", buyer: "Neha Kulkarni", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } };

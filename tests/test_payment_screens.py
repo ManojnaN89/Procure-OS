@@ -137,5 +137,5 @@ def test_the_import_panel_is_not_offered_to_someone_who_cannot_record_payments(
     sign_in(page, f"pur{ledger.info['sfx']}@x.example")  # the named approver does not propose or pay runs
     page.goto(f"{URL}/#/payments/{run}")
 
-    expect(page.locator(".suite-object").get_by_text(run, exact=True)).to_be_visible()
+    expect(page.locator(".rec-std-head").get_by_text(run, exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Import and reconcile", exact=True, include_hidden=True)).to_have_count(0)

@@ -85,12 +85,47 @@
       error: groups.some((group) => group.error), none: "No work in this queue" }, ...groups];
   }
 
-  function queueList(queue, href, { limit, viewAllHref, preview = false, showReason = false } = {}) {
-    const rows = (queue.rows || []).map((row) => ({
-      ...row, href: href(row.route || queue.route, { ...queue.params, ...row.params }),
-    }));
-    return DashKit.workList({ rows, error: queue.error, empty: queue.none || "No work in this queue", limit, viewAllHref, preview, showReason,
-      viewAllLabel: `View all (${INR.format(rows.length)})` });
+  /** The words of a row's one button: the standard verbs of the Finance lists; everything else is Review (View when it is not work). */
+  const FIN_VERBS = ["Review", "View", "Match", "Add to run", "Verify", "Confirm"];
+  const plain = (value) => value == null ? "" : String(value);
+  function stepVerb(row) {
+    const verb = /^(Verify|Confirm|Match)\b/.exec(row.action || "")?.[1];
+    return verb || (row.contextOnly || row.work === false ? "View" : "Review");
+  }
+
+  /** A pre-formatted rupee text ("₹1,23,456.50") back to a decimal string, so the list shows it with paise. */
+  const rawMoney = (value) => /^₹[\d,]+(?:\.\d{1,2})?$/.test(plain(value).trim()) ? plain(value).replace(/[₹,]/g, "") : null;
+
+  /** The status of a row: plain words, a chip only when someone must act (a hold or an overdue item). */
+  function rowStatus(row) {
+    const act = ["danger", "red"].includes(row.tone) || Boolean(row.overdue);
+    return FinKit.status(row.badge || (row.overdue ? "Overdue" : ""), { act, tone: "blocked", reason: row.time ? `Waiting ${row.time}` : "" });
+  }
+
+  /** A work queue as the standard work list: one Next step button per row; the same table on every queue. */
+  function queueList(queue, href, { limit, viewAllHref } = {}) {
+    const all = (queue.rows || []).map((row) => ({ ...row, href: href(row.route || queue.route, { ...queue.params, ...row.params }) }));
+    if (!all.length) return DashKit.workList({ rows: [], error: queue.error, empty: queue.none || "No work in this queue" });
+    const rows = limit ? all.slice(0, limit) : all;
+    const hasMoney = rows.some((row) => row.amount != null && row.amount !== "");
+    const table = UI.dataTable({
+      label: UI.sentenceCase(queue.title || queue.label || "Work"), worklist: true, empty: queue.none || "No work in this queue",
+      columns: [{ key: "no", label: "Number", type: "doc" }, { key: "item", label: "Item", sort: false },
+        { key: "due", label: "Due", type: "date" }, { key: "status", label: "Status", type: "status" },
+        ...(hasMoney ? [{ key: "amount", label: "Amount", type: "money" }] : []), UI.nextStepColumn()],
+      rows: rows.map((row, index) => {
+        const raw = rawMoney(row.amount);
+        const what = describe(plain(row.item) || plain(row.counterparty), plain(row.reason));
+        return { key: plain(row.record || index), values: { due: row.due || "" },
+          cells: { no: UI.documentNumber(row.record || "—", { showType: false }), item: UI.tableText(what || "—", "", what),
+            due: /^\d{4}-\d{2}-\d{2}$/.test(plain(row.due)) ? row.due : "—", status: rowStatus(row),
+            amount: raw ? UI.listMoney(raw) : esc(plain(row.amount) || "—"),
+            actions: FinKit.step(stepVerb(row), /^#\//.test(row.href || "") ? { href: row.href } : {}) } };
+      }),
+    });
+    const foot = /^#\//.test(viewAllHref || "")
+      ? `<div class="dash-list-foot"><a class="dash-text-link" href="${esc(viewAllHref)}">View all (${INR.format(all.length)})</a></div>` : "";
+    return `<div data-money-table>${table}</div>${foot}`;
   }
 
   function figureCard(data, href, tone) {
@@ -155,7 +190,7 @@
       '<a class="btn" href="#/invoices/new">Enter manually</a>') :
       handlesPayments(role) ? UI.pageActions(allowed("payment.propose") ? '<a class="btn btn-primary" href="#/payments/due">Propose payment run</a>' : "",
         allowed("payment.view", "payment.propose") ? '<a class="btn" href="#/payments/runs" data-dash-bank-import>Payment runs</a>' : "",
-        allowed("supplier.verify_bank") ? '<a class="btn" href="#/supplier-checks?tab=bank">Verify bank accounts</a>' : "") : "";
+        allowed("supplier.verify_bank") ? '<a class="btn" href="#/supplier-checks?tab=bank">Bank account checks</a>' : "") : "";
     return `<header class="dash-header page-header">${role === "admin" ? `<h1>${UI.sentenceCase(TITLES[role])}</h1>` :
       Dashboard.heading(me, today, TITLES[role], null, state.plant || (locations.length === 1 ? locations[0] : ""))}${actions}</header>`;
   }
@@ -284,7 +319,7 @@
           <div class="suite-overflow-body" data-money-block-reasons></div></details>` : ""}
         <span data-money-filter-slot></span>${fullQueue ? actionLink("Back to dashboard", href("dashboard")) : ""}</div>`;
       slots.get("work").innerHTML = DashKit.section({ title: "Needs you now", emphasis: true, controls,
-        info: role === "ap" ? "Blocked invoices, drafts, receipts and GST" : "",
+        info: role === "ap" ? "Invoices on hold, drafts, receipts and the GST credit check" : "",
         body: `<div data-money-work aria-live="polite"></div><div class="money-work-links"${fullQueue ? "" : " hidden"}>
           <span data-money-work-register></span>${fullQueue ? "<div data-money-work-controls></div>" : ""}</div>` });
       if (filterMenu) slots.get("work").querySelector("[data-money-filter-slot]").replaceWith(filterMenu);
@@ -310,9 +345,10 @@
         }
       }
       work.querySelector("[data-money-work]").innerHTML = queueList(shown, href, {
-        showReason: true, preview: !fullQueue,
+        limit: fullQueue ? 0 : 8,
         viewAllHref: fullQueue ? "" : href("dashboard", { money_work: active, money_block: activeBlock || undefined }),
       });
+      if (work.querySelector("[data-suite-table]")) UI.bindTable(work.querySelector("[data-money-work]"));
       if (fullQueue) {
         work.querySelector("[data-money-work-register]").innerHTML = group.route
           ? actionLink("Open list", href(group.route, group.params)) : "";
@@ -405,10 +441,11 @@
           const controls = (queue.controls || "") + (viewAllHref && !queue.rows?.length ? actionLink("Open list", viewAllHref) : "");
           const slot = slots.get(key);
           slot.hidden = false;
-          slot.innerHTML = DashKit.section({ title: key === "drafts" ? "Invoice drafts to check" : UI.sentenceCase(queue.title), controls, secondary: secondary(key),
+          slot.innerHTML = DashKit.section({ title: key === "drafts" ? "Invoice drafts to check" : UI.sentenceCase(queue.title), info: queue.info, controls, secondary: secondary(key),
             body: queueList({ ...queue, none: queue.emptyPreview || queue.none, rows: (queue.rows || []).map((row) => rowTiming(row, today)) },
               href, { limit: 5, viewAllHref }) });
           bindSupportFilters(slot);
+          if (slot.querySelector("[data-suite-table]")) UI.bindTable(slot);
         } else slots.get(key).hidden = true;
       }
     }
@@ -481,7 +518,7 @@
   const AP_LAYOUT = {
     tiles: ["kpi-match", "kpi-blocked", "kpi-email", "kpi-touchless", "kpi-drafts", "kpi-grni"],
     tones: { "kpi-match": "teal", "kpi-blocked": "red", "kpi-email": "violet", "kpi-touchless": "amber", "kpi-drafts": "violet", "kpi-grni": "amber" },
-    work: [["blocked", "Blocked"], ["drafts", "Drafts"], ["match", "To check"], ["receipts", "Receipts"], ["gst", "GST"]],
+    work: [["blocked", "On hold"], ["drafts", "Drafts"], ["match", "To check"], ["receipts", "Receipts"], ["gst", "GST credit check"]],
     charts: ["reasons", "age"],
     support: ["gst"],
   };
@@ -491,7 +528,7 @@
     irn_missing: "Invoice reference number missing", gstin_mismatch: "GSTIN mismatch", tax_not_allowed: "GST charged by an ineligible supplier",
     tax_head: "Incorrect tax split", gst_mismatch: "GST mismatch", arithmetic_mismatch: "Invoice arithmetic discrepancy",
   };
-  const GST_OUTCOMES = { differs: "Values differ", gstin_differs: "GSTIN differs", only_2b: "Only in GSTR-2B", only_books: "Only in books", duplicate: "Duplicate" };
+  const GST_OUTCOMES = { differs: "Values differ", gstin_differs: "GSTIN differs", only_2b: "Only on the GST statement", only_books: "Only in books", duplicate: "Duplicate" };
   const BLOCK_COHORTS = ["Due today or overdue", "Due later", "Undated"];
   const BLOCK_FILTERS = ["due", "later", "undated"];
   const GRNI_ROUTE = "reconciliation/grni";
@@ -560,7 +597,7 @@
       for (const row of missing) {
         if (row.date.slice(0, 7) === period && !known.has(row.invoice)) {
           rows.push({ our_invoice_no: row.invoice, doc_date: row.date, supplier_gstin: row.supplier_gstin,
-            outcome: "only_books", reason: "Invoice absent from GSTR-2B" });
+            outcome: "only_books", reason: "Invoice not on the GST statement" });
         }
       }
       return rows.map((row) => ({ ...row, buyerGstin: entry.gstin, importId: entry.id }));
@@ -569,17 +606,17 @@
       buyerGstin: row.gstin, outcome: "only_books",
     }))];
     return {
-      title: "GSTR-2B Exceptions",
+      title: FinKit.label("gst_credit"), info: FinKit.hint("gst_credit"),
       route: "reconciliation/gstr2b", params: { tab: "gst", period, filter: "differences" },
       controls: periods.length > 1 ? `<form class="dash-header-form" data-money-support-filters>${select("GST period", "gstPeriod", periods.map((value) => [value, monthText(value)]), period)}</form>` : "",
       none: period ? "No exceptions in this tax period" : "No book invoices awaiting comparison",
       rows: exceptions.flat().sort((a, b) => byDate(a.doc_date, b.doc_date) || byID(a.our_invoice_no || a.doc_no, b.our_invoice_no || b.doc_no)).map((row) => ({
         record: row.our_invoice_no || row.doc_no, item: "Invoice", documentType: "Invoice", counterparty: row.supplier_gstin,
         badge: GST_OUTCOMES[row.outcome] || words(row.outcome), tone: period ? "warning" : "info",
-        reason: describe(row.reason || (!period ? "Awaiting GSTR-2B upload" : ""), monthText(period || row.doc_date.slice(0, 7))),
+        reason: describe(row.reason || (!period ? "GST statement not uploaded" : ""), monthText(period || row.doc_date.slice(0, 7))),
         owner: "Accounts payable", since: row.doc_date, contextOnly: !period,
         params: { importId: row.importId, gstin: row.buyerGstin, outcome: row.outcome, invoice: row.our_invoice_no || row.doc_no },
-        action: "Review match",
+        action: "Match",
       })),
     };
   }
@@ -614,8 +651,8 @@
       return grniReads.get(day);
     }
     return {
-      "kpi-blocked": source("Blocked invoices", INVOICE_READ, async () =>
-        metric("Blocked invoices", (await blocked()).length, "invoices", held)),
+      "kpi-blocked": source("Invoices on hold", INVOICE_READ, async () =>
+        metric("Invoices on hold", (await blocked()).length, "invoices", held, { info: "Held from payment. Invoices only waiting for goods are not counted." })),
       "kpi-drafts": source("Invoice Drafts to Check", DRAFT_READ, async () =>
         metric("Drafts to check", (await pendingDrafts()).length, "invoices", drafts)),
       "kpi-email": source("Read from email", DRAFT_READ, async () =>
@@ -636,15 +673,15 @@
             params: { ...grni, as_of: earlier } } : null,
         });
       }),
-      blocked: source("Blocked Invoices", INVOICE_READ, async () => {
+      blocked: source("Invoices on hold", INVOICE_READ, async () => {
         const [rows, exceptions] = await Promise.all([blocked(), get("/api/exceptions?kind=invoice").catch(() => null)]);
         const cases = new Map((exceptions?.rows || []).map((row) => [row.ref, row]));
         return {
-          title: "Blocked Invoices", route: "invoices", params: held, none: "No blocked invoices",
+          title: "Invoices on hold", route: "invoices", params: held, none: "No invoices on hold",
           rows: rows.map((row) => {
             const entry = cases.get(row.id);
             const due = byDate(row.due_date, dayOf(entry?.case?.due_at)) <= 0 ? row.due_date : entry.case.due_at;
-            const badge = INVOICE_REASONS[row.block] || words(row.block) || "Blocked";
+            const badge = INVOICE_REASONS[row.block] || words(row.block) || "On hold";
             return {
               record: row.id, counterparty: row.supplier, amount: money(row.total), badge, tone: "danger",
               reason: row.reason, owner: personName(entry?.case?.assignee_name) || personName(entry?.owner) || "Accounts payable",
@@ -671,7 +708,7 @@
           reason: row.kind === "non_po" ? "No purchase order" : "",
           owner: row.status === "awaiting_authorisation" ? "Cost centre authoriser"
             : row.status === "awaiting_approval" ? "Invoice approver" : "Accounts payable",
-          due: row.due_date, since: row.date, params: { id: row.id }, action: "Open invoice",
+          due: row.due_date, since: row.date, params: { id: row.id }, action: "Review invoice",
         })),
       })),
       receipts: source("Receipts Awaiting Invoices", ["invoice.view"], async () => ({
@@ -701,7 +738,7 @@
         return invoiceReasonsChart(byReason, held);
       }),
       age: source("Uninvoiced Receipts by Age", ["invoice.view"], async () => grniAgeChart(await openLines(), grni)),
-      gst: source("GSTR-2B Exceptions", ["gst.reconcile"], () => gstExceptions(tools)),
+      gst: source("GST credit check", ["gst.reconcile"], () => gstExceptions(tools)),
     };
   }
 
@@ -709,7 +746,7 @@
   const FINANCE_LAYOUT = {
     tiles: ["kpi-through", "kpi-runs", "kpi-msme", "kpi-bank-lines"],
     tones: { "kpi-through": "blue", "kpi-runs": "amber", "kpi-msme": "red", "kpi-bank-lines": "teal" },
-    work: [["runs", "Runs"], ["bank", "Bank details"], ["bank-lines", "Bank lines"], ["over", "Budget overages"], ["close", "Close"]],
+    work: [["runs", "Runs"], ["bank", FinKit.label("bank_checks")], ["bank-lines", "Bank lines"], ["over", "Budget overages"], ["close", "Close"]],
     charts: ["daily-cash", "budget"],
     support: ["over", "close"],
   };
@@ -796,16 +833,16 @@
           .map((row) => ({ record: row.invoice, item: row.supplier, amount: UI.money(row.net), net: row.net,
             due: row.pay_by, href: link("payments/due", "", { due_through: weekEnd }),
             action: "Plan payment", pending: true })), { value: amount, bad: (rows) => rows.some((row) => row.due <= today) }),
-      tile("blocked", "Blocked invoices", "Invoices held from payment while a problem is resolved.", "Review the invoice holds", async () =>
+      tile("blocked", "Invoices on hold", "Invoices held from payment while a problem is resolved. Invoices only waiting for goods are not counted.", "Review the invoice holds", async () =>
         (await get("/api/invoices?status=blocked")).filter((row) => row.type === "invoice" && row.queue === "hold")
           .map((row) => ({ record: row.id, item: row.supplier, reason: row.reason || INVOICE_REASONS[row.block],
             amount: UI.money(row.total), since: row.received_on || row.date, href: link("invoices", row.id),
-            action: "Review hold", pending: true }))),
-      tile("small-suppliers", "Small suppliers near deadline", "Micro and small suppliers with unpaid invoices near or past the legal deadline.",
+            action: "Review", pending: true }))),
+      tile("small-suppliers", FinKit.label("small_supplier"), FinKit.hint("small_supplier") + " Unpaid invoices near or past the legal deadline.",
         "Review the earliest deadlines", async () =>
           (await get("/api/reconciliation/msme")).invoices.map((row) => ({ record: row.invoice, item: row.supplier,
             supplier: row.supplier_code, amount: UI.money(row.total), since: row.accepted_on, due: row.deadline,
-            href: link("reconciliation/msme"), action: "Review supplier dues", pending: true })),
+            href: link("reconciliation/msme"), action: "Review", pending: true })),
         { value: (rows) => new Set(rows.map((row) => row.supplier)).size }),
       tile("payment-runs", "Payment runs waiting", "Runs awaiting sign-off, a bank file or settlement.", "Check the next step in each run", async () => {
         const candidates = (await get("/api/payment-runs")).filter((row) => ["proposed", "approved", "file_generated"].includes(row.status));
@@ -815,29 +852,31 @@
           if (!step) return [];
           return [{ record: run.id, reason: step.next, owner: step.owner, amount: UI.money(run.total),
             since: run.approved_at || run.created_at, due: run.run_date, href: link("payments/runs", run.id),
-            action: "Open run", pending: run.can_submit_review || run.can_approve || Boolean(run.can_file && Auth.can("payment.propose")) ||
+            action: "Review run", pending: run.can_submit_review || run.can_approve || Boolean(run.can_file && Auth.can("payment.propose")) ||
               ["Import the bank statement", "Review payment recording"].includes(step.next) }];
         });
       }),
       Auth.can("supplier.verify_bank") ? read(SupplierChecks.path + "/bank-accounts", { accounts: [] }).then(({ accounts }) =>
         accounts.filter((row) => row.can_verify).map((row) => ({ record: row.code, item: row.name, reason: row.account,
-          href: link("supplier-checks/bank", "", { supplier: row.code }), action: "Verify bank account" }))) : [],
+          href: link("supplier-checks/bank", "", { supplier: row.code }), action: "Verify" }))) : [],
       Auth.can("invoice.book") ? read("/api/invoice-drafts", []).then((rows) =>
         rows.map((row) => ({ record: row.number || row.filename || `Draft ${row.id}`, item: row.supplier,
             since: row.received_on || row.created_at, href: link("invoices", "", { tab: "drafts", draftId: row.id }),
-            action: "Check invoice draft" }))) : [],
+            action: "Confirm draft" }))) : [],
       Auth.can("invoice.match") ? read("/api/invoices", []).then((rows) =>
         rows.filter((row) => row.type === "invoice" && row.status === "received").map((row) => ({
-          record: row.id, item: row.supplier, since: row.received_on, href: link("invoices", row.id), action: "Match invoice",
+          record: row.id, item: row.supplier, since: row.received_on, href: link("invoices", row.id), action: "Match",
         }))) : [],
       Auth.can("payment.propose", "payment.record") ? read("/api/reconciliation/bank-lines", []).then((rows) =>
         rows.filter((row) => row.suggestions?.length).map((row) => ({
           record: row.reference || row.id, since: row.date, amount: UI.money(row.amount),
-          href: link("reconciliation/bank"), action: "Confirm bank match",
+          href: link("reconciliation/bank"), action: "Confirm",
         }))) : [],
     ]);
     return { tiles: [due, blocked, msme, runs], pending: [...bank, ...drafts, ...matches, ...bankLines] };
   };
+
+  window.FinanceHome.queueList = queueList; // the work list the dashboard draws; the tests call it
 
   function budgetChart(rows, dimension, params) {
     const grouped = new Map();
@@ -921,10 +960,10 @@
       }),
       "kpi-runs": source("Payment Runs Needing Action", PAYMENT_READ, async () =>
         metric("Payment runs to review", (await actionable()).length, runRoute, runParams)),
-      "kpi-msme": source("Small suppliers at risk", ["payment.view"], async () => {
+      "kpi-msme": source(FinKit.label("small_supplier"), ["payment.view"], async () => {
         const { invoices } = await get(query("/api/reconciliation/msme", { as_of: today, within: 7 }));
         const count = new Set(invoices.map((row) => row.supplier_code || row.supplier)).size;
-        return metric("Small suppliers at risk", count, "reconciliation/msme", {}, { info: "Late or due within seven days" });
+        return metric(FinKit.label("small_supplier"), count, "reconciliation/msme", {}, { info: "Late or due within seven days. " + FinKit.hint("small_supplier") });
       }),
       "kpi-bank-lines": source("Bank lines to confirm", BANK_LINES_READ, async () =>
         metric("Bank lines to confirm", (await bankLines()).filter((row) => row.suggestions.length).length, "reconciliation/bank", {})),
@@ -937,15 +976,15 @@
           record: run.id, amount: money(run.total), badge: step.state, tone: "info", documentType: "Payment run",
           decisionId: run.can_approve ? `payment_run.approve:${run.id}` : "",
           reason: step.next, owner: step.owner, due: run.run_date, dueLabel: "Run",
-          params: { id: run.id, step: step.next }, action: "Open run",
+          params: { id: run.id, step: step.next }, action: "Review run",
           })) };
       }),
-      bank: source("Bank Details to Verify", BANK_READ, async () => ({
-        route: bankRoute, params: bankParams, none: "No pending supplier bank submissions",
+      bank: source(FinKit.label("bank_checks"), BANK_READ, async () => ({
+        route: bankRoute, params: bankParams, none: "No bank account checks waiting", info: FinKit.hint("bank_checks"),
         rows: (await pendingBank()).map((row) => ({
-          record: row.id, item: row.name, context: row.account_mask, badge: "Bank verification", tone: "info", documentType: "Bank details",
+          record: row.id, item: row.name, context: row.account_mask, badge: "Call-back due", tone: "info", documentType: "Bank account check",
           reason: row.evidence_id ? "Verification evidence attached" : "Awaiting evidence", owner: "Finance", since: row.submitted_at,
-          params: { id: row.id, candidate_id: row.candidate_id }, action: "Verify details",
+          params: { id: row.id, candidate_id: row.candidate_id }, action: "Verify",
         })),
       })),
       "bank-lines": source("Bank lines to confirm", BANK_LINES_READ, async () => {
@@ -1007,7 +1046,7 @@
               reason: row.status === "future" ? "Wait for month end" : row.status === "open" ? (ready ? "Finance can close" : "Review period close")
                 : locker ? `Locked by ${locker}` : "",
               owner: "Finance", time: row.locked_at ? stamp(row.locked_at) : "",
-              params: { period: row.period }, action: "Open period",
+              params: { period: row.period }, action: "Review period",
             };
           }),
         };

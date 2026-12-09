@@ -1,11 +1,13 @@
 /**
- * Reports (#/reports): Spend, Savings (with the savings opportunities), Suppliers, Time from request to PO, Contract
- * compliance and Team (workload, stuck items, buyer performance). One chart each, drawn from the server's figures
+ * Reports (#/reports): Spend, Savings (with the savings opportunities), Supplier delivery, Time to order, Spend under
+ * contract and Team (workload, stuck items, buyer performance). One chart each, drawn from the server's figures
  * (/api/manager/*, platform/manager_api.py); nothing is calculated here. The tab, period and plant stay in the address.
+ * Analysis tables (ui/STANDARDS.md): compact money with the exact amount on hover and no Next step column. Where a row had
+ * a button (Assign, Reassign, Remind) the row opens a panel that holds it, so who does what is unchanged.
  */
 const ManagerReportsView = {
-  TABS: [["spend", "Spend"], ["savings", "Savings"], ["suppliers", "Suppliers"], ["cycle", "Time from request to PO"],
-    ["compliance", "Contract compliance"], ["team", "Team"]],
+  TABS: [["spend", "Spend"], ["savings", "Savings"], ["suppliers", "Supplier delivery"], ["cycle", "Time to order"],
+    ["compliance", "Spend under contract"], ["team", "Team"]],
   PERIODS: [["fy", "This financial year"], ["90", "Last 90 days"], ["custom", "Custom"]],
   TEAM: [["workload", "Workload"], ["stuck", "Stuck"], ["performance", "Buyer performance"]],
 
@@ -125,8 +127,8 @@ const ManagerReportsView = {
 
   money: (value) => UI.compactMoney(value),
   monthName: (key) => new Date(`${key}-01T00:00:00Z`).toLocaleString("en-IN", { month: "short", timeZone: "UTC" }).replace("Sept", "Sep"),
-  table(label, columns, rows, { total = null } = {}) {
-    const html = UI.dataTable({ label, columns, rows, empty: "Nothing to show for this period" });
+  table(label, columns, rows, { total = null, open = false } = {}) {
+    const html = UI.dataTable({ label, columns, rows, open, empty: "Nothing to show for this period" });
     if (!total) return html;
     return html.replace("</table>", `<tfoot><tr class="mgr-total">${columns.map(({ key, numeric }) =>
       `<td${numeric ? ' class="num"' : ""}>${total[key] ?? ""}</td>`).join("")}</tr></tfoot></table>`);
@@ -179,21 +181,36 @@ const ManagerReportsView = {
       cells: {
         kind: UI.tableText(o.kind_label), subject: UI.tableText(o.subject), spend: UI.moneyCell(o.spend),
         saving: o.saving == null ? '<span class="mgr-muted" title="' + escapeHtml(o.how) + '">—</span>' : `<span title="${escapeHtml(o.how)}">${UI.moneyCell(o.saving)}</span>`,
-        actions: o.assigned_to ? `<span class="mgr-muted">With ${escapeHtml(o.assigned_to)}</span>`
-          : Auth.can("team.reassign") ? `<button type="button" class="btn btn-sm" data-assign="${escapeHtml(o.key)}">Assign</button>` : "",
+        with: o.assigned_to ? `<span class="mgr-muted">${escapeHtml(o.assigned_to)}</span>` : "—",
       },
     }));
     const opportunities = this.card({ title: "Savings opportunities", count: rows.length, cls: "mgr-flush", body: this.table("Savings opportunities", [
       { key: "kind", label: "Opportunity" }, { key: "subject", label: "Item or supplier" }, { key: "spend", label: "Spend (12 months)", numeric: true },
-      { key: "saving", label: "Possible saving", numeric: true }, { key: "actions", label: "Action" }], rows) });
+      { key: "saving", label: "Possible saving", numeric: true }, { key: "with", label: "With" }], rows, { open: true }) });
     body.innerHTML = headline + chart + opportunities;
+    const scroll = body.querySelector(".mgr-flush .suite-table-scroll");
+    if (scroll) {
+      scroll.dataset.bound = "1";
+      UI.bindTable(scroll, { onOpen: (key, opener) => this.opportunityPanel(body, data, key, opener) });
+    }
     this.bind(body);
-    body.querySelectorAll("[data-assign]").forEach((button) => button.addEventListener("click", () => {
-      this.assign(data.opportunities.find((o) => o.key === button.dataset.assign), data.buyers);
-    }));
   },
 
-  async assign(opportunity, buyers) {
+  /** The panel of one opportunity: the figures, and Assign for a person who may (it was the row's button). */
+  opportunityPanel(host, data, key, opener) {
+    const o = data.opportunities.find((row) => row.key === key);
+    if (!o) return;
+    const panel = UI.openPreview(host, {
+      id: "mgr-opportunity-panel", title: o.subject, status: FinKit.status(o.assigned_to ? `With ${o.assigned_to}` : "Not assigned"),
+      facets: [["Opportunity", escapeHtml(o.kind_label)], ["Spend (12 months)", UI.moneyCell(o.spend)],
+        ["Possible saving", o.saving == null ? "—" : UI.moneyCell(o.saving)]],
+      items: o.how ? `<p>${escapeHtml(o.how)}</p>` : "", itemsLabel: "How the saving is worked out",
+      footer: !o.assigned_to && Auth.can("team.reassign") ? `<button type="button" class="btn btn-primary" data-assign="${escapeHtml(o.key)}">Assign</button>` : "",
+    }, { opener });
+    panel.querySelector("[data-assign]")?.addEventListener("click", () => this.assign(o, data.buyers, panel));
+  },
+
+  async assign(opportunity, buyers, panel = null) {
     const saving = opportunity.saving ? ` Possible saving ${UI.compactMoney(opportunity.saving)} over 12 months.` : "";
     const done = await ManagerKit.ask({
       title: "Assign to a buyer", sub: `${opportunity.kind_label} · ${opportunity.subject}`, confirm: "Assign",
@@ -204,7 +221,7 @@ const ManagerReportsView = {
       ],
       submit: (values) => ManagerKit.post("/api/manager/opportunities/assign", { key: opportunity.key, ...values }),
     });
-    if (done) { UI.toast("Assigned. The buyer has a task.", "success"); this.load(); }
+    if (done) { panel?.querySelector("[data-close-panel]")?.click(); UI.toast("Assigned. The buyer has a task.", "success"); this.load(); }
   },
 
   // ---- suppliers -----------------------------------------------------------------------------------------------------
@@ -218,7 +235,7 @@ const ManagerReportsView = {
     const note = this.legend([["var(--color-chart-1)", "At or above target"], ["var(--color-warning)", "Below target"]])
       + `<span class="mgr-muted">Dashed line: target ${target}%</span>`;
     const bar = (value, tone, mark, label) => value == null ? "—" : `<span class="mgr-used">${ManagerKit.cellBar({ value, tone, mark, label })}<span class="mgr-pct">${value}%</span></span>`;
-    const table = this.table("Suppliers", [{ key: "name", label: "Supplier" }, { key: "on", label: "On-time %", sort: false, width: 200 },
+    const table = this.table("Supplier delivery", [{ key: "name", label: "Supplier" }, { key: "on", label: "On-time %", sort: false, width: 200 },
       { key: "rej", label: "Rejection %", sort: false, width: 200 }, { key: "n", label: "Deliveries", numeric: true }, { key: "late", label: "Late deliveries", numeric: true }],
       data.rows.map((r) => ({ key: r.code, cells: { name: UI.tableText(r.name),
         on: bar(r.on_time, Number(r.on_time) >= target ? "" : "warning", target, `${r.on_time}% on time`),
@@ -232,13 +249,13 @@ const ManagerReportsView = {
 
   async cycle(body) {
     const data = await API.getJSON(`/api/manager/reports/cycle?${this.query()}`);
-    const chart = ManagerKit.line({ label: "Request to PO, median working days", format: (v) => (Math.round(v * 10) / 10).toFixed(1),
+    const chart = ManagerKit.line({ label: "Time to order, typical working days", format: (v) => (Math.round(v * 10) / 10).toFixed(1),
       points: data.months.map((m) => ({ label: this.monthName(m.month), value: m.median == null ? null : Number(m.median) })) });
-    const note = data.median == null ? "" : `Median ${data.median} working days over ${plural(data.orders, "order")}`;
+    const note = data.median == null ? "" : `Typical ${data.median} working days over ${plural(data.orders, "order")}`;
     const table = this.table("By month", [{ key: "month", label: "Month" }, { key: "orders", label: "Orders", numeric: true },
-      { key: "median", label: "Median working days", numeric: true }],
+      { key: "median", label: "Typical days", numeric: true }],
       data.months.filter((m) => m.orders).map((m) => ({ key: m.month, cells: { month: UI.month(m.month), orders: String(m.orders), median: m.median } })));
-    body.innerHTML = this.card({ title: "Request to PO, median", note: note || "Median working days per month", body: chart })
+    body.innerHTML = this.card({ title: "Time to order, typical", note: note || "Typical working days per month (the median)", body: chart })
       + `<div class="card mgr-table-card">${table}</div>`;
     this.bind(body);
   },
@@ -247,16 +264,16 @@ const ManagerReportsView = {
 
   async compliance(body) {
     const data = await API.getJSON(`/api/manager/reports/compliance?${this.query()}`);
-    const chart = ManagerKit.stacked({ label: "Spend on and off contract", format: this.money,
+    const chart = ManagerKit.stacked({ label: "Spend under contract and outside it", format: this.money,
       points: data.months.map((m) => ({ label: this.monthName(m.month), a: Number(m.on), b: Number(m.off), note: m.share == null ? "" : `${Math.round(Number(m.share))}%` })) });
     const rows = data.months.filter((m) => m.share != null).map((m) => ({ key: m.month, cells: { month: UI.month(m.month),
       spend: UI.moneyCell(String(Number(m.on) + Number(m.off))), on: UI.moneyCell(m.on), off: UI.moneyCell(m.off), share: `${m.share}%` } }));
     const total = { month: "All spend", spend: UI.moneyCell(String(Number(data.on) + Number(data.off))), on: UI.moneyCell(data.on), off: UI.moneyCell(data.off),
       share: data.share == null ? "—" : `${data.share}%` };
     const table = this.table("By month", [{ key: "month", label: "Month" }, { key: "spend", label: "Spend", numeric: true },
-      { key: "on", label: "On contract", numeric: true }, { key: "off", label: "Off contract", numeric: true }, { key: "share", label: "On contract %", numeric: true }],
+      { key: "on", label: "Under contract", numeric: true }, { key: "off", label: "Outside contract", numeric: true }, { key: "share", label: "Under contract %", numeric: true }],
       rows, { total: rows.length ? total : null });
-    body.innerHTML = this.card({ title: "Spend on and off contract", actions: this.legend([["var(--color-chart-1)", "On contract"], ["#E8B05A", "Off contract"]]), body: chart })
+    body.innerHTML = this.card({ title: "Spend under contract and outside it", actions: this.legend([["var(--color-chart-1)", "Under contract"], ["#E8B05A", "Outside contract"]]), body: chart })
       + `<div class="card mgr-table-card">${table}</div>`;
     this.bind(body);
   },
@@ -305,7 +322,7 @@ const ManagerReportsView = {
     })));
     const t = data.total;
     const columns = [{ key: "person", label: "Person" }, { key: "role", label: "Role" }, { key: "waiting", label: "Items waiting", numeric: true },
-      { key: "overdue", label: "Overdue", numeric: true }, { key: "oldest", label: "Oldest (working days)", numeric: true }];
+      { key: "overdue", label: "Overdue", numeric: true }, { key: "oldest", label: "Longest wait (days)", numeric: true }];
     host.innerHTML = `<div class="card mgr-table-card">${UI.dataTable({ label: "Workload", columns, rows, open: true, empty: "Nobody has open purchase work" })}</div>`;
     const table = host.querySelector("[data-suite-table]");
     table.insertAdjacentHTML("beforeend", `<tfoot><tr class="mgr-total"><td>Total</td><td></td><td class="num">${t.waiting}</td><td class="num">${t.overdue}</td><td class="num">${t.oldest}</td></tr></tfoot>`);
@@ -319,12 +336,12 @@ const ManagerReportsView = {
     try {
       const data = await API.getJSON(`/api/manager/team/person/${encodeURIComponent(code)}`);
       if (!panel.isConnected) return;
-      const figs = [["Items waiting", data.waiting], ["Overdue", data.overdue], ["Oldest (working days)", data.oldest]];
+      const figs = [["Items waiting", data.waiting], ["Overdue", data.overdue], ["Longest wait (days)", data.oldest]];
       UI.refreshPanel(panel, { id, title: data.name, body: `<p class="mgr-sub">${escapeHtml(data.group === "Not with a person" ? "Waiting for this role" : data.group.replace(/s$/, "") + " · open purchase work")}</p>
         <div class="mgr-figs is-three">${figs.map(([label, value]) => `<div class="mgr-fig"><span>${escapeHtml(label)}</span><strong>${value}</strong></div>`).join("")}</div>
-        ${data.items.length ? ManagerBudgetsView.small([["Doc no"], ["What"], ["Stage"], ["Age", true]], data.items.map((i) => [
+        ${data.items.length ? ManagerBudgetsView.small([["Number"], ["What"], ["Stage"], ["Waiting", true]], data.items.map((i) => [
           i.link ? `<a href="${escapeHtml(i.link)}">${escapeHtml(i.ref)}</a>` : escapeHtml(i.ref), escapeHtml(i.what),
-          `<span class="${i.overdue ? "mgr-danger" : ""}">${escapeHtml(i.stage)}</span>`, String(i.age)])) : UI.recordEmpty("Nothing is waiting.")}` });
+          `<span class="${i.overdue ? "mgr-danger" : ""}">${escapeHtml(i.stage)}</span>`, plural(i.age, "day")]), "Open purchase work") : UI.recordEmpty("Nothing is waiting.")}` });
     } catch (error) {
       if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML = UI.errorState({ title: "This could not load" });
     }
@@ -339,29 +356,44 @@ const ManagerReportsView = {
         key: `${r.kind}:${r.ref}`,
         cells: {
           doc: r.link ? `<a href="${escapeHtml(r.link)}">${escapeHtml(r.doc)}</a>` : escapeHtml(r.doc), what: `<span class="mgr-wrap">${escapeHtml(r.what)}</span>`, with: escapeHtml(r.with), role: escapeHtml(r.role),
-          age: String(r.age), next: `<span class="mgr-wrap is-narrow">${escapeHtml(r.next)}</span>`,
-          actions: r.action === "reassign" && Auth.can("team.reassign")
-            ? `<button type="button" class="btn btn-sm" data-reassign="${escapeHtml(`${r.kind}:${r.ref}`)}">Reassign</button>`
-            : r.action === "remind" ? `<button type="button" class="btn btn-sm" data-remind="${escapeHtml(`${r.kind}:${r.ref}`)}">Remind</button>` : "",
+          age: plural(r.age, "day"), next: `<span class="mgr-wrap is-narrow">${escapeHtml(r.next)}</span>`,
         },
       }));
       const chips = ManagerKit.seg([{ key: "late", label: "Late deliveries", count: late.length }, { key: "all", label: "All", count: data.rows.length }], this.state.stuck, "Stuck items");
       host.innerHTML = this.card({ title: "Stuck items", count: view.length, actions: chips, cls: "mgr-flush", body: this.table("Stuck items", [
-        { key: "doc", label: "Doc no" }, { key: "what", label: "What is stuck" }, { key: "with", label: "With" }, { key: "role", label: "Role" },
-        { key: "age", label: "Age (working days)", numeric: true }, { key: "next", label: "Next step" }, { key: "actions", label: "Action" }], rows) });
+        { key: "doc", label: "Number" }, { key: "what", label: "What is stuck" }, { key: "with", label: "With" }, { key: "role", label: "Role" },
+        { key: "age", label: "Waiting", numeric: true }, { key: "next", label: "What it needs" }], rows, { open: true }) });
       host.querySelector(".mgr-seg").addEventListener("click", (event) => {
         const pick = event.target.closest("[data-seg]");
         if (pick && pick.dataset.seg !== this.state.stuck) { this.state.stuck = pick.dataset.seg; draw(); }
       });
-      const find = (key) => data.rows.find((r) => `${r.kind}:${r.ref}` === key);
-      host.querySelectorAll("[data-reassign]").forEach((b) => b.addEventListener("click", () => this.reassign(find(b.dataset.reassign), data.buyers)));
-      host.querySelectorAll("[data-remind]").forEach((b) => b.addEventListener("click", () => this.remind(find(b.dataset.remind), b)));
+      const scroll = host.querySelector(".mgr-flush .suite-table-scroll");
+      if (scroll) {
+        scroll.dataset.bound = "1";
+        UI.bindTable(scroll, { onOpen: (key, opener) => this.stuckPanel(host, data, view.find((r) => `${r.kind}:${r.ref}` === key), opener) });
+      }
       this.bind(host);
     };
     draw();
   },
 
-  async reassign(row, buyers) {
+  /** The panel of one stuck item: what is wrong and who has it, with Reassign or Remind for a person who may (they were the row's button). */
+  stuckPanel(host, data, r, opener) {
+    if (!r) return;
+    const mayReassign = r.action === "reassign" && Auth.can("team.reassign");
+    const panel = UI.openPreview(host, {
+      id: "mgr-stuck-panel", title: r.doc, status: r.late ? FinKit.status("Late", { act: true, tone: "blocked" }) : "",
+      facets: [["With", escapeHtml(r.with)], ["Role", escapeHtml(r.role)], ["Waiting", plural(r.age, "day")]],
+      items: `<p>${escapeHtml(r.what)}</p>${r.next ? `<p class="mgr-muted">${escapeHtml(r.next)}</p>` : ""}`, itemsLabel: "What is stuck",
+      href: r.link || "",
+      footer: mayReassign ? `<button type="button" class="btn btn-primary" data-reassign="${escapeHtml(`${r.kind}:${r.ref}`)}">Reassign</button>`
+        : r.action === "remind" ? `<button type="button" class="btn btn-primary" data-remind="${escapeHtml(`${r.kind}:${r.ref}`)}">Remind</button>` : "",
+    }, { opener });
+    panel.querySelector("[data-reassign]")?.addEventListener("click", () => this.reassign(r, data.buyers, panel));
+    panel.querySelector("[data-remind]")?.addEventListener("click", (event) => this.remind(r, event.currentTarget));
+  },
+
+  async reassign(row, buyers, panel = null) {
     const done = await ManagerKit.ask({
       title: `Reassign ${row.doc}`, sub: `${row.what.replace(/\.$/, "")} · now with ${row.with}`, confirm: "Reassign",
       fields: [
@@ -374,6 +406,7 @@ const ManagerReportsView = {
       submit: (values) => ManagerKit.post("/api/manager/team/reassign", { kind: row.doc_kind, no: row.doc, ...values }),
     });
     if (done) {
+      panel?.querySelector("[data-close-panel]")?.click();
       UI.toast(`${row.doc} reassigned.`, "success");
       this.team(this.container.querySelector("[data-report-body]"));
     }
@@ -393,16 +426,16 @@ const ManagerReportsView = {
   async team_performance(host) {
     const data = await API.getJSON("/api/manager/team/performance?period=90");
     const best = (key) => Math.max(0, ...data.rows.map((r) => Math.abs(Number(r[key] ?? 0))));
-    const cell = (value, text, key, tone = "") => value == null ? "—" : `<div class="mgr-metric">${escapeHtml(text)}
+    const cell = (value, text, key, tone = "") => value == null ? "—" : `<div class="mgr-metric"${key === "savings" ? ` title="${escapeHtml(UI.wholeMoney(value))}"` : ""}>${escapeHtml(text)}
       ${ManagerKit.cellBar({ value: Math.max(0, Number(value)), max: key === "pct" ? 100 : best(key) || 1, tone, label: text })}</div>`;
     const rows = data.rows.map((r) => ({ key: r.code, cells: { buyer: this.person(r.name), issued: cell(r.issued, String(r.issued), "issued"),
       days: cell(r.median_days, r.median_days ?? "", "median_days"), savings: cell(r.savings, UI.compactMoney(r.savings), "savings"),
       ontime: cell(r.on_time, `${r.on_time}%`, "pct"), quotes: cell(r.quotes, r.quotes ?? "", "quotes") } }));
     const t = data.team;
-    const total = { buyer: "Team", issued: String(t.issued), days: t.median_days ?? "—", savings: UI.compactMoney(t.savings), ontime: t.on_time == null ? "—" : `${t.on_time}%`, quotes: t.quotes ?? "—" };
+    const total = { buyer: "Team", issued: String(t.issued), days: t.median_days ?? "—", savings: UI.moneyCell(t.savings), ontime: t.on_time == null ? "—" : `${t.on_time}%`, quotes: t.quotes ?? "—" };
     host.innerHTML = this.card({ title: "Buyer performance", note: data.label, cls: "mgr-flush", body: this.table("Buyer performance", [
-      { key: "buyer", label: "Buyer" }, { key: "issued", label: "POs issued" }, { key: "days", label: "Time from request to PO (median working days)" },
-      { key: "savings", label: "Savings (net)" }, { key: "ontime", label: "On-time POs" }, { key: "quotes", label: "Quotes per RFQ" }], rows, { total }) });
+      { key: "buyer", label: "Buyer" }, { key: "issued", label: "Orders placed" }, { key: "days", label: "Time to order (typical days)" },
+      { key: "savings", label: "Savings (net)" }, { key: "ontime", label: "Orders on time" }, { key: "quotes", label: "Quotes per request" }], rows, { total }) });
     this.bind(host);
   },
 };

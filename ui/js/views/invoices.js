@@ -397,7 +397,7 @@ const InvoicesView = {
         const draftRows = viewKey === "new" ? drafts.map((draft) => this.draftInboxRow(draft)) : [];
         const limitNote = register.length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : "";
         wrap.innerHTML = UI.dataTable({
-          label: "Invoices", open: true, minWidth: 1000, empty: view.empty,
+          label: "Invoices", open: true, worklist: true, empty: view.empty,
           columns: this.listColumns(viewKey),
           rows: [...draftRows, ...mine.map((r) => this.listRow(r, viewKey))],
         }) + limitNote + (viewKey === "new" && draftsError ? UI.recordEmpty("Invoice drafts could not load.") : "");
@@ -434,28 +434,13 @@ const InvoicesView = {
     Nav.loadFinanceCounts?.();
   },
 
-  /** The columns of each tab: separate columns, one status, the next step as one word. */
-  listColumns(viewKey) {
-    const supplier = { key: "supplier", label: this.supplierWord() };
-    const no = { key: "no", label: "Invoice no", width: 150 };
-    const amount = { key: "total", label: "Amount", numeric: true, width: 105 };
-    const action = { key: "actions", label: "Action", width: 105, sort: false };
-    if (viewKey === "hold") {
-      return [{ key: "doc", label: "Doc no", width: 140 }, supplier, no, amount, { key: "hold", label: "Hold", width: 215 },
-        { key: "waiting", label: "Waiting for", width: 120 }, { key: "due", label: "Due date", width: 105 }, action];
-    }
-    if (viewKey === "new") {
-      return [{ key: "doc", label: "Doc no", width: 140 }, supplier, no, { key: "received", label: "Received", width: 110 },
-        { key: "source", label: "Source", width: 150 }, amount, action];
-    }
-    return [{ key: "doc", label: "Doc no", width: 140 }, supplier, no, { key: "orders", label: "PO", width: 160 },
-      { key: "date", label: "Invoice date", width: 110 }, { key: "due", label: "Due date", width: 105 }, amount,
-      { key: "status", label: "Status", width: 160 }];
-  },
-
-  /** A money cell in compact units with the exact amount in the tooltip. */
-  moneyCell(value) {
-    return `<span class="u-nowrap">${UI.compactMoneySpan(value)}</span>`;
+  /** The columns of every tab, in the one standard order: number, who, the supplier's own number, due, status, amount, Next step. */
+  listColumns() {
+    return [
+      { key: "doc", label: "Number", type: "doc" }, { key: "supplier", label: this.supplierWord() },
+      { key: "no", label: "Supplier's number", width: 130 }, { key: "due", label: "Due", type: "date" },
+      { key: "status", label: "Status", type: "status" }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn(),
+    ];
   },
 
   /** The cell that opens the row: the document number as its name, with nothing written under it. */
@@ -463,8 +448,9 @@ const InvoicesView = {
     return `<button class="suite-record" type="button" data-row-open><span style="font-weight:500">${UI.tableText(text, "suite-record-name")}</span></button>`;
   },
 
-  actionButton(label) {
-    return `<button type="button" class="btn btn-sm" data-invoice-act>${this.esc(label)}</button>`;
+  /** The one button of a row. It opens the invoice (or the draft); the word says what the person does there. */
+  nextButton(verb) {
+    return UI.nextStep(verb, { data: { invoiceAct: "" } });
   },
 
   draftHref(id) {
@@ -475,15 +461,15 @@ const InvoicesView = {
     const name = draft.supplier || draft.filename || "Invoice draft";
     return {
       key: `draft:${draft.id}`,
-      values: { supplier: name, no: draft.number, received: draft.received_on, total: draft.total, doc: "", source: "" },
+      values: { supplier: name, no: draft.number, total: draft.total, doc: "", due: "" },
       cells: {
-        doc: this.openButton("Not booked"),
+        doc: this.openButton("Draft"),
         supplier: UI.tableText(name),
         no: this.esc(draft.number || "—"),
-        received: UI.date(draft.received_on || draft.created_at),
-        source: this.esc(this.draftSource(draft)),
-        total: this.moneyCell(draft.total),
-        actions: this.canBook() ? this.actionButton("Confirm") : "",
+        due: "—",
+        status: UI.statusChip("Draft", "draft", { act: false, reason: `Read from ${this.draftSource(draft).toLowerCase()}, not booked yet` }),
+        total: draft.total == null || draft.total === "" ? "—" : UI.listMoney(draft.total),
+        actions: this.nextButton(this.canBook() ? "Confirm" : "View"),
       },
     };
   },
@@ -493,31 +479,52 @@ const InvoicesView = {
     return draft.path === "qr" ? "E-invoice QR" : source[draft.source] || "Document";
   },
 
+  /** The word on the row's button: what this person does next with the invoice; View when nothing is due. */
+  nextVerb(r, viewKey) {
+    if (this.waitingForGoods(r)) return "View";
+    if (viewKey === "hold" || (r.queue === "hold" && viewKey === "all")) return "Follow up";
+    if (r.to_check) return this.canBook() && !r.goods_arrived ? "Confirm" : "Review";
+    return "View";
+  },
+
   listRow(r, viewKey = "all") {
     const cause = r.status === "blocked" ? r.block_why : null;
     const orders = (r.orders || []).map((no) => this.orderLink(no, false)).join(" ") || '<span class="cell-muted">Without an order</span>';
+    const supplier = r.supplier && r.supplier !== r.supplier_code ? r.supplier : this.supplierWord();
     return {
       key: r.id,
-      values: { supplier: r.supplier, no: r.number, date: r.date, due: r.due_date, received: r.received_on,
+      values: { supplier: r.supplier, no: r.number, due: r.due_date, received: r.received_on,
         orders: (r.orders || []).join(" "), total: r.total, status: r.status, doc: r.id, buyer: r.buyer,
-        hold: cause?.words, waiting: cause?.waiting_for, source: this.invoiceSource(r) },
+        hold: cause?.words, waiting: cause?.waiting_for },
       cells: {
         doc: this.openButton(r.id),
-        supplier: UI.tableText(r.supplier && r.supplier !== r.supplier_code ? r.supplier : this.supplierWord()),
+        // the supplier cell also carries the orders, so a search for an order number finds the invoice
+        supplier: UI.tableText(supplier, "", [supplier, (r.orders || []).join(", ")].filter(Boolean).join(" · ")) +
+          (r.orders?.length ? `<span class="sr-only"> ${this.esc(r.orders.join(" "))}</span>` : ""),
         no: this.esc(r.number),
         orders,
-        received: r.received_on ? UI.date(r.received_on) : "—",
-        source: this.esc(this.invoiceSource(r)),
-        date: UI.date(r.date),
-        due: r.due_date ? UI.date(r.due_date) : '<span class="cell-muted">Not set yet</span>',
-        total: this.moneyCell(r.total),
-        hold: this.esc(cause?.words || ""),
-        waiting: this.esc(cause?.waiting_for || ""),
-        status: this.recordStatus(r) + this.holdWords(r) + this.waitingNote(r),
-        actions: viewKey === "hold" ? this.actionButton("Follow up")
-          : r.to_check && this.canBook() && !r.goods_arrived ? this.actionButton("Confirm") : r.to_check ? this.actionButton("Open") : "",
+        due: r.due_date || "—",
+        status: this.listStatus(r, viewKey),
+        total: UI.listMoney(r.total),
+        actions: this.nextButton(this.nextVerb(r, viewKey)),
       },
     };
+  },
+
+  /**
+   * The status of a row. Plain words unless someone must act: a held invoice is a chip, and on the On hold tab the chip
+   * carries the reason (the tab already says "On hold"). An invoice only waiting for its goods is plain, with since
+   * when and whose order it is in small grey words.
+   */
+  listStatus(invoice, viewKey) {
+    if (this.waitingForGoods(invoice)) return this.recordStatus(invoice) + this.waitingNote(invoice);
+    if (invoice.status !== "blocked") return this.recordStatus(invoice);
+    const why = invoice.block_why || {};
+    if (viewKey === "hold") {
+      return UI.statusChip(why.words || "On hold", "blocked", { reason: UI.displayText(why.detail || why.words || "") }) +
+        (why.waiting_for ? `<div class="cell-muted text-sm">Waiting for ${this.esc(why.waiting_for)}</div>` : "");
+    }
+    return this.recordStatus(invoice) + this.holdWords(invoice);
   },
 
   /** Only the goods are missing: not a fault of the invoice, so a neutral chip, not the red hold. It is still unpayable. */
@@ -540,9 +547,10 @@ const InvoicesView = {
   },
 
   recordStatus(invoice) {
-    if (this.waitingForGoods(invoice)) return UI.statusChip(invoice.block_why.words, "draft");
-    return UI.statusChip(invoice.status === "blocked" ? "On hold" : this.STATUS[invoice.status] || Terms.plain(invoice.status),
-      invoice.status === "blocked" ? "blocked" : "draft");
+    if (this.waitingForGoods(invoice)) return UI.statusChip(invoice.block_why.words, "draft", { act: false });
+    const held = invoice.status === "blocked";
+    return UI.statusChip(held ? "On hold" : this.STATUS[invoice.status] || Terms.plain(invoice.status),
+      held ? "blocked" : "draft", { act: held });
   },
 
   invoiceSource(invoice) {
@@ -568,15 +576,25 @@ const InvoicesView = {
     try {
       const claims = await API.getJSON("/api/recovery-claims");
       if (!claims.length || !document.body.contains(box)) { box.innerHTML = ""; return; }
+      const gst = (c) => `Taxable ${UI.money(c.taxable, true)} · CGST ${UI.money(c.cgst, true)} · SGST ${UI.money(c.sgst, true)} · IGST ${UI.money(c.igst, true)}`;
       box.innerHTML = UI.card({
         title: `Recovery claims (${claims.length})`,
-        body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Claim</th><th data-label="supplier">${this.supplierWord()}</th><th>Order</th><th>Quantity</th><th>Taxable</th><th>CGST</th><th>SGST</th><th>IGST</th><th>Total</th><th>Invoices</th><th>Status</th></tr></thead><tbody>
-          ${claims.map((c) => `<tr><td>${this.docNo(c.no)}<div class="cell-muted text-xs">${this.docNo(c.return_no)}</div></td><td>${this.esc(c.supplier)}</td>
-            <td>${this.orderLink(c.po_no)}</td><td>${this.esc(formatQty(c.qty))}</td>
-            <td>${UI.wholeMoney(c.taxable)}</td><td>${UI.wholeMoney(c.cgst)}</td><td>${UI.wholeMoney(c.sgst)}</td><td>${UI.wholeMoney(c.igst)}</td><td>${UI.wholeMoney(c.total)}</td>
-            <td class="cell-muted text-xs">${(c.invoices || []).map((no) => this.docNo(no)).join(", ")}</td><td>${statusBadge(c.status)}${c.debit_note_no ? ` · ${this.docNo(c.debit_note_no)}` : ""}</td></tr>`).join("")}
-        </tbody></table></div>`,
+        body: UI.dataTable({
+          label: "Recovery claims", worklist: true, empty: "No recovery claims",
+          columns: [{ key: "no", label: "Number", type: "doc" }, { key: "supplier", label: this.supplierWord() },
+            { key: "order", label: "Order", type: "doc" }, { key: "qty", label: "Qty", type: "qty" },
+            { key: "status", label: "Status", type: "status" }, { key: "total", label: "Total", type: "money" }, UI.nextStepColumn()],
+          rows: claims.map((c) => ({
+            key: c.no, values: { total: c.total, qty: c.qty },
+            cells: { no: this.docNo(c.no), supplier: UI.tableText(c.supplier), order: this.orderLink(c.po_no),
+              qty: this.esc(formatQty(c.qty)),
+              status: UI.statusChip(Terms.plain(c.status), "draft", { act: false, reason: [c.debit_note_no && `Debit note ${c.debit_note_no}`, (c.invoices || []).join(", ")].filter(Boolean).join(" · ") }),
+              total: `<span title="${this.esc(gst(c))}">${UI.listMoney(c.total)}</span>`,
+              actions: UI.nextStep("View", { href: `#/purchase-orders/${encodeURIComponent(c.po_no)}` }) },
+          })),
+        }),
       });
+      UI.bindTable(box);
       UI.enhanceTables(box);
     } catch { if (document.body.contains(box)) box.innerHTML = ""; }
   },
@@ -1295,7 +1313,7 @@ const InvoicesView = {
   },
 
   /** The action bar: one primary action for the person, a reason field only when an action needs it. In the page
-   * header (`header`) the buttons are one word each and the rarer ones sit under More. */
+   * header (`header`) it returns {primary, more}: one button, the rest under More, one word each. */
   detailActions(i, { decisionOnly = false, header = false } = {}) {
     const noteApprove = ["credit_note", "debit_note"].includes(i.type) && i.status === "received" && Auth.can("invoice.approve");
     const actions = [];
@@ -1303,7 +1321,7 @@ const InvoicesView = {
     let primary = false;
     const cls = () => { if (primary) return "btn"; primary = true; return "btn btn-primary"; };
     const word = (full, short) => header ? short : full;
-    if (header && i.payment?.can_plan) actions.push(`<button type="button" class="${cls()}" id="invPlanPayment">Pay</button>`);
+    if (header && i.payment?.can_plan) actions.push(`<button type="button" class="${cls()}" id="invPlanPayment">Add to run</button>`);
     if (i.can_authorise) actions.push(`<button type="button" class="${cls()}" id="invAuthorise"><i class="ti ti-check" aria-hidden="true"></i>Authorise</button>`);
     if (i.can_approve || noteApprove) actions.push(`<button type="button" class="${cls()}" id="invApprove"><i class="ti ti-check" aria-hidden="true"></i>${i.type === "invoice" ? "Approve" : "Approve note"}</button>`);
     if (i.can_authorise || i.can_approve) more.push(`<button type="button" class="btn btn-danger" id="invReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>`);
@@ -1322,11 +1340,8 @@ const InvoicesView = {
       (header ? more : actions).push(`<button type="button" class="btn" id="invDebit">Debit note</button>`);
     }
     if (header) {
-      // two buttons show, everything else is under More
-      const shown = actions.slice(0, 2);
-      const rest = [...actions.slice(2), ...more];
-      return shown.length || rest.length
-        ? `<div class="page-actions">${shown.join("")}${rest.length ? UI.overflowActions(rest.join("")) : ""}</div>` : "";
+      // the one next step is the primary button; everything else is under More (the ids stay: the handlers find them there)
+      return { primary: actions[0] || "", more: [...actions.slice(1), ...more] };
     }
     actions.push(...more);
     const actionGroup = actions.length ? UI.pageActions(actions[0], actions.slice(1)) : "";
@@ -1406,30 +1421,25 @@ const InvoicesView = {
     return `${this.recordNext(i) || this.deciderOf(i)}.`.replace(/\.\.$/, ".");
   },
 
-  /** At most four facts: the order, the goods receipt, the amount against the order, the due date. */
+  /** The header's facts (the header shows five at most): the supplier's own invoice, the order, the goods receipt, the due date, the amount against the order. */
   recordFacts(i) {
     const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
     const isBill = i.type === "invoice" && i.kind === "po";
     const diff = i.order_difference == null ? null : Number(i.order_difference);
-    const against = diff == null ? (isBill ? "No order price to compare" : "")
-      : diff > 0 ? `${UI.compactMoney(diff)} above the order` : diff < 0 ? `${UI.compactMoney(-diff)} below the order` : "Same as the order";
-    const money = UI.compactMoneySpan(i.total);
+    const money = diff ? UI.money(String(Math.abs(diff)), true) : "";
     return [
-      UI.recordFigure("Purchase order", orders.length ? orders.map((no) => this.orderLink(no)).join(", ") : "None",
-        i.kind === "non_po" ? "Bill without an order" : ""),
-      isBill ? UI.recordFigure("Goods receipt", i.receipts?.length ? i.receipts.map((no) => UI.documentNumber(no)).join(", ") : "None yet",
-        "", i.receipts?.length ? "" : "over") : "",
-      UI.recordFigure("Amount", money, this.esc(against), diff > 0 ? "over" : ""),
-      UI.recordFigure("Due date", i.due_date ? UI.date(i.due_date) : "Not set",
-        i.payment?.pay_by && i.payment.pay_by !== i.due_date ? `Pay by ${UI.date(i.payment.pay_by)}` : ""),
-    ].filter(Boolean).join("");
+      ["Supplier's invoice", this.esc(i.number)],
+      ["Order", orders.length ? orders.map((no) => this.orderLink(no)).join(", ") : i.kind === "non_po" ? "Without an order" : "None"],
+      isBill ? ["Goods receipt", i.receipts?.length ? i.receipts.map((no) => UI.documentNumber(no)).join(", ") : "None yet"] : ["", ""],
+      ["Due", i.due_date ? UI.listDate(i.due_date) : "Not set"],
+      [diff > 0 ? "Above the order" : "Below the order", diff ? money : ""],
+    ];
   },
 
-  /** What is wrong, as chips; nothing when nothing is. The figures are the server's. */
+  /** What is wrong, as chips on the trail line; nothing when nothing is. The figures are the server's. */
   recordFlags(i) {
-    const flags = i.flags || [];
-    return flags.length ? `<div class="rec-flags" aria-label="Flags">${flags.map((flag) =>
-      UI.pill(flag.text, { red: "blocked", neutral: "draft" }[flag.tone] || "waiting", { dot: false })).join("")}</div>` : "";
+    return (i.flags || []).map((flag) =>
+      UI.pill(flag.text, { red: "blocked", neutral: "draft" }[flag.tone] || "waiting", { dot: false })).join(" ");
   },
 
   /** The item lines with their totals; the tax at source to confirm sits underneath when there is any. */
@@ -1456,28 +1466,29 @@ const InvoicesView = {
   drawDetail(container, i) {
     const id = i.id;
     const blocked = i.status === "blocked";
-    const actions = this.detailActions(i, { header: true });
+    const { primary, more } = this.detailActions(i, { header: true });
     const documents = i.documents || [];
+    const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
+    // the Tracker is the buying case's chain (/api/trace/tree knows requests, quotation requests and orders): the invoice's order opens it
     const tabs = [
       { key: "items", label: "Items", count: i.lines?.length || 0, html: this.itemsTab(i) },
-      { key: "match", label: "Match", html: this.matchTab(i) },
+      { key: "match", label: "Checks", html: this.matchTab(i) },
       { key: "attachments", label: "Attachments", count: documents.length, html: this.documentTab(i) },
+      ...(orders.length ? [TrackerTab.tab(orders[0])] : []),
       { key: "history", label: "History", html: `<div class="u-stack">${this.approvalAndBudget(i)}<div data-inv-history></div></div>` },
     ];
     const showSchedule = i.type === "invoice" && ["approved", "part_paid", "paid"].includes(i.status);
     const run = showSchedule && i.payment?.run ? ` In payment run ${this.paymentRun(i.payment.run)}.` : "";
+    const flags = this.recordFlags(i);
     container.innerHTML = `
       ${UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"))}
       <div class="rec-page">
-        <header class="card rec-head"><div>
-          <div class="rec-head-title"><h1>${UI.documentNumber(id, { showType: false })} · ${this.esc(i.supplier || "Invoice")} · ${UI.money(i.total, true)}</h1>
-          ${this.recordStatus(i)}</div>
-          <p class="rec-head-line">${this.esc(this.recordSentence(i))}${run}</p>
-          <p class="rec-head-line">${[`Supplier invoice ${this.esc(i.number)}`, UI.date(i.date)].filter(Boolean).join(" · ")}</p></div>
-          <div class="rec-head-actions">${actions}</div>
-        </header>
-        <section class="rec-cards" aria-label="Key facts">${this.recordFacts(i)}</section>
-        ${this.recordFlags(i)}
+        ${UI.recordHeader({
+          number: id, title: i.supplier || "Invoice", value: UI.listMoney(i.total), status: this.recordStatus(i),
+          facts: this.recordFacts(i),
+          trail: `<span class="rec-sentence">${this.esc(this.recordSentence(i))}</span>${run}${flags ? ` ${flags}` : ""}`,
+          primary, more,
+        })}
         <div id="invNote" class="field-error text-sm" role="status"></div>
         <section class="card rec-doc-tabs">${UI.tabs("invoiceTabs", tabs, this.detailTab)}</section>
       </div>`;
@@ -1496,11 +1507,22 @@ const InvoicesView = {
     });
     DocTimeline.mount(container.querySelector("[data-inv-history]"), `/api/invoices/${encodeURIComponent(id)}/timeline`,
       "Nothing has happened to this invoice yet.", id);
+    if (orders.length) void TrackerTab.mount(container).then(() => this.markInvoiceInTracker(container, id));
     this.bindMatch(container);
     FinanceDisplay.bindDownloads(container, `#/invoices/${encodeURIComponent(id)}`);
     this.loadInvoiceTds(id);
     if (blocked) this.loadDiagnosis(container, id, i);
     UI.enhanceTables(container);
+  },
+
+  /** The Tracker opens on the order's chain; this invoice is the highlighted document in it. */
+  markInvoiceInTracker(container, id) {
+    const docs = [...container.querySelectorAll("[data-tracker] .trk-doc")];
+    const mine = docs.find((doc) => doc.textContent.includes(id));
+    if (!mine) return;
+    docs.forEach((doc) => { doc.classList.remove("is-current"); doc.removeAttribute("aria-current"); });
+    mine.classList.add("is-current");
+    mine.setAttribute("aria-current", "true");
   },
 
   paymentRun(no) {
@@ -1791,7 +1813,7 @@ const InvoicesView = {
       columns: [
         { key: "item", label: "Item" }, { key: "order", label: "Ordered" },
         { key: "receipt", label: "Received and accepted" }, { key: "invoice", label: "Invoiced" },
-        { key: "checks", label: "Price, quantity and GST checks" },
+        { key: "checks", label: "Checks" },
       ].map((column) => ({ ...column, sort: false })),
       rows: i.lines.map((line) => {
         const match = (i.match || []).findLast((row) => row.line_no === line.line_no);
@@ -1842,7 +1864,7 @@ const InvoicesView = {
     ] : [{ key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true },
       { key: "price", label: "Unit price", numeric: true }, { key: "taxable", label: "Taxable", numeric: true },
       { key: "status", label: compact ? "Result" : "Match" }];
-    if (i.lines.some((line) => line.po_no)) columns.push({ key: "ppv", label: "PPV vs standard", numeric: true, sort: false });
+    if (i.lines.some((line) => line.po_no)) columns.push({ key: "ppv", label: "Price vs usual", numeric: true, sort: false });
     return `<div data-invoice-match>${UI.dataTable({
       label: threeWay ? "Three-way match" : "Invoice items", minWidth: threeWay ? 505 : 470, columns,
       rows: i.lines.map((line) => this.matchLine(i, line)),
@@ -1942,9 +1964,14 @@ const InvoicesView = {
       const rows = (await API.getJSON("/api/tds?status=proposed")).filter((row) => row.invoice === id);
       if (!document.body.contains(box)) return;
       if (!rows.length) return;
-      box.innerHTML = UI.card({ title: "Tax at Source to Confirm", body: `<div class="table-wrap"><table class="data-table"><thead><tr><th>Section</th><th>Base</th><th>Rate</th><th>Amount</th><th>Basis</th></tr></thead><tbody>
-        ${rows.map((row) => `<tr><td>${this.esc(row.section)}<div class="cell-muted text-xs">${this.esc(row.section_code)}</div></td><td>${UI.money(row.base, true)}</td><td>${this.rate(row.rate)}</td><td>${UI.money(row.amount, true)}</td><td class="cell-muted text-xs">${this.esc(row.words)}</td></tr>`).join("")}
-      </tbody></table></div>` });
+      box.innerHTML = UI.card({ title: FinKit.term("tax_at_source").replace("</span>", " to confirm</span>"), body: UI.dataTable({
+        label: "Tax at source to confirm", empty: "Nothing to confirm",
+        columns: [{ key: "section", label: "Section", width: 200 }, { key: "base", label: "Base", type: "money" }, { key: "rate", label: "Rate", numeric: true, width: 80 },
+          { key: "amount", label: "Amount", type: "money" }, { key: "basis", label: "Basis" }],
+        rows: rows.map((row) => ({ key: String(row.id), values: { base: row.base, rate: row.rate, amount: row.amount },
+          cells: { section: UI.tableText(`${row.section} · ${row.section_code}`), base: UI.listMoney(row.base), rate: this.rate(row.rate),
+            amount: UI.listMoney(row.amount), basis: UI.tableText(row.words || "") } })),
+      }) });
       UI.enhanceTables(box);
     } catch { /* the tax at source is confirmed under Payments; the page works without it */ }
   },
