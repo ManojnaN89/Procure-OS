@@ -772,7 +772,7 @@ def enter_invoice(
         d.go("ap", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
         d.go("ap", "invoices/new")
-        page.locator("#invSupplier").select_option(supplier)
+        page.locator("#invSupplierPick").fill(supplier)  # the supplier is a type-ahead over the hidden select
         page.locator("#invNo").fill(number)
         page.locator("#invDate").fill(on.isoformat())
         if irn:

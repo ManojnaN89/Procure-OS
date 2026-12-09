@@ -266,7 +266,7 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         )
     )
     company.db.commit()
-    (tmp_path / "production_order.csv").write_text("order_no,product_code,qty,need_by\nMO-1,FG-01,8,2026-12-05\n")
+    (tmp_path / "production_order.csv").write_text("order_no,product_code,qty,need_by\nMO-1,FG-01,8,2027-03-05\n")
     (tmp_path / "production_order_line.csv").write_text("order_no,item_code,qty\nMO-1,A,8\n")
     (tmp_path / "bad_lines.csv").write_text("order_no,item_code,qty\nMO-9,A,8\n")
     try:
@@ -346,15 +346,15 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(check.locator(".rec-std-head").get_by_text("Confirmed", exact=True)).to_be_visible()
         expect(check.locator(".rec-std-head").get_by_text(check_no, exact=True)).to_be_visible()
         expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside")
-        expect(confirmer.locator("#scNote")).to_contain_text("5 NOS")
-        expect(confirmer.locator("#scNote")).to_contain_text("3 NOS")
+        expect(confirmer.locator("#scNote")).to_contain_text("5 pcs")
+        expect(confirmer.locator("#scNote")).to_contain_text("3 pcs")
         draft = confirmed["draft_handoffs"][request_no]
         next_step = f"Waiting for {draft['owner']} to submit" if draft["owner"] else "A requester needs to be assigned"
         expect(confirmer.locator("#scNote")).to_contain_text(next_step)
         toast = confirmer.locator(f"#toastHost a[href='#/requisitions?highlight={request_no}']")
         expect(toast).to_contain_text("Set aside 1 item")
         expect(toast).to_contain_text(next_step)
-        draft_link = confirmer.locator("#scNote").get_by_role("link", name=f"Request {request_no}", exact=True)
+        draft_link = confirmer.locator("#scNote").get_by_role("link", name=request_no, exact=True)
         expect(draft_link).to_have_attribute("href", f"#/requisitions/{request_no}")
         company.db.rollback()
         assert company.db.execute(text("select status from request where no = :n"), {"n": request_no}).scalar_one() == (
@@ -367,7 +367,9 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         submitter.goto(f"{URL}/#/requisitions/{request_no}")
         expect(_status(submitter)).to_contain_text(re.compile("draft", re.I))
         expect(submitter.locator("#appContent")).to_contain_text(check_no)
-        expect(submitter.locator("#appContent")).to_contain_text("Standard price")
+        expect(submitter.get_by_role("table", name="Items", exact=True)).to_contain_text(
+            "Estimate"
+        )  # the basis is no longer written out
         submitter.locator("#submitBtn").click()
         expect(_status(submitter)).to_contain_text(re.compile("approved", re.I))
 
@@ -379,7 +381,7 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(row.locator("td").nth(4)).to_have_text("0")
         asked_for = row.locator("td").nth(5)
         expect(asked_for).to_contain_text("3 on")
-        expect(asked_for.get_by_role("link", name=f"Request {request_no}", exact=True)).to_be_visible()
+        expect(asked_for.get_by_role("link", name=request_no, exact=True)).to_be_visible()
 
         # production starts: the 5 are issued
         store.get_by_role("button", name="Issue for production", exact=True).click()

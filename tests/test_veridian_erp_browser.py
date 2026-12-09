@@ -221,7 +221,7 @@ def test_veridian_erp_plan_reaches_purchase_order(browser: Browser, veridian: Se
     confirmed = click_post(store, confirm, f"/api/store-checks/{store_check}/confirm")
     (pr,) = confirmed["requests"]
     assert confirmed["status"] == "confirmed" and not confirmed["set_aside"] and not confirmed["incoming_pegged"]
-    request = store.locator("#scNote").get_by_role("link", name=f"Request {pr}", exact=True)
+    request = store.locator("#scNote").get_by_role("link", name=pr, exact=True)
     expect(request).to_be_visible()
     expect(request).to_have_attribute("href", f"#/requisitions/{pr}")
     expect(store.locator("#toastHost")).to_contain_text("Ready to submit")

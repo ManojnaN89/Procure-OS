@@ -170,7 +170,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 with d.step(key, f"opens Requests, New request: {items[item]['name']}, {qty}; Save as draft") as page:
                     d.go(key, "requisitions/new")
                     expect(page.get_by_role("heading", name="New request")).to_be_visible()
-                    page.locator(".req-item").first.select_option(item)
+                    line = page.locator(".req-line").first
+                    line.get_by_role("combobox", name="Item", exact=True).fill(item)  # a type-ahead, not a select
+                    line.get_by_role("option").filter(has_text=item).first.click()
                     page.locator(".req-qty").first.fill(str(qty))
                     page.locator("#reqWhy").fill(why)
                     with page.expect_response(
@@ -589,7 +591,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     "ap", f"Enter an invoice: {suppliers[supplier]['trade_name']} {number}, {qty} at {price}"
                 ) as page:
                     d.go("ap", "invoices/new")
-                    page.locator("#invSupplier").select_option(supplier)
+                    page.locator("#invSupplierPick").fill(supplier)  # the supplier is a type-ahead over the hidden select
                     page.locator("#invNo").fill(number)
                     page.locator("#invDate").fill(TODAY.isoformat())
                     if suppliers[supplier]["e_invoice_applicable"] == "true":  # its invoice carries the IRN
