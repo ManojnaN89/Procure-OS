@@ -1281,10 +1281,11 @@ test("the automated actor reads Automated action and links to the log only for w
   const UI = load("ui-kit.js", "UI", { escapeHtml: String, Router: router, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
   assert.equal(UI.actorName("Autopilot"), "Automated action");
   assert.equal(UI.actorName("Asha Shah"), "Asha Shah");
-  assert.match(UI.automatedAction("PO-1"), /<a class="po-auto" href="#\/automated-report\?record=PO-1"[^>]*>Automated action<\/a>/);
-  assert.equal(UI.automatedAction(), "Automated action");
+  const star = '<span class="ap-star" aria-hidden="true">✦</span>';
+  assert.match(UI.automatedAction("PO-1"), new RegExp(`<a class="po-auto" href="#/automated-report\\?record=PO-1"[^>]*>${star}Automated action</a>`));
+  assert.equal(UI.automatedAction(), `<span class="po-auto">${star}Automated action</span>`);
   router.allowed = false;
-  assert.equal(UI.automatedAction("PO-1"), "Automated action");
+  assert.equal(UI.automatedAction("PO-1"), `<span class="po-auto">${star}Automated action</span>`);
 });
 
 test("the side menu collapse button sits in the Dashboard row; collapsed it shows three bars in the same place", () => {
@@ -1442,29 +1443,27 @@ test("compact money reads in lakhs and crores, drops trailing zeros and keeps sm
   for (const [value, text] of cases) assert.equal(UI.compactMoney(value), text, String(value));
 });
 
-test("the Tracker tab draws documents as a tree, with the page's own node marked and a link only where the server gave one", () => {
-  const UI = {
-    documentNumber: (no, { href } = {}) => `<${href ? "a" : "span"} class="document-number"${href ? ` href="${href}"` : ""}>${no}</${href ? "a" : "span"}>`,
-    date: (value) => ({ "2026-12-15": "15 Dec" })[value] || value,
-  };
-  const tab = load("views/tracker-tab.js", "TrackerTab", { UI, escapeHtml: (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") });
+test("the Tracker tab groups the case by step, each document once, the page's own marked and a link only where the server gave one", () => {
+  const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
+  const tab = load("views/tracker-tab.js", "TrackerTab", { UI, escapeHtml });
   const po = (no, label, status, extra = {}) => ({ kind: "po", no, label, status, next: null, current: false, href: `#/purchase-orders/${no}`, children: [], ...extra });
-  const html = tab.html({ summary: "1 PR → 2 RFQs → 2 POs", roots: [{
+  const shared = po("PO-1", "Deccan <Castings>", "Sent", { next: { label: "due", date: "2026-12-15" } });
+  const html = tab.html({ summary: "2 PRs → 1 RFQ → 2 POs", roots: [{
     kind: "request", no: "PR-1", label: "Pump shaft and 3 more", status: "Approved", next: null, current: false, href: "#/requisitions/PR-1",
     children: [
-      { kind: "rfq", no: "RFQ-1", label: "", status: "Awarded", next: null, current: true, href: null,
-        children: [po("PO-1", "Deccan <Castings>", "Sent", { next: { label: "due", date: "2026-12-15" } })] },
+      { kind: "rfq", no: "RFQ-1", label: "", status: "Awarded", next: null, current: true, href: null, children: [shared] },
       po("PO-2", "Gujarat Bearings (contract)", "Goods received · Paid"),
     ],
-  }] });
+  }, { kind: "request", no: "PR-2", label: "V-belt", status: "Ordered", next: null, current: false, href: "#/requisitions/PR-2", children: [shared] }] });
 
-  assert.match(html, /<p class="trk-summary">1 PR → 2 RFQs → 2 POs<\/p>/);
-  assert.match(html, /<li><div class="trk-node">\s*<a class="document-number" href="#\/requisitions\/PR-1">PR-1<\/a><span class="trk-label">Pump shaft and 3 more<\/span><span class="trk-sep">·<\/span><span class="trk-status">Approved<\/span><\/div><ul>/);
-  assert.match(html, /<div class="trk-node is-current" aria-current="true">\s*<span class="document-number">RFQ-1<\/span><span class="trk-status">Awarded<\/span>/);  // no link: the server gave none
-  assert.match(html, /Deccan &lt;Castings&gt;<\/span>.*<span class="trk-status">Sent, due 15 Dec<\/span>/s);
+  assert.match(html, /<p class="trk-summary">2 PRs → 1 RFQ → 2 POs<\/p>/);
+  assert.deepEqual([...html.matchAll(/trk-step-name">([^<]+)</g)].map((m) => m[1]), ["Requisition", "RFQ", "Purchase orders"], "steps in flow order, empty ones left out");
+  assert.deepEqual([...html.matchAll(/trk-step-count">(\d+)</g)].map((m) => m[1]), ["2", "1", "2"], "an order under two requests counts once");
+  assert.match(html, /<a class="document-number" href="#\/requisitions\/PR-1"[^>]*>.*PR-1.*<\/a><span class="trk-label">Pump shaft and 3 more<\/span>\s*<span class="trk-status">Approved<\/span>/);
+  assert.match(html, /<li class="trk-doc is-current" aria-current="true">\s*<span class="document-number"[^>]*>.*RFQ-1.*<\/span>\s*<span class="trk-status">Awarded<\/span>/, "no link: the server gave none");
+  assert.match(html, /Deccan &lt;Castings&gt;<\/span>\s*<span class="trk-status">Sent<\/span><span class="trk-date">due <time datetime="2026-12-15">15 Dec<\/time><\/span>/);
   assert.match(html, /Goods received · Paid/);
-  assert.equal((html.match(/<ul>/g) || []).length, 2);  // the request's children and the RFQ's order
-  assert.doesNotMatch(html, /Line \d/);
 });
 
 test("a draft request held for a person shows the reason on its page, in words", () => {

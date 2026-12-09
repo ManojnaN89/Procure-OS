@@ -1,0 +1,96 @@
+/* The screen standards (ui/STANDARDS.md): one look for work lists, the Next step button, record headers, History,
+   the Tracker and the Autopilot star. Loaded on every page, after the kit. */
+
+/* ---- The Autopilot star: the one mark for anything done by the system ---- */
+.ap-star { color: var(--color-ai-text); font-size: 0.85em; margin-inline-end: 0.3em; }
+.po-auto { color: var(--color-ai-text); font-weight: 600; }
+
+/* ---- Next step: one soft button per row, the same width on every list ---- */
+.btn.btn-next {
+  inline-size: 6.5rem; max-inline-size: 100%; padding-inline: var(--space-2);
+  background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-primary) 32%, var(--color-surface));
+  color: var(--color-primary-text);
+}
+.btn.btn-next:hover {
+  background: color-mix(in srgb, var(--color-primary) 20%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-primary) 48%, var(--color-surface));
+  color: var(--color-primary-text);
+}
+.suite-table td[data-column="actions"]:has(> .btn-next) { text-align: end; }
+
+/* ---- Status: a chip only when someone must act, else plain words ---- */
+.status-plain { color: var(--color-text-secondary); white-space: nowrap; }
+.list-money { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* ---- Work lists (dataTable worklist: true): fixed widths, no wrapping, no sideways scroll ---- */
+.suite-table.is-worklist :is(th, td).num { text-align: end; font-variant-numeric: tabular-nums; }
+.suite-table.is-worklist :is(th, td).table-date { text-align: start; }
+@media (width > 900px) {
+  .suite-table-scroll:has(> .suite-table.is-worklist) { overflow-x: hidden; }
+  .suite-table-scroll .suite-table.is-worklist { table-layout: fixed; inline-size: 100%; min-width: 0; }
+  .suite-table.is-worklist :is(th, td) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+  .suite-table.is-worklist td :is(.suite-cell-text, .suite-record, .pill, .badge) {
+    max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle;
+  }
+  .suite-table.is-worklist .suite-record { display: block; }
+}
+
+/* ---- Record page header: number, title, value, status; five facts; the trail; one primary and More ---- */
+.rec-std-head { display: grid; gap: var(--space-2); padding-block: var(--space-2) var(--space-3); }
+.rec-std-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.rec-std-title {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); min-width: 0; margin: 0;
+  font-size: var(--text-xl); font-weight: 700; line-height: 1.3;
+}
+.rec-std-title .doc-no { font-family: var(--font-code); }
+.rec-std-value { font-variant-numeric: tabular-nums; }
+.rec-std-status { font-size: var(--text-sm); font-weight: 500; }
+.rec-std-title > .document-number + :is(.rec-std-name, .rec-std-value)::before, .rec-std-name + .rec-std-value::before {
+  content: "·"; margin-inline-end: var(--space-3); color: var(--color-text-muted); font-weight: 400;
+}
+.rec-std-facts { display: flex; gap: var(--space-5); min-width: 0; margin: 0; overflow: hidden; font-size: var(--text-sm); }
+.rec-std-facts div { display: flex; gap: var(--space-1); min-width: 0; white-space: nowrap; }
+.rec-std-facts dt { color: var(--color-text-muted); }
+.rec-std-facts dd { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.rec-std-head .rec-head-actions { display: flex; align-items: center; gap: var(--space-2); }
+.rec-std-head:has(.suite-overflow[open]) { overflow: visible; }
+.rec-std-trail .rec-train-compact { padding: 0; }
+
+/* The More menu: plain rows, not a stack of bordered buttons */
+.suite-overflow-body > :is(.btn, a, button) {
+  justify-content: flex-start; inline-size: 100%; min-height: 32px; border-color: transparent; background: transparent;
+}
+.suite-overflow-body > :is(.btn, a, button):hover { background: var(--color-hover); border-color: transparent; }
+
+/* ---- History: When, Who, What, oldest first ---- */
+.tl-table :is(th, td).tl-when, .tl-table th:first-child { inline-size: 12rem; white-space: nowrap; text-align: start; color: var(--color-text-secondary); }
+.tl-table :is(th, td).tl-who, .tl-table th:nth-child(2) { inline-size: 14rem; font-weight: 500; }
+.tl-table td { vertical-align: top; }
+.tl-table .tl-detail { color: var(--color-text-muted); font-size: var(--text-sm); }
+
+/* ---- Tracker: one step per stage, opening to its documents ---- */
+.trk { display: grid; gap: var(--space-3); padding: var(--space-4); }
+.trk-summary { margin: 0; font-weight: 600; font-size: var(--text-sm); color: var(--color-text-muted); }
+.trk-steps, .trk-docs { list-style: none; margin: 0; padding: 0; }
+.trk-steps { display: grid; gap: var(--space-1); }
+.trk-toggle {
+  display: inline-flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-text); font: inherit; font-weight: 600; cursor: pointer;
+}
+.trk-toggle:hover { background: var(--color-hover); }
+.trk-toggle:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.trk-toggle i { transition: transform 0.12s ease; color: var(--color-text-muted); }
+.trk-toggle[aria-expanded="true"] i { transform: rotate(90deg); }
+.trk-step-count { color: var(--color-text-muted); font-weight: 500; font-variant-numeric: tabular-nums; }
+.trk-docs { margin-inline-start: 15px; padding-inline-start: var(--space-5); border-inline-start: 1px solid var(--color-border-strong); }
+.trk-doc {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 2px var(--space-2); min-height: 28px; padding: 2px var(--space-2);
+  border-radius: var(--radius-sm); border-inline-start: 3px solid transparent;
+}
+.trk-doc.is-current { background: var(--color-primary-soft); border-inline-start-color: var(--color-primary); }
+.trk-label { font-weight: 600; }
+.trk-status, .trk-date { color: var(--color-text-muted); font-size: var(--text-sm); }
+.document-number + :is(.trk-label, .trk-status)::before, .trk-label + .trk-status::before, .trk-status + .trk-date::before {
+  content: "·"; margin-inline-end: var(--space-2);
+}

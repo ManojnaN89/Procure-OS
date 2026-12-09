@@ -265,9 +265,8 @@ const RequisitionTabs = {
       }
       return html + this.esc(text.slice(end));
     };
-    const rows = (p.history || []).map((event) => `<tr><td>${event.now ? "Now" : event.at ? this.esc(UI.dateTime(event.at)) : "—"}</td>
-      <td>${event.by === "Automated action" ? `<span class="rq-auto">${UI.automatedAction(ref)}</span>` : this.esc(V.managerRole(event.by) || "—")}</td>
-      <td>${words(event.title)}${event.detail ? `<div class="cell-muted">${this.esc(UI.displayText(event.detail))}</div>` : ""}</td></tr>`).join("");
-    return `<section class="card rq-card"><table class="data-table rq-timeline" aria-label="History"><tbody>${rows || '<tr><td class="cell-muted">Nothing recorded yet.</td></tr>'}</tbody></table></section>`;
+    const events = (p.history || []).map((event) => ({ at: event.at, now: event.now, automated: event.by === "Automated action",
+      who: V.managerRole(event.by), html: words(event.title), detail: event.detail }));
+    return `<section class="card rq-card">${DocTimeline.table(events, "Nothing recorded yet.", ref)}</section>`;
   },
 };

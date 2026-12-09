@@ -70,13 +70,6 @@
 .rq-route-row td { background: var(--color-surface-muted); }
 .rq-route-form { max-width: 40rem; }
 
-/* History: one line per event */
-.rq-timeline td { padding: var(--space-2) var(--space-4); vertical-align: top; }
-.rq-timeline td:first-child { width: 12rem; white-space: nowrap; color: var(--color-text-secondary); }
-.rq-timeline td:nth-child(2) { width: 13rem; font-weight: 500; }
-.rq-auto { color: var(--color-primary-text); }
-.rq-auto::before { content: "\2726"; margin-right: var(--space-1); font-size: var(--text-xs); }
-.rq-auto .po-auto::before { content: none; } /* the link draws its own mark: one mark in the History, not two */
 
 /* The row menu and the route tip open over the table edge, so the wrapper does not clip them on a wide screen. */
 @media (min-width: 900px) {

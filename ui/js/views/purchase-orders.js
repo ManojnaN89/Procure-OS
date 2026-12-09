@@ -398,7 +398,7 @@ const PurchaseOrdersView = {
       : ["held", "releasing", "awaiting_approval"].includes(release?.state) ? "Prepared automatically"
       : release ? `Autopilot · ${this.words(release.state)}` : "";
     if (!state) return "";
-    return `<div class="cell-muted"><i class="ti ti-sparkles" aria-hidden="true"></i> ${this.esc(state)}${release?.can_undo ?
+    return `<div class="cell-muted">${UI.autopilotStar()}${this.esc(state)}${release?.can_undo ?
       ` · Undo until ${UI.dateTime(release.until)} <button type="button" class="btn btn-sm" data-po-undo>Undo</button>` : ""}</div>`;
   },
 
