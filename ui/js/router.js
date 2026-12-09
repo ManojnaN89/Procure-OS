@@ -3,7 +3,7 @@ const Router = {
   routes: {
     "my-work": WorkspacePage,
     dashboard: Dashboard,
-    decisions: DecisionsView,
+    decisions: ApprovalsInbox,
     decision: DecisionPage,
     "control-tower": ControlTowerView,
     exceptions: ExceptionsView,
@@ -91,8 +91,10 @@ const Router = {
     const [key, part, record] = path.split("/");
     const params = Object.fromEntries(new URLSearchParams(query));
     if (key === "decision") { // one decision as a full page: #/decision/<type>/<reference>, under Approvals in the menu
+      // open to anyone the inbox links here (Finance releasing a block has no Approvals menu); the server shows a decision
+      // only while it waits for this person
       const area = Nav.visible?.find((entry) => entry.key === "approvals");
-      return { route: "decision", id: record, section: part, params, menu: area, tab: area?.tabs[0], workArea: false, restricted: !area };
+      return { route: "decision", id: record, section: part, params, menu: area, tab: area?.tabs[0], workArea: false };
     }
     if (key === "budgets-period-close" && part === "period-close" && (!params.tab || params.tab === "month")) {
       return { route: "close", section: "month", id: record, params, restricted: !Auth.can("payment.view") };
@@ -226,7 +228,6 @@ const Router = {
       return { render: PaymentsView.bankVerification.bind(PaymentsView) };
     }
     if (route === "audit") return { render: TrailPageView.audit.bind(TrailPageView) };
-    if (route === "decisions" && ApprovalsFeed.active()) return ApprovalsInbox;
     if (Object.hasOwn(this.routes, route)) return this.routes[route];
     return this.optionalView(route);
   },

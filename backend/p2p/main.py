@@ -61,6 +61,7 @@ from p2p.platform.price_api import router as price_router
 from p2p.platform.prospect_api import router as prospect_router
 from p2p.platform.quote_api import router as quote_router
 from p2p.platform.reconciliation_api import router as reconciliation_router
+from p2p.platform.record_history_api import router as record_history_router
 from p2p.platform.returns_api import router as returns_router
 from p2p.platform.service_entry_api import router as service_entry_router
 from p2p.platform.setup_api import router as setup_router
@@ -183,6 +184,7 @@ app.include_router(supplier_agent_router)
 app.include_router(message_router)
 app.include_router(service_entry_router)
 app.include_router(returns_router)
+app.include_router(record_history_router)
 app.include_router(ui_sockets)
 app.include_router(dev_switch_router)
 

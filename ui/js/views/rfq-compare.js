@@ -396,6 +396,10 @@ function wireAward(view, host, rfq) {
       pick.checked = selectedLines === pending && Object.keys(selection.choices).length === pending
         && Object.values(selection.choices).every((code) => code === pick.value);
     }
+    if (regret && rfq.kind !== "period") {  // the note goes out with the award that completes the RFQ
+      regret.disabled = selectedLines < pending;
+      regret.closest("label").title = regret.disabled ? "Sent when the RFQ is fully awarded" : "";
+    }
     reasonLabel.hidden = !(short || override || late.size);
     reason.required = !reasonLabel.hidden;
     button.disabled = !selectedLines;
@@ -437,7 +441,7 @@ function wireAward(view, host, rfq) {
       message: [summary.textContent, guidance.textContent, words && `Reason · ${words}`].filter(Boolean).join(" · ") });
     if (!confirmed || !button.isConnected) return;
     await saveAward(view, host, rfq, button, note, {
-      choices, splits, reason: words, ...(regret ? { regret_notes: regret.checked } : {}),
+      choices, splits, reason: words, ...(regret ? { [rfq.kind === "period" ? "regret_notes" : "tell_others"]: regret.checked && !regret.disabled } : {}),
     });
   });
   if (Router.context?.params.award === "1") button.scrollIntoView({ block: "nearest" });

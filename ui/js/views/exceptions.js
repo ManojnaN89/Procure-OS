@@ -31,7 +31,7 @@ const ExceptionsView = {
     this.rows = [];
     this.tableBinding = null;
     const actions = [
-      this.approvalsPage ? '<a class="btn" href="#/decisions">Approval Inbox</a>' : "",
+      this.approvalsPage ? '<a class="btn" href="#/decisions">Approvals</a>' : "",
       this.failedJobs ? "" : '<button class="btn" type="button" data-exception-export>Export</button>',
     ].join("");
     container.innerHTML = ConfigUI.header(this.failedJobs ? "Background jobs" : "Exceptions",

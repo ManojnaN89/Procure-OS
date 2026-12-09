@@ -21,4 +21,4 @@ The person who asked for a purchase cannot approve it. The person who received t
 
 ## Automatic buying
 
-When enabled, Autopilot can issue orders that pass the company's checks. If a check stops the purchase, the assigned person gets the reason and next step. Payments and invoice releases still need a person.
+When enabled, Autopilot can issue orders that pass the company's checks. If a check stops the purchase, the assigned person gets the reason and next step. Payments and invoice releases still need a person. A request made by the system (a planning run, a store check shortfall, a reorder point or an ERP requisition) needs no approval at any value, and a request a person types needs approval only above Rs 50,000. A supplier price change, any size and by any channel, waits for the buyer and is never accepted automatically.

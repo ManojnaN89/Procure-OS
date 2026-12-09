@@ -1011,8 +1011,8 @@ const ErpView = {
     const options = this.runOptions(run);
     box.innerHTML = `<div class="doc-layout">
       <div class="doc-main">${UI.card({ title: "Synced records", body: options.items })}</div>
-      <div class="doc-side">${UI.card({ title: "Activity",
-        body: options.activity.length ? UI.timeline(options.activity) : UI.recordEmpty("No activity recorded.") })}
+      <div class="doc-side">${UI.card({ title: "History",
+        body: options.activity.length ? UI.historyTable(options.activity) : UI.recordEmpty("No activity recorded.") })}
         <details class="card card-body"><summary>Counts by entity</summary>${this.runCounts(run)}</details>
       </div>
     </div><div id="erpRunNote" role="status"></div>`;

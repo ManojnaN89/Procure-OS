@@ -20,6 +20,7 @@ from p2p.formulas import supplier_master as rules
 from p2p.formulas.calendar import business_now, business_today
 from p2p.masters import supplier_status, suppliers
 from p2p.platform import audit, permissions
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import user
 
 DEFAULT_METHODS = "pan_and_gstin_online,gst_certificate_seen,call_back_registered_number"
@@ -423,6 +424,7 @@ def identity(db: Session, code: str) -> dict[str, Any]:
     }
 
 
+@remembered
 def counts_as_checked(db: Session, code: str) -> tuple[bool, str | None]:
     """Whether a prospect's quote may count: identity checked and no open flag. (True, None) for any other status."""
     row = db.execute(text("select status, identity_checked_at from supplier where code = :c"), {"c": code}).first()

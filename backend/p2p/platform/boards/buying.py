@@ -14,6 +14,7 @@ from p2p.orders import contracts, presentation
 from p2p.platform.boards import supply
 from p2p.platform.boards.common import SUPPLIER, Env, Row, day, inr, joined, kpi, rec, supplier_name
 from p2p.platform.permissions import can
+from p2p.platform.read_memo import reading_once
 from p2p.platform.rows import rows as _rows
 from p2p.sourcing import combine_action
 from p2p.sourcing import route as buying_route
@@ -69,17 +70,18 @@ def requisitions_to_buy(env: Env, lines: list[dict[str, Any]]) -> list[dict[str,
         by_request[line["request_no"]].append(line)
     router = buying_route.Router(env.db, env.today)
     out = []
-    for no, group in by_request.items():
-        group.sort(key=lambda g: g["line_no"])
-        needs = [g["need_by"] for g in group if g["need_by"]]
-        out.append({
-            "request_no": no, "names": [g["name"] for g in group], "owner": ", ".join(dict.fromkeys(g["owner"] for g in group)),
-            "line_count": len(group), "tone": rules.worst(*(g["tone"] for g in group)),
-            "unit_totals": unit_totals((g["uom"], g["qty"]) for g in group),
-            "value": sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
-            "need_by": min(needs, default=None), "step": step_of(env, router, group),
-            "since": min((g["decided_at"] for g in group if g["decided_at"]), default=None),
-        })  # fmt: skip
+    with reading_once(env.db):  # the previews read the same rules, documents and contracts for every line
+        for no, group in by_request.items():
+            group.sort(key=lambda g: g["line_no"])
+            needs = [g["need_by"] for g in group if g["need_by"]]
+            out.append({
+                "request_no": no, "names": [g["name"] for g in group], "owner": ", ".join(dict.fromkeys(g["owner"] for g in group)),
+                "line_count": len(group), "tone": rules.worst(*(g["tone"] for g in group)),
+                "unit_totals": unit_totals((g["uom"], g["qty"]) for g in group),
+                "value": sum((g["value"] or Decimal(0) for g in group), Decimal(0)),
+                "need_by": min(needs, default=None), "step": step_of(env, router, group),
+                "since": min((g["decided_at"] for g in group if g["decided_at"]), default=None),
+            })  # fmt: skip
     return sorted(out, key=lambda r: (r["need_by"] is None, r["need_by"], r["request_no"]))
 
 

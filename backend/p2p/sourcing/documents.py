@@ -12,6 +12,7 @@ from p2p.formulas.calendar import business_now
 from p2p.formulas.suppliers import LABELS, DocumentCheck, SupplierDocument, check_documents, required_documents
 from p2p.masters import suppliers
 from p2p.platform import audit, permissions
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 
 VERIFY_PERMISSION = "supplier.verify_docs"
@@ -39,11 +40,13 @@ class VerificationResult(TypedDict):
     blocking: list[str]
 
 
+@remembered
 def warn_days(db: Session) -> int:
     value = db.execute(text("select value from org_setting where key = 'supplier_document_warn_days'")).scalar()
     return int(value) if value not in (None, "") else 30
 
 
+@remembered
 def check_supplier(db: Session, supplier_code: str, today: date) -> DocumentCheck:
     sup = db.execute(
         text("select gst_reg_type, msme_category from supplier where code = :c"), {"c": supplier_code}

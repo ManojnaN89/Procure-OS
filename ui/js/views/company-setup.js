@@ -360,7 +360,7 @@ const CompanySetupView = {
       <p><strong>Finance</strong> · <span data-onboarding-bank-count>Checking bank accounts</span>
         · <a href="#/supplier-checks?tab=bank">Bank account checks</a></p>
       <p>Verifiers can open <a href="${escapeHtml(work.checks_href)}">Supplier checks</a> or the
-        <a href="${escapeHtml(work.verify_href)}">Approval Inbox</a>. Activators can use
+        <a href="${escapeHtml(work.verify_href)}">Approvals</a>. Activators can use
         <a href="${escapeHtml(work.href)}">Supplier Management → Suppliers</a>.
         <a href="#/configuration/people-roles">Manage people and roles</a></p>`;
   },

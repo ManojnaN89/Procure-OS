@@ -4,6 +4,7 @@ receipts, the inspection and the returns."""
 
 from dataclasses import replace
 from decimal import Decimal
+from typing import Any
 
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -66,6 +67,12 @@ def test_the_list_previews_the_route_before_approval_and_shows_the_stored_one_af
     assert client.post(f"/api/requisitions/{no}/source", headers=headers).status_code == 200
     assert row()["route_words"] == "1 contract · 1 by RFQ"
     assert row()["next_step"] == "Send 1 RFQ"
+    # and the buyer's columns: the lines' quantities in line order, the RFQ waiting to be sent, no order yet
+    listed: Any = row()
+    assert [q["qty"] for q in listed["line_quantities"]] == ["1", "5"]
+    assert "requester_name" in listed
+    assert (listed["quotes"]["draft"], listed["quotes"]["in"], listed["quotes"]["ready"]) == (1, 0, 0)
+    assert listed["orders"] == []
 
 
 # ---- the quality steps -----------------------------------------------------------------------------------------

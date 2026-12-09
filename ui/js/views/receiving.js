@@ -94,8 +94,8 @@ const ReceivingView = {
   },
 
   listTitle(mode) {
-    return { inbound: "Inbound Deliveries", receipts: "Goods Receipts",
-      pending: "Pending Inspections", history: "Inspection History" }[mode] || "Inbound Deliveries";
+    return { inbound: "Expected deliveries", receipts: "Goods receipts",
+      pending: "To inspect", history: "Inspection history" }[mode] || "Expected deliveries";
   },
 
   async renderList(container, mode = "inbound") {
@@ -179,10 +179,10 @@ const ReceivingView = {
     let active = buckets.some(([key]) => key === params.bucket) ? params.bucket : "";
     let { dueOn, dueBefore, dueThrough } = params;
     wrap.innerHTML = `<div class="receipt-inbound-tools">
-      ${UI.filterChips({ label: "Inbound delivery dates", items: buckets.map(([key, label]) => ({ key, label, count: 0 })) })}
+      ${UI.filterChips({ label: "Expected delivery dates", items: buckets.map(([key, label]) => ({ key, label, count: 0 })) })}
       ${UI.filterSelect({ label: "Plant", name: "plant", options: [["", "All plants"], ...plantNames],
         value: activeLocations.length === 1 ? activeLocations[0] : "" })}
-      <label class="table-search"><span class="sr-only">Search inbound deliveries</span>
+      <label class="table-search"><span class="sr-only">Search expected deliveries</span>
         <input id="listSearch" type="search" placeholder="PO, supplier or item" autocomplete="off" value="${this.esc(params.search || params.item || "")}"></label>
       </div><div data-inbound-table class="receipt-compact-table"></div>`;
     const plant = wrap.querySelector("[name=plant]");
@@ -222,49 +222,66 @@ const ReceivingView = {
     draw();
   },
 
-  inboundDate({ due, due_source: source }, today) {
-    const late = Math.round((Date.parse(today) - Date.parse(due)) / 86400000);
-    const date = UI.date(due, { short: true });
-    const label = source === "promised" ? date : `Needed ${date}`;
-    return UI.tableText(label, late > 0 ? "receipt-late" : "") +
-      (late > 0 ? UI.tableText(`${plural(late, "day")} late`, "receipt-late cell-muted") :
-        late === 0 ? UI.tableText("Today", "cell-muted") : "");
+  /** How late the order is, in days, by its most overdue line (0 when none is). */
+  daysLate(lines, today) {
+    return Math.max(0, ...lines.filter((line) => line.due).map((line) =>
+      Math.round((Date.parse(today) - Date.parse(line.due)) / 86400000)));
   },
 
   inboundOwner(order) {
     return order.buyer || "Buyer";
   },
 
+  /** What is known of a shipment on the way, in words the store uses; shown on hover of the status. */
+  dispatchNote(dispatches) {
+    return dispatches.map((note) => [note.lr_no && `Transport receipt ${note.lr_no}`, note.vehicle,
+      note.shipped_on && `sent ${UI.date(note.shipped_on, { short: true })}`,
+      note.expected_on && `expected ${UI.date(note.expected_on, { short: true })}`].filter(Boolean).join(" · ")).join("\n");
+  },
+
+  /** The status of an expected delivery: plain words; a chip only for a late one, which the store or buyer must chase. */
+  inboundStatus({ bucket, lines, dispatches }, today, mustAct) {
+    const late = this.daysLate(lines, today);
+    if (bucket === "overdue") return OpsKit.status(`${plural(late, "day")} late`, { act: mustAct, tone: "rejected", reason: "Past the promised or needed date" });
+    if (bucket === "today") return OpsKit.status("Due today");
+    if (bucket === "transit") return OpsKit.status("On the way", { reason: this.dispatchNote(dispatches) });
+    return OpsKit.status("Expected");
+  },
+
+  /** The one button of a row: Receive for the store, Remind for a buyer on a late one, else View. */
+  inboundStep(order, bucket, { canReceive, canRemind }) {
+    const view = this.orderHref(order.id) || this.receiveHref(order.id);
+    if (canReceive) return UI.nextStep("Receive", { href: this.receiveHref(order.id) });
+    if (bucket === "overdue" && canRemind) return UI.nextStep("Remind", { href: `${view}?tab=supplier`, title: "Remind the supplier" });
+    return UI.nextStep("View", { href: view });
+  },
+
   inboundTable(rows, today) {
-    const canReceive = Auth.can("grn.create");
-    const canRemind = Auth.can("po.send") && Auth.can("price.view");
+    const can = { canReceive: Auth.can("grn.create"), canRemind: Auth.can("po.send") && Auth.can("price.view") };
     return UI.dataTable({
-      label: "Inbound deliveries", empty: "No matching deliveries", minWidth: 820,
+      label: "Expected deliveries", empty: "No matching deliveries", worklist: true,
       columns: [
-        { key: "order", label: "Purchase order" }, { key: "items", label: "Items still to come", sort: false },
-        { key: "promised", label: "Promised" }, { key: "dispatch", label: "Dispatch note", sort: false },
-        { key: "buyer", label: "Buyer" },
-        { key: "actions", label: "Action", width: canReceive && canRemind ? 196 : undefined },
+        { key: "order", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
+        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "person", width: 150 },
+        { key: "promised", label: "Expected", type: "date" }, { key: "status", label: "Status", type: "status" },
+        UI.nextStepColumn(),
       ],
-      rows: rows.map(({ order, lines, first, bucket, displayDates, dispatches }) => ({
-        key: order.id, values: { order: order.id, promised: first, buyer: this.inboundOwner(order) },
-        cells: {
-          order: UI.documentNumber(order.id, { href: this.orderHref(order.id), showType: false }) +
-            UI.tableText(order.supplier, "cell-muted"),
-          items: this.listItems(lines, "still_due"),
-          buyer: UI.tableText(this.inboundOwner(order)),
-          promised: displayDates.map((line) => this.inboundDate(line, today)).join("") || "—",
-          dispatch: dispatches.length ? dispatches.map((note) =>
-            UI.tableText([note.lr_no && `LR ${note.lr_no}`, note.vehicle].filter(Boolean).join(" · ") || "—") +
-            UI.tableText([`Dispatched ${UI.date(note.shipped_on, { short: true })}`,
-              note.expected_on && `Expected ${UI.date(note.expected_on, { short: true })}`].filter(Boolean).join(" · "), "cell-muted")).join("")
-            : UI.tableText(order.dispatches?.length ? "No shipment in transit" : "None on file", "cell-muted"),
-          actions: (bucket === "overdue" && canRemind
-            ? `<a class="btn btn-sm" href="${this.orderHref(order.id)}?tab=supplier">Send reminder</a>` : "") +
-            (canReceive ? `<a class="btn btn-sm${bucket === "today" ? " btn-primary" : ""}"
-              href="${this.receiveHref(order.id)}">Receive</a>` : ""),
-        },
-      })),
+      rows: rows.map((row) => {
+        const { order, lines, first, bucket } = row;
+        const names = lines.map((line) => `${Master.name(line.name, line.item_code || line.code, "Item")} · ${UI.quantity(line.still_due, line.uom, 4)}`);
+        return {
+          key: order.id, values: { order: order.id, promised: first, supplier: order.supplier },
+          cells: {
+            order: UI.documentNumber(order.id, { href: this.orderHref(order.id), showType: false }),
+            items: OpsKit.itemText(lines.map((line) => Master.name(line.name, line.item_code || line.code, "Item")), "—", names.join("\n")),
+            qty: OpsKit.qtyText(lines.map((line) => ({ ...line, qty: line.still_due })), { name: "name" }),
+            supplier: UI.tableText(order.supplier || "—", "", [order.supplier, `Buyer: ${this.inboundOwner(order)}`].filter(Boolean).join("\n")),
+            promised: first || "",
+            status: this.inboundStatus(row, today, can.canReceive || can.canRemind),
+            actions: this.inboundStep(order, bucket, can),
+          },
+        };
+      }),
     });
   },
 
@@ -278,39 +295,51 @@ const ReceivingView = {
     return `#/goods-receipt/returns/${encodeURIComponent(no)}`;
   },
 
+  /** What a receipt's inspection says, as plain words; a chip only when this person must act or goods were rejected. */
+  receiptState(row) {
+    if (row.status === "reversed") return OpsKit.status("Reversed");
+    const rejections = row.rejections || [];
+    const reasons = [...new Set(rejections.map(({ reason }) => reason).filter(Boolean))].join(" · ");
+    const checked = [row.inspected_by_name, row.inspected_at && UI.date(row.inspected_at, { short: true })].filter(Boolean).join(", ");
+    if (row.inspection === "pending") {
+      return OpsKit.status("Waiting for inspection", { act: Auth.can("grn.inspect"), reason: "The quality team inspects these goods before they go into stock" });
+    }
+    if (row.inspection === "failed") {
+      const one = rejections.length === 1 ? `${UI.quantity(rejections[0].qty, rejections[0].uom, 4)} rejected` : "Some rejected";
+      return OpsKit.status(one, { act: true, tone: "blocked", reason: [reasons, checked].filter(Boolean).join(" · ") });
+    }
+    return OpsKit.status(row.inspection === "passed" ? "Passed" : "No inspection needed", { reason: checked });
+  },
+
+  /** The one button of a receipt row: Inspect while it waits for this person's inspection, else View. */
+  receiptStep(row, mode) {
+    const pending = row.inspection === "pending" && row.status === "posted" && Auth.can("grn.inspect");
+    return UI.nextStep(pending ? "Inspect" : "View", { href: this.recordHref(row.id, pending ? "pending" : mode) });
+  },
+
   paintReceiptList(wrap, rows) {
-    const quality = {
-      not_required: ["No inspection needed", "draft"], pending: ["Waiting for inspection", "waiting"],
-      passed: ["Passed", "done"], failed: ["Some rejected", "blocked"],
-    };
     wrap.classList.add("receipt-compact-table");
     wrap.innerHTML = UI.dataTable({
-      label: "Goods receipts", empty: "No goods receipts",
+      label: "Goods receipts", empty: "No goods receipts", worklist: true,
       columns: [
-        { key: "receipt", label: "Receipt" }, { key: "order", label: "Purchase order" },
-        { key: "items", label: "Items received", sort: false }, { key: "received", label: "Received" },
-        { key: "person", label: "By" }, { key: "quality", label: "Quality" },
+        { key: "receipt", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
+        { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "person", width: 150 },
+        { key: "received", label: "Received", type: "date" }, { key: "quality", label: "Status", type: "status" },
+        UI.nextStepColumn(),
       ],
       rows: rows.map((row) => {
-        const person = UI.person(row.received_by, row.received_by_name === row.received_by ? "" : row.received_by_name);
-        const checked = [row.inspected_by_name, row.inspected_at && UI.date(row.inspected_at, { short: true })].filter(Boolean).join(", ");
-        const returns = (row.return_nos || []).map((no) =>
-          UI.documentNumber(no, { href: this.returnHref(no), showType: false })).join(" ");
-        const rejections = row.rejections || [];
-        const reasons = [...new Set(rejections.map(({ reason }) => reason).filter(Boolean))].join(" · ");
-        const [label, tone] = quality[row.inspection] || [];
-        const rejected = rejections.length === 1 && `${UI.quantity(rejections[0].qty, rejections[0].uom, 4)} rejected`;
-        return { key: row.id, values: { receipt: row.id, order: row.po_no, received: row.received_at, person,
-          quality: quality[row.inspection]?.[0] }, cells: {
+        const items = row.received_items || row.items || [];
+        const names = items.map((item) => Master.name(item.name, item.item_code || item.code, "Item"));
+        const detail = items.map((item) => `${Master.name(item.name, item.item_code || item.code, "Item")} · ${UI.quantity(item.qty, item.uom, 4)}`);
+        return { key: row.id, values: { receipt: row.id, received: OpsKit.day(row.received_at), supplier: row.supplier }, cells: {
           receipt: UI.documentNumber(row.id, { href: this.recordHref(row.id, "receipts"), showType: false }),
-          order: UI.documentNumber(row.po_no, { href: this.orderHref(row.po_no), showType: false }) +
-            UI.tableText(row.supplier, "cell-muted"),
-          items: this.listItems(row.received_items || row.items), received: UI.dateTime(row.received_at, { zone: true }),
-          person: UI.tableText(person),
-          quality: (row.status === "reversed" ? statusBadge(row.status) :
-            rejected || label ? UI.statusChip(rejected || label, rejected ? "blocked" : tone) : "—") +
-            (checked ? UI.tableText(checked, "cell-muted") : "") + (reasons ? UI.tableText(reasons, "cell-muted") : "") +
-            (returns ? `<div>${returns}</div>` : ""),
+          items: OpsKit.itemText(names, "—", detail.join("\n")),
+          qty: OpsKit.qtyText(items.map((item) => ({ ...item, qty: item.qty })), { name: "name" }),
+          supplier: UI.tableText(row.supplier || "—", "", [row.supplier, row.po_no && `Order ${row.po_no}`,
+            `Received by ${UI.person(row.received_by, row.received_by_name === row.received_by ? "" : row.received_by_name)}`].filter(Boolean).join("\n")),
+          received: OpsKit.day(row.received_at),
+          quality: this.receiptState(row),
+          actions: this.receiptStep(row, "receipts"),
         } };
       }),
     });
@@ -358,31 +387,30 @@ const ReceivingView = {
           (!needle || [row.id, row.po_no, row.supplier, row.location, row.location_name, this.places?.get(row.location)].some((value) => String(value || "").toLowerCase().includes(needle)));
       });
       results.innerHTML = UI.dataTable({
-        label: title, open: true,
+        label: title, open: true, worklist: true,
         empty: rows.length ? "No matching receipts" : pending ? "No inspections pending" : inspection ? "No completed inspections" : "No goods receipts",
         columns: [
-          { key: "receipt", label: "Receipt and supplier" }, { key: "order", label: "Purchase order" },
-          { key: "received", label: "Received" },
-          ...(inspection ? [{ key: "items", label: "Items and quantity", sort: false }] : []),
-          ...(pending ? [{ key: "waiting", label: "Waiting", numeric: true }, { key: "needed", label: "Needed by" }] : []),
-          { key: "quality", label: "Inspection", width: 156 }, { key: "status", label: "Status", width: 96 },
-          ...(pending ? [{ key: "actions", label: "", sort: false }] : []),
+          { key: "receipt", label: "Number", type: "doc" }, { key: "items", label: "Item", sort: false },
+          { key: "qty", label: "Qty", type: "qty", sort: false }, { key: "supplier", label: "Supplier", type: "person", width: 150 },
+          pending ? { key: "needed", label: "Needed by", type: "date" } : { key: "inspected", label: "Inspected", type: "date" },
+          { key: "quality", label: "Status", type: "status" }, UI.nextStepColumn(),
         ],
-        rows: matched.map((row) => ({
-          key: row.id, values: { receipt: row.id, order: row.po_no, received: row.received_at, lines: row.lines,
-            waiting: row.waiting_days, needed: row.needed_by },
-          cells: {
-            receipt: `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(row.id)}</button>` +
-              UI.tableText(row.supplier, "cell-muted"),
-            order: UI.documentNumber(row.po_no, { href: this.orderHref(row.po_no) }),
-            received: UI.dateTime(row.received_at, { zone: true }), lines: this.esc(row.lines ?? "—"),
-            items: row.items?.map((item) =>
-              UI.tableText(`${item.name} · ${UI.quantity(item.qty, item.uom, 4)}`) +
-              (item.code ? UI.tableText(item.code, "cell-muted doc-no") : "")).join("") || "—",
-            quality: UI.tableText(this.INSPECTION[row.inspection] || "—"), status: statusBadge(row.status),
-            actions: Auth.can("grn.inspect") ? '<button type="button" class="btn btn-sm" data-row-open>Inspect</button>' : "",
-          },
-        })),
+        rows: matched.map((row) => {
+          const items = row.items || [];
+          const detail = items.map((item) => `${Master.name(item.name, item.code, "Item")} · ${UI.quantity(item.qty, item.uom, 4)}`);
+          const status = pending
+            ? OpsKit.status(row.waiting_days ? `Waiting ${plural(row.waiting_days, "day")}` : "Waiting", { act: Auth.can("grn.inspect"), reason: "The quality team inspects these goods before they go into stock" })
+            : this.receiptState(row);
+          return { key: row.id, values: { receipt: row.id, supplier: row.supplier, needed: row.needed_by || "", inspected: OpsKit.day(row.inspected_at) }, cells: {
+            receipt: `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(row.id)}</button>`,
+            items: OpsKit.itemText(items.map((item) => Master.name(item.name, item.code, "Item")), "—", detail.join("\n")),
+            qty: OpsKit.qtyText(items, { name: "name" }),
+            supplier: UI.tableText(row.supplier || "—", "", [row.supplier, row.po_no && `Order ${row.po_no}`].filter(Boolean).join("\n")),
+            needed: row.needed_by || "", inspected: OpsKit.day(row.inspected_at),
+            quality: status,
+            actions: this.receiptStep(row, mode),
+          } };
+        }),
       });
       // a receipt opens as its full page, where the inspection is recorded
       UI.bindTable(results, { onOpen: (id) => { if (byId.has(id)) window.location.hash = this.recordHref(id, mode); } });
@@ -425,8 +453,10 @@ const ReceivingView = {
   },
 
   receiptStatus(receipt) {
-    return receipt.status === "posted" && receipt.inspection === "pending"
-      ? UI.statusChip("Waiting for inspection", "waiting") : statusBadge(receipt.status);
+    if (receipt.status === "posted" && receipt.inspection === "pending") {
+      return OpsKit.status("Waiting for inspection", { act: Boolean(receipt.can_inspect), reason: receipt.inspect_blocked || "" });
+    }
+    return OpsKit.status(this.INSPECTION[receipt.inspection] && receipt.status === "posted" ? this.INSPECTION[receipt.inspection] : receipt.status === "reversed" ? "Reversed" : "Posted");
   },
 
   /**
@@ -437,7 +467,7 @@ const ReceivingView = {
     if (!editor) return;
     const turn = this.receivingTurn = (this.receivingTurn || 0) + 1;
     const stillHere = () => editor.isConnected && turn === this.receivingTurn;
-    const back = Master.recordBack(this.inboundListHref(), "Inbound deliveries");
+    const back = Master.recordBack(this.inboundListHref(), "Expected deliveries");
     const fail = (html) => { editor.innerHTML = back + html; };
     if (!Auth.can("grn.create")) {
       fail(UI.noAccess({ what: "posting receipts" }));
@@ -459,13 +489,12 @@ const ReceivingView = {
     const dispatch = order.dispatches?.find((note) => order.lines.some((line) => this.dispatchFor(order, line) === note));
     const late = order.lines.some((line) => line.late && Number(line.still_due) > 0);
     const tolerances = [...new Set(order.lines.map((line) => this.tolerance(line)).filter(Boolean))];
-    const header = UI.objectHeader({
-      title: `Receive goods · ${order.supplier}`, number: poNo,
-      status: UI.statusChip(late ? "Overdue" : dispatch ? "Dispatched" : "Awaiting receipt", late ? "waiting" : "info"),
-      owner: this.inboundOwner(order), nextStep: "Enter what arrived and post the receipt",
-      facets: [["Ship to", this.place(order.ship_to, order.ship_to_name)],
-        ["Dispatch reference", this.esc(dispatch?.lr_no || "")], ["Expected", dispatch?.expected_on ? UI.date(dispatch.expected_on) : ""],
-        ["Tolerance", tolerances.length > 1 ? "Varies by item" : tolerances[0] || ""]],
+    const header = UI.recordHeader({
+      number: poNo, title: `Receive goods · ${order.supplier}`,
+      status: OpsKit.status(late ? "Overdue" : dispatch ? "On the way" : "Awaiting receipt", { act: late, tone: "rejected" }),
+      facts: [["Buyer", this.esc(this.inboundOwner(order))], ["Ship to", this.place(order.ship_to, order.ship_to_name)],
+        ["Transport receipt no.", this.esc(dispatch?.lr_no || "")], ["Expected", dispatch?.expected_on ? UI.date(dispatch.expected_on) : ""],
+        ["Allowed difference", tolerances.length > 1 ? "Varies by item" : tolerances[0] || ""]],
     });
     const lines = `<div class="table-wrap suite-receive-lines"><table class="data-table" aria-label="Items to receive">
       <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received so far</th><th class="num">Still to come</th>
@@ -476,7 +505,7 @@ const ReceivingView = {
       <label>Delivery challan<input class="recv-challan" autocomplete="off" value="${this.esc(dispatch?.challan || "")}"></label>
       <label>Vehicle number<input class="recv-vehicle" autocomplete="off" value="${this.esc(dispatch?.vehicle || "")}"></label>
       <label>E-way bill<input class="recv-eway" autocomplete="off" value="${this.esc(dispatch?.eway_bill || "")}"></label>
-      <label>LR number<input class="recv-lr" autocomplete="off" maxlength="60" value="${this.esc(dispatch?.lr_no || "")}"></label>
+      <label>Transport receipt no.<input class="recv-lr" autocomplete="off" maxlength="60" value="${this.esc(dispatch?.lr_no || "")}"></label>
       <label>Supplier invoice reference<input class="recv-invoice" autocomplete="off" value="${this.esc(dispatch?.invoice_no || "")}"></label>
       <label>Remarks<input class="recv-remarks" autocomplete="off"></label>
     </div>`;
@@ -647,7 +676,7 @@ const ReceivingView = {
         ${line.due ? `<div class="cell-muted">Due ${UI.date(line.due)} (${line.due_source === "promised" ? "promised" : "needed"})${line.late ? " · late" : ""}</div>` : ""}
         ${line.serialised ? `<label class="field u-mt-2">Serial numbers<input class="recv-serials" autocomplete="off" placeholder="One per unit, separated by commas"></label>` : ""}${batchControlled || !line.serialised ? batch : ""}
       </td>
-      <td class="num" data-label="Ordered">${this.qty(line.ordered, line.uom)}${this.tolerance(line) ? UI.tableText("Tolerance " + this.tolerance(line), "cell-muted") : ""}</td>
+      <td class="num" data-label="Ordered">${this.qty(line.ordered, line.uom)}${this.tolerance(line) ? UI.tableText("Allowed difference " + this.tolerance(line), "cell-muted") : ""}</td>
       <td class="num" data-label="Received so far">${this.qty(line.received, line.uom)}</td>
       <td class="num" data-label="Still to come">${line.still_due == null ? "—" : this.qty(line.still_due, line.uom)}</td>
       <td data-label="Received now"><input class="recv-qty u-w-input-sm" type="number" inputmode="decimal" min="0" step="${step}" max="${this.esc(maximum ?? "")}" value="${remaining === "" ? "" : this.esc(formatQty(remaining))}" placeholder="0" aria-label="Received now: ${this.esc(line.name)}">
@@ -784,6 +813,7 @@ const ReceivingView = {
   },
 
   async renderDetail(container, id, inspection = false) {
+    UI.loadStyles("/css/record-page.css");
     container.innerHTML = `<div class="page-header">${Master.recordBack(this.receiptListHref(), "Goods receipts")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
       <div class="card"><div class="card-body">${UI.loadingState(5, "Loading the receipt…")}</div></div>`;
     const turn = Router.turn;
@@ -809,8 +839,7 @@ const ReceivingView = {
       this.wireInspection(container, receipt);
       this.wirePhotos(container, receipt);
     }
-    AutopilotUI.mountRecord(container, "receipt", receipt.id, { headingEvidence: false });
-    void UI.activity(container.querySelector("[data-record-activity]"), { type: "goods_receipt", id: receipt.id, fallback: this.receiptActivity(receipt) });
+    void this.mountHistory(container, receipt);
     if (Auth.can("stock.view")) this.mountHolds(container, receipt);
   },
 
@@ -821,10 +850,15 @@ const ReceivingView = {
     return target ? Nav.href(menu.key, target) : "#/receiving?view=receipts";
   },
 
+  /** History of a receipt: its own timeline endpoint (`OpsKit.TIMELINES`). */
+  mountHistory(container, receipt) {
+    return OpsKit.mountHistory(container, "goods_receipt", receipt.id, this.receiptActivity(receipt), "Nothing has happened to this receipt yet.");
+  },
+
   receiptActivity(receipt) {
     return [
-      { title: "Goods received", detail: UI.person(receipt.received_by, receipt.received_by_name), date: receipt.received_at },
-      ...(receipt.inspected_at ? [{ title: "Inspection recorded", detail: receipt.inspected_by_name, date: receipt.inspected_at }] : []),
+      { title: "Goods received", who: UI.person(receipt.received_by, receipt.received_by_name), date: receipt.received_at },
+      ...(receipt.inspected_at ? [{ title: "Inspection recorded", who: receipt.inspected_by_name, date: receipt.inspected_at }] : []),
       ...(receipt.reversed_on ? [{ title: "Receipt reversed", detail: receipt.reversal_reason, date: receipt.reversed_on }] : []),
     ];
   },
@@ -834,32 +868,28 @@ const ReceivingView = {
       ["Delivery challan", this.esc(receipt.challan || "—")],
       ["Vehicle", this.esc(receipt.vehicle || "—")],
       ["E-way bill", this.esc(receipt.eway_bill || "—")],
-      ["LR number", this.esc(receipt.lr_no || "—")],
+      ["Transport receipt no.", this.esc(receipt.lr_no || "—")],
       ["Supplier invoice reference", this.esc(receipt.invoice_ref || "—")],
       ["Remarks", this.esc(receipt.remarks || "")],
       ["Source", receipt.source === "platform" ? "ProcureOS" : this.esc(receipt.source)],
       ["External reference", this.esc(receipt.external_ref || "")],
     ]);
-    const header = UI.objectHeader({
-      title: `${inspection ? "Quality check" : "Goods receipt"} · ${receipt.supplier || receipt.id}`,
-      number: receipt.id, status: this.receiptStatus(receipt),
-      owner: receipt.next_owner, nextStep: receipt.next_step,
-      facets: [
+    const waiting = receipt.status === "posted" && receipt.inspection === "pending";
+    const header = UI.recordHeader({
+      number: receipt.id, title: `${inspection ? "Quality check" : "Goods receipt"} · ${receipt.supplier || receipt.id}`,
+      status: this.receiptStatus(receipt),
+      facts: [
         ["Purchase order", UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) })],
         ["Received", UI.dateTime(receipt.received_at, { zone: true })],
         [Labels.term("location"), this.place(receipt.location, receipt.location_name)],
         ["Received by", this.esc(UI.person(receipt.received_by, receipt.received_by_name))],
         ["Inspected by", receipt.inspected_by ? this.esc(UI.person(receipt.inspected_by, receipt.inspected_by_name)) : ""],
       ],
-      actions: (!inspection && receipt.can_inspect ? `<a class="btn btn-primary" id="inspectNow"
-        href="${this.recordHref(receipt.id, "pending")}">Inspect now</a>` : "") +
-        (!inspection && receipt.can_reverse ? `<button type="button" class="btn" id="reverseBtn">${receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt"}</button>` : ""),
+      trail: UI.purchaseTrail({ compact: true, po: { done: true, href: this.orderHref(receipt.po_no) },
+        goods: { done: !waiting, part: waiting, lines: [this.INSPECTION[receipt.inspection]].filter(Boolean) } }),
+      primary: !inspection && receipt.can_inspect ? UI.nextStep("Inspect", { href: this.recordHref(receipt.id, "pending"), id: "inspectNow", title: "Inspect now" }) : "",
+      more: !inspection && receipt.can_reverse ? [`<button type="button" class="btn" id="reverseBtn">${receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt"}</button>`] : [],
     });
-    const trail = [
-      UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) }),
-      inspection ? UI.documentNumber(receipt.id, { href: this.recordHref(receipt.id, "receipts") }) : this.esc(receipt.id),
-      this.esc(this.INSPECTION[receipt.inspection] || "—"),
-    ].join(' <span aria-hidden="true">→</span> ');
     const returns = receipt.returns.length && Auth.can("grn.create", "stock.quality", "grn.inspect", "po.create") ? UI.card({
       title: "Supplier returns",
       body: receipt.returns.map((row) => `${UI.documentNumber(row.no, { href: "#/returns/" + encodeURIComponent(row.no) })}
@@ -867,20 +897,19 @@ const ReceivingView = {
     }) : "";
     const lines = `<section class="card" id="receivedLines">${this.detailLines(receipt)}<div data-receipt-item></div></section>
       <div id="receiptHolds"></div>${returns}`;
-    const history = '<div data-record-activity></div><div data-autopilot-activity></div>';
     const tabs = inspection ? [
       { key: "inspect", label: "Inspect", html: this.inspectionState(receipt, true) +
         (receipt.can_inspect ? "" : lines) },
       { key: "checklist", label: "Checklist", html: UI.card({ body: UI.recordEmpty("No inspection checklist is configured for this receipt.") }) },
       { key: "photos", label: "Photos", html: UI.card({ body: this.photos(receipt) }) },
-      { key: "history", label: "History", html: history },
+      OpsKit.historyTab(),
     ] : [
       { key: "lines", label: "Lines", html: this.inspectionState(receipt, false) + lines },
       { key: "delivery", label: "Delivery details", html: UI.card({ body: delivery }) },
-      { key: "history", label: "History", html: history },
+      OpsKit.historyTab(),
     ];
     return `${Master.recordBack(this.receiptListHref(), inspection ? "Inspections" : "Goods receipts")}
-      ${header}<div class="receipt-trail cell-muted" aria-label="Receipt trail">${trail}</div>
+      ${header}
       ${inspection ? "" : this.reversalFields(receipt)}
       <div class="receipt-workspace">${UI.tabs("receiptDocument", tabs, tabs[0].key)}</div>`;
   },
@@ -1198,13 +1227,22 @@ const ReceivingView = {
       // goods waiting for this receipt's inspection are decided by the inspection on this page, not as a hold
       const holds = payload.holds.filter((hold) => hold.gr_no === receipt.id && hold.source !== "receipt");
       if (!holds.length) return;
-      const decide = (hold) => ReturnsView.holdChoices(hold).length || ReturnsView.holdReviewLink(hold)
-        ? `<a class="btn btn-sm" href="${this.esc(ReturnsView.holdHref(hold))}">Decide</a>` : "";
-      box.innerHTML = `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Quality Holds</h2></div></div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>Item</th><th>Quality</th><th class="num">Held</th><th class="num">Left</th><th>Reason</th><th></th></tr></thead>
-        <tbody>${holds.map((hold) => `<tr><td>${this.esc(hold.item_name)}<div class="cell-muted doc-no">${this.esc(hold.item_code)}</div></td><td class="u-nowrap">${this.qualityPill(hold.quality)}</td><td class="num">${this.qty(hold.qty, hold.uom)}</td><td class="num">${this.qty(hold.left_qty, hold.uom)}</td><td>${this.esc(hold.reason)}</td><td>${decide(hold)}</td></tr>`).join("")}</tbody></table></div></section>`;
+      const step = (hold) => UI.nextStep(ReturnsView.holdChoices(hold).length || ReturnsView.holdReviewLink(hold) ? "Decide" : "View",
+        { href: ReturnsView.holdHref(hold) });
+      box.innerHTML = `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Stock on hold</h2></div></div>${UI.dataTable({
+        label: "Stock on hold", worklist: true, empty: "Nothing is on hold",
+        columns: [{ key: "item", label: "Item" }, { key: "held", label: "Held", type: "qty" }, { key: "left", label: "Left", type: "qty" },
+          { key: "reason", label: "Reason", type: "person", width: 200 }, { key: "quality", label: "Status", type: "status" }, UI.nextStepColumn()],
+        rows: holds.map((hold, at) => ({ key: String(hold.id ?? `${hold.item_code}-${at}`), cells: {
+          item: UI.tableText(`${hold.item_name} · ${hold.item_code}`),
+          held: this.qty(hold.qty, hold.uom), left: this.qty(hold.left_qty, hold.uom),
+          reason: UI.tableText(hold.reason || "—"),
+          quality: OpsKit.status(this.QUALITY[hold.quality] || String(hold.quality || "").replace(/_/g, " "), { act: hold.quality === "blocked", tone: "blocked" }),
+          actions: step(hold) } })),
+      })}</section>`;
+      UI.bindTable(box);
     } catch {
-      if (box.isConnected) box.innerHTML = UI.recordEmpty("Quality holds could not load.");
+      if (box.isConnected) box.innerHTML = UI.recordEmpty("Stock on hold could not load.");
     }
   },
 };

@@ -125,6 +125,7 @@ HANDLER_GUARDED = {  # no permission dependency: the handler or its service asks
     "/api/supplier-bank-changes": "payment.view or payment.approve, checked in the handler",
     "/api/payment-runs": "payment.view or payment.approve, checked in the handler",
     "/api/payment-runs/{no}": "payment.view or payment.approve, or the run's own approver",
+    "/api/payment-runs/{no}/timeline": "the run's own page rule (payment_api._may_read), checked in the handler",
     "/api/tds/monthly": "tds.confirm or payment.view, checked in the handler",
     "/api/advances": "payment.view or payment.approve, checked in the handler",
     "/api/reconciliation/received-not-invoiced": "need_any in the handler",

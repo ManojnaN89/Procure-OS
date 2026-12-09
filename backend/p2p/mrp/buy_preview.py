@@ -251,14 +251,21 @@ def preview(db: Session, snapshot: dict[str, Any], lines: list[dict[str, Any]], 
 
 
 def likely_suppliers(
-    db: Session, code: str | None, unit: str | None, as_of: date, location: str | None
+    db: Session,
+    code: str | None,
+    unit: str | None,
+    as_of: date,
+    location: str | None,
+    batch: buying_route.BatchFacts | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """The suppliers with a price in force for the item at the place, cheapest first, by short name ('(contract)' marks
     a contract price), and the short name of each supplier code."""
     if not code:
         return [], {}
     records = sorted(
-        sourcing.active_price_records(db, code, unit, as_of, location),
+        batch.active_price_records(code, unit, location)
+        if batch
+        else sourcing.active_price_records(db, code, unit, as_of, location),
         key=lambda r: (Decimal(r["price"]), r["supplier_code"]),
     )
     names = {r["supplier_code"]: short_name(r["supplier"], r["supplier_code"]) for r in records}
@@ -281,9 +288,15 @@ def route_of(
     """The route sourcing would give a line now (`sourcing.service._decide`, the versioned rule), in words, with the
     suppliers likely to be asked. `line` has the fields sourcing reads: line_no, item_code, name, qty, uom, est_price,
     standard_price, category and delivery_location. Read only."""
+    batch = router.batch if router.batch is not None and router.batch.as_of == as_of else None
     outcome = sourcing._decide(db, router, line, emergency, as_of, allow_best_vendor=False)
-    likely, names = likely_suppliers(db, line["item_code"], line["uom"], as_of, line.get("delivery_location"))
-    supplier = supplier_word(db, outcome.supplier_code, names)
+    likely, names = likely_suppliers(db, line["item_code"], line["uom"], as_of, line.get("delivery_location"), batch)
+    code = outcome.supplier_code
+    supplier: str | None
+    if batch is not None and code:
+        supplier = names.get(code) or short_name(batch.supplier_names.get(code), code)
+    else:
+        supplier = supplier_word(db, code, names)
     return outcome, describe(outcome, buying_route.rule_for(db, line.get("category"), as_of), supplier), likely
 
 

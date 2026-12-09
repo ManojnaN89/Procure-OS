@@ -485,12 +485,12 @@ def nothing_in_work(d: Demo, key: str, section: str, *, what: str) -> None:
 
 
 def decide_in_approvals(d: Demo, key: str, section: str, fragment: str, *, what: str) -> None:
-    """The person finds the decision in the current Decisions inbox, then approves the proposal on its own screen."""
+    """The person finds the decision in the Approvals inbox, then approves the proposal on its own screen."""
     from playwright.sync_api import expect
 
     with d.step(key, f"finds '{fragment}' among the decisions waiting for them") as page:
         d.go(key, "decisions")
-        expect(page.locator("#decWrap")).to_contain_text(fragment)
+        expect(page.locator(".apr-list")).to_contain_text(fragment)
     with d.step(key, what) as page:
         if "/admin/approvals" not in page.url:  # a proposal is decided on the admin approvals screen
             d.go_admin(key, "approvals")

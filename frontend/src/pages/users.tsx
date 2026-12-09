@@ -23,6 +23,12 @@ const ROLES = [
 	"Admin",
 	"Planner",
 ];
+const DOCUMENTS: [string, string][] = [
+	["request", "Purchase request"],
+	["po", "Purchase order"],
+	["invoice", "Invoice"],
+	["payment_run", "Payment run"],
+];
 const select =
 	"w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm min-h-9";
 
@@ -243,8 +249,10 @@ export function UsersPage() {
 										setLimitFor({ ...limitFor, document: e.target.value })
 									}
 								>
-									{["request", "po", "invoice", "payment_run"].map((d) => (
-										<option key={d}>{d}</option>
+									{DOCUMENTS.map(([code, name]) => (
+										<option key={code} value={code}>
+											{name}
+										</option>
 									))}
 								</select>
 							</Field>

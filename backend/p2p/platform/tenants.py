@@ -113,6 +113,54 @@ def tenant_db_name(slug: str) -> str:
     return f"{os.environ.get('P2P_TENANT_DB_PREFIX', 'p2p_t_')}{slug}"
 
 
+TEMPLATE_ENV = "P2P_TENANT_TEMPLATE_DB"  # set only by tests/conftest.py, which builds the template fresh for its run
+
+
+def tenant_template_name() -> str:
+    """This run's template database: the tenant prefix plus "template", so runs with different prefixes never share
+    or drop each other's template."""
+    return f"{os.environ.get('P2P_TENANT_DB_PREFIX', 'p2p_t_')}template"
+
+
+def _database_name_ok(name: str) -> bool:
+    return re.fullmatch(r"[a-z][a-z0-9_]{0,62}", name) is not None
+
+
+def build_tenant_template(name: str | None = None) -> str:
+    """Build this run's template database once: every tenant migration and the agents' checkpoint tables, and nothing
+    that differs between companies. No policies, number series, reference data or scheduled jobs go in: those are
+    seeded per company in `create_tenant`, exactly as after migrating (the jobs also carry the company's slug).
+    Built fresh at the start of every run, so a new migration file is always in it. Returns the template's name."""
+    template = name or tenant_template_name()
+    if not _database_name_ok(template):
+        raise ValueError(f"template database name '{template}' is not a plain lower-case name")
+    drop_tenant_template(template)
+    with _admin_connection() as conn:
+        conn.execute(text(f'create database "{template}"'))
+    url = _render(db_logins.owner_url(control_url().set(database=template)))
+    command.upgrade(_config("tenant", url), "head")
+    from p2p.agents.runtime import setup_checkpoints
+
+    setup_checkpoints(url)
+    with _admin_connection() as conn:  # a template copy refuses while anyone is connected: end ours (engines disposed)
+        conn.execute(
+            text(
+                "select pg_terminate_backend(pid) from pg_stat_activity where datname = :n and pid <> pg_backend_pid()"
+            ),
+            {"n": template},
+        )
+    return template
+
+
+def drop_tenant_template(name: str | None = None) -> None:
+    """Drop the run's template database, if there is one."""
+    template = name or tenant_template_name()
+    if not _database_name_ok(template):
+        return
+    with _admin_connection() as conn:
+        conn.execute(text(f'drop database if exists "{template}" with (force)'))
+
+
 def create_tenant(
     slug: str, name: str | None = None, *, script_dir: Path | None = None, load_reference: bool = True
 ) -> MigrateResult:
@@ -122,8 +170,18 @@ def create_tenant(
     with _owner_control_session() as s:
         if s.scalar(select(Tenant).where(Tenant.slug == slug)):
             raise ValueError(f"tenant '{slug}' already exists")
-    with _admin_connection() as conn:
-        conn.execute(text(f'create database "{db_name}"'))
+    template = os.environ.get(TEMPLATE_ENV, "")
+    cloned = False
+    if template and script_dir is None and _database_name_ok(template) and template != db_name:
+        try:  # tests only (see TEMPLATE_ENV): a fast copy of the run's already-migrated template database
+            with _admin_connection() as conn:
+                conn.execute(text(f'create database "{db_name}" template "{template}"'))
+            cloned = True
+        except Exception:  # noqa: BLE001 - a missing or busy template falls back to migrating the company afresh
+            cloned = False
+    if not cloned:
+        with _admin_connection() as conn:
+            conn.execute(text(f'create database "{db_name}"'))
     url = _address(control_url().set(database=db_name))
     with _owner_control_session() as s:
         tenant = Tenant(slug=slug, name=name or slug)
@@ -137,7 +195,7 @@ def create_tenant(
             )
         )
         s.commit()
-    result = migrate_tenant(slug, script_dir=script_dir, start_ai_jobs=False)
+    result = _seed_cloned_tenant(slug) if cloned else migrate_tenant(slug, script_dir=script_dir, start_ai_jobs=False)
     if result.ok and script_dir is None:
         from p2p.platform import numbering
 
@@ -201,6 +259,33 @@ def migrate_tenant(slug: str, *, script_dir: Path | None = None, start_ai_jobs: 
                 engine.dispose()
         except Exception as exc:  # noqa: BLE001 - a company's setup failure is reported with its migration result
             return MigrateResult(slug, False, error=f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}")
+    return MigrateResult(slug, True, revision=rev)
+
+
+def _seed_cloned_tenant(slug: str) -> MigrateResult:
+    """A company cloned from the template is already at head, checkpoint tables included: record its revision and
+    seed its AI policies, the per-company part of `migrate_tenant` (with this company's own audit rows)."""
+    rev = head_revision()
+    with _owner_control_session() as s:
+        row = s.execute(
+            select(TenantDatabase).join(Tenant, Tenant.id == TenantDatabase.tenant_id).where(Tenant.slug == slug)
+        ).scalar_one()
+        row.schema_revision = rev
+        row.migrated_at = datetime.now(UTC)
+        s.commit()
+    from p2p.agents import capabilities
+    from p2p.formulas.calendar import business_now
+
+    try:
+        engine = tenant_engine(slug)
+        try:
+            with Session(engine) as db:
+                capabilities.seed_policies(db, business_now())
+                db.commit()
+        finally:
+            engine.dispose()
+    except Exception as exc:  # noqa: BLE001 - reported with the migration result, as in migrate_tenant
+        return MigrateResult(slug, False, error=f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}")
     return MigrateResult(slug, True, revision=rev)
 
 

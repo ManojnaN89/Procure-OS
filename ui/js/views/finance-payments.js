@@ -374,10 +374,10 @@ const FinancePayments = {
       approval: approvals.length ? UI.approvalSteps(approvals, { pending: "Waiting", approved: "Approved", rejected: "Rejected" })
         : UI.recordEmpty("No approval steps."),
       file: `${P.bankFilePanel(run)}${run.has_file ? "" : UI.recordEmpty("No bank file yet.")}`,
-      activity: `${UI.timeline(P.runActivity(run))}<div data-payment-decisions></div><div data-record-activity></div>
+      activity: `<div data-run-history></div><div data-payment-decisions></div><div data-record-activity></div>
         <div data-autopilot-activity></div><div id="runAudit"></div>`,
     };
-    const labels = { payments: "Payments", approval: "Approval", file: "Bank file", activity: "Activity" };
+    const labels = { payments: "Payments", approval: "Approval", file: "Bank file", activity: "History" };
     container.innerHTML = `${UI.backLink(this.href("runs"), "Payments")}
       ${UI.objectHeader({
         title: "Payment run", number: run.id, status: this.runPill(run), actions: controls.actions,

@@ -85,7 +85,9 @@ def trace_next(db: Db, ctx: Ctx, kind: str, no: str, soft: bool = False) -> dict
 
 @router.get("/tree/{no}")
 def document_tree(db: Db, ctx: Ctx, no: str) -> dict[str, Any]:
-    """The Tracker tab: the purchase request, its quotation requests and orders as a tree, in words (no amounts)."""
+    """The Tracker tab: the purchase request, its quotation requests and orders as a tree, and the whole chain as
+    steps (requisition, approval, RFQ, orders, receipts, invoices, payment). The tree carries no amounts; an
+    invoice or payment amount in the steps is shown only to a reader who may read that amount."""
     found = track.document_key(db, no)
     access = doc_tree.PageAccess(db, ctx.user_id)
     if found is None or found[0] not in doc_tree.KINDS or not access.can_open(*found):

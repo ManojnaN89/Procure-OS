@@ -727,7 +727,7 @@ const ReconciliationView = {
     };
     if (host.hasAttribute("data-full-statement")) {
       host.innerHTML = UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">${detail}</div>
-        <div class="doc-side">${options.insight}${resolution}${UI.card({ title: "Activity",
+        <div class="doc-side">${options.insight}${resolution}${UI.card({ title: "History",
           body: options.activity.length ? UI.timeline(options.activity) : UI.recordEmpty("No activity recorded.") })}
           ${UI.card({ title: "Other statements", body: '<div data-other-statements>No data yet</div>' })}</div></div>`;
       void this.otherStatements(host.querySelector("[data-other-statements]"), statement.id);

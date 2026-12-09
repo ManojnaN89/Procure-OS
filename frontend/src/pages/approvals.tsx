@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { Actor } from "../components/ui/autopilot-star";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
 import { Field, Input, Textarea } from "../components/ui/input";
 import { api } from "../lib/api";
-import { formatDateTime, formatInr, formatInrWords } from "../lib/format";
+import { formatDateTime, formatInr } from "../lib/format";
 
 type Proposal = {
 	id: number;
@@ -26,11 +27,12 @@ const RISK_TONE: Record<string, "neutral" | "warning" | "danger"> = {
 	medium: "warning",
 	high: "danger",
 };
-const PROPOSER: Record<string, string> = {
-	agent: "the agent",
-	service: "the service",
-	user: "person",
-};
+
+/** Who proposed it, as a name the Actor shows: the system and its services are the Autopilot. */
+const proposer = (p: Proposal) =>
+	p.proposed_by_type === "user"
+		? p.proposed_by_id
+		: `${p.proposed_by_type}:${p.proposed_by_id}`;
 
 function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 	const [mode, setMode] = useState<"view" | "edit" | "reject">("view");
@@ -55,7 +57,9 @@ function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 			try {
 				edited_payload = JSON.parse(payload);
 			} catch {
-				setError("The edited details are not valid JSON.");
+				setError(
+					"The edited details are not in the right format. Check the brackets and quotes.",
+				);
 				return;
 			}
 		}
@@ -72,8 +76,8 @@ function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 					<div className="min-w-0">
 						<div className="font-medium">{p.summary}</div>
 						<div className="text-xs text-muted-foreground">
-							Proposed by {PROPOSER[p.proposed_by_type] ?? p.proposed_by_type}{" "}
-							{p.proposed_by_id} · {formatDateTime(p.created_at)}
+							Proposed by <Actor by={proposer(p)} /> ·{" "}
+							{formatDateTime(p.created_at)}
 						</div>
 					</div>
 					<div className="flex items-center gap-2">
@@ -81,8 +85,8 @@ function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 							tone={RISK_TONE[p.risk] ?? "neutral"}
 						>{`${p.risk} risk`}</Badge>
 						{p.value ? (
-							<span className="text-sm font-medium" title={formatInr(p.value)}>
-								{formatInrWords(p.value)}
+							<span className="text-sm font-medium tabular-nums">
+								{formatInr(p.value)}
 							</span>
 						) : null}
 					</div>
@@ -107,7 +111,7 @@ function ProposalCard({ p, onDone }: { p: Proposal; onDone: () => void }) {
 					</p>
 				) : null}
 				{mode === "edit" ? (
-					<Field label="Edit the details before approving (JSON)">
+					<Field label="Edit the details before approving">
 						<Textarea
 							rows={6}
 							value={payload}
@@ -176,7 +180,7 @@ export function ApprovalsPage() {
 	});
 	return (
 		<>
-			<PageTitle sub="Actions an agent or service proposed. Nothing runs until you approve it.">
+			<PageTitle sub="Actions the Autopilot or an assistant proposed. Nothing runs until you approve it.">
 				Approvals
 			</PageTitle>
 			{isLoading ? (
@@ -192,7 +196,8 @@ export function ApprovalsPage() {
 					<CardBody className="text-center">
 						<div className="font-semibold">Nothing is waiting for you.</div>
 						<p className="text-sm text-muted-foreground">
-							New proposals appear here as agents and services make them.
+							New proposals appear here as the Autopilot and assistants make
+							them.
 						</p>
 					</CardBody>
 				</Card>

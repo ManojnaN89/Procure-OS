@@ -19,11 +19,13 @@ from p2p.formulas.calendar import IST, business_today
 from p2p.formulas.money import format_qty
 from p2p.orders.supplier_links import ANSWER_EVENTS
 from p2p.platform import reference
+from p2p.platform.read_memo import remembered
 
 D = Decimal
 TZ_NAME = "Asia/Kolkata"
 
 
+@remembered
 def _setting(db: Session, key: str, default: str) -> str:
     for table in ("app_setting", "org_setting"):
         value = db.execute(text(f"select value from {table} where key = :k"), {"k": key}).scalar()  # noqa: S608
@@ -102,6 +104,7 @@ class SupplierScore:
         }
 
 
+@remembered
 def histories(
     db: Session, as_of: date | None = None, *, start: date | None = None, locations: list[str] | None = None
 ) -> dict[str, History]:
@@ -244,6 +247,7 @@ def _price_scores(db: Session, as_of: date) -> dict[str, tuple[Decimal, int, Dec
     return {s: (sum(v, D(0)) / len(v), len(v), (D(1) - sum(v, D(0)) / len(v)) * 100) for s, v in shares.items()}
 
 
+@remembered
 def score_all(db: Session, as_of: date) -> dict[str, SupplierScore]:
     """The score of every active supplier."""
     w = weights(db)

@@ -20,7 +20,7 @@ from p2p.formulas import approvals as rules
 from p2p.formulas.boards import PRODUCTION_SOON_DAYS
 from p2p.formulas.calendar import business_today
 from p2p.formulas.fy import financial_year, fy_bounds
-from p2p.formulas.money import format_compact_inr, format_qty
+from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count, unit_words
 from p2p.platform import approval_inbox as inbox
 from p2p.platform import routing
@@ -94,7 +94,7 @@ def requisition(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, 
                   or [{"name": ""}])[0]["name"]  # fmt: skip
     one = lines[0] if len(lines) == 1 else None
     sub = (
-        f"{format_qty(one['qty'])} {unit_words(one['uom'])} × {format_compact_inr(one['est_price'])}, before GST"
+        f"{format_qty(one['qty'])} {unit_words(one['uom'])} × {format_inr(one['est_price'])}, before GST"
         if one and one.get("est_price") is not None
         else f"{count(len(lines), 'line')}, before GST"
     )
@@ -111,7 +111,7 @@ def requisition(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, 
             fact("Budget left after", money=left, sub=f"{b['used_pct']}% used", tone="bad" if left < 0 else "")
         )
         if left < 0:
-            flags.append(flag("red", f"Over budget by {format_compact_inr(-left)}"))
+            flags.append(flag("red", f"Over budget by {format_inr(-left)}"))
         elif _d(b["used_pct"]) >= _d(b.get("warn_pct") or 90):
             flags.append(flag("amber", f"Budget {b['used_pct']}% used once this request is counted"))
     standard = [ln for ln in lines if not _is_reference(ln.get("est_source"))]
@@ -126,8 +126,9 @@ def requisition(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, 
         rules.band_sentence("The estimate", approval.get("band")) or "Your approval is the next step in the rule chain"
     )
     who = f"Raised by {person(r['requested_by'])} · {day(r.get('submitted_at') or r.get('created_at'))}"
-    return header("requisition", ref, ref, f"{ref} · {inbox_what(lines)} · {format_compact_inr(amount)}", who, why, facts, flags,
-                  {"approve": bool(approval["can_act"]), "return": bool(approval["can_act"]), "reject": bool(approval["can_act"])})  # fmt: skip
+    return header("requisition", ref, ref, f"{ref} · {inbox_what(lines)} · {format_inr(amount)}", who, why, facts, flags,
+                  {"approve": bool(approval["can_act"]), "return": bool(approval["can_act"]), "reject": bool(approval["can_act"])},
+                  name=inbox_what(lines), value=str(amount))  # fmt: skip
 
 
 def _is_reference(source: str | None) -> bool:
@@ -164,10 +165,10 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
     contract = any(ln.get("source") == "contract" for ln in lines)
     facts = [
         fact("Supplier", text=po["supplier"], sub=f"Score {int(_d(score))} / 100"),
-        fact("Value", money=total, sub=f"incl. GST {format_compact_inr(tax)}"),
+        fact("Value", money=total, sub=f"incl. GST {format_inr(tax)}"),
         fact("Delivery date", when=due, sub=f"Needed by {day(need)}" if need and need != due else ""),
         fact("Priced from", text="Contract rate" if contract else "Winning quote",
-             sub=str(po.get("contract_code") or "") or f"Quote {format_compact_inr(taxable)} before GST"),
+             sub=str(po.get("contract_code") or "") or f"Quote {format_inr(taxable)} before GST"),
     ]  # fmt: skip
     flags: list[Flag] = []
     for ln in lines:
@@ -176,8 +177,8 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
             words = REFERENCE_WORDS.get(v["kind"], "the reference price")
             flags.append(flag(
                 "amber",
-                f"Price {v['pct']}% above {words}: {format_compact_inr(v['po_price'])} against {format_compact_inr(v['reference_price'])} "
-                f"(+{format_compact_inr(_d(v['per_unit']) * _d(v['qty']))} on {format_qty(v['qty'])} {unit_words(ln['uom'])})",
+                f"Price {v['pct']}% above {words}: {format_inr(v['po_price'])} against {format_inr(v['reference_price'])} "
+                f"(+{format_inr(_d(v['per_unit']) * _d(v['qty']))} on {format_qty(v['qty'])} {unit_words(ln['uom'])})",
             ))  # fmt: skip
     offers = [
         o
@@ -191,7 +192,7 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
         flags.append(flag("red", f"Supplier is {status[0]['status']}"))
     for b in approval.get("budget") or []:
         if b.get("status") == "over":
-            flags.append(flag("red", f"Over budget by {format_compact_inr(b['over_by'])}"))
+            flags.append(flag("red", f"Over budget by {format_inr(b['over_by'])}"))
             break
     code, version = approval.get("rule_code"), approval.get("rule_version")
     if not code or approval_rules.band_covers(db, "po", code, version, total):
@@ -202,9 +203,10 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
     else:  # the order went up to this band because nobody in its own band may approve it
         why = rules.moved_up_sentence(touchless.buyer_tier_top(db, business_today()), total)
     who = f"Raised by {po.get('buyer_name') or ''} · {day(po.get('created_at'))}"
-    return header("purchase_order", ref, ref, f"{ref} · {po['supplier']} · {format_compact_inr(total)}", who, why, facts, flags,
+    return header("purchase_order", ref, ref, f"{ref} · {po['supplier']} · {format_inr(total)}", who, why, facts, flags,
                   {"approve": bool(approval["can_act"]), "return": bool(approval["can_act"]), "reject": bool(approval["can_act"])},
-                  needs_code=bool(approval.get("needs_code")), version=approval.get("version") or po.get("version"))  # fmt: skip
+                  needs_code=bool(approval.get("needs_code")), version=approval.get("version") or po.get("version"),
+                  name=str(po["supplier"]), value=str(_d(total)))  # fmt: skip
 
 
 # ---- award ------------------------------------------------------------------------------------------------------------
@@ -272,8 +274,8 @@ def award(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
     rec_names = " and ".join(dict.fromkeys(recommended))
     gap = chosen_value - rec_value
     facts = [
-        fact("Chosen supplier", text=f"{names} · {format_compact_inr(chosen_value)}", sub=f"Delivery {_day_full(delivery['chosen'])}"),
-        fact("Recommended supplier", text=f"{rec_names} · {format_compact_inr(rec_value)}", sub=f"Delivery {_day_full(delivery['rec'])}"),
+        fact("Chosen supplier", text=f"{names} · {format_inr(chosen_value)}", sub=f"Delivery {_day_full(delivery['chosen'])}"),
+        fact("Recommended supplier", text=f"{rec_names} · {format_inr(rec_value)}", sub=f"Delivery {_day_full(delivery['rec'])}"),
         fact("Difference", money=gap, sub="Chosen is cheaper" if gap < 0 else "Chosen costs more" if gap > 0 else "Same cost",
              tone="good" if gap < 0 else ""),
         fact("Buyer's reason", text=str(reason or "—"), sub=f"{by} · {day(since)}"),
@@ -287,10 +289,11 @@ def award(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
         why = f"The chosen supplier fails a must-have: {failed[0]}"
     else:
         why = rules.band_sentence("The award value", band) or "The award has too few quotes for the buyer to decide"
-    return header("award", ref, ref, f"{ref} · {names} · {format_compact_inr(chosen_value)}", f"Raised by {by} · {day(since)}", why, facts,
+    return header("award", ref, ref, f"{ref} · {names} · {format_inr(chosen_value)}", f"Raised by {by} · {day(since)}", why, facts,
                   flags, {"approve": can, "return": False, "reject": can},
                   proposal_id=waiting["proposal_id"] if waiting else None, needs_reason=True,
-                  chosen_suppliers=sorted({c for codes in picks.values() for c in codes}), failed=failed)  # fmt: skip
+                  chosen_suppliers=sorted({c for codes in picks.values() for c in codes}), failed=failed,
+                  name=names, value=str(_d(chosen_value)))  # fmt: skip
 
 
 def _day_full(value: str) -> str:
@@ -358,7 +361,7 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         fact("New total", money=current + signed, sub="After the change"),
     ]  # fmt: skip
     flags = (
-        [flag("amber", f"{count(len(held), 'order')} on hold because of it: " + ", ".join(f"{h['no']} · {format_compact_inr(h['total'])}" for h in held))]
+        [flag("amber", f"{count(len(held), 'order')} on hold because of it: " + ", ".join(f"{h['no']} · {format_inr(h['total'])}" for h in held))]
         if held
         else []
     )  # fmt: skip
@@ -367,11 +370,12 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         for label, budget in (("Now", current), ("After the change", current + signed))
     ]
     can = {"approve": True, "return": False, "reject": True}
-    return header("budget_change", ref, f"Proposal {ref}", f"Proposal {ref} · {name} · {'+' if signed > 0 else ''}{format_compact_inr(signed)}",
+    return header("budget_change", ref, f"Proposal {ref}", f"Proposal {ref} · {name} · {'+' if signed > 0 else ''}{format_inr(signed)}",
                   f"Raised by {p['asked_by']} · {day(p['created_at'])}", "Raising a budget needs your approval" if signed > 0 else "Changing a budget needs your approval",
                   facts, flags, can, proposal_id=int(ref), reason=payload.get("reason"), holder=frm, usage=usage,
                   held_orders=[{"no": h["no"], "amount": str(h["total"]), "since": str(h["created_at"])[:10]} for h in held],
-                  history=[{"at": p["created_at"].isoformat(), "who": p["asked_by"], "what": f"Proposed: {p['summary']}"}])  # fmt: skip
+                  history=[{"at": p["created_at"].isoformat(), "who": p["asked_by"], "what": f"Proposed: {p['summary']}"}],
+                  name=str(name or ""), value=str(signed))  # fmt: skip
 
 
 def _usage(label: str, budget: Decimal, spent: Decimal, committed: Decimal) -> dict[str, str]:

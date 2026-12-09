@@ -77,8 +77,8 @@ const BomsView = {
       body.innerHTML = row ? Master.recordBack("#/boms", "Bills of material") + UI.objectHeader({
         ...this.header(row), actions: `<a class="btn" href="#/items/${encodeURIComponent(wanted)}">Open item</a>`,
       }) + `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Components", body: '<div data-bom-full></div>' })}
-        </div><aside class="doc-side">${UI.card({ title: "Activity", body: this.activity(row).length ?
-          UI.timeline(this.activity(row)) : UI.recordEmpty("No activity recorded.") })}</aside></div>` :
+        </div><aside class="doc-side">${UI.card({ title: "History", body: this.activity(row).length ?
+          UI.historyTable(this.activity(row)) : UI.recordEmpty("No activity recorded.") })}</aside></div>` :
         UI.emptyState({ title: "No bill of material for this item", compact: true,
           actions: `<a href="#/items/${encodeURIComponent(wanted)}">Open item</a>` });
       if (row) await this.show(row, body.querySelector("[data-bom-full]"));

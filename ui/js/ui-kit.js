@@ -36,7 +36,9 @@
  *   UI.compactMoney(value)    ₹1.33 L, ₹48.6 K, ₹2.4 Cr (up to two decimals); under ₹1,000 in full; compactMoneySpan adds the exact amount as a tooltip
  *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
- *     Columns: {key, label, numeric?, sort?, width?}. Widths are pixels. One column can take the remaining space.
+ *     Columns: {key, label, numeric?, sort?, width?, type?}. Widths are pixels. One column can take the remaining space.
+ *     type (doc, qty, date, person, route, status, money, next) gives the standard width; worklist: true is the
+ *     work-list standard (fixed widths, no wrapping, "…" with the full text on hover). See ui/STANDARDS.md.
  *     Rows: {key, cells, values?, selectable?, selected?}.
  *     cells are escaped HTML by column key. values are raw sort keys, especially for money and dates.
  *     UI.tableText(text, className) keeps long text on one line with the original text in a tooltip.
@@ -59,6 +61,14 @@
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
  *     facets are [label, escaped HTML] pairs. status, actions, body and footer are escaped HTML.
  *   UI.timeline(items)         items: [{title, date?, detail?}], in the caller's order
+ *   UI.historyTable(items)     the same items (plus who?) as the History table (When, Who, What), oldest first
+ * Screen standards (ui/STANDARDS.md)
+ *   UI.autopilotStar()          the ✦ for anything done by the system; UI.automatedAction(ref) carries it
+ *   UI.nextStep(verb, {href, data, title}) and UI.nextStepColumn()  one soft button per row of a work list
+ *   UI.statusChip(text, tone, {act, reason})  a chip only when someone must act, else plain text
+ *   UI.listMoney(value), UI.listDate(value)  rupees with paise; "23 Dec" (the year only when not this year)
+ *   UI.recordHeader({number, title, value, status, facts, trail, primary, more})  the record page header
+ *   UI.trackerTree({label, summary, steps})  the collapsible document chain; UI.toggleTree(button)
  *   UI.insight({title, summary, points, rows, details, recommendation})  short evidence with a figures table
  *   UI.stockInsight(record)    stock and demand figures recorded by the engine
  *   UI.formSection(title, body) and UI.formActions({primary, secondary})
@@ -116,17 +126,26 @@ const UI = {
     return (/\s/.test(key) && !/[:@]/.test(key)) || /^[A-Z][a-z]{2,}$/.test(key) ? key : fallback;
   },
 
-  /** The automated actor is called "Automated action" in a record's history and trail; the Autopilot log keeps its name. */
+  /** The automated actor reads "Autopilot" on every page: a record's history and trail, and the Autopilot log. The
+   * server's older name for it, "Automated action", reads the same. */
   actorName(name) {
-    return name === "Autopilot" ? "Automated action" : name;
+    return name === "Automated action" ? "Autopilot" : name;
   },
 
-  /** "Automated action" for a record's history: a link to the log entries for that record when the person may read the log. */
-  automatedAction(ref) {
-    const label = this.actorName("Autopilot");
+  /** True for the system's own names on a history or trail row. */
+  isAutomatedActor(name) {
+    return name === "Autopilot" || name === "Automated action";
+  },
+
+  /**
+   * "Autopilot" for a record's history, with the Autopilot star: a link to the log entries for that record when
+   * the person may read the log. `label` names a system sender another way (a message thread's "ProcureOS").
+   */
+  automatedAction(ref, label = this.actorName("Autopilot")) {
+    const text = this.autopilotStar() + escapeHtml(label);
     return ref && Router.mayReadAutopilotLog()
-      ? `<a class="po-auto" href="#/automated-report?record=${encodeURIComponent(ref)}" title="Open the Autopilot log for ${escapeHtml(ref)}">${label}</a>`
-      : label;
+      ? `<a class="po-auto" href="#/automated-report?record=${encodeURIComponent(ref)}" title="Open the Autopilot log for ${escapeHtml(ref)}">${text}</a>`
+      : `<span class="po-auto">${text}</span>`;
   },
 
   actor(row) {
@@ -278,8 +297,8 @@ const UI = {
       const name = step.href ? `<a class="rec-step-name" href="${esc(step.href)}">${esc(step.name)}</a>`
         : `<span class="rec-step-name">${esc(step.name)}</span>`;
       const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
-        `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${esc(chip)}</span>`).join("");
-      const lines = (step.lines || []).filter(Boolean).join("<br>");
+        `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${tone === "auto" ? this.autopilotStar() : ""}${esc(chip)}</span>`).join("");
+      const lines = (step.lines || []).filter(Boolean).join(compact ? " · " : "<br>");
       return `<li class="is-${state}${step.bad ? " is-bad" : ""}${part ? " is-part" : ""}"${step.title ? ` title="${esc(step.title)}"` : ""}${state === "now" ? ' aria-current="step"' : ""}>
         <span class="rec-step-mark" aria-hidden="true">${state === "skipped" ? "–" : step.bad && !(plain && part) ? "!" : state === "done" ? "✓" : plain ? "" : compact ? "○" : index + 1}</span>
         ${name}${state === "skipped" ? '<span class="rec-step-lines">Not needed</span>'
@@ -295,9 +314,10 @@ const UI = {
    * The trail of a buying record, one shape on every screen: Request, Approved, RFQ, PO, Goods received, Invoice, Paid.
    * `facts` has one entry per step; leave a step out (null or undefined) when it does not apply, e.g. no `rfq` for a
    * contract buy, and it is not drawn. An entry is { done, href, by, autopilot, lines, part, bad, title }: `autopilot` makes the
-   * Approved step say "Automated action", else `by` is the person. The first step not done is the current one (none when `stopped`).
+   * Approved step say "Autopilot", else `by` is the person. The first step not done is the current one (none when `stopped`).
+   * `compact` draws it as the one-line trail under a record header (`UI.recordHeader`).
    */
-  purchaseTrail({ label = "Progress", stopped = false, ...facts }) {
+  purchaseTrail({ label = "Progress", stopped = false, compact = false, ...facts }) {
     const NAMES = { request: "Request", approved: "Approved", rfq: "RFQ", po: "PO", goods: "Goods received", invoice: "Invoice", paid: "Paid" };
     const steps = Object.entries(NAMES).filter(([key]) => facts[key]).map(([key, name]) => {
       const { done = false, href, by, autopilot, lines = [], part = false, bad = false, title } = facts[key];
@@ -305,7 +325,7 @@ const UI = {
       return { name, href, done, part, bad, who, lines, title };
     });
     const now = stopped ? -1 : steps.findIndex((step) => !step.done);
-    return this.recordTrail({ label, steps, now, plain: true });
+    return this.recordTrail({ label, steps, now, plain: true, compact });
   },
 
   /** One small figure card of a record page: label, value (HTML) and a quiet line (HTML). */
@@ -643,10 +663,115 @@ const UI = {
       `<div><dt>${escapeHtml(item.label)}</dt><dd>${amount(item.value ?? "—")}</dd></div>`).join("")}</dl>`;
   },
 
-  statusChip(text, tone = "draft") {
+  /**
+   * A status in a list or header. A coloured chip only when someone must act (`act`, the default for older callers);
+   * a normal state ("Confirmed", "Received") is plain muted text. `reason` is the short note shown on hover.
+   */
+  statusChip(text, tone = "draft", { act = true, reason = "" } = {}) {
     const tones = ["draft", "waiting", "approved", "sent", "received", "held", "paid", "rejected"];
     const status = { done: "approved", blocked: "rejected", info: "sent" }[tone] || tone;
-    return this.pill(text, tones.includes(status) ? status : "draft", { dot: false });
+    const tip = reason ? ` title="${escapeHtml(reason)}"` : "";
+    if (!act) return `<span class="status-plain"${tip}>${escapeHtml(text)}</span>`;
+    const chip = this.pill(text, tones.includes(status) ? status : "draft", { dot: false });
+    return tip ? chip.replace("<span ", `<span${tip} `) : chip;
+  },
+
+  // ---------------------------------------------------------------- the screen standards (ui/STANDARDS.md)
+
+  /** The Autopilot star: the one mark for "done by the system", on every screen. Never a robot icon. */
+  AUTOPILOT_STAR: "\u2726",
+
+  autopilotStar() {
+    return `<span class="ap-star" aria-hidden="true">${this.AUTOPILOT_STAR}</span>`;
+  },
+
+  /**
+   * Column widths of a work list by what the column holds (`type` on a `dataTable` column); the item column takes the
+   * rest. doc, qty, person, date, status, money and next add up to 856 px, so the item column keeps 206 px in the
+   * 1,062 px card at 1440 with the menu open; a tab that adds select or route drops another column.
+   */
+  COLUMN_WIDTHS: { select: 36, doc: 160, qty: 88, date: 100, person: 132, route: 96, status: 152, money: 116, next: 108 },
+
+  /** A date in a list: "23 Dec", with the year only when it is not this year. */
+  listDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(value || "")) return this.date(value);
+    const today = typeof businessToday === "function" ? businessToday() : new Date().toISOString();
+    return this.date(value, { short: String(value).slice(0, 4) === today.slice(0, 4) });
+  },
+
+  /**
+   * The one button in a work list's Next step column: same width and soft tint on every list, the verb from the page
+   * (Remind, Create PO, Compare, Award, Follow up, Review, View). `href` makes it a link; `data` adds data-* attributes;
+   * `id` names the button where a page wires it by id.
+   */
+  nextStep(verb, { href = "", data = {}, title = "", id = "" } = {}) {
+    const esc = escapeHtml;
+    const attrs = (id ? ` id="${esc(id)}"` : "") + Object.entries(data).map(([key, value]) =>
+      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("") + (title ? ` title="${esc(title)}"` : "");
+    const label = esc(verb || "View");
+    return href ? `<a class="btn btn-sm btn-next" href="${esc(href)}"${attrs}>${label}</a>`
+      : `<button type="button" class="btn btn-sm btn-next"${attrs}>${label}</button>`;
+  },
+
+  /** The Next step column of a work list: last, with its heading, never sorted. Every row puts one `nextStep` in `cells.actions`. */
+  nextStepColumn() {
+    return { key: "actions", label: "Next step", sort: false, width: this.COLUMN_WIDTHS.next };
+  },
+
+  /** Money in a list or header: rupees with paise, kept as written (the table never trims them). */
+  listMoney(value) {
+    return `<span class="list-money" data-money-paise>${escapeHtml(this.money(value, true))}</span>`;
+  },
+
+  /**
+   * The header of a record page (requisition, RFQ, purchase order): number, title, value and status once; up to five
+   * facts on one line; the one-line trail; at the right one primary action when the person has a next step, the rest
+   * under More. `status`, fact values, `trail`, `primary` and `more` are HTML the page has escaped.
+   */
+  recordHeader({ number, title = "", value = "", status = "", facts = [], trail = "", primary = "", more = [] }) {
+    const esc = escapeHtml;
+    const shown = facts.filter(([, fact]) => fact != null && fact !== "").slice(0, 5);
+    const extra = (Array.isArray(more) ? more : [more]).filter(Boolean);
+    const actions = primary || extra.length ? `<div class="rec-head-actions">${extra.length ? this.overflowActions(extra.join("")) : ""}${primary}</div>` : "";
+    return `<header class="rec-std-head">
+      <div class="rec-std-top"><h1 class="rec-std-title">${this.documentNumber(number)}${title ? `<span class="rec-std-name">${esc(title)}</span>` : ""}${
+        value ? `<span class="rec-std-value">${value}</span>` : ""}${status ? `<span class="rec-std-status">${status}</span>` : ""}</h1>${actions}</div>
+      ${shown.length ? `<dl class="rec-std-facts">${shown.map(([label, fact]) => `<div><dt>${esc(label)}</dt><dd>${fact}</dd></div>`).join("")}</dl>` : ""}
+      ${trail ? `<div class="rec-std-trail">${trail}</div>` : ""}</header>`;
+  },
+
+  /** The steps of a buying case's Tracker, in order: the document kind (as the trace names it) and its name. */
+  TRACKER_STEPS: [["request", "Requisition"], ["approval", "Approval"], ["rfq", "RFQ"], ["po", "Purchase orders"],
+    ["goods_receipt", "Receipts"], ["invoice", "Invoices"], ["payment", "Payment"]],
+
+  /**
+   * The Tracker of a buying case: one step per stage (`TRACKER_STEPS`), each opening to its documents with status and
+   * date. Steps: [{key, name, open, docs: [{no, href, label, status, date, dateLabel, current}]}]; a step with no
+   * documents is left out. Each step is a button with aria-expanded, so it opens and closes from the keyboard.
+   */
+  trackerTree({ label = "Documents of this case", summary = "", steps = [] } = {}) {
+    const esc = escapeHtml;
+    const live = steps.filter((step) => step.docs?.length);
+    const items = live.map((step) => {
+      const id = `trk-step-${this.treeSequence = (this.treeSequence || 0) + 1}`;
+      const open = step.open !== false;
+      const docs = step.docs.map((doc) => `<li class="trk-doc${doc.current ? " is-current" : ""}"${doc.current ? ' aria-current="true"' : ""}>
+        ${this.documentNumber(doc.no, { href: doc.href || "" })}${doc.label ? `<span class="trk-label">${esc(doc.label)}</span>` : ""}
+        ${doc.status ? `<span class="trk-status">${esc(doc.status)}</span>` : ""}${doc.date ? `<span class="trk-date">${doc.dateLabel ? `${esc(doc.dateLabel)} ` : ""}<time datetime="${esc(doc.date)}">${esc(this.date(doc.date, { short: true }))}</time></span>` : ""}</li>`).join("");
+      return `<li class="trk-step"><button type="button" class="trk-toggle" data-tree-toggle aria-expanded="${open}" aria-controls="${id}">
+          <i class="ti ti-chevron-right" aria-hidden="true"></i><span class="trk-step-name">${esc(step.name)}</span><span class="trk-step-count">${step.docs.length}</span></button>
+        <ul class="trk-docs" id="${id}"${open ? "" : " hidden"}>${docs}</ul></li>`;
+    }).join("");
+    return `${summary ? `<p class="trk-summary">${esc(summary)}</p>` : ""}<ol class="trk-steps" aria-label="${esc(label)}">${items}</ol>`;
+  },
+
+  /** Opens or closes one Tracker step (the page-wide click handler calls it for every `[data-tree-toggle]`). */
+  toggleTree(button) {
+    const open = button.getAttribute("aria-expanded") !== "true";
+    button.setAttribute("aria-expanded", String(open));
+    const panel = button.closest(".trk-step")?.querySelector(".trk-docs");
+    if (panel) panel.hidden = !open;
+    return open;
   },
 
   /** Tabs in one order everywhere: the specific views first, "All" always last. Order is otherwise kept. */
@@ -884,7 +1009,7 @@ const UI = {
       this.tableText(`${doc.type} ${doc.no}`, "suite-record-context suite-record-reference") + "</button>") : cell;
   },
 
-  dataTable({ label, columns, rows, minWidth, select = false, open = false, empty = "No records", emptyActions = "" }) {
+  dataTable({ label, columns, rows, minWidth, select = false, open = false, empty = "No records", emptyActions = "", worklist = false }) {
     const esc = escapeHtml;
     const check = (attrs) => `<label class="suite-check"><input type="checkbox" ${attrs}></label>`;
     const trackOnly = (markup = "") => /^<a class="btn btn-sm" href="#\/track\/[^"]+">\s*Track\s*<\/a>$/.test(markup.trim());
@@ -897,16 +1022,17 @@ const UI = {
     };
     const recordKey = columns.find(({ key }) => rows.some((row) => String(row.cells[key] ?? "").includes("suite-record-name")))?.key;
     columns = columns.filter(({ key }) => key !== "actions" || includeActions).map((column) => {
-      const { key, label, width } = column;
-      const status = this.isStatusColumn(key, label);
-      const date = this.isDateColumn(key, label);
-      const numeric = column.numeric || this.MONEY_COLUMN.test(label);
+      const { key, label, type } = column;
+      const width = column.width ?? this.COLUMN_WIDTHS[type];
+      const status = type === "status" || this.isStatusColumn(key, label);
+      const date = type === "date" || this.isDateColumn(key, label);
+      const numeric = column.numeric || type === "qty" || type === "money" || this.MONEY_COLUMN.test(label);
       const sized = Number.isFinite(width) && width > 0;
       const classes = [numeric && "num", status && "table-status", date && "table-date",
         sized && !numeric && !date && "table-sized", key === recordKey && !sized && "table-record-fill"].filter(Boolean).join(" ");
       const layout = (classes ? ` class="${classes}"` : "") +
         (status && width > 0 ? ` style="--table-status-width:${Number(width)}px"` : "");
-      return { ...column, numeric, layout, date };
+      return { ...column, width, numeric, layout, date };
     }).sort((a, b) => actionOrder(a) - actionOrder(b));
     const hasWidths = select || columns.some(({ width, key }) => Number.isFinite(width) || key === "actions");
     const colgroup = hasWidths ? `<colgroup>${select ? '<col class="suite-select-col">' : ""}${columns.map(({ key, width }) => {
@@ -920,7 +1046,7 @@ const UI = {
         ${sortable.map((column) => `<option value="${esc(column.key)}">${esc(column.label)}</option>
           <option value="-${esc(column.key)}">${esc(column.label)} (descending)</option>`).join("")}</select></label>` : ""}
     </div>` : "";
-    return `<div class="suite-table-scroll">${phone}<table class="data-table suite-table" data-suite-table${open ? " data-open-rows" : ""}
+    return `<div class="suite-table-scroll">${phone}<table class="data-table suite-table${worklist ? " is-worklist" : ""}" data-suite-table${open ? " data-open-rows" : ""}
         role="table" aria-label="${esc(label)}"${Number.isFinite(minWidth) ? ` style="--suite-table-min:${minWidth}px"` : ""}>
       ${colgroup}
       <thead role="rowgroup"><tr role="row">${select ? `<th scope="col" role="columnheader" class="suite-select">${check('data-check-all aria-label="Select visible records"')}</th>` : ""}
@@ -935,7 +1061,7 @@ const UI = {
           const value = row.values?.[key] ?? (iso ? cell : null);
           return `<td role="cell" data-column="${esc(key)}" data-label="${esc(label)}"${layout}
             ${value != null ? `data-value="${esc(value)}"` : ""}>${key === "actions" && redundantTrack(row) ? "" :
-            iso ? esc(this.date(cell)) : key === recordKey ? this.tableRecord(String(cell), row.key) : cell}</td>`;
+            iso ? esc(worklist ? this.listDate(cell) : this.date(cell)) : key === recordKey ? this.tableRecord(String(cell), row.key) : cell}</td>`;
         }).join("")}
       </tr>`).join("")}</tbody>
     </table><div data-table-empty${rows.length ? " hidden" : ""}>${this.emptyState({ title: empty, compact: true, actions: emptyActions })}</div></div>`;
@@ -963,6 +1089,13 @@ const UI = {
     const secondary = 'td[data-column="answer"] > div, td > .suite-record + .cell-muted:has(.document-number)';
     for (const detail of table.querySelectorAll(secondary)) {
       if (!detail.title) detail.title = detail.textContent.trim();
+    }
+    // a work list never wraps: a cell cut short with "…" shows its full text on hover
+    if (table.classList.contains("is-worklist")) {
+      for (const cell of table.querySelectorAll('tbody td:not([data-column="actions"], .suite-select)')) {
+        const text = cell.textContent.replace(/\s+/g, " ").trim();
+        if (text && !cell.title && !cell.querySelector("[title]")) cell.title = text;
+      }
     }
     const body = table.tBodies[0];
     const rows = [...body.rows];
@@ -1024,9 +1157,12 @@ const UI = {
     });
     const sortRows = (control, ascending) => {
       table.querySelector("[aria-sort]")?.removeAttribute("aria-sort");
+      table.querySelectorAll(".suite-sort i").forEach((icon) => { icon.className = "ti ti-selector"; });
       if (!control) { body.append(...rows); drawGroups(); return; }
       const head = control.closest("th");
       head.setAttribute("aria-sort", ascending ? "ascending" : "descending");
+      const icon = control.querySelector("i");
+      if (icon) icon.className = `ti ti-arrow-${ascending ? "up" : "down"}`;
       const value = (row) => {
         const cell = row.cells[head.cellIndex];
         return cell.dataset.value ?? cell.textContent.trim();
@@ -1109,8 +1245,8 @@ const UI = {
     const total = amount === "" || amount == null || amount === "—" ? "" :
       /^[-+]?\d+(?:\.\d+)?$/.test(String(amount)) ? this.money(amount) : this.displayText(amount);
     const itemSection = items ? itemsLabel ? this.formSection(itemsLabel, items) : items : "";
-    const activityBody = Array.isArray(activity) ? activity.length ? this.timeline(activity.slice(-3)) : "" : activity;
-    const activitySection = activityBody ? this.formSection("Activity", activityBody) : "";
+    const activityBody = Array.isArray(activity) ? activity.length ? this.historyTable(activity) : "" : activity;
+    const activitySection = activityBody ? this.formSection("History", activityBody) : "";
     const actions = document.createElement("template");
     actions.innerHTML = footer.trim();
     const hasActions = this.panelHasActions(actions.content);
@@ -1495,6 +1631,13 @@ const UI = {
     return `<ol class="suite-timeline">${items.map(({ title, date, detail }) =>
       `<li><div><strong>${this.documentText(title)}</strong>${detail ? `<div class="cell-muted">${this.documentText(detail)}</div>` : ""}</div>
         ${date ? `<time>${escapeHtml(this.date(date))}</time>` : ""}</li>`).join("")}</ol>`;
+  },
+
+  /** The History table (When, Who, What, oldest first) of `items` [{title, date?, who?, detail?}], for a side panel; `detail` goes under the What. */
+  historyTable(items) {
+    const events = items.map(({ title, date, detail, who }) => ({ at: date, who: who || "—", what: title, detail: detail && detail !== who ? detail : "" }))
+      .sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+    return typeof DocTimeline === "undefined" ? this.timeline(items) : DocTimeline.table(events, "Nothing has happened yet.");
   },
 
   formSection(title, body) {
@@ -2103,6 +2246,11 @@ UI.showTabOf = function (el) {
 document.addEventListener("click", (e) => {
   const b = e.target.closest ? e.target.closest("button[data-tabs]") : null;
   if (b) UI.showTab(b.dataset.tabs, b.dataset.tab);
+});
+// A Tracker step opens and closes wherever the tree is drawn (a button, so Enter and Space work too).
+document.addEventListener("click", (e) => {
+  const b = e.target.closest ? e.target.closest("button[data-tree-toggle]") : null;
+  if (b) UI.toggleTree(b);
 });
 
 // A row preview stays in the top layer while the list can still receive a click to switch records.

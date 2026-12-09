@@ -489,8 +489,6 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 }
 .suite-table .suite-sort { text-align: start; }
 .suite-table .suite-sort i { flex: none; }
-/* a right-aligned column puts its sort icon before the label, so the label ends where the figures end */
-.suite-table :is(th.num, th.table-date) .suite-sort { flex-direction: row-reverse; }
 .suite-table :is(td.num, td.table-date) .suite-cell-text { overflow: visible; text-overflow: clip; }
 .suite-item-title { font-weight: var(--weight-semibold); }
 .suite-table .suite-select { width: 1%; padding-inline: var(--space-1); }
@@ -507,7 +505,9 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 }
 .suite-sort { padding: 0; display: inline-flex; align-items: center; gap: var(--space-1); }
 .suite-sort:hover, .suite-record:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* the sort arrow shows only on the sorted column, after the label */
 .suite-sort i { color: var(--color-text-muted); }
+.suite-table th:not([aria-sort]) .suite-sort i { display: none; }
 .suite-table [aria-sort] .suite-sort { color: var(--color-link); }
 .suite-record { display: inline-block; max-width: 100%; padding: 0; text-align: left; color: var(--color-text); }
 .suite-record-name { font-weight: var(--weight-semibold); }
