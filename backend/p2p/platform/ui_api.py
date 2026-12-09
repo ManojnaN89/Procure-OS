@@ -2699,8 +2699,8 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
             )
         }
     reminded = manual_reminders.last_sent(db, numbers)
-    # the same check the approve route applies: an order the person made or is not next on is not theirs to approve
-    approvable = {no for no in assigned if po_workflow.can_act(db, no, ctx.user_id)}
+    # the same check the approve route applies (it locks each order: take them in one order so two lists never deadlock)
+    approvable = {no for no in sorted(assigned) if po_workflow.can_act(db, no, ctx.user_id)}
     return [
         {
             **_po(r),
