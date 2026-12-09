@@ -576,7 +576,7 @@ test("RFQ scores, standard cost and supplier actions use the quoted data", () =>
   assert.match(suppliers, /aria-label="Actions".*>RFQ PDF<.*>Letter<.*>Quote</s);
   assert.match(suppliers, /data-column="date" data-label="Last reminder"[^>]*>—<\/td>/);
   assert.match(suppliers, /Add a supplier.*Supplier 2.*>Invite</s);
-  assert.match(suppliers, /Quotes due by 9 Dec 2026, 11:59 pm.*Change date.*>Confirm</s);
+  assert.doesNotMatch(suppliers, /Change date/, "extending the deadline is under More, not in this table");
   assert.match(suppliers, /<details[^>]*><summary>Invitation details<.*Download quote form \(Excel\)/s);
   assert.doesNotMatch(suppliers, /Sent letter/);
 });
@@ -1267,14 +1267,17 @@ test("an order whose invoice is blocked does not show the Invoice step as done",
   assert.equal(ok.find((step) => step.name === "Invoice").done, true);
 });
 
-test("the RFQ list offers one next-step button or nothing, never a PO number", () => {
-  const view = load("views/rfqs.js", "RfqsView", { UI: {}, Auth: { can: () => true }, escapeHtml: String },
+test("the RFQ list offers exactly one Next step: Review, Compare, Remind or View, never a PO number", () => {
+  const UI = load("ui-kit.js", "UI", { escapeHtml: String, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
+  const view = load("views/rfqs.js", "RfqsView", { UI, Auth: { can: () => true }, escapeHtml: String },
     (source) => source.split("const rfqComparisonReady")[0]);
-  assert.equal(view.rowAction({ status: "awarded", order_nos: ["PO-1"] }, true), "");
-  assert.equal(view.rowAction({ status: "award_proposed" }, true), "");
-  assert.match(view.rowAction({ status: "sent", ready_to_award: true }, true), /btn-primary[^>]*>Award</);
-  assert.match(view.rowAction({ status: "sent", can_remind: true, quote_count: 1,
-    replies: [{ state: "Sent" }] }, true), /btn-warn[^>]*>Remind</);
+  const verb = (row) => view.rowStep(row).match(/>([A-Za-z ]+)</)[1];
+  assert.equal(verb({ id: "RFQ-1", status: "awarded", order_nos: ["PO-1"] }), "View");
+  assert.equal(verb({ id: "RFQ-1", status: "award_proposed" }), "View");
+  assert.equal(verb({ id: "RFQ-1", status: "draft", waiting_to_send: true }), "Review");
+  assert.equal(verb({ id: "RFQ-1", status: "sent", ready_to_award: true }), "Compare");
+  assert.equal(verb({ id: "RFQ-1", status: "sent", can_remind: true, quote_count: 1, replies: [{ state: "Sent" }] }), "Remind");
+  assert.doesNotMatch(view.rowStep({ id: "RFQ-1", status: "awarded", order_nos: ["PO-1"] }), /PO-1|btn-primary|btn-warn/);
 });
 
 test("the automated actor reads Autopilot on every page and links to the log only for who may read it", () => {
