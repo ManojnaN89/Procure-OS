@@ -8,7 +8,7 @@
 import { saveAward } from "./rfq-compare.js";
 
 const esc = (value) => escapeHtml(value ?? "");
-const money = (value) => (value == null || value === "" ? "—" : UI.wholeMoney(value));
+const money = (value) => (value == null || value === "" ? "—" : UI.money(value, true));
 const lines = (r) => r.comparison.lines;
 
 /** The parts of the split the server recommends for an item, as [supplier, quantity] pairs, or null when it recommends none. */

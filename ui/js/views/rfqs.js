@@ -56,7 +56,7 @@ const RfqsView = {
   ROUTE_WORDS: { contract: "Contract price", single_source: "Single source", emergency: "Emergency", reorder: "Safe reorder", rfq: "Quotation", direct: "Direct buy", manual: "Direct buy", best_vendor: "Best supplier" },
 
   backLink() {
-    return Router.context?.menu ? "" : UI.backLink("#/rfqs", "Quotations");
+    return Router.context?.menu ? "" : UI.backLink("#/rfqs", "Sourcing (RFQs)");
   },
 
   readDate(root, name, optional = false) {
@@ -117,7 +117,7 @@ const RfqsView = {
     this.view = Object.hasOwn(this.VIEWS, params.tab) ? params.tab : this.savedView();
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <h1>RFQs &amp; Quotations</h1>
+        <h1>Sourcing (RFQs)</h1>
         <div class="page-actions">
           ${canCreate ? '<button type="button" class="btn btn-primary" id="newPeriodRfq">New RFQ</button>' : ""}
         </div>
@@ -487,10 +487,10 @@ const RfqsView = {
     } catch (err) {
       if (!loading.isConnected) return;
       container.innerHTML = /\(404\)/.test(String(err && err.message))
-        ? `${top}${UI.emptyState({ title: "That request for quotation could not be found", text: "It may have been mistyped. Open it from Quotations." })}`
+        ? `${top}${UI.emptyState({ title: "That request for quotation could not be found", text: "It may have been mistyped. Open it from Sourcing (RFQs)." })}`
         : err && err.status === 403
           ? `${top}${UI.noAccess({ what: "this request for quotation", error: err })}`
-          : `${top}${UI.errorState({ title: "This request for quotation could not load", text: "Go back to Quotations and try again." })}`;
+          : `${top}${UI.errorState({ title: "This request for quotation could not load", text: "Go back to Sourcing (RFQs) and try again." })}`;
       return;
     }
     if (!loading.isConnected) return;
@@ -501,7 +501,7 @@ const RfqsView = {
     try {
       container.innerHTML = this.page(r);
     } catch {
-      container.innerHTML = `${top}${UI.errorState({ title: "This request for quotation could not be shown", text: "Go back to Quotations and try again; if it still fails, tell your administrator." })}`;
+      container.innerHTML = `${top}${UI.errorState({ title: "This request for quotation could not be shown", text: "Go back to Sourcing (RFQs) and try again. if it still fails, tell your administrator." })}`;
       return;
     }
     this.wire(r);

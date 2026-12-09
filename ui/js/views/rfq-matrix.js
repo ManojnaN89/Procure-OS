@@ -2,7 +2,7 @@
 import { splitPlan, wirePicks } from "./rfq-award.js";
 
 const esc = (value) => escapeHtml(value ?? "");
-const money = (value) => value == null || value === "" ? "—" : UI.wholeMoney(value);
+const money = (value) => value == null || value === "" ? "—" : UI.money(value, true);
 const day = (value) => value ? UI.date(value, { short: true }) : "—";
 const paise = (value) => DashKit.paise(value);
 const lines = (r) => r.comparison.lines;
@@ -85,7 +85,7 @@ function totalGap(view, c, best) {
   const delta = paise(c.quote.total_compared) - paise(best.quote.total_compared);
   const size = delta < 0n ? -delta : delta;
   const share = pct(Number(delta), Number(paise(best.quote.total_compared)));
-  return `<small class="rfq-delta">${delta < 0n ? "−" : "+"}${UI.wholeMoney(view.comparisonCost(size))}${share ? ` (${share})` : ""}</small>`;
+  return `<small class="rfq-delta">${delta < 0n ? "−" : "+"}${UI.money(view.comparisonCost(size), true)}${share ? ` (${share})` : ""}</small>`;
 }
 
 /** The quoted figure against a reference over the items that have one, as a signed percentage (display only). */
@@ -117,7 +117,7 @@ const num2 = (value) => (Number(value) || 0).toFixed(2);
 function basisWords(quote, anyLinked) {
   if (!anyLinked) return "";
   if (quote.price_basis !== "linked") return '<small>Firm price</small>';
-  const rate = quote.price_base_rate != null ? ` · base ${UI.wholeMoney(quote.price_base_rate)}${quote.price_base_uom ? `/${esc(quote.price_base_uom)}` : ""}` : "";
+  const rate = quote.price_base_rate != null ? ` · base ${UI.money(quote.price_base_rate, true)}${quote.price_base_uom ? `/${esc(quote.price_base_uom)}` : ""}` : "";
   return `<small class="rfq-warn">Linked to ${esc(quote.price_metal)}${rate}</small>`;
 }
 
