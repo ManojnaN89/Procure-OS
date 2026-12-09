@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autopilot_policy
+from p2p.approvals import system_requests
 from p2p.formulas.money import format_inr, format_qty, round_money
 from p2p.formulas.words import count
 from p2p.mrp import release_guard
@@ -234,4 +235,5 @@ def controls(db: Session, guard_limit: str | None, on: date, total: Decimal) -> 
         "autopilot": bool(policy.enabled),
         "autopilot_limit": str(policy.autopilot_limit),
         "autopilot_limit_words": rupees(Decimal(policy.autopilot_limit)),
+        "requests_need_approval": system_requests.need_approval(db),
     }

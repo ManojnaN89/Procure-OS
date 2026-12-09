@@ -338,16 +338,24 @@ def _stock_safe(value: Any) -> Check:
     )
 
 
-def _limit(policy: Policy, value: Any, code: str) -> Check:
+def _limit(limit: Any, value: Any, code: str) -> Check:
     return _check(
         code,
         "Taxable value against the company limit",
         {"taxable": value},
         "taxable",
         True,
-        lambda amount: money(amount) <= policy.autopilot_limit,
-        limit=policy.autopilot_limit,
+        lambda amount: money(amount) <= money(limit),
+        limit=limit,
     )
+
+
+def _request_limit(facts: Facts) -> Check:
+    """A request's limit is where its approval rule stops approving itself (the caller reads it from the rule table, so
+    the rule and this check never disagree). A request the system made has none: it needs no approval."""
+    if facts.get("no_approval") is True:
+        return Check("over_limit_request", "skip", "No approval needed: the system made this request", {})
+    return _limit(facts.get("request_limit"), facts.get("request_taxable"), "over_limit_request")
 
 
 def _budget_check(action: str, facts: Facts) -> Check:
@@ -476,9 +484,9 @@ def _checks(action: str, policy: Policy, facts: Facts, cap: Check | None) -> lis
     if action == "stock_check.confirm" and "stock" in facts:
         checks.append(_stock_safe(facts["stock"]))
     if action == "request.approve":
-        checks.append(_limit(policy, facts.get("request_taxable"), "over_limit_request"))
+        checks.append(_request_limit(facts))
     if action in RELEASE:
-        checks.append(_limit(policy, facts.get("po_taxable"), "over_limit_po"))
+        checks.append(_limit(policy.autopilot_limit, facts.get("po_taxable"), "over_limit_po"))
     return checks
 
 

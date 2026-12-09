@@ -101,10 +101,10 @@ def test_after_apex_reset_and_population_each_review_role_has_live_board_cases(r
                 assert len(tiles) == 4
                 counts = {tile["key"]: tile["value"].split()[0] for tile in tiles}
                 if board == "buyer":
-                    # the two approved requests of the older cases, the ERP requisition and the maintenance
-                    # requisition of four lines, and the four requisitions of the combine cases, not yet sourced:
-                    # counted as requisitions, not as lines
-                    assert counts["requests-to-buy"] == "8"
+                    # the two approved requests of the older cases, the ERP requisition, the maintenance requisition
+                    # of four lines, the four requisitions of the combine cases and the two store-check shortfalls
+                    # (made by the system, so approved at once), not yet sourced: counted as requisitions, not as lines
+                    assert counts["requests-to-buy"] == "10"
                     cards = {
                         c["links"][0]["no"]: c for c in response.json()["recommendations"] if c.get("kind") == "combine"
                     }
@@ -424,13 +424,16 @@ def test_the_approval_rule_follows_where_a_request_came_from(review: Review) -> 
         ).one()
         return str(row[0]), str(row[1])
 
-    # the ERP's requisition approved itself at a value above the Manager's band, with the system's reason
+    # what the system made approved itself at a value above the Manager's band (Rs 50,000), with the system's reason
     status, why = decision(cases["ERP purchase requisition approved by the system"])
-    assert status == "approved" and why.startswith("Created by the system from an ERP purchase requisition")
-    # a typed request and a store-check shortfall of about the same value wait for the Manager
-    for case in ("Typed request waiting for the Manager", "Store-check shortfall request waiting for the Manager"):
-        status, why = decision(cases[case])
-        assert status == "submitted" and "Waiting for approval by" in why, case
+    assert status == "approved" and why.startswith(
+        "No approval needed: made by the system from an ERP purchase requisition"
+    )
+    status, why = decision(cases["Store-check shortfall request approved by the system"])
+    assert status == "approved" and why.startswith("No approval needed: made by the system from a stock check")
+    # a typed request of about the same value waits for the Manager
+    status, why = decision(cases["Typed request waiting for the Manager"])
+    assert status == "submitted" and "Waiting for approval by" in why
     # and the dashboard names the next step of the approved, unsourced lines as the requisition page does:
     # a contract line is Create PO, no contract is Create RFQ, a single-source item is Ask Manager
     previous_day = business_today() if today_is_pinned() else None
@@ -473,7 +476,7 @@ def test_the_buyer_sees_multi_line_requisitions_at_every_stage_each_as_one_row(r
             # Then each is one row naming its items, at the stage its lines have reached
             assert [len(rows[no]["item_names"]) for no in lines] == [4, 4, 3, 2, 2, 2]
             assert rows[maintenance]["stage"] == "sourcing" and rows[maintenance]["status"] == "approved"
-            assert rows[shortfall]["workflow_status"] == "pending"
+            assert rows[shortfall]["workflow_status"] == "approved"  # the system made it: no approval
             assert rows[consumables]["stage"] == "quotation" and rows[split]["stage"] == "order"
             # and the maintenance spares go three ways, so its one step is the first of them
             words = rows[maintenance]["route_words"]

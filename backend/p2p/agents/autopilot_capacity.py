@@ -152,7 +152,7 @@ def reserve_po_capacity(
     _lock_days(db, today, capacity)
     usage = _usage(db, today)
     cap = _verdict(policy, today, taxable, usage, capacity)
-    limit = autopilot._limit(policy, taxable, "over_limit_po")
+    limit = autopilot._limit(policy.autopilot_limit, taxable, "over_limit_po")
     outcome: autopilot.Outcome = "allow"
     code, reason = "capacity_reserved", "Automatic PO capacity is reserved"
     live = autopilot._prerequisite(action, policy, autonomy.switch_is_on(db), {})

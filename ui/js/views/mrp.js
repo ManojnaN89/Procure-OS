@@ -375,7 +375,7 @@ const MrpView = {
           ? [numbers(requests, "#/requisitions"), requests.map((r) => `${plural(r.lines, "line")} · ${this.amount(r.value)} · ${
             this.esc(UI.sentenceCase(String(r.status).replace(/_/g, " ")).toLowerCase())}`).join("; ")]
           : [`${plural(parts, "line")} · ${this.amount(buying.total)}`,
-            controls.autopilot ? `automatic up to ${this.esc(tidyMoney(controls.autopilot_limit_words || ""))}` : "approved by the approval rules"],
+            controls.requests_need_approval === false ? "no approval needed: the system makes it" : "approved by the approval rules"],
       },
       {
         // the RFQs and the orders are one step, so the trail keeps room for the quality check

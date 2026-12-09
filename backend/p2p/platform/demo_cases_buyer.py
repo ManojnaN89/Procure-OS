@@ -11,13 +11,13 @@ Each case is made the way people make it, through the real API or service under 
 - two approved requisitions for the same item, not sourced: the Buyer's dashboard offers to combine them into one RFQ
   (mechanical seals, no contract) and into one order (the 0.5 HP castings, on the rate contract);
 - the multi-line requisitions of a plant: four spares for a pump overhaul on three buying routes, not yet sourced; the
-  short components of one job on one requisition waiting for the Manager; two consumables in one quotation request
-  with the replies in;
+  short components of one job on one requisition (made by the system, so approved at once); two consumables in one
+  quotation request with the replies in;
 - an RFQ with a quote the Buyer typed (price linked to copper, packing, insurance and a one-off charge) and a quote read
   from a supplier's email that waits for the Buyer to confirm;
 - an order the supplier asked a price change on, with the email thread of that order (our follow-up, the reply);
-- how the approval rule treats where a request came from: an ERP purchase requisition approves itself, a typed request
-  and a store-check shortfall wait for the Manager.
+- how the approval rule treats who made a request: an ERP purchase requisition and a store-check shortfall (the system's
+  own) approve themselves, a typed request above Rs 50,000 waits for the Manager.
 """
 
 from datetime import date, timedelta
@@ -208,16 +208,22 @@ def _combine_requisitions(run: _Run) -> None:
     run.out.cases["Two requisitions for the same contract item, not sourced"] = ", ".join(castings)
 
 
+def _expect_approved_by_the_system(run: _Run, no: str) -> None:
+    """A requisition the system made (a store check's shortfall) is approved when it is made, at any value."""
+    status = run.q("select status from request where no = :n", n=no)[0][0]
+    if status != "approved" or run.waiting_on(no) is not None:
+        raise demo.DemoError(f"{no} was made by the system and needs no approval, it is {status}")
+
+
 def _job_shortfall(run: _Run) -> None:
     """Everything the 3 HP pump lot is short of, asked for in one material request: the store check leaves one purchase
-    requisition with a line for each short component, and it waits for the Manager."""
+    requisition with a line for each short component; the system made it, so it needs no approval."""
     no = run.stocked_request(
         [("RM-12", 80), ("CA-01", 150), ("FA-01", 200), ("RM-10", 120)],
         "Short components for the 3 HP pump lot: casings, cable, fastener kits and terminal boxes.",
         gap=1,
     )
-    if run.waiting_on(no) != MANAGER:
-        raise demo.DemoError(f"{no} should wait for the Manager")
+    _expect_approved_by_the_system(run, no)
     run.out.cases["Production shortfall requisition with four short components"] = no
 
 
@@ -330,7 +336,8 @@ def _price_change_and_thread(run: _Run) -> None:
 
 
 def _approval_by_origin(run: _Run) -> None:
-    """Where a request came from decides its approval: the ERP's own requisition approves itself at any value."""
+    """Who made a request decides its approval: what the system makes (the ERP's requisition, a store check's shortfall)
+    approves itself at any value; a person's typed request above Rs 50,000 waits for the Manager."""
     need = run.day(14)
     csv = (
         "pr_no,line_no,item_code,qty,unit,need_by,location_code,department_code,basis,status\n"
@@ -347,9 +354,8 @@ def _approval_by_origin(run: _Run) -> None:
         raise demo.DemoError(f"{typed} should wait for the Manager")
     run.out.cases["Typed request waiting for the Manager"] = typed
     shortfall = run.stocked_request([("RM-12", 110)], "Casings for the 3 HP lot: the store check found a shortfall.")
-    if run.waiting_on(shortfall) != MANAGER:
-        raise demo.DemoError(f"{shortfall} should wait for the Manager")
-    run.out.cases["Store-check shortfall request waiting for the Manager"] = shortfall
+    _expect_approved_by_the_system(run, shortfall)
+    run.out.cases["Store-check shortfall request approved by the system"] = shortfall
 
 
 def populate(run: _Run) -> None:

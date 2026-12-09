@@ -1,7 +1,7 @@
 const ConfigurationPolicies = {
   areas: {
     Requests: ["combine_window_days", "demand_change_case_days", "duplicate_window_days", "auto_replenishment", "store_check_submit",
-      "auto_submit_stock_check_requests", "system_requests_need_approval", "max_input_quantity", "max_input_line_value", "max_need_by_days", "whole_number_units"],
+      "auto_submit_stock_check_requests", "system_requests_need_approval", "system_request_sources", "max_input_quantity", "max_input_line_value", "max_need_by_days", "whole_number_units"],
     Sourcing: ["identity_check_methods", "prospect_qualification_days", "public_mail_domains", "default_rfq_response_days",
       "rfq_supplier_count", "min_quotes_default", "low_price_flag_pct", "cost_of_money_pct", "score_weight_price", "score_weight_delivery",
       "score_weight_quality", "supplier_activation_role", "bank_verification_methods"],

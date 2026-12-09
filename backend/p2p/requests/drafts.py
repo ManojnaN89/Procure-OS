@@ -121,7 +121,7 @@ def _approval_handoff(db: Session, row: Any, today: date) -> dict[str, str]:
         if budget.blocked(checks):
             return {"approval_note": "The budget blocks submission."}
         if system_requests.waived_origin(db, row["no"]) and not workflow.budget_needs_person(db, row["no"], checks):
-            return {"approval_note": "Created by the system: needs no approval under the company setting."}
+            return {"approval_note": "Made by the system: needs no approval."}
         if (
             rule.is_automatic and any(c.check.status == "over" for c in checks) and workflow._requires_budget(db)  # noqa: SLF001 - the same budget gate as submitting
         ):

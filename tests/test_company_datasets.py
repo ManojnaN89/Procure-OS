@@ -160,8 +160,16 @@ def test_requester_approver_receiver_ap_and_payer_are_different_people(datasets:
 
     jobs = {code: demo.login_role(roles) for code, roles in held.items()}
 
-    assert {"Requester", "Approver", "Store", "AP", "Finance"} <= set(jobs.values())
-    for one, two in (("Requester", "Approver"), ("Store", "AP"), ("AP", "Finance"), ("Store", "Finance")):
+    if "Operations" in jobs.values():  # four roles: Operations asks and receives, the Manager approves, Finance pays
+        wanted, apart = {"Operations", "Manager", "Buyer", "Finance"}, (
+            ("Operations", "Manager"), ("Operations", "Finance"), ("Buyer", "Manager"), ("Buyer", "Finance"),
+        )  # fmt: skip
+    else:
+        wanted, apart = {"Requester", "Approver", "Store", "AP", "Finance"}, (
+            ("Requester", "Approver"), ("Store", "AP"), ("AP", "Finance"), ("Store", "Finance"),
+        )  # fmt: skip
+    assert wanted <= set(jobs.values())
+    for one, two in apart:
         assert not {c for c, j in jobs.items() if j == one} & {c for c, j in jobs.items() if j == two}
 
 
@@ -186,7 +194,7 @@ def _broken(
         ("user", {"email": "production@apexpumps.com"}, 0, "does not end in .example"),
         ("approval_rule", {"min_value": "10000.02"}, 1, "leave a gap or overlap"),  # one paisa missing between bands
         ("approval_rule", {"max_value": "100000.01"}, 1, "leave a gap or overlap"),  # overlaps the next band by a paisa
-        ("user_role", {"role": "approver"}, 0, "nobody is only a requester"),  # the requester approves too
+        ("user_role", {"role": "approver"}, 0, "nobody holds the job 'store'"),  # Operations approves: nobody receives
         ("price_record", {"uom": "KGS"}, 0, "not per NOS"),
         ("budget", {"amount": "1450000.01"}, 0, "different budget in different months"),
         ("item", {"base_uom": "PIECE"}, 0, "not a GST unit code"),
@@ -363,12 +371,14 @@ def test_the_approval_rules_send_each_amount_to_the_right_person(company: tuple[
         return [s.approver for s in steps]
 
     if name == "apex":
-        assert route("request", "10000.00") == [] and route("request", "10000.01") == ["U03"]
-        assert route("request", "100000.00") == ["U03"] and route("request", "100000.01") == ["U07"]
-        assert route("po", "100000.00") == ["U03"] and route("po", "100000.01") == ["U07"]
+        # four roles: Manager U07, Buyer U03, Finance U05. A request typed by a person needs the Manager only above
+        # Rs 50,000 (owner, 9 Dec; REQ-01 v2 from 1 Nov 2026); the Buyer's own issue approves an order to Rs 1,00,000
+        assert route("request", "50000.00") == [] and route("request", "50000.01") == ["U07"]
+        assert route("request", "100000.01") == ["U07"]
+        assert route("po", "100000.00") == [] and route("po", "100000.01") == ["U07"]  # the Buyer's issue approves
         assert route("po", "500000.01") == ["U07"]
         assert route("price_variance", "5000") == ["U07"] and route("payment_run", "5000") == ["U05"]
-        assert route_capex("100000.01") == ["U07"] and route_capex("100000.00") == ["U03"]
+        assert route_capex("100000.01") == ["U07"] and route_capex("50000.00") == []
     else:  # head of engineering U07, IT head U08, CFO U09
         assert route("request", "10000.00") == [] and route("request", "10000.01") == ["U07"]
         assert route("request", "100000.01") == ["U09"]

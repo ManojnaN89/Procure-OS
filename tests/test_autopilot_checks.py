@@ -63,6 +63,7 @@ VERIFIED = {"authenticated": True, "current": True}
                 "source_kind": "erp_pr",
                 "duplicates": [],
                 "request_taxable": D("50000.00"),
+                "request_limit": D("50000.00"),  # where the request's approval rule stops approving itself
                 "budget": BUDGET,
                 "rules": RULES,
                 "freshness": FRESH,
@@ -182,7 +183,13 @@ def test_request_and_po_limits_use_complete_taxable_value_at_the_paisa(company):
     # Given a live company with the standard limit
     activate(company)
     req = {"type": "pr", "ref": "PR-1", "version": 1}
-    facts = {"source_kind": "mrp", "request_taxable": D("50000.00"), "budget": BUDGET, "rules": RULES}
+    facts = {
+        "source_kind": "mrp",
+        "request_taxable": D("50000.00"),
+        "request_limit": D("50000.00"),
+        "budget": BUDGET,
+        "rules": RULES,
+    }
     # When approving the request and releasing the order at the limit and one paisa above
     at_request = decide(company, "request.approve", facts, subject=req)
     above_request = decide(
