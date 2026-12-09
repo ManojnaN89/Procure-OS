@@ -3,8 +3,8 @@
 next step ('Award 3 RFQs · first by 18 Dec', 'PO sent · waiting for Vantara').
 
 Read only. The stored sourcing decisions after sourcing, `buy_preview.route_of` before it; what came in and the quality
-check from `receiving.quality_steps`. A fixed handful of queries for the whole list (the preview adds the rule's own
-reads per line of a request not yet sourced)."""
+check from `receiving.quality_steps`. A fixed handful of queries for the whole list: the preview's facts are read in
+one query per kind for all its lines (`Router.preload`), then decided line by line as before."""
 
 from dataclasses import dataclass, field
 from datetime import date
@@ -103,6 +103,8 @@ def summaries(db: Session, requests: list[dict[str, Any]], today: date, *, route
     heads = {str(r["no"]): r for r in requests}
     out: dict[str, dict[str, Any]] = {}
     with reading_once(db):  # the previews read the same rules, documents and contracts for every line
+        if router is not None:
+            router.preload([ln for r in found.values() for ln in r.lines])
         for no, request in found.items():
             lines = [checked[k] for k in sorted(request.po_lines) if k in checked]
             out[no] = {"next_step": _next(request, lines)} | _action(request)

@@ -283,8 +283,9 @@ def _decide(
         if chosen is not None:
             chosen.route = "best_vendor"
             return chosen
+    batch = router.batch if router.batch is not None and router.batch.as_of == as_of else None
     if line["item_code"]:
-        on_contract = _on_contract(db, line, as_of, base)
+        on_contract = _on_contract(db, line, as_of, base, batch)
     else:
         on_contract = LineOutcome(
             **base, method="rfq", reason="A free-text line has no item, so no contract can cover it"
@@ -311,21 +312,31 @@ def _decide(
                 f"{choice.reason}; no supplier and price on file to buy from directly: a buyer has to source it"
             )
         else:
-            outcome.reason = f"{choice.reason}; {_supplier_name(db, found.supplier_code)} at {format_inr(found.price)}"
+            name = batch.supplier_name(found.supplier_code) if batch else _supplier_name(db, found.supplier_code)
+            outcome.reason = f"{choice.reason}; {name} at {format_inr(found.price)}"
     return outcome
 
 
 _METHOD = {"single_source": "direct", "emergency": "direct", "reorder": "direct", "rfq": "rfq"}
 
 
-def _on_contract(db: Session, line: dict[str, Any], as_of: date, base: dict[str, Any]) -> LineOutcome:
-    """The contract the line can be bought on (method contract), or why not (method rfq)."""
-    options = contract_options(db, line["item_code"], line["uom"], as_of, line.get("delivery_location"))
-    blocked = {
-        code: docs.blocking
-        for code in sorted({o.supplier_code for o in options})
-        if not (docs := documents.check_supplier(db, code, as_of)).ok
-    }
+def _on_contract(
+    db: Session, line: dict[str, Any], as_of: date, base: dict[str, Any], batch: route.BatchFacts | None = None
+) -> LineOutcome:
+    """The contract the line can be bought on (method contract), or why not (method rfq). With a batch (a read-only
+    preview of many lines) the options, document checks, contract use and words come from the batch instead."""
+    options = (
+        batch.contract_options(line["item_code"], line["uom"], line.get("delivery_location"))
+        if batch
+        else contract_options(db, line["item_code"], line["uom"], as_of, line.get("delivery_location"))
+    )
+    blocked: dict[str, list[str]] = {}
+    for code in sorted({o.supplier_code for o in options}):
+        docs = batch.docs.get(code) if batch else None
+        if docs is None:
+            docs = documents.check_supplier(db, code, as_of)
+        if not docs.ok:
+            blocked[code] = docs.blocking
     options = [o for o in options if o.supplier_code not in blocked]
     pick = pick_contract_price(options, line["qty"])
     if pick is None:
@@ -335,12 +346,18 @@ def _on_contract(db: Session, line: dict[str, Any], as_of: date, base: dict[str,
             why = "The contract supplier cannot be used: " + "; ".join(
                 f"{code}: {', '.join(problems)}" for code, problems in blocked.items()
             )
-        elif elsewhere := scoped_out(db, line["item_code"], line["uom"], as_of, line.get("delivery_location")):
+        elif elsewhere := (
+            batch.scoped_out(db, line["item_code"], line["uom"], line.get("delivery_location"))
+            if batch
+            else scoped_out(db, line["item_code"], line["uom"], as_of, line.get("delivery_location"))
+        ):
             why = "No contract here: " + "; ".join(elsewhere)
         else:
             why = "No contract price in force for this item"
         return LineOutcome(**base, method="rfq", reason=why)
-    use = contract_usage.usage(db, pick.contract_code)
+    use = batch.usage(pick.contract_code) if batch else None
+    if use is None:
+        use = contract_usage.usage(db, pick.contract_code)
     breach = ceiling_breach(use.max_value, use.used, Decimal(line["qty"]) * pick.price)
     if breach > 0 and use.max_value is not None:
         return LineOutcome(
@@ -360,7 +377,8 @@ def _on_contract(db: Session, line: dict[str, Any], as_of: date, base: dict[str,
         price=pick.price,
         price_record_id=pick.record_id,
         reason=(
-            f"Contract {pick.contract_code} with {_supplier_name(db, pick.supplier_code)}: "
+            f"Contract {pick.contract_code} with "
+            f"{batch.supplier_name(pick.supplier_code) if batch else _supplier_name(db, pick.supplier_code)}: "
             f"{format_inr(pick.price)} per {line['uom']}{until}"
         ),
     )
