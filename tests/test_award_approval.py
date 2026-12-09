@@ -43,16 +43,17 @@ def test_p1_the_buyer_proposes_and_the_director_is_named_for_the_value_with_no_o
 
     rfq = p1_to_proposal(apex)
 
+    # Apex's po bands collapsed on 4 Dec (cx-rebuild): PO-02 (Manager) covers everything above Rs 1,00,000, so U07 decides, not the old PO-03 director.
     assert _decision(apex, rfq) == (
-        1, "waiting", D("792000.00"), D("71280.00"), D("71280.00"), D("0.00"), D("934560.00"), "PO-03", 1, "U09"
+        1, "waiting", D("792000.00"), D("71280.00"), D("71280.00"), D("0.00"), D("934560.00"), "PO-02", 1, "U07"
     )  # fmt: skip
     assert apex.one("select status from rfq where no = :n", n=rfq)[0] == "award_proposed"
     assert apex.all("select status, supplier_code from award where rfq_no = :n", n=rfq) == [("proposed", "SUP-005")]
-    view = apex.call("director", "GET", f"/api/rfqs/{rfq}")
+    view = apex.call("manager", "GET", f"/api/rfqs/{rfq}")
     assert view.status_code == 200
     award = view.json()["award_decision"]
     (line,) = award["supplier_recommendations"]
-    assert award["band"] and award["rule"] == "PO-03 v1"
+    assert award["band"] and award["rule"] == "PO-02 v1"
     assert line["selected"] == ["SUP-005"] and line["explanation"]["reasons"]
     assert len(line["explanation"]["offers"]) == 3
     assert apex.one("select count(*) from po")[0] == orders_before  # no order comes from a period award
@@ -75,7 +76,7 @@ def test_p1_the_buyer_proposes_and_the_director_is_named_for_the_value_with_no_o
 def test_p1_approval_awards_makes_the_draft_contract_and_sends_the_letters_once(apex: Co) -> None:
     rfq = p1_to_proposal(apex)
 
-    done = apex.call("director", "POST", f"/api/rfqs/{rfq}/award/approve", {"note": "Good price"})
+    done = apex.call("manager", "POST", f"/api/rfqs/{rfq}/award/approve", {"note": "Good price"})
 
     assert done.status_code == 200, done.text
     assert done.json() == {
@@ -104,7 +105,7 @@ def test_p1_approval_awards_makes_the_draft_contract_and_sends_the_letters_once(
     )
     assert "/contract/" in award_mail[0]["body"] and award_mail[0]["attachments"][0][0] == "CNT-0002.pdf"
     # approving again finds nothing waiting, and the worker sends nothing more
-    again = apex.call("director", "POST", f"/api/rfqs/{rfq}/award/approve", {})
+    again = apex.call("manager", "POST", f"/api/rfqs/{rfq}/award/approve", {})
     assert again.status_code == 409
     apex.work()
     letters_sent = [m for m in apex.mails if m["subject"].startswith(("Award notice", "Your quotation"))]
@@ -114,7 +115,7 @@ def test_p1_approval_awards_makes_the_draft_contract_and_sends_the_letters_once(
 
 def test_p1_regret_notes_name_no_price_quantity_value_or_other_supplier(apex: Co) -> None:
     rfq = p1_to_proposal(apex)
-    apex.call("director", "POST", f"/api/rfqs/{rfq}/award/approve", {})
+    apex.call("manager", "POST", f"/api/rfqs/{rfq}/award/approve", {})
 
     for supplier in ("SUP-003", "SUP-001"):
         (note,) = apex.sent_to(apex.contact(supplier))
@@ -130,7 +131,7 @@ def test_p1_regret_notes_name_no_price_quantity_value_or_other_supplier(apex: Co
 def test_regret_notes_turned_off_by_the_buyer_send_none(apex: Co) -> None:
     rfq = p1_to_proposal(apex, regret_notes=False)
 
-    apex.call("director", "POST", f"/api/rfqs/{rfq}/award/approve", {})
+    apex.call("manager", "POST", f"/api/rfqs/{rfq}/award/approve", {})
 
     assert apex.all("select supplier_code, kind from award_letter") == [("SUP-005", "award")]
     assert len(apex.mails) == 1
@@ -139,10 +140,10 @@ def test_regret_notes_turned_off_by_the_buyer_send_none(apex: Co) -> None:
 def test_p2_the_director_rejects_and_the_buyer_selects_again_in_round_two(apex: Co) -> None:
     rfq = p1_to_proposal(apex)
 
-    no_reason = apex.call("director", "POST", f"/api/rfqs/{rfq}/award/reject", {"reason": " "})
+    no_reason = apex.call("manager", "POST", f"/api/rfqs/{rfq}/award/reject", {"reason": " "})
     assert no_reason.status_code == 422
     rejected = apex.call(
-        "director", "POST", f"/api/rfqs/{rfq}/award/reject", {"reason": "Check SUP-003's delivery record"}
+        "manager", "POST", f"/api/rfqs/{rfq}/award/reject", {"reason": "Check SUP-003's delivery record"}
     )
 
     assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
@@ -156,7 +157,7 @@ def test_p2_the_director_rejects_and_the_buyer_selects_again_in_round_two(apex: 
     again = apex.award(rfq, {1: "SUP-003"}, reason="Better delivery record")
     assert again.status_code == 202
     assert _decision(apex, rfq) == (
-        2, "waiting", D("805500.00"), D("72495.00"), D("72495.00"), D("0.00"), D("950490.00"), "PO-03", 1, "U09"
+        2, "waiting", D("805500.00"), D("72495.00"), D("72495.00"), D("0.00"), D("950490.00"), "PO-02", 1, "U07"
     )  # fmt: skip
 
 
@@ -164,7 +165,7 @@ def test_p3_an_award_whose_quote_expired_is_stale_and_goes_back_to_the_buyer(ape
     rfq = p1_to_proposal(apex)
     pin_today(date(2027, 1, 1))
 
-    stale = apex.call("director", "POST", f"/api/rfqs/{rfq}/award/approve", {})
+    stale = apex.call("manager", "POST", f"/api/rfqs/{rfq}/award/approve", {})
 
     assert stale.status_code == 409
     assert stale.json()["detail"] == "the award is stale: SUP-005's quote expired on 31 Dec 2026"
@@ -188,9 +189,10 @@ def test_p4_the_automatic_band_never_approves_an_award_the_next_band_does(apex: 
 
     proposed = apex.award(rfq, {1: "SUP-002"})
 
-    assert proposed.status_code == 202 and proposed.json()["approver"] == "U08"
+    # PO-01 v2 is the buyer's band now (not automatic): it names the proposing buyer, who may never decide, so the award goes up to PO-02 and the Manager.
+    assert proposed.status_code == 202 and proposed.json()["approver"] == "U07"
     assert _decision(apex, rfq) == (
-        1, "waiting", D("84000.00"), D("0.00"), D("0.00"), D("15120.00"), D("99120.00"), "PO-02", 1, "U08"
+        1, "waiting", D("84000.00"), D("0.00"), D("0.00"), D("15120.00"), D("99120.00"), "PO-02", 1, "U07"
     )  # fmt: skip
 
 
@@ -200,13 +202,13 @@ def test_p5_only_the_named_approver_decides_never_the_buyer_nor_through_the_prop
 
     assert apex.call("buyer", "POST", f"/api/rfqs/{rfq}/award/approve", {}).status_code == 403
     other = apex.call("purchasemanager", "POST", f"/api/rfqs/{rfq}/award/approve", {})
-    assert other.status_code == 403 and "waits for Meera Iyer" in other.text
+    assert other.status_code == 403 and "waits for Vikram Joshi" in other.text
     assert apex.call("purchasemanager", "POST", f"/api/rfqs/{rfq}/award/reject", {"reason": "no"}).status_code == 403
     assert apex.call("buyer", "POST", f"/api/admin/proposals/{pid}/approve", {}).status_code == 403
     assert apex.call("purchasemanager", "POST", f"/api/admin/proposals/{pid}/approve", {}).status_code == 403
     assert _decision(apex, rfq)[1] == "waiting"
-    shown = apex.call("director", "GET", f"/api/rfqs/{rfq}").json()["award_decision"]
-    assert shown["can_decide"] is True and shown["approver"] == "U09" and shown["value_total"] == "934560.00"
+    shown = apex.call("manager", "GET", f"/api/rfqs/{rfq}").json()["award_decision"]
+    assert shown["can_decide"] is True and shown["approver"] == "U07" and shown["value_total"] == "934560.00"
     assert apex.call("buyer", "GET", f"/api/rfqs/{rfq}").json()["award_decision"]["can_decide"] is False
 
 
@@ -227,10 +229,13 @@ def test_the_award_note_is_the_template_from_the_engine_figures(apex: Co) -> Non
     note, source = apex.one("select note, note_source from award_decision where rfq_no = :n", n=rfq)
 
     assert source == "template"
-    assert note == (
-        f"Neha Kulkarni proposes to award {rfq} for 01 Jan 2027 to 31 Mar 2027 at Plant, Chakan (Pune). "
-        "Line 1, Copper winding wire: Pune Copper Co. at ₹ 880.00 per KGS for 900 KGS, ₹ 7,92,000.00 before GST; "
-        "ranked 1 of 3 qualifying quotes on total cost. Award value ₹ 9,34,560.00 with GST."
+    assert (
+        note
+        == (
+            f"Neha Kulkarni proposes to award {rfq} for 01 Jan 2027 to 31 Mar 2027 at Plant, Chakan (Pune). "
+            "Line 1, Copper winding wire: Pune Copper Co. at ₹ 880.00 per KGS for 900 KGS, ₹ 7,92,000.00 before GST; "
+            "ranked 1 of 3 qualifying quotes on weighted score. Award value ₹ 9,34,560.00 with GST."  # the Apex selection rule ranks on weighted score now
+        )
     )
 
 

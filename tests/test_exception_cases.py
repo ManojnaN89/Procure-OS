@@ -129,7 +129,12 @@ def test_given_a_price_block_a_held_lot_a_failed_mail_and_a_failed_job_when_the_
     assert any(c["kind"] == "email_failed" for c in cases)
     assert any(c["kind"] == "job_failed" for c in cases)
     for c in cases:
-        assert c["status"] == "open" and c["step"] and c["due_at"] > NOW
+        if (
+            c["kind"] == "invoice_hold"
+        ):  # a held invoice is its own task for the person who can fix it, routed at the hold
+            assert c["status"] == "open" and c["due_at"] > NOW, c
+            continue
+        assert c["status"] == "open" and c["step"] and c["due_at"] > NOW, c
 
     second = exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(minutes=1))
 
@@ -347,7 +352,7 @@ def test_a_failed_email_is_resolved_by_a_later_mail_for_the_same_document(ledger
     exception_cases.sweep(ledger, ledger.info["slug"], NOW)
     case = next(c for c in _cases(ledger) if c["kind"] == "email_failed")
 
-    mail_outbox.queue_email(
+    again = mail_outbox.queue_email(
         ledger,
         to="orders@supplier.example",
         subject="The order again",
@@ -356,6 +361,8 @@ def test_a_failed_email_is_resolved_by_a_later_mail_for_the_same_document(ledger
         linked_ref="NO-SUCH-PO",
     )
     ledger.commit()
+    # a queued mail has not gone out yet: send it, a minute after the case was opened (the case's clock is NOW)
+    mail_outbox.send_now(ledger.info["slug"], [again], now=NOW + timedelta(minutes=1))
     done = exception_cases.sweep(ledger, ledger.info["slug"], NOW + timedelta(minutes=5))
 
     assert done["resolved"] >= 1

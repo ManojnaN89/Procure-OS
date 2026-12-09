@@ -520,6 +520,7 @@ const Nav = {
     this.reveal(Router.context?.menu?.key || (window.location.hash ? "" : this.home()));
     this.markTab(Router.context?.menu, Router.context?.tab);
     for (const [area, counts] of this.counts) this.setCounts(area, counts);
+    this.applyLabels().catch(() => {}); // the company's own words for the pages it renames (Branches, not Locations)
   },
 
   /** One work area in the side menu: a link, or a heading that discloses its pages. */

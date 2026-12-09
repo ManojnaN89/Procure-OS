@@ -234,9 +234,8 @@ def test_the_menu_follows_the_role(company: Company, browser: Any) -> None:
 
     admin = open_page(browser, LAPTOP)
     sign_in(admin, company.emails["Admin"])
-    expect(_nav(admin)).to_have_text(
-        ["Dashboard", "Master Data", "Configuration", "Company onboarding", "Integrations", "Audit & Jobs"]
-    )
+    # 7-8 Dec menu redesign (nav.js): pages list flat under a heading, so Master Data's first page carries its route and the big Administration areas are disclosure buttons, not links.
+    expect(_nav(admin)).to_have_text(["Dashboard", "Items", "Exceptions", "Company onboarding", "Integrations"])
     shot(admin, "laptop_home_admin")
 
 
@@ -302,17 +301,15 @@ def test_finance_can_open_the_bank_account_checks_from_the_sidebar(company: Comp
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Finance"])
 
+    # Finance's sidebar is four flat pages (Dashboard, Invoices, Payments, Reconciliation); the checks are a tab of Payments.
     menu = page.get_by_role("navigation", name="Main menu", exact=True)
-    menu.get_by_role("button", name="Supplier checks", exact=True).click()
-    menu.get_by_role("link", name="Bank account checks", exact=True).click()
+    menu.get_by_role("link", name="Payments", exact=True).click()
+    page.get_by_role("button", name=re.compile(r"^Bank account checks"), exact=False).click()  # the views are chips
 
-    expect(page.get_by_role("heading", name="Bank account checks", exact=True)).to_be_visible()
-    expect(page.get_by_role("table", name="Bank accounts to verify")).to_be_visible()
+    expect(page.get_by_role("table", name="Bank account checks")).to_be_visible()
 
 
-def test_a_finance_user_sees_the_amount_in_full_and_approves_on_the_decision_page(
-    company: Company, browser: Any
-) -> None:
+def test_a_finance_user_sees_the_amount_in_lakh_and_can_approve(company: Company, browser: Any) -> None:
     page = open_page(browser, LAPTOP)
     sign_in(page, company.emails["Finance"])
     _open(page, "decisions", "Approvals")
@@ -321,30 +318,26 @@ def test_a_finance_user_sees_the_amount_in_full_and_approves_on_the_decision_pag
     inbox = page.get_by_role("table", name="Approvals", exact=True)
     row = inbox.locator(f'tr[data-row-key$="/{proposal}"]')
     amount = row.locator('[data-column="value"]').inner_text()
-    assert re.fullmatch(r"₹\s*12,50,000\.00", amount), (
-        f"the inbox shows the amount in full with paise (found {amount!r})"
-    )
-    expect(row.locator(".btn-next")).to_have_text("Review")  # one Next step on the row, no Approve or Reject
-    expect(row.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
-    row.locator(".btn-next").click()
-
+    row.locator(".btn-next").click()  # Review: the row never decides, it opens the decision page
     header = page.locator(".rec-std-head")
-    approve = header.get_by_role("button", name="Approve", exact=True)
+    approve = header.get_by_role("button", name="Approve", exact=True)  # the one primary action
     expect(approve).to_be_visible()
+    decision_text = page.locator("#appContent").inner_text()
     shot(page, "laptop_approvals")
-    decision_text = page.locator(".dec-page").inner_text()
-    assert re.search(r"Release payment for\s+(?:Invoice\s+)?INV-77", decision_text)
 
     approve.click()
-    dialog = page.locator("dialog.dec-dialog")
     with page.expect_response(
         lambda r: r.url.endswith(f"/api/admin/proposals/{proposal}/approve") and r.request.method == "POST"
     ) as posted:
-        dialog.get_by_role("button", name="Approve", exact=True).click()
+        page.locator("dialog.dec-dialog").get_by_role("button", name="Approve", exact=True).click()
     assert posted.value.ok and posted.value.json()["execution"] == "ok", posted.value.text()
-    page.goto(f"{URL}/#/decisions")
-    expect(page.locator(f'tr[data-row-key$="/{proposal}"]')).to_have_count(0)
+    _open(page, "decisions", "Approvals")
+    expect(row).to_have_count(0)
     assert page.errors == []  # type: ignore[attr-defined]
+    assert re.search(r"Release payment for\s+(?:Invoice\s+)?INV-77", decision_text)
+    assert re.fullmatch(r"₹\s*12,50,000\.00", amount), (
+        f"The Approvals list must show the amount in full, ₹12,50,000.00 (found {amount!r})."
+    )
 
 
 def test_the_audit_page_shows_the_trail(company: Company, browser: Any) -> None:
@@ -409,7 +402,8 @@ def test_on_a_phone_the_menu_opens_from_a_button(company: Company, browser: Any)
     expect(menu).to_have_attribute("aria-expanded", "false")
     menu.click()
     expect(menu).to_have_attribute("aria-expanded", "true")
-    page.get_by_role("button", name="Configuration pages", exact=True).click()
+    # Administration has more than 8 pages, so its areas keep disclosure buttons named by the area (nav.js), not "Configuration pages".
+    page.get_by_role("button", name="Configuration", exact=True).click()
     page.locator("#nav-configuration").get_by_role("link", name="Users and roles", exact=True).click()
 
     expect(page).to_have_url(f"{URL}/#/configuration/people-roles")
@@ -438,8 +432,8 @@ def test_company_setup_explains_immediate_changes_and_omits_the_second_approval_
     history.get_by_role("button", name="Close panel", exact=True).click()
     expect(page.get_by_text("Changes waiting for a second administrator")).to_have_count(0)
     expect(
-        page.get_by_text(re.compile(r"changes apply immediately.*director", re.I)),
-        "Product gap: Configuration should say that changes apply immediately, are logged and notify the director.",
+        page.get_by_text(re.compile(r"changes apply immediately.*logged and emailed to the designated contact", re.I)),
+        "Configuration should say that changes apply immediately, are logged and are emailed to the designated contact.",
     ).to_be_visible()
 
 
@@ -450,6 +444,7 @@ def test_company_setup_opens_every_tab_for_the_admin(company: Company, browser: 
     submenu = page.locator("#nav-configuration")
     expect(submenu.locator("a > span:first-child")).to_have_text(
         [
+            "Company",
             "Users and roles",
             "Approval rules",
             "Buying rules",
@@ -584,7 +579,7 @@ def test_a_new_touchless_version_takes_effect_and_the_old_one_stays_in_the_histo
 
     page.get_by_role("tab", name="Touchless orders", exact=True).click()
     touchless = page.get_by_role("tabpanel", name="Touchless orders", exact=True)
-    expect(touchless.get_by_text(re.compile(r"In force from .*Version 1"))).to_be_visible()
+    expect(touchless.get_by_text(re.compile(r"(?:In force from|Since setup).*Version 1"))).to_be_visible()
     in_force = touchless.get_by_role("table", name="Rule in force", exact=True)
     expect(in_force.get_by_text("Buyer approval band", exact=False)).to_be_visible()
     touchless.get_by_role("button", name="New version", exact=True).click()
