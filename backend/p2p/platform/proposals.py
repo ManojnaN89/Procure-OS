@@ -404,13 +404,15 @@ def reject(db: Session, proposal_id: int, user_id: int, reason: str, *, now: dat
         db.commit()
 
 
-def withdraw(db: Session, proposal_id: int, user_id: int | None, note: str) -> None:
-    """A proposal that is no longer needed (what it asked for was cancelled): it expires, and nobody has to decide it."""
+def withdraw(db: Session, proposal_id: int, user_id: int | None, note: str, *, commit: bool = True) -> None:
+    """A proposal that is no longer needed (what it asked for was cancelled): it expires, and nobody has to decide it.
+    With `commit=False` it is part of the caller's transaction: nothing is committed or rolled back here."""
     p = _load(db, proposal_id)
     if p.status != "pending":
-        db.rollback()
+        if commit:
+            db.rollback()
         return
-    _set(db, proposal_id, "expired", user_id, datetime.now(UTC), note)
+    _set(db, proposal_id, "expired", user_id, datetime.now(UTC), note, commit=commit)
 
 
 def expire_due(db: Session, now: datetime | None = None, *, action: str | None = None) -> int:
@@ -451,11 +453,14 @@ def _authorize(db: Session, p: Any, user_id: int, proposer: Actor) -> None:
         raise permissions.PermissionDenied(str(exc)) from None
 
 
-def _set(db: Session, proposal_id: int, status: str, user_id: int | None, now: datetime, note: str) -> None:
+def _set(
+    db: Session, proposal_id: int, status: str, user_id: int | None, now: datetime, note: str, *, commit: bool = True
+) -> None:
     db.execute(
         text("update proposal set status = :s, decided_by = :u, decided_at = :n, decision_note = :note where id = :i"),
         {"s": status, "u": user_id, "n": now, "note": note, "i": proposal_id},
     )
     actor = sod.user(user_id) if user_id is not None else audit.SYSTEM
     audit.record(db, actor, f"proposal.{status}", "proposal", proposal_id, reason=note)
-    db.commit()
+    if commit:
+        db.commit()

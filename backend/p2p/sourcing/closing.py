@@ -25,6 +25,27 @@ NO_RESPONSE_SLA_HOURS = 18  # two working days
 NEXT = "Extend the closing date, select from the quotes received with a reason, or change the lines' route"
 
 
+# An invited supplier (alias `rs`, a row of rfq_supplier) that has not replied: no quote, no decline, no quote draft and
+# no mail in from its address. The reminders, the resend and the RFQ page's Resend button all use it.
+NOT_REPLIED = (
+    "rs.invited_at is not null and rs.responded_at is null and not rs.declined and rs.email is not null "
+    "and not exists (select 1 from quote_draft d where d.rfq_no = rs.rfq_no and d.supplier_code = rs.supplier_code) "
+    "and not exists (select 1 from email_message m where m.direction = 'in' and m.linked_type = 'rfq' "
+    "and m.linked_id = rs.rfq_no and strpos(lower(m.from_addr), lower(rs.email)) > 0)"
+)
+
+
+def not_replied(db: Session, rfq_no: str) -> list[str]:
+    """The invited suppliers of the RFQ that have not replied, by code."""
+    return [
+        str(code)
+        for code in db.execute(
+            text(f"select rs.supplier_code from rfq_supplier rs where rs.rfq_no = :n and {NOT_REPLIED} order by 1"),  # noqa: S608 - fixed text
+            {"n": rfq_no},
+        ).scalars()
+    ]
+
+
 class ClosingError(Exception):
     def __init__(self, message: str, status: int = 422) -> None:
         super().__init__(message)
@@ -119,21 +140,7 @@ def resend(db: Session, rfq_no: str, user_id: int, *, today: date) -> dict[str, 
         )
     if rfq["due_date"] < today:
         raise ClosingError(f"{rfq_no} closed on {rfq['due_date']:%d %b %Y}; it cannot be resent", 409)
-    codes = [
-        str(row[0])
-        for row in db.execute(
-            text(
-                "select rs.supplier_code from rfq_supplier rs where rs.rfq_no = :n and rs.invited_at is not null "
-                "and rs.responded_at is null and not rs.declined and rs.email is not null "
-                "and not exists (select 1 from quote_draft d where d.rfq_no = rs.rfq_no "
-                "and d.supplier_code = rs.supplier_code) "
-                "and not exists (select 1 from email_message m where m.direction = 'in' and m.linked_type = 'rfq' "
-                "and m.linked_id = rs.rfq_no and strpos(lower(m.from_addr), lower(rs.email)) > 0) "
-                "order by rs.supplier_code"
-            ),
-            {"n": rfq_no},
-        )
-    ]
+    codes = not_replied(db, rfq_no)
     category = db.execute(text("select name from item_category where code = :c"), {"c": rfq["category_code"]}).scalar()
     mailed = _tell_suppliers(
         db, dict(rfq), today, extended=False, only=codes, category=str(category) if category else None

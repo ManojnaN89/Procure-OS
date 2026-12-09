@@ -372,6 +372,13 @@ def supplier_bank_change_timeline(db: Session, candidate_id: int) -> list[Event]
     )
     if candidate is None:
         return []
+    from p2p.suppliers.portal_details import redact  # noqa: PLC0415 - the supplier services import the platform
+
+    account = str(candidate["account_no"])
+
+    def why(row: dict[str, Any]) -> str:
+        return f": {redact(row['reason'], account)}" if row["reason"] else ""
+
     who = _Who(db)
     events = []
     for row in _audit(db, "supplier", str(candidate["supplier_code"]), BANK_ACTIONS):
@@ -381,7 +388,7 @@ def supplier_bank_change_timeline(db: Session, candidate_id: int) -> list[Event]
         action = row["action"]
         if action == "supplier.bank_candidate":
             what = f"New bank account {after.get('account')} requested · {CHANNEL_WORDS.get(str(after.get('channel')), '')}".rstrip()
-            what += _reason(row)
+            what += why(row)
             if after.get("superseded"):
                 what += " · replaced the earlier pending change"
         elif action == "supplier.bank_live":
@@ -389,7 +396,7 @@ def supplier_bank_change_timeline(db: Session, candidate_id: int) -> list[Event]
             if after.get("method"):
                 what += f" · checked by {after['method']}"
         else:
-            what = f"Rejected the bank change{_reason(row)}"
+            what = f"Rejected the bank change{why(row)}"
         events.append(_event(row["at"], actor, what))
     for row in _audit(db, "supplier_bank_candidate", str(candidate_id), ("supplier.bank_callback",)):
         spoke_to = (row["after"] or {}).get("spoke_to")
@@ -397,7 +404,7 @@ def supplier_bank_change_timeline(db: Session, candidate_id: int) -> list[Event]
             _event(
                 row["at"],
                 who.actor(row["actor_type"], row["actor_id"]),
-                f"Called the number on file and spoke to {spoke_to}",
+                f"Called the number on file and spoke to {redact(str(spoke_to), account)}",
             )
         )
     if candidate["status"] == "superseded" and candidate["decided_at"]:

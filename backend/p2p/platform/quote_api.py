@@ -312,17 +312,8 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
         {"k": closing.NO_RESPONSE, "n": no},
     ).mappings().first()  # fmt: skip
     sent = rfq["status"] == "sent"
-    can_add = can_send and sent
-    has_award = (
-        db.execute(
-            text(
-                "select 1 from award where rfq_no = :n and status in ('final', 'approved') "
-                "and lapsed_at is null limit 1"
-            ),
-            {"n": no},
-        ).first()
-        is not None
-    )
+    # the same tests as `sourcing.add_supplier` and `closing.resend`
+    can_add = can_send and sent and rfq["confirmed_at"] is not None and rfq["due_date"] >= today
     return {
         "closed": rfq["due_date"] < today,
         "request_approval": outcome.of_request(db, rfq["request_no"]),
@@ -333,10 +324,10 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
         "can_remind": can_send and rfq["status"] == "sent" and rfq["due_date"] >= today,
         "can_add_supplier": can_add,
         "addable_suppliers": sourcing.addable_suppliers(db, no, today) if can_add else [],
-        "can_resend": can_send and sent and rfq["due_date"] >= today and bool(comparison.waiting_for),
+        "can_resend": can_send and sent and rfq["due_date"] >= today and bool(closing.not_replied(db, no)),
         "can_cancel": permissions.can(db, ctx.user_id, "rfq.create", location=rfq["delivery_location"])
         and rfq["status"] in ("draft", "sent")
-        and not has_award,
+        and not sourcing.has_live_award(db, no),
         "invitation_options": [
             {"code": invite.code, "name": invite.name} for invite in sourcing.invitation_options(db, rfq, today)
         ]

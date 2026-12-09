@@ -2,6 +2,7 @@
 an awarded RFQ is not compared again; the top bar asks for the places without their stock."""
 
 from datetime import datetime, time, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from p2p.orders import quotes
 from p2p.platform import sod
 from p2p.requests import buying_list
 from p2p.sourcing import route as buying_route
+from p2p.sourcing import service as sourcing
 
 client = TestClient(app)
 
@@ -220,3 +222,61 @@ def test_the_preview_reads_each_kind_once_whatever_the_number_of_lines(
     assert batched_twelve <= batched_six + 4, (batched_six, batched_twelve)
     assert line_by_line_twelve > batched_twelve + 10, (line_by_line_twelve, batched_twelve)
     assert plain_out == batched_out
+
+
+def test_a_price_record_without_a_price_is_left_out_the_same_batched_and_line_by_line(
+    shop: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Given the route world, plus a contract price record for A and a price-list record for B with no price on them
+    _route_world(shop)
+    _price(shop, "S2", "A", "1")
+    _price(shop, "S1", "B", "1", contract=None)
+    shop.execute(
+        text("update price_record set price = null where (supplier_code, item_code) in (('S2', 'A'), ('S1', 'B'))")
+    )
+    shop.commit()
+    _route_set(shop, "M-N")
+    buyer = _headers(shop.info["slug"], _logins(shop)["buyer"], "Buyer")
+
+    # When the buyer's list is read batched and line by line
+    batched = client.get("/api/requisitions?buying=true", headers=buyer)
+    monkeypatch.setattr(buying_route.Router, "preload", lambda self, lines: None)
+    line_by_line = client.get("/api/requisitions?buying=true", headers=buyer)
+
+    # Then neither fails on the empty price, they are the same, and only priced records count either way
+    assert batched.status_code == 200, batched.text
+    assert line_by_line.status_code == 200, line_by_line.text
+    assert line_by_line.text == batched.text
+    plain = sourcing.contract_options(shop, "A", "NOS", TODAY, "WH-BLR")
+    assert [(o.supplier_code, o.price) for o in plain] == [("S1", Decimal("100"))]
+    batch = buying_route.load_batch(shop, [{"item_code": "A"}, {"item_code": "B"}], TODAY)
+    assert [(o.supplier_code, o.price) for o in batch.contract_options("A", "NOS", "WH-BLR")] == [
+        ("S1", Decimal("100"))
+    ]
+    assert batch.on_file_price("S1", "B", "NOS", Decimal("10"), "WH-BLR") is None
+    assert buying_route.Router(shop, TODAY).price_on_file("S1", "B", "NOS", Decimal("10"), "WH-BLR") is None
+
+
+def test_contracts_that_apply_elsewhere_are_named_in_the_same_order_batched_and_line_by_line(shop: Session) -> None:
+    # Given two contract prices for A that apply only at another place, codes that sort differently by locale
+    shop.execute(text("insert into location (code, name, is_stock_location) values ('WH-PUN', 'Pune store', true)"))
+    shop.execute(
+        text(
+            "insert into contract (code, supplier_code, type, valid_from, valid_to, status) values "
+            "('K-b', 'S2', 'rate_contract', '2026-01-01', '2026-12-31', 'active'), "
+            "('K-C', 'S3', 'rate_contract', '2026-01-01', '2026-12-31', 'active')"
+        )
+    )
+    shop.commit()
+    _price(shop, "S2", "A", "90", contract="K-b")
+    _price(shop, "S3", "A", "95", contract="K-C")
+    shop.execute(text("update price_record set location_code = 'WH-PUN' where contract_code in ('K-b', 'K-C')"))
+    shop.commit()
+
+    # When the contracts that apply somewhere else are named for Bengaluru, batched and line by line
+    batched = buying_route.load_batch(shop, [{"item_code": "A"}], TODAY).scoped_out(shop, "A", "NOS", "WH-BLR")
+    plain = sourcing.scoped_out(shop, "A", "NOS", TODAY, "WH-BLR")
+
+    # Then both name both, in the same order
+    assert len(plain) == 2 and plain == batched

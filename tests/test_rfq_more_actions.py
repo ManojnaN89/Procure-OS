@@ -5,7 +5,8 @@ already existed (`test_late_bids`, `test_period_rfq`)."""
 
 import io
 import uuid
-from datetime import date
+from datetime import date, timedelta
+from decimal import Decimal
 
 import openpyxl
 import pytest
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session
 from test_orders import TODAY, _quote, _sent_rfq, _three_quotes, shop  # noqa: F401 - fixtures and helpers
 from test_sourcing import PASSWORD, Outbox, _request, _source, client, db, outbox  # noqa: F401
 
+from p2p.formulas.calendar import business_today
 from p2p.orders import quotes
 from p2p.platform import routing, sod, tenants, users
 from p2p.platform.tokens import create_access_token
@@ -138,6 +140,76 @@ def test_a_supplier_is_added_only_while_the_rfq_is_out_and_by_a_sender(
     )
 
 
+def test_a_supplier_is_not_added_after_the_rfq_has_closed_and_the_page_offers_no_button(
+    shop: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an RFQ out with the suppliers, closing on 13 Nov
+    _, rfq = _sent_rfq(shop, outbox)
+    buyer = _buyer(shop)
+    before = len(outbox.sent)
+
+    # when a supplier is added the day after it closed, then it is refused like a resend and nothing is sent
+    with pytest.raises(service.SourcingError, match="closed on 13 Nov 2026"):
+        service.add_supplier(shop, rfq, "S4", buyer, date(2026, 11, 14))
+    shop.rollback()
+    assert len(outbox.sent) == before
+
+    # and the RFQ page offers Add supplier only while the RFQ is open: closed, it is gone
+    headers = _headers(shop.info["slug"], buyer, "Buyer")
+    assert client.get(f"/api/rfqs/{rfq}", headers=headers).json()["can_add_supplier"] is True
+    closed = business_today() - timedelta(days=1)
+    shop.execute(text("update rfq set due_date = :d where no = :n"), {"d": closed, "n": rfq})
+    shop.commit()
+    assert client.get(f"/api/rfqs/{rfq}", headers=headers).json()["can_add_supplier"] is False
+
+
+def test_an_rfq_sent_without_a_buyers_confirmation_offers_no_add_supplier_as_the_service_refuses_it(
+    shop: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an RFQ out with the suppliers that no buyer confirmed (sent by the autopilot)
+    _, rfq = _sent_rfq(shop, outbox)
+    shop.execute(text("update rfq set confirmed_at = null, confirmed_by = null where no = :n"), {"n": rfq})
+    shop.commit()
+    buyer = _buyer(shop)
+
+    # then the service refuses to add a supplier, and the page does not offer it
+    with pytest.raises(service.SourcingError, match="no buyer's confirmation"):
+        service.add_supplier(shop, rfq, "S4", buyer, TODAY)
+    shop.rollback()
+    page = client.get(f"/api/rfqs/{rfq}", headers=_headers(shop.info["slug"], buyer, "Buyer")).json()
+    assert page["can_add_supplier"] is False and page["addable_suppliers"] == []
+
+
+def test_a_supplier_whose_request_cannot_be_sent_is_not_left_added(
+    shop: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # given an RFQ out, and the sending of the request failing
+    _, rfq = _sent_rfq(shop, outbox)
+    before = len(outbox.sent)
+
+    def broken(*_args: object, **_kw: object) -> None:
+        raise RuntimeError("the mail could not be written")
+
+    monkeypatch.setattr(service, "invitation_mail", broken)
+
+    # when a supplier is added
+    with pytest.raises(RuntimeError):
+        service.add_supplier(shop, rfq, "S4", _buyer(shop), TODAY)
+    shop.rollback()
+
+    # then nothing of it stays: no invitation row, no audit row, no mail (one transaction with the sending)
+    added = shop.execute(
+        text("select count(*) from rfq_supplier where rfq_no = :n and supplier_code = 'S4'"), {"n": rfq}
+    ).scalar_one()
+    assert added == 0
+    assert _audit(shop, "rfq.supplier_add", rfq) == []
+    assert len(outbox.sent) == before
+
+
 # ---- resending ------------------------------------------------------------------------------------------------------
 
 
@@ -209,6 +281,50 @@ def test_resending_when_every_supplier_has_replied_sends_nothing(
     assert len(outbox.sent) == before
 
 
+def test_a_supplier_that_wrote_back_is_not_waiting_so_resend_is_not_offered_and_mails_nobody(
+    shop: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an RFQ out where S1 and S2 quoted, and S3 has not quoted but wrote back by email
+    _, rfq = _sent_rfq(shop, outbox)
+    _quote(shop, rfq, "S1", "200")
+    _quote(shop, rfq, "S2", "190")
+    shop.execute(
+        text(
+            "insert into email_message (message_id, direction, from_addr, to_addr, subject, body_text, linked_type, "
+            "linked_id) values ('<s3-reply@x.example>', 'in', 'Sales <s3@supplier.example>', 'buyer@x.example', "
+            "'Re: RFQ', 'We will quote', 'rfq', :n)"
+        ),
+        {"n": rfq},
+    )
+    shop.commit()
+    buyer = _buyer(shop)
+    before = len(outbox.sent)
+
+    # then nobody is left who has not replied: the page offers no Resend, and a resend mails nobody
+    assert closing.not_replied(shop, rfq) == []
+    page = client.get(f"/api/rfqs/{rfq}", headers=_headers(shop.info["slug"], buyer, "Buyer")).json()
+    assert page["can_resend"] is False
+    assert closing.resend(shop, rfq, buyer, today=TODAY) == {"mailed": 0, "suppliers": []}
+    assert len(outbox.sent) == before
+
+
+def test_the_resend_button_follows_the_same_suppliers_the_resend_mails(
+    shop: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given an RFQ out where only S1 has not replied
+    _, rfq = _sent_rfq(shop, outbox)
+    _quote(shop, rfq, "S2", "190")
+    _quote(shop, rfq, "S3", "195")
+    buyer = _buyer(shop)
+
+    # then the page offers Resend, and the resend mails exactly that supplier
+    page = client.get(f"/api/rfqs/{rfq}", headers=_headers(shop.info["slug"], buyer, "Buyer")).json()
+    assert page["can_resend"] is True and closing.not_replied(shop, rfq) == ["S1"]
+    assert closing.resend(shop, rfq, buyer, today=TODAY)["suppliers"] == ["S1"]
+
+
 # ---- cancelling -----------------------------------------------------------------------------------------------------
 
 
@@ -266,6 +382,49 @@ def test_cancelling_needs_a_reason_and_a_draft_withdraws_its_sending(
     assert got == {"status": "cancelled", "mailed": 0, "suppliers": []}
     assert len(outbox.sent) == before  # nobody was sent the draft, so nobody is told
     assert shop.execute(text("select status from proposal where id = :i"), {"i": proposal}).scalar_one() == "expired"
+
+
+def test_cancelling_audits_each_freed_line_with_its_route_and_withdraws_its_pending_proposals(
+    shop: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    # given a draft RFQ whose line the buyer asked to buy directly instead (a proposal waiting for the purchase manager)
+    request, draft, sending = _draft_rfq(shop, no="R-FREE")
+    buyer = sod.user(_buyer(shop))
+    decision = shop.execute(
+        text("select route, method, route_rule from sourcing_decision where rfq_no = :n"), {"n": draft}
+    ).one()
+    asked = service.change_route(
+        shop, shop.info["slug"], request, 1, "direct", buyer, reason="one supplier has it in stock", as_of=TODAY,
+        supplier_code="S1", price=Decimal("100"),
+    )  # fmt: skip
+    assert asked["status"] == "proposed"
+
+    # when the RFQ is cancelled
+    service.cancel_rfq(shop, draft, buyer, "not needed any more")
+
+    # then the line's proposal and the sending proposal are withdrawn, in the same commit as the cancel
+    shop.rollback()
+    states = dict(
+        shop.execute(
+            text("select id, status from proposal where id = any(:i)"), {"i": [asked["proposal_id"], sending]}
+        ).all()
+    )
+    assert states == {asked["proposal_id"]: "expired", sending: "expired"}
+    # and the freed line is audited with the route and the rule version it had, before its decision was removed
+    (freed,) = shop.execute(
+        text(
+            "select before, after, reason, rule_version from audit_event where action = 'sourcing.line_freed' "
+            "and entity = 'request' and entity_id = :e"
+        ),
+        {"e": f"{request}/1"},
+    ).all()
+    assert freed[0]["route"] == decision[0] and freed[0]["method"] == decision[1]
+    assert freed[0]["route_rule"] == decision[2] and freed[3] == decision[2] and freed[0]["rfq"] == draft
+    assert freed[1] == {"status": "open"} and freed[2] == "not needed any more"
+    assert (
+        shop.execute(text("select count(*) from sourcing_decision where rfq_no = :n"), {"n": draft}).scalar_one() == 0
+    )
 
 
 def test_an_awarded_rfq_cannot_be_cancelled(shop: Session, outbox: Outbox) -> None:  # noqa: F811

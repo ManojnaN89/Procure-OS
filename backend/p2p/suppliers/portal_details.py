@@ -246,7 +246,7 @@ def _new_submission(
                 bank_actor,
                 fields["account_no"],
                 fields["ifsc"],
-                _redact(reason, fields["account_no"])
+                redact(reason, fields["account_no"])
                 if actor.kind == "user"
                 else "Submitted through the supplier portal",
                 channel="staff" if actor.kind == "user" else "portal",
@@ -381,7 +381,7 @@ def submit_buyer_bank(
             # Keep the draft edit and its replay record in the same transaction.
             with Session(db.connection(), join_transaction_mode="create_savepoint") as domain:
                 result = suppliers.change_bank(
-                    domain, supplier, fields, actor, _redact(reason, str(fields.get("account_no") or ""))
+                    domain, supplier, fields, actor, redact(reason, str(fields.get("account_no") or ""))
                 )
                 return {"changed": result["changed"], "proposal": result["proposal"]}
         candidate_reason = reason.strip() or ("Submitted proof for a draft supplier" if is_draft else "")
@@ -406,7 +406,7 @@ def submit_buyer_bank(
             "supplier_portal_submission",
             result["id"],
             after={"supplier": supplier},
-            reason=_redact(reason, fields.get("account_no")),
+            reason=redact(reason, fields.get("account_no")),
         )
         return {
             "changed": False,
@@ -475,7 +475,7 @@ def bank_candidate_review(db: Session, user_id: int, supplier: str, candidate: i
         "ifsc": row["ifsc"],
         "status": row["status"],
         "channel": row["channel"],
-        "reason": _redact(row["reason"], str(row["account_no"])),
+        "reason": redact(row["reason"], str(row["account_no"])),
         "callback": dict(callback) if callback else None,
         "can_review": row["submitted_by"] != str(user_id),
     }
@@ -512,7 +512,7 @@ def issue_bank_review_code(db: Session, user_id: int, supplier: str, candidate: 
     portal.lock(db, f"bank-review-code:{supplier}:{candidate}:{user_id}")
     row = _pending_candidate(db, user_id, supplier, candidate)
     # The callback and its verification code belong to the same candidate and reviewing person.
-    who = _redact(spoke_to.strip(), str(row["account_no"]))
+    who = redact(spoke_to.strip(), str(row["account_no"]))
     if not who:
         raise portal.invalid("Enter the name and role of the person who confirmed the account")
     audit.record(
@@ -546,7 +546,7 @@ def verify_bank_with_code(
 
 def reject_bank_candidate(db: Session, user_id: int, supplier: str, candidate: int, reason: str) -> None:
     row = _pending_candidate(db, user_id, supplier, candidate)
-    suppliers.reject_candidate(db, supplier, candidate, user_id, _redact(reason.strip(), str(row["account_no"])))
+    suppliers.reject_candidate(db, supplier, candidate, user_id, redact(reason.strip(), str(row["account_no"])))
     db.commit()
 
 
@@ -578,7 +578,7 @@ def read_proof(
     return content, proof.filename, mimetypes.guess_type(proof.filename)[0] or "application/octet-stream"
 
 
-def _redact(reason: str, account: str | None) -> str:
+def redact(reason: str, account: str | None) -> str:
     return reason.strip().replace(account, "****") if account else reason.strip()
 
 
@@ -648,7 +648,7 @@ def decide_bank(
     row = _decision_row(db, finance_actor, supplier, "bank", submission_id, revision, decision, reason)
     fields = row["protected_fields"]
     account = crypto.decrypt(fields["account_no"])
-    reason = _redact(_redact(reason, account), confirmed_account_no)
+    reason = redact(redact(reason, account), confirmed_account_no)
     now = business_now()
     version = policy_for(db, now.astimezone(IST).date())
     if decision == "verify":
