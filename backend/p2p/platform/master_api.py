@@ -867,15 +867,19 @@ def get_item(code: str, db: Db, ctx: MasterView, location: str | None = None, ov
 
 
 @router.get("/masters/locations")
-def list_locations(db: Db, ctx: PlacesView) -> list[dict[str, Any]]:
-    """The places of the company: how many items are held there and how much, usable only; where they came from."""
+def list_locations(db: Db, ctx: PlacesView, stock: bool = True) -> list[dict[str, Any]]:
+    """The places of the company: how many items are held there and how much, usable only; where they came from.
+    `stock=false` leaves the two stock figures out (a caller that only names the places skips summing the stock)."""
     source, synced_at = _erp_mark(db)
+    figures = (
+        "(select count(*) from stock_level s where s.location_code = l.code) as items, "
+        "coalesce((select sum(s.on_hand) from stock_level s where s.location_code = l.code), 0) as on_hand "
+        if stock
+        else "0 as items, 0 as on_hand "
+    )
     rows = db.execute(
         text(
-            "select l.code, l.name, l.type, l.city, l.state_code, "
-            "(select count(*) from stock_level s where s.location_code = l.code) as items, "
-            "coalesce((select sum(s.on_hand) from stock_level s where s.location_code = l.code), 0) as on_hand "
-            "from location l order by l.code"
+            "select l.code, l.name, l.type, l.city, l.state_code, " + figures + "from location l order by l.code"  # noqa: S608 - a fixed fragment
         )
     ).mappings()
     return [
@@ -885,8 +889,7 @@ def list_locations(db: Db, ctx: PlacesView) -> list[dict[str, Any]]:
             "type": r["type"],
             "city": r["city"],
             "state_code": r["state_code"],
-            "items": int(r["items"]),
-            "on_hand_usably": _q4(r["on_hand"]),
+            **({"items": int(r["items"]), "on_hand_usably": _q4(r["on_hand"])} if stock else {}),
             "source": source,
             "synced_at": synced_at,
         }

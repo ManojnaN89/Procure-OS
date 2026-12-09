@@ -49,6 +49,7 @@ from p2p.platform import (
     task_lifecycle,
     worker,
 )
+from p2p.platform.read_memo import remembered
 from p2p.platform.rows import rows as _rows
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents, mrp_shares, notes, quote_sheet, rfq_document, route, templates
@@ -127,6 +128,7 @@ def _org_setting(db: Session, key: str, default: str) -> str:
     return str(value) if value else default
 
 
+@remembered
 def _app_setting(db: Session, key: str, default: str) -> str:
     value = db.execute(text("select value from app_setting where key = :k"), {"k": key}).scalar()
     return str(value) if value else default
@@ -173,6 +175,7 @@ def scoped_out(db: Session, item_code: str, uom: str | None, as_of: date, locati
     return list(dict.fromkeys(f"{r[0]} applies in {words.get(r[1] or r[2], r[1] or r[2])} only" for r in rows))
 
 
+@remembered
 def _supplier_name(db: Session, code: str) -> str:
     row = db.execute(text("select coalesce(trade_name, legal_name) from supplier where code = :c"), {"c": code}).first()
     return str(row[0]) if row else code

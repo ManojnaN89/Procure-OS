@@ -54,6 +54,8 @@ const Auth = {
       this.clear();
       this.showLogin();
     }
+    const method = (options.method || "GET").toUpperCase();
+    if (res.ok && method !== "GET" && !/^\/api\/(ai|auth|notifications)\//.test(String(url)) && typeof Nav !== "undefined") Nav.markWritten();
     return res;
   },
 

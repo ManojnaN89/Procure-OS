@@ -164,13 +164,15 @@ const RequisitionsView = {
       const query = new URLSearchParams();
       if (this.mine) query.set("mine", "true");
       if (this.sourcing) query.set("buying", "true");
-      const [rows, material, rfqs] = await Promise.all([
+      // the rows are drawn without waiting for the quotation requests: they only decide the "Send RFQs" button
+      const rfqsRead = this.sourcing ? this.readRfqs() : null;
+      const [rows, material] = await Promise.all([
         API.getJSON(`/api/requisitions${query.size ? `?${query}` : ""}`),
         this.includeMaterial ? API.getJSON("/api/material-requests/mine?worklist=true") : { requests: [] },
-        this.sourcing ? this.readRfqs() : new Map(),
       ]);
       if (!wrap.isConnected || turn !== this.listTurn) return;
-      for (const row of rows) row.rfq_work = this.quotationWork(row, rfqs);
+      for (const row of rows) row.rfq_work = this.quotationWork(row, new Map());
+      rfqsRead?.then((rfqs) => { for (const row of rows) row.rfq_work = this.quotationWork(row, rfqs); });
       const materialByPurchase = new Map(material.requests.flatMap((r) => (r.purchases || []).map((p) => [p.id, r.no])));
       const purchases = rows.filter((r) => {
         const materialNo = materialByPurchase.get(r.id);

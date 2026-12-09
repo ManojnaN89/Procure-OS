@@ -6,8 +6,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.contracts import ContractUse
+from p2p.platform.read_memo import remembered
 
 
+@remembered
 def usage(db: Session, code: str) -> ContractUse:
     row = db.execute(text("select max_value from contract where code = :c"), {"c": code}).first()
     used = db.execute(

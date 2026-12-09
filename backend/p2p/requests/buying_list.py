@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas.words import count
 from p2p.mrp.buy_preview import Route, first_step, route_of, short_name
 from p2p.mrp.run_page import day
+from p2p.platform.read_memo import reading_once
 from p2p.platform.rows import rows
 from p2p.receiving import quality_steps
 from p2p.sourcing import route as buying_route
@@ -98,15 +99,16 @@ def summaries(db: Session, requests: list[dict[str, Any]], today: date, *, route
     mrp = {str(r["request_no"]) for r in rows(db, _FROM_MRP, n=numbers)} if routes else set()
     heads = {str(r["no"]): r for r in requests}
     out: dict[str, dict[str, Any]] = {}
-    for no, request in found.items():
-        lines = [checked[k] for k in sorted(request.po_lines) if k in checked]
-        out[no] = {"next_step": _next(request, lines)} | _action(request)
-        if router is not None:
-            out[no] |= {
-                "route_words": _route(db, router, request, today),
-                "asked_by": asked_by(heads[no], no in mrp),
-                "buy_step": _buy_step(db, router, request, today),
-            }
+    with reading_once(db):  # the previews read the same rules, documents and contracts for every line
+        for no, request in found.items():
+            lines = [checked[k] for k in sorted(request.po_lines) if k in checked]
+            out[no] = {"next_step": _next(request, lines)} | _action(request)
+            if router is not None:
+                out[no] |= {
+                    "route_words": _route(db, router, request, today),
+                    "asked_by": asked_by(heads[no], no in mrp),
+                    "buy_step": _buy_step(db, router, request, today),
+                }
     return out
 
 

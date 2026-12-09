@@ -17,6 +17,7 @@ from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
 from p2p.invoices import price_measures
 from p2p.platform import audit
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 
 if TYPE_CHECKING:
@@ -58,6 +59,7 @@ def _rule(row: dict[str, Any]) -> sel.SelectionRule:
     )
 
 
+@remembered
 def rule_for(db: Session, as_of: date) -> sel.SelectionRule:
     row = _in_force(db, as_of)
     if row is None:
