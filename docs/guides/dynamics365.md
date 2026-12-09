@@ -2,25 +2,16 @@
 
 ## Register the integration in Azure
 
-1. In Microsoft Entra ID, open **App registrations**, create a single-tenant app, and copy the directory (tenant) ID and application (client) ID. Under **Certificates & secrets**, create a client secret and copy its **Value**. Record the HTTPS origin of the Dynamics environment for the app’s resource URL. [Microsoft app registration guide](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
-2. For Finance and Operations, Microsoft lists **Microsoft Dynamics ERP** under **API permissions**. Follow its web-app permission and consent instructions. Under **System administration → Setup → Microsoft Entra applications**, register the client ID against a dedicated Dynamics service user. Give that user read access to the chosen entities for one legal entity and permission to run the posting action only if you enable outbound orders. The app-only token uses the environment URL with `/.default`. [Finance and Operations authentication](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/services-home-page#authentication)
-3. For Dataverse, create an **application user** for the app in the target environment and assign a role scoped to the mapped tables and legal entity. The application user’s role grants the app-only access. Delegated impersonation is for user sign-in flows. [Dataverse OAuth](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/authenticate-oauth), [Manage application users](https://learn.microsoft.com/en-us/power-platform/admin/manage-application-users)
+1. In Microsoft Entra ID, open App registrations, create a single-tenant app, and copy the directory (tenant) ID and application (client) ID. Under Certificates & secrets, create a client secret and copy its Value. Record the HTTPS origin of the Dynamics environment for the app’s resource URL. [Microsoft app registration guide](https://learn.microsoft.com/en-us/entra/identity-platform/quickstart-register-app)
+2. For Finance and Operations, Microsoft lists Microsoft Dynamics ERP under API permissions. Follow its web-app permission and consent instructions. Under System administration → Setup → Microsoft Entra applications, register the client ID against a dedicated Dynamics service user. Give that user read access to the chosen entities for one legal entity and permission to run the posting action only if you enable outbound orders. The app-only token uses the environment URL with `/.default`. [Finance and Operations authentication](https://learn.microsoft.com/en-us/dynamics365/fin-ops-core/dev-itpro/data-entities/services-home-page#authentication)
+3. For Dataverse, create an application user for the app in the target environment and assign a role scoped to the mapped tables and legal entity. The application user’s role grants the app-only access. Delegated impersonation is for user sign-in flows. [Dataverse OAuth](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/authenticate-oauth), [Manage application users](https://learn.microsoft.com/en-us/power-platform/admin/manage-application-users)
 
 ## Set up the ProcureOS connection
 
 The owner provisions the connection from the platform terminal. Save the public profile outside the repo. Enter the secret at the hidden prompt and rotate it by running the same command again. ProcureOS encrypts the value with its existing tenant encryption key and records the change in the audit log.
 
 ```json
-{
-  "driver": "dynamics365",
-  "api": "finance_operations",
-  "resource_url": "https://dynamics.example",
-  "tenant_id": "00000000-0000-0000-0000-000000000001",
-  "client_id": "00000000-0000-0000-0000-000000000002",
-  "company": "IN01",
-  "enabled_entities": ["item_master", "supplier_master"],
-  "modified_field": "modifiedon"
-}
+{"driver": "dynamics365", "api": "finance_operations", "resource_url": "https://dynamics.example", "tenant_id": "00000000-0000-0000-0000-000000000001", "client_id": "00000000-0000-0000-0000-000000000002", "company": "IN01", "enabled_entities": ["item_master", "supplier_master"], "modified_field": "modifiedon"}
 ```
 
 From `backend/` in the app environment, replace `company-slug` and the profile file path with your own.
@@ -29,7 +20,7 @@ From `backend/` in the app environment, replace `company-slug` and the profile f
 python -c "import json; from pathlib import Path; from getpass import getpass; from sqlalchemy.orm import Session; from p2p.erp import sync; from p2p.platform import routing; from p2p.platform.sod import Actor; slug='company-slug'; db=Session(routing.engine_for(slug)); sync.set_connection(db, Actor('service', 'cli'), tenant=slug, kind='api', config=json.loads(Path('path-to-dynamics-profile.json').read_text(encoding='utf-8')), client_secret=getpass('Entra client secret: ')); db.close()"
 ```
 
-Open **Data → ERP**, use **Test connection**, then **Sync now**. In the run log, open a refused row to see what to correct before retrying. A refused feed keeps its last accepted checkpoint.
+Open the ERP page under Integrations, use **Test connection**, then **Sync now**. In the run log, open a refused row to see what to correct before retrying. A refused feed keeps its last accepted checkpoint.
 
 When replacing a source with prior syncs, reconcile pending postings first. Confirm the source change by setting `bootstrap_from` in the public profile to the source name shown in the provisioning message.
 

@@ -4,14 +4,17 @@ Use **Dashboard** to see the work for your role. Open **Exceptions** when a case
 
 | Role | Work | Where to start |
 |---|---|---|
-| Requester | Ask for goods or services and confirm completed work | **Purchase Requisitions**, **Service Confirmations** |
+| Requester | Ask for goods or services and confirm completed work | **Purchase Requisitions**, **Service confirmations** |
 | Planner | Load ERP demand, run MRP, release shortages to Stores and follow the plan | **Material Planning**, **Demand Imports**, **Master Data** |
-| Store | Receive goods, confirm stock checks, issue and count stock. Can also load ERP demand | **Goods Receipt**, **Inventory**, **Material Requests** |
-| Quality | Inspect receipts and decide stock holds | **Quality Inspection**, **Quality Holds** |
+| Store | Receive goods, confirm stock checks, issue and count stock. Can also load ERP demand | **Goods receipts**, **Inventory**, **Material requests** |
+| Quality | Inspect receipts and decide stock holds | **Quality**, **On hold** |
 | Buyer | Source requests, compare quotes, send orders and manage suppliers | **Purchasing Workbench**, **Supplier Management** |
-| Approver | Decide requests, orders and other assigned approvals | **Approvals** → **Approval Inbox** |
+| Approver | Decide requests, orders and other assigned approvals | **Approvals** |
 | AP | Enter invoices, work mismatches and reconcile supplier statements | **Invoices**, **Reconciliation** |
-| Finance | Prepare runs, verify supplier bank details and reconcile payments | **Payments**, **Bank Lines**, **Budgets & Period Close** |
+| Manager | Decide requests above Rs 50,000, orders above Rs 1,00,000, awards, advances and budget changes. Watch exceptions | **Approvals**, **Exceptions**, **Budgets and period close** |
+| Operations | Plan and release shortages, run stock checks, receive, inspect and issue stock. Fix a held invoice when the goods shipped but no receipt is recorded | **Planning**, **Store**, **Receiving** |
+| Finance | Prepare runs, verify supplier bank details and reconcile payments | **Payments**, **Bank lines**, **Budgets and period close** |
+| Payment Preparer | Prepare payment runs and reconcile bank lines. Finance approves | **Payments**, **Bank lines** |
 | Admin | Manage people, policies, automation and the ERP connection | **Configuration**, **Integrations**, **Audit & Jobs** |
 | Supplier | Submit quotes, confirm orders, check payment status and send bank updates for verification | In the supplier portal, open **RFQs**, **Orders**, **Payments**, **Messages** or **Company** |
 

@@ -14,12 +14,12 @@ You can also describe what you need in the **Assistant** to draft a request.
 
 Open the request to see its status, who has it and what happens next. If it comes back, open it to read the approver's note.
 
-- Choose **Remind approver** if the request is waiting for a decision.
+- Choose **Remind** if the request is waiting for a decision.
 - Use **Withdraw** to take it back to draft, or **Cancel request** if you no longer need it. If buying has started, speak to the buyer.
 - Use **Copy request** to start a draft with the same lines. Look under **More** if the action is grouped there.
 
 ## Confirm a service
 
-Open **Service Confirmations** when it appears. Under **To confirm**, enter the work done as a percentage, quantity or amount, then choose **Confirm service**. You can confirm part now and the rest later. The supplier invoice stays on hold for any work still to confirm. If an invoice is held because the service is not confirmed, it comes to you, the requester who asked for it, with the reason in small grey words.
+Open **Service confirmations** when it appears. Under **To confirm**, enter the work done as a percentage, quantity or amount, then choose **Confirm service**. You can confirm part now and the rest later. The supplier invoice stays on hold for any work still to confirm. If an invoice is held because the service is not confirmed, it comes to you, the requester who asked for it, with the reason in small grey words.
 
 To correct an entry, open **Your confirmations**. If the sidebar entry is hidden, use **Services to confirm** on **Dashboard** to reach the page. Select the entry, give a reason and choose **Reverse confirmation**. After the correction window it goes for approval. If the invoice is already booked, ask AP about a credit note.

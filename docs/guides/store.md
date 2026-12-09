@@ -4,10 +4,10 @@ Start on **Dashboard** for due deliveries, checks to confirm and material reques
 
 ## Check stock for a material request
 
-1. Open **Material Requests** → **Stock Checks** and choose **Confirm check**. Review what can be covered from stock, what is already on order and what must be bought.
+1. Open **Material requests** → **Stock Checks** and choose **Confirm check**. Review what can be covered from stock, what is already on order and what must be bought.
 2. To lower the shelf quantity, choose **Correct**, give a reason and choose **Save correction**. Use a stock count if you find more.
 3. Choose **Confirm and set aside**. This reserves stock and raises purchase requests for shortages. Review and submit any drafts that come to you. A purchase request the store check makes for a shortage is made by the system, so it needs no approval at any value.
-4. Open **Requests** under **Material Requests**. Use **Run store check** to start a check and **Issue for production** → **Issue what is set aside** to issue the reserved stock. If the need is cancelled, choose **Cancel request** with a reason.
+4. Open **Requests** under **Material requests**. Use **Run stock check** to start a check and **Issue for production** → **Issue what is set aside** to issue the reserved stock. If the need is cancelled, choose **Cancel request** with a reason.
 
 Planning owns ERP demand. Stores can also load a demand file in **Demand Imports** → **Load from the ERP**. Choose **Check file**, fix any refused rows, then **Load file**. **Import history** shows what changed. Check **Exceptions** if stock was already issued against a reduced or cancelled need.
 
@@ -15,16 +15,16 @@ A store check for a manual request uses free stock at its location after existin
 
 ## Receive goods
 
-1. Open **Goods Receipt** → **Inbound Deliveries** and choose **Receive goods** on the order. Count what arrived. Enter received and rejected quantities, the reason for any rejection, delivery details and serial numbers where required.
+1. Open **Goods receipts** → **Inbound Deliveries** and choose **Receive goods** on the order. Count what arrived. Enter received and rejected quantities, the reason for any rejection, delivery details and serial numbers where required.
 2. Choose **Review receipt**, check the figures and choose **Post receipt**. Goods needing inspection go to quarantine. Ask Quality to inspect them. Excess goods wait for the buyer. When received goods are accepted, an invoice that was waiting for them clears by itself.
-3. To correct a posted receipt, open it in **Goods Receipts** and use **Reverse receipt** with a reason. After the correction window use **Propose reversal** when offered. If goods were issued or an invoice matched, check with the buyer and AP.
+3. To correct a posted receipt, open it in **Goods receipts** and use **Reverse receipt** with a reason. After the correction window use **Propose reversal** when offered. If goods were issued or an invoice matched, check with the buyer and AP.
 
 If a supplier says goods have shipped but no receipt is recorded, the held invoice task comes to Operations (the people who receive), with the reason in small grey words.
 
-For goods without an order, go to **Unordered Receipts** and choose **Record goods**. The purchase manager decides and the buyer raises the order. Once it has been sent, open the record and choose **Post the goods receipt**. For a rejected case, enter the challan and vehicle and choose **Mark returned**.
+For goods without an order, go to **Receive without order** and choose **Record goods**. The purchase manager decides and the buyer raises the order. Once it has been sent, open the record and choose **Post the goods receipt**. For a rejected case, enter the challan and vehicle and choose **Mark returned**.
 
 ## Issue, count, transfer or hold stock
 
 In **Inventory** → **Stock**, open **Actions** on the item. Use **Issue** to record who took stock, **Count** to record the usable quantity, **Transfer** to record a completed move, or **Hold** to set suspect stock aside. If an issue needs safety stock, use **Ask to use safety stock** and give a reason for your manager. On a material request, use **Use safety stock** when offered.
 
-Use **Held** → **Decide** to review an eligible hold. Enter the quantities and reason, then choose **Save decision**. To return blocked goods, go to **Supplier Returns** → **Held stock**, open the hold, enter the quantity and reason, and choose **Return to supplier**. Open the draft under **Returns**, enter the challan and vehicle, and choose **Dispatch return**. Use **Cancel draft** if it should stay in stock, or **Scrap** on the hold to write off goods with a reason.
+Use **Held** → **Decide** to review an eligible hold. Enter the quantities and reason, then save the decision. To return blocked goods, go to **Returns to supplier** → **Held stock**, open the hold, enter the quantity and reason, and choose **Return to supplier**. Open the draft under **Returns**, enter the challan and vehicle, and choose **Dispatch return**. Use **Cancel draft** if it should stay in stock, or **Scrap** on the hold to write off goods with a reason.
