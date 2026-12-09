@@ -1096,6 +1096,7 @@ const RequisitionsView = {
                 }
                 const result = await API.postJSON(`/api/requisitions/${path}/submit`, {});
                 if (!result.ok) failures.push(`${id}: ${this.failWords(result, "Review before submitting.")}`);
+                else if (result.data.status === "held") failures.push(`${id} held: ${result.data.reason || "it needs a person to review it"}`);
                 else if (result.data.next?.message) destinations.push([result.data.next.message, result.data.next.next_owner].filter(Boolean).join(" · "));
               } catch {
                 failures.push(`${id} could not be submitted`);
@@ -1256,8 +1257,10 @@ const RequisitionsView = {
       <textarea id="lowerReason" rows="2" placeholder="Reason for reducing the quantity"></textarea></div>
       <button type="button" class="btn btn-primary btn-sm" id="lowerOk">Approve with these quantities</button>
     </div>` : "";
-    const held = r.approval?.held_reason ? `<strong>Held for a person:</strong> ${this.esc(r.approval.held_reason)}` : "";
-    return `<div id="actionNote" class="note-line" role="status" data-held-reason>${held}</div>
+    // held before submitting (demand check) or by the approval check: one callout with the server's reason
+    const why = r.held_reason || r.approval?.held_reason;
+    const held = !compact && why ? UI.callout("warning", "Held for review, not submitted", this.esc(why)) : "";
+    return `${held}<div id="actionNote" class="note-line" role="status"></div>
       <section id="reasonBox" class="u-mt-3" hidden>
         <p id="reasonWhat" class="u-strong u-mt-0 u-mb-2"></p>
         <label class="field" for="reasonText">Reason (required)<textarea id="reasonText" rows="2"></textarea></label>
@@ -1672,6 +1675,12 @@ const RequisitionsView = {
     const href = `#/requisitions/${encodeURIComponent(r.id)}`;
     const act = async (verb, body, btn) => {
       const res = await this.send(btn, `/api/requisitions/${encodeURIComponent(r.id)}/${verb}`, body, note(), "That did not go through.");
+      if (res.ok && verb === "submit" && res.data.status === "held") {
+        // the server kept the request as a draft for a person to review: say so, with its reason
+        UI.actionToast({ outcome: "Held", number: r.id, detail: res.data.reason, href, kind: "warning" });
+        await after();
+        return;
+      }
       if (res.ok) {
         const next = res.data.next || (verb === "source" ? this.sourcingDestination(res.data) : null);
         UI.actionToast({ outcome: verb === "approve" && next?.status === "submitted" ? "Approval recorded" : outcomes[verb],

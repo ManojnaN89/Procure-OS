@@ -439,6 +439,12 @@ const WorkspaceView = {
           if (note) note.textContent = (res.data && typeof res.data.detail === "string" && res.data.detail) || "The request was not submitted. Try again.";
           return;
         }
+        if (res.data.status === "held") {
+          UI.actionToast({ number: no, outcome: "Held", detail: res.data.reason, kind: "warning",
+            href: `#/requisitions/${encodeURIComponent(no)}` });
+          await this.mount(container, { heading, dashboard });
+          return;
+        }
         UI.actionToast({ number: no, outcome: "submitted", next: res.data.next,
           detail: res.data.next ? "" : "Open the request to see its current stage",
           href: Auth.can("track.view") ? TrackView.href(no) : `#/requisitions/${encodeURIComponent(no)}` });

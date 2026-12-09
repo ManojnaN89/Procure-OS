@@ -11,8 +11,8 @@ const TYPE_LABELS = {
   stale_requisition: "Request delayed",
   budget_overrun: "Budget overrun",
   contract_expiring: "Contract expiring",
-  autopilot_progress: "Autopilot",
-  autopilot_stop: "Autopilot hold",
+  autopilot_progress: "Automated action",
+  autopilot_stop: "Automated hold",
 };
 
 const Notifications = {
@@ -124,7 +124,7 @@ const Notifications = {
     const ref = n.related_id || n.message?.match(UI.documentPattern())?.[0] || "";
     const prefix = String(ref).split("-")[0];
     const document = ({ RFQ: "RFQ", PO: "PO", REQ: "REQ", PR: "PR", PYR: "PYR", GRN: "GR", SUP: "SUP", INV: "INV", PI: "INV" })[prefix];
-    if (type.startsWith("autopilot")) return UI.pill("AP", "info");
+    if (type.startsWith("autopilot")) return UI.pill("Auto", "info");
     return UI.pill(document || this.labelFor(type), n.severity === "high" ? "blocked" : "draft");
   },
 

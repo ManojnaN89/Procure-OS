@@ -766,19 +766,21 @@ const ReceivingView = {
       });
     } catch {
       result = { ok: false, data: { detail: "The server could not be reached; the receipt was not posted. Try again." } };
-    } finally {
-      button.disabled = false;
     }
     if (!result.ok) {
+      button.disabled = false;
       note.textContent = result.data.detail || "The receipt was not posted.";
       return;
     }
+    // Posted: Post stays off until the page is drawn again from the server, so the same goods cannot be received twice.
+    const editor = box.parentElement;
     try { sessionStorage.removeItem(this.draftKey(poNo)); } catch { /* Receipt was already posted. */ }
     const href = this.recordHref(result.data.receipt, "receipts");
     const waiting = result.data.pending_inspection; // the lines waiting for inspection (an empty list when none)
     const message = (Array.isArray(waiting) ? waiting.length : waiting) ? "Waiting for quality inspection" : "Recorded against the purchase order";
     UI.actionToast({ number: result.data.receipt, outcome: "posted", next: { message, documents: [{ no: poNo }, { no: result.data.return_no }] }, href });
-    if (box.isConnected) window.location.hash = href;
+    if (box.isConnected) await this.openOrder(poNo, editor);
+    if (editor?.isConnected) window.location.hash = href;
   },
 
   async renderDetail(container, id, inspection = false) {

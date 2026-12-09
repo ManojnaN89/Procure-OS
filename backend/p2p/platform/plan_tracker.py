@@ -1016,7 +1016,7 @@ def _component_stage(row: dict[str, Any]) -> dict[str, Any]:
         return {"stage": stage, "state": state, "no": row["request_no"], "href": f"#/requisitions/{row['request_no']}"}
     if row["autopilot_status"] == "held":
         return {
-            "stage": "Held by Autopilot",
+            "stage": "Held by an automated action",
             "state": "blocked",
             "no": row["mr_no"],
             "href": f"#/material-requests/{row['mr_no']}" if row["mr_no"] else "",

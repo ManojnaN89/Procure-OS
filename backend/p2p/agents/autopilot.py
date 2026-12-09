@@ -750,7 +750,7 @@ def _write(
             from p2p.agents import autopilot_feedback
 
             ref = str(subject["ref"])
-            title = f"Autopilot queued {ref}" if phase == "queued" else f"Autopilot sent {ref}"
+            title = f"Automated action queued {ref}" if phase == "queued" else f"Automated action sent {ref}"
             autopilot_feedback.record(db, tenant, str(subject["type"]), ref, title)
     return Decision(
         outcome == "allow",
@@ -962,7 +962,7 @@ def may_do(
             tenant,
             str(subject["type"]),
             ref,
-            f"Autopilot paused {ref}: {message}",
+            f"Automated action paused {ref}: {message}",
             assignee=assignee,
             stopped=True,
             task_id=task_id,

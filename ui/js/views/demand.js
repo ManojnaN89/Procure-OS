@@ -687,7 +687,7 @@ const DemandView = {
     const held = autopilot.find((row) => row.status === "held");
     const check = materials.find((row) => row.stock_check);
     const waiting = requests.find((row) => row.status === "submitted" || row.status === "draft" || row.status === "returned");
-    const next = held ? `Review the Autopilot hold${held.owner ? ` with ${this.esc(held.owner)}` : ""}.
+    const next = held ? `Review the automated hold${held.owner ? ` with ${this.esc(held.owner)}` : ""}.
       <a href="#/exceptions?mine=false">Open exceptions</a>`
       : check ? `Stores confirms ${this.resultLink("check", check.stock_check)}.`
       : waiting ? `${this.resultLink("request", waiting.no)} · ${this.esc(this.requestProgress(waiting))}.`

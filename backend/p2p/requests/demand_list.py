@@ -698,13 +698,55 @@ def advance(
     return results
 
 
+INCOMPLETE = "needs complete evidence"  # how the Autopilot gate words a check whose facts are missing
+
+
+def held_reason(db: Session, rows: list[dict[str, Any]]) -> str:
+    """Why demand lines are held, in words: the Autopilot stop on the held task, else the need check's own sentence."""
+    from p2p.agents.autopilot_activity import _stop_reason  # noqa: PLC0415, SLF001 - the one wording of a stop
+
+    stop = (
+        db.execute(
+            text("select * from autopilot_log where task_id = :t and decision = 'stop' order by id desc limit 1"),
+            {"t": rows[0]["task_id"]},
+        )
+        .mappings()
+        .first()
+    )
+    if stop:
+        said = str(stop["reason_text"] or "")
+        if said.endswith(INCOMPLETE):  # a check with nothing to go on is not a check that failed
+            return f"{said.removesuffix(INCOMPLETE)}could not be checked: a price, an account or a budget is missing."
+        return _stop_reason(dict(stop))
+    found = (recommendations.get(db, r["recommendation_id"]) for r in rows if r["recommendation_id"])
+    notes = sorted({rec["summary"] for rec in found if rec})
+    return " ".join(notes) or "It needs a person to review it."
+
+
+def request_hold(db: Session, request_no: str) -> str | None:
+    """The reason a draft request's demand is held for a person, or None when nothing holds it."""
+    held = [
+        dict(r)
+        for r in db.execute(
+            text("""
+                select distinct d.* from autopilot_demand_link l join autopilot_demand_line d on d.id = l.demand_id
+                where l.document_type = 'request' and l.document_ref = :n and d.status = 'held' order by d.id
+            """),
+            {"n": request_no},
+        ).mappings()
+    ]
+    return held_reason(db, held) if held else None
+
+
 def _response(db: Session, results: list[DemandDecision]) -> dict[str, Any]:
     ids = [r.demand_id for r in results]
     pr_nos, mr_nos = _documents(db, ids)
     actors = workflow.approval_actors(db, pr_nos) if pr_nos else {}
     distinct = set(actors.values())
+    status = results[0].status
     return {
-        "status": results[0].status,
+        "status": status,
+        **({"reason": held_reason(db, [_get(db, i) for i in ids])} if status == "held" else {}),
         "demand_ids": ids,
         "request_nos": pr_nos,
         "material_request_nos": mr_nos,
@@ -1096,7 +1138,9 @@ def store_holds(db: Session, user_id: int, *, location: str | None = None) -> li
         verb = "is" if line_count == 1 else "are"
         owner = hold["owner"] or "Unassigned"
         reason = hold["reason"].rstrip(".")
-        hold["message"] = f"{lines} of {hold['order_no']} {verb} held by Autopilot: {reason}. {hold['role']}: {owner}."
+        hold["message"] = (
+            f"{lines} of {hold['order_no']} {verb} held by an automated action: {reason}. {hold['role']}: {owner}."
+        )
     return list(holds.values())
 
 

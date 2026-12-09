@@ -161,6 +161,38 @@ def list_shortages(db: Db, ctx: Viewer, planning: bool = False) -> list[dict[str
     return [{k: _shown(v) for k, v in row.items()} for row in rows]
 
 
+class ShortageRequest(BaseModel):
+    mr_no: str = Field(min_length=1)
+    item_code: str = Field(min_length=1)
+
+
+@router.post("/api/shortages/request")
+def request_for_shortage(payload: ShortageRequest, db: Db, ctx: Ctx) -> dict[str, Any]:
+    """Create the purchase request for a confirmed shortage, or open the one that already buys for it."""
+    place = db.execute(
+        text(
+            "select m.location_code, m.department_code from material_request m "
+            "join material_request_line l on l.mr_no = m.no where m.no = :m and l.item_code = :i limit 1"
+        ),
+        {"m": payload.mr_no, "i": payload.item_code},
+    ).first()
+    if place is None:
+        raise HTTPException(404, "Not found")
+    if not can(db, ctx.user_id, "request.create", location=place[0], department=place[1]):
+        raise HTTPException(403, "You cannot create purchase requests for this place.")
+    requester = org_code_of(db, ctx.user_id)
+    if requester is None:
+        raise HTTPException(403, "Link your login to a person in the company before creating a request.")
+    try:
+        made = material.buy_shortfall(
+            db, user(ctx.user_id), ctx.slug, payload.mr_no, payload.item_code, requester=requester
+        )
+    except material.MaterialError as exc:
+        raise HTTPException(409, str(exc)) from None
+    request_no = made["request_no"]
+    return {**made, "next": decision_followup.request_for_user(db, request_no, ctx.user_id) if request_no else None}
+
+
 @router.post("/api/inventory/holds", status_code=201)
 def hold(payload: dict[str, Any], db: Db, ctx: Quality) -> dict[str, Any]:
     """Hold usable stock as quarantine or blocked, with a reason."""

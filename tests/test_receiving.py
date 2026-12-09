@@ -292,6 +292,24 @@ def test_goods_above_the_tolerance_are_refused_before_receipt_or_stock_changes(s
     assert at_limit.accepted == {1: D("21")} and at_limit.excess == {1: D(0)}
 
 
+def test_the_same_full_receipt_posted_twice_is_refused_and_takes_nothing_more_into_stock(
+    store: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # given an order received in full (a screen that kept its old figures would offer the same receipt again)
+    po_no, _ = _sent(store)
+    _receive(store, po_no, "10")
+    on_hand, receipts = _on_hand(store), store.execute(text("select count(*) from goods_receipt")).scalar_one()
+
+    # when the same quantity is posted again
+    with pytest.raises(ReceiptError) as refusal:
+        _receive(store, po_no, "10")
+
+    # then it is refused and nothing was received or put into stock
+    assert refusal.value.status == 409 and "is received" in str(refusal.value)
+    assert _on_hand(store) == on_hand
+    assert store.execute(text("select count(*) from goods_receipt")).scalar_one() == receipts
+
+
 def test_a_category_with_its_own_tolerance_uses_it(store: Session, outbox: Outbox) -> None:  # noqa: F811
     store.execute(text("update item set category_code = 'C2' where code = 'D'"))
     store.commit()

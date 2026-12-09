@@ -3,7 +3,7 @@
 Read only. Each line is what the store confirmed it cannot cover, with the order it is for and the draft purchase request
 it went into. A line stops showing when the request buying for it is cancelled or rejected; a newer confirmed check for
 the same material request replaces what an older one saw. A line nothing was raised for (no price to estimate) stays,
-with the request fields empty. Earliest need-by first.
+with the request fields empty, until a person asks for the purchase request (`material.buy_shortfall`). Earliest need-by first.
 """
 
 from decimal import Decimal
@@ -187,7 +187,8 @@ def planning(db: Session, user_id: int) -> list[dict[str, Any]]:
         key = place, dept
         if key not in create_scope:
             create_scope[key] = permissions.can(db, user_id, "request.create", location=place, department=dept)
-        row["can_create"] = row["uom"] == row.pop("purchase_uom") and create_scope[key]
+        row.pop("purchase_uom")
+        row["can_create"] = create_scope[key]
         req = row["request_no"]
         row["can_remind"] = row["request_status"] == "submitted" and (
             (reader.person is not None and reader.person == row["requester"])

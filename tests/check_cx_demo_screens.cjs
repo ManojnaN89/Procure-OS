@@ -1401,12 +1401,12 @@ test("the Tracker tab draws documents as a tree, with the page's own node marked
 test("a draft request held for a person shows the reason on its page, in words", () => {
   const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
   const view = load("views/requisitions.js", "RequisitionsView", {
-    Auth: { can: () => true }, Notifications: { subscribe() {} }, UI: {}, escapeHtml, plural: load("badges.js", "plural"), statusBadge: (status) => status,
-    businessToday: () => "2026-12-04",
+    Auth: { can: () => true }, Notifications: { subscribe() {} }, UI: { callout: (tone, title, text) => `<div class="callout ${tone}"><strong>${title}</strong> ${text}</div>` },
+    escapeHtml, plural: load("badges.js", "plural"), statusBadge: (status) => status, businessToday: () => "2026-12-04",
   });
   const held = view.actionFields({ approval: { held_reason: "No budget set for cost centre CC-PRD / GL 5240" }, lines: [] });
   const none = view.actionFields({ approval: {}, lines: [] });
 
-  assert.match(held, /Held for a person:<\/strong> No budget set for cost centre CC-PRD \/ GL 5240/);
-  assert.doesNotMatch(none, /Held for a person/);
+  assert.match(held, /Held for review, not submitted[\s\S]*No budget set for cost centre CC-PRD \/ GL 5240/);
+  assert.doesNotMatch(none, /Held for review/);
 });

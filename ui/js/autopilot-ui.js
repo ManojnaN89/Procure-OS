@@ -159,7 +159,7 @@ const AutopilotUI = (() => {
     const report = "#/automated-report" + (plant ? "?" + new URLSearchParams({ plant }) : "");
     const link = `<div class="dash-list-foot"><a class="dash-text-link" href="${esc(report)}" aria-label="View all Autopilot activity">Open report</a></div>`;
     const paint = (body, context) => { panel.innerHTML = DashKit.section({
-      title: role === "director" ? "Autopilot health" : "Autopilot today", body: body + link, context,
+      title: role === "director" ? "Automation health" : "Automated actions today", body: body + link, context,
     }); };
     async function load(message = "") {
       paint('<p class="dash-empty" role="status">Loading…</p>');
