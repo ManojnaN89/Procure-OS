@@ -232,7 +232,8 @@ def import_statement(
     flagged: list[tuple[rules.Result, str | None]] = []
     for r in results:
         found = r
-        if live is not None and r.on is not None and r.on < live:
+        # only a line with nothing on our side is explained by the go-live date; a line we hold stays as matched
+        if live is not None and r.on is not None and r.on < live and r.outcome == "only_theirs":
             found = rules.Result(
                 r.row, r.on, r.doc_type, r.doc_no, r.their_amount, None, None, "only_theirs",
                 f"before our records start ({live:%d %b %Y})",

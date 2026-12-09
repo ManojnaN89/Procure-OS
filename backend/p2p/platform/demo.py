@@ -27,7 +27,7 @@ import csv
 import importlib.util
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -558,7 +558,7 @@ def reset_company(
         _write_credentials(credentials, slug, written)
         result.credentials_file = credentials
     if state == "live":
-        go_live(slug)
+        go_live(slug, since=_history_start(demo))
     if demo.data.get("autopilot_policy"):
         with Session(routing.engine_for(slug)) as db:
             _publish_demo_policy(db, demo, slug)
@@ -862,10 +862,19 @@ def _user(db: Session, slug: str, code: str) -> int:
     return found
 
 
-def go_live(slug: str) -> None:
-    """A demo company made from its profile goes straight to live, when its setup is ready (D-04)."""
+def _history_start(demo: DemoCompany) -> date | None:
+    """The first day of the profile's history: the demo company's books start there, so its documents are on them."""
+    start = (demo.data.get("history") or {}).get("start")
+    return date.fromisoformat(str(start)) if start else None
+
+
+def go_live(slug: str, since: date | None = None) -> None:
+    """A demo company made from its profile goes straight to live, when its setup is ready (D-04). `since` dates the
+    go-live back to where its history starts (a supplier statement of that year then reconciles, not "before our
+    records")."""
     with Session(routing.engine_for(slug)) as db:
         found = readiness.check(db, slug, group="setup")
     if not found.ready:
         raise DemoError(f"not ready: {', '.join(found.blockers)}")
-    company_state.move(slug, "live", actor=audit.SYSTEM, reason="demo company made from its profile", path="demo")
+    at = datetime.combine(since, time(12), tzinfo=UTC) if since else None
+    company_state.move(slug, "live", actor=audit.SYSTEM, reason="demo company made from its profile", path="demo", at=at)

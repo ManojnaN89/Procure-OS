@@ -774,3 +774,26 @@ def test_given_a_micro_supplier_past_its_deadline_when_the_year_ends_then_princi
     assert got["suppliers"] and D(got["total_principal"]) >= total
     row = next(r for r in got["suppliers"] if r["supplier_code"] == "S1")
     assert D(row["principal"]) == total
+
+
+def test_given_a_go_live_date_when_a_statement_has_older_lines_then_only_those_we_do_not_hold_are_before_our_records(
+    ledger: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:  # noqa: F811
+    # R3.1: a line before go-live that we hold (an invoice we matched) stays matched; one with nothing on our side is "only theirs"
+    po_no, _ = _goods(ledger, qty="10", price="100")
+    inv = _invoice(ledger, po_no, number="OLD-1", on=date(2026, 1, 20))
+    total = ledger.execute(text("select total from invoice where no = :n"), {"n": inv.no}).scalar_one()
+    monkeypatch.setattr(vendor_statement, "_live_on", lambda db: date(2026, 3, 1))
+    data = (
+        "date,type,document_no,amount,reference\n"
+        f"2026-01-20,invoice,OLD-1,{total},\n"
+        "2026-01-25,invoice,OLD-2,500.00,\n"
+    ).encode()
+
+    got = vendor_statement.import_statement(ledger, "S1", data, "old.csv", 1)
+
+    by_no = {r["doc_no"]: r for r in got["results"]}
+    assert (by_no["OLD-1"]["outcome"], by_no["OLD-1"]["our_ref"]) == ("matched", inv.no)
+    assert by_no["OLD-2"]["outcome"] == "only_theirs"
+    assert "before our records start (01 Mar 2026)" in by_no["OLD-2"]["reason"]
+    assert (got["matched"], got["only_theirs"]) == (1, 1)

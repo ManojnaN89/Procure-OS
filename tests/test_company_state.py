@@ -3,6 +3,7 @@
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from p2p import cli
 from p2p.approvals import email_links
+from p2p.invoices import vendor_statement
 from p2p.main import app
 from p2p.platform import company_state, cutover, cutover_import, demo, ratelimit, routing, tenants, users, worker
 from p2p.platform.company_state import StateError, operator
@@ -230,3 +232,19 @@ def test_a_suspended_company_signs_nobody_in_and_its_links_and_jobs_wait(cutover
 @worker.register("test.state_probe")
 def _probe(ctx: worker.JobContext) -> None:
     return None
+
+
+def test_a_demo_company_is_live_from_where_its_history_starts_so_its_old_statements_reconcile(control_db: str) -> None:
+    # given: the Apex profile's history starts on 1 Nov 2025; when it goes live then: the books start there
+    slug = "sg" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(slug, load_reference=False).ok
+    try:
+        start = demo._history_start(demo.company("apex"))
+        assert start == date(2025, 11, 1)
+        at = datetime.combine(start, time(12), tzinfo=UTC)
+        company_state.move(slug, "live", actor=OPS, reason="demo", path="demo", at=at)
+        with Session(routing.engine_for(slug)) as db:
+            assert vendor_statement._live_on(db) == start
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(slug)

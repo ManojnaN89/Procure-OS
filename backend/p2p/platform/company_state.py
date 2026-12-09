@@ -126,14 +126,16 @@ def move(
     kind: str | None = None,
     path: str = "normal",
     db: Session | None = None,
+    at: datetime | None = None,
 ) -> StateChange:
     """Move a company to another state. A person's move (go-live) is written on the app's login and its audit row goes
-    into `db` (the caller commits); the platform team's and the system's on the owner's login. Raises StateError."""
+    into `db` (the caller commits); the platform team's and the system's on the owner's login. `at` dates the move
+    back (a demo company's go-live is where its history starts). Raises StateError."""
     if not reason or not reason.strip():
         raise StateError("a reason is needed", 422)
     owner = actor.kind != "user"
     opener = tenants._owner_control_session if owner else tenants.control_session  # noqa: SLF001 - the owner's moves
-    now = datetime.now(UTC)
+    now = at or datetime.now(UTC)
     with opener() as s:
         tenant = s.scalar(select(Tenant).where(Tenant.slug == slug).with_for_update())
         if tenant is None:
