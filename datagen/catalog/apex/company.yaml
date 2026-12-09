@@ -106,12 +106,15 @@ cost_centres:
 
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
-  REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
+  REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
+  REQ-01,request,0.00,50000.00,ANY,ANY,ANY,ANY,auto,2,2026-11-01,
   REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,2026-10-31
-  REQ-02,request,10000.01,100000.00,ANY,ANY,ANY,ANY,manager,2,2026-11-01,
+  REQ-02,request,50000.01,100000.00,ANY,ANY,ANY,ANY,manager,2,2026-11-01,
   REQ-03,request,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
-  REQ-B1,request,0.00,10000.00,ANY,PUR,ANY,ANY,auto,1,2025-04-01,
-  REQ-B2,request,10000.01,999999999.00,ANY,PUR,ANY,ANY,manager,1,2025-04-01,
+  REQ-B1,request,0.00,10000.00,ANY,PUR,ANY,ANY,auto,1,2025-04-01,2026-10-31
+  REQ-B1,request,0.00,50000.00,ANY,PUR,ANY,ANY,auto,2,2026-11-01,
+  REQ-B2,request,10000.01,999999999.00,ANY,PUR,ANY,ANY,manager,1,2025-04-01,2026-10-31
+  REQ-B2,request,50000.01,999999999.00,ANY,PUR,ANY,ANY,manager,2,2026-11-01,
   PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
   PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-11-01,
   PO-02,po,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
@@ -171,7 +174,8 @@ settings:
   - [approval_escalation_days, "2", Working days before a waiting request approval escalates to the approver's manager or the next approver]
   - [approval_otp_above, "500000.00", "Approving a purchase order above this value needs a code sent to the approver. Every decision from an email link needs a code whatever the value."]
   - [auto_approve_requires_budget, "true", Auto-approval only when budget is available]
-  - [system_requests_need_approval, "false", "A request from the ERP (purchase requisition, MRP result) needs no approval; manual, shortfall, reorder-point and forward-buy requests do"]
+  - [system_requests_need_approval, "false", "A request the system makes (the ERP's MRP, a stock check's or material request's shortfall, a reorder point, a joiner plan, an ERP purchase requisition) needs no approval; a person's request needs it above Rs 50,000 (rows REQ-01/REQ-02), forward buying always"]
+  - [system_request_sources, "mrp,erp_mrp,erp_pr,production_order,joiner,material_request,joiner_plan,replenishment", Which request sources count as the system's own]
   - [po_send_requires_confirmation, "false", Approved orders can be sent without a separate confirmation. Autopilot releases eligible orders under its own policy.]
   - [payment_run_otp_above, "0.00", "Approving a payment run above this total needs a one-time code (0: every run that pays money)"]
   - [tds_auto_confirm_zero, "true", "A zero TDS under the item category's own section needs no confirmation"]

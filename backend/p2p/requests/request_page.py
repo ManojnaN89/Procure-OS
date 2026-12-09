@@ -651,6 +651,29 @@ def _by_person(who: str | None) -> str:
     return AUTOMATED if not who or who in ("Autopilot", "Automatic", "System") else who
 
 
+def _automatic_approval(db: Session, head: dict[str, Any]) -> dict[str, Any]:
+    """The one history line for a request nobody had to approve: a request the system made says where from (the source
+    the decision rested on, as its audit row kept it); a person's says what limit its value was within."""
+    made = rows(
+        db,
+        "select after->>'system_request' as source from audit_event where entity = 'request' and entity_id = :n "
+        "and action = 'request.auto_approve' order by id desc limit 1",
+        n=head["no"],
+    )
+    at = _iso(head["decided_at"])
+    if made and made[0]["source"]:
+        return _event(f"No approval needed: made by the system from {made[0]['source']}", AUTOMATED, at)
+    band = rows(
+        db,
+        "select max_value from approval_rule where document = 'request' and rule_code = :c and version = :v",
+        c=head.get("rule_code"),
+        v=head.get("rule_version"),
+    )
+    top = Decimal(band[0]["max_value"]) if band else None
+    detail = f"Within the {money(top)} limit" if top is not None and Decimal(head["total_value"]) <= top else ""
+    return _event("Approved automatically", AUTOMATED, at, detail)
+
+
 def history(
     db: Session,
     head: dict[str, Any],
@@ -684,7 +707,7 @@ def history(
             _event(verbs[step["status"]], step["name"] or "Approver", _iso(step["acted_at"]), step["comment"] or "")
         )
     if approved_by == "policy" and head.get("decided_at"):
-        events.append(_event("Approved automatically", AUTOMATED, _iso(head["decided_at"])))
+        events.append(_automatic_approval(db, head))
     for row in rows(
         db,
         "select a.action, a.at, a.reason, coalesce(u.display_name, o.name) as name from audit_event a "

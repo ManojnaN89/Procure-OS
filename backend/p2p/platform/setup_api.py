@@ -23,7 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import autonomy, autopilot_policy, planning
-from p2p.approvals import deputies
+from p2p.approvals import deputies, system_requests
 from p2p.approvals import rules as approval_rules
 from p2p.approvals.rules import AMEND, BUYER_BAND_ERROR, buyer_band, chain_roles
 from p2p.formulas.calendar import business_today
@@ -249,11 +249,23 @@ POLICIES: dict[str, tuple[str, str, str, str, str, float | None, float | None, t
     "system_requests_need_approval": (
         "org",
         "bool",
-        "ERP requests need approval",
-        "Off: a request that comes from the ERP (its purchase requisition or MRP result) needs no approval here, because "
-        "the ERP approved it already; control stays at the order. Requests typed in by a person, the platform's own "
-        "shortfalls (stock check, reorder point, joiner plan) and forward buying always follow the approval rules",
+        "Requests the system makes need approval",
+        "Off: a request the system makes (from the sources listed below) needs no approval: it is approved when it is "
+        "made, at any value; control stays at the order. Requests a person makes, forward buying and the assistant's "
+        "drafts always follow the approval rules",
         "true",
+        None,
+        None,
+        (),
+    ),
+    system_requests.SOURCES_SETTING: (
+        "org",
+        "list",
+        "Sources of requests the system makes",
+        "The request sources that count as the system's own: mrp and erp_mrp (the ERP's MRP), erp_pr (an ERP purchase "
+        "requisition), production_order, joiner and material_request (a stock check's shortfall), joiner_plan, "
+        "replenishment (a reorder point)",
+        system_requests.DEFAULT_SOURCES,
         None,
         None,
         (),

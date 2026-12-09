@@ -1,9 +1,11 @@
-"""Requests that come from the ERP, and the company setting that lets them skip approval.
+"""Requests the system makes, and the company setting that lets them skip approval.
 
-The owner's rule (8 Dec 2026): a requisition the ERP raised (an ERP purchase requisition, an MRP result) was approved
-upstream, so when `system_requests_need_approval` is false it approves itself at any value. Everything else follows the
-approval rules: a request a person typed in, the platform's own shortfalls (a production order's stock check, a reorder
-point, a joiner plan) and forward buying. A request mixing an ERP line with any other source keeps the rules.
+The owner's rule (9 Dec 2026): a requisition the system makes (the ERP's MRP, a stock check or a material request's
+shortfall, a reorder point, a joiner plan, an ERP purchase requisition) needs no approval when
+`system_requests_need_approval` is false: it is approved when it is made, at any value. Which sources count is the
+company setting `system_request_sources`. A request a person made follows the approval rules (what they say about its
+value), and so do forward buying and the assistant's drafts. A request mixing a listed source with any other keeps the
+rules.
 """
 
 from typing import Any
@@ -14,13 +16,22 @@ from sqlalchemy.orm import Session
 from p2p.platform import settings
 
 SETTING = "system_requests_need_approval"
+SOURCES_SETTING = "system_request_sources"
 
-# the ERP sources whose requests need no approval here, in words (a material request's kind, a demand line's kind)
-ERP_SOURCES = {
+# The kinds `sources` finds behind a request, in words: a material request's kind (production_order, joiner, mrp,
+# erp_pr, and material_request for one a person raised: its shortfall is still made by the system), a demand line's
+# kind (erp_mrp, erp_pr, joiner_plan) or `replenishment` (a reorder point).
+SOURCE_WORDS = {
     "mrp": "the ERP's MRP",
     "erp_mrp": "the ERP's MRP",
     "erp_pr": "an ERP purchase requisition",
+    "production_order": "a stock check",
+    "joiner": "a stock check",
+    "material_request": "a stock check",
+    "joiner_plan": "a joiner plan",
+    "replenishment": "a reorder point",
 }
+DEFAULT_SOURCES = ",".join(SOURCE_WORDS)
 
 
 def need_approval(db: Session) -> bool:
@@ -28,9 +39,13 @@ def need_approval(db: Session) -> bool:
     return settings.value(db, SETTING, "true") != "false"
 
 
+def listed(db: Session) -> set[str]:
+    """The source kinds the company counts as the system's own (the setting `system_request_sources`)."""
+    return {kind.strip() for kind in settings.value(db, SOURCES_SETTING, DEFAULT_SOURCES).split(",") if kind.strip()}
+
+
 def sources(db: Session, no: str) -> set[str]:
-    """The kinds of source behind a request: a material request's kind (mrp, erp_pr, production_order, joiner ...), a
-    demand line's kind (erp_mrp, erp_pr ...) or `replenishment` (a reorder point). Empty for a request a person made."""
+    """The kinds of source behind a request, see `SOURCE_WORDS`. Empty for a request a person made."""
     head: Any = db.execute(text("select channel, requester, source_ref from request where no = :n"), {"n": no}).first()
     if head is None:
         return set()
@@ -40,7 +55,8 @@ def sources(db: Session, no: str) -> set[str]:
         return set()
     material = db.scalars(
         text(
-            "select distinct m.source_kind from material_request_buy b "
+            "select distinct case m.source_kind when 'manual' then 'material_request' else m.source_kind end "
+            "from material_request_buy b "
             "join material_request_line l on l.id = b.mr_line_id join material_request m on m.no = l.mr_no "
             "where b.request_no = :n and b.qty > 0 and l.status <> 'cancelled' and m.status <> 'cancelled'"
         ),
@@ -57,12 +73,11 @@ def sources(db: Session, no: str) -> set[str]:
 
 
 def origin(db: Session, no: str) -> str | None:
-    """Which ERP source a request came from, in words; None when any other source (or a person) is in it."""
+    """Which listed source a request came from, in words; None when a person made it or any source in it is not listed."""
     found = sources(db, no)
-    words = {ERP_SOURCES.get(kind) for kind in found}
-    if not found or None in words:  # any source that is not the ERP's keeps the rules
+    if not found or not found <= listed(db):  # one source that is not listed keeps the rules
         return None
-    return ", ".join(sorted(str(w) for w in words))
+    return ", ".join(sorted({SOURCE_WORDS.get(kind, kind.replace("_", " ")) for kind in found}))
 
 
 def waived_origin(db: Session, no: str) -> str | None:

@@ -76,6 +76,7 @@
 .rq-timeline td:nth-child(2) { width: 13rem; font-weight: 500; }
 .rq-auto { color: var(--color-primary-text); }
 .rq-auto::before { content: "\2726"; margin-right: var(--space-1); font-size: var(--text-xs); }
+.rq-auto .po-auto::before { content: none; } /* the link draws its own mark: one mark in the History, not two */
 
 /* The row menu and the route tip open over the table edge, so the wrapper does not clip them on a wide screen. */
 @media (min-width: 900px) {

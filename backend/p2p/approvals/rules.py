@@ -308,6 +308,17 @@ def human_rule(db: Session, document: str, value: Decimal, on_date: date, **scop
     return rule
 
 
+def automatic_limit(db: Session, document: str, value: Decimal, on_date: date, **scope: Any) -> Decimal:
+    """For a document whose rule needs a person: where automatic approval ends, the top of the lowest band that
+    approves itself, always below `value` (zero when there is no such band). For one that approves itself, the top of
+    its own band is `ApprovalRule.max_value`. The one limit a request has: the Autopilot reads it from here."""
+    try:
+        lowest = find_rule(db, document, PAISE, on_date, **scope)
+    except ApprovalRuleError:
+        return Decimal(0)
+    return min(lowest.max_value, value - PAISE) if lowest.is_automatic else Decimal(0)
+
+
 def amendment_rule(
     db: Session,
     document: str,
