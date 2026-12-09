@@ -202,3 +202,14 @@ test("the supplier's change is the buyer's decision with the server's figures, a
   const decided = view.changeBlock({ ...change, status: "accepted", can_decide: false, version_made: 2 });
   assert.doesNotMatch(decided, /chg-yes/);
 });
+
+test("an order the system issued says so in the header, with the Autopilot star; one a person issued does not", () => {
+  const { view } = world();
+  const head = (record) => {
+    const html = view.document({ ...order, record }, {});
+    return html.slice(html.indexOf("<header"), html.indexOf("</header>"));
+  };
+  assert.match(head({ sender: "Autopilot" }), /<dt>Issued by<\/dt><dd><a class="po-auto"[^>]*><span class="ap-star"[^>]*>✦<\/span>Autopilot/);
+  assert.doesNotMatch(head({ sender: "Neha Kulkarni" }), /Issued by/);
+  assert.ok((head({ sender: "Autopilot" }).match(/<dt>/g) || []).length <= 5);
+});

@@ -564,6 +564,7 @@ const PurchaseOrdersView = {
     const hover = (text) => text ? `<span title="${this.esc(text)}">${this.esc(text)}</span>` : "";
     const facts = [
       ["Waiting for", pending && po.waiting_for ? hover(po.waiting_for) : ""],
+      ["Issued by", po.record?.sender && UI.isAutomatedActor(po.record.sender) ? UI.automatedAction(po.id) : ""],
       ["From", this.fromFact(po)],
       ["Delivery", due ? UI.listDate(due) : ""],
       ["Received", lines.length ? this.esc(this.receivedWords(po)) : ""],
