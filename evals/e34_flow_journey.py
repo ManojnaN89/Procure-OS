@@ -768,8 +768,10 @@ def _run(ctx: Any) -> Outcome:
                 "buyer",
                 "sees one quote where two are wanted: writes the reason and clicks Award",
             ) as page:
-                page.locator("button.rfq-award").first.click()  # the only quote's Award button
-                page.locator(".rfq-award-dialog [data-award-reason]").fill(
+                page.locator("[data-award-supplier]").first.click()  # "Award all to this supplier" of the only quote
+                if page.locator('.rfq-award-dialog input[name="award-code"]').count():  # a listed reason, when one is asked
+                    page.locator('.rfq-award-dialog input[name="award-code"]').first.check()
+                page.locator(".rfq-award-dialog [data-award-note-text]").fill(
                     "The only approved supplier of spares; the line needs the belts"
                 )
                 page.locator(".rfq-award-dialog [data-confirm]").click()
@@ -808,7 +810,7 @@ def _run(ctx: Any) -> Outcome:
                     expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
                         suppliers[cheapest]["trade_name"].split()[0]
                     )
-                    page.locator("button.rfq-award.btn-primary").click()  # the recommended supplier's Award button
+                    page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
                     page.locator(".rfq-award-dialog [data-confirm]").click()
                     expect(page.locator("#appContent")).to_contain_text("Awarded")
                 d.mark(6)

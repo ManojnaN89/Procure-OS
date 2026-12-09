@@ -106,7 +106,8 @@ def _copy_order(db: Any, source: str, no: str) -> None:
             for r in db.execute(
                 text(
                     "select column_name from information_schema.columns where table_name = :t "
-                    "and coalesce(column_default, '') not like 'nextval%' order by ordinal_position"
+                    "and coalesce(column_default, '') not like 'nextval%' and is_identity = 'NO' and is_generated = 'NEVER' "
+                    "order by ordinal_position"
                 ),
                 {"t": table},
             )

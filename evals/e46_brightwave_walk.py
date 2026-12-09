@@ -416,9 +416,11 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
                     suppliers[cheapest]["trade_name"].split()[0]
                 )
-                page.locator("button.rfq-award.btn-primary").click()  # the recommended supplier's Award button
-                if page.locator(".rfq-award-dialog [data-award-reason]").count():
-                    page.locator(".rfq-award-dialog [data-award-reason]").fill("Two quotes; the cheaper one")
+                page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
+                if page.locator('.rfq-award-dialog input[name="award-code"]').count():  # a listed reason, when one is asked
+                    page.locator('.rfq-award-dialog input[name="award-code"]').first.check()
+                if page.locator(".rfq-award-dialog [data-award-note-text]").count():
+                    page.locator(".rfq-award-dialog [data-award-note-text]").fill("Two quotes; the cheaper one")
                 page.locator(".rfq-award-dialog [data-confirm]").click()
                 expect(page.locator("#appContent")).to_contain_text("Awarded")
             d.mark(6)
@@ -611,12 +613,14 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             with d.step("ap", f"opens {inv_house}: held because the service is not confirmed") as page:
                 d.go("ap", f"invoices/{inv_house}")
                 expect(page.locator("#appContent")).to_contain_text(re.compile("not confirmed", re.I))
-            with d.step("employee", "opens Confirm services: the housekeeping line; 100 percent; Confirm") as page:
+            with d.step("employee", "opens Service confirmations: the housekeeping line; Confirm; 100 percent") as page:
                 d.go("employee", "services")
+                page.locator(f"[data-svc-open^='{house_po}-']").first.click()  # the row's Confirm opens a side panel
                 card = page.locator(f"[data-po='{house_po}']").first
                 card.locator(".svc-basis").select_option("pct")
                 card.locator(".svc-value").fill("100")
                 card.locator(".svc-send").click()
+                page.get_by_role("tab", name="Your confirmations").click()
                 expect(page.locator("#svcDone")).to_contain_text(house_po)
             d.sync()
             work()

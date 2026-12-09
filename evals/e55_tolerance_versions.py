@@ -45,7 +45,9 @@ REQUIREMENT = (
 
 IST = ZoneInfo("Asia/Kolkata")
 FLIP = date(2026, 7, 1)  # Apex version 2 (spec 3.6)
-TOMORROW = lib.TODAY + timedelta(days=1)
+# the company's latest version may already start after today (Apex's version 3 starts on 9 Dec): a new one starts after it
+_LATEST = max(date.fromisoformat(r["effective_from"]) for r in lib.rows("master", "tolerance") if r.get("effective_from"))
+TOMORROW = max(lib.TODAY + timedelta(days=1), _LATEST + timedelta(days=1))
 
 
 # ---- the oracle: the raw tolerance files ------------------------------------------------------------------------------
@@ -494,7 +496,9 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
                 f"{done.no}: invoice.match audit rule_version {trail}, expected 'tolerance v{version}'",
             )
 
-    # ---- 3. version 3 from tomorrow, by two administrators -------------------------------------------------------------
+    NEW = max(v.number for v in tol.versions) + 1  # the dataset's latest version is 3 on Apex now: the new one is the next
+    PREV = NEW - 1
+    # ---- 3. the next version from tomorrow, by two administrators -------------------------------------------------------------
     admin2 = users.create_user(
         world.slug,
         f"admin2{world.slug}@eval.example",
@@ -571,7 +575,7 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         r.status_code == 202 and body.get("status") == "waiting" and pid,
         f"proposing version 3 answered {r.status_code} {r.text[:200]}",
     )
-    v2_price = tol.value(2, "price_pct", "ANY")
+    v2_price = tol.value(PREV, "price_pct", "ANY")
 
     # the spec names old and new but not their shape: a bare value or the D-22 proposal's {"value": ...}
     def shown(x: Any) -> Any:
@@ -631,9 +635,9 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
             f"the second administrator's approval answered {done.status_code} {done.text[:200]}",
         )
     after = {int(v["version"]): v for v in versions(h["admin"])}
-    v3 = after.get(3)
+    v3 = after.get(NEW)
     if check(v3 is not None, f"no version 3 after approval: {sorted(after)}"):
-        want3 = {**tol.values[2], ("price_pct", "ANY"): D("1.00")}
+        want3 = {**tol.values[PREV], ("price_pct", "ANY"): D("1.00")}
         got3 = {
             (x["key"], x.get("category") or "ANY"): D(x["value"])
             for x in v3.get("values", [])
@@ -644,12 +648,12 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
         )
         check(got3 == want3, f"version 3 is not version 2 with price_pct 1.00: {got3}")
         check(
-            str(after[2].get("effective_to")) == lib.TODAY.isoformat(),
-            f"version 2 ends {after[2].get('effective_to')}, expected {lib.TODAY}",
+            str(after[PREV].get("effective_to")) == lib.TODAY.isoformat(),
+            f"version {PREV} ends {after[PREV].get('effective_to')}, expected {lib.TODAY}",
         )
         check(
-            int(pick(after[2], "version")) == 2 and bool(after[2].get("in_force")),
-            "version 2 should still be in force today",
+            int(pick(after[PREV], "version")) == PREV and bool(after[PREV].get("in_force")),
+            f"version {PREV} should still be in force today",
             "medium",
         )
         early = put(
@@ -660,8 +664,8 @@ def _run(ctx: lib.Ctx, cleanup: ExitStack) -> Outcome:  # noqa: C901 - one scena
             f"a start today, before the latest version's start ({TOMORROW}), answered {early.status_code}",
         )
         tol.versions[-1].end = lib.TODAY  # the oracle learns version 3 as approved
-        tol.versions.append(Version(3, TOMORROW, None))
-        tol.values[3] = want3
+        tol.versions.append(Version(NEW, TOMORROW, None))
+        tol.values[NEW] = want3
 
     # ---- 4. re-matching past invoices keeps the result and the version -----------------------------------------------
     rematched: dict[str, str] = {}
