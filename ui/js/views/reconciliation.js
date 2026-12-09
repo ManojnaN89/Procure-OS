@@ -712,7 +712,7 @@ const ReconciliationView = {
     if (!host) return;
     this.statement = statement;
     const detail = '<div data-statement-detail></div>';
-    const resolution = '<div data-statement-resolution></div>';
+    const resolution = '<div data-statement-resolution role="group" aria-label="Supplier statement action"></div>'; // a slot the side panel keeps while it is empty
     const open = statement.results.filter((row) => row.outcome !== "matched" && row.row_no != null && !row.resolved_by);
     const options = {
       id: "statement-preview", title: this.supplierName(statement.supplier, statement.supplier_code),
