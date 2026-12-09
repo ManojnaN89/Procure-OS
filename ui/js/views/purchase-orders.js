@@ -298,7 +298,7 @@ const PurchaseOrdersView = {
     const status = this.displayStatus(r);
     if (r.held) return Auth.can("po.send", "po.create") ? { key: "review", label: "Review" } : null;
     if (["overdue", "delayed"].includes(tab) && Auth.can("po.send")) return { key: "followup", label: "Follow up" };
-    if (["pending", "submitted"].includes(status)) return Auth.can("po.approve") ? { key: "approve", label: "Approve" } : null;
+    if (["pending", "submitted"].includes(status)) return r.can_approve ? { key: "approve", label: "Approve" } : null;
     if (status === "approved") return Auth.can("po.send") && !r.sending ? { key: "send", label: "Send" } : null;
     const goods = ["acknowledged", "part_received"].includes(status);
     if (status === "sent" && Auth.can("po.send")) {

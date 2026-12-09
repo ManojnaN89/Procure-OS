@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import ai_feed, assistant, assistant_records, assistant_stock, autonomy, intake
+from p2p.agents import ai_feed, assistant, assistant_records, assistant_stock, autonomy, autopilot, intake
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import budget, deputies, order_evidence
 from p2p.approvals import outcome as request_outcome
@@ -727,7 +727,9 @@ def count_stock(
 _REQUISITION_STATUS = {"submitted": "pending"}  # the screen calls a request waiting for approval "pending"
 
 
-def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> dict[str, Any]:
+def _requisition(
+    r: dict[str, Any], order: progress.Progress | None = None, *, being_bought: bool = False
+) -> dict[str, Any]:
     n_lines = int(r.get("n_lines") or 0)
     first = r.get("first_item")
     if first and n_lines > 1:
@@ -741,9 +743,7 @@ def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> d
     status = _REQUISITION_STATUS.get(r["status"], r["status"])
     if status not in ("approved", "closed"):
         order = None
-    shown_status = order.status if order else status
-    if order is None and status == "closed" and r.get("stage") == "order":
-        shown_status = "ordered"
+    shown_status = progress.shown_status(status, order, ordered_line=r.get("stage") == "order")
     return {
         "id": r["no"],
         "title": title,
@@ -756,6 +756,7 @@ def _requisition(r: dict[str, Any], order: progress.Progress | None = None) -> d
         "owner_name": r.get("owner_name"),
         "stock_check_no": check,
         "status": shown_status,
+        "status_word": progress.status_word(shown_status, being_bought=being_bought),
         "workflow_status": status,
         "order_due": order.due.isoformat() if order and order.due else None,
         "priority": r["priority"],
@@ -837,7 +838,8 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
     if not only_mine:
         sql += " limit 500"
     rows = [r for r in _rows(db, sql, me=me, only_mine=only_mine, buying=buying) if reader.allows(r)]
-    order_lines = progress.by_request(db, [r["no"] for r in rows if r["status"] in ("approved", "closed")])
+    live = [r["no"] for r in rows if r["status"] in ("approved", "closed")]
+    order_lines, bought = progress.by_request(db, live), progress.being_bought(db, live)
     today = business_today()
     words = buying_list.summaries(db, rows, today, routes=buying)
     calendars: dict[str, BusinessCalendar] = {}
@@ -847,7 +849,7 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
             r["stock_shortfall"] and r["mine"] and drafts.can_submit(db, ctx.user_id, r, is_owner=True)
         )
         order = progress.summarize(part for parts in order_lines.get(r["no"], {}).values() for part in parts)
-        requisition = _requisition(r, order)
+        requisition = _requisition(r, order, being_bought=r["no"] in bought)
         submitted = r["submitted_at"]
         waited = None
         if (
@@ -1335,7 +1337,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         budget_is_now=budget_preview,
     )
     return {
-        **_requisition(rows[0], order),
+        **_requisition(rows[0], order, being_bought=no in progress.being_bought(db, [no])),
         "approved_by": approved_by,
         "owner": rows[0]["owner_code"],
         "owner_name": rows[0]["owner_name"],
@@ -1439,6 +1441,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "routing": approvals.current_route(db, approval_steps, request_rule, request_version),
             "budget": budget_check,
             "budget_preview": budget_preview,
+            "held_reason": autopilot.held_reason(db, no) if rows[0]["status"] in ("draft", "returned") else None,
             "budget_empty": (budget.NOT_BUDGETED if budget.unbudgeted(db, no) else budget.NO_BUDGET)
             if budget_empty
             else None,
@@ -2696,9 +2699,12 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
             )
         }
     reminded = manual_reminders.last_sent(db, numbers)
+    # the same check the approve route applies (it locks each order: take them in one order so two lists never deadlock)
+    approvable = {no for no in sorted(assigned) if po_workflow.can_act(db, no, ctx.user_id)}
     return [
         {
             **_po(r),
+            "can_approve": r["no"] in approvable,
             "reminded_at": _iso(reminded.get(r["no"])),
             "sending": r["no"] in sending,
             "sent_at": _iso(r["sent_at"]),

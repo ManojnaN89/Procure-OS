@@ -127,9 +127,11 @@ test("shared pieces: All is the last tab, Mine shows for a role of two or more, 
   assert.equal(UI.mineSwitch("Approver"), "");
 
   const trail = UI.purchaseTrail({ label: "Progress", request: { done: true }, approved: { done: true, autopilot: true }, po: { done: false } });
-  assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO"]);
+  assert.deepEqual([...trail.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO"]);
   assert.match(trail, /Automated action/);
   assert.match(trail, /aria-current="step"/);
+  assert.doesNotMatch(UI.purchaseTrail({ request: { done: true, part: true } }), /is-part|partly done/, "a finished step is only done");
+  assert.match(UI.purchaseTrail({ request: { done: false, part: true } }), /is-now is-part[\s\S]*partly done/);
 
   const badges = load("badges.js", "({ supplierConfirmation, partialStatus, receivedProgress, FOLLOW_UP })", { escapeHtml });
   const label = (po) => badges.supplierConfirmation(po)?.label ?? null;
@@ -268,7 +270,7 @@ test("a cancelled order's trail has no current step and the supplier words come 
   // the Approved step is the request's approval (a person, the value rule, or none at all)
   const trail = view.trail({ status: "cancelled", record: { request_approval: { kind: "automatic", at: "2026-11-23T04:00:00Z" } } }, steps);
   assert.doesNotMatch(trail, /aria-current/);
-  assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO", "Paid"].slice(0, 3));
+  assert.deepEqual([...trail.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO", "Paid"].slice(0, 3));
   assert.deepEqual(Array.from(view.statusWords({ status: "sent" })), ["Supplier to confirm", "waiting"]);
   assert.deepEqual(Array.from(view.statusWords({ status: "acknowledged" })), ["Confirmed by supplier", "done"]);
   assert.deepEqual(Array.from(view.statusWords({ status: "sent", supplierStage: { kind: "date", change_status: "proposed" } })), ["Change asked", "blocked"]);
@@ -646,7 +648,7 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
   assert.doesNotMatch(root.innerHTML, /RFQ sent|Award|>Receive<|is-part[^>]*>\s*<span[^>]*>\d/);
 });
 
-test("the purchase request shows one RFQ menu, linked records and the tabs Items, Sourcing, Approval & budget, Tracker, History", () => {
+function requestPageView() {
   const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
   const kit = load("ui-kit.js", "UI", { escapeHtml: escape, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
@@ -683,6 +685,11 @@ test("the purchase request shows one RFQ menu, linked records and the tabs Items
   });
   view.routeActions = view.forwardBuyPanel = view.pathCards = () => "";
   view.wireApproval = view.wireBuyingActions = view.wireForwardBuy = view.wirePath = () => {};
+  return view;
+}
+
+test("the purchase request shows one RFQ menu, linked records and the tabs Items, Sourcing, Approval & budget, Tracker, History", () => {
+  const view = requestPageView();
   const container = { querySelector: () => null, querySelectorAll: () => [] };
   view.drawDetail(container, {
     id: "REQ-1", status: "approved", approved_by: "U23", ship_to_name: "Plant",
@@ -710,6 +717,63 @@ test("the purchase request shows one RFQ menu, linked records and the tabs Items
   assert.match(html, /class="is-done">\s*<span class="rec-step-mark" aria-hidden="true">✓/);
   assert.match(html, /class="is-now is-part"[^>]*>\s*<span class="rec-step-mark" aria-hidden="true"><\/span>/);
   assert.match(html, /Items\[items\].*Sourcing\[sourcing\].*Approval &(?:amp;)? budget\[approval\].*Tracker\[tracker\].*History\[history\]/s);
+});
+
+test("the request header says the status word the server gave, for every state", () => {
+  const view = requestPageView();
+  const header = (status, word, rfqs = []) => {
+    const container = { querySelector: () => null, querySelectorAll: () => [] };
+    view.drawDetail(container, { id: "REQ-1", status, status_word: word, approval: {}, lines: [], page: { lines: {}, buying: {}, trail: { pos: [], rfqs, item_progress: {} } } });
+    return container.innerHTML.slice(0, container.innerHTML.indexOf("req-facts"));
+  };
+  assert.match(header("approved", "Being bought", [{ no: "RFQ-1", status: "sent", quotes: 0, suppliers: 2 }]), /Being bought/);
+  assert.match(header("approved", "Approved"), /Approved/);
+  assert.match(header("pending", "Waiting for approval"), /Waiting for approval/);
+  assert.match(header("closed", "Closed"), /Closed/);
+  assert.match(header("part_received", "Part received"), /Part received/);
+});
+
+test("a step of the request trail whose count is complete is ticked, never half-filled; a part count only shows before that", () => {
+  const view = requestPageView();
+  const steps = (page, status = "approved") => {
+    const container = { querySelector: () => null, querySelectorAll: () => [] };
+    view.drawDetail(container, {
+      id: "REQ-1", status, approved_by: "U23", ship_to_name: "Plant", approval: {}, invoicing: page.invoicing,
+      lines: [1, 2].map((line_no) => ({ line_no, name: "Bearing", qty: "3", uom: "pcs" })),
+      page: { lines: {}, buying: {}, approved_by: "Arjun Mehta", trail: page.trail },
+    });
+    const html = container.innerHTML.slice(container.innerHTML.indexOf('id="reqTrail"'));
+    return Object.fromEntries([...html.matchAll(/<li class="is-(\w+)( is-part)?"[^>]*>[\s\S]*?rec-step-name"[^>]*>([^<]+)</g)]
+      .map((match) => [match[3], match[1] + (match[2] ? "+part" : "")]));
+  };
+  const pos = (n) => Array.from({ length: n }, (_, i) => ({ no: `PO-${i}`, status: "closed", item_lines: [1, 2] }));
+  const awarded = [{ no: "RFQ-1", status: "awarded", quotes: 3, suppliers: 3 }, { no: "RFQ-2", status: "awarded", quotes: 2, suppliers: 3 }];
+  const done = (n, of) => ({ pos: of, entered: n, paid: n });
+
+  // n of n: every step after the approval is done, none half-filled
+  const full = steps({ trail: { pos: pos(4), rfqs: awarded, item_progress: { ordered: 2, received: 2, part_received: 0 } }, invoicing: done(4, 4) });
+  assert.deepEqual(full, { Request: "done", Approved: "done", RFQ: "done", PO: "done", "Goods received": "done", Invoice: "done", Paid: "done" });
+  // n-1 of n: the first step short of its count is the current one and is partial, the later ones with a count are partial or to come
+  const near = steps({ trail: { pos: pos(4), rfqs: awarded, item_progress: { ordered: 2, received: 2, part_received: 0 } }, invoicing: done(3, 4) });
+  assert.equal(near.Invoice, "now+part");
+  assert.equal(near.Paid, "todo+part");
+  assert.equal(near["Goods received"], "done");
+  // 0 of n: nothing entered, so nothing is partial
+  const none = steps({ trail: { pos: pos(4), rfqs: awarded, item_progress: { ordered: 2, received: 2, part_received: 0 } }, invoicing: done(0, 4) });
+  assert.equal(none.Invoice, "now");
+  assert.equal(none.Paid, "todo");
+  // goods: 1 of 2 items received is partial, a part-received line keeps the step open
+  assert.equal(steps({ trail: { pos: pos(1), rfqs: [], item_progress: { ordered: 2, received: 1, part_received: 0 } }, invoicing: done(0, 1) })["Goods received"], "now+part");
+  assert.equal(steps({ trail: { pos: pos(1), rfqs: [], item_progress: { ordered: 2, received: 2, part_received: 1 } }, invoicing: done(0, 1) })["Goods received"], "now+part");
+  // a contract order and no RFQ: no RFQ step at all, the order step is done
+  const contract = steps({ trail: { pos: pos(1), rfqs: [], item_progress: { ordered: 2, received: 2, part_received: 0 } }, invoicing: done(1, 1) });
+  assert.equal(contract.RFQ, undefined);
+  assert.equal(contract.PO, "done");
+  // still waiting for quotes: the RFQ step is current and partial once a quote is in, the steps after it are to come
+  const waiting = steps({ trail: { pos: [], rfqs: [{ no: "RFQ-1", status: "sent", quotes: 1, suppliers: 3 }], item_progress: {} }, invoicing: { pos: 0, entered: 0, paid: 0 } });
+  assert.deepEqual([waiting.RFQ, waiting.PO], ["now+part", "todo"]);
+  const noQuotes = steps({ trail: { pos: [], rfqs: [{ no: "RFQ-1", status: "sent", quotes: 0, suppliers: 3 }], item_progress: {} }, invoicing: { pos: 0, entered: 0, paid: 0 } });
+  assert.equal(noQuotes.RFQ, "now");
 });
 
 test("the PO trail shows a late delivery, and adds sourcing steps only for an RFQ", () => {
@@ -1219,6 +1283,9 @@ test("the purchase order list splits late into Overdue and Delayed delivery, eac
   assert.equal(view.rowAction({ ...slipping, status: "sent" }, "delayed").label, "Follow up");
   assert.equal(view.rowAction(slipping, "open").label, "Follow up");
   assert.equal(view.rowAction({ status: "sent" }, "open").label, "Remind");
+  // Approve is offered only when the server says it is this person's turn (a buyer is never offered their own order)
+  assert.equal(view.rowAction({ status: "submitted", can_approve: false }, "open"), null);
+  assert.equal(view.rowAction({ status: "submitted", can_approve: true }, "open").label, "Approve");
   assert.equal(view.SERVER_TABS.overdue, "late");
   assert.equal(view.SERVER_TABS.delayed, "late");
   assert.equal(view.SERVER_TABS.answer, "answer");
@@ -1329,4 +1396,17 @@ test("the Tracker tab draws documents as a tree, with the page's own node marked
   assert.match(html, /Goods received · Paid/);
   assert.equal((html.match(/<ul>/g) || []).length, 2);  // the request's children and the RFQ's order
   assert.doesNotMatch(html, /Line \d/);
+});
+
+test("a draft request held for a person shows the reason on its page, in words", () => {
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const view = load("views/requisitions.js", "RequisitionsView", {
+    Auth: { can: () => true }, Notifications: { subscribe() {} }, UI: {}, escapeHtml, plural: load("badges.js", "plural"), statusBadge: (status) => status,
+    businessToday: () => "2026-12-04",
+  });
+  const held = view.actionFields({ approval: { held_reason: "No budget set for cost centre CC-PRD / GL 5240" }, lines: [] });
+  const none = view.actionFields({ approval: {}, lines: [] });
+
+  assert.match(held, /Held for a person:<\/strong> No budget set for cost centre CC-PRD \/ GL 5240/);
+  assert.doesNotMatch(none, /Held for a person/);
 });

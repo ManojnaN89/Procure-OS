@@ -273,7 +273,7 @@ const RequisitionsView = {
             r.title && r.title !== r.id ? r.id : "") + (r.material ? (r.purchases || []).map((p) =>
               `<div>${UI.documentNumber(p.id, { href: p.can_open ? this.requestHref(p.id) : this.materialHref(r.id) })}</div>`).join("") : ""),
           amount: UI.wholeMoney(r.amount),
-          status: statusBadge(r.purchase_status || r.status),
+          status: statusBadge(r.purchase_status || r.status, r.status_word),
           stage: UI.tableText(this.STAGES[this.stageOf(r)]),
           next: (r.priority === "urgent" ? UI.tableText("Urgent") : "")
             + UI.tableText(this.nextStep(r)),
@@ -380,7 +380,7 @@ const RequisitionsView = {
       due: late ? `<span class="req-overdue">${this.esc(UI.date(due))}</span>` : UI.date(due),
       requester: UI.tableText(this.askedBy(r)),
       route: UI.tableText(this.routeWord(r)),
-      status: statusBadge(r.purchase_status || r.status),
+      status: statusBadge(r.purchase_status || r.status, r.status_word),
       actions: word ? `<button type="button" class="btn btn-sm btn-primary" data-req-action="${word.key}" data-req-no="${this.esc(r.id)}">${word.label}</button>` : "",
     };
   },
@@ -1300,7 +1300,8 @@ const RequisitionsView = {
       <textarea id="lowerReason" rows="2" placeholder="Reason for reducing the quantity"></textarea></div>
       <button type="button" class="btn btn-primary btn-sm" id="lowerOk">Approve with these quantities</button>
     </div>` : "";
-    return `<div id="actionNote" class="note-line" role="status"></div>
+    const held = r.approval?.held_reason ? `<strong>Held for a person:</strong> ${this.esc(r.approval.held_reason)}` : "";
+    return `<div id="actionNote" class="note-line" role="status" data-held-reason>${held}</div>
       <section id="reasonBox" class="u-mt-3" hidden>
         <p id="reasonWhat" class="u-strong u-mt-0 u-mb-2"></p>
         <label class="field" for="reasonText">Reason (required)<textarea id="reasonText" rows="2"></textarea></label>
@@ -2136,17 +2137,14 @@ const RequisitionsView = {
     return UI.documentNumber(no, { href: this.recordLink(base, no), showType: false });
   },
 
+  STATUS_TONES: { draft: "draft", returned: "waiting", rejected: "rejected", cancelled: "draft", approved: "approved", closed: "draft" },
+
+  /** The header's status: the server's word for the request (the list and the Tracker say the same one), with a tone. */
   pageStatus(r, p, docs) {
     const status = r.workflow_status || r.status;
-    if (["pending", "submitted"].includes(status)) {
-      return p.waiting?.you ? ["Waiting for you", "waiting"] : [`Waiting for ${p.waiting?.name || "approval"}`, "waiting"];
-    }
-    if (status === "approved" && docs.openRfqs.length) {
-      return ["Being bought", "info"];
-    }
-    return ({ draft: ["Draft", "draft"], returned: ["Sent back", "waiting"], rejected: ["Rejected", "rejected"],
-      cancelled: ["Cancelled", "draft"], approved: ["Approved", "approved"], closed: ["Closed", "draft"] })[r.status]
-      || [UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), "info"];
+    const tone = ["pending", "submitted"].includes(status) ? "waiting"
+      : status === "approved" && docs.openRfqs.length ? "info" : this.STATUS_TONES[r.status] || "info";
+    return [r.status_word || UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), tone];
   },
 
   decisionButtons(r) {

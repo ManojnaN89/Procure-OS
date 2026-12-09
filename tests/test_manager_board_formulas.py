@@ -41,12 +41,22 @@ def test_a_budget_needs_attention_from_exactly_the_warning_share() -> None:
 
 
 def test_the_budget_left_after_a_request_can_go_below_zero_and_the_tightest_level_decides() -> None:
-    assert rules.budget_left_after(D("1000"), D("200"), D("300"), D("600")) == D("-100.00")
-    loose = {"budget": D("10000"), "spent": D("0"), "committed": D("0"), "requested": D("500")}
-    tight = {"budget": D("1000"), "spent": D("200"), "committed": D("300"), "requested": D("400")}
+    assert rules.budget_left_after(D("1000"), D("300"), D("800")) == D("-100.00")
+    loose = {"budget": D("10000"), "committed": D("0"), "requested": D("500")}
+    tight = {"budget": D("1000"), "committed": D("500"), "requested": D("400")}
     assert rules.tightest([loose, tight]) is tight
     assert rules.tightest([]) is None
-    assert rules.tightest([{"budget": D("0"), "spent": D("0"), "committed": D("0"), "requested": D("5")}]) is None
+    assert rules.tightest([{"budget": D("0"), "committed": D("0"), "requested": D("5")}]) is None
+
+
+def test_the_budget_left_counts_what_is_spent_once_because_committed_already_includes_it() -> None:
+    # given a budget of 1,000 with 200 spent and 300 held by other documents, the check stores committed = 500
+    assert rules.budget_left_after(D("1000"), D("500"), D("100")) == D("400.00")  # not 200, as with spent taken twice
+
+
+def test_a_request_that_uses_exactly_the_budget_left_is_not_over_and_one_paisa_more_is() -> None:
+    assert rules.budget_left_after(D("1000"), D("500"), D("500")) == D("0.00")
+    assert rules.budget_left_after(D("1000"), D("500"), D("500.01")) == D("-0.01")
 
 
 def test_a_request_is_safe_in_bulk_only_with_every_budget_fine_and_every_line_priced_from_a_reference() -> None:

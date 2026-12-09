@@ -274,15 +274,16 @@ const UI = {
     const esc = escapeHtml;
     const items = steps.map((step, index) => {
       const state = step.skipped ? "skipped" : step.done ? "done" : index === now ? "now" : "todo";
+      const part = Boolean(step.part) && state !== "done"; // a finished step is ticked, never half-filled
       const name = step.href ? `<a class="rec-step-name" href="${esc(step.href)}">${esc(step.name)}</a>`
         : `<span class="rec-step-name">${esc(step.name)}</span>`;
       const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
         `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${esc(chip)}</span>`).join("");
       const lines = (step.lines || []).filter(Boolean).join("<br>");
-      return `<li class="is-${state}${step.bad ? " is-bad" : ""}${step.part ? " is-part" : ""}"${step.title ? ` title="${esc(step.title)}"` : ""}${state === "now" ? ' aria-current="step"' : ""}>
-        <span class="rec-step-mark" aria-hidden="true">${state === "skipped" ? "–" : step.bad && !(plain && step.part) ? "!" : state === "done" ? "✓" : plain ? "" : compact ? "○" : index + 1}</span>
+      return `<li class="is-${state}${step.bad ? " is-bad" : ""}${part ? " is-part" : ""}"${step.title ? ` title="${esc(step.title)}"` : ""}${state === "now" ? ' aria-current="step"' : ""}>
+        <span class="rec-step-mark" aria-hidden="true">${state === "skipped" ? "–" : step.bad && !(plain && part) ? "!" : state === "done" ? "✓" : plain ? "" : compact ? "○" : index + 1}</span>
         ${name}${state === "skipped" ? '<span class="rec-step-lines">Not needed</span>'
-          : `<span class="sr-only"> (${state === "done" ? "done" : step.part ? "partly done" : state === "now" ? "now" : "to come"})</span>`}${who}
+          : `<span class="sr-only"> (${state === "done" ? "done" : part ? "partly done" : state === "now" ? "now" : "to come"})</span>`}${who}
         ${lines ? `<span class="rec-step-lines">${lines}</span>` : ""}
       </li>`;
     }).join("");

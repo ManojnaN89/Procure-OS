@@ -549,3 +549,42 @@ def test_pure_a_step_the_company_keeps_with_a_person_stops_with_the_reason():
     kept = policy(po_mode="local").model_copy(update={"person_actions": ("rfq.award",)})
     assert autopilot._prerequisite("rfq.award", kept, False, {})[:2] == ("stop", "kept_for_person")
     assert autopilot._prerequisite("rfq.send", kept, False, {}) is None
+
+
+def test_pure_a_request_in_a_cost_centre_with_no_budget_row_says_so_in_plain_words():
+    # Given a request's budget facts where the cost centre has no budget for the account (nothing available)
+    facts = {
+        "budget": [
+            {"ref": "cost centre CC-PRD", "gl_code": "5240", "available": None, "taxable": D("60000"), "locked": False}
+        ]
+    }
+    # When the budget headroom is checked
+    (check,) = [c for c in autopilot._checks("request.approve", policy(), facts, None) if c.code == "no_budget"]
+    # Then it fails with the reason, not "needs complete evidence"
+    assert check.status == "fail" and check.detail == "No budget set for cost centre CC-PRD / GL 5240"
+
+
+def test_pure_a_budget_fact_that_is_incomplete_for_another_reason_keeps_the_generic_words():
+    facts = {"budget": {"available": None, "taxable": D("100"), "locked": False}}
+    (check,) = [c for c in autopilot._checks("request.approve", policy(), facts, None) if c.code == "no_budget"]
+    assert check.detail == "Budget headroom needs complete evidence"
+
+
+def test_a_request_held_for_no_budget_gives_its_page_the_plain_reason(company):
+    # Given a request whose cost centre has no budget row, stopped by the approval check
+    activate(company)
+    subject = {"type": "request", "ref": "PR-NB", "version": 1}
+    facts = {
+        "source_kind": "mrp",
+        "request_taxable": D("1000.00"),
+        "rules": RULES,
+        "budget": [
+            {"ref": "cost centre CC-PRD", "gl_code": "5240", "available": None, "taxable": D("1000"), "locked": False}
+        ],
+    }
+    # When the request page asks why it is held
+    stopped = decide(company, "request.approve", facts, subject=subject)
+    # Then it reads the stored words, not "needs complete evidence"
+    assert stopped.reason_code == "no_budget"
+    assert autopilot.held_reason(company.db, "PR-NB") == "No budget set for cost centre CC-PRD / GL 5240"
+    assert autopilot.held_reason(company.db, "PR-OTHER") is None

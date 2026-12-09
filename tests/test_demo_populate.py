@@ -487,6 +487,35 @@ def test_the_buyer_sees_multi_line_requisitions_at_every_stage_each_as_one_row(r
         pin_today(previous_day)
 
 
+def test_a_requisition_has_one_status_word_in_the_list_its_header_and_the_tracker_in_every_state(
+    review: Review,
+) -> None:
+    # Given the populated Apex company, whose requisitions stand in every state from waiting for approval to closed
+    previous_day = business_today() if today_is_pinned() else None
+    pin_today(REVIEW_DAY)
+    try:
+        with TestClient(app) as client:
+            buyer = _as(client, "buyer")
+            rows = client.get("/api/requisitions", headers=buyer).json()
+
+            # When each is read in the list, on its own page (the header) and as the root of its Tracker tab
+            said = {}
+            for row in rows:
+                page = client.get(f"/api/requisitions/{row['id']}", headers=buyer).json()
+                tree = client.get(f"/api/trace/tree/{row['id']}", headers=buyer).json()
+                root = next(node for node in tree["roots"] if node["no"] == row["id"])
+                said[row["id"]] = (row["status_word"], page["status_word"], root["status"])
+
+            # Then the three say the same word, and the states the review shows are all there
+            assert len(said) > 20 and all(len(set(words)) == 1 for words in said.values()), {
+                no: words for no, words in said.items() if len(set(words)) > 1
+            }
+            seen = {words[0] for words in said.values()}
+            assert {"Waiting for approval", "Being bought", "Approved", "Closed"} <= seen, seen
+    finally:
+        pin_today(previous_day)
+
+
 @pytest.mark.scenario
 def test_one_requisition_makes_two_quotation_requests_and_a_contract_order_carried_to_payment(review: Review) -> None:
     # Given the year's one requisition of a contract line, copper and cable, and the tool room's spares

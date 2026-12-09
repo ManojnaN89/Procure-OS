@@ -350,6 +350,31 @@ def _limit(policy: Policy, value: Any, code: str) -> Check:
     )
 
 
+def _budget_check(action: str, facts: Facts) -> Check:
+    check = _check(
+        "no_budget",
+        "Budget headroom",
+        facts,
+        "budget",
+        action in RELEASE | {"request.approve"},
+        lambda value: _many(
+            value, lambda row: not _boolean(row, "locked") and money(row["taxable"]) <= money(row["available"])
+        ),
+    )
+    value = facts.get("budget")
+    missing = [
+        row
+        for row in (value if isinstance(value, (list, tuple)) else [])
+        if isinstance(row, Mapping) and row.get("ref") and row.get("available") is None
+    ]
+    if check.status == "fail" and missing:  # no budget row: say so, not "needs complete evidence"
+        names = ", ".join(
+            f"{row['ref']} / GL {row['gl_code']}" if row.get("gl_code") else str(row["ref"]) for row in missing
+        )
+        return replace(check, detail=f"No budget set for {names}")
+    return check
+
+
 def _checks(action: str, policy: Policy, facts: Facts, cap: Check | None) -> list[Check]:
     """Evaluate all applicable checks in policy order, regardless of the first failure."""
     routes = facts.get("buying_route", facts.get("route"))
@@ -401,16 +426,7 @@ def _checks(action: str, policy: Policy, facts: Facts, cap: Check | None) -> lis
             _duplicates_clear,
             window_days=policy.duplicate_window_days,
         ),
-        _check(
-            "no_budget",
-            "Budget headroom",
-            facts,
-            "budget",
-            action in RELEASE | {"request.approve"},
-            lambda value: _many(
-                value, lambda row: not _boolean(row, "locked") and money(row["taxable"]) <= money(row["available"])
-            ),
-        ),
+        _budget_check(action, facts),
         supplier,
         _check(
             "contract_no_room",
@@ -777,6 +793,12 @@ def _latest_stop(db: Session, action: str, subject: Facts) -> dict[str, Any] | N
         ref=str(subject["ref"]),
     )
     return found[0] if found else None
+
+
+def held_reason(db: Session, request_no: str) -> str | None:
+    """Why a draft request is held for a person (the open stop on its approval check), in the words the check stored."""
+    stop = _latest_stop(db, "request.approve", {"type": "request", "ref": request_no})
+    return str(stop["reason_text"]) if stop and stop["reason_text"] else None
 
 
 def _prerequisite(
