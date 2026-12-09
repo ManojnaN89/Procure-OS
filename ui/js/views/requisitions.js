@@ -301,7 +301,6 @@ const RequisitionsView = {
       },
     });
     this.listTable.search(document.getElementById("listSearch")?.value || "");
-    wrap.querySelectorAll("[data-req-action]").forEach((action) => { action.onclick = () => this.runAction(action); });
     if (highlighted) {
       wrap.querySelector(`[data-row-key="${CSS.escape(highlighted.id)}"]`)?.scrollIntoView({ block: "nearest" });
       this.scrollToHighlight = false;
@@ -341,7 +340,6 @@ const RequisitionsView = {
       { key: "requester", label: "Requester", width: 100 },
       { key: "route", label: "Route", width: 124 },
       { key: "status", label: "Status", width: 100 },
-      { key: "actions", label: "Action", width: 112 },
     ];
   },
 
@@ -370,7 +368,6 @@ const RequisitionsView = {
   buyerCells(r) {
     const due = r.earliest_need_by || r.need_by;
     const late = due && due < businessToday() && !["order"].includes(r.stage);
-    const word = this.actionWord(r);
     return {
       no: this.prButton(r.id),
       item: this.itemCell(r.item_names, r.title || r.id),
@@ -381,7 +378,6 @@ const RequisitionsView = {
       requester: UI.tableText(this.askedBy(r)),
       route: UI.tableText(this.routeWord(r)),
       status: statusBadge(r.purchase_status || r.status, r.status_word),
-      actions: word ? `<button type="button" class="btn btn-sm btn-primary" data-req-action="${word.key}" data-req-no="${this.esc(r.id)}">${word.label}</button>` : "",
     };
   },
 
@@ -400,7 +396,6 @@ const RequisitionsView = {
         { key: "items", label: "Items", numeric: true, width: 56 }, { key: "qty", label: "Qty", numeric: true, width: 84 },
         { key: "amount", label: "Value", numeric: true, width: 84 }, { key: "due", label: "Due date", width: 100 },
         { key: "owner", label: "Owner", width: 130 }, { key: "status", label: "Status", width: 100 },
-        { key: "actions", label: "Action", width: 112 },
       ];
       box.innerHTML = UI.dataTable({
         label: title, open: true, columns, minWidth: 900, empty: "No approved requisitions waiting for sourcing",
@@ -411,7 +406,6 @@ const RequisitionsView = {
             qty: this.quantityCell(r),
             amount: UI.compactMoneySpan(r.value), due: r.due ? UI.date(r.due) : "—", owner: UI.tableText(r.owner),
             status: statusBadge("approved"),
-            actions: `<a class="btn btn-sm btn-primary" href="${this.esc(r.href)}">${this.esc(r.action)}</a>`,
           },
         })),
       });
@@ -419,44 +413,6 @@ const RequisitionsView = {
     } catch (error) {
       if (box.isConnected) box.innerHTML = error.status === 403
         ? UI.noAccess({ what: "purchase requisitions", error }) : UI.errorState({ title: title + " could not load" });
-    }
-  },
-
-  /** The one word for the row's next step; no word when the step is somebody else's or the person may not take it. */
-  actionWord(r) {
-    const words = { source: [r.buy_step || "Source", "rfq.create"], send: ["Send", "rfq.send"], compare: ["Compare", "rfq.create"],
-      remind: ["Remind", "rfq.send"], order: ["Order", "po.create"] };
-    const [label, permission] = words[r.action] || [];
-    return label && Auth.can(permission) ? { key: r.action, label } : null;
-  },
-
-  /** What the row's word does: the step itself (never just opening the record), after one question where it writes. */
-  async runAction(button) {
-    const row = this.rows.find((r) => r.id === button.dataset.reqNo);
-    if (!row || button.disabled) return;
-    const note = document.getElementById("reqBulkNote");
-    const refresh = () => this.loadList();
-    const key = button.dataset.reqAction;
-    if (key === "compare") { window.location.hash = `#/rfqs/${encodeURIComponent(row.action_rfqs[0])}`; return; }
-    if (key === "send") return this.sendRfqs(button, row.action_rfqs, note, refresh, [row]);
-    const ask = {
-      source: ["Choose how to buy?", "Apply the buying rules and prepare any quotation requests for you to review.",
-        row.buy_step || "Source"],
-      remind: [`Remind suppliers on ${plural(row.action_rfqs.length, "quotation request")}?`, "Suppliers who have not answered get a reminder.", "Remind"],
-      order: ["Make the purchase orders?", "Orders are made for the items that are ready to buy.", "Order"],
-    }[key];
-    if (!await UI.confirmAction({ title: `${ask[0]} ${row.id}`, message: ask[1], confirmLabel: ask[2] }) || !button.isConnected) return;
-    button.disabled = true;
-    try {
-      if (key === "source") return await this.actOnSelected("source", [row.id]);
-      const results = key === "order" ? [await API.postJSON(`/api/requisitions/${encodeURIComponent(row.id)}/order`, {})]
-        : await Promise.all(row.action_rfqs.map((no) => API.postJSON(`/api/rfqs/${encodeURIComponent(no)}/remind`, {})));
-      const failed = results.find((res) => !res.ok);
-      if (failed) UI.toast(this.failWords(failed, "That could not be done."), "error");
-      else UI.toast(key === "order" ? `${row.id} · Orders are being made` : `${row.id} · Reminders sent`, "success");
-      await refresh();
-    } finally {
-      if (button.isConnected) button.disabled = false;
     }
   },
 
