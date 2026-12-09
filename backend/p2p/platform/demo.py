@@ -25,6 +25,8 @@ machine. Running it twice leaves one company and one set of logins.
 
 import csv
 import importlib.util
+import shutil
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -47,7 +49,7 @@ from p2p.masters.supplier_status import ACTIVATION_ROLE
 from p2p.orders import dispatch, quotes
 from p2p.orders import service as ordering
 from p2p.orders import workflow as order_workflow
-from p2p.platform import audit, company_state, permissions, readiness, routing, tenants, users
+from p2p.platform import audit, company_state, permissions, readiness, routing, settings, tenants, users
 from p2p.platform.sod import user
 from p2p.receiving import quality, stock
 from p2p.requests import demand_sources, drafts, material, stock_check
@@ -441,6 +443,77 @@ def _buyer_band(db: Session, slug: str) -> None:
         )  # fmt: skip
 
 
+# the days a demand file asks goods by; a profile writes them for its own story's days (below)
+DEMAND_DATE_COLUMNS = ("need_by", "need_date", "start_date", "promised_date")
+
+
+def _story_reset_day(demo: DemoCompany) -> date | None:
+    """The day the profile's story starts: its base stock scenario's reset step. The profile's demand days count from it."""
+    for scenario in demo.data.get("stock_scenarios") or []:
+        if scenario.get("base") is not None:
+            continue
+        for step in scenario.get("steps") or []:
+            if step.get("do") == "reset":
+                # YAML 1.1 reads a bare `on` key as true
+                return date.fromisoformat(str(step["on"] if "on" in step else step[True]))
+    return None
+
+
+def _earliest_demand_day(folder: Path, *, include_erp: bool) -> date | None:
+    """The earliest day the files this reset loads ask goods by (inputs/, and the ERP plan when syncing from the ERP)."""
+    paths = sorted((folder / "inputs").glob("*.csv"))
+    if include_erp:
+        paths += [folder / "erp" / "production_plan.csv", folder / "erp" / "open_pos.csv"]
+    found: list[date] = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                if str(row.get("status") or "") == "cancelled":
+                    continue
+                for column in DEMAND_DATE_COLUMNS:
+                    value = (row.get(column) or "").strip()
+                    if value:
+                        try:
+                            found.append(date.fromisoformat(value))
+                        except ValueError:
+                            pass
+    return min(found) if found else None
+
+
+def _shifted_dataset(folder: Path, days: int) -> Path:
+    """A copy of the dataset with every demand day moved `days` later, so the story keeps its gaps from today."""
+    made = Path(tempfile.mkdtemp(prefix="demo-dates-"))
+    target = made / "dataset"
+    shutil.copytree(folder, target)
+    paths = sorted((target / "inputs").glob("*.csv"))
+    paths += [target / "erp" / "production_plan.csv", target / "erp" / "open_pos.csv"]
+    for path in paths:
+        if not path.is_file():
+            continue
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            fields = list(reader.fieldnames or [])
+            rows = list(reader)
+        columns = [column for column in DEMAND_DATE_COLUMNS if column in fields]
+        if not columns:
+            continue
+        for row in rows:
+            for column in columns:
+                value = (row.get(column) or "").strip()
+                if value:
+                    try:
+                        row[column] = (date.fromisoformat(value) + timedelta(days=days)).isoformat()
+                    except ValueError:
+                        pass
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=fields, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+    return target
+
+
 def reset_company(
     demo: DemoCompany,
     dataset: Path | None = None,
@@ -536,27 +609,46 @@ def reset_company(
         price_measures.schedule(slug)
         if with_order or with_mrp:  # the acknowledged order is coming supply when the import proposes the check
             result.order = start_order(db, demo, slug)
-        if with_mrp:
-            # the ERP-MRP demo: the company is built from the simulated ERP (item master, BOMs, stock, open POs and the
-            # production plan), and is left ready for the planner's Run MRP. The plan is the ERP's, not a file upload.
-            result.sync = sync_from_erp(db, slug, folder, erp_name=demo.erp_name, erp_system=demo.erp_system)
-        elif demo.data.get("mrp", {}).get("use_input_boms"):
-            with (folder / "erp" / "bom.csv").open(encoding="utf-8-sig", newline="") as handle:
-                bills = import_bom(db, audit.SYSTEM, list(csv.DictReader(handle)))
-            if problem := next((reason for _, status, reason in bills.rows if status == "rejected"), None):
-                raise DemoError(f"The demo bill of materials could not be loaded: {problem}")
-        if (
-            not with_mrp
-            and not with_order
-            and any((folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS)
-        ):
-            result.demand = import_demand(db, folder, tenant=slug)
-            if result.demand.rejected:
-                first = result.demand.rejected[0]
-                raise DemoError(
-                    f"{count(len(result.demand.rejected), 'demand row')} left out; first: {first.table} line {first.line}: "
-                    f"{first.reason}"
-                )
+        # The profile's demand days are written for its story's reset day; once the real day has passed them (less the
+        # import's own grace for recently overdue rows) the import would refuse them, so load a copy dated from today,
+        # every gap kept, as start_order promises from today. The dataset itself is left as generated.
+        demand_folder = folder
+        shifted: Path | None = None
+        if with_mrp or not with_order:
+            today = business_today()
+            grace = int(settings.number(db, "import_need_by_warning_days", "7"))
+            earliest = _earliest_demand_day(folder, include_erp=with_mrp)
+            if earliest is not None and earliest < today - timedelta(days=grace):
+                reset_day = _story_reset_day(demo)
+                days = (today - reset_day).days if reset_day and today > reset_day else (today - earliest).days
+                shifted = _shifted_dataset(folder, days)
+                demand_folder = shifted
+        try:
+            if with_mrp:
+                # the ERP-MRP demo: the company is built from the simulated ERP (item master, BOMs, stock, open POs and
+                # the production plan), and is left ready for the planner's Run MRP. The plan is the ERP's, not a file
+                # upload.
+                result.sync = sync_from_erp(db, slug, demand_folder, erp_name=demo.erp_name, erp_system=demo.erp_system)
+            elif demo.data.get("mrp", {}).get("use_input_boms"):
+                with (demand_folder / "erp" / "bom.csv").open(encoding="utf-8-sig", newline="") as handle:
+                    bills = import_bom(db, audit.SYSTEM, list(csv.DictReader(handle)))
+                if problem := next((reason for _, status, reason in bills.rows if status == "rejected"), None):
+                    raise DemoError(f"The demo bill of materials could not be loaded: {problem}")
+            if (
+                not with_mrp
+                and not with_order
+                and any((demand_folder / "inputs" / f"{kind}.csv").is_file() for kind in DEMAND_KINDS)
+            ):
+                result.demand = import_demand(db, demand_folder, tenant=slug)
+                if result.demand.rejected:
+                    first = result.demand.rejected[0]
+                    raise DemoError(
+                        f"{count(len(result.demand.rejected), 'demand row')} left out; first: "
+                        f"{first.table} line {first.line}: {first.reason}"
+                    )
+        finally:
+            if shifted is not None:
+                shutil.rmtree(shifted.parent, ignore_errors=True)
     if credentials is not None:
         _write_credentials(credentials, slug, written)
         result.credentials_file = credentials
