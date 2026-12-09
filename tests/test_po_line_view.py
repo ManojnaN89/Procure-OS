@@ -166,3 +166,16 @@ def test_the_trail_names_how_the_request_was_approved_or_that_it_needed_no_appro
     assert automatic is not None and (automatic["kind"], automatic["name"]) == ("automatic", None)
     assert outcome.of_request(store, "R-NO-SUCH-REQUEST") is None
     assert outcome.of_request(store, None) is None
+
+
+def test_a_draft_order_never_sent_is_not_described_as_first_sent(store: Session, outbox: Outbox) -> None:
+    # Given an order whose first version was never sent to the supplier
+    po_no, headers = _order(store)
+    store.execute(text("update po_version set sent_at = null where po_no = :n"), {"n": po_no})
+    store.commit()
+
+    # When the buyer reads its documents
+    groups = client.get(f"/api/purchase-orders/{po_no}/documents", headers=headers).json()
+
+    # Then the first version says it is a draft that was not sent
+    assert groups["versions"][0]["note"] == "Draft, not sent yet"

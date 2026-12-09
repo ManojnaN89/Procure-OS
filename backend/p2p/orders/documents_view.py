@@ -32,7 +32,12 @@ def _versions(db: Session, po_no: str, supplier: str) -> tuple[list[dict[str, An
                 "current": v["current"],
                 "at": v["sent_at"] or v["made_at"],
                 "by": v["made_by_name"],
-                "note": said.get(int(v["version"])) or ("As first sent" if int(v["version"]) == 1 else v["reason"]),
+                "note": said.get(int(v["version"]))
+                or (
+                    ("As first sent" if v["sent_at"] else "Draft, not sent yet")
+                    if int(v["version"]) == 1
+                    else v["reason"]
+                ),
                 "has_file": bool(v["document"])
                 or bool(v["current"]),  # the current one is drawn live until it is issued
             }

@@ -703,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
         for made in ordered:
             print(
                 f"{made.request_no}: orders {', '.join(made.pos) or '-'}; {len(made.approved)} approved on the spot, "
-                f"{len(made.waiting)} waiting for approvers, {len(made.held)} held for a price variance"
+                f"{len(made.waiting)} waiting for approvers, {len(made.held)} held (a check, or the wait before the system issues it)"
             )
             for note in made.skipped:
                 print(f"  note: {note}")
