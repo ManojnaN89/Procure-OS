@@ -30,7 +30,7 @@ from p2p.invoices import hold_tasks, notes, rematch, rematch_jobs, runs
 from p2p.invoices import service as invoices
 from p2p.main import app
 from p2p.orders import changes, confirmation, workflow
-from p2p.platform import boards, exceptions, permissions, users, worker
+from p2p.platform import boards, exception_cases, exceptions, permissions, users, worker
 from p2p.platform.sod import Actor
 
 D = Decimal
@@ -204,6 +204,20 @@ def test_the_exceptions_screen_shows_a_waiting_invoice_to_the_store_and_the_buye
         next(s for s in exceptions.collect(ledger, TODAY, WEEKDAYS) if s.ref == waiting), finance, None,
         set(permissions.granted(ledger, finance)),
     )  # fmt: skip
+
+
+def test_nobody_is_given_a_case_for_an_invoice_that_only_waits_for_goods(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given an invoice waiting for its goods and one held for its price
+    waiting, priced, _ = _two_holds(ledger)
+    _ap(ledger)  # someone who may act on the price hold
+
+    # when the sweep gives every stuck row its case
+    exception_cases.sweep(ledger, ledger.info["slug"], datetime.now(UTC))
+
+    # then the price hold has its case and the wait has none (it is shown, in neutral, to the Store and the buyer)
+    ledger.rollback()
+    keys = set(ledger.execute(text("select case_key from task where kind = 'exception'")).scalars())
+    assert f"invoice:{priced}" in keys and f"invoice:{waiting}" not in keys
 
 
 def test_when_the_goods_are_received_the_invoice_clears_and_is_new_work_for_finance(

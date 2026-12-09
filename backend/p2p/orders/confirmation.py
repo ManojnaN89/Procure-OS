@@ -152,6 +152,13 @@ def _already_asked(db: Session, po_no: str, version: int, kind: str, line_no: in
     return any(v == new or (kind != "date" and Decimal(v) == Decimal(new)) for v in waiting)
 
 
+def already_asked(db: Session, po_no: str, kind: str, line_no: int, new_value: str) -> bool:
+    """Is this change on this line of the order's current version already with the buyer (for a reading of an email
+    that must not open a second task for it)."""
+    version = int(db.execute(text("select version from po where no = :n"), {"n": po_no}).scalar_one())
+    return _already_asked(db, po_no, version, kind, line_no, _parse(kind, new_value, line_no))
+
+
 def propose(
     db: Session,
     tenant: str,

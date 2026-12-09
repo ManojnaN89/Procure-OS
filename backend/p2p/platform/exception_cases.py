@@ -205,6 +205,8 @@ def sweep(db: Session, tenant: str, now: datetime | None = None) -> dict[str, in
     current: dict[str, exceptions.Stuck] = {}
     created = moved = resolved = skipped = 0
     for s in rows:
+        if s.calm:  # something is only awaited (goods not yet in): shown, but nobody is given a case for it
+            continue
         key = _key(s)
         current[key] = s
         case = _open_case(db, key)

@@ -144,3 +144,26 @@ def test_a_five_percent_rise_is_the_buyers_too_and_the_orders_own_approval_follo
     assert done.status_code == 200 and done.json()["version"] == 2
     shop.rollback()
     assert shop.execute(text("select status from po")).scalar_one() == "submitted"
+
+
+def test_a_price_ask_proposed_by_hand_and_then_read_from_its_email_is_one_change_and_one_task(
+    shop: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an order, and the supplier's price ask already proposed once (as when a case is made, or the buyer entered it)
+    po_no = _placed(shop)
+    confirmation.propose(
+        shop, shop.info["slug"], po_no, [confirmation.Proposed("price", 1, "100.50")], source="email",
+        reason="Steel prices have risen", actor=confirmation.supplier_actor("S1"),
+    )  # fmt: skip
+
+    # when the agent then reads the same ask in the supplier's email
+    done, _ = _handle(
+        shop, po_no, "Steel prices have risen. New price Rs 100.50 per piece instead of Rs 100.",
+        _reading("price_change", old_price=D(100), new_price=D("100.50")),
+    )  # fmt: skip
+
+    # then the buyer has one change and one task for it, not two
+    assert done is not None and done.status == "noted"
+    shop.rollback()
+    assert shop.execute(text("select count(*) from po_change")).scalar_one() == 1
+    assert shop.execute(text("select count(*) from task where kind = 'supplier_change'")).scalar_one() == 1

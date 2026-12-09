@@ -782,11 +782,8 @@ def history(
                     f"Quality inspection {verdict} on {grn['no']}", grn["inspector"] or "Quality", grn["inspected_at"]
                 )
             )
-    # nothing happens before the request is raised, even when a check was logged a moment before its audit row
-    first = min((str(e["at"]) for e in events[1:] if e["at"]), default=None)
-    if first and events[0]["at"] and first < str(events[0]["at"]):
-        events[0]["at"] = first
-    events.sort(key=lambda e: str(e["at"] or ""))  # a stable sort: on the same instant the request comes first
+    # the request is raised first even when a check was logged a moment before its audit row
+    events = [events[0], *sorted(events[1:], key=lambda e: str(e["at"] or ""))]
     if wait:
         events.append({**_event(f"Waiting for {wait['name']}", wait["role"] or "", _iso(submitted)), "now": True})
     return events

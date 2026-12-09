@@ -77,7 +77,9 @@ class Company:
             for role, value in designation.items()
         }
         values = {k: v for k, v, *_ in data["tolerances"][0]["values"]}
-        self.price_pct = Decimal(values["supplier_price_buyer_pct"])  # what the buyer may accept alone
+        self.price_pct = Decimal(
+            values.get("supplier_price_buyer_pct") or values["supplier_price_pct"]
+        )  # what the buyer may accept
         self.date_days = int(values["supplier_date_days"])
         settings = {k: v for k, v, *_ in data["settings"]}
         self.code_above = Decimal(settings["approval_otp_above"])

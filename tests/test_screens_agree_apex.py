@@ -67,7 +67,7 @@ def test_a_requests_history_and_its_orders_and_rfqs_history_say_the_same_about_w
         trail = request["page"]["trail"]
 
         # then its History runs oldest first
-        stamps = [e["at"] for e in history if e["at"] and not e.get("now")]
+        stamps = [e["at"] for e in history[1:] if e["at"] and not e.get("now")]
         assert stamps == sorted(stamps), (no, history)
 
         # and for each order it names the one who made it and sent it, and when, as the order's own History does
