@@ -23,6 +23,7 @@ from p2p.approvals import budget_periods
 from p2p.approvals.workflow import name_of, org_code_of
 from p2p.formulas import matching
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now
+from p2p.formulas.invoice_holds import WAITING_WORDS
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.payment import bank_return_reason
@@ -195,6 +196,7 @@ class Stuck:
     check: Callable[[int], bool] | None = None  # a further test of whether a login may act
     case: dict[str, Any] | None = None  # a case the row's screen closes (a demand change): its task and outcomes
     task_id: int | None = None  # the task this row already is (block 11: each stuck item is one case)
+    calm: bool = False  # nothing is wrong, something is awaited (goods): shown in a neutral tone, whatever its age
     case_key: str | None = None  # the one open case per key (`<kind>:<ref>`, `job:<id>`, `email:<task id>`)
     title: str | None = None
     waiting_for: str | None = None
@@ -222,6 +224,15 @@ def _not_received_by(db: Session, received_by: str | None, user_id: int) -> bool
 
 
 # ---- the sources ------------------------------------------------------------------------------
+
+
+def _goods_wait(db: Session, invoice_no: str) -> str | None:
+    """The next step when the invoice's diagnosis says the goods are all that is missing (the Invoices screen's own
+    reading); None for any other hold."""
+    from p2p.agents import invoice_exceptions  # noqa: PLC0415 - the agents build on the platform
+
+    found = invoice_exceptions.diagnose(db, invoice_no)
+    return invoice_exceptions.NEXT_ACTION[found.fix] if found is not None and found.waiting else None
 
 
 def _invoices(db: Session) -> Iterator[Stuck]:
@@ -286,6 +297,11 @@ def _invoices(db: Session) -> Iterator[Stuck]:
                 **common, reason=reason, owner=f"Requester: {names}", amount=amount, people=people, see=see,
                 action_label="Confirm service",
                 next_step="Confirm the service that was done (Confirm services); the invoice is then matched again",
+            )  # fmt: skip
+        elif set(reasons) == {matching.QTY} and (wait := _goods_wait(db, no)):
+            yield Stuck(
+                **common, reason=f"{WAITING_WORDS}. {reason}", owner="Store", amount=amount, act="invoice.match",
+                see=see, next_step=wait, calm=True,
             )  # fmt: skip
         else:
             owner, act, step = INVOICE_NEXT.get(reasons[0] if reasons else "", AP)
@@ -1123,6 +1139,7 @@ def present(db: Session, s: Stuck, acts: bool, today: date, calendar: BusinessCa
             "since": s.since.isoformat(),
             "age_days": working_days_between(s.since, today, calendar),
             "amount": None if s.amount is None else str(s.amount), "mine": acts, "case": case or None,
+            **({"tone": "neutral"} if s.calm else {}),
             "task_id": (fields or {}).get("task_id") or s.task_id,
             **({"title": s.title} if s.title else {}),
             **({"subject": s.subject} if s.subject else {}),

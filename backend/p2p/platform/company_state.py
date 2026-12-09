@@ -176,6 +176,9 @@ def move(
 
         schedule(slug)
         schedule_proposals(slug)
+        from p2p.invoices import rematch_jobs  # noqa: PLC0415 - the nightly check of held invoices starts at go-live
+
+        rematch_jobs.schedule(slug)
         from p2p.platform import task_lifecycle  # noqa: PLC0415 - schedule at go-live
 
         task_lifecycle.schedule(slug)

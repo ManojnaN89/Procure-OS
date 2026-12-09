@@ -713,6 +713,14 @@ def apply_price(
     return {"version": version, "total": totals.total, "po": po}
 
 
+def reprice_invoices(db: Session, po_no: str, version: int, lines: list[int]) -> list[str]:
+    """After the commit of a version whose price is in force: the invoices held for their price on the lines that
+    changed price are matched again, and those the new price clears are approved. Call it after the commit."""
+    from p2p.invoices import rematch  # noqa: PLC0415 - invoices build on orders
+
+    return rematch.after_price_change(db, po_no, lines, version) if lines else []
+
+
 def mail_version(
     db: Session, tenant: str | None, po: dict[str, Any], version: int, why: str, supplier_asked: bool = False
 ) -> bool:
@@ -996,6 +1004,8 @@ def _after_revision(
     told = False
     if was in WITH_SUPPLIER and not reapprove:
         told = _mail_version(db, tenant, po, version, why, supplier_asked)
+    if not reapprove:  # a price that waits for approval is not the price in force yet
+        reprice_invoices(db, po_no, version, [int(e["line"]) for e in made["done"] if "unit_price" in e])
     _check_again(db, tenant, po_no, f"{po_no} was revised")
     dispatch.close_ack_tasks(db, po_no, f"revised to version {version}")
     return {

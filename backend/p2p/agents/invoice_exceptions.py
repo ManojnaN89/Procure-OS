@@ -29,6 +29,7 @@ from p2p.agents.tools import Tool, ToolRegistry
 from p2p.ai_steps import grounded_note
 from p2p.ai_steps.adapters import ModelError
 from p2p.ai_steps.prompts import ModelOutput
+from p2p.formulas.invoice_holds import waiting_for_goods
 from p2p.formulas.money import format_qty
 from p2p.formulas.words import unit_words
 from p2p.platform import audit
@@ -94,6 +95,7 @@ class Diagnosis:
     run_id: int | None = None
     grounded: bool = True
     facts: dict[str, Any] = field(default_factory=dict)
+    waiting: bool = False  # only the goods are missing: the invoice is not at fault and clears when they are received
 
 
 # ---- the facts --------------------------------------------------------------------------------
@@ -207,14 +209,29 @@ def classify(facts: dict[str, Any]) -> tuple[str, dict[str, Any] | None]:
     return "arithmetic", None
 
 
-def _fix(cause: str, ln: dict[str, Any] | None) -> str:
+def _open_reasons(facts: dict[str, Any]) -> set[str]:
+    """Every reason the invoice is blocked for now, on its lines and as a whole."""
+    return {
+        r
+        for m in facts["results"]
+        if m["result"] == "blocked"
+        for r in (m["reasons"] or ([m["reason_codes"]] if m["reason_codes"] else []))
+    }
+
+
+def _waiting(cause: str, facts: dict[str, Any]) -> bool:
+    """Only the goods are missing: a quantity above what was received, nothing else wrong, and no more billed than the
+    order still has open. Goods that were received and rejected are a credit note, not a wait."""
+    return cause in ("goods_not_received", "qty_mismatch") and waiting_for_goods(_open_reasons(facts), facts["lines"])
+
+
+def _fix(cause: str, waiting: bool) -> str:
+    if waiting:
+        return "wait_for_receipt"
     if cause == "rejected_qty_invoiced":
         return "credit_note"
-    if cause in ("goods_not_received", "service_not_confirmed"):
-        return "wait_for_confirmation" if cause == "service_not_confirmed" else "wait_for_receipt"
-    if cause == "qty_mismatch" and ln is not None and ln["invoice_qty"] <= ln["order_qty"] - ln["invoiced_by_others"]:
-        # the quantity billed is still within what was ordered and not yet invoiced: the rest of the goods may simply not have come yet
-        return "wait_for_receipt"
+    if cause == "service_not_confirmed":
+        return "wait_for_confirmation"
     return "corrected_invoice"
 
 
@@ -229,7 +246,8 @@ def diagnose(db: Session, invoice_no: str) -> Diagnosis | None:
         return None
     inv = facts["invoice"]
     cause, ln = classify(facts)
-    fix = _fix(cause, ln)
+    waiting = _waiting(cause, facts)
+    fix = _fix(cause, waiting)
     ref = f"your invoice {inv['supplier_invoice_no']} dated {inv['invoice_date']:%d %b %Y} (our reference {inv['no']})"
     where = f"order {ln['po_no']} line {ln['po_line_no']} ({ln['item']})" if ln else "the order"
     if cause == "price_mismatch" and ln:
@@ -308,7 +326,8 @@ def diagnose(db: Session, invoice_no: str) -> Diagnosis | None:
     contact = facts["contact"].get("name") or "Sir or Madam"
     body = f"Dear {contact},\n\nWe cannot pay {ref} yet: {ask}\n\nRegards,\nAccounts\n"
     return Diagnosis(
-        invoice_no, cause, fix, why, f"Query on invoice {inv['supplier_invoice_no']}", body, facts={"cause": cause, "line": ln},
+        invoice_no, cause, fix, why, f"Query on invoice {inv['supplier_invoice_no']}", body,
+        facts={"cause": cause, "line": ln}, waiting=waiting,
     )  # fmt: skip
 
 

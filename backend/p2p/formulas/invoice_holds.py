@@ -3,10 +3,12 @@
 Plain code on codes the match and the diagnosis already produce; no number here decides anything.
 """
 
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from p2p.formulas import matching as rules
 from p2p.formulas.money import format_qty
 
 NEW_STATUSES = frozenset({"received", "matched", "awaiting_authorisation", "awaiting_approval"})
@@ -40,6 +42,9 @@ REASON_WORDS = {
     "arithmetic_mismatch": "Invoice does not add up",
 }
 
+# an invoice whose only open issue is that goods it bills have not all been received yet is not a fault of the invoice
+WAITING_WORDS = "Waiting for goods"
+
 # the diagnosis's fix: who has to act before the invoice can move
 WAITING_FOR = {
     "credit_note": "Supplier",
@@ -71,6 +76,17 @@ def waiting_for(fix: str | None, *, release_pending: bool = False, duplicate: bo
     return WAITING_FOR.get(fix or "", "Finance")
 
 
+def waiting_for_goods(open_reasons: Collection[str], lines: Sequence[Mapping[str, Any]]) -> bool:
+    """True when the one thing wrong with an invoice is a quantity above what was received, and every such line still
+    bills no more than the order has open (ordered, less what other invoices already took): the goods may simply not
+    have come yet. Any other reason, a quantity beyond the order, or a line that has no quantity reason, is not waiting.
+    Each line gives `reasons`, `invoice_qty`, `order_qty` and `invoiced_by_others`."""
+    if set(open_reasons) != {rules.QTY}:
+        return False
+    short = [ln for ln in lines if rules.QTY in ln["reasons"]]
+    return bool(short) and all(ln["invoice_qty"] <= ln["order_qty"] - ln["invoiced_by_others"] for ln in short)
+
+
 def order_difference(taxable: Decimal, ordered_taxable: list[Decimal | None]) -> Decimal | None:
     """What the invoice's taxable value is above (or below) the same quantities at the order's price; None when a line
     has no order price to compare with."""
@@ -88,9 +104,11 @@ def invoice_flags(
     status: str,
     today: date,
     warn_days: int,
+    waiting_goods: bool = False,
 ) -> list[dict[str, str]]:
     """What is wrong with an invoice, one short line each (kind, words, tone); nothing for what is fine. The figures
-    are the match's own (tolerance used, difference found); a small supplier's deadline is flagged inside the warning days."""
+    are the match's own (tolerance used, difference found); a small supplier's deadline is flagged inside the warning days.
+    An invoice only waiting for goods says so in a neutral tone, not red."""
     out: list[dict[str, str]] = []
     for m in matches:
         reasons = set(m.get("reasons") or [])
@@ -104,7 +122,9 @@ def invoice_flags(
             out.append({"kind": "price", "tone": "red",
                         "text": f"Price above the order by {format_qty(basis['rate_pct'])}%{allowed}"})  # fmt: skip
         if "qty_over_received" in reasons and m.get("qty_var") is not None:
-            out.append({"kind": "quantity", "tone": "red", "text": f"Quantity above received by {m['qty_var']}"})
+            over = f"quantity above received by {m['qty_var']}"
+            out.append({"kind": "quantity", "tone": "neutral", "text": f"{WAITING_WORDS}: {over}"} if waiting_goods
+                       else {"kind": "quantity", "tone": "red", "text": over.capitalize()})  # fmt: skip
         if "irn_missing" in reasons and not any(f["kind"] == "einvoice" for f in out):
             out.append({"kind": "einvoice", "tone": "red", "text": "E-invoice missing"})
     original = duplicate_of or suspect_of

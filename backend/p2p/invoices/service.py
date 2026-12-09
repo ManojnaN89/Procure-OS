@@ -625,7 +625,10 @@ def enter_invoice(
         return Entered(no, "received", None, kind=data.kind)
     if bill:
         return _match_bill(db, no, actor, commit=commit)
-    return match_invoice(db, no, actor, commit=commit)
+    entered = match_invoice(db, no, actor, commit=commit)
+    if commit:
+        _route_hold(db, no)
+    return entered
 
 
 def _check_credit_room(db: Session, ref: str, total: Decimal) -> None:
@@ -820,11 +823,18 @@ def _match_bill(db: Session, no: str, actor: Actor, *, commit: bool = True) -> E
     from p2p.invoices import non_po  # noqa: PLC0415 - the bill's own service builds on this module
 
     db.commit()
-    authoriser = non_po.to_authorise(db, _tenant_of(db), no)
+    authoriser = non_po.to_authorise(db, tenant_of(db), no)
     return Entered(no, "awaiting_authorisation", "matched", kind="non_po", authoriser=authoriser)
 
 
-def _tenant_of(db: Session) -> str:
+def _route_hold(db: Session, no: str) -> None:
+    """After a committed match: the held invoice goes to whoever can fix it, or its task closes."""
+    from p2p.invoices import hold_tasks  # noqa: PLC0415 - the routing reads what the match found
+
+    hold_tasks.after_match(db, tenant_of(db), no)
+
+
+def tenant_of(db: Session) -> str:
     from p2p.platform import tenants  # noqa: PLC0415 - only the bill's emails need the tenant
 
     slug = db.info.get("slug")
@@ -938,6 +948,22 @@ def gst_view(db: Session, inv: Any, ln: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def credit_pool(db: Session, no: str) -> tuple[dict[tuple[str, int], Decimal], list[str]]:
+    """The credit an invoice's approved credit notes give, per order line (their lines' taxable
+    value), and the notes. Only a note that names this invoice, a second person approved and no payment has used yet
+    counts; a note with no lines names no order line and is not counted."""
+    rows = db.execute(
+        text(
+            "select l.po_no, l.po_line_no, sum(l.taxable) as taxable, array_agg(distinct n.no order by n.no) as notes "
+            "from invoice n join invoice_line l on l.invoice_no = n.no "
+            "where n.ref_invoice_no = :n and n.type = 'credit_note' and n.status = 'approved' and n.offset_used = 0 "
+            "group by l.po_no, l.po_line_no"
+        ),
+        {"n": no},
+    ).all()
+    return {(r[0], r[1]): Decimal(r[2]) for r in rows}, sorted({str(n) for r in rows for n in r[3]})
+
+
 def match_invoice(
     db: Session,
     no: str,
@@ -1002,6 +1028,7 @@ def match_invoice(
     verdicts: list[rules.LineVerdict] = []
     gst_details: list[str | None] = []
     running: dict[tuple[str, int], Decimal] = {}
+    credit_left, credit_notes = credit_pool(db, no)
     services = {po_no: service_lines(db, po_no) for po_no in {ln["po_no"] for ln in lines}}
     for ln in lines:
         key = (ln["po_no"], ln["po_line_no"])
@@ -1009,14 +1036,19 @@ def match_invoice(
             key, D(0)
         )
         tol = rules.tolerance_for(tol_rows, ln["category_code"])
+        price, qty = Decimal(ln["unit_price"]) - Decimal(ln["discount"]), Decimal(ln["qty"])
+        pool = credit_left.get(key, D(0))
+        for_price, for_qty = rules.price_credit(pool, price, qty, available)
         verdict = rules.judge_line(
             Decimal(ln["order_price"]),
-            Decimal(ln["unit_price"]) - Decimal(ln["discount"]),
-            Decimal(ln["qty"]),
+            price,
+            qty,
             available,
             tol,
             service=ln["po_line_no"] in services[ln["po_no"]],
+            credit=for_price,
         )
+        credit_left[key] = pool - for_qty - verdict.credit
         # The tax head (IGST against CGST and SGST) is the header check; when it blocks, the amounts are not compared
         # again per line. A composition supplier stays its header reason.
         gst_messages: list[str] = []
@@ -1030,6 +1062,7 @@ def match_invoice(
                 verdict.qty_var,
                 (*verdict.reasons, rules.GST),
                 verdict.variance_value,
+                verdict.credit,
             )
         verdicts.append(verdict)
         gst_details.append("; ".join(gst_messages) or None)
@@ -1159,6 +1192,8 @@ def match_invoice(
         after={
             "result": result, "reason": reason_code, "reasons": invoice_reasons, "status": status,
             "tolerance_version": tol_set.version, "rules": 2,
+            **({"credit_notes": credit_notes, "credit": str(sum((v.credit for v in verdicts), D(0)))}
+               if any(v.credit for v in verdicts) else {}),
         },
         reason=reason,
         rule_version=f"{tol_set.label}; match rules 2",
@@ -1182,9 +1217,11 @@ def _within_tolerance(
     pct = (extra * 100 / base).quantize(D("0.01")) if base > 0 else D(0)
     orders = sorted({str(ln["po_no"]) for ln, _ in within})
     limit_pct, limit_abs = tol_set.value("price_pct"), tol_set.value("price_abs")
+    credit = sum((v.credit for _, v in within), D(0))
     words = (
         f"Invoice {format_inr(extra)} above {', '.join(orders)} ({pct.normalize():f}%): within the {limit_pct}% / "
         f"{format_inr(D(limit_abs or 0))} tolerance, accepted automatically ({tol_set.label})."
+        + (f" Credit notes of {format_inr(credit)} against it are counted." if credit else "")
     )
     facts = {"po": orders, "amount": str(extra), "pct": f"{pct.normalize():f}", "order_value": str(base),
              "tolerance_version": tol_set.version}  # fmt: skip
@@ -1357,7 +1394,9 @@ def rematch_invoice(db: Session, no: str, user_id: int) -> Entered:
         raise InvoiceError(f"{no} is {inv[0]}; only a blocked invoice is matched again")
     if inv[2] == "non_po":
         return _match_bill(db, no, user(user_id))
-    return match_invoice(db, no, user(user_id))
+    entered = match_invoice(db, no, user(user_id))
+    _route_hold(db, no)
+    return entered
 
 
 from p2p.invoices import release as _release  # noqa: E402, F401 - registers the release executor and guard

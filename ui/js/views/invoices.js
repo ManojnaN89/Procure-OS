@@ -513,14 +513,27 @@ const InvoicesView = {
         total: this.moneyCell(r.total),
         hold: this.esc(cause?.words || ""),
         waiting: this.esc(cause?.waiting_for || ""),
-        status: this.recordStatus(r),
+        status: this.recordStatus(r) + this.holdWords(r),
         actions: viewKey === "hold" ? this.actionButton("Follow up")
           : r.to_check && this.canBook() ? this.actionButton("Confirm") : r.to_check ? this.actionButton("Open") : "",
       },
     };
   },
 
+  /** Only the goods are missing: not a fault of the invoice, so a neutral chip, not the red hold. It is still unpayable. */
+  waitingForGoods(invoice) {
+    return invoice.status === "blocked" && Boolean(invoice.block_why?.waiting);
+  },
+
+  /** A few small grey words under the status say why it is held; the full reason shows on hover. */
+  holdWords(invoice) {
+    const why = invoice.status === "blocked" ? invoice.block_why : null;
+    if (!why?.words || this.waitingForGoods(invoice)) return "";
+    return `<div class="cell-muted text-sm" title="${this.esc(UI.displayText(why.detail || why.words))}">${this.esc(why.words)}</div>`;
+  },
+
   recordStatus(invoice) {
+    if (this.waitingForGoods(invoice)) return UI.statusChip(invoice.block_why.words, "draft");
     return UI.statusChip(invoice.status === "blocked" ? "On hold" : this.STATUS[invoice.status] || Terms.plain(invoice.status),
       invoice.status === "blocked" ? "blocked" : "draft");
   },
@@ -1374,6 +1387,7 @@ const InvoicesView = {
 
   /** The one sentence under the title: why the invoice waits and for whom, or what to do next. */
   recordSentence(i) {
+    if (this.waitingForGoods(i)) return `${i.block_why.words}. It is matched again by itself when they are received.`;
     if (i.status === "blocked") {
       const why = i.block_why || {};
       const who = i.pending_release ? "Release asked, waiting for the Manager" : `Waiting for ${why.waiting_for || "Finance"}`;
@@ -1408,7 +1422,7 @@ const InvoicesView = {
   recordFlags(i) {
     const flags = i.flags || [];
     return flags.length ? `<div class="rec-flags" aria-label="Flags">${flags.map((flag) =>
-      UI.pill(flag.text, flag.tone === "red" ? "blocked" : "waiting", { dot: false })).join("")}</div>` : "";
+      UI.pill(flag.text, { red: "blocked", neutral: "draft" }[flag.tone] || "waiting", { dot: false })).join("")}</div>` : "";
   },
 
   /** The item lines with their totals; the tax at source to confirm sits underneath when there is any. */
@@ -1450,7 +1464,7 @@ const InvoicesView = {
       <div class="rec-page">
         <header class="card rec-head"><div>
           <div class="rec-head-title"><h1>${UI.documentNumber(id, { showType: false })} · ${this.esc(i.supplier || "Invoice")} · ${UI.money(i.total, true)}</h1>
-          ${UI.statusChip(blocked ? "On hold" : this.STATUS[i.status] || Terms.plain(i.status), blocked ? "blocked" : "draft")}</div>
+          ${this.recordStatus(i)}</div>
           <p class="rec-head-line">${this.esc(this.recordSentence(i))}${run}</p>
           <p class="rec-head-line">${[`Supplier invoice ${this.esc(i.number)}`, UI.date(i.date)].filter(Boolean).join(" · ")}</p></div>
           <div class="rec-head-actions">${actions}</div>
@@ -1783,7 +1797,8 @@ const InvoicesView = {
         const rateUp = UI.compareValues(match?.price_var || "0", "0", true) > 0;
         const qtyUp = UI.compareValues(match?.qty_var || "0", "0", true) > 0;
         const priceText = priceBlocked ? "Price above tolerance" : rateUp ? "Higher price within tolerance" : "Price passes";
-        const qtyText = unconfirmed ? "Service not confirmed" : overReceipt ? "Quantity above tolerance"
+        const goodsWait = overReceipt && this.waitingForGoods(i);
+        const qtyText = unconfirmed ? "Service not confirmed" : goodsWait ? i.block_why.words : overReceipt ? "Quantity above tolerance"
           : qtyUp ? "Extra quantity within tolerance" : "Quantity passes";
         return { key: line.line_no, cells: {
           item: `<strong>${this.esc(line.name)}</strong><div class="cell-muted">${line.po_no ? this.orderLink(line.po_no) : ""}</div>`,
@@ -1794,7 +1809,7 @@ const InvoicesView = {
             ${b.arrived_qty != null ? `<div class="cell-muted">${qty(b.arrived_qty, line.uom)} received</div>` : ""}` : "?",
           invoice: `${qty(line.qty, line.uom)} × ${amount(b?.billed_rate ?? line.unit_price)}<div class="cell-muted">${amount(line.taxable)} before GST</div>`,
           checks: !b ? "No order match recorded" : `<div class="u-stack-sm">
-            <div>${verdict(priceText, priceBlocked)} ${verdict(qtyText, overReceipt || unconfirmed)}</div>
+            <div>${verdict(priceText, priceBlocked)} ${verdict(qtyText, (overReceipt && !goodsWait) || unconfirmed)}</div>
             ${match.gst && !gstSkipped ? `<div>${verdict(gstBlocked ? "GST differs" : "GST passes", gstBlocked)}
               <span class="cell-muted">${i.reverse_charge
                 ? `${this.rate(match.gst.invoice_rate)} billed · ${this.rate(match.gst.order_rate)} on the order`

@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 from p2p.formulas import boards as rules
+from p2p.formulas.invoice_holds import WAITING_WORDS
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.payment import PAYMENT_RUN_DAYS, bank_return_reason
 from p2p.formulas.words import count, working_days_words
@@ -86,6 +87,11 @@ def msme_rows(env: Env) -> list[dict[str, Any]]:
     return rows
 
 
+def held_tone(msme: bool, age: int) -> str:
+    """A held invoice is red for a small supplier or after a week, amber before."""
+    return rules.RED if msme or age > rules.BLOCKED_RED_DAYS else rules.AMBER
+
+
 def held_rows(env: Env, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rows = []
     for invoice in invoices:
@@ -93,6 +99,8 @@ def held_rows(env: Env, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         received = as_date(invoice["received_on"])
         age = working_days_between(received, env.today, env.calendar) if received else 0
+        why = invoice["block_why"] or {}
+        waiting = bool(why.get("waiting"))
         rows.append(
             {
                 "no": invoice["id"],
@@ -101,11 +109,14 @@ def held_rows(env: Env, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "total": money(invoice["total"]),
                 "received_on": received,
                 "block_reason": invoice["reason"],
-                "reason_words": (invoice["block_why"] or {}).get("words") or "Match needs review",
-                "waiting_for": (invoice["block_why"] or {}).get("waiting_for") or "Finance",
+                "reason_words": why.get("words") or "Match needs review",
+                "waiting_for": why.get("waiting_for") or "Finance",
+                "waiting": waiting,
                 "msme": invoice["msme"],
                 "age": age,
-                "tone": rules.RED if invoice["msme"] or age > rules.BLOCKED_RED_DAYS else rules.AMBER,
+                # goods not yet received are awaited, not a fault: neutral, however long (the clock of a small
+                # supplier starts when the goods are accepted)
+                "tone": "" if waiting else held_tone(invoice["msme"], age),
             }
         )
     return rows
@@ -115,6 +126,8 @@ def held_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
     if rows:
         oldest = max(r["age"] for r in rows)
         sub = f"oldest {working_days_words(oldest)}"
+        if waiting := sum(1 for r in rows if r.get("waiting")):
+            sub += f" · {waiting} waiting for goods"
     else:
         sub = "no invoice on hold"
     return kpi("blocked", "Held invoices", str(len(rows)), sub, rules.worst(*(r["tone"] for r in rows)), HOLD)
@@ -223,7 +236,8 @@ def own_rows(
         out.append(Row(
             title=f"{r['supplier']}: {r['reason_words']}", record=r["no"],
             href=f"#/invoices/{r['no']}", detail=" · ".join(x for x in (r["supplier_invoice_no"], f"waiting for {r['waiting_for']}") if x),
-            reason="On hold", tone=r["tone"], amount=r["total"], note=f"held {working_days_words(r['age'])}",
+            reason=WAITING_WORDS if r.get("waiting") else "On hold", tone=r["tone"], amount=r["total"],
+            note=f"{'waiting' if r.get('waiting') else 'held'} {working_days_words(r['age'])}",
             action="Follow up", icon="receipt", since=r["received_on"],
         ))  # fmt: skip
     for r in checks:

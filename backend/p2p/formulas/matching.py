@@ -93,7 +93,23 @@ class LineVerdict:
     price_var: Decimal = Decimal(0)  # invoice price less order price, per unit
     qty_var: Decimal = Decimal(0)  # invoiced quantity beyond what could be invoiced (never negative)
     reasons: tuple[str, ...] = ()  # every reason of the line, in the order price, quantity, service
-    variance_value: Decimal = Decimal("0.00")  # the rupee variance on the line, halves up to paise
+    variance_value: Decimal = Decimal("0.00")  # the rupees still above the order after credit, halves up to paise
+    credit: Decimal = Decimal("0.00")  # the rupee price excess that approved credit notes already take off
+
+
+def price_excess(order_price: Decimal, invoice_price: Decimal, qty: Decimal) -> Decimal:
+    """The rupees a line is billed above the order price (never negative), halves up to paise."""
+    diff = invoice_price - order_price
+    return (diff * qty).quantize(TWO_PLACES, rounding=ROUND_HALF_UP) if diff > 0 else Decimal("0.00")
+
+
+def price_credit(credit: Decimal, invoice_price: Decimal, qty: Decimal, available: Decimal) -> tuple[Decimal, Decimal]:
+    """Split a line's approved credit: it first pays back what the line bills but was not accepted (rejected or not yet
+    received) at the invoice price, so a credit for rejected goods never hides a price above the order; only the rest
+    can stand against the price. Returns (for the price, taken by the quantity), each in paise."""
+    unaccepted = (max(qty - available, Decimal(0)) * invoice_price).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    for_qty = min(max(credit, Decimal(0)), unaccepted)
+    return max(credit - for_qty, Decimal(0)), for_qty
 
 
 def judge_line(
@@ -104,27 +120,39 @@ def judge_line(
     tol: Tolerance,
     *,
     service: bool = False,
+    credit: Decimal = Decimal(0),
 ) -> LineVerdict:
     """One invoice line. The price passes only within both the percentage and the rupee limit; the quantity must be
     within what was accepted. Every reason is kept, so a price block no longer hides a quantity problem.
-    For a service line `available` is what was confirmed and not yet invoiced, and too much is 'not confirmed'."""
+    For a service line `available` is what was confirmed and not yet invoiced, and too much is 'not confirmed'.
+    `credit` is the taxable value of approved credit notes against this line's price excess (at most the excess): the
+    price is then judged on what is still above the order, as a whole sum, so nothing is divided by the quantity."""
     diff = invoice_price - order_price
     reasons: list[str] = []
     within = False
+    credit = min(max(credit, Decimal(0)), price_excess(order_price, invoice_price, qty))
     if diff > 0:
-        by_percent = diff <= order_price * tol.price_pct / 100
-        by_amount = diff * qty <= tol.price_abs
+        if credit > 0:
+            left = diff * qty - credit
+            by_percent = left <= order_price * tol.price_pct / 100 * qty
+            by_amount = left <= tol.price_abs
+        else:
+            by_percent = diff <= order_price * tol.price_pct / 100
+            by_amount = diff * qty <= tol.price_abs
         if by_percent and by_amount:
             within = True
         else:
             reasons.append(PRICE)
-    variance = (diff * qty).quantize(TWO_PLACES, rounding=ROUND_HALF_UP) if diff > 0 else Decimal("0.00")
+    variance = price_excess(order_price, invoice_price, qty)
+    if credit > 0:
+        variance = max(variance - credit, Decimal("0.00"))
     allowed = available + available * tol.qty_pct / 100
     if qty > allowed:
         reasons.append(SERVICE if service else QTY)
+    qty_var = max(qty - available, Decimal(0))
     if reasons:
-        return LineVerdict(BLOCKED, reasons[0], diff, max(qty - available, Decimal(0)), tuple(reasons), variance)
-    return LineVerdict(WITHIN if within else MATCHED, None, diff, max(qty - available, Decimal(0)), (), variance)
+        return LineVerdict(BLOCKED, reasons[0], diff, qty_var, tuple(reasons), variance, credit)
+    return LineVerdict(WITHIN if within else MATCHED, None, diff, qty_var, (), variance, credit)
 
 
 def overall(verdicts: Sequence[LineVerdict]) -> tuple[str, str | None]:

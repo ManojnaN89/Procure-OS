@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
 from p2p.formulas.money import format_inr
+from p2p.invoices import rematch
 from p2p.invoices import service as invoices
 from p2p.invoices.service import InvoiceError
 from p2p.platform import audit
@@ -100,6 +101,8 @@ def approve(db: Session, invoice_no: str, user_id: int) -> dict[str, Any]:
         before={"status": "received"}, after={"status": "approved"},
     )  # fmt: skip
     db.commit()
+    if inv["type"] == "credit_note":  # the credit now counts: an invoice held for its price may be within tolerance
+        rematch.after_credit_note(db, invoice_no)
     return {"invoice": invoice_no, "status": "approved"}
 
 
