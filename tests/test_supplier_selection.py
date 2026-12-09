@@ -1,6 +1,6 @@
 """Supplier selection (plan step 6, P1-34): the must-haves that drop a quote, the total cost compared (GST shown but not
 counted when the input credit is claimed), the weighted score and the tie-break as versioned data, splitting a line only
-when the saving beats the extra freight, the written reasons, the orders per supplier, the printable RFQ and the Apex
+when it saves the rule's percent of the single award, the written reasons, the orders per supplier, the printable RFQ and the Apex
 copper wire example."""
 
 from datetime import date, timedelta
@@ -184,20 +184,62 @@ def so(code: str, price: str, available: str | None = None, fixed: str = "0", mo
     return sel.SplitOffer(code, D(price), D(0), D(available) if available else None, D(moq) if moq else None, D(fixed))
 
 
-@pytest.mark.parametrize(
-    ("freight", "splits"),
-    [("59.99", True), ("60", False), ("60.01", False)],
-)
-def test_a_split_happens_only_when_the_saving_beats_the_extra_freight(freight: str, splits: bool) -> None:
-    # given 5 needed: S1 at 100 can supply 3 (with its own freight), S2 at 120 supplies all 5 with free delivery
-    # single S2: 600; split: 3 x 100 + 2 x 120 = 540, so the split saves 60 on the goods
-    plan = sel.plan_split(D(5), [so("S1", "100", "3", freight), so("S2", "120")])
-
+def _split_pair(p1: str, fixed: str = "0") -> sel.SplitPlan:
+    """10 needed: S1 offers only 5 at p1 (with its own freight), S2 supplies all 10 at 100, so the single award costs
+    1000 and the split costs 5 x p1 + 500 + S1's freight."""
+    plan = sel.plan_split(D(10), [so("S1", p1, "5", fixed), so("S2", "100")])
     assert plan is not None
-    assert [(p.supplier_code, p.qty) for p in plan.parts] == [("S1", D(3)), ("S2", D(2))]
-    assert (plan.saving, plan.extra_freight) == (D("60.00"), D(freight))
-    assert plan.worthwhile is splits  # a saving exactly equal to the extra freight does not split
-    assert ("beats" if splits else "does not beat") in plan.reason()
+    return plan
+
+
+@pytest.mark.parametrize(
+    ("p1", "saving", "pct", "splits"),
+    [
+        ("95.98", "20.10", "2.01", True),
+        ("96", "20.00", "2.00", True),  # exactly the rule's 2.00% splits
+        ("96.01", "19.95", "1.99", False),  # 1.995% is shown as 1.99%, never as reaching 2.00%
+        ("96.02", "19.90", "1.99", False),
+    ],
+)
+def test_a_split_happens_only_when_it_saves_at_least_the_rules_percent_of_the_single_award(
+    p1: str, saving: str, pct: str, splits: bool
+) -> None:
+    plan = _split_pair(p1)
+
+    assert [(p.supplier_code, p.qty) for p in plan.parts] == [("S1", D(5)), ("S2", D(5))]
+    assert plan.single is not None and plan.single.total == D("1000.00")
+    assert (plan.saving, str(plan.saving_pct), plan.worthwhile) == (D(saving), pct, splits)
+
+
+def test_the_percent_is_the_rules_and_freight_is_inside_the_landed_cost() -> None:
+    # a 1% rule splits where 2% does not; S1's freight of 10 takes the saving of 20 down to 10, which is 1%
+    offers = [so("S1", "96", "5", "10"), so("S2", "100")]
+    one = sel.plan_split(D(10), offers, min_saving_pct=D(1))
+    two = sel.plan_split(D(10), offers)
+    assert one is not None and two is not None
+    assert (one.saving, one.worthwhile, two.worthwhile) == (D("10.00"), True, False)
+    # a rule of 0% still never splits for a saving of nothing
+    assert sel.plan_split(D(10), [so("S1", "100", "5"), so("S2", "100")], min_saving_pct=D(0)).worthwhile is False  # type: ignore[union-attr]
+
+
+def test_the_reason_says_in_words_why_the_line_is_or_is_not_shared() -> None:
+    names = {"S1": "Pune Copper", "S2": "Shree Wires"}
+    # no one covers it: the first can give only part, the other delivers the rest
+    forced = sel.plan_split(D(600), [so("S1", "100", "400"), so("S2", "120", "300")])
+    assert forced is not None and forced.single is None
+    assert forced.reason(names, "kg") == "Pune Copper can give only 400 of 600 kg; Shree Wires delivers the rest"
+    # a saving that reaches the rule's percent
+    plan = _split_pair("90")
+    assert (
+        plan.reason(names)
+        == "Splitting saves ₹ 50.00 (5.00%), at least the 2% the rule asks: Pune Copper 5 and Shree Wires 5"
+    )
+    # a saving below it: all to the single supplier, as the owner words it
+    below = _split_pair("99.9")
+    assert below.reason(names, "kg") == (
+        "Splitting saves ₹ 0.50 (0.05%), below the 2% the rule asks: all to Shree Wires"
+    )
+    assert _split_pair("100").reason(names) == "Splitting saves nothing: all to Shree Wires"
 
 
 def test_no_split_when_the_cheapest_supplies_everything_and_a_forced_split_when_no_one_does() -> None:
@@ -208,6 +250,47 @@ def test_no_split_when_the_cheapest_supplies_everything_and_a_forced_split_when_
     assert sel.plan_split(D(5), [so("S1", "100", "3"), so("S2", "120", "1")]) is None  # 4 of 5: cannot be covered
     # a part below a supplier's minimum order is not offered to it
     assert sel.plan_split(D(5), [so("S1", "100", "4"), so("S2", "120", moq="2")]) is None
+
+
+def test_an_award_never_uses_more_suppliers_than_the_rule_allows() -> None:
+    # nine needed and four suppliers each offering three: three of them can cover it, the plan is never four-way
+    offers = [so("S1", "100", "3"), so("S2", "101", "3"), so("S3", "102", "3"), so("S4", "103", "3")]
+    plan = sel.plan_split(D(9), offers)
+    assert plan is not None and [p.supplier_code for p in plan.parts] == ["S1", "S2", "S3"] and plan.worthwhile
+    # twelve needed needs all four, and four is more than the rule allows: nothing is recommended
+    assert sel.plan_split(D(12), offers) is None
+    assert sel.plan_split(D(12), offers, max_suppliers=4) is not None
+    # with a limit of two, nine cannot be covered by two suppliers offering three each
+    assert sel.plan_split(D(9), offers, max_suppliers=2) is None
+
+
+def test_the_supplier_limit_over_all_the_lines_picks_the_cheapest_set_that_covers_them() -> None:
+    # four lines, each cheapest at a different supplier; S5 is slightly dearer on all of them
+    lines = {
+        n: (D(10), [so(f"S{n}", "100"), so("S5", "101")] + [so(f"S{m}", "110") for m in range(1, 5) if m != n])
+        for n in range(1, 5)
+    }
+    covered = sel.cover_within(lines, 3)
+    assert covered is not None
+    assert len({p.supplier_code for parts in covered.values() for p in parts}) <= 3
+    assert all(sum((p.qty for p in parts), D(0)) == D(10) for parts in covered.values())
+    # one supplier can cover every line, and costs the least when the others are far dearer
+    assert sel.cover_within(lines, 1) is not None
+    # when the lines need four suppliers and only three are allowed, there is no plan
+    assert sel.cover_within({1: (D(10), [so("S1", "100")]), 2: (D(10), [so("S2", "100")]),
+                             3: (D(10), [so("S3", "100")]), 4: (D(10), [so("S4", "100")])}, 3) is None  # fmt: skip
+
+
+def test_the_rule_checks_the_percent_and_the_supplier_limit() -> None:
+    w = sel.Weights(D(40), D(30), D(20), D(10))
+    assert sel.check_rule("total_cost", w, (), D("100"), 1) == []
+    assert sel.check_rule("total_cost", w, (), D("100.01"), 3) == [
+        "the saving that justifies a split must be between 0 and 100 percent"
+    ]
+    assert sel.check_rule("total_cost", w, (), D("-0.01"), 0) == [
+        "the saving that justifies a split must be between 0 and 100 percent",
+        "an award needs at least one supplier",
+    ]
 
 
 # ---- the comparison on stored quotes -------------------------------------------------------------
@@ -561,8 +644,7 @@ def test_a_line_is_split_when_it_saves_and_one_order_goes_to_each_supplier(shop:
     (line,) = _comp(shop, rfq).lines
     assert line.split_recommended and line.recommended is None
     assert line.why == (
-        "Split S1 3 and S2 2: saves ₹ 60.00 on the goods, which beats the extra freight of ₹ 0.00 "
-        "(single supplier S2 at ₹ 600.00)"
+        "Splitting saves ₹ 60.00 (10.00%), at least the 2% the rule asks: Alpha Traders 3 NOS and Bravo Supplies 2 NOS"
     )
 
     # when the buyer selects the split as shown, no reason is needed
@@ -587,18 +669,21 @@ def test_a_line_is_split_when_it_saves_and_one_order_goes_to_each_supplier(shop:
     assert service.order_request(shop, shop.info["slug"], request, as_of=TODAY).pos == []
 
 
-def test_a_split_saving_exactly_the_extra_freight_is_not_recommended_and_needs_a_reason(
+def test_a_split_saving_less_than_the_rules_percent_is_not_recommended_and_needs_a_reason(
     shop: Session, outbox: Outbox
 ) -> None:
-    # given S1's part saves 60 on the goods but brings 60 of freight
+    # given S1's part would save 60 on the goods but brings 40 of freight: 20 saved of 600 is 3.33%, so lower the rule
+    # to ask for 4%, and the split is below it
     _, rfq = _one_line(shop, outbox)
-    _quote_part(shop, rfq, "S1", "100", "3", freight="60")
+    selection_rule.save_rule(shop, sod.user(1), effective_from=TODAY, split_min_saving_pct=D(4))
+    _quote_part(shop, rfq, "S1", "100", "3", freight="40")
     _quote(shop, rfq, "S2", "120")
 
     (line,) = _comp(shop, rfq).lines
 
     assert line.split is not None and not line.split.worthwhile
-    assert line.recommended == "S2" and "does not beat the extra freight of ₹ 60.00" in line.split.reason()
+    assert line.recommended == "S2"
+    assert line.why.endswith("Splitting saves ₹ 20.00 (3.33%), below the 4% the rule asks: all to Bravo Supplies")
     parts = [("S1", D(3)), ("S2", D(2))]
     with pytest.raises(quotes.QuoteError, match="a reason is required"):
         quotes.award(shop, rfq, {}, BUYER, as_of=TODAY, splits={1: parts})

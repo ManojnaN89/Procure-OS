@@ -2318,9 +2318,10 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
                 "qualifying": line.qualifying,
                 "split": {
                     "worthwhile": line.split.worthwhile,
-                    "reason": line.split.reason(),
+                    "reason": line.split.reason({o.supplier_code: o.supplier_name for o in line.offers}, line.uom),
                     "saving": _money(line.split.saving),
-                    "extra_freight": _money(line.split.extra_freight),
+                    "saving_pct": str(line.split.saving_pct),
+                    "min_saving_pct": str(line.split.min_saving_pct),
                     "parts": [{"supplier_code": p.supplier_code, "qty": _qty(p.qty)} for p in line.split.parts],
                 }
                 if line.split
@@ -2522,6 +2523,7 @@ def award_rfq(
             tenant=ctx.slug,
             splits=splits,
             regret_notes=payload.get("regret_notes", True) is not False,
+            tell_others=payload.get("tell_others", False) is True,
         )
     except (ValueError, TypeError) as exc:
         raise HTTPException(422, f"the selection could not be read: {exc}") from None

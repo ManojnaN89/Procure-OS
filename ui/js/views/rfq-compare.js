@@ -437,7 +437,7 @@ function wireAward(view, host, rfq) {
       message: [summary.textContent, guidance.textContent, words && `Reason · ${words}`].filter(Boolean).join(" · ") });
     if (!confirmed || !button.isConnected) return;
     await saveAward(view, host, rfq, button, note, {
-      choices, splits, reason: words, ...(regret ? { regret_notes: regret.checked } : {}),
+      choices, splits, reason: words, ...(regret ? { [rfq.kind === "period" ? "regret_notes" : "tell_others"]: regret.checked } : {}),
     });
   });
   if (Router.context?.params.award === "1") button.scrollIntoView({ block: "nearest" });
