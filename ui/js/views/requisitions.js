@@ -2508,10 +2508,8 @@ const RequisitionsView = {
       sourcing: "Buyer", quotation: "Buyer", order: "Buyer", approval: "Approver", request: "Purchase request owner",
     })[row.stage] || r.requester_name;
     return [
-      ["Owner", this.esc(owner)], ["Next step", this.esc(row.next)],
-      ["Where it is now", this.esc(this.STAGES[row.stage])], ["Needed by", UI.date(r.need_by)],
-      ["Deliver to", this.esc(r.location_name)], ["Requested by", this.esc(r.requester_name)],
-      ["Estimate", UI.wholeMoney(r.amount)],
+      ["Requested by", this.esc(r.requester_name)], ["Needed by", UI.date(r.need_by)], ["Deliver to", this.esc(r.location_name)],
+      ["With", this.esc(owner)], ["Next step", this.esc(row.next)],
     ];
   },
 
@@ -2549,16 +2547,17 @@ const RequisitionsView = {
       const r = await this.getMaterial(no);
       if (!loading.isConnected) return;
       const row = this.materialRow(r);
-      container.innerHTML = this.backLink() + UI.objectHeader({
-        title: row.title || "Material request", number: no, status: statusBadge(row.purchase_status || row.status),
-        facets: this.materialFacets(r),
-      }) + `<div class="doc-layout req-object-layout">
-        <div class="doc-main">${this.linesCard(r, false, true)}</div>
-        <aside class="doc-side">${this.insight(r, true)}<div data-record-activity></div>
-          ${UI.card({ title: "Activity", body: UI.timeline(this.materialActivity(r).reverse()) })}
-          ${this.materialRelated(r)}</aside>
-      </div>`;
-      void UI.activity(container.querySelector("[data-record-activity]"), { type: "material_request", id: no });
+      UI.loadStyles("/css/record-page.css");
+      const act = ["returned"].includes(row.purchase_status);
+      container.innerHTML = this.backLink() + UI.recordHeader({
+        number: no, title: row.title || "Material request", value: r.amount == null ? "" : UI.listMoney(r.amount),
+        status: OpsKit.status(this.STAGES[row.stage] || "—", { act, reason: row.next }), facts: this.materialFacets(r),
+      }) + `<div class="req-object-layout">${UI.tabs("materialRequest", [
+        { key: "items", label: "Items", html: `${this.linesCard(r, false, true)}${this.insight(r, true)}` },
+        { key: "related", label: "Related documents", html: this.materialRelated(r) },
+        OpsKit.historyTab(),
+      ], "items")}</div>`;
+      void OpsKit.mountHistory(container, "material_request", no, this.materialActivity(r), "Nothing has happened to this request yet.");
       this.wireItemRows(container, r, true);
     } catch (error) {
       if (!loading.isConnected) return;
