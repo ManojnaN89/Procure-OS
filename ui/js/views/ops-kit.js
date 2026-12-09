@@ -1,0 +1,66 @@
+/**
+ * Small shared helpers of the Operations screens (requester and store): the History tab of a record that has no
+ * timeline endpoint of its own yet, and the item and status words of a work-list row. The standard pieces themselves
+ * (work-list table, Next step, record header) come from ui-kit.js; nothing here restyles them.
+ *
+ * History: each record's page calls `OpsKit.mountHistory(root, type, id, fallback)`. It reads the existing
+ * `/api/activity/{type}/{id}` feed (oldest first) and draws it with `DocTimeline.table`. When a proper timeline
+ * endpoint exists for a record, change `historyEvents` for that type only.
+ */
+const OpsKit = {
+  /** The History tab for `UI.tabs`; `mountHistory` fills it once the page is in the document. */
+  historyTab(label = "History") {
+    return { key: "history", label, html: `<div data-ops-history>${UI.loadingState(3, "Loading the history…")}</div><div data-ops-trail></div>` };
+  },
+
+  /** The events of one record as DocTimeline rows: {at, who, automated, what}. */
+  async historyEvents(type, id) {
+    const view = typeof WorkViews !== "undefined" ? WorkViews.active() : "";
+    const data = await API.getJSON(`/api/activity/${encodeURIComponent(type)}/${encodeURIComponent(id)}?view=${encodeURIComponent(view || "")}`);
+    return (data.events || []).map((step) => {
+      const automated = UI.isAutomatedActor(step.who) || step.who === "System";
+      const mark = step.id && step.id !== id ? `${step.id} · ` : "";
+      return { at: step.at, who: step.mine ? "You" : UI.actorName(step.who) || "—", automated, what: `${mark}${step.action}` };
+    }).sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+  },
+
+  /**
+   * Draw the History tab inside `root`. `fallback` ([{title, detail, date}], the record's own dates) is shown when
+   * the feed is empty or the person may not read it, so the tab never holds only an error.
+   */
+  async mountHistory(root, type, id, fallback = [], empty = "Nothing has happened yet.") {
+    const host = root?.querySelector("[data-ops-history]");
+    if (!host) return;
+    // "How the system decided" stays under the table when the record has decision steps (it hides itself when it has none)
+    if (typeof DecisionTrail !== "undefined") void DecisionTrail.mount(root.querySelector("[data-ops-trail]"), { type, id });
+    const own = fallback.map((item) => ({ at: item.date, who: item.detail || "—", what: item.title }));
+    try {
+      const events = await this.historyEvents(type, id);
+      if (host.isConnected) host.innerHTML = DocTimeline.table(events.length ? events : own, empty, id);
+    } catch {
+      if (host.isConnected) host.innerHTML = DocTimeline.table(own, empty, id);
+    }
+  },
+
+  /** "Ball bearing +3 more", every item on hover; one item shows its name alone. */
+  itemText(names, fallback = "—") {
+    const list = (names || []).filter(Boolean);
+    if (!list.length) return UI.tableText(fallback);
+    const shown = list.length === 1 ? list[0] : `${list[0]} +${list.length - 1} more`;
+    return UI.tableText(shown, "", list.join("\n"));
+  },
+
+  /** The one quantity of a row: "40 pcs", or "3 items" when the lines differ (each on hover). */
+  qtyText(lines, { qty = "qty", uom = "uom", name = "name" } = {}) {
+    const list = (lines || []).filter((line) => line[qty] != null);
+    if (!list.length) return "—";
+    if (list.length === 1) return UI.tableText(UI.quantity(list[0][qty], list[0][uom], 4));
+    const detail = list.map((line) => `${line[name] || ""} ${UI.quantity(line[qty], line[uom], 4)}`.trim()).join("\n");
+    return UI.tableText(`${list.length} items`, "", detail);
+  },
+
+  /** A status: plain words, a chip only when this person must act. */
+  status(text, { act = false, tone = "waiting", reason = "" } = {}) {
+    return UI.statusChip(text, act ? tone : "draft", { act, reason });
+  },
+};
