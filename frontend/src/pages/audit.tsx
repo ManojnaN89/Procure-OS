@@ -143,10 +143,12 @@ export function AuditPage() {
 										/>
 									</Td>
 									<Td label="Action">{r.action}</Td>
-									<Td label="On">
+									<Td label="On" className="max-w-[16rem] break-all">
 										{r.entity} {r.entity_id}
 									</Td>
-									<Td label="Why">{r.reason}</Td>
+									<Td label="Why" className="max-w-[20rem]">
+										{r.reason}
+									</Td>
 									<NextStepTd>
 										<NextStep
 											aria-expanded={open === r.id}
