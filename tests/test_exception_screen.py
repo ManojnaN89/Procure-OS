@@ -73,6 +73,9 @@ def test_given_invoice_holds_when_exceptions_are_read_then_only_price_and_quanti
                 {**row, "no": "INV-3", "reasons": [matching.TAX]},
             ],
         ),
+        patch.object(
+            exceptions, "_goods_wait", return_value=None
+        ),  # not waiting for goods: a quantity the supplier got wrong
     ):
         price, quantity, tax = list(exceptions._invoices(db))
 

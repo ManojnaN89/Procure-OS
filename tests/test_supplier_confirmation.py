@@ -150,7 +150,8 @@ def test_given_an_accepted_contract_order_when_delivery_is_late_then_the_po_deta
     assert (po["delivery_due"], po["delivery_days_late"]) == ("2026-11-19", 3)
     assert po["delivery_progress"]["covered"] == 0
     assert po["can_remind_delivery"] is True
-    assert store_detail.json()["can_remind_delivery"] is False
+    # the store reads the delivery view (no prices, no reminder): it never offers the reminder
+    assert store_detail.json().get("can_remind_delivery", False) is False
 
 
 @pytest.mark.parametrize("slip", [3, 4])

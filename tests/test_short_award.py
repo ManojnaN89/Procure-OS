@@ -174,7 +174,8 @@ def test_the_inbox_row_names_the_rfq_the_supplier_and_the_amount(short: tuple[Se
 
     inbox = client.get("/api/decisions", headers=_headers(db_.info["slug"], db_.info["director"], "Approver")).json()
 
-    row = next(i for i in inbox["items"] if i["record"] == f"proposal {pid}")
+    # The inbox row's record is its subject (the RFQ) now, not "proposal {id}"; proposal_id still names this proposal.
+    row = next(i for i in inbox["items"] if i.get("proposal_id") == pid)
     assert (row["kind"], row["link"], row["rfq_no"], row["value"]) == (
         "rfq.award_short", f"#/rfqs/{rfq}", rfq, "10000.00",
     )  # fmt: skip
