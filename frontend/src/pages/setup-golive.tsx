@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { Actor } from "../components/ui/autopilot-star";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Table, Td, Th } from "../components/ui/table";
 import { api, download } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { can, useMe } from "../lib/me";
-import { actorName, plainWords } from "../lib/words";
+import { plainWords } from "../lib/words";
 import { Section, type Shared, useChange } from "./setup-shared";
 
 // Go-live (block 0d): the company's state and its history, the readiness checks, loading the open documents of the old
@@ -123,7 +124,7 @@ export function GoLive(shared: Shared) {
 											{h.kind ? ` (${h.kind})` : ""}
 										</Td>
 										<Td>
-											{actorName(h.by)}
+											<Actor by={h.by} />
 											{h.approved_by ? `, approved by ${h.approved_by}` : ""}
 										</Td>
 										<Td>{plainWords(h.reason)}</Td>

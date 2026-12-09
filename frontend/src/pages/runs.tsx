@@ -2,8 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { Details } from "../components/details";
+import { Actor } from "../components/ui/autopilot-star";
 import { Badge } from "../components/ui/badge";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
+import {
+	NextStepLink,
+	NextStepTd,
+	NextStepTh,
+} from "../components/ui/next-step";
 import { Empty, ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
@@ -108,7 +114,7 @@ export function RunsPage() {
 								<Th>Status</Th>
 								<Th>Task</Th>
 								<Th>Waiting for</Th>
-								<Th />
+								<NextStepTh />
 							</tr>
 						</thead>
 						<tbody>
@@ -125,21 +131,22 @@ export function RunsPage() {
 											</div>
 										) : null}
 									</Td>
-									<Td label="Started by">{actorName(r.started_by)}</Td>
+									<Td label="Started by">
+										<Actor by={r.started_by} />
+									</Td>
 									<Td label="Status">
 										<Badge tone={toneOf(r.status)}>{runStatus(r.status)}</Badge>
 									</Td>
 									<Td label="Task">{r.input}</Td>
 									<Td label="Waiting for">{r.waiting_for}</Td>
-									<Td>
-										<Link
+									<NextStepTd>
+										<NextStepLink
 											to="/runs/$runId"
 											params={{ runId: String(r.id) }}
-											className="text-primary underline"
 										>
-											Open
-										</Link>
-									</Td>
+											View
+										</NextStepLink>
+									</NextStepTd>
 								</tr>
 							))}
 						</tbody>
@@ -207,6 +214,7 @@ export function RunDetailPage({ runId }: { runId: string }) {
 							) : null}
 						</CardBody>
 					</Card>
+					<h2 className="pt-2 text-base font-semibold">History</h2>
 					<ol className="space-y-2">
 						{data.steps.map((s, i) => (
 							<li key={s.id}>
@@ -413,8 +421,8 @@ export function ModelCallsPage() {
 				<ListStatus loading={isLoading} failed={isError} />
 				{data && calls.length === 0 ? (
 					<Empty>
-						No model calls yet. A call is listed here each time an AI step or an
-						agent asks a model for help, with how it ended.
+						No model calls yet. A call is listed here each time the Autopilot or
+						an assistant asks a model for help, with how it ended.
 					</Empty>
 				) : null}
 				{data && calls.length > 0 && shown.length === 0 ? (

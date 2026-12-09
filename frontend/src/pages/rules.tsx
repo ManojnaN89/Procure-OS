@@ -2,6 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Badge } from "../components/ui/badge";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
+import {
+	NextStepLink,
+	NextStepTd,
+	NextStepTh,
+} from "../components/ui/next-step";
 import { ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
@@ -30,7 +35,7 @@ export function RulesPage() {
 							<Th>Table</Th>
 							<Th>Live version</Th>
 							<Th>Draft</Th>
-							<Th />
+							<NextStepTh />
 						</tr>
 					</thead>
 					<tbody>
@@ -51,15 +56,11 @@ export function RulesPage() {
 										""
 									)}
 								</Td>
-								<Td>
-									<Link
-										to="/rules/$key"
-										params={{ key: r.key }}
-										className="text-primary underline"
-									>
-										Open editor
-									</Link>
-								</Td>
+								<NextStepTd>
+									<NextStepLink to="/rules/$key" params={{ key: r.key }}>
+										Review
+									</NextStepLink>
+								</NextStepTd>
 							</tr>
 						))}
 					</tbody>

@@ -4,6 +4,7 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { NextStep, NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
@@ -45,10 +46,10 @@ const NO_CHECKS: Checks = {
 };
 
 const CHECK_LABEL = {
-	permission_tests: "Permission tests that pass",
-	eval: "Eval that was run",
-	eval_threshold: "The eval's pass mark",
-	eval_result: "The eval's result",
+	permission_tests: "Access checks that pass",
+	eval: "Accuracy test that was run",
+	eval_threshold: "Its pass mark",
+	eval_result: "Its result",
 };
 
 /** The AI capabilities (D49): one switch each. Turning on takes effect after the D54 checks. Turning off is immediate
@@ -95,11 +96,11 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 		}
 	}
 	const d = data.data;
-	if (!d) return <LoadState failed={data.isError} what="The AI capabilities" />;
+	if (!d) return <LoadState failed={data.isError} what="The AI features" />;
 	const c = cost.data;
 	return (
 		<Card className="mb-4">
-			<CardHeader className="font-medium">AI capabilities</CardHeader>
+			<CardHeader className="font-medium">AI features</CardHeader>
 			{message ? (
 				<p role="status" className="px-4 pt-2 text-sm">
 					{message}
@@ -108,11 +109,11 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 			<Table>
 				<thead>
 					<tr>
-						<Th>Capability</Th>
+						<Th>AI feature</Th>
 						<Th>State</Th>
 						<Th>Decisions it owns</Th>
 						<Th>Open work</Th>
-						<Th />
+						<NextStepTh />
 					</tr>
 				</thead>
 				<tbody>
@@ -138,10 +139,9 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 									.map(([k, n]) => `${n} ${k}`)
 									.join(", ") || "none"}
 							</Td>
-							<Td>
+							<NextStepTd>
 								{cap.enabled ? (
-									<Button
-										variant="danger"
+									<NextStep
 										disabled={busy}
 										onClick={() => {
 											// switching off is at once and hands open work to people: say so first
@@ -154,19 +154,18 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 										}}
 									>
 										Switch off now
-									</Button>
+									</NextStep>
 								) : (
-									<Button
-										variant="outline"
+									<NextStep
 										disabled={busy}
 										onClick={() =>
 											setOpening(opening === cap.code ? null : cap.code)
 										}
 									>
 										Switch on
-									</Button>
+									</NextStep>
 								)}
-							</Td>
+							</NextStepTd>
 						</tr>
 					))}
 				</tbody>
@@ -174,10 +173,10 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 			{opening ? (
 				<CardBody className="space-y-2">
 					<div className="text-sm">
-						Before {opening} is switched on: name the permission tests, the eval
-						with its threshold and result, and confirm tracing and the
-						switch-off were tried. The change applies immediately, is logged,
-						and the director is emailed.
+						Before {opening} is switched on: name the access checks, the
+						accuracy test with its pass mark and result, and confirm that runs
+						are recorded and that switching it off was tried. The change applies
+						immediately, is logged, and the director is emailed.
 					</div>
 					{(
 						[
@@ -204,7 +203,7 @@ export function CapabilitiesCard({ reason }: { reason: string }) {
 								}
 							/>{" "}
 							{k === "tracing"
-								? "Runs and model calls are traced"
+								? "Runs and model calls are recorded"
 								: "Switching it off was tried"}
 						</label>
 					))}

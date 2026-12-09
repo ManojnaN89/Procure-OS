@@ -4,9 +4,11 @@ import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { LoadState } from "../components/ui/state";
-import { Table, Td, Th } from "../components/ui/table";
+import { MoneyTd, MoneyTh, Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
+import { formatInr } from "../lib/format";
 import { day, today } from "./setup-buying";
 import { RemoveButton, type Shared, select, useChange } from "./setup-shared";
 
@@ -80,7 +82,7 @@ export function Approvers(shared: Shared) {
 							<Th>Found by</Th>
 							<Th>Who that is now</Th>
 							<Th>Used by a chain</Th>
-							<Th />
+							<NextStepTh />
 						</tr>
 					</thead>
 					<tbody>
@@ -107,7 +109,7 @@ export function Approvers(shared: Shared) {
 								</Td>
 								<Td>{r.resolves_to}</Td>
 								<Td>{r.in_use ? "yes" : "no"}</Td>
-								<Td>
+								<NextStepTd>
 									{r.in_use ? null : (
 										<RemoveButton
 											shared={shared}
@@ -117,7 +119,7 @@ export function Approvers(shared: Shared) {
 											onRemove={(why) => remove(r.role, why)}
 										/>
 									)}
-								</Td>
+								</NextStepTd>
 							</tr>
 						))}
 					</tbody>
@@ -220,6 +222,9 @@ export function Approvers(shared: Shared) {
 	);
 }
 
+// the stored top of the last band: it means "no limit"
+const NO_LIMIT = 999999999;
+
 type Rule = {
 	id: number;
 	rule_code: string;
@@ -227,7 +232,6 @@ type Rule = {
 	min_value: string;
 	max_value: string;
 	max_pct: string | null;
-	band: string;
 	category: string;
 	department: string;
 	location: string;
@@ -308,7 +312,7 @@ export function ApprovalChains(shared: Shared) {
 		}),
 	);
 	const d = data.data;
-	if (!d) return <LoadState failed={data.isError} what="The approval chains" />;
+	if (!d) return <LoadState failed={data.isError} what="The approval rules" />;
 	const shown = d.rules.filter((r) => all || r.in_force);
 	const edit = (r: Rule) => {
 		setForm({
@@ -357,7 +361,8 @@ export function ApprovalChains(shared: Shared) {
 						<tr>
 							<Th>Rule</Th>
 							<Th>For</Th>
-							<Th>Value from – to</Th>
+							<MoneyTh>Value from</MoneyTh>
+							<MoneyTh>Value up to</MoneyTh>
 							<Th>Approved by, in order</Th>
 							<Th>Version</Th>
 							<Th>From – to</Th>
@@ -384,10 +389,17 @@ export function ApprovalChains(shared: Shared) {
 										{everything(r.location, "all locations")}
 									</div>
 								</Td>
-								<Td className="whitespace-nowrap">
-									{r.band}
-									{r.max_pct !== null ? ` and up to ${Number(r.max_pct)}%` : ""}
-								</Td>
+								<MoneyTd label="Value from" value={r.min_value} />
+								<MoneyTd label="Value up to">
+									{Number(r.max_value) >= NO_LIMIT
+										? "No limit"
+										: formatInr(r.max_value)}
+									{r.max_pct !== null ? (
+										<div className="text-xs text-muted-foreground">
+											and up to {Number(r.max_pct)}%
+										</div>
+									) : null}
+								</MoneyTd>
 								<Td>
 									{r.adds ? "adds " : ""}
 									{r.chain.join(" → ")}

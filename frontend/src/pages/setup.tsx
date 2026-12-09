@@ -5,6 +5,7 @@ import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader, PageTitle } from "../components/ui/card";
 import { ConfirmDialog } from "../components/ui/dialog";
 import { Field, Input } from "../components/ui/input";
+import { NextStep, NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { TabPanel, Tabs } from "../components/ui/tabs";
@@ -68,7 +69,7 @@ const TAB_GROUPS: {
 		title: "Approval and buying rules",
 		tabs: [
 			{ id: "approvers", label: "Approvers", need: ["admin.rules"] },
-			{ id: "chains", label: "Approval chains", need: ["admin.rules"] },
+			{ id: "chains", label: "Approval rules", need: ["admin.rules"] },
 			{ id: "route", label: "Buying route", need: ["admin.rules"] },
 			{ id: "selection", label: "Supplier selection", need: ["admin.rules"] },
 			{ id: "touchless", label: "Touchless orders", need: ["admin.rules"] },
@@ -333,6 +334,7 @@ function PeopleTab(shared: Shared) {
 							<Th>Approval limits</Th>
 							<Th>Reports to</Th>
 							<Th>Login</Th>
+							<NextStepTh />
 						</tr>
 					</thead>
 					<tbody>
@@ -380,8 +382,9 @@ function PeopleTab(shared: Shared) {
 								<Td label="Approval limits">
 									{p.limits.map((l) => (
 										<div key={l.id} className="flex items-center gap-2">
-											<span>
-												{docName(l.document)}: {formatInr(l.max_value)}
+											<span>{docName(l.document)}</span>
+											<span className="ml-auto text-right whitespace-nowrap tabular-nums">
+												{formatInr(l.max_value)}
 											</span>
 											<Button
 												variant="outline"
@@ -414,13 +417,13 @@ function PeopleTab(shared: Shared) {
 										"-"}
 								</Td>
 								<Td label="Login">
-									<div className="flex items-center gap-2">
-										<Badge tone={p.active ? "success" : "danger"}>
-											{p.active ? "Active" : "Inactive"}
-										</Badge>
-										<Button
-											variant="outline"
-											className={`min-h-8 px-2 py-0.5 text-xs ${p.active ? "text-danger-text" : ""}`}
+									<Badge tone={p.active ? "success" : "danger"}>
+										{p.active ? "Active" : "Inactive"}
+									</Badge>
+								</Td>
+								<NextStepTd>
+									<div className="flex items-center justify-end gap-2">
+										<NextStep
 											aria-label={`${p.active ? "Deactivate" : "Activate"} ${p.name}`}
 											onClick={() =>
 												setAsk({
@@ -444,9 +447,9 @@ function PeopleTab(shared: Shared) {
 											}
 										>
 											{p.active ? "Deactivate" : "Activate"}
-										</Button>
+										</NextStep>
 									</div>
-								</Td>
+								</NextStepTd>
 							</tr>
 						))}
 					</tbody>
