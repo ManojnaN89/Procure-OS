@@ -17,11 +17,20 @@ from sqlalchemy.orm import Session
 from p2p.agents import recommendations
 from p2p.approvals import outcome
 from p2p.formulas.calendar import business_now, business_today
-from p2p.orders.quotes import Comparison
+from p2p.orders.quotes import Comparison, comparison_workbook
 from p2p.platform import emails, permissions, routing, storage, timeline
 from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
-from p2p.sourcing import closing, negotiations, notes, quote_preview, quote_sources, reminders, rfq_document
+from p2p.sourcing import (
+    closing,
+    negotiations,
+    notes,
+    quote_preview,
+    quote_sheet,
+    quote_sources,
+    reminders,
+    rfq_document,
+)
 from p2p.sourcing import service as sourcing
 
 router = APIRouter(prefix="/api", tags=["quotes"])
@@ -150,6 +159,20 @@ def edit_invitees(no: str, payload: Invitees, db: Db, ctx: Sender) -> dict[str, 
     return {"suppliers": count}
 
 
+class AddSupplier(BaseModel):
+    supplier_code: str = Field(min_length=1)
+
+
+@router.post("/rfqs/{no}/add-supplier")
+def add_supplier_to_rfq(no: str, payload: AddSupplier, db: Db, ctx: Sender) -> dict[str, Any]:
+    """Add one active supplier to an RFQ already out; it gets the same request the others got."""
+    try:
+        return sourcing.add_supplier(db, no, payload.supplier_code, ctx.user_id, business_today())
+    except sourcing.SourcingError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
+
+
 @router.get("/rfqs/{no}/timeline", dependencies=[reads("quotations")])
 def rfq_timeline(no: str, db: Db, ctx: Ctx) -> dict[str, list[dict[str, Any]]]:
     """The Activity tab: one line for each thing that happened to the quotation request, oldest first."""
@@ -167,6 +190,28 @@ def remind_suppliers(no: str, db: Db, ctx: Sender) -> dict[str, int]:
     now = business_now()
     result = reminders.run(db, rfq_no=no, as_of=now.date(), now=now, actor=user(ctx.user_id))
     return {"sent": len(result.sent)}
+
+
+@router.post("/rfqs/{no}/resend")
+def resend_rfq(no: str, db: Db, ctx: Sender) -> dict[str, Any]:
+    """Send the request again, with its documents, to invited suppliers that have not replied."""
+    try:
+        return closing.resend(db, no, ctx.user_id, today=business_today())
+    except closing.ClosingError as exc:
+        db.rollback()
+        raise HTTPException(exc.status, str(exc)) from None
+
+
+@router.get("/rfqs/{no}/comparison.xlsx", dependencies=[reads("quotations")])
+def rfq_comparison_download(no: str, db: Db, ctx: Ctx) -> Response:
+    """The comparison on the RFQ page, as an Excel workbook."""
+    if db.execute(text("select 1 from rfq where no = :n"), {"n": no}).first() is None:
+        raise HTTPException(404, "RFQ not found")
+    return Response(
+        comparison_workbook(db, no, business_today()),
+        media_type=quote_sheet.CONTENT_TYPE,
+        headers={"Content-Disposition": f'attachment; filename="{no}-comparison.xlsx"'},
+    )
 
 
 @router.post("/rfqs/{no}/counter-offers")
@@ -266,6 +311,18 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
         ),
         {"k": closing.NO_RESPONSE, "n": no},
     ).mappings().first()  # fmt: skip
+    sent = rfq["status"] == "sent"
+    can_add = can_send and sent
+    has_award = (
+        db.execute(
+            text(
+                "select 1 from award where rfq_no = :n and status in ('final', 'approved') "
+                "and lapsed_at is null limit 1"
+            ),
+            {"n": no},
+        ).first()
+        is not None
+    )
     return {
         "closed": rfq["due_date"] < today,
         "request_approval": outcome.of_request(db, rfq["request_no"]),
@@ -274,6 +331,12 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
         "payment_terms": rfq["payment_terms_proposed"],
         "can_edit_invitees": can_send and rfq["status"] == "draft" and rfq["confirmed_at"] is None,
         "can_remind": can_send and rfq["status"] == "sent" and rfq["due_date"] >= today,
+        "can_add_supplier": can_add,
+        "addable_suppliers": sourcing.addable_suppliers(db, no, today) if can_add else [],
+        "can_resend": can_send and sent and rfq["due_date"] >= today and bool(comparison.waiting_for),
+        "can_cancel": permissions.can(db, ctx.user_id, "rfq.create", location=rfq["delivery_location"])
+        and rfq["status"] in ("draft", "sent")
+        and not has_award,
         "invitation_options": [
             {"code": invite.code, "name": invite.name} for invite in sourcing.invitation_options(db, rfq, today)
         ]

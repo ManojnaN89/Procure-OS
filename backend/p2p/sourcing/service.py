@@ -1263,6 +1263,80 @@ def _take_off_rfq(db: Session, rfq_no: str, request_no: str, line_no: int, actor
             proposals.withdraw(db, int(rfq[1]), None, f"{rfq_no} was cancelled")
 
 
+def _cancel_body(rfq_no: str, contact: str | None, company: str) -> str:
+    return (
+        f"Dear {contact or 'Sir or Madam'},\n\n"
+        f"Thank you for your interest in our request for quotation {rfq_no}.\n\n"
+        "We have cancelled this request and will not be placing an order against it, so there is no need to reply. "
+        "We are sorry for any inconvenience, and we appreciate the time you may have spent preparing a quotation.\n\n"
+        f"Regards,\nProcurement, {company}\n"
+    )
+
+
+def cancel_rfq(db: Session, rfq_no: str, actor: Actor, reason: str) -> dict[str, Any]:
+    """Cancel a request RFQ that has no award, with a reason, and tell the invited suppliers. Commits.
+
+    The RFQ's lines are freed (their sourcing decisions are removed and the lines go back to open, as `_tighten`
+    leaves them), so the lines can be sourced again. Its sending proposal, if one still waits, is withdrawn. A period
+    RFQ is cancelled by `period.cancel` (its suppliers get no mail, OP-11) and is refused here."""
+    if not (reason or "").strip():
+        raise SourcingError("a reason is needed to cancel")
+    rfq = db.execute(text("select * from rfq where no = :n for update"), {"n": rfq_no}).mappings().first()
+    if rfq is None:
+        raise SourcingError(f"{rfq_no} does not exist")
+    if rfq["kind"] == "period":
+        raise SourcingError(f"{rfq_no} is a period RFQ: it is cancelled as a period RFQ")
+    if actor.kind == "user":
+        permissions.need(db, int(actor.id), "rfq.create", location=rfq["delivery_location"])
+    if rfq["status"] not in ("draft", "sent"):
+        raise SourcingError(f"{rfq_no} is {rfq['status'].replace('_', ' ')}: it can no longer be cancelled")
+    if db.execute(
+        text("select 1 from award where rfq_no = :n and status in ('final', 'approved') and lapsed_at is null limit 1"),
+        {"n": rfq_no},
+    ).first():
+        raise SourcingError(f"{rfq_no} already has an award: it cannot be cancelled")
+    invited = db.execute(
+        text(
+            "select rs.supplier_code, rs.email, (select c.name from supplier_contact c where c.supplier_code = rs.supplier_code "
+            "and lower(c.email) = lower(rs.email) limit 1) as contact from rfq_supplier rs where rs.rfq_no = :n "
+            "and rs.invited_at is not null and not rs.declined and rs.email is not null order by rs.supplier_code"
+        ),
+        {"n": rfq_no},
+    ).all()
+    company = company_name(db)
+    db.execute(text("update rfq set status = 'cancelled' where no = :n"), {"n": rfq_no})
+    freed = db.execute(text("select request_no, line_no from sourcing_decision where rfq_no = :n"), {"n": rfq_no}).all()
+    db.execute(text("delete from sourcing_decision where rfq_no = :n"), {"n": rfq_no})
+    for request_no, line_no in freed:
+        db.execute(
+            text(
+                "update request_line set status = 'open' where request_no = :n and line_no = :l and status = 'sourcing'"
+            ),
+            {"n": request_no, "l": line_no},
+        )
+    mailed: list[str] = []
+    for supplier_code, address, contact in invited:
+        code = str(supplier_code)
+        emails.send_linked_email(
+            db, str(address), f"Request for quotation {rfq_no} cancelled", _cancel_body(rfq_no, contact, company),
+            linked_type="rfq", linked_ref=rfq_no, supplier_code=code,
+        )  # fmt: skip
+        mailed.append(code)
+    audit.record(
+        db, actor, "rfq.cancel", "rfq", rfq_no, before={"status": rfq["status"]},
+        after={"suppliers": mailed, "mailed": len(mailed), "lines_freed": len(freed)}, reason=reason.strip(),
+    )  # fmt: skip
+    emails.commit_and_send(db)
+    if rfq["proposal_id"] is not None:
+        proposals.withdraw(
+            db, int(rfq["proposal_id"]), int(actor.id) if actor.kind == "user" else None, f"{rfq_no} was cancelled"
+        )
+    from p2p.sourcing import closing  # noqa: PLC0415 - closing reads the quotes, which import this module
+
+    closing.settle(db, rfq_no, "the RFQ was cancelled")
+    return {"status": "cancelled", "mailed": len(mailed), "suppliers": mailed}
+
+
 # ---- sending ----------------------------------------------------------------------------------
 
 
@@ -1319,6 +1393,68 @@ def edit_invitees(db: Session, no: str, codes: list[str], user_id: int, today: d
     )
     confirm_send(db, no, actor)
     return len(wanted)
+
+
+def addable_suppliers(db: Session, rfq_no: str, today: date) -> list[dict[str, Any]]:
+    """Active suppliers that can still be added to an RFQ already out: eligible for its category and place (the same
+    check as the first invitations) and not already invited. Empty unless the RFQ is out."""
+    rfq = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().first()
+    if rfq is None or rfq["status"] != "sent" or not rfq["category_code"]:
+        return []
+    invited = {
+        str(code)
+        for code in db.execute(
+            text("select supplier_code from rfq_supplier where rfq_no = :n"), {"n": rfq_no}
+        ).scalars()
+    }
+    items = [str(line["item_code"]) for line in rfq_lines(db, rfq_no) if line["item_code"]]
+    eligible, _notes = eligible_suppliers(db, str(rfq["category_code"]), items, today, rfq["delivery_location"])
+    return [{"code": one.code, "name": one.name, "email": one.email} for one in eligible if one.code not in invited]
+
+
+def add_supplier(db: Session, rfq_no: str, supplier_code: str, user_id: int, today: date) -> dict[str, Any]:
+    """Add one active supplier to an RFQ already out and send it the same request the others got (D42 was confirmed
+    when the RFQ went out). A draft's suppliers are changed with `edit_invitees` instead. Commits."""
+    found = db.execute(text("select * from rfq where no = :n for update"), {"n": rfq_no}).mappings().first()
+    if found is None:
+        raise SourcingError(f"{rfq_no} does not exist")
+    permissions.need(db, user_id, "rfq.send", location=found["delivery_location"])
+    if found["status"] != "sent":
+        raise SourcingError(
+            f"{rfq_no} is {found['status']}; a supplier can be added only while the RFQ is out with the suppliers"
+        )
+    if found["confirmed_at"] is None:
+        raise SourcingError(f"{rfq_no} has no buyer's confirmation: a supplier cannot be added to it (D42)")
+    if not found["category_code"]:
+        raise SourcingError(f"{rfq_no} has no category: no supplier can be added to it")
+    if db.execute(
+        text("select 1 from rfq_supplier where rfq_no = :n and supplier_code = :s"),
+        {"n": rfq_no, "s": supplier_code},
+    ).first():
+        raise SourcingError(f"{supplier_code} is already invited to {rfq_no}")
+    status = db.execute(text("select status from supplier where code = :c"), {"c": supplier_code}).scalar()
+    if status is None:
+        raise SourcingError(f"supplier {supplier_code} does not exist")
+    if status != "active":
+        raise SourcingError(f"{supplier_code} is {status}, not an active supplier")
+    chosen = next((row for row in addable_suppliers(db, rfq_no, today) if row["code"] == supplier_code), None)
+    if chosen is None:
+        raise SourcingError(
+            f"{supplier_code} cannot be added to {rfq_no}: not approved for this category at this location, "
+            "or its documents or email address are not in order"
+        )
+    db.execute(
+        text("insert into rfq_supplier (rfq_no, supplier_code, email) values (:n, :s, :e)"),
+        {"n": rfq_no, "s": supplier_code, "e": chosen["email"]},
+    )
+    actor = Actor("user", str(user_id))
+    audit.record(
+        db, actor, "rfq.supplier_add", "rfq", rfq_no,
+        after={"supplier": supplier_code, "email": chosen["email"]},
+    )  # fmt: skip
+    db.commit()
+    sent = send_rfq(db, rfq_no, actor)
+    return {"supplier_code": supplier_code, "email": str(chosen["email"]), "sent": sent}
 
 
 def confirm_send(db: Session, rfq_no: str, actor: Actor) -> None:
