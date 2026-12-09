@@ -8,6 +8,7 @@ which the RFQ's activity shows. Nothing is sent twice for the same RFQ and suppl
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from p2p.orders.quotes import LIVE
 from p2p.platform import audit, email_layout, outbox
 from p2p.platform.sod import Actor
 from p2p.sourcing import templates
@@ -22,9 +23,9 @@ def losers(db: Session, rfq_no: str) -> list[str]:
         str(r[0])
         for r in db.execute(
             text(
-                "select distinct q.supplier_code from quote q where q.rfq_no = :n "
+                "select distinct q.supplier_code from quote q where q.rfq_no = :n "  # noqa: S608 - LIVE is a fixed fragment
                 "and q.supplier_code not in (select supplier_code from award where rfq_no = :n "
-                "and lapsed_at is null and status in ('final', 'approved')) "
+                f"and lapsed_at is null and {LIVE}) "  # a lapsed award is not a win
                 "and not exists (select 1 from audit_event e where e.action = :a and e.entity = 'rfq' "
                 "and e.entity_id = :n and jsonb_exists(e.after -> 'sent', q.supplier_code)) order by 1"
             ),
@@ -34,14 +35,16 @@ def losers(db: Session, rfq_no: str) -> list[str]:
 
 
 def tell_others(db: Session, actor: Actor, rfq_no: str) -> dict[str, str]:
-    """Queue the note to each losing supplier that has an email address; returns supplier to Message-ID. Does not
-    commit."""
+    """Queue the note to each losing supplier that has an email address; returns supplier to Message-ID. The audit row
+    also lists who was skipped and why. Does not commit."""
     company, _ = _names(db)
     subject = f"Your quotation for {rfq_no}"
     sent: dict[str, str] = {}
+    skipped: dict[str, str] = {}
     for supplier in losers(db, rfq_no):
         contact, email = _contact(db, supplier)
         if not email:
+            skipped[supplier] = "no email address on file"
             continue
         body = templates.render(
             templates.NOT_AWARDED, {"contact": contact or "Sir or Madam", "company": company, "reference": rfq_no}
@@ -50,9 +53,9 @@ def tell_others(db: Session, actor: Actor, rfq_no: str) -> dict[str, str]:
             db, to=email, subject=subject, body=body, html=email_layout.text_email(subject, body),
             linked_type="award", linked_ref=rfq_no, supplier_code=supplier,
         )  # fmt: skip
-    if sent:
+    if sent or skipped:
         audit.record(
-            db, actor, ACTION, "rfq", rfq_no, after={"sent": sent},
+            db, actor, ACTION, "rfq", rfq_no, after={"sent": sent, "skipped": skipped},
             reason="the buyer chose to tell the suppliers that won nothing",
         )  # fmt: skip
     return sent

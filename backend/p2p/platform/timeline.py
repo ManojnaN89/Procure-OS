@@ -441,13 +441,14 @@ def rfq_timeline(db: Session, rfq_no: str) -> list[Event]:
         )
     for row in _audit(db, "rfq", rfq_no, ("rfq.suppliers_told",)):
         told = [who.suppliers.get(code, code) for code in (row["after"] or {}).get("sent", {})]
-        events.append(
-            _event(
-                row["at"],
-                who.actor(row["actor_type"], row["actor_id"]),
-                f"Told {_names(told)} that the order went to another supplier",
+        if told:
+            events.append(
+                _event(
+                    row["at"],
+                    who.actor(row["actor_type"], row["actor_id"]),
+                    f"Told {_names(told)} that the order went to another supplier",
+                )
             )
-        )
     return sorted(events, key=lambda e: e["at"] or "")
 
 

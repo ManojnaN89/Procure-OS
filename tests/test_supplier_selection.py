@@ -15,6 +15,7 @@ from test_order_changes import _pdf_text
 from test_orders import TODAY, _comp, _headers, _logins, _quote, _sent_rfq, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, _auto_send, _source, db, outbox  # noqa: F401 - fixtures
 
+from p2p.agents import autonomy
 from p2p.formulas import selection as sel
 from p2p.main import app
 from p2p.orders import quotes, selection_rule, service
@@ -267,18 +268,20 @@ def test_an_award_never_uses_more_suppliers_than_the_rule_allows() -> None:
 def test_the_supplier_limit_over_all_the_lines_picks_the_cheapest_set_that_covers_them() -> None:
     # four lines, each cheapest at a different supplier; S5 is slightly dearer on all of them
     lines = {
-        n: (D(10), [so(f"S{n}", "100"), so("S5", "101")] + [so(f"S{m}", "110") for m in range(1, 5) if m != n])
+        n: sel.CapLine(
+            D(10), [so(f"S{n}", "100"), so("S5", "101")] + [so(f"S{m}", "110") for m in range(1, 5) if m != n]
+        )
         for n in range(1, 5)
     }
     covered = sel.cover_within(lines, 3)
     assert covered is not None
     assert len({p.supplier_code for parts in covered.values() for p in parts}) <= 3
     assert all(sum((p.qty for p in parts), D(0)) == D(10) for parts in covered.values())
-    # one supplier can cover every line, and costs the least when the others are far dearer
+    # one supplier can cover every line
     assert sel.cover_within(lines, 1) is not None
     # when the lines need four suppliers and only three are allowed, there is no plan
-    assert sel.cover_within({1: (D(10), [so("S1", "100")]), 2: (D(10), [so("S2", "100")]),
-                             3: (D(10), [so("S3", "100")]), 4: (D(10), [so("S4", "100")])}, 3) is None  # fmt: skip
+    four = {n: sel.CapLine(D(10), [so(f"S{n}", "100")]) for n in range(1, 5)}
+    assert sel.cover_within(four, 3) is None
 
 
 def test_the_rule_checks_the_percent_and_the_supplier_limit() -> None:
@@ -307,6 +310,13 @@ def _quote_part(db: Session, rfq: str, supplier: str, price: str, offered: str, 
             lines=[quotes.QuoteLineInput(1, D(price), D(18), delivery_days=5, qty=D(offered))],
         ),
         sod.user(1),
+    )
+
+
+def _owner_rule(shop: Session) -> None:
+    """The owner's 9 Dec numbers as a new version from today (the migration keeps the old versions' meaning: 0%, 8)."""
+    selection_rule.save_rule(
+        shop, sod.user(1), effective_from=TODAY, split_min_saving_pct=D("2"), max_suppliers=3, note="owner decision"
     )
 
 
@@ -637,6 +647,7 @@ def test_a_supplier_that_offers_only_part_cannot_be_selected_for_the_whole_line(
 
 def test_a_line_is_split_when_it_saves_and_one_order_goes_to_each_supplier(shop: Session, outbox: Outbox) -> None:
     # given S1 at 100 offers 3 of the 5 seals and S2 at 120 offers all 5, both delivered free
+    _owner_rule(shop)
     request, rfq = _one_line(shop, outbox)
     _quote_part(shop, rfq, "S1", "100", "3")
     _quote(shop, rfq, "S2", "120")
@@ -689,6 +700,49 @@ def test_a_split_saving_less_than_the_rules_percent_is_not_recommended_and_needs
         quotes.award(shop, rfq, {}, BUYER, as_of=TODAY, splits={1: parts})
     done = quotes.award(shop, rfq, {}, BUYER, reason="Two sources for supply security", as_of=TODAY, splits={1: parts})
     assert done.overridden == [1]
+
+
+@pytest.mark.parametrize(("freight", "splits"), [("59.99", True), ("60", False), ("60.01", False)])
+def test_a_version_made_before_the_percent_rule_keeps_the_old_split_decision(
+    freight: str, splits: bool, shop: Session, outbox: Outbox
+) -> None:
+    # the migration gave the version in force 0 percent and 8 suppliers: split when the saving on the goods is more than
+    # the extra freight (S1 saves 60 on the goods; its freight is 59.99, 60 or 60.01)
+    rule = selection_rule.rule_for(shop, TODAY)
+    assert (rule.version, rule.split_min_saving_pct, rule.max_suppliers) == (1, D("0.00"), 8)
+    _, rfq = _one_line(shop, outbox)
+    _quote_part(shop, rfq, "S1", "100", "3", freight=freight)
+    _quote(shop, rfq, "S2", "120")
+
+    (line,) = _comp(shop, rfq).lines
+
+    assert line.split_recommended is splits and (line.recommended is None) is splits
+    # and the same through the formula: a percent of 0 and a limit of 8 is the earlier test
+    plan = sel.plan_split(D(5), [so("S1", "100", "3", freight), so("S2", "120")], min_saving_pct=D(0), max_suppliers=8)
+    assert plan is not None and plan.worthwhile is splits
+
+
+def test_a_split_saving_under_the_percent_is_recommended_as_one_supplier_but_never_awarded_by_the_system(
+    shop: Session, outbox: Outbox
+) -> None:
+    # given S1 offers 3 at 117.60 against S2's 120 for all 5: the split saves 7.20 of 600, which is 1.2%
+    _owner_rule(shop)
+    _, rfq = _one_line(shop, outbox)
+    _quote_part(shop, rfq, "S1", "117.60", "3")
+    _quote(shop, rfq, "S2", "120")
+    shop.execute(text("update rfq_supplier set declined = true where supplier_code = 'S3'"))
+    shop.commit()
+    autonomy.configure(shop, sod.user(1), "rfq.award", level="auto")
+
+    (line,) = _comp(shop, rfq).lines
+
+    # then a buyer is told to buy from S2 alone, but the system does not select it: it saves something, so a person decides
+    assert line.recommended == "S2" and not line.split_recommended and line.split_saves
+    assert line.split is not None and str(line.split.saving_pct) == "1.20"
+    assert quotes.auto_award(shop, shop.info["slug"], rfq, as_of=TODAY) is None
+    assert shop.execute(text("select count(*) from award")).scalar_one() == 0
+    # the buyer can still award the recommendation with one click
+    assert quotes.award(shop, rfq, {1: "S2"}, BUYER, as_of=TODAY).awarded == {1: "S2"}
 
 
 def test_every_selection_and_rule_change_is_in_the_audit_log_with_the_ranking(shop: Session, outbox: Outbox) -> None:

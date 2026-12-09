@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from test_ai_steps import Scripted
 from test_orders import TODAY, _quote, shop  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
-from test_supplier_selection import _one_line, _quote_part
+from test_supplier_selection import _one_line, _owner_rule, _quote_part
 
 from p2p.ai_steps import sourcing_note
 from p2p.ai_steps.gateway import Gateway
@@ -26,8 +26,10 @@ BUYER = sod.user(7)
 SPLIT = [("S1", D(3)), ("S2", D(2))]
 
 
-def _split_rfq(shop: Session, outbox: Outbox) -> str:  # noqa: F811
+def _split_rfq(shop: Session, outbox: Outbox, *, owner_rule: bool = True) -> str:  # noqa: F811
     """S1 offers 3 of 5 at 100, S2 and S3 offer all 5 at 120 and 130: the recommended split is S1 3 and S2 2."""
+    if owner_rule:
+        _owner_rule(shop)
     _, rfq = _one_line(shop, outbox)
     _quote_part(shop, rfq, "S1", "100", "3")
     _quote(shop, rfq, "S2", "120")
@@ -43,6 +45,7 @@ def test_a_cheaper_supplier_that_cannot_deliver_in_time_is_named_and_the_others_
     outbox: Outbox,  # noqa: F811
 ) -> None:
     # given the cheapest supplier is six days late and one of the others can supply only part
+    _owner_rule(shop)
     _, rfq = _one_line(shop, outbox)
     _quote(shop, rfq, "S1", "80", days=20)
     _quote_part(shop, rfq, "S2", "90", "3")
@@ -75,6 +78,7 @@ def test_one_supplier_is_recommended_when_the_split_saves_less_than_the_rule_ask
     outbox: Outbox,  # noqa: F811
 ) -> None:
     # given S1 offers 3 at 119.50 against S2's 120 for all 5: the split saves 1.50 of 600, which is 0.25%
+    _owner_rule(shop)
     _, rfq = _one_line(shop, outbox)
     _quote_part(shop, rfq, "S1", "119.50", "3")
     _quote(shop, rfq, "S2", "120")
@@ -143,7 +147,7 @@ def test_old_awards_keep_the_rule_version_they_used_and_a_new_version_carries_th
     shop: Session,
     outbox: Outbox,  # noqa: F811
 ) -> None:
-    rfq = _split_rfq(shop, outbox)
+    rfq = _split_rfq(shop, outbox, owner_rule=False)
     quotes.award(shop, rfq, {}, BUYER, as_of=TODAY, splits={1: SPLIT})
 
     tomorrow = TODAY + timedelta(days=1)
@@ -153,13 +157,14 @@ def test_old_awards_keep_the_rule_version_they_used_and_a_new_version_carries_th
 
     assert version == 2
     old, new = selection_rule.rule_for(shop, TODAY), selection_rule.rule_for(shop, tomorrow)
-    assert (old.version, old.split_min_saving_pct, old.max_suppliers) == (1, D("2.00"), 3)
+    # the version that was in force before this rule existed kept its meaning: 0 percent, 8 suppliers
+    assert (old.version, old.split_min_saving_pct, old.max_suppliers) == (1, D("0.00"), 8)
     assert (new.version, new.split_min_saving_pct, new.max_suppliers) == (2, D("5.50"), 2)
     assert shop.execute(text("select distinct selection_rule from award")).scalar_one() == "supplier_selection v1"
     change = shop.execute(
         text("select before, after from audit_event where action = 'supplier_selection.change'")
     ).one()
-    assert (D(change[0]["split_min_saving_pct"]), D(change[1]["split_min_saving_pct"])) == (D("2"), D("5.5"))
+    assert (D(change[0]["split_min_saving_pct"]), D(change[1]["split_min_saving_pct"])) == (D("0"), D("5.5"))
     # what is not given is kept, and a rule that makes no sense is refused
     kept = selection_rule.save_rule(shop, sod.user(1), effective_from=tomorrow + timedelta(days=1), method="weighted")
     assert selection_rule.rule_for(shop, tomorrow + timedelta(days=1)).max_suppliers == 2 and kept == 3
@@ -167,24 +172,110 @@ def test_old_awards_keep_the_rule_version_they_used_and_a_new_version_carries_th
         selection_rule.save_rule(shop, sod.user(1), effective_from=tomorrow + timedelta(days=2), max_suppliers=0)
 
 
+def _open_lines(n: int = 4, **kw: Any) -> list[quotes.LineComparison]:
+    return [
+        quotes.LineComparison(i, i, None, f"Item {i}", D(10), "NOS", None, [], f"S{i}", "x", **kw)
+        for i in range(1, n + 1)
+    ]
+
+
+def _offer(code: str, price: str = "100") -> sel.SplitOffer:
+    return sel.SplitOffer(code, D(price), D(0), None, None, D(0))
+
+
+RULE3 = sel.SelectionRule(1, "total_cost", sel.Weights(D(40), D(30), D(20), D(10)), (), True, max_suppliers=3)
+
+
 def test_the_supplier_limit_caps_the_recommendation_of_a_whole_rfq() -> None:
     # four open lines, each recommended to a different supplier: the cap brings them to three
-    lines = [quotes.LineComparison(n, n, None, f"Item {n}", D(10), "NOS", None, [], f"S{n}", "x") for n in range(1, 5)]
-    inputs = {n: (D(10), [sel.SplitOffer(f"S{n}", D(100), D(0), None, None, D(0)),
-                          sel.SplitOffer("S5", D(101), D(0), None, None, D(0))]) for n in range(1, 5)}  # fmt: skip
-    rule = sel.SelectionRule(1, "total_cost", sel.Weights(D(40), D(30), D(20), D(10)), (), True, max_suppliers=3)
+    lines = _open_lines()
+    inputs = {n: (D(10), [_offer(f"S{n}"), _offer("S5", "101")]) for n in range(1, 5)}
 
-    quotes._cap_suppliers(lines, inputs, rule)
+    assert quotes._cap_suppliers(lines, inputs, RULE3) is None
 
     # S1 and S2 keep their own lines at 100; S5 (101) covers the other two: three suppliers, the cheapest such set
     assert [x.recommended for x in lines] == ["S1", "S2", "S5", "S5"]
-    assert all(x.why.startswith("At most 3 suppliers are allowed for the award") for x in lines)
-    # when no set that small can cover every line, there is no recommendation
-    only = {n: (D(10), [sel.SplitOffer(f"S{n}", D(100), D(0), None, None, D(0))]) for n in range(1, 5)}
-    again = [quotes.LineComparison(n, n, None, f"Item {n}", D(10), "NOS", None, [], f"S{n}", "x") for n in range(1, 5)]
-    quotes._cap_suppliers(again, only, rule)
-    assert [x.recommended for x in again] == [None] * 4
-    assert again[0].why == "No way to cover every line with 3 suppliers at most; a buyer has to decide"
+    # each line keeps its earlier words and gets the cap note; a buyer decides these lines, never the system
+    assert all(x.why.startswith("x; At most 3 suppliers are allowed for the award") and x.capped for x in lines)
+
+
+def test_when_the_limit_cannot_be_met_the_recommendations_stay_and_one_note_says_so() -> None:
+    lines = _open_lines()
+    only = {n: (D(10), [_offer(f"S{n}")]) for n in range(1, 5)}
+
+    note = quotes._cap_suppliers(lines, only, RULE3)
+
+    assert note == "More than 3 suppliers would be needed to cover every line: the buyer chooses"
+    assert [x.recommended for x in lines] == ["S1", "S2", "S3", "S4"] and not any(x.capped for x in lines)
+
+
+def test_suppliers_already_awarded_on_earlier_lines_count_toward_the_limit() -> None:
+    done = [quotes.LineComparison(9, 9, None, "Done", D(10), "NOS", None, [], None, "x", awarded="S8",
+                                  awarded_parts=[("S8", D(10))])]  # fmt: skip
+    lines = done + _open_lines(3)
+    # S8 cannot supply the open lines: S8 plus S1, S2, S3 is four suppliers
+    own = {n: (D(10), [_offer(f"S{n}")]) for n in (1, 2, 3)}
+    note = quotes._cap_suppliers(lines, {**own, 9: (D(10), [])}, RULE3)
+    assert (
+        note
+        == "More than 3 suppliers would be needed to cover every line counting those already awarded: the buyer chooses"
+    )
+    # when S8 also quoted the open lines, they go to S8 and one more, within the limit
+    wide = {n: (D(10), [_offer(f"S{n}"), _offer("S8", "101")]) for n in (1, 2, 3)}
+    lines = done + _open_lines(3)
+    assert quotes._cap_suppliers(lines, {**wide, 9: (D(10), [])}, RULE3) is None
+    assert [x.recommended for x in lines[1:]] == ["S1", "S2", "S8"]
+    # three awarded and one more open supplier is within the limit: nothing to change
+    fine = done + _open_lines(2)
+    assert (
+        quotes._cap_suppliers(fine, {1: (D(10), [_offer("S1")]), 2: (D(10), [_offer("S2")]), 9: (D(10), [])}, RULE3)
+        is None
+    )
+    assert not any(x.capped for x in fine)
+
+
+def test_inside_the_chosen_set_a_line_is_split_only_when_it_passes_the_rules_test() -> None:
+    # S1 offers 5 of 10 at 96 and S2 all 10 at 100: sharing saves 2% of 1000
+    offers = [sel.SplitOffer("S1", D(96), D(0), D(5), None, D(0)), _offer("S2")]
+    line = sel.CapLine(D(10), offers)
+    both = {"S1", "S2"}
+    assert [p.supplier_code for p in sel.line_cover(line, both, D(2), 3) or []] == ["S1", "S2"]
+    assert [p.supplier_code for p in sel.line_cover(line, both, D("2.01"), 3) or []] == ["S2"]  # 2.00% is below 2.01%
+    # when S1 is the only one in the set, no one covers the line
+    assert sel.line_cover(line, {"S1"}, D(2), 3) is None
+    # no single supplier covers it: it is shared whatever the percent
+    only_parts = sel.CapLine(D(10), [sel.SplitOffer("S1", D(96), D(0), D(5), None, D(0)),
+                                     sel.SplitOffer("S2", D(100), D(0), D(5), None, D(0))])  # fmt: skip
+    assert len(sel.line_cover(only_parts, both, D(50), 3) or []) == 2
+
+
+def test_under_the_weighted_method_the_cap_keeps_the_recommendation_and_follows_the_rules_order() -> None:
+    # S2 is dearer but scores best; S1 is the cheapest. Line 1 recommends S2, line 2 recommends S3.
+    s2_part = _offer("S2", "110").as_part(D(10))
+    s3_part = _offer("S3", "110").as_part(D(10))
+    lines = {
+        1: sel.CapLine(D(10), [_offer("S1"), _offer("S2", "110")], (s2_part,), ("S2", "S1")),
+        2: sel.CapLine(D(10), [_offer("S1"), _offer("S3", "110")], (s3_part,), ("S3", "S1")),
+    }
+    # with room for one supplier only S1 can cover both lines, and S1 is picked by the same order
+    got = sel.cover_within(lines, 1)
+    assert got is not None and {p.supplier_code for parts in got.values() for p in parts} == {"S1"}
+    # with room for two, both recommendations are kept (S2 and S3 are dearer than S1, but they are what the rule chose)
+    two = sel.cover_within({1: lines[1], 2: lines[2]}, 2)
+    assert two is not None
+    assert {n: [p.supplier_code for p in parts] for n, parts in two.items()} == {1: ["S2"], 2: ["S3"]}
+    # a recommendation outside the set is replaced by the best-ranked supplier inside it, not the cheapest
+    ranked = sel.CapLine(D(10), [_offer("S1", "90"), _offer("S4", "120"), _offer("S5", "130")], (), ("S5", "S4", "S1"))
+    assert [p.supplier_code for p in sel.line_cover(ranked, {"S1", "S4"}, D(2), 3) or []] == ["S4"]
+
+
+def test_the_reason_names_the_recommended_supplier_when_it_is_not_the_cheapest_single() -> None:
+    plan = sel.plan_split(
+        D(10), [sel.SplitOffer("S1", D("99.9"), D(0), D(5), None, D(0)), _offer("S2"), _offer("S3", "105")]
+    )
+    assert plan is not None and not plan.worthwhile
+    assert plan.reason({"S2": "Shree", "S3": "Deccan"}, chosen="S3").endswith("all to Deccan")
+    assert plan.reason({"S2": "Shree", "S3": "Deccan"}).endswith("all to Shree")
 
 
 # ---- awarding before the deadline -------------------------------------------------------------------------
@@ -292,3 +383,18 @@ def test_a_supplier_without_an_email_address_is_skipped_and_one_that_declined_is
     quotes.award(shop, rfq, {1: "S1"}, BUYER, as_of=TODAY, tell_others=True)
 
     assert list(_sent_to(shop)) == ["s2@supplier.example"]
+    after = shop.execute(
+        text("select after from audit_event where action = :a"), {"a": award_notice.ACTION}
+    ).scalar_one()
+    assert list(after["sent"]) == ["S2"] and after["skipped"] == {"S3": "no email address on file"}
+
+
+def test_a_lapsed_award_is_not_a_win(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    rfq = _split_rfq(shop, outbox)
+    quotes.award(shop, rfq, {}, BUYER, as_of=TODAY, splits={1: SPLIT})
+    assert award_notice.losers(shop, rfq) == ["S3"]
+
+    shop.execute(text("update award set lapsed_at = now() where supplier_code = 'S2'"))
+    shop.commit()
+
+    assert award_notice.losers(shop, rfq) == ["S2", "S3"]

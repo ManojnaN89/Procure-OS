@@ -396,7 +396,7 @@ def close_rfq(db: Session, tenant: str, no: str, *, now: datetime) -> autopilot.
         {"now": now, "n": no, "rec": recommendation_id},
     )
     audit.record(db, autopilot.ACTOR, "autopilot.rfq_close", "rfq", no, after={"log_id": decision.log_id})
-    if decision.allowed and selected and all(selected.values()):
+    if decision.allowed and selected and all(selected.values()) and not comp.supplier_limit_note:
         events.emit(
             db,
             AWARD_EVENT,

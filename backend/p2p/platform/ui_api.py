@@ -2293,6 +2293,7 @@ def _comparison_json(db: Session, comp: quotes.Comparison, status: str, user_id:
             for s in comp.suppliers
         ],
         "asked": comp.asked,
+        "supplier_limit_note": comp.supplier_limit_note,
         "lines": [
             {
                 "rfq_line_no": line.rfq_line_no,
@@ -2523,7 +2524,7 @@ def award_rfq(
             tenant=ctx.slug,
             splits=splits,
             regret_notes=payload.get("regret_notes", True) is not False,
-            tell_others=payload.get("tell_others", False) is True,
+            tell_others=payload.get("tell_others", True) is not False,  # the tick box is on by default
         )
     except (ValueError, TypeError) as exc:
         raise HTTPException(422, f"the selection could not be read: {exc}") from None

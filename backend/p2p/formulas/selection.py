@@ -5,7 +5,7 @@ Plain comparisons and arithmetic on the numbers in the quotes and our own record
 (CLAUDE.md rule 2). The method, the weights and the tie-break order come from a versioned rule (`SelectionRule`).
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
@@ -391,6 +391,9 @@ class SplitOffer:
     def covers(self, qty: Decimal) -> bool:
         return (self.available is None or self.available >= qty) and (self.moq is None or qty >= self.moq)
 
+    def as_part(self, qty: Decimal) -> "Part":
+        return Part(self.supplier_code, qty, self.goods(qty), self.fixed)
+
 
 @dataclass(frozen=True)
 class Part:
@@ -425,8 +428,9 @@ class SplitPlan:
             return D(0)
         return (self.saving * 100 / self.single.total).quantize(D("0.01"), rounding=ROUND_DOWN)
 
-    def reason(self, names: Mapping[str, str] | None = None, uom: str | None = None) -> str:
-        """Why the line is, or is not, shared between suppliers, from the figures (a template, no model)."""
+    def reason(self, names: Mapping[str, str] | None = None, uom: str | None = None, chosen: str | None = None) -> str:
+        """Why the line is, or is not, shared between suppliers, from the figures (a template, no model). `chosen` is
+        the supplier recommended instead of the split when that is not the cheapest single one (a weighted score)."""
 
         def who(code: str) -> str:
             return (names or {}).get(code, code)
@@ -448,12 +452,10 @@ class SplitPlan:
         if self.worthwhile:
             shares = " and ".join(f"{who(p.supplier_code)} {format_qty(p.qty)}{unit}" for p in self.parts)
             return f"Splitting saves {format_inr(self.saving)} ({self.saving_pct}%), at least the {rule}: {shares}"
+        whole = who(chosen or self.single.supplier_code)
         if self.saving <= 0:
-            return f"Splitting saves nothing: all to {who(self.single.supplier_code)}"
-        return (
-            f"Splitting saves {format_inr(self.saving)} ({self.saving_pct}%), below the {rule}: "
-            f"all to {who(self.single.supplier_code)}"
-        )
+            return f"Splitting saves nothing: all to {whole}"
+        return f"Splitting saves {format_inr(self.saving)} ({self.saving_pct}%), below the {rule}: all to {whole}"
 
 
 MAX_SPLIT_OFFERS = 8  # the cheapest offers per unit tried in a split (2^8 groups at most)
@@ -487,6 +489,12 @@ def _order(parts: Sequence[Part]) -> tuple[Decimal, int, list[str]]:
     return _total(parts), len(parts), [p.supplier_code for p in parts]
 
 
+def best_single(qty: Decimal, offers: Sequence[SplitOffer]) -> Part | None:
+    """The cheapest one supplier that offers the whole quantity."""
+    singles = [o.as_part(qty) for o in offers if o.covers(qty)]
+    return min(singles, key=lambda p: (p.total, p.supplier_code)) if singles else None
+
+
 def plan_split(
     qty: Decimal,
     offers: Sequence[SplitOffer],
@@ -497,10 +505,10 @@ def plan_split(
     """The cheapest way to cover the quantity from two or more suppliers (at most `max_suppliers`), and whether to
     recommend it. One supplier is the default: the split is recommended only when no one supplier offers the whole
     quantity, or when its landed saving against the cheapest single supplier is at least `min_saving_pct` percent of
-    that supplier's total (exactly the percent counts). None when no group of two or more covers the quantity with
-    every member used."""
-    singles = [Part(o.supplier_code, qty, o.goods(qty), o.fixed) for o in offers if o.covers(qty)]
-    single = min(singles, key=lambda p: (p.total, p.supplier_code)) if singles else None
+    that supplier's total (exactly the percent counts). With a percent of 0 and a limit of 8, the rule versions made
+    before this one, it is recommended whenever it saves anything: the earlier test of saving against extra freight.
+    None when no group of two or more covers the quantity with every member used."""
+    single = best_single(qty, offers)
     pool = sorted(offers, key=_unit_cost)[:MAX_SPLIT_OFFERS]
     best: list[Part] | None = None
     for size in range(2, min(len(pool), max_suppliers) + 1):
@@ -517,24 +525,64 @@ def plan_split(
     return SplitPlan(tuple(best), single, saving, worthwhile, min_saving_pct)
 
 
+@dataclass(frozen=True)
+class CapLine:
+    """One open line as the supplier limit sees it."""
+
+    qty: Decimal
+    offers: Sequence[SplitOffer]
+    keep: tuple[Part, ...] = ()  # the line's own recommendation: kept whenever its suppliers are in the chosen set
+    ranked: tuple[str, ...] = ()  # the rule's own order of whole-quantity suppliers (a weighted score), best first
+
+
+def line_cover(
+    line: CapLine, allowed: Collection[str], min_saving_pct: Decimal, max_suppliers: int
+) -> list[Part] | None:
+    """How the line is covered from these suppliers: its own recommendation when they are all allowed, else the best
+    allowed supplier by the rule's order (weighted) or the cheapest, shared only when no one supplier covers it or the
+    split saves the rule's percent. None when the allowed suppliers cannot cover it."""
+    if line.keep and all(p.supplier_code in allowed for p in line.keep):
+        return list(line.keep)
+    mine = [o for o in line.offers if o.supplier_code in allowed]
+    for code in line.ranked:
+        for o in mine:
+            if o.supplier_code == code and o.covers(line.qty):
+                return [o.as_part(line.qty)]
+    plan = plan_split(line.qty, mine, min_saving_pct=min_saving_pct, max_suppliers=max_suppliers)
+    if plan is not None and plan.worthwhile:
+        return list(plan.parts)
+    single = best_single(line.qty, mine)
+    return [single] if single else None
+
+
 def cover_within(
-    lines: Mapping[int, tuple[Decimal, Sequence[SplitOffer]]], max_suppliers: int
+    lines: Mapping[int, CapLine],
+    max_suppliers: int,
+    *,
+    already: Collection[str] = (),
+    min_saving_pct: Decimal = SPLIT_MIN_SAVING_PCT,
 ) -> dict[int, list[Part]] | None:
-    """Cover every line using at most `max_suppliers` suppliers in all, at the lowest total landed cost (each line from
-    one supplier or shared between members of the chosen set). None when no set that small covers every line."""
-    codes = sorted({o.supplier_code for _, offers in lines.values() for o in offers})
-    best: tuple[tuple[Decimal, int, list[str]], dict[int, list[Part]]] | None = None
-    for size in range(1, min(len(codes), max_suppliers) + 1):
-        for chosen in combinations(codes, size):
-            plan: dict[int, list[Part]] = {}
-            for no, (qty, offers) in lines.items():
-                mine = [o for o in offers if o.supplier_code in chosen]
-                found = [p for n in range(1, len(mine) + 1) for g in combinations(mine, n) if (p := _fill(qty, g))]
-                if not found:
-                    break
-                plan[no] = min(found, key=_order)
-            else:
-                key = (_total([p for parts in plan.values() for p in parts]), size, list(chosen))
-                if best is None or key < best[0]:
-                    best = key, plan
+    """Cover every line using at most `max_suppliers` suppliers in all, those `already` awarded on earlier lines of the
+    same RFQ counting among them. Each line is covered by `line_cover`. The set that leaves the most lines with their
+    own recommendation wins, then the lowest total landed cost, then the fewest suppliers. None when no such set
+    covers every line."""
+    fixed = set(already)
+    room = max_suppliers - len(fixed)
+    codes = sorted({o.supplier_code for line in lines.values() for o in line.offers} - fixed)
+    best: tuple[tuple[int, Decimal, int, list[str]], dict[int, list[Part]]] | None = None
+    for size in range(0, min(len(codes), room) + 1):
+        for extra in combinations(codes, size):
+            plan = {
+                no: line_cover(line, fixed | set(extra), min_saving_pct, max_suppliers) for no, line in lines.items()
+            }
+            if any(parts is None for parts in plan.values()):
+                continue
+            covered = {no: parts for no, parts in plan.items() if parts is not None}
+            changed = sum(
+                1 for no, parts in covered.items()
+                if lines[no].keep and [p.supplier_code for p in parts] != [p.supplier_code for p in lines[no].keep]
+            )  # fmt: skip
+            key = (changed, _total([p for parts in covered.values() for p in parts]), size, list(extra))
+            if best is None or key < best[0]:
+                best = key, covered
     return best[1] if best else None

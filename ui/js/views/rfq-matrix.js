@@ -411,11 +411,16 @@ function reasonWording(r) {
     ? `<p class="rfq-muted" data-why-ai>${esc(ranking.ai_note)} <small>AI wording, checked against the figures</small></p>` : "";
 }
 
+/** The recommendations need more suppliers than the rule allows: the buyer chooses. */
+function limitNote(r) {
+  return r.comparison.supplier_limit_note ? `<p class="rfq-warn" data-supplier-limit>${esc(r.comparison.supplier_limit_note)}</p>` : "";
+}
+
 function whyBlock(view, r, model) {
   const c = model.columns.find((entry) => entry.recommended);
   if (!c) {
     return `<section class="rfq-why-panel" aria-label="Why recommended"><div><h3>No single supplier recommended</h3>
-      <p class="cell-muted">${esc(view.passWords(r.comparison))}</p>${reasonWording(r)}</div></section>`;
+      <p class="cell-muted">${esc(view.passWords(r.comparison))}</p>${limitNote(r)}${reasonWording(r)}</div></section>`;
   }
   const comparison = r.comparison;
   const summary = `Recommended: ${esc(c.name)} · ${model.weighted && c.score != null ? `score ${esc(formatQty(c.score.toFixed(1)))} of 100` : "lowest total cost"}`;
@@ -423,7 +428,7 @@ function whyBlock(view, r, model) {
   const rule = !model.weighted && comparison.rule_version
     ? `<p class="rfq-muted">Rule version ${esc(comparison.rule_version)}${comparison.rule_from ? `, from ${UI.date(comparison.rule_from)}` : ""}</p>` : "";
   return `<details class="rfq-why2" data-why aria-label="Why recommended"><summary>${summary}</summary><div class="rfq-why-body">
-    ${bullets ? `<ul class="rfq-why-list">${bullets}</ul>` : ""}${reasonWording(r)}${model.weighted ? factorTable(r, model) : rule}</div></details>`;
+    ${bullets ? `<ul class="rfq-why-list">${bullets}</ul>` : ""}${limitNote(r)}${reasonWording(r)}${model.weighted ? factorTable(r, model) : rule}</div></details>`;
 }
 
 // ---- the tab
@@ -522,7 +527,7 @@ function applyHideIdentical(host) {
 }
 
 /** Asks for the award: what it is, the reason from the list and a note when one is needed, regret notes on a period RFQ, or the note to the suppliers that won nothing. */
-function askAward({ r, title, kind, who, mine, recommended, warnings, failures, reasonNeeded, codeNeeded, confirmLabel, regret, reasons }) {
+function askAward({ r, title, kind, who, mine, recommended, warnings, failures, reasonNeeded, codeNeeded, confirmLabel, regret, completes, reasons }) {
   return new Promise((resolve) => {
     const opener = document.activeElement;
     const dialog = document.createElement("dialog");
@@ -545,7 +550,7 @@ function askAward({ r, title, kind, who, mine, recommended, warnings, failures, 
       ${reasonNeeded ? `<label class="rfq-field-label">Reason${codeNeeded ? " (required)" : ""}</label>${list}
         <label class="field">Note<textarea rows="3" data-award-note-text></textarea></label>` : ""}
       ${kind === "other" ? '<p><span class="rfq-pill-green">No approval needed</span></p>' : ""}
-      ${regret ? `<label class="u-row"><input type="checkbox" data-award-regret checked> ${r.kind === "period" ? "Send regret notes" : "Tell the other suppliers"}</label>` : ""}
+      ${regret ? `<label class="u-row"${completes ? "" : ` title="Sent when the RFQ is fully awarded"`}><input type="checkbox" data-award-regret checked${completes ? "" : " disabled"}> ${r.kind === "period" ? "Send regret notes" : "Tell the other suppliers"}</label>` : ""}
       <p class="field-error" role="alert" data-award-error></p>
       <div class="btn-row suite-confirm-actions"><button type="button" class="btn" data-cancel>Cancel</button>
         <button type="button" class="btn btn-primary" data-confirm>${esc(confirmLabel)}</button></div></div>`;
@@ -568,7 +573,7 @@ function askAward({ r, title, kind, who, mine, recommended, warnings, failures, 
         (dialog.querySelector("[data-award-code]") || dialog.querySelector("[data-award-note-text]"))?.focus();
         return;
       }
-      finish({ code, note: noteText, regret: dialog.querySelector("[data-award-regret]")?.checked });
+      finish({ code, note: noteText, regret: dialog.querySelector("[data-award-regret]:not(:disabled)")?.checked });
     };
     document.body.append(dialog);
     dialog.showModal();
@@ -624,8 +629,10 @@ function wireMatrix(view, host, r) {
         reasonNeeded: kind !== "recommended" || extraReason, codeNeeded: kind !== "recommended" };
     }
     const split = award.dataset.awardSplit != null;
+    const covered = split ? 1 : Object.keys(payload.choices).length;
+    const completes = r.kind === "period" || covered >= lines(r).filter((entry) => !entry.awarded).length;
     const answer = await askAward({ r, title: split ? `${verb} ${who}` : `${verb} to ${who}`,
-      who, confirmLabel: facts.kind === "ineligible" ? "Submit" : verb, regret: true,
+      who, confirmLabel: facts.kind === "ineligible" ? "Submit" : verb, regret: true, completes,
       reasons: r.comparison.award_reasons || [], ...facts });
     if (!answer || !award.isConnected) return;
     await saveAward(view, host, r, award, note, { ...payload, reason: answer.note, reason_code: answer.code || undefined,

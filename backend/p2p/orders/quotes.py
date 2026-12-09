@@ -456,10 +456,17 @@ class LineComparison:
     award_overridden: bool = False
     supplier_allocation: dict[str, Any] | None = None
     explanation: selection_explain.Explanation | None = None
+    capped: bool = False  # the supplier limit changed this line's recommendation: a buyer decides
 
     @property
     def split_recommended(self) -> bool:
         return self.split is not None and self.split.worthwhile
+
+    @property
+    def split_saves(self) -> bool:
+        """Sharing the line would save something (or no one supplier covers it): before the rule's percent such a line
+        had no recommendation, so the system never selected it by itself. It still does not."""
+        return self.split is not None and (self.split.single is None or self.split.saving > 0)
 
     @property
     def needs_question(self) -> bool:
@@ -492,6 +499,9 @@ class Comparison:
     rule_from: date | None = None
     recommended_supplier: str | None = None  # the supplier recommended on every item, when there is one
     why_recommended: list[str] = field(default_factory=list)  # short facts that decided it, in words
+    supplier_limit_note: str | None = (
+        None  # the recommendations need more suppliers than the rule allows: a buyer chooses
+    )
 
 
 class ScreenExplanation(selection_explain.Explanation):
@@ -908,27 +918,43 @@ def _chosen_codes(line: LineComparison) -> set[str]:
 
 def _cap_suppliers(
     lines: list[LineComparison], inputs: dict[int, tuple[Decimal, list[sel.SplitOffer]]], rule: sel.SelectionRule
-) -> None:
-    """An award never uses more suppliers than the rule allows. When the recommendations of the open lines together use
-    more, the cheapest set of that size that can cover them replaces them (no recommendation when none can)."""
+) -> str | None:
+    """An award never uses more suppliers than the rule allows, counting those already awarded on earlier lines. When
+    the recommendations of the open lines would, the cheapest set that fits replaces them, each line keeping its own
+    recommendation when its suppliers are in the set (weighted: the rule's order), and its earlier reasons. When no set
+    fits, the recommendations stay and the returned note says so: a buyer chooses."""
     open_lines = [x for x in lines if not x.awarded and not x.supplier_allocation and _chosen_codes(x)]
-    if len({code for x in open_lines for code in _chosen_codes(x)}) <= rule.max_suppliers:
-        return
-    plan = sel.cover_within({x.rfq_line_no: inputs[x.rfq_line_no] for x in open_lines}, rule.max_suppliers)
+    already = {s for x in lines if x.awarded for s, _ in x.awarded_parts}
+    if len({code for x in open_lines for code in _chosen_codes(x)} | already) <= rule.max_suppliers:
+        return None
+    cap = {}
+    for x in open_lines:
+        qty, offers = inputs[x.rfq_line_no]
+        own = x.split.parts if x.split is not None and x.split_recommended else None
+        if own is None:
+            own = tuple(o.as_part(qty) for o in offers if o.supplier_code == x.recommended)
+        ranked = tuple(o.supplier_code for o in x.offers if o.rank is not None and o.counts)
+        cap[x.rfq_line_no] = sel.CapLine(qty, offers, tuple(own), ranked if rule.method == "weighted" else ())
+    plan = sel.cover_within(cap, rule.max_suppliers, already=already, min_saving_pct=rule.split_min_saving_pct)
+    if plan is None:
+        return (
+            f"More than {count(rule.max_suppliers, 'supplier')} would be needed to cover every line"
+            + (" counting those already awarded" if already else "")
+            + ": the buyer chooses"
+        )
     for x in open_lines:
         names = {o.supplier_code: o.supplier_name for o in x.offers}
-        if plan is None:
-            x.recommended = x.split = None
-            x.why = f"No way to cover every line with {count(rule.max_suppliers, 'supplier')} at most; a buyer has to decide"
-            continue
         parts = plan[x.rfq_line_no]
-        x.split = sel.SplitPlan(tuple(parts), None, Decimal(0), True, rule.split_min_saving_pct, rule.max_suppliers)
-        x.recommended = None
+        x.capped = True
         if len(parts) == 1:
             x.recommended, x.split = parts[0].supplier_code, None
-            x.why = f"At most {count(rule.max_suppliers, 'supplier')} are allowed for the award: all to {names.get(x.recommended, x.recommended)}"
+            note = f"At most {count(rule.max_suppliers, 'supplier')} are allowed for the award: all to {names.get(x.recommended, x.recommended)}"
         else:
-            x.why = x.split.reason(names, x.uom)
+            x.recommended = None
+            x.split = sel.SplitPlan(tuple(parts), None, Decimal(0), True, rule.split_min_saving_pct, rule.max_suppliers)
+            note = x.split.reason(names, x.uom)
+        x.why = f"{x.why}; {note}"
+    return None
 
 
 def comparison(
@@ -1127,7 +1153,7 @@ def comparison(
             if selectable[0].questions:
                 why += f"; ask the supplier first: price is {selectable[0].questions[0]}"
             if plan is not None:
-                why += "; " + plan.reason(names, line["uom"])
+                why += "; " + plan.reason(names, line["uom"], selectable[0].supplier_code)
         elif ranked:
             why = "Only offers that do not count yet qualify: " + "; ".join(
                 f"{o.supplier_code} {o.why_not}" for o in ranked
@@ -1197,7 +1223,7 @@ def comparison(
                 supplier_allocation=supplier_allocation,
             )
         )
-    _cap_suppliers(result_lines, split_inputs, rule)
+    limit_note = _cap_suppliers(result_lines, split_inputs, rule)
     if explain:
         _explain_comparison(
             db,
@@ -1332,6 +1358,7 @@ def comparison(
         min_quotes_rule=rfq["min_quotes_rule"],
         counting=_independent([o for line in result_lines for o in line.offers if o.compliant and o.counts], linked),
         asked=asked,
+        supplier_limit_note=limit_note,
     )
 
 
@@ -1858,11 +1885,11 @@ def auto_award(db: Session, tenant: str, rfq_no: str, *, as_of: date) -> AwardRe
     if header[0] == "period" or header[1] is not None or negotiations.started(db, rfq_no):
         return None  # a period award is always proposed by a buyer and decided by the band's approver
     comp = comparison(db, rfq_no, as_of)
-    if comp.waiting_for or comp.quotes_received < comp.min_quotes:
+    if comp.waiting_for or comp.quotes_received < comp.min_quotes or comp.supplier_limit_note:
         return None
     for line in comp.lines:
-        if line.recommended is None or line.awarded or line.needs_question:
-            return None
+        if line.recommended is None or line.awarded or line.needs_question or line.split_saves or line.capped:
+            return None  # a line that could be shared (or was changed by the supplier limit) is a buyer's decision
         if line.recommended != line.cheapest or line.qualifying < comp.min_quotes:
             return None
         if any(o.supplier_status != "active" for o in line.offers if o.supplier_code == line.recommended):
