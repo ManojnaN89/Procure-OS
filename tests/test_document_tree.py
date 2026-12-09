@@ -1,10 +1,12 @@
-"""The Tracker tab: the documents of one buying case as a tree of requests, quotation requests and orders, in words.
+"""The Tracker tab: the documents of one buying case as a tree of requests, quotation requests and orders, in words,
+and the whole chain as steps from requisition to payment.
 
 The tree reads the order trace (`trace.chain`); these tests build the cases with plain rows, ask the API as different
-people and check the shape: who is a root, what sits under what, which document is the page's own, and that no amount
-and no link the reader may not open leaves the server.
+people and check the shape: who is a root, what sits under what, which document is the page's own, and that no link
+the reader may not open and no amount the reader may not read leaves the server.
 """
 
+import uuid
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -13,7 +15,7 @@ from sqlalchemy.orm import Session
 from test_sourcing import PASSWORD, _headers, _request, db  # noqa: F401 - the same small company
 
 from p2p.main import app
-from p2p.platform import users
+from p2p.platform import routing, tenants, users
 
 client = TestClient(app)
 X = "insert into {} ({}) values ({})"
@@ -53,6 +55,65 @@ def _invoice(db: Session, no: str, po_no: str, status: str) -> None:
             payment_block="none", kind="po", issuer="supplier")  # fmt: skip
     _insert(db, "invoice_line", invoice_no=no, line_no=1, po_no=po_no, po_line_no=1, qty=10, unit_price=100,
             discount=0, taxable=1000, gst_rate=18, cgst=90, sgst=90, igst=0, free_line=False)  # fmt: skip
+
+
+def _receipt(db: Session, no: str, po_no: str, *, accepted: str = "10") -> None:
+    _insert(
+        db, "goods_receipt", no=no, po_no=po_no, location_code="WH-BLR", gate_entry_at="2026-12-10",
+        received_by="U1", posted_by="U1", inspection_status="passed", accepted_on="2026-12-10", status="posted",
+    )  # fmt: skip
+    _insert(
+        db, "gr_line", gr_no=no, po_no=po_no, po_line_no=1, qty_received=accepted, qty_accepted=accepted,
+        qty_rejected=0, qty_excess=0,
+    )  # fmt: skip
+
+
+def _payment(
+    db: Session, no: str, run_no: str, invoice_no: str, po_no: str, *, amount: str = "1180", paid_on: str = "2026-12-20"
+) -> None:  # fmt: skip
+    _insert(db, "payment_run", no=run_no, run_date=paid_on, proposed_by="U9", approved_by="U9", status="paid",
+            total=amount)  # fmt: skip
+    _insert(
+        db, "payment", no=no, run_no=run_no, type="invoice", supplier_code="S2", po_no=po_no, amount=amount,
+        tds_amount=0, msme_interest=0, mode="neft", utr=f"UTR-{no}", paid_on=paid_on, status="settled",
+        recorded_by="U9",
+    )  # fmt: skip
+    _insert(db, "payment_allocation", payment_no=no, invoice_no=invoice_no, amount=amount, discount=0)
+
+
+def _approval(db: Session, request_no: str) -> None:
+    """One approved step under rule REQ-TRK v1, by a named approver, on the request's latest round."""
+    db.execute(
+        text(
+            "insert into org_user (code, name, email, active) values ('U-TRK', 'Asha Approver', :e, true) "
+            "on conflict (code) do nothing"
+        ),
+        {"e": f"asha{db.info['sfx']}@x.example"},
+    )
+    db.execute(
+        text(
+            "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+            "location_code, spend_type, approver_chain, version, effective_from) values "
+            "('REQ-TRK', 'request', 15000.01, 100000, 'ANY', 'ANY', 'ANY', 'opex', 'manager', 1, '2026-01-01') "
+            "on conflict do nothing"
+        )
+    )
+    db.execute(
+        text(
+            "update request set approval_round = 1, rule_code = 'REQ-TRK', rule_version = 1, "
+            "decision_reason = 'Approved by Asha Approver under rule REQ-TRK v1', decided_at = '2026-12-02' "
+            "where no = :n"
+        ),
+        {"n": request_no},
+    )
+    _insert(
+        db, "approval_step", request_no=request_no, round=1, step=1, role="manager", approver="U-TRK",
+        status="approved", acted_by="U-TRK", acted_at="2026-12-02", rule_code="REQ-TRK", rule_version=1,
+    )  # fmt: skip
+
+
+def _steps(tree: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    return {step["key"]: step["documents"] for step in tree["steps"]}
 
 
 def _as(db: Session, role: str) -> dict[str, str]:
@@ -157,7 +218,7 @@ def _nodes(tree: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return found
 
 
-def test_the_tree_never_carries_an_amount_and_unreadable_documents_have_no_link(db: Session) -> None:  # noqa: F811
+def test_the_roots_carry_no_amount_and_only_order_or_invoice_readers_see_step_amounts(db: Session) -> None:  # noqa: F811
     # Given the paid case
     _two_rfqs_and_a_contract_order(db)
 
@@ -165,11 +226,15 @@ def test_the_tree_never_carries_an_amount_and_unreadable_documents_have_no_link(
     buyer = _tree(db, "R-T1", "Buyer")
     finance = _tree(db, "PO-T1", "Finance")
 
-    # Then no money field is in what the server sends; the invoice and the payment are words on the order
+    # Then the tree nodes carry no money field and the invoice is still a word on the order, while the invoice step
+    # shows its amount to both (each may read the order's amount, and finance the invoice's own)
     for got in (buyer, finance):
         assert got.status_code == 200, got.text
-        assert not {"amount", "total", "price", "value"} & set(_keys(got.json()))
+        for node in _nodes(got.json()).values():
+            assert not {"amount", "total", "price", "value"} & set(node)
         assert _nodes(got.json())["PO-T1"]["status"] == "Goods received · Paid"
+        (invoice,) = _steps(got.json())["invoice"]
+        assert invoice["no"] == "INV-T1" and invoice["amount"] == "1180.00" and invoice["amount_restricted"] is False
     # and finance sees the request and the quotation requests as names only, the orders as links
     seen = _nodes(finance.json())
     assert [seen[no]["href"] for no in ("R-T1", "RFQ-T1", "RFQ-T2")] == [None, None, None]
@@ -180,11 +245,16 @@ def test_the_tree_never_carries_an_amount_and_unreadable_documents_have_no_link(
     assert _tree(db, "R-T1", "Requester").status_code == 404
     assert _tree(db, "NOPE", "Buyer").status_code == 404
 
-
-def _keys(value: Any) -> list[str]:
-    if isinstance(value, dict):
-        return [*value, *(k for v in value.values() for k in _keys(v))]
-    return [k for v in value for k in _keys(v)] if isinstance(value, list) else []
+    # and the requester who raised it sees the invoice as a document, but not its amount
+    _as(db, "Requester")
+    db.execute(
+        text("insert into org_user (code, name, email, active) values ('U-OWN', 'Owner', :e, true)"),
+        {"e": f"requester{db.info['sfx']}@x.example"},
+    )
+    db.execute(text("update request set requester = 'U-OWN' where no = 'R-T1'"))
+    db.commit()
+    (invoice,) = _steps(_tree(db, "R-T1", "Requester").json())["invoice"]
+    assert invoice["no"] == "INV-T1" and invoice["amount"] is None and invoice["amount_restricted"] is True
 
 
 def test_whoever_can_open_a_documents_page_sees_its_tree_and_nobody_else_does(db: Session) -> None:  # noqa: F811
@@ -245,3 +315,104 @@ def test_a_request_with_every_line_on_an_order_not_yet_read_is_ordered_in_the_tr
 
     # Then the request is Ordered, as the list says
     assert root["status"] == "Ordered"
+
+
+def _full_chain(db: Session) -> None:
+    """One request through approval, an awarded RFQ, an order, a receipt, a paid invoice and its payment."""
+    _request(db, "R-F1", [("A", "10", None, "C1")], status="approved")
+    _approval(db, "R-F1")
+    _rfq(db, "RFQ-F1", "R-F1", "awarded", 1, quoted=3)
+    _order(db, "PO-F1", "S2", {"R-F1": 1}, "received", rfq="RFQ-F1")
+    _receipt(db, "GRN-F1", "PO-F1", accepted="10")
+    _invoice(db, "INV-F1", "PO-F1", "paid")
+    _payment(db, "PAY-F1", "RUN-F1", "INV-F1", "PO-F1")
+    db.commit()
+
+
+def test_a_request_through_payment_shows_every_step_in_order(db: Session) -> None:  # noqa: F811
+    # Given the whole chain: approved request, awarded RFQ, order, receipt, invoice and payment
+    _full_chain(db)
+
+    # When the buyer opens the Tracker tab of the request
+    got = _tree(db, "R-F1")
+    assert got.status_code == 200, got.text
+    tree = got.json()
+
+    # Then the existing tree is unchanged, and the steps are the chain in order, each with its documents
+    (root,) = tree["roots"]
+    assert _shape(root) == ("R-F1", [("RFQ-F1", [("PO-F1", [])])])
+    assert [(step["key"], step["label"]) for step in tree["steps"]] == [
+        ("request", "Requisition"), ("approval", "Approval"), ("rfq", "RFQ"), ("po", "Purchase orders"),
+        ("goods_receipt", "Receipts"), ("invoice", "Invoices"), ("payment", "Payment"),
+    ]  # fmt: skip
+    steps = _steps(tree)
+    assert [d["number"] for d in steps["request"]] == ["R-F1"]
+    (approval,) = steps["approval"]
+    assert approval["who"] == "Asha Approver" and approval["status"] == "Approved"
+    assert approval["date"].startswith("2026-12-02") and approval["rule_code"] == "REQ-TRK"
+    assert approval["rule_label"] == "REQ-TRK v1 (Above ₹15,000 up to ₹1,00,000)"
+    assert [d["number"] for d in steps["rfq"]] == ["RFQ-F1"]
+    (order,) = steps["po"]
+    assert order["number"] == "PO-F1" and order["label"] == "Bravo Supplies"
+    (receipt,) = steps["goods_receipt"]
+    assert receipt["number"] == "GRN-F1" and receipt["po_no"] == "PO-F1"
+    assert receipt["date"].startswith("2026-12-10") and receipt["quantity_accepted"] == "10"
+    (invoice,) = steps["invoice"]
+    assert invoice["number"] == "INV-F1" and invoice["status"] == "Paid" and invoice["amount"] == "1180.00"
+    assert invoice["po_no"] == "PO-F1" and invoice["date"].startswith("2026-12-05")
+    (payment,) = steps["payment"]
+    assert payment["number"] == "PAY-F1" and payment["run_no"] == "RUN-F1" and payment["status"] == "Paid"
+    assert payment["amount"] == "1180.00" and payment["payment_reference"] == "UTR-PAY-F1"
+    assert payment["date"].startswith("2026-12-20")
+
+    # and the same chain is read from the order, as its own page's Tracker tab would ask
+    from_order = _steps(_tree(db, "PO-F1").json())
+    assert [d["number"] for d in from_order["payment"]] == ["PAY-F1"]
+
+
+def test_a_system_made_request_shows_no_approval_needed(db: Session) -> None:  # noqa: F811
+    # Given a request the system made and approved at once, with no approval step at all
+    _request(db, "R-SYS", [("A", "1", None, "C1")], status="approved")
+    db.execute(
+        text(
+            "update request set approval_round = 1, decision_reason = "
+            "'No approval needed: made by the system from a stock check.', decided_at = '2026-12-03' where no = 'R-SYS'"
+        )
+    )
+    _order(db, "PO-SYS", "S1", {"R-SYS": 1}, "sent", contract="K-ACTIVE")
+    db.commit()
+    assert db.execute(text("select count(*) from approval_step where request_no = 'R-SYS'")).scalar_one() == 0
+
+    # When the buyer opens its Tracker tab
+    (approval,) = _steps(_tree(db, "R-SYS").json())["approval"]
+
+    # Then the approval step says, in the decision's own words, that nobody had to approve it
+    assert approval["status"] == "No approval needed: made by the system from a stock check"
+    assert "No approval needed: made by the system" in approval["status"]
+    assert approval["who"] == "System" and approval["date"].startswith("2026-12-03")
+
+
+def test_a_request_number_of_another_company_is_refused(db: Session) -> None:  # noqa: F811
+    # Given a request with a distinctive number in another company, and no such request in this one
+    other = "q" + uuid.uuid4().hex[:8]
+    assert tenants.create_tenant(other, load_reference=False).ok
+    try:
+        with Session(routing.engine_for(other)) as theirs:
+            theirs.execute(text("insert into location (code, name) values ('LOCB', 'Elsewhere')"))
+            theirs.execute(
+                text(
+                    "insert into request (no, ship_to_location, type, channel, status, justification) "
+                    "values ('R-OTHER-1', 'LOCB', 'goods', 'form', 'draft', 'their private words')"
+                )
+            )
+            theirs.commit()
+
+        # When this company's buyer asks for that number's tracker
+        got = _tree(db, "R-OTHER-1", "Buyer")
+
+        # Then it is refused as not found here, and nothing of the other company comes back
+        assert got.status_code == 404
+        assert "their private words" not in got.text and "R-OTHER-1" not in got.text
+    finally:
+        routing.clear_engine_cache()
+        tenants.drop_tenant(other)
