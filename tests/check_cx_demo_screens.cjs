@@ -1219,7 +1219,7 @@ test("the automated actor reads Automated action and links to the log only for w
   assert.equal(UI.automatedAction("PO-1"), "Automated action");
 });
 
-test("the side menu collapse button sits in the Dashboard row and flips its chevron", () => {
+test("the side menu collapse button sits in the Dashboard row and hides the menu; the top bar button brings it back", () => {
   const make = () => ({
     dataset: {}, attrs: {}, children: [],
     setAttribute(name, value) { this.attrs[name] = value; },
@@ -1229,7 +1229,8 @@ test("the side menu collapse button sits in the Dashboard row and flips its chev
   });
   const dashboard = make();
   const host = { querySelector: () => dashboard };
-  const doc = { createElement: make, querySelectorAll: () => [] };
+  const menu = make();
+  const doc = { createElement: make, querySelectorAll: () => [], getElementById: (id) => (id === "menuBtn" ? menu : null) };
   const nav = load("nav.js", "Nav", { document: doc, Router: {}, Auth: {}, WorkViews: {}, escapeHtml: String, window: {}, CSS: {} });
   nav.mountRailToggle(host);
   const button = nav.railButton;
@@ -1240,12 +1241,15 @@ test("the side menu collapse button sits in the Dashboard row and flips its chev
     railContent: { querySelector: () => null }, hideFlyout() {} });
   nav.syncRail(true);
   assert.equal(button.attrs["aria-label"], "Collapse side menu");
-  assert.equal(button.icon.className, "ti ti-chevrons-left");
+  assert.equal(button.icon.className, "ti ti-layout-sidebar-left-collapse");
+  assert.equal(menu.attrs["aria-expanded"], "true");
   button.focus = () => {};
+  menu.focus = () => { menu.focused = true; };
   button.onclick();
   assert.equal(button.attrs["aria-label"], "Expand side menu");
   assert.equal(button.attrs["aria-expanded"], "false");
-  assert.equal(button.icon.className, "ti ti-chevrons-right");
+  assert.equal(menu.attrs["aria-expanded"], "false");
+  assert.ok(menu.focused);  // focus moves to the button that is still visible
 });
 
 test("the award against the recommendation reads as one line with the reason in words, and a followed one says nothing", () => {
