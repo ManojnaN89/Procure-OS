@@ -238,12 +238,12 @@ test("the overdue delivery link opens only overdue lines and the receive page sh
   let header;
   const view = load("views/receiving.js", "ReceivingView", {
     businessToday: () => "2026-12-04", businessDate: () => "2026-12-11", escapeHtml: String,
-    Master: { recordBack: () => "", name: () => "" }, Router: {},
+    Master: { recordBack: () => "", name: () => "" }, Router: {}, OpsKit: { status: (text) => text },
     Auth: { can: () => true, me: { display_name: "Rahul" } },
     API: { getJSON: async () => orders },
     UI: {
       filterChips: () => "", filterSelect: () => "", bindTable() {}, bindSearch() {}, statusChip() {},
-      objectHeader: (value) => { header = value; throw new Error("header captured"); },
+      recordHeader: (value) => { header = value; throw new Error("header captured"); },
     },
   });
   view.inboundTable = (rows) => Array.from(rows, ({ order, lines }) =>
@@ -252,7 +252,7 @@ test("the overdue delivery link opens only overdue lines and the receive page sh
   const row = node("[data-inbound-table]").innerHTML;
   assert.equal(row, "PO-1 Neha Kulkarni 1");
   await assert.rejects(view.openOrder("PO-1", { isConnected: true }), /header captured/);
-  assert.ok(row.includes(header.owner));
+  assert.ok(row.includes(header.facts.find(([label]) => label === "Buyer")[1]));
 });
 
 test("a cancelled order's trail has no current step and the supplier words come from the shared helpers", () => {
@@ -309,11 +309,12 @@ test("goods receipt returns load only the returns worklist", async () => {
     UI: {
       loadingState: () => "",
       dataTable: ({ columns }) => columns.map(({ label }) => label).join(", "),
+      nextStepColumn: () => ({ label: "Next step" }),
       bindTable: () => {},
     },
   });
   await view.render({ querySelector: () => host }, {});
-  assert.equal(host.innerHTML, "Return, Supplier, Items, Reason, Raised, Status");
+  assert.equal(host.innerHTML, "Number, Item, Qty, Supplier, Raised, Status, Next step");
 });
 
 test("the MRP stock check label uses the place and leaves production orders readable", () => {
@@ -932,18 +933,19 @@ test("the budget watch list displays the cost-centre owner and what to review", 
 });
 
 test("held stock rows and invoice drafts show the responsible person or role", () => {
-  const UI = { dataTable: ({ rows }) => rows.map(({ cells }) => cells.owner + " " + cells.nextStep).join(" "),
-    recordButton: String, tableText: String, date: String, statusChip: String, money: String };
+  const UI = { dataTable: ({ rows }) => rows.map(({ cells }) => cells.owner + " " + cells.actions).join(" "),
+    recordButton: String, tableText: String, date: String, statusChip: String, money: String, nextStepColumn: () => ({}),
+    nextStep: (verb, { title }) => `[${verb}: ${title}]` };
   const holds = load("views/returns.js", "ReturnsView", {
     UI, escapeHtml: String, Auth: { can: () => false }, Master: { name: String, qty: String },
-    ReceivingView: { qualityPill: String },
+    ReceivingView: { QUALITY: {} }, OpsKit: { status: String },
   });
   holds.holdsRows = [
     { id: 1, owner: "Rahul", quality: "quarantine", item_name: "Seal" },
     { id: 2, source: "excess", quality: "quarantine", item_name: "Bearing" },
   ];
-  assert.match(holds.holdsPanel({}), /Rahul Release the stock or block it/);
-  assert.match(holds.holdsPanel({}), /Buyer Decide whether to accept or return the excess goods/);
+  assert.match(holds.holdsPanel({}), /Rahul \[View: Rahul: Release the stock or block it\]/);
+  assert.match(holds.holdsPanel({}), /Buyer \[View: Buyer: Decide whether to accept or return the excess goods\]/);
 
 });
 

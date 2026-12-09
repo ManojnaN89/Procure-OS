@@ -13,6 +13,24 @@ const ReturnsView = {
     return Master.name(name, code, this.places?.get(code) || "—");
   },
 
+  RETURN_STATUS: { draft: "Awaiting dispatch", dispatched: "Dispatched", cancelled: "Cancelled" },
+
+  /** A return's status in words; a chip only for the store, who must dispatch a draft. */
+  returnStatus(row) {
+    return OpsKit.status(this.RETURN_STATUS[row.status] || row.status, { act: row.status === "draft" && Auth.can("grn.create"), tone: "waiting" });
+  },
+
+  /** The one button of a return row: Review where this person dispatches or decides, else View. */
+  returnStep(row, href = "") {
+    const verb = row.status === "draft" && Auth.can("grn.create") ? "Review" : "View";
+    return href ? UI.nextStep(verb, { href }) : UI.nextStep(verb, { data: { rowOpen: "" } });
+  },
+
+  /** The day of a stored time, "23 Dec" in the company's zone. */
+  day(value) {
+    return value ? UI.listDate(value) : "—";
+  },
+
   documentNo(label, code) {
     return `<button type="button" class="suite-record doc-no" data-row-open title="${this.esc(label)}">${UI.documentNumber(code)}</button>`;
   },
@@ -22,7 +40,7 @@ const ReturnsView = {
     if (Router.context?.menu?.key === "goods-receipt") return this.renderReceiptReturns(container);
     const queue = Router.context?.tab?.key;
     const onHold = queue === "holds" && Router.context?.menu?.key === "quality-inspection";
-    const title = onHold ? "On hold" : queue === "holds" ? "Quality holds" : queue === "returns" ? "Supplier returns" : "Quality holds and supplier returns";
+    const title = onHold ? "On hold" : queue === "holds" ? "Stock on hold" : queue === "returns" ? "Returns to supplier" : "Stock on hold and returns to supplier";
     const seeHolds = Auth.can("stock.view");
     const seeClaims = Auth.can("invoice.view", "po.create");
     container.innerHTML = `
@@ -33,10 +51,10 @@ const ReturnsView = {
     const body = container.querySelector("#returnBody");
     const withheld = (what) => ({ rows: null, reason: `${what} is not open to your role` });
     const [holds, excess, returns, claims, places] = await Promise.all([
-      seeHolds ? this.load("/api/inventory/holds", "Held stock") : withheld("Held stock"),
-      this.load("/api/receipt-excess?open=true", "Goods above the order"),
-      this.load("/api/returns", "Supplier returns"),
-      seeClaims ? this.load("/api/recovery-claims", "Recovery claims") : withheld("Recovery claims"),
+      seeHolds ? this.load("/api/inventory/holds", "Stock on hold") : withheld("Stock on hold"),
+      this.load("/api/receipt-excess?open=true", "Extra goods"),
+      this.load("/api/returns", "Returns to supplier"),
+      seeClaims ? this.load("/api/recovery-claims", "Claims on the supplier") : withheld("Claims on the supplier"),
       Master.placeNames(),
     ]);
     if (!body.isConnected) return;
@@ -52,14 +70,11 @@ const ReturnsView = {
       return;
     }
     if (holdRecord) {
-      const record = this.holdRecord(holdRecord);
       const excessLot = this.excessRows.find((row) => String(row.hold_id) === String(holdRecord.id));
-      body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") + UI.objectHeader({
-        ...record, actions: holdRecord.source === "receipt" ? this.holdReviewLink(holdRecord) : "",
-      }) +
-        `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}
-          <div id="holdAction"></div><div id="excessAction"></div></div>
-          <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+      body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") + this.holdHeader(holdRecord) + UI.tabs("holdRecord", [
+        { key: "details", label: "Details", html: `${UI.card({ body: this.holdFacts(holdRecord) })}<div id="holdAction"></div><div id="excessAction"></div>` },
+        { key: "history", label: "History", html: DocTimeline.table(this.holdEvents(holdRecord), "Nothing has happened yet.", String(holdRecord.id)) },
+      ], "details");
       if (holdRecord.source === "excess" && excessLot) this.excessAction(excessLot, (result, accepted) => {
         body.querySelector("#excessAction").innerHTML = UI.callout("success",
           accepted ? "Revision proposed" : "Return drafted",
@@ -71,16 +86,15 @@ const ReturnsView = {
     }
     if (params?.claim) {
       const claim = (claims.rows || []).find((entry) => entry.no === params.claim);
-      body.innerHTML = UI.backLink("#/returns?tab=claims", "Recovery claims");
+      body.innerHTML = UI.backLink("#/returns?tab=claims", "Claims on the supplier");
       if (!claim) {
-        body.innerHTML += UI.recordEmpty(claims.reason || "Recovery claim unavailable.");
+        body.innerHTML += UI.recordEmpty(claims.reason || "Claim unavailable.");
         return;
       }
-      const record = this.claimRecord(claim);
-      body.innerHTML += UI.objectHeader({ ...record, actions: record.footer }) +
-        `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}</div>
-          <aside class="doc-side">${UI.card({ title: "Activity", body: record.activity.length ?
-            UI.timeline(record.activity) : UI.recordEmpty("No activity recorded.") })}</aside></div>`;
+      body.innerHTML += this.claimHeader(claim) + UI.tabs("claimRecord", [
+        { key: "details", label: "Details", html: UI.card({ body: this.claimRecord(claim).items }) },
+        { key: "history", label: "History", html: DocTimeline.table(this.claimEvents(claim), "Nothing has happened yet.", claim.no) },
+      ], "details");
       return;
     }
     if (onHold) {
@@ -89,11 +103,11 @@ const ReturnsView = {
       return;
     }
     const tabs = [
-      { key: "holds", label: "Held stock", count: this.holdsRows.length, html: this.holdsPanel(holds) },
-      { key: "excess", label: "Above the order", count: this.excessRows.length, hot: !!this.excessRows.length, html: this.excessPanel(excess) },
-      { key: "returns", label: "Returns", count: returns.rows ? returns.rows.length : 0,
+      { key: "holds", label: "Stock on hold", count: this.holdsRows.length, html: this.holdsPanel(holds) },
+      { key: "excess", label: "Extra goods", count: this.excessRows.length, hot: !!this.excessRows.length, html: this.excessPanel(excess) },
+      { key: "returns", label: "Returns to supplier", count: returns.rows ? returns.rows.length : 0,
         html: '<div data-supplier-returns></div>', },
-      ...(seeClaims ? [{ key: "claims", label: "Recovery claims", count: claims.rows?.length || 0, html: this.claimsPanel(claims) }] : []),
+      ...(seeClaims ? [{ key: "claims", label: "Claims on the supplier", count: claims.rows?.length || 0, html: this.claimsPanel(claims) }] : []),
     ];
     const first = tabs.find((tab) => tab.key === params?.tab)?.key ||
       tabs.find((tab) => tab.key === queue && tab.count)?.key ||
@@ -110,7 +124,7 @@ const ReturnsView = {
   },
 
   async renderReceiptReturns(container) {
-    container.innerHTML = `<div class="page-header page-header-row"><h1>Goods Receipt</h1></div>
+    container.innerHTML = `<div class="page-header page-header-row"><h1>Returns to supplier</h1></div>
       <div class="receipt-compact-table" data-receipt-returns>${UI.loadingState(4, "Loading supplier returns…")}</div>`;
     const host = container.querySelector("[data-receipt-returns]");
     let rows;
@@ -123,26 +137,22 @@ const ReturnsView = {
     }
     if (!host.isConnected) return;
     host.innerHTML = UI.dataTable({
-      label: "Supplier returns", empty: "No supplier returns",
+      label: "Supplier returns", worklist: true, empty: "No returns to supplier",
       columns: [
-        { key: "number", label: "Return" }, { key: "supplier", label: "Supplier" },
-        { key: "items", label: "Items", sort: false }, { key: "reason", label: "Reason", sort: false },
-        { key: "raised", label: "Raised" }, { key: "status", label: "Status" },
+        { key: "number", label: "Number", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
+        { key: "supplier", label: "Supplier", type: "person", width: 150 }, { key: "raised", label: "Raised", type: "date" },
+        { key: "status", label: "Status", type: "status" }, UI.nextStepColumn(),
       ],
-      rows: rows.map((row) => {
-        const receipts = [...new Set((row.items || []).map((item) => item.gr_no).filter(Boolean))];
-        return { key: row.no, values: { number: row.no, supplier: row.supplier, raised: row.created_at, status: row.status },
-          cells: {
-            number: UI.documentNumber(row.no, { href: ReceivingView.returnHref(row.no), showType: false }) +
-              receipts.map((no) => `<div class="cell-muted">from ${UI.documentNumber(no, {
-                href: ReceivingView.recordHref(no, "receipts"), showType: false,
-              })}</div>`).join(""),
-            supplier: UI.tableText(row.supplier), items: ReceivingView.listItems(row.items), reason: UI.tableText(row.reason),
-            raised: UI.tableText([row.created_at && UI.date(row.created_at, { short: true }), row.created_by_name]
-              .filter(Boolean).join(" · ") || "—"),
-            status: row.status === "draft" ? UI.statusChip("Awaiting dispatch", "waiting") : statusBadge(row.status),
-          } };
-      }),
+      rows: rows.map((row) => ({
+        key: row.no, values: { number: row.no, supplier: row.supplier, raised: row.created_at, status: row.status },
+        cells: {
+          number: UI.documentNumber(row.no, { href: ReceivingView.returnHref(row.no), showType: false }),
+          item: OpsKit.itemText((row.items || []).map((item) => item.name), row.reason || "—"),
+          qty: OpsKit.qtyText(row.items), supplier: UI.tableText(row.supplier, "", `${row.supplier || ""}${row.reason ? " · " + row.reason : ""}`),
+          raised: this.day(row.created_at), status: this.returnStatus(row),
+          actions: this.returnStep(row, ReceivingView.returnHref(row.no)),
+        },
+      })),
     });
     UI.bindTable(host);
   },
@@ -189,27 +199,42 @@ const ReturnsView = {
     const waiting = this.waitingInspection && Auth.can("grn.inspect")
       ? `<p class="cell-muted">Goods waiting for inspection are on <a href="#/quality-inspection/pending">Pending inspections</a>.</p>` : "";
     return '<div data-hold-list>' + waiting + UI.dataTable({
-      label: "Quality holds", open: true, empty: result.reason || "No stock held",
+      label: "Quality holds", open: true, worklist: true, empty: result.reason || "No stock on hold",
       columns: [
-        { key: "item", label: "Item and receipt" }, { key: "left", label: "Held", numeric: true },
-        { key: "held_at", label: "Held since" }, { key: "quality", label: "Status" },
-        { key: "reason", label: "Reason" }, { key: "owner", label: "Owner" },
-        { key: "nextStep", label: "Next step", sort: false }, { key: "actions", label: "", sort: false },
+        { key: "receipt", label: "Receipt", type: "doc" }, { key: "item", label: "Item" }, { key: "left", label: "Held", type: "qty" },
+        { key: "owner", label: "Owner", type: "person" }, { key: "held_at", label: "Held since", type: "date" },
+        { key: "quality", label: "Status", type: "status" }, UI.nextStepColumn(),
       ],
       rows: rows.map((hold) => {
-        const first = this.holdChoices(hold)[0];
         const { owner, nextStep } = this.holdHandoff(hold);
-        return { key: hold.id, values: { ...hold, owner, item: hold.item_name, left: hold.left_qty }, cells: {
-          item: UI.recordButton(Master.name(hold.item_name, hold.item_code, "Item"), hold.item_code) +
-            (hold.supplier ? UI.tableText(hold.supplier, "cell-muted") : "") +
-            `<div class="cell-muted">${hold.gr_no ? UI.documentNumber(hold.gr_no) : this.esc(this.place(hold.location_code, hold.location_name))}</div>`,
-          quality: ReceivingView.qualityPill(hold.quality), left: Master.qty(hold.left_qty, hold.uom), held_at: UI.date(hold.held_at),
-          reason: UI.tableText(hold.reason),
-          owner: UI.tableText(owner), nextStep: UI.tableText(nextStep),
-          actions: this.holdReviewLink(hold) || (first ? `<button type="button" class="btn btn-sm" data-row-open data-hold-kind="${first[0]}">${first[1]}</button>` : ""),
+        const where = this.place(hold.location_code, hold.location_name);
+        return { key: hold.id, values: { ...hold, owner, item: hold.item_name, left: hold.left_qty, receipt: hold.gr_no || "" }, cells: {
+          receipt: hold.gr_no ? UI.documentNumber(hold.gr_no) : "—",
+          item: UI.recordButton(Master.name(hold.item_name, hold.item_code, "Item") + (hold.location_code ? " · " + where : "")),
+          quality: this.holdStatus(hold), left: Master.qty(hold.left_qty, hold.uom), held_at: this.day(hold.held_at),
+          owner: UI.tableText(owner), actions: this.holdStepButton(hold, `${owner}: ${nextStep}`),
         } };
       }),
     }) + this.limitNote(rows) + "</div>";
+  },
+
+  /** What this person can do with a hold: inspect, review the excess, decide, or only view it. */
+  holdStep(hold) {
+    if (hold.source === "receipt" && hold.gr_no && Auth.can("grn.inspect")) return { verb: "Inspect", href: `#/quality-inspection/pending/${encodeURIComponent(hold.gr_no)}` };
+    if (hold.source === "excess" && Auth.can("po.create")) return { verb: "Review", href: this.holdHref(hold) };
+    return { verb: this.holdChoices(hold).length ? "Decide" : "View" };
+  },
+
+  holdStepButton(hold, title) {
+    const step = this.holdStep(hold);
+    return step.href ? UI.nextStep(step.verb, { href: step.href, title })
+      : UI.nextStep(step.verb, { data: { rowOpen: "", holdKind: this.holdChoices(hold)[0]?.[0] || "" }, title });
+  },
+
+  /** Quarantine or blocked in words; a chip only when this person can act on the hold. */
+  holdStatus(hold) {
+    const label = ReceivingView.QUALITY[hold.quality] || String(hold.quality || "").replace(/_/g, " ");
+    return OpsKit.status(label, { act: this.holdStep(hold).verb !== "View", tone: hold.quality === "blocked" ? "blocked" : "waiting" });
   },
 
   wireHolds(rows) {
@@ -252,10 +277,31 @@ const ReturnsView = {
       title: hold.item_name, number: hold.item_code, status: ReceivingView.qualityPill(hold.quality),
       ...this.holdHandoff(hold),
       href: this.holdHref(hold),
-      facets: [["Location", this.esc(this.place(hold.location_code, hold.location_name))], ["Receipt", receipt]],
+      facets: [["Place", this.esc(this.place(hold.location_code, hold.location_name))], ["Receipt", receipt]],
       items: this.holdFacts(hold),
       activity: [{ title: "Stock held", detail: hold.reason, date: hold.held_at }],
     };
+  },
+
+  /** The header of a hold's own page: the item, what is held, who owns it and the one next step. */
+  holdHeader(hold) {
+    const { owner, nextStep } = this.holdHandoff(hold);
+    const step = this.holdStep(hold);
+    const receipt = hold.gr_no ? UI.documentNumber(hold.gr_no, {
+      href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(hold.gr_no) : "" }) : "";
+    return UI.recordHeader({
+      number: hold.item_code, title: hold.item_name, status: this.holdStatus(hold),
+      facts: [["Place", this.esc(this.place(hold.location_code, hold.location_name))], ["Receipt", receipt],
+        ["Still held", Master.qty(hold.left_qty, hold.uom)], ["Owner", this.esc(owner)]],
+      trail: `<span class="cell-muted">${this.esc(nextStep)}</span>`,
+      primary: step.href ? UI.nextStep(step.verb, { href: step.href }) : "",
+    });
+  },
+
+  /** The hold's own history (no timeline endpoint yet); switch here when one exists. */
+  holdEvents(hold) {
+    return [{ at: hold.held_at, who: hold.held_by_name || "—",
+      what: ["Stock held", hold.reason].filter(Boolean).join(" · ") }];
   },
 
   holdHandoff(hold) {
@@ -399,20 +445,20 @@ const ReturnsView = {
 
   excessPanel(result) {
     const rows = (result.rows || []).filter((row) => row.status === "waiting");
+    const mayDecide = Auth.can("po.create");
     return '<div data-excess-list>' + UI.dataTable({
-      label: "Above the order", open: true, empty: result.reason || "No excess goods waiting",
+      label: "Extra goods", open: true, worklist: true, empty: result.reason || "No extra goods waiting",
       columns: [
-        { key: "item", label: "Item" }, { key: "qty", label: "Quantity", numeric: true },
-        { key: "po", label: "Order" }, { key: "grn", label: "Receipt" },
-        { key: "supplier", label: "Supplier" }, { key: "status", label: "Status" },
+        { key: "po", label: "Order", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
+        { key: "supplier", label: "Supplier", type: "person", width: 150 }, { key: "status", label: "Status", type: "status" },
+        UI.nextStepColumn(),
       ],
       rows: rows.map((row) => ({
         key: row.id, values: { ...row, po: row.po_no, grn: row.gr_no },
-        cells: { item: UI.recordButton(row.item, row.item_code), qty: Master.qty(row.qty, row.uom),
-          po: UI.documentNumber(row.po_no, { href: ReceivingView.orderHref(row.po_no) }),
-          grn: UI.documentNumber(row.gr_no, { href: Auth.can("grn.create", "po.create", "grn.inspect") ?
-            "#/receiving/" + encodeURIComponent(row.gr_no) : "" }),
-          supplier: UI.tableText(row.supplier), status: statusBadge(row.status) },
+        cells: { po: UI.documentNumber(row.po_no, { href: ReceivingView.orderHref(row.po_no) }),
+          item: UI.recordButton(row.item), qty: Master.qty(row.qty, row.uom), supplier: UI.tableText(row.supplier),
+          status: OpsKit.status("Waiting for the buyer", { act: mayDecide, tone: "waiting", reason: `Receipt ${row.gr_no}` }),
+          actions: UI.nextStep(mayDecide ? "Decide" : "View", { data: { rowOpen: "" } }) },
       })),
     }) + this.limitNote(result.rows || []) + "</div>";
   },
@@ -423,7 +469,7 @@ const ReturnsView = {
       const row = rows.find((entry) => String(entry.id) === key);
       UI.openPreview(host, {
         id: "excess-preview", title: row.item, number: row.item_code,
-        status: statusBadge(row.status), owner: "Buyer", nextStep: "Accept by revision or return",
+        status: OpsKit.status("Waiting for the buyer", { act: Auth.can("po.create") }), owner: "Buyer", nextStep: "Accept by revision or return",
         href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(row.gr_no) : "",
         facets: [["Supplier", this.esc(row.supplier)], ["Purchase order", UI.documentNumber(row.po_no)],
           ["Receipt", UI.documentNumber(row.gr_no)]],
@@ -506,12 +552,12 @@ const ReturnsView = {
     const creditPending = (row) => credits.get(row.no)?.some((claim) => ["open", "pending"].includes(claim.status));
     const filters = [
       ["open", "Open", (row) => row.status === "draft" || creditPending(row)],
+      ["draft", "To dispatch", (row) => row.status === "draft"],
       ["credit", "Credit pending", creditPending],
       ["closed", "Closed", (row) => row.status === "dispatched" && credits.get(row.no)?.every((claim) => claim.status === "settled")],
-      ["all", "All", () => true], ["draft", "To dispatch", (row) => row.status === "draft"],
-      ["dispatched", "Dispatched", (row) => row.status === "dispatched"], ["cancelled", "Cancelled", (row) => row.status === "cancelled"],
+      ["all", "All", () => true],
     ];
-    host.innerHTML = `<div class="filter-bar c3-worklist-filters">${UI.filterChips({ label: "Return status", items: filters.map(([key, label, matches]) => ({
+        host.innerHTML = `<div class="filter-bar c3-worklist-filters">${UI.filterChips({ label: "Return status", items: filters.map(([key, label, matches]) => ({
       key, label, count: rows.filter(matches).length, active: key === "all",
     })) })}${Auth.can("grn.create") ? '<button type="button" class="btn btn-primary" data-new-return>New return</button>' : ""}</div>` +
       this.returnsPanel(rows, result.reason, credits) + this.limitNote(rows);
@@ -553,68 +599,88 @@ const ReturnsView = {
   },
 
   returnsPanel(rows, reason, credits) {
+    const money = Auth.can("price.view");
     return UI.dataTable({
-      label: "Supplier returns", open: true, empty: reason || (rows.length ? "No matching supplier returns" : "No supplier returns"),
+      label: "Supplier returns", open: true, worklist: true, empty: reason || (rows.length ? "No matching returns to supplier" : "No returns to supplier"),
       columns: [
-        { key: "no", label: "Return and supplier" }, { key: "qty", label: "Quantity", numeric: true },
-        { key: "amount", label: "Amount", numeric: true, sort: false },
-        { key: "status", label: "Status" }, { key: "dispatched_on", label: "Dispatched" },
+        { key: "no", label: "Number", type: "doc" }, { key: "supplier", label: "Supplier" }, { key: "qty", label: "Qty", type: "qty" },
+        { key: "dispatched_on", label: "Dispatched", type: "date" }, { key: "status", label: "Status", type: "status" },
+        ...(money ? [{ key: "amount", label: "Credit", type: "money" }] : []), UI.nextStepColumn(),
       ],
-      rows: rows.map((row) => ({
-        key: row.no, values: row,
-        cells: { no: `<strong>${this.esc(row.supplier)}</strong><div>${this.documentNo("Open return " + row.no, row.no)}</div>` +
-            UI.tableText(row.reason, "cell-muted"), qty: Master.qty(row.qty),
-          amount: credits.get(row.no)?.map((claim) => `<div title="Recovery claim before GST">${UI.wholeMoney(claim.taxable)}</div>`).join("")
-            || UI.tableText("No data yet", "cell-muted"),
-          status: statusBadge(row.status), dispatched_on: UI.date(row.dispatched_on) },
-      })),
+      rows: rows.map((row) => {
+        const claims = credits.get(row.no) || [];
+        return { key: row.no, values: { ...row, amount: claims.length === 1 ? claims[0].taxable : "" },
+          cells: { no: this.documentNo("Open return " + row.no, row.no), supplier: UI.tableText(row.supplier, "", `${row.supplier || ""} · ${row.reason || ""}`),
+            qty: Master.qty(row.qty), dispatched_on: this.day(row.dispatched_on), status: this.returnStatus(row),
+            amount: claims.length === 1 ? UI.listMoney(claims[0].taxable) : claims.length ? UI.tableText(plural(claims.length, "claim")) : "—",
+            actions: this.returnStep(row) },
+        };
+      }),
     });
+  },
+
+  claimStatus(claim) {
+    return OpsKit.status(["open", "pending"].includes(claim.status) ? "Credit pending" : claim.status === "settled" ? "Settled" : claim.status,
+      { reason: claim.debit_note_no ? "Debit note " + claim.debit_note_no : "" });
   },
 
   claimsPanel(result) {
     const rows = result.rows || [];
-    const money = ["taxable", "igst", "cgst", "sgst", "total"];
+    const money = Auth.can("price.view");
     return '<div data-recovery-claims>' + UI.dataTable({
-      label: "Recovery claims", open: true, empty: result.reason || "No recovery claims",
+      label: "Recovery claims", open: true, worklist: true, empty: result.reason || "No claims on the supplier",
       columns: [
-        { key: "no", label: "Claim" }, { key: "supplier", label: "Supplier" }, { key: "po_no", label: "Order" },
-        { key: "qty", label: "Quantity", numeric: true },
-        ...money.map((key) => ({ key, label: key === "taxable" || key === "total" ? key[0].toUpperCase() + key.slice(1) : key.toUpperCase(), numeric: true })),
-        { key: "status", label: "Status" },
+        { key: "no", label: "Number", type: "doc" }, { key: "supplier", label: "Supplier" }, { key: "qty", label: "Qty", type: "qty" },
+        { key: "status", label: "Status", type: "status" }, ...(money ? [{ key: "total", label: "Value", type: "money" }] : []),
+        UI.nextStepColumn(),
       ],
       rows: rows.map((row) => ({
         key: row.no, values: row,
-        cells: { no: UI.recordButton(row.no) + " " + UI.documentNumber(row.return_no, {
-            href: Auth.can("grn.create", "po.create", "grn.inspect", "stock.quality") ? "#/returns/" + encodeURIComponent(row.return_no) : "",
-          }), supplier: UI.tableText(row.supplier),
-          po_no: UI.documentNumber(row.po_no, { href: ReceivingView.orderHref(row.po_no) }),
-          qty: this.esc(formatQty(row.qty)), status: statusBadge(row.status) + UI.tableText(row.debit_note_no, "cell-muted doc-no"),
-          ...Object.fromEntries(money.map((key) => [key, Master.money(row[key], key === "total")])) },
+        cells: { no: UI.recordButton(row.no), supplier: UI.tableText(row.supplier, "", `${row.supplier || ""} · ${row.po_no || ""}`),
+          qty: this.esc(formatQty(row.qty)), status: this.claimStatus(row), total: UI.listMoney(row.total),
+          actions: UI.nextStep(["open", "pending"].includes(row.status) ? "Review" : "View", { data: { rowOpen: "" } }) },
       })),
     }) + this.limitNote(rows) + "</div>";
+  },
+
+  /** The header of a claim's own page. */
+  claimHeader(claim) {
+    const returnHref = claim.return_no && Auth.can("grn.create", "po.create", "grn.inspect") ? "#/returns/" + encodeURIComponent(claim.return_no) : "";
+    return UI.recordHeader({
+      number: claim.no, title: claim.supplier || "Claim on the supplier", status: this.claimStatus(claim),
+      value: claim.total != null && Auth.can("price.view") ? UI.listMoney(claim.total) : "",
+      facts: [["Return", UI.documentNumber(claim.return_no, { href: returnHref })],
+        ["Order", UI.documentNumber(claim.po_no, { href: ReceivingView.orderHref(claim.po_no) })], ["Qty", Master.qty(claim.qty)]],
+      more: returnHref ? [`<a class="btn" href="${returnHref}">Open return to supplier</a>`] : [],
+    });
+  },
+
+  /** The claim's own history (no timeline endpoint yet): its debit note. */
+  claimEvents(claim) {
+    return claim.debit_note_no ? [{ at: claim.raised_at, who: "—", what: "Debit note assigned · " + claim.debit_note_no }] : [];
   },
 
   claimRecord(claim) {
     const returnHref = claim.return_no && Auth.can("grn.create", "po.create", "grn.inspect") ?
       "#/returns/" + encodeURIComponent(claim.return_no) : "";
     return {
-      title: claim.supplier || "Recovery claim", number: claim.no, status: statusBadge(claim.status),
+      title: claim.supplier || "Claim on the supplier", number: claim.no, status: this.claimStatus(claim),
       amount: claim.total == null ? "" : Master.money(claim.total, true),
       owner: ["open", "pending"].includes(claim.status) ? "Accounts payable" : "",
-      facets: [["Supplier return", UI.documentNumber(claim.return_no, { href: returnHref })],
+      facets: [["Return to supplier", UI.documentNumber(claim.return_no, { href: returnHref })],
         ["Purchase order", UI.documentNumber(claim.po_no, { href: ReceivingView.orderHref(claim.po_no) })]],
       items: UI.facts([["Quantity", Master.qty(claim.qty)], ["Taxable value", Master.money(claim.taxable, true)],
         ["IGST", Master.money(claim.igst, true)], ["CGST", Master.money(claim.cgst, true)], ["SGST", Master.money(claim.sgst, true)]]),
       activity: claim.debit_note_no ? [{ title: "Debit note assigned", detail: claim.debit_note_no }] : [],
       href: "#/returns?claim=" + encodeURIComponent(claim.no),
-      footer: returnHref ? `<a class="btn" href="${returnHref}">Open supplier return</a>` : "",
+      footer: returnHref ? `<a class="btn" href="${returnHref}">Open return to supplier</a>` : "",
     };
   },
 
   async previewReturn(host, row, opener, onUpdate) {
     const options = {
       id: "return-preview", title: row.supplier || "Supplier return", number: row.no,
-      status: statusBadge(row.status), href: "#/returns/" + encodeURIComponent(row.no),
+      status: this.returnStatus(row), href: "#/returns/" + encodeURIComponent(row.no),
     };
     const panel = UI.openPreview(host, { ...options, items: UI.skeletonRows(3, "Loading return") }, { opener });
     const refresh = async (updated = false) => {
@@ -632,8 +698,10 @@ const ReturnsView = {
           const tr = host.querySelector('[data-row-key="' + CSS.escape(row.no) + '"]');
           const status = tr?.querySelector('[data-column="status"]');
           const dispatched = tr?.querySelector('[data-column="dispatched_on"]');
-          if (status) { status.innerHTML = statusBadge(detail.status); status.dataset.value = detail.status; }
-          if (dispatched) { dispatched.innerHTML = UI.date(detail.dispatched_on); dispatched.dataset.value = detail.dispatched_on || ""; }
+          const step = tr?.querySelector('[data-column="actions"]');
+          if (status) { status.innerHTML = this.returnStatus(detail); status.dataset.value = detail.status; }
+          if (dispatched) { dispatched.innerHTML = this.day(detail.dispatched_on); dispatched.dataset.value = detail.dispatched_on || ""; }
+          if (step) step.innerHTML = this.returnStep(detail);
         }
       } catch (error) {
         if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML = error.status === 403
@@ -646,10 +714,10 @@ const ReturnsView = {
   returnHeader(detail) {
     const awaitingReplacement = detail.status === "dispatched" && detail.lines.some((line) => line.po_no && !line.outcome);
     return {
-      title: detail.supplier || "Supplier return", number: detail.no, status: statusBadge(detail.status),
+      title: detail.supplier || "Supplier return", number: detail.no, status: this.returnStatus(detail),
       owner: detail.status === "draft" ? "Store team" : awaitingReplacement ? "Buyer" : "",
       nextStep: detail.status === "draft" ? "Dispatch return" : awaitingReplacement ? "Decide replacement" : "Complete",
-      facets: [["Location", this.esc(this.place(detail.location, detail.location_name))], ["Reason", this.esc(detail.reason)],
+      facets: [["Place", this.esc(this.place(detail.location, detail.location_name))], ["Reason", this.esc(detail.reason)],
         ["Dispatch reference", this.esc(detail.challan || "")], ["Vehicle", this.esc(detail.vehicle || "")]],
     };
   },
@@ -671,7 +739,7 @@ const ReturnsView = {
   },
 
   async renderDetail(container, id) {
-    container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Supplier returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+    container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
       <div class="card"><div class="card-body">${UI.loadingState(4, "Loading the supplier return…")}</div></div>`;
     const turn = Router.turn;
     let detail;
@@ -682,7 +750,7 @@ const ReturnsView = {
       detail = row;
     } catch (error) {
       if (Router.turn !== turn) return;
-      container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Supplier returns")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${error && error.status === 403
+      container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${error && error.status === 403
         ? UI.noAccess({ what: "this return", error })
         : UI.errorState({ title: "This return could not load", text: (error && error.detail) || "It may not exist. Reload the page to try again." })}`;
       return;
@@ -703,10 +771,16 @@ const ReturnsView = {
     this.wireDetail(detail);
   },
 
+  /** The return's own history from its dates (the same read as its preview); switch here when a timeline endpoint exists. */
+  returnEvents(detail) {
+    return this.returnActivity(detail).map((item) => ({ at: item.date, who: item.detail || "—", what: item.title }))
+      .sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+  },
+
   detailDocument(detail) {
     const facts = [
       ["Supplier", `${this.esc(detail.supplier)} <span class="cell-muted doc-no">${this.esc(detail.supplier_code)}</span>`],
-      [Labels.term("location"), `${this.esc(this.place(detail.location, detail.location_name))} <span class="cell-muted doc-no">${this.esc(detail.location)}</span>`],
+      ["Place", `${this.esc(this.place(detail.location, detail.location_name))} <span class="cell-muted doc-no">${this.esc(detail.location)}</span>`],
       ["Reason", this.esc(detail.reason)],
       ["Created by", this.esc(UI.person(detail.created_by, detail.created_by_name))],
       ["Dispatched by", this.esc(UI.person(detail.dispatched_by, detail.dispatched_by_name, detail.dispatched_by ? "—" : "Not dispatched"))],
@@ -714,17 +788,26 @@ const ReturnsView = {
       ["Challan", this.esc(detail.challan || "none")],
       ["Vehicle", this.esc(detail.vehicle || "none")],
     ];
-    const actions = this.detailDecisionBar(detail);
-      return `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Supplier returns")}</div>
-      ${UI.objectHeader({ ...this.returnHeader(detail), actions: this.returnActionLabel(detail) ? `<button type="button" class="btn btn-primary" data-return-action>${this.returnActionLabel(detail)}</button>` : "" })}
-      <div class="doc-layout"><div class="doc-main">
-        <div id="returnActions">${actions}</div>
-        <div id="returnDispatchConfirm" hidden></div>
-        <div id="returnNote" class="field-error" role="alert"></div>
-        ${UI.card({ title: "Items", body: this.returnItems(detail) })}
-      </div><aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(this.returnActivity(detail)) })}
-        <details class="card"><summary class="card-head">Return details</summary><div class="card-body">${UI.facts(facts)}</div></details>
-      </aside></div>`;
+    const label = this.returnActionLabel(detail);
+    const { nextStep } = this.returnHeader(detail);
+    const items = `<div id="returnActions">${this.detailDecisionBar(detail)}</div>
+      <div id="returnDispatchConfirm" hidden></div>
+      <div id="returnNote" class="field-error" role="alert"></div>
+      ${UI.card({ body: this.returnItems(detail) })}`;
+    return `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}</div>
+      ${UI.recordHeader({
+        number: detail.no, title: detail.supplier || "Return to supplier", status: this.returnStatus(detail),
+        facts: [["Place", this.esc(this.place(detail.location, detail.location_name))], ["Reason", this.esc(detail.reason)],
+          ["Dispatched", detail.dispatched_on ? UI.date(detail.dispatched_on) : "—"], ["Challan", this.esc(detail.challan || "")],
+          ["Vehicle", this.esc(detail.vehicle || "")]],
+        trail: `<span class="cell-muted">${this.esc(nextStep)}</span>`,
+        primary: label ? UI.nextStep(label, { data: { returnAction: "" } }) : "",
+      })}
+      ${UI.tabs("returnRecord", [
+        { key: "items", label: "Items", html: items },
+        { key: "details", label: "Details", html: UI.card({ body: UI.facts(facts) }) },
+        { key: "history", label: "History", html: DocTimeline.table(this.returnEvents(detail), "Nothing has happened yet.", detail.no) },
+      ], "items")}`;
   },
 
   detailLine(detail, line) {
