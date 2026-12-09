@@ -3,13 +3,13 @@ import secrets
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 
+import legacy_roster
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-import legacy_roster
 from p2p.config import get_settings
 from p2p.platform import tenants
 from p2p.platform.routing import clear_engine_cache
