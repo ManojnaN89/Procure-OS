@@ -1,22 +1,22 @@
-/** Mount the role's activity in a record page or preview outlet. */
+/** Mount the record's History (oldest first, the DocTimeline table) in a record page or preview outlet. */
 UI.activity = async (container, { type, id, view, milestones = "", fallback = [], decisionTrail = true, priceProposal } = {}) => {
   if (!container || !type || id == null || id === "") return;
   const host = document.createElement("section");
   const trail = document.createElement("div");
   trail.dataset.recordDecisionTrail = "";
   host.className = "card record-activity";
-  host.setAttribute("aria-label", "Activity");
+  host.setAttribute("aria-label", "History");
   container.replaceChildren(trail, host);
   const reveal = !container.closest("dialog, .suite-side") &&
     new URLSearchParams(window.location.hash.split("?")[1]).get("trail") === "1";
   if (decisionTrail) void DecisionTrail.mount(trail, { type, id, reveal, priceProposal });
   const esc = escapeHtml;
-  const title = '<h2 class="card-title">Activity</h2>';
+  const title = '<h2 class="card-title">History</h2>';
   const record = ({ id: ref, href }) => {
     if (ref == null) return "";
     return href?.startsWith("#/") ? `<a href="${esc(href)}">${esc(ref)}</a>` : esc(ref);
   };
-  const localActivity = fallback.length ? UI.timeline(fallback) : "";
+  const localActivity = fallback.length ? UI.historyTable(fallback) : "";
   const head = container.closest(".suite-side")?.querySelector(".suite-side-heading")
     || container.closest("#appContent")?.querySelector(".page-header");
   head?.querySelector("[data-automatic-reason]")?.remove();
@@ -29,7 +29,7 @@ UI.activity = async (container, { type, id, view, milestones = "", fallback = []
     const summaries = [...new Set(reasons.map((row) => row.reason))];
     head.insertAdjacentHTML("beforeend", `<div data-automatic-reason>${summaries.map(automatic).join("")}</div>`);
   });
-  host.innerHTML = title + milestones + '<p role="status">Loading activity…</p>';
+  host.innerHTML = title + milestones + '<p role="status">Loading the history…</p>';
   try {
     view ??= typeof WorkViews !== "undefined" ? WorkViews.active() : "";
     const data = await API.getJSON(`/api/activity/${encodeURIComponent(type)}/${encodeURIComponent(id)}?view=${encodeURIComponent(view || "")}`);
@@ -70,22 +70,20 @@ UI.activity = async (container, { type, id, view, milestones = "", fallback = []
         })[row.action] || "Updated the record" });
     }
     annotated.sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
-    const events = annotated.map((step) => `<li${step.mine ? ' class="record-activity-mine"' : ""}>
-      <strong>${esc(step.action)}</strong>
-      <span>${step.mine ? "You" : esc(UI.actorName(step.who) || "Person not recorded")}</span>
-      <span>${record(step)}</span>
-      ${step.at ? `<time datetime="${esc(step.at)}">${esc(step.at.length === 10 ? UI.date(step.at) : UI.dateTime(step.at))}</time>` : ""}
-      ${step.reasons.map(automatic).join("")}
-    </li>`).join("");
+    const events = annotated.map((step) => ({
+      at: step.at, who: step.mine ? "You" : UI.actorName(step.who) || "Person not recorded",
+      automated: UI.isAutomatedActor(step.who) || step.who === "System",
+      what: `${step.id && step.id !== id ? `${step.id} · ` : ""}${step.action}`,
+      detail: step.reasons.map((reason) => `Automatic: ${UI.displayText(reason)}`).join("; ") }));
     host.innerHTML = title + (now ? `<div class="record-activity-current"><h3>Now and next</h3><ul>${now}</ul></div>` : "") + milestones +
-      (events ? `<ol class="record-activity-events" aria-label="Activity from first to last">${events}</ol>` :
-        localActivity || (milestones ? "" : '<p>No earlier activity available in this work view.</p>'));
+      (events.length ? DocTimeline.table(events, "", id) :
+        localActivity || (milestones ? "" : '<p>Nothing has happened to this record in this work view.</p>'));
   } catch (error) {
     if (!container.contains(host) || !container.isConnected) return;
     host.innerHTML = title + milestones + localActivity + (error.status === 403
-      ? '<p>Activity is unavailable in this work view.</p>'
-      : error.status === 404 ? '<p>No activity found for this record.</p>'
-        : '<p role="status">Activity could not load.</p><button type="button" class="btn btn-sm">Try again</button>');
+      ? '<p>The history is unavailable in this work view.</p>'
+      : error.status === 404 ? '<p>No history found for this record.</p>'
+        : '<p role="status">The history could not load.</p><button type="button" class="btn btn-sm">Try again</button>');
     host.querySelector("button")?.addEventListener("click", () => { void UI.activity(container, { type, id, view, milestones, fallback, decisionTrail, priceProposal }); });
   }
 };

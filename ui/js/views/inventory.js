@@ -99,7 +99,7 @@ const InventoryView = {
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
-          <h1>Inventory</h1>
+          <h1>${section === "reorder" ? "Below reorder level" : "Inventory"}</h1>
         </div>
         ${UI.pageActions(reviewAction, related)}
       </div>

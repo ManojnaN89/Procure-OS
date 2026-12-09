@@ -583,7 +583,7 @@ const CloseView = {
       { label: "Checks blocking close", value: preview.status === "closed" ? 0 : blocking.length },
       { label: "Warnings", value: preview.warnings?.length || 0 },
     ], "Close checks");
-    const activityCard = UI.card({ title: "Activity", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No close activity recorded.") });
+    const activityCard = UI.card({ title: "History", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No close activity recorded.") });
     const summary = tasks.find((task) => task.key === "accrue" && task.amount != null);
     const accrual = summary && UI.money(summary.amount, true);
     const insight = summary ? UI.insight({ summary: `${accrual} received and not invoiced at ${UI.month(period)} month-end.`,
@@ -962,7 +962,7 @@ const CloseView = {
     };
     if (host.hasAttribute("data-full-gst")) {
       host.innerHTML = UI.objectHeader(options) + `<div class="doc-layout"><div class="doc-main">${options.items}</div>
-        <div class="doc-side">${UI.card({ title: "Activity", body: options.activity.length ? UI.timeline(options.activity)
+        <div class="doc-side">${UI.card({ title: "History", body: options.activity.length ? UI.timeline(options.activity)
           : UI.recordEmpty("No activity recorded.") })}</div></div>`;
     } else UI.openPreview(host, options, { opener });
     const box = host.querySelector("[data-gst-detail]");

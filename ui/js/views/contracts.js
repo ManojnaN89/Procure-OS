@@ -858,7 +858,7 @@ const ContractsView = {
       <div class="doc-layout">
         <div class="doc-main">${UI.card({ title: "Price evidence", body: items + body })}
           <details class="more"><summary>Compare price sources</summary><div id="benchmarkPriceView"></div></details></div>
-        <aside class="doc-side">${insight}${UI.card({ title: "Activity", body: UI.timeline(activity) })}</aside>
+        <aside class="doc-side">${insight}${UI.card({ title: "History", body: UI.historyTable(activity) })}</aside>
       </div>`;
     this.wireBenchmark(wrap, benchmark, () => this.market(wrap, { benchmark: benchmark.id }));
   },
@@ -955,7 +955,7 @@ const ContractsView = {
         </div>
         <aside class="doc-side">
           <div id="contractInsight">${this.contractInsight(contract)}</div>
-          ${UI.card({ title: "Activity", body: activity.length ? UI.timeline(activity) : UI.recordEmpty("No activity recorded.") })}
+          ${UI.card({ title: "History", body: activity.length ? UI.historyTable(activity) : UI.recordEmpty("No activity recorded.") })}
           <div id="contractUsage"></div>
           <div id="contractOrders"></div>
           <details class="more"><summary>Contract terms</summary><div id="contractTerm"></div></details>

@@ -59,7 +59,7 @@ test("goods receipts: Inspect only while it waits for this person, View otherwis
   assert.match(html, /2 items/);
 });
 
-test("History tab: oldest first from the feed; a record the feed does not mention gets its own dates; the star marks Autopilot", async () => {
+test("History tab of a record without a timeline endpoint: oldest first from the feed; a record the feed does not mention gets its own dates; the star marks Autopilot", async () => {
   const feed = { events: [
     { id: "PR-1", at: "2026-12-03T10:00:00+00:00", who: "Autopilot", action: "Approved the request" },
     { id: "PR-1", at: "2026-12-01T10:00:00+00:00", who: "Neha", action: "Created the request" },
@@ -67,7 +67,7 @@ test("History tab: oldest first from the feed; a record the feed does not mentio
   const host = { isConnected: true, innerHTML: "" };
   const root = { querySelector: (selector) => selector === "[data-ops-history]" ? host : null };
   const { OpsKit } = receiving([], { API: { getJSON: async () => feed }, WorkViews: { active: () => "" } });
-  await OpsKit.mountHistory(root, "goods_receipt", "GRN-1", [{ title: "Goods received", detail: "Rahul", date: "2026-12-05T10:00:00+00:00" }]);
+  await OpsKit.mountHistory(root, "stock_hold", "7", [{ title: "Goods received", detail: "Rahul", date: "2026-12-05T10:00:00+00:00" }]);
   const rows = [...host.innerHTML.matchAll(/<td class="tl-when">[^<]*<\/td>\s*<td class="tl-who">(.*?)<\/td>\s*<td>(.*?)<\/td>/g)];
   assert.equal(rows.length, 3);
   assert.match(rows[0][2], /Created the request/);
@@ -75,6 +75,23 @@ test("History tab: oldest first from the feed; a record the feed does not mentio
   assert.match(rows[1][1], /ap-star/);
   assert.match(rows[2][2], /Goods received/);
   assert.doesNotMatch(host.innerHTML, />Activity</);
+});
+
+test("History tab of a goods receipt, material request, stock check and service entry read the record's own timeline endpoint", async () => {
+  const wanted = { goods_receipt: "/api/receipts/GRN-1/timeline", material_request: "/api/material-requests/MR-1/timeline",
+    stock_check: "/api/store-checks/GRN-1/timeline", service_entry: "/api/services/entries/GRN-1/timeline" };
+  for (const [type, path] of Object.entries(wanted)) {
+    const no = type === "material_request" ? "MR-1" : "GRN-1";
+    const paths = [];
+    const host = { isConnected: true, innerHTML: "" };
+    const root = { querySelector: (selector) => selector === "[data-ops-history]" ? host : null };
+    const events = [{ at: "2026-12-01T10:00:00+00:00", who: "Asha", automated: false, what: "Received the goods" }];
+    const { OpsKit } = receiving([], { API: { getJSON: async (url) => { paths.push(url); return { events }; } }, WorkViews: { active: () => "" } });
+    await OpsKit.mountHistory(root, type, no, [{ title: "Own date", date: "2026-12-05" }]);
+    assert.deepEqual(paths, [path], type);
+    assert.match(host.innerHTML, /Received the goods/);
+    assert.doesNotMatch(host.innerHTML, /Own date/, "the endpoint, not the dates the row carries");
+  }
 });
 
 test("the receipt page: header with at most five facts and one primary, tabs end in History, no Activity card", () => {

@@ -850,15 +850,15 @@ const ReceivingView = {
     return target ? Nav.href(menu.key, target) : "#/receiving?view=receipts";
   },
 
-  /** History of a receipt: the activity feed (no timeline endpoint of its own yet), with the receipt's own dates as a fallback. */
+  /** History of a receipt: its own timeline endpoint (`OpsKit.TIMELINES`). */
   mountHistory(container, receipt) {
     return OpsKit.mountHistory(container, "goods_receipt", receipt.id, this.receiptActivity(receipt), "Nothing has happened to this receipt yet.");
   },
 
   receiptActivity(receipt) {
     return [
-      { title: "Goods received", detail: UI.person(receipt.received_by, receipt.received_by_name), date: receipt.received_at },
-      ...(receipt.inspected_at ? [{ title: "Inspection recorded", detail: receipt.inspected_by_name, date: receipt.inspected_at }] : []),
+      { title: "Goods received", who: UI.person(receipt.received_by, receipt.received_by_name), date: receipt.received_at },
+      ...(receipt.inspected_at ? [{ title: "Inspection recorded", who: receipt.inspected_by_name, date: receipt.inspected_at }] : []),
       ...(receipt.reversed_on ? [{ title: "Receipt reversed", detail: receipt.reversal_reason, date: receipt.reversed_on }] : []),
     ];
   },
