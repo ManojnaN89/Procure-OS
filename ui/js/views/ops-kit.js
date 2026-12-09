@@ -43,7 +43,7 @@ const OpsKit = {
   },
 
   /** "Ball bearing +3 more", every item on hover; one item shows its name alone. */
-  itemText(names, fallback = "—") {
+  itemText(names, fallback = "—", hover = "") {
     const list = (names || []).filter(Boolean);
     if (!list.length) return UI.tableText(fallback);
     const shown = list.length === 1 ? list[0] : `${list[0]} +${list.length - 1} more`;
@@ -57,6 +57,14 @@ const OpsKit = {
     if (list.length === 1) return UI.tableText(UI.quantity(list[0][qty], list[0][uom], 4));
     const detail = list.map((line) => `${line[name] || ""} ${UI.quantity(line[qty], line[uom], 4)}`.trim()).join("\n");
     return UI.tableText(`${list.length} items`, "", detail);
+  },
+
+  /** The business day (India time) of a timestamp as YYYY-MM-DD, for a `date` column; a bare date is kept. */
+  day(value) {
+    if (!value) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    const at = new Date(value);
+    return Number.isNaN(at.getTime()) ? "" : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(at);
   },
 
   /** A status: plain words, a chip only when this person must act. */

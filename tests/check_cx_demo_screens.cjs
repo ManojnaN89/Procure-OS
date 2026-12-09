@@ -238,12 +238,12 @@ test("the overdue delivery link opens only overdue lines and the receive page sh
   let header;
   const view = load("views/receiving.js", "ReceivingView", {
     businessToday: () => "2026-12-04", businessDate: () => "2026-12-11", escapeHtml: String,
-    Master: { recordBack: () => "", name: () => "" }, Router: {},
+    Master: { recordBack: () => "", name: () => "" }, Router: {}, OpsKit: { status: (text) => text },
     Auth: { can: () => true, me: { display_name: "Rahul" } },
     API: { getJSON: async () => orders },
     UI: {
       filterChips: () => "", filterSelect: () => "", bindTable() {}, bindSearch() {}, statusChip() {},
-      objectHeader: (value) => { header = value; throw new Error("header captured"); },
+      recordHeader: (value) => { header = value; throw new Error("header captured"); },
     },
   });
   view.inboundTable = (rows) => Array.from(rows, ({ order, lines }) =>
@@ -252,7 +252,7 @@ test("the overdue delivery link opens only overdue lines and the receive page sh
   const row = node("[data-inbound-table]").innerHTML;
   assert.equal(row, "PO-1 Neha Kulkarni 1");
   await assert.rejects(view.openOrder("PO-1", { isConnected: true }), /header captured/);
-  assert.ok(row.includes(header.owner));
+  assert.ok(row.includes(header.facts.find(([label]) => label === "Buyer")[1]));
 });
 
 test("a cancelled order's trail has no current step and the supplier words come from the shared helpers", () => {

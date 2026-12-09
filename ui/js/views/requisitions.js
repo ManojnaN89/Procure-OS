@@ -114,6 +114,7 @@ const RequisitionsView = {
     const material = !sourcing && Auth.can("request.view_own");
     const ownOnly = material && !Auth.can("request.view", "audit.view");
     this.requester = !sourcing && (ownOnly || Auth.can("request.create"));
+    this.ownOnly = ownOnly;
     this.highlight = params.highlight || "";
     this.scrollToHighlight = Boolean(this.highlight);
     const title = sourcing ? "Purchase requisitions" : ownOnly ? "My requests" : "Purchase requests";
@@ -220,7 +221,7 @@ const RequisitionsView = {
     const tabs = document.getElementById("reqTabs");
     const wrap = document.getElementById("tableWrap");
     if (!tabs || !wrap) return;
-    const requesterOrder = ["drafts", "waiting", "approved", "all", "material", "open", "needs_me"];
+    const requesterOrder = ["drafts", "waiting", "approved", "material", "needs_me", "all"];
     const base = this.sourcing ? this.BUYER_VIEWS
       : this.requester ? requesterOrder.map((key) => this.VIEWS.find((item) => item.key === key)) : this.VIEWS;
     const views = base.filter(({ key }) =>
@@ -257,14 +258,8 @@ const RequisitionsView = {
       return !r.material && age >= 0 && age < 5 * 60 * 1000;
     };
     const table = UI.dataTable({
-      label: "Purchase requisitions", open: true, select: Boolean(pick), minWidth: this.sourcing ? undefined : 740, worklist: this.sourcing,
-      columns: this.sourcing ? this.buyerColumns(view) : [
-        { key: "request", label: "Request and items" },
-        { key: "status", label: "Status", width: 130 },
-        { key: "stage", label: "Where it is now", width: 132 },
-        { key: "next", label: "Next step", width: 160 },
-        { key: "amount", label: "Estimate", numeric: true, width: 110 },
-      ],
+      label: "Purchase requisitions", open: true, select: Boolean(pick), worklist: true,
+      columns: this.sourcing ? this.buyerColumns(view) : this.requesterColumns(),
       rows: rows.map((r) => ({
         key: r.id,
         highlight: r.id === this.highlight || recent(r),
@@ -274,16 +269,7 @@ const RequisitionsView = {
           due: this.sourcing ? r.earliest_need_by || r.need_by : r.need_by,
           item: (r.item_names || []).join(" "), items: this.itemCount(r), no: r.id,
           requester: this.sourcing ? this.requesterName(r) : undefined, state: this.sourcing ? this.stateText(r, view.key) : undefined },
-        cells: this.sourcing ? this.buyerCells(r, view.key) : {
-          request: UI.recordButton([r.title || r.id, r.items === 1 && r.first_quantity ? UI.quantity(r.first_quantity, r.first_uom) : ""].filter(Boolean).join(" · "),
-            r.title && r.title !== r.id ? r.id : "") + (r.material ? (r.purchases || []).map((p) =>
-              `<div>${UI.documentNumber(p.id, { href: p.can_open ? this.requestHref(p.id) : this.materialHref(r.id) })}</div>`).join("") : ""),
-          amount: UI.wholeMoney(r.amount),
-          status: statusBadge(r.purchase_status || r.status, r.status_word),
-          stage: UI.tableText(this.STAGES[this.stageOf(r)]),
-          next: (r.priority === "urgent" ? UI.tableText("Urgent") : "")
-            + UI.tableText(this.nextStep(r)),
-        },
+        cells: this.sourcing ? this.buyerCells(r, view.key) : this.requesterCells(r),
       })),
       empty: view.emptyTitle || "No requests yet",
     });
@@ -336,6 +322,53 @@ const RequisitionsView = {
       { key: "amount", label: "Value", type: "money" },
       UI.nextStepColumn(),
     ];
+  },
+
+  /**
+   * The requester's own list, the same work list: Number, Item, Qty, Needed by, Status, Value (when the person may see
+   * prices), Next step. No "who": every row is theirs.
+   */
+  requesterColumns() {
+    const priced = this.rows.some((r) => r.amount != null);
+    return [
+      { key: "no", label: "Number", type: "doc" },
+      { key: "item", label: "Item" },
+      { key: "qty", label: "Qty", type: "qty" },
+      ...(this.ownOnly ? [] : [{ key: "requester", label: "Requester", type: "person", width: this.REQUESTER_WIDTH }]),
+      { key: "due", label: "Needed by", type: "date" },
+      { key: "state", label: "Status", type: "status" },
+      ...(priced ? [{ key: "amount", label: "Value", type: "money" }] : []),
+      UI.nextStepColumn(),
+    ];
+  },
+
+  /** Plain words for where the request is; a chip only when the requester (or an approver) must act on it. */
+  requesterState(r) {
+    const own = r.purchase_status || r.status;
+    const word = r.status_word || UI.sentenceCase(String(own || "").replace(/_/g, " "));
+    const reason = [r.priority === "urgent" ? "Urgent" : "", this.STAGES[this.stageOf(r)], this.nextStep(r)].filter(Boolean).join(". ");
+    const act = ["draft", "returned"].includes(own) || Boolean(r.needs_me);
+    return UI.statusChip(r.needs_me ? "Needs your decision" : word, act ? "waiting" : "draft", { act, reason });
+  },
+
+  requesterCells(r) {
+    const title = r.title || (r.item_names || [])[0] || r.id;
+    const act = ["draft", "returned"].includes(r.purchase_status || r.status) || Boolean(r.needs_me);
+    return {
+      no: UI.documentNumber(r.id),
+      item: UI.recordButton(r.material ? title : (r.item_names?.length ? this.itemNames(r.item_names) : title)),
+      qty: r.material ? "—" : this.quantityCell(r),
+      requester: this.requesterCell(r),
+      due: r.need_by || "—",
+      state: this.requesterState(r),
+      amount: r.amount == null ? "—" : UI.listMoney(r.amount),
+      actions: UI.nextStep(act ? "Review" : "View", { href: r.material ? this.materialHref(r.id) : this.requestHref(r.id) }),
+    };
+  },
+
+  /** "Ball bearing +3 more" as the one line of an item cell. */
+  itemNames(names) {
+    return names.length === 1 ? names[0] : `${names[0]} +${names.length - 1} more`;
   },
 
   /** Wide enough for "Rahul Deshmukh" with the Autopilot star before it. */
@@ -581,7 +614,7 @@ const RequisitionsView = {
 
   STAGES: {
     request: "Request", approval: "Approval", sourcing: "Sourcing", quotation: "Quotations",
-    order: "Purchase order", ended: "Closed", store_check: "Store check", store_issue: "Stock issue",
+    order: "Purchase order", ended: "Closed", store_check: "Stock check", store_issue: "Stock issue",
     stock_review: "Stock review", issued: "Stock issued", cancelled: "Cancelled",
   },
 
