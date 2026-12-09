@@ -1365,6 +1365,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "need_by": rows[0]["need_by"].isoformat() if rows[0]["need_by"] else None,
         "channel": rows[0]["channel"],
         "activity": _request_activity(db, no),
+        "held_reason": demand_list.request_hold(db, no) if rows[0]["status"] in ("draft", "returned") else None,
         "submitted_at": _iso(rows[0]["submitted_at"]),
         "decided_at": _iso(rows[0]["decided_at"]),
         "related_documents": documents,

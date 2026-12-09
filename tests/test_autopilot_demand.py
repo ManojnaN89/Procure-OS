@@ -70,6 +70,63 @@ def test_request_detail_returns_the_current_need_check_for_linked_demand(db: Ses
     ]
 
 
+def test_a_draft_request_whose_demand_is_held_says_why_on_its_page(db: Session) -> None:
+    # Given a draft request whose demand line is held for a person, with the need check's sentence on it
+    no = _request(db, "REQ-QA-2", [("A", "10", None, "C1")], status="draft")
+    demand = demand_list.record(
+        db, audit.SYSTEM, kind="manual", system="synthetic", ref="QA-2", line="1", item="A", uom="NOS",
+        qty=D(10), need_by=date(2026, 11, 20), location="WH-BLR",
+    )  # fmt: skip
+    demand_list.link(db, audit.SYSTEM, demand, "request", no, "1", "request", D(10))
+    recommendation_id = recommendations.record(
+        db,
+        capability="test",
+        kind="need_check",
+        business_key="QA-2",
+        summary="Usable stock covers the need.",
+        evidence=[{"fact": "QA-2"}],
+        engine_figures={"revision": 1, "policy_revision": 2, "flags": ["stock_covers"]},
+        actor=audit.SYSTEM,
+    )
+    db.execute(
+        text("update autopilot_demand_line set recommendation_id = :r, status = 'held' where id = :d"),
+        {"r": recommendation_id, "d": demand},
+    )
+    db.commit()
+    buyer = users.create_user(db.info["slug"], "qa-buyer2@x.example", "synthetic test phrase", "Buyer", "Buyer")
+
+    # When the request is opened
+    response = TestClient(main_app).get(f"/api/requisitions/{no}", headers=_headers(db.info["slug"], buyer, "Buyer"))
+
+    # Then the page is told the reason it was held, and a request nothing holds is told nothing
+    assert response.status_code == 200, response.text
+    assert response.json()["held_reason"] == "Usable stock covers the need."
+    assert demand_list.request_hold(db, "REQ-NOBODY") is None
+
+    # And when the held task carries an Autopilot stop for missing budget evidence, the page says what is missing
+    task = db.execute(
+        text(
+            "insert into task (kind, title, assignee, sla_hours, due_at) "
+            "values ('approve', 'Review', :u, 8, now()) returning id"
+        ),
+        {"u": buyer},
+    ).scalar_one()
+    db.execute(text("update autopilot_demand_line set task_id = :t where id = :d"), {"t": task, "d": demand})
+    db.execute(
+        text(
+            "insert into autopilot_log (case_key, action, task_id, attempt_key, subject_type, subject_ref, occurred_at, "
+            "business_date, actor, policy_revision, related_rule_versions, decision, checks, reason_code, reason_text, "
+            "evidence, phase) values ('k', 'request.approve', :t, 'a', 'request', :n, now(), current_date, 'autopilot', "
+            "1, '[]', 'stop', '[]', 'no_budget', 'Budget headroom needs complete evidence', '{}', 'decision')"
+        ),
+        {"t": task, "n": no},
+    )
+    db.commit()
+    assert demand_list.request_hold(db, no) == (
+        "Budget headroom could not be checked: a price, an account or a budget is missing."
+    )
+
+
 @pytest.mark.parametrize(
     "kind",
     [
@@ -215,6 +272,7 @@ def test_material_only_form_records_demand_and_waits_for_the_manager(
     # Then the whole group is held and the ten units remain unreserved
     assert submitted.status_code == 200, submitted.text
     assert submitted.json()["status"] == "held"
+    assert submitted.json()["reason"] == "Usable stock covers the need."  # the screen says why it was held
     assert submitted.json()["material_request_nos"] == draft.json()["material_request_nos"]
     assert submitted.json()["task_id"] is not None
     check = client.get(f"{target}/need-check").json()
