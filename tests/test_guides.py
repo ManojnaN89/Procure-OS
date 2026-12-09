@@ -14,6 +14,7 @@ from p2p.platform import guides_api, users
 client = TestClient(app)
 GUIDES = REPO_ROOT / "docs" / "guides"
 GUIDE_FILES = sorted(p for p in GUIDES.glob("*.md") if p.stem != "README")
+INTEGRATION_GUIDES = {"dynamics365"}  # an administrator's set-up page, not the guide of a role
 # where the words on the screens are written: the main app, the admin app, and the lists the server sends to the screens
 SOURCES = [
     REPO_ROOT / "ui" / "index.html",
@@ -35,7 +36,7 @@ def _names(markdown: str) -> list[str]:
 
 
 def test_there_is_a_short_guide_for_every_role_and_one_overview() -> None:
-    stems = {p.stem for p in GUIDE_FILES}
+    stems = {p.stem for p in GUIDE_FILES} - INTEGRATION_GUIDES
 
     assert set(guides_api.ROLE_GUIDE) == set(users.ROLES)
     assert set(guides_api.ROLE_GUIDE.values()) | set(guides_api.FIRST) == stems
@@ -74,7 +75,7 @@ def test_a_person_is_shown_their_own_guide_first_and_can_read_the_others(db: Ses
     listed = client.get("/api/guides", headers=_headers(slug, buyer, "Buyer")).json()
 
     assert listed["start"] == "buyer"
-    assert [g["slug"] for g in listed["guides"]] == [*guides_api.FIRST, *guides_api.ROLE_GUIDE.values()]
+    assert [g["slug"] for g in listed["guides"]] == [*guides_api.FIRST, *dict.fromkeys(guides_api.ROLE_GUIDE.values())]
     assert [g["slug"] for g in listed["guides"] if g["mine"]] == ["buyer"]
     other = client.get("/api/guides/finance", headers=_headers(slug, requester, "Requester"))
     assert other.status_code == 200 and other.json()["markdown"].startswith("# Finance guide")

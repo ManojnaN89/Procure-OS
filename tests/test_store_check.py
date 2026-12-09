@@ -81,7 +81,9 @@ def test_confirming_sets_the_stock_aside_and_raises_the_draft_request(apex: Apex
     ).one()  # fmt: skip
     handoff = done["draft_handoffs"][no]
     assert handoff["owner"] == owner and handoff["department"] == department
-    assert handoff["approver"]
+    assert (
+        handoff["approval_note"] == "Made by the system: needs no approval."
+    )  # a shortage request has no approver (9 Dec)
     buyer = apex.headers("buyer", "Buyer")
     register = client.get("/api/requisitions", headers=buyer)
     assert register.status_code == 200, register.text
@@ -208,7 +210,8 @@ def test_a_planner_corrects_the_returned_demand_and_sends_a_fresh_check(apex: Ap
     line_id = str(_line(check, "RM-06")["mr_line_id"])
 
     payload = {"note": "Confirmed with production.", "lines": {line_id: {"qty": "75", "need_by": "2026-12-07"}}}
-    assert client.post(f"{path}/resend", headers=store, json=payload).status_code == 403
+    buyer = apex.headers("buyer", "Buyer")  # Operations store and plan alike now; the buyer may do neither
+    assert client.post(f"{path}/resend", headers=buyer, json=payload).status_code == 403
     resent = client.post(f"{path}/resend", headers=planner, json=payload)
 
     assert resent.status_code == 200, resent.text
@@ -273,7 +276,7 @@ def test_a_failed_confirmation_rolls_back_stock_and_requests_before_retry(
     assert stock_check.pending(apex.db) == []
     (destination,) = data["next"]["documents"]
     assert destination["no"] in data["created_requests"]
-    assert destination["status"] == "submitted" and destination["next_owner"]
+    assert destination["status"] == "approved"  # made by the system: no approval, so it is already with the buyer
     reopened = client.get(path, headers=store).json()
     assert reopened["result"]["requests"] == data["created_requests"]
     assert reopened["result"]["next"]["documents"] == data["next"]["documents"]
@@ -283,7 +286,8 @@ def test_a_failed_confirmation_rolls_back_stock_and_requests_before_retry(
 def test_final_approval_queues_one_notice_per_linked_manual_requester(apex: Apex, also_pr_requester: bool) -> None:
     db, slug = apex.db, apex.slug
     today = business_today()
-    store = user(apex.uid("store"))
+    # Apex has four roles: Operations asks, so the Manager confirms the checks (the asker never confirms their own).
+    store = user(apex.uid("manager"))
     # Three manual needs share a purchase line; another person's need is not linked to the purchase request.
     manual_nos: list[str] = []
     for role in ("planner", "planner", "quality", "buyer"):
@@ -325,16 +329,21 @@ def test_final_approval_queues_one_notice_per_linked_manual_requester(apex: Apex
         )
         db.commit()
 
-    # Use the real approval and notification services, rather than asserting on a mocked send call.
-    submitted = workflow.submit(db, slug, no, user(apex.uid("buyer")), today=today)
-    assert submitted.status == "submitted" and submitted.approvers
+    # Use the real approval and notification services, rather than asserting on a mocked send call. The purchase request
+    # is the system's own (a shortfall), so it needs no approval: submitting approves it and tells its linked requesters.
     mail_cutoff = db.scalar(text("select coalesce(max(id), 0) from email_message"))
     note_cutoff = db.scalar(text("select coalesce(max(id), 0) from notification"))
-    for index, approver in enumerate(submitted.approvers, start=1):
-        login = notifications.login_of(db, slug, approver)
-        assert login is not None
-        expected = "approved" if index == len(submitted.approvers) else "submitted"
-        assert workflow.approve(db, slug, no, login) == expected
+    submitted = workflow.submit(db, slug, no, user(apex.uid("buyer")), today=today)
+    if also_pr_requester:  # a person is now its requester: the approval rules apply, and its approvers decide it
+        assert submitted.status == "submitted" and submitted.approvers
+        for index, approver in enumerate(submitted.approvers, start=1):
+            login = notifications.login_of(db, slug, approver)
+            assert login is not None
+            assert workflow.approve(db, slug, no, login) == (
+                "approved" if index == len(submitted.approvers) else "submitted"
+            )
+    else:
+        assert submitted.status == "approved" and not submitted.approvers
 
     params = {"title": f"Request {no} approved", "cutoff": mail_cutoff}
     mails = db.execute(
@@ -344,16 +353,17 @@ def test_final_approval_queues_one_notice_per_linked_manual_requester(apex: Apex
         ),
         params,
     ).all()
+    # the needs were raised by Operations (twice) and Finance; the buyer's need is not linked to this purchase request
     assert [(mail.to_addr, mail.status) for mail in mails] == [
-        (f"planner@{apex.login_domain}", "queued"),
-        (f"quality@{apex.login_domain}", "queued"),
+        (f"finance@{apex.login_domain}", "queued"),
+        (f"operations@{apex.login_domain}", "queued"),
     ]
     safe_body = "The purchase request for your material shortfall was approved."
-    assert mails[1].body_text == safe_body
+    assert mails[0].body_text == safe_body
     if also_pr_requester:
-        assert mails[0].body_text.endswith("The buyer takes it from here.")
+        assert mails[1].body_text.endswith("The buyer takes it from here.")
     else:
-        assert mails[0].body_text == safe_body
+        assert mails[1].body_text == safe_body
     queued = db.execute(
         text("select count(*) from audit_event where action = 'email.queue' and entity_id = any(:ids)"),
         {"ids": [mail.message_id for mail in mails]},
@@ -459,7 +469,8 @@ def test_a_check_may_ask_for_the_request_to_go_for_approval(apex: Apex) -> None:
     done = stock_check.confirm(apex.db, user(apex.uid("store")), _id(apex, str(check["no"])), tenant=apex.slug)
 
     (no,) = done["requests"]
-    assert apex.db.execute(text("select status from request where no = :n"), {"n": no}).scalar() == "submitted"
+    # the request is the system's, so it needs no approval: sending it on approves it at once (9 Dec)
+    assert apex.db.execute(text("select status from request where no = :n"), {"n": no}).scalar() == "approved"
 
 
 def test_the_store_sees_the_check_on_their_work(apex: Apex) -> None:

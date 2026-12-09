@@ -607,7 +607,7 @@ class Co(s2.Co):
     def quotation_order(self, check: b.Checker, kg: int, price: str, label: str) -> str:
         """Q(kg, price): production asks, the director approves in the app, the RFQ goes out, the buyer types the quotes
         (the one to award at `price`, every other at price + 10) and awards; the worker makes and submits the order."""
-        prod, buyer = self.designation("Production Manager"), self.buyer()
+        prod, buyer = self.designation("Operations"), self.buyer()
         body = {"lines": [{"item_code": WIRE, "qty": str(kg)}], "need_by": NEED_BY.isoformat(), "location": LOC,
                 "reason": "Winding wire"}  # fmt: skip
         no = self.purchase_request(prod, body, check, label)
@@ -645,7 +645,7 @@ class Co(s2.Co):
                           {"choices": {"1": pick}, "reason": f"{label}: the quotes we have are enough"})  # fmt: skip
         answer = js(r) if r.status_code == 200 else {}
         if answer.get("status") == "waiting" and answer.get("proposal_id"):  # block 0b: someone outside the order agrees
-            self.call(self.designation("Plant Head"), "POST", f"/api/admin/proposals/{answer['proposal_id']}/approve", {})
+            self.call(self.designation("Manager"), "POST", f"/api/admin/proposals/{answer['proposal_id']}/approve", {})
         check(r.status_code == 200, f"{label}: award of {rfq}: {r.status_code} {r.text[:200]}")
         self.work()
         self.release_holds(no)
@@ -667,7 +667,7 @@ class Co(s2.Co):
 
     def contract_order(self, check: b.Checker, item: str, qty: int, label: str) -> str:
         """A request for a contract item, approved by its rule or approver, and the order the worker makes from it."""
-        prod = self.designation("Production Manager")
+        prod = self.designation("Operations")
         buyer = self.buyer()
         body = {"lines": [{"item_code": item, "qty": str(qty)}], "need_by": NEED_BY.isoformat(), "location": LOC,
                 "reason": "Shafts for the 0.5 HP pumps"}  # fmt: skip

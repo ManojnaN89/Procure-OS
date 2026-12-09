@@ -31,6 +31,9 @@ ROLE_GUIDE = {
     "Finance": "finance",
     "Admin": "admin",
     "Planner": "planner",
+    "Payment Preparer": "finance",
+    "Manager": "approver",
+    "Operations": "store",
 }
 FIRST = ("overview", "roles")  # shown to everyone, before the role guides
 
@@ -61,9 +64,9 @@ def list_guides(db: Db, ctx: Ctx) -> dict[str, Any]:
             text("select distinct role from user_role where user_id = :u order by 1"), {"u": ctx.user_id}
         )
     ]
-    mine = [ROLE_GUIDE[r] for r in ROLE_GUIDE if r in roles]
+    mine = list(dict.fromkeys(ROLE_GUIDE[r] for r in ROLE_GUIDE if r in roles))  # two roles may share a guide
     available = _available()
-    order = [*FIRST, *ROLE_GUIDE.values()]
+    order = [*FIRST, *dict.fromkeys(ROLE_GUIDE.values())]
     slugs = [s for s in order if s in available]
     return {
         "guides": [{"slug": s, "title": available[s], "mine": s in mine} for s in slugs],

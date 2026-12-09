@@ -177,7 +177,7 @@ def test_the_first_sending_moves_a_closing_date_that_would_be_short(db: Session,
     after = db.execute(text("select before, after from audit_event where action = 'rfq.send'")).one()
     assert after[0] == {"due_date": "2026-11-13"} and after[1]["due_date"] == "2026-11-18"
     assert service  # the mails carry the new date
-    assert all("Please reply by: 18 Nov 2026" in m["body"] for m in outbox.sent)
+    assert all("Quote by: 18 Nov 2026" in m["body"] for m in outbox.sent)
 
 
 def test_the_closing_date_counts_the_working_days_of_the_place_the_goods_go_to(db: Session, outbox: Outbox) -> None:  # noqa: F811

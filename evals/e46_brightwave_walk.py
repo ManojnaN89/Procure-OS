@@ -170,7 +170,9 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 with d.step(key, f"opens Requests, New request: {items[item]['name']}, {qty}; Save as draft") as page:
                     d.go(key, "requisitions/new")
                     expect(page.get_by_role("heading", name="New request")).to_be_visible()
-                    page.locator(".req-item").first.select_option(item)
+                    line = page.locator(".req-line").first
+                    line.get_by_role("combobox", name="Item", exact=True).fill(item)  # a type-ahead, not a select
+                    line.get_by_role("option").filter(has_text=item).first.click()
                     page.locator(".req-qty").first.fill(str(qty))
                     page.locator("#reqWhy").fill(why)
                     with page.expect_response(
@@ -416,9 +418,11 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                 expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
                     suppliers[cheapest]["trade_name"].split()[0]
                 )
-                page.locator("button.rfq-award.btn-primary").click()  # the recommended supplier's Award button
-                if page.locator(".rfq-award-dialog [data-award-reason]").count():
-                    page.locator(".rfq-award-dialog [data-award-reason]").fill("Two quotes; the cheaper one")
+                page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
+                if page.locator('.rfq-award-dialog input[name="award-code"]').count():  # a listed reason, when one is asked
+                    page.locator('.rfq-award-dialog input[name="award-code"]').first.check()
+                if page.locator(".rfq-award-dialog [data-award-note-text]").count():
+                    page.locator(".rfq-award-dialog [data-award-note-text]").fill("Two quotes; the cheaper one")
                 page.locator(".rfq-award-dialog [data-confirm]").click()
                 expect(page.locator("#appContent")).to_contain_text("Awarded")
             d.mark(6)
@@ -587,7 +591,7 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
                     "ap", f"Enter an invoice: {suppliers[supplier]['trade_name']} {number}, {qty} at {price}"
                 ) as page:
                     d.go("ap", "invoices/new")
-                    page.locator("#invSupplier").select_option(supplier)
+                    page.locator("#invSupplierPick").fill(supplier)  # the supplier is a type-ahead over the hidden select
                     page.locator("#invNo").fill(number)
                     page.locator("#invDate").fill(TODAY.isoformat())
                     if suppliers[supplier]["e_invoice_applicable"] == "true":  # its invoice carries the IRN
@@ -611,12 +615,14 @@ def _run(ctx: Any) -> Outcome:  # noqa: C901 - one story, step by step
             with d.step("ap", f"opens {inv_house}: held because the service is not confirmed") as page:
                 d.go("ap", f"invoices/{inv_house}")
                 expect(page.locator("#appContent")).to_contain_text(re.compile("not confirmed", re.I))
-            with d.step("employee", "opens Confirm services: the housekeeping line; 100 percent; Confirm") as page:
+            with d.step("employee", "opens Service confirmations: the housekeeping line; Confirm; 100 percent") as page:
                 d.go("employee", "services")
+                page.locator(f"[data-svc-open^='{house_po}-']").first.click()  # the row's Confirm opens a side panel
                 card = page.locator(f"[data-po='{house_po}']").first
                 card.locator(".svc-basis").select_option("pct")
                 card.locator(".svc-value").fill("100")
                 card.locator(".svc-send").click()
+                page.get_by_role("tab", name="Your confirmations").click()
                 expect(page.locator("#svcDone")).to_contain_text(house_po)
             d.sync()
             work()

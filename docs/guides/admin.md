@@ -13,7 +13,7 @@ Open **Company onboarding** to set up the company. Use **What was loaded** to re
 
 Open **Integrations** → **ERP**. Use **Test connection** or **Sync now** on the configured connection, then check the sync log. **ERP master data** shows freshness, field ownership, unit conversions and postings.
 
-ERP-owned fields in **Items**, **Bills of Material** and **Locations** are read-only. Later master data imports add new rows and update allowed fields. Existing rows stay if the file leaves them out. After go-live, opening stock and bank accounts are controlled separately.
+ERP-owned fields in **Items**, **Bills of material** and **Locations** are read-only. Later master data imports add new rows and update allowed fields. Existing rows stay if the file leaves them out. After go-live, opening stock and bank accounts are controlled separately.
 
 ## Go live
 

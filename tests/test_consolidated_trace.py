@@ -139,16 +139,16 @@ def test_the_readers_count_every_request_the_order_serves(shop: Session) -> None
         assert r["age_days"] == working_days_between(date.fromisoformat(r["since"]), TODAY, calendar)
 
     # the buyer's home shows the order waiting, with its sources, beside the other work to do
-    sections = {s["key"]: s for s in workspace_api._buyer(shop)}
+    sections = {s["key"]: s for s in workspace_api._buyer(shop, shop.info["logins"]["buyer"])}
     assert sections["consolidated_waiting"]["count"] == 1
-    assert sections["consolidated_waiting"]["rows"] == [
+    assert [{k: v for k, v in row.items() if k != "since"} for row in sections["consolidated_waiting"]["rows"]] == [
         {
             "id": po["no"],
             "label": po["no"],
             "sub": "3 sources · Priya Manager",
             "link": f"#/purchase-orders/{po['no']}",
         }
-    ]
+    ]  # (the row also carries the date since which it waits)
 
 
 def test_a_receipt_is_attributed_to_each_source_it_fills(
@@ -227,7 +227,7 @@ def test_a_receipt_is_attributed_to_each_source_it_fills(
 
     # once the order is out the rows are gone, and the buyer's home has nothing waiting
     assert _rows(shop, "consolidated_source") == []
-    sections = {s["key"]: s for s in workspace_api._buyer(shop)}
+    sections = {s["key"]: s for s in workspace_api._buyer(shop, shop.info["logins"]["buyer"])}
     assert sections["consolidated_waiting"]["rows"] == []
     assert control_tower.tower(shop, TODAY, BusinessCalendar(frozenset()))["stages"][6]["count"] == 1  # part received
 

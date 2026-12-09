@@ -772,7 +772,7 @@ def enter_invoice(
         d.go("ap", "my-work")
         expect(page.locator("#myWorkPane")).to_contain_text("Goods received, waiting for an invoice")
         d.go("ap", "invoices/new")
-        page.locator("#invSupplier").select_option(supplier)
+        page.locator("#invSupplierPick").fill(supplier)  # the supplier is a type-ahead over the hidden select
         page.locator("#invNo").fill(number)
         page.locator("#invDate").fill(on.isoformat())
         if irn:
@@ -1576,7 +1576,7 @@ def quotation_to_order(
     ) as page:
         expect(page.locator("#appContent")).to_contain_text("2 of")
         expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(suppliers[winner]["trade_name"])
-        page.locator("button.rfq-award.btn-primary").click()  # the Award button of the recommended supplier
+        page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
         page.locator(".rfq-award-dialog [data-confirm]").click()
         expect(page.locator("#appContent")).to_contain_text(f"Supplier selected: {suppliers[winner]['trade_name']}")
     d.sync()
@@ -2189,7 +2189,7 @@ def run_held_order(d: Demo, c: Checks, co: Company, pick: Pick) -> None:
         expect(page.locator("#appContent tr", has_text="recommended")).to_contain_text(
             csv_suppliers()[supplier]["trade_name"]
         )
-        page.locator("button.rfq-award.btn-primary").click()  # the Award button of the recommended supplier
+        page.locator("#awardSelected").click()  # the header's Award as selected: the recommended supplier is picked
         page.locator(".rfq-award-dialog [data-confirm]").click()
         expect(page.locator("#appContent")).to_contain_text("Supplier selected")
     d.sync()

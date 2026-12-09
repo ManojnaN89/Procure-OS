@@ -896,12 +896,12 @@ class Co3(s2.Co):
 
     def pm(self) -> str:
         """Who the `forward_buy` rule names: the purchase manager on Apex, the CFO on Brightwave (spec 3.2 step 4)."""
-        return self.designation("Purchase Manager" if self.name == "apex" else "Chief Financial")
+        return self.designation("Manager" if self.name == "apex" else "Chief Financial")
 
     def director(self) -> str:
         """The top approver: the Director on Apex, the CFO on Brightwave (it has no director)."""
         try:
-            return self.designation("Director")
+            return self.designation("Manager" if self.name == "apex" else "Director")
         except StopIteration:
             return self.designation("Chief Financial")
 

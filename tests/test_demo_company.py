@@ -265,7 +265,9 @@ def test_the_demo_order_confirms_the_stock_proposal_and_leaves_an_approved_reque
             ),
             {"m": material[0]},
         ).one()
-        assert request[1] == "closed" and "Auto-approved" in request[2]
+        assert (
+            request[1] == "closed" and "No approval needed" in request[2]
+        )  # made by the system from a stock check: no approval (9 Dec)
         assert request[3] == Decimal("25")
         assert (
             db.execute(

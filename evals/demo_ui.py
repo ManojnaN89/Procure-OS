@@ -315,7 +315,7 @@ def confirm_stock_check(d: Demo, key: str, check_no: str) -> None:
         page.once("dialog", lambda d: d.accept())
         page.locator("#scConfirm").click()
         try:
-            expect(page.locator("#scNote")).to_contain_text("Confirmed")
+            expect(page.locator("#appContent .rec-std-head")).to_contain_text("Confirmed")  # the header's status; #scNote lists the requests made
         except AssertionError:
             raise AssertionError(f"{check_no} was not confirmed; the screen says: {page.locator('#scConfirmErr').inner_text()!r}") from None
     d.sync()
@@ -327,6 +327,8 @@ def submit_request(d: Demo, key: str, request_no: str) -> None:
 
     with d.step(key, f"opens {request_no} and clicks Submit for approval") as page:
         d.go(key, f"requisitions/{request_no}")
-        page.get_by_role("button", name="Submit for approval").click()
+        expect(page.locator(".rec-std-head")).to_be_visible()
+        if page.locator("#submitBtn").count():  # a request the system made (a shortfall) is approved already
+            page.locator("#submitBtn").click()  # the record's Submit
         expect(page.locator("#appContent")).to_contain_text(re.compile(r"Waiting for|Approved"))
     d.sync()

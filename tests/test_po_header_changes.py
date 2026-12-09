@@ -82,7 +82,10 @@ def test_moving_the_delivery_place_into_the_suppliers_state_splits_the_gst_and_i
     workflow.approve(shop, shop.info["slug"], po_no, logins["procurement"], version=2)
     dispatch.send_po(shop, po_no, sod.user(logins["buyer"]), tenant=shop.info["slug"])
     page = _pdf_text(order_versions.stored_pdf(shop, shop.info["slug"], po_no, 2) or b"")
-    assert "Pune store (WH-PUN)" in page and "CGST" in page and "IGST" not in page
+    # (the list of changes names the old IGST on purpose: look at the order itself, without its change lines)
+    order_part = "\n".join(line for line in page.splitlines() if " to " not in line)  # they read "IGST: 180.00 to 0.00"
+    assert "Pune store (WH-PUN)" in order_part and "CGST" in order_part and "IGST" not in order_part
+    assert "IGST: 180.00 to 0.00" in page
 
     # and back the other way: IGST once more
     back = revise(shop, logins, po_no, {"header": {"ship_to_location": "WH-BLR"}})

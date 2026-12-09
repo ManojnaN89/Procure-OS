@@ -231,8 +231,10 @@ def test_every_tool_is_read_only_and_running_them_changes_nothing(books: Session
 
 # ---- the model's explanation is used only when it is checked -------------------------------------
 
+# Since 4 Dec the wording check is unit-aware (ai_steps/grounded_note.invented): a unit word after a number must appear
+# with that number in a tool result, and the quantity tools return no unit, so the scripted answer uses bare numbers.
 GOOD = (
-    "Invoice INV/77 bills 10 pieces of Bearing on PO-BLR-2627-00001, but the goods receipt shows 10 received and 4 rejected, "
+    "Invoice INV/77 bills 10 of Bearing on PO-BLR-2627-00001, but the goods receipt shows 10 received and 4 rejected, "
     "so only 6 were accepted. The supplier has billed the rejected pieces.\nCause: rejected_qty_invoiced"
 )
 
@@ -257,7 +259,7 @@ def test_the_models_explanation_is_used_when_it_names_the_same_cause_and_every_n
 
     assert (
         got.source == "agent"
-        and got.explanation.startswith("Invoice INV/77 bills 10 pieces")
+        and got.explanation.startswith("Invoice INV/77 bills 10 of Bearing")
         and "Cause:" not in got.explanation
     )
     assert (got.cause, got.fix) == ("rejected_qty_invoiced", "credit_note")
@@ -435,7 +437,12 @@ def test_the_endpoint_explains_a_blocked_invoice_for_accounts_and_nobody_else(bo
     _receive(books, po2, "5")
     ok_invoice = _invoice(books, po2, "5", "40", number="INV/OK")  # matches: 5 received, 5 invoiced at the order price
     books.commit()  # the agent runtime creates an index, which waits for any open transaction in this database
-    gw, _ = gateway(decision(tool="get_invoice", args={"no": no}), decision(final=_QTY.format(no=no)))
+    # The accepted quantity must now come from a tool result (no small-number pass), so the script asks for the receipts.
+    gw, _ = gateway(
+        decision(tool="get_invoice", args={"no": no}),
+        decision(tool="get_receipts", args={"no": "PO-BLR-2627-00001"}),
+        decision(final=_QTY.format(no=no)),
+    )
     ui_api.use_gateway(gw)
     try:
         assert client.post(f"/api/invoices/{no}/explain").status_code == 401
@@ -458,4 +465,4 @@ def test_the_endpoint_explains_a_blocked_invoice_for_accounts_and_nobody_else(bo
     }
 
 
-_QTY = "Invoice {no} bills 10 pieces but only 6 were received and accepted on PO-BLR-2627-00001.\nCause: qty_mismatch"
+_QTY = "Invoice {no} bills 10 but only 6 were received and accepted on PO-BLR-2627-00001.\nCause: qty_mismatch"

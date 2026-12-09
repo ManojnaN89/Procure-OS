@@ -94,7 +94,9 @@ def requester(dataset: Path = DATASET) -> tuple[str, str]:
     roles: dict[str, set[str]] = {}
     for r in rows("master", "user_role", dataset):
         roles.setdefault(r["user_code"], set()).add(r["role"])
-    code = min(c for c, held in roles.items() if held == {"requester"})
+    alone = [c for c, held in roles.items() if held == {"requester"}]
+    # Apex has no one who only asks: Operations raises the requests
+    code = min(alone or [c for c, held in roles.items() if "operations" in held])
     return code, next(u["name"] for u in rows("master", "user", dataset) if u["code"] == code)
 
 
@@ -182,7 +184,9 @@ def build_world(prefix: str = "ev", *, with_stock: bool = True, dataset: Path = 
     emails = {r: f"{r.lower()}{sfx}@eval.example" for r in ROLES}
     logins = {r: users.create_user(name, emails[r], PASSWORD, f"{r} Person", r) for r in ROLES}
     # the organisation's own people with the approver role get a login under their own address
-    approver_codes = {r["user_code"] for r in rows("master", "user_role", dataset) if r["role"] == "approver"}
+    approver_codes = {  # Apex has a Manager where it had approvers: either decides what a chain asks of an approver
+        r["user_code"] for r in rows("master", "user_role", dataset) if r["role"] in ("approver", "manager")
+    }
     org_logins: dict[str, int] = {}
     for person in rows("master", "user", dataset):
         if person["code"] in approver_codes and person["email"]:

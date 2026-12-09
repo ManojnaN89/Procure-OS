@@ -1,19 +1,19 @@
 # How a purchase flows
 
-Start on **Dashboard** for the work that needs your role. Use **Exceptions** when something is stuck. If a decision is assigned to you, open it from **Approval Inbox** or your dashboard.
+Start on **Dashboard** for the work that needs your role. Use **Exceptions** when something is stuck. If a decision is assigned to you, open it from **Approvals** or your dashboard.
 
 | Step | Who | Where |
 |---|---|---|
 | Ask for goods or a service | Requester | **Purchase Requisitions** → **New request** |
-| Check whether stock can cover a material need | Store | **Material Requests** → **Stock Checks** → **Confirm and set aside** |
-| Decide a purchase request | Approver | **Approval Inbox** → **Approve request**, **Send back** or **Reject** |
-| Source the request and compare quotes | Buyer | **Requisitions to Source** → **Find suppliers**, then **RFQs & Quotations** |
-| Approve and send the order | Approver, buyer | **Approval Inbox**, then **Purchase Orders** → **Send to supplier** |
-| Receive goods or confirm services | Store, requester | **Inbound Deliveries** → **Receive goods** or **Service Confirmations** → **Confirm service** |
-| Check goods awaiting inspection | Quality | **Pending Inspections** → **Review inspection** |
+| Check whether stock can cover a material need | Store | **Material requests** → **Stock Checks** → **Confirm and set aside** |
+| Decide a purchase request | Approver | **Approvals** → **Review**, then **Approve**; **Reject** and **Return** are under **More** |
+| Source the request and compare quotes | Buyer | **Requisitions** → **To source** → **Find suppliers**, then **RFQs & Quotations** |
+| Approve and send the order | Approver, buyer | **Approvals**, then **Purchase orders** → **Send** |
+| Receive goods or confirm services | Store, requester | **Expected deliveries** → **Receive goods** or **Service confirmations** → **Confirm service** |
+| Check goods awaiting inspection | Quality | **To inspect** → **Review inspection** |
 | Enter and match the invoice | AP | **Invoices** → **Enter manually** or **Upload invoices** |
-| Propose and approve the run | Finance, approver | **Payments** → **Due** → **Propose run**, then **Approve run** |
-| File with the bank and settle payments | Finance | **Runs** → **Make bank file**, then **Bank Lines** → **Import bank statement** |
+| Propose and approve the run | Finance, approver | **Payments** → **Due for payment** → **Propose run**, then **Approve run** |
+| File with the bank and settle payments | Finance | **Payment runs** → **Make bank file**, then **Bank lines** |
 
 ## Who can act
 
@@ -27,4 +27,4 @@ An award recommends one supplier by default. A split is suggested only when the 
 
 ## Follow the work
 
-Open the record to see its status and next step. **Order Trace** follows a document from request to payment when you have access. Where a list offers **Export**, you can save it for Excel. For steps specific to your role, open **Help** from the user menu.
+Open the record to see its status and next step. **Tracker** follows a document from request to payment when you have access. Where a list offers **Export**, you can save it for Excel. For steps specific to your role, open **Help** from the user menu.

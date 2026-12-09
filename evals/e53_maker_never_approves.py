@@ -92,7 +92,7 @@ class Shop:
         self.world = lib.build_world("e53", with_stock=False)
         self.db, self.slug = self.world.db, self.world.slug
         cleanup.callback(self.db.close)
-        self.pm, self.director = person_for("purchase_manager"), person_for("director")
+        self.pm, self.director = person_for("manager"), person_for("manager")  # Apex has one Manager above the buyer
         self.buyer = next(r["buyer_user"] for r in rows("master", "category") if r["code"] == CATEGORY)
         own = f"buyer.{self.slug}@eval.example"  # the category's buyer, as a person with a buyer's login
         self.db.execute(text("update org_user set email = :e where code = :c"), {"e": own, "c": self.buyer})
