@@ -373,7 +373,7 @@ const RequisitionsView = {
   },
 
   /** Wide enough for "Rahul Deshmukh" with the Autopilot star before it. */
-  REQUESTER_WIDTH: 140,
+  REQUESTER_WIDTH: 136,
 
   prButton(id) {
     return `<button class="suite-record" type="button" data-row-open><span class="suite-cell-text suite-record-name doc-no">${this.esc(id)}</span></button>`;

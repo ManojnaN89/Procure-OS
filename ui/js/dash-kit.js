@@ -406,6 +406,12 @@ const DashKit = (() => {
     return `<span class="dashboard-work-icon${tint}" aria-hidden="true"><i class="ti ti-${glyph}"></i></span>`;
   }
 
+  /** A rupee amount in a work row as written (₹5,040 or 5040.5) -> the list's money with paise; null when it is not money. */
+  function rowMoney(value) {
+    const amount = /^([-+]?)(?:₹\s?)?(\d[\d,]*(?:\.\d{1,2})?)$/.exec(String(value ?? "").trim());
+    return amount ? amount[1] + amount[2].replaceAll(",", "") : null;
+  }
+
   function workRow(row, showIcon = false) {
     const item = text(row.item);
     const state = text(row.badge);
@@ -422,8 +428,9 @@ const DashKit = (() => {
     const dueLabel = row.dueLabel || (row.cutoff ? "Cutoff" : "Due");
     const overdue = day !== "—" && (row.overdue || row.timeTone === "danger" || businessDay.format(new Date(due)) < (row.today || businessToday()));
     const time = day === "—" ? text(row.time || row.timeTitle || (row.overdue ? "Overdue" : "")) : `${dueLabel} ${day}`;
-    const amount = row.amount == null || row.amount === "" ? "—" : /^[-+]?\d+(?:\.\d+)?$/.test(String(row.amount))
-      ? UI.wholeMoney(row.amount) : text(row.amount) || "—";
+    const exact = rowMoney(row.amount);
+    const amount = row.amount == null || row.amount === "" ? "—" : exact != null ? UI.money(exact, true) : text(row.amount) || "—";
+    const amountMarkup = exact != null ? UI.listMoney(exact) : esc(amount);
     const timeTitle = [overdue && "Overdue", row.timeTitle || [day !== "—" && `${dueLabel} ${date(due)}`, row.time].filter(Boolean).join(" · ")]
       .filter(Boolean).join(" · ");
     const timeLabel = `<span class="dash-row-time" data-tone="${overdue ? "danger" : "neutral"}" title="${esc(text(timeTitle || time))}">${esc(time)}${overdue ? '<span class="sr-only"> (overdue)</span>' : ""}</span>`;
@@ -445,9 +452,9 @@ const DashKit = (() => {
       <div class="dash-row-content">${iconTile}${label}${row.showReason ? DecisionTrail.reasonLine(reason || row.nextStep) : ""}
         ${row.showOwner ? `<span class="cell-muted dash-row-owner">Owner · ${esc(owner || "Unassigned")}</span>` : ""}</div>
       <div class="dash-row-status" title="${esc(badge)}">${status}</div>
-      <div class="dash-row-meta"><strong class="dash-row-amount" title="${esc([amount, row.amountTitle].filter(Boolean).join(" · "))}">${esc(amount)}</strong>${timeLabel}</div>
-      <div class="dash-row-controls">${row.actionHtml || (linked ? `<a class="btn btn-sm btn-secondary dash-row-action" href="${esc(row.href)}"
-        aria-label="${esc(action + " " + (number || title))}">${esc(action.split(" ")[0])}</a>` : "")}</div>
+      <div class="dash-row-meta"><strong class="dash-row-amount" title="${esc([amount, row.amountTitle].filter(Boolean).join(" · "))}">${amountMarkup}</strong>${timeLabel}</div>
+      <div class="dash-row-controls">${row.actionHtml || (linked ? UI.nextStep(UI.stepVerb(action), { href: row.href, cls: "dash-row-action",
+        aria: UI.stepVerb(action) + " " + (number || title) }) : "")}</div>
       ${row.progress ? `<div class="dash-row-progress">${row.progress}</div>` : ""}
     </li>`;
   }

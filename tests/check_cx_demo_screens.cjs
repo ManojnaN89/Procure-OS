@@ -140,8 +140,8 @@ test("shared pieces: All is the last tab, Mine shows for a role of two or more, 
   assert.equal(label({ status: "acknowledged", acknowledged_at: "2026-12-01" }), "Confirmed by supplier");
   assert.equal(label({ status: "sent", supplierStage: { kind: "price", change_status: "proposed" } }), "Change asked");
   assert.equal(label({ status: "sent", supplierStage: { kind: "decline", change_status: "proposed" } }), "Declined");
-  assert.equal(badges.partialStatus(40), "Partially received · 40 short");
-  assert.equal(badges.receivedProgress(60, 100, 40), "Received 60 of 100 · 40 short");
+  assert.equal(badges.partialStatus(40), "Partially received · 40 to come");
+  assert.equal(badges.receivedProgress(60, 100, "", 40), "Received 60 of 100 · 40 still to come");
   assert.equal(badges.FOLLOW_UP, "Follow up");
 });
 
@@ -1438,7 +1438,7 @@ test("the buyer's requisitions: tabs in flow order with To source first to open,
   }
   const W = UI.COLUMN_WIDTHS;
   assert.ok(view.REQUESTER_WIDTH >= W.person, "wide enough for a full name");
-  assert.ok(W.doc + W.qty + W.date + view.REQUESTER_WIDTH + W.status + W.money + W.next + 198 <= 1062, "the item keeps 198 px at 1440, menu open");
+  assert.ok(W.doc + W.qty + W.date + view.REQUESTER_WIDTH + W.status + W.money + W.next + 200 <= 1062, "the item keeps 200 px at 1440, menu open");
 
   // Ordered holds only orders still open; received and closed requests are in All
   const ordered = view.BUYER_VIEWS.find((v) => v.key === "ordered");
@@ -1590,7 +1590,7 @@ test("an order's header reads its status from the one function the list uses, so
   const order = { status: "part_received", acknowledged_at: "2026-11-20", delivery_days_late: 7,
     delivery: { part_received: true, received_lines: 0, active_lines: 1, short: "6", uom: "NOS", days_late: 7 } };
   const [label, tone] = view.statusWords(order);
-  assert.equal(label, "Partially received · 6 pcs short");
+  assert.equal(label, "Partially received · 6 pcs to come");
   assert.equal(tone, "waiting");
   assert.equal(view.orderStatusChip, undefined);  // the header has no status of its own
   assert.deepEqual(Array.from(view.statusWords({ status: "acknowledged", closure: { supply_done: true }, invoice_progress: { paid: true } })), ["Paid", "done"]);

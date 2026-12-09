@@ -93,6 +93,21 @@ def _received(db: Session, po_no: str) -> dict[int, list[schedule_rules.Receipt]
     return out
 
 
+def rejected_by_line(db: Session, po_no: str) -> dict[int, Decimal]:
+    """The quantity turned away at inspection on each order line, from the posted receipts: the one read the order page
+    and the request page both use to say how much was rejected."""
+    return {
+        int(r["po_line_no"]): Decimal(r["rejected"])
+        for r in db.execute(
+            text(
+                "select x.po_line_no, sum(coalesce(x.qty_rejected, 0)) as rejected from gr_line x "
+                "join goods_receipt g on g.no = x.gr_no where g.po_no = :n and g.status = 'posted' group by x.po_line_no"
+            ),
+            {"n": po_no},
+        ).mappings()
+    }
+
+
 def _dispatched(db: Session, po_no: str) -> dict[int, list[schedule_rules.Receipt]]:
     out: dict[int, list[schedule_rules.Receipt]] = defaultdict(list)
     for r in db.execute(
@@ -157,7 +172,7 @@ def details(db: Session, po: dict[str, Any], lines: list[dict[str, Any]], today:
     amount, pct = po_variance.total_variance(found)
     return {
         "lines": per_line,
-        "glance": _glance(live, per_line),
+        "glance": _glance(live, per_line, sum(rejected_by_line(db, po["no"]).values(), Decimal(0))),
         "total": {
             "amount": str(amount),
             "pct": str(pct) if pct is not None else None,
@@ -168,8 +183,9 @@ def details(db: Session, po: dict[str, Any], lines: list[dict[str, Any]], today:
     }
 
 
-def _glance(live: list[dict[str, Any]], per_line: dict[int, dict[str, Any]]) -> dict[str, Any]:
-    """The four figures above the Delivery table: the next promised date, dispatch notes, receipts, what is outstanding."""
+def _glance(live: list[dict[str, Any]], per_line: dict[int, dict[str, Any]], rejected: Decimal) -> dict[str, Any]:
+    """The four figures above the Delivery table: the next promised date, dispatch notes, receipts (with what was
+    rejected), what is outstanding (all of it still to come, `short` being the part whose promised day has passed)."""
     open_slots: list[tuple[str, str, dict[str, Any]]] = []
     refs: dict[str, str] = {}
     received_refs: dict[str, str] = {}
@@ -193,6 +209,7 @@ def _glance(live: list[dict[str, Any]], per_line: dict[int, dict[str, Any]]) -> 
             "last_on": max(received_refs.values()) if received_refs else None,
             "received": str(got),
             "ordered": str(ordered),
+            "rejected": str(rejected),
             "uom": next(iter(units)) if len(units) == 1 else None,
         },
         "outstanding": {"qty": str(ordered - got), "short": str(short), "to_come": str(ordered - got - short)},

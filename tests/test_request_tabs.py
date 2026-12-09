@@ -80,6 +80,8 @@ def test_the_sourcing_map_gives_each_line_its_rfq_and_one_row_per_order_of_a_spl
         ("PO-MAP-2", names["S1"], "80", "20", "part_received"),
         ("PO-MAP-3", names["S2"], "40", "0", "sent"),
     ]
+    # and each order says what is still to come and what was rejected, the figures the order page uses too
+    assert [(o["to_come"], o["rejected"]) for o in seal["orders"]] == [("60", "0"), ("40", "0")]
 
 
 def test_a_combined_order_line_shows_only_this_requests_part_of_it(db: Session) -> None:
@@ -102,6 +104,7 @@ def test_a_combined_order_line_shows_only_this_requests_part_of_it(db: Session) 
 
     # then the order shows this request's 60 and the 30 received against it, once
     assert [(o["po_no"], o["qty"], o["received"]) for o in line["orders"]] == [("PO-COMB", "60", "30")]
+    assert [(o["to_come"], o["rejected"]) for o in line["orders"]] == [("30", "0")]
 
 
 def test_a_line_with_nothing_bought_yet_has_no_rfq_and_no_orders_in_the_page(db: Session) -> None:

@@ -38,6 +38,12 @@ const HomeBoard = (() => {
     return text ? UI.pill(text, kind, { dot: false }) : "";
   }
 
+  /** The row's one button: the soft Next step, its verb from the standard list, spoken with the record it opens. */
+  function step(item, record) {
+    const verb = UI.stepVerb(item.action);
+    return UI.nextStep(verb, { href: item.href || "#", aria: `${verb} ${record}` });
+  }
+
   /** The Manager's list: no icon tile, the type as a pill, a Due date column and compact amounts (exact in a tooltip). */
   function flatRow(item) {
     const number = item.href ? `<a class="hb-no" href="${esc(item.href)}">${esc(item.record)}</a>` : `<span class="hb-no">${esc(item.record)}</span>`;
@@ -45,9 +51,8 @@ const HomeBoard = (() => {
       <div class="hb-what"><div class="hb-title">${number}</div><div class="hb-detail">${esc(UI.displayText(item.detail || ""))}</div></div>
       <div class="hb-reason">${chip(item.reason, item.tone)}</div>
       <div class="hb-due">${item.due ? esc(UI.date(item.due)) : "—"}</div>
-      <div class="hb-amount">${item.amount != null ? UI.moneyCell(item.amount) : '<span class="cell-muted">—</span>'}</div>
-      <div class="hb-act"><a class="btn btn-sm ${item.action === "Approve" ? "btn-primary" : "btn-secondary"}" href="${esc(item.href || "#")}"
-        aria-label="${esc(`${item.action} ${item.record}`)}">${esc(item.action || "Review")}</a></div></li>`;
+      <div class="hb-amount">${item.amount != null ? UI.listMoney(item.amount) : '<span class="cell-muted">—</span>'}</div>
+      <div class="hb-act">${step(item, item.record)}</div></li>`;
   }
 
   function row(item) {
@@ -55,14 +60,13 @@ const HomeBoard = (() => {
     const number = item.record ? (item.href ? `<a class="hb-no" href="${esc(item.href)}">${esc(item.record)}</a>` : `<span class="hb-no">${esc(item.record)}</span>`) : "";
     const others = (item.links || []).map((link) => `<a class="hb-no" href="${esc(link.href)}">${esc(link.no)}</a>`);
     const detail = [number ? esc(UI.displayText(item.title || "")) : "", esc(UI.displayText(item.detail || "")), ...others].filter(Boolean).join(" · ");
-    const figure = item.amount != null ? esc(UI.money(item.amount)) : esc(item.when || "");
+    const figure = item.amount != null ? UI.listMoney(item.amount) : esc(item.when || "");
     const note = item.note ? `<div class="hb-note">${esc(UI.displayText(item.note))}</div>` : "";
     return `<li class="hb-row" data-href="${esc(item.href || "")}">${tile}
       <div class="hb-what"><div class="hb-title">${number || esc(UI.displayText(item.title))}</div>${detail ? `<div class="hb-detail">${detail}</div>` : ""}</div>
       <div class="hb-reason">${chip(item.reason, item.tone)}</div>
       <div class="hb-amount">${figure}${note}</div>
-      <div class="hb-act">${item.href ? `<a class="btn btn-sm btn-secondary" href="${esc(item.href)}"
-        aria-label="${esc(`${item.action} ${item.record || item.title}`)}">${esc(item.action || "Open")}</a>` : ""}</div></li>`;
+      <div class="hb-act">${item.href ? step(item, item.record || item.title) : ""}</div></li>`;
   }
 
   function queue(rows, data = {}) {
@@ -419,5 +423,5 @@ const HomeBoard = (() => {
     return true;
   }
 
-  return { render, recommendations, foldRecs, recsCollapsed, rememberRecs, recommendation };
+  return { render, queue, recommendations, foldRecs, recsCollapsed, rememberRecs, recommendation };
 })();

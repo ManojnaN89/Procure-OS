@@ -257,8 +257,8 @@ const PurchaseOrdersView = {
     if (["pending", "submitted"].includes(status)) return ["Awaiting approval", "waiting"];
     if (status === "approved") return [r.sending ? "Sending to supplier" : "Ready to send", "info"];
     if (["sent", "acknowledged", "part_received"].includes(status) && d?.part_received && d.received_lines < d.active_lines) {
-      const short = d.short ? `${formatQty(d.short)} ${UI.unit(d.uom)}` : plural(d.short_lines, "item");
-      return [partialStatus(short), "waiting"];
+      const toCome = d.short ? `${formatQty(d.short)} ${UI.unit(d.uom)}` : plural(d.short_lines, "item");
+      return [partialStatus(toCome), "waiting"];
     }
     const confirmation = (status === "sent" || status === "acknowledged") && supplierConfirmation(r);
     if (confirmation) {
@@ -302,7 +302,7 @@ const PurchaseOrdersView = {
     return late ? `<span class="u-danger" title="${this.esc(plural(late, "day"))} late">${UI.listDate(due)}</span>` : due;
   },
 
-  /** Wide enough for "Part received · 6 pcs short" as a chip. */
+  /** Wide enough for "Part received · 6 pcs to come" as a chip. */
   STATUS_WIDTH: 190,
 
   /** The item (and "+2 more"), with the Autopilot star in front when the system issued the order. */
@@ -598,13 +598,21 @@ const PurchaseOrdersView = {
       ? `${state.label} · ${UI.date(po.acknowledged_at, { short: true })}` : state.label;
   },
 
+  /** A figure of the delivery summary as text with its unit; empty when it is nil (the server sends them all). */
+  qtyOf(value, uom) {
+    return UI.compareValues(value ?? "0", "0", true) > 0 ? UI.quantity(value, uom) : "";
+  },
+
   receivedWords(po) {
     const lines = (po.lines || []).filter((line) => line.status !== "cancelled");
     if (lines.length === 1) {
       const [line] = lines;
-      const short = Number(line.qty) - Number(line.received_qty);
-      return short > 0 && Number(line.received_qty) > 0
-        ? receivedProgress(formatQty(line.received_qty), UI.quantity(line.qty, line.uom), formatQty(short))
+      const g = po.delivery_glance;
+      const arrived = UI.compareValues(line.received_qty, "0", true) > 0 || UI.compareValues(g?.receipts.rejected ?? "0", "0", true) > 0;
+      const rejected = arrived && g ? this.qtyOf(g.receipts.rejected, line.uom) : "";
+      const toCome = arrived && g ? this.qtyOf(g.outstanding.qty, line.uom) : "";
+      return rejected || toCome
+        ? receivedProgress(formatQty(line.received_qty), UI.quantity(line.qty, line.uom), rejected, toCome)
         : `${formatQty(line.received_qty)} of ${UI.quantity(line.qty, line.uom)}`;
     }
     const covered = po.delivery_progress?.covered;
@@ -847,10 +855,11 @@ const PurchaseOrdersView = {
       ${card("Next promised date", g.next?.on ? UI.date(g.next.on) : "—", g.next ? `${this.esc(g.next.item)} · ${this.esc(formatQty(g.next.qty))}` : "Nothing left to come")}
       ${card("Dispatch notes", g.dispatch.count || "None yet", this.esc(g.dispatch.latest ? g.dispatch.latest.replace(/ · (\d{4}-\d\d-\d\d)$/, (_, d) => ` · ${UI.date(d, { short: true })}`) : ""))}
       ${card("Receipts", `${this.esc(formatQty(g.receipts.received))} of ${this.esc(formatQty(g.receipts.ordered))}${unit}`,
-        g.receipts.count ? `${plural(g.receipts.count, "goods receipt")} · ${UI.date(g.receipts.last_on, { short: true })}` : "Nothing received yet")}
-      ${card("Outstanding", `${this.esc(formatQty(g.outstanding.qty))}${unit}`,
-        UI.compareValues(g.outstanding.short, "0", true) > 0 ? `<span class="po-var-warn">${this.esc(formatQty(g.outstanding.short))} short</span> · ${this.esc(formatQty(g.outstanding.to_come))} to come`
-          : "All of it still to come")}</div>` : "";
+        g.receipts.count ? this.esc([receivedTail(this.qtyOf(g.receipts.rejected, g.receipts.uom), ""),
+          `${plural(g.receipts.count, "goods receipt")} · ${UI.date(g.receipts.last_on, { short: true })}`].filter(Boolean).join(" · ")) : "Nothing received yet")}
+      ${card("Still to come", `${this.esc(formatQty(g.outstanding.qty))}${unit}`,
+        UI.compareValues(g.outstanding.short, "0", true) > 0 ? `<span class="po-var-warn">${this.esc(formatQty(g.outstanding.short))} past the promised date</span>`
+          : UI.compareValues(g.outstanding.qty, "0", true) > 0 ? "Not yet due" : "Nothing left to come")}</div>` : "";
     const names = new Map((po.receipts || []).map((r) => [r.id, r.name]));
     const state = {
       received: ["Received", "done"], short: ["Received short", "waiting"], part: ["Part received", "waiting"],

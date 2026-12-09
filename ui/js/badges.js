@@ -65,13 +65,21 @@ function supplierConfirmationBadge(po) {
   return state ? `<span class="badge badge-${state.tone}">${escapeHtml(state.label)}</span>` : "";
 }
 
-/** "Partially received · 40 short" (the status), or "Received 60 of 100 · 40 short" (the line); quantities as text. */
-function partialStatus(short) {
-  return `Partially received · ${short} short`;
+/**
+ * What an order has had so far, in the same words on every screen (the figures are the server's; quantities as text):
+ * "Partially received · 40 to come" (the status) and "Received 60 of 100 · 10 rejected · 40 still to come" (the line).
+ * A part that is nil is left out.
+ */
+function partialStatus(toCome) {
+  return `Partially received · ${toCome} to come`;
 }
 
-function receivedProgress(received, ordered, short) {
-  return `Received ${received} of ${ordered} · ${short} short`;
+function receivedTail(rejected, toCome) {
+  return [rejected && `${rejected} rejected`, toCome && `${toCome} still to come`].filter(Boolean).join(" · ");
+}
+
+function receivedProgress(received, ordered, rejected, toCome) {
+  return [`Received ${received} of ${ordered}`, receivedTail(rejected, toCome)].filter(Boolean).join(" · ");
 }
 
 /**

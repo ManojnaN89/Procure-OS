@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import rules as approval_rules
 from p2p.formulas.budget import left_after
 from p2p.formulas.money import format_qty, round_money
+from p2p.orders import line_view
 from p2p.platform.rows import rows
 
 ZERO = Decimal(0)
@@ -21,13 +22,13 @@ ZERO = Decimal(0)
 # the order lines made for this request: its own, and the part of a combined order line that belongs to it
 _ORDERS = """
     select pl.request_line_no as line_no, pl.po_no, pl.line_no as po_line_no, pl.qty, pl.received_qty,
-           coalesce(pl.uom, '') as uom, p.status, coalesce(s.trade_name, s.legal_name, p.supplier_code) as supplier
+           pl.qty as line_qty, coalesce(pl.uom, '') as uom, p.status, coalesce(s.trade_name, s.legal_name, p.supplier_code) as supplier
     from po_line pl join po p on p.no = pl.po_no left join supplier s on s.code = p.supplier_code
     where pl.request_no = :n and pl.status <> 'cancelled' and p.status not in ('cancelled', 'rejected')
       and not exists (select 1 from po_line_source x where x.po_no = pl.po_no and x.po_line_no = pl.line_no
                       and x.request_no = pl.request_no and x.request_line_no = pl.request_line_no)
     union all
-    select x.request_line_no, x.po_no, x.po_line_no, x.qty, x.received_qty, coalesce(pl.uom, ''), p.status,
+    select x.request_line_no, x.po_no, x.po_line_no, x.qty, x.received_qty, pl.qty, coalesce(pl.uom, ''), p.status,
            coalesce(s.trade_name, s.legal_name, p.supplier_code)
     from po_line_source x join po_line pl on pl.po_no = x.po_no and pl.line_no = x.po_line_no
     join po p on p.no = x.po_no left join supplier s on s.code = p.supplier_code
@@ -59,14 +60,24 @@ def sourcing_map(db: Session, request_no: str) -> list[dict[str, Any]]:
     ):
         rfqs[int(rfq["line_no"])] = {"no": rfq["no"], "status": rfq["status"]}  # the latest wins
     orders: dict[int, list[dict[str, Any]]] = {}
+    rejected: dict[str, dict[int, Decimal]] = {}  # per order, read once
     for order in rows(db, _ORDERS, n=request_no):
+        got = order["received_qty"] or ZERO
+        if order["po_no"] not in rejected:
+            rejected[order["po_no"]] = line_view.rejected_by_line(db, order["po_no"])
+        # what was turned away is known per order line: a combined line's share of it is not, so it is left out there
+        turned_away = (
+            rejected[order["po_no"]].get(int(order["po_line_no"]), ZERO) if order["qty"] == order["line_qty"] else ZERO
+        )
         orders.setdefault(int(order["line_no"]), []).append(
             {
                 "po_no": order["po_no"],
                 "status": order["status"],
                 "supplier": order["supplier"],
                 "qty": format_qty(order["qty"]),
-                "received": format_qty(order["received_qty"] or ZERO),
+                "received": format_qty(got),
+                "rejected": format_qty(turned_away),
+                "to_come": format_qty(max(order["qty"] - got, ZERO)),
                 "uom": order["uom"],
             }
         )

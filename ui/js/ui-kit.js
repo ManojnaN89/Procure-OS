@@ -702,15 +702,30 @@ const UI = {
   /**
    * The one button in a work list's Next step column: same width and soft tint on every list, the verb from the page
    * (Remind, Create PO, Compare, Award, Follow up, Review, View). `href` makes it a link; `data` adds data-* attributes;
-   * `id` names the button where a page wires it by id.
+   * `id` names the button where a page wires it by id; `cls` adds a class a page binds to; `aria` is the spoken name
+   * when it must say more than the verb ("Review PO-1").
    */
-  nextStep(verb, { href = "", data = {}, title = "", id = "" } = {}) {
+  nextStep(verb, { href = "", data = {}, title = "", id = "", cls = "", aria = "" } = {}) {
     const esc = escapeHtml;
     const attrs = (id ? ` id="${esc(id)}"` : "") + Object.entries(data).map(([key, value]) =>
-      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("") + (title ? ` title="${esc(title)}"` : "");
+      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("") + (title ? ` title="${esc(title)}"` : "") +
+      (aria ? ` aria-label="${esc(aria)}"` : "");
     const label = esc(verb || "View");
-    return href ? `<a class="btn btn-sm btn-next" href="${esc(href)}"${attrs}>${label}</a>`
-      : `<button type="button" class="btn btn-sm btn-next"${attrs}>${label}</button>`;
+    const classes = "btn btn-sm btn-next" + (cls ? " " + esc(cls) : "");
+    return href ? `<a class="${classes}" href="${esc(href)}"${attrs}>${label}</a>`
+      : `<button type="button" class="${classes}"${attrs}>${label}</button>`;
+  },
+
+  /** The verbs a Next step button may carry (ui/STANDARDS.md); `stepVerb` turns any other action word into one of them. */
+  STEP_VERBS: ["Review", "View", "Remind", "Create RFQ", "Create PO", "Compare", "Follow up", "Confirm", "Receive", "Issue",
+    "Inspect", "Match", "Verify", "Add to run", "Award", "Chase"],
+  STEP_ALIASES: { "Plan payment": "Add to run", "Check quote": "Compare" },
+
+  /** "Open order" and "Plan payment" are not on the list: a standard verb that starts the words is kept ("Confirm service" is
+   * Confirm), a known alias is used, anything else is Review. */
+  stepVerb(action) {
+    const label = String(action ?? "").trim();
+    return this.STEP_ALIASES[label] || this.STEP_VERBS.find((verb) => label === verb || label.startsWith(verb + " ")) || "Review";
   },
 
   /** The Next step column of a work list: last, with its heading, never sorted. Every row puts one `nextStep` in `cells.actions`. */

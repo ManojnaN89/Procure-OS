@@ -106,7 +106,12 @@ const RequisitionTabs = {
 
   received(orders) {
     if (!orders.length) return '<span class="cell-muted">—</span>';
-    return orders.map((order) => this.esc(`${formatQty(order.received)} of ${RequisitionsView.quantity(order.qty, order.uom)}`)).join("<br>");
+    const part = (value, uom) => (Number(value) > 0 ? RequisitionsView.quantity(value, uom) : "");
+    return orders.map((order) => {
+      const tail = receivedTail(part(order.rejected, order.uom), Number(order.received) > 0 || Number(order.rejected) > 0 ? part(order.to_come, order.uom) : "");
+      return this.esc(`${formatQty(order.received)} of ${RequisitionsView.quantity(order.qty, order.uom)}`) +
+        (tail ? `<div class="cell-muted">${this.esc(tail)}</div>` : "");
+    }).join("<br>");
   },
 
   items(r, p) {

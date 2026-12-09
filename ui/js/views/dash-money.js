@@ -830,18 +830,18 @@
       tile("invoices-due", "Invoices due this week", "Net payable on invoices due Monday to Sunday.", "Plan a payment run", async () =>
         (await get(`/api/payment-runs/due?on=${today}&window=7`)).due
           .filter((row) => row.kind === "invoice" && row.pay_by >= weekStart && row.pay_by <= weekEnd)
-          .map((row) => ({ record: row.invoice, item: row.supplier, amount: UI.money(row.net), net: row.net,
+          .map((row) => ({ record: row.invoice, item: row.supplier, amount: money(row.net), net: row.net,
             due: row.pay_by, href: link("payments/due", "", { due_through: weekEnd }),
             action: "Plan payment", pending: true })), { value: amount, bad: (rows) => rows.some((row) => row.due <= today) }),
       tile("blocked", "Invoices on hold", "Invoices held from payment while a problem is resolved. Invoices only waiting for goods are not counted.", "Review the invoice holds", async () =>
         (await get("/api/invoices?status=blocked")).filter((row) => row.type === "invoice" && row.queue === "hold")
           .map((row) => ({ record: row.id, item: row.supplier, reason: row.reason || INVOICE_REASONS[row.block],
-            amount: UI.money(row.total), since: row.received_on || row.date, href: link("invoices", row.id),
+            amount: money(row.total), since: row.received_on || row.date, href: link("invoices", row.id),
             action: "Review", pending: true }))),
       tile("small-suppliers", FinKit.label("small_supplier"), FinKit.hint("small_supplier") + " Unpaid invoices near or past the legal deadline.",
         "Review the earliest deadlines", async () =>
           (await get("/api/reconciliation/msme")).invoices.map((row) => ({ record: row.invoice, item: row.supplier,
-            supplier: row.supplier_code, amount: UI.money(row.total), since: row.accepted_on, due: row.deadline,
+            supplier: row.supplier_code, amount: money(row.total), since: row.accepted_on, due: row.deadline,
             href: link("reconciliation/msme"), action: "Review", pending: true })),
         { value: (rows) => new Set(rows.map((row) => row.supplier)).size }),
       tile("payment-runs", "Payment runs waiting", "Runs awaiting sign-off, a bank file or settlement.", "Check the next step in each run", async () => {
@@ -850,7 +850,7 @@
         return runs.flatMap((run) => {
           const step = runAction(run, { today, allowed: (...rights) => Auth.can(...rights) });
           if (!step) return [];
-          return [{ record: run.id, reason: step.next, owner: step.owner, amount: UI.money(run.total),
+          return [{ record: run.id, reason: step.next, owner: step.owner, amount: money(run.total),
             since: run.approved_at || run.created_at, due: run.run_date, href: link("payments/runs", run.id),
             action: "Review run", pending: run.can_submit_review || run.can_approve || Boolean(run.can_file && Auth.can("payment.propose")) ||
               ["Import the bank statement", "Review payment recording"].includes(step.next) }];
@@ -869,7 +869,7 @@
         }))) : [],
       Auth.can("payment.propose", "payment.record") ? read("/api/reconciliation/bank-lines", []).then((rows) =>
         rows.filter((row) => row.suggestions?.length).map((row) => ({
-          record: row.reference || row.id, since: row.date, amount: UI.money(row.amount),
+          record: row.reference || row.id, since: row.date, amount: money(row.amount),
           href: link("reconciliation/bank"), action: "Confirm",
         }))) : [],
     ]);
