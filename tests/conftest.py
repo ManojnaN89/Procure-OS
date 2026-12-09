@@ -9,11 +9,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+import legacy_roster
 from p2p.config import get_settings
 from p2p.platform import tenants
 from p2p.platform.routing import clear_engine_cache
 from p2p.platform.scratch_db import ScratchControlDb, ScratchDatabaseInUse
 
+legacy_roster.install()  # the Apex company every test builds also has the people a scenario's other duties need
 TEST_CONTROL_DB = os.environ.get("P2P_TEST_CONTROL_DB", "p2p_control_test")  # a parallel run sets its own
 
 # Tests run with their own secrets so they work on a machine without a .env file.
@@ -31,6 +33,12 @@ os.environ.setdefault("APP_DATABASE_PASSWORD", secrets.token_urlsafe(24))
 
 
 _scratch: ScratchControlDb | None = None
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Before any fixture of the test is made: does it want Apex as `demo reset` leaves it?"""
+    legacy_roster.shipped_demo(item.get_closest_marker("shipped_demo") is not None)
 
 
 @pytest.fixture(scope="session")

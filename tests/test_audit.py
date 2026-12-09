@@ -58,7 +58,10 @@ def test_the_audit_row_holds_before_and_after_values_and_the_reason(control_db: 
         )
         db.commit()
         row = db.execute(
-            text("select before->>'qty', after->>'qty', reason, rule_version, model, prompt_version from audit_event")
+            text(
+                "select before->>'qty', after->>'qty', reason, rule_version, model, prompt_version "
+                "from audit_event where action = 'request.update'"
+            )
         ).one()
     assert tuple(row) == ("5", "7", "supplier MOQ", "approval@3", "gpt-oss-120b", "p1")
 

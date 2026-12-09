@@ -89,6 +89,7 @@ def test_writers_at_the_same_time_never_fork_the_chain(slug: str, db: Session) -
     # given eight transactions writing audit rows at the same time, each with several rows
     start = threading.Barrier(8)
     errors: list[BaseException] = []
+    before = db.scalar(text("select count(*) from audit_event"))  # rows the fixture itself wrote
 
     def writer(n: int) -> None:
         try:
@@ -109,7 +110,7 @@ def test_writers_at_the_same_time_never_fork_the_chain(slug: str, db: Session) -
     assert errors == []
     # then all 40 rows are one chain: no two rows link to the same row, and it verifies
     prevs = db.scalars(text("select prev_hash from audit_event")).all()
-    assert len(prevs) == 40 and len(set(prevs)) == 40
+    assert len(prevs) == before + 40 and len(set(prevs)) == len(prevs)
     assert audit.verify_chain(db) is None
 
 

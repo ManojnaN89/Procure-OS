@@ -24,6 +24,8 @@ from p2p.masters.importer import import_masters
 from p2p.platform import cutover_import, demo, routing, tenants
 from p2p.receiving import stock
 
+pytestmark = pytest.mark.shipped_demo  # the company as `demo reset` leaves it
+
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "datagen" / "generator"
 _spec = importlib.util.spec_from_file_location("company_profile", GENERATOR / "company_profile.py")
