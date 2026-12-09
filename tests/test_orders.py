@@ -266,7 +266,7 @@ def _quote(
             ],
         ),
         sod.user(1),
-        now=datetime.combine(TODAY, time(12), IST),
+        now=datetime.combine(business_today(), time(12), IST),  # the pinned day: a test that moves it moves the quote
     )
 
 

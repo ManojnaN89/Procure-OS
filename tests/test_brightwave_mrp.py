@@ -21,7 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals import workflow as approvals
-from p2p.formulas.calendar import business_today
+from p2p.formulas.calendar import business_today, pin_today
 from p2p.mrp import service as mrp
 from p2p.platform import demo, routing, tenants, users
 from p2p.platform.sod import Actor, user
@@ -33,6 +33,7 @@ LOC = "OFF-BLR"
 PLAN = {"MO-BLR-2627-0001": ("LP-01", D("2")), "MO-BLR-2627-0002": ("KIT-STD", D("2"))}
 SHORT, COVERED = "KIT-STD", "LP-01"  # one line to buy, one the shelf and the order on the way already cover
 ACKNOWLEDGED = "PO-BLR-2627-00121"
+STORY_DAY = date(2026, 11, 23)  # the reset day of Brightwave's story (company.yaml)
 
 
 @dataclass
@@ -84,6 +85,7 @@ def journey(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterat
     folder = tmp_path_factory.mktemp("brightwave-mrp")
     slug = "bwmrp" + uuid.uuid4().hex[:6]
     dataset = folder / "dataset"
+    pin_today(STORY_DAY)  # the demand days are written for the story's reset day; the real day must not move them
     demo.reset_company(demo.company("brightwave"), dataset, credentials=None, slug=slug, with_mrp=True)
     with Session(routing.engine_for(slug)) as session:
         state = Journey(slug, session, dataset, after_reset=_counts(session))
@@ -131,6 +133,7 @@ def journey(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterat
             state.approvals.append(approvals.approve(session, slug, str(request_no), state.uid(login)))
         state.swept = sourcing.sweep(session, slug, as_of=today)
         yield state
+    pin_today(None)
     routing.clear_engine_cache()
     tenants.drop_tenant(slug)
 
