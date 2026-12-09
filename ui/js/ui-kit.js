@@ -297,7 +297,7 @@ const UI = {
         : `<span class="rec-step-name">${esc(step.name)}</span>`;
       const who = (step.who || []).filter(([chip]) => chip).map(([chip, tone]) =>
         `<span class="rec-chip${tone ? ` is-${tone}` : ""}">${tone === "auto" ? this.autopilotStar() : ""}${esc(chip)}</span>`).join("");
-      const lines = (step.lines || []).filter(Boolean).join("<br>");
+      const lines = (step.lines || []).filter(Boolean).join(compact ? " · " : "<br>");
       return `<li class="is-${state}${step.bad ? " is-bad" : ""}${part ? " is-part" : ""}"${step.title ? ` title="${esc(step.title)}"` : ""}${state === "now" ? ' aria-current="step"' : ""}>
         <span class="rec-step-mark" aria-hidden="true">${state === "skipped" ? "–" : step.bad && !(plain && part) ? "!" : state === "done" ? "✓" : plain ? "" : compact ? "○" : index + 1}</span>
         ${name}${state === "skipped" ? '<span class="rec-step-lines">Not needed</span>'

@@ -23,7 +23,19 @@ const TrackerTab = {
   },
 
   html(tree) {
-    return UI.trackerTree({ label: "Documents of this case", summary: tree.summary, steps: this.steps(tree.roots) });
+    const steps = tree.steps ? this.serverSteps(tree) : this.steps(tree.roots);
+    return UI.trackerTree({ label: "Documents of this case", summary: tree.summary, steps });
+  },
+
+  /** The server's chain in step order (approval, receipts, invoices and payment included). */
+  serverSteps(tree) {
+    const names = new Map(UI.TRACKER_STEPS);
+    return tree.steps.map((step) => ({
+      key: step.key,
+      name: names.get(step.key) || step.label,
+      docs: step.documents.map((d) => ({ no: d.no, href: d.href, label: d.label, status: d.status,
+        current: d.no === tree.document, date: d.date })),
+    }));
   },
 
   /** The server's tree as steps: each document once (an order serving two requests sits under both), in tree order. */
