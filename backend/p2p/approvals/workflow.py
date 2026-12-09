@@ -462,6 +462,7 @@ def submit_autopilot(
     budget_facts = [
         {
             "ref": c.holder,
+            "gl_code": c.gl_code,
             "level": c.level,
             "cost_centres": list(c.cost_centres),
             "location": c.location,

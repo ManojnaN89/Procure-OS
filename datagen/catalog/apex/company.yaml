@@ -232,11 +232,11 @@ budgets:
   # day), after the GSTR-1 of the 11th is prepared; November 2026 is the first month that can still be locked
   locks: {through: "2026-10", by: U05, reason: Month-end close, day: 10, time: "18:00"}
   per_month:  # cost centre: total, then the total split by GL account (budgets are kept per GL)
-    CC-PRD: {total: "1500000.00", gl: {"1410": "1450000.00", "1420": "50000.00"}}
+    CC-PRD: {total: "1600000.00", gl: {"1410": "1450000.00", "1420": "50000.00", "5240": "100000.00"}}  # 5240: a service asked for by Production
     CC-MNT: {total: "150000.00", gl: {"1430": "100000.00", "5240": "50000.00"}}
     CC-ADM: {total: "60000.00", gl: {"5460": "20000.00", "5410": "40000.00"}}
   per_location:  # the plant's own budget across its departments, checked as well as the cost centre's
-    PLT-CKN: {total: "1650000.00", gl: {"1410": "1450000.00", "1420": "50000.00", "1430": "100000.00", "5240": "50000.00"}}
+    PLT-CKN: {total: "1750000.00", gl: {"1410": "1450000.00", "1420": "50000.00", "1430": "100000.00", "5240": "150000.00"}}
     PLT-SND: {total: "300000.00", gl: {"1410": "250000.00", "1420": "50000.00"}}  # trial production: materials and cartons
 
 categories:

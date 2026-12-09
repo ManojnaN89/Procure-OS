@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from p2p.approvals import rules as approval_rules
 from p2p.formulas import approvals as rules
 from p2p.formulas.boards import PRODUCTION_SOON_DAYS
 from p2p.formulas.calendar import business_today
@@ -86,8 +87,7 @@ def requisition(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, 
     amount = _d(r["amount"])
     lines = [ln for ln in r["lines"] if ln["status"] != "cancelled"]
     levels = [
-        {k: _d(b[k]) for k in ("budget", "spent", "committed", "requested")} | {"b": b}
-        for b in approval.get("budget") or []
+        {k: _d(b[k]) for k in ("budget", "committed", "requested")} | {"b": b} for b in approval.get("budget") or []
     ]
     tight = rules.tightest(levels)
     department = (_rows(db, "select d.name from request q join department d on d.code = q.department_code where q.no = :n", n=ref)
@@ -106,7 +106,7 @@ def requisition(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, 
     flags: list[Flag] = []
     if tight:
         b = tight["b"]
-        left = rules.budget_left_after(tight["budget"], tight["spent"], tight["committed"], tight["requested"])
+        left = rules.budget_left_after(tight["budget"], tight["committed"], tight["requested"])
         facts.append(
             fact("Budget left after", money=left, sub=f"{b['used_pct']}% used", tone="bad" if left < 0 else "")
         )
@@ -149,6 +149,7 @@ REFERENCE_WORDS = {"last_paid": "last paid", "contract": "the contract rate", "e
 
 
 def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
+    from p2p.orders import touchless  # noqa: PLC0415
     from p2p.platform import ui_api  # noqa: PLC0415
     from p2p.suppliers import scoring  # noqa: PLC0415
 
@@ -192,10 +193,14 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
         if b.get("status") == "over":
             flags.append(flag("red", f"Over budget by {format_compact_inr(b['over_by'])}"))
             break
-    why = (
-        rules.band_sentence("The order total", approval.get("band"))
-        or "Your approval is the next step in the rule chain"
-    )
+    code, version = approval.get("rule_code"), approval.get("rule_version")
+    if not code or approval_rules.band_covers(db, "po", code, version, total):
+        why = (
+            rules.band_sentence("The order total", approval.get("band"))
+            or "Your approval is the next step in the rule chain"
+        )
+    else:  # the order went up to this band because nobody in its own band may approve it
+        why = rules.moved_up_sentence(touchless.buyer_tier_top(db, business_today()), total)
     who = f"Raised by {po.get('buyer_name') or ''} · {day(po.get('created_at'))}"
     return header("purchase_order", ref, ref, f"{ref} · {po['supplier']} · {format_compact_inr(total)}", who, why, facts, flags,
                   {"approve": bool(approval["can_act"]), "return": bool(approval["can_act"]), "reject": bool(approval["can_act"])},

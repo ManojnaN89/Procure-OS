@@ -151,6 +151,20 @@ def band_label(db: Session, document: str, code: str | None, version: int | None
     return band_words(*band) if band else None
 
 
+def band_covers(db: Session, document: str, code: str | None, version: int | None, value: Decimal) -> bool:
+    """Whether the stored rule version's band holds this value (false when the document moved up to a higher band)."""
+    if not code or version is None:
+        return False
+    band = db.execute(
+        text(
+            "select min_value, max_value from approval_rule "
+            "where document = :doc and rule_code = :code and version = :version"
+        ),
+        {"doc": document, "code": code, "version": version},
+    ).first()
+    return band is not None and band[0] <= value <= band[1]
+
+
 def find_rule(
     db: Session,
     document: str,

@@ -653,3 +653,56 @@ def test_an_order_to_a_supplier_blocked_after_sourcing_is_made_but_never_touchle
 
     row = _po(tiers, po)
     assert row["touchless"] is False and row["status"] == "submitted"  # waits for a person, who cannot approve it
+
+
+# ---- why an order is with this person, and who may approve it from the list --------------------------------
+
+
+def test_a_small_order_that_is_not_touchless_says_it_is_with_the_approver_because_the_buyer_cannot_approve_it(
+    tiers: Session, outbox: Outbox
+) -> None:
+    # Given a Rs 38,350 order, inside the buyer's limit, that the system does not approve by itself
+    logins = _logins(tiers)
+    _gate(tiers, "propose")
+    po = _order(tiers, "R-W1", "RM-01", "50", "650")
+    headers = _headers(tiers.info["slug"], logins["procurement"], "Approver")
+
+    # When the approver opens its decision page
+    page = client.get(f"/api/approvals/decision/purchase_order/{po}", headers=headers).json()
+
+    # Then it does not say the total is above Rs 1,00,000
+    assert "above" not in page["why"] and "buyer's limit" in page["why"] and "cannot approve" in page["why"]
+
+
+def test_an_order_in_the_approvers_own_band_still_says_the_total_is_above_the_lower_limit(
+    tiers: Session, outbox: Outbox
+) -> None:
+    logins = _logins(tiers)
+    _gate(tiers, "propose")
+    po = _order(tiers, "R-W2", "Z", "1", "126555")
+    headers = _headers(tiers.info["slug"], logins["procurement"], "Approver")
+
+    page = client.get(f"/api/approvals/decision/purchase_order/{po}", headers=headers).json()
+
+    assert page["why"].startswith("The order total is above ₹1,00,000")
+
+
+def test_the_order_list_offers_approve_only_to_the_person_whose_turn_it_is_and_never_to_its_buyer(
+    tiers: Session, outbox: Outbox
+) -> None:
+    # Given an order waiting for the procurement head
+    logins = _logins(tiers)
+    _gate(tiers, "propose")
+    po = _order(tiers, "R-W3", "Z", "1", "126555")
+    slug = tiers.info["slug"]
+
+    def can_approve(who: str, role: str) -> bool:
+        rows = client.get("/api/purchase-orders", headers=_headers(slug, logins[who], role)).json()
+        return next(r for r in rows if r["id"] == po)["can_approve"]
+
+    # When the buyer and the approver read the list
+    # Then only the approver is offered Approve, the same answer the order page gives
+    assert can_approve("procurement", "Approver") is True
+    assert can_approve("buyer", "Buyer") is False
+    page = client.get(f"/api/purchase-orders/{po}", headers=_headers(slug, logins["buyer"], "Buyer")).json()
+    assert page["approval"]["can_act"] is False

@@ -1,5 +1,6 @@
 """The Manager's approval inbox and decision page: one table for every decision, one count, and a header that reads in words."""
 
+import json
 from datetime import UTC
 from decimal import Decimal
 
@@ -152,3 +153,29 @@ def test_savings_this_year_counts_received_contract_and_last_paid_lines_net_of_a
     # Then only the contract saving (+100.00) and the price rise (-50.00) count
     assert net == D("50.00")
     assert savings.net_this_year(db, date(2025, 3, 31)) == D("0.00")  # the year before has nothing received
+
+
+def test_budget_left_after_takes_what_is_spent_off_once_and_agrees_with_the_share_used(
+    db: Session, logins: Logins
+) -> None:  # noqa: F811
+    # Given a Rs 20,000 request waiting on a budget of Rs 10,00,000 with 7,00,000 spent and 30,000 held by others
+    # (the check stores committed as spent plus held, and the share used counts the request too: 75%)
+    no = _big(db, "R-M5")
+    check = {
+        "gl_code": "1410", "cost_centres": [], "level": "location", "status": "ok", "budget": "1000000.00",
+        "held_by_requests": "30000.00", "held_by_orders": "0.00", "spent": "700000.00", "committed": "730000.00",
+        "requested": "20000.00", "over_by": "0.00", "used_pct": "75.00", "warn_pct": "90", "block_pct": "100",
+    }  # fmt: skip
+    db.execute(
+        text("update request set budget_check = cast(:c as jsonb) where no = :n"), {"c": json.dumps([check]), "n": no}
+    )
+    db.commit()
+    _, h = _inbox(db, logins)
+
+    # When the approver opens the decision page
+    head = client.get(f"/api/approvals/decision/requisition/{no}", headers=h).json()
+
+    # Then what is left is budget - spent - held - requested (not spent twice), so it agrees with 75% used
+    (left,) = [f for f in head["facts"] if f["label"] == "Budget left after"]
+    assert D(left["money"]) == D("250000.00") and left["sub"] == "75.00% used" and left["tone"] == ""
+    assert not [f for f in head["flags"] if f["tone"] == "red"]

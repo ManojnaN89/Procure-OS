@@ -1300,7 +1300,8 @@ const RequisitionsView = {
       <textarea id="lowerReason" rows="2" placeholder="Reason for reducing the quantity"></textarea></div>
       <button type="button" class="btn btn-primary btn-sm" id="lowerOk">Approve with these quantities</button>
     </div>` : "";
-    return `<div id="actionNote" class="note-line" role="status"></div>
+    const held = r.approval?.held_reason ? `<strong>Held for a person:</strong> ${this.esc(r.approval.held_reason)}` : "";
+    return `<div id="actionNote" class="note-line" role="status" data-held-reason>${held}</div>
       <section id="reasonBox" class="u-mt-3" hidden>
         <p id="reasonWhat" class="u-strong u-mt-0 u-mb-2"></p>
         <label class="field" for="reasonText">Reason (required)<textarea id="reasonText" rows="2"></textarea></label>

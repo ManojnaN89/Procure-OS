@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from p2p.agents import ai_feed, assistant, assistant_records, assistant_stock, autonomy, intake
+from p2p.agents import ai_feed, assistant, assistant_records, assistant_stock, autonomy, autopilot, intake
 from p2p.ai_steps.gateway import Gateway
 from p2p.approvals import budget, deputies, order_evidence
 from p2p.approvals import outcome as request_outcome
@@ -1441,6 +1441,7 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             "routing": approvals.current_route(db, approval_steps, request_rule, request_version),
             "budget": budget_check,
             "budget_preview": budget_preview,
+            "held_reason": autopilot.held_reason(db, no) if rows[0]["status"] in ("draft", "returned") else None,
             "budget_empty": (budget.NOT_BUDGETED if budget.unbudgeted(db, no) else budget.NO_BUDGET)
             if budget_empty
             else None,
@@ -2698,9 +2699,12 @@ def list_purchase_orders(db: Db, ctx: Ctx, tab: str | None = None) -> list[dict[
             )
         }
     reminded = manual_reminders.last_sent(db, numbers)
+    # the same check the approve route applies: an order the person made or is not next on is not theirs to approve
+    approvable = {no for no in assigned if po_workflow.can_act(db, no, ctx.user_id)}
     return [
         {
             **_po(r),
+            "can_approve": r["no"] in approvable,
             "reminded_at": _iso(reminded.get(r["no"])),
             "sending": r["no"] in sending,
             "sent_at": _iso(r["sent_at"]),

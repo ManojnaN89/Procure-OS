@@ -1283,6 +1283,9 @@ test("the purchase order list splits late into Overdue and Delayed delivery, eac
   assert.equal(view.rowAction({ ...slipping, status: "sent" }, "delayed").label, "Follow up");
   assert.equal(view.rowAction(slipping, "open").label, "Follow up");
   assert.equal(view.rowAction({ status: "sent" }, "open").label, "Remind");
+  // Approve is offered only when the server says it is this person's turn (a buyer is never offered their own order)
+  assert.equal(view.rowAction({ status: "submitted", can_approve: false }, "open"), null);
+  assert.equal(view.rowAction({ status: "submitted", can_approve: true }, "open").label, "Approve");
   assert.equal(view.SERVER_TABS.overdue, "late");
   assert.equal(view.SERVER_TABS.delayed, "late");
   assert.equal(view.SERVER_TABS.answer, "answer");
@@ -1393,4 +1396,17 @@ test("the Tracker tab draws documents as a tree, with the page's own node marked
   assert.match(html, /Goods received · Paid/);
   assert.equal((html.match(/<ul>/g) || []).length, 2);  // the request's children and the RFQ's order
   assert.doesNotMatch(html, /Line \d/);
+});
+
+test("a draft request held for a person shows the reason on its page, in words", () => {
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const view = load("views/requisitions.js", "RequisitionsView", {
+    Auth: { can: () => true }, Notifications: { subscribe() {} }, UI: {}, escapeHtml, plural: load("badges.js", "plural"), statusBadge: (status) => status,
+    businessToday: () => "2026-12-04",
+  });
+  const held = view.actionFields({ approval: { held_reason: "No budget set for cost centre CC-PRD / GL 5240" }, lines: [] });
+  const none = view.actionFields({ approval: {}, lines: [] });
+
+  assert.match(held, /Held for a person:<\/strong> No budget set for cost centre CC-PRD \/ GL 5240/);
+  assert.doesNotMatch(none, /Held for a person/);
 });

@@ -18,18 +18,27 @@ def band_sentence(subject: str, band: str | None) -> str:
     return f"{subject} is {band[0].lower()}{band[1:]}"
 
 
-def budget_left_after(budget: Decimal, spent: Decimal, held: Decimal, requested: Decimal) -> Decimal:
-    """What is left of a budget once the request is counted: budget - spent - held by orders and requests - requested."""
-    return round_money(budget - spent - held - requested)
+def moved_up_sentence(buyer_limit: Decimal | None, total: Decimal) -> str:
+    """Why an order whose total is below the band it is approved in is with this person: its own band's approvers made
+    it, or (within the buyer's limit) only a touchless order is approved without a person and a buyer never approves
+    the order they made."""
+    if buyer_limit is not None and total <= buyer_limit:
+        return (
+            "This order is within the buyer's limit, but it is not one the system approves by itself and "
+            "the buyer who made it cannot approve it, so it comes to you"
+        )
+    return "The people who could approve an order of this size made it, so it comes to you"
+
+
+def budget_left_after(budget: Decimal, committed: Decimal, requested: Decimal) -> Decimal:
+    """What is left of a budget once the request is counted. `committed` is what a budget check stores under that name:
+    already spent plus held by other orders and requests, so spent is not taken off a second time."""
+    return round_money(budget - committed - requested)
 
 
 def tightest(entries: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
     """The budget level with the least left after the request (the one that decides)."""
-    levels = [
-        (budget_left_after(e["budget"], e["spent"], e["committed"], e["requested"]), e)
-        for e in entries
-        if e["budget"] > 0
-    ]
+    levels = [(budget_left_after(e["budget"], e["committed"], e["requested"]), e) for e in entries if e["budget"] > 0]
     return min(levels, key=lambda pair: pair[0])[1] if levels else None
 
 
