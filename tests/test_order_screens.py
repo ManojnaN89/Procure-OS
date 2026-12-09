@@ -170,7 +170,9 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         approver.get_by_role("tab", name="History", exact=True).click()
         expect(approver.locator("[data-po-history]")).to_be_visible()
         # one version so far: there is nothing to compare
-        expect(approver.get_by_role("button", name="Compare versions", exact=True, include_hidden=True)).to_have_count(0)
+        expect(approver.get_by_role("button", name="Compare versions", exact=True, include_hidden=True)).to_have_count(
+            0
+        )
         approver.get_by_role("tab", name="Documents", exact=True).click()
         documents = approver.get_by_role("tabpanel", name="Documents", exact=True)
         expect(documents.get_by_role("heading", name=re.compile(r"^Invoices"))).to_contain_text("None yet")

@@ -222,7 +222,9 @@ def test_manager_inbox_shows_a_legacy_budget_amount_and_matches_the_tiles_whole_
     assert budget["value"] == "1000.00"
     assert check["kind_label"] == "Stock check to confirm" and "then confirm the check" in check["detail"]
     figure = manager.decisions_figure(env, rows)
-    assert figure["value"] == "3" and figure["sub"] == "Oldest 3 working days"  # the count only; the amounts are in the list
+    assert (
+        figure["value"] == "3" and figure["sub"] == "Oldest 3 working days"
+    )  # the count only; the amounts are in the list
 
 
 def test_a_manager_reads_purchase_orders_only_at_the_granted_location(

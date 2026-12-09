@@ -173,7 +173,9 @@ def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
             expect(due.get_by_text(invoice, exact=True)).to_be_visible()
             due.get_by_role("checkbox").check()
             finance.get_by_role("button", name="Propose run", exact=True).click()
-            with finance.expect_response(lambda r: r.url.endswith("/api/payment-runs") and r.request.method == "POST") as posted:
+            with finance.expect_response(
+                lambda r: r.url.endswith("/api/payment-runs") and r.request.method == "POST"
+            ) as posted:
                 finance.locator(".suite-confirm").get_by_role("button", name="Propose run", exact=True).click()
             assert posted.value.ok, posted.value.text()
             run_no = str(posted.value.json()["run"])

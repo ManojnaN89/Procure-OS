@@ -404,9 +404,7 @@ def test_a_quote_that_fails_a_must_have_needs_a_written_reason_and_the_purchase_
     _quote(shop, rfq, "S3", "110", days=5)
     (line,) = _comp(shop, rfq).lines
     failing = next(o for o in line.offers if o.supplier_code == "S1")
-    assert not failing.compliant and [c.name for c in failing.checks if not c.passed] == [
-        "Delivers by the due date"
-    ]
+    assert not failing.compliant and [c.name for c in failing.checks if not c.passed] == ["Delivers by the due date"]
 
     # when the buyer awards it without a reason, then it is refused and nothing is saved
     with pytest.raises(quotes.QuoteError, match="a reason is required"):
@@ -469,9 +467,7 @@ def test_a_qualifying_supplier_that_is_not_the_recommended_one_needs_only_a_writ
     assert shop.execute(text("select count(*) from proposal where action = 'rfq.award_short'")).scalar_one() == 0
 
 
-def test_selecting_other_than_the_recommended_quote_needs_a_written_reason(
-    shop: Session, outbox: Outbox
-) -> None:
+def test_selecting_other_than_the_recommended_quote_needs_a_written_reason(shop: Session, outbox: Outbox) -> None:
     # given the company compares on a weighted score with payment terms only: S1 gives 30 days, S2 none
     selection_rule.save_rule(
         shop,
