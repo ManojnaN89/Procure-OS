@@ -121,8 +121,7 @@ def goods_receipt_timeline(db: Session, gr_no: str) -> list[Event]:
 
 PAYMENT_RUN_ACTIONS = (
     "payment_run.propose", "payment_run.submit_review", "payment_run.step_approved", "payment_run.approve",
-    "payment_run.reject", "payment_run.cancel", "payment_run.file", "payment_run.lapse",
-    "payment_run.item_removed",
+    "payment_run.reject", "payment_run.cancel", "payment_run.file", "payment_run.item_removed",
 )  # fmt: skip
 PAYMENT_ACTIONS = ("payment.record", "payment.settle", "payment.fail", "payment.reverse", "payment.single_signer")
 
@@ -138,7 +137,6 @@ def _payment_run_line(who: _Who, row: dict[str, Any]) -> Event | None:
         "payment_run.approve": "Approved the payment run",
         "payment_run.reject": "Rejected the payment run",
         "payment_run.file": "Made the bank file",
-        "payment_run.lapse": "Cancelled: it was not filed on its date",
         "payment_run.item_removed": f"Left out {after.get('item')}"
         + (f": {after['reason']}" if after.get("reason") else ""),
     }.get(action)
