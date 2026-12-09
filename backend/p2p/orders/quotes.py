@@ -15,6 +15,7 @@ band's approver decides (sourcing/award_approval.py), no order is ever made from
 rows count once final (an operational RFQ) or approved (a period RFQ); proposed, rejected and withdrawn ones do not.
 """
 
+import io
 import json
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,9 @@ from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+import openpyxl
+from openpyxl.styles import Font
+from openpyxl.utils import get_column_letter
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -1296,6 +1300,102 @@ def comparison_as_shown(db: Session, rfq_no: str, today: date, *, explain: bool 
         explain=explain,
         screen=explain,
     )
+
+
+_COMPARISON_HEADERS = [
+    "Line", "Item", "Qty asked", "Qty offered", "Unit", "Needed by", "Supplier code", "Supplier name",
+    "Quote", "Revision", "Unit price (Rs)", "Discount %", "Net price (Rs)", "GST %", "Value before GST (Rs)",
+    "Charges (Rs)", "GST (Rs)", "Compared (Rs)", "With GST (Rs)", "Delivery days", "Delivery date",
+    "Payment days", "Valid until", "Rank", "Score", "Must-haves failed", "Recommended", "Awarded",
+]  # fmt: skip
+_SUPPLIER_HEADERS = [
+    "Supplier code", "Supplier name", "Quote", "Revision", "Valid until", "Freight (Rs)",
+    "Packing and forwarding (Rs)", "Insurance (Rs)", "One-off charge (Rs)", "Goods before GST (Rs)",
+    "GST (Rs)", "With GST (Rs)", "Compared (Rs)", "Terms worth (Rs)", "Payment days", "Warranty (months)",
+    "Lines quoted", "Channel", "Deviations", "Must-haves met",
+]  # fmt: skip
+_MONEY = "#,##0.00"
+
+
+def comparison_workbook(db: Session, rfq_no: str, today: date) -> bytes:
+    """The comparison the RFQ page shows, as an Excel workbook: one row per offer, then each supplier's totals.
+
+    Read only: built from `comparison_as_shown`, so an awarded RFQ downloads as it was awarded. Money cells carry the
+    Decimal amounts themselves; no figure is worked out here."""
+    comp = comparison_as_shown(db, rfq_no, today)
+    book = openpyxl.Workbook()
+    sheet = book.active
+    assert sheet is not None
+    sheet.title = "Comparison"
+    sheet.append([f"Comparison for {rfq_no}"])
+    sheet["A1"].font = Font(bold=True, size=12)
+    sheet.append(["Basis", comp.basis])
+    sheet.append(["Selection rule", f"{comp.rule} (version {comp.rule_version})" if comp.rule_version else comp.rule])
+    sheet.append([
+        "Quotes", f"{comp.counting} counting of {comp.min_quotes} wanted; {comp.quotes_received} received; "
+        f"{comp.invited} invited",
+    ])  # fmt: skip
+    sheet.append(["Recommended supplier", comp.recommended_supplier or ""])
+    if comp.why_recommended:
+        sheet.append(["Why recommended", "; ".join(comp.why_recommended)])
+    sheet.append([])
+    header_row = sheet.max_row + 1
+    sheet.append(_COMPARISON_HEADERS)
+    for cell in sheet[header_row]:
+        cell.font = Font(bold=True)
+    valid_until = {str(s["supplier_code"]): s["valid_until"] for s in comp.suppliers}
+    for line in comp.lines:
+        split_codes = (
+            {part.supplier_code for part in line.split.parts}
+            if line.split_recommended and line.split
+            else set()
+        )  # fmt: skip
+        awarded_codes = {code.strip() for code in (line.awarded or "").split(",") if code.strip()}
+        for offer in line.offers:
+            sheet.append([
+                line.rfq_line_no, line.name, line.qty, offer.qty_offered, line.uom or "", line.need_by,
+                offer.supplier_code, offer.supplier_name, offer.quote_no, offer.revision, offer.unit_price,
+                offer.discount_pct, offer.net_price, offer.gst_rate, offer.value, offer.charges, offer.tax,
+                offer.cost, offer.landed, offer.delivery_days, offer.delivery_date, offer.payment_days,
+                valid_until.get(offer.supplier_code), offer.rank, offer.score, "; ".join(offer.flags),
+                "Yes (split)" if offer.supplier_code in split_codes else "Yes" if line.recommended == offer.supplier_code else "",
+                "Yes" if offer.supplier_code in awarded_codes else "",
+            ])  # fmt: skip
+            row = sheet.max_row
+            for column in (6, 21, 23):
+                sheet.cell(row=row, column=column).number_format = "yyyy-mm-dd"
+            for column in (11, 13, 15, 16, 17, 18, 19):
+                sheet.cell(row=row, column=column).number_format = _MONEY
+    sheet.freeze_panes = f"A{header_row + 1}"
+    widths = (6, 34, 11, 11, 8, 12, 12, 22, 12, 9, 14, 10, 14, 9, 16, 12, 12, 14, 14, 12, 13, 12, 12, 8, 8, 30, 13, 10)
+    for column, width in enumerate(widths, start=1):
+        sheet.column_dimensions[get_column_letter(column)].width = width
+
+    totals = book.create_sheet("Suppliers")
+    totals.append(_SUPPLIER_HEADERS)
+    for cell in totals[1]:
+        cell.font = Font(bold=True)
+    for supplier in comp.suppliers:
+        totals.append([
+            supplier["supplier_code"], supplier["supplier_name"], supplier["quote_no"], supplier["revision"],
+            supplier["valid_until"], supplier["freight"], supplier["packing_forwarding"], supplier["insurance"],
+            supplier["one_off_charge"], supplier["goods_value"], supplier["total_gst"], supplier["total_with_gst"],
+            supplier["total_compared"], supplier["terms_worth"], supplier["quoted_payment_days"],
+            supplier["warranty_months"], supplier["lines_quoted"], supplier["channel"], supplier["deviations"],
+            f"{supplier['must_met']} of {supplier['must_total']}",
+        ])  # fmt: skip
+        row = totals.max_row
+        totals.cell(row=row, column=5).number_format = "yyyy-mm-dd"
+        for column in (6, 7, 8, 9, 10, 11, 12, 13, 14):
+            totals.cell(row=row, column=column).number_format = _MONEY
+    for column, width in enumerate(
+        (12, 24, 12, 9, 12, 12, 16, 12, 14, 16, 12, 14, 14, 14, 12, 12, 11, 12, 20, 13), start=1
+    ):
+        totals.column_dimensions[get_column_letter(column)].width = width
+    totals.freeze_panes = "A2"
+    buffer = io.BytesIO()
+    book.save(buffer)
+    return buffer.getvalue()
 
 
 def award_explanations(db: Session, po_no: str) -> list[dict[str, Any]]:

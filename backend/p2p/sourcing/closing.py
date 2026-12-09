@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.words import count
-from p2p.platform import audit, emails, notifications, reference, tasks, users
+from p2p.platform import audit, emails, notifications, permissions, reference, tasks, users
 from p2p.platform.sod import Actor
 
 ACTOR = Actor("service", "rfq-closing")
@@ -100,7 +100,61 @@ def extend(db: Session, rfq_no: str, user_id: int, new_date: date, reason: str, 
     return {"due_date": new_date.isoformat(), "mailed": mailed}
 
 
-def _tell_suppliers(db: Session, rfq: dict[str, Any], today: date) -> int:
+def resend(db: Session, rfq_no: str, user_id: int, *, today: date) -> dict[str, Any]:
+    """Send the request for quotation again, with its documents, to the invited suppliers that have not replied.
+
+    A supplier that has replied (a quote draft or an inbound mail counts), declined or was never sent the request is
+    left out, as are the other reminders' rules (`reminders.run`): this is the buyer asking again in full, not a
+    reminder, so no reminder is counted. Only while the RFQ is out and still open. Commits."""
+    from p2p.orders import autopilot_release
+
+    autopilot_release.lock_cases(db, autopilot_release.rfq_cases(db, rfq_no))
+    rfq = db.execute(text("select * from rfq where no = :n for update"), {"n": rfq_no}).mappings().first()
+    if rfq is None:
+        raise ClosingError(f"{rfq_no} does not exist", 404)
+    permissions.need(db, user_id, "rfq.send", location=rfq["delivery_location"])
+    if rfq["status"] != "sent":
+        raise ClosingError(
+            f"{rfq_no} is {rfq['status']}; only an RFQ that is out with the suppliers can be resent", 409
+        )
+    if rfq["due_date"] < today:
+        raise ClosingError(f"{rfq_no} closed on {rfq['due_date']:%d %b %Y}; it cannot be resent", 409)
+    codes = [
+        str(row[0])
+        for row in db.execute(
+            text(
+                "select rs.supplier_code from rfq_supplier rs where rs.rfq_no = :n and rs.invited_at is not null "
+                "and rs.responded_at is null and not rs.declined and rs.email is not null "
+                "and not exists (select 1 from quote_draft d where d.rfq_no = rs.rfq_no "
+                "and d.supplier_code = rs.supplier_code) "
+                "and not exists (select 1 from email_message m where m.direction = 'in' and m.linked_type = 'rfq' "
+                "and m.linked_id = rs.rfq_no and strpos(lower(m.from_addr), lower(rs.email)) > 0) "
+                "order by rs.supplier_code"
+            ),
+            {"n": rfq_no},
+        )
+    ]
+    category = db.execute(text("select name from item_category where code = :c"), {"c": rfq["category_code"]}).scalar()
+    mailed = _tell_suppliers(
+        db, dict(rfq), today, extended=False, only=codes, category=str(category) if category else None
+    )
+    audit.record(
+        db, Actor("user", str(user_id)), "rfq.resend", "rfq", rfq_no,
+        after={"suppliers": codes, "mailed": mailed},
+    )  # fmt: skip
+    emails.commit_and_send(db)
+    return {"mailed": mailed, "suppliers": codes}
+
+
+def _tell_suppliers(
+    db: Session,
+    rfq: dict[str, Any],
+    today: date,
+    *,
+    extended: bool = True,
+    only: Any = None,
+    category: str | None = None,
+) -> int:
     from p2p.orders import autopilot_release
     from p2p.sourcing import quote_sheet, rfq_document, service  # noqa: PLC0415 - the service imports neighbours
 
@@ -116,9 +170,13 @@ def _tell_suppliers(db: Session, rfq: dict[str, Any], today: date) -> int:
         ),
         {"n": rfq_no},
     ).all()
+    if only is not None:
+        rows = [row for row in rows if str(row[0]) in only]
     for supplier_code, address, contact in rows:
         code = str(supplier_code)
-        mail = service.invitation_mail(db, rfq, lines, code, contact, company=company, extended=True)
+        mail = service.invitation_mail(
+            db, rfq, lines, code, contact, company=company, extended=extended, category=category
+        )
         pdf_id = rfq_document.keep(db, rfq_no, code, mail.pdf, version=mail.revision) if mail.pdf else None
         message = emails.send_linked_email(
             db, str(address), mail.subject, mail.body, linked_type="rfq", linked_ref=rfq_no, supplier_code=code,
