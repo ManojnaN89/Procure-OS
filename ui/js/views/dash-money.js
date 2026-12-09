@@ -592,7 +592,8 @@
     const match = { tab: "to_check" };
     const grni = { ...plantParams, tab: "grni", as_of: today, filter: "not_invoiced" };
     const invoices = (status) => get(query("/api/invoices", { status }));
-    const blocked = async () => (await invoices("blocked")).filter((row) => row.type === "invoice");
+    // an invoice only waiting for its goods is not finance's work: the server puts it in the queue "waiting"
+    const blocked = async () => (await invoices("blocked")).filter((row) => row.type === "invoice" && row.queue === "hold");
     const pendingDrafts = () => get("/api/invoice-drafts");
     let checkRead;
     const toCheck = () => checkRead ||= Promise.all(TO_CHECK.map(invoices)).then((rows) =>
@@ -643,10 +644,9 @@
           rows: rows.map((row) => {
             const entry = cases.get(row.id);
             const due = byDate(row.due_date, dayOf(entry?.case?.due_at)) <= 0 ? row.due_date : entry.case.due_at;
-            const waiting = Boolean(row.block_why?.waiting); // only goods are missing: awaited, not a fault
-            const badge = waiting ? row.block_why.words : INVOICE_REASONS[row.block] || words(row.block) || "Blocked";
+            const badge = INVOICE_REASONS[row.block] || words(row.block) || "Blocked";
             return {
-              record: row.id, counterparty: row.supplier, amount: money(row.total), badge, tone: waiting ? "neutral" : "danger",
+              record: row.id, counterparty: row.supplier, amount: money(row.total), badge, tone: "danger",
               reason: row.reason, owner: personName(entry?.case?.assignee_name) || personName(entry?.owner) || "Accounts payable",
               due, overdue: entry?.case?.overdue, since: entry?.since,
               ageDays: entry?.age_days, ageUnit: "working day", params: { id: row.id }, action: "Review block",
@@ -797,7 +797,7 @@
             due: row.pay_by, href: link("payments/due", "", { due_through: weekEnd }),
             action: "Plan payment", pending: true })), { value: amount, bad: (rows) => rows.some((row) => row.due <= today) }),
       tile("blocked", "Blocked invoices", "Invoices held from payment while a problem is resolved.", "Review the invoice holds", async () =>
-        (await get("/api/invoices?status=blocked")).filter((row) => row.type === "invoice")
+        (await get("/api/invoices?status=blocked")).filter((row) => row.type === "invoice" && row.queue === "hold")
           .map((row) => ({ record: row.id, item: row.supplier, reason: row.reason || INVOICE_REASONS[row.block],
             amount: UI.money(row.total), since: row.received_on || row.date, href: link("invoices", row.id),
             action: "Review hold", pending: true }))),

@@ -1251,7 +1251,9 @@ def comparison(
     ]
     asked = {str(i["supplier_code"]): sorted(i["line_nos"]) for i in invited if i["line_nos"]}
     suppliers = []
-    price_tolerance = tolerances.in_force(db, as_of).decimal("supplier_price_pct", "2")
+    price_tolerance = tolerances.in_force(db, as_of).decimal(
+        "supplier_price_buyer_pct", "2"
+    )  # a quote's rise on the last price
     due_date = min((line["need_by"] for line in lines if line["need_by"]), default=None)
     stated_days = [int(q["quoted_payment_days"]) for q in quotes if q["quoted_payment_days"] is not None]
     shortest_credit = min(stated_days, default=None)

@@ -2478,7 +2478,7 @@ const RequisitionsView = {
       label: "Request trail", stopped, compact: true,
       request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }), this.esc(r.requested_by || "")] },
       // a request the system made needs no approval, so it has no Approved step; a person's approval or the value rule's shows
-      approved: !(approval.policy && UI.isAutomatedActor(p.requester)) && { done: approval.approved,
+      approved: !(approval.policy && (p.system_made || UI.isAutomatedActor(p.requester))) && { done: approval.approved,
         bad: ["rejected", "returned"].includes(approval.status), lines: [approvedLine],
         by: approval.policy ? "automatically" : approval.name },
       rfq: (docs.liveRfqs.length || (p.buying?.rfq?.lines || 0) > 0) && { href: only(docs.liveRfqs, "rfqs"),

@@ -188,10 +188,16 @@ tolerances:
       - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
       - [receipt_over_pct, "0.00", Receipt above ordered quantity is not accepted]
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
-      - [supplier_price_pct, "2.00", Supplier price rise a buyer may accept up to this percent; above it the purchase manager decides]
+      - [supplier_price_pct, "2.00", "Supplier price rise the Autopilot may accept by itself (zero from 9 Dec: the buyer decides every supplier price change)"]
+      - [supplier_price_buyer_pct, "2.00", "Supplier price rise a buyer may accept (since 9 Dec the buyer decides every supplier price change, of any size)"]
       - [supplier_date_days, "3", Supplier delivery date slip accepted by the agent up to this many days]
       - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
   - version: 2
+    effective_from: "2026-12-09"
+    note: "Every supplier price change is decided by the buyer, whatever its size and however it comes in (owner, 9 Dec)"
+    changes:
+      - [supplier_price_pct, ANY, "0.00", "No supplier price rise is accepted automatically. The buyer decides each one, whatever its size."]
+  - version: 3
     effective_from: "2027-01-01"  # waiting to start
     note: "IT hardware: rupee tolerance per line raised"
     changes:

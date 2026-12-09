@@ -395,80 +395,66 @@ def test_a_price_rise_within_the_tolerance_on_the_buyers_own_order_goes_to_the_p
     assert shop.execute(text("select unit_price from po_line")).scalar_one() == D("100.0000")
 
 
-def test_a_price_rise_just_above_the_tolerance_needs_the_purchase_manager(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+def test_a_price_rise_above_the_old_tolerance_is_decided_by_the_buyer_too(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _price_rule(shop)
     po_no, logins, token = _sent(shop, outbox)
     submitted = answer(client, outbox.sent, token, {"action": "change", "price_1": "102.01", "reason": "steel price"})
     shop.rollback()
-    change_id, within, status = shop.execute(text("select id, within_tolerance, status from po_change")).one()
+    change_id, status = shop.execute(text("select id, status from po_change")).one()
     slug = shop.info["slug"]
-    buyer, director = _headers(slug, logins["buyer"], "Buyer"), _headers(slug, logins["director"], "Approver")
-    manager = _headers(slug, logins["procurement"], "Approver")
+    buyer, manager = _headers(slug, logins["buyer"], "Buyer"), _headers(slug, logins["procurement"], "Approver")
 
-    # the supplier's answer immediately creates a proposal for the purchase manager
-    assert submitted.status_code == 200 and "purchase manager will review" in submitted.text
-    assert within is False and status == "waiting_approval"
-    shop.rollback()
+    # the supplier's answer is the buyer's to decide: one task for the buyer, nothing for the purchase manager
+    assert submitted.status_code == 200 and status == "proposed"
     assert shop.execute(text("select unit_price, version from po_line join po on po.no = po_line.po_no")).one() == (
         D("100.0000"), 1,
     )  # fmt: skip
-    task = shop.execute(text("select assignee from task where kind = 'supplier_price_change'")).scalar_one()
-    assert task == logins["procurement"]
-    # the buyer and another approver cannot accept it; the purchase manager can
     assert (
-        client.post(f"/api/supplier-changes/{change_id}/decide", json={"accept": True}, headers=buyer).status_code
+        shop.execute(text("select assignee from task where kind = 'supplier_change'")).scalar_one() == logins["buyer"]
+    )
+    assert shop.execute(text("select count(*) from task where kind = 'supplier_price_change'")).scalar_one() == 0
+    # only a buyer decides it; the buyer's acceptance makes the new version (the order's own approval follows)
+    assert (
+        client.post(f"/api/supplier-changes/{change_id}/decide", json={"accept": True}, headers=manager).status_code
         == 403
     )
-    assert (
-        client.post(f"/api/supplier-changes/{change_id}/decide", json={"accept": True}, headers=director).status_code
-        == 403
-    )
-    done = client.post(f"/api/supplier-changes/{change_id}/decide", json={"accept": True}, headers=manager)
+    done = client.post(f"/api/supplier-changes/{change_id}/decide", json={"accept": True}, headers=buyer)
 
     assert done.status_code == 200
     shop.rollback()
     assert shop.execute(text("select unit_price from po_line")).scalar_one() == D("102.0100")
     assert shop.execute(text("select version from po")).scalar_one() == 2
-    assert shop.execute(text("select status, decided_by from proposal")).one() == ("approved", logins["procurement"])
-    assert _audit(shop, "po.change_referred") == 1 and _audit(shop, "proposal.approved") == 1
+    assert shop.execute(text("select count(*) from proposal where action = 'po.supplier_price'")).scalar_one() == 0
 
 
-def test_the_purchase_manager_may_reject_a_price_rise(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+def test_the_buyer_may_reject_a_large_price_rise(shop: Session, outbox: Outbox) -> None:  # noqa: F811
     _price_rule(shop)
     _, logins, token = _sent(shop, outbox)
     answer(client, outbox.sent, token, {"action": "change", "price_1": "130"})
     shop.rollback()
     change_id = shop.execute(text("select id from po_change")).scalar_one()
-    slug = shop.info["slug"]
     got = client.post(
         f"/api/supplier-changes/{change_id}/decide",
         json={"accept": False, "note": "too high"},
-        headers=_headers(slug, logins["procurement"], "Approver"),
+        headers=_headers(shop.info["slug"], logins["buyer"], "Buyer"),
     )
 
     assert got.status_code == 200
     shop.rollback()
     assert shop.execute(text("select status from po_change")).scalar_one() == "rejected"
-    assert shop.execute(text("select status from proposal")).scalar_one() == "rejected"
     assert shop.execute(text("select unit_price from po_line")).scalar_one() == D("100.0000")
 
 
 @pytest.mark.parametrize(
-    ("limit", "prior_price", "expected_price", "expected_version"),
-    [
-        ("1020.00", "100", "102.00", 2),
-        ("1019.99", "100", "100.00", 1),
-        ("1020.00", "90", "100.00", 1),
-    ],
-    ids=["at-limit", "one-paisa-over-limit", "price-check-fails"],
+    ("limit", "prior_price"),
+    [("1020.00", "100"), ("1019.99", "100"), ("1020.00", "90")],
+    ids=["every-check-passes", "one-paisa-over-limit", "price-check-fails"],
 )
-def test_a_two_percent_supplier_price_rise_requires_both_autopilot_checks(
+def test_a_two_percent_supplier_price_rise_waits_for_the_buyer_whatever_the_autopilot_checks_say(
     shop: Session,
     outbox: Outbox,  # noqa: F811
     limit: str,
     prior_price: str,
-    expected_price: str,
-    expected_version: int,
 ) -> None:
     # Given an authenticated supplier's order with ten units at 100 and a previous paid price.
     po_no, _, token = _sent(shop, outbox)
@@ -489,16 +475,12 @@ def test_a_two_percent_supplier_price_rise_requires_both_autopilot_checks(
     # When the supplier asks for exactly two percent more.
     done = answer(client, outbox.sent, token, {"action": "change", "price_1": "102.00"})
 
-    # Then the amended taxable amount at the limit passes, and a failed check leaves the buyer a decision.
+    # Then nothing changes on the order: the change waits for the buyer (the owner's rule of 9 Dec).
     assert done.status_code == 200
     shop.rollback()
-    assert shop.execute(text("select version, taxable from po")).one() == (
-        expected_version, D(expected_price) * 10,
-    )  # fmt: skip
-    assert shop.execute(text("select unit_price from po_line")).scalar_one() == D(expected_price)
-    assert shop.execute(text("select status from po_change")).scalar() == (
-        "proposed" if expected_version == 1 else None
-    )
+    assert shop.execute(text("select version, taxable from po")).one() == (1, D("1000.00"))
+    assert shop.execute(text("select unit_price from po_line")).scalar_one() == D("100.00")
+    assert shop.execute(text("select status from po_change")).scalar() == "proposed"
 
 
 # ---- a decline -----------------------------------------------------------------------------------------

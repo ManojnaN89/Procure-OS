@@ -174,7 +174,10 @@ def late_deliveries(c: Context) -> list[Finding]:
 
 
 def invoices_blocked_long(c: Context) -> list[Finding]:
+    from p2p.platform import invoice_api  # noqa: PLC0415 - the invoice screens' API builds on the platform
+
     limit = c.days("invoice_block_alert_days", 3)
+    waiting = invoice_api.waiting_numbers(c.db)  # only waiting for goods: nothing for AP to do, so no alert
     out = []
     for no, number, since, reason in c.db.execute(
         text(
@@ -183,7 +186,7 @@ def invoices_blocked_long(c: Context) -> list[Finding]:
         )
     ):
         waited = c.waited(since)
-        if waited > limit:
+        if waited > limit and no not in waiting:
             out.append(
                 Finding(
                     "invoice_blocked", "invoice", no, "medium", f"Invoice {number} has been blocked for {waited} working days",

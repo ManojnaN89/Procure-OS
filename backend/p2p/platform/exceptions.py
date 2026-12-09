@@ -29,7 +29,7 @@ from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.payment import bank_return_reason
 from p2p.formulas.words import job_name, place_words, unit_words
 from p2p.invoices import release
-from p2p.invoices.service import asked_or_confirmed
+from p2p.invoices.service import READ_PERMISSIONS, asked_or_confirmed
 from p2p.orders import document as po_document
 from p2p.orders.workflow import NO_APPROVER
 from p2p.platform import alerts, permissions
@@ -192,6 +192,9 @@ class Stuck:
     act: str | None = None  # the permission of who acts; None when only the named people act
     people: frozenset[str] = frozenset()  # the people (org codes) named to act
     see: tuple[str, ...] = ()  # permissions that let someone see the row (besides the people named)
+    hidden_from: tuple[
+        str, ...
+    ] = ()  # permissions whose holders do not see the row (the administrator's overview still does)
     not_by: frozenset[str] = frozenset()  # logins that may not act on it (segregation of duties)
     check: Callable[[int], bool] | None = None  # a further test of whether a login may act
     case: dict[str, Any] | None = None  # a case the row's screen closes (a demand change): its task and outcomes
@@ -242,6 +245,7 @@ def _invoices(db: Session) -> Iterator[Stuck]:
         "coalesce(s.trade_name, s.legal_name) as supplier, "
         "(select array_agg(distinct r) from match_result m, unnest(coalesce(m.reasons, array[m.reason_codes])) r "
         " where m.invoice_no = i.no and m.result = 'blocked' and m.resolved_at is null) as reasons, "
+        "(select min(l.po_no) from invoice_line l where l.invoice_no = i.no) as po_no, "
         "p.payload as release, p.proposed_by_id as asker, p.required_permission "
         "from invoice i left join proposal p on p.action = 'invoice.release_block' and p.status = 'pending' "
         "and p.payload->>'invoice' = i.no "
@@ -299,9 +303,11 @@ def _invoices(db: Session) -> Iterator[Stuck]:
                 next_step="Confirm the service that was done (Confirm services); the invoice is then matched again",
             )  # fmt: skip
         elif set(reasons) == {matching.QTY} and (wait := _goods_wait(db, no)):
+            # waiting for goods is the Store's and the buyer's; Finance has nothing to do on it, so Finance never sees it here
             yield Stuck(
-                **common, reason=f"{WAITING_WORDS}. {reason}", owner="Store", amount=amount, act="invoice.match",
-                see=see, next_step=wait, calm=True,
+                **{**common, "link": f"#/purchase-orders/{quote(r['po_no'], safe='')}" if r["po_no"] else "#/receiving"},
+                reason=f"{WAITING_WORDS}. {reason}", owner="Store", amount=amount, act="grn.create",
+                see=("grn.create", "po.create"), hidden_from=READ_PERMISSIONS, next_step=wait, calm=True,
             )  # fmt: skip
         else:
             owner, act, step = INVOICE_NEXT.get(reasons[0] if reasons else "", AP)
@@ -1036,6 +1042,8 @@ def _may_act(s: Stuck, user_id: int, me: str | None, granted: set[str]) -> bool:
 def action_refusal(s: Stuck, user_id: int, me: str | None, granted: set[str]) -> str | None:
     if s.refusal is None and me is not None and me in s.people:
         return None
+    if granted & set(s.hidden_from):
+        return "this is not their work"
     if s.act is None:
         return "only a person assigned to this step may act"
     if s.act not in granted:
@@ -1165,6 +1173,8 @@ def for_user(
         if kind and s.kind != kind:
             continue
         if not (overview or (me is not None and me in s.people) or granted & set(s.see)):
+            continue
+        if granted & set(s.hidden_from) and not overview:
             continue
         acts = _may_act(s, user_id, me, granted)
         if mine and not acts:

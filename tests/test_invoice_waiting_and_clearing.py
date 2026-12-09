@@ -29,9 +29,9 @@ from p2p.formulas.calendar import business_today
 from p2p.invoices import hold_tasks, notes, rematch, rematch_jobs, runs
 from p2p.invoices import service as invoices
 from p2p.main import app
-from p2p.orders import changes, dispatch, workflow
+from p2p.orders import changes, confirmation, dispatch, workflow
 from p2p.orders import service as orders
-from p2p.platform import boards, exceptions, permissions, users, worker
+from p2p.platform import boards, exception_cases, exceptions, permissions, users, worker
 from p2p.platform.sod import Actor
 
 D = Decimal
@@ -74,7 +74,7 @@ def test_a_bill_before_the_goods_waits_for_goods_is_not_payable_and_clears_when_
     po_no, _ = _sent(ledger, qty="10", price="100")
     held = _invoice(ledger, po_no, "10", "100", number="EARLY")
     assert (held.status, held.reasons) == ("blocked", [m.QTY])
-    login, ap = _ap(ledger)
+    _, ap = _ap(ledger)
     person = _person(ledger, "Finance")
 
     # when AP looks at the list and the invoice
@@ -82,7 +82,7 @@ def test_a_bill_before_the_goods_waits_for_goods_is_not_payable_and_clears_when_
     opened = client.get(f"/api/invoices/{held.no}", headers=ap).json()
 
     # then it reads as waiting for goods in a neutral tone, and is still blocked from payment in the data
-    assert listed["queue"] == "hold" and listed["status"] == "blocked" and listed["block"] == "match"
+    assert listed["queue"] == "waiting" and listed["status"] == "blocked" and listed["block"] == "match"
     assert listed["block_why"]["words"] == "Waiting for goods" and listed["block_why"]["waiting"] is True
     assert listed["block_why"]["waiting_for"] == "Store"
     assert opened["block_why"] == listed["block_why"]
@@ -91,17 +91,11 @@ def test_a_bill_before_the_goods_waits_for_goods_is_not_payable_and_clears_when_
     problem = runs.invoice_problem(ledger, held.no, TODAY, 0, ignore_window=True)
     assert problem is not None and problem.startswith("blocked")
 
-    # and the Finance dashboard says the same, with no red on it
+    # and Finance has nothing to do on it: no card, no queue row (the rest is in the tests below)
     board = boards.build(ledger, person, "finance")
     (card,) = [k for k in board["kpis"] if k["key"] == "blocked"]
-    assert card["value"] == "1" and "1 waiting for goods" in card["sub"] and card["tone"] == ""
-    (row,) = [r for r in board["queue"] if r["record"] == held.no]
-    assert row["reason"] == "Waiting for goods" and row["tone"] == ""
-
-    # and the Exceptions screen shows it as waiting for the Store, neutral whatever its age
-    case = next(r for r in exceptions.for_user(ledger, login, TODAY, WEEKDAYS) if r["ref"] == held.no)
-    assert case["reason"].startswith("Waiting for goods") and case["owner"] == "Store" and case["tone"] == "neutral"
-    assert case["next_step"].startswith("Wait for the goods")
+    assert card["value"] == "0" and card["tone"] == ""
+    assert not [r for r in board["queue"] if r["record"] == held.no]
 
     # when the receipt is posted
     posted = _receive(ledger, po_no, "10")
@@ -109,6 +103,144 @@ def test_a_bill_before_the_goods_waits_for_goods_is_not_payable_and_clears_when_
     # then it is matched again by itself and approved
     assert posted.rematched == [held.no]
     assert _status(ledger, held.no) == ("approved", "none")
+
+
+def _two_holds(ledger: Session) -> tuple[str, str, str]:
+    """One invoice only waiting for its goods and one held for a price above the order: (waiting, price held, the
+    waiting one's order)."""
+    po_wait, logins = _sent(ledger, qty="10", price="100")
+    waiting = _invoice(ledger, po_wait, "10", "100", number="EARLY")
+    po_price, _ = _sent(ledger, qty="11", price="100", logins=logins)
+    _receive(ledger, po_price, "11")
+    priced = _invoice(ledger, po_price, "11", "110", number="DEAR")
+    assert (waiting.reasons, priced.reasons) == ([m.QTY], [m.PRICE])
+    return waiting.no, priced.no, po_wait
+
+
+def test_finance_does_not_count_or_list_an_invoice_that_only_waits_for_goods(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given one invoice waiting for its goods and one held for its price
+    waiting, priced, _ = _two_holds(ledger)
+    login, ap = _ap(ledger)
+    person = _person(ledger, "Finance")
+
+    # when Finance reads its dashboard, its side-menu badges and the invoice list
+    board = boards.build(ledger, person, "finance")
+    badges = client.get(
+        "/api/workspace/finance-menu-counts", headers=_headers(ledger.info["slug"], person.user_id, "Finance")
+    )
+    listed = {r["id"]: r for r in client.get("/api/invoices", headers=ap).json()}
+
+    # then the cards, the table and the badge count only the price hold
+    (card,) = [k for k in board["kpis"] if k["key"] == "blocked"]
+    assert card["value"] == "1" and "waiting" not in card["sub"]
+    assert [r["record"] for r in board["queue"] if r["record"] in (waiting, priced)] == [priced]
+    on_hold = [r["id"] for r in listed.values() if r["queue"] == "hold"]
+    assert on_hold == [priced]
+    assert badges.json()["hold"] == len(on_hold) == 1 and badges.json()["invoices"] == badges.json()["new"] + 1
+
+    # and the waiting invoice is a held one in the data, never payable, and in no queue of work
+    assert listed[waiting]["queue"] == "waiting" and listed[waiting]["to_check"] is False
+    assert _status(ledger, waiting) == ("blocked", "match")
+    assert runs.invoice_problem(ledger, waiting, TODAY, 0, ignore_window=True)
+    assert waiting in worker_alerts_skipped(ledger) and priced not in worker_alerts_skipped(ledger)
+    assert exceptions.for_user(ledger, login, TODAY, WEEKDAYS) and waiting not in {
+        r["ref"] for r in exceptions.for_user(ledger, login, TODAY, WEEKDAYS)
+    }
+
+
+def worker_alerts_skipped(db: Session) -> set[str]:
+    """The invoices only waiting for goods, as the Finance counts and alerts leave them out."""
+    from p2p.platform import invoice_api  # noqa: PLC0415
+
+    return invoice_api.waiting_numbers(db)
+
+
+def test_a_waiting_invoice_is_still_found_in_all_and_in_search_with_its_order_and_buyer(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an invoice waiting for its goods
+    waiting, _, po_no = _two_holds(ledger)
+    _, ap = _ap(ledger)
+
+    ledger.execute(text("update org_user set name = 'Asha Buyer' where code = 'U3'"))
+    ledger.execute(text("update po set buyer = 'U3' where no = :n"), {"n": po_no})
+    ledger.commit()
+
+    # when Finance reads the register (the All tab and the search read these rows)
+    row = next(r for r in client.get("/api/invoices", headers=ap).json() if r["id"] == waiting)
+
+    # then it is there with its status in words, since when, its order and the order's buyer
+    assert row["block_why"]["words"] == "Waiting for goods" and row["status"] == "blocked"
+    assert row["received_on"] == TODAY.isoformat() and row["orders"] == [po_no]
+    assert row["buyer"] == "Asha Buyer"
+
+
+def test_the_exceptions_screen_shows_a_waiting_invoice_to_the_store_and_the_buyer_not_to_finance(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an invoice waiting for its goods, and a small company's Finance that also records receipts (as in Apex)
+    waiting, priced, po_no = _two_holds(ledger)
+    ledger.execute(
+        text("insert into role_permission (role, action) values ('AP', 'grn.create') on conflict do nothing")
+    )
+    ledger.commit()
+    slug, sfx = ledger.info["slug"], ledger.info["sfx"]
+    finance = _ap(ledger)[0]
+    store = users.create_user(slug, f"store-w{sfx}@x.example", PASSWORD, "Stores", "Store")
+    buyer = users.create_user(slug, f"buyer-w{sfx}@x.example", PASSWORD, "Buying", "Buyer")
+
+    # when each of them opens the Exceptions screen
+    def seen(login: int) -> dict[str, dict[str, Any]]:
+        return {r["ref"]: r for r in exceptions.for_user(ledger, login, TODAY, WEEKDAYS)}
+
+    # then Finance sees the price hold and not the wait; the Store and the buyer see the wait, owned by the Store
+    assert priced in seen(finance) and waiting not in seen(finance)
+    for login in (store, buyer):
+        row = seen(login)[waiting]
+        assert row["owner"] == "Store" and row["tone"] == "neutral" and row["link"] == f"#/purchase-orders/{po_no}"
+        assert priced not in seen(login)
+
+    # and nobody in Finance can be given the case: it is not theirs even when they hold the permission it needs
+    assert exceptions.action_refusal(
+        next(s for s in exceptions.collect(ledger, TODAY, WEEKDAYS) if s.ref == waiting), finance, None,
+        set(permissions.granted(ledger, finance)),
+    )  # fmt: skip
+
+
+def test_nobody_is_given_a_case_for_an_invoice_that_only_waits_for_goods(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given an invoice waiting for its goods and one held for its price
+    waiting, priced, _ = _two_holds(ledger)
+    _ap(ledger)  # someone who may act on the price hold
+
+    # when the sweep gives every stuck row its case
+    exception_cases.sweep(ledger, ledger.info["slug"], datetime.now(UTC))
+
+    # then the price hold has its case and the wait has none (it is shown, in neutral, to the Store and the buyer)
+    ledger.rollback()
+    keys = set(ledger.execute(text("select case_key from task where kind = 'exception'")).scalars())
+    assert f"invoice:{priced}" in keys and f"invoice:{waiting}" not in keys
+
+
+def test_when_the_goods_are_received_the_invoice_clears_and_is_new_work_for_finance(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an invoice waiting for its goods, and Finance's New count and the invoice list as they stand
+    waiting, _, po_no = _two_holds(ledger)
+    _, ap = _ap(ledger)
+    finance = _headers(ledger.info["slug"], _person(ledger, "Finance").user_id, "Finance")
+    before = client.get("/api/workspace/finance-menu-counts", headers=finance).json()
+
+    # when the goods are received
+    posted = _receive(ledger, po_no, "10")
+
+    # then the match passes by itself and the invoice is approved, in no hold, and it is in Finance's New list
+    assert posted.rematched == [waiting]
+    row = next(r for r in client.get("/api/invoices", headers=ap).json() if r["id"] == waiting)
+    assert (row["status"], row["queue"], row["block_why"]) == ("approved", "new", None)
+    assert row["goods_arrived"] is True and row["to_check"] is True
+    after = client.get("/api/workspace/finance-menu-counts", headers=finance).json()
+    assert (after["new"], after["hold"]) == (before["new"] + 1, before["hold"])
+    assert waiting not in worker_alerts_skipped(ledger)
 
 
 @pytest.mark.parametrize(
@@ -382,40 +514,45 @@ def test_a_price_hold_clears_when_the_orders_price_is_changed_in_an_approved_ver
     assert f"changed in version {made['version']}" in row["reason"] and row["actor_id"] == "rematch"
 
 
-def test_a_price_the_supplier_changes_within_the_automatic_limit_clears_the_invoice_held_for_it(
+def test_a_price_the_supplier_asks_and_the_buyer_accepts_clears_the_invoice_held_for_it(
     ledger: Session, outbox: Outbox  # noqa: F811
 ) -> None:  # fmt: skip
-    # given an order at 100 part received, an invoice at 102 held for its price (no tolerance), and the company's
-    # automatic limits for a supplier's price change
-    po_no, _, token = _sent_with_link(ledger, outbox)
+    # given an order at 100 part received and an invoice at 102 held for its price (no tolerance)
+    po_no, logins, token = _sent_with_link(ledger, outbox)
     _amendment_bands(ledger)
     ledger.execute(text("update tolerance set value = '0' where key in ('price_pct', 'price_abs')"))
-    ledger.execute(text("""
-        insert into order_history (po_no, line_no, item_code, location_code, ordered_on, qty, uom, unit_price)
-        select 'HIST-FX6', 1, l.item_code, p.ship_to_location, '2026-11-01', 10, l.uom, 100
-        from po p join po_line l on l.po_no = p.no where p.no = :po
-    """), {"po": po_no})  # fmt: skip
-    ledger.execute(text("update autopilot_policy_version set enabled = true, autopilot_limit = 50000"))
-    ledger.execute(
-        text("insert into tolerance (key, value, category_code) values ('supplier_price_buyer_pct', '5', 'ANY')")
-    )
     ledger.commit()
     _receive(ledger, po_no, "4")
     held = _invoice(ledger, po_no, "4", "102", number="SUPPLIER-PRICE")
     assert (held.status, held.reasons) == ("blocked", [m.PRICE])
 
-    # when the supplier asks for 102 from its link (which answers an order still marked sent) and it is applied
+    # when the supplier asks for 102 from its link: nothing moves by itself, the invoice stays held
     ledger.execute(text("update po set status = 'sent' where no = :p"), {"p": po_no})
     ledger.commit()
     done = answer(client, outbox.sent, token, {"action": "change", "price_1": "102"})
     assert done.status_code == 200
     ledger.rollback()
+    assert ledger.scalar(text("select unit_price from po_line where po_no = :po"), {"po": po_no}) == D("100")
+    assert _status(ledger, held.no) == ("blocked", "match")
 
-    # then the order is at 102 in a new version and the invoice is matched again and approved
+    # and when the buyer accepts it, the order is at 102 in a new version and the invoice is matched again
+    change = ledger.scalar(text("select id from po_change"))
+    confirmation.decide(ledger, ledger.info["slug"], change, logins["buyer"], accept=True)
+    ledger.rollback()
+    assert (
+        ledger.scalar(text("select status from po")) == "submitted"
+    )  # the new version goes through the order's approval
+    assert _status(ledger, held.no) == (
+        "blocked",
+        "match",
+    )  # and the invoice waits for it (an order being approved again)
+    workflow.approve(ledger, ledger.info["slug"], po_no, logins["procurement"])
+    rematch.sweep(ledger)  # the nightly check matches it again once the order's version is approved
+    ledger.rollback()
     assert ledger.scalar(text("select unit_price from po_line where po_no = :po"), {"po": po_no}) == D("102")
     assert _status(ledger, held.no) == ("approved", "none")
     (row,) = _audit(ledger, "invoice.auto_cleared", held.no)
-    assert f"on {po_no} changed in version 2" in row["reason"]
+    assert "no longer applies" in row["reason"]
 
 
 def test_a_price_on_an_order_whose_new_version_is_not_approved_yet_is_not_matched(

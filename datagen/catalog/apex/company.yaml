@@ -209,7 +209,8 @@ tolerances:
       - [small_diff_abs, "100.00", Total invoice difference up to this amount is accepted]
       - [receipt_over_pct, "2.00", Receipt above ordered quantity by this percent is accepted]
       - [supplier_change_pct, "5.00", Supplier quantity change noted by the agent up to this percent]
-      - [supplier_price_pct, "2.00", Maximum supplier price rise eligible for Autopilot when its value and price checks pass. Above it the Manager decides.]
+      - [supplier_price_pct, "2.00", "Supplier price rise the Autopilot may accept by itself (zero from 9 Dec: the buyer decides every supplier price change)"]
+      - [supplier_price_buyer_pct, "2.00", "Supplier price rise a buyer may accept (since 9 Dec the buyer decides every supplier price change, of any size)"]
       - [supplier_date_days, "3", Maximum automatic supplier delivery slip in calendar days. Longer slips go to the buyer.]
       - [gstr2b_diff_abs, "1.00", GSTR-2B and our books agree when each tax head and the taxable value differ by at most this]
   - version: 2
@@ -218,6 +219,11 @@ tolerances:
     changes:
       - [qty_pct, ANY, "0.00", Invoiced quantity above received quantity is not allowed]
       - [price_abs, ANY, "300.00", Or by this many rupees per line]
+  - version: 3
+    effective_from: "2026-12-09"
+    note: "Every supplier price change is decided by the buyer, whatever its size and however it comes in (owner, 9 Dec)"
+    changes:
+      - [supplier_price_pct, ANY, "0.00", "No supplier price rise is accepted automatically. The buyer decides each one, whatever its size."]
 
 # The market-gap thresholds (D41, task 12.5): recommended defaults that still need validation with the company (O2)
 price_thresholds:

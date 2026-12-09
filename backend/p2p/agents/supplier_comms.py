@@ -642,6 +642,13 @@ def _for_a_person(
     draft: str | None = None
     detail = ""
     sla = 24
+    if (
+        reading.type == "price_change"
+        and line is not None
+        and reading.new_price is not None
+        and confirmation.already_asked(db, po_no, "price", int(line["line_no"]), str(reading.new_price))
+    ):
+        return Handled("noted", reading.type, "the same price change is already with the buyer")
     if reading.type == "price_change":
         change = rules.price_change_pct(reading.old_price, reading.new_price)
         detail = f" by {change}%" if change is not None else ""

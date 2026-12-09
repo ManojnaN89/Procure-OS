@@ -58,6 +58,25 @@ def _event(at: Any, who: tuple[str, bool], what: str) -> Event:
     return {"at": at.isoformat() if hasattr(at, "isoformat") else at, "who": who[0], "automated": who[1], "what": what}
 
 
+MADE_AND_SENT = {"rfq": ("rfq.create", "rfq.send"), "po": ("po.create", "po.send")}
+
+
+def made_and_sent(db: Session, entity: str, no: str, who: _Who | None = None) -> dict[str, Event]:
+    """When and by whom a quotation request or an order was made (`made`) and last sent (`sent`), from the audit log.
+    The History of the request it came from and the document's own timeline both read these rows, so they cannot tell
+    two stories; a step with no audit row is absent."""
+    who = who or _Who(db)
+    made, sent = MADE_AND_SENT[entity]
+    found: dict[str, Event] = {}
+    for row in _audit(db, entity, no, (made, sent)):
+        event = _event(row["at"], who.actor(row["actor_type"], row["actor_id"]), "")
+        if row["action"] == made:
+            found.setdefault("made", event)
+        else:
+            found["sent"] = event
+    return found
+
+
 def _audit(db: Session, entity: str, ref: str, actions: tuple[str, ...]) -> list[dict[str, Any]]:
     return [
         dict(r)
@@ -383,6 +402,7 @@ def rfq_timeline(db: Session, rfq_no: str) -> list[Event]:
     names = sorted(who.suppliers.get(str(c), str(c)) for c in invited)
     events: list[Event] = []
     if rfq["sent_at"]:
+        sent_at = made_and_sent(db, "rfq", rfq_no, who).get("sent", {}).get("at") or rfq["sent_at"]
         sender = (
             who.person(rfq["confirmed_by"])
             if rfq["confirmed_by"] and rfq["confirmed_via"] != "autopilot"
@@ -391,7 +411,7 @@ def rfq_timeline(db: Session, rfq_no: str) -> list[Event]:
         due = f" · replies due {_day(rfq['due_date'])}" if rfq["due_date"] else ""
         events.append(
             _event(
-                rfq["sent_at"],
+                sent_at,
                 sender,
                 f"Sent to {len(names)} {'supplier' if len(names) == 1 else 'suppliers'}: {_names(names)}{due}",
             )
@@ -419,9 +439,8 @@ def rfq_timeline(db: Session, rfq_no: str) -> list[Event]:
     ).mappings()
     made: dict[Any, list[str]] = {}
     for o in orders:
-        made.setdefault(o["created_at"], []).append(
-            f"{o['no']} ({who.suppliers.get(o['supplier_code'], o['supplier_code'])})"
-        )
+        at = made_and_sent(db, "po", o["no"], who).get("made", {}).get("at") or o["created_at"]
+        made.setdefault(at, []).append(f"{o['no']} ({who.suppliers.get(o['supplier_code'], o['supplier_code'])})")
     for at, items in made.items():
         events.append(_event(at, (AUTOMATED, True), f"Created {_names(items)}"))
     for r in db.execute(

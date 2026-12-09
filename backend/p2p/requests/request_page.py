@@ -21,7 +21,7 @@ from p2p.formulas.words import count
 from p2p.mrp.buy_preview import Buying, Route, describe, likely_suppliers, route_of, short_name, supplier_word
 from p2p.mrp.run_page import money
 from p2p.orders.quotes import last_paid
-from p2p.platform import reference
+from p2p.platform import reference, timeline
 from p2p.platform.rows import rows
 from p2p.receiving import quality_steps
 from p2p.requests import request_tabs
@@ -98,6 +98,18 @@ def origin(db: Session, head: dict[str, Any]) -> Origin:
     if ref.startswith("assistant:"):
         return Origin("assistant", "Asked in plain words", None, who, f"Raised by {who} with the assistant")
     return Origin("person", "Request by a person", None, who, f"Raised by {who}")
+
+
+def requested_by(head: dict[str, Any]) -> str:
+    """Who asked, as the list, the header and the trail all say it: the person (with the store check that raised the
+    request, when one did), else the department, else the system. `head` is the request row with its names."""
+    person = head.get("requester_name")
+    check = head.get("stock_check_no")
+    if check:
+        person = " · ".join(filter(None, (f"Stock check {check}", person or head.get("owner_name"))))
+    return str(
+        person or head.get("requester_label") or ("System" if head.get("stock_shortfall") else "Automatic restock")
+    )
 
 
 def _auto_band(db: Session, on: date) -> Decimal | None:
@@ -548,7 +560,11 @@ def _checks(
             else {"tone": "pass", "title": "No similar open request", "detail": "checked when it was raised"}
         )
     total = Decimal(head["total_value"])
-    if auto is not None and total > auto:
+    if approved_by == "policy" and _by_person(who.by) == AUTOMATED:
+        # a request the system made is approved when made, at any value: the limit is not tested (the History and the
+        # Approval tab say the same)
+        checks.append({"tone": "pass", "title": "No approval needed", "detail": "made by the system"})
+    elif auto is not None and total > auto:
         if wait:
             decided = "needs you" if wait["you"] else f"needs {wait['name']}"
         elif approved_by and approved_by != "policy":
@@ -651,6 +667,28 @@ def _by_person(who: str | None) -> str:
     return AUTOMATED if not who or who in ("Autopilot", "Automatic", "System") else who
 
 
+def _logged(db: Session, no: str, action: str, stored: datetime | date | None) -> str | None:
+    """When a request step happened, from the audit log (the one clock every History reads); the stored date only when
+    the log has no row for it."""
+    found = rows(
+        db,
+        "select at from audit_event where entity = 'request' and entity_id = :n and action = :a order by id limit 1",
+        n=no,
+        a=action,
+    )
+    return _iso(found[0]["at"]) if found else _iso(stored)
+
+
+def _who(step: dict[str, Any] | None) -> str:
+    """Who took a step the audit log recorded: a person's name, else an automated action."""
+    return str(step["who"]) if step else AUTOMATED
+
+
+def _at(step: dict[str, Any] | None, stored: str | None) -> str | None:
+    """When it was done, from the audit log; the stored date only for a step the audit log has no row for."""
+    return str(step["at"]) if step else stored
+
+
 def _automatic_approval(db: Session, head: dict[str, Any]) -> dict[str, Any]:
     """The one history line for a request nobody had to approve: a request the system made says where from (the source
     the decision rested on, as its audit row kept it); a person's says what limit its value was within."""
@@ -660,7 +698,7 @@ def _automatic_approval(db: Session, head: dict[str, Any]) -> dict[str, Any]:
         "and action = 'request.auto_approve' order by id desc limit 1",
         n=head["no"],
     )
-    at = _iso(head["decided_at"])
+    at = _logged(db, head["no"], "request.auto_approve", head["decided_at"])
     if made and made[0]["source"]:
         return _event(f"No approval needed: made by the system from {made[0]['source']}", AUTOMATED, at)
     band = rows(
@@ -690,10 +728,10 @@ def history(
     by = _by_person(who.by)
     spoken = _spoken(head.get("justification"))
     created = f"Request created with {count(item_count, 'item')}" if by != AUTOMATED else who.words
-    events = [_event(created, by, _iso(head["created_at"]), spoken)]
+    events = [_event(created, by, _logged(db, no, "request.create", head["created_at"]), spoken)]
     submitted = head.get("submitted_at")
     if submitted and (submitted - head["created_at"]).total_seconds() > 60:
-        events.append(_event("Submitted for approval", by, _iso(submitted)))
+        events.append(_event("Submitted for approval", by, _logged(db, no, "request.submit", submitted)))
     events += _autopilot(db, no)
     verbs = {"approved": "Approved", "rejected": "Rejected", "returned": "Sent back"}
     for step in rows(
@@ -720,17 +758,21 @@ def history(
         title = "Withdrawn" if row["action"] == "request.withdraw" else "Cancelled"
         events.append(_event(title, _by_person(row["name"]), _iso(row["at"]), row["reason"] or ""))
     for rfq in records["rfqs"]:
-        events.append(_event(f"{rfq['no']} made", AUTOMATED, rfq["created_at"]))
+        step = timeline.made_and_sent(db, "rfq", rfq["no"])  # the audit log, as the RFQ's own Activity tab reads it
+        made, sent = step.get("made"), step.get("sent")
+        events.append(_event(f"{rfq['no']} made", _who(made), _at(made, rfq["created_at"])))
         if rfq["sent_at"]:
-            sent = f"{rfq['no']} sent to {count(rfq['suppliers'], 'supplier')}"
-            events.append(_event(sent, AUTOMATED, rfq["sent_at"]))
+            what = f"{rfq['no']} sent to {count(rfq['suppliers'], 'supplier')}"
+            events.append(_event(what, _who(sent), _at(sent, rfq["sent_at"])))
         if rfq["last_quote_at"]:
             quotes = f"{rfq['quotes']} of {rfq['suppliers']} quotes in for {rfq['no']}"
             events.append(_event(quotes, "Suppliers", rfq["last_quote_at"]))
     for po in records["pos"]:
-        events.append(_event(f"{po['no']} made for {po['supplier']}", AUTOMATED, po["created_at"]))
+        step = timeline.made_and_sent(db, "po", po["no"])  # the audit log, as the order's own History tab reads it
+        made, sent = step.get("made"), step.get("sent")
+        events.append(_event(f"{po['no']} made for {po['supplier']}", _who(made), _at(made, po["created_at"])))
         if po["sent_at"]:
-            events.append(_event(f"{po['no']} sent to {po['supplier']}", _by_person(po["sent_by"]), po["sent_at"]))
+            events.append(_event(f"{po['no']} sent to {po['supplier']}", _who(sent), _at(sent, po["sent_at"])))
     for grn in records["receipts"]:
         events.append(_event(f"Goods received on {grn['no']}", grn["receiver"] or "Store", grn["created_at"]))
         if grn["inspected_at"]:
@@ -740,7 +782,8 @@ def history(
                     f"Quality inspection {verdict} on {grn['no']}", grn["inspector"] or "Quality", grn["inspected_at"]
                 )
             )
-    events.sort(key=lambda e: str(e["at"] or ""))
+    # the request is raised first even when a check was logged a moment before its audit row
+    events = [events[0], *sorted(events[1:], key=lambda e: str(e["at"] or ""))]
     if wait:
         events.append({**_event(f"Waiting for {wait['name']}", wait["role"] or "", _iso(submitted)), "now": True})
     return events
@@ -793,7 +836,8 @@ def page(
     floor = _band_floor(db, rule_code, rule_version)
     return {
         "origin": who.as_json(),
-        "requester": _by_person(who.by),
+        "requester": requested_by(head),
+        "system_made": _by_person(who.by) == AUTOMATED,
         "waiting": wait,
         "department": head.get("requester_label"),
         # who approved, by name, and the role of the last approval step (the trail's approval step)

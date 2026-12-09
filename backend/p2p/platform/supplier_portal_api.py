@@ -751,8 +751,8 @@ def _answer_limits(ctx: PortalContext, no: str, lines: list[dict[str, Any]]) -> 
     )
     for line in lines:
         category = categories.get(line["line_no"])
-        price, _ = confirmation._price_limits(rule, category)
-        line.update(slip_days=int(rule.decimal("supplier_date_days", "3", category)), price_rise_pct=format(price, "f"))
+        # a price rise is never accepted by itself (owner, 9 Dec): the buyer decides it, so no rise is "allowed"
+        line.update(slip_days=int(rule.decimal("supplier_date_days", "3", category)), price_rise_pct="0")
 
 
 class DispatchNote(BaseModel):

@@ -256,30 +256,22 @@ def test_price_rises_are_judged_from_the_first_approved_price_and_the_variance_c
     dispatch.send_po(shop, po_no, sod.user(logins["buyer"]), tenant=slug)
     token = _token(outbox.sent[-1]["body"])
 
-    # 102.50 is 0.99% above the current 101.50 but 2.5% above the first approved 100: not the buyer's
+    # 102.50 is 0.99% above the current 101.50 but 2.5% above the first approved 100: the rise is judged from the first
+    # price, and it is the buyer's to decide whatever its size (owner, 9 Dec)
     change, within, base = _ask_price(shop, outbox, token, "102.50")
     assert (within, base) == (False, "100")
     shown = client.get(f"/api/purchase-orders/{po_no}/supplier-answer", headers=buyer).json()["changes"][0]
     assert (shown["base_value"], shown["rise_pct"]) == ("100", "2.50")
-    assert shown["status"] == "waiting_approval" and not shown["can_decide"]
+    assert shown["status"] == "proposed" and shown["can_decide"]
     assert (
-        client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=buyer).status_code == 403
+        client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=manager).status_code == 403
     )
-    shop.rollback()
-    assert shop.execute(text("select value from proposal where action = 'po.supplier_price'")).scalar_one() == D(
-        "25.00"
-    )  # (102.50 - 100) x 10, not (102.50 - 101.50) x 10
-    done = client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=manager)
+    done = client.post(f"/api/supplier-changes/{change}/decide", json={"accept": True}, headers=buyer)
 
-    # the purchase manager's acceptance is not making: the order comes back to them, version 3
+    # the buyer's acceptance makes version 3, which goes back for approval
     assert done.status_code == 200
-    head = workflow.org_code_of(shop, logins["procurement"])
     shop.rollback()
     assert shop.execute(text("select version, status from po")).one() == (3, "submitted")
-    assert shop.execute(text("select approver, version from po_approval_step where status = 'pending'")).one() == (
-        head,
-        3,
-    )
     assert approved_versions.base_price(shop, po_no, 1) == D("100.0000")
 
 

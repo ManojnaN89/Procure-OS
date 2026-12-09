@@ -44,6 +44,7 @@ REASON_WORDS = {
 
 # an invoice whose only open issue is that goods it bills have not all been received yet is not a fault of the invoice
 WAITING_WORDS = "Waiting for goods"
+WAITING_QUEUE = "waiting"
 
 # the diagnosis's fix: who has to act before the invoice can move
 WAITING_FOR = {
@@ -55,10 +56,15 @@ WAITING_FOR = {
 }
 
 
-def queue_of(status: str) -> str:
-    """The queue: new for an invoice nobody has decided on yet, hold for a blocked one, other for the rest."""
+def queue_of(status: str, waiting_goods: bool = False, goods_arrived: bool = False) -> str:
+    """The queue: new for an invoice nobody has decided on yet, hold for a blocked one, other for the rest. A blocked
+    invoice that only waits for its goods is in the queue `waiting`: Finance has nothing to do on it, so it is in no
+    Finance count or list of work (it is still found in All, by search and by its own link). When the goods have come
+    and the match cleared it, it is new work for Finance (`goods_arrived`) until it is in a payment."""
     if status == "blocked":
-        return "hold"
+        return WAITING_QUEUE if waiting_goods else "hold"
+    if status == "approved" and goods_arrived:
+        return "new"
     return "new" if status in NEW_STATUSES else "other"
 
 

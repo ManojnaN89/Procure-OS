@@ -263,7 +263,7 @@ const InvoicesView = {
     all: { label: "All", rows: () => true, empty: "No invoices" },
     needs_ap: {
       label: "Open",
-      rows: (r) => r.status === "blocked" || InvoicesView.VIEWS.to_check.rows(r),
+      rows: (r) => r.queue === "hold" || InvoicesView.VIEWS.to_check.rows(r),
       empty: "No invoices waiting for you",
     },
     to_check: {
@@ -274,7 +274,7 @@ const InvoicesView = {
     },
     blocked: {
       label: "Blocked",
-      rows: (r) => r.status === "blocked",
+      rows: (r) => r.queue === "hold",
       empty: "Nothing is held",
       emptyText: "An invoice the match cannot agree to appears here with its reason and the next step.",
     },
@@ -499,7 +499,7 @@ const InvoicesView = {
     return {
       key: r.id,
       values: { supplier: r.supplier, no: r.number, date: r.date, due: r.due_date, received: r.received_on,
-        orders: (r.orders || []).join(" "), total: r.total, status: r.status, doc: r.id,
+        orders: (r.orders || []).join(" "), total: r.total, status: r.status, doc: r.id, buyer: r.buyer,
         hold: cause?.words, waiting: cause?.waiting_for, source: this.invoiceSource(r) },
       cells: {
         doc: this.openButton(r.id),
@@ -513,9 +513,9 @@ const InvoicesView = {
         total: this.moneyCell(r.total),
         hold: this.esc(cause?.words || ""),
         waiting: this.esc(cause?.waiting_for || ""),
-        status: this.recordStatus(r) + this.holdWords(r),
+        status: this.recordStatus(r) + this.holdWords(r) + this.waitingNote(r),
         actions: viewKey === "hold" ? this.actionButton("Follow up")
-          : r.to_check && this.canBook() ? this.actionButton("Confirm") : r.to_check ? this.actionButton("Open") : "",
+          : r.to_check && this.canBook() && !r.goods_arrived ? this.actionButton("Confirm") : r.to_check ? this.actionButton("Open") : "",
       },
     };
   },
@@ -523,6 +523,13 @@ const InvoicesView = {
   /** Only the goods are missing: not a fault of the invoice, so a neutral chip, not the red hold. It is still unpayable. */
   waitingForGoods(invoice) {
     return invoice.status === "blocked" && Boolean(invoice.block_why?.waiting);
+  },
+
+  /** An invoice waiting for its goods is in no work list: here, in All and in search, it says since when and whose order it is. */
+  waitingNote(invoice) {
+    if (!this.waitingForGoods(invoice)) return "";
+    const note = [`since ${UI.date(invoice.received_on)}`, invoice.buyer ? `buyer ${this.esc(invoice.buyer)}` : ""].filter(Boolean).join(" · ");
+    return `<div class="cell-muted text-sm">${note}</div>`;
   },
 
   /** A few small grey words under the status say why it is held; the full reason shows on hover. */

@@ -37,6 +37,7 @@ from p2p.platform import (
     decisions,
     exception_cases,
     exceptions,
+    invoice_api,
     observation,
     payment_api,
     reference,
@@ -472,10 +473,15 @@ def _ap(db: Session) -> list[dict[str, Any]]:
             ],
         )
     ]
-    rows = _rows(
-        db,
-        "select no, supplier_invoice_no, block_reason from invoice where status = 'blocked' and payment_block <> 'duplicate' and type = 'invoice' order by received_on",
-    )
+    waiting = invoice_api.waiting_numbers(db)  # only waiting for goods: not AP's to work
+    rows = [
+        r
+        for r in _rows(
+            db,
+            "select no, supplier_invoice_no, block_reason from invoice where status = 'blocked' and payment_block <> 'duplicate' and type = 'invoice' order by received_on",
+        )
+        if r["no"] not in waiting
+    ]
     out.append(
         _section(
             "blocked",
