@@ -1503,12 +1503,12 @@ test("the buyer's state column says the tab's own detail, never the tab's name; 
   const r = { id: "PR-1", workflow_status: "approved", status: "approved", amount: "1" };
   const text = (extra, tab) => view.stateCell({ ...r, ...extra }, tab);
   assert.match(text({ workflow_status: "submitted", waiting_for: "Vikram Joshi", submitted_at: "2026-11-28T04:00:00Z", waiting_working_days: 4 }, "waiting"),
-    /<span class="status-plain" title="Waiting for Vikram Joshi for 4 working days\.">Vikram Joshi · since 28 Nov<\/span>/);
+    /<span class="status-plain" title="Waiting for Vikram Joshi for 4 working days, since 28 Nov\.">Vikram Joshi · 28 Nov<\/span>/);
   assert.match(text({ stage: "sourcing", route_words: "will be: 2 contract" }, "approved"), /status-plain[^>]*>Contract</);
-  assert.match(text({ stage: "quotation", quotes: { in: 2, asked: 3, closes: "2026-12-15" } }, "sourcing"), />2 of 3 in · closes 15 Dec</);
+  assert.match(text({ stage: "quotation", quotes: { in: 2, asked: 3, closes: "2026-12-15" } }, "sourcing"), /title="2 of 3 suppliers quoted · closes 15 Dec\.?[^"]*">2 of 3 in</);
   assert.match(text({ stage: "quotation", quotes: { in: 3, asked: 3, ready: 1 } }, "sourcing"), /pill[^>]*>Ready to award</);
-  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-16" }] }, "ordered"), /status-plain[^>]*>Confirmed · due 16 Dec</);
-  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-01" }] }, "ordered"), /pill-rejected[^>]*>Late · due 1 Dec</);
+  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-16" }] }, "ordered"), /status-plain[^>]*>Due 16 Dec</);
+  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-01" }] }, "ordered"), /pill-rejected[^>]*>Late · 1 Dec</);
   assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "sent", confirmed: false }] }, "ordered"), /pill[^>]*>Supplier to confirm</);
   assert.doesNotMatch(text({ stage: "sourcing" }, "approved"), /To source|Approved/, "To source does not repeat its own name");
 });

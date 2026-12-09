@@ -233,8 +233,8 @@ const RequisitionsView = {
       view = views.find((item) => ["drafts", "waiting", "approved", "all"].includes(item.key) && item.test(highlighted));
       this.tab = view.key;
     }
-    // the buyer's bulk actions (choose how to buy, send RFQs) only where they apply: To source and Getting quotes
-    const pick = this.sourcing && Auth.can("rfq.create", "rfq.send") && ["approved", "sourcing"].includes(view.key) ? "source"
+    // the buyer's bulk action (choose how to buy) only on To source; on Getting quotes each row's Review opens its RFQ to send
+    const pick = this.sourcing && Auth.can("rfq.create") && view.key === "approved" ? "source"
       : view.key === "needs_me" && Auth.can("request.approve") ? "approve" : "";
     const rows = this.rows.filter(view.test);
     tabs.innerHTML = UI.filterChips({
@@ -248,9 +248,9 @@ const RequisitionsView = {
       this.drawList();
       tabs.querySelector(`[data-filter-key="${key}"]`)?.focus();
     });
-    const primaryBulk = pick === "approve" || pick === "source" && view.key === "approved" && Auth.can("rfq.create");
+    const primaryBulk = Boolean(pick);
     const bulk = pick ? UI.bulkBar({ actions: (primaryBulk ? `<button type="button" class="btn btn-sm" data-req-bulk>${pick === "source" ? "Choose how to buy" : "Approve selected"}</button>` : "")
-      + (pick === "source" && view.key === "sourcing" && Auth.can("rfq.send") ? '<button type="button" class="btn btn-sm" data-req-send-rfqs disabled>Send RFQs</button>' : "") }) : "";
+}) : "";
     const now = Date.now();
     const recent = (r) => {
       const age = now - Date.parse(r.created_at);
@@ -289,20 +289,12 @@ const RequisitionsView = {
     });
     wrap.innerHTML = `<div class="card req-list">${bulk}${table}</div>${rows.length === 500 ? '<div class="card-foot cell-muted">First 500 records</div>' : ""}`;
     const button = wrap.querySelector("[data-req-bulk]");
-    const send = wrap.querySelector("[data-req-send-rfqs]");
-    const sendable = (keys) => [...new Set(rows.filter((row) => keys.includes(row.id))
-      .flatMap((row) => this.sendableRfqs(row)))];
     this.listTable = UI.bindTable(wrap.firstElementChild, {
       onOpen: (key, opener) => this.previewRequest(key, opener),
       onSelection: (keys) => {
         if (button) {
           button.disabled = !keys.length;
           button.classList.toggle("btn-primary", Boolean(keys.length));
-        }
-        if (send) {
-          const pending = sendable(keys).length;
-          send.disabled = !pending;
-          send.textContent = pending ? `Send RFQs · ${pending}` : "Send RFQs";
         }
       },
     });
@@ -325,13 +317,6 @@ const RequisitionsView = {
         try { await this.actOnSelected(pick, keys); }
         finally { if (button.isConnected) button.disabled = false; }
       }
-    };
-    if (send) send.onclick = () => {
-      const keys = this.listTable.selected();
-      const rfqs = sendable(keys);
-      if (!rfqs.length) return;
-      const records = rows.filter((row) => keys.includes(row.id));
-      return this.sendRfqs(send, rfqs, document.getElementById("reqBulkNote"), () => this.loadList(), records);
     };
   },
 
@@ -405,9 +390,9 @@ const RequisitionsView = {
       tab = own || "all";
     }
     if (tab === "waiting") {
-      const since = r.submitted_at ? ` · since ${UI.listDate(String(r.submitted_at).slice(0, 10))}` : "";
+      const day = r.submitted_at ? UI.listDate(String(r.submitted_at).slice(0, 10)) : "";
       const days = r.waiting_working_days != null ? ` for ${plural(r.waiting_working_days, "working day")}` : "";
-      return [`${r.waiting_for || "Approver"}${since}`, "", `Waiting for ${r.waiting_for || "approval"}${days}.`];
+      return [`${r.waiting_for || "Approver"}${day ? ` · ${day}` : ""}`, "", `Waiting for ${r.waiting_for || "approval"}${days}${day ? `, since ${day}` : ""}.`];
     }
     if (tab === "approved") return [this.routeWord(r), "", this.routeLine(r)];
     if (tab === "sourcing") {
@@ -416,7 +401,7 @@ const RequisitionsView = {
       if (q.proposed) return ["Award with Manager", "", r.next_step || ""];
       if (r.action === "send") return ["RFQ to send", "waiting", r.next_step || ""];
       const closes = q.closes ? ` · closes ${UI.listDate(q.closes)}` : "";
-      return [`${q.in || 0} of ${q.asked || 0} in${closes}`, "", r.next_step || ""];
+      return [`${q.in || 0} of ${q.asked || 0} in`, "", `${q.in || 0} of ${plural(q.asked || 0, "supplier")} quoted${closes}. ${r.next_step || ""}`.trim()];
     }
     if (tab === "ordered") return this.deliveryState(r);
     return [r.status_word || UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), "", r.next_step || ""];
@@ -427,14 +412,15 @@ const RequisitionsView = {
     const orders = (r.orders || []).filter((o) => !["received", "closed"].includes(o.status));
     const has = (...statuses) => orders.some((o) => statuses.includes(o.status));
     const reason = r.next_step || "";
-    if (has("draft", "submitted")) return ["PO awaiting approval", "waiting", reason];
+    if (has("draft", "submitted")) return ["PO to approve", "waiting", `The purchase order waits for its approval. ${reason}`.trim()];
     if (has("approved")) return ["PO to send", "waiting", reason];
     if (orders.some((o) => o.status === "sent" && !o.confirmed)) return ["Supplier to confirm", "waiting", reason];
     const due = orders.map((o) => o.due).filter(Boolean).sort()[0] || r.order_due;
     const late = due && due < businessToday();
-    if (has("part_received")) return [late ? `Part received · due ${UI.listDate(due)}` : "Part received", "waiting", reason];
-    if (late) return [`Late · due ${UI.listDate(due)}`, "rejected", reason];
-    return [due ? `Confirmed · due ${UI.listDate(due)}` : "Confirmed", "", reason];
+    const when = due ? `Due ${UI.listDate(due)}. ` : "";
+    if (has("part_received")) return ["Part received", "waiting", `${when}${reason}`.trim()];
+    if (late) return [`Late · ${UI.listDate(due)}`, "rejected", `Confirmed by the supplier, due ${UI.listDate(due)}. ${reason}`.trim()];
+    return [due ? `Due ${UI.listDate(due)}` : "Confirmed", "", `Confirmed by the supplier. ${when}${reason}`.trim()];
   },
 
   stateText(r, tab) { return this.stateOf(r, tab)[0]; },

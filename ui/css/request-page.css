@@ -12,7 +12,8 @@
 .req-page .rec-std-trail .rec-train-compact > li { flex-direction: row; align-items: center; white-space: nowrap; }
 .req-page .rec-std-trail .rec-train-compact > li::before { display: none; }
 .req-page .rec-std-trail .rec-step-mark { width: 16px; height: 16px; margin: 0; }
-.req-page .rec-std-trail .rec-step-lines { overflow-wrap: normal; white-space: nowrap; }
+.req-page .rec-std-trail .rec-step-lines { display: inline-flex; gap: 4px; overflow-wrap: normal; white-space: nowrap; }
+.req-page .rec-std-trail .rec-step-lines br { display: none; }
 
 .req-record-tabs .cx-tabs { overflow-x: auto; }
 .req-record-tabs [role="tabpanel"]:not([hidden]) { margin-top: var(--space-2); }
