@@ -1,5 +1,5 @@
 /**
- * Store check: what the system found on the shelf for each material request, waiting for the storekeeper to confirm it.
+ * Stock check: what the system found on the shelf for each material request, waiting for the storekeeper to confirm it.
  * Nothing is set aside and no request is raised until Confirm. A line may be corrected downwards with a reason; a
  * higher figure is a stock count, not this screen.
  */
@@ -15,7 +15,7 @@ const StoreCheckView = {
       change: "Demand changed",
       job: "Morning run",
       manual: "Run by the store",
-      check: "Store check",
+      check: "Stock check",
       event: "Stock changed",
       import: "ERP import",
       schedule: "Scheduled run",
@@ -53,9 +53,9 @@ const StoreCheckView = {
   },
 
   async render(container, params) {
-    this.coverageFilter = "all";
+    this.coverageFilter = ""; // chosen from what is waiting when the list loads
     container.innerHTML = `
-      ${params?.id ? "" : '<div class="page-header page-header-row"><div><h1>Stock Checks</h1><div class="cell-muted">What the work needs and what Stores can cover</div></div><div class="page-actions"><button type="button" class="btn" data-export-checks>Export</button></div></div>'}
+      ${params?.id ? "" : '<div class="page-header page-header-row"><div><h1>Stock checks</h1><div class="cell-muted">What the work needs and what Stores can cover</div></div><div class="page-actions"><button type="button" class="btn" data-export-checks>Export</button></div></div>'}
       <div id="scPlan"></div>
       <div id="scBody"></div>
       <div data-check-preview></div>
@@ -116,42 +116,39 @@ const StoreCheckView = {
     const due = new Map(all.map((check) => [check.no, this.needBy(check)]));
     const checks = all.sort((a, b) => (due.get(a.no) || "9999-12-31").localeCompare(due.get(b.no) || "9999-12-31"));
     const coverage = new Map(checks.map((check) => [check.no, this.coverage(check)]));
-    const filters = [["all", "All"], ["pending", "To confirm"], ["confirmed", "Confirmed"], ["sent_back", "Sent back"],
-      ["rejected", "Rejected"], ["fromStock", "From stock"], ["toBuy", "To buy"], ["onOrder", "On order"]];
+    const filters = [["pending", "To confirm"], ["confirmed", "Confirmed"], ["sent_back", "Sent back"], ["rejected", "Rejected"], ["all", "All"]];
     const matches = (check, key) => key === "all" || (key === "pending" ? check.status === "proposed"
-      : key === "confirmed" ? check.confirmed : check.status === key || coverage.get(check.no)[key]);
+      : key === "confirmed" ? check.confirmed : check.status === key);
+    if (!this.coverageFilter) this.coverageFilter = checks.some((check) => matches(check, "pending")) ? "pending" : "all";
     const shown = checks.filter((check) => matches(check, this.coverageFilter));
-    box.innerHTML = UI.filterChips({ label: "Stock check coverage", items: filters.map(([key, label]) => ({
+    box.innerHTML = UI.filterChips({ label: "Stock check status", items: filters.map(([key, label]) => ({
       key, label, active: key === this.coverageFilter, count: checks.filter((check) => matches(check, key)).length,
-    })) }) + '<div class="u-row u-mb-2" aria-label="Coverage key">' +
-      UI.statusChip("From stock", "done") + UI.statusChip("To buy", "waiting") + UI.statusChip("On order", "info") + "</div>" + UI.dataTable({
-      label: "Stock checks", open: true, empty: this.coverageFilter === "pending" ? "Nothing to confirm" : "No checks match this filter",
+    })) }) + '<div class="cell-muted u-mb-2" aria-label="Coverage key">Bar: from stock, to buy, on order</div>' + UI.dataTable({
+      label: "Stock checks", open: true, worklist: true,
+      empty: this.coverageFilter === "pending" ? "Nothing to confirm" : "No checks match this filter",
       columns: [
-        { key: "check", label: "Order and check" }, { key: "needBy", label: "Due date" },
-        { key: "short", label: "Coverage", sort: false }, { key: "status", label: "Status", sort: false },
-        { key: "actions", label: "", sort: false },
+        { key: "no", label: "Number", type: "doc" }, { key: "check", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
+        { key: "short", label: "Coverage", sort: false, width: 150 }, { key: "needBy", label: "Needed by", type: "date" },
+        { key: "status", label: "Status", type: "status" }, UI.nextStepColumn(),
       ],
       rows: shown.map((check) => {
         const { fromStock, toBuy, onOrder, segments } = coverage.get(check.no);
         const order = this.orderLabel(check);
         const details = [fromStock && `${fromStock} from stock`, toBuy && `${toBuy} to buy`, onOrder && `${onOrder} on order`].filter(Boolean);
-        const label = [check.product_name || (check.source_kind === "joiner" ? "Joiner kits" : ""), check.product_qty != null ?
-          `× ${UI.quantity(check.product_qty, check.product_uom)}` : ""].filter(Boolean).join(" ");
-        const hasReservation = check.status === "open" && check.lines.some((line) => Number(line.reserved_qty) > 0);
+        const label = check.product_name || (check.source_kind === "joiner" ? "Joiner kits" : "");
         const actionable = this.canManage && check.status === "proposed";
+        const ready = check.confirmed && check.status === "open" && check.lines.some((line) => Number(line.reserved_qty) > 0);
         const status = !check.confirmed ? this.statusOf(check) : check.status === "issued"
-          ? ["Issued", "done"] : hasReservation ? ["Ready to issue", "done"]
+          ? ["Issued", "done"] : ready ? ["Ready to issue", "done"]
           : onOrder ? ["Waiting for delivery", "info"] : ["Confirmed", "done"];
-        const ref = `#/material-requests/${encodeURIComponent(check.mr_no)}`;
         const bar = UI.coverageBar(segments, `Items by remaining need. ${segments[0].value} from stock, ${segments[1].value} to buy, ${segments[2].value} on order.`);
-        return { key: check.no, values: { check: label || order, needBy: due.get(check.no) }, cells: {
-          check: (label ? UI.recordButton(label, order) : `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(order)}</button>`) +
-            `<div class="cell-muted">${UI.documentNumber(check.no)} · ${plural(check.lines.length, "item")} · ${check.confirmed
-              ? UI.date(check.store_check_at) : this.esc(this.triggerWords(check.trigger))}</div>`,
-          needBy: UI.date(due.get(check.no)), short: bar + (details.length ? UI.tableText(details.join(" · "), "cell-muted") : ""),
-          status: UI.statusChip(...status),
-          actions: check.confirmed ? `<a class="btn btn-sm" href="${ref}">${status[0] === "Ready to issue" && this.canManage ? "Issue" : "Track"}</a>`
-            : `<button type="button" class="btn btn-sm${actionable ? " btn-primary" : ""}" data-row-open>${actionable ? "Confirm check" : "View check"}</button>`,
+        return { key: check.no, values: { no: check.no, check: label || order, needBy: due.get(check.no) }, cells: {
+          no: UI.documentNumber(check.no),
+          check: UI.tableText(label ? `${label} · ${order}` : order),
+          qty: UI.tableText(check.product_qty != null ? UI.quantity(check.product_qty, check.product_uom) : plural(check.lines.length, "item")),
+          short: bar, needBy: due.get(check.no) || "—",
+          status: OpsKit.status(status[0], { act: actionable || ready && this.canManage, reason: details.join(" · ") }),
+          actions: this.nextStepFor(check, { actionable, ready }),
         } };
       }),
     }) + (shown.some((check) => check.status === "proposed") ? UI.stockInsight(shown.find((check) => check.status === "proposed")) : "");
@@ -178,20 +175,28 @@ const StoreCheckView = {
     } });
   },
 
+  /** The one button of a row: Confirm (the store's decision), Issue (stock is set aside), else View. */
+  nextStepFor(check, { actionable, ready }) {
+    if (check.confirmed) {
+      const href = `#/material-requests/${encodeURIComponent(check.mr_no)}`;
+      return UI.nextStep(ready && this.canManage ? "Issue" : "View", { href });
+    }
+    return UI.nextStep(actionable ? "Confirm" : "View", { data: { rowOpen: "" } });
+  },
+
   async openPreview(host, key, opener, onDecision, check) {
     const options = (check) => ({
         id: "check-preview", title: "Stock check", number: check.no,
-        status: UI.statusChip("Waiting for confirmation", "waiting"), href: "#/store-check/" + encodeURIComponent(check.no),
+        status: OpsKit.status("Waiting for confirmation", { act: Auth.can("material.manage") }), href: "#/store-check/" + encodeURIComponent(check.no),
         owner: "Store team", nextStep: "Set aside stock and raise a request for any shortfall",
         facets: [["Order", check.order_no !== check.mr_no ? UI.documentNumber(this.orderLabel(check)) : "—"],
-          ["Due date", UI.date(this.needBy(check))], ["Source", this.esc(this.triggerWords(check.trigger))],
+          ["Needed by", UI.date(this.needBy(check))], ["Source", this.esc(this.triggerWords(check.trigger))],
           ["Checked", check.created_at ? UI.dateTime(check.created_at) : UI.date(check.as_of)], [Labels.term("location"), this.esc(check.location_name || "—")],
           [Labels.term("department"), this.esc(check.department || "—")], ["Material request", UI.documentNumber(check.mr_no)]],
         items: '<div data-check-items></div>',
         itemsLabel: "",
         insight: UI.stockInsight(check),
-        activity: [{ title: "Stock checked", detail: this.triggerWords(check.trigger), date: check.created_at || check.as_of }],
-        body: '<div data-check-body></div>',
+        tabs: [{ key: "check", label: "Check", html: "<div data-check-body></div>" }, OpsKit.historyTab()],
         footer: this.confirmActions(true, check.lines.some((line) => line.counted_qty == null)),
     });
     const panel = UI.openPreview(host, check ? options(check) : {
@@ -248,25 +253,23 @@ const StoreCheckView = {
     }) + '</div>';
     const panel = preview ? body.closest("dialog") : null;
     if (panel) panel.querySelector("[data-check-items]").innerHTML = `<div data-stock-check-lines>${lines}</div>`;
+    const canCorrect = check.lines.some((line) => line.counted_qty == null);
+    const [primary, more] = this.headerActions(canCorrect);
+    const notes = '<div id="scLineReview"></div><div id="scCorrection"></div><div id="scConfirmErr" class="field-error" role="alert"></div>';
     body.innerHTML = `
       <section>
-        ${preview ? "" : Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader({
-          title: "Stock check", number: check.no, status: UI.statusChip("Waiting for confirmation", "waiting"),
-          owner: "Store team", nextStep: "Confirm stock",
-          facets: [["As of", UI.date(check.as_of)],
-            ["Material request", UI.documentNumber(check.mr_no)], ["Location", this.esc(check.location_name || "—")]],
-          actions: this.confirmActions(false, check.lines.some((line) => line.counted_qty == null)),
-        })}
-        ${preview ? "" : '<div class="doc-layout"><div class="doc-main">' +
-          UI.card({ title: "Items", body: `<div data-stock-check-lines>${lines}</div>` }) }
-        <div id="scLineReview"></div>
-        <div id="scCorrection"></div>
-        <div id="scConfirmErr" class="field-error" role="alert"></div>
-        ${preview ? '<div data-record-activity></div>' : '</div><aside class="doc-side"><div data-record-activity></div>' + UI.stockInsight(check) +
-          UI.card({ title: "Activity", body: UI.timeline([{ title: this.triggerWords(check.trigger), date: check.as_of }]) }) +
-          '</aside></div>'}
+        ${preview ? "" : Master.recordBack("#/store-check", "Stock checks") + UI.recordHeader({
+          number: check.no, title: "Stock check", status: OpsKit.status("Waiting for confirmation", { act: true }),
+          facts: [["Needed by", UI.date(this.needBy(check))], ["Material request", UI.documentNumber(check.mr_no)],
+            ["Location", this.esc(check.location_name || "—")], ["As of", UI.date(check.as_of)]],
+          trail: this.esc(`Source: ${this.triggerWords(check.trigger)}`), primary, more,
+        }) + UI.tabs("scTabs", [
+          { key: "items", label: "Items", html: UI.card({ body: `<div data-stock-check-lines>${lines}</div>` }) },
+          { key: "why", label: "Why", html: UI.stockInsight(check) }, OpsKit.historyTab(),
+        ], "items")}
+        ${notes}
       </section>`;
-    void UI.activity(body.querySelector("[data-record-activity]"), { type: "stock_check", id: check.no });
+    this.mountHistory(panel || body, check);
     body.querySelector("#scBack")?.addEventListener("click", () => Router.go("store-check"));
     const root = panel || body;
     const confirm = root.querySelector("#scConfirm");
@@ -302,17 +305,33 @@ const StoreCheckView = {
     } });
   },
 
+  /** What the History tab of a stock check reads: the record type, its number and the dates the check itself carries. */
+  historySource(check) {
+    return ["stock_check", check.no, [{ title: this.triggerWords(check.trigger), date: check.created_at || check.as_of },
+      ...(check.decided_at ? [{ title: this.statusOf(check)[0], date: check.decided_at }] : [])]];
+  },
+
+  mountHistory(root, check) {
+    void OpsKit.mountHistory(root, ...this.historySource(check));
+  },
+
+  /** The page header's one primary action (Confirm, named in full for screen readers) and the rest under More. */
+  headerActions(canCorrect = false) {
+    if (!Auth.can("material.manage")) return ["", []];
+    const primary = UI.nextStep("Confirm", { id: "scConfirm" }).replace("<button ", '<button aria-label="Confirm and set aside" ');
+    const correct = canCorrect ? '<button type="button" class="btn" data-check-change data-correct>Correct</button>' : "";
+    return [primary, [correct, '<button type="button" class="btn" data-check-decision="send-back">Send back to planner</button>',
+      '<button type="button" class="btn" data-check-decision="reject">Reject</button>'].filter(Boolean)];
+  },
+
+  /** The side panel's footer: the same actions, the primary first. */
   confirmActions(preview, canCorrect = false) {
     if (!Auth.can("material.manage")) return "";
     const primary = '<button type="button" class="btn btn-primary" id="scConfirm">Confirm and set aside</button>';
     const correct = canCorrect ? '<button type="button" class="btn" data-check-change data-correct>Correct</button>' : "";
     const decisions = '<button type="button" class="btn" data-check-decision="send-back">Send back to planner</button>' +
       '<button type="button" class="btn" data-check-decision="reject">Reject</button>';
-    if (preview) return UI.pageActions(primary, correct + decisions);
-    return UI.decisionBar({
-      label: "Confirm the store check",
-      actions: `<button type="button" class="btn" id="scBack">Back</button>${correct}${decisions}${primary}`,
-    });
+    return UI.pageActions(primary, correct + decisions);
   },
 
   correctForm(no, lineId, body, preview, eligible) {
@@ -522,18 +541,20 @@ const StoreCheckView = {
       <div class="field-error" role="alert"></div>
     </form>` : "";
     const options = {
-      id: "check-preview", title: "Stock check", number: check.no, status: UI.statusChip(label, tone),
+      id: "check-preview", title: "Stock check", number: check.no, status: OpsKit.status(label, { act: tone === "waiting" && Boolean(next) }),
       href: this.href(check.no), owner: next ? check.planner || "Planner" : "", nextStep: next,
       facets: [["Material request", UI.documentNumber(check.mr_no)],
         ...(check.planner ? [["Planner notified", this.esc(check.planner)]] : []),
         ...(replacement ? [["New stock check", replacement]] : [])],
-      body: (check.reason ? UI.formSection("Reason", UI.tableText(check.reason)) : "") + form + '<div data-record-activity></div>',
-      activity: [{ title: label, date: check.decided_at }],
     };
+    const details = (check.reason ? UI.formSection("Reason", UI.tableText(check.reason)) : "") + form;
+    const tabs = [{ key: "details", label: "Details", html: details }, OpsKit.historyTab()];
     const panel = body.closest("dialog");
-    if (panel) UI.refreshPanel(panel, options);
-    else body.innerHTML = Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader(options) + options.body;
-    void UI.activity((panel || body).querySelector("[data-record-activity]"), { type: "stock_check", id: check.no });
+    if (panel) UI.refreshPanel(panel, { ...options, tabs });
+    else body.innerHTML = Master.recordBack("#/store-check", "Stock checks") + UI.recordHeader({
+      number: check.no, title: "Stock check", status: options.status, facts: options.facets, trail: this.esc(next),
+    }) + UI.tabs("scDecisionTabs", tabs, "details");
+    this.mountHistory(panel || body, check);
     const target = (panel || body).querySelector("[data-check-resend]");
     if (target) target.onsubmit = async (event) => {
       event.preventDefault();
@@ -596,21 +617,25 @@ const StoreCheckView = {
     const facts = [["Material request", UI.documentNumber(check.mr_no, { href: `#/material-requests/${encodeURIComponent(check.mr_no)}` })],
       ["As of", UI.date(check.as_of)]];
     const dialog = body.closest("dialog");
+    const note = `<div id="scNote">${purchases}</div>`;
     const options = {
-      id: "check-preview", title: "Stock check", number: data.check, status: UI.statusChip("Confirmed", "done"),
+      id: "check-preview", title: "Stock check", number: data.check, status: OpsKit.status("Confirmed"),
       owner: next?.next_owner || "Stores", nextStep: next?.documents?.[0]?.status === "draft" && next.next_owner
         ? `Waiting for ${next.next_owner} to submit` : next?.message || "Review the material request",
-      facets: facts, href: `#/store-check/${encodeURIComponent(data.check)}`, body: `<div id="scNote">${purchases}</div><div data-record-activity></div>`,
-      items: UI.formSection("Stock set aside", items),
-      insight: UI.stockInsight(check), activity: [{ title: "Stock check confirmed" }],
+      facets: facts, href: `#/store-check/${encodeURIComponent(data.check)}`,
+      items: UI.formSection("Stock set aside", items), insight: UI.stockInsight(check),
     };
-    if (dialog) UI.refreshPanel(dialog, options);
+    const history = { ...check, no: data.check };
+    if (dialog) UI.refreshPanel(dialog, { ...options, tabs: [{ key: "result", label: "Result", html: note }, OpsKit.historyTab()] });
     else {
-      body.innerHTML = Master.recordBack("#/store-check", "Stock checks") + UI.objectHeader(options) +
-        `<div id="scNote" class="doc-layout" role="status"><div class="doc-main">
-          ${UI.card({ title: "Stock set aside", body: items })}${purchases}
-        </div><aside class="doc-side">${options.insight}<div data-record-activity></div>${UI.card({ title: "Activity", body: UI.timeline(options.activity) })}</aside></div>`;
+      body.innerHTML = Master.recordBack("#/store-check", "Stock checks") + UI.recordHeader({
+        number: data.check, title: "Stock check", status: options.status, facts: facts,
+        trail: this.esc(options.nextStep),
+      }) + UI.tabs("scResultTabs", [
+        { key: "result", label: "Result", html: `<div id="scNote" class="doc-layout" role="status"><div class="doc-main">${UI.card({ title: "Stock set aside", body: items })}${purchases}</div></div>` },
+        { key: "why", label: "Why", html: options.insight }, OpsKit.historyTab(),
+      ], "result");
     }
-    void UI.activity((dialog || body).querySelector("[data-record-activity]"), { type: "stock_check", id: check.no });
+    this.mountHistory(dialog || body, history);
   },
 };

@@ -309,11 +309,12 @@ test("goods receipt returns load only the returns worklist", async () => {
     UI: {
       loadingState: () => "",
       dataTable: ({ columns }) => columns.map(({ label }) => label).join(", "),
+      nextStepColumn: () => ({ label: "Next step" }),
       bindTable: () => {},
     },
   });
   await view.render({ querySelector: () => host }, {});
-  assert.equal(host.innerHTML, "Return, Supplier, Items, Reason, Raised, Status");
+  assert.equal(host.innerHTML, "Number, Item, Qty, Supplier, Raised, Status, Next step");
 });
 
 test("the MRP stock check label uses the place and leaves production orders readable", () => {
@@ -933,18 +934,19 @@ test("the budget watch list displays the cost-centre owner and what to review", 
 });
 
 test("held stock rows and invoice drafts show the responsible person or role", () => {
-  const UI = { dataTable: ({ rows }) => rows.map(({ cells }) => cells.owner + " " + cells.nextStep).join(" "),
-    recordButton: String, tableText: String, date: String, statusChip: String, money: String };
+  const UI = { dataTable: ({ rows }) => rows.map(({ cells }) => cells.owner + " " + cells.actions).join(" "),
+    recordButton: String, tableText: String, date: String, statusChip: String, money: String, nextStepColumn: () => ({}),
+    nextStep: (verb, { title }) => `[${verb}: ${title}]` };
   const holds = load("views/returns.js", "ReturnsView", {
     UI, escapeHtml: String, Auth: { can: () => false }, Master: { name: String, qty: String },
-    ReceivingView: { qualityPill: String },
+    ReceivingView: { QUALITY: {} }, OpsKit: { status: String },
   });
   holds.holdsRows = [
     { id: 1, owner: "Rahul", quality: "quarantine", item_name: "Seal" },
     { id: 2, source: "excess", quality: "quarantine", item_name: "Bearing" },
   ];
-  assert.match(holds.holdsPanel({}), /Rahul Release the stock or block it/);
-  assert.match(holds.holdsPanel({}), /Buyer Decide whether to accept or return the excess goods/);
+  assert.match(holds.holdsPanel({}), /Rahul \[View: Rahul: Release the stock or block it\]/);
+  assert.match(holds.holdsPanel({}), /Buyer \[View: Buyer: Decide whether to accept or return the excess goods\]/);
 
 });
 
