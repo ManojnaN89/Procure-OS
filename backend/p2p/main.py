@@ -29,6 +29,7 @@ from p2p.platform.budget_api import router as budget_router
 from p2p.platform.buying_rules_api import router as buying_rules_router
 from p2p.platform.clients_api import router as clients_router
 from p2p.platform.close_api import router as close_router
+from p2p.platform.combine_api import router as combine_router
 from p2p.platform.company_api import router as company_router
 from p2p.platform.company_state import StateError
 from p2p.platform.contract_link_api import router as contract_link_router
@@ -174,6 +175,7 @@ app.include_router(supplier_link_router)
 app.include_router(supplier_portal_router)
 app.include_router(contract_link_router)
 app.include_router(period_rfq_router)
+app.include_router(combine_router)
 app.include_router(payment_router)
 app.include_router(reconciliation_router)
 app.include_router(observation_router)

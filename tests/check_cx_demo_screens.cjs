@@ -1078,6 +1078,74 @@ test("The Apex home board uses a short location count in the header", async () =
   assert.doesNotMatch(host.innerHTML, /Chakan|Sanand/);
 });
 
+function recommendationsBoard(me = { tenant: "apex", user_id: 7 }) {
+  const store = new Map();
+  const view = load("views/home-board.js", "HomeBoard", {
+    escapeHtml: String, plural: load("badges.js", "plural"), Auth: { can: () => false, me },
+    localStorage: { getItem: (key) => store.has(key) ? store.get(key) : null, setItem: (key, value) => store.set(key, value) },
+    UI: { displayText: String },
+  });
+  return { view, store };
+}
+
+const combineCard = (how, action) => ({
+  area: "Combine 2 requisitions", figure: "Bearing · ₹ 1,000.00", why: "", action, href: "#/requisitions/R-ONE",
+  kind: "combine", how, links: [{ no: "R-ONE", href: "#/requisitions/R-ONE" }, { no: "R-TWO", href: "#/requisitions/R-TWO" }],
+  lines: [{ request_no: "R-ONE", line_no: 1, name: "Bearing", qty: "5.0000", uom: "NOS" }],
+});
+
+test("the Combine card is a title, one line of items and value, the requisitions as links and the action that combines", () => {
+  const { view } = recommendationsBoard();
+  const rfq = view.recommendations([combineCard("rfq", "Create one RFQ")]);
+  assert.match(rfq, /Combine 2 requisitions/);
+  assert.match(rfq, /Bearing · ₹ 1,000\.00/);
+  assert.match(rfq, /<a class="hb-no" href="#\/requisitions\/R-ONE">R-ONE<\/a>, <a class="hb-no" href="#\/requisitions\/R-TWO">R-TWO<\/a>/);
+  assert.match(rfq, /<button type="button" class="hb-rec-go" data-combine="0">Create one RFQ/);
+  assert.doesNotMatch(rfq, /shared item/);
+  assert.match(view.recommendations([combineCard("po", "Create one PO")]), /data-combine="0">Create one PO/);
+  // lines that cannot be combined in one step only link to the first requisition
+  const link = view.recommendations([combineCard("", "Open R-ONE")]);
+  assert.doesNotMatch(link, /data-combine/);
+  assert.match(link, /<a class="hb-rec-go" href="#\/requisitions\/R-ONE">Open R-ONE/);
+});
+
+test("the Recommendations panel is a toggle button; folded it is one slim bar 'Recommendations · N', remembered for each login", () => {
+  const { view, store } = recommendationsBoard();
+  const recs = [combineCard("rfq", "Create one RFQ"), { area: "Urgent buying", figure: "1 line", why: "Needed soon", action: "Source them now", href: "#/x" }];
+
+  const open = view.recommendations(recs, false);
+  assert.match(open, /<button type="button" class="hb-recs-toggle" data-recs-toggle aria-expanded="true" aria-controls="hbRecsBody">/);
+  assert.match(open, /data-recs-label>Recommendations<\/span>/);
+  assert.doesNotMatch(open, /data-recs-body hidden/);
+  const folded = view.recommendations(recs, true);
+  assert.match(folded, /aria-expanded="false"/);
+  assert.match(folded, /data-recs-label>Recommendations · 2<\/span>/);
+  assert.match(folded, /data-recs-body hidden/);
+
+  // folding changes the layout (the main column takes the whole width), the button state and the words
+  const classes = new Set(), panelClasses = new Set(), attrs = {}, label = { textContent: "" }, body = { hidden: false };
+  const flag = (set) => ({ toggle: (name, on) => (on ? set.add(name) : set.delete(name)) });
+  const panel = { classList: flag(panelClasses), querySelector: (selector) => selector === "[data-recs-toggle]"
+    ? { setAttribute: (name, value) => { attrs[name] = value; } } : selector === "[data-recs-label]" ? label : body };
+  const columns = { classList: flag(classes), querySelector: () => panel };
+  view.foldRecs(columns, true, 2);
+  assert.ok(classes.has("is-recs-collapsed"));
+  assert.equal(attrs["aria-expanded"], "false");
+  assert.equal(label.textContent, "Recommendations · 2");
+  assert.equal(body.hidden, true);
+  view.foldRecs(columns, false, 2);
+  assert.ok(!classes.has("is-recs-collapsed"));
+  assert.equal(attrs["aria-expanded"], "true");
+  assert.equal(label.textContent, "Recommendations");
+
+  // the choice is kept for this login only
+  assert.equal(view.recsCollapsed(), false);
+  view.rememberRecs(true);
+  assert.equal(view.recsCollapsed(), true);
+  assert.deepEqual([...store.keys()], ["p2p.recommendations.collapsed:apex:7"]);
+  assert.equal(recommendationsBoard({ tenant: "apex", user_id: 8 }).view.recsCollapsed(), false);
+});
+
 test("Opening the stock check shows a formatted need-by date in its plan strip", async () => {
   const formatQty = load("badges.js", "formatQty");
   const UI = load("ui-kit.js", "UI", {

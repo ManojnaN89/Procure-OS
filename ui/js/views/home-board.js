@@ -80,13 +80,86 @@ const HomeBoard = (() => {
       <div class="hb-title-row"><h2 id="hbQueueTitle">Needs you now</h2><span class="hb-count">${counter}</span></div>${all}</div>${list}</section>`;
   }
 
-  function recommendations(recs) {
-    if (!recs.length) return "";
-    return `<aside class="hb-recs" aria-labelledby="hbRecsTitle"><div class="hb-card-head">
-      <h2 id="hbRecsTitle"><i class="ti ti-sparkles" aria-hidden="true"></i>Recommendations</h2></div>
-      ${recs.map((r) => `<div class="hb-rec"><div class="hb-rec-area">${esc(r.area)}</div>
+  // ---- the Recommendations panel: open, or one slim bar, remembered for each login -------------------------------------
+
+  const recsKey = () => {
+    const me = typeof Auth !== "undefined" ? Auth.me : null;
+    return me?.tenant && me.user_id != null ? `p2p.recommendations.collapsed:${me.tenant}:${me.user_id}` : null;
+  };
+
+  function recsCollapsed() {
+    const key = recsKey();
+    try { return key != null && localStorage.getItem(key) === "true"; } catch { return false; /* storage blocked */ }
+  }
+
+  function rememberRecs(collapsed) {
+    const key = recsKey();
+    try { if (key) localStorage.setItem(key, String(collapsed)); } catch { /* storage blocked */ }
+  }
+
+  const recsLabel = (count, collapsed) => collapsed ? `Recommendations · ${count}` : "Recommendations";
+
+  /** One recommendation; the Combine card names its requisitions as links and does the combining from one button. */
+  function recommendation(r, index) {
+    if (r.kind !== "combine") {
+      return `<div class="hb-rec"><div class="hb-rec-area">${esc(r.area)}</div>
         <div class="hb-rec-fig">${esc(UI.displayText(r.figure))}</div><div class="hb-rec-why">${esc(UI.displayText(r.why))}</div>
-        <a class="hb-rec-go" href="${esc(r.href)}">${esc(r.action)}${arrow}</a></div>`).join("")}</aside>`;
+        <a class="hb-rec-go" href="${esc(r.href)}">${esc(r.action)}${arrow}</a></div>`;
+    }
+    const links = r.links.map((link) => `<a class="hb-no" href="${esc(link.href)}">${esc(link.no)}</a>`).join(", ");
+    const go = r.how
+      ? `<button type="button" class="hb-rec-go" data-combine="${index}">${esc(r.action)}${arrow}</button>`
+      : `<a class="hb-rec-go" href="${esc(r.href)}">${esc(r.action)}${arrow}</a>`;
+    return `<div class="hb-rec" data-rec="combine"><div class="hb-rec-area">${esc(r.area)}</div>
+      <div class="hb-rec-fig">${esc(UI.displayText(r.figure))}</div><div class="hb-rec-why">${links}</div>${go}</div>`;
+  }
+
+  function recommendations(recs, collapsed = false) {
+    if (!recs.length) return "";
+    return `<aside class="hb-recs${collapsed ? " is-collapsed" : ""}" aria-labelledby="hbRecsTitle"><div class="hb-card-head">
+      <h2 id="hbRecsTitle"><button type="button" class="hb-recs-toggle" data-recs-toggle aria-expanded="${!collapsed}" aria-controls="hbRecsBody">
+        <i class="ti ti-sparkles" aria-hidden="true"></i><span data-recs-label>${esc(recsLabel(recs.length, collapsed))}</span>
+        <i class="ti ti-chevron-down hb-recs-chevron" aria-hidden="true"></i></button></h2></div>
+      <div id="hbRecsBody" data-recs-body${collapsed ? " hidden" : ""}>${recs.map(recommendation).join("")}</div></aside>`;
+  }
+
+  /** Opens or folds the panel: the bar goes above the main column, which then has the whole width. */
+  function foldRecs(columns, collapsed, count) {
+    columns.classList.toggle("is-recs-collapsed", collapsed);
+    const panel = columns.querySelector(".hb-recs");
+    panel.classList.toggle("is-collapsed", collapsed);
+    panel.querySelector("[data-recs-toggle]").setAttribute("aria-expanded", String(!collapsed));
+    panel.querySelector("[data-recs-label]").textContent = recsLabel(count, collapsed);
+    panel.querySelector("[data-recs-body]").hidden = collapsed;
+  }
+
+  /** The buyer confirms in one dialog that lists the lines; the server makes one RFQ or one order, or refuses. */
+  async function combine(card, button) {
+    const rfq = card.how === "rfq";
+    const label = rfq ? "Create one RFQ" : "Create one PO";
+    const sure = await UI.confirmAction({
+      title: `${label} for ${plural(card.links.length, "requisition")}?`,
+      message: rfq
+        ? "These lines are quoted together in one draft quotation request. Nothing goes to a supplier until a buyer confirms it."
+        : "These lines are ordered together: one order for each supplier, approved by the usual rule.",
+      links: card.lines.map((line) => ({ href: `#/requisitions/${line.request_no}`,
+        label: `${line.request_no} line ${line.line_no}`, detail: `${line.name} · ${UI.displayText(`${line.qty} ${line.uom || ""}`.trim())}` })),
+      confirmLabel: label,
+    });
+    if (!sure || !button.isConnected) return false;
+    button.disabled = true;
+    const res = await API.postJSON("/api/buying/combine", { how: card.how,
+      lines: card.lines.map(({ request_no, line_no }) => ({ request_no, line_no })) });
+    if (!res.ok) {
+      const detail = res.data?.detail;
+      UI.toast(typeof detail === "string" ? detail : "These lines could not be combined.", "error");
+      button.disabled = false;
+      return true; // the board may have changed under the buyer: draw it again
+    }
+    const [number] = res.data.rfqs || res.data.pos || [];
+    UI.actionToast({ number, outcome: rfq ? "made, waiting for you to confirm sending" : "made",
+      href: number ? `#/${rfq ? "rfqs" : "purchase-orders"}/${number}` : undefined });
+    return true;
   }
 
   async function autopilot(outlet) {
@@ -325,14 +398,26 @@ const HomeBoard = (() => {
       return true;
     }
     if (!host.isConnected) return true;
+    const folded = recsCollapsed();
     host.innerHTML = header(data) + figures(data.kpis) +
-      `<div class="hb-columns${data.recommendations.length ? "" : " is-single"}"><div class="hb-main">${queue(data.queue, data)}
-        ${data.activity === false ? "" : "<div data-hb-autopilot></div>"}</div>${recommendations(data.recommendations)}</div>` + charts(data.charts);
+      `<div class="hb-columns${data.recommendations.length ? "" : " is-single"}${folded && data.recommendations.length ? " is-recs-collapsed" : ""}"><div class="hb-main">${queue(data.queue, data)}
+        ${data.activity === false ? "" : "<div data-hb-autopilot></div>"}</div>${recommendations(data.recommendations, folded)}</div>` + charts(data.charts);
     host.addEventListener("click", open);
+    host.addEventListener("click", async (event) => {
+      const toggle = event.target.closest("[data-recs-toggle]");
+      if (toggle) {
+        const collapsed = toggle.getAttribute("aria-expanded") === "true";
+        foldRecs(host.querySelector(".hb-columns"), collapsed, data.recommendations.length);
+        rememberRecs(collapsed);
+        return;
+      }
+      const button = event.target.closest("[data-combine]");
+      if (button && await combine(data.recommendations[Number(button.dataset.combine)], button)) await render(container, board);
+    });
     const activity = host.querySelector("[data-hb-autopilot]");
     if (activity) void autopilot(activity);
     return true;
   }
 
-  return { render };
+  return { render, recommendations, foldRecs, recsCollapsed, rememberRecs, recommendation };
 })();

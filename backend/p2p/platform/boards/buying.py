@@ -15,6 +15,7 @@ from p2p.platform.boards import supply
 from p2p.platform.boards.common import SUPPLIER, Env, Row, day, inr, joined, kpi, rec, supplier_name
 from p2p.platform.permissions import can
 from p2p.platform.rows import rows as _rows
+from p2p.sourcing import combine_action
 from p2p.sourcing import route as buying_route
 
 RFQS = "#/purchasing-workbench/rfqs"
@@ -244,8 +245,8 @@ def own_rows(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]], 
 # ---- recommendations and the chart -------------------------------------------------------------------------------
 
 
-def recommendations(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]]) -> list[dict[str, str]]:
-    out = []
+def recommendations(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
     urgent = [r for r in lines if r["tone"] == rules.RED]
     if urgent:
         out.append(rec("Urgent buying", f"{count(len(urgent), 'line')} · {inr(sum((r['value'] or Decimal(0) for r in urgent), Decimal(0)))}",
@@ -256,7 +257,7 @@ def recommendations(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, 
         missing = sum(r["asked"] - r["answered"] for r in silent)
         out.append(rec("Silent suppliers", f"{count(missing, 'supplier')} not answered",
                        f"Past the reply date on {joined([r['no'] for r in silent])}.", "Send reminders", RFQS))  # fmt: skip
-    out += combine(env)
+    out += combine(env, lines)
     ending = _rows(
         env.db,
         f"select c.code, c.valid_to, {SUPPLIER} as supplier from contract c "  # noqa: S608 - a fixed fragment
@@ -274,32 +275,28 @@ def recommendations(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, 
     return out[:4]
 
 
-def combine(env: Env) -> list[dict[str, str]]:
-    """Items that two or more open requests (waiting for approval or for a buyer) both ask for: one RFQ can buy them."""
-    shared = _rows(
-        env.db,
-        """
-        select l.item_code, coalesce(i.name, l.item_code) as name, sum(l.qty * coalesce(l.est_price, 0)) as value,
-               array_agg(distinct l.request_no order by l.request_no) as requests, bool_and(r.status = 'submitted') as waiting
-        from request_line l join request r on r.no = l.request_no left join item i on i.code = l.item_code
-        where r.status in ('submitted', 'approved') and l.status = 'open' and l.item_code is not null
-          and not exists (select 1 from sourcing_decision d where d.request_no = l.request_no and d.line_no = l.line_no)
-        group by 1, 2 having count(distinct l.request_no) > 1
-        order by 1
-        """,
-    )
-    if not shared:
-        return []
-    by_set: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
-    for row in shared:
-        by_set[tuple(row["requests"])].append(row)
-    requests, items = max(by_set.items(), key=lambda kv: (len(kv[1]), kv[0]))
-    value = sum((r["value"] for r in items), Decimal(0))
-    waiting = " Both wait for approval." if all(r["waiting"] for r in items) and len(requests) == 2 else ""
-    who = " and ".join(requests) + " both" if len(requests) == 2 else joined(list(requests)) + " all"
-    return [rec("Combine", f"{count(len(items), 'shared item')} · {inr(value)}",
-                f"{who} ask for {joined([r['name'] for r in items])}.{waiting}",
-                f"Open {requests[0]}", f"#/requisitions/{requests[0]}")]  # fmt: skip
+def combine(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Approved lines not yet sourced that two or more requisitions ask for the same item (at one place): the buyer
+    combines them into one RFQ, or one order when a contract covers the item. Requests still waiting for approval are
+    not offered (SAP combines at the buying stage)."""
+    by_item: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for line in lines:
+        if line["item_code"]:
+            by_item[combine_action.item_key(line)].append(line)
+    shared = [g for g in by_item.values() if len({x["request_no"] for x in g}) > 1]
+    shared.sort(key=lambda g: (-len({x["request_no"] for x in g}), g[0]["item_code"]))
+    out = []
+    for group in shared[:2]:
+        requests = sorted({x["request_no"] for x in group})
+        value = sum((x["value"] or Decimal(0) for x in group), Decimal(0))
+        how = combine_action.can_combine(env.db, group, env.today) if env.can("rfq.create", "po.create") else None
+        card = rec(f"Combine {count(len(requests), 'requisition')}", f"{group[0]['name']} · {inr(value)}", "",
+                   combine_action.LABELS.get(how or "", f"Open {requests[0]}"), f"#/requisitions/{requests[0]}")  # fmt: skip
+        out.append({**card, "kind": "combine", "how": how or "",
+                    "links": [{"no": no, "href": f"#/requisitions/{no}"} for no in requests],
+                    "lines": [{"request_no": x["request_no"], "line_no": x["line_no"], "name": x["name"],
+                               "qty": str(x["qty"]), "uom": x["uom"]} for x in sorted(group, key=lambda x: (x["request_no"], x["line_no"]))]})  # fmt: skip
+    return out
 
 
 def supply_chart(env: Env, lines: list[dict[str, Any]], rfqs: list[dict[str, Any]]) -> dict[str, Any]:
