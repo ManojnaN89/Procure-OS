@@ -642,7 +642,7 @@ const Nav = {
       if (this.railViewer) localStorage.setItem(this.railViewer, String(this.railPreference));
     } catch { /* storage blocked */ }
     this.syncRail();
-    this.railButton.focus();
+    (this.railCollapsed ? document.getElementById("menuBtn") : this.railButton)?.focus();
   },
 
   initRail() {
@@ -693,7 +693,12 @@ const Nav = {
     this.railButton.setAttribute("aria-expanded", String(!collapsed));
     this.railButton.setAttribute("aria-label", label);
     this.railButton.title = label;
-    this.railButton.firstElementChild.className = `ti ti-chevrons-${collapsed ? "right" : "left"}`;
+    this.railButton.firstElementChild.className = "ti ti-layout-sidebar-left-collapse";
+    const menu = document.getElementById("menuBtn");
+    if (menu && this.railDesktop.matches) {
+      menu.setAttribute("aria-expanded", String(!collapsed));
+      menu.setAttribute("aria-label", "Open the menu");
+    }
     document.querySelectorAll("#navGroups .suite-nav-sub").forEach((sub) => {
       const link = sub.previousElementSibling.firstElementChild;
       if (collapsed) {

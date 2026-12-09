@@ -28,7 +28,11 @@
   }
 
   document.addEventListener("click", (e) => {
-    if (e.target.closest("#menuBtn")) setOpen(!isOpen());
+    if (e.target.closest("#menuBtn")) {
+      // on a desktop the button only shows while the side menu is collapsed: it opens the menu again
+      if (window.matchMedia("(width > 900px)").matches && typeof Nav !== "undefined") Nav.toggleRail();
+      else setOpen(!isOpen());
+    }
     else if (e.target.closest("#navBackdrop")) setOpen(false);
     else if (e.target.closest(".sidebar a.nav-item") && isOpen()) setOpen(false, { restoreFocus: false });
   });
