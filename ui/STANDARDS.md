@@ -6,7 +6,7 @@ Every work list and record page uses these shared pieces. Do not restyle them pe
 |---|---|---|
 | Work-list table | `UI.dataTable({ worklist: true, columns })`. Give each column a `type`: `doc`, `qty`, `date`, `person`, `route`, `status`, `money` (widths in `UI.COLUMN_WIDTHS`). Leave the item column without a type: it takes the rest. | Every work list: requisitions, RFQs, POs, suppliers, contracts. Fixed widths, no wrapping, no sideways scroll. Long text ends with "…" and shows in full on hover. |
 | Column order | doc no. → item → qty → who → date → status → value → Next step | Same order on every tab of a list. |
-| Money | `UI.listMoney(value)` | Lists and headers. Right-aligned, paise kept (₹13,876.80). |
+| Money and dates | `UI.listMoney(value)`, `UI.listDate(value)` | Lists and headers. Money right-aligned with paise kept (₹13,876.80). Dates left-aligned, "23 Dec", year only when not this year (a `date` column does this by itself). |
 | Status | `UI.statusChip(text, tone, { act, reason })` | A chip only when someone must act (`act: true`). A normal state uses `act: false` and reads as plain text. `reason` is the hover note. Don't repeat the tab's own status. |
 | Sorting | built in | The arrow shows only on the sorted column, after the label. |
 | Next step | `UI.nextStepColumn()` and `UI.nextStep(verb, { href \| data, title })` in `cells.actions` | Every row of every tab has exactly one button. The verb comes from the page: Remind, Create PO, Create RFQ, Compare, Award, Follow up, Chase, Review, or View when nothing is due. Same width, soft teal tint. Never `btn-primary` or `btn-warn` here. |

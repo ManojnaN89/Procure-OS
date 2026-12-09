@@ -12,7 +12,7 @@ const load = (file, name, globals = {}) => vm.runInNewContext(ui(`js/${file}`) +
 const rupeeDigits = load("badges.js", "rupeeDigits");
 const kit = (globals = {}) => load("ui-kit.js", "UI", {
   escapeHtml, rupeeDigits, formatRupees: load("badges.js", "formatRupees", { rupeeDigits }), tidyMoney: load("badges.js", "tidyMoney", { rupeeDigits }),
-  Router: { mayReadAutopilotLog: () => true }, document: { readyState: "loading", addEventListener() {} }, ...globals,
+  Router: { mayReadAutopilotLog: () => true }, businessToday: () => "2026-12-09", document: { readyState: "loading", addEventListener() {} }, ...globals,
 });
 const STAR = '<span class="ap-star" aria-hidden="true">✦</span>';
 const rule = (css, selector) => {
@@ -59,6 +59,8 @@ test("work-list table: fixed widths by column type, Next step last with its head
   assert.match(html, /<th scope="col" role="columnheader" data-column="actions" aria-label="Next step"[^>]*>\s*Next step\s*<\/th>/);
   assert.ok(html.indexOf('data-column="value"') < html.indexOf('data-column="actions"'), "money second to last, Next step last");
   assert.match(html, /data-column="qty"[^>]*class="num"/);
+  assert.match(html, /data-value="2026-12-23">23 Dec<\/td>/, "a date this year without the year");
+  assert.equal(UI.listDate("2027-01-04"), "4 Jan 2027");
   assert.match(html, /<span class="list-money" data-money-paise>₹13,876.80<\/span>/, "paise kept, never trimmed by the table");
   assert.match(UI.listMoney("500"), />₹500.00</);
   assert.match(html, /<span title="Above the ₹50,000 limit" class="pill pill-waiting pill-no-dot">Waiting for approval<\/span>/);

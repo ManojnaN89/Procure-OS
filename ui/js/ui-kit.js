@@ -65,7 +65,7 @@
  *   UI.autopilotStar()          the ✦ for anything done by the system; UI.automatedAction(ref) carries it
  *   UI.nextStep(verb, {href, data, title}) and UI.nextStepColumn()  one soft button per row of a work list
  *   UI.statusChip(text, tone, {act, reason})  a chip only when someone must act, else plain text
- *   UI.listMoney(value)         rupees with paise, right-aligned in a list
+ *   UI.listMoney(value), UI.listDate(value)  rupees with paise; "23 Dec" (the year only when not this year)
  *   UI.recordHeader({number, title, value, status, facts, trail, primary, more})  the record page header
  *   UI.trackerTree({label, summary, steps})  the collapsible document chain; UI.toggleTree(button)
  *   UI.insight({title, summary, points, rows, details, recommendation})  short evidence with a figures table
@@ -679,7 +679,14 @@ const UI = {
   },
 
   /** Column widths of a work list by what the column holds (`type` on a `dataTable` column); the item column takes the rest. */
-  COLUMN_WIDTHS: { select: 36, doc: 148, qty: 96, date: 88, person: 160, route: 104, status: 176, money: 124, next: 124 },
+  COLUMN_WIDTHS: { select: 36, doc: 168, qty: 96, date: 96, person: 160, route: 104, status: 176, money: 124, next: 116 },
+
+  /** A date in a list: "23 Dec", with the year only when it is not this year. */
+  listDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(value || "")) return this.date(value);
+    const today = typeof businessToday === "function" ? businessToday() : new Date().toISOString();
+    return this.date(value, { short: String(value).slice(0, 4) === today.slice(0, 4) });
+  },
 
   /**
    * The one button in a work list's Next step column: same width and soft tint on every list, the verb from the page
@@ -1042,7 +1049,7 @@ const UI = {
           const value = row.values?.[key] ?? (iso ? cell : null);
           return `<td role="cell" data-column="${esc(key)}" data-label="${esc(label)}"${layout}
             ${value != null ? `data-value="${esc(value)}"` : ""}>${key === "actions" && redundantTrack(row) ? "" :
-            iso ? esc(this.date(cell)) : key === recordKey ? this.tableRecord(String(cell), row.key) : cell}</td>`;
+            iso ? esc(worklist ? this.listDate(cell) : this.date(cell)) : key === recordKey ? this.tableRecord(String(cell), row.key) : cell}</td>`;
         }).join("")}
       </tr>`).join("")}</tbody>
     </table><div data-table-empty${rows.length ? " hidden" : ""}>${this.emptyState({ title: empty, compact: true, actions: emptyActions })}</div></div>`;
