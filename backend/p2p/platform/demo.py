@@ -341,6 +341,13 @@ def configure(db: Session, demo: DemoCompany, slug: str) -> None:
             weights=Weights(**{key: Decimal(value) for key, value in selection["weights"].items()}),
             note="Apex supplier selection",
         )
+    from p2p.formulas import selection as sel  # noqa: PLC0415
+    from p2p.orders import selection_rule as split_rule  # noqa: PLC0415
+
+    split_rule.save_rule(  # owner decision 9 Dec: one supplier by default; the versions before keep their own numbers
+        db, audit.SYSTEM, effective_from=business_today(), split_min_saving_pct=sel.SPLIT_MIN_SAVING_PCT,
+        max_suppliers=sel.MAX_SUPPLIERS, note="One supplier by default: split only if it saves 2%, at most 3 suppliers",
+    )  # fmt: skip
     _buyer_band(db, slug)
     # the operating profile decides what this company must set up before go-live (WP2); the master data import does not
     # carry it, because it is a control the company chooses, not a master row

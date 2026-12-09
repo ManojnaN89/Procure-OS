@@ -28,7 +28,9 @@ STEPS = {
         "extraction",
     ),
     **dict.fromkeys(("request_reading", "demand_intake", "agent_intake"), "intake"),
-    **dict.fromkeys(("forward_buy_note", "award_note", "sourcing_note", "consolidation_note"), "drafting"),
+    **dict.fromkeys(
+        ("forward_buy_note", "award_note", "award_reason", "sourcing_note", "consolidation_note"), "drafting"
+    ),
     **dict.fromkeys(("recommendation", "ai_insight", "agent_invoice_exceptions"), "recommendations"),
     **dict.fromkeys(("agent", "assistant"), "assistant"),
     **dict.fromkeys(("negotiation", "negotiation_note", "negotiation_draft"), "negotiation"),

@@ -294,8 +294,8 @@ def _recommended(line: quotes.LineComparison) -> list[tuple[str, Decimal]]:
             if allocation["status"] == "ready"
             else []
         )
-    if line.split_recommended and line.split:
-        return [(p.supplier_code, p.qty) for p in line.split.parts]
+    if line.split_saves or line.capped:
+        return []  # a line that sharing would save on, or that the supplier limit changed, waits for the buyer
     return [(line.recommended, line.qty)] if line.recommended else []
 
 
@@ -396,7 +396,7 @@ def close_rfq(db: Session, tenant: str, no: str, *, now: datetime) -> autopilot.
         {"now": now, "n": no, "rec": recommendation_id},
     )
     audit.record(db, autopilot.ACTOR, "autopilot.rfq_close", "rfq", no, after={"log_id": decision.log_id})
-    if decision.allowed and selected and all(selected.values()):
+    if decision.allowed and selected and all(selected.values()) and not comp.supplier_limit_note:
         events.emit(
             db,
             AWARD_EVENT,

@@ -32,6 +32,7 @@ CAPABILITY_OF = {
     "reply_classification": "execution",
     "invoice_reading": "invoice_ap",
     "award_note": "sourcing",
+    "award_reason": "sourcing",
     "sourcing_note": "sourcing",
     "consolidation_note": "sourcing",
 }

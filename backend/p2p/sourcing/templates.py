@@ -160,6 +160,14 @@ REGRET_NOTE = (
     "Regards,\nProcurement, {company}\n"
 )
 
+# the note to a supplier that won nothing on an operational RFQ: no price, no winner, no reason
+NOT_AWARDED = (
+    "Dear {contact},\n\n"
+    "Thank you for your quotation for {reference}; on this occasion we have placed the order elsewhere. "
+    "We look forward to your quotes in future.\n\n"
+    "Regards,\nProcurement, {company}\n"
+)
+
 # The closing date moved (block 6): fixed words to every invited supplier that has not declined; no model writes them.
 EXTENSION = (
     "Dear {contact},\n\n"

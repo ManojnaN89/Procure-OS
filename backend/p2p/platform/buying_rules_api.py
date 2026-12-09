@@ -220,6 +220,8 @@ def get_supplier_selection(db: Db, ctx: RulesAdmin) -> dict[str, Any]:
             ),
             tie_break=[t for t in str(r["tie_break"]).split(",") if t],
             input_credit=bool(r["input_credit"]),
+            split_min_saving_pct=_plain({"p": r["split_min_saving_pct"]})["p"],
+            max_suppliers=int(r["max_suppliers"]),
         )
         versions.append(v)
     return {"versions": versions, "methods": METHOD_NAMES, "tie_breaks": TIE_BREAK_NAMES}
@@ -230,6 +232,8 @@ class SelectionVersion(BaseModel):
     weights: dict[str, Decimal]
     tie_break: list[str]
     input_credit: bool
+    split_min_saving_pct: Decimal | None = None  # kept from the version in force when not given
+    max_suppliers: int | None = None
     effective_from: date
     reason: str | None = None
 
@@ -251,7 +255,14 @@ def _supplier_selection(db: Session, actor: Actor, args: dict[str, Any], reason:
     if weights.total != 100:
         raise _422(f"the weights must add up to 100; they add up to {format(weights.total.normalize(), 'f')}")
     old = selection_rule.rule_for(db, body.effective_from)
-    new = {**body.model_dump(exclude={"reason", "effective_from"}), "weights": _decimal_values(dict(body.weights))}
+    saving_pct = old.split_min_saving_pct if body.split_min_saving_pct is None else body.split_min_saving_pct
+    max_suppliers = old.max_suppliers if body.max_suppliers is None else body.max_suppliers
+    new = {
+        **body.model_dump(exclude={"reason", "effective_from"}),
+        "weights": _decimal_values(dict(body.weights)),
+        "split_min_saving_pct": _decimal_values({"p": saving_pct})["p"],
+        "max_suppliers": max_suppliers,
+    }
     before = {
         "method": old.method,
         "weights": _decimal_values(
@@ -264,6 +275,8 @@ def _supplier_selection(db: Session, actor: Actor, args: dict[str, Any], reason:
         ),
         "tie_break": list(old.tie_break),
         "input_credit": old.input_credit,
+        "split_min_saving_pct": _decimal_values({"p": old.split_min_saving_pct})["p"],
+        "max_suppliers": old.max_suppliers,
     }
     try:
         if apply:
@@ -276,6 +289,8 @@ def _supplier_selection(db: Session, actor: Actor, args: dict[str, Any], reason:
             weights=weights,
             tie_break=tuple(body.tie_break),
             input_credit=body.input_credit,
+            split_min_saving_pct=saving_pct,
+            max_suppliers=max_suppliers,
             note=reason,
             apply=apply,
         )

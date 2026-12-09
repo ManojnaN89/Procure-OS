@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.agents import capabilities, trace
-from p2p.ai_steps import grounded_note
+from p2p.ai_steps import award_reason, grounded_note
 from p2p.ai_steps.evidence import contains_text
 from p2p.ai_steps.prompts import ModelOutput
 from p2p.formulas.calendar import business_now
@@ -61,14 +61,18 @@ def explain(db: Session, rec_id: int, gateway: Any) -> str:
         return "template"  # a switched-off capability makes no model call
     source = grounded_note.source_text(str(row[1]), dict(row[2] or {}))
     supplier_message = row[4] == "negotiation_message"
-    system = SUPPLIER_SYSTEM if supplier_message else SYSTEM
+    # a ranking record's words are the award reasons: their own step, with its own name and prompt
+    name, actor, version = (award_reason.NAME, award_reason.ACTOR, award_reason.PROMPT_VERSION)
+    if row[4] != "ranking":
+        name, actor, version = NAME, ACTOR, PROMPT_VERSION
+    system = SUPPLIER_SYSTEM if supplier_message else award_reason.SYSTEM if row[4] == "ranking" else SYSTEM
     messages = grounded_note.note_messages(system, source)
     try:
         with trace.span(capability="sourcing", entity=ENTITY, entity_id=str(rec_id)):
-            got = gateway.extract(NAME, messages, Note, db=db, prompt_version=PROMPT_VERSION)
+            got = gateway.extract(name, messages, Note, db=db, prompt_version=version)
     except Exception as exc:  # noqa: BLE001 - no model, the cost cap, a bad answer, a timeout: the template stays
         db.rollback()
-        grounded_note.rejected(db, ACTOR, ENTITY, rec_id, f"{type(exc).__name__}: {str(exc)[:300]}", PROMPT_VERSION)
+        grounded_note.rejected(db, actor, ENTITY, rec_id, f"{type(exc).__name__}: {str(exc)[:300]}", version)
         db.commit()
         return "template"
     note = got.value
@@ -86,7 +90,7 @@ def explain(db: Session, rec_id: int, gateway: Any) -> str:
             bad.append("the draft must ask for the stated item and price per unit before GST")
     if bad or not note.note.strip():
         why = "not in the evidence: " + ", ".join(bad) if bad else "an empty note"
-        grounded_note.rejected(db, ACTOR, ENTITY, rec_id, why, PROMPT_VERSION, answer=note.model_dump(mode="json"),
+        grounded_note.rejected(db, actor, ENTITY, rec_id, why, version, answer=note.model_dump(mode="json"),
                                model=model)  # fmt: skip
         db.commit()
         return "template"
@@ -97,6 +101,6 @@ def explain(db: Session, rec_id: int, gateway: Any) -> str:
         ),
         {"n": note.note.strip(), "m": model, "at": business_now(), "i": rec_id},
     )
-    grounded_note.accepted(db, ACTOR, ENTITY, rec_id, note.model_dump(mode="json"), model, PROMPT_VERSION)
+    grounded_note.accepted(db, actor, ENTITY, rec_id, note.model_dump(mode="json"), model, version)
     db.commit()
     return "ai"

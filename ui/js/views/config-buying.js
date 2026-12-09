@@ -74,6 +74,7 @@ const ConfigurationBuyingView = (() => {
         ["Compare by", data.methods[row.method] || F.words(row.method)],
         ...Object.entries(weights).map(([key, label]) => [`${label} weight`, show("pct", row.weights[key])]),
         ["Tie-break", tieBreak(data, row.tie_break)], ["GST in cost", row.input_credit ? "GST credit claimed" : "GST included"],
+        ["Split only if it saves", show("pct", row.split_min_saving_pct)], ["Most suppliers in an award", String(row.max_suppliers)],
       ],
       fields(data, row) {
         const keys = Object.keys(data.tie_breaks);
@@ -83,7 +84,9 @@ const ConfigurationBuyingView = (() => {
           Object.entries(weights).map(([key, name]) => input(`weight_${key}`, `${name} weight (%)`, row?.weights[key], {
             kind: "pct", required: true,
           })).join("") + select("tie_break", "Tie-break order", choices, (row?.tie_break || []).join(",")) +
-          select("input_credit", "Claim GST credit", yesNo, row?.input_credit ?? true)) +
+          select("input_credit", "Claim GST credit", yesNo, row?.input_credit ?? true) +
+          input("split_min_saving_pct", "Split only if it saves at least (%)", row?.split_min_saving_pct ?? "2", { kind: "pct", required: true }) +
+          input("max_suppliers", "Most suppliers in an award", row?.max_suppliers ?? 3, { kind: "count", required: true })) +
           '<div class="help" role="status" data-weight-total></div>';
       },
       bind(form) {
@@ -102,7 +105,8 @@ const ConfigurationBuyingView = (() => {
         return total === "100" ? "" : `The weights must add up to 100. They add up to ${total}.`;
       },
       payload: (v) => ({ method: v.method, weights: Object.fromEntries(Object.keys(weights).map((key) => [key, v[`weight_${key}`]])),
-        tie_break: v.tie_break.split(",").filter(Boolean), input_credit: v.input_credit === "true" }) },
+        tie_break: v.tie_break.split(",").filter(Boolean), input_credit: v.input_credit === "true",
+        split_min_saving_pct: v.split_min_saving_pct, max_suppliers: Number(v.max_suppliers) }) },
     { key: "touchless", title: "Touchless orders",
       describe: (row, data) => [
         ["Order limit", row.value_limit == null ? `Buyer approval band · ${F.money(data.buyer_tier_max)}` : F.money(row.value_limit)],
