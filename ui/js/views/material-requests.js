@@ -201,7 +201,8 @@ const MaterialRequestsView = {
           values: { no: row.no, item: this.groupLabel(row), short, department: row.department_name, date: row.need_by, status: row.status },
           cells: {
             no: UI.documentNumber(row.no, { href: this.recordHref(row) }),
-            item: UI.tableText(this.groupLabel(row)),
+            item: OpsKit.itemText((row.lines || []).map((line) => line.item_name), this.groupLabel(row),
+              [this.groupLabel(row), ...(row.lines || []).map((line) => line.item_name)].join("\n")),
             // the figure counts what is set aside, and nothing is until the stock check is confirmed
             short: row.store_check_status === "proposed" ? "—" : this.esc(short),
             department: UI.tableText(row.department_name || "—"),

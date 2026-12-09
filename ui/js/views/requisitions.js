@@ -356,7 +356,8 @@ const RequisitionsView = {
     const act = ["draft", "returned"].includes(r.purchase_status || r.status) || Boolean(r.needs_me);
     return {
       no: UI.documentNumber(r.id),
-      item: UI.recordButton(r.material ? title : (r.item_names?.length ? this.itemNames(r.item_names) : title)),
+      // a plain opening button: the number is its own column, so the kit's "Request PR-…" second line is not wanted
+      item: `<button class="suite-record" type="button" data-row-open>${UI.tableText(r.material || !r.item_names?.length ? title : this.itemNames(r.item_names), "", (r.item_names || [title]).join("\n"))}</button>`,
       qty: r.material ? "—" : this.quantityCell(r),
       requester: this.requesterCell(r),
       due: r.need_by || "—",

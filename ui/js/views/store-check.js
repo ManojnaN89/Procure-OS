@@ -107,7 +107,7 @@ const StoreCheckView = {
       sent_back: ["Sent back", "waiting"], rejected: ["Rejected", "blocked"],
       superseded: ["Replaced", "muted"], confirming: ["Confirming", "waiting"],
       confirmed: ["Confirmed", "done"], corrected: ["Confirmed", "done"],
-    }[check.status] || ["Waiting for confirmation", "waiting"];
+    }[check.status] || ["To confirm", "waiting"];
   },
 
   list() {
@@ -187,7 +187,7 @@ const StoreCheckView = {
   async openPreview(host, key, opener, onDecision, check) {
     const options = (check) => ({
         id: "check-preview", title: "Stock check", number: check.no,
-        status: OpsKit.status("Waiting for confirmation", { act: Auth.can("material.manage") }), href: "#/store-check/" + encodeURIComponent(check.no),
+        status: OpsKit.status("To confirm", { act: Auth.can("material.manage") }), href: "#/store-check/" + encodeURIComponent(check.no),
         owner: "Store team", nextStep: "Set aside stock and raise a request for any shortfall",
         facets: [["Order", check.order_no !== check.mr_no ? UI.documentNumber(this.orderLabel(check)) : "—"],
           ["Needed by", UI.date(this.needBy(check))], ["Source", this.esc(this.triggerWords(check.trigger))],
@@ -259,7 +259,7 @@ const StoreCheckView = {
     body.innerHTML = `
       <section>
         ${preview ? "" : Master.recordBack("#/store-check", "Stock checks") + UI.recordHeader({
-          number: check.no, title: "Stock check", status: OpsKit.status("Waiting for confirmation", { act: true }),
+          number: check.no, title: "Stock check", status: OpsKit.status("To confirm", { act: true }),
           facts: [["Needed by", UI.date(this.needBy(check))], ["Material request", UI.documentNumber(check.mr_no)],
             ["Location", this.esc(check.location_name || "—")], ["As of", UI.date(check.as_of)]],
           trail: this.esc(`Source: ${this.triggerWords(check.trigger)}`), primary, more,

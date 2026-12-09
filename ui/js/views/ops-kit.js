@@ -20,7 +20,7 @@ const OpsKit = {
     return (data.events || []).map((step) => {
       const automated = UI.isAutomatedActor(step.who) || step.who === "System";
       const mark = step.id && step.id !== id ? `${step.id} · ` : "";
-      return { at: step.at, who: step.mine ? "You" : UI.actorName(step.who) || "—", automated, what: `${mark}${step.action}` };
+      return { at: step.at, who: step.mine ? "You" : UI.actorName(step.who) || "—", automated, what: `${mark}${step.action}`, own: step.id === id };
     }).sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
   },
 
@@ -36,7 +36,9 @@ const OpsKit = {
     const own = fallback.map((item) => ({ at: item.date, who: item.detail || "—", what: item.title }));
     try {
       const events = await this.historyEvents(type, id);
-      if (host.isConnected) host.innerHTML = DocTimeline.table(events.length ? events : own, empty, id);
+      // the feed follows the whole chain; when it holds nothing of this record itself, add the record's own dates
+      const all = events.some((event) => event.own) ? events : [...events, ...own].sort((a, b) => String(a.at || "").localeCompare(String(b.at || "")));
+      if (host.isConnected) host.innerHTML = DocTimeline.table(all, empty, id);
     } catch {
       if (host.isConnected) host.innerHTML = DocTimeline.table(own, empty, id);
     }
