@@ -869,6 +869,12 @@ def list_requisitions(db: Db, ctx: Ctx, mine: bool = False, buying: bool = False
                 "needs_me": needs_me,
                 "submitted_at": _iso(submitted),
                 "waiting_working_days": waited,
+                # the buyer's list: the person who asked (none for a request the system made) and each line's
+                # quantity, in line order beside item_names, for the hover of a basket in mixed units
+                "requester_name": r["requester_name"],
+                "line_quantities": [
+                    {"qty": _qty(Decimal(q["qty"])), "uom": q["uom"]} for q in r["line_quantities"] or []
+                ],
                 **words.get(r["no"], {}),
             }
         )

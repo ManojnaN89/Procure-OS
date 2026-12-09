@@ -125,13 +125,19 @@ const UI = {
     return (/\s/.test(key) && !/[:@]/.test(key)) || /^[A-Z][a-z]{2,}$/.test(key) ? key : fallback;
   },
 
-  /** The automated actor is called "Automated action" in a record's history and trail; the Autopilot log keeps its name. */
+  /** The automated actor reads "Autopilot" on every page: a record's history and trail, and the Autopilot log. The
+   * server's older name for it, "Automated action", reads the same. */
   actorName(name) {
-    return name === "Autopilot" ? "Automated action" : name;
+    return name === "Automated action" ? "Autopilot" : name;
+  },
+
+  /** True for the system's own names on a history or trail row. */
+  isAutomatedActor(name) {
+    return name === "Autopilot" || name === "Automated action";
   },
 
   /**
-   * "Automated action" for a record's history, with the Autopilot star: a link to the log entries for that record when
+   * "Autopilot" for a record's history, with the Autopilot star: a link to the log entries for that record when
    * the person may read the log. `label` names a system sender another way (a message thread's "ProcureOS").
    */
   automatedAction(ref, label = this.actorName("Autopilot")) {
@@ -307,7 +313,7 @@ const UI = {
    * The trail of a buying record, one shape on every screen: Request, Approved, RFQ, PO, Goods received, Invoice, Paid.
    * `facts` has one entry per step; leave a step out (null or undefined) when it does not apply, e.g. no `rfq` for a
    * contract buy, and it is not drawn. An entry is { done, href, by, autopilot, lines, part, bad, title }: `autopilot` makes the
-   * Approved step say "Automated action", else `by` is the person. The first step not done is the current one (none when `stopped`).
+   * Approved step say "Autopilot", else `by` is the person. The first step not done is the current one (none when `stopped`).
    * `compact` draws it as the one-line trail under a record header (`UI.recordHeader`).
    */
   purchaseTrail({ label = "Progress", stopped = false, compact = false, ...facts }) {
@@ -694,11 +700,12 @@ const UI = {
 
   /**
    * The one button in a work list's Next step column: same width and soft tint on every list, the verb from the page
-   * (Remind, Create PO, Compare, Award, Follow up, Review, View). `href` makes it a link; `data` adds data-* attributes.
+   * (Remind, Create PO, Compare, Award, Follow up, Review, View). `href` makes it a link; `data` adds data-* attributes;
+   * `id` names the button where a page wires it by id.
    */
-  nextStep(verb, { href = "", data = {}, title = "" } = {}) {
+  nextStep(verb, { href = "", data = {}, title = "", id = "" } = {}) {
     const esc = escapeHtml;
-    const attrs = Object.entries(data).map(([key, value]) =>
+    const attrs = (id ? ` id="${esc(id)}"` : "") + Object.entries(data).map(([key, value]) =>
       ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("") + (title ? ` title="${esc(title)}"` : "");
     const label = esc(verb || "View");
     return href ? `<a class="btn btn-sm btn-next" href="${esc(href)}"${attrs}>${label}</a>`

@@ -98,7 +98,7 @@ const DecisionPage = {
   },
 
   history(events, empty = "Nothing has happened yet.") {
-    return DocTimeline.table(events.map((e) => ({ ...e, automated: e.who === "Automated action" })), empty);
+    return DocTimeline.table(events.map((e) => ({ ...e, automated: UI.isAutomatedActor(e.who) })), empty);
   },
 
   timelineTab(path, empty, ref) {
