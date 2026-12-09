@@ -1349,7 +1349,7 @@ test("the buyer's requisition list is one row per requisition: items, one quanti
   assert.match(cells.qty, /^92 pcs <span class="cell-muted" title="92 pcs\n12\.5 litre">\+1 unit<\/span>$/);
   assert.match(cells.amount, /title="₹1,34,800\.00"[^>]*>₹1\.35 L</);
   assert.match(cells.due, /16 Dec 2026/);  // the earliest line, not the request's own date
-  assert.match(cells.actions, /data-req-action="source"[^>]*>Create RFQ</);  // the step, never a bare "Source"
+  assert.equal(cells.actions, undefined);  // no Action column: the buyer opens the requisition to act
 
   const same = view.buyerCells({ ...four, unit_totals: [{ uom: "NOS", qty: "92" }] });
   assert.equal(same.qty, UI.quantity("92", "NOS"));  // one unit: just the total

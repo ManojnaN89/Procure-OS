@@ -190,3 +190,35 @@ def test_a_supplier_change_keeps_the_old_value_in_plain_digits(stored, shown):
     # Given an order line price as stored; when it becomes a change's old value; then it reads as digits
     assert confirmation._old_value("price", {"unit_price": Decimal(stored)}) == shown
     assert confirmation._old_value("qty", {"qty": Decimal(stored)}) == shown
+
+
+@pytest.mark.parametrize("status", ["sent", "acknowledged", "part_received"])
+def test_supplier_asks_for_a_change_on_every_order_status_the_portal_offers_it(portal_world, monkeypatch, status):  # noqa: F811
+    # Given a supplier signed in with an order the buyer has already recorded as confirmed (the portal shows it as sent)
+    make, _, sent = portal_world
+    co = make()
+    headers = _login(co, sent)
+    _sent_order(co, status=status)
+    co.db.execute(text("update po_version set acknowledged_at = :t where po_no = 'PO-A'"), {"t": START})
+    co.db.commit()
+    monkeypatch.setattr("p2p.requests.material.after_event", lambda *args, **kwargs: None)
+    path = f"{PATH}/orders/PO-A"
+
+    # When it asks for a later delivery date, and another supplier tries the same on that order
+    asked = client.post(
+        path + "/answer",
+        headers={**headers, "Idempotency-Key": f"change-{status}"},
+        json={"po_version": 1, "answer": "change", "reason": "Castings come five days later",
+              "changes": [{"line_no": 1, "field": "delivery_on", "value": "2026-11-20"}]},
+    )  # fmt: skip
+    other = client.post(
+        path + "/answer",
+        headers={**_login(co, sent, "B"), "Idempotency-Key": f"other-{status}"},
+        json={"po_version": 1, "answer": "decline", "reason": "Not mine"},
+    )
+
+    # Then the change reaches the buyer, and the other supplier's session cannot see the order
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["status"] == "change_pending"
+    assert co.db.execute(text("select count(*) from po_change where po_no = 'PO-A'")).scalar() == 1
+    assert other.status_code == 404

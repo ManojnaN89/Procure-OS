@@ -81,6 +81,8 @@
 
 /* Purchase orders use the full trail, with plain marks and a single next step. */
 .po-record .rec-head { align-items: flex-start; }
+/* the More menu opens below the header card, which clips its content */
+.rec-head:has(.suite-overflow[open]) { overflow: visible; }
 .po-record .rec-head > div:first-child { flex: 1 1 300px; min-width: 0; }
 .po-record .rec-head-actions { justify-content: flex-end; }
 .po-record .po-facts { flex: 1 1 100%; border-top: 1px solid var(--color-border); padding-top: var(--space-3); }
