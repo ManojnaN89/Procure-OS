@@ -1,10 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { SwitchDialog } from "../components/kill-switch";
+import { AutopilotStar } from "../components/ui/autopilot-star";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { NextStep, NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { Table, Td, Th } from "../components/ui/table";
 import { TabPanel, Tabs } from "../components/ui/tabs";
 import { api } from "../lib/api";
@@ -88,16 +90,12 @@ export function AutomationPage() {
 	}
 	const d = data.data;
 	if (me.data && !allowed)
-		return (
-			<PageTitle sub="This page is for the Admin.">
-				Automation controls
-			</PageTitle>
-		);
+		return <PageTitle sub="This page is for the Admin.">Automation</PageTitle>;
 	if (!d)
 		return (
 			<>
 				<PageTitle sub="How much the platform may do without a person.">
-					Automation controls
+					Automation
 				</PageTitle>
 				<CardBody className={data.isError ? "text-danger" : undefined}>
 					{data.isError
@@ -110,15 +108,15 @@ export function AutomationPage() {
 	return (
 		<>
 			<PageTitle sub="How much the platform may do without a person. Payment runs, activating a supplier and releasing a payment block are always decided by a person.">
-				Automation controls
+				Automation
 			</PageTitle>
 			<Card className={`mb-4 ${d.kill_switch ? "border-danger" : ""}`}>
 				<CardBody className="flex flex-wrap items-center justify-between gap-3">
 					<div>
 						<strong>
 							{d.kill_switch
-								? "The kill switch is ON: nothing runs automatically."
-								: "The kill switch is off."}
+								? "The emergency stop is ON: nothing runs automatically."
+								: "The emergency stop is off."}
 						</strong>
 						<div className="text-sm text-muted-foreground">
 							Stopping takes effect at once and stops every automatic action at
@@ -133,7 +131,7 @@ export function AutomationPage() {
 						variant={d.kill_switch ? "outline" : "danger"}
 						onClick={() => setStopOpen(true)}
 					>
-						{d.kill_switch ? "Switch off" : "Stop all automation"}
+						{d.kill_switch ? "Resume automation" : "Stop all automation"}
 					</Button>
 					{stopOpen ? (
 						<SwitchDialog
@@ -174,7 +172,7 @@ export function AutomationPage() {
 					{
 						tabs: [
 							{ id: "decisions", label: "Decision levels" },
-							{ id: "capabilities", label: "AI capabilities" },
+							{ id: "capabilities", label: "AI features" },
 						],
 					},
 				]}
@@ -185,7 +183,7 @@ export function AutomationPage() {
 				{tab === "decisions" ? (
 					<Card>
 						<CardHeader className="font-medium">
-							Decisions
+							What Autopilot may do
 							<p className="mt-1 text-sm font-normal text-muted-foreground">
 								Off: the platform does nothing. Recommend: it prepares the
 								decision and a person approves each one. Act within limits: it
@@ -203,7 +201,7 @@ export function AutomationPage() {
 									<Th>Confidence at least</Th>
 									<Th>Wrong rate at most</Th>
 									<Th>Last 30 days</Th>
-									<Th />
+									<NextStepTh />
 								</tr>
 							</thead>
 							<tbody>
@@ -290,6 +288,7 @@ export function AutomationPage() {
 												</>
 											)}
 											<Td label="Last 30 days" className="whitespace-nowrap">
+												<AutopilotStar />
 												{row.record.automatic} automatic
 												{row.record.wrong ? (
 													<span className="text-danger">
@@ -297,10 +296,9 @@ export function AutomationPage() {
 													</span>
 												) : null}
 											</Td>
-											<Td>
+											<NextStepTd>
 												{row.locked ? null : (
-													<Button
-														variant="outline"
+													<NextStep
 														disabled={busy || !edits[row.decision_type]}
 														onClick={() =>
 															call(
@@ -316,9 +314,9 @@ export function AutomationPage() {
 														}
 													>
 														Save
-													</Button>
+													</NextStep>
 												)}
-											</Td>
+											</NextStepTd>
 										</tr>
 									);
 								})}

@@ -7,7 +7,8 @@
 	font-style: normal;
 	font-weight: 100 900;
 	font-display: swap;
-	src: url("/vendor/inter/inter-latin-wght-normal.woff2") format("woff2-variations");
+	src: url("/vendor/inter/inter-latin-wght-normal.woff2")
+		format("woff2-variations");
 }
 @font-face {
 	font-family: "Geist Mono";
@@ -46,9 +47,9 @@
 	--info: #2f64a8;
 	--info-soft: #e4edf8;
 	--info-text: #25508a;
+	--ai-text: #3f3296; /* the Autopilot star: the main app's --color-ai-text */
 	--ring: rgba(11, 95, 106, 0.35);
-	--font-sans:
-		"Inter", "Segoe UI", system-ui, sans-serif;
+	--font-sans: "Inter", "Segoe UI", system-ui, sans-serif;
 	--font-features: "cv02", "cv03", "cv04", "cv11";
 }
 
@@ -80,6 +81,7 @@
 	--info: #6fa3e8;
 	--info-soft: #17293f;
 	--info-text: #8db6f0;
+	--ai-text: #c9c1f7;
 	--ring: rgba(127, 211, 220, 0.4);
 }
 
@@ -108,6 +110,7 @@
 	--color-info: var(--info);
 	--color-info-soft: var(--info-soft);
 	--color-info-text: var(--info-text);
+	--color-ai-text: var(--ai-text);
 	--font-sans: var(--font-sans);
 }
 
@@ -206,4 +209,15 @@ input[type="radio"] {
 	.scroll-cue:has(table.stack)::after {
 		display: none;
 	}
+}
+
+/* "Next step": one soft green button per row, the same size on every list (the main app's .btn-next). */
+.btn-next {
+	background: color-mix(in srgb, var(--primary) 12%, var(--background));
+	border-color: color-mix(in srgb, var(--primary) 32%, var(--background));
+	color: var(--primary);
+}
+.btn-next:hover:not(:disabled) {
+	background: color-mix(in srgb, var(--primary) 20%, var(--background));
+	border-color: color-mix(in srgb, var(--primary) 48%, var(--background));
 }

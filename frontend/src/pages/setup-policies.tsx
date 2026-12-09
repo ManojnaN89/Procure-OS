@@ -1,9 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
+import { Actor } from "../components/ui/autopilot-star";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input, Textarea } from "../components/ui/input";
+import { NextStep, NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { Empty, LoadState } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
@@ -202,9 +204,8 @@ export function Policies(shared: Shared) {
 				<Td className="text-xs text-muted-foreground">
 					{since(p.last_change)}
 				</Td>
-				<Td>
-					<Button
-						variant="outline"
+				<NextStepTd>
+					<NextStep
 						disabled={
 							saving === p.key ||
 							edits[p.key] === undefined ||
@@ -213,8 +214,8 @@ export function Policies(shared: Shared) {
 						onClick={() => saveSetting(p.key)}
 					>
 						Save
-					</Button>
-				</Td>
+					</NextStep>
+				</NextStepTd>
 			</tr>
 		);
 	};
@@ -227,7 +228,7 @@ export function Policies(shared: Shared) {
 						type="search"
 						value={query}
 						onChange={(e) => setQuery(e.target.value)}
-						placeholder="For example: mailbox, reminder, TDS"
+						placeholder="For example: mailbox, reminder, tax at source"
 					/>
 				</Field>
 				{q ? (
@@ -253,8 +254,8 @@ export function Policies(shared: Shared) {
 							<tr>
 								<Th>Policy</Th>
 								<Th>Value</Th>
-								<Th>History</Th>
-								<Th />
+								<Th>Last changed</Th>
+								<NextStepTh />
 							</tr>
 						</thead>
 						<tbody>{(byTopic.get(t) ?? []).map(row)}</tbody>
@@ -394,7 +395,7 @@ const AREAS: [string, string][] = [
 	["role_permission", "What a role may do"],
 	["approver_role", "Approver roles"],
 	["department_head", "Heads of department"],
-	["approval_rule", "Approval chains"],
+	["approval_rule", "Approval rules"],
 	["buying_route_rule", "Buying route"],
 	["supplier_selection_rule", "Supplier selection"],
 	["touchless_rule", "Touchless orders"],
@@ -523,8 +524,12 @@ export function History() {
 									<Td label="When" className="whitespace-nowrap">
 										{formatDateTime(c.at)}
 									</Td>
-									<Td label="Who">{actorName(c.by_name)}</Td>
-									<Td label="Approved by">{actorName(c.approved_by_name)}</Td>
+									<Td label="Who">
+										<Actor by={c.by_name} />
+									</Td>
+									<Td label="Approved by">
+										<Actor by={c.approved_by_name} />
+									</Td>
 									<Td label="What">
 										{areaName(c.area)}
 										<div className="text-xs text-muted-foreground">

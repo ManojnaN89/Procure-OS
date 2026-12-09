@@ -93,7 +93,8 @@ export default function RuleEditorPage({ ruleKey }: { ruleKey: string }) {
 				Decision table: {ruleKey}
 			</PageTitle>
 			<div className="mb-3 flex flex-wrap items-center gap-2">
-				{versions.data?.map((v) => (
+				<span className="text-xs font-semibold">History</span>
+				{[...(versions.data ?? [])].reverse().map((v) => (
 					<span
 						key={v.version}
 						className="flex items-center gap-1 text-xs text-muted-foreground"
