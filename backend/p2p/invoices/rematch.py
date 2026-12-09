@@ -41,7 +41,7 @@ def held(
 ) -> list[str]:
     """The blocked order invoices with an open reason among `reasons` (on one of these order lines, or this invoice,
     when given), oldest received first. Left out: a manual block, a duplicate and an invoice with a release asked for;
-    for a price reason also an invoice on an order whose new version is not approved yet."""
+    and an invoice on an order whose new version is not approved yet."""
     where = [
         "i.status = 'blocked' and i.type = 'invoice' and i.kind = 'po' and i.payment_block not in ('manual', 'duplicate')",
         "exists (select 1 from match_result m where m.invoice_no = i.no and m.resolved_at is null "
@@ -62,11 +62,11 @@ def held(
     if invoice_no is not None:
         where.append("i.no = :n")
         params["n"] = invoice_no
-    if rules.PRICE in wanted:  # the price on an order being approved again is not settled yet
-        where.append(
-            "not exists (select 1 from invoice_line l join po on po.no = l.po_no "
-            "where l.invoice_no = i.no and po.status in ('draft', 'submitted'))"
-        )
+    # an order being approved again has a price nobody approved yet, and every match judges the price again
+    where.append(
+        "not exists (select 1 from invoice_line l join po on po.no = l.po_no "
+        "where l.invoice_no = i.no and po.status in ('draft', 'submitted'))"
+    )
     sql = "select i.no from invoice i where " + " and ".join(where) + " order by i.received_on, i.no"  # noqa: S608 - fixed fragments
     return [str(r[0]) for r in db.execute(text(sql), params)]
 

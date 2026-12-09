@@ -103,6 +103,15 @@ def price_excess(order_price: Decimal, invoice_price: Decimal, qty: Decimal) -> 
     return (diff * qty).quantize(TWO_PLACES, rounding=ROUND_HALF_UP) if diff > 0 else Decimal("0.00")
 
 
+def price_credit(credit: Decimal, invoice_price: Decimal, qty: Decimal, available: Decimal) -> tuple[Decimal, Decimal]:
+    """Split a line's approved credit: it first pays back what the line bills but was not accepted (rejected or not yet
+    received) at the invoice price, so a credit for rejected goods never hides a price above the order; only the rest
+    can stand against the price. Returns (for the price, taken by the quantity), each in paise."""
+    unaccepted = (max(qty - available, Decimal(0)) * invoice_price).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    for_qty = min(max(credit, Decimal(0)), unaccepted)
+    return max(credit - for_qty, Decimal(0)), for_qty
+
+
 def judge_line(
     order_price: Decimal,
     invoice_price: Decimal,

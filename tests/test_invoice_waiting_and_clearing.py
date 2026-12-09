@@ -220,6 +220,35 @@ def test_only_an_approved_unused_credit_note_that_names_the_invoice_is_counted(
     assert invoices.credit_pool(ledger, held.no) == ({(po_no, 1): D("50.00")}, [waiting_note])
 
 
+def test_a_credit_note_for_rejected_goods_does_not_hide_a_price_above_the_order(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given 10 ordered at 100, 10 received of which 2 rejected, and an invoice for all 10 at 110 (price and quantity held)
+    po_no, _ = _sent(ledger, qty="10", price="100")
+    _receive(ledger, po_no, "10", rejected="2", reason="Cracked")
+    held = _invoice(ledger, po_no, "10", "110", number="REJ-PRICE")
+    assert set(held.reasons) == {m.PRICE, m.QTY}
+
+    # when the supplier's credit note for the 2 rejected pieces (2 x 110) is approved
+    notes.approve(ledger, _credit_note(ledger, held.no, "110", number="CN-REJ", qty="2"), 2)
+
+    # then the credit pays back the rejected pieces, not the price: still held, the full 100.00 above the order (10 x 10)
+    reasons = ledger.execute(
+        text("select reasons, variance_value from match_result where invoice_no = :n and resolved_at is null"),
+        {"n": held.no},
+    ).one()
+    assert m.PRICE in reasons[0] and reasons[1] == D("100.00")
+    assert _status(ledger, held.no) == ("blocked", "match")
+
+
+def test_a_credit_pays_back_what_was_not_accepted_before_it_counts_against_the_price() -> None:
+    # 10 billed at 110, 8 accepted: the first 220.00 of any credit is for the 2 not accepted
+    assert m.price_credit(D("220"), D("110"), D("10"), D("8")) == (D("0"), D("220.00"))
+    assert m.price_credit(D("300"), D("110"), D("10"), D("8")) == (D("80.00"), D("220.00"))
+    assert m.price_credit(D("100"), D("110"), D("10"), D("10")) == (D("100"), D("0"))
+    assert m.price_credit(D("0"), D("110"), D("10"), D("8")) == (D("0"), D("0"))
+
+
 def test_the_credit_decides_the_price_to_the_paisa() -> None:
     # given a line billed 100.00 above the order, 80 below the limit's reach without credit
     verdict = m.judge_line(D("100"), D("110"), D("10"), D("10"), m.Tolerance(D("2"), D("500"), D("0")), credit=D("0"))
@@ -333,6 +362,20 @@ def test_a_price_on_an_order_whose_new_version_is_not_approved_yet_is_not_matche
 
     # then nothing clears until the order is approved
     assert cleared == [] and _status(ledger, held.no) == ("blocked", "match")
+
+
+def test_an_order_being_approved_again_holds_back_every_rematch_not_only_price(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an invoice held for goods not yet received, on an order whose new price waits for approval
+    po_no, _ = _goods(ledger, qty="10", price="100", received="4")
+    held = _invoice(ledger, po_no, "10", "100", number="QTY-WAITS")
+    ledger.execute(text("update po set status = 'submitted' where no = :p"), {"p": po_no})
+    ledger.commit()
+
+    # then neither the arrival of goods nor the nightly check matches it again: the price is not settled
+    assert rematch.waiting(ledger, po_no, [1]) == [] and rematch.sweep(ledger) == []
+    assert _status(ledger, held.no) == ("blocked", "match")
 
 
 # ---- the nightly check --------------------------------------------------------------------------
@@ -564,6 +607,31 @@ def test_goods_not_received_go_to_the_buyer_after_the_delivery_date_and_to_opera
     posted = _receive(ledger, po_no, "10")
     assert posted.rematched == [held.no]
     assert [t["status"] for t in _held_tasks(ledger, held.no)] == ["done", "done"]
+
+
+def test_goods_already_received_from_a_dispatch_note_are_not_a_receipt_task(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given 5 of 10 shipped and all 5 received, the delivery date passed, and an invoice for all 10
+    po_no, logins = _sent(ledger, qty="10", price="100")
+    _people(ledger, logins)
+    today = business_today()
+    _on(ledger, po_no, today - timedelta(days=1))
+    ledger.execute(
+        text(
+            "insert into dispatch_note (id, po_no, po_version, shipped_on, source, recorded_by) "
+            "values (901, :p, 1, :d, 'link', 'supplier')"
+        ),
+        {"p": po_no, "d": today - timedelta(days=5)},
+    )
+    ledger.execute(text("insert into dispatch_note_line (note_id, po_line_no, qty) values (901, 1, 5)"))
+    ledger.commit()
+    _receive(ledger, po_no, "5")
+    held = _invoice(ledger, po_no, "10", "100", number="HALF-SHIPPED")
+
+    # then nothing is waiting at the gate: the buyer chases the other 5, the store gets no task
+    route = hold_tasks.route_of(ledger, ledger.info["slug"], held.no)
+    assert route is not None and (route.key, route.assignee) == ("chase", logins["buyer"])
 
 
 def test_a_service_that_is_not_confirmed_is_a_task_for_the_requester(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

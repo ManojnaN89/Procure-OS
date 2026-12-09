@@ -949,7 +949,7 @@ def gst_view(db: Session, inv: Any, ln: dict[str, Any]) -> dict[str, Any]:
 
 
 def credit_pool(db: Session, no: str) -> tuple[dict[tuple[str, int], Decimal], list[str]]:
-    """The price excess an invoice's approved credit notes already take off, per order line (their lines' taxable
+    """The credit an invoice's approved credit notes give, per order line (their lines' taxable
     value), and the notes. Only a note that names this invoice, a second person approved and no payment has used yet
     counts; a note with no lines names no order line and is not counted."""
     rows = db.execute(
@@ -1036,16 +1036,19 @@ def match_invoice(
             key, D(0)
         )
         tol = rules.tolerance_for(tol_rows, ln["category_code"])
+        price, qty = Decimal(ln["unit_price"]) - Decimal(ln["discount"]), Decimal(ln["qty"])
+        pool = credit_left.get(key, D(0))
+        for_price, for_qty = rules.price_credit(pool, price, qty, available)
         verdict = rules.judge_line(
             Decimal(ln["order_price"]),
-            Decimal(ln["unit_price"]) - Decimal(ln["discount"]),
-            Decimal(ln["qty"]),
+            price,
+            qty,
             available,
             tol,
             service=ln["po_line_no"] in services[ln["po_no"]],
-            credit=credit_left.get(key, D(0)),
+            credit=for_price,
         )
-        credit_left[key] = credit_left.get(key, D(0)) - verdict.credit
+        credit_left[key] = pool - for_qty - verdict.credit
         # The tax head (IGST against CGST and SGST) is the header check; when it blocks, the amounts are not compared
         # again per line. A composition supplier stays its header reason.
         gst_messages: list[str] = []
