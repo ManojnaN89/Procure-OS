@@ -583,7 +583,7 @@ def _supplier_answer(
         raise ConfirmationError("The order is no longer waiting for a supplier answer.", 409)
 
     if source == "portal":
-        _current_supplier_answer(db, po_no, version, po["supplier_code"])
+        _current_supplier_answer(db, po_no, version, po["supplier_code"], answer.get("kind"))
         if not db.execute(
             text("select sent_at from po_version where po_no = :n and version = :v"),
             {"n": po_no, "v": version},
@@ -878,12 +878,15 @@ def _amend(
     return successor
 
 
-def _current_supplier_answer(db: Session, po_no: str, version: int, supplier_code: str) -> None:
-    """Serialize answers from a signed link and the portal against the same sent version."""
+def _current_supplier_answer(
+    db: Session, po_no: str, version: int, supplier_code: str, kind: str | None = None
+) -> None:
+    """Serialize answers from a signed link and the portal against the same sent version. The statuses are the ones
+    the portal offers the answer in (the portal shows an acknowledged order as sent)."""
     po = _order(db, po_no, lock=True)
     if po["supplier_code"] != supplier_code:
         raise dispatch.DispatchError("Resource not found", 404)
-    if po["version"] != version or po["status"] != "sent":
+    if po["version"] != version or po["status"] not in ANSWERABLE:
         raise dispatch.DispatchError("The current sent version has changed")
     if db.execute(
         text(
@@ -894,7 +897,9 @@ def _current_supplier_answer(db: Session, po_no: str, version: int, supplier_cod
     ).first():
         raise dispatch.DispatchError("An answer to this version is already with the buyer")
     answer = supplier_links.answer_for_version(db, po_no, version)
-    if answer and answer["change_status"] != "rejected":
+    # a confirmed order may still get a change asked for; any other second answer is refused
+    confirmed_only = answer and answer["kind"] == "accept" and kind == "change"
+    if answer and answer["change_status"] != "rejected" and not confirmed_only:
         raise dispatch.DispatchError("An answer to this version has already been recorded")
 
 
