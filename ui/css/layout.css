@@ -488,18 +488,12 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 
 @media (width > 900px) {
   #app > .sidebar { grid-column: 1; grid-row: 3; top: var(--topbar-h); height: calc(100dvh - var(--topbar-h)); }
-  /* collapsed: the side menu is hidden completely and the top bar's menu button brings it back */
-  #app.sidebar-collapsed { --sidebar-w: 0px; }
-  #app.sidebar-collapsed > .sidebar { display: none; }
-  #app.sidebar-collapsed > .topbar .menu-btn { display: inline-flex !important; }
-  .sidebar-collapsed .nav-list > .nav-group > .nav-item,
-  .sidebar-collapsed :is(.suite-nav-row, .nav-foot) > .nav-item { justify-content: center; padding-inline: 0; margin-inline: var(--space-2); }
-  .sidebar-collapsed .suite-nav-top { flex-direction: column; }
-  .sidebar-collapsed .suite-nav-top > .nav-item { flex: none; align-self: stretch; justify-content: center; padding-inline: 0; }
-  .sidebar-collapsed .nav-rail-toggle { margin-inline: 0; margin-block-start: 2px; }
-  .sidebar-collapsed .nav-item:is([data-route], [data-nav-area]) > span {
-    position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
-  }
+  /* collapsed: a narrow strip with only the menu button where the Dashboard icon sits; the page takes the freed width */
+  #app.sidebar-collapsed { --sidebar-w: 56px; --content-max: 1760px; }
+  .sidebar-collapsed .sidebar :is(.nav-item, .sidebar-label, .suite-nav-sub, .nav-foot) { display: none; }
+  .sidebar-collapsed .suite-nav-top { justify-content: center; }
+  .sidebar-collapsed .nav-rail-toggle { width: 40px; height: 40px; margin: 0; }
+  .sidebar-collapsed .nav-rail-toggle i { font-size: 20px; }
   .suite-nav-sub[popover] {
     position: fixed; inset: auto; margin: 0; padding: var(--space-1); width: 224px;
     max-height: min(65dvh, calc(100dvh - var(--topbar-h) - var(--space-4))); overflow: auto;

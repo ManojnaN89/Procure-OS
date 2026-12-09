@@ -1219,7 +1219,7 @@ test("the automated actor reads Automated action and links to the log only for w
   assert.equal(UI.automatedAction("PO-1"), "Automated action");
 });
 
-test("the side menu collapse button sits in the Dashboard row and hides the menu; the top bar button brings it back", () => {
+test("the side menu collapse button sits in the Dashboard row; collapsed it shows three bars in the same place", () => {
   const make = () => ({
     dataset: {}, attrs: {}, children: [],
     setAttribute(name, value) { this.attrs[name] = value; },
@@ -1242,14 +1242,11 @@ test("the side menu collapse button sits in the Dashboard row and hides the menu
   nav.syncRail(true);
   assert.equal(button.attrs["aria-label"], "Collapse side menu");
   assert.equal(button.icon.className, "ti ti-layout-sidebar-left-collapse");
-  assert.equal(menu.attrs["aria-expanded"], "true");
   button.focus = () => {};
-  menu.focus = () => { menu.focused = true; };
   button.onclick();
   assert.equal(button.attrs["aria-label"], "Expand side menu");
   assert.equal(button.attrs["aria-expanded"], "false");
-  assert.equal(menu.attrs["aria-expanded"], "false");
-  assert.ok(menu.focused);  // focus moves to the button that is still visible
+  assert.equal(button.icon.className, "ti ti-menu-2");
 });
 
 test("the award against the recommendation reads as one line with the reason in words, and a followed one says nothing", () => {
