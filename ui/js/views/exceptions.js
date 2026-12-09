@@ -186,17 +186,18 @@ const ExceptionsView = {
   },
 
   drawAreaFilters(card) {
-    const counts = new Map(this.areas.map(({ key }) => [key, { count: 0, oldest: 0 }]));
+    const counts = new Map(this.areas.map(({ key }) => [key, { count: 0, oldest: 0, late: 0 }]));
     for (const row of this.areaCandidates()) {
       const tile = counts.get(row.area);
       tile.count++;
       tile.oldest = Math.max(tile.oldest, row.age_days);
+      if (!row.tone) tile.late = Math.max(tile.late, row.age_days); // a case only waiting for something never turns the tile red
     }
     card.querySelector("[data-exception-areas]").innerHTML = UI.kpiRow(this.areas.map(({ key, title }) => {
-      const { count, oldest } = counts.get(key);
+      const { count, oldest, late } = counts.get(key);
       return `<button class="kpi exception-tile" type="button" data-exception-area="${this.esc(key)}" aria-pressed="false">
         <span class="kpi-label">${this.esc(title)}</span><span class="kpi-value">${count}</span>
-        <span class="kpi-sub" data-tone="${this.ageTone(oldest)}">${count ? `oldest ${plural(oldest, "day")}` : "—"}</span></button>`;
+        <span class="kpi-sub" data-tone="${this.ageTone(late)}">${count ? `oldest ${plural(oldest, "day")}` : "—"}</span></button>`;
     }), "Cases by area");
     if (!counts.has(this.area)) this.area = "";
     const filters = card.querySelector("[data-exception-filters]");
@@ -216,9 +217,14 @@ const ExceptionsView = {
     return age >= 8 ? "danger" : age >= 3 ? "warning" : "neutral";
   },
 
+  /** A case the server calls neutral (goods awaited, nothing wrong) keeps that tone whatever its age. */
+  rowTone(row) {
+    return row.tone || this.ageTone(row.age_days);
+  },
+
   applyAreas(card) {
     this.rows = this.areaCandidates().filter((row) => (!this.mine || row.mine) && (!this.area || row.area === this.area)
-      && (!this.waiting || this.ageTone(row.age_days) === { "0": "neutral", "3": "warning", "8": "danger" }[this.waiting]));
+      && (!this.waiting || this.rowTone(row) === { "0": "neutral", "3": "warning", "8": "danger" }[this.waiting]));
     card.querySelector('select[name="area"]').value = this.area;
     card.querySelectorAll("[data-exception-area]").forEach((tile) => {
       tile.setAttribute("aria-pressed", String(tile.dataset.exceptionArea === this.area));
@@ -263,7 +269,7 @@ const ExceptionsView = {
       <td>${this.esc(UI.displayText(this.reason(row, row.issue || row.reason)))}</td>
       <td>${UI.pill(cause, cause.startsWith("Internal") ? "draft" : "info", { dot: false })}</td>
       <td>${this.esc(owner)}${role ? `<div class="exception-sub">${this.esc(role)}</div>` : ""}</td>
-      <td><span class="exception-age" data-tone="${this.ageTone(row.age_days)}">${plural(row.age_days, "day")}</span></td>
+      <td><span class="exception-age" data-tone="${this.rowTone(row)}">${plural(row.age_days, "day")}</span></td>
       <td>${control(action, "btn btn-sm", actionHref || href)}</td></tr>`;
   },
 

@@ -525,6 +525,9 @@ def reset_company(
         from p2p.invoices import payment_jobs  # noqa: PLC0415 - block 12 schedules the daily run lapse
 
         payment_jobs.schedule(slug, payment_jobs.next_run(datetime.now(UTC)))
+        from p2p.invoices import rematch_jobs  # noqa: PLC0415 - the nightly check of held invoices
+
+        rematch_jobs.schedule(slug)
         from p2p.invoices import price_measures  # noqa: PLC0415 - block 13's daily job
         from p2p.orders import closure  # noqa: PLC0415
 

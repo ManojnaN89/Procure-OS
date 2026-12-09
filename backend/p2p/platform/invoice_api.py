@@ -17,7 +17,14 @@ from p2p.approvals.workflow import name_of
 from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
-from p2p.formulas.invoice_holds import hold_words, invoice_flags, order_difference, queue_of, waiting_for
+from p2p.formulas.invoice_holds import (
+    WAITING_WORDS,
+    hold_words,
+    invoice_flags,
+    order_difference,
+    queue_of,
+    waiting_for,
+)
 from p2p.formulas.matching import judge_line, tolerance_for
 from p2p.formulas.money import format_qty, round_money
 from p2p.formulas.orders import LineAmounts, order_totals, variance_pct
@@ -187,7 +194,7 @@ def preview_order_invoice(
     }  # fmt: skip
 
 
-def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = False) -> dict[str, str | None] | None:
+def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = False) -> dict[str, Any] | None:
     if invoice["status"] != "blocked":
         return None
     block = invoice["payment_block"]
@@ -195,6 +202,7 @@ def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = Fal
     code = str(block)
     action: str | None
     fix: str | None = None
+    waiting = False  # only the goods are missing: shown as waiting, in a neutral tone, and still not payable
     if block == "duplicate":
         action = "Review the original invoice"
     else:
@@ -202,7 +210,7 @@ def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = Fal
         action = invoice_exceptions.NEXT_ACTION.get(found.fix) if found else None
         if found:
             cause = found.cause.replace("_", " ").capitalize()
-            code, fix = found.cause, found.fix
+            code, fix, waiting = found.cause, found.fix, found.waiting and not release_pending
     if invoice["block_reason"] == "GSTIN missing":
         cause = "GSTIN missing"
     elif cause in {"Wrong gstin", "Gstin mismatch"}:
@@ -211,8 +219,9 @@ def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = Fal
         "cause": cause,
         "next_action": action,
         "detail": invoice["block_reason"],
-        "words": hold_words(code, cause),
+        "words": WAITING_WORDS if waiting else hold_words(code, cause),
         "waiting_for": waiting_for(fix, release_pending=release_pending, duplicate=block == "duplicate"),
+        "waiting": waiting,
     }
 
 
@@ -604,6 +613,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         status=i["status"],
         today=business_today(),
         warn_days=int(settings.number(db, "msme_warn_days", "7")),
+        waiting_goods=bool((detail["block_why"] or {}).get("waiting")),
     )
     ordered = [
         None if (m["basis"] or {}).get("compared_taxable") is None else Decimal(m["basis"]["compared_taxable"])

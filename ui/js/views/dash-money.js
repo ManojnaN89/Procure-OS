@@ -643,9 +643,10 @@
           rows: rows.map((row) => {
             const entry = cases.get(row.id);
             const due = byDate(row.due_date, dayOf(entry?.case?.due_at)) <= 0 ? row.due_date : entry.case.due_at;
-            const badge = INVOICE_REASONS[row.block] || words(row.block) || "Blocked";
+            const waiting = Boolean(row.block_why?.waiting); // only goods are missing: awaited, not a fault
+            const badge = waiting ? row.block_why.words : INVOICE_REASONS[row.block] || words(row.block) || "Blocked";
             return {
-              record: row.id, counterparty: row.supplier, amount: money(row.total), badge, tone: "danger",
+              record: row.id, counterparty: row.supplier, amount: money(row.total), badge, tone: waiting ? "neutral" : "danger",
               reason: row.reason, owner: personName(entry?.case?.assignee_name) || personName(entry?.owner) || "Accounts payable",
               due, overdue: entry?.case?.overdue, since: entry?.since,
               ageDays: entry?.age_days, ageUnit: "working day", params: { id: row.id }, action: "Review block",

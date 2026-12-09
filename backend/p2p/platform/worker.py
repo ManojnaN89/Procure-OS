@@ -65,6 +65,7 @@ def load_handlers() -> None:
         payment_jobs,  # block 12: the daily run lapse
         price_measures,  # block 13: the daily price measures
         reading,  # reads invoice mails into drafts
+        rematch_jobs,  # the nightly check of held invoices
     )
     from p2p.orders import closure  # noqa: F401, PLC0415 - the daily order closure check
     from p2p.orders import jobs as order_jobs  # noqa: F401, PLC0415
@@ -243,6 +244,7 @@ def run_once(now: datetime | None = None, limit: int = 10, tenant: str | None = 
 
 
 def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the loop itself
+    from p2p.invoices import rematch_jobs  # noqa: PLC0415 - the nightly check of held invoices registers here
     from p2p.invoices.payment_jobs import schedule_proposals  # noqa: PLC0415 - the payment jobs register here
     from p2p.platform import task_lifecycle  # noqa: PLC0415 - daily task reconciliation
     from p2p.requests.jobs import schedule  # noqa: PLC0415 - the request jobs register with this module
@@ -252,6 +254,7 @@ def run_forever(poll_seconds: float = 5.0) -> None:  # pragma: no cover - the lo
     for slug in active:
         schedule(str(slug))
         schedule_proposals(str(slug))
+        rematch_jobs.schedule(str(slug))
         task_lifecycle.schedule(str(slug))
     while True:
         if run_once() == 0:

@@ -783,6 +783,8 @@ def _supplier_answer(
             db.rollback()
             raise ConfirmationError(str(exc), exc.status) from None
     db.commit()
+    if successor != version and prices:  # the supplier's prices are in force: invoices held for them are matched again
+        changes.reprice_invoices(db, po_no, successor, [int(p["line_no"]) for p in prices])
     if portal_link is not None and acknowledge:
         emails.send_queued(db)
         _tell_buyer(db, tenant, po_no, f"{po_no} was accepted by the supplier", "")
