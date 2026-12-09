@@ -1,10 +1,13 @@
 /**
  * Budgets (#/budgets): one row per cost centre and plant with what is used and where the year ends, and a side panel per
  * row with what holds the budget. Read only; "Request change" proposes a budget change that Finance decides. Every figure
- * is the server's (approvals/budget_overview.py); money is shown compact with the exact amount as a tooltip.
+ * is the server's (approvals/budget_overview.py); money is shown compact with the exact amount as a tooltip. This is an
+ * analysis table (ui/STANDARDS.md): no Next step column; the row opens the panel. Words: Spent, On order, Waiting for approval, Left.
  */
 const ManagerBudgetsView = {
-  STATUS: { ok: ["OK", "approved"], near: ["Near limit", "waiting"], over: ["Over", "blocked"], unchecked: ["No budget", "draft"] },
+  // [words, chip tone, must someone act]: a chip only for a budget near its limit or over it
+  STATUS: { ok: ["Within budget", "draft", false], near: ["Near limit", "waiting", true], over: ["Over budget", "blocked", true],
+    unchecked: ["No budget", "draft", false] },
 
   pct(value) {
     return value == null ? "—" : `${value}%`;
@@ -15,8 +18,8 @@ const ManagerBudgetsView = {
   },
 
   status(row) {
-    const [label, tone] = this.STATUS[row.status] || this.STATUS.ok;
-    return UI.pill(label, tone);
+    const [label, tone, act] = this.STATUS[row.status] || this.STATUS.ok;
+    return FinKit.status(label, { act, tone });
   },
 
   usedCell(row, near) {
@@ -34,8 +37,8 @@ const ManagerBudgetsView = {
 
   columns() {
     const num = (key, label) => ({ key, label, numeric: true });
-    return [{ key: "name", label: "Cost centre" }, { key: "plant", label: "Plant" }, num("budget", "Budget"), num("actual", "Actual"),
-      num("committed", "Committed"), num("pending", "Pending approval"), num("available", "Available"),
+    return [{ key: "name", label: "Cost centre" }, { key: "plant", label: "Plant" }, num("budget", "Budget"), num("actual", "Spent"),
+      num("committed", "On order"), num("pending", "Waiting for approval"), num("available", "Left"),
       { key: "used", label: "% used", sort: false }, num("projected", "Projected year end"), { key: "status", label: "Status" }];
   },
 
@@ -117,37 +120,41 @@ const ManagerBudgetsView = {
     return `<section class="mgr-section"><h3>${escapeHtml(title)} <span class="mgr-count">${count}</span></h3>${body}</section>`;
   },
 
-  small(columns, rows) {
-    return `<div class="mgr-small"><table class="data-table"><thead><tr>${columns.map(([label, num]) => `<th${num ? ' class="num"' : ""}>${escapeHtml(label)}</th>`).join("")}</tr></thead>
-      <tbody>${rows.map((cells) => `<tr>${cells.map((cell, i) => `<td${columns[i][1] ? ' class="num"' : ""}>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  /** A small table of a panel: columns [[label, numeric]], rows of cell html; the standard table, compact money in the cells. */
+  small(columns, rows, label = "Details") {
+    return `<div class="mgr-small">${UI.dataTable({
+      label, empty: "Nothing here",
+      columns: columns.map(([name, numeric], i) => ({ key: "c" + i, label: name, numeric: Boolean(numeric), sort: false })),
+      rows: rows.map((cells, index) => ({ key: String(index), cells: Object.fromEntries(cells.map((cell, i) => ["c" + i, cell])) })),
+    })}</div>`;
   },
 
   panelBody(row, detail) {
-    const figs = [["Budget", row.budget], ["Actual", row.actual], ["Committed", row.committed], ["Pending approval", row.pending], ["Available", row.available]];
+    const figs = [["Budget", row.budget], ["Spent", row.actual], ["On order", row.committed], ["Waiting for approval", row.pending], ["Left", row.available]];
     const projected = row.projected_pct == null ? "" : ` · projected ${row.projected_pct}% by year end`;
     const sections = [];
     if (detail.blocked.length) {
-      sections.push(this.section("Orders blocked by budget", detail.blocked.length, this.small(
-        [["Doc no"], ["Item"], ["Waiting since"], ["Amount", true], ["Short by", true]],
+      sections.push(this.section("Orders held for budget", detail.blocked.length, this.small(
+        [["Number"], ["Item"], ["Waiting since"], ["Amount", true], ["Short by", true]],
         detail.blocked.map((b) => [ManagerKit.docLink(b.doc_no), escapeHtml(b.items || "—"), b.since ? UI.date(b.since.slice(0, 10)) : "—",
-          UI.moneyCell(b.amount), `<span class="mgr-danger">${UI.moneyCell(b.short_by)}</span>`]))));
+          UI.moneyCell(b.amount), `<span class="mgr-danger">${UI.moneyCell(b.short_by)}</span>`]), "Orders held for budget")));
     }
     if (detail.old.length) {
-      sections.push(this.section("Old commitments to release", detail.old.length, this.small(
-        [["Doc no"], ["Supplier"], ["Item"], ["Ordered"], ["Balance", true]],
+      sections.push(this.section("Old orders to close", detail.old.length, this.small(
+        [["Number"], ["Supplier"], ["Item"], ["Ordered"], ["Balance", true]],
         detail.old.map((o) => [ManagerKit.docLink(o.doc_no), escapeHtml(o.supplier), escapeHtml(o.items || "—"), UI.date(o.sent_at.slice(0, 10)),
-          UI.moneyCell(o.balance)]))));
+          UI.moneyCell(o.balance)]), "Old orders to close")));
     }
     if (detail.waiting.length) {
       sections.push(this.section("Waiting for approval", detail.waiting.length, this.small(
-        [["Doc no"], ["What"], ["Amount", true]],
+        [["Number"], ["What"], ["Amount", true]],
         detail.waiting.map((w) => [w.kind === "Requisition" ? ManagerKit.docLink(w.doc_no) : escapeHtml(w.doc_no), escapeHtml(w.kind),
-          UI.moneyCell(w.amount)]))));
+          UI.moneyCell(w.amount)]), "Waiting for approval")));
     }
     if (detail.commitments.length) {
-      sections.push(this.section("Committed", detail.commitments.length, this.small(
-        [["Doc no"], ["What"], ["Amount", true]],
-        detail.commitments.map((c) => [ManagerKit.docLink(c.doc_no), escapeHtml(c.supplier ? `${c.kind} · ${c.supplier}` : c.kind), UI.moneyCell(c.amount)]))));
+      sections.push(this.section("On order", detail.commitments.length, this.small(
+        [["Number"], ["What"], ["Amount", true]],
+        detail.commitments.map((c) => [ManagerKit.docLink(c.doc_no), escapeHtml(c.supplier ? `${c.kind} · ${c.supplier}` : c.kind), UI.moneyCell(c.amount)]), "On order")));
     }
     return `<p class="mgr-sub">FY ${escapeHtml(detail.fy)} · ${this.pct(row.used_pct)} used${escapeHtml(projected)}</p>
       <div class="mgr-figs">${figs.map(([label, value]) => `<div class="mgr-fig"><span>${escapeHtml(label)}</span><strong>${UI.moneyCell(value)}</strong></div>`).join("")}</div>

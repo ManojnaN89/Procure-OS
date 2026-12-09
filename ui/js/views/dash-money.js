@@ -876,6 +876,8 @@
     return { tiles: [due, blocked, msme, runs], pending: [...bank, ...drafts, ...matches, ...bankLines] };
   };
 
+  window.FinanceHome.queueList = queueList; // the work list the dashboard draws; the tests call it
+
   function budgetChart(rows, dimension, params) {
     const grouped = new Map();
     for (const row of rows) {
