@@ -41,7 +41,7 @@ const MaterialRequestsView = {
       const held = await API.getJSON(`/api/material-requests/autopilot-hold?case_key=${encodeURIComponent(caseKey)}`);
       if (!note.isConnected) return;
       const items = (held.items || []).map((item) => `<li>${this.esc(item)}</li>`).join("");
-      note.innerHTML = UI.callout("warning", "Held by Autopilot", UI.facts([
+      note.innerHTML = UI.callout("warning", "Held by an automated action", UI.facts([
         ["Order", UI.documentNumber(held.order_no)],
         ["Held", held.line_count == null ? "" : this.esc(plural(held.line_count, "line"))],
         ["Reason", this.esc(UI.displayText(held.reason || held.message))],
@@ -177,7 +177,7 @@ const MaterialRequestsView = {
     box.innerHTML = '<div data-mr-table>' + bulk + UI.dataTable({
       label: "Material requests", open: true, select: true, empty: "No material requests",
       columns: [
-        { key: "order", label: "Order and material request" }, { key: "date", label: "Need by" },
+        { key: "order", label: "Order and material request" }, { key: "date", label: "Due date" },
         { key: "short", label: "Lines short", width: 92, numeric: true }, { key: "covered", label: "Lines covered", width: 104, numeric: true },
         { key: "status", label: "Status", width: 120 }, { key: "actions", label: "", width: 68, sort: false },
       ],
@@ -512,12 +512,12 @@ const MaterialRequestsView = {
     const workedOut = proposals.length
       ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
       : "";
-    const holds = held ? UI.callout("warning", "Held by Autopilot", `<ul class="u-list">${held}</ul>`) : "";
+    const holds = held ? UI.callout("warning", "Held by an automated action", `<ul class="u-list">${held}</ul>`) : "";
     this.note(workedOut + holds || "Store check worked out. Nothing new to look at.");
     const first = proposals[0];
     UI.toast(
       first ? `Stock check ${first.no}${proposals.length > 1 ? ` and ${proposals.length - 1} more` : ""} · Waiting for Stores to confirm` :
-        held ? "Autopilot held stock checks. Review the reasons on Material Requests." : "Store check complete. Nothing new to confirm.",
+        held ? "Stock checks were held for review. Review the reasons on Material Requests." : "Store check complete. Nothing new to confirm.",
       "success",
       first ? `#/store-check/${encodeURIComponent(first.no)}` : "#/material-requests",
     );

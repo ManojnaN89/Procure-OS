@@ -138,7 +138,7 @@ def demand(db: Session, tenant: str, before: dict[int, DemandState]) -> None:
         )
     for key, ids in grouped.items():
         no, order, verb, reason = key
-        title = f"Autopilot {verb} {count(len(ids), 'line')} of {order}"
+        title = f"Automated action {verb} {count(len(ids), 'line')} of {order}"
         if verb == "covered":
             title += " from stock"
         if reason:

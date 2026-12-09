@@ -216,7 +216,9 @@ def test_store_check_reports_held_lines_with_the_reason_owner_and_case(held_orde
 
     # Then they see which lines are held, why, and who is fixing it, with a linkable case.
     (hold,) = response.json()["held"]
-    assert hold["message"] == "2 lines of MO-3 are held by Autopilot: ERP data not fresh. Planner: Prasad Kale."
+    assert (
+        hold["message"] == "2 lines of MO-3 are held by an automated action: ERP data not fresh. Planner: Prasad Kale."
+    )
     case = client.get(
         "/api/material-requests/autopilot-hold", headers=held_order.headers, params={"case_key": hold["case_key"]}
     )
@@ -263,7 +265,7 @@ def test_autopilot_hold_notifies_the_uploader_and_scoped_queue_and_links_to_its_
     ).all()
     assert {r.user_id for r in notices} == {company.store, company.planner, chakan}
     assert len(notices) == 3
-    assert {r.title for r in notices} == {"Autopilot held 2 lines of MO-3: ERP data not fresh"}
+    assert {r.title for r in notices} == {"Automated action held 2 lines of MO-3: ERP data not fresh"}
     notice = client.get("/api/notifications", headers=company.headers, params={"type": "autopilot_stop"}).json()[0]
     assert notice["link"] == notices[0].link
     assert pushed["id"] == notice["id"] and pushed["link"] == notice["link"]
@@ -300,7 +302,7 @@ def test_autopilot_stock_action_reaches_the_bell_and_stays_in_its_company(held_o
     # Then the uploader has an activity link and the same URL and bell reveal nothing to another company.
     assert result.status_code == 200, result.text
     (notice,) = result.json()
-    assert notice["message"] == "Autopilot covered 2 lines of MO-3 from stock"
+    assert notice["message"] == "Automated action covered 2 lines of MO-3 from stock"
     number = notice["link"].removeprefix("#/track/")
     track = client.get("/api/track", headers=held_order.headers, params={"no": number, "activity": True}).json()
     assert [(group["state"], len(group["lines"])) for group in track["line_groups"]] == [("Covered by stock", 2)]

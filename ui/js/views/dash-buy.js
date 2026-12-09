@@ -293,7 +293,7 @@
   }
 
   function autopilotTile(data, report, ctx) {
-    return DashKit.tile({ label: "Autopilot today", value: data.done.count, sub: plural(data.stopped.count, "hold"),
+    return DashKit.tile({ label: "Automated actions today", value: data.done.count, sub: plural(data.stopped.count, "hold"),
       href: report, tone: "violet", delta: "Buying stops", deltaHref: drill(ctx, "attention") });
   }
 

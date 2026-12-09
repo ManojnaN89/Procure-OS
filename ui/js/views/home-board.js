@@ -106,7 +106,7 @@ const HomeBoard = (() => {
     const groups = [...Map.groupBy(done, (item) => item.what || item.action)].map(([what, items]) => `${what}: ${items.length}`);
     const what = groups.length ? groups.join(" · ") : "No completed actions in the last 30 days";
     outlet.outerHTML = `<a class="card hb-auto" href="#/automated-report?period=recent&amp;view=done"><span class="hb-tile is-auto" aria-hidden="true"><i class="ti ti-bolt"></i></span>
-      <span><strong>Autopilot did ${esc(plural(data.summary?.done ?? done.length, "action"))} in the last 30 days</strong>
+      <span><strong>${esc(plural(data.summary?.done ?? done.length, "automated action"))} in the last 30 days</strong>
       <span class="hb-auto-what">${esc(what)}</span></span><span class="hb-auto-more">see each with its reason${arrow}</span></a>`;
   }
 

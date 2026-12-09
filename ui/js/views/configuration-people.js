@@ -3,7 +3,7 @@ const ConfigurationPeople = (() => {
   const esc = escapeHtml;
   const base = "/api/setup";
   const documents = { request: "Purchase request", po: "Purchase order", invoice: "Invoice", payment_run: "Payment run" };
-  const coverKinds = { approvals: "Approve requests", stock_check: "Run the store check", draft_requests: "Raise requests" };
+  const coverKinds = { approvals: "Approve requests", stock_check: "Run the store check", draft_requests: "Create requests" };
   const roleName = (role) => ({ Admin: "Administrator", AP: "Accounts payable", Store: "Storekeeper" })[role] || role;
   const permissionName = ({ label, action }) => label === action
     ? action.replace(/[._]/g, " ").replace(/^./, (first) => first.toUpperCase())

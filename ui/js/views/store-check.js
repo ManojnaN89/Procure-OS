@@ -127,7 +127,7 @@ const StoreCheckView = {
       UI.statusChip("From stock", "done") + UI.statusChip("To buy", "waiting") + UI.statusChip("On order", "info") + "</div>" + UI.dataTable({
       label: "Stock checks", open: true, empty: this.coverageFilter === "pending" ? "Nothing to confirm" : "No checks match this filter",
       columns: [
-        { key: "check", label: "Order and check" }, { key: "needBy", label: "Need by" },
+        { key: "check", label: "Order and check" }, { key: "needBy", label: "Due date" },
         { key: "short", label: "Coverage", sort: false }, { key: "status", label: "Status", sort: false },
         { key: "actions", label: "", sort: false },
       ],
@@ -158,7 +158,7 @@ const StoreCheckView = {
     const exporting = document.querySelector("[data-export-checks]");
     if (exporting) {
       exporting.disabled = !shown.length;
-      exporting.onclick = () => UI.downloadRows("stock-checks.csv", ["Stock check", "Material request", "Product", "Need by", "From stock", "To buy", "On order", "Status"],
+      exporting.onclick = () => UI.downloadRows("stock-checks.csv", ["Stock check", "Material request", "Product", "Due date", "From stock", "To buy", "On order", "Status"],
         shown.map((check) => {
           const totals = coverage.get(check.no);
           return [check.no, check.mr_no, check.product_name, due.get(check.no), totals.fromStock, totals.toBuy, totals.onOrder,
@@ -184,7 +184,7 @@ const StoreCheckView = {
         status: UI.statusChip("Waiting for confirmation", "waiting"), href: "#/store-check/" + encodeURIComponent(check.no),
         owner: "Store team", nextStep: "Set aside stock and raise a request for any shortfall",
         facets: [["Order", check.order_no !== check.mr_no ? UI.documentNumber(this.orderLabel(check)) : "—"],
-          ["Need by", UI.date(this.needBy(check))], ["Source", this.esc(this.triggerWords(check.trigger))],
+          ["Due date", UI.date(this.needBy(check))], ["Source", this.esc(this.triggerWords(check.trigger))],
           ["Checked", check.created_at ? UI.dateTime(check.created_at) : UI.date(check.as_of)], [Labels.term("location"), this.esc(check.location_name || "—")],
           [Labels.term("department"), this.esc(check.department || "—")], ["Material request", UI.documentNumber(check.mr_no)]],
         items: '<div data-check-items></div>',

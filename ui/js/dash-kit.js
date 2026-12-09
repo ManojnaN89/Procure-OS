@@ -318,7 +318,7 @@ const DashKit = (() => {
     planner: "Check material cover and spot production orders at risk",
     storekeeper: "Check stock, receive deliveries and issue materials",
     quality: "Inspect incoming goods and resolve quality holds",
-    requester: "Raise requests and track what is coming",
+    requester: "Create requests and track what is coming",
     finance: "Review payment runs and keep supplier payments on time",
     payment_preparer: "Prepare payment runs and check settlement",
     ap: "Check supplier invoices and resolve payment blocks",
