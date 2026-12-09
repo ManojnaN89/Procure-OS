@@ -7,14 +7,14 @@ From `backend/`, run `python -m p2p.cli demo populate apex --reset` against the 
 | Login at apexpumps.example | What to open on Dashboard |
 |---|---|
 | operations@ | Two production orders due soon with shortages. The new 25 mm seal has no price, two suppliers missed delivery quantities or dates, and bearings with rusty races are on hold. |
-| buyer@ | Three approved lines to source (**Create RFQ**, **Ask Manager**, **Create PO**), three RFQs with quotes to compare, Western Packaging has yet to confirm its order, and the foundry asks a higher price on pump shafts (**Review**). The seal supplier promised a late date because rubber arrived late. |
+| buyer@ | Three approved lines to source (**Create RFQ**, **Ask Manager**, **Create PO**), three RFQs with quotes to compare, Western Packaging has yet to confirm its order, and the foundry asks a higher price on pump shafts (**Review**): a supplier price change of any size waits for the buyer and is never accepted automatically. The seal supplier promised a late date because rubber arrived late. |
 | manager@ | Open the request waiting for a revised schedule, the copper-wire order, the proposed quarterly award and the budget proposal. Trial pump tooling is about 92% committed after the approved transfer. |
-| finance@ | Review the returned bank transfer and its due invoice, the micro supplier approaching its payment deadline, the two blocked invoices and the emailed V-belt invoice without an order reference. The repeated supplier invoice number was caught as a duplicate. |
+| finance@ | Review the returned bank transfer and its due invoice, the micro supplier approaching its payment deadline, a price-blocked invoice (a task for the buyer, with the reason in small grey words) and an invoice billed ahead of its goods, which reads "Waiting for goods" and is not in Finance's work (only in All and search) until the rest is received and accepted, and the emailed V-belt invoice without an order reference. The repeated supplier invoice number was caught as a duplicate. |
 | admin@ | The setup check identifies the outstanding legacy open-document import. The supplier master upload has two rejected GSTINs. |
 
 Operations runs planning, raises purchase requests, confirms stock checks, receives and inspects. The Buyer chooses the buying route and approves within ?1,00,000 when eligible. The Manager approves above that limit, takes decisions on the Buyer's own orders, and approves advances and budget changes. The system proposes the weekly payment run; Finance reviews it, signs it with the emailed code (the setting `payment_run_single_signer`, on for this small team) and makes the bank file. Finance books invoices, verifies bank details and records payments. The three-way match rule approves clean invoices. A second person handles receipt or inspection when another duty makes the usual person ineligible.
 
-The Buyer's newer screens each have a case (`demo_cases_buyer.py`): an RFQ awarded to a supplier other than the recommended one, with its reason; an RFQ whose cheapest quote delivers after the due date, awarded with a reason and waiting in the Manager's inbox; one requisition with a contract line and two RFQ lines, one line shared between two suppliers (the Sourcing tab); a quote read from an email waiting to be confirmed, beside a quote whose price follows copper with packing, insurance and a one-off charge; the order with the price change asked, whose Messages tab holds our follow-up and the reply; the foundry with five deliveries in the year beside suppliers marked new. The ERP requisition PR-4711 and a store-check shortfall were made by the system and are approved at once ("No approval needed: made by the system from ..."), while a typed request above Rs 50,000 waits for the Manager. The emailed quote is read by a recorded stand-in for the model, so the case needs no key.
+The Buyer's newer screens each have a case (`demo_cases_buyer.py`): an RFQ awarded to a supplier other than the recommended one, with its reason; an RFQ whose cheapest quote delivers after the due date, awarded with a reason and waiting in the Manager's inbox; one requisition with a contract line and two RFQ lines, one line shared between two suppliers (the Sourcing tab); a quote read from an email waiting to be confirmed, beside a quote whose price follows copper with packing, insurance and a one-off charge; the order with the price change asked (a small rise, from Rs 180.00 to Rs 183.00 a shaft, by email: it waits for the buyer like a rise of any size, and nothing is accepted automatically), whose Messages tab holds our follow-up and the reply; the foundry with five deliveries in the year beside suppliers marked new. The ERP requisition PR-4711 and a store-check shortfall were made by the system and need no approval at any value ("No approval needed: made by the system from ..."), while a typed request at Rs 50,000.00 or less is approved automatically and only above Rs 50,000 does it wait for the Manager. The emailed quote is read by a recorded stand-in for the model, so the case needs no key.
 
 Behind the review cases sits the plant's year to date (`demo_cases_year.py`, about four minutes of the populate): seven four-weekly buying cycles since June, each item quoted or bought on the rate contract, the order approved (above Rs 5,00,000 with the emailed code), sent, acknowledged, received and its invoice matched, then a payment run every Thursday signed by Finance and settled by the bank's statement. Prices move from cycle to cycle and copper, casings and cable were bought in bulk at a dip, so the Manager's savings figure is about Rs 2 lakh, the cost centres are 30 to 75 percent used, and the suppliers have deliveries behind their scores (the bearings supplier has only two lots in the year, so a comparison marks it new). One requisition (shafts on the rate contract, copper and cable, lathe inserts and oil) became two quotation requests and a contract order, with the copper shared between two suppliers, and was received, invoiced and paid. At the hand-over Finance has five invoices to pay this week, a payment run waiting for sign-off, Shree Wires' statement of account to review and two bank lines nobody has matched; the Buyer has a quotation request still waiting for its quotes.
 
@@ -31,7 +31,7 @@ On `python -m p2p.cli demo reset brightwave` (logins `@brightwave.example`, same
 | # | Who | Where and what | You should see |
 |---|---|---|---|
 | 1 | facilities@ | **Requests** → **New request** → **Housekeeping**, 1 → submit; once it is approved the order goes to Clean and Secure on the contract | The order for the month, sent |
-| 2 | ap@ | **Enter an invoice** for the housekeeping order before anyone confirms it | **Blocked**: "Service not confirmed" |
+| 2 | ap@ | **Enter an invoice** for the housekeeping order before anyone confirms it | **Blocked**: "Service not confirmed" (one task for facilities@, who asked for the service, with the reason in small grey words) |
 | 3 | facilities@ | **Confirm services** → the housekeeping line → percent 100 → **Confirm** (or the link in the end-of-period email: `python -m p2p.cli confirm-services brightwave`; the page emails facilities@ a one-time code to type in) | The confirmation is listed; the blocked invoice is matched again and approved. 100.01% is refused |
 | 4 | facilities@ | **Receive without order** → two laptops (LP-01) that came against a phone call, with their two serial numbers → **Record and ask the purchase manager** | Waiting; stock unchanged |
 | 5 | ithead@, then buyer@ | ithead@: **Receive without order** → **Approve**. buyer@: **Raise the order** at ₹62,000 a laptop, then send it | An order for ₹1,24,000 plus GST, linked to the receipt |
@@ -114,7 +114,7 @@ same from document to document:
 |---|---|---|---|
 | ERP sync (done by the reset) | admin | five entities synced, two stock rows refused | the BOM register lists the eight recipes |
 | MRP over the recipes, release, store check | planner, store | `MRP-2627-0001`, `SC-000001` | maida 3,156 KGS needed, 2,000 on hand, 1,000 incoming |
-| One requisition approved by the CFO | planner, CFO | `PR-BLR-2627-00002` | ₹6,36,239.72, the sum of its lines at the estimate |
+| One requisition made by the system (the MRP release), which needs no approval at any value | planner | `PR-BLR-2627-00002` | ₹6,36,239.72, the sum of its lines at the estimate |
 | Three touchless orders on the rate contracts | the rule, no buyer | maida `PO-BLR-2627-00002`, sugar `-00003`, palm oil `-00004` | 1,000 KGS at ₹38.50 = ₹40,425; 1,000 KGS at ₹46 = ₹48,300; 500 KGS at ₹112 = ₹58,800 |
 | Packaging RFQ: three quotes, the recommendation awarded, order sent | packaging buyer, purchase head | `RFQ-2627-00003`, `PO-BLR-2627-00005` | the order total is the awarded prices plus GST |
 | Sugar received by batch with expiry, COA verified by a second person, QA release | store, quality | `GRN-BLR-2627-00001`, batch `SUG-<yymm>-0001` | 1,000 KGS received, 1,000 accepted |
@@ -129,7 +129,6 @@ A payment run is dated a working day that is not in the past. The Veridian run (
 
 | Role | What waits | Document |
 |---|---|---|
-| Plant head | a pest-control request, ₹18,000 | `PR-BLR-2627-00003` |
 | CFO, purchase head | the payment run for the palm oil invoice (₹58,800) waits for the code | `PR-2627-0002` |
 | Purchase head | the new price from 1 January 2027 on the palm oil contract | `CNT-0002` |
 | Whoever the price variance rule names | the co-packer billed ₹36 for a ₹34 order; AP asked for the release | `PI-2627-000002` |
@@ -137,7 +136,7 @@ A payment run is dated a working day that is not in the past. The Veridian run (
 | QA | the maida lot received and in quarantine, no certificate or inspection yet | `GRN-BLR-2627-00002` |
 | Store | the ERP's three open orders to receive, and the packaging order | |
 
-The co-pack service is confirmed and not invoiced yet ("received, not invoiced" on Reconciliation). All the suppliers are
+The ₹18,000 pest-control request (`PR-BLR-2627-00003`) is typed in by a person at Rs 50,000.00 or less, so it is approved automatically and does not wait for the Plant Head. The co-pack service is confirmed and not invoiced yet ("received, not invoiced" on Reconciliation). All the suppliers are
 in Karnataka, so every order is CGST and SGST and there is no tax at source on the sugar: a service invoice (194C) and one
 supplier in another state would add those cases.
 
@@ -155,8 +154,8 @@ the business day to 6 November 2026. It leaves the production plan in the simula
    **3,156 KGS**; **2,000 KGS** available and **1,000 KGS** incoming leave **156 KGS** net. The **1,000 KGS**
    purchase lot is what carries to the material request.
 3. **Store and planner:** The store confirms the proposed check. MRP already counted stock and incoming supply, so
-   the store does not deduct either again. The planner submits the linked **₹6,36,239.72** requisition; the **CFO**
-   approves it because its total exceeds ₹1 lakh.
+   the store does not deduct either again. The planner submits the linked **₹6,36,239.72** requisition. The MRP
+   release made it, so it needs no approval at any value, however large it is; there is no CFO approval step.
 4. **Worker and raw-material buyer:** The worker creates and sends the separate maida PO: **1,000 KGS at ₹38.50** on
    **CNT-0003** with **Cauvery Roller Flour Mills**, **₹40,425 including GST**. The buyer opens it and sees **Touchless**.
    The ₹1 lakh PO band applies to this supplier order, not to the requisition the CFO approved. No limits or demand
@@ -173,14 +172,15 @@ balances; a previous receipt, reservation or ERP sync can change the quantity av
 2. **Store (`store@`)** — Open the proposed **Store check** for that material number and confirm it. The verified
    fixture sets aside **700 KGS** and makes one draft purchase request for **1,000 KGS**. Record the `REQ-…` number.
 3. **Planner** — Reload **Requests** to see **Checked by the store**. Open the linked requisition by its number and
-   select **Submit for approval**. **Plant Head (`planthead@`)** opens the request and selects **Approve**.
+   select **Submit for approval**. The store check made this request for the shortage, so it is made by the system
+   and needs no approval at any value (and it is under Rs 50,000 in any case); no Plant Head approval is needed.
 4. **System → raw-material buyer (`rmbuyer@`)** — Let the job worker run. Open the linked **Purchase order** and
    check **Touchless**, supplier **Tungabhadra Sugar Works**, `CNT-0001`, and **₹48,300** including GST. The system
    issues and sends the order; the buyer does not have to confirm dispatch.
 
 ```text
 Planner saves material need → Store confirms 700 KGS from stock → Draft PR for 1,000 KGS
-    → Planner submits → Plant Head approves → System issues and sends the ₹48,300 PO
+    → Planner submits → Approved automatically (made by the system) → System issues and sends the ₹48,300 PO
 ```
 
 To show the ERP separately, sign in as `admin@`, open **Data → Integrations**, select **SAP S/4HANA (simulated)**,

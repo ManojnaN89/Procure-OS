@@ -16,6 +16,11 @@ Start on **Dashboard** for due payments and runs that need action.
 
 A confirmed bank line settles the payment. The run approver cannot record or settle its payments.
 
+## Waiting for goods and held invoices
+
+- An invoice for goods not yet received reads "Waiting for goods" and waits by itself. It is not in your work: you do not see it in your counts or your lists, only in All and in search, and it can never be paid while it waits. When the goods are received and accepted it clears by itself and appears in New. A nightly check also clears waiting invoices.
+- A held invoice goes to whoever can fix it, as one task: a price above the order to the buyer, a service not confirmed to the requester, goods late to the buyer, and goods shipped but not received to the store. The reason shows in small grey words.
+
 ## Tax, bank accounts and advances
 
 - Use **TDS to confirm** to review the tax section and amount. Enter a reason if changing the section, then choose **Confirm selected**. The app recalculates the amount.
