@@ -1,5 +1,7 @@
+import contextlib
 import os
 import secrets
+import warnings
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 
@@ -57,9 +59,30 @@ def control_db() -> Iterator[str]:
     os.environ["CONTROL_DATABASE_URL"] = scratch.url
     get_settings.cache_clear()
     tenants.migrate_control()
+    # One migrated template database for the whole run, built fresh now (so new migrations are always in it) and named
+    # with this run's own prefix: each company is then a fast copy of it instead of every migration again
+    # (`tenants.create_tenant`); the per-company seeds still run in each copy. No template is slower, never wronger.
+    template = ""
+    previous_template = os.environ.get(tenants.TEMPLATE_ENV)
+    try:
+        template = tenants.build_tenant_template()
+        os.environ[tenants.TEMPLATE_ENV] = template
+    except Exception as exc:  # noqa: BLE001 - without a template each company is migrated afresh, as before
+        os.environ.pop(tenants.TEMPLATE_ENV, None)
+        warnings.warn(
+            f"could not build the tenant template database ({exc}); companies will be migrated one by one",
+            stacklevel=2,
+        )
     try:
         yield scratch.url
     finally:
+        if template:
+            with contextlib.suppress(Exception):  # a leftover is dropped by the next run's build
+                tenants.drop_tenant_template(template)
+        if previous_template is None:
+            os.environ.pop(tenants.TEMPLATE_ENV, None)
+        else:
+            os.environ[tenants.TEMPLATE_ENV] = previous_template
         clear_engine_cache()
         tenants.reset_control_engines()  # the shared pool points at a database that is about to be dropped
         scratch.drop()
