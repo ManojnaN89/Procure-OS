@@ -615,3 +615,43 @@
 .rfq-factors td small { display: block; color: var(--color-text-muted); }
 .rfq-award-dialog .field { margin-block-start: var(--space-3); }
 .rfq-switch { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---- RFQ record in the standard header: the one-line trail, the award total beside the one primary button ---- */
+.rfq-record .rec-std-trail .rec-train-compact { display: flex; grid-template-columns: none; padding: 0; }
+.rfq-record .rec-std-trail .rec-train-compact > li { flex-direction: row; align-items: center; white-space: nowrap; }
+.rfq-record .rec-std-trail .rec-train-compact > li::before { display: none; }
+.rfq-record .rec-std-trail .rec-step-mark { width: 16px; height: 16px; margin: 0; }
+.rfq-record .rec-std-trail .rec-step-lines { display: inline-flex; gap: 4px; overflow-wrap: normal; white-space: nowrap; }
+.rfq-record .rec-std-trail .rec-step-lines br { display: none; }
+.rfq-record .cx-tabs { overflow-x: auto; }
+.rfq-record [role="tabpanel"]:not([hidden]) { margin-top: 0; }
+#rfqPlan:empty { display: none; }
+.rfq-record .rec-std-head { overflow: visible; }
+.rfq-record .rec-std-top .rfq-award { inline-size: auto; }
+.rfq-award-sum { color: var(--color-text-secondary); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rfq-award-sum:empty { display: none; }
+.rfq-list { padding: 0; overflow: hidden; }
+
+/* ---- the comparison: item rows with the pick buttons, one line for the plan, the Meets marker ---- */
+.rfq-unit { font-weight: 600; }
+.rfq-pick { display: inline-flex; align-items: center; margin-block-start: var(--space-1); padding: 2px var(--space-2); border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--text-xs); line-height: 1.4; cursor: pointer; }
+.rfq-pick + .rfq-pick { margin-inline-start: var(--space-1); }
+.rfq-pick:is(:hover, :focus-visible) { border-color: var(--color-primary); }
+.rfq-pick.is-on { border-color: var(--color-primary); background: var(--color-primary-soft); color: var(--color-primary-text); font-weight: 600; }
+.rfq-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rfq-col-links { display: block; margin-block-start: 2px; }
+.rfq-col-links a { color: var(--color-primary-text); font-size: var(--text-xs); text-decoration: none; }
+.rfq-col-links a:hover { text-decoration: underline; }
+.rfq-plan { margin-block: calc(-1 * var(--space-1)) var(--space-2); font-size: var(--text-sm); }
+.rfq-plan:empty { display: none; }
+.rfq-matrix tbody th[scope="row"] { overflow-wrap: anywhere; }
+.rfq-picks { margin: 0 0 var(--space-3); padding-inline-start: 1.2em; font-size: var(--text-sm); }
+.rfq-matrix tr.rfq-total-row td, .rfq-matrix tr.rfq-total-row th { background: var(--color-surface-muted); }
+
+/* ---- the supplier messages drawer ---- */
+.rfq-drawer { position: fixed; inset: 0 0 0 auto; margin: 0; inline-size: min(560px, 96vw); block-size: 100vh; max-block-size: none; padding: var(--space-4);
+  border: 0; border-inline-start: 1px solid var(--color-border); background: var(--color-surface); box-shadow: var(--shadow-sm); overflow-y: auto; }
+.rfq-drawer::backdrop { background: rgb(0 0 0 / 25%); }
+.rfq-drawer-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-block-end: var(--space-3); }
+.rfq-drawer-head h2 { margin: 0; font-size: var(--text-md); }
