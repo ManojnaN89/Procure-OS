@@ -80,7 +80,7 @@ const MessageThread = {
     const failed = mine && m.status && m.status !== "sent"
       ? `<div class="msg-status">${m.status === "failed" ? "Not sent: the mail server refused it" : "Waiting to be sent"}</div>` : "";
     return `<article class="msg ${mine ? "is-out" : "is-in"}">
-      <div class="msg-head"><span><b>${m.automated ? `<span class="po-auto">${this.esc(m.sender)}</span>` : this.esc(m.sender)}</b>${to}</span><time datetime="${this.esc(m.at)}">${UI.dateTime(m.at)}</time></div>
+      <div class="msg-head"><span><b>${m.automated ? UI.automatedAction("", m.sender) : this.esc(m.sender)}</b>${to}</span><time datetime="${this.esc(m.at)}">${UI.dateTime(m.at)}</time></div>
       <div class="msg-body">${this.esc(m.body).replace(/\n/g, "<br>")}</div>${files ? `<div class="msg-atts">${files}</div>` : ""}${failed}
       ${m.understood ? `<div class="msg-read"><span class="msg-read-tag">Read by system</span><span>${this.esc(m.understood)}</span></div>` : ""}</article>`;
   },

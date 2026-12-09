@@ -1,15 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useMemo, useState } from "react";
 import { Details } from "../components/details";
+import { Actor } from "../components/ui/autopilot-star";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { NextStep, NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { Empty, ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { actorName, label } from "../lib/words";
+import { label } from "../lib/words";
 import { select } from "./setup-shared";
 
 type Evaluation = {
@@ -203,7 +205,7 @@ export function DecisionsPage() {
 								<Th>Rule table</Th>
 								<Th>When</Th>
 								<Th>Asked by</Th>
-								<Th />
+								<NextStepTh />
 							</tr>
 						</thead>
 						<tbody>
@@ -227,16 +229,17 @@ export function DecisionsPage() {
 											<Td label="When" className="whitespace-nowrap">
 												{formatDateTime(e.at)}
 											</Td>
-											<Td label="Asked by">{actorName(e.actor)}</Td>
-											<Td>
-												<Button
-													variant="ghost"
+											<Td label="Asked by">
+												<Actor by={e.actor} />
+											</Td>
+											<NextStepTd>
+												<NextStep
 													aria-expanded={open === e.id}
 													onClick={() => setOpen(open === e.id ? null : e.id)}
 												>
-													{open === e.id ? "Hide" : "Why"}
-												</Button>
-											</Td>
+													{open === e.id ? "Hide" : "View"}
+												</NextStep>
+											</NextStepTd>
 										</tr>
 										{open === e.id ? (
 											<tr>
@@ -262,7 +265,7 @@ export function DecisionsPage() {
 					<Empty>
 						{filtered
 							? "Change or clear the filters to see more."
-							: "Decisions appear here when a rule table is used, for example when a price is reviewed or an approval chain is picked."}
+							: "Decisions appear here when a rule table is used, for example when a price is reviewed or an approval rule is picked."}
 					</Empty>
 				) : null}
 			</Card>

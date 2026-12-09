@@ -6,7 +6,7 @@ Start on **Dashboard** for due deliveries, checks to confirm and material reques
 
 1. Open **Material Requests** → **Stock Checks** and choose **Confirm check**. Review what can be covered from stock, what is already on order and what must be bought.
 2. To lower the shelf quantity, choose **Correct**, give a reason and choose **Save correction**. Use a stock count if you find more.
-3. Choose **Confirm and set aside**. This reserves stock and raises purchase requests for shortages. Review and submit any drafts that come to you.
+3. Choose **Confirm and set aside**. This reserves stock and raises purchase requests for shortages. Review and submit any drafts that come to you. A purchase request the store check makes for a shortage is made by the system, so it needs no approval at any value.
 4. Open **Requests** under **Material Requests**. Use **Run store check** to start a check and **Issue for production** → **Issue what is set aside** to issue the reserved stock. If the need is cancelled, choose **Cancel request** with a reason.
 
 Planning owns ERP demand. Stores can also load a demand file in **Demand Imports** → **Load from the ERP**. Choose **Check file**, fix any refused rows, then **Load file**. **Import history** shows what changed. Check **Exceptions** if stock was already issued against a reduced or cancelled need.
@@ -16,8 +16,10 @@ A store check for a manual request uses free stock at its location after existin
 ## Receive goods
 
 1. Open **Goods Receipt** → **Inbound Deliveries** and choose **Receive goods** on the order. Count what arrived. Enter received and rejected quantities, the reason for any rejection, delivery details and serial numbers where required.
-2. Choose **Review receipt**, check the figures and choose **Post receipt**. Goods needing inspection go to quarantine. Ask Quality to inspect them. Excess goods wait for the buyer.
+2. Choose **Review receipt**, check the figures and choose **Post receipt**. Goods needing inspection go to quarantine. Ask Quality to inspect them. Excess goods wait for the buyer. When received goods are accepted, an invoice that was waiting for them clears by itself.
 3. To correct a posted receipt, open it in **Goods Receipts** and use **Reverse receipt** with a reason. After the correction window use **Propose reversal** when offered. If goods were issued or an invoice matched, check with the buyer and AP.
+
+If a supplier says goods have shipped but no receipt is recorded, the held invoice task comes to Operations (the people who receive), with the reason in small grey words.
 
 For goods without an order, go to **Unordered Receipts** and choose **Record goods**. The purchase manager decides and the buyer raises the order. Once it has been sent, open the record and choose **Post the goods receipt**. For a rejected case, enter the challan and vehicle and choose **Mark returned**.
 

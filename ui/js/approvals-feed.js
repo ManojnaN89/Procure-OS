@@ -1,6 +1,6 @@
 /**
- * The one list of decisions waiting for this person (GET /api/approvals). The menu badge, the bell, the dashboard card and the
- * inbox all take their number from it, so they never differ. It is used by the Manager.
+ * The one list of decisions waiting for this person (GET /api/approvals). The approval inbox of every approver reads it; the
+ * menu badge, the Manager's bell and dashboard card take their number from it too, so they never differ.
  */
 const ApprovalsFeed = {
   rows: [],
@@ -8,7 +8,7 @@ const ApprovalsFeed = {
   loaded: false,
   listeners: [],
 
-  /** True for the Manager, who decides from this inbox (the other approvers keep the earlier inbox until their round). */
+  /** True for the Manager, whose bell lists these decisions instead of messages. */
   active() {
     return typeof Nav !== "undefined" && Nav.isManager();
   },
@@ -20,7 +20,6 @@ const ApprovalsFeed = {
 
   /** Reads the list again; callers that ask while a read is under way share its answer. */
   refresh() {
-    if (!this.active()) return Promise.resolve(null);
     if (this.inflight) return this.inflight;
     const owner = Auth.me;
     this.inflight = API.getJSON("/api/approvals").then((data) => {

@@ -1,13 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, Fragment, useState } from "react";
+import { Actor } from "../components/ui/autopilot-star";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, PageTitle } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { NextStep, NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { ListStatus } from "../components/ui/state";
 import { Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { actorName } from "../lib/words";
 
 type AuditRow = {
 	id: number;
@@ -50,7 +51,7 @@ export function AuditPage() {
 	return (
 		<>
 			<PageTitle sub="Every change, who made it, and why. The log cannot be edited.">
-				Audit
+				Audit log
 			</PageTitle>
 			<Card className="mb-4">
 				<CardBody>
@@ -107,7 +108,7 @@ export function AuditPage() {
 					checked={system}
 					onChange={(e) => setSystem(e.target.checked)}
 				/>
-				Show system events (sent emails, recorded events, switches)
+				Show Autopilot events (sent emails, recorded events, switches)
 			</label>
 			<Card>
 				<ListStatus loading={isLoading} failed={isError} />
@@ -119,7 +120,7 @@ export function AuditPage() {
 							<Th>Action</Th>
 							<Th>On</Th>
 							<Th>Why</Th>
-							<Th />
+							<NextStepTh />
 						</tr>
 					</thead>
 					<tbody>
@@ -130,26 +131,32 @@ export function AuditPage() {
 										{formatDateTime(r.at)}
 									</Td>
 									<Td label="Who" className="whitespace-nowrap">
-										{actorName(
-											r.actor_type === "system"
-												? "system"
-												: `${r.actor_type} ${r.actor_id}`,
-										)}
+										<Actor
+											by={
+												r.actor_type === "system"
+													? "system"
+													: r.actor_type === "service" ||
+															r.actor_type === "agent"
+														? `${r.actor_type}:${r.actor_id}`
+														: `${r.actor_type} ${r.actor_id}`
+											}
+										/>
 									</Td>
 									<Td label="Action">{r.action}</Td>
-									<Td label="On">
+									<Td label="On" className="max-w-[16rem] break-all">
 										{r.entity} {r.entity_id}
 									</Td>
-									<Td label="Why">{r.reason}</Td>
-									<Td>
-										<Button
-											variant="ghost"
+									<Td label="Why" className="max-w-[20rem]">
+										{r.reason}
+									</Td>
+									<NextStepTd>
+										<NextStep
 											aria-expanded={open === r.id}
 											onClick={() => setOpen(open === r.id ? null : r.id)}
 										>
-											{open === r.id ? "Hide" : "Details"}
-										</Button>
-									</Td>
+											{open === r.id ? "Hide" : "View"}
+										</NextStep>
+									</NextStepTd>
 								</tr>
 								{open === r.id ? (
 									<tr>
@@ -178,7 +185,7 @@ export function AuditPage() {
 					<CardBody className="text-sm text-muted-foreground">
 						{data.length === 0
 							? "No matching entries."
-							: "Only system events match. Tick “Show system events” to see them."}
+							: "Only Autopilot events match. Tick “Show Autopilot events” to see them."}
 					</CardBody>
 				) : null}
 			</Card>

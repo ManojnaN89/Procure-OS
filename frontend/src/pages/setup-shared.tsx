@@ -1,8 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { ConfirmDialog } from "../components/ui/dialog";
+import { NextStep } from "../components/ui/next-step";
 
 export const select =
 	"w-full rounded-md border border-control bg-background px-3 py-1.5 text-sm min-h-9";
@@ -66,14 +66,9 @@ export function RemoveButton({
 	const [open, setOpen] = useState(false);
 	return (
 		<>
-			<Button
-				variant="outline"
-				className="min-h-8 px-2 py-0.5 text-xs text-danger-text"
-				aria-label={name}
-				onClick={() => setOpen(true)}
-			>
+			<NextStep aria-label={name} onClick={() => setOpen(true)}>
 				Remove
-			</Button>
+			</NextStep>
 			{open ? (
 				<ConfirmDialog
 					title={title}

@@ -1,14 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
+import { Actor } from "../components/ui/autopilot-star";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import { Card, CardBody, CardHeader } from "../components/ui/card";
 import { Field, Input } from "../components/ui/input";
+import { NextStepTd, NextStepTh } from "../components/ui/next-step";
 import { LoadState } from "../components/ui/state";
-import { Table, Td, Th } from "../components/ui/table";
+import { MoneyTd, MoneyTh, Table, Td, Th } from "../components/ui/table";
 import { api } from "../lib/api";
 import { formatDateTime, formatInr } from "../lib/format";
-import { actorName, plainWords } from "../lib/words";
+import { plainWords } from "../lib/words";
 import { RemoveButton, type Shared, select, useChange } from "./setup-shared";
 
 // The buying rules: each is versioned. A change is a new version from a date; an old version is never edited, so a
@@ -42,6 +44,8 @@ type SelectionVersion = Version & {
 	weights: Weights;
 	tie_break: string[];
 	input_credit: boolean;
+	split_min_saving_pct: string;
+	max_suppliers: number;
 };
 type SelectionData = {
 	versions: SelectionVersion[];
@@ -126,6 +130,14 @@ function RuleState({
 	);
 }
 
+/** Oldest version first, so the history reads in the order things happened. */
+function oldestFirst(versions: Version[]): Version[] {
+	return [...versions].sort(
+		(a, b) =>
+			a.effective_from.localeCompare(b.effective_from) || a.version - b.version,
+	);
+}
+
 export function RuleFrame({
 	title,
 	current,
@@ -146,7 +158,7 @@ export function RuleFrame({
 				<CardBody className="text-sm">{current}</CardBody>
 			</Card>
 			<Card className="mb-4">
-				<CardHeader>Versions</CardHeader>
+				<CardHeader>History</CardHeader>
 				<Table>
 					<thead>
 						<tr>
@@ -158,7 +170,7 @@ export function RuleFrame({
 						</tr>
 					</thead>
 					<tbody>
-						{versions.map((v) => (
+						{oldestFirst(versions).map((v) => (
 							<tr key={`${v.version}-${v.effective_from}`}>
 								<Td>
 									Version {v.version}{" "}
@@ -171,7 +183,7 @@ export function RuleFrame({
 								</Td>
 								<Td>{history(v)}</Td>
 								<Td>
-									{actorName(v.by)}
+									<Actor by={v.by} />
 									{v.at ? (
 										<div className="text-xs text-muted-foreground">
 											{formatDateTime(v.at)}
@@ -392,6 +404,8 @@ export function SupplierSelection(shared: Shared) {
 		weights?: Weights;
 		tie_break?: string[];
 		input_credit?: boolean;
+		split_min_saving_pct?: string;
+		max_suppliers?: string;
 	}>({});
 	const [from, setFrom] = useState(today());
 	const d = data.data;
@@ -401,6 +415,9 @@ export function SupplierSelection(shared: Shared) {
 		weights: draft.weights ?? now?.weights,
 		tie_break: draft.tie_break ?? now?.tie_break ?? [],
 		input_credit: draft.input_credit ?? now?.input_credit ?? true,
+		split_min_saving_pct:
+			draft.split_min_saving_pct ?? now?.split_min_saving_pct ?? "2",
+		max_suppliers: draft.max_suppliers ?? String(now?.max_suppliers ?? 3),
 	};
 	const total = form.weights
 		? WEIGHT_NAMES.reduce((sum, [k]) => sum + Number(form.weights?.[k] || 0), 0)
@@ -418,9 +435,21 @@ export function SupplierSelection(shared: Shared) {
 				throw new Error(
 					`The weights must add up to 100; they add up to ${total}.`,
 				);
+			const pct = Number(form.split_min_saving_pct);
+			if (!isNumber(form.split_min_saving_pct) || pct < 0 || pct > 100)
+				throw new Error(
+					"The saving that justifies a split is 0 to 100 percent.",
+				);
+			if (!/^[1-9][0-9]*$/.test(form.max_suppliers))
+				throw new Error("An award needs at least one supplier.");
 			return api("/api/setup/supplier-selection", {
 				method: "POST",
-				json: { ...form, effective_from: from, reason },
+				json: {
+					...form,
+					max_suppliers: Number(form.max_suppliers),
+					effective_from: from,
+					reason,
+				},
 			});
 		},
 		() => setDraft({}),
@@ -463,9 +492,11 @@ export function SupplierSelection(shared: Shared) {
 					</li>
 					<li>A tie is broken by: {tieText(now.tie_break)}.</li>
 					<li>
-						A line is split between suppliers only when the saving is more than
-						the extra freight.
+						One supplier is the default. A line is split between suppliers only
+						when no one supplier can supply it all, or when splitting saves at
+						least {now.split_min_saving_pct}% of the best single award.
 					</li>
+					<li>An award uses at most {now.max_suppliers} suppliers.</li>
 				</ul>
 			}
 			versions={d.versions}
@@ -478,6 +509,8 @@ export function SupplierSelection(shared: Shared) {
 							weightsText(row.weights),
 							`tie-break ${tieText(row.tie_break)}`,
 							row.input_credit ? "GST credit claimed" : "GST counted",
+							`split only if it saves at least ${row.split_min_saving_pct}%`,
+							`most ${row.max_suppliers} suppliers in one award`,
 						].join("; ")}
 					</div>
 				);
@@ -551,6 +584,26 @@ export function SupplierSelection(shared: Shared) {
 						/>
 						We claim GST input credit (GST not counted in the cost)
 					</label>
+					<Field label="Split only if it saves at least (%)">
+						<Input
+							name="split_min_saving_pct"
+							inputMode="decimal"
+							value={form.split_min_saving_pct}
+							onChange={(e) =>
+								setDraft({ ...draft, split_min_saving_pct: e.target.value })
+							}
+						/>
+					</Field>
+					<Field label="Most suppliers in one award">
+						<Input
+							name="max_suppliers"
+							inputMode="numeric"
+							value={form.max_suppliers}
+							onChange={(e) =>
+								setDraft({ ...draft, max_suppliers: e.target.value })
+							}
+						/>
+					</Field>
 					<StartsOn value={from} onChange={setFrom} />
 					<div className="flex items-end">
 						<Button onClick={() => save.mutate()}>
@@ -890,7 +943,7 @@ export function SingleSource(shared: Shared) {
 								<Th>Supplier</Th>
 								<Th>Why</Th>
 								<Th>Marked by</Th>
-								<Th />
+								<NextStepTh />
 							</tr>
 						</thead>
 						<tbody>
@@ -905,12 +958,12 @@ export function SingleSource(shared: Shared) {
 									<Td>{m.supplier_name ?? m.supplier_code}</Td>
 									<Td>{m.reason ?? ""}</Td>
 									<Td>
-										{m.marked_by}
+										<Actor by={m.marked_by} />
 										<div className="text-xs text-muted-foreground">
 											{formatDateTime(m.marked_at)}
 										</div>
 									</Td>
-									<Td>
+									<NextStepTd>
 										<RemoveButton
 											shared={shared}
 											name={`Stop treating ${m.item_name ?? m.item_code} as single source`}
@@ -918,7 +971,7 @@ export function SingleSource(shared: Shared) {
 											body="From now on this item goes through the normal buying route, with quotations where the route asks for them, instead of being bought straight from its supplier."
 											onRemove={(why) => clear(m.item_code, why)}
 										/>
-									</Td>
+									</NextStepTd>
 								</tr>
 							))}
 						</tbody>
@@ -1226,7 +1279,7 @@ export function NonPoRules(shared: Shared) {
 							<tr>
 								<Th>Category</Th>
 								<Th>Version</Th>
-								<Th className="text-right">Highest bill</Th>
+								<MoneyTh>Highest bill</MoneyTh>
 								<Th>Supporting document</Th>
 								<Th>In force</Th>
 							</tr>
@@ -1245,9 +1298,9 @@ export function NonPoRules(shared: Shared) {
 											) : null}
 										</Td>
 										<Td>{v ? `Version ${v.version}` : "no rule"}</Td>
-										<Td className="text-right whitespace-nowrap">
+										<MoneyTd label="Highest bill">
 											{v ? shown("inr", v.max_value) : "-"}
-										</Td>
+										</MoneyTd>
 										<Td>{v?.supporting_doc ?? "-"}</Td>
 										<Td>
 											{v ? (

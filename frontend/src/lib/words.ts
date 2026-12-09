@@ -14,14 +14,30 @@ export function plainWords(text: string | null | undefined): string {
 		: out;
 }
 
-/** Who did it, in words: the system and its agents are not people. */
+/** The system and its services are the Autopilot, the name the main app uses on every screen. */
+export function isAutopilot(by: string | null | undefined): boolean {
+	return (
+		by === "system" ||
+		Boolean(by?.startsWith("system:")) ||
+		Boolean(by?.startsWith("service:"))
+	);
+}
+
+/** Who did it, in words: a person's name, "Autopilot" for the system and its services, "Assistant" for an agent. */
 export function actorName(by: string | null | undefined): string {
 	if (!by) return "-";
-	if (by === "system" || by.startsWith("system:")) return "The system";
-	if (by.startsWith("service:")) return `${label(by.slice(8))} service`;
-	if (by.startsWith("agent:"))
-		return `Agent ${by.slice(6).replace(/[_:]/g, " ")}`;
+	if (isAutopilot(by)) return "Autopilot";
+	if (by.startsWith("agent:")) return "Assistant";
 	return by;
+}
+
+/** The longer note for a hover: which service or agent it was. */
+export function actorTitle(by: string | null | undefined): string {
+	if (!by) return "-";
+	if (by.startsWith("service:"))
+		return `Autopilot (${label(by.slice(8))} service)`;
+	if (by.startsWith("agent:")) return `Assistant (${label(by.slice(6))})`;
+	return actorName(by);
 }
 
 /** "price_threshold" becomes "Price threshold". */

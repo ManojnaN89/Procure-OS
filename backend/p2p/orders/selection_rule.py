@@ -17,6 +17,7 @@ from p2p.formulas.money import format_inr, format_qty
 from p2p.formulas.words import count
 from p2p.invoices import price_measures
 from p2p.platform import audit
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 
 if TYPE_CHECKING:
@@ -55,9 +56,12 @@ def _rule(row: dict[str, Any]) -> sel.SelectionRule:
         tie_break=tuple(t for t in str(row["tie_break"]).split(",") if t),
         input_credit=bool(row["input_credit"]),
         effective_from=row["effective_from"],
+        split_min_saving_pct=Decimal(row["split_min_saving_pct"]),
+        max_suppliers=int(row["max_suppliers"]),
     )
 
 
+@remembered
 def rule_for(db: Session, as_of: date) -> sel.SelectionRule:
     row = _in_force(db, as_of)
     if row is None:
@@ -173,6 +177,8 @@ def save_rule(
     weights: sel.Weights | None = None,
     tie_break: tuple[str, ...] | None = None,
     input_credit: bool | None = None,
+    split_min_saving_pct: Decimal | None = None,
+    max_suppliers: int | None = None,
     note: str | None = None,
     apply: bool = True,
 ) -> int:
@@ -189,8 +195,10 @@ def save_rule(
         tie_break=current.tie_break if tie_break is None else tie_break,
         input_credit=current.input_credit if input_credit is None else input_credit,
         effective_from=effective_from,
+        split_min_saving_pct=current.split_min_saving_pct if split_min_saving_pct is None else split_min_saving_pct,
+        max_suppliers=current.max_suppliers if max_suppliers is None else max_suppliers,
     )
-    problems = sel.check_rule(new.method, new.weights, new.tie_break)
+    problems = sel.check_rule(new.method, new.weights, new.tie_break, new.split_min_saving_pct, new.max_suppliers)
     if problems:
         raise SelectionRuleError("; ".join(problems))
     if not apply:
@@ -203,8 +211,8 @@ def save_rule(
     db.execute(
         text(
             "insert into supplier_selection_rule (version, effective_from, method, weight_price, weight_delivery, "
-            "weight_quality, weight_payment_terms, tie_break, input_credit, note, created_by) values "
-            "(:v, :f, :m, :wp, :wd, :wq, :wt, :tb, :ic, :n, :by)"
+            "weight_quality, weight_payment_terms, tie_break, input_credit, split_min_saving_pct, max_suppliers, "
+            "note, created_by) values (:v, :f, :m, :wp, :wd, :wq, :wt, :tb, :ic, :sp, :ms, :n, :by)"
         ),
         {
             "v": new.version,
@@ -216,6 +224,8 @@ def save_rule(
             "wt": w.payment_terms,
             "tb": ",".join(new.tie_break),
             "ic": new.input_credit,
+            "sp": new.split_min_saving_pct,
+            "ms": new.max_suppliers,
             "n": note,
             "by": f"{actor.kind}:{actor.id}",
         },

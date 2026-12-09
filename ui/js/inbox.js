@@ -245,14 +245,14 @@ const Inbox = {
             `<div class="doc-layout u-mt-3"><div class="doc-main">${UI.card({ body: message + preview })}</div>
               <aside class="doc-side">${relatedLink ? UI.card({ title: "Linked document", body: relatedLink }) : ""}
               ${UI.card({ title: "Attachments", body: files || UI.recordEmpty("No attachments.") })}
-              ${UI.card({ title: "Activity", body: UI.timeline(activity) })}</aside></div>`;
+              ${UI.card({ title: "History", body: UI.historyTable(activity) })}</aside></div>`;
         } else if (legacy) {
           surface.querySelector(".inbox-reader-content").innerHTML = UI.facets(facts) + message + preview + files;
         } else {
           UI.refreshPanel(panel, { id: "inboxReader", title: subject, status, facets: facts,
             href: recordHref?.(msg.id),
             body: message + preview + (relatedLink ? UI.formSection("Linked document", relatedLink) : "")
-              + UI.formSection("Activity", UI.timeline(activity)),
+              + UI.formSection("History", UI.historyTable(activity)),
             footer: linkedRecord + files });
         }
         const heading = surface.querySelector(full ? "h1" : "h2");

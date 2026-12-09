@@ -2,7 +2,8 @@
  * Receive without order: goods that arrived with no purchase order stay a flagged exception, out of stock. The banner
  * says there is no order; the action bar says who acts next (purchase manager, buyer, then store). Tabs, cards, pills,
  * tables, the decision bar and the empty/loading/error states come from the kit; every figure and action flag is API data.
- * The Record goods tab is there for everyone; without grn.create it holds one line saying who records the goods.
+ * Record goods is a page of its own (#/receive-without-order/new); without grn.create it holds one line saying who
+ * records the goods.
  */
 const UnorderedView = {
   esc(value) {
@@ -19,35 +20,35 @@ const UnorderedView = {
   },
 
   async render(container, params = {}) {
+    this.container = container;
     this.recordId = params.id ? decodeURIComponent(params.id) : "";
     this.closePreview = null;
     this.filter = "open";
     this.suppliers = new Map();
+    if (this.recordId === "new") return this.renderNew(container);
     container.innerHTML = `
       <div class="page-header page-header-row">
-        <h1>Receipts without order</h1>
-        <div class="page-actions">${Auth.can("grn.create") && !this.recordId ? '<button type="button" class="btn btn-primary" id="unorderedNew">Record goods</button>' : ""}</div>
+        <h1>Receive without order</h1>
+        <div class="page-actions">${Auth.can("grn.create") && !this.recordId ? '<a class="btn btn-primary" id="unorderedNew" href="#/receive-without-order/new">Record goods</a>' : ""}</div>
       </div>
-      <div id="unorderedBody">${UI.tabs("unorderedTabs", [
-        { key: "list", label: "Receipts", html: `<div id="unorderedList">${UI.loadingState(4, "Loading receipts without an order…")}</div>` },
-        { key: "new", label: "Record goods", html: Auth.can("grn.create") && !this.recordId ? '<div id="unorderedRecord"></div>' : "" },
-      ], "list")}</div>`;
-    const start = container.querySelector("#unorderedNew");
-    const sync = (tab) => { if (start) start.hidden = tab === "new"; };
-    start?.addEventListener("click", () => { this.show("new"); sync("new"); container.querySelector("#unoSupplier")?.focus(); });
-    container.querySelectorAll('[data-tabs="unorderedTabs"]').forEach((button) => button.addEventListener("click", () => sync(button.dataset.tab)));
-    this.recordForm();
+      <div id="unorderedList">${UI.loadingState(4, "Loading receipts without an order…")}</div>`;
     await this.load();
   },
 
-  show(tab) {
-    if (document.getElementById("unorderedTabs")) UI.showTab("unorderedTabs", tab);
-    if (tab === "list") {
-      this.closePreview?.();
-      const start = document.getElementById("unorderedNew");
-      if (start) start.hidden = false;
-      this.load();
-    }
+  /** Record goods: its own page, so the list stays a list. */
+  async renderNew(container) {
+    container.innerHTML = `<div class="page-header">${Master.recordBack("#/receive-without-order", "Receive without order")}
+      <h1>Record goods without an order</h1></div><div id="unorderedRecord"></div>`;
+    this.recordForm();
+    const rows = await API.getJSON("/api/unordered-receipts").catch(() => []);
+    this.suppliers = new Map(rows.filter((row) => row.supplier_code).map((row) => [row.supplier_code, row.supplier]));
+  },
+
+  /** After an action or a new receipt: the list, or the open receipt, drawn again from the server. */
+  async reload() {
+    this.closePreview?.();
+    if (!this.container?.isConnected) return;
+    await this.render(this.container, { id: this.recordId });
   },
 
   async load() {
@@ -72,21 +73,17 @@ const UnorderedView = {
     if (this.recordId) {
       const row = rows.find((entry) => entry.id === this.recordId);
       const related = rows.filter((entry) => entry.id !== this.recordId).slice(0, 3);
-      body.innerHTML = Master.recordBack("#/receive-without-order", "Unordered receipts") + (row ?
-        UI.objectHeader({ ...this.recordHeader(row), actions: this.actionLabel(row) ?
-          `<button type="button" class="btn btn-primary" data-unordered-review>${this.actionLabel(row)}</button>` : "" }) +
-        this.progress(row) +
-        `<div class="doc-layout"><div class="doc-main">
-          ${UI.card({ title: "Receipt details", body: this.recordFacts(row) })}
-          ${UI.card({ title: "Items", body: this.recordItems(row) })}
-          <div id="unorderedAction"></div>
-          ${related.length ? UI.card({ title: "Other receipts without order", body: `<ul class="u-list">${related.map((entry) =>
-            `<li>${this.esc(entry.supplier)} · ${UI.documentNumber(entry.id, { href: `#/receive-without-order/${encodeURIComponent(entry.id)}` })}
-              ${UI.statusChip(this.STATUS[entry.status] || entry.status, this.tone(entry.status))}</li>`).join("")}</ul>` }) : ""}
-          </div><aside class="doc-side">
-          ${this.insight(row)}
-          ${UI.card({ title: "Activity", body: UI.timeline(this.activity(row)) })}
-        </aside></div>` :
+      body.innerHTML = Master.recordBack("#/receive-without-order", "Receive without order") + (row ?
+        this.header(row) + UI.tabs("unorderedRecordTabs", [
+          { key: "details", label: "Details", html: `${this.progress(row)}
+            ${UI.card({ title: "Receipt details", body: this.recordFacts(row) })}
+            ${UI.card({ title: "Items", body: this.recordItems(row) })}
+            <div id="unorderedAction"></div>
+            ${related.length ? UI.card({ title: "Other receipts without order", body: `<ul class="u-list">${related.map((entry) =>
+              `<li>${this.esc(entry.supplier)} · ${UI.documentNumber(entry.id, { href: `#/receive-without-order/${encodeURIComponent(entry.id)}` })}
+                ${this.statusText(entry)}</li>`).join("")}</ul>` }) : ""}` },
+          { key: "history", label: "History", html: DocTimeline.table(this.events(row), "Nothing has happened yet.", row.id) },
+        ], "details") :
         UI.emptyState({ title: "Receipt could not be found", compact: true }));
       if (row) this.action(row);
       body.querySelector("[data-unordered-review]")?.addEventListener("click", () => {
@@ -106,19 +103,19 @@ const UnorderedView = {
     body.innerHTML = (rows.length ? '<div class="filter-bar">' + UI.filterChips({ label: "Receipt status",
       items: filters.map((entry) => ({ ...entry, active: entry.key === this.filter, count: rows.filter(entry.matches).length })) }) + "</div>" : "") +
       UI.dataTable({
-      label: "Receipts without order", open: true, empty: "No receipts without order",
+      label: "Receipts without order", open: true, worklist: true, empty: "No receipts without order",
       columns: [
-        { key: "receipt", label: "Receipt and supplier" }, { key: "item", label: "Item" },
-        { key: "qty", label: "Quantity", numeric: true }, { key: "received", label: "Arrived" },
-        { key: "status", label: "Status" }, { key: "actions", label: "", sort: false },
+        { key: "receipt", label: "Number", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
+        { key: "supplier", label: "Supplier", type: "person", width: 150 }, { key: "received", label: "Arrived", type: "date" },
+        { key: "status", label: "Status", type: "status" }, UI.nextStepColumn(),
       ],
       rows: matching.map((row) => ({
         key: row.id, values: { receipt: row.id, supplier: row.supplier, item: row.item, qty: row.qty, received: row.received_on },
         cells: {
-          receipt: UI.recordButton(row.supplier || "Supplier", row.id), item: UI.tableText(row.item),
-          qty: Master.qty(row.qty, row.uom), received: UI.date(row.received_on),
-          status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
-          actions: this.actionLabel(row) ? `<button type="button" class="btn btn-sm" data-row-open>${this.actionLabel(row)}</button>` : "",
+          receipt: UI.documentNumber(row.id, { href: "#/receive-without-order/" + encodeURIComponent(row.id) }),
+          item: UI.recordButton(row.item || "—"), qty: Master.qty(row.qty, row.uom), supplier: UI.tableText(row.supplier),
+          received: row.received_on || "—", status: this.statusText(row),
+          actions: UI.nextStep(this.stepVerb(row), { data: { rowOpen: "" } }),
         },
       })),
     }) + '<div data-unordered-preview></div>';
@@ -140,6 +137,42 @@ const UnorderedView = {
       this.closePreview = () => panel.querySelector("[data-close-panel]").click();
       this.action(row);
     } });
+  },
+
+  /** The status in words; a chip only when this person has the next step. */
+  statusText(row) {
+    return OpsKit.status(this.STATUS[row.status] || row.status, { act: Boolean(this.actionLabel(row)), tone: this.tone(row.status) });
+  },
+
+  /** The one button verb of a row: Review (decide or return), Create PO, Receive, else View. */
+  stepVerb(row) {
+    if (row.can_order) return "Create PO";
+    if (row.can_receive) return "Receive";
+    return this.actionLabel(row) ? "Review" : "View";
+  },
+
+  /** The header of a receipt's own page: the number, the supplier, one next step. */
+  header(row) {
+    const { nextStep } = this.recordHeader(row);
+    return UI.recordHeader({
+      number: row.id, title: row.supplier || row.item || "Receipt without order",
+      value: row.value != null && Auth.can("price.view") ? UI.listMoney(row.value) : "", status: this.statusText(row),
+      facts: [["Item", this.esc(row.item)], ["Qty", Master.qty(row.qty, row.uom)], ["Arrived", UI.listDate(row.received_on)],
+        ["Place", this.esc(UI.placeNames?.get(row.location) || row.location || "—")], ["Received by", this.esc(row.received_by_name || row.received_by || "")]],
+      trail: `<span class="cell-muted">${this.esc(nextStep)}</span>`,
+      primary: this.actionLabel(row) ? UI.nextStep(this.stepVerb(row), { data: { unorderedReview: "" } }) : "",
+    });
+  },
+
+  /** The receipt's own history from its record (no timeline endpoint yet): in the order the steps happen. */
+  events(row) {
+    return [
+      { at: row.created_at || row.received_on, who: row.received_by_name || row.received_by || "—", what: "Goods arrived" },
+      ...(row.decided_at || row.decision_note ? [{ at: row.decided_at, who: row.decided_by_name || "—", what: "Decision recorded", detail: row.decision_note }] : []),
+      ...(row.po_no ? [{ who: "—", what: "Order raised · " + row.po_no }] : []),
+      ...(row.gr_no ? [{ who: "—", what: "Goods received · " + row.gr_no }] : []),
+      ...(row.returned_on ? [{ at: row.returned_on, who: "—", what: "Returned to supplier", detail: row.return_ref }] : []),
+    ];
   },
 
   actionLabel(row) {
@@ -193,7 +226,7 @@ const UnorderedView = {
       nextStep: { pending: "Review receipt", approved: "Make the after-the-fact order", ordered: "Receive against order",
         rejected: "Return to supplier", received: row.invoice_matched ? "Complete" : "Invoice match" }[row.status] || "Complete",
       facets: [["Supplier", this.esc(row.supplier)], ["Arrived", UI.date(row.received_on)],
-        ["Delivery challan", this.esc(row.challan || "")], [Labels.term("location"), this.esc(UI.placeNames?.get(row.location) || "—")]],
+        ["Delivery challan", this.esc(row.challan || "")], ["Place", this.esc(UI.placeNames?.get(row.location) || "—")]],
     };
   },
 
@@ -361,7 +394,7 @@ const UnorderedView = {
     }[action];
     UI.actionToast({ ...feedback, href: feedback.href || fallback });
     if (!this.recordId && ["receive", "returned"].includes(action)) this.filter = "all";
-    this.show("list");
+    await this.reload();
   },
 
   recordForm() {
@@ -455,8 +488,7 @@ const UnorderedView = {
     }
     UI.actionToast({ number: result.data.receipt, outcome: "recorded", next: { message: "Approver to decide" },
       href: "#/receive-without-order/" + encodeURIComponent(result.data.receipt) });
-    document.querySelectorAll("#unorderedRecord input, #unorderedRecord textarea").forEach((field) => { field.value = ""; });
-    this.show("list");
+    window.location.hash = "#/receive-without-order";
   },
 
   note(id, text) {

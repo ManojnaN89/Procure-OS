@@ -1096,17 +1096,6 @@ const PaymentsView = {
     return this.pendingApprover(run) || UI.person(run.proposed_by, "", "Finance");
   },
 
-  runActivity(run) {
-    return [
-      ...(run.created_at ? [{ title: "Payment run proposed", date: run.created_at }] : []),
-      ...(run.cancelled_at ? [{ title: "Payment run cancelled", date: run.cancelled_at, detail: run.cancel_reason }] : []),
-      ...(run.steps || []).filter((step) => step.approved_at)
-      .map((step) => ({ title: "Approved", date: step.approved_at, detail: step.name })),
-    ...(run.payments || []).filter((payment) => payment.settled_at).map((payment) => ({
-      title: "Payment settled", date: payment.settled_at, detail: payment.supplier,
-    }))].sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  },
-
   runInsight(run) {
     const approver = this.runOwner(run);
     const amount = UI.wholeMoney(run.total);
@@ -1213,7 +1202,7 @@ const PaymentsView = {
         UI.refreshPanel(panel, {
           ...base, status: this.runStatus(run), amount: UI.wholeMoney(run.total),
           owner: this.runOwner(run), nextStep: this.runNext(run.status, this.pendingApprover(run), run.awaiting_review, this.returnedCount(run)),
-          items: this.runPayments(run, { includeActions: false }), insight: this.runInsight(run), activity: this.runActivity(run),
+          items: this.runPayments(run, { includeActions: false }), insight: this.runInsight(run), activity: '<div data-run-history></div>',
           body: this.runStage(run) + this.runTaxHold(run) + this.runTotals(run) + this.bankFilePanel(run)
             + '<div data-payment-decisions></div><div data-record-activity></div>',
           footer: UI.decisionBar({ label: "Payment run actions", ...controls })
@@ -1247,8 +1236,12 @@ const PaymentsView = {
   mountRunActivity(container, run) {
     const decisions = run.proposal_decisions || [];
     const record = { type: "payment_run", id: run.id };
-    void UI.activity(container.querySelector("[data-record-activity]"), { ...record, decisionTrail: !decisions.length });
-    if (!decisions.length) return;
+    void DocTimeline.mount(container.querySelector("[data-run-history]"), `/api/payment-runs/${encodeURIComponent(run.id)}/timeline`,
+      "Nothing has happened to this payment run yet.", run.id);
+    if (!decisions.length) {
+      void DecisionTrail.mount(container.querySelector("[data-record-activity]"), record);
+      return;
+    }
     const first = decisions.map((action) => ({ action }));
     const data = DecisionTrail.read(record.type, record.id).catch(() => ({ steps: [] })).then((trail) => ({
       ...trail, steps: [...first, ...trail.steps],
@@ -1310,7 +1303,7 @@ const PaymentsView = {
         <div class="doc-side">
           ${this.runTotals(run)}
           ${this.runInsight(run)}<div data-payment-decisions></div><div data-record-activity></div>
-          ${UI.card({ title: "Activity", body: UI.timeline(this.runActivity(run)) + '<div data-autopilot-activity></div><div id="runAudit"></div>' })}
+          ${UI.card({ title: "History", body: '<div data-run-history></div><div data-autopilot-activity></div><div id="runAudit"></div>' })}
           ${canOpenReconciliation ? `<a class="btn btn-sm" href="#/reconciliation">Open reconciliation</a>` : ""}
         </div>
       </div>`;

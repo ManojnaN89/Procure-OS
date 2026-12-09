@@ -32,5 +32,3 @@
 @media (max-width: 900px) { .msg-split { grid-template-columns: minmax(0, 1fr); } }
 
 /* The timeline of an order or a quotation request (js/doc-timeline.js). */
-.tl-table td.tl-when { width: 190px; white-space: nowrap; color: var(--color-text-secondary); }
-.tl-table td.tl-who { width: 230px; font-weight: 500; }

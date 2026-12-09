@@ -511,7 +511,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **supplier_return_line** · return_no* text, line_no* int, item_code? text, description? text, qty num, uom? text, quality text, hold_id? bigint, gr_no? text, po_no? text, po_line_no? int, unordered_no? text, counted bool, serials jsonb, unit_cost? num, outcome? text, outcome_by? text, outcome_at? timestamptz, claim_no? text
 
-**supplier_selection_rule** · id* bigint, version int, effective_from date, effective_to? date, method text, weight_price num, weight_delivery num, weight_quality num, weight_payment_terms num, tie_break text, input_credit bool, note? text, created_by? text, created_at timestamptz
+**supplier_selection_rule** · id* bigint, version int, effective_from date, effective_to? date, method text, weight_price num, weight_delivery num, weight_quality num, weight_payment_terms num, tie_break text, input_credit bool, note? text, created_by? text, created_at timestamptz, split_min_saving_pct num, max_suppliers int
 
 **supplier_status_history** · id* bigint, supplier_code? text, at? timestamptz, from_status? text, to_status? text, reason? text, by_user? text
 

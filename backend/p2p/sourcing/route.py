@@ -14,10 +14,13 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas import buying_route as br
+from p2p.formulas.contracts import ContractUse
 from p2p.formulas.money import round_money
 from p2p.formulas.sourcing import PriceOption, pick_contract_price
+from p2p.formulas.suppliers import DocumentCheck, SupplierDocument, check_documents, required_documents
 from p2p.masters import regions
 from p2p.platform import audit
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
 from p2p.suppliers import scoring
@@ -42,6 +45,7 @@ class RouteError(Exception):
 # ---- the rule ---------------------------------------------------------------------------------
 
 
+@remembered
 def in_force_row(db: Session, category: str | None, as_of: date) -> dict[str, Any] | None:
     """The row in force on the date: the company's (category None) or a category's own."""
     row = (
@@ -192,6 +196,306 @@ class Route:
     price: Decimal | None = None
 
 
+@dataclass(frozen=True)
+class _PriceRow:
+    """One active price record with its supplier and contract as they stood, for the batch filters below."""
+
+    supplier: str
+    uom: str | None
+    contract_code: str | None
+    price: Decimal | None
+    min_qty: Decimal | None
+    lead_days: int | None
+    valid_from: date | None
+    valid_to: date | None
+    record_id: int
+    location_code: str | None
+    region_code: str | None
+    supplier_status: str | None
+    supplier_name: str | None
+    contract_status: str | None
+    contract_valid_from: date | None
+    contract_valid_to: date | None
+
+
+@dataclass
+class BatchFacts:
+    """Everything the preview of a list of lines needs, read once per kind (`load_batch`); the filters are the
+    queries' own, applied to the rows in memory so a preview answers exactly as the per-line reads would."""
+
+    as_of: date
+    max_window_days: int = 0
+    last_purchase: dict[tuple[str, str | None], Purchase] = field(default_factory=dict)
+    single_source: dict[str, str] = field(default_factory=dict)
+    prices: dict[str, list[_PriceRow]] = field(default_factory=dict)  # by item code
+    earlier_daily: dict[tuple[str, date], Decimal] = field(default_factory=dict)  # (item, decided_on) -> saved value
+    supplier_status: dict[str, str | None] = field(default_factory=dict)
+    supplier_names: dict[str, str | None] = field(default_factory=dict)
+    docs: dict[str, DocumentCheck] = field(default_factory=dict)
+    contract_max: dict[str, Decimal | None] = field(default_factory=dict)
+    contract_used: dict[str, Decimal] = field(default_factory=dict)
+    location_region: dict[str, str | None] = field(default_factory=dict)
+
+    def _in_force(self, row: _PriceRow, uom: str | None) -> bool:
+        """The price record is for this unit and in force on the batch date (the queries' own test)."""
+        return (
+            row.uom == uom
+            and row.valid_from is not None
+            and row.valid_from <= self.as_of
+            and (row.valid_to is None or row.valid_to >= self.as_of)
+        )
+
+    def _rows(self, item: str, uom: str | None) -> list[_PriceRow]:
+        return [r for r in self.prices.get(item, []) if self._in_force(r, uom)]
+
+    def _contract_live(self, row: _PriceRow) -> bool:
+        return (
+            row.contract_code is not None
+            and row.contract_status == "active"
+            and row.contract_valid_from is not None
+            and row.contract_valid_from <= self.as_of
+            and (row.contract_valid_to is None or row.contract_valid_to >= self.as_of)
+        )
+
+    def _in_scope(self, row: _PriceRow, location: str | None) -> bool:
+        """The scope test of `regions.price_in_scope`, with the location's region from the batch."""
+        if location is None:
+            return True
+        if row.location_code is None and row.region_code is None:
+            return True
+        if row.location_code == location:
+            return True
+        region = self.location_region.get(location)
+        return region is not None and row.region_code == region
+
+    @staticmethod
+    def _price_of(row: _PriceRow) -> Decimal:
+        """The row's price as the per-line reads convert it; a null price fails here exactly as they would."""
+        return Decimal(row.price)  # type: ignore[arg-type]
+
+    def contract_options(self, item: str, uom: str | None, location: str | None) -> list[PriceOption]:
+        """`sourcing.contract_options` from the batch: in-force contract prices at the location."""
+        out: list[PriceOption] = []
+        for r in self._rows(item, uom):
+            if r.contract_code is None or r.supplier_status != "active" or not self._contract_live(r):
+                continue
+            if not self._in_scope(r, location):
+                continue
+            out.append(
+                PriceOption(
+                    r.supplier,
+                    r.contract_code,
+                    self._price_of(r),
+                    Decimal(r.min_qty) if r.min_qty is not None else Decimal(0),
+                    r.lead_days,
+                    r.valid_to,
+                    r.record_id,
+                )
+            )
+        return out
+
+    def scoped_out(self, db: Session, item: str, uom: str | None, location: str | None) -> list[str]:
+        """`sourcing.scoped_out` from the batch: in-force contract prices that apply somewhere else, in words."""
+        words = regions.names(db)
+        live = [
+            r
+            for r in self._rows(item, uom)
+            if r.contract_code is not None and self._contract_live(r) and not self._in_scope(r, location)
+        ]
+        live.sort(key=lambda r: str(r.contract_code))
+        out: list[str] = []
+        for r in live:
+            where = r.location_code or r.region_code
+            label = words.get(where, where) if where is not None else None
+            out.append(f"{r.contract_code} applies in {label} only")
+        return list(dict.fromkeys(out))
+
+    def active_price_records(self, item: str, uom: str | None, location: str | None) -> list[dict[str, Any]]:
+        """`sourcing.active_price_records` from the batch: prices in force for an active supplier, in scope."""
+        out: list[dict[str, Any]] = []
+        for r in self._rows(item, uom):
+            if r.price is None or r.supplier_status != "active" or not self._in_scope(r, location):
+                continue
+            if r.contract_code is not None and not self._contract_live(r):
+                continue
+            out.append(
+                {
+                    "supplier_code": r.supplier,
+                    "supplier": r.supplier_name,
+                    "contract_code": r.contract_code,
+                    "price": r.price,
+                    "min_qty": r.min_qty if r.min_qty is not None else 0,
+                    "id": r.record_id,
+                    "valid_to": r.valid_to,
+                    "location_code": r.location_code,
+                    "region_code": r.region_code,
+                }
+            )
+        return out
+
+    def on_file_price(
+        self, supplier: str, item: str, uom: str | None, qty: Decimal, location: str | None
+    ) -> Decimal | None:
+        """`Router.price_on_file` from the batch: the supplier's price in force for the item and quantity."""
+        options: list[PriceOption] = []
+        for r in self._rows(item, uom):
+            if r.supplier != supplier or not self._in_scope(r, location):
+                continue
+            if r.contract_code is not None and not self._contract_live(r):
+                continue
+            options.append(
+                PriceOption(
+                    supplier,
+                    r.contract_code or "",
+                    self._price_of(r),
+                    Decimal(r.min_qty) if r.min_qty is not None else Decimal(0),
+                    r.lead_days,
+                    r.valid_to,
+                )
+            )
+        pick = pick_contract_price(options, qty)
+        return pick.price if pick else None
+
+    def emergency_codes(self, item: str) -> list[str]:
+        """The suppliers with an active price record for the item (`Router._emergency_supplier`'s first read)."""
+        return sorted({r.supplier for r in self.prices.get(item, [])})
+
+    def earlier_saved(self, item: str, days: int) -> Decimal:
+        """What was already decided for the item in the window, from the batch's daily sums (saved part only)."""
+        start = self.as_of - timedelta(days=days)
+        return sum(
+            (v for (it, on), v in self.earlier_daily.items() if it == item and start < on <= self.as_of), Decimal(0)
+        )
+
+    def usage(self, code: str) -> ContractUse | None:
+        """`orders.contracts.usage` from the batch, or None when the contract was not in the batch."""
+        if code not in self.contract_max:
+            return None
+        return ContractUse(self.contract_max[code], self.contract_used.get(code, Decimal(0)))
+
+    def supplier_name(self, code: str) -> str:
+        """`sourcing._supplier_name` from the batch (the code itself when the supplier is not in the batch)."""
+        return str(self.supplier_names[code]) if code in self.supplier_names else code
+
+
+def load_batch(db: Session, lines: list[dict[str, Any]], as_of: date) -> BatchFacts:
+    """Read every fact the preview of these lines needs: one query per kind for all their items."""
+    batch = BatchFacts(as_of)
+    items = sorted({str(ln["item_code"]) for ln in lines if ln.get("item_code")})
+    if not items:
+        return batch
+    for r in db.execute(
+        text(
+            "select p.supplier_code, p.item_code, p.uom, p.contract_code, p.price, p.min_qty, p.lead_days, "
+            "p.valid_from, p.valid_to, p.id, p.location_code, p.region_code, s.status as supplier_status, "
+            "coalesce(s.trade_name, s.legal_name) as supplier_name, c.status as contract_status, "
+            "c.valid_from as contract_valid_from, c.valid_to as contract_valid_to, c.max_value as contract_max_value "
+            "from price_record p left join supplier s on s.code = p.supplier_code "
+            "left join contract c on c.code = p.contract_code "
+            "where p.item_code = any(:items) and p.status = 'active' order by p.id"
+        ),
+        {"items": items},
+    ):
+        row = _PriceRow(
+            supplier=str(r[0]),
+            uom=r[2],
+            contract_code=r[3],
+            price=r[4],
+            min_qty=r[5],
+            lead_days=r[6],
+            valid_from=r[7],
+            valid_to=r[8],
+            record_id=int(r[9]),
+            location_code=r[10],
+            region_code=r[11],
+            supplier_status=r[12],
+            supplier_name=r[13],
+            contract_status=r[14],
+            contract_valid_from=r[15],
+            contract_valid_to=r[16],
+        )
+        batch.prices.setdefault(str(r[1]), []).append(row)
+        if r[3] is not None:
+            batch.contract_max.setdefault(str(r[3]), r[17])
+    for r in db.execute(
+        text(
+            "select distinct on (l.item_code, l.uom) l.item_code, l.uom, po.supplier_code, l.unit_price, "
+            "(po.created_at at time zone :tz)::date from po_line l join po on po.no = l.po_no "
+            "where l.item_code = any(:items) and po.status not in ('draft', 'submitted', 'cancelled') "
+            "and l.status <> 'cancelled' and (po.created_at at time zone :tz)::date <= :d "
+            "order by l.item_code, l.uom, po.created_at desc, po.no desc"
+        ),
+        {"tz": TZ_NAME, "items": items, "d": as_of},
+    ):
+        batch.last_purchase[(str(r[0]), r[1])] = Purchase(str(r[2]), Decimal(r[3]), r[4])
+    for item, supplier in db.execute(
+        text("select item_code, supplier_code from item_single_source where item_code = any(:items)"), {"items": items}
+    ):
+        batch.single_source[str(item)] = str(supplier)
+    windows: set[int] = set()
+    for category in {ln.get("category") for ln in lines}:
+        try:
+            windows.add(rule_for(db, category, as_of).window_days)
+        except RouteError:
+            continue  # a line of such a category raises in `decide` exactly as it would without the batch
+    batch.max_window_days = max(windows) if windows else 0
+    if batch.max_window_days:
+        for item, on, total in db.execute(
+            text(
+                "select rl.item_code, d.decided_on, sum(d.line_value) from sourcing_decision d "
+                "join request_line rl on rl.request_no = d.request_no and rl.line_no = d.line_no "
+                "where rl.item_code = any(:items) and rl.status <> 'cancelled' and d.decided_on > :start "
+                "and d.decided_on <= :d group by rl.item_code, d.decided_on"
+            ),
+            {"items": items, "start": as_of - timedelta(days=batch.max_window_days), "d": as_of},
+        ):
+            batch.earlier_daily[(str(item), on)] = Decimal(total) if total is not None else Decimal(0)
+    codes = sorted(
+        {r.supplier for rows in batch.prices.values() for r in rows}
+        | {p.supplier_code for p in batch.last_purchase.values()}
+        | set(batch.single_source.values())
+    )
+    if codes:
+        docs: dict[str, list[SupplierDocument]] = {}
+        for code, doc_type, expires_on, verified in db.execute(
+            text(
+                "select supplier_code, doc_type, expires_on, verified from supplier_document "
+                "where supplier_code = any(:codes)"
+            ),
+            {"codes": codes},
+        ):
+            docs.setdefault(str(code), []).append(SupplierDocument(str(doc_type), expires_on, bool(verified)))
+        warn = documents.warn_days(db)
+        for code, status, name, gst, msme in db.execute(
+            text(
+                "select code, status, coalesce(trade_name, legal_name), gst_reg_type, msme_category "
+                "from supplier where code = any(:codes)"
+            ),
+            {"codes": codes},
+        ):
+            batch.supplier_status[str(code)] = status
+            batch.supplier_names[str(code)] = name
+            batch.docs[str(code)] = check_documents(required_documents(gst, msme), docs.get(str(code), []), as_of, warn)
+        ccodes = sorted(batch.contract_max)
+        if ccodes:
+            for code, used in db.execute(
+                text(
+                    "select l.source_ref, coalesce(sum(l.taxable), 0) from po_line l join po on po.no = l.po_no "
+                    "where l.source = 'contract' and l.source_ref = any(:codes) and po.status <> 'cancelled' "
+                    "and l.status <> 'cancelled' group by l.source_ref"
+                ),
+                {"codes": ccodes},
+            ):
+                batch.contract_used[str(code)] = Decimal(used)
+    locations = sorted({str(ln["delivery_location"]) for ln in lines if ln.get("delivery_location")})
+    if locations:
+        for code, region in db.execute(
+            text("select code, region_code from location where code = any(:locs)"), {"locs": locations}
+        ):
+            batch.location_region[str(code)] = region
+    return batch
+
+
 @dataclass
 class Router:
     """Decides the routes of the lines of one sourcing run. Lines of the same item decided earlier in the run count
@@ -201,6 +505,12 @@ class Router:
     as_of: date
     _added: dict[str, Decimal] = field(default_factory=dict)
     _histories: dict[str, scoring.History] | None = None
+    batch: BatchFacts | None = None
+
+    def preload(self, lines: list[dict[str, Any]]) -> None:
+        """Read everything the preview of these lines needs in one query per kind, for a read-only list. The lines
+        are still decided one by one in the same order, so the run's own window additions count as they did."""
+        self.batch = load_batch(self.db, lines, self.as_of)
 
     def decide(
         self, line: dict[str, Any], contract_price: Decimal | None, contract_reason: str, emergency: bool
@@ -264,6 +574,8 @@ class Router:
         """What was already decided for the item in the window (today and the days before it), this run included."""
         if not item:
             return Decimal(0)
+        if self.batch is not None and days <= self.batch.max_window_days:
+            return self.batch.earlier_saved(item, days) + self._added.get(item, Decimal(0))
         saved = self.db.execute(
             text(
                 "select coalesce(sum(d.line_value), 0) from sourcing_decision d join request_line rl "
@@ -276,6 +588,8 @@ class Router:
 
     def last_purchase(self, item: str, uom: str | None) -> Purchase | None:
         """The item's last order line on an approved order (not cancelled), on or before the date."""
+        if self.batch is not None:
+            return self.batch.last_purchase.get((item, uom))
         row = self.db.execute(
             text(
                 "select po.supplier_code, l.unit_price, (po.created_at at time zone :tz)::date from po_line l "
@@ -292,6 +606,8 @@ class Router:
     ) -> Decimal | None:
         """The supplier's price in force for the item and quantity at the delivery location (a price list or a contract
         that is in force; a regional price only inside its scope, D44)."""
+        if self.batch is not None:
+            return self.batch.on_file_price(supplier, item, uom, qty, location)
         rows = self.db.execute(
             text(
                 "select p.contract_code, p.price, coalesce(p.min_qty, 0), p.lead_days, p.valid_to from price_record p "  # noqa: S608
@@ -309,6 +625,13 @@ class Router:
 
     def supplier_problem(self, code: str) -> str | None:
         """Why a supplier cannot be bought from today, or None."""
+        if self.batch is not None:
+            status = self.batch.supplier_status.get(code)
+            if status != "active":
+                return f"{code} is {status or 'unknown'}"
+            docs = self.batch.docs.get(code)
+            if docs is not None:
+                return None if docs.ok else f"{code}: {'; '.join(docs.blocking)}"
         status = self.db.execute(text("select status from supplier where code = :c"), {"c": code}).scalar()
         if status != "active":
             return f"{code} is {status or 'unknown'}"
@@ -323,6 +646,8 @@ class Router:
     def _single_source(self, item: str | None) -> str | None:
         if not item:
             return None
+        if self.batch is not None:
+            return self.batch.single_source.get(item)
         found = self.db.execute(
             text("select supplier_code from item_single_source where item_code = :i"), {"i": item}
         ).scalar()
@@ -344,15 +669,19 @@ class Router:
             return None, None
         if last and self.supplier_problem(last.supplier_code) is None:
             return last.supplier_code, self._known_price(last.supplier_code, item, uom, qty, last, location)
-        codes = [
-            r[0]
-            for r in self.db.execute(
-                text(
-                    "select distinct supplier_code from price_record where item_code = :i and status = 'active' order by 1"
-                ),
-                {"i": item},
-            )
-        ]
+        codes = (
+            self.batch.emergency_codes(item)
+            if self.batch is not None
+            else [
+                r[0]
+                for r in self.db.execute(
+                    text(
+                        "select distinct supplier_code from price_record where item_code = :i and status = 'active' order by 1"
+                    ),
+                    {"i": item},
+                )
+            ]
+        )
         priced = [
             (price, code)
             for code in codes

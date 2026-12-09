@@ -505,7 +505,7 @@ const RfqsView = {
   async showRelatedQuotations(container, r) {
     const target = container.querySelector("[data-rfq-related-groups]");
     if (!target || !r.request_no) return;
-    const rows = await API.getJSON("/api/rfqs").catch(() => []);
+    const rows = Array.isArray(this.rows) && this.rows.length ? this.rows : await API.getJSON("/api/rfqs").catch(() => []); // the list already read, when it was
     if (!target.isConnected || !Array.isArray(rows)) return;
     const groups = rows.filter((row) => row.request_no === r.request_no);
     if (groups.length < 2) return;
@@ -1165,7 +1165,7 @@ const RfqsView = {
       <div><strong data-award-selection></strong><div class="cell-muted" data-award-guidance></div>
         <div class="field-error" id="awardNote" role="status"></div></div>
       <label class="field" hidden>Award reason<textarea id="awardReason" rows="2"></textarea></label>
-      ${r.kind === "period" ? '<label class="u-row"><input type="checkbox" id="regretNotes" checked> Send regret notes</label>' : ""}
+      <label class="u-row"><input type="checkbox" id="regretNotes" checked> ${r.kind === "period" ? "Send regret notes" : "Tell the other suppliers"}</label>
       <button type="button" class="btn btn-primary" id="awardBtn" hidden>${r.kind === "period" ? "Propose award" : "Award"}</button>
     </section>`;
   },

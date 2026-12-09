@@ -119,13 +119,26 @@ def create_period_rfq(payload: dict[str, Any], db: Db, ctx: Buyer) -> dict[str, 
 
 
 @router.post("/rfqs/{no}/cancel")
-def cancel(no: str, payload: dict[str, Any], db: Db, ctx: Buyer) -> dict[str, str]:
+def cancel(no: str, payload: dict[str, Any], db: Db, ctx: Buyer) -> dict[str, Any]:
+    """Cancel an RFQ before any award, with a reason. A period RFQ's suppliers get no mail (OP-11); a request
+    RFQ's invited suppliers are told with a short note."""
+    reason = str(payload.get("reason") or "")
+    if not reason.strip():
+        raise HTTPException(422, "a reason is needed to cancel") from None
+    kind = db.execute(text("select kind from rfq where no = :n"), {"n": no}).scalar()
+    if kind is None:
+        raise HTTPException(404, "RFQ not found") from None
     try:
-        period.cancel(db, no, user(ctx.user_id), str(payload.get("reason") or ""))
+        if kind == "period":
+            period.cancel(db, no, user(ctx.user_id), reason)
+            return {"status": "cancelled"}
+        return service.cancel_rfq(db, no, user(ctx.user_id), reason)
     except period.PeriodError as exc:
         db.rollback()
         raise _http(exc) from None
-    return {"status": "cancelled"}
+    except service.SourcingError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from None
 
 
 @router.get("/reviews/{task_id}/period-rfq")

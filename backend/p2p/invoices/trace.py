@@ -391,17 +391,19 @@ def _receipts(db: Session, pos: set[str], who: People) -> list[dict[str, Any]]:
         p=list(pos),
     )
     return [
-        _item(r["no"], r["accepted_on"] or r["gate_entry_at"], r["status"],
+        {**_item(r["no"], r["accepted_on"] or r["gate_entry_at"], r["status"],
               qty=r["accepted"], amount=r["value"], who=who(r["received_by"]),
               detail=f"for {r['po_no']}"
               + (f"; {r['received']} received, {r['rejected']} rejected" if r["received"] is not None else "")
               + (f"; reversed on {r['reversed_on']:%d %b %Y}: {r['reversal_reason']}" if r["reversed_on"] else ""),
-              sources=serves.get(r["no"]))
+              sources=serves.get(r["no"])),
+         "po_no": r["po_no"], "accepted_total": r["accepted_total"], "inspection_status": r["inspection_status"]}
         for r in _rows(
             db,
             "select g.no, g.po_no, g.accepted_on, g.gate_entry_at, g.inspection_status, g.received_by, g.status, "
             "g.reversed_on, g.reversal_reason, case when count(*) = 1 then max(l.qty_received) end as received, "
             "case when count(*) = 1 then max(l.qty_accepted) end as accepted, "
+            "sum(coalesce(l.qty_accepted, 0)) as accepted_total, "
             "case when count(*) = 1 then max(coalesce(l.qty_rejected, 0)) end as rejected, "
             "sum(round(coalesce(l.qty_accepted, 0) * pl.unit_price, 2)) as value from goods_receipt g "
             "join gr_line l on l.gr_no = g.no join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
@@ -420,11 +422,11 @@ def _service_entries(db: Session, pos: set[str], who: People) -> list[dict[str, 
         p=list(pos),
     )
     return [
-        _item(r["no"], r["accepted_on"], r["status"] if r["status"] == "reversed" else "confirmed",
+        {**_item(r["no"], r["accepted_on"], r["status"] if r["status"] == "reversed" else "confirmed",
               qty=r["qty_accepted"], amount=r["amount_accepted"], who=who(r["accepted_by"]),
               detail=f"for {r['po_no']} line {r['po_line_no']}, by {r['via']}"
               + (f"; reversed on {r['reversed_on']:%d %b %Y}" if r["reversed_on"] else ""),
-              sources=serves.get(r["no"]))
+              sources=serves.get(r["no"])), "po_no": r["po_no"]}
         for r in _rows(
             db,
             "select no, po_no, po_line_no, accepted_on, qty_accepted, amount_accepted, accepted_by, via, status, "
@@ -465,7 +467,7 @@ def _invoices(db: Session, invoices: set[str], who: People) -> list[dict[str, An
         out.append(
             {**_item(r["no"], r["invoice_date"], r["status"], qty=r["qty"], amount=r["total"], who=who(r["entered_by"]),
                      detail="; ".join(parts), sources=serves.get(r["no"])),
-             "type": r["type"], "orders": r["orders"]}
+             "type": r["type"], "orders": r["orders"], "supplier_invoice_no": r["supplier_invoice_no"]}
         )  # fmt: skip
     return out
 
@@ -487,10 +489,10 @@ def _payments(db: Session, invoices: set[str], pos: set[str], who: People, seeds
         {**_item(r["no"], r["paid_on"] or r["run_date"], "paid" if r["status"] == "settled" else r["status"], amount=r["amount"],
               who=who(r["recorded_by"] or r["approved_by"] or r["proposed_by"]),
               detail="; ".join(x for x in (f"{r['type']} in {r['run_no']}", f"bank reference {r['utr']}" if r["utr"] else "") if x),
-              sources=serves.get(r["no"])), "run_no": r["run_no"]}
+              sources=serves.get(r["no"])), "run_no": r["run_no"], "po_no": r["po_no"], "utr": r["utr"]}
         for r in _rows(
             db,
-            "select p.no, p.type, p.run_no, p.amount, p.utr, p.paid_on, r.run_date, p.status, "
+            "select p.no, p.type, p.run_no, p.amount, p.utr, p.paid_on, r.run_date, p.status, p.po_no, "
             "p.recorded_by, r.approved_by, r.proposed_by "
             "from payment p join payment_run r on r.no = p.run_no where p.no in "
             "(select payment_no from payment_allocation where invoice_no = any(:i)) or p.po_no = any(:p) "

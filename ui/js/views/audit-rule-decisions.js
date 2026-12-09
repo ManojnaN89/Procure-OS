@@ -115,7 +115,7 @@ const RuleDecisionsView = {
       const options = this.detail(row);
       container.innerHTML = back + UI.objectHeader({ title: this.name(row.key), ...options })
         + `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Rule evidence", body: options.items })}</div>
-          <div class="doc-side">${options.insight}${UI.card({ title: "Activity", body: UI.timeline(options.activity) })}</div></div>`;
+          <div class="doc-side">${options.insight}${UI.card({ title: "History", body: UI.historyTable(options.activity) })}</div></div>`;
     } catch (error) {
       if (turn === Router.turn) container.innerHTML = back + AuditList.error(error, "Rule decision");
     }

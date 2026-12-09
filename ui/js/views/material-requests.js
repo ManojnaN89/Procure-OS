@@ -1,5 +1,5 @@
 /**
- * Material requests: what each production order needs from the store. The store check sets free stock aside (earliest
+ * Material requests: what each production order needs from the store. The stock check sets free stock aside (earliest
  * need-by first) and sends what is short for approval; at production start the store issues what is set aside.
  * Every number comes from the server.
  */
@@ -23,7 +23,7 @@ const MaterialRequestsView = {
   async render(container, params = {}) {
     this.record = params.id ? decodeURIComponent(params.id) : null;
     this.startAction = this.record && ["issue", "part", "cancel"].includes(params.act) ? params.act : "";
-    this.filter = "open";
+    this.filter = "";
     this.page = 1;
     container.innerHTML = `
       ${this.record ? "" : '<div class="page-header page-header-row"><h1>Material requests</h1><div class="page-actions" id="mrPageActions"></div></div>'}
@@ -76,7 +76,7 @@ const MaterialRequestsView = {
     this.canManage = data.can_manage;
     const action = document.getElementById("mrPageActions");
     if (action) {
-      const check = data.can_manage ? '<button type="button" class="btn btn-primary" id="mrCheck">Run store check</button>' : "";
+      const check = data.can_manage ? '<button type="button" class="btn btn-primary" id="mrCheck">Run stock check</button>' : "";
       const upload = data.can_import ? `<a class="btn${check ? "" : " btn-primary"}" id="mrLoad" href="#/demand?tab=load">Load from the ERP</a>` : "";
       action.innerHTML = check + upload;
       action.querySelector("#mrCheck")?.addEventListener("click", () => this.runCheck());
@@ -100,9 +100,12 @@ const MaterialRequestsView = {
         test: (row) => row.status === "open" && (!this.setAside(row) || this.shortLines(row) > 0) },
       { key: "closed", label: "Issued", count: this.requests.filter((row) => row.status === "issued").length,
         test: (row) => row.status === "issued" },
-      { key: "open", label: "Open", count: open.length, test: (row) => row.status === "open" },
       { key: "all", label: "All", count: this.requests.length, test: () => true },
     ];
+    // the first look is at what the store can act on; with nothing to issue, at what waits for stock
+    if (!views.some((view) => view.key === this.filter)) {
+      this.filter = views[0].count ? "ready" : views[1].count ? "short" : "all";
+    }
     list.innerHTML = '<div class="filter-bar c3-worklist-filters"><label class="table-search"><span class="sr-only">Search material requests</span>' +
       '<input id="mrSearch" type="search" placeholder="Search requests or orders" autocomplete="off"></label>' + UI.filterChips({ label: "Request status",
       items: views.map((view) => ({ ...view, active: view.key === this.filter })),
@@ -130,16 +133,18 @@ const MaterialRequestsView = {
     return this.canManage && row.status === "open" && this.setAside(row);
   },
 
+  /** The status in words: a chip only where the store must act, plain text for everything else. */
   workStatus(row) {
-    if (row.status === "issued") return UI.statusChip("Issued", "done");
-    if (row.status !== "open") return UI.statusChip(this.STATUS[row.status] || "Closed");
-    if (row.store_check_status === "sent_back") return UI.statusChip("Stock check sent back", "waiting");
-    if (row.store_check_status === "rejected") return UI.statusChip("Stock check rejected", "blocked");
+    const store = this.canManage;
+    if (row.status === "issued") return OpsKit.status("Issued");
+    if (row.status !== "open") return OpsKit.status(this.STATUS[row.status] || "Closed");
+    if (row.store_check_status === "sent_back") return OpsKit.status("Stock check sent back", { reason: "The planner reviews it" });
+    if (row.store_check_status === "rejected") return OpsKit.status("Stock check rejected");
     // Until the check is confirmed nothing is set aside: its figures are a proposal, these are the confirmed ones
-    if (row.store_check_status === "proposed") return UI.statusChip("Stock check to confirm", "waiting");
-    if (!this.setAside(row)) return UI.statusChip("Waiting for stock", "waiting");
-    if (this.shortLines(row) || row.at_risk) return UI.statusChip("Partly ready", "waiting");
-    return UI.statusChip("Ready to issue", "done");
+    if (row.store_check_status === "proposed") return OpsKit.status("Stock check to confirm", { act: store, reason: "Nothing is set aside until the stock check is confirmed" });
+    if (!this.setAside(row)) return OpsKit.status("Waiting for stock");
+    if (this.shortLines(row) || row.at_risk) return OpsKit.status("Partly ready", { act: store, tone: "waiting", reason: "Some lines are still short" });
+    return OpsKit.status("Ready to issue", { act: store, tone: "done" });
   },
 
   orderRef(row) {
@@ -160,46 +165,50 @@ const MaterialRequestsView = {
     return "No stock set aside";
   },
 
+  recordHref(row) {
+    return "#/material-requests/" + encodeURIComponent(row.no);
+  },
+
+  /** The one button of a row: Issue when stock is set aside, Confirm when the stock check waits for the store, else View. */
+  nextStepFor(row) {
+    if (this.canIssue(row)) return UI.nextStep("Issue", { href: `${this.recordHref(row)}?act=issue` });
+    if (this.canManage && row.status === "open" && row.store_check_status === "proposed" && row.store_check_no) {
+      return UI.nextStep("Confirm", { href: StoreCheckView.href(row.store_check_no) });
+    }
+    return UI.nextStep("View", { href: this.recordHref(row) });
+  },
+
   drawList(list, matching) {
     const perPage = 15;
-    const grouped = new Map();
-    for (const row of matching) {
-      const label = this.groupLabel(row);
-      if (!grouped.has(label)) grouped.set(label, []);
-      grouped.get(label).push(row);
-    }
-    matching = [...grouped.values()].flat();
+    matching = [...matching].sort((a, b) => (a.need_by || "9999-12-31").localeCompare(b.need_by || "9999-12-31") || a.no.localeCompare(b.no));
     const pages = Math.max(1, Math.ceil(matching.length / perPage));
     this.page = Math.min(this.page, pages);
     const rows = matching.slice((this.page - 1) * perPage, this.page * perPage);
     const box = list.querySelector("[data-mr-results]");
     const bulk = UI.bulkBar({ actions: '<button type="button" class="btn" data-mr-bulk disabled>Issue selected</button>' });
     box.innerHTML = '<div data-mr-table>' + bulk + UI.dataTable({
-      label: "Material requests", open: true, select: true, empty: "No material requests",
+      label: "Material requests", open: true, select: true, worklist: true, empty: "No material requests",
       columns: [
-        { key: "order", label: "Order and material request" }, { key: "date", label: "Due date" },
-        { key: "short", label: "Lines short", width: 92, numeric: true }, { key: "covered", label: "Lines covered", width: 104, numeric: true },
-        { key: "status", label: "Status", width: 120 }, { key: "actions", label: "", width: 68, sort: false },
+        { key: "no", label: "Number", type: "doc" }, { key: "item", label: "Item" },
+        { key: "short", label: "Lines short", type: "qty" }, { key: "department", label: "Department", type: "person" },
+        { key: "date", label: "Needed by", type: "date" }, { key: "status", label: "Status", type: "status" },
+        UI.nextStepColumn(),
       ],
       rows: rows.map((row) => {
         const short = this.shortLines(row);
-        const covered = row.lines.filter((line) => Number(line.need_qty) > 0 &&
-          Number(line.short) === 0 && Number(line.at_risk_qty) === 0 &&
-          (Number(line.reserved_qty) || Number(line.issued_qty) || Number(line.requested_qty))).length;
         return {
           key: row.no,
-          group: this.groupLabel(row),
-          values: { request: row.no, order: this.orderRef(row) || this.orderLabel(row), date: row.need_by, short, covered, status: row.status },
+          values: { no: row.no, item: this.groupLabel(row), short, department: row.department_name, date: row.need_by, status: row.status },
           cells: {
-            order: UI.recordButton([`Material request ${row.no}`, row.department_name].filter(Boolean).join(" · ")) +
-              `<div class="cell-muted">${UI.documentNumber(row.no)}${this.orderRef(row) ? ` · ${UI.documentNumber(this.orderRef(row))}` : ""}</div>`,
-            date: UI.date(row.need_by),
-            // the figures count what is set aside, and nothing is until the store check is confirmed
+            no: UI.documentNumber(row.no, { href: this.recordHref(row) }),
+            item: OpsKit.itemText((row.lines || []).map((line) => line.item_name), this.groupLabel(row),
+              [this.groupLabel(row), ...(row.lines || []).map((line) => line.item_name)].join("\n")),
+            // the figure counts what is set aside, and nothing is until the stock check is confirmed
             short: row.store_check_status === "proposed" ? "—" : this.esc(short),
-            covered: row.store_check_status === "proposed" ? "—" : this.esc(covered),
+            department: UI.tableText(row.department_name || "—"),
+            date: row.need_by || "—",
             status: this.workStatus(row),
-            actions: this.canIssue(row) ? '<button type="button" class="btn btn-sm" data-row-open data-mr-issue>Issue</button>' :
-              `<span title="${this.esc(this.issueReason(row))}"><button type="button" class="btn btn-sm" disabled>Issue</button></span>`,
+            actions: this.nextStepFor(row),
           },
         };
       }),
@@ -226,12 +235,10 @@ const MaterialRequestsView = {
     });
     const bulkButton = box.querySelector("[data-mr-bulk]");
     const table = UI.bindTable(box.querySelector("[data-mr-table]"), {
-      onOpen: (key, opener) => {
+      // a request opens as its full page; the row's Issue button opens it with the issue form ready
+      onOpen: (key) => {
         const row = rows.find((entry) => entry.no === key);
-        if (!row) return;
-        // a request opens as its full page; Issue opens it with the issue form ready
-        const href = "#/material-requests/" + encodeURIComponent(row.no);
-        window.location.hash = opener?.matches("[data-mr-issue]") ? `${href}?act=issue` : href;
+        if (row) window.location.hash = this.recordHref(row);
       },
       onSelection: (keys) => { if (bulkButton) bulkButton.disabled = !keys.length; },
     });
@@ -250,7 +257,7 @@ const MaterialRequestsView = {
 
   wireRecord(root, row) {
     if (!row) return;
-    void UI.activity(root.querySelector("[data-record-activity]"), { type: "material_request", id: row.no });
+    void OpsKit.mountHistory(root, ...this.historySource(row));
     root.querySelector("[data-mr-items]")?.addEventListener("click", (event) => {
       const tr = event.target.closest("[data-mr-item]");
       if (!tr || event.target.closest("a, button, input, select, textarea") && !event.target.closest("[data-mr-item-open]")) return;
@@ -288,7 +295,7 @@ const MaterialRequestsView = {
       `<li>${UI.documentNumber(no, { href: `#/material-requests/${encodeURIComponent(no)}` })} · ${this.esc(result)}</li>`).join("") + '</ul>');
     UI.actionToast({ number: issued.length === 1 ? issued[0] : "",
       outcome: issued.length === 1 ? "stock issued" : issued.length ? plural(issued.length, "request") + " issued" : "Stock could not be issued",
-      next: { message: issued.length ? "Stock moved to production" : "Review the results in Material Requests" },
+      next: { message: issued.length ? "Stock moved to production" : "Review the results in Material requests" },
       href: issued.length === 1 ? "#/material-requests/" + encodeURIComponent(issued[0]) : "#/material-requests",
       kind: issued.length ? "success" : "error" });
     await this.load();
@@ -298,13 +305,14 @@ const MaterialRequestsView = {
     return API.postJSON("/api/material-requests/" + encodeURIComponent(row.no) + "/issue", lines ? { lines } : {});
   },
 
+  /** The page's one primary action (Issue, named in full for screen readers) and the rest under More. */
   recordActions(r, i, canManage) {
     const anySetAside = r.lines.some((l) => Number(l.reserved_qty) !== 0);
-    if (!canManage || r.status !== "open") return "";
-    const cancel = `<button type="button" class="btn btn-sm" data-mr="cancel" data-i="${i}">Cancel request</button>`;
-    return `<div class="btn-row">${anySetAside ? `<button type="button" class="btn btn-sm btn-primary" data-mr="issue" data-i="${i}">Issue for production</button>` : ""}
-      ${anySetAside ? '<button type="button" class="btn btn-sm" data-mr="part">Issue part</button>' : ""}
-      ${cancel}</div>`;
+    if (!canManage || r.status !== "open") return ["", []];
+    const primary = anySetAside
+      ? UI.nextStep("Issue", { data: { mr: "issue", i } }).replace("<button ", '<button aria-label="Issue for production" ') : "";
+    return [primary, [anySetAside ? '<button type="button" class="btn" data-mr="part">Issue part</button>' : "",
+      `<button type="button" class="btn" data-mr="cancel" data-i="${i}">Cancel request</button>`].filter(Boolean)];
   },
 
   planningExplanation(r, i) {
@@ -315,31 +323,27 @@ const MaterialRequestsView = {
         ${available ? `<button type="button" class="btn btn-sm" data-explain="${i}">Get explanation</button>` : ""}`);
   },
 
-  recordActivity(r) {
-    return RequisitionsView.materialActivity(r, (change) => this.changeWords(change));
+  /** What the History tab reads: the record type, its number and the dates the request itself carries. */
+  historySource(r) {
+    const own = RequisitionsView.materialActivity(r, (change) => this.changeWords(change)).map((item) =>
+      ["Need updated", "Purchase requested"].includes(item.title) ? { title: `${item.title}: ${item.detail}`, date: item.date } : item);
+    return ["material_request", r.no, own];
   },
 
   card(r, i, canManage) {
-    const header = UI.objectHeader({
-      title: this.orderLabel(r) === "—" ? "Material request" : this.orderLabel(r), number: r.no, status: this.workStatus(r),
-      facets: [["Owner", "Store team"], ["Need by", UI.date(r.need_by)], ["Next step", this.statusLine(r, this.setAside(r))],
-        ["Order", this.orderRef(r) ? UI.documentNumber(this.orderRef(r)) : ""],
-        [Labels.term("department"), this.esc(r.department_name || r.department || "")]],
-      actions: this.recordActions(r, i, canManage),
-    });
-    return `${header}<div class="doc-layout req-object-layout">
-      <div class="doc-main">
-        <div data-mr-form></div>
-        ${UI.card({ title: "Items", body: this.recordItems(r, i, canManage) })}
-        ${r.at_risk ? UI.callout("warning", "Supply at risk", "Some quantities are due after they are needed.") : ""}
-        ${r.cancel_reason ? UI.callout("info", "Request cancelled", this.esc(r.cancel_reason)) : ""}
-      </div>
-      <aside class="doc-side">${RequisitionsView.insight(r, true)}
-        <div data-record-activity></div>
-        ${UI.card({ title: "Activity", body: UI.timeline(this.recordActivity(r).reverse()) })}
-        ${RequisitionsView.materialRelated(r)}${this.planningExplanation(r, i)}
-      </aside>
-    </div>`;
+    const [primary, more] = this.recordActions(r, i, canManage);
+    const items = `${UI.card({ body: this.recordItems(r, i, canManage) })}
+      ${r.at_risk ? UI.callout("warning", "Supply at risk", "Some quantities are due after they are needed.") : ""}
+      ${r.cancel_reason ? UI.callout("info", "Request cancelled", this.esc(r.cancel_reason)) : ""}`;
+    const planning = `${RequisitionsView.insight(r, true)}${RequisitionsView.materialRelated(r)}${this.planningExplanation(r, i)}`;
+    return `${UI.recordHeader({
+      number: r.no, title: this.orderLabel(r) === "—" ? "Material request" : this.orderLabel(r), status: this.workStatus(r),
+      facts: [["Needed by", UI.date(r.need_by)], [Labels.term("department"), this.esc(r.department_name || r.department || "")],
+        ["Order", this.orderRef(r) ? UI.documentNumber(this.orderRef(r)) : ""], ["Requested by", this.esc(r.requester_name || "")]],
+      trail: this.esc(this.statusLine(r, this.setAside(r))), primary, more,
+    })}<div data-mr-form></div>${UI.tabs("mrTabs", [
+      { key: "items", label: "Items", html: items }, { key: "planning", label: "Planning", html: planning }, OpsKit.historyTab(),
+    ], "items")}`;
   },
 
   recordItems(r, i, canManage) {
@@ -356,7 +360,7 @@ const MaterialRequestsView = {
                   <td class="num">${this.esc(formatQty(l.reserved_qty, l.uom))}</td>
                   <td class="num">${this.esc(formatQty(l.issued_qty, l.uom))}</td>
                   <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}${Number(l.at_risk_qty) !== 0 ? `<div class="cell-muted">${this.esc(formatQty(l.at_risk_qty))} covered only by late supply</div>` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}</td>
-                  <td class="cell-muted">${this.askedFor(l)}${l.last_rejected ? `<div>${UI.documentNumber(l.last_rejected)} was rejected. Run the store check to review it.</div>` : ""}</td>
+                  <td class="cell-muted">${this.askedFor(l)}${l.last_rejected ? `<div>${UI.documentNumber(l.last_rejected)} was rejected. Run the stock check to review it.</div>` : ""}</td>
                   ${this.canIssue(r) ? `<td data-mr-batches="${this.esc(l.item_code)}">No open batch at this location</td>` : ""}
                 </tr>`).join("")}
             </tbody>
@@ -420,7 +424,7 @@ const MaterialRequestsView = {
     return `<div class="u-stack-sm" role="note">
       <div><strong>The assistant's reading</strong> <small class="cell-muted">Written by the assistant</small></div>
       <div>${this.esc(e.summary)}</div>${(e.lines || []).map((ln) => `<div class="cell-muted">Line ${this.esc(ln.line_no)}: ${this.esc(ln.text)}</div>`).join("")}
-      <small class="cell-muted">The figures are from the store check. The assistant explains them.</small>
+      <small class="cell-muted">The figures are from the stock check. The assistant explains them.</small>
     </div>`;
   },
 
@@ -491,11 +495,11 @@ const MaterialRequestsView = {
     } catch {
       res = { ok: false, data: { detail: "The screen could not reach the server just now. Try again." } };
     } finally {
-      if (button) { button.disabled = false; button.textContent = "Run store check"; }
+      if (button) { button.disabled = false; button.textContent = "Run stock check"; }
     }
     if (!res.ok) {
-      this.note(this.esc(res.data.detail || "The store check did not work."));
-      UI.toast(res.data.detail || "The store check did not work.", "error");
+      this.note(this.esc(res.data.detail || "The stock check did not work."));
+      UI.toast(res.data.detail || "The stock check did not work.", "error");
       return;
     }
     const proposals = [...(res.data.proposals || []), ...(res.data.pending || [])];
@@ -510,14 +514,14 @@ const MaterialRequestsView = {
       })
       .join("<br>");
     const workedOut = proposals.length
-      ? `Store check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
+      ? `Stock check worked out. Nothing is set aside and nothing is bought until the storekeeper confirms it:<br>${counts}`
       : "";
     const holds = held ? UI.callout("warning", "Held by an automated action", `<ul class="u-list">${held}</ul>`) : "";
-    this.note(workedOut + holds || "Store check worked out. Nothing new to look at.");
+    this.note(workedOut + holds || "Stock check worked out. Nothing new to look at.");
     const first = proposals[0];
     UI.toast(
       first ? `Stock check ${first.no}${proposals.length > 1 ? ` and ${proposals.length - 1} more` : ""} · Waiting for Stores to confirm` :
-        held ? "Stock checks were held for review. Review the reasons on Material Requests." : "Store check complete. Nothing new to confirm.",
+        held ? "Stock checks were held for review. Review the reasons on Material requests." : "Stock check complete. Nothing new to confirm.",
       "success",
       first ? `#/store-check/${encodeURIComponent(first.no)}` : "#/material-requests",
     );

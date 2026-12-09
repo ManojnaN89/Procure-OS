@@ -687,7 +687,7 @@ const VendorsView = {
       <div id="supplierFeedback" role="status"></div>
       ${pending ? UI.callout("warning", "Status change pending", `<details><summary>Proposed status change</summary>
         <div>${this.esc(pending.summary)}</div></details>
-        ${Auth.can("request.approve", "po.approve", "invoice.approve", "payment.approve", "supplier.activate") ? '<a href="#/decisions">Approval Inbox</a>' : ""}`) : ""}
+        ${Auth.can("request.approve", "po.approve", "invoice.approve", "payment.approve", "supplier.activate") ? '<a href="#/decisions">Approvals</a>' : ""}`) : ""}
       <div id="supplierStatus"></div>
       ${UI.tabs("vendorTabs", tabs, this.tabOf?.id === id ? this.tabOf.key : "overview")}`;
     container.querySelector("#changeSupplierStatus")?.addEventListener("click", (event) => {
@@ -700,7 +700,7 @@ const VendorsView = {
     this.score(document.getElementById("supplierScore"), supplier);
     const activity = this.activity(supplier, profile);
     container.querySelector("#supplierActivity").innerHTML = activity.length
-      ? UI.timeline(activity) : UI.recordEmpty("No supplier activity recorded.");
+      ? UI.historyTable(activity) : UI.recordEmpty("No supplier activity recorded.");
     this.facts(document.getElementById("supplierFacts"), supplier, profile);
     this.details(document.getElementById("supplierDetails"), id, supplier, profile, terms);
     this.identity(document.getElementById("supplierIdentity"), id, supplier, profile);
@@ -776,7 +776,7 @@ const VendorsView = {
             ["Account", this.esc(profile.bank.account)], ["IFSC", this.esc(profile.bank.ifsc)],
             ["Verification", profile.bank.verified ? "Verified" : "Pending verification"],
           ]) }) : ""}
-          ${UI.card({ title: "Activity", body: '<div id="supplierActivity"></div>' })}
+          ${UI.card({ title: "History", body: '<div id="supplierActivity"></div>' })}
           <div id="supplierFacts"></div>
         </aside>
       </div>`;

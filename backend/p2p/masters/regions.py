@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.scope import Scope, contains
+from p2p.platform.read_memo import remembered
 
 
 def price_in_scope(alias: str, param: str = "loc") -> str:
@@ -41,6 +42,7 @@ def region_of(db: Session) -> dict[str, str | None]:
     return {str(r[0]): r[1] for r in db.execute(text("select code, region_code from location"))}
 
 
+@remembered
 def names(db: Session) -> dict[str, str]:
     """Region and location codes to names, for the words on screen."""
     out = {str(r[0]): str(r[1]) for r in db.execute(text("select code, name from region"))}

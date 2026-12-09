@@ -260,7 +260,7 @@ const DemandView = {
       const record = this.changeRecord(change);
       box.innerHTML += UI.objectHeader(record) + `<div class="doc-layout">
         <div class="doc-main">${UI.card({ title: "Items", body: record.items + record.body })}</div>
-        <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+        <aside class="doc-side">${UI.card({ title: "History", body: UI.historyTable(record.activity) })}</aside></div>`;
       return;
     }
     if (this.caseId) {
@@ -354,7 +354,7 @@ const DemandView = {
       const record = this.needRecord(line);
       box.innerHTML = back + UI.objectHeader(record) +
         `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}</div>
-          <aside class="doc-side">${record.insight}${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+          <aside class="doc-side">${record.insight}${UI.card({ title: "History", body: UI.historyTable(record.activity) })}</aside></div>`;
     } catch (error) {
       if (box.isConnected && this.needId === id) box.innerHTML = back + this.failedBody(error, "the demand line", "Demand line unavailable");
     }
@@ -764,7 +764,7 @@ const DemandView = {
     const record = this.caseRecord(row);
     return UI.objectHeader({ ...record, actions: this.caseButton(row) }) +
       `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Change", body: record.items + this.caseFields(row) })}</div>
-        <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(record.activity) })}</aside></div>`;
+        <aside class="doc-side">${UI.card({ title: "History", body: UI.historyTable(record.activity) })}</aside></div>`;
   },
 
   wireCase(root) {
@@ -892,7 +892,7 @@ const DemandView = {
     const back = this.importId || this.beforeImport ? UI.backLink("#/demand?tab=loaded", "Latest imports") : "";
     if (selected) return back + UI.objectHeader(this.importHeader(selected)) + `<div class="doc-layout">
       <div class="doc-main">${this.importDetail(selected)}</div>
-      <aside class="doc-side">${UI.card({ title: "Activity", body: UI.timeline(this.importActivity(selected)) })}</aside></div>`;
+      <aside class="doc-side">${UI.card({ title: "History", body: UI.historyTable(this.importActivity(selected)) })}</aside></div>`;
     if (this.importId) return back + UI.recordEmpty("Import unavailable.");
     const older = this.imports.length === 50
       ? `<a class="btn btn-sm" href="#/demand?tab=loaded&before=${encodeURIComponent(this.imports.at(-1).id)}">Older imports</a>` : "";
