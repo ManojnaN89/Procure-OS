@@ -48,7 +48,12 @@ const DecisionPage = {
 
   gone(error) {
     const text = error?.status === 404 ? "This decision is not waiting for you." : "This decision could not load.";
-    return `<div class="dec-nav"><a class="dec-back" href="#/approvals/decisions">‹ Approvals</a></div>${UI.emptyState({ title: text })}`;
+    return `<div class="dec-nav"><a class="dec-back" href="${this.inbox()}">‹ Approvals</a></div>${UI.emptyState({ title: text })}`;
+  },
+
+  /** The inbox: under Approvals in the menu, or its plain address for a decider without that menu (Finance). */
+  inbox() {
+    return Nav.visible?.some((entry) => entry.key === "approvals") ? "#/approvals/decisions" : "#/decisions";
   },
 
   // ---- the page's top ------------------------------------------------------------------------------------------
@@ -58,21 +63,23 @@ const DecisionPage = {
     const where = `${head.position} of ${head.of}`;
     const next = head.next ? `<a class="dec-next" href="${this.esc(head.next)}" title="Next decision">${this.esc(where)} ›</a>`
       : `<span class="dec-pos">${this.esc(where)}</span>`;
-    return `<div class="dec-nav"><a class="dec-back" href="#/approvals/decisions">‹ Approvals</a>${next}</div>`;
+    return `<div class="dec-nav"><a class="dec-back" href="${this.inbox()}">‹ Approvals</a>${next}</div>`;
   },
 
   factHtml(f) {
     const value = f.money != null ? UI.listMoney(f.money) : f.date ? this.esc(UI.date(f.date)) : this.esc(UI.displayText(f.text || "—"));
-    const sub = f.sub ? ` <span class="cell-muted">${this.esc(UI.displayText(f.sub))}</span>` : "";
+    const sub = f.sub ? ` <span class="cell-muted">· ${this.esc(UI.displayText(f.sub))}</span>` : "";
     return `<span class="${f.tone ? `dec-fact-${this.esc(f.tone)}` : ""}">${value}</span>${sub}`;
   },
 
-  /** The header's facts: the server's, less the value (it is in the title line), and who raised it when no fact says so. */
+  /** The header's facts: the server's, less what the title line already says (the value; an award's chosen supplier), and
+   * who raised it when no fact says so. */
   facts(head) {
-    const facts = head.facts.filter((f) => !(f.label === "Value" && f.money != null && head.value != null))
+    const said = (f) => (f.label === "Value" && f.money != null && head.value != null) || (head.type === "award" && f.label === "Chosen supplier");
+    const facts = head.facts.filter((f) => !said(f))
       .map((f) => [f.label, this.factHtml(f)]);
-    const raised = String(head.who || "").replace(/^Raised by /, "");
-    if (raised && !head.facts.some((f) => / by$/i.test(f.label))) facts.push([head.who.startsWith("Raised by") ? "Raised by" : "From", this.esc(raised)]);
+    const raised = /^Raised by (.+)$/.exec(head.who || "")?.[1];
+    if (raised && !head.facts.some((f) => / by$/i.test(f.label))) facts.push(["Raised by", this.esc(raised)]);
     return facts;
   },
 
@@ -365,7 +372,7 @@ const DecisionPage = {
     }
     UI.toast(`${head.doc_no} ${{ approve: "approved", return: "returned", reject: "rejected" }[verb]}`, "success");
     ApprovalsFeed.decided(this.href);
-    window.location.hash = head.next || "#/approvals/decisions";
+    window.location.hash = head.next || this.inbox();
   },
 
   awardSummary(head) {
