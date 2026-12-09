@@ -7,7 +7,7 @@ promise while keeping the ordered quantity. Buyer and purchase-manager decisions
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -39,7 +39,6 @@ from p2p.platform import audit, emails, notifications, permissions, proposals, r
 from p2p.platform.sod import Actor, user
 from p2p.platform.supplier_portal_auth import PortalContext, keyed_hash
 from p2p.requests import supply_dates
-from p2p.sourcing import price_history
 
 log = logging.getLogger(__name__)
 KINDS = ("date", "qty", "price", "decline")
@@ -438,35 +437,9 @@ def _answer_changes(
             price = Decimal(value)
             if price > Decimal("99999999999999.9999") or price != price.quantize(Decimal("0.0001")):
                 raise ConfirmationError(f"Line {line_no} exceeds the supported unit price precision.")
-            first = approved_versions.base_price(db, po["no"], line_no) or Decimal(current)
-            # Owner, 9 Dec: a price rise is never accepted automatically, whatever the tolerance row says or when it
-            # starts: only a lower price (or the same) can be applied by the Autopilot; a rise is the buyer's.
-            automatic = Decimal(0)
-            price_check = judge.judge_price(first, price, automatic)
-            if price_check.ok and line["item_code"]:
-                # The amended order itself is not evidence of a price paid before it was issued.
-                prior_day = min(on, po["created_at"].astimezone(IST).date() - timedelta(days=1))
-                last = price_history.last_paid_at(db, line["item_code"], po["ship_to_location"], line["uom"], prior_day)
-                if last is not None:
-                    prices.append(
-                        {
-                            "line_no": line_no,
-                            "baseline_unit_price": last.price,
-                            "proposed_unit_price": price,
-                            "baseline_source": last.po_no,
-                            "current_taxable": Decimal(line["taxable"]),
-                            "qty": line["qty"],
-                            "automatic_pct": automatic,
-                            "first_approved_price": first,
-                        }
-                    )
-                else:
-                    why = "A prior paid price is required to accept a price amendment automatically."
-            else:
-                if not price_check.ok:
-                    why = "Every supplier price rise is decided by the buyer."
-                else:
-                    why = "A prior paid price is required to check this price."
+            # Owner, 9 Dec: every supplier price change, a rise or a lower price, is decided by the buyer; the Autopilot
+            # never applies one (so `prices`, what it could apply, stays empty).
+            why = "Every supplier price change is decided by the buyer."
         if why:
             if strict_accept:
                 raise ConfirmationError(f"Line {line_no}: {why}. Ask for a change instead.", 409)

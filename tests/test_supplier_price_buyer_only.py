@@ -167,3 +167,45 @@ def test_a_price_ask_proposed_by_hand_and_then_read_from_its_email_is_one_change
     shop.rollback()
     assert shop.execute(text("select count(*) from po_change")).scalar_one() == 1
     assert shop.execute(text("select count(*) from task where kind = 'supplier_change'")).scalar_one() == 1
+
+
+def test_a_three_percent_lower_price_by_link_waits_for_the_buyer(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given an order with the supplier, every check the old automatic path asked for passing
+    po_no, logins, token = _sent(shop, outbox)
+    _everything_automatic(shop, po_no)
+
+    # when the supplier offers a lower price (3% less) from the link
+    done = answer(client, outbox.sent, token, {"action": "change", "price_1": "97.00"})
+
+    # then nothing is applied: the order is unchanged and the buyer has one task to accept it
+    assert done.status_code == 200
+    _unchanged(shop)
+    assert shop.execute(text("select status from po_change")).scalar_one() == "proposed"
+    assert (
+        shop.execute(text("select assignee from task where kind = 'supplier_change'")).scalar_one() == logins["buyer"]
+    )
+    # and the buyer accepts it in one step: a new version at the lower price
+    change_id = shop.execute(text("select id from po_change")).scalar_one()
+    accepted = client.post(
+        f"/api/supplier-changes/{change_id}/decide", json={"accept": True},
+        headers=_headers(shop.info["slug"], logins["buyer"], "Buyer"),
+    )  # fmt: skip
+    assert accepted.status_code == 200 and accepted.json()["version"] == 2
+    shop.rollback()
+    assert shop.execute(text("select unit_price from po_line")).scalar_one() == D("97.0000")
+
+
+def test_a_three_percent_lower_price_by_email_waits_for_the_buyer(shop: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given an order with the supplier and the agent allowed to apply small changes
+    po_no = _placed(shop)
+
+    # when the supplier's email offers 3% less
+    done, _ = _handle(
+        shop, po_no, "We can lower the price to Rs 97 per piece instead of Rs 100.",
+        _reading("price_change", old_price=D(100), new_price=D("97")),
+    )  # fmt: skip
+
+    # then it is a task and a proposed change for the buyer; nothing on the order moved
+    assert done is not None and done.status == "task"
+    _unchanged(shop)
+    assert shop.execute(text("select status from po_change")).scalar_one() == "proposed"

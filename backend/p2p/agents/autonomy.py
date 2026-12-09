@@ -54,7 +54,7 @@ LABELS = {
     "po.send": "Send an approved purchase order",
     "po.issue": "Issue a touchless purchase order",
     "invoice.read": "Enter an invoice read from a document",
-    "supplier.change": "Apply a delivery date or quantity change a supplier asks for (a price rise always waits for the buyer)",
+    "supplier.change": "Apply a delivery date or quantity change a supplier asks for (every price change waits for the buyer)",
     "supplier.remind": "Chase a supplier by email",
     "planning.explain": "Explain a material request's shortages",
     "stock_check.confirm": "Confirm a stock check without a person",

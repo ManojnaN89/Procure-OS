@@ -19,7 +19,7 @@ For period prices, choose **New RFQ**, fill in the period and items, then choose
 ## Send and manage an order
 
 - In **Purchase Orders**, open an approved order and choose **Send to supplier**. The order document is under **Documents**. Orders issued by Autopilot already went out.
-- Open **Supplier's answer** to review requested changes. A supplier's price rise is never accepted by itself, whatever its size and whether it comes by the link, the portal or an email: you accept or reject each one, whatever its size; the new version then goes through the order's normal approval. Use **Record confirmation** for an answer received by phone or letter, or **Send again** to resend the current order link. Use **Follow up with suppliers now** in **Supplier messages** to send reminders that are due.
+- Open **Supplier's answer** to review requested changes. A supplier's price change, a rise or a lower price, is never accepted by itself, whatever its size and whether it comes by the link, the portal or an email: you accept or reject each one, whatever its size; the new version then goes through the order's normal approval. Use **Record confirmation** for an answer received by phone or letter, or **Send again** to resend the current order link. Use **Follow up with suppliers now** in **Supplier messages** to send reminders that are due.
 - Use **Revise order** and **Make a new version** to change terms, quantities or dates. Eligible orders can be ended with **Cancel order**. After a part delivery, use **Close balance** to review what will no longer come. Higher-risk closures go for approval.
 - Use **Request advance** if the order terms allow it. Another person approves it. You cannot approve your own order.
 
