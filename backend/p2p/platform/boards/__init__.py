@@ -11,6 +11,7 @@ from p2p.formulas.words import place_words
 from p2p.platform import reference, routing
 from p2p.platform.boards import admin, buying, finance, manager, operations
 from p2p.platform.boards.common import Env, existing_work, merged, ranked
+from p2p.platform.read_memo import reading_once
 from p2p.platform.rows import rows as _rows
 
 BOARDS: dict[str, Callable[[Env], dict[str, Any]]] = {
@@ -34,15 +35,16 @@ def places(db: Session) -> list[str]:
 
 def build(db: Session, ctx: routing.TenantContext, board: str) -> dict[str, Any]:
     env = Env(db, ctx, business_today(), reference.company_calendar(db))
-    drawn = BOARDS[board](env)
-    if board in OWN_QUEUE:  # the board's own rows are the whole queue, in the order the board gave
-        rows = drawn.pop("rows")
-    else:  # the administrator's board keeps to configuration; Finance's rows already name every run, hold and new invoice
-        rows = ranked(merged(drawn.pop("rows"), existing_work(env, sections=board not in ("admin", "finance"))))
-    return {
-        "board": board,
-        "as_of": env.today.isoformat(),
-        "places": places(db),
-        **drawn,
-        "queue": [row.wire() for row in rows],
-    }
+    with reading_once(db):  # a board only reads: what its parts ask for again (rules, documents, scores) is read once
+        drawn = BOARDS[board](env)
+        if board in OWN_QUEUE:  # the board's own rows are the whole queue, in the order the board gave
+            rows = drawn.pop("rows")
+        else:  # the administrator's board keeps to configuration; Finance's rows already name every run, hold and new invoice
+            rows = ranked(merged(drawn.pop("rows"), existing_work(env, sections=board not in ("admin", "finance"))))
+        return {
+            "board": board,
+            "as_of": env.today.isoformat(),
+            "places": places(db),
+            **drawn,
+            "queue": [row.wire() for row in rows],
+        }

@@ -18,6 +18,7 @@ from p2p.formulas.money import round_money
 from p2p.formulas.sourcing import PriceOption, pick_contract_price
 from p2p.masters import regions
 from p2p.platform import audit
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents
 from p2p.suppliers import scoring
@@ -42,6 +43,7 @@ class RouteError(Exception):
 # ---- the rule ---------------------------------------------------------------------------------
 
 
+@remembered
 def in_force_row(db: Session, category: str | None, as_of: date) -> dict[str, Any] | None:
     """The row in force on the date: the company's (category None) or a category's own."""
     row = (

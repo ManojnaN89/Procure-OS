@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.platform import audit
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 
 
@@ -65,6 +66,7 @@ def _version_on(db: Session, on: date) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
+@remembered
 def in_force(db: Session, on: date) -> ToleranceSet:
     """The tolerance set in force on the date. A version replaced before its start date is never used."""
     found = _version_on(db, on)

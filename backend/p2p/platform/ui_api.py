@@ -95,6 +95,7 @@ from p2p.platform.permissions import (
     require,
     require_any,
 )
+from p2p.platform.read_memo import reading_once
 from p2p.platform.request_reads import MINE as _REQUEST_MINE
 from p2p.platform.request_reads import RequestReader, decision_reason
 from p2p.platform.rows import rows as _rows
@@ -1820,24 +1821,40 @@ def _rfq_for(r: dict[str, Any], requests: int | None = None) -> str:
     return str(r["request_no"])
 
 
+def _awarded_quotes(db: Session, numbers: list[str]) -> dict[str, dict[str, str]]:
+    """What each awarded RFQ was awarded for: the supplier with the most value awarded and that value, as the award
+    stored them (an awarded RFQ's comparison is not worked out again for a list)."""
+    found: dict[str, dict[str, str]] = {}
+    for row in _rows(
+        db,
+        f"select a.rfq_no, coalesce(s.trade_name, s.legal_name) as supplier, sum(a.qty * a.price) as total "  # noqa: S608 - a fixed fragment
+        f"from award a join supplier s on s.code = a.supplier_code where a.rfq_no = any(:n) and a.{quotes.LIVE} "
+        "group by a.rfq_no, a.supplier_code, s.trade_name, s.legal_name order by a.rfq_no, total, a.supplier_code",
+        n=numbers,
+    ):  # the supplier with the most awarded comes last and stays
+        found[row["rfq_no"]] = {"supplier": row["supplier"], "total": str(round_money(row["total"]))}
+    return found
+
+
 def _best_quotes(db: Session, rows: list[dict[str, Any]], today: date) -> dict[str, dict[str, str]]:
     """The lowest total compared among the quotes of each RFQ that has some, counting only suppliers whose offers all
-    meet the must-haves (the most recent hundred RFQs are looked at)."""
-    found: dict[str, dict[str, str]] = {}
-    for r in rows[:100]:
-        comp = quotes.comparison_as_shown(db, r["no"], today)
-        failing = {o.supplier_code for line in comp.lines for o in line.offers if not o.compliant}
-        names = {s["supplier_code"]: s["supplier_name"] for s in comp.suppliers}
-        best = selection.best_total(
-            [
-                (s["supplier_code"], s["total_compared"], s["lines_quoted"])
-                for s in comp.suppliers
-                if s["supplier_code"] not in failing
-            ],
-            len(comp.lines),
-        )
-        if best:
-            found[r["no"]] = {"supplier": names[best[0]], "total": str(best[1])}
+    meet the must-haves (the most recent hundred RFQs are looked at). An awarded RFQ shows what it was awarded for."""
+    found = _awarded_quotes(db, [r["no"] for r in rows if r["status"] == "awarded"])
+    with reading_once(db):  # the comparisons share the supplier scores
+        for r in [r for r in rows if r["no"] not in found][:100]:
+            comp = quotes.comparison_as_shown(db, r["no"], today)
+            failing = {o.supplier_code for line in comp.lines for o in line.offers if not o.compliant}
+            names = {s["supplier_code"]: s["supplier_name"] for s in comp.suppliers}
+            best = selection.best_total(
+                [
+                    (s["supplier_code"], s["total_compared"], s["lines_quoted"])
+                    for s in comp.suppliers
+                    if s["supplier_code"] not in failing
+                ],
+                len(comp.lines),
+            )
+            if best:
+                found[r["no"]] = {"supplier": names[best[0]], "total": str(best[1])}
     return found
 
 
@@ -2729,11 +2746,13 @@ def buyer_menu_counts(db: Db, ctx: Annotated[routing.TenantContext, Depends(requ
     from p2p.platform.boards.common import Env  # noqa: PLC0415
 
     # the same approved lines the dashboard card and the "to buy" tab count
-    to_source = buying_board.lines_to_buy(Env(db, ctx, business_today(), reference.company_calendar(db)))
-    orders = list_purchase_orders(db, ctx)
-    rfqs = list_rfqs(db, ctx)
+    env = Env(db, ctx, business_today(), reference.company_calendar(db))
+    to_source = buying_board.lines_to_buy(env)
+    orders = list_purchase_orders(db, ctx, tab="late")  # only the orders that can be late: no list of every order
+    # the sent quotation requests with no award: the "Ready to award" tab, with no best quote worked out for each
+    ready = [r for r in buying_board.open_rfqs(env) if buying_board.ready_to_award(env, r)]
     return {
-        "ready_to_award": sum(bool(r["ready_to_award"]) for r in rfqs),
+        "ready_to_award": len(ready),
         "to_source": buying_board.request_count(to_source),
         "late": sum(  # the Overdue and Delayed delivery tabs together
             o["status"] in goods.RECEIVABLE

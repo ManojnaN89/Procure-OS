@@ -44,6 +44,7 @@ from p2p.invoices import tolerances
 from p2p.masters import prospects, regions
 from p2p.orders import selection_rule, short_award
 from p2p.platform import audit, input_policy, proposals, task_lifecycle, tasks, worker
+from p2p.platform.read_memo import remembered
 from p2p.platform.sod import Actor
 from p2p.sourcing import documents, mrp_shares, price_history, price_review
 from p2p.suppliers import scoring
@@ -507,6 +508,7 @@ def _min_quotes(db: Session, category: str | None) -> int:
     return int(default) if default else 2
 
 
+@remembered
 def _org_setting(db: Session, key: str, default: str) -> str:
     value = db.execute(text("select value from org_setting where key = :k"), {"k": key}).scalar()
     return str(value) if value not in (None, "") else default

@@ -755,15 +755,24 @@ const Nav = {
   /** Badges that warn (late orders) are red; the rest are plain. */
   COUNT_TONES: { "purchase-orders": "red" },
 
-  /** The buyer's badges: requests to source, quotations ready to award and orders with goods late (nothing shown at zero). */
+  /** The buyer's badges: requests to source, quotations ready to award and orders with goods late (nothing shown at zero).
+   * The lists ask for them as they load, but they are read again only after a write (`markWritten`) or a few minutes. */
   async loadBuyerCounts() {
     if (!Auth.can("po.create") || !this.visible?.some((menu) => menu.key === "purchasing-workbench")) return;
+    if (this.buyerCountsRead && !this.buyerCountsStale && Date.now() - this.buyerCountsRead < this.COUNTS_MAX_AGE_MS) return;
+    this.buyerCountsStale = false;
+    this.buyerCountsRead = Date.now();
     try {
       const data = await API.getJSON("/api/buyer-menu-counts");
       const area = "purchasing-workbench";
       this.setCounts(area, { ...this.counts?.get(area), rfqs: data.ready_to_award || null, requisitions: data.to_source || null, "purchase-orders": data.late || null });
-    } catch { /* the menu works without its badges */ }
+    } catch { this.buyerCountsRead = 0; /* the menu works without its badges */ }
   },
+
+  COUNTS_MAX_AGE_MS: 3 * 60 * 1000,
+
+  /** A write went through: the badges are read again the next time a list asks for them. */
+  markWritten() { this.buyerCountsStale = true; },
 
   /** Finance's badges: Invoices (new and held) and Payments (to pay and runs), the dashboard cards' own figures (zero shows nothing). */
   async loadFinanceCounts() {

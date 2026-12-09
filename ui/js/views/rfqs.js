@@ -505,7 +505,7 @@ const RfqsView = {
   async showRelatedQuotations(container, r) {
     const target = container.querySelector("[data-rfq-related-groups]");
     if (!target || !r.request_no) return;
-    const rows = await API.getJSON("/api/rfqs").catch(() => []);
+    const rows = Array.isArray(this.rows) && this.rows.length ? this.rows : await API.getJSON("/api/rfqs").catch(() => []); // the list already read, when it was
     if (!target.isConnected || !Array.isArray(rows)) return;
     const groups = rows.filter((row) => row.request_no === r.request_no);
     if (groups.length < 2) return;
