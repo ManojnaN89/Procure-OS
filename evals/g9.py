@@ -2,10 +2,12 @@
 
 One small class, `Apex`: the main demo company (`demo reset apex`) in a tenant of its own, written to a temporary dataset
 folder (the oracles read that copy, never the shared dataset), its people signed in with their own logins and acting
-only through the public API. The database is read, never written, except where an eval plants something and says so.
+through the public API. The database is read, never written, except where an eval plants something (as the owner, and says so).
 
-Written from the owner's decisions and the public API only; nothing here imports the platform's services, except the
-job worker (`worker.run_once`, run by hand as the evals have no worker process) and the pinned business date.
+What it uses besides the API, all of it set-up or plumbing and never a judgement: `demo.reset_company` (to make the company),
+the job worker run by hand (`worker.run_once`, as the evals have no worker process), the pinned business date, the control
+database to find a login's person, the mailbox's own intake and `emails.plus_address` (to store a supplier's emailed reply),
+the evals' scripted model (`aif`) so no live model is called, and the captured outgoing mail.
 """
 
 import csv
@@ -166,13 +168,13 @@ class Apex:
         found = self.q(sql, **p)
         return found[0][0] if found else None
 
-    def work(self, rounds: int = 80) -> None:
-        """Run the worker's due jobs (the evals have no worker process)."""
+    def work(self, rounds: int = 80, now: Any = None) -> None:
+        """Run the worker's due jobs (the evals have no worker process); `now` runs them as at that moment."""
         from p2p.platform import worker
 
         self.db.commit()
         for _ in range(rounds):
-            if not worker.run_once():
+            if not (worker.run_once(now=now) if now is not None else worker.run_once()):
                 break
         self.db.rollback()
 

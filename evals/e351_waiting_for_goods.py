@@ -55,24 +55,29 @@ def board_held(co: Apex) -> tuple[str, list[str]]:
     ]
 
 
-def plan_run(co: Apex, on: date) -> list[str]:
-    """Finance plans a payment run on this day; the invoices any of its payments name."""
-    finance = co.who("Finance")
-    before = {r[0] for r in co.q("select no from payment_run")}
-    co.call(
-        finance,
-        "POST",
-        "/api/payment-runs",
-        {"run_date": on.isoformat(), "window_days": 7},
-    )
-    made = [r[0] for r in co.q("select no from payment_run") if r[0] not in before]
-    return [
-        r[0]
-        for r in co.q(
-            "select a.invoice_no from payment_allocation a join payment p on p.no = a.payment_no where p.run_no = any(:r)",
-            r=made,
+def plan_run(co: Apex, on: date) -> tuple[str, list[str]]:
+    """Finance plans a payment run with the business day pinned to `on` (a run is planned for the day it is made); the answer's
+    status and the invoices any payment of the run names."""
+    while on.weekday() >= 5:  # the bank is closed at the weekend
+        on += timedelta(days=1)
+    with g9.pinned(on):
+        before = {r[0] for r in co.q("select no from payment_run")}
+        got = co.call(
+            co.who("Finance"),
+            "POST",
+            "/api/payment-runs",
+            {"run_date": on.isoformat(), "window_days": 7},
         )
-    ]
+        made = [r[0] for r in co.q("select no from payment_run") if r[0] not in before]
+        named = [
+            r[0]
+            for r in co.q(
+                "select a.invoice_no from payment_allocation a join payment p on p.no = a.payment_no "
+                "where p.run_no = any(:r)",
+                r=made,
+            )
+        ]
+    return f"{got.status_code} {got.text[:160]}", named
 
 
 def _run(co: Apex, out: Outcome, check: g9.Check, box: Any) -> None:
@@ -128,7 +133,8 @@ def _run(co: Apex, out: Outcome, check: g9.Check, box: Any) -> None:
             or g9.TODAY + timedelta(days=30)
         )
     )
-    named = plan_run(co, due)
+    waiting_run = plan_run(co, due)
+    named = waiting_run[1]
     check(
         inv not in named,
         f"a payment run planned on {due} pays {inv}, an invoice waiting for goods",
@@ -176,10 +182,19 @@ def _run(co: Apex, out: Outcome, check: g9.Check, box: Any) -> None:
         counts3["hold"] == counts2["hold"],
         f"the held count moved on the receipt: {counts2['hold']} -> {counts3['hold']}",
     )
-    named = plan_run(co, due)
-    if inv not in named:
+    status, named = plan_run(co, due)
+    out.metrics["payment run planned on the due date: waiting / after the receipt"] = [
+        {"answer": waiting_run[0], "pays": waiting_run[1]},
+        {"answer": status, "pays": named},
+    ]
+    if inv in named:
         out.notes.append(
-            f"positive control: the run planned on {due} after the receipt did not take {inv} (payments {named})"
+            "positive control: after the receipt the run planned on the due date does pay the invoice, so the run check above is not vacuous"
+        )
+    else:
+        out.notes.append(
+            f"the run check is NOT verified: after the receipt the run planned on {due} (answer {status}) did not pay {inv} either "
+            f"(payments {named}); 'never payable' is judged here only by the invoice not being approved"
         )
     out.metrics["finance counts before / waiting / control / cleared"] = [
         counts0,

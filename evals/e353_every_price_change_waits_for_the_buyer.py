@@ -14,6 +14,7 @@ task that names the order (the decision is the buyer's, not the Manager's or Fin
 supplier's answer on the order. The prices asked are worked out here, to the paisa, from the order's own price.
 """
 
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -136,6 +137,26 @@ def _run(co: Apex, out: Outcome, check: g9.Check, box: Any) -> None:
                 f"{label}: the change is already '{[c.get('status') for c in asked]}' with no one deciding",
             )
         out.metrics[label] = f"{old} -> {new}; order unchanged; task for {who}"
+    # a day later: nothing the Autopilot holds on a timer may have applied a change by itself
+    after_asks = {item: state(co, orders[item]) for _, _, _, item in ASKS}
+    open_after = {
+        item: {t["id"] for t in co.open_tasks_for(orders[item])}
+        for _, _, _, item in ASKS
+    }
+    later = g9.TODAY + timedelta(days=3)  # the Monday after
+    with g9.pinned(later):
+        co.work(now=datetime.combine(later, time(12, 0), tzinfo=UTC))
+        for label, _, _, item in ASKS:
+            po = orders[item]
+            check(
+                state(co, po) == after_asks[item],
+                f"{label}: the order moved by itself after the next business day: {after_asks[item]} -> {state(co, po)}",
+            )
+            gone = open_after[item] - {t["id"] for t in co.open_tasks_for(po)}
+            check(
+                not gone,
+                f"{label}: tasks {sorted(gone)} on {po} were closed by themselves after the next business day",
+            )
     out.metrics["checks"] = check.done
     out.notes.append(
         "Written to the owner's rule, not to the 1 Dec policy it replaces (a rise within 2% used to be accepted by the "
