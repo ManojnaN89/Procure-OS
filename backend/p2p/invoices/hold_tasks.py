@@ -60,7 +60,7 @@ def _case_key(no: str) -> str:
 
 def _order(db: Session, no: str) -> dict[str, Any] | None:
     """The invoice's first order, the earliest delivery date of its lines, and whether more was shipped on any line
-    than was received."""
+    than arrived (everything received, rejected or waiting for inspection included: that is not at the gate)."""
     row = (
         db.execute(
             text(
@@ -68,7 +68,8 @@ def _order(db: Session, no: str) -> dict[str, Any] | None:
                 "min(coalesce(pl.promised_date, pl.need_by)) as due, "
                 "bool_or(coalesce((select sum(d.qty) from dispatch_note n join dispatch_note_line d on d.note_id = n.id "
                 "where n.po_no = l.po_no and d.po_line_no = l.po_line_no and n.shipped_on <= :today), 0) "
-                "> pl.received_qty) as shipped "
+                "> (select coalesce(sum(g.qty_received), 0) from gr_line g join goods_receipt h on h.no = g.gr_no "
+                "where g.po_no = l.po_no and g.po_line_no = l.po_line_no and h.status = 'posted')) as shipped "
                 "from invoice_line l join po_line pl on pl.po_no = l.po_no and pl.line_no = l.po_line_no "
                 "join po p on p.no = l.po_no where l.invoice_no = :n "
                 "group by p.no, p.buyer, p.ship_to_location order by p.no limit 1"

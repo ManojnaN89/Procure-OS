@@ -1029,6 +1029,7 @@ def match_invoice(
     gst_details: list[str | None] = []
     running: dict[tuple[str, int], Decimal] = {}
     credit_left, credit_notes = credit_pool(db, no)
+    for_quantity = D(0)  # credit that paid back billed goods not accepted, kept in the match's audit row
     services = {po_no: service_lines(db, po_no) for po_no in {ln["po_no"] for ln in lines}}
     for ln in lines:
         key = (ln["po_no"], ln["po_line_no"])
@@ -1049,6 +1050,7 @@ def match_invoice(
             credit=for_price,
         )
         credit_left[key] = pool - for_qty - verdict.credit
+        for_quantity += for_qty
         # The tax head (IGST against CGST and SGST) is the header check; when it blocks, the amounts are not compared
         # again per line. A composition supplier stays its header reason.
         gst_messages: list[str] = []
@@ -1192,8 +1194,9 @@ def match_invoice(
         after={
             "result": result, "reason": reason_code, "reasons": invoice_reasons, "status": status,
             "tolerance_version": tol_set.version, "rules": 2,
-            **({"credit_notes": credit_notes, "credit": str(sum((v.credit for v in verdicts), D(0)))}
-               if any(v.credit for v in verdicts) else {}),
+            **({"credit_notes": credit_notes, "credit": str(sum((v.credit for v in verdicts), D(0))),
+                "credit_for_quantity": str(for_quantity)}
+               if any(v.credit for v in verdicts) or for_quantity else {}),
         },
         reason=reason,
         rule_version=f"{tol_set.label}; match rules 2",

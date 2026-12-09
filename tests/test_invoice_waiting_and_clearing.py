@@ -19,9 +19,9 @@ from test_demo_config_gaps import _amendment_bands
 from test_exceptions import WEEKDAYS
 from test_home_boards import _person
 from test_invoices import BUYER_GSTIN, S1_GSTIN, TODAY, _goods, _invoice, _row, ledger  # noqa: F401 - fixtures
-from test_orders import PASSWORD, _headers, shop  # noqa: F401 - fixtures
+from test_orders import PASSWORD, _headers, _logins, shop  # noqa: F401 - fixtures
 from test_receiving import _receive, _sent, store  # noqa: F401 - fixtures
-from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
+from test_sourcing import Outbox, _price, _request, _source, db, outbox  # noqa: F401 - fixtures
 from test_supplier_confirmation import _sent as _sent_with_link
 
 from p2p.formulas import matching as m
@@ -29,7 +29,8 @@ from p2p.formulas.calendar import business_today
 from p2p.invoices import hold_tasks, notes, rematch, rematch_jobs, runs
 from p2p.invoices import service as invoices
 from p2p.main import app
-from p2p.orders import changes
+from p2p.orders import changes, dispatch, workflow
+from p2p.orders import service as orders
 from p2p.platform import boards, exceptions, permissions, users, worker
 from p2p.platform.sod import Actor
 
@@ -239,6 +240,9 @@ def test_a_credit_note_for_rejected_goods_does_not_hide_a_price_above_the_order(
     ).one()
     assert m.PRICE in reasons[0] and reasons[1] == D("100.00")
     assert _status(ledger, held.no) == ("blocked", "match")
+    # and the match's audit row keeps what the credit paid back for the pieces not accepted, to the paisa
+    matched = _audit(ledger, "invoice.match", held.no)[-1]["after"]
+    assert matched["credit_for_quantity"] == "220.00" and D(matched["credit"]) == D("0")
 
 
 def test_a_credit_pays_back_what_was_not_accepted_before_it_counts_against_the_price() -> None:
@@ -247,6 +251,73 @@ def test_a_credit_pays_back_what_was_not_accepted_before_it_counts_against_the_p
     assert m.price_credit(D("300"), D("110"), D("10"), D("8")) == (D("80.00"), D("220.00"))
     assert m.price_credit(D("100"), D("110"), D("10"), D("10")) == (D("100"), D("0"))
     assert m.price_credit(D("0"), D("110"), D("10"), D("8")) == (D("0"), D("0"))
+
+
+def test_the_credit_for_goods_not_accepted_is_never_more_than_the_whole_line() -> None:
+    # 10 billed at 110: nothing accepted is the whole line (1100.00), and so is less than nothing (other invoices took
+    # more than was accepted): the rest of the credit stands against the price
+    assert m.price_credit(D("1200"), D("110"), D("10"), D("0")) == (D("100.00"), D("1100.00"))
+    assert m.price_credit(D("1200"), D("110"), D("10"), D("-2")) == (D("100.00"), D("1100.00"))
+    assert m.price_credit(D("1100"), D("110"), D("10"), D("-0.01")) == (D("0.00"), D("1100.00"))
+    # all accepted: nothing is for the quantity; one short at 110.01 takes the credit up to that one piece
+    assert m.price_credit(D("50"), D("110"), D("10"), D("10")) == (D("50"), D("0"))
+    assert m.price_credit(D("0.01"), D("110.01"), D("10"), D("9")) == (D("0.00"), D("0.01"))
+
+
+def _two_lines_sent(shop_: Session) -> tuple[str, dict[str, int]]:
+    """A sent order for S1 with two contract lines: 10 of A and 10 of B at 100."""
+    logins = shop_.info.get("flow_logins") or _logins(shop_)
+    _price(shop_, "S1", "A", "100")
+    _price(shop_, "S1", "B", "100")
+    request = _request(shop_, "R-MIXED", [("A", "10", None, "C1"), ("B", "10", None, "C1")])
+    _source(shop_, request, dispatch=False)
+    made = orders.order_request(shop_, shop_.info["slug"], request, as_of=TODAY)
+    (po_no,) = made.waiting or made.pos
+    if made.waiting:
+        workflow.approve(shop_, shop_.info["slug"], po_no, logins["procurement"])
+    dispatch.send_po(shop_, po_no)
+    return po_no, logins
+
+
+def test_a_mixed_invoice_with_rejected_goods_on_one_line_and_goods_to_come_on_the_other_is_not_a_receipt_task(
+    ledger: Session, outbox: Outbox  # noqa: F811
+) -> None:  # fmt: skip
+    # given an order of two lines, all 10 of line 1 shipped and received of which 2 rejected, line 2 not shipped yet
+    po_no, logins = _two_lines_sent(ledger)
+    _people(ledger, logins)
+    _on(ledger, po_no, business_today() + timedelta(days=10))
+    ledger.execute(
+        text(
+            "insert into dispatch_note (id, po_no, po_version, shipped_on, source, recorded_by) "
+            "values (902, :p, 1, :d, 'link', 'supplier')"
+        ),
+        {"p": po_no, "d": business_today() - timedelta(days=2)},
+    )
+    ledger.execute(text("insert into dispatch_note_line (note_id, po_line_no, qty) values (902, 1, 10)"))
+    ledger.commit()
+    _receive(ledger, po_no, "10", rejected="2", reason="Dented", line=1)
+
+    # and an invoice for the 8 accepted of line 1 and all 10 of line 2
+    held = invoices.enter_invoice(
+        ledger,
+        invoices.InvoiceIn(
+            supplier_code="S1", supplier_invoice_no="MIXED", invoice_date=TODAY,
+            lines=[invoices.InvLine(po_no, 1, D("8"), D("100")), invoices.InvLine(po_no, 2, D("10"), D("100"))],
+            supplier_gstin=S1_GSTIN, buyer_gstin=BUYER_GSTIN,
+        ),
+        1, as_of=TODAY,
+    )  # fmt: skip
+    lines = ledger.execute(
+        text("select invoice_line_no, result from match_result where invoice_no = :n order by invoice_line_no"),
+        {"n": held.no},
+    ).all()
+    assert [tuple(row) for row in lines] == [(1, "matched"), (2, "blocked")]
+
+    # then it only waits for line 2's goods, before their date: what was shipped on line 1 all arrived (the 2 rejected
+    # too), so nobody at the gate is asked to receive it
+    assert client.get(f"/api/invoices/{held.no}", headers=_ap(ledger)[1]).json()["block_why"]["waiting"] is True
+    assert hold_tasks.route_of(ledger, ledger.info["slug"], held.no) is None
+    assert _held_tasks(ledger, held.no) == []
 
 
 def test_the_credit_decides_the_price_to_the_paisa() -> None:

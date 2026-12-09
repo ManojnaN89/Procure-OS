@@ -152,7 +152,7 @@ def contract_options(
             "where pr.item_code = :item and pr.uom is not distinct from :uom and pr.status = 'active' "
             "and pr.valid_from <= :d and (pr.valid_to is null or pr.valid_to >= :d) "
             "and c.status = 'active' and c.valid_from <= :d and (c.valid_to is null or c.valid_to >= :d) "
-            f"and s.status = 'active' and {regions.price_in_scope('pr')}"
+            f"and s.status = 'active' and pr.price is not null and {regions.price_in_scope('pr')} order by pr.id"
         ),
         {"item": item_code, "uom": uom, "d": as_of, "loc": location},
     ).all()
@@ -167,7 +167,7 @@ def scoped_out(db: Session, item_code: str, uom: str | None, as_of: date, locati
             "join contract c on c.code = pr.contract_code where pr.item_code = :item and pr.uom is not distinct from :uom "
             "and pr.status = 'active' and pr.valid_from <= :d and (pr.valid_to is null or pr.valid_to >= :d) "
             "and c.status = 'active' and c.valid_from <= :d and (c.valid_to is null or c.valid_to >= :d) "
-            f"and not {regions.price_in_scope('pr')} order by pr.contract_code"
+            f'and not {regions.price_in_scope("pr")} order by pr.contract_code collate "C", pr.id'
         ),
         {"item": item_code, "uom": uom, "d": as_of, "loc": location},
     ).all()
@@ -1291,14 +1291,48 @@ def _cancel_body(rfq_no: str, contact: str | None, company: str) -> str:
     )
 
 
+LIVE_AWARD = "select 1 from award where rfq_no = :n and status in ('final', 'approved') and lapsed_at is null limit 1"
+
+
+def has_live_award(db: Session, rfq_no: str) -> bool:
+    """An award stands on the RFQ (final or approved, not lapsed): it can no longer be cancelled."""
+    return db.execute(text(LIVE_AWARD), {"n": rfq_no}).first() is not None
+
+
+def _line_proposals(db: Session, rfq_no: str) -> list[int]:
+    """The pending proposals about the RFQ's lines: an agreement to a direct buy, a looser route asked for."""
+    return [
+        int(pid)
+        for pid in db.execute(
+            text(
+                "select p.id from proposal p join sourcing_decision d on d.rfq_no = :n "
+                "where p.status = 'pending' and (p.id = d.proposal_id or (p.action = 'sourcing.loosen_route' "
+                "and p.payload->>'request_no' = d.request_no and p.payload->>'line_no' = d.line_no::text)) "
+                "order by p.id"
+            ),
+            {"n": rfq_no},
+        ).scalars()
+    ]
+
+
 def cancel_rfq(db: Session, rfq_no: str, actor: Actor, reason: str) -> dict[str, Any]:
-    """Cancel a request RFQ that has no award, with a reason, and tell the invited suppliers. Commits.
+    """Cancel a request RFQ that has no award, with a reason, and tell the invited suppliers. Commits, all at once.
 
     The RFQ's lines are freed (their sourcing decisions are removed and the lines go back to open, as `_tighten`
-    leaves them), so the lines can be sourced again. Its sending proposal, if one still waits, is withdrawn. A period
+    leaves them), so the lines can be sourced again; each freed line is audited with the route and rule version it
+    had, and its pending proposals are withdrawn first. Its sending proposal, if one still waits, is withdrawn. A period
     RFQ is cancelled by `period.cancel` (its suppliers get no mail, OP-11) and is refused here."""
     if not (reason or "").strip():
         raise SourcingError("a reason is needed to cancel")
+    from p2p.orders import autopilot_release
+
+    # the lock order of the other RFQ writers: its proposals (approving one locks it, then sends), the buying cases,
+    # then the RFQ
+    sending = db.execute(text("select proposal_id from rfq where no = :n"), {"n": rfq_no}).scalar()
+    held = sorted({*_line_proposals(db, rfq_no), *([int(sending)] if sending is not None else [])})
+    if held:
+        db.execute(text("select id from proposal where id = any(:ids) order by id for update"), {"ids": held})
+    autopilot_release.lock_cases(db, autopilot_release.rfq_cases(db, rfq_no))
     rfq = db.execute(text("select * from rfq where no = :n for update"), {"n": rfq_no}).mappings().first()
     if rfq is None:
         raise SourcingError(f"{rfq_no} does not exist")
@@ -1308,10 +1342,7 @@ def cancel_rfq(db: Session, rfq_no: str, actor: Actor, reason: str) -> dict[str,
         permissions.need(db, int(actor.id), "rfq.create", location=rfq["delivery_location"])
     if rfq["status"] not in ("draft", "sent"):
         raise SourcingError(f"{rfq_no} is {rfq['status'].replace('_', ' ')}: it can no longer be cancelled")
-    if db.execute(
-        text("select 1 from award where rfq_no = :n and status in ('final', 'approved') and lapsed_at is null limit 1"),
-        {"n": rfq_no},
-    ).first():
+    if has_live_award(db, rfq_no):
         raise SourcingError(f"{rfq_no} already has an award: it cannot be cancelled")
     invited = db.execute(
         text(
@@ -1322,15 +1353,35 @@ def cancel_rfq(db: Session, rfq_no: str, actor: Actor, reason: str) -> dict[str,
         {"n": rfq_no},
     ).all()
     company = company_name(db)
+    by = int(actor.id) if actor.kind == "user" else None
     db.execute(text("update rfq set status = 'cancelled' where no = :n"), {"n": rfq_no})
-    freed = db.execute(text("select request_no, line_no from sourcing_decision where rfq_no = :n"), {"n": rfq_no}).all()
+    for pid in _line_proposals(db, rfq_no):
+        proposals.withdraw(db, pid, by, f"{rfq_no} was cancelled", commit=False)
+    freed = (
+        db.execute(
+            text(
+                "select request_no, line_no, route, method, route_rule, supplier_code, contract_code "
+                "from sourcing_decision where rfq_no = :n order by request_no, line_no"
+            ),
+            {"n": rfq_no},
+        )
+        .mappings()
+        .all()
+    )
+    for line in freed:
+        audit.record(
+            db, actor, "sourcing.line_freed", "request", f"{line['request_no']}/{line['line_no']}",
+            before={"route": line["route"], "method": line["method"], "route_rule": line["route_rule"],
+                    "supplier": line["supplier_code"], "contract": line["contract_code"], "rfq": rfq_no},
+            after={"status": "open"}, reason=reason.strip(), rule_version=line["route_rule"],
+        )  # fmt: skip
     db.execute(text("delete from sourcing_decision where rfq_no = :n"), {"n": rfq_no})
-    for request_no, line_no in freed:
+    for line in freed:
         db.execute(
             text(
                 "update request_line set status = 'open' where request_no = :n and line_no = :l and status = 'sourcing'"
             ),
-            {"n": request_no, "l": line_no},
+            {"n": line["request_no"], "l": line["line_no"]},
         )
     mailed: list[str] = []
     for supplier_code, address, contact in invited:
@@ -1344,11 +1395,9 @@ def cancel_rfq(db: Session, rfq_no: str, actor: Actor, reason: str) -> dict[str,
         db, actor, "rfq.cancel", "rfq", rfq_no, before={"status": rfq["status"]},
         after={"suppliers": mailed, "mailed": len(mailed), "lines_freed": len(freed)}, reason=reason.strip(),
     )  # fmt: skip
-    emails.commit_and_send(db)
     if rfq["proposal_id"] is not None:
-        proposals.withdraw(
-            db, int(rfq["proposal_id"]), int(actor.id) if actor.kind == "user" else None, f"{rfq_no} was cancelled"
-        )
+        proposals.withdraw(db, int(rfq["proposal_id"]), by, f"{rfq_no} was cancelled", commit=False)
+    emails.commit_and_send(db)
     from p2p.sourcing import closing  # noqa: PLC0415 - closing reads the quotes, which import this module
 
     closing.settle(db, rfq_no, "the RFQ was cancelled")
@@ -1432,7 +1481,11 @@ def addable_suppliers(db: Session, rfq_no: str, today: date) -> list[dict[str, A
 
 def add_supplier(db: Session, rfq_no: str, supplier_code: str, user_id: int, today: date) -> dict[str, Any]:
     """Add one active supplier to an RFQ already out and send it the same request the others got (D42 was confirmed
-    when the RFQ went out). A draft's suppliers are changed with `edit_invitees` instead. Commits."""
+    when the RFQ went out). A draft's suppliers are changed with `edit_invitees` instead. Commits once, with the
+    invitation queued (`send_rfq`): a refusal there leaves no supplier added."""
+    from p2p.orders import autopilot_release
+
+    autopilot_release.lock_cases(db, autopilot_release.rfq_cases(db, rfq_no))  # the lock order `send_rfq` keeps
     found = db.execute(text("select * from rfq where no = :n for update"), {"n": rfq_no}).mappings().first()
     if found is None:
         raise SourcingError(f"{rfq_no} does not exist")
@@ -1443,6 +1496,8 @@ def add_supplier(db: Session, rfq_no: str, supplier_code: str, user_id: int, tod
         )
     if found["confirmed_at"] is None:
         raise SourcingError(f"{rfq_no} has no buyer's confirmation: a supplier cannot be added to it (D42)")
+    if found["due_date"] < today:
+        raise SourcingError(f"{rfq_no} closed on {found['due_date']:%d %b %Y}: no supplier can be added to it")
     if not found["category_code"]:
         raise SourcingError(f"{rfq_no} has no category: no supplier can be added to it")
     if db.execute(
@@ -1470,7 +1525,6 @@ def add_supplier(db: Session, rfq_no: str, supplier_code: str, user_id: int, tod
         db, actor, "rfq.supplier_add", "rfq", rfq_no,
         after={"supplier": supplier_code, "email": chosen["email"]},
     )  # fmt: skip
-    db.commit()
     sent = send_rfq(db, rfq_no, actor)
     return {"supplier_code": supplier_code, "email": str(chosen["email"]), "sent": sent}
 

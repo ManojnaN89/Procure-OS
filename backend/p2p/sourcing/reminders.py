@@ -20,6 +20,7 @@ from p2p.formulas.sourcing import reminder_due
 from p2p.platform import audit, emails, reference, routing, worker
 from p2p.platform.sod import Actor
 from p2p.sourcing import line_scope, service
+from p2p.sourcing.closing import NOT_REPLIED
 
 log = logging.getLogger(__name__)
 JOB = "rfq_reminders"
@@ -77,19 +78,13 @@ def run(
     rows = (
         db.execute(
             text(
-                "select rs.rfq_no, rs.supplier_code, rs.email, rs.reminders_sent, r.due_date, r.category_code, r.delivery_location, r.autopilot_policy_revision, "
+                "select rs.rfq_no, rs.supplier_code, rs.email, rs.reminders_sent, r.due_date, r.category_code, r.delivery_location, r.autopilot_policy_revision, "  # noqa: S608 - fixed text
                 "(coalesce(rs.last_reminded_at, rs.invited_at) at time zone 'Asia/Kolkata')::date as last_contact, "
                 "(select c.name from supplier_contact c where c.supplier_code = rs.supplier_code and c.email = rs.email "
                 "limit 1) as contact "
                 "from rfq_supplier rs join rfq r on r.no = rs.rfq_no "
-                "where r.status = 'sent' and (r.confirmed_at is not null or r.autopilot_policy_revision is not null) and rs.invited_at is not null "
-                "and (cast(:only as text) is null or r.no = :only) "
-                "and rs.responded_at is null and not rs.declined "
-                "and rs.email is not null "
-                "and not exists (select 1 from quote_draft d where d.rfq_no = rs.rfq_no "
-                "and d.supplier_code = rs.supplier_code) "
-                "and not exists (select 1 from email_message m where m.direction = 'in' and m.linked_type = 'rfq' "
-                "and m.linked_id = rs.rfq_no and strpos(lower(m.from_addr), lower(rs.email)) > 0) "
+                "where r.status = 'sent' and (r.confirmed_at is not null or r.autopilot_policy_revision is not null) "
+                f"and (cast(:only as text) is null or r.no = :only) and {NOT_REPLIED} "
                 "order by rs.rfq_no, rs.supplier_code"
             ),
             {"only": rfq_no},

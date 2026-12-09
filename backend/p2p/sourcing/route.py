@@ -268,16 +268,16 @@ class BatchFacts:
         region = self.location_region.get(location)
         return region is not None and row.region_code == region
 
-    @staticmethod
-    def _price_of(row: _PriceRow) -> Decimal:
-        """The row's price as the per-line reads convert it; a null price fails here exactly as they would."""
-        return Decimal(row.price)  # type: ignore[arg-type]
-
     def contract_options(self, item: str, uom: str | None, location: str | None) -> list[PriceOption]:
         """`sourcing.contract_options` from the batch: in-force contract prices at the location."""
         out: list[PriceOption] = []
         for r in self._rows(item, uom):
-            if r.contract_code is None or r.supplier_status != "active" or not self._contract_live(r):
+            if (
+                r.price is None
+                or r.contract_code is None
+                or r.supplier_status != "active"
+                or not self._contract_live(r)
+            ):
                 continue
             if not self._in_scope(r, location):
                 continue
@@ -285,7 +285,7 @@ class BatchFacts:
                 PriceOption(
                     r.supplier,
                     r.contract_code,
-                    self._price_of(r),
+                    Decimal(r.price),
                     Decimal(r.min_qty) if r.min_qty is not None else Decimal(0),
                     r.lead_days,
                     r.valid_to,
@@ -339,7 +339,7 @@ class BatchFacts:
         """`Router.price_on_file` from the batch: the supplier's price in force for the item and quantity."""
         options: list[PriceOption] = []
         for r in self._rows(item, uom):
-            if r.supplier != supplier or not self._in_scope(r, location):
+            if r.price is None or r.supplier != supplier or not self._in_scope(r, location):
                 continue
             if r.contract_code is not None and not self._contract_live(r):
                 continue
@@ -347,7 +347,7 @@ class BatchFacts:
                 PriceOption(
                     supplier,
                     r.contract_code or "",
-                    self._price_of(r),
+                    Decimal(r.price),
                     Decimal(r.min_qty) if r.min_qty is not None else Decimal(0),
                     r.lead_days,
                     r.valid_to,
@@ -614,7 +614,8 @@ class Router:
                 "left join contract c on c.code = p.contract_code where p.supplier_code = :s and p.item_code = :i "
                 "and p.uom is not distinct from :u and p.status = 'active' and p.valid_from <= :d and (p.valid_to is null or p.valid_to >= :d) "
                 "and (p.contract_code is null or (c.status = 'active' and c.valid_from <= :d "
-                f"and (c.valid_to is null or c.valid_to >= :d))) and {regions.price_in_scope('p')}"
+                f"and (c.valid_to is null or c.valid_to >= :d))) and p.price is not null and {regions.price_in_scope('p')} "
+                "order by p.id"
             ),
             {"s": supplier, "i": item, "u": uom, "d": self.as_of, "loc": location},
         ).all()

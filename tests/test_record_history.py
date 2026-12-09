@@ -81,6 +81,14 @@ def elsewhere(control_db: str) -> Iterator[dict[str, str]]:
             db.execute(text("insert into user_role (user_id, role) values (:u, 'all-history')"), {"u": uid})
             for action in sorted(wanted):
                 db.execute(text("insert into role_permission (role, action) values ('all-history', :a)"), {"a": action})
+            # a bank change is read by Finance only: the role named Finance holding supplier.verify_bank
+            db.execute(text("insert into user_role (user_id, role) values (:u, 'Finance')"), {"u": uid})
+            db.execute(
+                text(
+                    "insert into role_permission (role, action) values ('Finance', 'supplier.verify_bank') "
+                    "on conflict do nothing"
+                )
+            )
             db.commit()
         yield _headers(slug, uid, "Requester")
     finally:
@@ -157,6 +165,39 @@ def test_material_request_history_names_the_system_that_raised_it(world: Any, el
     _not_found_elsewhere(elsewhere, f"/api/material-requests/{mr_no}/timeline")
 
 
+def test_a_requester_reads_the_history_of_a_material_request_they_asked_for_by_hand_only(world: Any) -> None:
+    # given a material request raised from a production order, recorded against a person who may read only their own
+    _orders(world, {"MO-1": (NEED, MO1)})
+    mr_no = world.db.execute(text("select no from material_request order by no limit 1")).scalar_one()
+    tag = uuid.uuid4().hex[:6]
+    email = f"own.{tag}@{world.login_domain}"
+    uid = users.create_user(world.slug, email, "correct horse battery", "Own Requester", "Requester")
+    db = world.db
+    db.execute(
+        text("insert into org_user (code, name, designation, email, active) values (:c, 'Own', 'Fitter', :e, true)"),
+        {"c": f"OWN{tag}", "e": email},
+    )
+    db.execute(text("delete from user_role where user_id = :u"), {"u": uid})
+    db.execute(text("insert into user_role (user_id, role) values (:u, 'own-only')"), {"u": uid})
+    db.execute(
+        text(
+            "insert into role_permission (role, action) values ('own-only', 'request.view_own') on conflict do nothing"
+        )
+    )
+    db.execute(text("update material_request set requested_by = :c where no = :n"), {"c": f"OWN{tag}", "n": mr_no})
+    db.commit()
+    headers = _headers(world.slug, uid, "Requester")
+
+    # then its history is not found, as the requester's own page does not show it
+    assert client.get(f"/api/material-requests/mine/{mr_no}", headers=headers).status_code == 404
+    assert client.get(f"/api/material-requests/{mr_no}/timeline", headers=headers).status_code == 404
+
+    # and when it is one they asked for by hand, they read it
+    db.execute(text("update material_request set source_kind = 'manual' where no = :n"), {"n": mr_no})
+    db.commit()
+    assert client.get(f"/api/material-requests/{mr_no}/timeline", headers=headers).status_code == 200
+
+
 def test_service_entry_history_is_read_by_its_confirmer_and_refused_to_others(
     svc: Session, outbox: Outbox, elsewhere: dict[str, str]
 ) -> None:  # noqa: F811
@@ -171,6 +212,12 @@ def test_service_entry_history_is_read_by_its_confirmer_and_refused_to_others(
     assert events[0]["who"] == "Keeper Mahesh" and not events[0]["automated"]
     _refused(_headers(slug, logins["stores"], "Approver"), f"/api/services/entries/{entry}/timeline")
     _not_found_elsewhere(elsewhere, f"/api/services/entries/{entry}/timeline")
+
+    # when the confirmer may read their own requests only at another place, the entry is not found, like its siblings
+    svc.execute(text("update user_role set scope_location = 'NOWHERE' where user_id = :u"), {"u": logins["keeper"]})
+    svc.commit()
+    reply = client.get(f"/api/services/entries/{entry}/timeline", headers=_headers(slug, logins["keeper"], "Requester"))
+    assert reply.status_code == 404 and "not found" in reply.json()["detail"]
 
 
 def test_return_to_supplier_history_shows_the_supplier_mail_as_the_systems_step(
@@ -203,22 +250,32 @@ def test_return_to_supplier_history_shows_the_supplier_mail_as_the_systems_step(
 def test_supplier_bank_change_history_marks_the_automatic_supersede(shop: Session, elsewhere: dict[str, str]) -> None:  # noqa: F811
     logins = _logins(shop)
     slug = shop.info["slug"]
+    finance = users.create_user(slug, f"fin{shop.info['sfx']}@x.example", PASSWORD, "Fin Asha", "Finance")
     first = suppliers.submit_bank(
         shop, slug, "S1", user(logins["buyer"]), "1234567890", "HDFC0000001", "New account", channel="staff"
     )["candidate_id"]
-    suppliers.submit_bank(
+    second = suppliers.submit_bank(
         shop, slug, "S1", user(logins["buyer"]), "1234567891", "HDFC0000001", "Corrected account", channel="staff"
-    )
+    )["candidate_id"]
 
-    events = _events(_headers(slug, logins["buyer"], "Buyer"), f"/api/supplier-bank-changes/{first}/timeline")
+    events = _events(_headers(slug, finance, "Finance"), f"/api/supplier-bank-changes/{first}/timeline")
 
     _oldest_first(events)
     assert events[0]["what"].startswith("New bank account")
     assert events[0]["who"] == "A Buyer" and not events[0]["automated"]
     superseded = next(e for e in events if e["what"].startswith("Superseded"))
     assert superseded["automated"] and superseded["who"] == AUTOMATED
+    # read as the candidate's own review is: by Finance only, so not by the buyer who asked for it
+    _refused(_headers(slug, logins["buyer"], "Buyer"), f"/api/supplier-bank-changes/{first}/timeline")
     _refused(_headers(slug, logins["keeper"], "Requester"), f"/api/supplier-bank-changes/{first}/timeline")
     _not_found_elsewhere(elsewhere, f"/api/supplier-bank-changes/{first}/timeline")
+
+    # when Finance rejects the second with the account number in the reason, the history keeps the number out
+    suppliers.reject_candidate(shop, "S1", second, finance, "1234567891 is not the account on the letter")
+    shop.commit()
+    rejected = _events(_headers(slug, finance, "Finance"), f"/api/supplier-bank-changes/{second}/timeline")
+    assert all("1234567891" not in e["what"] for e in rejected)
+    assert any(e["what"] == "Rejected the bank change: **** is not the account on the letter" for e in rejected)
 
 
 def test_stock_check_history_shows_the_systems_proposal_and_the_storekeepers_confirmation(
@@ -270,3 +327,7 @@ def test_purchase_request_history_is_oldest_first_and_refused_without_the_permis
     nobody = users.create_user(slug, f"nobody{shop.info['sfx']}@x.example", PASSWORD, "An AP", "AP")
     _refused(_headers(slug, nobody, "AP"), f"/api/requisitions/{no}/timeline")
     _not_found_elsewhere(elsewhere, f"/api/requests/{no}/timeline")
+    # another requester, who may read only their own requests, does not find it, as on the request's own page
+    other = users.create_user(slug, f"other{shop.info['sfx']}@x.example", PASSWORD, "Other Requester", "Requester")
+    for path in (f"/api/requisitions/{no}", f"/api/requisitions/{no}/timeline", f"/api/requests/{no}/timeline"):
+        assert client.get(path, headers=_headers(slug, other, "Requester")).status_code == 404, path
