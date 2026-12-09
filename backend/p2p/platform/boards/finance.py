@@ -155,11 +155,17 @@ def check_figure(env: Env, rows: list[dict[str, Any]]) -> dict[str, str]:
                rules.age_tone(oldest, rules.CHECK_AMBER_DAYS) if rows else "", NEW)  # fmt: skip
 
 
+# a run with a payment the bank sent back is not "waiting": that payment is listed (and counted) on its own
+OPEN_RUN = (
+    "status in ('proposed', 'approved', 'file_generated') "
+    "and not exists (select 1 from payment p where p.run_no = payment_run.no and p.status = 'failed')"
+)
+
+
 def run_counts(env: Env) -> dict[str, int]:
     """Payment runs waiting for approval and with a bank file to send, and payments the bank sent back."""
     by_status = {r["status"]: int(r["n"]) for r in _rows(
-        env.db, "select status, count(*) as n from payment_run where status in ('proposed', 'approved', 'file_generated') "
-                "group by status")}  # fmt: skip
+        env.db, f"select status, count(*) as n from payment_run where {OPEN_RUN} group by status")}  # noqa: S608 - fixed text
     failed = _rows(env.db, "select count(*) as n from payment where status = 'failed'")[0]["n"]
     return {"approval": by_status.get("proposed", 0),
             "file": by_status.get("approved", 0) + by_status.get("file_generated", 0), "failed": int(failed)}  # fmt: skip
@@ -192,8 +198,7 @@ def own_rows(
         ))  # fmt: skip
     for r in _rows(
         env.db,
-        "select no, run_date, total, status from payment_run where status in ('proposed', 'approved', 'file_generated') "
-        "order by run_date, no",
+        f"select no, run_date, total, status from payment_run where {OPEN_RUN} order by run_date, no",  # noqa: S608 - fixed text
     ):
         waiting = r["status"] == "proposed"
         out.append(Row(

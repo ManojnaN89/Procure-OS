@@ -178,6 +178,29 @@ def test_the_four_cards_count_new_held_to_pay_and_runs_and_carry_no_amount(db: S
     )
 
 
+def test_a_run_whose_payment_the_bank_sent_back_is_counted_once_as_failed_not_as_a_file_to_send(db: Session) -> None:  # noqa: F811
+    # Given a run with its bank file whose only payment came back failed, and a second run with its file still to send
+    finance = _person(db, "Finance")
+    for no in ("RUN-A", "RUN-B"):
+        db.execute(
+            text("insert into payment_run (no, run_date, proposed_by, status) values (:n, :d, :u, 'file_generated')"),
+            {"n": no, "d": TODAY, "u": str(finance.user_id)},
+        )
+    db.execute(
+        text("insert into payment (no, run_no, supplier_code, amount, status) values ('PAY-A', 'RUN-A', 'S1', 50, 'failed')")
+    )
+    db.commit()
+
+    # When finance opens its board
+    board = boards.build(db, finance, "finance")
+
+    # Then the failed run is one item (its payment), and only the other run is a file to send
+    runs = _figure(board, "runs")
+    assert (runs["value"], runs["sub"]) == ("2", "1 bank file to send · 1 failed")
+    titles = {r["record"]: r["title"] for r in board["queue"] if r["record"] in ("RUN-A", "RUN-B", "PAY-A")}
+    assert set(titles) == {"PAY-A", "RUN-B"} and titles["RUN-B"] == "Payment run with its bank file to send"
+
+
 def test_the_menu_badges_and_tab_counts_are_the_cards_own_figures(db: Session) -> None:  # noqa: F811
     finance = _person(db, "Finance")
     _invoice(db, "PI-NEW", "S1", TODAY, "100.00", "awaiting_approval")
