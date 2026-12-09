@@ -1082,9 +1082,11 @@ def test_a_bigger_request_waits_for_the_right_person_who_must_give_a_reason_to_r
         approver = open_app(browser, LAPTOP)
         sign_in(approver, company.emails["Approver"])
         approver.goto(f"{URL}/#/approvals/decisions")
-        pending = record_rows(approver, "Approval Inbox").filter(has_text=no)
-        pending.get_by_role("button", name=f"Reject {no}", exact=True).click()
-        expect(approver).to_have_url(re.compile(rf"#/requisitions/{no}$"))  # the inbox opens the request's own page
+        pending = record_rows(approver, "Approvals").filter(has_text=no)
+        expect(pending.locator(".btn-next")).to_have_text("Review")  # the row reviews; it never decides
+        pending.locator(".btn-next").click()
+        expect(approver).to_have_url(re.compile(rf"#/decision/requisition/{no}$"))  # the inbox opens the decision page
+        approver.goto(f"{URL}/#/requisitions/{no}")  # the request's own page decides too, and lowers quantities
         approver.locator("#rejectBtn").click()
         approver.locator("#reasonOk").click()  # no reason given
         expect(approver.locator("#actionNote")).to_contain_text("A reason is required.")
@@ -1807,17 +1809,22 @@ def test_the_exceptions_page_lists_a_waiting_decision_for_who_may_take_it_as_tex
         expect(buyer.locator("#excList").get_by_role("row").filter(has_text=f"Proposal {pid}")).to_have_count(0)
 
         page.goto(f"{URL}/#/approvals/decisions")
-        proposal_row = record_rows(page, "Approval Inbox").and_(page.locator(f'[data-row-key="e2e.decide:{pid}"]'))
-        proposal_row.locator('[data-column="document"] button[data-row-open]').click()
-        expect(decision.locator("footer")).to_have_count(1)
-        decision.get_by_role("button", name="Reject", exact=True).click()
-        note = decision.get_by_role("textbox", name=re.compile(r"^Decision note \(required to reject\)"))
-        expect(note).to_have_attribute("aria-invalid", "true")
+        proposal_row = record_rows(page, "Approvals").and_(
+            page.locator(f'[data-row-key="#/decision/e2e.decide/{pid}"]')
+        )
+        proposal_row.locator(".btn-next").click()
+        header = page.locator(".rec-std-head")
+        expect(header.get_by_role("button", name="Approve", exact=True)).to_be_visible()  # the one primary action
+        header.locator("summary", has_text="More").click()  # Return and Reject sit under More
+        header.get_by_role("button", name="Reject", exact=True).click()
+        dialog = page.locator("dialog.dec-dialog")
+        note = dialog.get_by_role("textbox", name="Reason", exact=True)
+        expect(note).to_have_attribute("required", "")  # a reason is asked for before anything is sent
         reason = "The delivery date misses production."
         note.fill(reason)
-        decision.get_by_role("button", name="Reject", exact=True).click()
-        decision.get_by_role("button", name="Yes, reject", exact=True).click()
-        expect(page.locator("#toastHost")).to_contain_text(f"Proposal #{pid} rejected · Rejection recorded")
+        dialog.get_by_role("button", name="Reject", exact=True).click()
+        expect(page.locator("#toastHost")).to_contain_text(f"Proposal {pid} rejected")
+        page.goto(f"{URL}/#/approvals/decisions")
         expect(proposal_row).to_have_count(0)
         assert db.execute(text("select status, decision_note from proposal where id = :id"), {"id": pid}).one() == (
             "rejected",

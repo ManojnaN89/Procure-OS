@@ -11,7 +11,7 @@
   const labels = {
     attention: "Purchases Needing Attention", drafts: "Quotes to Check", orders: "Orders to Follow Up",
     requisitions: "Requisitions and Stock to Source", awaiting: "Waiting for you", overdue: "Overdue decisions",
-    urgent: "Urgent plant requests", inbox: "Approval Inbox", urgentList: "Plant requests by urgency", needBy: "Plant requests by need-by date",
+    urgent: "Urgent plant requests", inbox: "Approvals", urgentList: "Plant requests by urgency", needBy: "Plant requests by need-by date",
     recent: "My decisions", flagged: "Commercial reviews", supplier: "Supplier reviews",
     flags: "Orders by review reason", flaggedList: "Commercial reviews", suppliers: "Supplier reviews",
     value: "Order and award value", delayed: "Delayed approvals", gaps: "Approval routing gaps",

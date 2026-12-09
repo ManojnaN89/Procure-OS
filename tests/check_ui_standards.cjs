@@ -189,3 +189,36 @@ test("Tracker tree: each step opens and closes as a button with aria-expanded; e
   clicks.forEach((callback) => callback({ target: { closest: (selector) => selector === "button[data-tree-toggle]" ? toggled : null } }));
   assert.equal(toggled.attrs["aria-expanded"], "true", "the page-wide click handler opens a step anywhere it is drawn");
 });
+
+test("approvals: one inbox for every approver; each row has one Review or View, money in full with paise, no Approve on a row", () => {
+  const plural = load("badges.js", "plural");
+  const UI = kit({ plural });
+  const DecisionsView = load("views/decisions.js", "DecisionsView", { UI, plural, Auth: { can: () => true }, DashKit: {}, Router: { resolve: () => ({}) } });
+  const rows = [
+    { type: "requisition", type_label: "Requisition", ref: "PR-1", doc_no: "PR-1", what: "Pump shaft", requested_by: "Neha",
+      value: "150000", due: "2026-12-23", waiting: 3, bulk: true, action: "Approve", href: "#/decision/requisition/PR-1" },
+    { type: "budget_change", type_label: "Budget change", ref: "12", doc_no: "Proposal 12", what: "Packing", requested_by: "Ravi",
+      value: "1250000.5", due: "2026-12-20T10:00:00+05:30", waiting: 1, bulk: false, action: "Review", href: "#/decision/budget_change/12" },
+  ];
+  const ApprovalsInbox = load("views/approvals-inbox.js", "ApprovalsInbox", { UI, plural, escapeHtml, DecisionsView,
+    ApprovalsFeed: { rows, tabs: [] } });
+  const html = ApprovalsInbox.tableFor("all");
+  const body = html.slice(html.indexOf("<tbody"));
+  assert.match(html, /is-worklist/);
+  for (const row of body.split("<tr").slice(1)) assert.equal((row.match(/btn-next/g) || []).length, 1, "one button per row");
+  assert.deepEqual([...body.matchAll(/class="btn btn-sm btn-next"[^>]*>([^<]+)</g)].map((m) => m[1]), ["Review", "Review"]);
+  assert.doesNotMatch(body, /btn-primary|btn-danger|>Approve<|>Reject</, "no decision on a row");
+  assert.match(body, /₹1,50,000\.00/);
+  assert.match(body, /₹12,50,000\.50/);
+  assert.doesNotMatch(html, /lakh|\d L\b/);
+  assert.match(body, /data-value="2026-12-20">20 Dec</, "a due date and time reads as the date");
+  assert.match(body, /Budget change · Packing/, "the All tab names a type its number does not say");
+  assert.match(html, /<button type="button" class="btn btn-sm" data-approve-selected disabled>Approve selected<\/button>/, "bulk stays, not primary");
+  assert.match(html, /aria-label="Next step"/);
+
+  const decided = DecisionsView.historyTable([{ kind: "request", id: 1, record: "PR-9", decision: "approved", decided_at: "2026-12-01T09:00:00Z",
+    stage: "sourcing", next_owner: "Buyer" }]);
+  assert.match(decided, /is-worklist/);
+  assert.deepEqual([...decided.matchAll(/btn-next"[^>]*>([^<]+)</g)].map((m) => m[1]), ["View"]);
+  assert.match(decided, /<span class="status-plain">Approved<\/span>/, "a decision taken is plain words, not a chip");
+});

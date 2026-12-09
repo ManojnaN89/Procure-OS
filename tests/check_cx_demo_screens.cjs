@@ -898,23 +898,22 @@ test("PO and RFQ PDF downloads keep the server's document filename", async () =>
   assert.deepEqual(saved, ["PO-CKN-2627-00042.pdf", "RFQ-2627-00006-S1.pdf"]);
 });
 
-test("the approval inbox shows the budget change amount and a specific stock check action", () => {
-  const view = load("views/decisions.js", "DecisionsView", {
-    UI: { dataTable: ({ rows }) => rows, money: (value) => `₹${value}`, wholeMoney: (value) => `₹${Number(value)}`,
-      recordButton: String, documentInfo: () => ({}), documentText: String, displayText: String, statusChip: String },
-    escapeHtml: String,
-  });
-  view.requester = () => "";
-  view.rowDecides = () => false;
-  view.items = [
-    { kind: "budget.adjust", record: "Budget change", kind_label: "Budget change", value: "1000.00" },
-    { kind: "store_check", record: "SC-1", what: "MR-1", kind_label: "Stock check to confirm",
-      detail: "Review the stock and shortages, then confirm the check." },
+test("the approval inbox shows the budget change amount and reviews a stock check like any other decision", () => {
+  const rows = [
+    { type: "budget_change", type_label: "Budget change", doc_no: "Proposal 4", what: "Packing", value: "1000.00", waiting: 0, href: "#/decision/budget_change/4" },
+    { type: "stock_check", type_label: "Stock check", doc_no: "SC-1", what: "2 lines, 1 short", requested_by: "Store team", value: null, waiting: 2,
+      bulk: true, href: "#/decision/stock_check/SC-1" },
   ];
-  const [budget, check] = view.listHtml(view.items);
-  assert.match(budget.cells.amount, /₹1000<\/span>/);
-  assert.match(check.cells.document, /Stock check to confirm.*then confirm the check/s);
-  assert.match(check.cells.actions, /Review stock check/);
+  const table = load("views/approvals-inbox.js", "ApprovalsInbox", {
+    UI: { dataTable: ({ rows: list }) => JSON.stringify(list), listMoney: (value) => `₹${value}`, documentNumber: String,
+      nextStepColumn: () => ({ key: "actions" }), nextStep: (verb, { href }) => `${verb} ${href}`, bulkBar: () => "" },
+    escapeHtml: String, plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`, ApprovalsFeed: { rows },
+  }).tableFor("all");
+  const [budgetRow, checkRow] = JSON.parse(table);
+  assert.equal(budgetRow.cells.value, "₹1000.00");
+  assert.equal(checkRow.cells.by, "Store team");
+  assert.equal(checkRow.cells.actions, "Review #/decision/stock_check/SC-1");
+  assert.equal(budgetRow.cells.actions, "Review #/decision/budget_change/4");
 });
 
 test("the budget watch list displays the cost-centre owner and what to review", async () => {
@@ -1177,20 +1176,8 @@ test("Opening the stock check shows a formatted need-by date in its plan strip",
   assert.equal(mount.innerHTML, `Bearing · 50 pcs needed by ${UI.date("2026-12-05")}`);
 });
 
-test("a stock check in the approval inbox is the store team's, and nobody is shown as its requester", () => {
-  const view = load("views/decisions.js", "DecisionsView", {
-    UI: { dataTable: ({ rows }) => rows, money: String, wholeMoney: String, recordButton: String, documentInfo: () => ({}),
-      documentText: String, displayText: String, statusChip: String, person: (reference, name, fallback) => name || reference || fallback },
-    escapeHtml: String,
-  });
-  view.rowDecides = () => false;
-  const item = { kind: "store_check", record: "SC-1", what: "MR-1", owner: "Vikram Joshi", kind_label: "Stock check to confirm" };
-  view.items = [item];
-  const [row] = view.listHtml(view.items);
-  assert.equal(row.cells.owner, "Store team");
-  assert.doesNotMatch(row.cells.document, /Vikram Joshi/);
-  assert.match(row.cells.document, /Stock check to confirm/);
-  // a supplier check has no requester either: the owner is only the person looking at the list
+test("a supplier check in a decision panel has no requester: the owner is only the person looking at the list", () => {
+  const view = load("views/decisions.js", "DecisionsView", { UI: { displayText: String, person: (reference, name, fallback) => name || reference || fallback } });
   assert.equal(view.requester({ kind: "supplier.check", owner: "Vikram Joshi", detail: "" }, undefined), "");
 });
 
