@@ -1341,7 +1341,7 @@ test("the award against the recommendation reads as one line with the reason in 
 
 test("the purchase order list splits late into Overdue and Delayed delivery, each with Follow up, and All stays last", () => {
   const can = (...rights) => rights.some((right) => ["po.send", "po.create"].includes(right));
-  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI: {}, escapeHtml: String, Auth: { can }, Terms: { plain: String } });
+  const view = load("views/purchase-orders.js", "PurchaseOrdersView", { UI: {}, escapeHtml: String, Auth: { can }, Terms: { plain: String }, FOLLOW_UP: "Follow up" });
   const keys = Array.from(view.VIEWS, (item) => item.key);
   assert.deepEqual(keys, ["open", "week", "overdue", "delayed", "answer", "approve", "all"]);
   assert.deepEqual(Array.from(view.VIEWS.filter((item) => ["overdue", "delayed"].includes(item.key)), (item) => item.label),
@@ -1351,14 +1351,20 @@ test("the purchase order list splits late into Overdue and Delayed delivery, eac
   const slipping = { status: "acknowledged", deliveryLate: false, deliveryDelayed: true };
   assert.ok(overdue(late) && !delayed(late));
   assert.ok(delayed(slipping) && !overdue(slipping));
-  // a sent order that is also late is followed up on those tabs (Remind stays for the unanswered order elsewhere)
-  assert.equal(view.rowAction({ ...late, status: "sent" }, "overdue").label, "Follow up");
-  assert.equal(view.rowAction({ ...slipping, status: "sent" }, "delayed").label, "Follow up");
-  assert.equal(view.rowAction(slipping, "open").label, "Follow up");
-  assert.equal(view.rowAction({ status: "sent" }, "open").label, "Remind");
-  // Approve is offered only when the server says it is this person's turn (a buyer is never offered their own order)
-  assert.equal(view.rowAction({ status: "submitted", can_approve: false }, "open"), null);
-  assert.equal(view.rowAction({ status: "submitted", can_approve: true }, "open").label, "Approve");
+  // one Next step per row, from the server's state: Follow up for a late delivery or an unconfirmed order, Review for a
+  // change, a draft or an order this person approves, else View (a buyer is never offered their own order to approve)
+  const step = (row) => view.rowStep({ id: "PO-1", ...row });
+  assert.equal(step({ ...late, status: "sent" }).verb, "Follow up");
+  assert.equal(step({ ...late, status: "sent" }).data.poAction, "followup");
+  assert.equal(step(slipping).verb, "Follow up");
+  assert.equal(step({ status: "sent" }).verb, "Follow up");
+  assert.equal(step({ status: "sent" }).data.poAction, "remind");
+  assert.equal(step({ status: "sent", supplier_change_pending: true }).verb, "Review");
+  assert.equal(step({ status: "draft" }).verb, "Review");
+  assert.equal(step({ status: "submitted", can_approve: false }).verb, "View");
+  assert.equal(step({ status: "submitted", can_approve: true }).verb, "Review");
+  assert.equal(step({ status: "closed" }).verb, "View");
+  assert.equal(step({ status: "closed" }).href, "#/purchase-orders/PO-1");
   assert.equal(view.SERVER_TABS.overdue, "late");
   assert.equal(view.SERVER_TABS.delayed, "late");
   assert.equal(view.SERVER_TABS.answer, "answer");

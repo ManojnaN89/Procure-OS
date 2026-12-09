@@ -50,3 +50,19 @@
 .po-record .rec-head-title h1 { font-size: var(--text-xl); }
 .po-xg dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 24px; margin: 0; }
 .po-xg dl.facts > div { border: 0; padding: 0; }
+
+/* The standard record header (UI.recordHeader) inside the order page: .rec-head stays as the wrapper's hook, without the
+   old card; the one-line trail is the compact one, never the big circles of the old full trail. */
+.po-record .rec-head.po-head { display: block; padding: 0; }
+.po-record .rec-std-trail .rec-train-compact { display: flex; grid-template-columns: none; padding: 0; }
+.po-record .rec-std-trail .rec-train-compact > li { flex-direction: row; align-items: center; white-space: nowrap; }
+.po-record .rec-std-trail .rec-train-compact > li::before { display: none; }
+.po-record .rec-std-trail .rec-step-mark { width: 16px; height: 16px; margin: 0; }
+.po-record .rec-std-trail .rec-step-lines { display: inline-flex; gap: 4px; overflow-wrap: normal; white-space: nowrap; }
+.po-record .rec-std-trail .rec-step-lines br { display: none; }
+.po-note { margin: 0; }
+/* the supplier's change waits above the tabs only while a decision is due; no empty gap when none */
+.po-record #poAnswerBox:empty, .po-record #poExtra:empty { display: none; }
+.po-record .po-change { border-color: var(--color-warning-border, var(--color-border-strong)); }
+.po-change-row { display: grid; gap: var(--space-1); }
+.po-change-row + .po-change-row { padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
