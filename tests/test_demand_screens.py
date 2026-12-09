@@ -39,12 +39,12 @@ def _non_stock(company: Company) -> None:
 
 
 def _status(page: Page) -> Locator:
-    return page.locator(".rec-head-title .pill")
+    return page.locator(".rec-std-title .rec-std-status")
 
 
 def _request_action(page: Page, name: str) -> None:
     action = page.get_by_role("button", name=name, exact=True)
-    overflow = page.locator(".rec-head .suite-overflow")
+    overflow = page.locator(".rec-std-head .suite-overflow")
     if overflow.count() and not action.is_visible():
         overflow.get_by_text("More", exact=True).click()
     action.click()
@@ -198,12 +198,14 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
         expect(store.locator("#stockNote")).to_contain_text("say why")
         store.locator("#stockWhy").fill("Found a box behind the rack")
         store.locator("#stockSave").click()
-        expect(store.locator("#stockAction")).to_contain_text("now match the count")
+        expect(store.locator("#stockAction")).to_contain_text("Stock count posted")
         expect(row.locator('[data-column="on_hand"]')).to_have_text("7 pcs")
         company.db.rollback()
+        # the audit reason says how the difference was judged, then the person's own words
         assert (
-            company.db.execute(text("select reason from audit_event where action = 'stock.adjust'")).scalar_one()
-            == "Found a box behind the rack"
+            company.db.execute(text("select reason from audit_event where action = 'stock.adjust'"))
+            .scalar_one()
+            .endswith("Found a box behind the rack")
         )
 
         # a requester can see the stock but is not offered the buttons
@@ -231,15 +233,16 @@ def test_the_store_issues_stock_and_corrects_it_after_a_count_and_nobody_else_is
 def test_a_planner_can_open_the_upload_with_a_stale_sign_in_profile(company: Company, browser: Any) -> None:
     page = open_app(browser, LAPTOP)
     sign_in(page, company.emails["Planner"])
-    planning_pages = page.get_by_role("button", name="Material Planning pages", exact=True)
-    if planning_pages.get_attribute("aria-expanded") == "false":
-        planning_pages.click()
-    imports = page.locator("#nav-material-planning").get_by_role("link", name="Demand Imports", exact=True)
+    # the planning pages are listed flat under their heading (nav.js), so the link is in the menu itself
+    page.wait_for_load_state("networkidle")  # the menu is drawn again once the profile is read
+    imports = page.get_by_role("navigation", name="Main menu", exact=True).get_by_role(
+        "link", name="Demand imports", exact=True
+    )
     expect(imports).to_be_visible()
     page.evaluate("Auth.me.permissions = Auth.me.permissions.filter((action) => action !== 'demand.import')")
     imports.click()
 
-    page.get_by_role("button", name="Load from the ERP", exact=True).click()
+    page.get_by_role("tab", name="Load from the ERP", exact=True).click()
     page.locator('#dmBody select[name="kind"]').select_option("production_order")
     page.locator("#dmContinue").click()
     expect(page.locator("#dmFile")).to_be_visible()
@@ -255,6 +258,13 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
     users.create_user(company.slug, company.emails["Store2"], PASSWORD, "Second Storekeeper", "Store")
     # no safety stock here, so all 5 are free to set aside (C4 keeps safety stock back; it has its own tests)
     company.db.execute(text("update item_location set safety_stock = null where item_code = 'A'"))
+    company.db.execute(  # a production order needs a product marked Make (the ERP's plan says what the plant makes)
+        text(
+            "insert into item (code, name, category_code, base_uom, purchase_uom, pack_size, moq, standard_price, "
+            "default_lead_days, active, stocked, make_or_buy) "
+            "values ('FG-01', 'Finished pump', 'C1', 'NOS', 'NOS', 1, 1, 100, 3, true, false, 'make')"
+        )
+    )
     company.db.commit()
     (tmp_path / "production_order.csv").write_text("order_no,product_code,qty,need_by\nMO-1,FG-01,8,2026-12-05\n")
     (tmp_path / "production_order_line.csv").write_text("order_no,item_code,qty\nMO-1,A,8\n")
@@ -279,7 +289,7 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
             check_file(kind, name)
             store.locator("#dmLoad").click()
             expect(store.locator("#dmResult")).to_contain_text("File processed")
-        expect(store.locator("#dmResult")).to_contain_text("Material request MR-")
+        expect(store.locator("#dmResult")).to_contain_text("MR-BLR-")  # its Documents row names the material request
         check_file("production_order_line", "bad_lines.csv")
         expect(store.locator("#dmErr")).to_contain_text("Every row was refused")
         company.db.rollback()
@@ -294,7 +304,9 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         expect(store.locator("#mrNote")).to_contain_text("1 line short")
         check_link = store.locator("#mrNote a[href^='#/store-check/']")
         expect(check_link).to_have_count(1)
-        expect(check_link).to_contain_text("Stock check")
+        expect(check_link).to_have_attribute(
+            "title", "Stock check"
+        )  # the link reads SC-..., its title names the document
         check_no = check_link.locator(".doc-no").inner_text()
         company.db.rollback()
         status, material_no = company.db.execute(
@@ -310,7 +322,9 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         assert company.db.execute(text("select count(*) from request")).scalar_one() == 0
         row = record_rows(store, "Material requests").and_(store.locator(f'[data-row-key="{material_no}"]'))
         expect(row).to_be_visible()
-        expect(row.locator('[data-column="short"]')).to_have_text("1")
+        expect(row.locator('[data-column="short"]')).to_have_attribute(
+            "data-value", "1"
+        )  # a dash on screen until confirmed
 
         # A8 segregation of duties: the storekeeper who imported the demand cannot confirm its own check.
         confirmer = open_app(browser, LAPTOP)
@@ -329,8 +343,8 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
             confirm_dialog.get_by_role("button", name="Confirm and set aside", exact=True),
         ).json()
         (request_no,) = confirmed["requests"]
-        expect(check.locator(".suite-object").get_by_text("Confirmed", exact=True)).to_be_visible()
-        expect(check.locator(".suite-object").get_by_text(check_no, exact=True)).to_be_visible()
+        expect(check.locator(".rec-std-head").get_by_text("Confirmed", exact=True)).to_be_visible()
+        expect(check.locator(".rec-std-head").get_by_text(check_no, exact=True)).to_be_visible()
         expect(confirmer.locator("#scNote")).to_contain_text("Stock set aside")
         expect(confirmer.locator("#scNote")).to_contain_text("5 NOS")
         expect(confirmer.locator("#scNote")).to_contain_text("3 NOS")
@@ -477,11 +491,11 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
 
         # the requester nudges the approver: once is fine, again straight away is refused kindly
         expect(page.locator("#remindBtn")).to_have_count(1)
-        _request_action(page, "Remind approver")
+        _request_action(page, "Remind")
         expect(page.locator("#actionNote")).to_contain_text("has been reminded")
         reminder = page.locator(f"#toastHost a[href='#/requisitions/{first}']").filter(has_text="Reminder sent")
         expect(reminder).to_be_visible()
-        _request_action(page, "Remind approver")
+        _request_action(page, "Remind")
         expect(page.locator("#actionNote")).to_contain_text("reminded in the last")
 
         # the stores head approves less: a reason is asked for, then the value follows the quantity
@@ -498,10 +512,17 @@ def test_the_requester_reminds_the_approver_who_approves_less_and_then_several_a
         head.locator("#lowerReason").fill("We still hold stock")
         _post(head, approval, head.locator("#lowerOk"))
         expect(_status(head)).to_contain_text(re.compile("approved", re.I))
-        estimate = head.locator(".rec-fig").filter(has=head.get_by_text("Estimated value", exact=True))
-        expect(estimate.locator(".rec-fig-value")).to_have_text("₹12,000")
+        expect(head.locator(".rec-std-head .rec-std-value")).to_have_text(
+            re.compile(r"^₹12,000(?:\.00)?$")
+        )  # the header's value
 
-        # Select the other two in the inbox and confirm the bulk action there.
+        # Select the other two in the inbox and confirm the bulk action there. Only a request priced from a contract or the
+        # last price paid is safe in bulk (a standard price needs a look), so these two are priced from the last paid.
+        company.db.execute(
+            text("update request_line set est_source = 'last price paid on PO-1' where request_no = any(:nos)"),
+            {"nos": list(bulk_nos)},
+        )
+        company.db.commit()
         head.goto(f"{URL}/#/approvals/decisions")
         inbox = head.get_by_role("table", name="Approvals", exact=True)
         pending = [record_rows(head, "Approvals").filter(has_text=no) for no in bulk_nos]

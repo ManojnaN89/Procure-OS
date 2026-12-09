@@ -44,20 +44,23 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
 
             store = actor("store", "receiving")
             row = store.locator("#waitingWrap").get_by_role("row").filter(has_text=po)
-            row.locator("[data-row-open]").first.click()  # the order's receive page, a full page
+            row.get_by_role(
+                "link", name="Receive", exact=True
+            ).click()  # the row's one next step: the order's receive page, a full page
             card = store.locator("[data-receive-entry]")
             card.get_by_label(re.compile(r"^Received now:")).fill("1000")
-            card.get_by_label("Delivery challan", exact=True).fill("DEMO-BROWSER-01")
             card.get_by_label("Batch number", exact=True).fill(batch)
             card.get_by_label("Manufactured on", exact=True).fill((today - timedelta(days=1)).isoformat())
             card.get_by_label("Expiry date", exact=True).fill((today + timedelta(days=120)).isoformat())
-            card.get_by_role("button", name="Post receipt", exact=True).click()
+            card.get_by_role("tab", name="Delivery details", exact=True).click()  # the references are on their own tab
+            card.get_by_label("Delivery challan", exact=True).fill("DEMO-BROWSER-01")
+            card.locator("#recvPost").click()  # its label carries the totals
             confirm = "dialog.suite-confirm .btn-primary"
             receipt = _post(store, f"/api/purchase-orders/{po}/receive", confirm).json()["receipt"]
             expect(store.locator("#toastHost")).to_contain_text("Waiting for quality inspection")
-            expect(store.locator(".suite-object").get_by_text(receipt, exact=True)).to_be_visible()
-            expect(store.get_by_role("link", name=f"Purchase order {po}", exact=True).first).to_be_visible()
-            expect(store.get_by_role("button", name="Inspect now", include_hidden=True)).to_have_count(0)
+            expect(store.locator(".rec-std-head").get_by_text(receipt, exact=True)).to_be_visible()
+            expect(store.locator("#appContent")).to_contain_text(po)  # the receipt names its order
+            expect(store.locator("#inspectNow")).to_have_count(0)  # the receiver is not offered Inspect
             lot = run.lot_of(batch)
             assert run.q("select status, certificate_verified_at from stock_lot where id=:i", i=lot) == [
                 ("quarantine", None)
@@ -66,7 +69,7 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
             analyst = actor("quality", "inventory")
             analyst.get_by_role("tab", name=re.compile(r"^Batches\b")).click()
             analyst_row = record_rows(analyst, "Batches").filter(has_text=batch)
-            analyst_row.get_by_role("button", name="Attach COA", exact=True).click()
+            analyst_row.get_by_role("button", name="Attach", exact=True).click()
             analyst.get_by_label("Certificate file (required)").set_input_files(
                 {"name": "DEMO-COA.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.4\n% synthetic COA\n"}
             )
@@ -78,11 +81,11 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
             qa = actor("qa", "inventory")
             qa.get_by_role("tab", name=re.compile(r"^Batches\b")).click()
             qa_row = record_rows(qa, "Batches").filter(has_text=batch)
-            qa_row.get_by_role("button", name="Verify COA", exact=True).click()
+            qa_row.get_by_role("button", name="Verify", exact=True).click()
             _post(qa, f"{path}/verify", "#coaVerify")
             expect(qa_row.get_by_text("Verified", exact=True)).to_be_visible()
             qa.goto(f"{URL}/#/receiving/{receipt}")
-            qa.get_by_role("button", name="Inspect now", exact=True).click()
+            qa.get_by_role("link", name="Inspect", exact=True).click()
             qa.get_by_label(re.compile(r"^Accepted:")).fill("1000")
             qa.get_by_role("button", name="Confirm inspection", exact=True).click()
             _post(qa, f"/api/receipts/{receipt}/inspect", confirm)

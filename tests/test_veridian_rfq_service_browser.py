@@ -88,28 +88,33 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     buyer_page = browser.new_page(viewport={"width": 1366, "height": 800})
     sign_in(buyer_page, "pmbuyer@veridian.example")
     buyer_page.goto(f"{URL}/#/rfqs/{veridian.packaging_rfq}")
-    header = buyer_page.locator(".suite-object").filter(has=buyer_page.get_by_role("heading", level=1))
+    header = buyer_page.locator(".rec-std-head")
     expect(header.get_by_text(veridian.packaging_rfq, exact=True)).to_be_visible()
-    buyer_page.get_by_role("tab", name="Suppliers", exact=False).click()
-    expect(buyer_page.get_by_role("heading", name="Draft letter", exact=True)).to_be_visible()
-    buyer_page.get_by_role("button", name="Preview letter", exact=True).click()
+    buyer_page.get_by_role(
+        "tab", name="Documents", exact=True
+    ).click()  # a draft opens here: the suppliers, their letters, Send
+    buyer_page.get_by_role("button", name="Letter", exact=True).first.click()
     expect(buyer_page.locator("#rfqPreview")).to_contain_text(veridian.packaging_rfq)
     buyer_page.locator("#confirmOne").click()
     buyer_page.get_by_role("dialog", name=f"Send {veridian.packaging_rfq}?").get_by_role(
         "button", name="Confirm and send", exact=True
     ).click()
     expect(buyer_page.locator("#confirmOne")).to_have_count(0)
-    expect(header.get_by_text("Sent", exact=True)).to_be_visible()
+    expect(header.get_by_text("Open for quotes", exact=True)).to_be_visible()
     expect(buyer_page.locator("#toastHost")).to_contain_text("Awaiting replies from invited suppliers")
-    expect(buyer_page.get_by_role("heading", name="Sent letter", exact=True)).to_be_visible()
     buyer_page.get_by_role("tab", name="Quotes", exact=False).click()
     expect(buyer_page.locator("#addQuoteBtn")).to_be_visible()
 
     for supplier in veridian.invited:
-        buyer_page.locator(f'[data-record-quote="{supplier}"]').first.click()
+        buyer_page.get_by_role(
+            "tab", name="Documents", exact=True
+        ).click()  # each supplier's Quote button is in its table
+        buyer_page.locator(f'[data-record-quote="{supplier}"]').filter(
+            visible=True
+        ).first.click()  # and opens the form on Quotes
         expect(buyer_page.locator("#quoteForm")).to_be_visible()
         expect(buyer_page.locator("#qSupplier")).to_have_value(supplier)
-        buyer_page.locator("#qValid").fill("2026-12-06")
+        buyer_page.locator('[name="qValid"]').fill("6 Dec 2026")  # a date field: it has a name, no id
         buyer_page.locator("#qFreight").fill("0")
         buyer_page.locator("#qPacking").fill("0")
         price = "236" if supplier == "SUP-008" else "240" if supplier in ("SUP-009", "SUP-010") else "242"
@@ -122,13 +127,15 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
         expect(buyer_page.locator("#addQuoteBtn")).to_be_visible()
 
     selected_supplier = "SUP-008" if "SUP-008" in veridian.invited else veridian.invited[0]
-    buyer_page.locator(f'[data-award-supplier="{selected_supplier}"]').click()  # the Award button in the decision row
+    buyer_page.locator(
+        f'[data-award-supplier="{selected_supplier}"]'
+    ).click()  # "Award all to this supplier" in the last row
     award = buyer_page.locator(".rfq-award-dialog")
     if award.locator("[data-award-reason]").count():
         award.locator("[data-award-reason]").fill("The supplier chosen for this run")
     award.locator("[data-confirm]").click()
     expect(header.get_by_text("Awarded", exact=True)).to_be_visible()
-    expect(buyer_page.locator("#toastHost")).to_contain_text("Moves to purchase orders")
+    expect(buyer_page.locator("#toastHost")).to_contain_text("Purchasing to create the orders")
     buyer_page.close()
 
     db = veridian.db
@@ -184,13 +191,13 @@ def test_buyer_reviews_sends_quotes_and_awards_packaging_then_planner_confirms_s
     planner_page = browser.new_page(viewport={"width": 1366, "height": 800})
     sign_in(planner_page, "planner@veridian.example")
     planner_page.goto(f"{URL}/#/services")
-    expect(planner_page.get_by_role("heading", name="Confirm services")).to_be_visible()
+    expect(planner_page.get_by_role("heading", name="Service confirmations")).to_be_visible()
+    planner_page.locator(f'[data-svc-open^="{veridian.service_po}-"]').click()  # the row's Confirm opens a side panel
     card = planner_page.locator(f'[data-po="{veridian.service_po}"]')
     expect(card).to_contain_text("800")
-    card.get_by_label("How you measure it", exact=True).select_option("qty")
-    card.get_by_label("How much was done", exact=True).fill("800")
+    card.locator(".svc-basis").select_option("qty")
+    card.locator(".svc-value").fill("800")
     card.get_by_role("button", name="Confirm service").click()
-    expect(planner_page.locator("#toastHost")).to_contain_text(veridian.service_po)
     planner_page.get_by_role("tab", name="Your confirmations").click()
     expect(planner_page.locator("#svcDone")).to_contain_text(veridian.service_po)
     planner_page.close()

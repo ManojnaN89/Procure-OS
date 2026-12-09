@@ -109,9 +109,9 @@ def _enter_sugar_invoice(ap: Page, run: _Run, po: str) -> str:
     )
     number = "VER-SUGAR-BROWSER-01"
     ap.goto("#/invoices")
-    ap.get_by_role("button", name="Enter manually", exact=True).click()
-    ap.locator("#invSupplier").select_option(supplier)
-    ap.get_by_label("Purchase order", exact=True).select_option(po)
+    ap.get_by_role("link", name="Enter manually", exact=True).click()
+    ap.locator("#invSupplierPick").fill(supplier)  # the supplier is a type-ahead picker over the hidden select
+    ap.locator("#invOrder").select_option(po)
     ap.get_by_label("Supplier's invoice number", exact=True).fill(number)
     ap.get_by_label("Invoice date", exact=True).fill(run.day())
     if needs_irn:
@@ -122,7 +122,7 @@ def _enter_sugar_invoice(ap: Page, run: _Run, po: str) -> str:
     line.get_by_label(re.compile(r"^Price for")).fill("46.00")
     invoice = str(_post(ap, "#invSave", "/api/invoices")["invoice"])
     expect(ap.locator("#appContent")).to_contain_text(number)
-    expect(ap.locator(".suite-object").get_by_text("Approved for payment", exact=True)).to_be_visible()
+    expect(ap.locator(".rec-std-head").get_by_text("Approved for payment", exact=True)).to_be_visible()
     expect(ap.get_by_text("₹48,300.00", exact=True).filter(visible=True).first).to_be_visible()
     assert run.q(
         "select i.status, i.total, l.po_no, l.qty, l.unit_price "
@@ -179,8 +179,8 @@ def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
                 finance.locator(".suite-confirm").get_by_role("button", name="Propose run", exact=True).click()
             assert posted.value.ok, posted.value.text()
             run_no = str(posted.value.json()["run"])
-            expect(finance.get_by_role("heading", name="Payment run", exact=True, level=1)).to_be_visible()
-            expect(finance.locator(".suite-object").get_by_text(run_no, exact=True)).to_be_visible()
+            expect(finance.locator(".rec-std-head h1")).to_contain_text("Payment run")
+            expect(finance.locator(".rec-std-head").get_by_text(run_no, exact=True)).to_be_visible()
             expect(finance.locator("#approveRun")).to_have_count(0)
             expect(finance.locator("#makeFile")).to_have_count(0)
 
