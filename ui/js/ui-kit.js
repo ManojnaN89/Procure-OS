@@ -678,8 +678,12 @@ const UI = {
     return `<span class="ap-star" aria-hidden="true">${this.AUTOPILOT_STAR}</span>`;
   },
 
-  /** Column widths of a work list by what the column holds (`type` on a `dataTable` column); the item column takes the rest. */
-  COLUMN_WIDTHS: { select: 36, doc: 168, qty: 96, date: 96, person: 160, route: 104, status: 176, money: 124, next: 116 },
+  /**
+   * Column widths of a work list by what the column holds (`type` on a `dataTable` column); the item column takes the
+   * rest. doc, qty, person, date, status, money and next add up to 848 px, so the item column keeps 200 px in the
+   * 1,062 px card at 1440 with the menu open; a tab that adds select or route drops another column.
+   */
+  COLUMN_WIDTHS: { select: 36, doc: 160, qty: 88, date: 92, person: 132, route: 96, status: 152, money: 116, next: 108 },
 
   /** A date in a list: "23 Dec", with the year only when it is not this year. */
   listDate(value) {

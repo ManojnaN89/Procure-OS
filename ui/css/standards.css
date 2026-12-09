@@ -27,7 +27,7 @@
 .suite-table.is-worklist :is(th, td).num { text-align: end; font-variant-numeric: tabular-nums; }
 .suite-table.is-worklist :is(th, td).table-date { text-align: start; }
 @media (width > 900px) {
-  .suite-table-scroll:has(> .suite-table.is-worklist) { overflow-x: hidden; }
+  .suite-table-scroll:has(> .suite-table.is-worklist) { overflow-x: auto; } /* a list over the width budget shows a bar, never hides Next step */
   .suite-table-scroll .suite-table.is-worklist { table-layout: fixed; inline-size: 100%; min-width: 0; }
   .suite-table.is-worklist :is(th, td) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
   .suite-table.is-worklist td :is(.suite-cell-text, .suite-record, .pill, .badge) {
@@ -57,11 +57,11 @@
 .rec-std-head:has(.suite-overflow[open]) { overflow: visible; }
 .rec-std-trail .rec-train-compact { padding: 0; }
 
-/* The More menu: plain rows, not a stack of bordered buttons */
-.suite-overflow-body > :is(.btn, a, button) {
+/* The header's More menu: plain rows, not a stack of bordered buttons */
+.rec-std-head .suite-overflow-body > :is(.btn, a, button) {
   justify-content: flex-start; inline-size: 100%; min-height: 32px; border-color: transparent; background: transparent;
 }
-.suite-overflow-body > :is(.btn, a, button):hover { background: var(--color-hover); border-color: transparent; }
+.rec-std-head .suite-overflow-body > :is(.btn, a, button):hover { background: var(--color-hover); border-color: transparent; }
 
 /* ---- History: When, Who, What, oldest first ---- */
 .tl-table :is(th, td).tl-when, .tl-table th:first-child { inline-size: 12rem; white-space: nowrap; text-align: start; color: var(--color-text-secondary); }
