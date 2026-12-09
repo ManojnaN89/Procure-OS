@@ -3,14 +3,15 @@ const ShortagesView = {
   categories: {
     none: ["Not covered", "No request yet"],
     buying: ["Being bought", "Requests, RFQs and orders in progress"],
-    late: ["Arriving late", "Expected after the need-by date"],
+    late: ["Arriving late", "Expected after the due date"],
     stock: ["Covered by stock check", "Set aside from store stock"],
   },
 
-  headings: ["Part", "Needed / short", "For order or material request", "What is being done", "Expected vs need-by", "Owner", "Next step"],
+  headings: ["Part", "Needed / short", "For order or material request", "What is being done", "Expected vs due date", "Owner", "Next step"],
 
   async render(container, params = {}) {
     UI.loadStyles("/css/shortages.css");
+    this.container = container;
     container.innerHTML = `<div class="material-shortages">
       <div class="page-header page-header-row">
         <div><h1>Material Shortages</h1>
@@ -88,6 +89,8 @@ const ShortagesView = {
     body.addEventListener("click", (event) => {
       const button = event.target.closest("[data-sh-remind]");
       if (button) void this.remind(button, shown[Number(button.dataset.shRemind)]);
+      const create = event.target.closest("[data-sh-create]");
+      if (create) void this.create(create, shown[Number(create.dataset.shCreate)], () => this.render(this.container, params));
     });
     exportButton.hidden = false;
     exportButton.addEventListener("click", () => this.export(shown));
@@ -137,7 +140,7 @@ const ShortagesView = {
       <td class="sh-part">${part}${this.sub([r.item_code, r.plant].filter(Boolean).join(" · "))}</td>
       <td class="sh-right sh-date">${escapeHtml(UI.quantity(r.need_qty, r.uom))}
         <div class="${r.category === "stock" ? "sh-ok" : "sh-late"}">${escapeHtml(UI.quantity(r.short_qty))} short</div></td>
-      <td>${order} <span class="cell-muted sh-date">need by ${UI.date(r.need_by, { short: true })}</span>${this.sub(r.product_name)}</td>
+      <td>${order} <span class="cell-muted sh-date">due ${UI.date(r.need_by, { short: true })}</span>${this.sub(r.product_name)}</td>
       <td>${doc ? `<div>${doc}</div>` : ""}${UI.statusChip(this.stage(r), r.stage === "submitted" ? "waiting" : tone)}${fromStock}</td>
       <td class="sh-date">${this.timing(r)}</td>
       <td>${escapeHtml(r.owner || "Unassigned")}</td>
@@ -161,10 +164,7 @@ const ShortagesView = {
   nextStep(row, index) {
     if (row.category === "stock") return this.sub(row.issued ? "—" : "Issue on start");
     if (row.category === "none" && row.can_create) {
-      const query = new URLSearchParams({
-        item: row.item_code, qty: row.short_qty, location: row.location_code, need: row.need_by,
-      });
-      return `<a class="btn btn-sm btn-primary" href="#/requisitions/new?${escapeHtml(query.toString())}">Create request</a>`;
+      return `<button class="btn btn-sm btn-primary" type="button" data-sh-create="${index}">Create request</button>`;
     }
     if (row.can_remind) return `<button class="btn btn-sm" type="button" data-sh-remind="${index}">Send reminder</button>`;
     if ((row.category === "late" || row.document_type === "rfq") && /^[^\s@,;?&#]+@[^\s@,;?&#]+$/.test(row.buyer_email || "")) {
@@ -174,6 +174,27 @@ const ShortagesView = {
     }
     if (row.category === "none") return this.sub("Arrange a purchase request");
     return this.sub(row.document_type === "po" && row.expected && !row.late_days ? "Receive on arrival" : "Review supply");
+  },
+
+  /** Makes the purchase request for a confirmed shortage (or opens the one already buying for it); a second click opens it. */
+  async create(button, row, reload) {
+    button.disabled = true;
+    const result = await API.postJSON("/api/shortages/request", { mr_no: row.mr_no, item_code: row.item_code });
+    if (!result.ok) {
+      UI.actionToast({ outcome: "The request was not created", detail: result.data?.detail, kind: "error" });
+      button.disabled = false;
+      return;
+    }
+    const no = result.data.request_no;
+    if (!no) {
+      UI.toast(`${row.item_name || row.item_code}: nothing is left to buy now.`, "info");
+    } else {
+      const note = result.data.created && result.data.unpriced
+        ? "No price on record, so the approver will ask for an estimate" : "";
+      UI.actionToast({ number: no, outcome: result.data.created ? "created" : "already open", next: result.data.next,
+        detail: note, href: `#/requisitions/${encodeURIComponent(no)}` });
+    }
+    await reload();
   },
 
   async remind(button, row) {
@@ -189,7 +210,7 @@ const ShortagesView = {
 
   export(rows) {
     UI.downloadRows("material-shortages.csv",
-      ["Part", "Code", "Plant", "Needed", "Short", "Unit", "Production order", "Need by", "Product",
+      ["Part", "Code", "Plant", "Needed", "Short", "Unit", "Production order", "Due date", "Product",
         "Status", "Document", "Expected", "Order by", "Owner", "Role"],
       rows.map((r) => [r.item_name, r.item_code, r.plant, r.need_qty, r.short_qty, r.uom, r.order_no, r.need_by,
         r.product_name, this.stage(r), r.document_no, r.expected, r.order_by, r.owner, r.owner_role]));

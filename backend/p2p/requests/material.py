@@ -235,9 +235,12 @@ def _shortfall_request(
     as_of: date,
     department: str | None,
     requester: str | None,
+    *,
+    allow_unpriced: bool = False,
 ) -> list[list[BuyLink]]:
     """The draft purchase request for what a material request lacks (in memory), and per line the material request
-    line it buys for and how much of it. Items with no price at all are left out and listed."""
+    line it buys for and how much of it. Items with no price at all are left out and listed, unless a person asked for
+    the purchase (`allow_unpriced`): then the line is written with no estimate and the approver sees that."""
     info = drafts.item_info(db, [ln["item_code"] for ln, _ in short])
     # the account each material request was raised for (a person's manual request names one); else the department's
     accounts = {
@@ -274,8 +277,9 @@ def _shortfall_request(
         )
         if estimate is None:
             checked.unpriced.append(ln["item_code"])
-            continue
-        price = estimate.price
+            if not allow_unpriced:
+                continue
+        price = estimate.price if estimate else None
         lines.append(
             drafts.DraftLine(
                 item_code=ln["item_code"],
@@ -284,7 +288,7 @@ def _shortfall_request(
                 uom=unit,
                 base_qty=qty * factor,
                 est_price=price,
-                value=round_money(qty * price),
+                value=round_money(qty * price) if price is not None else Decimal(0),
                 need_by=ln["need_by"],
                 gl_code=mr_gl or (str(item["gl"]) if item["gl"] is not None else None),
                 reason=(
@@ -293,7 +297,7 @@ def _shortfall_request(
                 ),
                 category_code=item["category_code"],
                 project_code=ln.get("project_code"),
-                est_source=estimate.source,
+                est_source=estimate.source if estimate else None,
                 cost_centre_code=mr_cost_centre
                 or drafts.cost_centre(db, department or ln["department_code"], ln["location_code"]),
             )
@@ -362,6 +366,7 @@ def _reserve_and_buy(
     line_ids: set[int] | None = None,
     pending_cuts: list[reservation.Cut] | None = None,
     submitting_requester: str | None = None,
+    allow_unpriced: bool = False,
 ) -> CheckResult:
     """Set stock aside and buy shortfalls when a storekeeper confirms a check or Autopilot admits demand.
 
@@ -423,7 +428,11 @@ def _reserve_and_buy(
     for mr_no, checked in by_request.items():
         dept = checked.department or department
         links = (
-            _shortfall_request(db, checked, short[mr_no], as_of, dept, submitting_requester) if mr_no in short else []
+            _shortfall_request(
+                db, checked, short[mr_no], as_of, dept, submitting_requester, allow_unpriced=allow_unpriced
+            )
+            if mr_no in short
+            else []
         )
         # A personal submission covers only this person's shortfall and keeps them out of its approval chain.
         if not submitting_requester:
@@ -499,6 +508,57 @@ def _reserve_and_buy(
     if tenant:
         _after_check(db, tenant, result, places, as_of)
     return result
+
+
+def _live_request(db: Session, line_ids: list[int]) -> str | None:
+    """The purchase request already buying for these material request lines, if one is alive (the shortages list reads
+    the same: a cancelled or rejected request stops counting)."""
+    found = db.execute(
+        text(
+            "select b.request_no from material_request_buy b "
+            "join request_line rl on rl.request_no = b.request_no and rl.line_no = b.request_line_no "
+            "join request r on r.no = b.request_no "
+            "where b.mr_line_id = any(:ids) and b.qty > 0 and rl.status <> 'cancelled' "
+            "and r.status not in ('cancelled', 'rejected') order by b.id limit 1"
+        ),
+        {"ids": line_ids},
+    ).scalar()
+    return str(found) if found else None
+
+
+def buy_shortfall(
+    db: Session, actor: Actor, tenant: str, mr_no: str, item_code: str, *, requester: str | None
+) -> dict[str, Any]:
+    """A person's click on a confirmed shortage: the purchase request for what is still short of one item on one
+    material request, sent into approval. A live purchase request already buying for it is returned instead, so a second
+    click makes nothing. Nothing more is set aside from stock (the check decided that). An item with no price at all is
+    written with no estimate; the approver is told and decides it."""
+    line_ids = [
+        int(r)
+        for r in db.execute(
+            text(
+                "select id from material_request_line where mr_no = :m and item_code = :i and status = 'open' "
+                "order by line_no"
+            ),
+            {"m": mr_no, "i": item_code},
+        ).scalars()
+    ]
+    if not line_ids:
+        raise MaterialError(f"{mr_no} has no open line for {item_code}")
+    if no := _live_request(db, line_ids):
+        return {"request_no": no, "created": False, "unpriced": False}
+    result = _reserve_and_buy(
+        db, actor, tenant=tenant, submit=True, only_mr=mr_no, line_ids=set(line_ids),
+        caps={i: Decimal(0) for i in line_ids}, submitting_requester=requester, allow_unpriced=True,
+    )  # fmt: skip
+    checked = next((c for c in result.requests if c.mr_no == mr_no), None)
+    made = checked.request.no if checked and checked.request else None
+    # nothing made: another click got there first, or nothing is short any more (or the need is still under review)
+    return {
+        "request_no": made or _live_request(db, line_ids),
+        "created": made is not None,
+        "unpriced": bool(checked and checked.unpriced),
+    }
 
 
 def store_check(

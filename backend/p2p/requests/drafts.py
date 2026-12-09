@@ -144,7 +144,9 @@ class DraftLine:
     qty: Decimal
     uom: str
     base_qty: Decimal
-    est_price: Decimal
+    est_price: (
+        Decimal | None
+    )  # None: nothing to estimate it with; the approver is told, and the value counts as nothing
     value: Decimal
     need_by: date
     gl_code: str | None
