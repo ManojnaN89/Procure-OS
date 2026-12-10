@@ -408,7 +408,9 @@ const ControlTowerView = {
     const show = (group, budget, opener) => {
         UI.openPreview(preview, {
           id: "budget-preview", title: group.holder(budget),
-          status: UI.pill(...(budget.over ? ["Over budget", "blocked"] : budget.near ? ["Near limit", "waiting"] : ["Within budget", "done"])),
+          // the Budgets page's words and rule: a chip only near or over the limit, plain words within it
+          status: budget.over ? UI.statusChip("Over budget", "rejected") : budget.near ? UI.statusChip("Near limit", "waiting")
+            : UI.statusChip("Within budget", "approved", { act: false }),
           owner: "Finance", amount: UI.money(budget.budget, true), nextStep: budget.over ? "Review commitments and spending" : "",
           facets: [["Account", this.esc(this.accountName(budget))], ["Available", UI.money(budget.left, true)]],
           items: UI.facts([["Held by requests", UI.money(budget.held_by_requests, true)],

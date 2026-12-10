@@ -378,7 +378,7 @@ const DecisionPage = {
     }).join("");
     const why = `<p class="dec-line"><button type="button" class="btn-link" data-why aria-expanded="false">Why?</button></p><div data-why-body hidden>${UI.stockInsight(check)}</div>`;
     return [
-      { key: "lines", label: "Lines", count: (check.lines || []).length, html: this.table("Lines", [["#"], ["Item"], ["Needed", "num"], ["In stock", "num"], ["Set aside", "num"], ["Short", "num"], ["Due date"]], rows) + why },
+      { key: "lines", label: "Lines", count: (check.lines || []).length, html: this.table("Lines", [["#"], ["Item"], ["Needed", "num"], ["In stock", "num"], ["Set aside", "num"], ["Short", "num"], ["Due"]], rows) + why },
       { key: "history", label: "History", html: this.history(head.history || []) },
     ];
   },

@@ -93,7 +93,7 @@ const DecisionsView = {
     });
     return UI.dataTable({
       label: "My decisions", empty: "No decisions recorded yet.", open: true, worklist: true,
-      columns: [{ key: "document", label: "Number", type: "doc" }, { key: "stage", label: "Now" },
+      columns: [{ key: "document", label: "Number", type: "doc" }, { key: "stage", label: "Where it is now" },
         { key: "owner", label: "With", type: "person" }, { key: "date", label: "Decided on", type: "date" },
         { key: "decision", label: "Decision", type: "status" }, UI.nextStepColumn()],
       rows: rows.map((item) => {
@@ -101,8 +101,10 @@ const DecisionsView = {
         const date = String(item.decided_at || "").slice(0, 10);
         return {
           key: `${item.kind}:${item.id}`, values: { document: item.record, decision: item.decision, date, stage: item.stage, owner: item.next_owner },
-          cells: { document: UI.documentNumber(item.record), stage: this.esc(this.stageWords(item.stage)),
-            owner: this.esc(item.next_owner || item.message || "—"), date,
+          // the stage, and what it waits for in the same cell; With is only ever a person or a role
+          cells: { document: UI.documentNumber(item.record),
+            stage: UI.tableText([this.stageWords(item.stage), !item.next_owner && item.message ? item.message : ""].filter(Boolean).join(" · ")),
+            owner: this.esc(item.next_owner || "—"), date,
             decision: UI.statusChip(this.statusWords(item.decision), item.decision === "rejected" ? "rejected" : "approved", { act: false }),
             actions: UI.nextStep("View", { href, title: `View ${item.record}` }) },
         };
@@ -176,7 +178,7 @@ const DecisionsView = {
           }
           if (refused.length) UI.toast(refused.map(([no, reason]) => `${no} · ${reason}`).join(" · "), "error");
           if (wrap.isConnected && Router.turn === turn) await this.render(wrap.closest("#appContent"));
-        } catch (error) { UI.toast(error.message || "Approval failed", "error"); }
+        } catch (error) { UI.toast(error.detail || (error instanceof TypeError ? "" : error.message) || "The approval did not go through. Try again.", "error"); }
       },
     });
   },

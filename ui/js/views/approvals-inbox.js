@@ -98,7 +98,8 @@ const ApprovalsInbox = {
       bulk.onclick = () => {
         const rows = table.selected().map((href) => ApprovalsFeed.rows.find((entry) => entry.href === href)).filter(Boolean);
         if (!rows.length) return;
-        UI.confirmInline(bulk, { question: `Approve ${plural(rows.length, "decision")}?`, onYes: () => this.approve(rows) });
+        UI.confirmInline(bulk, { question: `Approve ${plural(rows.length, "decision")}?`, onYes: () => this.approve(rows).catch((error) =>
+          UI.toast(error instanceof TypeError ? "The approval did not go through. Try again." : error.message, "error")) });
       };
     }
   },
