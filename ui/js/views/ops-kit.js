@@ -113,16 +113,18 @@ const OpsKit = {
   /**
    * The one-line trail under a record header. Each step is { name, doneName, done, part, bad, skipped, href, lines, title }:
    * `name` is the step to come ("Approval"), `doneName` its words once done ("Approved"). A step before a done step is
-   * done too. The first step not done is the current one, none when `stopped` (cancelled, rejected, closed).
+   * done too, unless it is marked `now` (a step waiting again, like a new stock check). The current step is the one
+   * marked `now`, else the first step not done; none when `stopped` (cancelled, rejected, closed).
    */
   trail(steps, { label = "Progress", stopped = false } = {}) {
     const given = steps.filter(Boolean);
     const last = given.map((step) => Boolean(step.done)).lastIndexOf(true);
     const list = given.map((step, at) => {
-      const done = Boolean(step.done) || (at < last && !step.skipped);
+      const done = !step.now && (Boolean(step.done) || (at < last && !step.skipped));
       return { ...step, done, name: done && step.doneName ? step.doneName : step.name };
     });
-    const now = stopped ? -1 : list.findIndex((step) => !step.done && !step.skipped);
+    const marked = list.findIndex((step) => step.now);
+    const now = stopped ? -1 : marked >= 0 ? marked : list.findIndex((step) => !step.done && !step.skipped);
     return UI.recordTrail({ label, steps: list, now, plain: true, compact: true });
   },
 

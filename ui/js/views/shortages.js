@@ -158,9 +158,9 @@ const ShortagesView = {
     return OpsKit.status(late && row.category === "late" ? late : this.stage(row), { act, tone, reason });
   },
 
-  /** The one button of a row: Create request, Remind the approver, Follow up with the buyer, else View. */
+  /** The one button of a row: Request (create the purchase request), Remind the approver, Follow up with the buyer, else View. */
   nextStep(row, index) {
-    if (row.category === "none" && row.can_create) return UI.nextStep("Create request", { data: { shCreate: index } });
+    if (row.category === "none" && row.can_create) return UI.nextStep("Request", { data: { shCreate: index }, title: "Create a purchase request" });
     if (row.can_remind) return UI.nextStep("Remind", { data: { shRemind: index }, title: "Remind the approver" });
     if ((row.category === "late" || row.document_type === "rfq") && /^[^\s@,;?&#]+@[^\s@,;?&#]+$/.test(row.buyer_email || "")) {
       const subject = encodeURIComponent(`${row.order_no} · ${row.item_code} · ${row.document_no}`);

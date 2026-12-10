@@ -9,3 +9,8 @@
 /* Fields of a form page sit in the form grid, never in a wrapping decision bar */
 .ops-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); align-items: start; }
 .ops-form-grid > .field-wide { grid-column: 1 / -1; }
+
+/* The receive page uses the page's full width so every column (Rejected included) shows without scrolling */
+.ops-record .suite-receive { width: 100%; }
+.ops-record .suite-receive .suite-receive-lines [data-label="Received now"] { inline-size: 150px; min-width: 120px; }
+.ops-record .suite-receive .suite-receive-lines [data-label="Rejected"] { inline-size: 130px; }

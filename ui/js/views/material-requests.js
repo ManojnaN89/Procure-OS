@@ -376,7 +376,8 @@ const MaterialRequestsView = {
     const issued = lines.some((line) => Number(line.issued_qty) > 0);
     return OpsKit.trail([
       { name: "Requested", done: true, lines: [r.created_at ? UI.listDate(OpsKit.day(r.created_at)) : ""].filter(Boolean) },
-      { name: "Stock check", done: confirmed || this.setAside(r), bad: ["sent_back", "rejected"].includes(r.store_check_status),
+      { name: "Stock check", done: confirmed || this.setAside(r), now: r.status === "open" && r.store_check_status === "proposed",
+        lines: r.store_check_status === "proposed" ? ["to confirm"] : [], bad: ["sent_back", "rejected"].includes(r.store_check_status),
         href: r.store_check_no && typeof StoreCheckView !== "undefined" ? StoreCheckView.href(r.store_check_no) : "" },
       { name: "Stock set aside", done: !lacking.length && this.setAside(r), part: this.setAside(r) && lacking.length > 0 },
       (buys.length || lacking.length > 0) && { name: "Purchase request", doneName: "Purchase requested",
