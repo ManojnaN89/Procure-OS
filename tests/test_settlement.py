@@ -299,3 +299,65 @@ def test_a_payment_fully_covered_by_a_note_is_settled_when_the_file_is_made(ledg
         ).scalar_one()
         == "nothing to pay"
     )
+
+
+def _twin(ledger: Session, pay_no: str, twin: str) -> str:  # noqa: F811
+    """A second payment of the same run and amount, still in the bank file."""
+    ledger.execute(
+        text(
+            "insert into payment select (jsonb_populate_record(null::payment, to_jsonb(p) || "
+            "jsonb_build_object('no', cast(:t as text), 'status', 'in_file', 'utr', null, 'settled_line_id', null))).* "
+            "from payment p where p.no = :n"
+        ),
+        {"t": twin, "n": pay_no},
+    )
+    return twin
+
+
+def _bank_line(ledger: Session, key: str, direction: str, user_id: int) -> int:  # noqa: F811
+    return int(
+        ledger.execute(
+            text(
+                "insert into bank_statement_line (line_key, row_no, value_date, narration, amount, status, imported_by, "
+                "direction) values (:k, 1, '2026-11-12', 'NEFT', 1180.00, 'open', :u, :d) returning id"
+            ),
+            {"k": key, "u": str(user_id), "d": direction},
+        ).scalar_one()
+    )
+
+
+def test_one_bank_line_settles_or_returns_one_payment_only(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given a filed run and two more payments of the same amount still in the bank file
+    pin_today(date(2026, 11, 12))
+    finance, approver, _ = _people(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    run_no = _propose(ledger, finance, date(2026, 11, 12))
+    _file(ledger, outbox, run_no, finance, approver)
+    pay_no = str(ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one())
+    twin = _twin(ledger, pay_no, f"{pay_no}-B")
+    debit = _bank_line(ledger, "debit-1", "debit", finance)
+    ledger.commit()
+    pin_today(date(2026, 11, 13))
+
+    # when one debit line settles the first payment, then it cannot settle the second
+    settlement.settle_by_line(ledger, pay_no, debit, finance, tenant=ledger.info["slug"])
+    with pytest.raises(InvoiceError, match="already used"):
+        settlement.settle_by_line(ledger, twin, debit, finance, tenant=ledger.info["slug"])
+    ledger.rollback()
+    assert ledger.execute(text("select status from payment where no = :n"), {"n": twin}).scalar_one() == "in_file"
+
+    # and one credit line returns one payment: a second return on it is refused and the line is used up
+    credit = _bank_line(ledger, "credit-1", "credit", finance)
+    ledger.commit()
+    settlement.failed(
+        ledger, twin, finance, reason="account closed", value_date=date(2026, 11, 12), bank_line_id=credit,
+        tenant=ledger.info["slug"],
+    )  # fmt: skip
+    with pytest.raises(InvoiceError, match="already used"):
+        settlement.reversed(ledger, pay_no, finance, reason="bank reversed it", bank_line_id=credit)
+    ledger.rollback()
+    assert ledger.execute(text("select status from payment where no = :n"), {"n": pay_no}).scalar_one() == "settled"
+    assert ledger.execute(
+        text("select status, payment_no from bank_statement_line where id = :i"), {"i": credit}
+    ).one() == ("confirmed", twin)

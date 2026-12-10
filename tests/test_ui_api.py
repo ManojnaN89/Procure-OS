@@ -271,6 +271,42 @@ def test_a_new_alert_is_pushed_to_an_open_connection_and_only_to_the_right_perso
     assert got["message"] == "for everyone" and got["severity"] == "high" and got["read"] is False
 
 
+def _run_step(env: Env, thread: str, user_id: int, tool: str) -> None:
+    run = env.db.execute(
+        text("insert into agent_run (thread_id, agent, input, user_id) values (:t, 'assistant', 'q', :u) returning id"),
+        {"t": thread, "u": user_id},
+    ).scalar_one()
+    env.db.execute(
+        text("insert into agent_step (run_id, kind, name, detail) values (:r, 'tool', :n, '{}')"),
+        {"r": run, "n": tool},
+    )
+    env.db.commit()
+
+
+def test_a_session_trail_shows_a_person_only_the_steps_of_their_own_runs(env: Env) -> None:
+    # given the admin's session and the requester's session
+    _run_step(env, "s-admin", env.admin, "admin_secret_tool")
+    _run_step(env, "s-mine", env.other, "my_tool")
+    requester = env.h(env.other, "Requester")
+
+    # when the requester (no trail screen) names the admin's session, then nothing comes back; their own, their step
+    assert client.get("/api/trail?session_id=s-admin", headers=requester).json() == []
+    assert [r["skill"] for r in client.get("/api/trail?session_id=s-mine", headers=requester).json()] == ["my_tool"]
+    # and the whole trail is still refused; the admin, who decides on agent work, reads any session
+    assert client.get("/api/trail", headers=requester).status_code == 403
+    every = client.get("/api/trail?session_id=s-mine", headers=env.h(env.admin, "Admin")).json()
+    assert [r["skill"] for r in every] == ["my_tool"]
+
+
+def test_the_live_trail_pushes_a_person_only_the_steps_of_their_own_runs(env: Env) -> None:
+    with client.websocket_connect(f"/ws/trail/s-2?token={env.token(env.other, 'Requester')}") as ws:
+        _run_step(env, "s-2-admin", env.admin, "admin_secret_tool")
+        _run_step(env, "s-2", env.other, "my_tool")
+        got = _receive_json(ws, 30)  # the pusher checks every two seconds
+
+    assert got["skill"] == "my_tool"
+
+
 def test_a_connection_without_a_valid_token_is_refused(env: Env) -> None:
     for token in ("", "garbage"):
         with pytest.raises(WebSocketDisconnect), client.websocket_connect(f"/ws/notifications?token={token}") as ws:

@@ -124,8 +124,8 @@ def purchase(
         lines.append(_line(ledger(maps, "rcm_payable"), credit=charged, narration=f"Reverse charge on {no}", **party))
     if tds:
         lines.append(_line(ledger(maps, "tds_payable"), credit=tds, narration=f"TDS on {no}", **party))
-    debits = sum((ln.debit for ln in lines), ZERO) - sum((ln.credit for ln in lines), ZERO)
-    payable = (debits - tds).quantize(PAISE)
+    # what is left to owe: the debits net of the credits above (TDS and reverse charge are already among them)
+    payable = (sum((ln.debit for ln in lines), ZERO) - sum((ln.credit for ln in lines), ZERO)).quantize(PAISE)
     if payable:
         lines.append(_line(ledger(maps, _payable(msme)), credit=payable, narration=f"Invoice {no}", **party))
     return Voucher("purchase", no, on, event_period, tuple(lines))
@@ -144,23 +144,30 @@ def note(
     tax: Mapping[str, Decimal],
     msme: bool,
     maps: Mapping[str, Ledger],
+    issuer: str = "supplier",
 ) -> Voucher:
-    """A credit or debit note: the purchase's lines reversed against payables."""
+    """A credit or debit note against payables. A credit note, or our own debit note, lowers what we owe: the
+    purchase's lines reversed. A debit note the supplier issued raises it: posted like a purchase."""
     party, lines = _party(supplier, supplier_name, gstin), []
+    raises = kind == "debit_note" and issuer == "supplier"
+
+    def post(led: Ledger, amount: Decimal, ref: str | None, narration: str) -> Line:
+        debit, credit = (amount, ZERO) if raises else (ZERO, amount)
+        return _line(led, debit=debit, credit=credit, reference=ref, narration=narration, **party)
+
     for gl, amount, ref in gl_lines:
         if amount:
-            lines.append(_line(ledger(maps, gl), credit=amount, reference=ref, narration=f"Note {no}", **party))
+            lines.append(post(ledger(maps, gl), amount, ref, f"Note {no}"))
     for head, amount in tax.items():
         if amount:
-            lines.append(
-                _line(ledger(maps, tax_ledger(head)), credit=amount, narration=f"{head.upper()} on {no}", **party)
-            )
-    total = sum((ln.credit for ln in lines), ZERO)
+            lines.append(post(ledger(maps, tax_ledger(head)), amount, None, f"{head.upper()} on {no}"))
+    total = sum((ln.debit + ln.credit for ln in lines), ZERO)
     payable = ledger(maps, _payable(msme))
-    if kind == "credit_note":
-        lines.insert(0, _line(payable, debit=total, narration=f"Credit note {no}", **party))
+    words = "Credit note" if kind == "credit_note" else "Debit note"
+    if raises:
+        lines.append(_line(payable, credit=total, narration=f"{words} {no}", **party))
     else:
-        lines.append(_line(payable, credit=total, narration=f"Debit note {no}", **party))
+        lines.insert(0, _line(payable, debit=total, narration=f"{words} {no}", **party))
     return Voucher(kind, no, on, event_period, tuple(lines))
 
 

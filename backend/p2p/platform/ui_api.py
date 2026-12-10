@@ -394,11 +394,15 @@ def trail(
     db: Db, ctx: Ctx, session_id: str | None = None, agent: str | None = None, limit: int = 100
 ) -> list[dict[str, Any]]:
     # Everything the company's agents did. The interface sends its chat session, but agents also work on their own: a
-    # person reads their own chat session (its id is theirs alone), the whole trail is for those who decide on agent work.
-    if not session_id:
+    # person reads the steps of their own runs in a session, the whole trail is for those who decide on agent work.
+    whole = can_any(db, ctx.user_id, *SCREENS["trail"])
+    if not session_id and not whole:
         need_screen(db, ctx.user_id, "trail")
     extra = (" and r.agent = :agent" if agent else "") + (" and r.thread_id = :sid" if session_id else "")
-    params = {k: v for k, v in (("agent", agent), ("sid", session_id)) if v}
+    extra += "" if whole else " and r.user_id = :me"
+    params: dict[str, Any] = {k: v for k, v in (("agent", agent), ("sid", session_id)) if v}
+    if not whole:
+        params["me"] = ctx.user_id
     rows = _rows(db, f"{_TRAIL_SQL}{extra} order by s.id desc limit :n", n=min(limit, 500), **params)  # noqa: S608
     return [_trail_row(r) for r in rows]
 
@@ -4388,14 +4392,21 @@ async def ws_trail(ws: WebSocket, session_id: str, token: str = "") -> None:
     if who is None:
         await ws.close(code=4401)
         return
-    slug, _ = who
+    slug, user_id = who
+
+    def whole_trail() -> bool:
+        with Session(routing.engine_for(slug)) as db:
+            return can_any(db, user_id, *SCREENS["trail"])
+
+    # those who decide on agent work see every step as it happens; anyone else only the steps of their own runs
+    mine = "" if await run_in_threadpool(whole_trail) else " and r.user_id = :me"
     try:
         await _push_new_rows(
             ws,
             slug,
             "select coalesce(max(id), 0) from agent_step",
-            f"{_TRAIL_SQL} and s.id > :after order by s.id limit 50",  # noqa: S608
-            {},
+            f"{_TRAIL_SQL}{mine} and s.id > :after order by s.id limit 50",  # noqa: S608
+            {"me": user_id} if mine else {},
             _trail_row,
         )
     except WebSocketDisconnect:

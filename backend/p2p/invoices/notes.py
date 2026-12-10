@@ -126,6 +126,8 @@ def refund(db: Session, invoice_no: str, bank_line_id: int, amount: Decimal, use
     )
     if line is None:
         raise InvoiceError(f"bank line {bank_line_id} does not exist")
+    if line["status"] != "open":
+        raise InvoiceError(f"bank line {bank_line_id} is already {line['status']}")
     if line["direction"] != "credit":
         raise InvoiceError("a refund is a credit line on the bank statement")
     if D(line["amount"]) != amount:

@@ -15,7 +15,8 @@ from test_reconciliation import _production_order
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
 from p2p.orders import closure, short_close
-from p2p.platform import proposals
+from p2p.platform import proposals, users
+from p2p.platform.permissions import PermissionDenied
 from p2p.platform.sod import user
 
 D = Decimal
@@ -255,3 +256,43 @@ def test_given_a_waiting_short_close_when_the_named_person_rejects_it_then_the_r
     assert short.execute(text("select status from po_line")).scalar_one() == "part_received"
     assert short.execute(text("select count(*) from audit_event where action = 'po.short_close_rejected'")
                         ).scalar_one() == 1  # fmt: skip
+
+
+def test_given_two_dispatch_notes_when_previewed_then_the_receipt_is_taken_off_in_transit_once(short: Session) -> None:
+    # given 100 ordered, 40 received, and two notes of 40 each: 80 shipped, so 40 are still on the road
+    po_no, _logins = _goods(short, qty="100", price="220", received="40")
+    for shipped_on in ("2026-11-02", "2026-11-04"):
+        note = short.execute(
+            text(
+                "insert into dispatch_note (po_no, shipped_on, source, recorded_by, po_version) "
+                "values (:p, :d, 'portal', 'S1', 1) returning id"
+            ),
+            {"p": po_no, "d": shipped_on},
+        ).scalar_one()
+        short.execute(
+            text(
+                "insert into dispatch_note_line (note_id, po_line_no, qty, accepted_at_dispatch) values (:n, 1, 40, 0)"
+            ),
+            {"n": note},
+        )
+    short.commit()
+
+    seen = short_close.preview(short, po_no)
+
+    flags = {f["code"]: f["words"] for f in seen["flags"]}
+    assert flags.get("in_transit") == "40 dispatched on 04 Nov 2026"
+
+
+def test_given_a_login_with_no_person_when_it_decides_a_short_close_then_it_is_refused(short: Session) -> None:
+    # given a short-close waiting for the director (no deputy named), and a login no person stands behind
+    po_no, logins = _goods(short, qty="200", price="220", received="40")
+    asked = short_close.ask(short, None, po_no, logins["keeper"], "Supplier will not deliver the rest")
+    nobody = users.create_user(
+        short.info["slug"], f"nobody{short.info['sfx']}@x.example", "correct horse battery", "No Person", "Approver"
+    )
+
+    # when that login approves it, then it is refused and the order is unchanged
+    with pytest.raises(PermissionDenied):
+        proposals.approve(short, int(asked["proposal_id"]), nobody)
+    short.rollback()
+    assert short.execute(text("select status from po_line")).scalar_one() == "part_received"

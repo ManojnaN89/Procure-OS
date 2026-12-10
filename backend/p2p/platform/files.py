@@ -141,9 +141,9 @@ def download(
     row = db.execute(
         text("""
             select d.filename, d.content_type, d.storage_key, d.doc_type, d.uploaded_by, d.linked_type, d.linked_id,
-                exists (
-                    select 1 from email_message e where d.linked_type = 'email' and e.message_id = d.linked_id
-                    and e.direction = 'in' and e.linked_type = 'rfq'
+                (
+                    select e.linked_id from email_message e where d.linked_type = 'email' and e.message_id = d.linked_id
+                    and e.direction = 'in' and e.linked_type = 'rfq' limit 1
                 ) as rfq_reply
             from document d where d.id = :i
         """),
@@ -153,6 +153,11 @@ def download(
         raise HTTPException(404, "File not found")
     if row.rfq_reply and row.doc_type in {"email_raw", "email_attachment"}:
         permissions.need_screen(db, ctx.user_id, "quotations")
+        from p2p.invoices import track  # noqa: PLC0415 - the track pages build on the email and file services
+
+        # and the RFQ itself, in the caller's locations and departments, as the assistant reads it
+        if not track.Reader(db, ctx.user_id).has("rfq", str(row.rfq_reply), *permissions.SCREENS["quotations"]):
+            raise HTTPException(403, "You may not read the record this file belongs to")
     elif row.uploaded_by != ctx.user_id:  # other readers need the screen and the record the document belongs to
         _may_read(db, ctx.user_id, row.doc_type, row.linked_type, row.linked_id)
     try:

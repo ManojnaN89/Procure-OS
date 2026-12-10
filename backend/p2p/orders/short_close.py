@@ -145,10 +145,12 @@ def _flags(db: Session, po: dict[str, Any], lines: list[dict[str, Any]]) -> list
         out.append(closure_rules.Flag("advance_open", closure_rules.advance_words(advances[0].no, advances[0].amount)))
     transit = db.execute(
         text(
-            "select coalesce(sum(greatest(d.qty - pl.received_qty, 0)), 0), max(n.shipped_on) "
+            # per order line: all it shipped less what it received, so a receipt is taken off once, not once per note
+            "select coalesce(sum(greatest(t.shipped - t.received, 0)), 0), max(t.last) from ("
+            "select sum(d.qty) as shipped, pl.received_qty as received, max(n.shipped_on) as last "
             "from dispatch_note_line d join dispatch_note n on n.id = d.note_id "
             "join po_line pl on pl.po_no = n.po_no and pl.line_no = d.po_line_no "
-            "where n.po_no = :p and d.po_line_no = any(:l)"
+            "where n.po_no = :p and d.po_line_no = any(:l) group by pl.line_no, pl.received_qty) t"
         ),
         {"p": po["no"], "l": sorted(chosen)},
     ).first()
@@ -575,7 +577,8 @@ def _tell_need(db: Session, tenant: str | None, po: dict[str, Any], row: Any) ->
 @proposals.guard(ACTION)
 def _named(db: Session, payload: dict[str, Any], actor: Actor) -> None:
     code = org_code_of(db, int(actor.id)) if str(actor.id).isdigit() else None
-    if code not in (payload.get("approver"), payload.get("delegate")):
+    # a login with no person behind it is never the one named, even when no deputy is named either
+    if code is None or code not in (payload.get("approver"), payload.get("delegate")):
         from p2p.platform.permissions import PermissionDenied  # noqa: PLC0415
 
         raise PermissionDenied(f"this short-close is for {name_of(db, payload.get('approver'))} to decide")

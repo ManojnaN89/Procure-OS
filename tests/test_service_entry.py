@@ -395,6 +395,24 @@ def test_given_goods_without_an_order_when_the_store_records_them_then_they_wait
         unordered.raise_order(svc, svc.info["slug"], no, logins["buyer"], D("100"), as_of=TODAY)
 
 
+def test_given_a_receiver_with_no_person_record_when_they_order_the_same_goods_then_it_is_refused(
+    svc: Session, outbox: Outbox
+) -> None:  # noqa: F811
+    # given goods taken in by a login no person stands behind (kept as "user:<id>") and approved
+    _, logins = _sent(svc)
+    loner = users.create_user(svc.info["slug"], f"loner{uuid.uuid4().hex[:6]}@x.example", PASSWORD, "Lone", "Buyer")
+    no = _unordered(svc, loner)
+    assert svc.execute(text("select received_by from unordered_receipt where no = :n"), {"n": no}).scalar_one() == (
+        f"user:{loner}"
+    )
+    pid = svc.execute(text("select proposal_id from unordered_receipt where no = :n"), {"n": no}).scalar_one()
+    proposals.approve(svc, pid, logins["procurement"])
+
+    # when the same login raises the order, then segregation of duties refuses it
+    with pytest.raises(unordered.UnorderedError, match="segregation of duties"):
+        unordered.raise_order(svc, svc.info["slug"], no, loner, D("100"), as_of=TODAY)
+
+
 def test_given_an_approved_unordered_receipt_when_the_buyer_orders_it_then_the_store_receives_it_on_that_order(
     svc: Session, outbox: Outbox
 ) -> None:  # noqa: F811
