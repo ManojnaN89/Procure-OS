@@ -1,7 +1,8 @@
 """The Sourcing tab and the Approval & budget tab of the purchase requisition page. Read only, from existing tables.
 
 The sourcing map joins, for each request line, the RFQ it went to, the purchase orders made for it (a line split between
-suppliers has one order each, and a combined order carries only this line's part) and what has come in against them.
+suppliers has one order each, and a combined order carries only this line's part), what has come in against them and
+where the supplier's invoices on each order stand (Invoiced, Part paid, Paid).
 The approval payload says who decided and when, or that the system did and the reason stored, and the budget the
 decision was made against (as stored when the request was decided; today's figures while it is still a draft)."""
 
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 from p2p.approvals import rules as approval_rules
 from p2p.formulas.budget import left_after
 from p2p.formulas.money import format_qty, round_money
+from p2p.invoices.doc_tree import invoice_words
 from p2p.orders import line_view
 from p2p.platform.rows import rows
 
@@ -36,6 +38,21 @@ _ORDERS = """
       and p.status not in ('cancelled', 'rejected')
     order by 1, 2, 3
 """
+
+
+def _invoices_by_order(db: Session, po_nos: list[str]) -> dict[str, str]:
+    """Where the supplier's invoices on each order stand, in the Tracker's words (`doc_tree.invoice_words`)."""
+    if not po_nos:
+        return {}
+    bills: dict[str, list[dict[str, Any]]] = {}
+    for bill in rows(
+        db,
+        "select distinct il.po_no, i.no, i.type, i.status from invoice_line il join invoice i on i.no = il.invoice_no "
+        "where il.po_no = any(:p)",
+        p=po_nos,
+    ):
+        bills.setdefault(str(bill["po_no"]), []).append(bill)
+    return {po_no: invoice_words(found) for po_no, found in bills.items()}
 
 
 def _iso(value: datetime | date | None) -> str | None:
@@ -61,7 +78,9 @@ def sourcing_map(db: Session, request_no: str) -> list[dict[str, Any]]:
         rfqs[int(rfq["line_no"])] = {"no": rfq["no"], "status": rfq["status"]}  # the latest wins
     orders: dict[int, list[dict[str, Any]]] = {}
     rejected: dict[str, dict[int, Decimal]] = {}  # per order, read once
-    for order in rows(db, _ORDERS, n=request_no):
+    found = rows(db, _ORDERS, n=request_no)
+    invoiced = _invoices_by_order(db, sorted({str(order["po_no"]) for order in found}))
+    for order in found:
         got = order["received_qty"] or ZERO
         if order["po_no"] not in rejected:
             rejected[order["po_no"]] = line_view.rejected_by_line(db, order["po_no"])
@@ -79,6 +98,7 @@ def sourcing_map(db: Session, request_no: str) -> list[dict[str, Any]]:
                 "rejected": format_qty(turned_away),
                 "to_come": format_qty(max(order["qty"] - got, ZERO)),
                 "uom": order["uom"],
+                "invoice": invoiced.get(str(order["po_no"]), ""),
             }
         )
     return [

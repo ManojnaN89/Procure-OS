@@ -1017,9 +1017,15 @@ const PurchaseOrdersView = {
     const primary = !first ? "" : first.decision
       ? `<button type="button" class="btn btn-primary" id="${first.id}">${first.label}</button>`
       : UI.nextStep(first.label, { id: first.id, href: first.href });
-    const button = ({ id, label, href }) => href ? `<a class="btn" id="${id}" href="${this.esc(href)}">${label}</a>`
-      : `<button type="button" class="btn" id="${id}">${label}</button>`;
-    const item = (id, label) => `<button type="button" class="btn" id="${id}">${label}</button>`;
+    // the More rows: the shared menu row (UI.moreItem), an icon each; cancelling and rejecting are the red rows at the end
+    const ICONS = { poReceive: "package-import", poResend: "send", poSendBack: "arrow-back-up", poReject: "circle-x",
+      poReopen: "message-2", poShortWithdraw: "arrow-back", poReviseOpen: "edit", poCancelOpen: "circle-x",
+      poCloseOpen: "circle-check", poCompareOpen: "git-compare", poApprovalOpen: "scale", poAdvanceOpen: "cash",
+      poDownloadPdf: "file-download", poRemind: "bell", poInvoice: "file-invoice", poAckOpen: "checks", poSend: "send",
+      poResubmit: "send", poReviewChange: "eye" };
+    const DANGER = new Set(["poReject", "poCancelOpen"]);
+    const button = ({ id, label, href }) => UI.moreItem(label, { id, href, icon: ICONS[id] || "", danger: DANGER.has(id) });
+    const item = (id, label) => button({ id, label });
     const more = [
       ...rest.map(button),
       !waitingToReceive && receive && button(receive),
@@ -1027,7 +1033,8 @@ const PurchaseOrdersView = {
       may.approve && item("poSendBack", "Return"),
       may.approve && item("poReject", "Reject"),
       this.canReopen(po) && item("poReopen", "Reopen supplier answer"),
-      po.autopilot_release?.can_undo && `<button type="button" class="btn" data-po-undo title="Stop the automatic issue: this order is cancelled and a task for the buyer is made">Undo automatic issue</button>`,
+      po.autopilot_release?.can_undo && UI.moreItem("Undo automatic issue", { icon: "arrow-back-up", data: { poUndo: "" },
+        title: "Stop the automatic issue: this order is cancelled and a task for the buyer is made" }),
       po.closure?.short_closes?.some((row) => row.can_withdraw) && item("poShortWithdraw", "Withdraw balance closure"),
       may.revise && item("poReviseOpen", "Revise order"),
       may.cancel && item("poCancelOpen", "Cancel order"),
@@ -1035,7 +1042,7 @@ const PurchaseOrdersView = {
       Number(po.version) > 1 && item("poCompareOpen", "Compare versions"),
       po.approval && item("poApprovalOpen", "Approval and budget"),
       Auth.can("advance.request", "payment.view", "payment.approve", "po.send") && item("poAdvanceOpen", "Request advance"),
-      `<a class="btn" href="/api/purchase-orders/${encodeURIComponent(po.id)}/pdf" id="poDownloadPdf">Download PDF</a>`,
+      `<a class="btn btn-sm" href="/api/purchase-orders/${encodeURIComponent(po.id)}/pdf" id="poDownloadPdf"><i class="ti ti-file-download" aria-hidden="true"></i>Download PDF</a>`,
     ].filter(Boolean);
     const fields = may.approve ? DecisionsView.orderDecisionDialog(po, "po") : "";
     const note = [

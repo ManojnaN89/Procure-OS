@@ -7,13 +7,6 @@
 /* The approver's decision, only for the person whose turn it is. */
 .req-decision { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-block: 0 var(--space-3); }
 
-/* The one-line trail in the header: the record page's own step lines and big marks give way to the compact trail. */
-.req-page .rec-std-trail .rec-train-compact { display: flex; grid-template-columns: none; padding: 0; }
-.req-page .rec-std-trail .rec-train-compact > li { flex-direction: row; align-items: center; white-space: nowrap; }
-.req-page .rec-std-trail .rec-train-compact > li::before { display: none; }
-.req-page .rec-std-trail .rec-step-mark { width: 16px; height: 16px; margin: 0; }
-.req-page .rec-std-trail .rec-step-lines { display: inline-flex; gap: 4px; overflow-wrap: normal; white-space: nowrap; }
-.req-page .rec-std-trail .rec-step-lines br { display: none; }
 
 .req-record-tabs .cx-tabs { overflow-x: auto; }
 .req-record-tabs [role="tabpanel"]:not([hidden]) { margin-top: var(--space-2); }

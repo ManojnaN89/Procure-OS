@@ -148,9 +148,9 @@ test("Approve is the one primary of an approver; Return and Reject are under Mor
   assert.match(parts.primary, /class="btn btn-primary" id="poApprove">Approve</);
   assert.equal((parts.primary.match(/<button/g) || []).length, 1);
   const more = parts.more.join("");
-  assert.match(more, /id="poSendBack"[^>]*>Return</);
-  assert.match(more, /id="poReject"[^>]*>Reject</);
-  assert.match(more, /id="poApprovalOpen"[^>]*>Approval and budget</);
+  assert.match(more, /id="poSendBack"><i class="ti ti-arrow-back-up" aria-hidden="true"><\/i>Return</);
+  assert.match(more, /class="btn btn-sm is-danger" id="poReject"><i[^>]*><\/i>Reject</, "Reject is the red row");
+  assert.match(more, /id="poApprovalOpen"><i[^>]*><\/i>Approval and budget</);
   assert.doesNotMatch(more, /id="poApprove"/);
 });
 

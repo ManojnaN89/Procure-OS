@@ -62,14 +62,14 @@ const RequisitionsView = {
 
   /**
    * The buyer's tabs in the order the work flows, "All" last; To source is the default. A request is where its stage
-   * says; Ordered holds only orders still open. `state` heads the one column that changes with the tab.
+   * says; Ordered holds only orders still open. Every tab has the same columns, and a row the same status on each.
    */
   BUYER_VIEWS: [
-    { key: "waiting", label: "Waiting for approval", state: "Waiting for", test: (r) => ["pending", "submitted"].includes(r.workflow_status) },
-    { key: "approved", label: "To source", state: "Route", test: (r) => r.workflow_status === "approved" && r.stage === "sourcing" },
-    { key: "sourcing", label: "Getting quotes", state: "Quotes", test: (r) => r.workflow_status === "approved" && r.stage === "quotation" },
-    { key: "ordered", label: "Ordered", state: "Delivery", test: (r) => r.stage === "order" && !["received", "closed"].includes(r.status) },
-    { key: "all", label: "All", state: "Status", test: () => true },
+    { key: "waiting", label: "Waiting for approval", test: (r) => ["pending", "submitted"].includes(r.workflow_status) },
+    { key: "approved", label: "To source", test: (r) => r.workflow_status === "approved" && r.stage === "sourcing" },
+    { key: "sourcing", label: "Getting quotes", test: (r) => r.workflow_status === "approved" && r.stage === "quotation" },
+    { key: "ordered", label: "Ordered", test: (r) => r.stage === "order" && !["received", "closed"].includes(r.status) },
+    { key: "all", label: "All", test: () => true },
   ],
 
   viewKey() {
@@ -259,7 +259,7 @@ const RequisitionsView = {
     };
     const table = UI.dataTable({
       label: "Purchase requisitions", open: true, select: Boolean(pick), worklist: true,
-      columns: this.sourcing ? this.buyerColumns(view) : this.requesterColumns(),
+      columns: this.sourcing ? this.buyerColumns() : this.requesterColumns(),
       rows: rows.map((r) => ({
         key: r.id,
         highlight: r.id === this.highlight || recent(r),
@@ -268,8 +268,8 @@ const RequisitionsView = {
         values: { request: [r.title || r.id, ...(r.purchases || []).map((p) => p.id)].join(" "), amount: r.amount,
           due: this.sourcing ? r.earliest_need_by || r.need_by : r.need_by,
           item: (r.item_names || []).join(" "), items: this.itemCount(r), no: r.id,
-          requester: this.sourcing ? this.requesterName(r) : undefined, state: this.sourcing ? this.stateText(r, view.key) : undefined },
-        cells: this.sourcing ? this.buyerCells(r, view.key) : this.requesterCells(r),
+          requester: this.sourcing ? this.requesterName(r) : undefined, state: this.sourcing ? this.stateText(r) : undefined },
+        cells: this.sourcing ? this.buyerCells(r) : this.requesterCells(r),
       })),
       empty: view.emptyTitle || "No requests yet",
     });
@@ -308,17 +308,17 @@ const RequisitionsView = {
 
   /**
    * The buyer's list, one work-list table on every tab (ui/STANDARDS.md): one row per requisition (never per line),
-   * PR no. · Item · Qty · Due · Requester · the tab's state column · Value · Next step. The requester column is wide
+   * PR no. · Item · Qty · Due · Requester · Status · Value · Next step. The requester column is wide
    * enough for a full name.
    */
-  buyerColumns(view) {
+  buyerColumns() {
     return [
       { key: "no", label: "PR no.", type: "doc" },
       { key: "item", label: "Item" },
       { key: "qty", label: "Qty", type: "qty" },
       { key: "due", label: "Due", type: "date" },
       { key: "requester", label: "Requester", type: "person", width: this.REQUESTER_WIDTH },
-      { key: "state", label: view?.state || "Status", type: "status" },
+      { key: "state", label: "Status", type: "status" },
       { key: "amount", label: "Value", type: "money" },
       UI.nextStepColumn(),
     ];
@@ -415,30 +415,40 @@ const RequisitionsView = {
     return `<span class="suite-cell-text req-system" title="${this.esc(this.systemReason(r))}">${UI.autopilotStar()}${this.esc(this.requesterName(r))}</span>`;
   },
 
-  /** The tab's own state, never the tab's name again: [text, chip tone or "" for plain words, hover reason]. */
-  stateOf(r, tab) {
-    if (tab === "all") {
-      const own = this.buyerTab(r);
-      if (own === "waiting") return ["Waiting for approval", "waiting", `Waiting for ${r.waiting_for || "approval"}.`];
-      if (own === "approved") return ["To source", "", this.routeLine(r)];
-      tab = own || "all";
+  /**
+   * The row's status in the buying words (`BUYING_STATUS`): [text, chip tone or "" for plain words, hover reason]. One
+   * status per request, the same on its own tab and on All, so a row reads alike wherever it shows (owner, 10 Dec).
+   */
+  stateOf(r) {
+    const word = (key, suffix = "", reason = "") => {
+      const w = BUYING_STATUS[key];
+      return [suffix ? `${w.label} · ${suffix}` : w.label, w.act ? w.tone : "", reason];
+    };
+    const next = r.next_step || "";
+    switch (this.buyerTab(r)) {
+      case "waiting": {
+        const day = r.submitted_at ? UI.listDate(String(r.submitted_at).slice(0, 10)) : "";
+        const days = r.waiting_working_days != null ? ` for ${plural(r.waiting_working_days, "working day")}` : "";
+        return word("waiting_approval", "", `Waiting for ${r.waiting_for || "approval"}${days}${day ? `, since ${day}` : ""}.`);
+      }
+      case "approved": {
+        const route = this.routeLine(r);
+        if (r.action === "order" || (r.action === "source" && r.buy_step === "Create PO")) return word("ready_for_po", "", route);
+        if (r.action === "source" && r.buy_step === "Create RFQ") return word("rfq_to_create", "", route);
+        return word("to_source", "", route);
+      }
+      case "sourcing": {
+        const q = r.quotes || {};
+        if (q.ready) return word("quotes_in", "", next);
+        if (q.proposed) return word("award_to_approve", "", next);
+        if (r.action === "send") return word("rfq_to_send", "", next);
+        const closes = q.closes ? ` · closes ${UI.listDate(q.closes)}` : "";
+        return [`${q.in || 0} of ${plural(q.asked || 0, "quote")} in`, "",
+          `RFQ sent: ${q.in || 0} of ${plural(q.asked || 0, "supplier")} quoted${closes}. ${next}`.trim()];
+      }
+      case "ordered": return this.deliveryState(r);
+      default: return [r.status_word || UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), "", next];
     }
-    if (tab === "waiting") {
-      const day = r.submitted_at ? UI.listDate(String(r.submitted_at).slice(0, 10)) : "";
-      const days = r.waiting_working_days != null ? ` for ${plural(r.waiting_working_days, "working day")}` : "";
-      return [`${r.waiting_for || "Approver"}${day ? ` · ${day}` : ""}`, "", `Waiting for ${r.waiting_for || "approval"}${days}${day ? `, since ${day}` : ""}.`];
-    }
-    if (tab === "approved") return [this.routeWord(r), "", this.routeLine(r)];
-    if (tab === "sourcing") {
-      const q = r.quotes || {};
-      if (q.ready) return ["Ready to award", "waiting", r.next_step || ""];
-      if (q.proposed) return ["Award with Manager", "", r.next_step || ""];
-      if (r.action === "send") return ["RFQ to send", "waiting", r.next_step || ""];
-      const closes = q.closes ? ` · closes ${UI.listDate(q.closes)}` : "";
-      return [`${q.in || 0} of ${q.asked || 0} in`, "", `${q.in || 0} of ${plural(q.asked || 0, "supplier")} quoted${closes}. ${r.next_step || ""}`.trim()];
-    }
-    if (tab === "ordered") return this.deliveryState(r);
-    return [r.status_word || UI.sentenceCase(String(r.status || "").replace(/_/g, " ")), "", r.next_step || ""];
   },
 
   /** Where the open orders stand, the one most in need of a person first. */
@@ -446,21 +456,22 @@ const RequisitionsView = {
     const orders = (r.orders || []).filter((o) => !["received", "closed"].includes(o.status));
     const has = (...statuses) => orders.some((o) => statuses.includes(o.status));
     const reason = r.next_step || "";
-    if (has("draft", "submitted")) return ["PO to approve", "waiting", `The purchase order waits for its approval. ${reason}`.trim()];
-    if (has("approved")) return ["PO to send", "waiting", reason];
-    if (orders.some((o) => o.status === "sent" && !o.confirmed)) return ["Supplier to confirm", "waiting", reason];
+    const word = (key, text = "", why = reason) => [text || BUYING_STATUS[key].label, BUYING_STATUS[key].act ? BUYING_STATUS[key].tone : "", why];
+    if (has("draft", "submitted")) return word("po_to_approve", "", `The purchase order waits for its approval. ${reason}`.trim());
+    if (has("approved")) return word("po_to_send");
+    if (orders.some((o) => o.status === "sent" && !o.confirmed)) return word("supplier_to_confirm");
     const due = orders.map((o) => o.due).filter(Boolean).sort()[0] || r.order_due;
     const late = due && due < businessToday();
     const when = due ? `Due ${UI.listDate(due)}. ` : "";
-    if (has("part_received")) return ["Part received", "waiting", `${when}${reason}`.trim()];
-    if (late) return [`Late · ${UI.listDate(due)}`, "rejected", `Confirmed by the supplier, due ${UI.listDate(due)}. ${reason}`.trim()];
+    if (has("part_received")) return word("part_received", "", `${when}${reason}`.trim());
+    if (late) return word("late", `Late · ${UI.listDate(due)}`, `Confirmed by the supplier, due ${UI.listDate(due)}. ${reason}`.trim());
     return [due ? `Due ${UI.listDate(due)}` : "Confirmed", "", `Confirmed by the supplier. ${when}${reason}`.trim()];
   },
 
-  stateText(r, tab) { return this.stateOf(r, tab)[0]; },
+  stateText(r) { return this.stateOf(r)[0]; },
 
-  stateCell(r, tab) {
-    const [text, tone, reason] = this.stateOf(r, tab);
+  stateCell(r) {
+    const [text, tone, reason] = this.stateOf(r);
     return UI.statusChip(text, tone || "draft", { act: Boolean(tone), reason });
   },
 
@@ -505,7 +516,7 @@ const RequisitionsView = {
     }
   },
 
-  buyerCells(r, tab = "all") {
+  buyerCells(r) {
     const due = r.earliest_need_by || r.need_by;
     const late = due && due < businessToday() && r.stage !== "order";
     const step = this.buyerStep(r);
@@ -515,7 +526,7 @@ const RequisitionsView = {
       qty: this.quantityCell(r),
       due: !due ? "—" : late ? `<span class="req-overdue">${this.esc(UI.listDate(due))}</span>` : due,
       requester: this.requesterCell(r),
-      state: this.stateCell(r, tab),
+      state: this.stateCell(r),
       amount: UI.listMoney(r.amount),
       actions: UI.nextStep(step.verb, step.href ? { href: step.href }
         : { data: { reqStep: step.step, req: r.id, rfqs: (step.rfqs || []).join(" "), po: step.po || "", kind: step.kind || "" } }),
@@ -595,15 +606,6 @@ const RequisitionsView = {
       if (box.isConnected) box.innerHTML = error.status === 403
         ? UI.noAccess({ what: "purchase requisitions", error }) : UI.errorState({ title: title + " could not load" });
     }
-  },
-
-  /** The buyer's list: the way of buying in one word ("Mixed" when the lines differ), never the server's long line. */
-  routeWord(r) {
-    const words = { contract: "Contract", direct: "Safe reorder", "single source": "Single source", emergency: "Emergency",
-      "by RFQ": "RFQ", "buyer to source": "Buyer to source", "not routed": "Not routed" };
-    const kinds = new Set(String(r.route_words || "").replace(/^will be:\s*/, "").split(" · ")
-      .map((part) => words[part.replace(/^\d+\s+/, "").replace(/\s*\(.*\)$/, "")]).filter(Boolean));
-    return kinds.size > 1 ? "Mixed" : [...kinds][0] || "Not routed";
   },
 
   /** How the request's lines are bought, in one short line the server wrote ("2 contract · 13 by RFQ (5 RFQs)"). */
@@ -1402,26 +1404,80 @@ const RequisitionsView = {
       ? `<ul>${s.checks.map((c) => `<li>${this.esc(c.detail)} · ${c.passed ? "Passed" : "Not met"}</li>`).join("")}</ul>` : ""));
   },
 
-  /** Where a line stands: ordered, at a supplier, waiting for a buyer, or still to be priced. */
-  standCell(l, r) {
-    const s = l.source || {};
-    if (l.status === "cancelled") return UI.pill("Cancelled", "blocked");
-    if (l.order_status) return statusBadge(l.order_status);
-    if (s.po_no) return UI.statusChip("Ordered", "approved");
-    if (s.method === "rfq") {
-      const doc = r.rfq_work?.find((rfq) => rfq.no === s.rfq_no) || r.related_documents?.find((rfq) => rfq.no === s.rfq_no);
-      if (doc?.status === "draft") return UI.statusChip("Quotation draft", "waiting");
-      if (doc?.status === "award_proposed") return UI.statusChip("Award for approval", "waiting");
-      if (doc?.status === "awarded") return UI.pill("Ready to order", "info");
-      return UI.statusChip("Waiting for quotes", "waiting");
-    }
-    if (s.method === "contract" || s.method === "direct") return UI.pill("Ready to order", "info");
-    if (s.method) return UI.pill("Waiting for the buyer", "waiting");
+  /**
+   * Where a line stands, as one of the buying words (`BUYING_STATUS`): { key, suffix, reason, refs }. Its orders come
+   * first (paid, invoiced, received, partly received, PO raised; the least advanced of a split line), then its RFQ (to
+   * send, sent with the quotes in so far, quotes in to award, award to approve, awarded), then how it is bought (ready for
+   * PO on a contract, a safe reorder or an agreed direct buy; RFQ to create), else where the request is (not submitted,
+   * waiting for approval). `orders` are the line's orders from the page's sourcing map, when the page has them.
+   */
+  lineState(l, r, orders = []) {
     const status = String(r.workflow_status || r.status || "").toLowerCase();
-    if (["approved"].includes(status)) return UI.pill("Price to be found", "waiting");
-    if (["pending", "submitted"].includes(status)) return UI.pill("Waiting for approval", "waiting");
-    if (status === "draft" || status === "returned") return UI.pill("Not submitted yet", "draft");
-    return UI.pill("Closed", "muted");
+    if (l.status === "cancelled" || r.status === "cancelled") return { key: "cancelled" };
+    const live = orders.filter((order) => order.status !== "cancelled");
+    if (live.length) return this.orderState(live);
+    const s = l.source || {};
+    if (l.order_status || s.po_no) return this.orderState([{ po_no: s.po_no, status: l.order_status || "sent" }]);
+    if (status === "draft") return { key: "not_submitted" };
+    if (status === "returned") return { key: "sent_back" };
+    if (["pending", "submitted"].includes(status)) return { key: "waiting_approval" };
+    if (status === "rejected") return { key: "rejected" };
+    const route = r.page?.lines?.[l.line_no]?.route || {};
+    const rfqNo = s.rfq_no || route.rfq_no;
+    if (rfqNo) return this.rfqState(r, rfqNo);
+    if (status !== "approved") return { key: "closed" };
+    if (s.method === "rfq") return { key: "rfq_to_create" };
+    if (s.method === "direct") return { key: s.agreement === "pending" ? "direct_to_approve" : "ready_for_po" };
+    if (s.method === "contract") return { key: "ready_for_po", reason: s.reason || "" };
+    if (!s.method && route.step === "Create PO") return { key: "ready_for_po", reason: route.label || "" };
+    if (!s.method && route.step === "Create RFQ") return { key: "rfq_to_create", reason: route.label || "" };
+    return { key: "to_source", reason: route.label || "" };
+  },
+
+  /** A line's orders in one word: the least advanced of them (a line is paid when all its orders are), with their numbers. */
+  orderState(orders) {
+    const RANK = ["po_to_approve", "po_raised", "part_received", "received", "invoiced", "paid"];
+    const one = (order) => {
+      if (order.invoice === "Paid") return "paid";
+      if (order.invoice) return "invoiced";
+      if (["received", "closed"].includes(order.status)) return "received";
+      if (order.status === "part_received") return "part_received";
+      return ["draft", "submitted", "pending"].includes(order.status) ? "po_to_approve" : "po_raised";
+    };
+    const key = RANK[Math.min(...orders.map((order) => RANK.indexOf(one(order))))];
+    const refs = orders.filter((order) => order.po_no).map((order) => ({ base: "purchase-orders", no: order.po_no,
+      qty: orders.length > 1 && order.qty != null ? formatQty(order.qty) : "" }));
+    return { key, refs };
+  },
+
+  /** A line's RFQ in one word; "RFQ sent" says how many of the suppliers asked have quoted. */
+  rfqState(r, no) {
+    const doc = (r.page?.trail?.rfqs || []).find((rfq) => rfq.no === no)
+      || r.rfq_work?.find((rfq) => rfq.no === no) || r.related_documents?.find((rfq) => rfq.no === no) || {};
+    const refs = [{ base: "rfqs", no }];
+    if (doc.status === "draft") return { key: "rfq_to_send", refs };
+    if (doc.status === "award_proposed") return { key: "award_to_approve", refs };
+    if (doc.status === "awarded") return { key: "awarded", refs };
+    if (doc.status === "cancelled") return { key: "to_source", refs: [] };
+    const asked = Number(doc.suppliers ?? doc.asked ?? 0);
+    const quotes = Number(doc.quotes ?? 0);
+    const closed = doc.due_date && doc.due_date < businessToday();
+    if (quotes > 0 && (quotes >= asked || closed)) return { key: "quotes_in", refs };
+    return { key: "rfq_sent", refs, suffix: asked ? `${quotes} of ${plural(asked, "quote")} in` : "" };
+  },
+
+  /** A buying word as the status cell: a chip when someone must act, else plain words; the documents it rests on after it. */
+  buyingStatusHtml(state) {
+    const word = BUYING_STATUS[state.key] || BUYING_STATUS.closed;
+    const text = state.suffix ? `${word.label} · ${state.suffix}` : word.label;
+    const chip = UI.statusChip(text, word.tone, { act: Boolean(word.act), reason: state.reason || "" });
+    const refs = (state.refs || []).map((ref) => this.linkedNumber(ref.base, ref.no) + (ref.qty ? ` <span class="cell-muted">(${this.esc(ref.qty)})</span>` : ""));
+    return refs.length ? `<span class="rq-status">${chip}<span class="rq-status-refs">${refs.join(", ")}</span></span>` : chip;
+  },
+
+  /** Where a line stands, as the status cell of an items table. */
+  standCell(l, r, orders = []) {
+    return this.buyingStatusHtml(this.lineState(l, r, orders));
   },
 
   STEP_LABEL: { pending: "Waiting", waiting: "Later", approved: "Approved", rejected: "Rejected", returned: "Returned", cancelled: "Cancelled" },
@@ -1943,10 +1999,10 @@ const RequisitionsView = {
   requestActions(r) {
     const a = r.approval || {};
     return [
-      a.can_copy && r.mine ? '<button type="button" class="btn btn-sm" id="copyBtn">Copy request</button>' : "",
-      '<button type="button" class="btn btn-sm" id="reqPdfBtn">Download PDF</button>',
-      a.can_withdraw ? '<button type="button" class="btn btn-sm" id="withdrawBtn">Withdraw</button>' : "",
-      a.can_cancel ? '<button type="button" class="btn btn-sm" id="cancelReqBtn">Cancel request</button>' : "",
+      a.can_copy && r.mine ? UI.moreItem("Copy request", { id: "copyBtn", icon: "copy" }) : "",
+      UI.moreItem("Download PDF", { id: "reqPdfBtn", icon: "file-download" }),
+      a.can_withdraw ? UI.moreItem("Withdraw", { id: "withdrawBtn", icon: "arrow-back-up" }) : "",
+      a.can_cancel ? UI.moreItem("Cancel request", { id: "cancelReqBtn", icon: "circle-x", danger: true }) : "",
     ].filter(Boolean);
   },
 
@@ -2344,8 +2400,8 @@ const RequisitionsView = {
 
   STATUS_TONES: { draft: "draft", returned: "waiting", rejected: "rejected", cancelled: "draft", approved: "approved", closed: "draft" },
 
-  /** The header's status: the server's word for the request (the list and the Tracker say the same one), with a tone;
-   *  a chip only while someone must act on it (waiting for approval, sent back), else plain words. */
+  /** The header's status: the server's word for the request (the list and the Tracker say the same one), with a tone.
+   *  The header always shows it as the same pill (owner, 10 Dec), on every record page. */
   pageStatus(r, p, docs) {
     const status = r.workflow_status || r.status;
     const tone = ["pending", "submitted"].includes(status) ? "waiting"
@@ -2367,10 +2423,10 @@ const RequisitionsView = {
    * Source; the one-line trail; the person's one next step; Copy request, Download PDF and the rest under More.
    */
   pageHeader(r, p, docs, approval) {
-    const [label, tone, act] = this.pageStatus(r, p, docs);
+    const [label, tone] = this.pageStatus(r, p, docs);
     return `<div class="req-head">${UI.recordHeader({
       number: r.id, title: r.title || "Purchase requisition", value: UI.listMoney(r.amount),
-      status: UI.statusChip(label, tone, { act }), facts: this.pageFacts(r, p),
+      status: UI.statusChip(label, tone, { act: true }), facts: this.pageFacts(r, p),
       trail: this.pageTrail(r, p, docs, approval), primary: this.recordPrimary(r, p, docs), more: this.requestActions(r),
     })}</div>`;
   },
@@ -2385,10 +2441,15 @@ const RequisitionsView = {
 
   /** The requester: the person, or for a request the system made its owner with the Autopilot star (the reason on hover). */
   requesterFact(r, p) {
-    if (p.requester && !UI.isAutomatedActor(p.requester)) return this.esc(p.requester);
+    if (p.requester && !this.systemMade(p)) return this.esc(p.requester);
     if (!p.requester && r.requested_by) return this.esc(r.requested_by);
     const why = p.origin?.words || "Raised by the system";
     return `<span class="req-system" tabindex="0" title="${this.esc(r.owner_name ? `${why}; ${r.owner_name} owns it.` : `${why}.`)}">${UI.autopilotStar()}${this.esc(r.owner_name || "Autopilot")}</span>`;
+  },
+
+  /** A request the system raised (an MRP run, a store check, the reorder run): its owner stands in for the requester. */
+  systemMade(p) {
+    return Boolean(p.system_made || UI.isAutomatedActor(p.requester) || !["person", "assistant", "", undefined, null].includes(p.origin?.kind));
   },
 
   pageDocuments(r, p) {
@@ -2476,7 +2537,8 @@ const RequisitionsView = {
       ? [...new Set(docs.pos.filter((doc) => doc.item_lines?.some((line) => quoted.has(line))).map((doc) => doc.supplier))].join(", ") : "";
     const trail = UI.purchaseTrail({
       label: "Request trail", stopped, compact: true,
-      request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }), this.esc(r.requested_by || "")] },
+      request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }),
+        this.esc(this.systemMade(p) ? r.owner_name || "Autopilot" : p.requester || r.requested_by || "")] },
       // a request the system made needs no approval, so it has no Approved step; a person's approval or the value rule's shows
       approved: !(approval.policy && (p.system_made || UI.isAutomatedActor(p.requester))) && { done: approval.approved,
         bad: ["rejected", "returned"].includes(approval.status), lines: [approvedLine],

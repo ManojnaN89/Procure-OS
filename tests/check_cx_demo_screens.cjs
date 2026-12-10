@@ -1035,7 +1035,7 @@ test("one Approve order click opens Confirm and automatic dispatch excludes huma
     });
     return fields.get(name);
   } };
-  const UI = { money: String };
+  const UI = { money: String, moreItem: (label, { id }) => `<button type="button" class="btn btn-sm" id="${id}">${label}</button>` };
   const decisions = load("views/decisions.js", "DecisionsView", {
     UI, API: { postJSON: async () => { posts++; return { ok: true, data: { status: "approved" } }; } },
   });
@@ -1419,21 +1419,20 @@ function buyerListView() {
     businessToday: () => "2026-12-04", Router: { mayReadAutopilotLog: () => true }, document: { readyState: "loading", addEventListener() {} } });
   const view = load("views/requisitions.js", "RequisitionsView", {
     Auth: { can: () => true }, Notifications: { subscribe() {} }, UI, escapeHtml, plural: load("badges.js", "plural"), statusBadge: (status) => status,
-    businessToday: () => "2026-12-04", RfqsView: { ROUTE_WORDS: {} },
+    businessToday: () => "2026-12-04", RfqsView: { ROUTE_WORDS: {} }, BUYING_STATUS: load("badges.js", "BUYING_STATUS"), formatQty: String, Router: {},
   });
   return { view, UI };
 }
 
-test("the buyer's requisitions: tabs in flow order with To source first to open, one work-list table, the state column named by the tab", () => {
+test("the buyer's requisitions: tabs in flow order with To source first to open, one work-list table, the same columns on every tab", () => {
   const { view, UI } = buyerListView();
   assert.deepEqual([...view.BUYER_VIEWS.map((v) => v.label)], ["Waiting for approval", "To source", "Getting quotes", "Ordered", "All"]);
-  assert.deepEqual([...view.BUYER_VIEWS.map((v) => v.state)], ["Waiting for", "Route", "Quotes", "Delivery", "Status"]);
   assert.match(fs.readFileSync(path.join(__dirname, "../ui/js/views/requisitions.js"), "utf8"), /this\.tab = sourcing \? params\.tab \|\| "approved"/, "To source opens first");
   assert.doesNotMatch(view.BUYER_VIEWS.map((v) => v.label).join(" "), /In sourcing|Mine/);
 
   for (const tab of view.BUYER_VIEWS) {
     const columns = view.buyerColumns(tab);
-    assert.deepEqual([...columns.map((c) => c.label)], ["PR no.", "Item", "Qty", "Due", "Requester", tab.state, "Value", "Next step"]);
+    assert.deepEqual([...columns.map((c) => c.label)], ["PR no.", "Item", "Qty", "Due", "Requester", "Status", "Value", "Next step"]);
     assert.deepEqual([...columns.map((c) => c.type || null)], ["doc", null, "qty", "date", "person", "status", "money", null], "typed columns; the item takes the rest");
   }
   const W = UI.COLUMN_WIDTHS;
@@ -1496,19 +1495,59 @@ test("every buyer row has exactly one Next step: Remind, the buying route's step
   assert.match(step(row({ workflow_status: "rejected", status: "rejected", stage: "ended" })), />View</);
 });
 
-test("the buyer's state column says the tab's own detail, never the tab's name; a chip only when someone must act", () => {
+test("the buyer's status column: one buying word per request, the same on its own tab and on All; a chip only when someone must act", () => {
   const { view } = buyerListView();
   const r = { id: "PR-1", workflow_status: "approved", status: "approved", amount: "1" };
-  const text = (extra, tab) => view.stateCell({ ...r, ...extra }, tab);
-  assert.match(text({ workflow_status: "submitted", waiting_for: "Vikram Joshi", submitted_at: "2026-11-28T04:00:00Z", waiting_working_days: 4 }, "waiting"),
-    /<span class="status-plain" title="Waiting for Vikram Joshi for 4 working days, since 28 Nov\.">Vikram Joshi · 28 Nov<\/span>/);
-  assert.match(text({ stage: "sourcing", route_words: "will be: 2 contract" }, "approved"), /status-plain[^>]*>Contract</);
-  assert.match(text({ stage: "quotation", quotes: { in: 2, asked: 3, closes: "2026-12-15" } }, "sourcing"), /title="2 of 3 suppliers quoted · closes 15 Dec\.?[^"]*">2 of 3 in</);
-  assert.match(text({ stage: "quotation", quotes: { in: 3, asked: 3, ready: 1 } }, "sourcing"), /pill[^>]*>Ready to award</);
-  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-16" }] }, "ordered"), /status-plain[^>]*>Due 16 Dec</);
-  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-01" }] }, "ordered"), /pill-rejected[^>]*>Late · 1 Dec</);
-  assert.match(text({ stage: "order", orders: [{ no: "PO-1", status: "sent", confirmed: false }] }, "ordered"), /pill[^>]*>Supplier to confirm</);
-  assert.doesNotMatch(text({ stage: "sourcing" }, "approved"), /To source|Approved/, "To source does not repeat its own name");
+  const cell = (extra) => view.stateCell({ ...r, ...extra });
+  assert.match(cell({ workflow_status: "submitted", waiting_for: "Vikram Joshi", submitted_at: "2026-11-28T04:00:00Z", waiting_working_days: 4 }),
+    /<span title="Waiting for Vikram Joshi for 4 working days, since 28 Nov\." class="pill pill-waiting[^"]*">Waiting for approval<\/span>/);
+  assert.match(cell({ stage: "sourcing", action: "source", buy_step: "Create PO", route_words: "will be: 2 contract" }), /pill[^>]*>Ready for PO</);
+  assert.match(cell({ stage: "sourcing", action: "order" }), /pill[^>]*>Ready for PO</);
+  assert.match(cell({ stage: "sourcing", action: "source", buy_step: "Create RFQ" }), /pill[^>]*>RFQ to create</);
+  assert.match(cell({ stage: "sourcing", action: "source", buy_step: "Ask Manager", route_words: "will be: 1 single source" }), /title="will be: 1 single source"[^>]*>To source</);
+  assert.match(cell({ stage: "quotation", quotes: { in: 2, asked: 3, closes: "2026-12-15" } }), /title="RFQ sent: 2 of 3 suppliers quoted · closes 15 Dec\.?[^"]*">2 of 3 quotes in</);
+  assert.match(cell({ stage: "quotation", quotes: { in: 3, asked: 3, ready: 1 } }), /pill[^>]*>Quotes in, to award</);
+  assert.match(cell({ stage: "quotation", quotes: { in: 3, asked: 3, proposed: 1 } }), /status-plain[^>]*>Award to approve</);
+  assert.match(cell({ stage: "quotation", action: "send" }), /pill[^>]*>RFQ to send</);
+  assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-16" }] }), /status-plain[^>]*>Due 16 Dec</);
+  assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-01" }] }), /pill-rejected[^>]*>Late · 1 Dec</);
+  assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "sent", confirmed: false }] }), /pill[^>]*>Supplier to confirm</);
+  assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "part_received", due: "2026-12-16" }] }), /status-plain[^>]*>Partly received</);
+  // the row reads the same whichever tab it is drawn on
+  const row = { ...r, stage: "quotation", quotes: { in: 1, asked: 3 } };
+  assert.equal(view.stateText(row, "sourcing"), view.stateText(row, "all"));
+});
+
+test("a request line's status names its real state: contract and safe reorder lines are ready for PO, never 'price to be found'", () => {
+  const { view } = buyerListView();
+  const route = (kind, step) => ({ route: { kind, step } });
+  const r = { id: "PR-1", workflow_status: "approved", status: "approved",
+    page: { lines: { 1: route("contract", "Create PO"), 2: route("reorder", "Create PO"), 3: route("rfq", "Create RFQ"), 4: route("single_source", "Ask Manager") },
+      trail: { rfqs: [{ no: "RFQ-1", status: "sent", suppliers: 3, quotes: 2, due_date: "2026-12-15" }, { no: "RFQ-2", status: "sent", suppliers: 3, quotes: 3 },
+        { no: "RFQ-3", status: "award_proposed" }, { no: "RFQ-4", status: "awarded" }, { no: "RFQ-5", status: "draft" }] } } };
+  const word = (line, orders) => view.lineState({ line_no: 1, status: "open", source: null, ...line }, r, orders);
+  assert.equal(word({ line_no: 1 }).key, "ready_for_po", "contract");
+  assert.equal(word({ line_no: 2 }).key, "ready_for_po", "safe reorder");
+  assert.equal(word({ line_no: 3 }).key, "rfq_to_create");
+  assert.equal(word({ line_no: 4 }).key, "to_source", "single source waits for the buyer to ask the Manager");
+  assert.deepEqual(JSON.parse(JSON.stringify(word({ source: { method: "rfq", rfq_no: "RFQ-1" } }))), { key: "rfq_sent", refs: [{ base: "rfqs", no: "RFQ-1" }], suffix: "2 of 3 quotes in" });
+  assert.equal(word({ source: { method: "rfq", rfq_no: "RFQ-2" } }).key, "quotes_in");
+  assert.equal(word({ source: { method: "rfq", rfq_no: "RFQ-3" } }).key, "award_to_approve");
+  assert.equal(word({ source: { method: "rfq", rfq_no: "RFQ-4" } }).key, "awarded");
+  assert.equal(word({ source: { method: "rfq", rfq_no: "RFQ-5" } }).key, "rfq_to_send");
+  assert.equal(word({ source: { method: "direct", agreement: "pending" } }).key, "direct_to_approve");
+  assert.equal(word({ source: { method: "direct", agreement: "approved" } }).key, "ready_for_po");
+  const order = (status, invoice = "") => ({ po_no: "PO-1", status, qty: "10", invoice });
+  assert.equal(word({}, [order("submitted")]).key, "po_to_approve");
+  assert.equal(word({}, [order("acknowledged")]).key, "po_raised");
+  assert.equal(word({}, [order("part_received")]).key, "part_received");
+  assert.equal(word({}, [order("received")]).key, "received");
+  assert.equal(word({}, [order("received", "Invoiced")]).key, "invoiced");
+  assert.equal(word({}, [order("closed", "Paid")]).key, "paid");
+  assert.equal(word({}, [order("closed", "Paid"), order("sent")]).key, "po_raised", "a split line is as far as its slowest order");
+  assert.equal(word({ status: "cancelled" }).key, "cancelled");
+  assert.equal(view.lineState({ line_no: 1, status: "open" }, { ...r, workflow_status: "submitted", status: "submitted" }).key, "waiting_approval");
+  assert.match(view.standCell({ line_no: 1, status: "open" }, r, [order("acknowledged")]), /PO raised<\/span>.*PO-1/s);
 });
 
 test("compact money reads in lakhs and crores, drops trailing zeros and keeps small amounts whole", () => {
@@ -1523,27 +1562,43 @@ test("compact money reads in lakhs and crores, drops trailing zeros and keeps sm
   for (const [value, text] of cases) assert.equal(UI.compactMoney(value), text, String(value));
 });
 
-test("the Tracker tab groups the case by step, each document once, the page's own marked and a link only where the server gave one", () => {
+test("the Tracker tab is a tree: the request, its RFQs and their orders, contract orders under the request, receipts, invoices and payments under their order", () => {
   const escapeHtml = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const UI = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
-  const tab = load("views/tracker-tab.js", "TrackerTab", { UI, escapeHtml });
+  const tab = load("views/tracker-tab.js", "TrackerTab", { UI, escapeHtml, plural: load("badges.js", "plural") });
   const po = (no, label, status, extra = {}) => ({ kind: "po", no, label, status, next: null, current: false, href: `#/purchase-orders/${no}`, children: [], ...extra });
   const shared = po("PO-1", "Deccan <Castings>", "Sent", { next: { label: "due", date: "2026-12-15" } });
-  const html = tab.html({ summary: "2 PRs → 1 RFQ → 2 POs", roots: [{
+  const html = tab.html({ document: "RFQ-1", summary: "2 PRs → 1 RFQ → 2 POs", roots: [{
     kind: "request", no: "PR-1", label: "Pump shaft and 3 more", status: "Approved", next: null, current: false, href: "#/requisitions/PR-1",
     children: [
       { kind: "rfq", no: "RFQ-1", label: "", status: "Awarded", next: null, current: true, href: null, children: [shared] },
       po("PO-2", "Gujarat Bearings (contract)", "Goods received · Paid"),
     ],
-  }, { kind: "request", no: "PR-2", label: "V-belt", status: "Ordered", next: null, current: false, href: "#/requisitions/PR-2", children: [shared] }] });
+  }, { kind: "request", no: "PR-2", label: "V-belt", status: "Ordered", next: null, current: false, href: "#/requisitions/PR-2", children: [shared] }],
+  steps: [
+    { key: "request", documents: [{ no: "PR-1", date: "2026-12-01" }] },
+    { key: "rfq", documents: [{ no: "RFQ-1", date: "2026-12-02", asked: 3, quotes: 2 }] },
+    { key: "po", documents: [{ no: "PO-2", date: "2026-12-03" }] },
+    { key: "goods_receipt", documents: [{ kind: "goods_receipt", no: "GRN-1", po_no: "PO-2", status: "Posted", qty: "10", date: "2026-12-05", href: "#/receiving/GRN-1" }] },
+    { key: "invoice", documents: [{ kind: "invoice", no: "INV-1", orders: ["PO-2"], status: "Paid", date: "2026-12-06" }] },
+    { key: "payment", documents: [{ kind: "payment", no: "PAY-1", po_no: "PO-2", status: "Paid", date: "2026-12-07" }] },
+  ] });
 
   assert.match(html, /<p class="trk-summary">2 PRs → 1 RFQ → 2 POs<\/p>/);
-  assert.deepEqual([...html.matchAll(/trk-step-name">([^<]+)</g)].map((m) => m[1]), ["Requisition", "RFQ", "Purchase orders"], "steps in flow order, empty ones left out");
-  assert.deepEqual([...html.matchAll(/trk-step-count">(\d+)</g)].map((m) => m[1]), ["2", "1", "2"], "an order under two requests counts once");
-  assert.match(html, /<a class="document-number" href="#\/requisitions\/PR-1"[^>]*>.*PR-1.*<\/a><span class="trk-label">Pump shaft and 3 more<\/span>\s*<span class="trk-status">Approved<\/span>/);
-  assert.match(html, /<li class="trk-doc is-current" aria-current="true">\s*<span class="document-number"[^>]*>.*RFQ-1.*<\/span>\s*<span class="trk-status">Awarded<\/span>/, "no link: the server gave none");
-  assert.match(html, /Deccan &lt;Castings&gt;<\/span>\s*<span class="trk-status">Sent<\/span><span class="trk-date">due <time datetime="2026-12-15">15 Dec<\/time><\/span>/);
-  assert.match(html, /Goods received · Paid/);
+  // the order of the rows is the tree: PR-1, RFQ-1, PO-1, PO-2 and its receipt, invoice and payment, then PR-2 and PO-1 again
+  assert.deepEqual([...html.matchAll(/<span class="doc-no">([^<]+)</g)].map((m) => m[1]),
+    ["PR-1", "RFQ-1", "PO-1", "PO-2", "GRN-1", "INV-1", "PAY-1", "PR-2", "PO-1"]);
+  assert.deepEqual([...html.matchAll(/trk-kind">([^<]+)</g)].map((m) => m[1]).slice(0, 7),
+    ["Requisition", "RFQ", "Purchase order", "Purchase order", "Goods receipt", "Invoice", "Payment"]);
+  assert.match(html, /<a class="document-number" href="#\/requisitions\/PR-1"[^>]*>.*PR-1.*<\/a><\/span>\s*<span class="trk-label">Pump shaft and 3 more<\/span>/);
+  assert.match(html, /<div class="trk-doc is-current" aria-current="true">[\s\S]*?RFQ-1[\s\S]*?3 suppliers asked · 2 quotes in/, "the page's own document, no link: the server gave none");
+  assert.match(html, /Deccan &lt;Castings&gt;<\/span>[\s\S]*?pill[^>]*>Sent<\/span>[\s\S]*?due <time datetime="2026-12-15">15 Dec<\/time>/);
+  assert.match(html, /GRN-1[\s\S]*?10 accepted[\s\S]*?>Posted</);
+  // a node with children opens and closes; each .trk-doc row holds only its own document
+  const toggles = [...html.matchAll(/<button type="button" class="trk-toggle" data-tree-toggle aria-expanded="true" aria-controls="([^"]+)"/g)];
+  assert.equal(toggles.length, 4, "PR-1, RFQ-1, PO-2 and PR-2 have documents under them");
+  for (const [, id] of toggles) assert.match(html, new RegExp(`<ul class="trk-docs trk-children" id="${id}">`));
+  for (const row of html.match(/<div class="trk-doc[\s\S]*?<\/div>/g)) assert.equal((row.match(/class="doc-no"/g) || []).length, 1);
 });
 
 test("a draft request held for a person shows the reason on its page, in words", () => {
