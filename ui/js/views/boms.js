@@ -40,7 +40,6 @@ const BomsView = {
             <div id="bomSource"></div>
           </div>
         </div>
-        ${wanted ? "" : UI.pageActions('<a class="btn" href="#/items">Open items</a>')}
       </div>
       <div id="bomBody">${UI.loadingState(4, "Loading the bills of material.")}</div>
     `;
@@ -55,7 +54,7 @@ const BomsView = {
       else if (body) {
         body.innerHTML = UI.errorState({
           title: "The bills of material could not load",
-          text: "Reload the page to try again. If it still fails, the ERP master may not be reachable from this company yet.",
+          text: "Reload the page to try again.",
         });
       }
       return;
@@ -74,11 +73,19 @@ const BomsView = {
     if (!body) return;
     if (wanted) {
       const row = this.rows.find((entry) => this.codeOf(entry) === wanted);
-      body.innerHTML = row ? Master.recordBack("#/boms", "Bills of material") + UI.objectHeader({
-        ...this.header(row), actions: `<a class="btn" href="#/items/${encodeURIComponent(wanted)}">Open item</a>`,
-      }) + `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Components", body: '<div data-bom-full></div>' })}
-        </div><aside class="doc-side">${UI.card({ title: "History", body: this.activity(row).length ?
-          UI.historyTable(this.activity(row)) : UI.recordEmpty("No activity recorded.") })}</aside></div>` :
+      OpsKit.loadStyles();
+      body.classList?.add("ops-record");
+      const events = this.activity(row || {}).map((event) => ({ at: event.date, who: "ERP", what: [event.title, event.detail].filter(Boolean).join(" · ") }));
+      body.innerHTML = row ? Master.recordBack("#/boms", "Bills of material") + UI.recordHeader({
+        number: this.codeOf(row), title: this.nameOf(row) || "Bill of material",
+        status: OpsKit.headerStatus(this.statusWord(row), this.statusOf(row) === "active" ? "approved" : "draft"),
+        facts: [["Version", Master.dash(this.versionOf(row))], ["In force from", this.effectiveOf(row) ? UI.listDate(this.effectiveOf(row)) : "—"],
+          ["Components", Master.esc(this.lineCount(row))],
+          ["Item", Auth.can("master.view") ? `<a href="#/items/${encodeURIComponent(wanted)}">${Master.esc(this.codeOf(row))}</a>` : ""]],
+      }) + UI.tabs("bomRecord", [
+        { key: "components", label: "Components", html: UI.card({ body: '<div data-bom-full></div>' }) },
+        { key: "history", label: "History", html: DocTimeline.table(events, "Nothing has happened yet.", this.codeOf(row)) },
+      ], "components") :
         UI.emptyState({ title: "No bill of material for this item", compact: true,
           actions: `<a href="#/items/${encodeURIComponent(wanted)}">Open item</a>` });
       if (row) await this.show(row, body.querySelector("[data-bom-full]"));
@@ -89,16 +96,18 @@ const BomsView = {
       '<input id="bomSearch" type="search" placeholder="Search parent item"></label>' +
       '<span class="cell-muted" role="status">' + Master.esc(plural(this.rows.length, "parent item")) + '</span></div>' : "") +
       UI.dataTable({
-        label: "Bills of material", open: true, empty: "No bills of material",
-        columns: [{ key: "parent", label: "Parent item" }, { key: "version", label: "Version", numeric: true },
-          { key: "status", label: "Status" }, { key: "effective", label: "In force from" },
-          { key: "components", label: "Components", numeric: true }],
+        label: "Bills of material", open: true, worklist: true, empty: "No bills of material",
+        columns: [{ key: "code", label: "Parent item", type: "doc" }, { key: "parent", label: "Name" },
+          { key: "components", label: "Components", type: "qty" }, { key: "version", label: "Version", type: "qty" },
+          { key: "effective", label: "In force from", type: "date" }, { key: "status", label: "Status", type: "status" },
+          UI.nextStepColumn()],
         rows: this.rows.map((row) => ({
           key: this.codeOf(row), values: { parent: this.nameOf(row), version: this.versionOf(row),
             status: this.statusOf(row), effective: this.effectiveOf(row), components: this.lineCount(row) },
-          cells: { parent: UI.recordButton(this.nameOf(row) || "Parent item", this.codeOf(row)),
-            version: Master.dash(this.versionOf(row)), status: statusBadge(this.statusOf(row)),
-            effective: UI.date(this.effectiveOf(row)), components: Master.esc(this.lineCount(row)) },
+          cells: { code: UI.recordButton(this.codeOf(row)), parent: UI.tableText(this.nameOf(row) || "—"),
+            version: Master.dash(this.versionOf(row)), status: OpsKit.status(this.statusWord(row)),
+            effective: this.effectiveOf(row) || "", components: Master.esc(this.lineCount(row)),
+            actions: UI.nextStep("View", { href: "#/boms/" + encodeURIComponent(this.codeOf(row)) }) },
         })),
       });
     const table = UI.bindTable(body, { onOpen: (key, opener) => {
@@ -122,8 +131,8 @@ const BomsView = {
   header(row) {
     return {
       title: this.nameOf(row) || "Bill of material", number: this.codeOf(row),
-      status: statusBadge(this.statusOf(row)),
-      facets: [["Version", Master.dash(this.versionOf(row))], ["In force from", UI.date(this.effectiveOf(row))],
+      status: OpsKit.headerStatus(this.statusWord(row), this.statusOf(row) === "active" ? "approved" : "draft"),
+      facets: [["Version", Master.dash(this.versionOf(row))], ["In force from", this.effectiveOf(row) ? UI.listDate(this.effectiveOf(row)) : "—"],
         ["Components", Master.esc(this.lineCount(row))]],
     };
   },
@@ -144,6 +153,12 @@ const BomsView = {
     return row.status || (row.bom && row.bom.status) || "active";
   },
 
+  /** The bill's status in words: In force, or the ERP's own word. */
+  statusWord(row) {
+    const status = String(this.statusOf(row));
+    return status === "active" ? "In force" : UI.sentenceCase(status.replace(/_/g, " "));
+  },
+
   effectiveOf(row) {
     return row.effective_from || (row.bom && row.bom.effective_from) || null;
   },
@@ -162,7 +177,7 @@ const BomsView = {
       return UI.callout(
         "warning",
         "This bill of materials could not be read",
-        `<p style="margin:0;">Reload the page to try again. If it still fails, the ERP master may not be reachable from this company.</p>`,
+        `<p style="margin:0;">Reload the page to try again.</p>`,
       );
     }
     if (payload && payload.state === "none") {

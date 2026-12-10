@@ -843,8 +843,8 @@ def test_the_inventory_page_lists_the_worst_stock_first_and_shows_names_as_text(
         rows = record_rows(page, "Stock by place")
         expect(rows).to_have_count(2)
         expect(rows.first).to_contain_text("<b>Bold</b> seal")  # shown as typed, not as bold text
-        expect(rows.first).to_contain_text("Stockout")  # the worst is first
-        expect(rows.last).to_contain_text("OK")
+        expect(rows.first).to_contain_text("Out of stock")  # the worst is first
+        expect(rows.last).to_contain_text("In stock")
         assert page.locator("#tableWrap b").count() == 0
 
         page.get_by_text("Filters", exact=True).click()
@@ -1372,7 +1372,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/{made.waiting[0]}")
         expect(store.get_by_role("heading", level=1, name="Alpha Traders")).to_be_visible()
-        expect(store.get_by_text("You see the delivery view of this order.")).to_be_visible()
+        expect(store.locator(".po-delivery .rec-std-head")).to_be_visible()  # the delivery view
         expect(store.locator("#advancePanel")).to_have_count(0)
         store.wait_for_load_state("networkidle")
         assert store.problems == []  # type: ignore[attr-defined]
@@ -1503,7 +1503,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(store.locator("#appContent").get_by_text("DC/9", exact=True)).to_be_visible()
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
-        expect(store.locator(".po-delivery-state")).to_contain_text("Waiting for inspection")
+        expect(store.locator(".po-delivery .rec-std-status")).to_have_text("To inspect")
         expect(store.get_by_role("tab", name="Delivery")).to_have_count(0)
         expect(store.get_by_text("Re: delivery date")).to_have_count(0)
         expect(store.get_by_text("Draft reply", exact=True)).to_have_count(0)
@@ -1892,9 +1892,8 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     sign_in(page, mrp_company.emails["Planner"])
 
     page.goto(f"{URL}/#/mrp/{no}")
-    expect(page.locator("#appContent h1")).to_contain_text("MRP run")
-    expect(page.locator("#mrpMeta")).to_contain_text(no)
-    expect(page.locator("#mrpMeta")).to_contain_text("by hand")
+    expect(page.locator("#appContent h1")).to_contain_text(no)  # the standard record header
+    expect(page.locator("#mrpMeta .rec-std-facts")).to_contain_text("Run by")
     # four small figures about buying (worked out on the server), then one table of the parts to buy
     expect(page.locator("#mrpSummary .rec-fig")).to_have_count(4)
     line = page.locator(".mrp-buy tbody tr[data-mrp-buy]")
@@ -1916,8 +1915,8 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     # the trail from the ERP file to stock: eight steps, each a link, ending with the quality check and stock
     trail = page.get_by_role("list", name=f"Steps of MRP run {no}")
     expect(trail.locator("li")).to_have_count(8)
-    expect(trail.locator("li").nth(6)).to_contain_text("Received and checked")
-    expect(trail.locator("li").nth(7)).to_contain_text("Accepted into stock")
+    expect(trail.locator("li").nth(6)).to_contain_text("Goods received")
+    expect(trail.locator("li").nth(7)).to_contain_text("In stock")
     expect(trail.locator("li a.rec-step-name").first).to_have_attribute("href", "#/demand")
     assert page.problems == []  # type: ignore[attr-defined]
 
@@ -1926,13 +1925,13 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     expect(page.locator('#navList [data-nav-tab="plan-tracker"]')).to_have_text("Production orders")
     # four cards, then one row per production order: the run is not released, so the order is not planned yet
     expect(page.locator("#ptCards .rec-fig")).to_have_count(4)
-    order = page.locator('#ptTable tbody tr[data-plan="MO-UI-1"]')
+    order = page.locator('#ptTable tbody tr[data-row-key="MO-UI-1"]')
     expect(order).to_contain_text("Not planned")
-    expect(order).to_contain_text(re.compile(r"release the .+ MRP run"))
+    expect(order.locator(".btn-next")).to_have_attribute("title", re.compile(r"release the .+ MRP run"))
     # the order opens its own page (no side panel): its trail, from the ERP components to the quality check, names the MRP run
     order.get_by_role("link", name="MO-UI-1").click()
     expect(page).to_have_url(re.compile(r"#/plan-tracker\?plan=MO-UI-1$"))
-    trail = page.locator("ol.pt-order-trail")
+    trail = page.locator(".pt-order .rec-std-trail ol")
     expect(trail.locator("li").get_by_text("MRP run", exact=True)).to_be_visible()
     expect(page.locator(".suite-side-modal")).to_have_count(0)
     assert page.problems == []  # type: ignore[attr-defined]
@@ -1940,7 +1939,7 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     store = open_app(browser, LAPTOP)  # nothing is short until a check is confirmed: an honest empty list
     sign_in(store, mrp_company.emails["Store"])
     store.goto(f"{URL}/#/shortages")
-    expect(store.locator("#appContent h1")).to_have_text("Material Shortages")
+    expect(store.locator("#appContent h1")).to_have_text("Shortages")
     expect(store.locator("#shBody")).to_contain_text("No material shortages")
     assert "critical" not in store.locator("#appContent").inner_text().lower()
     assert "confidence" not in store.locator("#appContent").inner_text().lower()
@@ -1948,7 +1947,7 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
 
     # The MRP list opens a run's own page, never a side panel.
     page.goto(f"{URL}/#/mrp")
-    page.locator("#tableWrap tbody tr").first.get_by_role("link", name="Net requirements").click()
+    page.locator("#tableWrap tbody tr").first.locator(".btn-next").click()  # Review or View
     expect(page).to_have_url(re.compile(rf"#/mrp/{no}$"))
     expect(page.locator(".mrp-buy")).to_be_visible()
 

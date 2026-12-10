@@ -28,11 +28,11 @@ const line = (extra = {}) => ({ po_no: "PO-9", line_no: 1, name: "Pump servicing
 const entry = (extra = {}) => ({ id: "SRN-1", po_no: "PO-9", line_no: 1, name: "Pump servicing", supplier: "Kaveri Works", qty: "2", uom: "hr",
   amount: "3469.20", on: "2026-12-05", status: "posted", can_reverse: true, ...extra });
 
-test("services to confirm: a work list with Number, Service, Qty, Supplier, Needed by, Status, Value, Next step", () => {
+test("services to confirm: a work list with Order, Service, Qty, Supplier, Needed by, Status, Value, Next step", () => {
   const html = view().toConfirm({ lines: [line(), line({ po_no: "PO-10", invoice_state: "held" })], entries: [] });
   assert.match(html, /is-worklist/);
   assert.deepEqual([...html.matchAll(/data-column="(\w+)" aria-label="([^"]*)"/g)].map((m) => m[2]),
-    ["Number", "Service", "Qty", "Supplier", "Needed by", "Status", "Value", "Next step"]);
+    ["Order", "Service", "Qty", "Supplier", "Needed by", "Status", "Value", "Next step"]);
   const rows = html.split("<tr").filter((row) => row.includes("data-row-key"));
   assert.equal(rows.length, 2);
   for (const row of rows) {
@@ -43,7 +43,8 @@ test("services to confirm: a work list with Number, Service, Qty, Supplier, Need
   assert.match(html, /list-money[^>]*>₹13,876\.80</, "money in full with paise");
   assert.equal(html.match(/Invoice held/g).length >= 1, true);
   assert.match(rows[1], /class="pill[^"]*"[^>]*>[^<]*Invoice held/, "Invoice held is the only chip");
-  assert.match(rows[0], /status-plain">Not invoiced/);
+  assert.match(rows[0], /status-plain"[^>]*>Partly confirmed/, "2 of 10 hr confirmed: the service's own state");
+  assert.match(view().toConfirm({ lines: [line({ confirmed: "0" })], entries: [] }), /status-plain">Not invoiced/);
 });
 
 test("services to confirm: no Value column for someone who may not see prices", () => {

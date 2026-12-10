@@ -1,0 +1,15 @@
+/* Operations record pages (receipts, returns, holds, material requests, stock checks, stock, plan): only what the shared
+   header and trail (css/standards.css, css/record-page.css) do not already give. */
+
+/* Fields of a form page sit in the form grid, never in a wrapping decision bar */
+.ops-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); align-items: start; }
+.ops-form-grid > .field-wide { grid-column: 1 / -1; }
+
+/* The receive page uses the page's full width so every column (Rejected included) shows without scrolling */
+.ops-record .suite-receive { width: 100%; }
+.ops-record .suite-receive .suite-receive-lines [data-label="Received now"] { inline-size: 150px; min-width: 120px; }
+.ops-record .suite-receive .suite-receive-lines [data-label="Rejected"] { inline-size: 130px; }
+
+/* Material request items: words start-aligned, quantities end-aligned, every cell at the top of its row */
+[data-mr-items] :is(th, td) { text-align: start; vertical-align: top; }
+[data-mr-items] :is(th, td).num { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }

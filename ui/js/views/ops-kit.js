@@ -85,4 +85,57 @@ const OpsKit = {
   status(text, { act = false, tone = "waiting", reason = "" } = {}) {
     return UI.statusChip(text, act ? tone : "draft", { act, reason });
   },
+
+  /** The status in a record header: always the pill (ui/STANDARDS.md), whoever looks at it. */
+  headerStatus(text, tone = "draft", reason = "") {
+    return UI.statusChip(text, tone, { act: true, reason });
+  },
+
+  /** Styles of an Operations record page: the record page trail and the few Operations rules (css/ops-pages.css). */
+  loadStyles() {
+    UI.loadStyles("/css/record-page.css", "/css/ops-pages.css");
+  },
+
+  /**
+   * The one-line trail under a record header. Each step is { name, doneName, done, part, bad, skipped, href, lines, title }:
+   * `name` is the step to come ("Approval"), `doneName` its words once done ("Approved"). A step before a done step is
+   * done too, unless it is marked `now` (a step waiting again, like a new stock check). The current step is the one
+   * marked `now`, else the first step not done; none when `stopped` (cancelled, rejected, closed).
+   */
+  trail(steps, { label = "Progress", stopped = false } = {}) {
+    const given = steps.filter(Boolean);
+    const last = given.map((step) => Boolean(step.done)).lastIndexOf(true);
+    const list = given.map((step, at) => {
+      const done = !step.now && (Boolean(step.done) || (at < last && !step.skipped));
+      return { ...step, done, name: done && step.doneName ? step.doneName : step.name };
+    });
+    const marked = list.findIndex((step) => step.now);
+    const now = stopped ? -1 : marked >= 0 ? marked : list.findIndex((step) => !step.done && !step.skipped);
+    return UI.recordTrail({ label, steps: list, now, plain: true, compact: true });
+  },
+
+  /**
+   * A record's page header from the side-panel record shape ({ title, number, status, owner, amount, facets, actions }):
+   * the standard record header, the owner as a fact, the page's one action as the soft primary.
+   */
+  recordHeader({ title = "", number = "", status = "", owner = "", amount = "", facets = [], actions = "" } = {}) {
+    this.loadStyles();
+    return `<div class="ops-record">${UI.recordHeader({
+      number, title, status, value: amount ? escapeHtml(amount) : "",
+      facts: [...facets, ["Owner", owner ? escapeHtml(owner) : ""]],
+      primary: actions.replace(/class="btn btn-primary"/, 'class="btn btn-sm btn-next"'),
+    })}</div>`;
+  },
+
+  /**
+   * The words of a refusal for a person: the server's own sentence when it is one, else `fallback`. A list of field
+   * errors, an object or a bare code is never shown.
+   */
+  errorText(data, fallback = "That did not work. Reload the page and try again.") {
+    const detail = data && typeof data === "object" && "detail" in data ? data.detail : data;
+    if (typeof detail !== "string") return fallback;
+    const text = detail.trim();
+    if (!text || /^[a-z0-9_.:-]+$/.test(text) || /^\{|^\[|Traceback|HTTP \d{3}|^\(\d{3}\)/.test(text)) return fallback;
+    return text;
+  },
 };

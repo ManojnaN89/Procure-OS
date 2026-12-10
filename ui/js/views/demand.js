@@ -258,7 +258,7 @@ const DemandView = {
         return;
       }
       const record = this.changeRecord(change);
-      box.innerHTML += UI.objectHeader(record) + `<div class="doc-layout">
+      box.innerHTML += OpsKit.recordHeader(record) + `<div class="doc-layout">
         <div class="doc-main">${UI.card({ title: "Items", body: record.items + record.body })}</div>
         <aside class="doc-side">${UI.card({ title: "History", body: UI.historyTable(record.activity) })}</aside></div>`;
       return;
@@ -308,7 +308,7 @@ const DemandView = {
         key: line.id, values: { ...line, demand: this.needNames.get(line.item_code) || line.source_ref },
         cells: {
           demand: UI.recordButton(this.needNames.get(line.item_code) || "Demand line", line.source_ref),
-          qty: Master.qty(line.qty, line.uom), need_by: UI.date(line.need_by), status: this.needStatus(line),
+          qty: Master.qty(line.qty, line.uom), need_by: line.need_by ? UI.listDate(line.need_by) : "—", status: this.needStatus(line),
         },
       })),
     });
@@ -317,15 +317,20 @@ const DemandView = {
   },
 
   needStatus(line) {
-    return UI.statusChip(line.need_why?.outcome || "Awaiting check", line.need_why?.outcome === "Go" ? "done" : "waiting");
+    // the need check's own outcome in words: Go is checked, Flag needs a person
+    const outcome = line.need_why?.outcome;
+    if (!outcome) return OpsKit.status("Not checked");
+    return outcome === "Flag" ? OpsKit.status("Flagged", { act: true, tone: "waiting" }) : OpsKit.status("Checked");
   },
 
   needRecord(line) {
     const name = this.needNames.get(line.item_code);
     return {
-      title: name || "Demand line", number: line.source_ref, status: this.needStatus(line),
+      title: name || "Demand line", number: line.source_ref,
+      status: OpsKit.headerStatus(!line.need_why?.outcome ? "Not checked" : line.need_why.outcome === "Flag" ? "Flagged" : "Checked",
+        line.need_why?.outcome === "Flag" ? "waiting" : line.need_why?.outcome ? "approved" : "draft"),
       nextStep: line.need_why?.outcome === "Go" ? "Follow the demand" : "Review need check",
-      facets: [["Source", this.esc(this.kindTitle(line.source_kind))], ["Need by", UI.date(line.need_by)]],
+      facets: [["Source", this.esc(this.kindTitle(line.source_kind))], ["Need by", line.need_by ? UI.listDate(line.need_by) : "—"]],
       items: UI.facts([["Item", this.esc(name || line.item_code || "—")], ["Asked", Master.qty(line.qty, line.uom)]]),
       insight: line.need_why ? Why.render(line.need_why) : "",
       activity: [{ title: "Demand recorded", date: line.created_at }],
@@ -352,7 +357,7 @@ const DemandView = {
       this.needNames = await Master.itemNames([line.item_code]);
       if (!box.isConnected || this.needId !== id) return;
       const record = this.needRecord(line);
-      box.innerHTML = back + UI.objectHeader(record) +
+      box.innerHTML = back + OpsKit.recordHeader(record) +
         `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Items", body: record.items })}</div>
           <aside class="doc-side">${record.insight}${UI.card({ title: "History", body: UI.historyTable(record.activity) })}</aside></div>`;
     } catch (error) {
@@ -601,7 +606,7 @@ const DemandView = {
       title: `${r.dry_run ? "File checked" : this.loadOutcome(r)} · ${this.esc(r.file_name || "ERP file")}`,
       actions: r.dry_run ? "" : '<button type="button" class="btn btn-sm" data-dismiss-import>Dismiss</button>',
       sub: this.esc(r.mapping_version ? `Column mapping version ${r.mapping_version}` : "Default column mapping"),
-      body: UploadColumns.result(r.column_matching, r.dry_run) + stats + this.rowReasons("Refused rows", refused) +
+      body: UploadColumns.result(r.column_matching, r.dry_run) + stats + this.rowReasons("Rows left out", refused) +
         this.rowReasons("Skipped rows", r.skipped_rows || []) + warningList + changeList +
         (r.dry_run ? "" : this.documentResult(r.documents, { refused: refused.length, changed: r.changed, loaded: r.loaded })) +
         this.mrpNext(r) +
@@ -625,7 +630,7 @@ const DemandView = {
 
   loadOutcome(r) {
     if (r.loaded || r.changed || r.reversed) return "File processed";
-    return r.rejected?.length ? "Rows refused" : "No new rows";
+    return r.rejected?.length ? "Rows left out" : "No new rows";
   },
 
   downloadRefused(result) {
@@ -634,7 +639,7 @@ const DemandView = {
 
   rowReasons(title, rows) {
     if (!rows.length) return "";
-    return `<details class="u-mt-3"${title === "Refused rows" ? " open" : ""}>
+    return `<details class="u-mt-3"${["Rows left out", "Refused rows"].includes(title) ? " open" : ""}>
       <summary>${this.esc(title)} (${rows.length})</summary>${UI.dataTable({
         label: title,
         columns: [{ key: "line", label: "Row", numeric: true, sort: false }, { key: "reason", label: "Reason", sort: false }],
@@ -693,14 +698,14 @@ const DemandView = {
       : waiting ? `${this.resultLink("request", waiting.no)} · ${this.esc(this.requestProgress(waiting))}.`
       : requests.some((row) => row.status === "approved") ? "Purchasing takes approved requests into sourcing."
       : orders.length > 0 && !materials.length ? "Planning reviews the production orders and runs MRP when components are needed."
-      : counts.refused ? "Correct the refused rows and upload them again."
+      : counts.refused ? "Correct the rows left out and upload them again."
       : "Open Import history to review this load.";
     return `<div class="u-stack u-mt-3">
       ${UI.formSection("Documents", links.length ? `<ul class="u-list">${links.map((link) => `<li>${link}</li>`).join("")}</ul>` : '<p class="cell-muted">No linked documents.</p>')}
       ${UI.formSection("Autopilot", autopilot.length
         ? `<ul class="u-list">${autopilot.map((row) => `<li>${UI.documentText(row.source_ref)} · ${UI.documentText(this.autopilotProgress(row, documents.autopilot_enabled))}</li>`).join("")}</ul>`
         : '<p class="cell-muted">No Autopilot decision recorded for this load.</p>')}
-      ${UI.callout("info", "Next step", next + (counts.refused && (held || check || waiting) ? " Correct and reload any refused rows." : ""))}
+      ${UI.callout("info", "Next step", next + (counts.refused && (held || check || waiting) ? " Correct and reload any rows left out." : ""))}
     </div>`;
   },
 
@@ -722,7 +727,7 @@ const DemandView = {
       rows: this.cases.map((row, index) => ({
         key: index, values: row, cells: {
           reason: UI.recordButton(UI.displayText(row.reason || "Demand change", { wholeMoney: true })),
-          owner: UI.tableText(row.owner || "—"), since: UI.date(row.since), next_step: UI.tableText(row.next_step || "—"),
+          owner: UI.tableText(row.owner || "—"), since: row.since ? UI.listDate(OpsKit.day(row.since)) : "—", next_step: UI.tableText(row.next_step || "—"),
           actions: row.mine && row.case?.outcomes?.length ? '<button type="button" class="btn btn-sm" data-row-open>Close case</button>' : "",
         },
       })),
@@ -732,10 +737,10 @@ const DemandView = {
   caseRecord(row) {
     const task = row.case?.task_id;
     return {
-      title: "Demand case", number: row.doc_no, status: UI.statusChip("Open", "waiting"),
+      title: "Demand case", number: row.doc_no, status: OpsKit.headerStatus("Needs a decision", "waiting"),
       owner: row.owner, nextStep: UI.displayText(row.next_step),
       amount: row.amount == null ? "" : Master.money(row.amount, true),
-      facets: [["Open since", UI.date(row.since)]],
+      facets: [["Open since", row.since ? UI.listDate(OpsKit.day(row.since)) : "—"]],
       items: UI.facts([["Change", UI.documentText(UI.displayText(row.reason || "Demand change"))]]),
       activity: [{ title: "Case opened", date: row.since }],
       href: task == null ? "" : "#/demand?case=" + encodeURIComponent(task),
@@ -762,7 +767,7 @@ const DemandView = {
 
   casePage(row) {
     const record = this.caseRecord(row);
-    return UI.objectHeader({ ...record, actions: this.caseButton(row) }) +
+    return OpsKit.recordHeader({ ...record, actions: this.caseButton(row) }) +
       `<div class="doc-layout"><div class="doc-main">${UI.card({ title: "Change", body: record.items + this.caseFields(row) })}</div>
         <aside class="doc-side">${UI.card({ title: "History", body: UI.historyTable(record.activity) })}</aside></div>`;
   },
@@ -793,7 +798,7 @@ const DemandView = {
         return {
           key: index, values: { when: change.applied_at, document: change.doc_no, item, change: words, effects: effects.length },
           cells: {
-            when: UI.date(change.applied_at),
+            when: UI.listDate(OpsKit.day(change.applied_at)),
             document: UI.recordButton(change.doc_no || "Open change"),
             item: UI.tableText(item) + (change.item_code ? UI.tableText(change.item_code, "doc-no cell-muted") : ""),
             change: UI.tableText(words || "Changed"),
@@ -814,8 +819,8 @@ const DemandView = {
 
   changeRecord(change) {
     return {
-      title: this.kindTitle(change.kind), number: change.doc_no, status: UI.statusChip("Change applied", "done"),
-      facets: [["Changed", UI.date(change.applied_at)], ["Item", this.esc(this.itemName(change.item_code))],
+      title: this.kindTitle(change.kind), number: change.doc_no, status: OpsKit.headerStatus("Applied", "approved"),
+      facets: [["Changed", UI.listDate(OpsKit.day(change.applied_at))], ["Item", this.esc(this.itemName(change.item_code))],
         ["Location", this.esc(change.location_name || this.places.get(change.location_code) || "—")]],
       items: this.changeWords(change) + this.lineRef(change),
       body: UI.formSection("Effects", this.changeEffects(change)),
@@ -890,7 +895,7 @@ const DemandView = {
     if (this.importsFailed) return this.failedBody(this.importsFailed, "import history", "Import history could not load");
     const selected = this.importId && this.imports.find((entry) => String(entry.id) === this.importId);
     const back = this.importId || this.beforeImport ? UI.backLink("#/demand?tab=loaded", "Latest imports") : "";
-    if (selected) return back + UI.objectHeader(this.importHeader(selected)) + `<div class="doc-layout">
+    if (selected) return back + OpsKit.recordHeader(this.importHeader(selected)) + `<div class="doc-layout">
       <div class="doc-main">${this.importDetail(selected)}</div>
       <aside class="doc-side">${UI.card({ title: "History", body: UI.historyTable(this.importActivity(selected)) })}</aside></div>`;
     if (this.importId) return back + UI.recordEmpty("Import unavailable.");
@@ -913,7 +918,7 @@ const DemandView = {
         return {
           key: entry.id, values: { ...entry, source, by, orders, skipped: entry.already_loaded, when: entry.imported_at },
           cells: {
-            source: UI.recordButton(source), when: UI.date(entry.imported_at), by: UI.tableText(by),
+            source: UI.recordButton(source), when: UI.listDate(OpsKit.day(entry.imported_at)), by: UI.tableText(by),
             loaded: Master.qty(entry.loaded || 0), changed: Master.qty(entry.changed || 0), skipped: Master.qty(entry.already_loaded || 0),
             rejected: Master.qty(entry.rejected || 0), orders: Master.qty(orders),
           },
@@ -937,9 +942,9 @@ const DemandView = {
 
   importHeader(entry) {
     return { title: this.importSource(entry), number: "Import " + entry.id,
-      status: UI.statusChip(entry.rejected ? "Rows refused" : "Processed", entry.rejected ? "waiting" : "done"),
-      owner: this.importActor(entry), nextStep: entry.rejected ? "Review refused rows" : "Review created documents",
-      facets: [["Imported", UI.date(entry.imported_at)]] };
+      status: OpsKit.headerStatus(entry.rejected ? "Loaded, rows left out" : "Loaded", entry.rejected ? "waiting" : "approved"),
+      owner: this.importActor(entry), nextStep: entry.rejected ? "Review the rows left out" : "Review created documents",
+      facets: [["Imported", UI.listDate(OpsKit.day(entry.imported_at))]] };
   },
 
   importActivity(entry) {
@@ -967,11 +972,11 @@ const DemandView = {
     const refused = Object.values(entry.files || {}).flatMap((result) => result?.rejected_rows || []);
     return UI.formSection("Rows", UI.facts([
       ["Loaded", Master.qty(entry.loaded || 0)], ["Changed", Master.qty(entry.changed || 0)],
-      ["Rows refused", Master.qty(entry.rejected || 0)],
+      ["Rows left out", Master.qty(entry.rejected || 0)],
       ["Rows skipped", Master.qty(entry.already_loaded || 0) + (entry.already_loaded ? " · Already loaded and unchanged" : "")],
       ...kinds,
-    ])) + this.rowReasons("Refused rows", refused) + this.rowReasons("Skipped rows", skipped) +
-      (entry.rejected && !refused.length ? '<p class="cell-muted">This earlier import recorded a refusal count.</p>' : "") +
+    ])) + this.rowReasons("Rows left out", refused) + this.rowReasons("Skipped rows", skipped) +
+      (entry.rejected && !refused.length ? '<p class="cell-muted">The rows left out by this earlier import were not kept.</p>' : "") +
       (orders.length ? UI.formSection("Production orders", orders.join("")) : "") +
       `<div data-import-result="${this.esc(entry.id)}">${UI.skeletonRows(2, "Loading documents and routing")}</div>`;
   },
@@ -1045,7 +1050,7 @@ const DemandView = {
       if (dryRun && allRefused) {
         this.result = body;
         this.draw();
-        document.getElementById("dmErr").textContent = "Every row was refused. Review the reasons and choose a corrected file.";
+        document.getElementById("dmErr").textContent = "Every row was left out. Review the reasons and choose a corrected file.";
       }
       return;
     }
@@ -1053,7 +1058,7 @@ const DemandView = {
     if (!dryRun) {
       this.loadedResult = body;
       const refused = body.rejected?.length || 0;
-      const figures = [`${body.loaded || 0} loaded`, `${body.already_loaded || 0} skipped`, `${refused} refused`];
+      const figures = [`${body.loaded || 0} loaded`, `${body.already_loaded || 0} skipped`, `${refused} left out`];
       if (body.changed) figures.splice(1, 0, `${body.changed} updated`);
       if (body.reversed) figures.splice(1, 0, `${body.reversed} reversed`);
       const documents = body.documents || {};
@@ -1117,7 +1122,7 @@ const DemandView = {
     }));
     if (save) save.disabled = false;
     if (!res.ok) {
-      if (err) err.textContent = (res.data || {}).detail || "The mapping was not saved.";
+      if (err) err.textContent = OpsKit.errorText(res.data, "The mapping was not saved.");
       return;
     }
     const made = (res.data || {}).version;
@@ -1154,7 +1159,7 @@ const DemandView = {
       save.removeAttribute("aria-busy");
     }
     if (!res.ok) {
-      if (err) err.textContent = (res.data || {}).detail || "The case was not closed.";
+      if (err) err.textContent = OpsKit.errorText(res.data, "The case was not closed.");
       return;
     }
     UI.actionToast({ outcome: "Demand case closed", next: { message: "Demand Imports updated" }, href: "#/demand?tab=changes" });

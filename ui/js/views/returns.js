@@ -13,12 +13,22 @@ const ReturnsView = {
     return Master.name(name, code, this.places?.get(code) || "—");
   },
 
-  RETURN_STATUS: { draft: "Awaiting dispatch", dispatched: "Dispatched", cancelled: "Cancelled" },
+  RETURN_STATUS: { draft: "To dispatch", dispatched: "Dispatched", cancelled: "Cancelled" },
 
   /** A return's status in words; a chip only for the store, who must dispatch a draft. */
   returnStatus(row) {
-    return OpsKit.status(this.RETURN_STATUS[row.status] || row.status, { act: row.status === "draft" && Auth.can("grn.create"), tone: "waiting" });
+    return OpsKit.status(this.RETURN_STATUS[row.status] || UI.sentenceCase(String(row.status || "").replace(/_/g, " ")),
+      { act: row.status === "draft" && Auth.can("grn.create"), tone: "waiting" });
   },
+
+  /** A return's status in its page header: always the pill. */
+  returnHeaderStatus(detail) {
+    const tone = { draft: "waiting", dispatched: "sent", cancelled: "draft" }[detail.status] || "draft";
+    return OpsKit.headerStatus(this.RETURN_STATUS[detail.status] || UI.sentenceCase(String(detail.status || "").replace(/_/g, " ")), tone);
+  },
+
+  /** The words of a return line's replacement decision. */
+  OUTCOME: { replace: "Replace", no_replacement: "No replacement" },
 
   /** The one button of a return row: Review where this person dispatches or decides, else View. */
   returnStep(row, href = "") {
@@ -64,6 +74,12 @@ const ReturnsView = {
     this.waitingInspection = allHolds.length - this.holdsRows.length;
     this.excessRows = (excess.rows || []).filter((row) => row.status === "waiting");
     const holdRecord = params?.view === "holds" && allHolds.find((row) => String(row.id) === params.hold);
+    if (params?.view === "holds") {
+      // A hold's own page is a record page: its header replaces the list's title
+      OpsKit.loadStyles();
+      container.querySelector(".page-header")?.remove();
+      body.classList.add("ops-record");
+    }
     if (params?.view === "holds" && !holdRecord) {
       body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") +
         UI.recordEmpty(holds.reason || "This hold is closed or unavailable.");
@@ -132,7 +148,7 @@ const ReturnsView = {
       rows = await API.getJSON("/api/returns");
     } catch (error) {
       if (host.isConnected) host.innerHTML = error.status === 403 ? UI.noAccess({ what: "supplier returns", error }) :
-        UI.errorState({ title: "Supplier returns could not load", text: error.detail || "Reload to try again." });
+        UI.errorState({ title: "Supplier returns could not load", text: OpsKit.errorText(error, "Reload to try again.") });
       return;
     }
     if (!host.isConnected) return;
@@ -167,7 +183,7 @@ const ReturnsView = {
       return { rows: await API.getJSON(url) };
     } catch (err) {
       if (err && err.status === 403) return { reason: `${what} is not open to your role` };
-      return { reason: (err && err.detail) || `${what} could not load` };
+      return { reason: OpsKit.errorText(err, `${what} could not load`) };
     }
   },
 
@@ -196,9 +212,7 @@ const ReturnsView = {
 
   holdsPanel(result) {
     const rows = this.holdsRows || [];
-    const waiting = this.waitingInspection && Auth.can("grn.inspect")
-      ? `<p class="cell-muted">Goods waiting for inspection are on <a href="#/quality-inspection/pending">Pending inspections</a>.</p>` : "";
-    return '<div data-hold-list>' + waiting + UI.dataTable({
+    return '<div data-hold-list>' + UI.dataTable({
       label: "Quality holds", open: true, worklist: true, empty: result.reason || "No stock on hold",
       columns: [
         { key: "receipt", label: "Receipt", type: "doc" }, { key: "item", label: "Item" }, { key: "left", label: "Held", type: "qty" },
@@ -222,7 +236,7 @@ const ReturnsView = {
   holdStep(hold) {
     if (hold.source === "receipt" && hold.gr_no && Auth.can("grn.inspect")) return { verb: "Inspect", href: `#/quality-inspection/pending/${encodeURIComponent(hold.gr_no)}` };
     if (hold.source === "excess" && Auth.can("po.create")) return { verb: "Review", href: this.holdHref(hold) };
-    return { verb: this.holdChoices(hold).length ? "Decide" : "View" };
+    return { verb: this.holdChoices(hold).length ? "Review" : "View" };
   },
 
   holdStepButton(hold, title) {
@@ -289,11 +303,17 @@ const ReturnsView = {
     const step = this.holdStep(hold);
     const receipt = hold.gr_no ? UI.documentNumber(hold.gr_no, {
       href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(hold.gr_no) : "" }) : "";
+    const tone = hold.quality === "blocked" ? "blocked" : "waiting";
     return UI.recordHeader({
-      number: hold.item_code, title: hold.item_name, status: this.holdStatus(hold),
+      number: hold.item_code, title: hold.item_name,
+      status: OpsKit.headerStatus(ReceivingView.QUALITY[hold.quality] || UI.sentenceCase(String(hold.quality || "").replace(/_/g, " ")), tone),
       facts: [["Place", this.esc(this.place(hold.location_code, hold.location_name))], ["Receipt", receipt],
-        ["Still held", Master.qty(hold.left_qty, hold.uom)], ["Owner", this.esc(owner)]],
-      trail: `<span class="cell-muted">${this.esc(nextStep)}</span>`,
+        ["Still held", Master.qty(hold.left_qty, hold.uom)], ["Held since", hold.held_at ? this.day(hold.held_at) : ""], ["Owner", this.esc(owner)]],
+      trail: OpsKit.trail([
+        hold.gr_no && { name: "Goods received", done: true, href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(hold.gr_no) : "" },
+        { name: "On hold", done: true, lines: [hold.held_at ? this.day(hold.held_at) : ""].filter(Boolean) },
+        { name: hold.source === "excess" ? "Buyer decision" : "Decision", done: false, title: nextStep, lines: [this.esc(owner)] },
+      ], { label: "Hold progress" }),
       primary: step.href ? UI.nextStep(step.verb, { href: step.href }) : "",
     });
   },
@@ -409,7 +429,7 @@ const ReturnsView = {
         buttons.forEach((button) => { button.disabled = false; });
       }
       if (!result.ok) {
-        this.note(box, "holdActionNote", result.data.detail || "The quality action was not recorded.");
+        this.note(box, "holdActionNote", OpsKit.errorText(result.data, "The quality action was not recorded."));
         return;
       }
       const number = result.data.return_no;
@@ -457,8 +477,8 @@ const ReturnsView = {
         key: row.id, values: { ...row, po: row.po_no, grn: row.gr_no },
         cells: { po: UI.documentNumber(row.po_no, { href: ReceivingView.orderHref(row.po_no) }),
           item: UI.recordButton(row.item), qty: Master.qty(row.qty, row.uom), supplier: UI.tableText(row.supplier),
-          status: OpsKit.status("Waiting for the buyer", { act: mayDecide, tone: "waiting", reason: `Receipt ${row.gr_no}` }),
-          actions: UI.nextStep(mayDecide ? "Decide" : "View", { data: { rowOpen: "" } }) },
+          status: OpsKit.status("Buyer to decide", { act: mayDecide, tone: "waiting", reason: `Receipt ${row.gr_no}` }),
+          actions: UI.nextStep(mayDecide ? "Review" : "View", { data: { rowOpen: "" } }) },
       })),
     }) + this.limitNote(result.rows || []) + "</div>";
   },
@@ -469,7 +489,7 @@ const ReturnsView = {
       const row = rows.find((entry) => String(entry.id) === key);
       UI.openPreview(host, {
         id: "excess-preview", title: row.item, number: row.item_code,
-        status: OpsKit.status("Waiting for the buyer", { act: Auth.can("po.create") }), owner: "Buyer", nextStep: "Accept by revision or return",
+        status: OpsKit.status("Buyer to decide", { act: Auth.can("po.create") }), owner: "Buyer", nextStep: "Accept and revise the order, or return",
         href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(row.gr_no) : "",
         facets: [["Supplier", this.esc(row.supplier)], ["Purchase order", UI.documentNumber(row.po_no)],
           ["Receipt", UI.documentNumber(row.gr_no)]],
@@ -486,8 +506,7 @@ const ReturnsView = {
     if (!box) return;
     if (!row || !Auth.can("po.create")) {
       box.innerHTML = UI.decisionBar({
-        note: row ? "A buyer decides these goods; your role may read them but cannot decide them."
-          : "Select a lot. A buyer accepts it by revising the order (which goes for approval) or sends it back as a draft return.",
+        note: row ? "A buyer decides these goods." : "",
         label: "Excess decision",
       });
       return;
@@ -495,7 +514,7 @@ const ReturnsView = {
     box.innerHTML = UI.decisionBar({
       note: `You decide these goods: ${this.esc(formatQty(row.qty))} ${this.esc(UI.unit(row.uom))} of ${this.esc(row.item)} above ${this.esc(row.po_no)}`,
       fields: `<label class="field">Reason<input id="excessReason" autocomplete="off"></label>`,
-      actions: `<button type="button" class="btn btn-primary" data-excess-act="accept">Accept by revision</button><button type="button" class="btn" data-excess-act="return">Return to supplier</button>`,
+      actions: `<button type="button" class="btn btn-primary" data-excess-act="accept">Accept and revise order</button><button type="button" class="btn" data-excess-act="return">Return to supplier</button>`,
       label: `Decision for excess ${row.id}`,
     });
     const buttons = [...box.querySelectorAll("[data-excess-act]")];
@@ -526,7 +545,7 @@ const ReturnsView = {
           buttons.forEach((b) => { b.disabled = false; });
         }
         if (!result.ok) {
-          this.note(box, "excessNote", result.data.detail || "That decision was refused.");
+          this.note(box, "excessNote", OpsKit.errorText(result.data, "That decision was refused."));
           return;
         }
         UI.actionToast({ number: accept ? row.po_no : result.data.return_no, outcome: accept ? "revision proposed" : "drafted",
@@ -589,7 +608,7 @@ const ReturnsView = {
       body: eligible.length ? `<label class="field">Blocked stock<select data-return-hold>
         <option value="">Choose a hold</option>${eligible.map((hold) => `<option value="${this.esc(hold.id)}">
           ${this.esc(hold.item_name)} · ${this.esc(this.place(hold.location_code, hold.location_name))}</option>`).join("")}
-        </select></label><div id="holdAction"></div>` : UI.recordEmpty("No data yet. Returns start from blocked stock."),
+        </select></label><div id="holdAction"></div>` : UI.recordEmpty("No blocked stock to return."),
     }, { opener });
     panel.querySelector("[data-return-hold]")?.addEventListener("change", ({ target }) => {
       const hold = eligible.find((entry) => String(entry.id) === target.value);
@@ -603,15 +622,18 @@ const ReturnsView = {
     return UI.dataTable({
       label: "Supplier returns", open: true, worklist: true, empty: reason || (rows.length ? "No matching returns to supplier" : "No returns to supplier"),
       columns: [
-        { key: "no", label: "Number", type: "doc" }, { key: "supplier", label: "Supplier" }, { key: "qty", label: "Qty", type: "qty" },
-        { key: "dispatched_on", label: "Dispatched", type: "date" }, { key: "status", label: "Status", type: "status" },
+        { key: "no", label: "Number", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
+        { key: "supplier", label: "Supplier", type: "person", width: 150 }, { key: "raised", label: "Raised", type: "date" },
+        { key: "status", label: "Status", type: "status" },
         ...(money ? [{ key: "amount", label: "Credit", type: "money" }] : []), UI.nextStepColumn(),
       ],
       rows: rows.map((row) => {
         const claims = credits.get(row.no) || [];
-        return { key: row.no, values: { ...row, amount: claims.length === 1 ? claims[0].taxable : "" },
-          cells: { no: this.documentNo("Open return " + row.no, row.no), supplier: UI.tableText(row.supplier, "", `${row.supplier || ""} · ${row.reason || ""}`),
-            qty: Master.qty(row.qty), dispatched_on: this.day(row.dispatched_on), status: this.returnStatus(row),
+        return { key: row.no, values: { ...row, raised: row.created_at, amount: claims.length === 1 ? claims[0].taxable : "" },
+          cells: { no: this.documentNo("Open return " + row.no, row.no),
+            item: OpsKit.itemText((row.items || []).map((item) => item.name), row.reason || "—"),
+            supplier: UI.tableText(row.supplier, "", `${row.supplier || ""} · ${row.reason || ""}`),
+            qty: row.items?.length ? OpsKit.qtyText(row.items) : Master.qty(row.qty), raised: this.day(row.created_at), status: this.returnStatus(row),
             amount: claims.length === 1 ? UI.listMoney(claims[0].taxable) : claims.length ? UI.tableText(plural(claims.length, "claim")) : "—",
             actions: this.returnStep(row) },
         };
@@ -619,9 +641,13 @@ const ReturnsView = {
     });
   },
 
+  claimWord(claim) {
+    return ["open", "pending"].includes(claim.status) ? "Credit pending" : claim.status === "settled" ? "Settled"
+      : UI.sentenceCase(String(claim.status || "").replace(/_/g, " "));
+  },
+
   claimStatus(claim) {
-    return OpsKit.status(["open", "pending"].includes(claim.status) ? "Credit pending" : claim.status === "settled" ? "Settled" : claim.status,
-      { reason: claim.debit_note_no ? "Debit note " + claim.debit_note_no : "" });
+    return OpsKit.status(this.claimWord(claim), { reason: claim.debit_note_no ? "Debit note " + claim.debit_note_no : "" });
   },
 
   claimsPanel(result) {
@@ -647,11 +673,17 @@ const ReturnsView = {
   claimHeader(claim) {
     const returnHref = claim.return_no && Auth.can("grn.create", "po.create", "grn.inspect") ? "#/returns/" + encodeURIComponent(claim.return_no) : "";
     return UI.recordHeader({
-      number: claim.no, title: claim.supplier || "Claim on the supplier", status: this.claimStatus(claim),
+      number: claim.no, title: claim.supplier || "Claim on the supplier",
+      status: OpsKit.headerStatus(this.claimWord(claim), claim.status === "settled" ? "paid" : "waiting", claim.debit_note_no ? "Debit note " + claim.debit_note_no : ""),
       value: claim.total != null && Auth.can("price.view") ? UI.listMoney(claim.total) : "",
       facts: [["Return", UI.documentNumber(claim.return_no, { href: returnHref })],
-        ["Order", UI.documentNumber(claim.po_no, { href: ReceivingView.orderHref(claim.po_no) })], ["Qty", Master.qty(claim.qty)]],
-      more: returnHref ? [`<a class="btn" href="${returnHref}">Open return to supplier</a>`] : [],
+        ["Order", UI.documentNumber(claim.po_no, { href: ReceivingView.orderHref(claim.po_no) })], ["Qty", Master.qty(claim.qty)],
+        ["Debit note", this.esc(claim.debit_note_no || "")]],
+      trail: OpsKit.trail([
+        { name: "Return dispatched", done: true, href: returnHref },
+        { name: "Debit note", done: Boolean(claim.debit_note_no) },
+        { name: "Credit", doneName: "Settled", done: claim.status === "settled" },
+      ], { label: "Claim progress" }),
     });
   },
 
@@ -690,7 +722,7 @@ const ReturnsView = {
         UI.refreshPanel(panel, { ...options, ...this.returnHeader(detail),
           items: this.returnItems(detail), activity: this.returnActivity(detail),
           body: '<div id="returnNote" class="field-error" role="alert"></div>',
-          footer: this.detailDecisionBar(detail) + '<div id="returnDispatchConfirm" hidden></div>',
+          footer: this.detailDecisionBar(detail, { panel: true }) + '<div id="returnDispatchConfirm" hidden></div>',
         });
         this.wireDetail(detail, panel, () => refresh(true));
         if (updated) {
@@ -705,7 +737,7 @@ const ReturnsView = {
         }
       } catch (error) {
         if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML = error.status === 403
-          ? UI.noAccess({ what: "this return" }) : UI.errorState({ title: "Return unavailable", text: error.detail });
+          ? UI.noAccess({ what: "this return" }) : UI.errorState({ title: "Return unavailable", text: OpsKit.errorText(error, "Reload to try again.") });
       }
     };
     await refresh();
@@ -716,7 +748,7 @@ const ReturnsView = {
     return {
       title: detail.supplier || "Supplier return", number: detail.no, status: this.returnStatus(detail),
       owner: detail.status === "draft" ? "Store team" : awaitingReplacement ? "Buyer" : "",
-      nextStep: detail.status === "draft" ? "Dispatch return" : awaitingReplacement ? "Decide replacement" : "Complete",
+      nextStep: detail.status === "draft" ? "Dispatch return" : awaitingReplacement ? "Decide replacement" : "",
       facets: [["Place", this.esc(this.place(detail.location, detail.location_name))], ["Reason", this.esc(detail.reason)],
         ["Dispatch reference", this.esc(detail.challan || "")], ["Vehicle", this.esc(detail.vehicle || "")]],
     };
@@ -739,8 +771,9 @@ const ReturnsView = {
   },
 
   async renderDetail(container, id) {
-    container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
-      <div class="card"><div class="card-body">${UI.loadingState(4, "Loading the supplier return…")}</div></div>`;
+    OpsKit.loadStyles();
+    const top = `${Master.recordBack(this.returnsListHref(), "Returns to supplier")}${UI.recordHeader({ number: id })}`;
+    container.innerHTML = `<div class="ops-record">${top}<div class="card"><div class="card-body">${UI.loadingState(4, "Loading the supplier return…")}</div></div></div>`;
     const turn = Router.turn;
     let detail;
     try {
@@ -750,9 +783,9 @@ const ReturnsView = {
       detail = row;
     } catch (error) {
       if (Router.turn !== turn) return;
-      container.innerHTML = `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>${error && error.status === 403
+      container.innerHTML = `<div class="ops-record">${top}${error && error.status === 403
         ? UI.noAccess({ what: "this return", error })
-        : UI.errorState({ title: "This return could not load", text: (error && error.detail) || "It may not exist. Reload the page to try again." })}`;
+        : UI.errorState({ title: "This return could not load", text: OpsKit.errorText(error, "It may not exist. Reload the page to try again.") })}</div>`;
       return;
     }
     if (Auth.can("stock.view")) {
@@ -774,83 +807,96 @@ const ReturnsView = {
 
   detailDocument(detail) {
     const facts = [
-      ["Supplier", `${this.esc(detail.supplier)} <span class="cell-muted doc-no">${this.esc(detail.supplier_code)}</span>`],
-      ["Place", `${this.esc(this.place(detail.location, detail.location_name))} <span class="cell-muted doc-no">${this.esc(detail.location)}</span>`],
+      ["Supplier", `${this.esc(detail.supplier)} <span class="cell-muted">${this.esc(detail.supplier_code)}</span>`],
+      ["Place", `${this.esc(this.place(detail.location, detail.location_name))} <span class="cell-muted">${this.esc(detail.location)}</span>`],
       ["Reason", this.esc(detail.reason)],
       ["Created by", this.esc(UI.person(detail.created_by, detail.created_by_name))],
       ["Dispatched by", this.esc(UI.person(detail.dispatched_by, detail.dispatched_by_name, detail.dispatched_by ? "—" : "Not dispatched"))],
-      ["Dispatched on", detail.dispatched_on ? UI.date(detail.dispatched_on) : "—"],
+      ["Dispatched on", detail.dispatched_on ? this.day(detail.dispatched_on) : "—"],
       ["Challan", this.esc(detail.challan || "none")],
       ["Vehicle", this.esc(detail.vehicle || "none")],
     ];
     const label = this.returnActionLabel(detail);
-    const { nextStep } = this.returnHeader(detail);
+    const awaitingReplacement = detail.status === "dispatched" && detail.lines.some((line) => line.po_no && !line.outcome);
+    const decided = detail.lines.some((line) => line.outcome);
+    const claims = detail.lines.filter((line) => line.claim_no);
     const items = `<div id="returnActions">${this.detailDecisionBar(detail)}</div>
       <div id="returnDispatchConfirm" hidden></div>
       <div id="returnNote" class="field-error" role="alert"></div>
       ${UI.card({ body: this.returnItems(detail) })}`;
-    return `<div class="page-header">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}</div>
+    const cancel = detail.status === "draft" && Auth.can("grn.create")
+      ? [UI.moreItem("Cancel draft", { id: "returnCancel", icon: "x", danger: true })] : [];
+    return `<div class="ops-record">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}
       ${UI.recordHeader({
-        number: detail.no, title: detail.supplier || "Return to supplier", status: this.returnStatus(detail),
+        number: detail.no, title: detail.supplier || "Return to supplier", status: this.returnHeaderStatus(detail),
         facts: [["Place", this.esc(this.place(detail.location, detail.location_name))], ["Reason", this.esc(detail.reason)],
-          ["Dispatched", detail.dispatched_on ? UI.date(detail.dispatched_on) : "—"], ["Challan", this.esc(detail.challan || "")],
+          ["Dispatched", detail.dispatched_on ? this.day(detail.dispatched_on) : ""], ["Challan", this.esc(detail.challan || "")],
           ["Vehicle", this.esc(detail.vehicle || "")]],
-        trail: `<span class="cell-muted">${this.esc(nextStep)}</span>`,
+        trail: OpsKit.trail([
+          { name: "Return drafted", done: true, lines: [detail.created_at ? this.day(detail.created_at) : ""].filter(Boolean) },
+          detail.status === "cancelled" ? { name: "Cancelled", done: true, bad: true }
+            : { name: "Dispatch", doneName: "Dispatched", done: detail.status === "dispatched",
+              lines: [detail.dispatched_on ? this.day(detail.dispatched_on) : ""].filter(Boolean) },
+          detail.lines.some((line) => line.po_no) && detail.status !== "cancelled" &&
+            { name: "Replacement decision", done: decided && !awaitingReplacement, part: decided && awaitingReplacement },
+          claims.length > 0 && { name: "Claim", done: true, lines: claims.map((line) => this.esc(line.claim_no)) },
+        ], { label: "Return progress", stopped: detail.status === "cancelled" }),
         primary: label ? UI.nextStep(label, { data: { returnAction: "" } }) : "",
+        more: cancel,
       })}
       ${UI.tabs("returnRecord", [
         { key: "items", label: "Items", html: items },
         { key: "details", label: "Details", html: UI.card({ body: UI.facts(facts) }) },
         { key: "history", label: "History", html: DocTimeline.tab(`/api/returns/${encodeURIComponent(detail.no)}/timeline`, "Nothing has happened yet.", detail.no) },
-      ], "items")}`;
+      ], "items")}</div>`;
   },
 
   detailLine(detail, line) {
     const pending = detail.status === "dispatched" && line.po_no && !line.outcome;
     const outcome = pending && Auth.can("po.create")
-      ? `<select class="return-outcome" data-line="${this.esc(line.line_no)}"><option value="">Choose</option><option value="replace">Replace</option><option value="no_replacement">No replacement</option></select>`
+      ? `<select class="return-outcome" data-line="${this.esc(line.line_no)}" aria-label="Replacement for ${this.esc(line.name)}"><option value="">Select</option><option value="replace">Replace</option><option value="no_replacement">No replacement</option></select>`
       : pending
-        ? `<div class="cell-muted text-xs">Only a buyer records the replacement</div>`
-        : this.esc(line.outcome ? line.outcome.replace(/_/g, " ") : "not decided");
-    const lot = line.lot ? `${this.esc(line.lot.batch_no)}${line.lot.expiry_date ? ` · expires ${UI.date(line.lot.expiry_date)}` : ""}<div class="cell-muted">${this.esc(line.lot.status)} · ${this.esc(formatQty(line.lot.on_hand))} ${this.esc(UI.unit(line.lot.uom))} usable</div>` : "No batch recorded";
+        ? `<div class="cell-muted text-xs">Buyer to decide</div>`
+        : this.esc(line.outcome ? this.OUTCOME[line.outcome] || UI.sentenceCase(line.outcome.replace(/_/g, " ")) : "—");
+    const lot = line.lot ? `${this.esc(line.lot.batch_no)}${line.lot.expiry_date ? ` · expires ${UI.date(line.lot.expiry_date)}` : ""}<div class="cell-muted">${this.esc(UI.sentenceCase(String(line.lot.status || "").replace(/_/g, " ")))} · ${this.esc(formatQty(line.lot.on_hand))} ${this.esc(UI.unit(line.lot.uom))} usable</div>` : "No batch recorded";
     return `<tr data-return-line="${this.esc(line.line_no)}"><td>${UI.recordButton(line.name, line.item_code)}</td>
-      <td>${this.esc(formatQty(line.qty))} ${this.esc(UI.unit(line.uom))}${line.counted ? `<div class="cell-muted">counted return</div>` : ""}</td><td>${this.esc(line.quality)}</td>
+      <td>${this.esc(formatQty(line.qty))} ${this.esc(UI.unit(line.uom))}${line.counted ? `<div class="cell-muted">counted return</div>` : ""}</td><td>${this.esc(ReceivingView.QUALITY[line.quality] || UI.sentenceCase(String(line.quality || "").replace(/_/g, " ")))}</td>
       <td>${line.gr_no ? UI.documentNumber(line.gr_no, { href: Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(line.gr_no) : "" }) : UI.documentText(line.unordered_no || "Manual hold")}${line.po_no ? `<div>${UI.documentNumber(line.po_no, { href: ReceivingView.orderHref(line.po_no) })} line ${this.esc(line.po_line_no)}</div>` : ""}</td>
       <td>${lot}${line.serials.length ? `<div class="cell-muted">${line.serials.map(this.esc).join(", ")}</div>` : ""}</td><td>${outcome}</td><td>${line.claim_no ? `${UI.documentNumber(line.claim_no)}` : "—"}</td></tr>`;
   },
 
   returnActionLabel(detail) {
-    if (detail.status === "draft" && Auth.can("grn.create")) return "Prepare dispatch";
+    if (detail.status === "draft" && Auth.can("grn.create")) return "Dispatch";
     if (detail.status === "dispatched" && Auth.can("po.create") && detail.lines.some((line) => line.po_no && !line.outcome)) {
-      return "Decide replacement";
+      return "Review";
     }
     return "";
   },
 
-  detailDecisionBar(detail) {
+  /** The decision bar of a return; in the side panel (no More menu) Cancel draft shows at once. */
+  detailDecisionBar(detail, { panel = false } = {}) {
     if (detail.status === "draft") {
       if (Auth.can("grn.create")) {
         return UI.decisionBar({
-          note: "You dispatch this draft after checking what goes back. Dispatching removes the held quantity; a counted return may raise a recovery claim.",
           fields: `<label class="field">Return challan number<input id="returnChallan" autocomplete="off"></label>
             <label class="field">Vehicle number<input id="returnVehicle" autocomplete="off"></label>
             <label id="returnCancelField" class="field" hidden>Cancellation reason<input id="returnCancelReason" autocomplete="off"></label>`,
-          actions: `<button type="button" class="btn btn-primary" id="returnDispatch">Dispatch return</button>
-            <button type="button" class="btn btn-danger" id="returnCancel">Cancel draft</button>`,
+          actions: `<button type="button" class="btn btn-danger" id="returnCancelGo"${panel ? "" : " hidden"}>Cancel draft</button>
+            <button type="button" class="btn btn-primary" id="returnDispatch">Dispatch return</button>`,
           label: `Actions for return ${detail.no}`,
         });
       }
-      return UI.decisionBar({ note: "Only the store dispatches a draft return. Your role can read it.", label: `Actions for return ${detail.no}` });
+      return UI.decisionBar({ note: "The store dispatches this return.", label: `Actions for return ${detail.no}` });
     }
     if (detail.status === "dispatched" && detail.lines.some((line) => line.po_no && !line.outcome)) {
       if (Auth.can("po.create")) {
         return UI.decisionBar({
-          note: "Choose replace or no replacement for each counted line below. A no-replacement return can raise a recovery claim.",
+          note: "Select Replace or No replacement on each counted line.",
           actions: `<button type="button" class="btn btn-primary" id="returnOutcome">Save replacement decision</button>`,
           label: `Replacement decision for return ${detail.no}`,
         });
       }
-      return UI.decisionBar({ note: "Only a buyer records the replacement decision for counted lines.", label: `Replacement decision for return ${detail.no}` });
+      return UI.decisionBar({ note: "A buyer decides the replacement.", label: `Replacement decision for return ${detail.no}` });
     }
     return "";
   },
@@ -875,7 +921,14 @@ const ReturnsView = {
     if (dispatch) {
       dispatch.addEventListener("click", () => this.reviewDispatch(detail, root, refresh));
     }
-    const cancel = field("returnCancel");
+    // Cancel draft (under More) opens the reason field and its red button in the decision bar
+    field("returnCancel")?.addEventListener("click", ({ currentTarget }) => {
+      currentTarget.closest("details")?.removeAttribute("open");
+      field("returnCancelField").hidden = false;
+      field("returnCancelGo").hidden = false;
+      field("returnCancelReason").focus();
+    });
+    const cancel = field("returnCancelGo");
     if (cancel) {
       cancel.addEventListener("click", async () => {
         const input = field("returnCancelReason");
@@ -902,7 +955,7 @@ const ReturnsView = {
           cancel.disabled = false;
         }
         if (!result.ok) {
-          field("returnNote").textContent = result.data.detail || "The draft was not cancelled.";
+          field("returnNote").textContent = OpsKit.errorText(result.data, "The draft was not cancelled.");
           return;
         }
         UI.actionToast({ number: detail.no, outcome: "draft cancelled",
@@ -918,7 +971,7 @@ const ReturnsView = {
           if (select.value) lines[select.dataset.line] = select.value;
         });
         if (!Object.keys(lines).length) {
-          field("returnNote").textContent = "Choose replace or no replacement for at least one line.";
+          field("returnNote").textContent = "Select Replace or No replacement on at least one line.";
           return;
         }
         outcome.disabled = true;
@@ -931,7 +984,7 @@ const ReturnsView = {
           outcome.disabled = false;
         }
         if (!result.ok) {
-          field("returnNote").textContent = result.data.detail || "The replacement decision was not saved.";
+          field("returnNote").textContent = OpsKit.errorText(result.data, "The replacement decision was not saved.");
           return;
         }
         this.returnToast(detail, "replacement decision saved", result.data.claims);
@@ -986,7 +1039,7 @@ const ReturnsView = {
       if (opener) opener.disabled = false;
     }
     if (!result.ok) {
-      field("returnNote").textContent = result.data.detail || "The return was not dispatched.";
+      field("returnNote").textContent = OpsKit.errorText(result.data, "The return was not dispatched.");
       return;
     }
     this.returnToast(detail, "dispatched", result.data.claims);

@@ -11,12 +11,18 @@ const UnorderedView = {
   },
 
   STATUS: {
-    pending: "Waiting for the approver",
-    approved: "Approved: waiting for the buyer's order",
-    rejected: "Rejected: to go back to the supplier",
-    ordered: "Ordered: receive it once the order is sent",
-    received: "Received on the order",
-    returned: "Returned to the supplier",
+    pending: "Waiting for the approver", approved: "Approved", rejected: "Rejected",
+    ordered: "Ordered", received: "Received", returned: "Returned",
+  },
+
+  /** What comes next after each status, shown on hover of the status. */
+  STATUS_NEXT: {
+    pending: "The approver decides", approved: "The buyer raises the order", rejected: "The store returns the goods",
+    ordered: "The store receives the goods once the order is sent", received: "Received on the order", returned: "Returned to the supplier",
+  },
+
+  statusWord(row) {
+    return this.STATUS[row.status] || UI.sentenceCase(String(row.status || "").replace(/_/g, " "));
   },
 
   async render(container, params = {}) {
@@ -61,7 +67,7 @@ const UnorderedView = {
     } catch (error) {
       body.innerHTML = error && error.status === 403
         ? UI.noAccess({ what: "receipts without an order", error })
-        : UI.errorState({ title: "Receipts without an order could not load", text: (error && error.detail) || "Reload the page to try again." });
+        : UI.errorState({ title: "Receipts without an order could not load", text: OpsKit.errorText(error, "Reload the page to try again.") });
       return;
     }
     if (!body.isConnected) return;
@@ -73,9 +79,11 @@ const UnorderedView = {
     if (this.recordId) {
       const row = rows.find((entry) => entry.id === this.recordId);
       const related = rows.filter((entry) => entry.id !== this.recordId).slice(0, 3);
+      OpsKit.loadStyles();
+      body.classList?.add("ops-record");
       body.innerHTML = Master.recordBack("#/receive-without-order", "Receive without order") + (row ?
         this.header(row) + UI.tabs("unorderedRecordTabs", [
-          { key: "details", label: "Details", html: `${this.progress(row)}
+          { key: "details", label: "Details", html: `
             ${UI.card({ title: "Receipt details", body: this.recordFacts(row) })}
             ${UI.card({ title: "Items", body: this.recordItems(row) })}
             <div id="unorderedAction"></div>
@@ -141,7 +149,7 @@ const UnorderedView = {
 
   /** The status in words; a chip only when this person has the next step. */
   statusText(row) {
-    return OpsKit.status(this.STATUS[row.status] || row.status, { act: Boolean(this.actionLabel(row)), tone: this.tone(row.status) });
+    return OpsKit.status(this.statusWord(row), { act: Boolean(this.actionLabel(row)), tone: this.tone(row.status), reason: this.STATUS_NEXT[row.status] || "" });
   },
 
   /** The one button verb of a row: Review (decide or return), Create PO, Receive, else View. */
@@ -153,14 +161,15 @@ const UnorderedView = {
 
   /** The header of a receipt's own page: the number, the supplier, one next step. */
   header(row) {
-    const { nextStep } = this.recordHeader(row);
     return UI.recordHeader({
       number: row.id, title: row.supplier || row.item || "Receipt without order",
-      value: row.value != null && Auth.can("price.view") ? UI.listMoney(row.value) : "", status: this.statusText(row),
+      value: row.value != null && Auth.can("price.view") ? UI.listMoney(row.value) : "",
+      status: OpsKit.headerStatus(this.statusWord(row), this.tone(row.status), this.STATUS_NEXT[row.status] || ""),
       facts: [["Item", this.esc(row.item)], ["Qty", Master.qty(row.qty, row.uom)], ["Arrived", UI.listDate(row.received_on)],
         ["Place", this.esc(UI.placeNames?.get(row.location) || row.location || "—")], ["Received by", this.esc(row.received_by_name || row.received_by || "")]],
-      trail: `<span class="cell-muted">${this.esc(nextStep)}</span>`,
+      trail: this.progress(row),
       primary: this.actionLabel(row) ? UI.nextStep(this.stepVerb(row), { data: { unorderedReview: "" } }) : "",
+      more: row.can_decide ? [UI.moreItem("Reject", { id: "unorderedRejectMore", icon: "x", danger: true })] : [],
     });
   },
 
@@ -188,20 +197,26 @@ const UnorderedView = {
       columns: [{ key: "item", label: "Item", sort: false }, { key: "qty", label: "Quantity", numeric: true, sort: false },
         { key: "rate", label: "Rate", numeric: true, sort: false }, { key: "amount", label: "Amount", numeric: true, sort: false }],
       rows: [{ key: row.id, cells: { item: this.esc(row.item) + UI.tableText(row.item_code, "cell-muted"),
-        qty: Master.qty(row.qty, row.uom), rate: row.rate == null ? "No data yet" : UI.wholeMoney(row.rate),
-        amount: row.value == null ? "No data yet" : UI.wholeMoney(row.value) } }],
+        qty: Master.qty(row.qty, row.uom), rate: row.rate == null ? "—" : UI.listMoney(row.rate),
+        amount: row.value == null ? "—" : UI.listMoney(row.value) } }],
     });
   },
 
+  /** The receipt's trail: arrived, the approval, then the order, receipt and invoice match, or the return. */
   progress(row) {
     const returned = row.status === "rejected" || row.status === "returned";
-    const names = returned ? ["Goods arrived", "Decision recorded", "Return goods"] :
-      ["Goods arrived", "Approve receipt", "Make order", "Post receipt", "Invoice matched"];
-    const current = { pending: 1, approved: 2, rejected: 2, ordered: 3,
-      received: row.invoice_matched ? names.length : 4 }[row.status] ?? names.length;
-    return UI.stageStrip({ label: "Receipt progress", bare: true, stages: names.map((name, index) => ({
-      name, state: index < current ? "done" : index === current ? "current" : "todo",
-    })) });
+    const decided = row.status !== "pending";
+    const po = row.po_no ? ReceivingView.orderHref(row.po_no) : "";
+    const gr = row.gr_no && Auth.can("grn.create", "po.create", "grn.inspect") ? "#/receiving/" + encodeURIComponent(row.gr_no) : "";
+    return OpsKit.trail([
+      { name: "Goods arrived", done: true, lines: [row.received_on ? UI.listDate(row.received_on) : ""].filter(Boolean) },
+      { name: "Approval", doneName: returned ? "Rejected" : "Approved", done: decided, bad: returned },
+      ...(returned ? [{ name: "Return", doneName: "Returned", done: row.status === "returned" }] : [
+        { name: "PO", doneName: "PO raised", done: Boolean(row.po_no), href: po },
+        { name: "Goods receipt", done: row.status === "received", href: gr },
+        { name: "Invoice match", doneName: "Invoice matched", done: Boolean(row.invoice_matched) },
+      ]),
+    ], { label: "Receipt progress" });
   },
 
   activity(row) {
@@ -213,19 +228,19 @@ const UnorderedView = {
   },
 
   insight(row) {
-    if (!row.value) return UI.formSection("AI insight", UI.recordEmpty("No data yet"));
-    return UI.insight({ summary: `${row.supplier} · ${Master.qty(row.qty, row.uom)} ordered at ${UI.wholeMoney(row.rate)} per unit.`,
+    if (!row.value) return "";
+    return UI.insight({ summary: `${row.supplier} · ${Master.qty(row.qty, row.uom)} ordered at ${UI.money(row.rate, true)} per unit.`,
       details: UI.facts([["Recorded by", this.esc(row.received_by_name || row.received_by)], ["Purchase order", UI.documentNumber(row.po_no)]]) });
   },
 
   recordHeader(row) {
     return {
       title: row.supplier || row.item || "Unordered receipt", number: row.id,
-      status: UI.statusChip(this.STATUS[row.status] || row.status, this.tone(row.status)),
+      status: OpsKit.headerStatus(this.statusWord(row), this.tone(row.status), this.STATUS_NEXT[row.status] || ""),
       owner: { pending: "Approver", approved: "Buyer", ordered: "Store team", rejected: "Store team" }[row.status],
       nextStep: { pending: "Review receipt", approved: "Make the after-the-fact order", ordered: "Receive against order",
         rejected: "Return to supplier", received: row.invoice_matched ? "Complete" : "Invoice match" }[row.status] || "Complete",
-      facets: [["Supplier", this.esc(row.supplier)], ["Arrived", UI.date(row.received_on)],
+      facets: [["Supplier", this.esc(row.supplier)], ["Arrived", UI.listDate(row.received_on)],
         ["Delivery challan", this.esc(row.challan || "")], ["Place", this.esc(UI.placeNames?.get(row.location) || "—")]],
     };
   },
@@ -236,10 +251,10 @@ const UnorderedView = {
     return UI.facts([
       ["Reason", this.esc(row.reason)], ["Delivery challan", this.esc(row.challan || "—")],
       ["Received by", this.esc(row.received_by_name || row.received_by || "")],
-      ["Price basis", row.rate == null ? "No data yet" : "Agreed price on the after-the-fact order"],
-      ["Value before GST", row.value == null ? "No data yet" : UI.wholeMoney(row.value)],
+      ["Price basis", row.rate == null ? "—" : "Agreed price on the after-the-fact order"],
+      ["Value before GST", row.value == null ? "—" : UI.listMoney(row.value)],
       ["Serial numbers", this.esc(row.serials?.join(", ") || "—")], ["Decision note", this.esc(row.decision_note || "—")],
-      ["Purchase order", link("purchase-orders", row.po_no) + (row.po_status ? " " + statusBadge(row.po_status) : "")],
+      ["Purchase order", link("purchase-orders", row.po_no) + (row.po_status ? ` · ${this.esc(UI.sentenceCase(String(row.po_status).replace(/_/g, " ")))}` : "")],
       ["Goods receipt", link("receiving", row.gr_no)], ["Return reference", this.esc(row.return_ref || "—")],
     ]);
   },
@@ -252,22 +267,26 @@ const UnorderedView = {
     const box = document.getElementById("unorderedAction");
     if (!box) return;
     if (!row) {
-      box.innerHTML = UI.decisionBar({ note: "Select an exception. The approver decides it, the buyer orders it, and the store receives or returns it, each in turn.", label: "Receive without order action" });
+      box.innerHTML = "";
       return;
     }
     if (row.can_decide) {
+      // on the receipt's page Reject sits under More (red, last); the side panel has no More, so it stays in the bar
+      const panel = Boolean(box.closest("dialog"));
       box.innerHTML = UI.decisionBar({
-        note: `You decide this exception: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(formatQty(row.qty))} ${this.esc(UI.unit(row.uom))}`,
-        fields: `<label class="field">Decision note (needed to reject)<input id="unorderedDecisionNote" autocomplete="off"></label>`,
-        actions: `<button type="button" class="btn btn-primary" id="unorderedApprove">Approve exception</button>
-          <button type="button" class="btn btn-danger" id="unorderedReject">Reject</button>`,
+        fields: `<label class="field">Reason (needed to reject)<input id="unorderedDecisionNote" autocomplete="off"></label>`,
+        actions: `${panel ? '<button type="button" class="btn btn-danger" id="unorderedReject">Reject</button>' : ""}
+          <button type="button" class="btn btn-primary" id="unorderedApprove">Approve receipt</button>`,
         label: `Approval decision for ${row.id}`,
       });
       document.getElementById("unorderedApprove").addEventListener("click", () => this.act(row, "approve", { note: document.getElementById("unorderedDecisionNote").value.trim() }));
-      document.getElementById("unorderedReject").addEventListener("click", async () => {
+      const reject = document.getElementById(panel ? "unorderedReject" : "unorderedRejectMore");
+      reject?.addEventListener("click", async () => {
+        reject.closest("details")?.removeAttribute("open");
         const reason = document.getElementById("unorderedDecisionNote").value.trim();
         if (!reason) {
           this.actionNote("Enter the reason for rejecting the goods.");
+          document.getElementById("unorderedDecisionNote").focus();
           return;
         }
         if (!await UI.confirmAction({
@@ -280,7 +299,6 @@ const UnorderedView = {
     }
     if (row.can_order) {
       box.innerHTML = UI.decisionBar({
-        note: `The exception is approved; you raise the after-the-fact order: ${this.esc(row.id)} · ${this.esc(row.item)} · ${this.esc(row.supplier)}`,
         fields: `<label class="field">Price per unit agreed with the supplier, before GST<input id="unorderedPrice" inputmode="decimal"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="unorderedOrder">Raise the after-the-fact order</button>`,
         label: `Raise the order for ${row.id}`,
@@ -301,7 +319,6 @@ const UnorderedView = {
     }
     if (row.can_receive) {
       box.innerHTML = UI.decisionBar({
-        note: `${this.esc(row.po_no)} is with the supplier. Posting the receipt moves the goods into stock under the normal receipt rules.`,
         actions: `<button type="button" class="btn btn-primary" id="unorderedReceive">Post the goods receipt</button>`,
         label: `Receive ${row.id}`,
       });
@@ -310,7 +327,6 @@ const UnorderedView = {
     }
     if (row.can_return) {
       box.innerHTML = UI.decisionBar({
-        note: `${this.esc(row.id)} was rejected. Record the return to the supplier.`,
         fields: `<label class="field">Return challan number<input id="unorderedChallan" autocomplete="off"></label><label class="field">Vehicle number<input id="unorderedVehicle" autocomplete="off"></label>`,
         actions: `<button type="button" class="btn btn-primary" id="unorderedReturn">Mark returned</button>`,
         label: `Return ${row.id}`,
@@ -330,7 +346,7 @@ const UnorderedView = {
       });
       return;
     }
-    box.innerHTML = UI.decisionBar({ note: `${this.esc(row.id)}: ${this.esc(this.STATUS[row.status] || row.status)}. No action on it is open to your role.`, label: "Receive without order status" });
+    box.innerHTML = "";
   },
 
   /** The exception now has an order; check that fact once before the store posts stock. */
@@ -342,10 +358,8 @@ const UnorderedView = {
     const first = box.querySelector(".decision-bar");
     if (first) first.hidden = true; // the check below replaces it, so one bar shows
     box.insertAdjacentHTML("beforeend", `<div id="unorderedReceiveConfirm">
-      ${UI.callout("warning", `Check the receipt for ${this.esc(row.id)}`, `<div><strong>${this.esc(row.item)}</strong> · ${formatQty(row.qty)} ${this.esc(UI.unit(row.uom))} from ${this.esc(row.supplier)}. Nothing is posted until you confirm.</div>
-        <details><summary>How this receipt is posted</summary><div>There was no order when these goods arrived. ${this.esc(row.po_no || "The after-the-fact order")} now exists, so posting records them under the normal receipt rules.</div></details>`)}
+      ${UI.callout("warning", `Check the receipt for ${this.esc(row.id)}`, `<div><strong>${this.esc(row.item)}</strong> · ${formatQty(row.qty)} ${this.esc(UI.unit(row.uom))} from ${this.esc(row.supplier)} on ${this.esc(row.po_no || "the order")}.</div>`)}
       ${UI.decisionBar({
-        note: "Posting moves the goods into stock and tells the requester.",
         actions: `<button type="button" class="btn" id="unorderedReceiveBack">Back</button>
           <button type="button" class="btn btn-primary" id="unorderedReceiveGo">Post the goods receipt</button>`,
         label: `Confirm the receipt for ${row.id}`,
@@ -380,7 +394,7 @@ const UnorderedView = {
       buttons.forEach((b) => { b.disabled = false; });
     }
     if (!result.ok) {
-      this.actionNote(result.data.detail || "That action was refused.");
+      this.actionNote(OpsKit.errorText(result.data, "That action was refused."));
       return;
     }
     const fallback = "#/receive-without-order/" + encodeURIComponent(row.id);
@@ -401,15 +415,20 @@ const UnorderedView = {
     const body = document.getElementById("unorderedRecord");
     if (!body) return;
     if (!Auth.can("grn.create")) {
-      body.innerHTML = `<p class="cell-muted">Only the store records goods without an order.</p>`;
+      body.innerHTML = UI.noAccess({ what: "recording goods without an order" });
       return;
     }
-    body.innerHTML = `<section class="card"><div class="card-head"><h2 class="card-title">New unordered receipt</h2></div>
-      <form id="unorderedNewForm" class="card-body" novalidate>${UI.decisionBar({
-        note: "Stock updates after receipt. Enter one serial number per unit if required.",
-        fields: `<label class="field">Supplier<input id="unoSupplier" class="doc-no" autocomplete="off"></label><label class="field">Item<input id="unoItem" class="doc-no" autocomplete="off"></label><label class="field">Quantity<input id="unoQty" type="number" min="0.0001" step="0.0001" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" required></label><label class="field">${Labels.term("location")} code<input id="unoLocation" class="doc-no" autocomplete="off"></label><label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label><label class="field">Reason for receiving without an order<input id="unoReason" autocomplete="off"></label><label class="field">Serial numbers (optional)<textarea id="unoSerials" rows="2"></textarea></label>`,
-        label: "Record goods without an order",
-      })}<div id="unoNote" class="field-error" role="alert"></div>${UI.formActions({
+    OpsKit.loadStyles();
+    body.innerHTML = `<section class="card"><div class="card-head"><h2 class="card-title">Goods received without an order</h2></div>
+      <form id="unorderedNewForm" class="card-body" novalidate aria-label="Record goods without an order"><div class="ops-form-grid">
+        <label class="field">Supplier<input id="unoSupplier" autocomplete="off"></label>
+        <label class="field">Item<input id="unoItem" autocomplete="off"></label>
+        <label class="field">Quantity<input id="unoQty" type="number" min="0.0001" step="0.0001" max="${this.esc(AppConfig.inputPolicy.max_input_quantity || "")}" required></label>
+        <label class="field">${Labels.term("location")}<input id="unoLocation" autocomplete="off"></label>
+        <label class="field">Delivery challan number<input id="unoChallan" autocomplete="off"></label>
+        <label class="field">Reason for receiving without an order<input id="unoReason" autocomplete="off"></label>
+        <label class="field field-wide">Serial numbers (optional)<textarea id="unoSerials" rows="2" placeholder="One per unit, separated by commas"></textarea></label>
+      </div><div id="unoNote" class="field-error" role="alert"></div>${UI.formActions({
         primary: '<button type="submit" class="btn btn-primary" id="unoRecord">Record goods</button>',
       })}</form></section>`;
     body.querySelector("form").onsubmit = (event) => { event.preventDefault(); this.record(); };
@@ -437,7 +456,7 @@ const UnorderedView = {
         const suppliers = await API.getJSON("/api/vendors");
         if (body.isConnected) directory = new Map(suppliers.map((row) => [row.id, row.name]));
       } catch {
-        if (body.isConnected) this.note("unoNote", "Supplier suggestions unavailable. Enter the supplier code.");
+        if (body.isConnected) this.note("unoNote", "Supplier suggestions are not available. Enter the supplier code.");
       }
     }
   },
@@ -479,7 +498,7 @@ const UnorderedView = {
       button.disabled = false;
     }
     if (!result.ok) {
-      const detail = result.data.detail || "The exception was not recorded.";
+      const detail = OpsKit.errorText(result.data, "The goods were not recorded.");
       if (result.status === 422 && /^Quantity received/.test(detail)) {
         UI.fieldError(quantity, detail);
         quantity.focus();

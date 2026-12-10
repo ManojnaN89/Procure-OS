@@ -18,7 +18,7 @@ function world({ can = [], extra = {} } = {}) {
     plural: (n, noun, many) => `${n} ${Number(n) === 1 ? noun : many || noun + "s"}`,
     Router: { mayReadAutopilotLog: () => true, context: {} }, businessToday: () => "2026-12-09",
     businessDate: (days = 0) => new Date(Date.parse("2026-12-09") + days * 86400000).toISOString().slice(0, 10),
-    document: { readyState: "loading", addEventListener() {}, getElementById: () => null },
+    document: { readyState: "loading", addEventListener() {}, getElementById: () => null, querySelector: () => ({}) },
     Auth: { can: (...actions) => actions.some((action) => can.includes(action)), me: {} },
     ...extra,
   };

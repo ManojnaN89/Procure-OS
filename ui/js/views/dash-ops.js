@@ -116,7 +116,7 @@
     const actions = (view.actions || []).map(([label, target], index) =>
       `<a class="btn${index ? "" : " btn-primary"}" href="${esc(href(target))}">${esc(label)}</a>`);
     return `<header class="dash-header page-header">${Dashboard.heading(env.ctx.me, env.today, title, null, env.location)}
-      ${view.freshness ? UI.statusChip(view.freshness, "info") : ""}
+      ${view.freshness ? UI.statusChip(view.freshness, "info", { act: false }) : ""}
       ${UI.pageActions(actions[0], actions.slice(1))}</header>`;
   }
 
@@ -178,18 +178,11 @@
       .ops-dashboard .ops-chart-groups { margin: 0 20px 12px; color: var(--dash-muted); font-size: .8125rem; }
       .ops-dashboard .ops-chart-groups summary { width: fit-content; cursor: pointer; }
       .ops-dashboard .ops-chart-groups div { display: flex; flex-wrap: wrap; gap: 0 16px; }
-      .ops-dashboard .ops-tracker { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2);
-        margin-block-start: var(--space-2); color: var(--dash-muted); font-size: .75rem; font-weight: 500; }
-      .ops-dashboard .ops-tracker > span { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
-      .ops-dashboard .ops-tracker > span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--color-border); }
-      .ops-dashboard .ops-tracker .is-done { color: var(--color-success-text); }
-      .ops-dashboard .ops-tracker .is-done::before { background: var(--color-success); }
-      .ops-dashboard .ops-tracker [aria-current] { color: var(--color-warning-text); }
-      .ops-dashboard .ops-tracker [aria-current]::before { background: transparent; border: 2px solid var(--color-warning); }
+      .ops-dashboard .rec-train-compact { margin-block-start: var(--space-2); padding: 0; }
       .ops-dashboard [data-ops-block="hold-reasons"] .dashboard-bar-label > :first-child {
         min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
-      .ops-dashboard .dash-row-progress .ops-tracker { flex-wrap: nowrap; margin: 0; }
+      .ops-dashboard .dash-row-progress .rec-train-compact { flex-wrap: nowrap; margin: 0; }
       .ops-dashboard .dash-row-progress .dashboard-coverage { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
       .ops-dashboard .dash-row-progress .dashboard-coverage-track { flex: 0 0 6rem; }
       .ops-dashboard .dash-row-progress .dashboard-coverage small { margin: 0; }
@@ -201,6 +194,7 @@
   }
 
   async function renderRole(host, ctx, title, build) {
+    OpsKit.loadStyles(); // the one-line trail of a request row
     // The application loads the kit after the dashboard modules.
     if (typeof DashKit === "undefined" && document.readyState === "loading") {
       await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
@@ -365,17 +359,17 @@
   const requisitions = (params) => action("requisitions", { tab: "all", mine: "1", ...params });
   const services = (params) => action("services", { tab: "todo", ...params });
 
+  /** A request's progress as the standard one-line trail: request, approval, order, delivery. */
   function requestProgress(row) {
     const stage = RequisitionsView.stageOf(row);
-    const current = row.status === "draft" ? 0 : row.delivered ? 4 : { request: 0, approval: 1, sourcing: 2, quotation: 2, order: 2 }[stage];
+    const current = row.status === "draft" ? 0 : row.delivered ? 4 : { request: 0, approval: 1, sourcing: 2, quotation: 2, order: 3 }[stage] ?? 1;
     const terminal = ["cancelled", "rejected", "returned", "closed"].includes(row.status);
-    const buying = stage === "order" ? "Ordered" : stage === "quotation" ? "Quotes" : "Buying";
-    return `<div class="ops-tracker" role="group" aria-label="Request progress">${[row.status === "draft" ? "Draft" : "Sent", "Approval", buying, "Delivered"].map((label, index) => {
-      const done = index < current;
-      const active = index === current && !terminal;
-      return `<span class="${done ? "is-done" : ""}"${active ? ' aria-current="step"' : ""}>${label}
-        ${done ? '<span class="sr-only">complete</span>' : ""}</span>`;
-    }).join("")}</div>`;
+    return OpsKit.trail([
+      { name: row.status === "draft" ? "Draft" : "Request", doneName: "Submitted", done: current > 0 },
+      { name: "Approval", doneName: "Approved", done: current > 1 },
+      { name: stage === "quotation" ? "Quotes" : "Order", doneName: "Ordered", done: current > 2 },
+      { name: "Delivery", doneName: "Delivered", done: current > 3 },
+    ], { label: "Request progress", stopped: terminal && !row.delivered });
   }
 
   async function requesterDashboard(env) {
@@ -433,7 +427,7 @@
     const progress = { ...tracked, target: inProgress, rows: tracked.rows.filter((row) => ["pending", "approved"].includes(row.status)) };
     const states = [
       ["draft", "Drafts", finish], ["returned", "Returned", finish],
-      ["pending", "Awaiting approval", progress], ["approved", "Open approved", progress],
+      ["pending", "Awaiting approval", progress], ["approved", "Approved", progress],
     ];
     const statusDrills = Object.fromEntries(states.map(([key, label, group]) => [key, {
       ...group, label, rows: group.rows.filter((row) => row.status === key), target: requisitions({ status: key }),
@@ -607,7 +601,7 @@
       const request = planStage(row, "request");
       return {
       record: row.plan_no, item: row.item_name, badge: "Shortage", tone: "warning", due: row.need_by, dueLabel: "Need by",
-        reason: join(shortage.detail, request?.no || request?.detail || "Awaiting requisition"),
+        reason: join(shortage.detail, request?.no || request?.detail || "No request yet"),
         owner: row.waiting_on || row.stage_name, target: planning("plan-tracker", { ...scope, search: row.plan_no }), action: "Trace purchase",
       };
     }) : queue("Low stock", shortageTarget, lowPositions, (row) => ({
@@ -616,7 +610,7 @@
       owner: row.location_name, target: stockLink(scope, row), action: "Open stock",
     }));
     const risks = queue("At risk", requirements, risk, (row) => ({
-      record: row.record || row.id, item: row.item, badge: run ? "Requirement at risk" : row.state, tone: "warning",
+      record: row.record || row.id, item: row.item, badge: run ? "Material short" : row.state, tone: "warning",
       reason: join(run && row.state, row.quantity, run && row.need && "Needed " + onDate(row.need)),
       owner: row.owner, due: row.date, target: row.target, action: run ? "Review line" : "Review plan",
     }));
@@ -645,7 +639,7 @@
     }));
     const atRiskTarget = planning("plan-tracker", { ...scope, ...productionRiskFilter });
     const builds = queue("Production orders at risk", atRiskTarget, production, (row) => ({
-      record: row.plan_no, badge: "Build at risk", reason: plural(row.short, "short item"), due: row.need_by, tone: "danger",
+      record: row.plan_no, badge: "Material short", reason: plural(row.short, "short item"), due: row.need_by, tone: "danger",
       target: move(planTarget, { plan: row.plan_no }), action: "Review plan",
     }));
     const queues = { mrp: canRelease && reviewRuns.length > 0 && reviews, builds, risk: risks, ready: canRelease && ready, shortage: shortages };
@@ -799,13 +793,13 @@
         due: row.due_on, target: inbound({ ...scope, id: row.po_no, line: row.line_no }), action: "Receive",
       })),
       ...openRows.filter((row) => !dueKeys.has(poKey(row))).map((row) => ({
-        record: poKey(row), item: row.item, badge: "Inbound goods", tone: "info", due: row.date,
+        record: poKey(row), item: row.item, badge: "Expected", tone: "info", due: row.date,
         reason: join(qty(row.ordered, row.uom) + " ordered", qty(row.received, row.uom) + " received"),
         owner: row.supplier, counterparty: row.supplier,
         target: inbound({ ...scope, id: row.po_no, line: row.line_no }), action: "Open receiving",
       })),
     ];
-    const receiving = { label: "Inbound goods", rows: goods, error: dated.error || open.error,
+    const receiving = { label: "Expected deliveries", rows: goods, error: dated.error || open.error,
       target: dueRows.length ? inbound({ ...scope, dueThrough: env.today }) : inboundTarget };
     const planByOrder = byKey((planRows.data?.lines || []).filter((row) => atLocation(env, row.location_code)), (row) => row.plan_no);
     const requestByNo = byKey(heads.data || [], (row) => row.no);
@@ -909,7 +903,7 @@
         tile("production-risk", "Production orders at risk", "Production orders with at least one component short by its need date.",
           "Review production orders", async () =>
             productionRisks((await get(readinessPath)).rows)
-              .map((row) => ({ record: row.plan_no, badge: "Build at risk", reason: plural(row.short, "short item"),
+              .map((row) => ({ record: row.plan_no, badge: "Material short", reason: plural(row.short, "short item"),
                 due: row.need_by, href: link("plan-tracker", "", { plan: row.plan_no }), action: "Review plan", pending: true })),
           { href: plan }),
       Auth.can("stock.view") &&
@@ -1009,7 +1003,7 @@
       const certificates = [...new Set(lines.map((line) => certificateState(line, byLot)))];
       return {
         record: row.id, item: lines.length > 1 ? plural(lines.length, "inspection line") : join(first?.name, first?.batch_no) || row.po_no,
-        badge: "Inspection pending", tone: row.age >= 8 ? "warning" : "info",
+        badge: "To inspect", tone: row.age >= 8 ? "warning" : "info",
         reason: certificates.join(", ") || "Receipt pending", owner: row.owner, age: row.age,
         ageUnit: days === "Working days" ? "working day" : "day",
         target: inspections({ id: row.id, ...scope }), action: "Inspect",

@@ -1,21 +1,18 @@
-﻿/** Confirmed production parts and their current stock and purchasing cover. */
+/** Confirmed production parts and their current stock and purchasing cover. */
 const ShortagesView = {
   categories: {
-    none: ["Not covered", "No request yet"],
-    buying: ["Being bought", "Requests, RFQs and orders in progress"],
-    late: ["Arriving late", "Expected after the due date"],
-    stock: ["Covered by stock check", "Set aside from store stock"],
+    none: "To buy",
+    buying: "Being bought",
+    late: "Arriving late",
+    stock: "Covered by stock",
   },
-
-  headings: ["Part", "Needed / short", "For order or material request", "What is being done", "Expected vs due date", "Owner", "Next step"],
 
   async render(container, params = {}) {
     UI.loadStyles("/css/shortages.css");
     this.container = container;
     container.innerHTML = `<div class="material-shortages">
       <div class="page-header page-header-row">
-        <div><h1>Material Shortages</h1>
-          <p class="cell-muted">Parts needed for open material requests and how they are covered.</p></div>
+        <h1>Shortages</h1>
         <button class="btn btn-sm" type="button" data-sh-export hidden>Export</button>
       </div>
       <div id="shBody">${UI.loadingState(4, "Loading the shortages…")}</div>
@@ -26,7 +23,7 @@ const ShortagesView = {
       rows = await API.getJSON("/api/shortages?planning=true");
     } catch (error) {
       if (host.isConnected) host.innerHTML = error?.status === 403 ? UI.noAccess({ what: "the shortages", error }) :
-        UI.errorState({ title: "The shortages could not load", text: error?.detail || "Reload the page to try again." });
+        UI.errorState({ title: "The shortages could not load", text: OpsKit.errorText(error, "Reload the page to try again.") });
       return;
     }
     if (host.isConnected) this.show(host, rows, params);
@@ -39,9 +36,9 @@ const ShortagesView = {
     const orders = new Map(rows.map((r) => [r.order_no, [r.order_no, r.product_name].filter(Boolean).join(" · ")]));
     host.innerHTML = `
       <div class="sh-summary" role="group" aria-label="Shortage summary">
-        ${Object.entries(this.categories).map(([key, [label, description]]) => `
+        ${Object.entries(this.categories).map(([key, label]) => `
           <button class="card sh-tile" type="button" data-sh-category="${key}" aria-pressed="false">
-            <span>${label}</span><strong data-sh-count>0</strong><small>${description}</small>
+            <span>${label}</span><strong data-sh-count>0</strong>
           </button>`).join("")}
       </div>
       <div class="sh-filters" role="group" aria-label="Filter the shortages">
@@ -51,17 +48,12 @@ const ShortagesView = {
           value="${escapeHtml(params.search || params.item || "")}">
         <span data-sh-total role="status"></span>
       </div>
-      <div class="card table-wrap">
-        <table class="data-table" aria-label="Material shortages">
-          <thead><tr>${this.headings.map((label, i) => `<th scope="col"${i === 1 || i === 6 ? ' class="sh-right"' : ""}>${label}</th>`).join("")}</tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>`;
+      <div class="card" data-sh-table></div>`;
     const plant = host.querySelector('[data-sh-filter="plant"]');
     const order = host.querySelector('[data-sh-filter="order"]');
     const search = host.querySelector("[data-sh-search]");
     const tiles = [...host.querySelectorAll("[data-sh-category]")];
-    const body = host.querySelector("tbody");
+    const table = host.querySelector("[data-sh-table]");
     const exportButton = host.parentElement.querySelector("[data-sh-export]");
     let shown = [];
     const draw = () => {
@@ -74,9 +66,8 @@ const ShortagesView = {
       shown = category ? eligible.filter((row) => row.category === category) : eligible;
       host.querySelector("[data-sh-total]").textContent = category && shown.length !== eligible.length
         ? `${shown.length} of ${plural(eligible.length, "part")}` : plural(shown.length, "part");
-      const empty = rows.length ? "No matching shortages." : "No material shortages.";
-      body.innerHTML = shown.length ? shown.map((row, i) => this.tableRow(row, i)).join("") :
-        `<tr><td class="sh-empty" colspan="${this.headings.length}">${empty}</td></tr>`;
+      table.innerHTML = this.table(shown, rows.length ? "No matching shortages." : "No material shortages.");
+      UI.bindTable?.(table);
       exportButton.disabled = !shown.length;
     };
     for (const tile of tiles) tile.addEventListener("click", () => {
@@ -86,7 +77,7 @@ const ShortagesView = {
     plant.addEventListener("change", draw);
     order.addEventListener("change", draw);
     UI.bindSearch(search, draw);
-    body.addEventListener("click", (event) => {
+    table.addEventListener("click", (event) => {
       const button = event.target.closest("[data-sh-remind]");
       if (button) void this.remind(button, shown[Number(button.dataset.shRemind)]);
       const create = event.target.closest("[data-sh-create]");
@@ -109,71 +100,81 @@ const ShortagesView = {
         .some((value) => String(value || "").toLowerCase().includes(needle))));
   },
 
+  /**
+   * Where the part's cover stands: a purchase request or order in the buyer's words (BUYING_STATUS in js/badges.js), stock
+   * in the store's words (set aside, issued, to buy).
+   */
   stage(row) {
+    const words = (value) => UI.sentenceCase(String(value || "").replace(/_/g, " "));
     if (row.document_type === "po") return {
-      draft: "PO draft", submitted: "PO awaiting approval", approved: "PO ready to send",
-      sent: "PO sent", acknowledged: "PO accepted", part_received: "Part received", received: "PO received", closed: "PO closed",
-    }[row.stage] || "PO raised";
+      draft: "Not submitted", submitted: "PO to approve", approved: "PO to send", sent: "Supplier to confirm",
+      acknowledged: "PO raised", part_received: "Part received", received: "Received", closed: "Closed",
+    }[row.stage] || (row.stage ? words(row.stage) : "PO raised");
     return {
-      set_aside: "Set aside from stock", issued: "Issued from stock", no_request: "No request",
-      draft: "Request draft", submitted: "Request waiting", approved: "Request approved",
-      returned: "Request returned", rfq: "RFQ",
-    }[row.stage] || "Request raised";
+      set_aside: "Stock set aside", issued: "Issued from stock", no_request: "To buy",
+      draft: "Not submitted", submitted: "Waiting for approval", approved: "To source",
+      returned: "Sent back", rfq: "RFQ sent",
+    }[row.stage] || words(row.stage) || "To source";
   },
 
-  sub(text, tone = "") {
-    return `<div class="cell-muted sh-sub ${tone}">${escapeHtml(text || "—")}</div>`;
-  },
-
-  tableRow(r, index) {
+  /** The one work list: order, part, short quantity, owner, need-by date, status, Next step. */
+  table(rows, empty) {
     const enc = encodeURIComponent;
-    const part = `<a href="#/items/${enc(r.item_code)}">${escapeHtml(r.item_name || r.item_code)}</a>`;
-    const order = r.production
-      ? UI.documentNumber(r.order_no, { href: `#/plan-tracker?plan=${enc(r.order_no)}`, showType: false })
-      : UI.documentNumber(r.mr_no, { href: r.check_no ? `#/store-check/${enc(r.check_no)}` : "", showType: false });
-    const tone = { none: "blocked", buying: "info", late: "info", stock: "done" }[r.category];
-    const docHref = r.document_type === "check" ? `#/store-check/${enc(r.document_no)}` : r.document_href;
-    const doc = r.document_no ? UI.documentNumber(r.document_no, { href: docHref, showType: false }) : "";
-    const fromStock = r.category !== "stock" && UI.compareValues(r.from_stock, "0", true) > 0
-      ? this.sub(`${UI.quantity(r.from_stock, r.uom)} from stock`) : "";
-    return `<tr>
-      <td class="sh-part">${part}${this.sub([r.item_code, r.plant].filter(Boolean).join(" · "))}</td>
-      <td class="sh-right sh-date">${escapeHtml(UI.quantity(r.need_qty, r.uom))}
-        <div class="${r.category === "stock" ? "sh-ok" : "sh-late"}">${escapeHtml(UI.quantity(r.short_qty))} short</div></td>
-      <td>${order} <span class="cell-muted sh-date">due ${UI.date(r.need_by, { short: true })}</span>${this.sub(r.product_name)}</td>
-      <td>${doc ? `<div>${doc}</div>` : ""}${UI.statusChip(this.stage(r), r.stage === "submitted" ? "waiting" : tone)}${fromStock}</td>
-      <td class="sh-date">${this.timing(r)}</td>
-      <td>${escapeHtml(r.owner || "Unassigned")}</td>
-      <td class="sh-right sh-action">${this.nextStep(r, index)}</td>
-    </tr>`;
+    return UI.dataTable({
+      label: "Shortages", worklist: true, empty,
+      columns: [
+        { key: "order", label: "Order", type: "doc" }, { key: "part", label: "Part" },
+        { key: "short", label: "Short", type: "qty" }, { key: "owner", label: "Owner", type: "person" },
+        { key: "due", label: "Needed by", type: "date" }, { key: "status", label: "Status", type: "status" },
+        UI.nextStepColumn(),
+      ],
+      rows: rows.map((r, index) => {
+        const order = r.production
+          ? UI.documentNumber(r.order_no, { href: `#/plan-tracker?plan=${enc(r.order_no)}`, showType: false })
+          : UI.documentNumber(r.mr_no, { href: r.check_no ? `#/store-check/${enc(r.check_no)}` : "", showType: false });
+        const part = [r.item_name || r.item_code, r.product_name && `for ${r.product_name}`].filter(Boolean).join(" · ");
+        return {
+          key: `${r.mr_no || r.order_no}|${r.item_code}|${index}`,
+          values: { order: r.order_no || r.mr_no, part: r.item_name || r.item_code, short: r.short_qty, owner: r.owner, due: r.need_by },
+          cells: {
+            order,
+            part: UI.tableText(part, "", [part, r.item_code, r.plant, `Needed ${UI.quantity(r.need_qty, r.uom)}`].filter(Boolean).join("\n")),
+            short: UI.tableText(UI.quantity(r.short_qty, r.uom)),
+            owner: UI.tableText(r.owner || "Unassigned"),
+            due: r.need_by || "",
+            status: this.status(r),
+            actions: this.nextStep(r, index),
+          },
+        };
+      }),
+    });
   },
 
-  timing(row) {
-    if (row.category === "stock") return `<span class="sh-ok">${row.issued ? "Issued" : "In store"}</span>`;
-    if (row.expected) {
-      return `<strong class="${row.late_days ? "sh-late" : ""}">${UI.date(row.expected, { short: true })}</strong>
-        <span class="cell-muted">vs ${UI.date(row.need_by, { short: true })}</span>
-        ${row.late_days ? this.sub(`${plural(row.late_days, "day")} late`, "sh-late") : ""}`;
-    }
-    const label = row.category === "none" || (row.document_type === "po" && ["received", "closed"].includes(row.stage))
-      ? "—" : "Not ordered";
-    return `<span class="cell-muted">${label}</span>${row.order_by
-      ? this.sub(`order by ${UI.date(row.order_by, { short: true })} (${plural(row.lead_days, "working day")} lead)`, "sh-warning") : ""}`;
+  /** The status: the document's state; a chip where someone must act (nothing raised yet, or late). */
+  status(row) {
+    const late = row.late_days ? `${plural(row.late_days, "day")} late` : "";
+    const expected = row.expected ? `expected ${UI.listDate(row.expected)}` : "";
+    const fromStock = row.category !== "stock" && Number(row.from_stock) > 0 ? `${UI.quantity(row.from_stock, row.uom)} from stock` : "";
+    const orderBy = !row.expected && row.order_by ? `order by ${UI.listDate(row.order_by)}` : "";
+    const reason = [row.document_no, expected, late, fromStock, orderBy].filter(Boolean).join(" · ");
+    const act = row.category === "none" || row.category === "late";
+    const tone = row.category === "none" || row.category === "late" ? "rejected" : row.category === "stock" ? "approved" : "waiting";
+    return OpsKit.status(late && row.category === "late" ? late : this.stage(row), { act, tone, reason });
   },
 
+  /** The one button of a row: Request (create the purchase request), Remind the approver, Follow up with the buyer, else View. */
   nextStep(row, index) {
-    if (row.category === "stock") return this.sub(row.issued ? "—" : "Issue on start");
-    if (row.category === "none" && row.can_create) {
-      return `<button class="btn btn-sm btn-primary" type="button" data-sh-create="${index}">Create request</button>`;
-    }
-    if (row.can_remind) return `<button class="btn btn-sm" type="button" data-sh-remind="${index}">Send reminder</button>`;
+    if (row.category === "none" && row.can_create) return UI.nextStep("Request", { data: { shCreate: index }, title: "Create a purchase request" });
+    if (row.can_remind) return UI.nextStep("Remind", { data: { shRemind: index }, title: "Remind the approver" });
     if ((row.category === "late" || row.document_type === "rfq") && /^[^\s@,;?&#]+@[^\s@,;?&#]+$/.test(row.buyer_email || "")) {
       const subject = encodeURIComponent(`${row.order_no} · ${row.item_code} · ${row.document_no}`);
       const body = encodeURIComponent(`Could you check ${row.document_no} for ${row.order_no}? ${row.item_name || row.item_code} is needed by ${UI.date(row.need_by)}.`);
-      return `<a class="btn btn-sm" href="mailto:${encodeURIComponent(row.buyer_email)}?subject=${subject}&amp;body=${body}">Ask buyer</a>`;
+      return UI.nextStep("Follow up", { href: `mailto:${encodeURIComponent(row.buyer_email)}?subject=${subject}&body=${body}`, title: "Email the buyer" });
     }
-    if (row.category === "none") return this.sub("Arrange a purchase request");
-    return this.sub(row.document_type === "po" && row.expected && !row.late_days ? "Receive on arrival" : "Review supply");
+    const enc = encodeURIComponent;
+    const href = row.document_type === "check" ? `#/store-check/${enc(row.document_no)}` : row.document_href ||
+      (row.check_no ? `#/store-check/${enc(row.check_no)}` : row.mr_no ? `#/material-requests/${enc(row.mr_no)}` : "");
+    return UI.nextStep("View", href ? { href } : { title: "Nothing to open" });
   },
 
   /** Makes the purchase request for a confirmed shortage (or opens the one already buying for it); a second click opens it. */
@@ -181,7 +182,7 @@ const ShortagesView = {
     button.disabled = true;
     const result = await API.postJSON("/api/shortages/request", { mr_no: row.mr_no, item_code: row.item_code });
     if (!result.ok) {
-      UI.actionToast({ outcome: "The request was not created", detail: result.data?.detail, kind: "error" });
+      UI.actionToast({ outcome: "The request was not created", detail: OpsKit.errorText(result.data, ""), kind: "error" });
       button.disabled = false;
       return;
     }
@@ -203,14 +204,14 @@ const ShortagesView = {
       const result = await API.postJSON(`/api/requisitions/${encodeURIComponent(row.request_no)}/remind-approver`, {});
       UI.actionToast({ outcome: "Reminder sent", number: row.request_no, detail: result.reminded });
     } catch (error) {
-      UI.actionToast({ outcome: "The reminder was not sent", detail: error?.detail, kind: "error" });
+      UI.actionToast({ outcome: "The reminder was not sent", detail: OpsKit.errorText(error, ""), kind: "error" });
       button.disabled = false;
     }
   },
 
   export(rows) {
     UI.downloadRows("material-shortages.csv",
-      ["Part", "Code", "Plant", "Needed", "Short", "Unit", "Production order", "Due date", "Product",
+      ["Part", "Code", "Plant", "Needed", "Short", "Unit", "Production order", "Needed by", "Product",
         "Status", "Document", "Expected", "Order by", "Owner", "Role"],
       rows.map((r) => [r.item_name, r.item_code, r.plant, r.need_qty, r.short_qty, r.uom, r.order_no, r.need_by,
         r.product_name, this.stage(r), r.document_no, r.expected, r.order_by, r.owner, r.owner_role]));

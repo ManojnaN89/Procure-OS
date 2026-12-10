@@ -204,10 +204,10 @@ def own_rows(env: Env, all_plans: list[Plan], short: list[dict[str, Any]], lines
             build = build_for_check.get(r["no"])
             tone = rules.build_tone(build, env.today, env.calendar) if build is not None else ""
             out.append(Row(
-                title=f"Store check: {r['mr_no']}", record=r["no"], href=f"#/store-check/{r['no']}",
+                title=f"Stock check: {r['mr_no']}", record=r["no"], href=f"#/store-check/{r['no']}",
                 detail=f"{r['order_no']} · {count(int(r['parts']), 'part')}, {r['set_aside']} from stock"
-                + (f", {r['short']} provisionally short" if r["short"] else ""),
-                reason="Store check", tone=tone, priority_date=build, when=day(r["need_by"], env.today),
+                + (f", {r['short']} short" if r["short"] else ""),
+                reason="Stock check to confirm", tone=tone, priority_date=build, when=day(r["need_by"], env.today),
                 note="issue from", action="Confirm",
                 icon="clipboard-check", since=r["created_at"].date(),
             ))  # fmt: skip

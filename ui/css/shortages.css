@@ -1,5 +1,4 @@
-﻿.material-shortages .page-header { margin-bottom: 12px; }
-.material-shortages .page-header p { margin: 2px 0 0; }
+.material-shortages .page-header { margin-bottom: 12px; }
 .sh-summary {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -22,10 +21,6 @@
 }
 .sh-tile > span { color: var(--color-text-secondary); font-size: 13px; font-weight: 600; }
 .sh-tile strong { font-size: 22px; line-height: 1.25; font-variant-numeric: tabular-nums; }
-.sh-tile small, .sh-sub { color: var(--color-text-muted); font-size: 12px; }
-.sh-tile[data-sh-category="none"] small, .sh-tile[data-sh-category="late"] small {
-  color: var(--color-danger-text);
-}
 .sh-filters {
   display: flex;
   flex-wrap: wrap;
@@ -47,14 +42,6 @@
 }
 .sh-filters input { width: 260px; }
 .sh-filters [role="status"] { margin-left: auto; color: var(--color-text-secondary); }
-.material-shortages .data-table td { vertical-align: middle; }
-.material-shortages .data-table .sh-right { text-align: right; }
-.sh-part a { font-weight: 600; }
-.sh-action, .sh-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.material-shortages .sh-late { color: var(--color-danger-text); font-weight: 600; }
-.material-shortages .sh-ok { color: var(--color-success-text); font-weight: 600; }
-.material-shortages .sh-warning { color: var(--color-warning-text); }
-.material-shortages .sh-empty { padding: 22px; text-align: center; color: var(--color-text-muted); }
 @media (max-width: 760px) {
   .sh-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sh-filters label { flex-wrap: wrap; }

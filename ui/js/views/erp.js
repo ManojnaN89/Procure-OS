@@ -700,7 +700,7 @@ const ErpView = {
         + `<p>${plural(data.loaded, "row")} ${dryRun ? "checked" : "accepted"} · ${plural(data.rejected.length, "row")} left out</p>`
         + `<p>${MasterBulkUpload.rowCounts(data, dryRun)}</p>`
         + (data.mapping_version ? `<p class="help">Column mapping version ${this.esc(data.mapping_version)}</p>` : "")
-        + DemandView.rowReasons("Refused rows", data.rejected)
+        + DemandView.rowReasons("Rows left out", data.rejected)
         + (data.warnings.length ? `<ul class="u-list">${data.warnings.map((w) => `<li>${this.esc(w)}</li>`).join("")}</ul>` : ""));
       if (dryRun) {
         UI.toast(title, "info", openResults);
