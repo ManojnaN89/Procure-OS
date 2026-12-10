@@ -723,7 +723,9 @@ def _automatic_evidence(
         words.append(f"MSME first ({count(len(suppliers), 'supplier')}, earliest deadline {first.day} {first:%b})")
     pending = pending_tds(db, [str(row["no"]) for row in due])
     if pending:
-        words.append(f"Tax at source worked out for {count(len(pending), 'invoice')}. Finance must confirm it before approval")
+        words.append(
+            f"Tax at source worked out for {count(len(pending), 'invoice')}. Finance must confirm it before approval"
+        )
     for item in left_out:
         words.append(f"Left out {item['item']}: {item['reason']}")
     return {
