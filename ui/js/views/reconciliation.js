@@ -228,7 +228,7 @@ const ReconciliationView = {
 
   error(title, error = null, what = "this") {
     if (error && error.status === 403) return UI.noAccess({ what });
-    return UI.errorState({ title, text: error && error.slow ? "The server did not answer in time. Press the button above to try again." : (error && error.detail) || "Reload the page to try again." });
+    return UI.errorState({ title, text: error && error.slow ? "The server did not answer in time. Press the button above to try again." : FinKit.errorText(error, "Reload the page to try again.") });
   },
   /** A read that gives up after 20 seconds, so a page never waits for ever. */
   patient(request) {
@@ -660,7 +660,7 @@ const ReconciliationView = {
     });
     if (!button.isConnected) return;
     if (!ok) {
-      const message = data.detail || "The statement was not imported.";
+      const message = FinKit.errorText({ data }, "The statement was not imported.");
       this.note("stmtNote", message);
       const result = document.getElementById("stmtImportResult");
       if (result) result.innerHTML = UI.callout("danger", "Statement import failed", `<p>${this.esc(message)}</p>`);
@@ -899,7 +899,7 @@ const ReconciliationView = {
     try {
       const result = await API.postJSON(`/api/reconciliation/vendor-statements/${encodeURIComponent(id)}/lines/${encodeURIComponent(selected.value)}/resolve`, { note });
       if (!result.ok) {
-        this.note("stmtExplainNote", result.data.detail || "The explanation was not saved.");
+        this.note("stmtExplainNote", FinKit.errorText(result, "The explanation was not saved."));
         return;
       }
       UI.actionToast({ outcome: "Difference explained", next: { message: "The note is on the supplier statement" },
@@ -1024,7 +1024,7 @@ const ReconciliationView = {
         question: `Match to ${payment}?`, yesLabel: "Confirm",
         onYes: async () => {
           const result = await API.postJSON(`/api/reconciliation/bank-lines/${encodeURIComponent(row.id)}/confirm`, { payment });
-          if (!result.ok) throw new Error(result.data.detail || "The payment was not confirmed.");
+          if (!result.ok) throw new Error(FinKit.errorText(result, "The payment was not confirmed."));
           UI.actionToast({ outcome: "settled", number: payment, next: { message: "Bank statement matched to the payment" }, href: this.href("bank") });
           await this.loadBank();
         },
@@ -1065,7 +1065,7 @@ const ReconciliationView = {
       try {
         const result = await API.postJSON(`/api/reconciliation/bank-lines/${encodeURIComponent(row.id)}/confirm`, { payment });
         if (!result.ok) {
-          say(result.data.detail || "The payment was not confirmed.");
+          say(FinKit.errorText(result, "The payment was not confirmed."));
           return;
         }
         saved("settled", "Bank statement matched to the payment", payment);
@@ -1088,7 +1088,7 @@ const ReconciliationView = {
       try {
         const result = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/failed`, form);
         if (!result.ok) {
-          say(result.data.detail || "The return was not recorded.");
+          say(FinKit.errorText(result, "The return was not recorded."));
           return;
         }
         saved("returned by the bank", "The invoices return to payments due", payment);
@@ -1105,7 +1105,7 @@ const ReconciliationView = {
       try {
         const result = await API.postJSON(`/api/reconciliation/bank-lines/${encodeURIComponent(row.id)}/not-ours`, { reason });
         if (!result.ok) {
-          say(result.data.detail || "The line was not marked not ours.");
+          say(FinKit.errorText(result, "The line was not marked not ours."));
           return;
         }
         saved("Bank line marked as not ours", "Removed from open bank lines");

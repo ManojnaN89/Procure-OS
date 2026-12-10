@@ -309,7 +309,7 @@ const CloseView = {
       try {
         const result = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(order.id)}/close-balance`, { reason, lines });
         if (!result.ok) {
-          this.note("closeBalanceNote", result.data.detail || "The balance could not be closed.");
+          this.note("closeBalanceNote", FinKit.errorText(result, "The balance could not be closed."));
           return;
         }
         const pending = result.data.status === "waiting_approval";
@@ -475,7 +475,7 @@ const CloseView = {
   },
 
   wireBudgetActions(payload) {
-    const fail = (id, result, fallback) => this.note(id, result.data.detail || fallback);
+    const fail = (id, result, fallback) => this.note(id, FinKit.errorText(result, fallback));
     document.getElementById("budgetLockGo")?.addEventListener("click", async () => {
       const reason = document.getElementById("budgetLockReason").value.trim();
       if (!reason) { UI.toast("Say why the month is locked.", "warning"); return; }
@@ -782,7 +782,7 @@ const CloseView = {
     try {
       const result = await API.postJSON(`/api/close/periods/${encodeURIComponent(period)}/close`, { reason });
       if (!result.ok) {
-        throw new Error(result.data.detail || "The month was not closed.");
+        throw new Error(FinKit.errorText(result, "The month was not closed."));
       }
       UI.actionToast({ outcome: `${UI.month(period)} closed`, next: { message: "Final export saved in Period Close" },
         href: `#/budgets-period-close/period-close/${encodeURIComponent(period)}` });
@@ -916,7 +916,7 @@ const CloseView = {
     });
     if (!button.isConnected) return;
     if (!ok) {
-      this.note("gstNote", data.detail || "The file was not read.");
+      this.note("gstNote", FinKit.errorText({ data }, "The file was not read."));
       return;
     }
     input.value = "";
@@ -1251,7 +1251,7 @@ const CloseView = {
         reason: document.getElementById("stdReason").value.trim(),
       });
       if (!result.ok) {
-        this.note("stdNote", result.data.detail || "The standard price was not proposed.");
+        this.note("stdNote", FinKit.errorText(result, "The standard price was not proposed."));
         return;
       }
       this.note("stdNote", "Waiting for approval.");

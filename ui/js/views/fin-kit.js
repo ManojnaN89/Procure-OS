@@ -31,4 +31,48 @@ const FinKit = {
 
   /** The one button of a row (verbs of the Finance lists: Review, View, Match, Add to run, Verify, Confirm). */
   step(verb, options = {}) { return UI.nextStep(verb, options); },
+
+  /** The status of a record header: always the pill, on every record page (owner, 10 Dec). */
+  headerStatus(text, tone = "draft", reason = "") {
+    return UI.statusChip(text, tone, { act: true, reason });
+  },
+
+  /**
+   * One row of a record header's More menu: an icon and the words; `danger` (cancel, reject) is drawn in red, last,
+   * under a line. The same markup as the shared `UI.moreItem` (used when the kit has it). The caller puts danger rows last.
+   */
+  moreItem(label, { id = "", icon = "", danger = false, href = "", title = "", data = {} } = {}) {
+    if (typeof UI.moreItem === "function") return UI.moreItem(label, { id, icon, danger, href, title, data });
+    const esc = escapeHtml;
+    const attrs = (id ? ` id="${esc(id)}"` : "") + (title ? ` title="${esc(title)}"` : "") + Object.entries(data).map(([key, value]) =>
+      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("");
+    const cls = `btn btn-sm${danger ? " is-danger" : ""}`;
+    const body = `${icon ? `<i class="ti ti-${esc(icon)}" aria-hidden="true"></i>` : ""}${esc(label)}`;
+    return href ? `<a class="${cls}" href="${esc(href)}"${attrs}>${body}</a>` : `<button type="button" class="${cls}"${attrs}>${body}</button>`;
+  },
+
+  /** More rows in the agreed order: the ordinary ones first, the red ones last. */
+  moreOrder(items) {
+    const list = items.filter(Boolean);
+    const danger = (html) => /^<[^>]*class="[^"]*\bis-danger\b/.test(html);
+    return [...list.filter((html) => !danger(html)), ...list.filter(danger)];
+  },
+
+  /**
+   * What to tell a person when a call fails: the server's own sentence when it sent one, else the page's plain sentence.
+   * Never a path, a status code or a list of field errors. Takes a `{ ok, data }` result or a thrown error.
+   */
+  errorText(result, fallback) {
+    const raw = result?.data?.detail ?? result?.detail ?? (result instanceof Error ? result.message : "");
+    const text = typeof raw === "string" ? raw : typeof raw?.message === "string" ? raw.message : "";
+    return text && !/\/api\/|Traceback|HTTP|\(\d{3}\)|^\s*[[{]/.test(text) ? text : fallback;
+  },
+
+  /** A short trail under a record header: one-line steps; `now` is the current step (-1 for none). */
+  trail(steps, now, label = "Progress") {
+    return UI.recordTrail({ label, steps, now, compact: true, plain: true });
+  },
+
+  /** The Finance pages' own stylesheet. */
+  styles() { UI.loadStyles("/css/finance.css"); },
 };

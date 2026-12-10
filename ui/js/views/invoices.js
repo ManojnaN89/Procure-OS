@@ -249,6 +249,7 @@ const InvoicesView = {
       return;
     }
     UI.loadStyles("/css/record-page.css");
+    FinKit.styles();
     const draft = Router.context?.params?.draft;
     if (draft) return this.renderDraftPage(container, draft);
     if (params && params.id === "new") return this.renderEntry(container, params.po, params.fromDraft);
@@ -546,6 +547,13 @@ const InvoicesView = {
     return `<div class="cell-muted text-sm" title="${this.esc(UI.displayText(why.detail || why.words))}">${this.esc(why.words)}</div>`;
   },
 
+  /** The status in the record header: always the pill, the same word as the list. */
+  headerStatus(invoice) {
+    if (this.waitingForGoods(invoice)) return FinKit.headerStatus(invoice.block_why.words, "waiting");
+    if (invoice.status === "blocked") return FinKit.headerStatus("On hold", "blocked", UI.displayText(invoice.block_why?.detail || invoice.block_why?.words || ""));
+    return FinKit.headerStatus(this.STATUS[invoice.status] || Terms.plain(invoice.status), this.TONE[invoice.status] || "draft");
+  },
+
   recordStatus(invoice) {
     if (this.waitingForGoods(invoice)) return UI.statusChip(invoice.block_why.words, "draft", { act: false });
     const held = invoice.status === "blocked";
@@ -634,7 +642,7 @@ const InvoicesView = {
           const href = invoice ? `#/invoices/${encodeURIComponent(invoice)}` : result.ok ? this.draftHref(result.data.id) : "";
           if (result.ok && !invoice) first ??= href;
           const message = invoice ? "Already entered" : result.ok ? "Ready to check" :
-            result.data.detail || "The invoice could not be uploaded.";
+            FinKit.errorText(result, "The invoice could not be uploaded.");
           UI.toast(`${picked.name} · ${message}`, result.ok ? "success" : "warning", href);
           status.textContent = message;
         }
@@ -823,11 +831,11 @@ const InvoicesView = {
         const note = box.querySelector("#draftReviewNote");
         try {
           const res = await API.postJSON(`/api/invoice-drafts/${encodeURIComponent(id)}/dismiss`, {});
-          if (!res.ok) throw new Error(res.data.detail || "The draft was not dismissed.");
+          if (!res.ok) throw new Error(FinKit.errorText(res, "The draft was not dismissed."));
           UI.actionToast({ outcome: "Invoice draft dismissed", detail: fileTitle,
             next: { message: "Removed from To check" }, href: "#/invoices" });
           onDismiss();
-        } catch (error) { note.textContent = error.message || "The draft was not dismissed."; }
+        } catch (error) { note.textContent = FinKit.errorText(error, "The draft was not dismissed."); }
       });
     });
     reviewForm.addEventListener("invalid", (event) => UI.showTabOf(event.target), true);
@@ -867,7 +875,7 @@ const InvoicesView = {
             message: "The invoice will be entered and checked using the values shown here." }) || !current()) return;
           const res = await API.postJSON(`/api/invoice-drafts/${encodeURIComponent(id)}/confirm`, { edits });
           if (res.ok) { this.entered(res.data); return; }
-          note.textContent = res.data.detail || "The invoice was not entered.";
+          note.textContent = FinKit.errorText(res, "The invoice was not entered.");
         } catch { note.textContent = "The invoice could not be entered. Check your connection and try again."; }
       });
     });
@@ -1073,8 +1081,8 @@ const InvoicesView = {
           ...(reason ? { not_duplicate_reason: reason } : {}),
         });
         if (res.ok) { this.entered(res.data); return; }
-        note.textContent = res.data.detail || "The invoice was not entered.";
-        if ((res.data.detail || "").includes("may be the same bill")) document.getElementById("orderDup").hidden = false;
+        note.textContent = FinKit.errorText(res, "The invoice was not entered.");
+        if ((FinKit.errorText(res, "")).includes("may be the same bill")) document.getElementById("orderDup").hidden = false;
       } catch { note.textContent = "The invoice could not be entered. Check your connection and try again."; }
       finally { save.disabled = false; save.textContent = "Save and match"; }
     };
@@ -1090,7 +1098,7 @@ const InvoicesView = {
     const form = new FormData();
     form.append("file", file);
     const res = await API.upload("/api/files?doc_type=invoice_evidence", form, { inputs: [input], buttons: [button] });
-    if (!res.ok) throw new Error(res.data.detail || "The document could not be uploaded.");
+    if (!res.ok) throw new Error(FinKit.errorText(res, "The document could not be uploaded."));
     return res.data.id;
   },
 
@@ -1222,9 +1230,9 @@ const InvoicesView = {
           this.entered(res.data);
           return;
         }
-        note.textContent = res.data.detail || "The bill was not entered.";
-        if ((res.data.detail || "").includes("may be the same bill")) document.getElementById("blDup").hidden = false;
-      } catch (error) { note.textContent = error.message || "The bill could not be entered."; }
+        note.textContent = FinKit.errorText(res, "The bill was not entered.");
+        if ((FinKit.errorText(res, "")).includes("may be the same bill")) document.getElementById("blDup").hidden = false;
+      } catch (error) { note.textContent = FinKit.errorText(error, "The bill could not be entered."); }
       finally { button.disabled = false; button.textContent = "Enter the bill"; }
     };
     document.getElementById("billInvoiceForm").addEventListener("submit", (event) => { event.preventDefault(); save(null); });
@@ -1320,29 +1328,33 @@ const InvoicesView = {
     const more = [];
     let primary = false;
     const cls = () => { if (primary) return "btn"; primary = true; return "btn btn-primary"; };
-    const word = (full, short) => header ? short : full;
-    if (header && i.payment?.can_plan) actions.push(`<button type="button" class="${cls()}" id="invPlanPayment">Add to run</button>`);
-    if (i.can_authorise) actions.push(`<button type="button" class="${cls()}" id="invAuthorise"><i class="ti ti-check" aria-hidden="true"></i>Authorise</button>`);
-    if (i.can_approve || noteApprove) actions.push(`<button type="button" class="${cls()}" id="invApprove"><i class="ti ti-check" aria-hidden="true"></i>${i.type === "invoice" ? "Approve" : "Approve note"}</button>`);
-    if (i.can_authorise || i.can_approve) more.push(`<button type="button" class="btn btn-danger" id="invReject"><i class="ti ti-x" aria-hidden="true"></i>Reject</button>`);
+    // in the header the first action is the one primary button and the rest are More rows (an icon each, the red ones
+    // last); the ids stay, the handlers find them there
+    const act = (id, label, icon, { danger = false } = {}) => header && (primary || danger)
+      ? FinKit.moreItem(label, { id, icon, danger })
+      : `<button type="button" class="${danger ? "btn btn-danger" : cls()}" id="${id}"><i class="ti ti-${icon}" aria-hidden="true"></i>${this.esc(label)}</button>`;
+    if (header && i.payment?.can_plan) actions.push(act("invPlanPayment", "Add to run", "calendar-plus"));
+    if (i.can_authorise) actions.push(act("invAuthorise", "Authorise", "check"));
+    if (i.can_approve || noteApprove) actions.push(act("invApprove", i.type === "invoice" ? "Approve" : "Approve note", "check"));
+    if (i.can_authorise || i.can_approve) more.push(act("invReject", "Reject", "circle-x", { danger: true }));
     if (!decisionOnly && i.status === "blocked" && (this.canMatch() || Auth.can("invoice.approve"))) {
-      actions.push(`<button type="button" class="${cls()}" id="invContact"><i class="ti ti-mail" aria-hidden="true"></i>${word("Contact supplier", "Contact")}</button>`);
+      actions.push(act("invContact", "Contact supplier", "mail"));
     }
     if (i.can_act && !decisionOnly) {
-      if (i.release && i.release.allowed) actions.push(`<button type="button" class="${cls()}" id="invRelease"><i class="ti ti-lock-open" aria-hidden="true"></i>${word("Propose release", "Release")}</button>`);
-      if (i.status === "blocked") (header ? more : actions).push(`<button type="button" class="btn" id="invExplain"><i class="ti ti-sparkles" aria-hidden="true"></i>${word("Analyse hold", "Analyse")}</button>`);
-      actions.push(`<button type="button" class="${cls()}" id="invRematch"><i class="ti ti-refresh" aria-hidden="true"></i>${word("Match again", "Rematch")}</button>`);
-      more.push(`<button type="button" class="btn btn-danger" id="invCancel"><i class="ti ti-x" aria-hidden="true"></i>${word("Cancel invoice", "Cancel")}</button>`);
+      if (i.release && i.release.allowed) actions.push(act("invRelease", "Propose release", "lock-open"));
+      if (i.status === "blocked") (header ? more : actions).push(header ? FinKit.moreItem("Analyse hold", { id: "invExplain", icon: "sparkles" })
+        : `<button type="button" class="btn" id="invExplain"><i class="ti ti-sparkles" aria-hidden="true"></i>Analyse hold</button>`);
+      actions.push(act("invRematch", "Match again", "refresh"));
+      more.push(act("invCancel", "Cancel invoice", "circle-x", { danger: true }));
     }
     const notes = !decisionOnly && this.canBook() && i.type === "invoice" && i.kind !== "non_po" && !["cancelled", "paid"].includes(i.status);
     if (notes) {
-      (header ? more : actions).push(`<button type="button" class="btn" id="invCredit">Credit note</button>`);
-      (header ? more : actions).push(`<button type="button" class="btn" id="invDebit">Debit note</button>`);
+      (header ? more : actions).push(header ? FinKit.moreItem("Enter credit note", { id: "invCredit", icon: "receipt-refund" })
+        : `<button type="button" class="btn" id="invCredit">Credit note</button>`);
+      (header ? more : actions).push(header ? FinKit.moreItem("Raise debit note", { id: "invDebit", icon: "receipt" })
+        : `<button type="button" class="btn" id="invDebit">Debit note</button>`);
     }
-    if (header) {
-      // the one next step is the primary button; everything else is under More (the ids stay: the handlers find them there)
-      return { primary: actions[0] || "", more: [...actions.slice(1), ...more] };
-    }
+    if (header) return { primary: actions[0] || "", more: FinKit.moreOrder([...actions.slice(1), ...more]) };
     actions.push(...more);
     const actionGroup = actions.length ? UI.pageActions(actions[0], actions.slice(1)) : "";
     if (!actions.length) {
@@ -1407,20 +1419,6 @@ const InvoicesView = {
     </div>`;
   },
 
-  /** The one sentence under the title: why the invoice waits and for whom, or what to do next. */
-  recordSentence(i) {
-    if (this.waitingForGoods(i)) return `${i.block_why.words}. It is matched again by itself when they are received.`;
-    if (i.status === "blocked") {
-      const why = i.block_why || {};
-      const who = i.pending_release ? "Release asked, waiting for the Manager" : `Waiting for ${why.waiting_for || "Finance"}`;
-      return `${why.words || i.reason || "Match needs review"}. ${who}.`;
-    }
-    if (i.status === "approved") return `Approved for payment${i.due_date ? `, due ${UI.date(i.due_date)}` : ""}.`;
-    if (i.status === "paid") return "Paid.";
-    if (i.status === "cancelled") return "Cancelled.";
-    return `${this.recordNext(i) || this.deciderOf(i)}.`.replace(/\.\.$/, ".");
-  },
-
   /** The header's facts (the header shows five at most): the supplier's own invoice, the order, the goods receipt, the due date, the amount against the order. */
   recordFacts(i) {
     const orders = [...new Set((i.lines || []).map((line) => line.po_no).filter(Boolean))];
@@ -1434,6 +1432,37 @@ const InvoicesView = {
       ["Due", i.due_date ? UI.listDate(i.due_date) : "Not set"],
       [diff > 0 ? "Above the order" : "Below the order", diff ? money : ""],
     ];
+  },
+
+  /**
+   * The one-line trail of the invoice: Entered › Match › Approval › Paid, from the server's status. A step is named for
+   * what it waits for until it is done ("Approval", then "Approved"); the hold reason sits under the Match step.
+   * A bill without an order and a credit or debit note have no match; a note is not paid.
+   */
+  recordTrail(i) {
+    const status = i.status;
+    const after = (...states) => states.includes(status);
+    const matchable = i.type === "invoice" && i.kind !== "non_po";
+    const why = i.block_why || {};
+    const waitingGoods = this.waitingForGoods(i);
+    const steps = [{ name: "Entered", done: true, lines: i.received_on ? [UI.date(i.received_on, { short: true })] : [] }];
+    if (matchable) {
+      const matched = after("matched", "awaiting_approval", "approved", "part_paid", "paid");
+      steps.push({ name: matched ? "Matched" : waitingGoods ? "Goods" : "Match", done: matched,
+        bad: status === "blocked" && !waitingGoods, lines: status === "blocked" ? [this.esc(why.words || "On hold")] : [],
+        title: status === "blocked" ? UI.displayText(why.detail || why.words || "") : "" });
+    }
+    const approved = after("approved", "part_paid", "paid");
+    steps.push({ name: approved ? "Approved" : status === "awaiting_authorisation" ? "Authorisation" : "Approval", done: approved,
+      lines: !approved && this.deciderOf(i) && !after("blocked", "received") ? [this.esc(this.deciderOf(i))] : [] });
+    if (i.type === "invoice") {
+      const run = i.payment?.run;
+      steps.push({ name: "Paid", done: status === "paid", part: status === "part_paid",
+        lines: run && status !== "paid" ? [`run ${this.esc(run)}`] : i.due_date && status !== "paid" ? [`due ${UI.date(i.due_date, { short: true })}`] : [] });
+    }
+    if (status === "cancelled") return FinKit.trail([...steps.slice(0, 1), { name: "Cancelled", bad: true }], -1, "Invoice progress");
+    const now = steps.findIndex((step) => !step.done);
+    return FinKit.trail(steps, now, "Invoice progress");
   },
 
   /** What is wrong, as chips on the trail line; nothing when nothing is. The figures are the server's. */
@@ -1477,16 +1506,14 @@ const InvoicesView = {
       ...(orders.length ? [TrackerTab.tab(orders[0])] : []),
       { key: "history", label: "History", html: `<div class="u-stack">${this.approvalAndBudget(i)}<div data-inv-history></div></div>` },
     ];
-    const showSchedule = i.type === "invoice" && ["approved", "part_paid", "paid"].includes(i.status);
-    const run = showSchedule && i.payment?.run ? ` In payment run ${this.paymentRun(i.payment.run)}.` : "";
     const flags = this.recordFlags(i);
     container.innerHTML = `
       ${UI.backLink("#/invoices", this.pluralLabel("invoice", "Invoices"))}
       <div class="rec-page">
         ${UI.recordHeader({
-          number: id, title: i.supplier || "Invoice", value: UI.listMoney(i.total), status: this.recordStatus(i),
+          number: id, title: i.supplier || "Invoice", value: UI.listMoney(i.total), status: this.headerStatus(i),
           facts: this.recordFacts(i),
-          trail: `<span class="rec-sentence">${this.esc(this.recordSentence(i))}</span>${run}${flags ? ` ${flags}` : ""}`,
+          trail: `<div class="fin-trail">${this.recordTrail(i)}${flags ? `<span class="fin-trail-flags">${flags}</span>` : ""}</div>`,
           primary, more,
         })}
         <div id="invNote" class="field-error text-sm" role="status"></div>
@@ -1523,11 +1550,6 @@ const InvoicesView = {
     docs.forEach((doc) => { doc.classList.remove("is-current"); doc.removeAttribute("aria-current"); });
     mine.classList.add("is-current");
     mine.setAttribute("aria-current", "true");
-  },
-
-  paymentRun(no) {
-    return no ? UI.documentNumber(no, { href: Auth.can("payment.view", "payment.approve", "audit.view")
-      ? `#/payments/runs/${encodeURIComponent(no)}` : "" }) : "";
   },
 
   decisionDialog(title, { required = false, budget = false, release = false } = {}) {
@@ -1604,7 +1626,7 @@ const InvoicesView = {
           }
           return;
         }
-        fail(res.data.detail || "That did not work.");
+        fail(FinKit.errorText(res, "That did not work."));
       } catch { fail("That did not reach the server. Check your connection and try again."); }
     });
     const on = (elementId, handler) => { const element = field(elementId); if (element) element.addEventListener("click", () => handler(element)); };
@@ -1640,7 +1662,7 @@ const InvoicesView = {
       note.textContent = "Looking into it…";
       try {
         const res = await API.postJSON(`/api/invoices/${encodeURIComponent(id)}/explain`, {});
-        note.textContent = res.ok ? "" : (res.data.detail || "That did not work.");
+        note.textContent = res.ok ? "" : (FinKit.errorText(res, "That did not work."));
         if (res.ok) this.showInvoiceAdvice(res.data, id, container, i);
       } catch { fail("The explanation did not arrive. Try again."); }
     }));
@@ -1712,7 +1734,7 @@ const InvoicesView = {
       try {
         const res = await API.postJSON(path, body);
         if (res.ok) { this.entered({ ...res.data, next: { message: done } }, "created"); return; }
-        fail(res.data.detail || "The note was not entered.");
+        fail(FinKit.errorText(res, "The note was not entered."));
       } catch { fail("The note did not reach the server. Check your connection and try again."); }
     });
     const creditForm = field("creditNoteForm");
@@ -1950,7 +1972,7 @@ const InvoicesView = {
           if (res.ok) UI.actionToast({ number: id, outcome: "supplier query sent",
             next: { message: "Sent to " + res.data.to }, href: `#/invoices/${encodeURIComponent(id)}` });
           out.className = res.ok ? "text-sm u-success" : "text-sm field-error";
-          out.textContent = res.ok ? `Sent to ${res.data.to}.` : (res.data.detail || "The query was not sent.");
+          out.textContent = res.ok ? `Sent to ${res.data.to}.` : (FinKit.errorText(res, "The query was not sent."));
         } catch { out.className = "text-sm field-error"; out.textContent = "The query was not sent. Check your connection and try again."; }
       });
     });

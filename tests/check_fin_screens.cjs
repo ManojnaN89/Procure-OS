@@ -135,7 +135,12 @@ test("payment run page: the controls split into one primary and More; History is
   const head = Payments.runHeaderActions(controls);
   assert.match(head.primary, /id="approveRun"[^>]*>Approve run|btn-primary" id="approveRun"/);
   assert.match(head.code, /id="sendCode"/, "the code button sits beside the code field, not under More");
-  assert.ok(head.more.some((html) => /id="rejectRun"/.test(html)) && head.more.some((html) => /id="downloadFile"/.test(html)));
+  assert.ok(head.more.some((html) => /id="rejectRunOpen"/.test(html)) && head.more.some((html) => /id="downloadFile"/.test(html)));
+  // More: plain rows with an icon, Reject and Cancel the red rows at the end; they open the reason, the red button beside it acts
+  assert.ok(head.more.every((html) => /<i class="ti ti-/.test(html) && !/btn-danger|btn-primary/.test(html)));
+  assert.deepEqual([...head.more.map((html) => /is-danger/.test(html))], [false, true, true]);
+  assert.match(head.confirm.rejectRun, /btn-danger" id="rejectRun"/);
+  assert.match(head.confirm.cancelRun, /btn-danger" id="cancelRun"/);
   const filed = Payments.runHeaderActions(Payments.runControls({ has_file: true, pending_tds_invoices: [] }, { preview: false }));
   assert.match(filed.primary, /btn-primary" id="downloadFile"/, "with nothing else due, the bank file is the next step");
   const run = shown("finance-payments.js");
@@ -147,6 +152,34 @@ test("payment run page: the controls split into one primary and More; History is
   assert.deepEqual([...verbsOf(table)], ["Confirm", "Review", "Review"]);
   assert.deepEqual(require("./ops_support.cjs").listProblems(table, { rows: 3 }), []);
   assert.match(table, /title="NEFT">/, "the bank's method code is on the account's hover");
+});
+
+test("payment run trail: the current step is named for what it waits for; Bank file can be current; a cancelled run stops", () => {
+  const { Payments, Pay } = finance({ can: ["payment.view"] });
+  const steps = (html) => [...html.matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
+  assert.deepEqual(steps(Payments.runStage({ status: "proposed", steps: [{ name: "Anil" }] })),
+    ["Proposed:done", "Approval:now", "Bank file:todo", "Payment:todo", "Closed:todo"]);
+  assert.deepEqual(steps(Payments.runStage({ status: "approved" })), ["Proposed:done", "Approved:done", "Bank file:now", "Payment:todo", "Closed:todo"]);
+  assert.deepEqual(steps(Payments.runStage({ status: "file_generated" })).slice(2), ["Bank file made:done", "Payment:now", "Closed:todo"]);
+  assert.deepEqual(steps(Payments.runStage({ status: "cancelled" })), ["Proposed:done", "Cancelled:todo"]);
+  assert.match(Payments.runStage({ status: "cancelled" }), /is-bad/);
+  assert.match(Pay.runPill({ status: "paid" }, { header: true }), /pill-approved[^>]*>Paid</, "the header's status is always the pill");
+});
+
+test("invoice record: the status is always the pill; the trail names the step it waits for; Cancel and Reject are the red rows last", () => {
+  const { Invoices } = finance({ can: ["invoice.view", "invoice.book", "invoice.match", "invoice.approve"] });
+  assert.match(Invoices.headerStatus(invoice()), /pill-approved[^>]*>Approved for payment</);
+  assert.match(Invoices.headerStatus(invoice({ status: "paid" })), /class="pill /);
+  const steps = (html) => [...html.matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
+  assert.deepEqual(steps(Invoices.recordTrail(invoice({ status: "matched" }))), ["Entered:done", "Matched:done", "Approval:now", "Paid:todo"]);
+  assert.deepEqual(steps(Invoices.recordTrail(invoice())), ["Entered:done", "Matched:done", "Approved:done", "Paid:now"]);
+  const held = invoice({ status: "blocked", block_why: { words: "Price above the order" } });
+  assert.match(Invoices.recordTrail(held), /is-now is-bad[\s\S]*>Match<[\s\S]*Price above the order/);
+  const i = { ...held, can_act: true, can_approve: true, release: { allowed: true }, lines: [{ po_no: "PO-1" }] };
+  const { more } = Invoices.detailActions(i, { header: true });
+  const red = more.map((html) => /is-danger/.test(html));
+  assert.ok(red.indexOf(true) > 0 && red.slice(red.indexOf(true)).every(Boolean), "the red rows come last");
+  assert.ok(more.every((html) => !/btn-danger|btn-primary/.test(html)));
 });
 
 test("bank account checks: one name everywhere, Verify for the person who may, View for a reader, History from the change's own timeline", () => {

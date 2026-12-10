@@ -12,7 +12,7 @@ const FinancePayments = {
   // old sub-paths and the tab each now shows
   ALIASES: { due: "to-pay", "to-pay": "to-pay", runs: "runs", bank: "bank", "bank-verification": "bank" },
   BUCKETS: [["overdue", "Overdue"], ["this_week", "This week"], ["next_week", "Next week"], ["later", "Later"]],
-  RUN_STATES: [["proposed", "Waiting for approval"], ["approved", "Approved"], ["file_generated", "Bank file sent"],
+  RUN_STATES: [["proposed", "Waiting for approval"], ["approved", "Approved"], ["file_generated", "Bank file made"],
     ["paid", "Paid"], ["failed", "Payment failed"], ["cancelled", "Cancelled"]],
   RUN_TONES: { proposed: "waiting", approved: "done", file_generated: "info", paid: "done", failed: "blocked", cancelled: "draft" },
 
@@ -43,6 +43,7 @@ const FinancePayments = {
 
   async page(container, params = {}) {
     const turn = Router.turn;
+    FinKit.styles();
     const view = params.change ? "bank" : this.viewOf(params);
     container.innerHTML = `${UI.pageHeader({ title: "Payments", fixed: true })}<div id="payTabs"></div>
       <div id="payBody">${UI.loadingState(4, "Loading payments")}</div>`;
@@ -188,7 +189,7 @@ const FinancePayments = {
       const res = await API.postJSON("/api/payment-runs", { invoices: picked.filter((row) => row.kind !== "advance").map((row) => row.invoice),
         advances: advances.map((row) => row.po_no), run_date: runDate });
       if (!res.ok) {
-        UI.toast(res.data.detail || "The run was not proposed.", "warning");
+        UI.toast(FinKit.errorText(res, "The run was not proposed."), "warning");
         return;
       }
       const href = PaymentsView.runHref(res.data.run);
@@ -211,10 +212,10 @@ const FinancePayments = {
       ? run.status : "proposed";
   },
   /** A run's status: a chip only while it waits for approval or a payment failed; every other state is plain words. */
-  runPill(run) {
+  runPill(run, { header = false } = {}) {
     const key = this.runState(run);
     const label = this.RUN_STATES.find(([name]) => name === key)[1];
-    return UI.statusChip(label, this.RUN_TONES[key], { act: ["proposed", "failed"].includes(key) });
+    return UI.statusChip(label, this.RUN_TONES[key], { act: header || ["proposed", "failed"].includes(key) });
   },
 
   /** The word on a run's button: Review while anything is still to do (approve, bank file, payments), View once it is done. */
@@ -299,6 +300,17 @@ const FinancePayments = {
     UI.bindTable(body, { onOpen: (key) => { window.location.hash = this.href("bank", { change: key }); } });
   },
 
+  /** Requested › Call-back › Verified: the call-back is made on the number already on file, then a second person verifies. */
+  bankTrail(row) {
+    const steps = [
+      { name: "Requested", done: true, lines: row.submitted_at ? [UI.date(OpsKit.day(row.submitted_at), { short: true })] : [] },
+      { name: row.callback_at ? "Call-back done" : "Call-back", done: Boolean(row.callback_at),
+        title: "Call the supplier on the number already on file" },
+      { name: "Verification", done: false },
+    ];
+    return FinKit.trail(steps, row.callback_at ? 2 : 1, "Bank account check progress");
+  },
+
   /** The facts of one bank change that every reader of the list may see (the accounts are masked). */
   bankFacts(row) {
     return [["Old account", this.esc(row.old_account || "None on file")], ["New account", this.esc(row.new_account)],
@@ -319,8 +331,9 @@ const FinancePayments = {
     const history = DocTimeline.tab(`/api/supplier-bank-changes/${encodeURIComponent(row.candidate_id)}/timeline`, "Nothing has happened to this bank account yet.", String(row.candidate_id));
     const mayVerify = Auth.can("supplier.verify_bank");
     const header = (extra = {}) => UI.recordHeader({
-      number: row.supplier_code, title: row.supplier, status: this.callback(row, mayVerify), facts: this.bankFacts(row),
-      trail: `<span>${this.esc(row.callback_at ? "Call-back done: check the proof and verify the account" : "Call the supplier on the number already on file, then verify the account")}</span>`, ...extra,
+      number: row.supplier_code, title: row.supplier,
+      status: FinKit.headerStatus(row.callback_at ? "Waiting for verification" : "Waiting for call-back", "waiting", FinKit.hint("bank_checks")),
+      facts: this.bankFacts(row), trail: this.bankTrail(row), ...extra,
     });
     const draw = (tabs, wire) => {
       body.innerHTML = back + header() + `<section class="card rec-doc-tabs">${UI.tabs("bankTabs", tabs, "checks")}</section>`;
@@ -351,16 +364,6 @@ const FinancePayments = {
   },
 
   // ------------------------------------------------------------------ a payment run, as a page
-
-  next(run) {
-    const state = this.runState(run);
-    if (run.awaiting_review) return "Review, then send for sign-off";
-    if (state === "cancelled") return "None";
-    if (state === "failed") return "Pay again or fix bank details";
-    const approver = PaymentsView.pendingApprover(run);
-    return { proposed: approver ? `Waiting for ${approver} to approve` : "Waiting for approval", approved: "Make bank file",
-      file_generated: "Record payments", paid: "None" }[state] || "None";
-  },
 
   invoiceCount(run) {
     return new Set((run.payments || []).flatMap((payment) => (payment.invoices || []).filter((entry) => entry.type === "invoice").map((entry) => entry.id))).size;
@@ -467,15 +470,17 @@ const FinancePayments = {
     container.innerHTML = `${UI.backLink(this.href("runs"), "Payments")}
       <div class="rec-page">
       ${UI.recordHeader({
-        number: run.id, title: "Payment run", value: UI.listMoney(run.total), status: this.runPill(run),
+        number: run.id, title: "Payment run", value: UI.listMoney(run.total), status: this.runPill(run, { header: true }),
         facts: [["Pay date", UI.listDate(run.run_date)], ["Invoices", String(this.invoiceCount(run))],
           ["Tax at source", `<span title="${this.esc(FinKit.hint("tax_at_source"))}">${UI.listMoney(run.totals?.tds || "0")}</span>`],
-          ["Owner", this.esc(P.runOwner(run))], ["Next", this.esc(this.next(run))]],
+          [run.status === "proposed" ? "Waiting for" : "Proposed by", this.esc(P.runOwner(run))]],
         trail: P.runStage(run), primary: head.primary, more: head.more,
       })}
       ${P.runTaxHold(run)}
       ${controls.approvalFields ? UI.decisionBar({ label: "Payment run actions", fields: controls.approvalFields, actions: head.code }) : ""}
-      <div data-reasons hidden>${UI.decisionBar({ label: "Reason", fields: controls.reasons })}</div>
+      ${Object.entries(head.confirm).map(([key, button]) => `<div data-reason-box="${key}" hidden>${UI.decisionBar({ label: "Reason",
+        fields: controls.reasons.split("</label>").filter((html) => html.includes(`data-reason-field="${key}"`)).map((html) => html + "</label>").join(""),
+        actions: `<button type="button" class="btn btn-sm" data-reason-close>Keep run</button>${button}` })}</div>`).join("")}
       <div id="runNote" class="field-error text-sm" role="status"></div>
       ${run.cancel_reason ? UI.callout("warning", "Run cancelled", `<p>${this.esc(run.cancel_reason)}</p>`) : ""}
       <section class="card rec-doc-tabs">${UI.tabs("runTabs", tabs, "payments")}</section></div>`;
@@ -484,12 +489,14 @@ const FinancePayments = {
     P.wireRun(container, run, note, reload);
     P.wirePaymentActions(container, run, note, reload);
     UI.bindTable(container.querySelector("[data-run-items]"));
-    // the reason a rejection or a cancellation needs is asked for when the button is first pressed
-    ["rejectRun", "cancelRun"].forEach((buttonId) => container.querySelector("#" + buttonId)?.addEventListener("click", () => {
-      const box = container.querySelector("[data-reasons]");
-      box.hidden = false;
-      container.querySelectorAll("[data-reason-field]").forEach((field) => { field.hidden = !field.querySelector("input#" + buttonId.replace("Run", "Reason")); });
-      box.querySelector("input#" + buttonId.replace("Run", "Reason"))?.focus();
+    // Reject and Cancel under More open their reason first; the red button beside it does the deed
+    ["rejectRun", "cancelRun"].forEach((key) => container.querySelector(`#${key}Open`)?.addEventListener("click", (event) => {
+      event.target.closest("details")?.removeAttribute("open");
+      container.querySelectorAll("[data-reason-box]").forEach((box) => { box.hidden = box.dataset.reasonBox !== key; });
+      container.querySelector(`[data-reason-box="${key}"] input`)?.focus();
+    }));
+    container.querySelectorAll("[data-reason-close]").forEach((button) => button.addEventListener("click", () => {
+      button.closest("[data-reason-box]").hidden = true;
     }));
     container.querySelectorAll("[data-record-open]").forEach((button) => button.addEventListener("click", () => {
       container.querySelectorAll("[data-pay-form-for]").forEach((box) => { box.hidden = box.dataset.payFormFor !== button.dataset.recordOpen; });

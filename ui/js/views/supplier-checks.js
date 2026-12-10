@@ -71,7 +71,7 @@ const SupplierChecks = {
         });
         if (!element.contains(form)) return;
         if (!response.ok) {
-          showError(typeof response.data.detail === "string" ? response.data.detail : "Document verification could not be saved.");
+          showError(FinKit.errorText(response, "Document verification could not be saved."));
           return;
         }
         results.innerHTML = this.results(response.data, suppliers);
@@ -274,7 +274,7 @@ const SupplierChecksView = {
         const response = await API.postForm(`${path}/verify-banks`, payload);
         if (!form.isConnected) return;
         if (!response.ok) {
-          showError(typeof response.data.detail === "string" ? response.data.detail : "Verification could not be saved.");
+          showError(FinKit.errorText(response, "Verification could not be saved."));
           return;
         }
         const verified = response.data.filter((row) => row.verified);
