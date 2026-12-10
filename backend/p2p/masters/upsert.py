@@ -169,7 +169,7 @@ class _Comparison:
                 return self._refuse(line, code, rules.HISTORY_NOT_ADDED)
             if (
                 name == "supplier_bank_account"
-                and status == "active"
+                and status not in {"draft", "prospect"}
                 and any(bank["supplier_code"] == code for bank in (*self.company.rows.get(name, []), *self.out.inserts))
             ):
                 return self._refuse(line, code, rules.BANK_KEPT)
