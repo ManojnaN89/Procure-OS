@@ -37,4 +37,8 @@
 .dec-page .rec-std-head .suite-overflow-body > .btn { gap: var(--space-2); }
 .dec-page .rec-std-head .suite-overflow-body > .btn > i { inline-size: 16px; color: var(--color-text-muted); font-size: 16px; }
 .dec-page .rec-std-head .suite-overflow-body > .is-danger, .dec-page .rec-std-head .suite-overflow-body > .is-danger > i { color: var(--color-danger-text); }
-.dec-page .rec-std-head .suite-overflow-body > :not(.is-danger) + .is-danger { border-top: 1px solid var(--color-border); border-radius: 0; }
+/* the line above the red action: the same rule as the shared kit's (css/standards.css on req-ui), so the two never double */
+.dec-page .rec-std-head .suite-overflow-body > :not(.is-danger) + .is-danger { position: relative; margin-block-start: 9px; }
+.dec-page .rec-std-head .suite-overflow-body > :not(.is-danger) + .is-danger::before {
+  content: ""; position: absolute; inset-inline: calc(-1 * var(--space-1)); inset-block-start: -5px; border-block-start: 1px solid var(--color-border);
+}
