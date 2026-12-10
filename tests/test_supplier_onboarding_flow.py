@@ -206,7 +206,8 @@ def test_the_purchase_manager_can_open_suppliers_and_bulk_activate_only_eligible
     register = client.get("/api/vendors", headers=manager)
     panel = client.get(f"/api/vendors/{ready[0]}", headers=manager)
     profile = client.get(f"/api/vendors/{ready[0]}/profile", headers=manager)
-    queued = {row["id"] for row in _queue(company, "manager")["to_activate"]}
+    waiting = _queue(company, "manager")["to_activate"]  # the queue also lists what is not ready, with its reasons
+    queued = {row["id"] for row in waiting if row["ready_to_activate"]}
     wrong_person = client.post(
         f"{ONBOARDING}/activate", headers=company.headers("approver"), json={"supplier_codes": ready, "reason": REASON}
     )

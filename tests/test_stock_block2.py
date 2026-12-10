@@ -270,7 +270,8 @@ def test_store_check_job_runs_and_queues_the_next_and_a_second_run_changes_nothi
     assert r.s.execute(text(count)).scalar_one() == before
     runs = r.s.execute(text("select count(*) from audit_event where action = 'store_check.run'")).scalar_one()
     assert runs == 2
-    r.s.execute(text("update app_setting set value = 'false' where key = 'auto_store_check'"))
+    for table in ("org_setting", "app_setting"):  # the company's own setting is read first
+        r.s.execute(text(f"update {table} set value = 'false' where key = 'auto_store_check'"))  # noqa: S608
     r.s.commit()
     assert jobs.run_check(r.s, r.slug) is None
     assert (

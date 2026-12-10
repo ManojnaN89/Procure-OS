@@ -189,7 +189,7 @@ def test_t1_a_late_promise_is_at_risk_not_bought_again_and_one_case(apex: Truth)
     assert len(cases) == 1
     case = cases[0]
     # 24 Nov 2026 (Guru Nanak Jayanti) is a holiday at Chakan: two working days from Monday 23 Nov end on 26 Nov
-    assert (case["owner"], case["escalate_to"], case["due"], case["buffer_days"]) == ("U03", "U08", "2026-11-26", 0)
+    assert (case["owner"], case["escalate_to"], case["due"], case["buffer_days"]) == ("U03", "U07", "2026-11-26", 0)
     for item in ("RM-03", "RM-06", "RM-08", "PK-01"):  # the rest of A0 as it was
         assert apex.figures("T1-late", "after_ack", "PRO-CKN-2627-00001", item) == apex.figures(
             "A0", "base", "PRO-CKN-2627-00001", item

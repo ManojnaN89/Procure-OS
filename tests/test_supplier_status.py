@@ -67,7 +67,7 @@ def test_a_buyer_or_another_approver_cannot_activate_and_nothing_waits(db: Sessi
     by_boss = client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=boss_h)
 
     assert (by_buyer.status_code, by_boss.status_code) == (403, 403)
-    assert "purchase manager" in by_boss.json()["detail"]
+    assert "supplier activation role" in by_boss.json()["detail"]
     assert (
         client.post("/api/vendors/S6/status", json={"to": "active", "reason": "x"}, headers=requester).status_code
         == 403
@@ -107,7 +107,7 @@ def test_an_old_activation_proposal_does_not_run(db: Session) -> None:  # noqa: 
 
     assert _status(db) == "draft"
     result = db.execute(text("select result::text from proposal where id = :i"), {"i": pid}).scalar_one()
-    assert "purchase manager" in result
+    assert "configured role" in result
 
 
 @pytest.mark.parametrize(
