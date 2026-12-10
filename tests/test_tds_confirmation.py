@@ -97,6 +97,72 @@ def test_a_section_is_changed_only_with_a_reason_and_the_amount_is_worked_out_ag
     ).one() == ("194C", D("40000.00"), D("2.000"), D("800.00"), "confirmed")
 
 
+def test_no_section_cancels_the_row_and_confirming_does_not_bring_it_back(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given a proposed 194Q row, when the tax owner says the line has no section, then the row stays cancelled,
+    # nothing is held back and the answer says so
+    _earlier_purchase(ledger, "4999900")
+    finance, _, _ = _people(ledger)
+    po_no, _ = _goods(ledger, qty="400", price="100")
+    done = _invoice(ledger, po_no, "400", "100", number="S1-1")
+    row_id = int(ledger.execute(text("select id from tds_entry where invoice_no = :n"), {"n": done.no}).scalar_one())
+
+    got = tds.confirm(ledger, [row_id], finance, section_code="", reason="not a purchase of goods")
+    ledger.commit()
+
+    assert [r["status"] for r in got] == ["cancelled"]
+    status = ledger.execute(text("select status from tds_entry where id = :i"), {"i": row_id}).scalar_one()
+    assert status == "cancelled"
+    assert _row(ledger, done.no)["tds_amount"] == D("0")
+    actions = (
+        ledger.execute(
+            text("select action from audit_event where entity = 'tds_entry' and entity_id = :i order by id"),
+            {"i": str(row_id)},
+        )
+        .scalars()
+        .all()
+    )
+    assert "tds.change" in actions and "tds.confirm" not in actions
+
+
+def test_changing_one_rows_section_taxes_only_that_rows_lines(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
+    # given an invoice with a goods line (194Q, 40,000) and a commission line (194H, 30,000): two rows
+    _earlier_purchase(ledger, "4999900")
+    finance, _, _ = _people(ledger)
+    po_no, _ = _goods(ledger, qty="400", price="100")
+    done = _invoice(ledger, po_no, "400", "100", number="S1-1")
+    ledger.execute(
+        text(
+            "insert into item_category (code, name, kind, default_tds_section) values ('COMM', 'Commission', 'service', '194H')"
+        )
+    )
+    ledger.execute(
+        text(
+            "insert into invoice_line (invoice_no, line_no, description, qty, unit_price, discount, taxable, gst_rate, "
+            "cgst, sgst, igst, category_code, cost_centre_code, gl_code) "
+            "values (:n, 2, 'Commission', 1, 30000, 0, 30000, 0, 0, 0, 0, 'COMM', 'CC-1', '5100')"
+        ),
+        {"n": done.no},
+    )
+    tds.propose(ledger, done.no)
+    ledger.commit()
+    rows = dict(
+        ledger.execute(
+            text("select section_code, id from tds_entry where invoice_no = :n and status <> 'cancelled'"),
+            {"n": done.no},
+        ).all()
+    )
+    assert set(rows) == {"194Q", "194H"}
+
+    # when the tax owner moves the commission row to 194C
+    tds.confirm(ledger, [int(rows["194H"])], finance, section_code="194C", reason="it is a work contract")
+    ledger.commit()
+
+    # then 194C is worked out on the commission line's 30,000 alone, not the whole invoice's 70,000
+    assert ledger.execute(
+        text("select section_code, base, rate, amount, status from tds_entry where id = :i"), {"i": rows["194H"]}
+    ).one() == ("194C", D("30000.00"), D("2.000"), D("600.00"), "confirmed")
+
+
 # ---- runs, the lock, the re-check -------------------------------------------------------------
 
 

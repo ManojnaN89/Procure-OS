@@ -438,6 +438,9 @@ def confirm(
         if section_code is not None:
             _change(db, dict(row), section_code, user_id, str(reason or ""))
             row = db.execute(text("select * from tds_entry where id = :i"), {"i": row_id}).mappings().one()
+            if row["status"] == CANCELLED:  # "no section": the row is gone, there is nothing to confirm
+                out.append(dict(row))
+                continue
         db.execute(
             text("update tds_entry set status = 'confirmed', confirmed_by = :u, confirmed_at = now() where id = :i"),
             {"u": str(user_id), "i": row_id},
@@ -467,9 +470,7 @@ def _change(db: Session, row: dict[str, Any], section_code: str, user_id: int, r
     supplier = _supplier(db, inv["supplier_code"])
     on = inv["received_on"]
     rule = section_row(db, section_code, on, pan=supplier["pan"])
-    lines = line_sections(db, invoice_no)
-    shares = advance_taxable_split(lines, D(inv["advance_taxable_used"]))
-    base = sum((ln.taxable - sh for ln, sh in zip(lines, shares, strict=True)), D(0))
+    base = _section_base(db, invoice_no, str(row["section_code"]))  # only the lines of the row being moved
     before = cumulative(db, inv["supplier_code"], section_code, on, excluding=invoice_no)
     tds = rules.tds_for(
         rule, base, before, _order_value(db, invoice_no),
