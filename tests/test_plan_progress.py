@@ -97,9 +97,7 @@ def test_one_order_has_the_trail_its_parts_by_stage_and_who_acts_next(apex: Apex
 
     # then every bought part waits on the stock check, and the storekeeper confirms it next
     assert row["bar"] == {"total": 5, "done": 0, "ordered": 0, "quoting": 0, "not_started": 5}
-    assert (
-        row["next_step"]["who"] == "Store"
-    )  # nobody holds the Store role in the four-role Apex, so the screen says the role
+    assert row["next_step"]["who"] == "Sunil Pawar"  # the storekeeper the scenario company has
     assert row["next_step"]["action"] == "confirm the stock check"
     assert row["next_step"]["href"] == f"#/store-check/{plan['check_no']}"
     not_started = next(g for g in row["groups"] if g["key"] == "not_started")

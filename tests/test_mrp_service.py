@@ -330,7 +330,7 @@ def test_a_manual_request_can_take_unreserved_stock_counted_by_an_mrp_run(world:
             text(
                 "select title from notification where user_id = :uid and kind = 'stock_check_request' and link = :link"
             ),
-            {"uid": world.uid("production"), "link": f"#/requisitions/{manual.no}?kind=material"},
+            {"uid": world.uid("operations"), "link": f"#/requisitions/{manual.no}?kind=material"},
         )
         == f"Stock set aside for {manual.no}"
     )

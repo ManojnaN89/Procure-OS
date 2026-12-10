@@ -130,6 +130,27 @@ def apex(company: Apex) -> Apex:
     return company
 
 
+@pytest.fixture
+def approving(apex: Apex) -> Iterator[Apex]:
+    """The shipped Apex lets what the system asks for approve itself (owner's rule, 9 Dec 2026); these tests follow the
+    approval of a shortfall request, so the company asks for it here (test_system_requests covers the shipped rule)."""
+    _need_approval(apex, "true")
+    yield apex
+    _need_approval(apex, "false")
+
+
+def _need_approval(apex: Apex, value: str) -> None:
+    apex.db.rollback()
+    apex.db.execute(
+        text(
+            "insert into org_setting (key, value) values ('system_requests_need_approval', :v) "
+            "on conflict (key) do update set value = :v"
+        ),
+        {"v": value},
+    )
+    apex.db.commit()
+
+
 def _write(path: Path, header: list[str], rows: list[list[str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as f:
@@ -224,7 +245,8 @@ def test_what_is_short_and_what_is_on_its_way(
 # ---- the worked example -------------------------------------------------------------------------
 
 
-def test_mo1_reserves_the_impellers_and_asks_to_buy_four_items_for_72930(apex: Apex) -> None:
+def test_mo1_reserves_the_impellers_and_asks_to_buy_four_items_for_72930(approving: Apex) -> None:
+    apex = approving
     # given PRO-CKN-2627-00001 imported, and the store holding casting 0, impeller 60, bearing 40, copper wire 50 kg, carton 20
     report = _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     assert [_on_hand(apex, i) for i, _ in MO1] == [D(0), D(60), D(40), D(50), D(20)]
@@ -263,7 +285,7 @@ def test_mo1_reserves_the_impellers_and_asks_to_buy_four_items_for_72930(apex: A
     assert (head.source_ref, head.channel, head.requester, head.department_code) == (mr, "planning", None, "PRD")
     assert head.total_value == D("72930.00")
 
-    # and it went into approval: the plant head approves requests up to Rs 1,00,000
+    # and it went into approval: above Rs 50,000 the Manager decides
     assert req.outcome == "submitted", req.submit_error
     approver = apex.db.execute(
         text("select approver from approval_step where request_no = :n and status = 'pending'"), {"n": req.no}
@@ -356,12 +378,13 @@ def test_a_second_check_sets_nothing_aside_twice_and_buys_nothing_twice(apex: Ap
     assert apex.db.execute(text("select count(*) from request")).scalar_one() == 1
 
 
-def test_a_rejected_purchase_request_lets_the_next_check_ask_again(apex: Apex) -> None:
-    # given PRO-CKN-2627-00001's shortfall request, rejected by the plant head
+def test_a_rejected_purchase_request_lets_the_next_check_ask_again(approving: Apex) -> None:
+    apex = approving
+    # given PRO-CKN-2627-00001's shortfall request, rejected by the Manager
     _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     first = _check(apex).purchase_requests[0]
     assert first.no is not None
-    workflow.reject(apex.db, first.no, apex.uid("planthead"), "buy in one lot next week", tenant=apex.slug)
+    workflow.reject(apex.db, first.no, apex.uid("director"), "buy in one lot next week", tenant=apex.slug)
 
     # when the store checks again, then what is short is asked for again
     second = _check(apex).purchase_requests
@@ -537,7 +560,8 @@ def test_requests_for_different_orders_are_not_repeats_but_a_hand_made_one_still
 # ---- separation of duties, the screen's data, permissions ----------------------------------------
 
 
-def test_the_storekeeper_cannot_approve_the_shortfall_and_the_plant_head_can(apex: Apex) -> None:
+def test_the_storekeeper_cannot_approve_the_shortfall_and_the_plant_head_can(approving: Apex) -> None:
+    apex = approving
     _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
     no = _check(apex).purchase_requests[0].no
     assert no is not None
@@ -545,7 +569,9 @@ def test_the_storekeeper_cannot_approve_the_shortfall_and_the_plant_head_can(ape
     with pytest.raises(workflow.ApprovalError):
         workflow.approve(apex.db, apex.slug, no, apex.uid("store"))
     apex.db.rollback()
-    assert workflow.approve(apex.db, apex.slug, no, apex.uid("planthead")) == "approved"
+    assert (
+        workflow.approve(apex.db, apex.slug, no, apex.uid("director")) == "approved"
+    )  # the Manager decides above Rs 50,000
 
 
 def test_the_store_works_its_material_requests_on_the_screen(apex: Apex) -> None:
@@ -600,7 +626,7 @@ def test_the_store_works_its_material_requests_on_the_screen(apex: Apex) -> None
 
 def test_only_the_store_runs_the_check_and_another_company_sees_nothing(apex: Apex, control_db: str) -> None:
     _orders(apex, {"PRO-CKN-2627-00001": ("2026-12-05", MO1)})
-    requester = apex.headers("production", "Requester")
+    requester = apex.headers("finance", "Finance")  # Operations is the store in the four-role demo
     buyer = apex.headers("buyer", "Buyer")
 
     assert client.post("/api/material-requests/check", json={}, headers=requester).status_code == 403
@@ -653,12 +679,12 @@ def _cover(apex: Apex, mr: str, item: str) -> tuple[Decimal, Decimal]:
 
 def _held_and_short(apex: Apex, later_need: str) -> tuple[str, str, str]:
     """MO-7 holds 50 of the 60 impellers; MO-9 (needed later) holds the 10 left and its shortfall is on a purchase
-    request (submitted for approval). Returns MO-7's and MO-9's material requests and that purchase request."""
+    request (under Rs 50,000, so the rule approves it at once). Returns MO-7's and MO-9's material requests and that purchase request."""
     first = _orders(apex, {"MO-7": ("2026-12-05", [("RM-03", "50")])}).material_requests[0]
     _check(apex)
     second = _orders(apex, {"MO-9": ("2026-12-09", [("RM-03", later_need)])}).material_requests[0]
     (req,) = _check(apex).purchase_requests
-    assert req.no is not None and req.outcome == "submitted"
+    assert req.no is not None and req.outcome == "approved"
     assert _cover(apex, second, "RM-03") == (D(10), D(later_need) - 10)
     return first, second, req.no
 
@@ -667,8 +693,8 @@ def _held_and_short(apex: Apex, later_need: str) -> tuple[str, str, str]:
     ("later_need", "reserved", "coming", "request_qty", "request_status"),
     [
         ("60", "60", "0", None, "cancelled"),  # the 50 freed are exactly what was requested: the request goes
-        ("61", "60", "1", "1", "submitted"),  # a unit over: the request keeps the one unit stock cannot give
-        ("90", "60", "30", "30", "submitted"),  # partly: the request keeps the rest
+        ("61", "60", "1", "1", "approved"),  # a unit over: the request keeps the one unit stock cannot give
+        ("90", "60", "30", "30", "approved"),  # partly: the request keeps the rest
     ],
 )
 def test_freed_stock_takes_over_a_purchase_request_never_both(

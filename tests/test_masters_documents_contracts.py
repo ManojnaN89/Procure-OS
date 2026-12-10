@@ -121,7 +121,7 @@ def test_one_supplier_check_records_identity_and_documents_with_the_same_note(
     pending = client.get("/api/supplier-checks", headers=headers).json()
     supplier = next(row for row in pending if row["code"] == "S1")
     assert supplier["can_check"] and supplier["documents"] and supplier["bank"]
-    assert "Identity check is due." in supplier["reasons"]
+    assert "Its identity has not been checked by an independent person." in supplier["reasons"]
     checked = client.post(
         "/api/supplier-checks/verify",
         headers=headers,

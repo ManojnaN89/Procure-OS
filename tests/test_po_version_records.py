@@ -102,8 +102,8 @@ def test_an_acknowledgement_is_of_one_version_and_a_revision_voids_it(shop: Sess
 
     # and the link already used for version 1 says the order changed, and that it was used (R23, P1)
     old = client.get(f"/supplier/{token}")
-    assert old.status_code == 409 and "has changed since this link was sent" in old.text
-    assert "You answered on" in old.text and "Accepted" in old.text
+    assert old.status_code == 409 and "Use the latest order email for the current version" in old.text
+    assert "Already accepted on" in old.text and "This link has already been used" in old.text
 
     # and the buyer recording version 2 in the app binds it to version 2
     head = _headers(shop.info["slug"], logins["buyer"], "Buyer")

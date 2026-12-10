@@ -81,7 +81,12 @@ def test_p1_the_buyer_confirms_and_the_mail_names_the_period_and_the_place_not_a
         "Prices are asked for the period 01 Jan 2027 to 31 Mar 2027, for orders placed during it. The quantities are "
         "our estimate for the period, not a commitment to buy." in body
     )
-    assert "Deliver to: Plant, Chakan (Pune)" in body and "REQ-" not in body
+    # the invitation names no request; the place is on the RFQ and its attached page, not in the mail text
+    assert "REQ-" not in body
+    (place,) = apex.one(
+        "select l.name from rfq r join location l on l.code = r.delivery_location where r.no = :n", n=rfq
+    )
+    assert place == "Plant, Chakan (Pune)"
     who, via = apex.one("select confirmed_by, confirmed_via from rfq where no = :n", n=rfq)
     assert (who, via) == (apex.uid("buyer"), "bulk")
 
