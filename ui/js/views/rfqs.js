@@ -594,15 +594,6 @@ const RfqsView = {
     return UI.statusChip(word, tone, { act: true, reason });
   },
 
-  /** The amount in the title line, as the list's Value column shows it: the best quote (or the award), else the estimate. */
-  headerValue(r) {
-    const best = r.best_quote;
-    const value = best?.total ?? r.estimate;
-    if (value == null) return "";
-    const said = best ? `${r.status === "awarded" ? "Awarded" : "Best quote, delivered"} · ${best.supplier}` : "Estimate";
-    return `<span title="${this.esc(said)}">${this.esc(UI.money(value, true))}</span>`;
-  },
-
   /**
    * The header (`UI.recordHeader`): number · items · amount and the status badge on one line, five facts, the one-line
    * trail. The one primary button is the award of the selection on the Quotes tab; everything else is under More.
@@ -629,6 +620,15 @@ const RfqsView = {
 
   needByDates(r) {
     return [...new Set(r.lines.map((line) => line.need_by).filter(Boolean))].sort();
+  },
+
+  /** The amount in the title line, as the list's Value column shows it: the best quote (or the award), else the estimate. */
+  headerValue(r) {
+    const best = r.best_quote;
+    const value = best?.total ?? r.estimate;
+    if (value == null) return "";
+    const said = best ? `${r.status === "awarded" ? "Awarded" : "Best quote, delivered"} · ${best.supplier}` : "Estimate";
+    return `<span title="${this.esc(said)}">${this.esc(UI.money(value, true))}</span>`;
   },
 
   /** What sits under More: the RFQ's own actions (each wired in rfq-record.js), then the two analysis panels. */
