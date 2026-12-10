@@ -110,7 +110,7 @@ const FinKit = {
     const heads = [...table.querySelectorAll("thead th")];
     if (!options.rows.length && emptyText) {
       table.querySelector("tbody").innerHTML = `<tr role="row"><td role="cell" class="table-empty" colspan="${heads.length}">${escapeHtml(emptyText)}${emptyLink}</td></tr>`;
-      box.querySelector("[data-table-empty]")?.setAttribute("hidden", "");
+      const spare = box.querySelector("[data-table-empty]"); if (spare) { spare.hidden = true; spare.replaceChildren(); }  // the table binds to this slot, so it stays, empty
     } else if (foot && options.rows.length) {
       const cells = heads.map((th) => {
         const key = th.dataset.column;
