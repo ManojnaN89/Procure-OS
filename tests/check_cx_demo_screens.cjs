@@ -238,11 +238,13 @@ test("the overdue delivery link opens only overdue lines and the receive page sh
   let header;
   const view = load("views/receiving.js", "ReceivingView", {
     businessToday: () => "2026-12-04", businessDate: () => "2026-12-11", escapeHtml: String,
-    Master: { recordBack: () => "", name: () => "" }, Router: {}, OpsKit: { status: (text) => text },
+    Master: { recordBack: () => "", name: () => "" }, Router: {},
+    OpsKit: { status: (text) => text, headerStatus: (text) => text, trail: () => "", loadStyles() {} },
+    plural: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,
     Auth: { can: () => true, me: { display_name: "Rahul" } },
     API: { getJSON: async () => orders },
     UI: {
-      filterChips: () => "", filterSelect: () => "", bindTable() {}, bindSearch() {}, statusChip() {},
+      filterChips: () => "", filterSelect: () => "", bindTable() {}, bindSearch() {}, statusChip() {}, listDate: String, quantity: String,
       recordHeader: (value) => { header = value; throw new Error("header captured"); },
     },
   });
