@@ -56,7 +56,7 @@ def _warnings(db: Session, period: str, end: date) -> list[dict[str, Any]]:
         )
     ]
     if missing:
-        out.append({"code": "gstr2b", "count": len(missing), "words": "GSTR-2B not compared for " + ", ".join(missing),
+        out.append({"code": "gstr2b", "count": len(missing), "words": "GST credit check not done for " + ", ".join(missing),
                     "link": "#/close"})  # fmt: skip
     bank = db.execute(
         text("select count(*), coalesce(sum(amount), 0) from bank_statement_line where status = 'open' "

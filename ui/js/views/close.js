@@ -346,7 +346,7 @@ const CloseView = {
       await this.previewMonth(id);
       return;
     }
-    body.innerHTML = `${mayRead ? `<form id="closeFilters" class="form-grid">
+    body.innerHTML = `${mayRead ? `<form id="closeFilters" class="form-grid fin-narrow-filter">
       <label>Financial year<input id="closeFy" name="fy" value="${this.esc(Router.context?.params?.fy || this.currentFy())}" autocomplete="off" pattern="[0-9]{4}-[0-9]{2}" required></label>
       </form>` : this.withheld("Only Finance can view close periods.")}
       <div id="closePreview"></div><div id="closeBudget"></div><div id="closeMonths"></div>`;
@@ -583,9 +583,7 @@ const CloseView = {
       "No close activity recorded.");
     const summary = tasks.find((task) => task.key === "accrue" && task.amount != null);
     const accrual = summary && UI.money(summary.amount, true);
-    const insight = summary ? UI.insight({ summary: `${accrual} received, not invoiced at ${UI.month(period)} month-end.`,
-      rows: [["Received, not invoiced", accrual]] })
-      : "";
+    const insight = summary && opener ? UI.insight({ summary: `${accrual} received, not invoiced at ${UI.month(period)} month-end.` }) : "";
     const warningsCard = UI.card({ title: "Close checks and warnings", body: warnings });
     const footer = this.monthDecisionBar(preview) + '<div id="monthNote" class="field-error" role="alert"></div>';
     const grni = '<div id="monthGrni"></div>';

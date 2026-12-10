@@ -95,3 +95,4 @@
 .fin-trail-flags { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
 .fin-inline-trail { padding: 0 0 var(--space-3); }
 .fin-gap-top { margin-top: var(--space-3); }
+.fin-narrow-filter { max-width: 240px; }
