@@ -1598,25 +1598,32 @@ test("a draft request held for a person shows the reason on its page, in words",
   assert.doesNotMatch(none, /Held for review/);
 });
 
-test("an invoice only waiting for goods is not in On hold, but All shows it with its status, since when, its order and the buyer", () => {
+test("an invoice only waiting for goods is not in On hold, but its own tab and All show it as plain On hold with the reason, its order and the buyer", () => {
   const escapeHtml = String;
-  const UI = { date: (value) => `3 Dec 2026(${value})`, statusChip: (label, tone) => `<chip ${tone}>${label}</chip>`, tableText: String,
+  const UI = { date: (value) => `3 Dec 2026(${value})`, listDate: (value) => `3 Dec(${value})`,
+    statusChip: (label, tone, { act, reason } = {}) => `<chip ${tone} act=${act} title="${reason}">${label}</chip>`, tableText: (text, cls, title) => `${text}|${title || ""}`,
     compactMoneySpan: String, label: (_, word) => word, documentNumber: String, displayText: String,
     listMoney: String, nextStep: (verb) => `[${verb}]`, nextStepColumn: () => ({ key: "actions" }) };
-  const view = load("views/invoices.js", "InvoicesView", { UI, escapeHtml, Terms: { plain: String }, Auth: { can: () => true },
+  const view = load("views/invoices.js", "InvoicesView", { UI, escapeHtml, Terms: { plain: String }, Auth: { can: () => true }, businessToday: () => "2026-12-09",
     FinKit: { note: (text) => `<div class="cell-muted">${text}</div>` } });
   const base = { supplier: "Deccan", supplier_code: "S1", number: "N1", orders: ["PO-1"], received_on: "2026-12-03", date: "2026-12-03", total: "100", status: "blocked" };
   const waiting = { ...base, id: "PI-1", queue: "waiting", buyer: "Neha Kulkarni", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } };
   const priced = { ...base, id: "PI-2", queue: "hold", block_why: { words: "Price above the order", waiting: false, waiting_for: "Supplier" } };
+  const facts = { toPay: null, returned: new Map() };
 
-  assert.deepEqual([waiting, priced].filter(view.VIEWS.hold.rows).map((r) => r.id), ["PI-2"]);
-  assert.deepEqual([waiting, priced].filter(view.VIEWS.all.rows).map((r) => r.id), ["PI-1", "PI-2"]);
-  const row = view.listRow(waiting, "all");
-  assert.match(row.cells.status, /Waiting for goods/);
-  assert.match(row.cells.status, /since 3 Dec 2026\(2026-12-03\) · buyer Neha Kulkarni/);
+  assert.deepEqual([waiting, priced].filter((r) => view.VIEWS.hold.rows(r)).map((r) => r.id), ["PI-2"]);
+  assert.deepEqual([waiting, priced].filter((r) => view.VIEWS.waiting.rows(r)).map((r) => r.id), ["PI-1"], "Waiting for goods is a tab of its own");
+  assert.deepEqual([waiting, priced].filter((r) => view.VIEWS.all.rows(r)).map((r) => r.id), ["PI-1", "PI-2"]);
+  const row = view.listRow(waiting, facts, "all");
+  // not the invoice's fault: plain words, no chip; the reason and the way out are on hover
+  assert.match(row.cells.status, /<chip draft act=false title="Waiting for goods\. Matched again by itself when the goods arrive\.">On hold<\/chip>/);
+  assert.match(row.cells.supplier, /PO-1/, "the order is in the supplier cell, so a search for the order finds the invoice");
   assert.match(row.cells.orders, /PO-1/);
   assert.equal(row.values.buyer, "Neha Kulkarni");
-  assert.doesNotMatch(view.listRow(priced, "all").cells.status, /since/);  // an ordinary hold is a red On hold chip with its reason
+  assert.equal(row.cells.actions, "[View]", "Finance has nothing to do on it");
+  // an ordinary hold is a chip with its reason
+  assert.match(view.listRow(priced, facts, "hold").cells.status, /<chip held act=true title="Price above the order">On hold<\/chip>/);
+  assert.equal(view.listRow(priced, facts, "hold").cells.actions, "[Follow up]");
 });
 
 test("an order's header reads its status from the one function the list uses, so a late part delivery is the same words in both", () => {

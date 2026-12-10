@@ -16,9 +16,21 @@ const verbsOf = (html) => [...html.matchAll(/btn-next"[^>]*>([^<]+)</g)].map((m)
 const rowsOf = (html) => html.split('<tr role="row" data-row-key').length - 1;
 const terms = { plain: (value) => String(value ?? "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) };
 
+/** A stand-in element: keeps what a view writes into it, hands back the same child for the same selector. */
+function stub() {
+  const children = new Map();
+  return {
+    innerHTML: "", isConnected: true, firstElementChild: {}, dataset: {}, hidden: false, textContent: "", value: "",
+    querySelector(selector) { if (!children.has(selector)) children.set(selector, stub()); return children.get(selector); },
+    querySelectorAll: () => [], addEventListener() {}, closest: () => null, setAttribute() {}, removeAttribute() {}, focus() {},
+  };
+}
+const chipsOf = (html) => [...html.matchAll(/data-filter-key="(\w+)"[^>]*>\s*([^<]+?)\s*<span>(\d+)<\/span>/g)].map((m) => `${m[1]}:${m[2]}:${m[3]}`);
+
 function finance({ can = ["invoice.view", "invoice.book", "invoice.match", "payment.view", "payment.propose", "supplier.verify_bank", "tds.confirm"] } = {}) {
   const globals = world({ can, extra: { URLSearchParams, Event, Terms: terms, statusBadge: (value) => value, TrackerTab: {}, AppConfig: {} } });
   const { UI } = globals;
+  globals.Router.rememberFilters = (values) => { globals.remembered = values; };
   UI.label = (_, word) => word;
   globals.FinKit = load("views/fin-kit.js", "FinKit", globals);
   const Invoices = load("views/invoices.js", "InvoicesView", globals);
@@ -32,56 +44,95 @@ function finance({ can = ["invoice.view", "invoice.book", "invoice.match", "paym
 const invoice = (extra = {}) => ({ id: "PI-1", type: "invoice", kind: "po", supplier: "Deccan Castings", supplier_code: "S1", number: "INV-9",
   date: "2026-12-01", received_on: "2026-12-01", due_date: "2026-12-30", total: "13876.80", status: "approved", queue: "other", orders: ["PO-1"], ...extra });
 
-test("invoices: one column order on every tab, Number first, Next step last, money with paise, one soft button per row", () => {
+// What the register reads besides itself: the invoices in To pay (null when the role may not read it) and the payments the bank returned.
+const facts = (extra = {}) => ({ toPay: null, returned: new Map(), ...extra });
+const priceHold = (extra = {}) => invoice({ queue: "hold", status: "blocked", block: "price", buyer: "Neha Kulkarni",
+  block_why: { words: "Price above the order", cause: "price_variance", waiting_for: "Buyer", detail: "6% over" }, ...extra });
+
+test("invoices: one column order on every tab, Invoice no. first, Action last, money with paise, one soft button per row", () => {
   const { UI, Invoices } = finance();
   const columns = Invoices.listColumns();
-  assert.deepEqual([...columns.map((column) => column.label)], ["Number", "Supplier", "Supplier's number", "Due", "Status", "Amount", "Action"]);
+  assert.deepEqual([...columns.map((column) => column.label)], ["Invoice no.", "Supplier", "Supplier's no.", "Due", "Status", "Amount", "Action"]);
+  const ready = facts({ toPay: new Set(["PI-4"]) });
   const rows = [invoice({ queue: "new", to_check: true, status: "received" }),
-    invoice({ id: "PI-2", queue: "hold", status: "blocked", block_why: { words: "Price above the order", waiting_for: "Supplier", detail: "6% over" } }),
-    invoice({ id: "PI-3" })].map((r) => Invoices.listRow(r, "all"));
+    invoice({ id: "PI-2", queue: "hold", status: "blocked", block_why: { words: "GSTIN does not match", waiting_for: "Supplier", detail: "wrong GSTIN" } }),
+    invoice({ id: "PI-3", due_date: "2026-12-01" }), invoice({ id: "PI-4" }), priceHold({ id: "PI-5" })].map((r) => Invoices.listRow(r, ready, "open"));
   const html = UI.dataTable({ label: "Invoices", worklist: true, open: true, columns, rows });
-  assert.deepEqual(require("./ops_support.cjs").listProblems(html, { rows: 3 }), []);
-  assert.deepEqual([...verbsOf(html)], ["Confirm", "Follow up", "View"]);
+  assert.deepEqual(listProblems(html, { rows: 5 }), []);
+  assert.deepEqual([...verbsOf(html)], ["Confirm", "Follow up", "View", "Add to run", "View"]);
   assert.match(html, /<span class="list-money" data-money-paise>₹13,876.80<\/span>/);
-  assert.match(html, /data-value="2026-12-30">30 Dec<\/td>/, "a short date");
-  assert.ok(verbsOf(html).every((verb) => VERBS.includes(verb)));
+  assert.match(html, /data-value="2026-12-30"><span>30 Dec<\/span><\/td>/, "a short date");
+  assert.match(html, /data-value="2026-12-01"><span class="is-late">1 Dec<\/span><\/td>/, "a due date past today is red");
+  assert.match(html, /href="#\/payments\?view=to-pay"[^>]*>Add to run</, "Add to run goes to To pay");
+  assert.ok(verbsOf(html).every((verb) => [...VERBS, "Add to run"].includes(verb)));
+  assert.doesNotMatch(html, /Supplier ID/, "a document list shows the supplier's name, with the ID on hover");
+  assert.match(html, /title="Deccan Castings · S1 · PO-1"/);
 });
 
-test("invoices: a chip only for a hold; an approved invoice is plain words; the On hold tab names the reason, not the tab", () => {
+test("invoices: a chip only where Finance must act; a price hold sits with the buyer in plain words; the hold's reason is on hover", () => {
   const { Invoices } = finance();
-  const held = invoice({ queue: "hold", status: "blocked", block_why: { words: "Price above the order", waiting_for: "Supplier", detail: "6% over" } });
-  assert.match(Invoices.listStatus(held, "hold"), /pill-rejected[^>]*>Price above the order<\/span>/);
-  assert.match(Invoices.listStatus(held, "hold"), /Waiting for Supplier/);
-  assert.doesNotMatch(Invoices.listStatus(held, "hold"), />On hold</);
-  assert.match(Invoices.listStatus(held, "all"), />On hold</);
-  assert.match(Invoices.listStatus(invoice(), "all"), /class="status-plain"[^>]*>Approved for payment</);
+  const held = invoice({ queue: "hold", status: "blocked", block_why: { words: "GSTIN does not match", waiting_for: "Supplier", detail: "wrong GSTIN" } });
+  assert.deepEqual({ ...Invoices.rowState(held, facts()) }, { word: "On hold", act: true, tone: "held", reason: "GSTIN does not match: wrong GSTIN" });
+  const html = (state) => finance().UI.statusChip(state.word, state.tone, { act: state.act, reason: state.reason });
+  assert.match(html(Invoices.rowState(held, facts())), /title="GSTIN does not match: wrong GSTIN" class="pill pill-held[^>]*>On hold</);
+  // the price hold is the buyer's: Finance sees "On hold", no chip, no button but View
+  const price = priceHold();
+  assert.equal(Invoices.rowState(price, facts()).act, false);
+  assert.match(Invoices.rowState(price, facts()).reason, /^With Neha Kulkarni\. Price above the order: 6% over$/);
+  assert.match(html(Invoices.rowState(price, facts())), /class="status-plain" title="With Neha Kulkarni[^"]*">On hold</);
+  assert.equal(Invoices.holdOwner(price).name, "Neha Kulkarni");
+  assert.equal(Invoices.holdOwner(held).elsewhere, false);
+  // an approved invoice is plain words; in To pay or not decides "In a payment run"
+  assert.match(html(Invoices.rowState(invoice(), facts())), /class="status-plain"[^>]*>Approved for payment</);
+  assert.match(html(Invoices.rowState(invoice(), facts({ toPay: new Set(["PI-1"]) }))), /class="status-plain"[^>]*>Approved for payment</);
+  assert.match(html(Invoices.rowState(invoice(), facts({ toPay: new Set() }))), /class="status-plain">In a payment run</);
+  // a payment the bank returned is the one thing on an approved invoice someone must act on
+  const returned = facts({ returned: new Map([["PI-1", { payment: "PAY-7", reason: "IFSC does not match", date: "2026-12-05" }]]) });
+  assert.equal(Invoices.rowState(invoice(), returned).word, "Returned by the bank");
+  assert.equal(Invoices.rowState(invoice(), returned).act, true);
+  assert.match(html(Invoices.rowState(invoice(), returned)), /pill-rejected[^>]*>Returned by the bank</);
+  assert.match(Invoices.rowState(invoice(), returned).reason, /PAY-7 returned 5 Dec: IFSC does not match/);
+  assert.equal(Invoices.nextVerb(invoice(), returned), "Review");
 });
 
-test("invoices: waiting for goods is plain words with the server's reason in small grey text, and is in no work list", () => {
+test("invoices: waiting for goods is plain On hold with the reason on hover, has its own tab, and is in no work list", () => {
   const { Invoices } = finance();
   const waiting = invoice({ queue: "waiting", status: "blocked", buyer: "Neha Kulkarni", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } });
-  const status = Invoices.listStatus(waiting, "all");
-  assert.match(status, /class="status-plain">Waiting for goods</);
-  assert.match(status, /cell-muted text-sm"[^>]*>since .*buyer Neha Kulkarni/);
-  assert.equal(Invoices.nextVerb(waiting, "all"), "View");
+  assert.equal(Invoices.waitingForGoods(waiting), true);
+  const state = Invoices.rowState(waiting, facts());
+  assert.equal(state.word, "On hold");
+  assert.equal(state.act, false, "not a fault of the invoice: no chip");
+  assert.match(state.reason, /Waiting for goods\. Matched again by itself when the goods arrive\.$/);
+  assert.equal(Invoices.nextVerb(waiting, facts()), "View");
+  assert.deepEqual([...Invoices.INBOX_TABS], ["open", "new", "hold", "waiting", "topay", "all"]);
+  assert.deepEqual([...Invoices.INBOX_TABS.map((key) => Invoices.VIEWS[key].label)], ["Open", "New", "On hold", "Waiting for goods", "To pay", "All"]);
   assert.equal(Invoices.VIEWS.new.rows(waiting), false);
   assert.equal(Invoices.VIEWS.hold.rows(waiting), false);
+  assert.equal(Invoices.VIEWS.waiting.rows(waiting), true);
   assert.equal(Invoices.VIEWS.all.rows(waiting), true);
+  assert.equal(Invoices.VIEWS.open.rows(invoice({ status: "paid" })), false, "the register opens on what is still open");
+  assert.equal(Invoices.requestedView({}).tab, "open");
+  assert.equal(Invoices.requestedView({ filter: "wait_receipt" }).tab, "waiting");
+  assert.equal(Invoices.requestedView({ filter: "paid" }).status, "paid");
   assert.doesNotMatch(source("invoices.js"), /status === "blocked"\)\.length|filter\([^)]*status === "blocked"/, "the client never recounts held invoices");
 });
 
-test("invoices: the verb says what the person does: Confirm, Follow up, Review, View", () => {
+test("invoices: the verb says what the person does: Confirm, Follow up, Review, Add to run, View", () => {
   const { Invoices } = finance();
-  assert.equal(Invoices.nextVerb(invoice({ to_check: true, queue: "new" }), "new"), "Confirm");
-  assert.equal(Invoices.nextVerb(invoice({ to_check: true, queue: "new", goods_arrived: true }), "new"), "Review");
-  assert.equal(Invoices.nextVerb(invoice({ queue: "hold", status: "blocked" }), "hold"), "Follow up");
-  assert.equal(Invoices.nextVerb(invoice(), "all"), "View");
+  assert.equal(Invoices.nextVerb(invoice({ to_check: true, queue: "new" }), facts()), "Confirm");
+  assert.equal(Invoices.nextVerb(invoice({ to_check: true, queue: "new", goods_arrived: true }), facts()), "Review");
+  assert.equal(Invoices.nextVerb(invoice({ queue: "hold", status: "blocked" }), facts()), "Follow up");
+  assert.equal(Invoices.nextVerb(priceHold(), facts()), "View", "a price hold is the buyer's: Finance only looks");
+  assert.equal(Invoices.nextVerb(invoice(), facts()), "View");
+  assert.equal(Invoices.nextVerb(invoice(), facts({ toPay: new Set(["PI-1"]) })), "Add to run");
+  assert.equal(finance({ can: ["invoice.view"] }).Invoices.nextVerb(invoice(), facts({ toPay: new Set(["PI-1"]) })), "View", "a role that cannot propose a run only looks");
   const draft = Invoices.draftInboxRow({ id: 5, supplier: "Deccan", number: "N1", total: "100", source: "email" });
   assert.match(draft.cells.actions, />Confirm</);
-  assert.match(draft.cells.doc, />Draft</, "a draft reads Draft, not Not booked");
+  assert.match(draft.cells.doc, />Not numbered</, "a draft has no number of ours yet");
+  assert.match(draft.cells.status, /status-plain" title="Not booked yet: read from email[^"]*">Received</, "a draft is plain words: nobody needs to act on the status");
 });
 
-test("invoice record: header, one primary, the rest under More; tabs end with Tracker and History", () => {
+test("invoice record: header with five facts at most, one primary beside the trail, the rest under More; tabs end with Tracker and History", () => {
   const { UI, Invoices } = finance();
   const i = { ...invoice({ status: "blocked", queue: "hold", block_why: { words: "Price above the order", waiting_for: "Supplier" } }),
     can_act: true, release: { allowed: true }, lines: [{ po_no: "PO-1" }], flags: [{ text: "Price above the order by 6% (allowed 2%)", tone: "red" }] };
@@ -90,14 +141,60 @@ test("invoice record: header, one primary, the rest under More; tabs end with Tr
   assert.equal((primary.match(/<button/g) || []).length, 1);
   assert.ok(more.length >= 2 && more.every((html) => !/btn-primary/.test(html)), "the rest sit under More without a second primary");
   assert.match(more.join(""), /id="invRematch"/, "ids stay for the handlers");
-  const header = UI.recordHeader({ number: i.id, title: i.supplier, value: UI.listMoney(i.total), status: Invoices.recordStatus(i), facts: Invoices.recordFacts(i),
-    trail: Invoices.recordFlags(i), primary, more });
+  const state = Invoices.recordState(i);
+  const header = UI.recordHeader({ number: i.id, title: i.supplier, value: UI.listMoney(i.total), status: UI.statusChip(state.word, state.tone, { act: true, reason: state.reason }),
+    facts: Invoices.recordFacts(i), primary: "", more });
   assert.match(header, /rec-std-head/);
   assert.ok((header.match(/<dt>/g) || []).length <= 5);
+  assert.match(header, /pill[^>]*>On hold</, "the header's status is the pill, the same word as the list");
+  const trail = Invoices.recordTrailCard(i, primary);
+  assert.match(trail, /<div class="fin-status-line"><p><b>On hold<\/b>[\s\S]*<\/p><button type="button" class="btn btn-primary"/, "the one primary sits at the end of the status line");
   const code = source("invoices.js");
   assert.match(code, /\{ key: "match", label: "Checks"/);
   assert.match(code, /TrackerTab\.tab\(orders\[0\]\)[\s\S]{0,120}key: "history", label: "History"/, "Tracker, then History last");
   assert.doesNotMatch(shown("invoices.js"), /title: "Activity"|>Activity</);
+});
+
+test("invoice record: the ways to clear a price hold are rows from the server with who decides; the buttons follow who may act", () => {
+  const ways = [
+    { way: "ask_supplier", words: "Ask the supplier for a credit note or a corrected invoice", decides: "Buyer", action: "ask_supplier" },
+    { way: "accept_price", words: "Accept the higher price", decides: "Purchase manager", action: "accept_price" },
+    { way: "debit_note", words: "Raise a debit note for the difference", decides: "Finance", action: "debit_note" },
+  ];
+  const hold = priceHold({ ways_to_clear: ways });
+  const idsOf = (html) => [...html.matchAll(/ id="(inv\w+)"/g)].map((m) => m[1]);
+  // Finance may book notes but does not decide the price: Enter note and Raise note, no Accept or Reject
+  const rows = finance().Invoices.waysToClear(hold);
+  assert.match(rows, /Ways to clear the hold/);
+  assert.match(rows, /one is enough/);
+  assert.match(rows, /aria-label="Who decides"/);
+  assert.deepEqual([...rows.matchAll(/data-row-key="(\w+)"/g)].map((m) => m[1]), ["ask_supplier", "accept_price", "debit_note"]);
+  assert.deepEqual(idsOf(rows), ["invCredit", "invDebit"]);
+  assert.match(rows, />Enter note</);
+  assert.match(rows, />Raise note</);
+  assert.match(rows.split('data-row-key="accept_price"')[1].split("</tr>")[0], /Purchase manager/);
+  // the buyer decides the price: Reject and Accept
+  const buyer = finance({ can: ["invoice.view", "po.create"] }).Invoices.waysToClear({ ...hold, can_decide_price: true });
+  assert.deepEqual(idsOf(buyer), ["invPriceReject", "invPriceAccept"]);
+  // someone who may neither sees the rows and no button; a hold that is not about the price shows no rows
+  assert.deepEqual(idsOf(finance({ can: ["invoice.view"] }).Invoices.waysToClear(hold)), []);
+  assert.equal(finance().Invoices.waysToClear(invoice({ status: "blocked", ways_to_clear: ways })), "");
+  assert.equal(finance().Invoices.waysToClear(priceHold()), "");
+  // the record's menu has no second copy of the note buttons while the rows are there
+  const { primary, more } = finance().Invoices.detailActions({ ...hold, can_act: true, release: { allowed: true }, lines: [{ po_no: "PO-1" }] }, { header: true });
+  assert.doesNotMatch(primary + more.join(""), /id="invCredit"|id="invDebit"|id="invContact"|id="invRelease"/, "a price hold sits with the buyer: nothing to contact or release");
+});
+
+test("invoice record: Ask for new bank details shows on a returned payment for the person who may verify bank details", () => {
+  const returned = invoice({ returned: { payment: "PAY-7", run: "RUN-2", date: "2026-12-05", reason: "Bank returned the transfer. Account closed" } });
+  const asks = (can) => finance({ can }).Invoices.recordTrailCard(returned, "");
+  assert.match(asks(["invoice.view", "supplier.verify_bank"]), /btn btn-primary" id="invAskBank">Ask for new bank details</);
+  assert.doesNotMatch(asks(["invoice.view"]), /invAskBank/, "no button for a role that may not verify bank details");
+  assert.doesNotMatch(finance().Invoices.recordTrailCard(invoice(), ""), /invAskBank/, "only a returned payment asks");
+  const { Invoices } = finance();
+  assert.match(Invoices.recordSentence(returned), /the bank returned it: Account closed[\s\S]*needs Deccan Castings's correct bank details first/);
+  const steps = [...Invoices.recordTrailCard(returned, "").matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
+  assert.deepEqual(steps, ["Received:done", "Match:done", "Approval:done", "Payment run:late", "Paid:todo"]);
 });
 
 test("To pay: one status per row (a chip only to act), money with paise, Add to run for the person who may propose, Review for a held row", () => {
@@ -118,15 +215,59 @@ test("To pay: one status per row (a chip only to act), money with paise, Add to 
   assert.ok(UI.nextStepColumn());
 });
 
-test("payment runs: a chip only while waiting for approval or failed; Review while anything is to do, View once done", () => {
+test("payment runs: a chip only while waiting for approval or returned by the bank; Review only for those, View otherwise; Paid, not Settled", () => {
   const { Pay } = finance();
   assert.match(Pay.runPill({ status: "proposed" }), /pill-waiting[^>]*>Waiting for approval</);
   assert.match(Pay.runPill({ status: "paid" }), /class="status-plain">Paid</);
   assert.match(Pay.runPill({ status: "approved" }), /class="status-plain">Approved</);
+  assert.match(Pay.runPill({ status: "file_generated" }), /class="status-plain">In the bank file</);
+  assert.match(Pay.runPill({ status: "cancelled" }), /class="status-plain">Cancelled</);
+  // a payment the bank sent back is the run's state, whatever else it reached
+  const returned = { status: "paid", returned: 1 };
+  assert.match(Pay.runPill(returned), /pill-rejected[^>]*>Returned by the bank</);
+  assert.match(Pay.runPill({ status: "file_generated", payments: [{ status: "failed" }] }), /pill-rejected[^>]*>Returned by the bank</);
   assert.equal(Pay.runVerb({ status: "proposed" }), "Review");
-  assert.equal(Pay.runVerb({ status: "file_generated" }), "Review");
+  assert.equal(Pay.runVerb(returned), "Review");
+  assert.equal(Pay.runVerb({ status: "approved" }), "View");
+  assert.equal(Pay.runVerb({ status: "file_generated" }), "View", "the bank file is out: nothing needs a person until the statement");
   assert.equal(Pay.runVerb({ status: "paid" }), "View");
   assert.equal(Pay.runVerb({ status: "cancelled" }), "View");
+  assert.doesNotMatch(shown("finance-payments.js") + shown("payments.js"), /"Settled"|>Settled</, "a finished run reads Paid");
+});
+
+test("payment runs list: opens on the runs that need you, the columns of the one list, a total row, Review only on those", () => {
+  const { Pay, UI, globals } = finance();
+  const body = stub();
+  const rows = [
+    { id: "RUN-1", status: "proposed", run_date: "2026-12-10", total: "250000.00", next_approver: "Anil", automatic: false },
+    { id: "RUN-2", status: "paid", run_date: "2026-12-02", total: "1000.50" },
+    { id: "RUN-3", status: "paid", run_date: "2026-12-03", total: "500.25", returned: 1 },
+    { id: "RUN-4", status: "approved", run_date: "2026-12-04", total: "10.00" },
+  ];
+  let chosen = () => { throw new Error("the filter chips were not bound"); };
+  UI.bindFilterChips = (host, onChoose) => { chosen = onChoose; };
+  UI.automatedAction = (id) => `<span>${id}</span>`;
+  Pay.runs(body, {}, rows);
+  const toolbar = body.querySelector("[data-run-toolbar]").innerHTML;
+  const table = () => body.querySelector("[data-run-table]").innerHTML;
+  assert.deepEqual(chipsOf(toolbar), ["needs:Needs you:2", "proposed:Waiting for approval:1", "failed:Returned by the bank:1", "approved:Approved:1", "paid:Paid:1", "all:All:4"]);
+  assert.match(toolbar, /data-filter-key="needs"[^>]*aria-pressed="true"/, "the list opens on the runs that need you, not All");
+  assert.deepEqual(listProblems(table(), { rows: 2 }), []);
+  assert.deepEqual(verbsOf(table()), ["Review", "Review"]);
+  assert.deepEqual([...table().matchAll(/<th[^>]*data-column="([^"]+)"[^>]*aria-label="([^"]+)"/g)].map((m) => `${m[1]}:${m[2]}`),
+    ["run:Run no.", "paying:Paying", "by:Proposed by", "date:Pay date", "status:Status", "amount:Amount", "actions:Action"]);
+  assert.match(table(), /title="Waiting for Anil" class="pill pill-waiting[^>]*>Waiting for approval</);
+  assert.match(table(), /title="The bank returned a payment of this run" class="pill pill-rejected[^>]*>Returned by the bank</);
+  assert.match(table(), /<tfoot>[\s\S]*₹2,50,500.25[\s\S]*<\/tfoot>/, "the total row adds the amounts in paise");
+  chosen("all");
+  assert.deepEqual({ ...globals.remembered }, { filter: "all" }, "the chosen view is kept in the address");
+  assert.deepEqual(verbsOf(table()), ["Review", "View", "Review", "View"]);
+  assert.equal(rowsOf(table()), 4);
+  // with nothing that needs a person the list opens on All
+  const calm = stub();
+  Pay.runs(calm, {}, rows.filter((row) => row.id === "RUN-2" || row.id === "RUN-4"));
+  assert.match(calm.querySelector("[data-run-toolbar]").innerHTML, /data-filter-key="all"[^>]*aria-pressed="true"/);
+  assert.doesNotMatch(calm.querySelector("[data-run-toolbar]").innerHTML, /data-filter-key="needs"/, "no Needs you chip when nothing needs you");
 });
 
 test("payment run page: the controls split into one primary and More; History is the run's timeline; no Activity card", () => {
@@ -154,27 +295,52 @@ test("payment run page: the controls split into one primary and More; History is
   assert.match(table, /title="NEFT">/, "the bank's method code is on the account's hover");
 });
 
-test("payment run trail: the current step is named for what it waits for; Bank file can be current; a cancelled run stops", () => {
-  const { Payments, Pay } = finance({ can: ["payment.view"] });
+test("payment run trail: the current step is named for what it waits for; Bank file can be current; a returned payment stops it; the last step reads Paid", () => {
+  const { Payments, Pay, globals } = finance({ can: ["payment.view"] });
   const steps = (html) => [...html.matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
-  assert.deepEqual(steps(Payments.runStage({ status: "proposed", steps: [{ name: "Anil" }] })),
-    ["Proposed:done", "Approval:now", "Bank file:todo", "Payment:todo", "Closed:todo"]);
+  const trail = (run, returned = 0) => globals.FinKit.trailCard({ label: "Payment run progress", steps: Pay.runSteps(run, returned), status: Pay.runSentence(run, returned) });
+  assert.deepEqual(steps(trail({ status: "proposed", can_approve: true })), ["Proposed:done", "Approval:now", "Bank file:todo", "Sent to bank:todo", "Paid:todo"]);
+  assert.deepEqual(steps(trail({ status: "approved" })), ["Proposed:done", "Approval:done", "Bank file:now", "Sent to bank:todo", "Paid:todo"]);
+  assert.deepEqual(steps(trail({ status: "file_generated" })), ["Proposed:done", "Approval:done", "Bank file:done", "Sent to bank:now", "Paid:todo"]);
+  assert.deepEqual(steps(trail({ status: "paid", payments: [{ status: "settled", amount: "10" }] })), ["Proposed:done", "Approval:done", "Bank file:done", "Sent to bank:done", "Paid:done"]);
+  assert.deepEqual(steps(trail({ status: "cancelled", cancel_reason: "Wrong date" })), ["Proposed:done", "Cancelled:stop"]);
+  const failed = { status: "paid", payments: [{ status: "failed", amount: "10", fail_reason: "Bank returned the transfer. IFSC does not match", value_date: "2026-12-05", invoices: [{ id: "PI-1" }] }] };
+  assert.deepEqual(steps(trail(failed, 1)), ["Proposed:done", "Approval:done", "Bank file:done", "Sent to bank:stop"], "a returned payment stops the trail at Sent to bank");
+  assert.match(trail(failed, 1), /<b>Returned by the bank on 5 Dec<\/b> · <span class="is-red">IFSC does not match<\/span> · PI-1 is due again/);
+  // the sentence says who it waits for
+  assert.match(trail({ status: "proposed", can_approve: true }), /<b>Waiting for your approval<\/b>/);
+  assert.match(trail({ status: "proposed", can_approve: false, next_approver: "Anil" }), /<b>Waiting for approval<\/b>[\s\S]*is-with">with /);
+  assert.match(trail({ status: "file_generated" }), /<b>In the bank file<\/b>/);
+  assert.match(trail({ status: "paid" }), /<b>Paid<\/b>/);
+  // the header's status is always the pill, in the same words as the list
+  assert.match(Pay.runPill({ status: "paid" }, { header: true }), /class="pill pill-paid[^>]*>Paid</);
+  assert.match(Pay.runPill({ status: "approved" }, { header: true }), /class="pill pill-approved[^>]*>Approved</);
+  // the older run panel (the preview from the payments list) keeps its own trail
   assert.deepEqual(steps(Payments.runStage({ status: "approved" })), ["Proposed:done", "Approved:done", "Bank file:now", "Payment:todo", "Closed:todo"]);
-  assert.deepEqual(steps(Payments.runStage({ status: "file_generated" })).slice(2), ["Bank file made:done", "Payment:now", "Closed:todo"]);
-  assert.deepEqual(steps(Payments.runStage({ status: "cancelled" })), ["Proposed:done", "Cancelled:todo"]);
-  assert.match(Payments.runStage({ status: "cancelled" }), /is-bad/);
-  assert.match(Pay.runPill({ status: "paid" }, { header: true }), /pill-approved[^>]*>Paid</, "the header's status is always the pill");
 });
 
 test("invoice record: the status is always the pill; the trail names the step it waits for; Cancel and Reject are the red rows last", () => {
   const { Invoices } = finance({ can: ["invoice.view", "invoice.book", "invoice.match", "invoice.approve"] });
-  assert.match(Invoices.headerStatus(invoice()), /pill-approved[^>]*>Approved for payment</);
-  assert.match(Invoices.headerStatus(invoice({ status: "paid" })), /class="pill /);
+  assert.match(Invoices.headerStatus(invoice()), /class="pill pill-draft[^>]*>Approved for payment</, "an approved invoice is a pill in the header, plain words in the list");
+  assert.match(Invoices.headerStatus(invoice({ status: "paid" })), /class="pill [^>]*>Paid</);
   const steps = (html) => [...html.matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
-  assert.deepEqual(steps(Invoices.recordTrail(invoice({ status: "matched" }))), ["Entered:done", "Matched:done", "Approval:now", "Paid:todo"]);
-  assert.deepEqual(steps(Invoices.recordTrail(invoice())), ["Entered:done", "Matched:done", "Approved:done", "Paid:now"]);
-  const held = invoice({ status: "blocked", block_why: { words: "Price above the order" } });
-  assert.match(Invoices.recordTrail(held), /is-now is-bad[\s\S]*>Match<[\s\S]*Price above the order/);
+  assert.deepEqual(steps(Invoices.recordTrailCard(invoice({ status: "matched" }), "")), ["Received:done", "Match:done", "Approval:todo", "Payment run:todo", "Paid:todo"]);
+  assert.deepEqual(steps(Invoices.recordTrailCard(invoice({ status: "awaiting_approval" }), "")), ["Received:done", "Match:done", "Approval:now", "Payment run:todo", "Paid:todo"]);
+  assert.deepEqual(steps(Invoices.recordTrailCard(invoice(), "")), ["Received:done", "Match:done", "Approval:done", "Payment run:now", "Paid:todo"]);
+  assert.deepEqual(steps(Invoices.recordTrailCard(invoice({ status: "paid" }), "")), ["Received:done", "Match:done", "Approval:done", "Payment run:done", "Paid:done"]);
+  assert.deepEqual(steps(Invoices.recordTrailCard(invoice({ status: "cancelled" }), "")), ["Received:done", "Cancelled:stop"]);
+  const held = invoice({ status: "blocked", block_why: { words: "Price above the order", waiting_for: "Supplier" } });
+  assert.deepEqual(steps(Invoices.recordTrailCard(held, "")).slice(0, 3), ["Received:done", "Match:late", "Approval:todo"], "a hold is the current step, in red");
+  assert.match(Invoices.recordTrailCard(held, ""), /Match[\s\S]*is-red"[^>]*>Price above the order[\s\S]*With Supplier/);
+  assert.match(Invoices.recordTrailCard(held, ""), /<b>On hold<\/b> · <span class="is-red">Price above the order<\/span>[\s\S]*with Supplier/);
+  // a price hold sits with the buyer: the trail says so and carries no Finance button
+  const price = priceHold();
+  assert.match(Invoices.recordSentence(price), /<b>On hold<\/b>[\s\S]*with Neha Kulkarni/);
+  assert.match(Invoices.recordTrailCard(price, ""), /With Neha Kulkarni/);
+  assert.doesNotMatch(Invoices.recordTrailCard(price, ""), /<button/);
+  assert.equal(Invoices.detailActions({ ...price, can_act: true, release: { allowed: true }, lines: [{ po_no: "PO-1" }] }, { header: true }).primary, "", "no primary for the price hold");
+  // a waiting-for-goods hold is not red: it is nobody's fault
+  assert.match(Invoices.recordSentence(invoice({ status: "blocked", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } })), /<span class="">Waiting for goods<\/span>/);
   const i = { ...held, can_act: true, can_approve: true, release: { allowed: true }, lines: [{ po_no: "PO-1" }] };
   const { more } = Invoices.detailActions(i, { header: true });
   const red = more.map((html) => /is-danger/.test(html));
@@ -189,15 +355,22 @@ test("bank account checks: one name everywhere, Verify for the person who may, V
   assert.doesNotMatch(code + shown("fin-kit.js"), /Bank changes|Bank Verification/);
   const { Pay, UI } = finance();
   const row = { key: "S1:1", candidate_id: 1, supplier: "Deccan", supplier_code: "S1", old_account: "****0002", new_account: "****0099", requested_by: "Neha", submitted_at: "2026-12-09T10:00:00Z", callback_at: null };
-  const host = { innerHTML: "", querySelector: () => ({ innerHTML: "" }) };
-  Pay.bankChanges({ querySelector: () => ({}) }, host, [row], {});
-  assert.match(host.innerHTML, /href="#\/payments\?view=bank&amp;change=S1%3A1"[^>]*>Verify</);
-  assert.match(host.innerHTML, /pill-waiting[^>]*>Waiting for call-back</);
-  const reader = finance({ can: ["payment.view"] });
-  const readerHost = { innerHTML: "", querySelector: () => ({ innerHTML: "" }) };
-  reader.Pay.bankChanges({ querySelector: () => ({}) }, readerHost, [row], {});
-  assert.match(readerHost.innerHTML, />View</);
-  assert.match(readerHost.innerHTML, /status-plain"[^>]*>Waiting for call-back</, "a reader sees plain words: they cannot act on it");
+  const toPay = { rows: [{ supplier_code: "S1", amount: "5000.50" }, { supplier_code: "S1", amount: "100" }, { supplier_code: "S2", amount: "9" }] };
+  const draw = (pay) => { const body = stub(); pay.Pay.bankChanges(stub(), body, [row], {}, toPay); return body.querySelector("[data-bank-table]").innerHTML; };
+  const html = draw({ Pay });
+  assert.deepEqual([...html.matchAll(/<th[^>]*data-column="([^"]+)"[^>]*aria-label="([^"]+)"/g)].map((m) => `${m[1]}:${m[2]}`),
+    ["code:Supplier ID", "supplier:Supplier", "old:Account now", "new:New account", "date:Asked on", "status:Status", "due:Due to them", "actions:Action"],
+    "each row is a supplier: Supplier ID first, then the name");
+  assert.match(html, /data-column="code"[^>]*>\s*<span class="suite-cell-text supplier-id"[^>]*>S1</);
+  assert.deepEqual(listProblems(html, { rows: 1 }), []);
+  assert.match(html, /href="#\/payments\?view=bank&amp;change=S1%3A1"[^>]*>Verify</);
+  assert.match(html, /pill-waiting[^>]*>Waiting for call-back</);
+  assert.match(html, /<span class="list-money" data-money-paise>₹5,100.50<\/span>/, "what is due to them while the change waits, in paise");
+  assert.match(html, /<tfoot>[\s\S]*₹5,100.50[\s\S]*<\/tfoot>/);
+  const reader = draw(finance({ can: ["payment.view"] }));
+  assert.match(reader, />View</);
+  assert.match(reader, /status-plain"[^>]*>Waiting for call-back</, "a reader sees plain words: they cannot act on it");
+  assert.doesNotMatch(reader, />Verify</);
   assert.ok(UI);
 });
 

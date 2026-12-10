@@ -587,12 +587,13 @@ const CloseView = {
     const warnings = this.monthChecklist(preview);
     const { tasks, activity } = await this.closeTasks(preview);
     if (!box.isConnected || this.monthPreviewRequest !== request) return;
-    const checklist = this.closeTaskTable(tasks);
-    const done = tasks.filter((task) => task.state === "Done").length;
-    const toReview = tasks.filter((task) => task.state === "Review").length;
+    const checklist = this.closeTaskTable(this.orderedTasks(tasks, preview));
+    const checks = tasks.filter((task) => task.check);
+    const done = checks.filter((task) => task.state === "done" || task.state === "accepted").length;
+    const left = preview.left || [];
     const history = DocTimeline.table([...activity].reverse().map((entry) => ({ at: entry.date, who: entry.who || "—", what: entry.title, detail: entry.detail })),
       "No close activity recorded.");
-    const summary = tasks.find((task) => task.key === "accrue" && task.amount != null);
+    const summary = tasks.find((task) => task.key === "accrue");
     const accrual = summary && UI.money(summary.amount, true);
     const insight = summary && opener ? UI.insight({ summary: `${accrual} goods vs invoices at ${UI.month(period)} month-end.` }) : "";
     const warningsCard = UI.card({ title: "Close checks and warnings", body: warnings });
@@ -606,38 +607,41 @@ const CloseView = {
       // a record: one header for the month, the trail, then the checklist, the months and the history
       host.dataset.inlinePeriod = period;
       const closed = preview.status === "closed";
-      const mayClose = Auth.can("budget.manage") && preview.status === "open" && !blocking.length;
+      // close rule A (owner 11 Dec): the server says when every check is done or accepted
+      const mayClose = Auth.can("budget.manage") && preview.status === "open" && Boolean(preview.can_close);
       const [year, number] = period.split("-").map(Number);
       const ended = new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
       const ordered = this.orderedTasks(tasks, preview);
-      const warnings = ordered.filter((task) => task.state === "Review").length;
+      const warnings = ordered.filter((task) => task.state === "warning").length;
       const frozen = summary?.amount == null ? "" : UI.listMoney(summary.amount);
       const finalButton = closed && Auth.can("accounts.export") ? '<button type="button" class="btn btn-primary" id="monthFinalExport">Download final export</button>' : "";
       const more = Auth.can("accounts.export") ? [UI.moreItem("Download draft export", { id: "monthDraftExport", icon: "file-download" })] : [];
       const steps = [
         { name: "Month ended", state: "done", lines: [UI.date(ended, { short: true })] },
-        { name: "Checks", state: done === tasks.length ? "done" : "part", lines: [{ text: `${done} of ${tasks.length} done`, tone: "amount" }, warnings ? plural(warnings, "warning") : ""] },
+        { name: "Checks", state: done === checks.length ? "done" : "part", lines: [{ text: `${done} of ${checks.length} done`, tone: "amount" }, warnings ? plural(warnings, "warning") : ""] },
         { name: "Close", state: closed ? "done" : blocking.length ? "late" : mayClose ? "now" : "todo", lines: closed && preview.closed_at ? [UI.date(preview.closed_at, { short: true })] : [] },
         { name: "Final export", state: closed ? "now" : "todo", lines: [] },
       ];
       const sentence = closed ? `<b>Closed</b>${preview.closed_at ? ` · ${UI.date(preview.closed_at)}` : ""} · the final export is ready`
         : blocking.length ? `<b>Cannot close yet</b> · <span class="is-red">${this.esc(UI.displayText(blocking[0]))}</span>${blocking.length > 1 ? ` · ${blocking.length - 1} more` : ""}`
-        : `<b>Ready to close</b> · ${tasks.length - done} ${tasks.length - done === 1 ? "check" : "checks"} not done, none blocks the close`
+        : left.length ? `<b>Cannot close yet</b> · ${plural(left.length, "check")} neither done nor accepted: ${left.map((words) => this.esc(words)).join("; ")}`
+        : `<b>Ready to close</b> · every check is done or accepted`
           + (frozen ? ` · <span class="is-with">closing freezes ${frozen} to accrue and locks ${this.esc(preview.label || UI.month(period))}</span>` : "");
       const periods = this.closePeriods?.periods || [];
       const tabs = [
-        { key: "checklist", label: "Checklist", count: tasks.length, html: `<div data-month-checklist>${this.closeTaskTable(ordered)}</div>${closed ? '<div id="monthGrni"></div>' : ""}<div id="monthNote" class="field-error fin-pad" role="alert"></div>` },
+        { key: "checklist", label: "Checklist", count: checks.length, html: `<div data-month-checklist>${this.closeTaskTable(ordered)}</div>${closed ? '<div id="monthGrni"></div>' : ""}<div id="monthNote" class="field-error fin-pad" role="alert"></div>` },
         ...(periods.length ? [{ key: "months", label: "Months", count: periods.length, html: `<div data-month-months>${this.monthsTable(periods)}</div>` }] : []),
         ...(Auth.can("budget.manage") ? [{ key: "budget", label: "Budget", html: '<div id="closeBudget" class="fin-pad"></div>' }] : []),
         { key: "history", label: "History", html: history },
       ];
       box.innerHTML = '<div data-month-inline>' + UI.recordHeader({
         number: `FY ${this.closePeriods?.fy || ""}`.trim(), title: preview.label || UI.month(period), status: options.status,
-        facts: [["Month ended", UI.date(ended)], ["Checks done", `${done} of ${tasks.length}`], ["Warnings", warnings ? String(warnings) : "None"],
+        facts: [["Month ended", UI.date(ended)], ["Checks done", `${done} of ${checks.length}`], ["Warnings", warnings ? String(warnings) : "None"],
           ["To accrue", frozen ? `${frozen}${summary?.detail ? ` · ${this.esc(summary.detail.replace(/ uninvoiced/, ""))}` : ""}` : ""]],
         primary: "", more,
       }) + FinKit.trailCard({ label: "Month-end progress", steps, status: sentence,
-        action: closed ? finalButton : mayClose ? '<button type="button" class="btn btn-primary" id="monthCloseOpen">Close month</button>' : "" })
+        action: closed ? finalButton : Auth.can("budget.manage") && preview.status === "open"
+          ? `<button type="button" class="btn btn-primary" id="monthCloseOpen"${mayClose ? "" : ` disabled title="${this.esc(left.length ? "Each check must be done or accepted with a reason first" : UI.displayText(blocking[0] || ""))}"`}>Close month</button>` : "" })
         + FinKit.tabsCard("monthTabs", tabs, "checklist") + "</div>";
       box.querySelector("h1")?.setAttribute("data-fixed-title", "");
       if (this.closePeriods && box.querySelector("#closeBudget")) this.renderBudgetPeriods(this.closePeriods);
@@ -650,6 +654,7 @@ const CloseView = {
       });
     }
     this.bindNotes(box);
+    this.bindCheckActions(box, period);
     box.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
     box.querySelector("#monthCloseGo")?.addEventListener("click", (event) => {
       const fields = event.currentTarget.closest(".decision-bar");
@@ -666,70 +671,79 @@ const CloseView = {
     if (preview.status === "closed") this.loadGrni(period);
   },
 
+  /**
+   * The month's checks as the server reads them (`preview.checks`, owner 11 Dec close rule A): done, accepted with a
+   * reason, or open, who each is with and what this person may do on it. The frozen goods vs invoices figure is one more
+   * row that never blocks the close. The history adds the statements imported and the checks accepted.
+   */
   async closeTasks(preview) {
     const month = preview.period;
     const start = `${month}-01`;
     const [year, number] = month.split("-").map(Number);
     const end = new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
     const read = (allowed, path) => allowed ? API.getJSON(path).catch(() => null) : Promise.resolve(null);
-    const [grni, received, statements, tds] = await Promise.all([
+    const [grni, statements] = await Promise.all([
       preview.status === "closed" || preview.status === "future" ? null : read(Auth.can("payment.view", "invoice.view"),
         `/api/reconciliation/received-not-invoiced?as_of=${end}`),
-      read(Auth.can("invoice.view", "invoice.match", "invoice.approve"), "/api/invoices?status=received"),
       read(Auth.can("payment.view", "invoice.view"), "/api/reconciliation/vendor-statements"),
-      read(Auth.can("payment.view", "tds.confirm"), "/api/tds/monthly"),
     ]);
-    const invoices = received?.filter((row) => row.type === "invoice" && row.received_on?.startsWith(month));
     const inPeriod = statements?.filter((row) => row.period_from <= end && row.period_to >= start) || [];
-    const unmatched = inPeriod.filter((row) => row.amount_differs || row.only_theirs || row.only_ours);
-    const files = inPeriod.length ? plural(inPeriod.length, "statement") + (unmatched.length ? ` · ${plural(unmatched.length, "difference to review")}` : "") : "";
-    const find = (key) => preview.warnings?.find((row) => row.code === key);
-    const bank = find("bank_open");
-    const orders = find("short_close") || find("money_open");
-    const deduced = tds?.month === month && tds.sections.length ? tds.total : null;
-    const tasks = [
-      { key: "receipts", label: "Receipts posted", owner: "Stores", href: "#/goods-receipt/receipts" },
-      { key: "invoices", label: "Invoices matched or blocked", owner: "Accounts payable",
-        state: invoices?.length ? "Review" : received?.length < 500 && preview.status === "open" ? "Done" : "",
-        detail: invoices ? `${plural(invoices.length, "invoice")} awaiting matching` : "", href: "#/invoices" },
-      { key: "bank", label: "Bank statement reconciled", owner: "Finance",
-        state: bank ? "Review" : "", amount: bank?.amount, detail: bank?.words, href: "#/reconciliation/bank" },
-      { key: "statements", label: "Supplier statements matched", owner: "Accounts payable",
-        state: inPeriod.length ? unmatched.length ? "Review" : "Done" : "", detail: files, href: "#/reconciliation/supplier-statements" },
-      { key: "tds", label: "Tax at source computed", owner: "Finance", amount: deduced,
-        state: deduced == null ? "" : "Worked out", href: "#/payments/tds" },
-      { key: "accrue", label: `Goods vs invoices, as of ${UI.date(end, { short: true })}`, owner: "Finance", amount: preview.grni_total ?? grni?.not_invoiced,
-        state: preview.status === "closed" ? "Done" : grni ? "To accrue" : "",
-        detail: grni ? plural(grni.lines.filter((row) => Number(row.not_invoiced)).length, "uninvoiced line") : "",
-        href: `#/reconciliation?view=goods` },
-      { key: "prices", label: "Price changes accepted or recovered", owner: "Buying", href: "#/budgets-period-close/price-variance" },
-      { key: "orders", label: "Close old open orders and release commitments", owner: "Buying",
-        state: orders ? "Review" : "", detail: orders?.words, href: "#/budgets-period-close/order-closure" },
-    ];
+    const tasks = (preview.checks || []).map((check) => ({
+      key: check.key, label: check.label, state: check.status, check: true, amount: check.amount, detail: check.words,
+      with: check.with, href: check.link || "", mayAct: Boolean(check.may_act), canRemind: Boolean(check.can_remind),
+      remindedToday: Boolean(check.reminded_today), accepted: check.accepted,
+    }));
+    const accrual = preview.grni_total ?? grni?.not_invoiced;
+    if (accrual != null) tasks.push({
+      key: "accrue", label: `Goods vs invoices, as of ${UI.date(end, { short: true })}`, state: "frozen", amount: accrual,
+      detail: grni ? plural(grni.lines.filter((row) => Number(row.not_invoiced)).length, "uninvoiced line") : "",
+      href: "#/reconciliation?view=goods",
+    });
     const activity = inPeriod.filter((row) => row.imported_at).map((row) => ({
       title: "Supplier statement imported", date: row.imported_at, detail: row.supplier || row.supplier_code,
     }));
+    for (const check of preview.checks || []) {
+      if (check.accepted) activity.push({ title: `Accepted: ${check.label}`, date: check.accepted.at, who: check.accepted.by_name || "", detail: check.accepted.reason });
+    }
     if (preview.closed_at) activity.push({
       title: "Month closed", date: preview.closed_at, who: UI.person(preview.closed_by, preview.closed_by_name),
     });
     activity.sort((left, right) => right.date.localeCompare(left.date));
-    return { tasks, activity: activity.slice(0, 6) };
+    return { tasks, activity: activity.slice(0, 8) };
   },
 
-  /** The checks worst first: what blocks the close, then the warnings, then what is not checked, then what is done. The warnings the tasks do not cover are added. */
+  /** The checks worst first: open, then the warnings the checks do not cover, then accepted, frozen and done. */
   orderedTasks(tasks, preview) {
-    const covered = new Set(["bank_open", "short_close", "money_open"]);
-    const links = { msme: "#/reconciliation?view=msme", gstr2b: "#/reconciliation?view=gst" };
+    const covered = new Set(["bank_open", "short_close", "money_open", "gstr2b"]);
+    const links = { msme: "#/reconciliation?view=msme" };
     const extra = (preview.warnings || []).filter((row) => !covered.has(row.code) && row.words).map((row) => ({
-      key: row.code || row.words, label: UI.displayText(row.words), owner: "Finance", state: "Review", amount: row.amount, href: links[row.code] || row.link }));
-    const rank = (task) => task.state === "Review" ? 1 : !task.state ? 2 : task.state === "Done" ? 4 : 3;
+      key: row.code || row.words, label: UI.displayText(row.words), state: "warning", amount: row.amount, href: links[row.code] || row.link }));
+    const rank = (task) => ({ open: 1, warning: 2, accepted: 3, frozen: 4 })[task.state] || 5;
     return [...tasks, ...extra].map((task, index) => ({ ...task, index })).sort((a, b) => rank(a) - rank(b) || a.index - b.index);
   },
 
-  /** The checks as one table: what, who it is with, its state, the amount, and the one button. Reasons are on hover. */
+  /**
+   * The checks as one table: what, who it is with (the person's name from the server), its state, the amount, and the
+   * actions: the check's page where this person may work on it, Accept with reason (Finance, on an open check), Remind
+   * when it is with someone else. Reasons are on hover.
+   */
   closeTaskTable(tasks) {
-    const word = (task) => task.state === "Review" ? "Warning" : task.state === "Done" || task.state === "Worked out" ? "Done"
-      : task.state === "To accrue" ? "Frozen at close" : "To check";
+    const word = { done: "Done", accepted: "Accepted", open: "To do", warning: "Warning", frozen: "Frozen at close" };
+    const mayAccept = Auth.can("budget.manage");
+    const reasonOf = (task) => task.state === "accepted" && task.accepted
+      ? `Accepted by ${task.accepted.by_name || "Finance"}: ${task.accepted.reason}`
+      : task.state === "warning" ? "Needs a look before the month closes. It does not block the close." : task.detail || "";
+    const actions = (task) => {
+      const open = task.state === "open";
+      const page = task.href ? UI.nextStep(open || task.state === "warning" ? "Review" : "View", { href: task.href }) : "";
+      const accept = open && task.mayAct && mayAccept ? UI.nextStep("Accept with reason", { data: { checkAccept: task.key } }) : "";
+      const remind = task.canRemind ? UI.nextStep("Remind", task.remindedToday
+        ? { data: { checkRemind: task.key, reminded: "" }, title: `${task.with?.name || "They"} was reminded today` }
+        : { data: { checkRemind: task.key } }) : "";
+      const list = [page, accept, remind].filter(Boolean);
+      if (!list.length) return task.check ? "" : this.closeWarningLink(task.href, "Review");
+      return list.length === 1 ? list[0] : `<div class="btn-row">${list.join("")}</div>`;
+    };
     return FinKit.table({
       label: "Month-end checks", worklist: true, emptyText: "No checks for this month.",
       columns: [{ key: "task", label: "Check" }, { key: "owner", label: "With", type: "person" },
@@ -737,12 +751,36 @@ const CloseView = {
       rows: tasks.map((task) => ({
         key: task.key, values: { amount: task.amount },
         cells: { task: UI.tableText(task.label, "", [task.label, task.detail].filter(Boolean).join(" · ")),
-          owner: UI.tableText(Auth.can("budget.manage", "payment.view") && task.owner === "Finance" ? "You" : task.owner, "", task.owner),
+          owner: UI.tableText(task.with ? (task.with.user_id === Auth.me?.user_id ? "You" : task.with.name) : task.check ? "Nobody holds the role" : "—",
+            "", task.with ? `${task.with.name} · ${task.with.role}` : ""),
           amount: task.amount == null ? "—" : UI.listMoney(task.amount),
-          status: FinKit.status(word(task), { act: task.state === "Review", tone: "waiting", reason: task.state === "Review" ? "Needs a look before the month closes. It does not block the close." : task.detail || "" }),
-          actions: this.closeWarningLink(task.href, task.state === "Done" ? "View" : "Review") },
+          status: FinKit.status(word[task.state] || FinKit.word(task.state), { act: task.state === "open", tone: "waiting", reason: reasonOf(task) }),
+          actions: actions(task) },
       })),
     });
+  },
+
+  /** Accept with reason and Remind on the checklist rows; the month is read again after either. */
+  bindCheckActions(box, period) {
+    const note = (text) => { const host = box.querySelector("#monthNote"); if (host) host.textContent = text; };
+    const send = async (button, path, body, outcome) => {
+      button.disabled = true;
+      try {
+        const res = await API.postJSON(`/api/close/periods/${encodeURIComponent(period)}/checks/${encodeURIComponent(button.dataset.checkAccept || button.dataset.checkRemind)}/${path}`, body);
+        if (!res.ok) { note(FinKit.errorText(res, "That did not work.")); button.disabled = false; return; }
+        UI.toast(outcome(res.data), "success");
+        await this.previewMonth(period);
+      } catch { note("That did not reach the server. Check your connection and try again."); button.disabled = false; }
+    };
+    box.querySelectorAll("[data-check-accept]").forEach((button) => button.addEventListener("click", async () => {
+      const label = button.closest("tr")?.querySelector('[data-column="task"]')?.textContent.trim() || "this check";
+      const values = await InvoicesView.decisionDialog(`Accept "${label}" with what is still open?`, { required: true, release: false });
+      if (values) await send(button, "accept", { reason: values.text }, () => `${label} accepted`);
+    }));
+    box.querySelectorAll("[data-check-remind]").forEach((button) => button.addEventListener("click", () => {
+      if (button.hasAttribute("data-reminded")) { UI.toast(button.title, "info"); return; }
+      void send(button, "remind", {}, (data) => `${data.reminded?.name || "They"} got a task`);
+    }));
   },
 
   /** The months of the year in one table (a tab of the month's page); a row opens that month. */
@@ -816,7 +854,7 @@ const CloseView = {
   },
 
   monthDecisionBar(preview, { includeExports = true } = {}) {
-    const mayClose = Auth.can("budget.manage") && preview.status === "open" && !(preview.blocking || []).length;
+    const mayClose = Auth.can("budget.manage") && preview.status === "open" && Boolean(preview.can_close);
     const exports = includeExports ? this.monthExportActions(preview) : "";
     if (!mayClose && !exports) return "";
     return UI.decisionBar({

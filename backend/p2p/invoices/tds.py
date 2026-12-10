@@ -604,12 +604,14 @@ def remove_advance(db: Session, payment_no: str) -> None:
 
 
 def pending(db: Session) -> list[dict[str, Any]]:
-    """The rows waiting for the tax owner."""
+    """The rows waiting for the tax owner, with the nature of payment of the section-table row each used and whether
+    the item category named the section (else the supplier's default, which a person confirms)."""
     rows = db.execute(
         text(
             "select t.id, t.invoice_no, t.section, t.section_code, t.base, t.rate, t.amount, t.proposed, "
-            "i.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, i.supplier_invoice_no "
+            "i.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, i.supplier_invoice_no, r.nature "
             "from tds_entry t join invoice i on i.no = t.invoice_no join supplier s on s.code = i.supplier_code "
+            "left join ref_tds_section r on r.id = t.ref_tds_section_id "
             "where t.status = 'proposed' order by t.booked_on, t.id"
         )
     ).mappings()
@@ -626,6 +628,8 @@ def pending(db: Session) -> list[dict[str, Any]]:
             "amount": str(r["amount"]),
             "words": (r["proposed"] or {}).get("words", ""),
             "invoice_no": r["supplier_invoice_no"],
+            "nature": r["nature"],
+            "from_category": (r["proposed"] or {}).get("from_category"),
         }
         for r in rows
     ]

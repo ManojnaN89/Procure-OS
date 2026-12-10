@@ -75,7 +75,7 @@ const ReconciliationView = {
   },
 
   TABS: [
-    ["grni", "Received, not invoiced", "grni"],
+    ["grni", "Goods vs invoices", "grni"],
     ["statements", "Supplier statements", "supplier-statements"],
     ["bank", "Bank lines", "bank"],
     ["msme", "Small supplier payments", "msme"],
@@ -471,13 +471,13 @@ const ReconciliationView = {
         const money = (value) => Number(value) ? UI.listMoney(value) : "—";
         const draw = (filter) => FinKit.table({
           label: "Small supplier payments at year end", worklist: true, empty: "No suppliers in this view",
-          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "supplier", label: "Supplier" }, { key: "category", label: "Category", type: "person" },
+          columns: [UI.supplierIdColumn("code"), { key: "supplier", label: "Supplier" }, { key: "category", label: "Category", type: "person" },
             { key: "invoices", label: "Invoices", type: "qty" }, { key: "principal", label: "Unpaid", type: "money" },
             { key: "past", label: "Past deadline", type: "money" }, { key: "interest", label: "Interest due", type: "money" },
             UI.nextStepColumn()],
           rows: rows.filter((row) => filter === "all" || groups(row).includes(filter)).map((row) => ({
             key: row.supplier_code, values: { invoices: row.invoices, principal: row.principal, past: row.past_deadline, interest: row.interest_due },
-            cells: { code: UI.tableText(row.supplier_code), supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
+            cells: { code: UI.supplierIdCell(row.supplier_code), supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
               category: UI.tableText(Terms.plain(row.msme_category)), invoices: this.esc(row.invoices),
               principal: money(row.principal), past: money(row.past_deadline), interest: money(row.interest_due),
               actions: UI.nextStep("View", { href: `#/invoices?tab=all&search=${encodeURIComponent(this.supplierName(row.supplier, row.supplier_code))}` }) },
@@ -513,12 +513,12 @@ const ReconciliationView = {
           : UI.nextStep("Add to run", { href: "#/payments?view=to-pay", title: this.msmeHandoff(row).nextStep });
         const draw = (filter) => FinKit.table({
           label: "Small supplier payments", worklist: true, open: true, empty: "No invoices in this view",
-          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "invoice", label: "Invoice no.", type: "doc" }, { key: "supplier", label: "Supplier" },
+          columns: [UI.supplierIdColumn("code"), { key: "invoice", label: "Invoice no.", type: "doc" }, { key: "supplier", label: "Supplier" },
             { key: "category", label: "Category", type: "person" }, { key: "deadline", label: "Pay by", type: "date" },
             { key: "standing", label: "Status", type: "status" }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn()],
           rows: rows.filter((row) => filter === "all" || (filter === "late" ? isLate(row) : filter === "due_today" ? isToday(row) : !isLate(row))).map((row) => ({
             key: row.invoice, values: { deadline: row.deadline, total: row.total },
-            cells: { code: UI.tableText(row.supplier_code), invoice: UI.documentNumber(row.invoice, { showType: false }),
+            cells: { code: UI.supplierIdCell(row.supplier_code), invoice: UI.documentNumber(row.invoice, { showType: false }),
               supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
               category: UI.tableText(Terms.plain(row.msme_category)),
               deadline: `<span title="${this.esc(`${row.limit_days} days from acceptance${row.agreement ? "" : " (no agreement)"}`)}">${this.esc(UI.listDate(row.deadline))}</span>`,
@@ -697,13 +697,13 @@ const ReconciliationView = {
         const diff = (row) => figures.get(row.id)?.difference;
         host.innerHTML = FinKit.table({
           label: "Supplier statements", worklist: true, open: true, emptyText: "No supplier statements.",
-          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "supplier", label: "Supplier" },
+          columns: [UI.supplierIdColumn("code"), { key: "supplier", label: "Supplier" },
             { key: "period", label: "Period", width: 130, sort: false }, { key: "date", label: "Imported", type: "date" },
             { key: "lines", label: "Lines matched", width: 112 }, { key: "status", label: "Status", type: "status" },
             { key: "difference", label: "Difference", type: "money" }, UI.nextStepColumn()],
           rows: shown.map((row) => ({
             key: row.id, values: { period: row.period_from, lines: row.lines, date: row.imported_at, difference: diff(row) ?? "" },
-            cells: { code: UI.tableText(row.supplier_code), supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
+            cells: { code: UI.supplierIdCell(row.supplier_code), supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
               period: UI.tableText(`${UI.listDate(row.period_from)} – ${UI.listDate(row.period_to)}`),
               lines: `${this.esc(figures.get(row.id)?.matched ?? Number(row.lines) - differences(row))} of ${this.esc(figures.get(row.id)?.imported ?? row.lines)}`,
               date: FinKit.day(row.imported_at),

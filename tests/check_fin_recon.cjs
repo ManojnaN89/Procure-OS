@@ -7,16 +7,16 @@ const test = require("node:test");
 const { world, load, listProblems } = require("./ops_support.cjs");
 
 // The verbs a Finance row may carry (the lane's list; STANDARDS.md has the shared ones).
-const VERBS = ["Review", "View", "Match", "Confirm", "Verify", "Add to run"];
+const VERBS = ["Review", "View", "Match", "Confirm", "Verify", "Add to run", "Accept with reason", "Remind"];
 const source = (file) => fs.readFileSync(path.join(__dirname, "../ui/js/views", file), "utf8");
 
 /** A stand-in element: keeps what a view writes into it, hands back the same child for the same selector. */
 function stub(extra = {}) {
   const children = new Map();
   return {
-    innerHTML: "", isConnected: true, firstElementChild: {}, dataset: {}, hidden: false, textContent: "",
+    innerHTML: "", isConnected: true, firstElementChild: {}, dataset: {}, hidden: false, textContent: "", value: "",
     querySelector(selector) { if (selector === "dialog[open]") return null; if (!children.has(selector)) children.set(selector, stub()); return children.get(selector); },
-    querySelectorAll: () => [], addEventListener() {}, closest: () => null, hasAttribute: () => false,
+    querySelectorAll: () => [], addEventListener() {}, closest: () => null, hasAttribute: () => false, setAttribute() {}, removeAttribute() {},
     ...extra,
   };
 }
@@ -56,18 +56,19 @@ const assertList = (html, rows = rowsOf(html)) => {
   assert.ok(verbsOf(html).every((verb) => VERBS.includes(verb)), `verbs ${verbsOf(html)}`);
 };
 
-test("the checks of the page: the plain names, Small supplier payments as the fifth, the legal term on hover", () => {
+test("the checks of the page: the plain names, Goods vs invoices as the third, Small supplier payments as the fifth, the legal term on hover", () => {
   const { Reconciliation, UI } = views();
   assert.deepEqual([...Reconciliation.CHECKS.map(([, label]) => label)],
-    ["Supplier statements", "GST credit check", "Received, not invoiced", "Bank lines", "Small supplier payments"]);
+    ["Supplier statements", "GST credit check", "Goods vs invoices", "Bank lines", "Small supplier payments"]);
+  // the older route list (overview tiles, the Tracker page) uses the same names
   assert.deepEqual([...Reconciliation.TABS.map(([, label]) => label)],
-    ["Received, not invoiced", "Supplier statements", "Bank lines", "Small supplier payments", "Tracker"]);
+    ["Goods vs invoices", "Supplier statements", "Bank lines", "Small supplier payments", "Tracker"]);
   assert.match(views().globals.FinKit.term("small_supplier"), /title="MSME dues: micro and small suppliers[^"]*MSMED Act/);
   assert.match(views().globals.FinKit.term("gst_credit"), /title="GSTR-2B reconciliation/);
   assert.equal(UI.statusChip("Matched", "done", { act: false }), '<span class="status-plain">Matched</span>');
 });
 
-test("bank lines: unmatched and matched are work lists with one soft button each, Confirm only where one payment fits", () => {
+test("bank lines: not matched and matched are work lists with one soft button each, Narration, Withdrawal and Deposit columns, Confirm only where one payment fits", () => {
   const { Reconciliation } = views();
   const box = stub();
   const open = [
@@ -75,19 +76,33 @@ test("bank lines: unmatched and matched are work lists with one soft button each
     { id: 2, narration: "NEFT Seal", utr: "UTR2", value_date: "2026-12-05", amount: "500", direction: "debit", suggestions: ["PAY-2", "PAY-3"] },
     { id: 3, narration: "Refund", utr: "UTR3", value_date: "2026-12-05", amount: "70", direction: "credit", suggestions: ["PAY-4"] },
   ];
-  Reconciliation.drawOpenBank(box, open);
+  const matched = [{ id: 9, narration: "NEFT", utr: "U9", value_date: "2026-12-01", amount: "10", status: "matched", payment_no: "PAY-9" },
+    { id: 10, narration: "NEFT", utr: "U10", value_date: "2026-12-01", amount: "10", status: "waiting" }];
+  Reconciliation.drawBank(box, "unmatched", open, matched);
   assertList(box.innerHTML, 3);
   assert.deepEqual(verbsOf(box.innerHTML), ["Confirm", "Review", "Review"]);
   assert.match(box.innerHTML, /data-bank-confirm="1"/, "the hook the confirm handler binds is kept");
   assert.match(box.innerHTML, /<span class="list-money" data-money-paise>₹11,800.50<\/span>/);
   assert.match(box.innerHTML, /data-column="date"[^>]*data-value="2026-12-04">4 Dec</);
-  assert.match(box.innerHTML, />Bank note</);
-  assert.doesNotMatch(box.innerHTML, /Narration|UTR/);
-  Reconciliation.drawMatchedBank(box, [{ id: 9, narration: "NEFT", utr: "U9", value_date: "2026-12-01", amount: "10", status: "matched", payment_no: "PAY-9" },
-    { id: 10, narration: "NEFT", utr: "U10", value_date: "2026-12-01", amount: "10", status: "waiting" }]);
+  const heads = [...box.innerHTML.matchAll(/<th[^>]*data-column="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(heads, ["date", "line", "ref", "withdrawal", "deposit", "status", "actions"], "the bank's own words, then Withdrawal and Deposit, then the status and the one button");
+  assert.match(box.innerHTML, />Narration</);
+  assert.match(box.innerHTML, />Withdrawal</);
+  assert.match(box.innerHTML, />Deposit</);
+  assert.doesNotMatch(box.innerHTML, />Bank note<|>In or out</);
+  // money out lands in Withdrawal, money in (the refund) in Deposit, the other column holds a dash
+  const refund = box.innerHTML.split('data-row-key="open:3"')[1].split("</tr>")[0];
+  assert.match(refund.split('data-column="withdrawal"')[1].split("</td>")[0], />—$/);
+  assert.match(refund.split('data-column="deposit"')[1].split("</td>")[0], /₹70/);
+  assert.match(box.innerHTML, /pill[^>]*>Not matched</, "an open line is a chip: someone must match it");
+  Reconciliation.drawBank(box, "matched", open, matched);
   assertList(box.innerHTML, 2);
   assert.deepEqual(verbsOf(box.innerHTML), ["View", "View"]);
   assert.doesNotMatch(box.innerHTML, /pill/, "matched is plain words, never a chip");
+  assert.match(box.innerHTML, /status-plain[^>]*>Matched</);
+  Reconciliation.drawBank(box, "all", open, matched);
+  assertList(box.innerHTML, 5);
+  assert.deepEqual(verbsOf(box.innerHTML), ["Confirm", "Review", "Review", "View", "View"]);
 });
 
 test("small supplier payments: late is a chip and Review, a day left is plain with Add to run, year end has View", async () => {
@@ -104,6 +119,9 @@ test("small supplier payments: late is a chip and Review, a day left is plain wi
   await Reconciliation.loadMsme();
   assertList(box.innerHTML, 2);
   assert.deepEqual(verbsOf(box.innerHTML), ["Review", "Add to run"]);
+  assert.deepEqual([...box.innerHTML.matchAll(/<th[^>]*data-column="([^"]+)"/g)].map((m) => m[1]),
+    ["code", "invoice", "supplier", "category", "deadline", "standing", "total", "actions"], "each row is a supplier's invoice: Supplier ID first");
+  assert.match(box.innerHTML, /aria-label="Supplier ID"/);
   assert.match(box.innerHTML, /pill pill-rejected[^>]*>8 days late</, "late: someone must act");
   assert.match(box.innerHTML, /<span class="status-plain">3 days left<\/span>/);
   assert.match(box.innerHTML, /title="45 days from acceptance \(no agreement\)"/);
@@ -140,20 +158,39 @@ test("supplier statements: the list opens the record; the comparison lines are a
   assert.match(Reconciliation.statementTable(statement, "unexplained").split("<tbody")[1], /A2[\s\S]*C1/);
 });
 
-test("received not invoiced: both tables are work lists, supplier lines narrow by the one button", async () => {
+test("goods vs invoices: one work list with No invoice yet and No goods yet filters, one View per line, exact totals", async () => {
   const body = stub();
-  const lines = [{ po_no: "PO-1", line_no: 2, description: "Seal", supplier: "Deccan", supplier_code: "S1", since: "2026-11-20", age_days: 19, received_qty: "5", invoiced_qty: "0",
-    received_value: "500", invoiced_value: "0", not_invoiced: "500.00", not_received: "0" }];
-  const { Reconciliation } = views({ data: { "/api/reconciliation/received-not-invoiced": { as_of: "2026-12-09", not_invoiced: "500", not_received: "0", lines,
-    suppliers: [{ supplier: "Deccan", supplier_code: "S1", lines: 1, not_invoiced: "500", not_received: "0" }] }, "/api/vendors": [] },
-  elements: { grniBox: body, grniDate: { value: "9 Dec 2026" }, grniFilters: { elements: { supplier: { value: "" } } } } });
+  const lines = [
+    { po_no: "PO-1", line_no: 2, description: "Seal", supplier: "Deccan", supplier_code: "S1", since: "2026-11-20", age_days: 19, received_qty: "5", invoiced_qty: "0",
+      received_value: "500", invoiced_value: "0", not_invoiced: "500.00", not_received: "0" },
+    { po_no: "PO-2", line_no: 1, description: "Bearing", supplier: "Deccan", supplier_code: "S1", since: "2026-12-01", age_days: 8, received_qty: "0", invoiced_qty: "2",
+      received_value: "0", invoiced_value: "250.50", not_invoiced: "0", not_received: "250.50" },
+  ];
+  const { Reconciliation, UI } = views({ data: { "/api/reconciliation/received-not-invoiced": { as_of: "2026-12-09", not_invoiced: "500", not_received: "250.50", lines,
+    suppliers: [{ supplier: "Deccan", supplier_code: "S1", lines: 2, not_invoiced: "500", not_received: "250.50" }] }, "/api/vendors": [] } });
   Reconciliation.error = (title, error) => { throw error; };
-  await Reconciliation.loadGrni();
-  const host = body.querySelector("[data-grni-tables]");
-  assertList(host.innerHTML, 2);
-  assert.deepEqual(verbsOf(host.innerHTML), ["View", "View"], "nothing is decided here: the supplier row narrows the list, a line opens its balance");
-  assert.match(host.innerHTML, /Received, not invoiced by supplier/);
-  assert.doesNotMatch(host.innerHTML, /GRNI/);
+  let chosen = () => { throw new Error("the filter chips were not bound"); };
+  UI.bindFilterChips = (host, onChoose) => { if (host.innerHTML.includes("No invoice yet")) chosen = onChoose; };
+  await Reconciliation.grni(body);
+  const bar = body.querySelector("[data-grni-bar]").innerHTML;
+  const chips = [...bar.matchAll(/data-filter-key="(\w+)"[^>]*>\s*([^<]+?)\s*<span>(\d+)<\/span>/g)].map((m) => `${m[1]}:${m[2]}:${m[3]}`);
+  assert.deepEqual(chips, ["not_invoiced:No invoice yet:1", "not_received:No goods yet:1", "all:All:2"], "the two filters with their counts, then All");
+  assert.doesNotMatch(bar, /Received, not invoiced|GRNI/);
+  const box = body.querySelector("#grniBox");
+  assertList(box.innerHTML, 2);
+  assert.deepEqual(verbsOf(box.innerHTML), ["View", "View"], "nothing is decided here: a line opens its balance");
+  const heads = [...box.innerHTML.matchAll(/<th[^>]*data-column="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(heads, ["order", "item", "supplier", "since", "not_invoiced", "not_received", "actions"]);
+  assert.match(box.innerHTML, />PO no\.</);
+  assert.match(box.innerHTML, /<tfoot>[\s\S]*₹500.00[\s\S]*₹250.50[\s\S]*<\/tfoot>/, "the total row adds each column in paise");
+  assert.doesNotMatch(box.innerHTML, /Received, not invoiced by supplier|GRNI/);
+  chosen("not_received");
+  assertList(box.innerHTML, 1);
+  assert.match(box.innerHTML, /PO-2/);
+  assert.doesNotMatch(box.innerHTML, /PO-1/);
+  chosen("not_invoiced");
+  assert.match(box.innerHTML, /PO-1/);
+  assert.doesNotMatch(box.innerHTML, /PO-2/);
 });
 
 test("the Tracker: one View per document of the chain", async () => {
@@ -169,24 +206,65 @@ test("the Tracker: one View per document of the chain", async () => {
   assert.doesNotMatch(element.innerHTML, /Order trace/);
 });
 
-test("period close: order closure, the register, the tasks and the checklist are work lists with one Next step each", async () => {
+test("period close: order closure, the checklist from the server's checks and the warnings are work lists with their buttons", async () => {
   const body = stub();
-  const { Close, UI } = views({ data: { "/api/purchase-orders": [
+  const { Close, UI, globals } = views({ can: ["invoice.view", "payment.view", "budget.manage"], data: { "/api/purchase-orders": [
     { id: "PO-1", supplier: "Deccan", status: "part_received", total: "1180" }, { id: "PO-2", supplier: "Seal", status: "closed", total: "500.5" }] } });
   await Close.orders(body);
   const host = body.querySelector("[data-order-closure-list]");
   assertList(host.innerHTML, 2);
   assert.deepEqual(verbsOf(host.innerHTML), ["Review", "View"]);
   assert.match(host.innerHTML, /pill[^>]*>Partly received</);
-  const tasks = Close.closeTaskTable([
-    { key: "receipts", label: "Receipts posted", owner: "Stores", href: "#/goods-receipt/receipts" },
-    { key: "bank", label: "Bank statement reconciled", owner: "Finance", state: "Review", amount: "10.50", href: "#/reconciliation/bank", detail: "2 open" },
-    { key: "tds", label: "Tax at source computed", owner: "Finance", state: "Worked out", amount: "5" },
-  ]);
-  assertList(tasks, 3);
-  assert.match(tasks, /Tax at source computed/);
-  assert.match(tasks, /pill[^>]*>To review</, "a task to look at is a chip");
-  assert.match(tasks, /status-plain"?[^>]*>Not checked</, "a task with no data is plain words, never Not started");
+  // the checklist comes from the server's checks: done, accepted with a reason, or open, each with who it is with
+  globals.Auth.me = { user_id: 7 };
+  const finance = { user_id: 7, name: "Anita", role: "Finance" };
+  const preview = { period: "2026-11", status: "open", can_close: false, grni_total: "500.25", warnings: [{ code: "short_close", words: "Old orders", amount: "100" }, { code: "msme", words: "2 small supplier invoices are late", amount: "7000" }],
+    left: ["Bank statement matched (with you)"], checks: [
+      { key: "receipts", label: "Receipts posted", status: "done", with: { user_id: 3, name: "Sunil", role: "Operations" }, words: "", amount: null, link: null, may_act: false, can_remind: false },
+      { key: "bank", label: "Bank statement matched", status: "open", with: finance, words: "2 open", amount: "10.50", link: "#/reconciliation/bank", may_act: true, can_remind: false },
+      { key: "statements", label: "Supplier statements matched", status: "open", with: { user_id: 8, name: "Ravi", role: "AP" }, words: "1 difference", amount: null, link: null, may_act: false, can_remind: true },
+      { key: "tds", label: "Tax at source worked out", status: "accepted", with: finance, words: "", amount: "5", link: "#/payments/tds", may_act: true,
+        accepted: { by_name: "Anita", at: "2026-12-02T05:00:00Z", reason: "Section waits for the CA" } },
+      { key: "prices", label: "Price changes accepted or recovered", status: "open", with: null, words: "", amount: null, link: null, may_act: false, can_remind: false },
+    ] };
+  const { tasks: found } = await Close.closeTasks(preview);
+  assert.deepEqual(found.map((task) => task.key), ["receipts", "bank", "statements", "tds", "prices", "accrue"], "the server's checks in its order, then the frozen goods vs invoices row");
+  const tasks = Close.closeTaskTable(Close.orderedTasks(found, preview));
+  const rowOf = (html, key) => html.split(`data-row-key="${key}"`)[1].split("</tr>")[0];
+  const buttons = (html, key) => [...rowOf(html, key).matchAll(/btn-next"[^>]*>([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual([...tasks.matchAll(/data-row-key="([^"]+)"/g)].map((m) => m[1]), ["bank", "statements", "prices", "msme", "tds", "accrue", "receipts"], "open checks first, then the warning, then accepted, frozen and done");
+  assert.match(tasks, /class="data-table suite-table is-worklist"/);
+  assert.doesNotMatch(tasks, /btn-primary|btn-warn|btn-danger| disabled/, "a soft button, never a coloured or disabled one");
+  assert.deepEqual([...tasks.matchAll(/<th[^>]*data-column="([^"]+)"[^>]*aria-label="([^"]+)"/g)].map((m) => `${m[1]}:${m[2]}`),
+    ["task:Check", "owner:With", "status:Status", "amount:Amount", "actions:Action"]);
+  assert.deepEqual(buttons(tasks, "bank"), ["Review", "Accept with reason"], "my own open check: its page and Accept with reason");
+  assert.match(rowOf(tasks, "bank"), /data-check-accept="bank"/);
+  assert.deepEqual(buttons(tasks, "statements"), ["Remind"], "someone else's open check: Remind, nothing to work on");
+  assert.match(rowOf(tasks, "statements"), /data-check-remind="statements"/);
+  assert.deepEqual(buttons(tasks, "prices"), [], "a check nobody can act on has no button");
+  assert.deepEqual(buttons(tasks, "tds"), ["View"], "an accepted check can only be looked at");
+  assert.deepEqual(buttons(tasks, "receipts"), [], "a done check of another person has nothing to do");
+  assert.match(rowOf(tasks, "bank"), /title="Anita · Finance">You</, "the person's name, You for the viewer");
+  assert.match(rowOf(tasks, "statements"), />Ravi</);
+  assert.match(rowOf(tasks, "prices"), />Nobody holds the role</);
+  assert.match(rowOf(tasks, "bank"), /pill[^>]*>To do</, "an open check is a chip: someone must act");
+  assert.match(rowOf(tasks, "tds"), /status-plain"[^>]*>Accepted</);
+  assert.match(rowOf(tasks, "tds"), /title="Accepted by Anita: Section waits for the CA"/, "the reason is on hover");
+  assert.match(rowOf(tasks, "receipts"), /status-plain">Done</);
+  assert.match(rowOf(tasks, "accrue"), /status-plain">Frozen at close</);
+  assert.equal((tasks.match(/class="pill /g) || []).length, 3, "only the three open checks are chips");
+  assert.match(rowOf(tasks, "bank"), /data-value="10.50"><span class="list-money" data-money-paise>₹10.50</, "money with paise");
+  // a reminder sent today is said, not sent twice
+  const reminded = Close.closeTaskTable(Close.orderedTasks(found.map((task) => ({ ...task, remindedToday: true })), preview));
+  assert.match(rowOf(reminded, "statements"), /data-reminded[^>]*title="Ravi was reminded today"|title="Ravi was reminded today"[^>]*data-reminded/);
+  // a warning the checks do not cover is a row of its own: plain words and the page that shows it
+  assert.match(rowOf(tasks, "msme"), /status-plain"[^>]*>Warning</);
+  assert.deepEqual(buttons(tasks, "msme"), ["Review"]);
+  assert.doesNotMatch(tasks, /Old orders/, "the order closure check already covers its own warning");
+  // Accept with reason is Finance's: a reader with no budget permission has only the page
+  const reader = views({ can: ["invoice.view", "payment.view"] });
+  reader.globals.Auth.me = { user_id: 7 };
+  assert.deepEqual(buttons(reader.Close.closeTaskTable(reader.Close.orderedTasks(found, preview)), "bank"), ["Review"]);
   const checks = Close.monthChecklist({ status: "open", blocking: ["Bank lines open"], warnings: [{ code: "short_close", words: "Old orders", amount: "100" }] });
   assertList(checks, 2);
   assert.match(checks, /pill[^>]*>Blocks close</);
@@ -230,7 +308,7 @@ test("GST credit check: the list, the record's documents and the plain name with
 test("no screen of these two files shows the old names; legal terms live only in hover text", () => {
   for (const file of ["reconciliation.js", "close.js"]) {
     const text = source(file);
-    for (const old of ["Activity", "MSME dues", "GSTR-2B Reconciliation", "Goods received, no invoice", "Bank reconciliation", "Narration", "GRNI by supplier", "Order trace", "Small suppliers (MSME)"]) {
+    for (const old of ["Activity", "MSME dues", "GSTR-2B Reconciliation", "Goods received, no invoice", "Bank reconciliation", "Bank note", "In or out", "GRNI by supplier", "Order trace", "Small suppliers (MSME)"]) {
       assert.ok(!text.includes(old), `${file} still says "${old}"`);
     }
     assert.doesNotMatch(text, /<table class="data-table/, `${file} draws a raw table`);
@@ -241,21 +319,40 @@ test("no screen of these two files shows the old names; legal terms live only in
 
 test("the statements list and the month register are work lists; the month is a record with Checklist and History", async () => {
   const list = stub();
-  const { Reconciliation } = views({ data: { "/api/reconciliation/vendor-statements": [
+  const { Reconciliation, UI } = views({ data: {
+    // the difference of each statement is read from its own record
+    "/api/reconciliation/vendor-statements/1": { comparison: { matched: 9, imported: 12, difference: "50.75" } },
+    "/api/reconciliation/vendor-statements/2": { comparison: { matched: 4, imported: 4, difference: "0" } },
+    "/api/reconciliation/vendor-statements": [
     { id: 1, supplier: "Deccan", supplier_code: "S1", period_from: "2026-11-01", period_to: "2026-11-30", lines: 12, matched: 9, amount_differs: 2, only_theirs: 1, only_ours: 0, imported_at: "2026-12-01T05:00:00Z" },
     { id: 2, supplier: "Seal", supplier_code: "S2", period_from: "2026-11-01", period_to: "2026-11-30", lines: 4, matched: 4, amount_differs: 0, only_theirs: 0, only_ours: 0, imported_at: "2026-12-02T05:00:00Z" }] },
   elements: { stmtList: list } });
+  let chosen = () => { throw new Error("the filter chips were not bound"); };
+  UI.bindFilterChips = (host, onChoose) => { chosen = onChoose; };
   await Reconciliation.loadStatements();
   const table = list.querySelector("[data-statement-table]").innerHTML;
   assertList(table, 2);
   assert.deepEqual(verbsOf(table), ["Review", "View"]);
-  assert.match(table, /title="Amount differs 2 · missing in our books 1 · missing on their statement 0">3</);
+  assert.deepEqual([...table.matchAll(/<th[^>]*data-column="([^"]+)"[^>]*aria-label="([^"]+)"/g)].map((m) => `${m[1]}:${m[2]}`),
+    ["code:Supplier ID", "supplier:Supplier", "period:Period", "date:Imported", "lines:Lines matched", "status:Status", "difference:Difference", "actions:Action"],
+    "Supplier ID first, then the name; each row is a supplier");
+  assert.match(table, /data-column="code"[^>]*>\s*<span class="suite-cell-text supplier-id"[^>]*>S1</, "the supplier's own code in the Supplier ID column");
+  assert.match(table, /title="Amount differs 2 · missing in our books 1 · missing on their statement 0" class="pill[^>]*>Needs review</, "a chip only where someone must act");
+  assert.match(table, /status-plain">Matched</);
+  assert.match(table, /9 of 12/);
+  assert.match(table, /<span class="is-late"><span class="list-money" data-money-paise>₹50.75<\/span><\/span>/, "a difference is red, with paise");
+  assert.match(table, /<tfoot>[\s\S]*₹50.75[\s\S]*<\/tfoot>/, "the total row");
+  chosen("review");
+  assert.deepEqual(verbsOf(list.querySelector("[data-statement-table]").innerHTML), ["Review"], "Needs review narrows the list to the statements with a difference");
 
   const months = stub(), preview = stub(), budget = stub();
   const view = views({ data: {
     "/api/close/periods?fy": { fy: "2026-27", can_lock: "2026-11", can_close: false, year_closed: false, periods: [
       { period: "2026-11", label: "Nov 2026", status: "open", grni_total: "500.25" }, { period: "2026-12", label: "Dec 2026", status: "future", grni_total: null }] },
-    "/api/close/periods/2026-11": { period: "2026-11", label: "Nov 2026", status: "open", blocking: ["Bank lines open"], warnings: [], grni_total: "500.25" },
+    "/api/close/periods/2026-11": { period: "2026-11", label: "Nov 2026", status: "open", blocking: [], warnings: [], grni_total: "500.25", can_close: false,
+      left: ["Bank statement matched (with Anita)"], checks: [
+        { key: "bank", label: "Bank statement matched", status: "open", with: { user_id: 7, name: "Anita", role: "Finance" }, words: "2 open", amount: "10.50", link: "#/reconciliation/bank", may_act: true, can_remind: false },
+        { key: "receipts", label: "Receipts posted", status: "done", with: { user_id: 3, name: "Sunil", role: "Operations" }, words: "", amount: null, link: null, may_act: false, can_remind: false }] },
   }, elements: { closeMonths: months, closeFy: { value: "2026-27" }, closePreview: preview, closeBudget: budget } });
   await view.Close.loadMonths();
   const register = months.querySelector("[data-period-register]").innerHTML;
@@ -263,8 +360,28 @@ test("the statements list and the month register are work lists; the month is a 
   assert.deepEqual(verbsOf(register), ["Review", "View"]);
   assert.match(register, /<span class="list-money" data-money-paise>₹500.25<\/span>/);
   assert.match(preview.innerHTML, /class="rec-std-head"/);
-  assert.match(preview.innerHTML, /data-tab="checklist"[^>]*>Checklist</);
-  assert.match(preview.innerHTML, /data-tab="history"[^>]*>History</);
+  assert.match(preview.innerHTML, /data-tab="checklist"[^>]*>Checklist <span class="cx-tab-count">2<\/span><\/button>/, "the count is the server's checks, not the frozen goods row");
+  assert.match(preview.innerHTML, /data-tab="history"[^>]*>History<\/button>/);
   assert.doesNotMatch(preview.innerHTML, /Activity|ti-robot/);
-  assertList(preview.innerHTML.slice(preview.innerHTML.indexOf("Month-end tasks") - 120));
+  // the trail says how many checks are done and who the close waits for
+  assert.match(preview.innerHTML, /rec-step-name">Checks<[\s\S]*?<span class="is-amount">1 of 2 done<\/span>/);
+  assert.match(preview.innerHTML, /<b>Cannot close yet<\/b> · 1 check neither done nor accepted: Bank statement matched \(with Anita\)/);
+  // the checklist inside the record is the same work list: worst first, one soft button where the person may act
+  const checklist = preview.innerHTML.split("<div data-month-checklist>")[1].split('<div id="monthNote"')[0];
+  assert.match(checklist, /class="data-table suite-table is-worklist"/);
+  assert.deepEqual([...checklist.matchAll(/data-row-key="([^"]+)"/g)].map((m) => m[1]), ["bank", "accrue", "receipts"], "open first, the frozen figure, then done");
+  assert.deepEqual(verbsOf(checklist), ["Review", "View"]);
+  assert.doesNotMatch(checklist, /btn-primary|btn-warn|btn-danger/);
+  assert.doesNotMatch(preview.innerHTML, /id="monthCloseOpen"/, "a reader has no Close month");
+  // Finance, with a check left: Close month is there but waits, and says why
+  const finance = stub();
+  const money = views({ can: ["budget.manage", "invoice.view", "payment.view"], data: { "/api/close/periods?fy": { fy: "2026-27", can_lock: "2026-11", can_close: false, year_closed: false,
+    periods: [{ period: "2026-11", label: "Nov 2026", status: "open", grni_total: "500.25" }] },
+  "/api/close/periods/2026-11": { period: "2026-11", label: "Nov 2026", status: "open", blocking: [], warnings: [], grni_total: "500.25", can_close: false, left: ["Bank statement matched (with you)"],
+    checks: [{ key: "bank", label: "Bank statement matched", status: "open", with: { user_id: 7, name: "Anita", role: "Finance" }, words: "2 open", amount: "10.50", link: "#/reconciliation/bank", may_act: true, can_remind: false }] } },
+  elements: { closeMonths: stub(), closeFy: { value: "2026-27" }, closePreview: finance, closeBudget: stub() } });
+  money.globals.Auth.me = { user_id: 7 };
+  await money.Close.loadMonths();
+  assert.match(finance.innerHTML, /id="monthCloseOpen" disabled title="Each check must be done or accepted with a reason first">Close month</);
+  assert.deepEqual(verbsOf(finance.innerHTML.split("<div data-month-checklist>")[1].split('<div id="monthNote"')[0]).slice(0, 2), ["Review", "Accept with reason"]);
 });

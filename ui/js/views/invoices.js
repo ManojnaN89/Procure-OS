@@ -1272,7 +1272,6 @@ const InvoicesView = {
       i = { ...record, ppv };
       i.returned = await this.readReturned(i);
       i.buyer_name = this.isPriceHold(i) ? await this.buyerOf(i) : "";
-      i.askBank = i.returned ? await this.askBankAvailable(id) : false;
     } catch (error) {
       if (container.isConnected && turn === Router.turn) container.innerHTML = `<div class="page-header">${back}<h1>${this.docNo(id)}</h1></div>${error && error.status === 403
         ? UI.noAccess({ what: "this invoice" })
@@ -1294,19 +1293,11 @@ const InvoicesView = {
 
   /** The buyer of the invoice's order, for a price hold that sits with the buyer ("" when the role may not read orders). */
   async buyerOf(i) {
+    if (i.block_why?.with?.name) return i.block_why.with.name;
     if (i.release?.role === "Buyer" && i.release.approver_name) return i.release.approver_name;
     const order = (i.lines || []).find((line) => line.po_no)?.po_no;
     if (!order || !Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view", "audit.view")) return "";
     try { return (await API.getJSON("/api/purchase-orders")).find((row) => row.id === order)?.buyer_name || ""; } catch { return ""; }
-  },
-
-  /**
-   * Whether the server can ask a supplier for new bank details (the route is built beside this screen). A GET answers 405
-   * when the route is there for POST only and 404 when it is not; the answer is kept for the page's life.
-   */
-  askBankAvailable(no) {
-    this.askBankProbe ??= Auth.fetch(`/api/invoices/${encodeURIComponent(no)}/ask-bank-details`).then((res) => res.status === 405).catch(() => false);
-    return this.askBankProbe;
   },
 
   /**
@@ -1526,7 +1517,7 @@ const InvoicesView = {
 
   /** The trail card: steps, the one sentence, and the record's one primary button (Ask for new bank details for a returned payment). */
   recordTrailCard(i, primary) {
-    const asks = i.returned && i.askBank && Auth.can("payment.propose", "invoice.book", "invoice.match")
+    const asks = i.returned && Auth.can("supplier.verify_bank")
       ? '<button type="button" class="btn btn-primary" id="invAskBank">Ask for new bank details</button>' : "";
     return FinKit.trailCard({ label: "Invoice progress", steps: this.recordSteps(i), status: this.recordSentence(i), action: asks || primary });
   },
@@ -1689,12 +1680,14 @@ const InvoicesView = {
           const outcomes = { approve: "Approved", reject: "Rejected", authorise: "Authorised",
             release: "Release requested", rematch: "Match recorded", cancel: "Cancelled",
             "amend-po": res.data.status === "applied" ? "Amendment approved automatically" : "Amendment sent for approval",
-            "ask-supplier": "Supplier asked" };
+            "ask-supplier": "Supplier asked",
+            "price-decision": body?.decision === "reject" ? "Price rejected, supplier asked" : res.data.status === "pending" ? "Price acceptance waiting" : "Price accepted" };
           const next = { approve: this.nextStep(res.data.status) || "Decision recorded on the invoice",
             reject: "Rejection recorded on the invoice", authorise: this.nextStep(res.data.status) || "Awaiting invoice approval",
             release: "Waiting for release approval", rematch: this.nextStep(res.data.status) || "See the updated match",
             cancel: "Cancellation recorded on the invoice", "amend-po": res.data.reason || "Waiting for the order amendment to be approved",
-            "ask-supplier": "Held until the corrected invoice or credit note arrives" }[verb];
+            "ask-supplier": "Held until the corrected invoice or credit note arrives",
+            "price-decision": body?.decision === "reject" ? "Held until the corrected invoice or credit note arrives" : "The invoice goes back to Finance once the hold is released" }[verb];
           if (onDecision) onDecision(outcomes[verb], res.data, next);
           else {
             UI.actionToast({ number: id, outcome: outcomes[verb], next: res.data.next || { message: next },
@@ -1804,6 +1797,17 @@ const InvoicesView = {
       const first = host.querySelector(`#${formId} input, #${formId} textarea`);
       if (first) first.focus();
     };
+    // the buyer's decision on a price hold (owner 9 and 11 Dec): a reason either way
+    const priceDecision = async (button, decision, title) => {
+      const values = await this.decisionDialog(title, { required: true, release: false });
+      if (values && button.isConnected) await post(button, "price-decision", { decision, reason: values.text });
+    };
+    on("invPriceAccept", (button) => priceDecision(button, "accept", `Accept the invoiced price for ${i.number || id}?`));
+    on("invPriceReject", (button) => priceDecision(button, "reject", `Reject the price and ask ${i.supplier} for a credit note or a corrected invoice?`));
+    on("invPriceAmend", async (button) => {
+      const values = await this.decisionDialog(`Propose a change to the order for ${i.number || id}?`, { required: true, release: false });
+      if (values && button.isConnected) await post(button, "amend-po", { reason: values.text });
+    });
     on("invCredit", () => showForm("creditNoteForm"));
     on("invDebit", () => showForm("debitNoteForm"));
     const enter = (button, path, body, done) => this.busy(button, async () => {
@@ -1926,35 +1930,31 @@ const InvoicesView = {
   },
 
   /**
-   * The ways to clear a price hold, as rows: each way, who decides, and its button for the person who may use it. The
-   * hold sits with the buyer, so Finance has no button on the price itself; Finance enters a note or raises a debit note.
+   * The ways to clear a price hold, as rows: the server's `ways_to_clear` (each way and who decides, owner 11 Dec) and a
+   * button for the person who may use it. The hold sits with the buyer (`can_decide_price`): Reject asks the supplier for
+   * a credit note or a corrected invoice, Accept opens the price acceptance the rule names. Finance has no button on the
+   * price itself; it enters the note or raises the debit note.
    */
   waysToClear(i) {
-    if (!this.isPriceHold(i)) return "";
-    const holder = this.holdOwner(i, i.release);
-    const release = i.release || {};
-    const basis = (i.match || []).map((row) => row.basis).find(Boolean) || {};
+    const ways = i.ways_to_clear || [];
+    if (!this.isPriceHold(i) || !ways.length) return "";
     const mayNote = this.canBook() && i.type === "invoice" && i.kind !== "non_po";
-    const decides = release.approver_name || holder.name;
-    const mine = holder.name === Auth.me?.display_name;
-    const step = (id, verb, show) => show ? UI.nextStep(verb, { id }) : "";
-    const rows = [
-      { key: "credit", cells: {
-        way: UI.tableText(`${i.supplier} sends a credit note or a corrected invoice${basis.order_rate ? `; paid at ${UI.money(basis.order_rate, true)}` : ""}`),
-        who: UI.tableText(`${i.supplier}; Finance enters the note`, `${holder.name} asks the supplier; Finance enters the note when it comes`),
-        actions: step("invCredit", "Enter note", mayNote) } },
-      { key: "accept", cells: {
-        way: UI.tableText(`Accept ${basis.billed_rate ? UI.money(basis.billed_rate, true) : "the billed price"} and pay as invoiced`),
-        who: UI.tableText(`${decides} decides${release.rule ? ` (${release.rule})` : ""}`, "A proposal: nothing is paid until they approve. The person who entered the invoice cannot approve it."),
-        actions: step("invRelease", "Propose", mine && release.allowed && i.can_act) } },
-      { key: "debit", cells: {
-        way: UI.tableText(`Pay the order price and recover ${release.variance ? UI.money(release.variance, true) : "the difference"} plus GST`),
-        who: UI.tableText("Finance raises a debit note", `${i.supplier} is told`),
-        actions: step("invDebit", "Raise note", mayNote) } },
-    ];
+    const decide = Boolean(i.can_decide_price);
+    const buttons = {
+      ask_supplier: () => [decide && UI.nextStep("Reject", { id: "invPriceReject" }), mayNote && UI.nextStep("Enter note", { id: "invCredit" })],
+      accept_price: () => [decide && UI.nextStep("Accept", { id: "invPriceAccept" })],
+      amend_po: () => [decide && UI.nextStep("Amend order", { id: "invPriceAmend" })],
+      debit_note: () => [mayNote && UI.nextStep("Raise note", { id: "invDebit" })],
+    };
+    const rows = ways.map((way) => {
+      const list = (buttons[way.action]?.() || []).filter(Boolean);
+      return { key: way.way, cells: {
+        way: UI.tableText(way.words), who: UI.tableText(way.decides),
+        actions: list.length > 1 ? `<div class="btn-row">${list.join("")}</div>` : list[0] || "" } };
+    });
     return `<div class="fin-sub-head"><h3>Ways to clear the hold</h3><span class="fin-sub-note">one is enough</span></div>${FinKit.table({
       label: "Ways to clear the hold", worklist: true, rows,
-      columns: [{ key: "way", label: "Way to clear the hold", sort: false }, { key: "who", label: "Who decides", sort: false, width: 280 }, UI.nextStepColumn()],
+      columns: [{ key: "way", label: "Way to clear the hold", sort: false }, { key: "who", label: "Who decides", sort: false, width: 300 }, UI.nextStepColumn()],
     })}`;
   },
 

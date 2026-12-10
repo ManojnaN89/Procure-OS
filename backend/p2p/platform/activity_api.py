@@ -1591,7 +1591,7 @@ TERMINAL = {
     "rejected": "Rejected",
     "closed": "Closed",
     "paid": "Paid",
-    "settled": "Settled",
+    "settled": "Paid",
     "complete": "Complete",
     "completed": "Complete",
     "reversed": "Reversed",

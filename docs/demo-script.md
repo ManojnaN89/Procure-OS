@@ -190,7 +190,7 @@ simulation reads the synthetic ERP export; no manual ERP upload or live SAP cred
 To review the rest of the populated flow, follow the printed document numbers. `pmbuyer@` opens the awarded
 **Quotations** record; `store@` opens **Goods receipt**; `qa@` opens **Stock → Batches** to see the verified certificate;
 `planner@` opens **Confirm services → Your confirmations**; `ap@` opens the paid invoice and `finance@` opens the
-payment run showing **Settled by the bank**. The bank statement is a separate step: recording the UTR alone leaves
+payment run showing **Paid**. The bank statement is a separate step: recording the UTR alone leaves
 the payment open.
 
 The browser run exercised the sugar request through dispatch, and confirmed that the populated downstream records

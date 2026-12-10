@@ -352,13 +352,13 @@ const FinancePayments = {
       const shown = changes.filter((row) => !lower || [row.supplier, row.supplier_code].join(" ").toLowerCase().includes(lower));
       host.innerHTML = FinKit.table({
         label: FinKit.label("bank_checks"), emptyText: "No bank account change waits for a check.", open: true, worklist: true,
-        columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "supplier", label: UI.label("supplier", "Supplier") },
+        columns: [UI.supplierIdColumn("code"), { key: "supplier", label: UI.label("supplier", "Supplier") },
           { key: "old", label: "Account now", type: "person" }, { key: "new", label: "New account", type: "person" },
           { key: "date", label: "Asked on", type: "date" }, { key: "status", label: "Status", type: "status" },
           { key: "due", label: "Due to them", type: "money" }, UI.nextStepColumn()],
         rows: shown.map((row) => ({
           key: row.key, values: { date: row.submitted_at, status: row.callback_at ? "done" : "waiting", due: due(row.supplier_code) },
-          cells: { code: UI.tableText(row.supplier_code), supplier: UI.tableText(row.supplier),
+          cells: { code: UI.supplierIdCell(row.supplier_code), supplier: UI.tableText(row.supplier),
             old: UI.tableText(row.old_account || "—", "", row.old_account ? "The account payments go to now" : "No account on file"),
             new: UI.tableText(row.new_account, "", row.ifsc ? `IFSC ${row.ifsc}` : ""),
             date: FinKit.day(row.submitted_at), status: this.callback(row, mayReview),

@@ -11,6 +11,46 @@ const rupeeDigits = load("badges.js", "rupeeDigits");
 const badges = (name) => load("badges.js", name, { rupeeDigits });
 const formatQty = badges("formatQty");
 
+/**
+ * A stand-in for the `div` FinKit.table makes with document.createElement: it keeps the table's html and answers only
+ * what FinKit.table asks (the table, its header cells, its body, the empty slot, a foot added at the end).
+ */
+function tableBox() {
+  let html = "";
+  const attr = (tag, name) => new RegExp(`\\s${name}="([^"]*)"`).exec(tag)?.[1];
+  const table = () => {
+    const match = /<table[\s\S]*<\/table>/.exec(html);
+    if (!match) return null;
+    return {
+      querySelectorAll(selector) {
+        if (selector !== "thead th") throw new Error(`tableBox does not answer ${selector}`);
+        const head = /<thead[\s\S]*?<\/thead>/.exec(match[0])?.[0] || "";
+        return [...head.matchAll(/<th(?=[\s>])[^>]*>/g)].map(([tag]) => ({ dataset: { column: attr(tag, "data-column") },
+          classList: { contains: (name) => (attr(tag, "class") || "").split(" ").includes(name) } }));
+      },
+      querySelector(selector) {
+        if (selector !== "tbody") throw new Error(`tableBox does not answer ${selector}`);
+        return { set innerHTML(value) { html = html.replace(/(<tbody(?=[\s>])[^>]*>)[\s\S]*?(<\/tbody>)/, (_, open, close) => open + value + close); } };
+      },
+      insertAdjacentHTML(where, value) {
+        if (where !== "beforeend") throw new Error(`tableBox does not place ${where}`);
+        html = html.replace(/<\/table>/, `${value}</table>`);
+      },
+    };
+  };
+  return {
+    get innerHTML() { return html; },
+    set innerHTML(value) { html = String(value); },
+    querySelector(selector) {
+      if (selector === "table") return table();
+      if (selector !== "[data-table-empty]") throw new Error(`tableBox does not answer ${selector}`);
+      if (!/data-table-empty/.test(html)) return null;
+      return { set hidden(on) { if (on) html = html.replace(/<div data-table-empty(?! hidden)/, "<div data-table-empty hidden"); },
+        replaceChildren() { html = html.replace(/(<div data-table-empty[^>]*>)[\s\S]*?(<\/div><\/div>\s*$)/, "$1$2"); } };
+    },
+  };
+}
+
 /** The kit, OpsKit, DocTimeline and the globals views use. `can` lists the permissions the person has. */
 function world({ can = [], extra = {} } = {}) {
   const base = {
@@ -18,7 +58,7 @@ function world({ can = [], extra = {} } = {}) {
     plural: (n, noun, many) => `${n} ${Number(n) === 1 ? noun : many || noun + "s"}`,
     Router: { mayReadAutopilotLog: () => true, context: {} }, businessToday: () => "2026-12-09",
     businessDate: (days = 0) => new Date(Date.parse("2026-12-09") + days * 86400000).toISOString().slice(0, 10),
-    document: { readyState: "loading", addEventListener() {}, getElementById: () => null, querySelector: () => ({}) },
+    document: { readyState: "loading", addEventListener() {}, getElementById: () => null, querySelector: () => ({}), createElement: () => tableBox() },
     Auth: { can: (...actions) => actions.some((action) => can.includes(action)), me: {} },
     ...extra,
   };
@@ -47,4 +87,4 @@ function listProblems(html, { rows }) {
   return problems;
 }
 
-module.exports = { ui, load, world, listProblems, escapeHtml, formatQty };
+module.exports = { ui, load, world, listProblems, tableBox, escapeHtml, formatQty };
