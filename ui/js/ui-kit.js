@@ -749,7 +749,7 @@ const UI = {
     const shown = facts.filter(([, fact]) => fact != null && fact !== "").slice(0, 5);
     // a destructive action (class is-danger, from `moreItem`) always sits last in More, under a line
     const listed = (Array.isArray(more) ? more : [more]).filter(Boolean);
-    const danger = (html) => /^<[^>]*class="[^"]*is-danger/.test(html);
+    const danger = (html) => /^<[^>]*class="[^"]*\bis-danger\b/.test(html);
     const extra = [...listed.filter((html) => !danger(html)), ...listed.filter(danger)];
     const actions = primary || extra.length ? `<div class="rec-head-actions">${extra.length ? this.overflowActions(extra.join("")) : ""}${primary}</div>` : "";
     return `<header class="rec-std-head">

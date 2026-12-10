@@ -583,7 +583,9 @@ const RfqsView = {
       : ({ draft: "Draft", award_proposed: "Awaiting approval", awarded: "Awarded", cancelled: "Cancelled" }[r.status] || "Quotation");
     const act = Boolean(waitingForMe || (ready && r.comparison.can_award) || (r.status === "draft" && r.proposal_id));
     const reason = r.status === "award_proposed" && r.award_waiting && !waitingForMe ? `Waiting for ${r.award_waiting.waiting_for}` : "";
-    return UI.statusChip(word, act ? "waiting" : "draft", { act, reason });
+    // the header's status is always the same pill, on every record page (owner, 10 Dec); its tone says who acts
+    const tone = act ? "waiting" : { awarded: "approved", award_proposed: "waiting", sent: "sent", cancelled: "draft" }[r.status] || "draft";
+    return UI.statusChip(word, tone, { act: true, reason });
   },
 
   /**

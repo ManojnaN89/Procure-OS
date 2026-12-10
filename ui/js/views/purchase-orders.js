@@ -572,9 +572,8 @@ const PurchaseOrdersView = {
     ];
     const head = UI.recordHeader({
       number: po.id, title: po.supplier || "", value: UI.listMoney(po.total),
-      status: UI.statusChip(label, tone, {
-        act: this.ACT_TONES.includes(tone) || label === "Ready to send",
-        reason: Number(po.version) > 1 ? `Version ${po.version}` : "" }),
+      // the header's status is always the same pill, on every record page (owner, 10 Dec)
+      status: UI.statusChip(label, tone, { act: true, reason: Number(po.version) > 1 ? `Version ${po.version}` : "" }),
       facts, trail: this.trail(po), primary: actions.primary, more: actions.more,
     });
     return head.replace('<details class="suite-overflow">', '<details class="suite-overflow" id="poMoreActions">');

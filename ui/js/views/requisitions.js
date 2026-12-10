@@ -1471,8 +1471,8 @@ const RequisitionsView = {
     const word = BUYING_STATUS[state.key] || BUYING_STATUS.closed;
     const text = state.suffix ? `${word.label} · ${state.suffix}` : word.label;
     const chip = UI.statusChip(text, word.tone, { act: Boolean(word.act), reason: state.reason || "" });
-    const refs = (state.refs || []).map((ref) => this.linkedNumber(ref.base, ref.no) + (ref.qty ? ` <span class="cell-muted">(${this.esc(ref.qty)})</span>` : ""));
-    return refs.length ? `<span class="rq-status">${chip}<span class="rq-status-refs">${refs.join(", ")}</span></span>` : chip;
+    const refs = (state.refs || []).map((ref) => `<span>${this.linkedNumber(ref.base, ref.no)}${ref.qty ? ` (${this.esc(ref.qty)})` : ""}</span>`);
+    return refs.length ? `<span class="rq-status">${chip}<span class="rq-status-refs">${refs.join("")}</span></span>` : chip;
   },
 
   /** Where a line stands, as the status cell of an items table. */

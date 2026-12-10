@@ -222,3 +222,23 @@ test("approvals: one inbox for every approver; each row has one Review or View, 
   assert.deepEqual([...decided.matchAll(/btn-next"[^>]*>([^<]+)</g)].map((m) => m[1]), ["View"]);
   assert.match(decided, /<span class="status-plain">Approved<\/span>/, "a decision taken is plain words, not a chip");
 });
+
+test("record header More menu: one row style with an icon; a destructive action sits last, in red; the approval step is Approval until done", () => {
+  const UI = kit();
+  const html = UI.recordHeader({ number: "PR-1", title: "Pump", status: UI.statusChip("Approved", "approved", { act: true }), more: [
+    UI.moreItem("Cancel request", { id: "cancelReqBtn", icon: "circle-x", danger: true }),
+    UI.moreItem("Download PDF", { id: "reqPdfBtn", icon: "file-download" }),
+    UI.moreItem("Copy request", { id: "copyBtn", icon: "copy" }),
+  ] });
+  const ids = [...html.matchAll(/id="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids, ["reqPdfBtn", "copyBtn", "cancelReqBtn"], "the red action is last, the others keep their order");
+  assert.match(html, /<button type="button" class="btn btn-sm is-danger" id="cancelReqBtn"><i class="ti ti-circle-x" aria-hidden="true"><\/i>Cancel request<\/button>/);
+  assert.match(html, /class="rec-std-status"><span class="pill pill-approved/, "the status is a pill in the header");
+  const css = ui("css/standards.css");
+  assert.match(css, /\.suite-overflow-body > \.is-danger \{ color: var\(--color-danger-text\); \}/);
+  assert.doesNotMatch(rule(css, ".rec-std-title"), /font-code/, "one font in the header: the number is not monospace");
+  const names = (approved) => [...UI.purchaseTrail({ compact: true, request: { done: true }, approved, po: {} })
+    .matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(names({ done: false, lines: ["Waiting for Vikram Joshi"] }), ["Request", "Approval", "PO"]);
+  assert.deepEqual(names({ done: true }), ["Request", "Approved", "PO"]);
+});
