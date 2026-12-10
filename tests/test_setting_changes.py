@@ -221,7 +221,7 @@ def test_with_no_director_the_change_applies_and_its_email_waits_until_one_is_se
 
     assert r.json()["status"] == "applied" and _stored(s, "budget_policy") == "block"
     (row,) = client.get("/api/setup/changes", headers=s.a).json()
-    assert row["notice"] == "no_director" and "director" in row["notice_problem"]
+    assert row["notice"] == "no_director" and "active contact" in row["notice_problem"]
     assert _mails(s) == []
 
     s.db.execute(text("update org_user set active = true where code = 'U1'"))
