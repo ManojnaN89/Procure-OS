@@ -3,10 +3,12 @@
 The approver answers the approval email with a word or two above the quoted text: "Approve", "Approved", "OK" or "Yes";
 "Reject <reason>"; "Send back <reason>" or "Return <reason>". Code reads it, no model. The reply counts only when it
 threads to an approval email we sent (its In-Reply-To, or the plus address naming the step), comes from the address of
-the approver or their deputy, the step still waits for them on the version they were sent, and the amount is at or below
+the approver or their deputy, our own mail server confirmed that sender (`email_message.auth` verdict pass, see
+formulas/sender_auth.py; a From address alone can be forged), the step still waits for them on the version they were sent, and the amount is at or below
 `approval_otp_above` (above it a code is needed, so only the buttons decide). The decision goes through the same service
 as the screen, so turn, role and segregation of duties are checked there too. Anything else changes nothing and the
-sender gets a short answer, except mail from an address that is not the approver's, which is only recorded. Every
+sender gets a short answer, except mail from an address that is not the approver's or whose sender check failed, which
+is only recorded. Every
 outcome writes an audit row `approval.email_reply`.
 """
 
@@ -20,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.approvals.workflow import ApprovalError, org_code_of
+from p2p.formulas import sender_auth
 from p2p.platform import audit, emails, mail, otp, permissions, routing, users, worker
 from p2p.platform.sod import Actor
 
@@ -36,6 +39,10 @@ UNCLEAR = (
     "approval email."
 )
 NEEDS_CODE = "Please use the Approve button: this amount needs a one-time code. Nothing was changed."
+NOT_VERIFIED = (
+    "We could not confirm this reply came from your address, so it was not used. Use the buttons in the approval email "
+    "or open the {noun} in ProcureOS. Nothing was changed."
+)
 # where the quoted message starts in a reply: "> ...", "On <date> <someone> wrote:", an Outlook header block
 _QUOTE = re.compile(r"^(>|On .+wrote:?$|-{2,}\s*Original Message|_{5,}|From:\s|Sent from my )", re.IGNORECASE)
 
@@ -195,7 +202,9 @@ DONE = {
 def handle(db: Session, tenant: str, email_id: int) -> str:
     """Read one reply to an approval email and act on it. Returns the outcome (for the audit row and the tests)."""
     row = db.execute(
-        text("select message_id, from_addr, subject, body_text, linked_type, linked_id from email_message where id = :i"),
+        text(
+            "select message_id, from_addr, subject, body_text, linked_type, linked_id, auth from email_message where id = :i"
+        ),
         {"i": email_id},
     ).mappings().first()  # fmt: skip
     if row is None or row["linked_type"] != "approval":
@@ -224,6 +233,11 @@ def handle(db: Session, tenant: str, email_id: int) -> str:
         return outcome("unknown_step")
     if sender not in _addresses(db, [step["approver"], step["delegate"]]):
         return outcome("not_the_approver")  # recorded only: no answer to an address that is not the approver's
+    verdict = str((row["auth"] or {}).get("verdict") or sender_auth.NONE)
+    if verdict == sender_auth.FAIL:  # a forged sender is recorded only, never answered
+        return outcome("sender_not_verified", verdict=verdict)
+    if verdict != sender_auth.PASS:
+        return outcome("sender_not_verified", NOT_VERIFIED.format(noun=noun), verdict=verdict)
     if not step["waiting"]:
         return outcome(
             "already_decided", f"{noun.capitalize()} {ref.no} is no longer waiting for your decision (it may already "
