@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-253 tables.
+255 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -121,7 +121,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 **bank** · code* text, name? text, ifsc_prefix? text
 
-**bank_statement_line** · id* bigint, line_key text, row_no int, value_date? date, utr? text, narration? text, amount num, status text, payment_no? text, why? text, imported_by text, imported_at timestamptz, confirmed_by? text, confirmed_at? timestamptz, direction text
+**bank_statement_line** · id* bigint, line_key text, row_no int, value_date? date, utr? text, narration? text, amount num, status text, payment_no? text, why? text, imported_by text, imported_at timestamptz, confirmed_by? text, confirmed_at? timestamptz, direction text, gl_code? text
 
 **bom** · id* bigint, parent_item_code text, version int, effective_from date, effective_to? date, status text, source? text, created_at timestamptz, updated_at timestamptz, bom_type text, batch_qty? num, yield_pct num
 
@@ -338,6 +338,10 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **payment_terms** · code* text, name? text, days? int, baseline? text, advance_pct? int, discount_pct? num, discount_days? int, source_owner text
 
 **period_close** · period* text, closed_by text, closed_at timestamptz, reason text, checklist jsonb, grni jsonb, grni_total num, export_id? bigint
+
+**period_close_check** · period* text, check_key* text, reason text, accepted_by text, accepted_at timestamptz, open_count? int, open_amount? num
+
+**period_close_reminder** · id* bigint, period text, check_key text, reminded_on date, reminded_user int, reminded_by text, task_id? bigint, created_at timestamptz
 
 **period_demand_line** · id* bigint, item_code text, location_code text, period_from date, period_to date, qty num, uom? text, suggested_qty? num, suggestion? text, status text, review_task_id? int, created_by text, created_at timestamptz
 
