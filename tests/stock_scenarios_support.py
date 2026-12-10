@@ -97,7 +97,8 @@ class Run:
         row = self.s.execute(
             text(
                 "select pl.po_no, pl.line_no from po_line pl join po on po.no = pl.po_no where pl.item_code = :i "
-                "and po.status <> 'cancelled' order by po.created_at desc limit 1"
+                "and po.status <> 'cancelled' "  # an order past its issue first: a later one for the plan may still wait
+                "order by po.status in ('draft', 'submitted'), po.created_at desc, po.no desc limit 1"
             ),
             {"i": item},
         ).one()

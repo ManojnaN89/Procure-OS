@@ -38,7 +38,7 @@ def apex(apex_co: Co) -> Co:
 
 def _approved(co: Co) -> str:
     rfq = p1_to_proposal(co)
-    done = co.call("director", "POST", f"/api/rfqs/{rfq}/award/approve", {})
+    done = co.call("manager", "POST", f"/api/rfqs/{rfq}/award/approve", {})
     assert done.status_code == 200, done.text
     return rfq
 
@@ -100,7 +100,7 @@ def test_the_supplier_accepts_once_and_a_second_person_is_asked_to_activate(apex
     assert used.status_code == 409 and "works once" in used.text
     assert client.get(f"/contract/{token}").status_code == 409
     task = apex.one("select assignee, title from task where kind = 'contract_activation' and status = 'open'")
-    assert task[0] not in (apex.uid("buyer"), apex.uid("director")) and "CNT-0002" in task[1]
+    assert task[0] not in (apex.uid("buyer"), apex.uid("manager")) and "CNT-0002" in task[1]
     assert apex.one("select status from one_time_code where address = :a", a=address)[0] == "used"
 
 
@@ -113,10 +113,10 @@ def test_activation_waits_for_the_supplier_and_never_by_the_award_approver_or_th
     client.post(f"/contract/{token}/code")
     client.post(f"/contract/{token}", data={"action": "accept", "code": apex.code_for(apex.contact("SUP-005"))})
 
-    director = apex.call("director", "POST", "/api/contracts/CNT-0002/activate", {})
+    director = apex.call("manager", "POST", "/api/contracts/CNT-0002/activate", {})
     assert director.status_code == 403 and "whoever approved the award does not activate its contract" in director.text
     assert apex.call("buyer", "POST", "/api/contracts/CNT-0002/activate", {}).status_code == 403
-    shown = apex.call("director", "GET", "/api/contracts/CNT-0002").json()
+    shown = apex.call("manager", "GET", "/api/contracts/CNT-0002").json()
     assert shown["activation_refused"] == "whoever approved the award does not activate its contract"
     assert apex.call("purchasemanager", "POST", "/api/contracts/CNT-0002/activate", {}).status_code == 200
     assert apex.one("select status from contract where code = 'CNT-0002'")[0] == "active"
@@ -180,7 +180,7 @@ def test_p1_use_a_later_request_buys_on_the_activated_contract_and_its_order_is_
         apex.call("production", "POST", f"/api/requisitions/{no}/submit", {"override_reason": "test"}).status_code
         == 200
     )
-    assert apex.call("director", "POST", f"/api/requisitions/{no}/approve", {}).status_code == 200
+    assert apex.call("manager", "POST", f"/api/requisitions/{no}/approve", {}).status_code == 200
 
     sourcing.source_request(apex.db, apex.slug, no, as_of=date(2027, 1, 4))
     orders.order_request(apex.db, apex.slug, no, as_of=date(2027, 1, 4))
@@ -198,7 +198,7 @@ def test_p1_use_a_later_request_buys_on_the_activated_contract_and_its_order_is_
     step = apex.one(
         "select s.approver from po_approval_step s join po_line l on l.po_no = s.po_no where l.request_no = :n", n=no
     )
-    assert step[0] == "U08"
+    assert step[0] == "U07"  # PO-02 above Rs 1,00,000 is the Manager's (four-role Apex)
     use = usage.usage(apex.db, "CNT-0002")
     assert (use.used, use.remaining) == (D("105600.00"), D("686400.00"))
 
