@@ -118,7 +118,7 @@ def test_the_answer_key_covers_every_file_and_every_rfq_line(kit: Path, key: dic
     assert {meta["quote_id"] for meta in key["files"].values()} == quote_ids
     assert len(key["rfq"]["lines"]) == 10
     for q in key["quotes"]:
-        if q["round"] == 1:  # a first-round quote says something (or nothing, on purpose) about every RFQ line
+        if q["round"] == 1 and not q.get("attachment_of"):  # a first-round quote accounts for every RFQ line
             covered = {ln["rfq_line"] for ln in q["lines"]}
             assert covered == set(range(1, 11)), q["quote_id"]
         for name in q["files"]:
@@ -165,10 +165,14 @@ def test_every_identifier_is_synthetic(kit: Path, key: dict[str, Any]) -> None:
             is_valid_gstin(sup["gstin"]) and sup["gstin"][2:12] == sup["pan"] and sup["gstin"][:2] == sup["state_code"]
         )
         assert sup["phone"].startswith("+91 00000 ") and sup["email"].endswith(".example")
+    quotes = {q["quote_id"]: q for q in key["quotes"]}
+    everyone = {q["supplier"]["gstin"] for q in key["quotes"]} | {key["buyer"]["gstin"]}
     for name, text in _texts(kit).items():
         assert all("0000" in pan for pan in PAN.findall(text)), name
-        for gstin in GSTIN.findall(text):
-            assert is_valid_gstin(gstin) and "0000" in gstin[2:12], (name, gstin)
+        meta = key["files"].get(name)
+        allowed = {quotes[meta["quote_id"]]["supplier"]["gstin"], key["buyer"]["gstin"]} if meta else everyone
+        for gstin in GSTIN.findall(text):  # a file names only its own supplier's GSTIN, or the buyer's
+            assert is_valid_gstin(gstin) and "0000" in gstin[2:12] and gstin in allowed, (name, gstin)
         for phone in PHONE.findall(text):
             assert re.sub(r"[ -]", "", phone).startswith("+9100000"), (name, phone)
         assert not [d for d in re.findall(r"(?<![\d/])\d{10}(?!\d)", text) if not d.startswith("00000")], name

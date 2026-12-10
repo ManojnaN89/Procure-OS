@@ -194,7 +194,7 @@ def quote_a(rfq: dict[str, Any], sup: dict[str, Any], revision: bool) -> dict[st
         amount = q2(D(r["qty"]) * D(rate) * (1 - D(disc or "0") / 100))
         lines.append(line(
             no, "as_asked", (r["description"] if make is None else f"Ball bearing 6204-2RS ({make})"), make=make,
-            uom=r["uom"], qty=r["qty"], rate=rate, discount_pct=disc, amount_stated=str(amount), hsn=hsn, gst_pct=gst,
+            uom=r["uom"], qty=r["qty"], rate=rate, discount_pct=disc, discount_conditional=(False if disc else None), amount_stated=str(amount), hsn=hsn, gst_pct=gst,
             gst_split="CGST+SGST", note=("revised in round 2" if revision and no in A_ROUND2 else None),
         ))  # fmt: skip
     taxable = sum((D(x["amount_stated"]) for x in lines), D(0))
@@ -209,7 +209,7 @@ def quote_a(rfq: dict[str, Any], sup: dict[str, Any], revision: bool) -> dict[st
         freight={"basis": "extra_at_actuals", "amount": None},
         packing_forwarding={"pct": "2", "basis": "percent of basic value", "amount_stated": str(pf)},
         gst_treatment="CGST+SGST extra at line rates", signature_type="stamp_and_scanned_wet",
-        signed_by={"name": "Ramesh Patwardhan", "designation": "Proprietor"}, bank_details_present=True,
+        signed_by={"name": "Ramesh Patwardhan", "designation": "Proprietor"}, bank_details_present=not revision,
         terms_by_reference=("all other terms as per our quotation WIS/Q/26-27/0412 dated 12-11-2026" if revision else None),
     )  # fmt: skip
     head["totals_stated"] = {"basic": str(taxable), "packing_forwarding": str(pf)}
@@ -276,7 +276,8 @@ def quote_b(rfq: dict[str, Any], sup: dict[str, Any]) -> dict[str, Any]:
         signature_type="stamp_and_scanned_wet", signed_by={"name": "K. Sathe", "designation": "Sales Manager"},
     )  # fmt: skip
     traps = [
-        "A scan: pictures only, no text layer, tilted by about 1.5 degrees with grain",
+        "A scan: pictures only, no text layer, tilted by about 1.5 degrees with grain; near the right edge the "
+        "amounts drift toward the next row, so read rows along the tilt",
         "Rates are inclusive of GST 18%; the only hint is one line under the table",
         "Lines 1-3 are a no-bid with one shared reason line, not missing",
         "Line 4 offers NBC make against 'SKF/FAG or equivalent': an alternate make that must not auto-win",
@@ -444,6 +445,7 @@ def quote_d(rfq: dict[str, Any], sup: dict[str, Any], today: date) -> dict[str, 
 
 
 E_EMAIL = [(6, "955.00", "KGS"), (10, "84.00", "MTR"), (7, "87.00", "NOS"), (8, "61.00", "NOS")]
+E_NO_BID = "Baaki items (casting, bearing, seal, fastener) hum nahi rakhte."
 E_PHOTO = [  # description, rate, per; the wire rate here is the old one
     ("Cu winding wire 22 SWG (super enamel)", "940.00", "kg"),
     ("PVC cable 3C x 2.5 sqmm", "84.00", "mtr"),
@@ -462,13 +464,15 @@ def quote_e(rfq: dict[str, Any], sup: dict[str, Any]) -> dict[str, Any]:
     for no, rate, uom in E_EMAIL:
         lines.append(line(
             no, "as_asked", items[no]["description"], uom=uom, qty=items[no]["qty"], rate=rate, gst_pct="18",
-            gst_split="CGST+SGST", lead_time=({"min": 0, "max": 0, "unit": "days", "counted_from": "PO",
+            lead_time=({"min": 0, "max": 0, "unit": "days", "counted_from": "PO",
                                                "note": "ready stock"} if no == 6 else
                                               {"min": 10, "max": 10, "unit": "days", "counted_from": "PO"}),
             note=("binding rate from the email body; the photo shows the superseded 940" if no == 6 else None),
         ))  # fmt: skip
-    for no in (1, 2, 3, 4, 5, 9):
-        lines.append(line(no, "not_quoted", items[no]["description"]))
+    for no in (1, 4, 5, 9):
+        lines.append(line(no, "no_bid", items[no]["description"], no_bid_reason=E_NO_BID))
+    for no in (2, 3):
+        lines.append(line(no, "not_quoted", items[no]["description"], note="not named in the email"))
     head = header(
         quote_date=on.isoformat(), buyer_ref=RFQ_NO, channel="email_body_and_whatsapp_photo",
         validity=validity(15, on), price_basis={"taxes": "extra", "price_type": "firm"},
@@ -480,6 +484,9 @@ def quote_e(rfq: dict[str, Any], sup: dict[str, Any]) -> dict[str, Any]:
     )  # fmt: skip
     traps = [
         "Hinglish email body; no quote number",
+        "A one-line Hinglish no-bid names four items (casting, bearing, seal, fastener); impeller and shaft are not "
+        "named: no-bid for 1, 4, 5 and 9, not quoted for 2 and 3",
+        "GST 18% extra is stated, but not CGST+SGST or IGST: the split is left to code from the state codes",
         "The attached rate-list photo is dated 01-11-2026 and shows wire at Rs 940; the email says 955 binds",
         "The photo lists three items not in the RFQ (tape, sleeve, MCB): ignore them",
         "The photo is skewed, in perspective, with a shadow across one corner",
@@ -487,8 +494,33 @@ def quote_e(rfq: dict[str, Any], sup: dict[str, Any]) -> dict[str, Any]:
         "Transport by the buyer (ex-works) although the RFQ asked FOR destination",
     ]
     return {"quote_id": "Q-E", "round": 1, "revises": None, "supplier": sup, "header": head, "lines": lines,
-            "photo_rate_list": [{"description": d, "rate": r, "per": p, "in_rfq": i < 4} for i, (d, r, p) in
-                                enumerate(E_PHOTO)], "traps": traps}  # fmt: skip
+            "traps": traps}  # fmt: skip
+
+
+def quote_e_photo(rfq: dict[str, Any], sup: dict[str, Any]) -> dict[str, Any]:
+    """What the rate-list photo alone says. It is attached to Q-E, whose email body binds where they differ."""
+    mapped = {0: 6, 1: 10, 2: 7, 3: 8}
+    lines = []
+    for i, (desc, rate, per) in enumerate(E_PHOTO):
+        no = mapped.get(i)
+        lines.append(line(
+            no, "as_asked" if no else "not_in_rfq", desc, uom=per, rate=rate, gst_pct="18",
+            note=("superseded by Rs 955 in the email body" if no == 6 else None if no else "not an RFQ item: ignore"),
+        ))  # fmt: skip
+    head = header(
+        channel="whatsapp_photo", price_basis={"taxes": "extra", "price_type": "firm", "rate_list_wef": "2026-11-01"},
+        delivery_basis={"basis": "ex_works", "place": "Bhosari godown", "transport_by": None},
+        gst_treatment="GST 18% extra", signature_type="none",
+    )  # fmt: skip
+    traps = [
+        "A phone photo: skewed about 5 degrees, in perspective, uneven light, a shadow across the lower right",
+        "A general rate list w.e.f. 01-11-2026, not a quote: no quote number, no RFQ reference, no validity",
+        "Wire at Rs 940 here; the email it came with says 955 binds (Q-E)",
+        "Three of the seven items (tape, sleeve, MCB) are not in the RFQ",
+        "Descriptions differ from the RFQ ('Cu winding wire 22 SWG', 'PVC cable 3C x 2.5 sqmm'): match by meaning",
+    ]
+    return {"quote_id": "Q-E-PHOTO", "round": 1, "revises": None, "attachment_of": "Q-E", "binding_quote": "Q-E",
+            "supplier": sup, "header": head, "lines": lines, "traps": traps}  # fmt: skip
 
 
 # ---- pictures: signature, stamp ---------------------------------------------------------------
@@ -872,7 +904,7 @@ def render_d(q: dict[str, Any], rfq: dict[str, Any]) -> tuple[bytes, list[str]]:
     r = p.add_run(sup["name"].upper())
     r.bold = True
     r.font.size = Pt(16)
-    p = doc.add_paragraph(f"{sup['address']}, Talegaon Dabhade MIDC, {sup['city']} {sup['pincode']}\n"
+    p = doc.add_paragraph(f"{sup['address']}, {sup['city']} {sup['pincode']}\n"
                           f"GSTIN: {sup['gstin']}  |  Ph: {sup['phone']}  |  {sup['email']}")  # fmt: skip
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     doc.add_paragraph(f"Ref: {head['supplier_quote_no']}\t\t\t\t\tDate: 11th November 2026")
@@ -1009,7 +1041,7 @@ Wire ready stock hai, order milte hi dispatch. Baaki items 10 din mein.
 Transport aapka rahega, maal Bhosari godown se uthana hoga.
 Payment 45 din invoice se. Rate 15 din tak valid hai.
 
-Baaki items (casting, bearing, seal, fastener) hum nahi rakhte.
+{E_NO_BID}
 
 Dhanyavaad,
 Sachin Bhosale
@@ -1055,7 +1087,7 @@ FILES = {
     "C_vatrak_payment-terms.eml": ("Q-C-T2", "eml", "terms_change"),
     "D_indrayani_quote.docx": ("Q-D", "docx", "quote"),
     "E_pune-copper_quote.eml": ("Q-E", "eml_with_photo", "quote"),
-    "E_pune-copper_rate-list.jpg": ("Q-E", "jpg_photo", "quote_attachment"),
+    "E_pune-copper_rate-list.jpg": ("Q-E-PHOTO", "jpg_photo", "quote_attachment"),
 }
 PREVIEWS = ("B_shree-wires_quote_scanned.pdf", "E_pune-copper_rate-list.jpg")
 
@@ -1076,11 +1108,12 @@ def generate(profile_name: str, out: Path, seed: int = 42) -> dict[str, Any]:
     held_out = set(profile.get("hold_out_suppliers") or [])
     sup_a, sup_b, sup_e = (master_supplier(profile, c) for c in ("SUP-006", "SUP-003", "SUP-005"))
     sup_c = new_supplier("Vatrak Enamel Conductors Pvt Ltd", "VTKCV0000E", "24", "Halol", "389350",
-                         "Plot 52, GIDC Halol", "vatrakconductors", "+91 00000 90121")  # fmt: skip
+                         "Plot 52, GIDC Estate", "vatrakconductors", "+91 00000 90121")  # fmt: skip
     sup_d = new_supplier("Indrayani Foundry and Engineering", "INDFI0000G", "27", "Pune", "410507",
                          "Gat 118, Talegaon Dabhade MIDC", "indrayanifoundry", "+91 00000 90122")  # fmt: skip
     quotes = [quote_a(rfq, sup_a, False), quote_a(rfq, sup_a, True), quote_b(rfq, sup_b), quote_c(rfq, sup_c),
-              quote_c_terms(sup_c), quote_d(rfq, sup_d, today), quote_e(rfq, sup_e)]  # fmt: skip
+              quote_c_terms(sup_c), quote_d(rfq, sup_d, today), quote_e(rfq, sup_e),
+              quote_e_photo(rfq, sup_e)]  # fmt: skip
     by_id = {q["quote_id"]: q for q in quotes}
 
     rng = random.Random(seed)  # noqa: S311 (pictures, not secrets)
@@ -1120,8 +1153,9 @@ def generate(profile_name: str, out: Path, seed: int = 42) -> dict[str, Any]:
         "quotes": quotes,
         "notes": [
             "Fields hold what the supplier said; *_derived fields are worked out by code for scoring convenience.",
-            "offer_type: as_asked, alternate_make, alternate_spec, quantity_differs, lump_sum, no_bid, not_quoted.",
-            "E_pune-copper_quote.eml and its photo are one quote (Q-E): the email body binds where they differ.",
+            "offer_type: as_asked, alternate_make, alternate_spec, quantity_differs, lump_sum, no_bid, not_quoted, "
+            "not_in_rfq (a photo line that is no RFQ item).",
+            "Q-E-PHOTO is what the attached rate-list photo alone says; Q-E (the email body) binds where they differ.",
             "Q-A-R2 revises Q-A; Q-C-T2 changes one term of Q-C. They are not extra suppliers.",
         ],
     }  # fmt: skip
@@ -1152,10 +1186,9 @@ def readme(key: dict[str, Any]) -> str:
         master = sup["code"] or "not in the supplier master"
         out += [f"## {fname}", "", f"{meta['format']}, {meta['role']}: {sup['name']} ({master}), quote "
                 f"{q['quote_id']}.", ""]  # fmt: skip
-        if meta["role"] != "quote_attachment":
-            out += [f"- {t}" for t in q["traps"]]
-        else:
-            out.append("- The photo attached to E_pune-copper_quote.eml; its traps are listed there.")
+        if meta["role"] == "quote_attachment":
+            out.append(f"- The photo attached to the email of {q['attachment_of']}; the email binds where they differ.")
+        out += [f"- {t}" for t in q["traps"]]
         out.append("")
     return "\n".join(out)
 
@@ -1165,7 +1198,7 @@ def main() -> int:
     parser.add_argument("profile", help="company profile under datagen/catalog, e.g. apex")
     parser.add_argument("--out", type=Path, help="folder to write to (default data/datasets/<dataset>/quotes)")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--preview", type=Path, help="also save PNG previews of the scan, the photo and file A here")
+    parser.add_argument("--preview", type=Path, help="also save PNG previews of file A, the scan and the photo here")
     args = parser.parse_args()
     out = args.out or ROOT / "data" / "datasets" / load_profile(args.profile)["dataset"] / "quotes"
     made = generate(args.profile, out, args.seed)
@@ -1173,6 +1206,11 @@ def main() -> int:
         args.preview.mkdir(parents=True, exist_ok=True)
         for name in PREVIEWS:
             made["pictures"][name].save(args.preview / (Path(name).stem + ".png"))
+        import pypdfium2
+
+        pdf = pypdfium2.PdfDocument(str(out / "A_western-industrial_quote.pdf"))
+        pdf[0].render(scale=1.6).to_pil().save(args.preview / "A_western-industrial_quote.png")
+        pdf.close()
     print(f"wrote {len(made['files'])} files, answer_key.json and README.md to {out}")
     return 0
 
