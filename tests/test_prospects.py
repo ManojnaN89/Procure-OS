@@ -69,22 +69,12 @@ def world(db: Session) -> Iterator[Session]:  # noqa: F811
             "insert into supplier_address (supplier_code, type, address, city, pincode) values ('S2', 'registered', '15, Industrial Area', 'Pune', '411034')"
         )
     )
-    x(
-        text(
-            "update supplier_contact set phone = '+91 00000 90005' where supplier_code = 'S2'"
-        )
-    )
+    x(text("update supplier_contact set phone = '+91 00000 90005' where supplier_code = 'S2'"))
     db.commit()
     slug, sfx = db.info["slug"], db.info["sfx"]
-    db.info["buyer"] = users.create_user(
-        slug, f"pb{sfx}@x.example", PASSWORD, "A Buyer", "Buyer"
-    )
-    db.info["checker"] = users.create_user(
-        slug, f"pc{sfx}@x.example", PASSWORD, "Plant Head", "Approver"
-    )
-    db.info["director"] = users.create_user(
-        slug, f"pd{sfx}@x.example", PASSWORD, "Director", "Approver"
-    )
+    db.info["buyer"] = users.create_user(slug, f"pb{sfx}@x.example", PASSWORD, "A Buyer", "Buyer")
+    db.info["checker"] = users.create_user(slug, f"pc{sfx}@x.example", PASSWORD, "Plant Head", "Approver")
+    db.info["director"] = users.create_user(slug, f"pd{sfx}@x.example", PASSWORD, "Director", "Approver")
     yield db
 
 
@@ -92,9 +82,7 @@ def _register(db_: Session, **kw: str) -> tuple[str, list[prospects.Flag]]:
     code, flags = prospects.register(db_, _form(**kw), db_.info["buyer"])
     # registered 'today'; the tests run on an earlier fixed date
     db_.execute(
-        text(
-            "update supplier_category set approved_from = '2024-01-01' where supplier_code = :c"
-        ),
+        text("update supplier_category set approved_from = '2024-01-01' where supplier_code = :c"),
         {"c": code},
     )
     db_.commit()
@@ -132,26 +120,17 @@ def test_a_clean_prospect_is_registered_with_its_category_and_no_flags(
 ) -> None:
     code, flags = _register(world)
 
-    row = world.execute(
-        text("select status, registered_by from supplier where code = :c"), {"c": code}
-    ).one()
+    row = world.execute(text("select status, registered_by from supplier where code = :c"), {"c": code}).one()
     assert row == ("prospect", f"user:{world.info['buyer']}") and flags == []
     assert (
         world.execute(
-            text(
-                "select category_code from supplier_category where supplier_code = :c"
-            ),
+            text("select category_code from supplier_category where supplier_code = :c"),
             {"c": code},
         ).scalar()
         == "C1"
     )
     assert (
-        world.execute(
-            text(
-                "select count(*) from audit_event where action = 'supplier.prospect_add'"
-            )
-        ).scalar_one()
-        == 1
+        world.execute(text("select count(*) from audit_event where action = 'supplier.prospect_add'")).scalar_one() == 1
     )
 
 
@@ -176,11 +155,7 @@ def test_a_duplicate_or_sanctioned_prospect_is_refused_and_nothing_is_created(
 
     assert world.execute(text("select count(*) from supplier")).scalar_one() == before
     assert (
-        world.execute(
-            text(
-                "select count(*) from audit_event where action = 'supplier.prospect_refused'"
-            )
-        ).scalar_one()
+        world.execute(text("select count(*) from audit_event where action = 'supplier.prospect_refused'")).scalar_one()
         == 1
     )
 
@@ -198,9 +173,7 @@ def test_a_contact_of_a_blocked_supplier_is_always_a_blocked_match_flag(
 
 
 def test_a_shared_phone_and_address_are_two_flags_for_review(world: Session) -> None:
-    _, flags = _register(
-        world, phone="+91 00000 90005", address="15, Industrial Area", pincode="411034"
-    )
+    _, flags = _register(world, phone="+91 00000 90005", address="15, Industrial Area", pincode="411034")
     assert sorted((f.kind, f.other_ref) for f in flags) == [
         ("same_address", "S2"),
         ("same_contact", "S2"),
@@ -225,9 +198,7 @@ def test_the_api_registers_a_prospect_and_refuses_a_duplicate_with_422(
     h = _headers(world.info["slug"], world.info["buyer"], "Buyer")
 
     made = client.post("/api/vendors/prospects", json=_form(), headers=h)
-    again = client.post(
-        "/api/vendors/prospects", json=_form(legal_name="Another name"), headers=h
-    )
+    again = client.post("/api/vendors/prospects", json=_form(legal_name="Another name"), headers=h)
 
     assert made.status_code == 200 and made.json()["status"] == "prospect"
     assert again.status_code == 422 and "refused: same GSTIN" in again.text
@@ -251,12 +222,7 @@ def test_the_buyer_who_registered_or_invited_never_checks_the_identity(
     with pytest.raises(prospects.ProspectError) as twice:
         _check(world, code, "director")
     assert twice.value.status == 409
-    assert (
-        world.execute(
-            text("select status from supplier where code = :c"), {"c": code}
-        ).scalar()
-        == "prospect"
-    )  # R11
+    assert world.execute(text("select status from supplier where code = :c"), {"c": code}).scalar() == "prospect"  # R11
 
 
 def test_the_identity_check_needs_an_allowed_method_and_a_proof(world: Session) -> None:
@@ -326,9 +292,7 @@ def test_a_flag_is_cleared_only_by_someone_independent_with_a_reason(
 def test_a_prospect_is_activated_only_after_its_identity_check(world: Session) -> None:
     code, _ = _register(world)
     with pytest.raises(supplier_status.SupplierStatusError, match="identity"):
-        supplier_status.request_change(
-            world, code, "active", user(world.info["buyer"]), "won the RFQ", today=TODAY
-        )
+        supplier_status.request_change(world, code, "active", user(world.info["buyer"]), "won the RFQ", today=TODAY)
 
 
 # ---- quoting, counting and the conditional award -------------------------------------------------
@@ -337,15 +301,9 @@ def test_a_prospect_is_activated_only_after_its_identity_check(world: Session) -
 def _rfq(db_: Session, outbox_: Outbox, item: str = "A") -> str:
     no = _request(db_, f"R-P-{item}", [(item, "100", None, "C1")])
     service.source_request(db_, db_.info["slug"], no, as_of=TODAY, dispatch=False)
-    rfq = str(
-        db_.execute(
-            text("select no from rfq where request_no = :n"), {"n": no}
-        ).scalar_one()
-    )
+    rfq = str(db_.execute(text("select no from rfq where request_no = :n"), {"n": no}).scalar_one())
     db_.execute(
-        text(
-            "update rfq set status = 'sent', confirmed_at = now(), confirmed_via = 'proposal' where no = :n"
-        ),
+        text("update rfq set status = 'sent', confirmed_at = now(), confirmed_via = 'proposal' where no = :n"),
         {"n": rfq},
     )
     db_.commit()
@@ -354,17 +312,13 @@ def _rfq(db_: Session, outbox_: Outbox, item: str = "A") -> str:
 
 def _quote(db_: Session, rfq: str, supplier: str, price: str) -> None:
     db_.execute(
-        text(
-            "update rfq_supplier set responded_at = now() where rfq_no = :r and supplier_code = :s"
-        ),
+        text("update rfq_supplier set responded_at = now() where rfq_no = :r and supplier_code = :s"),
         {"r": rfq, "s": supplier},
     )
     quotes.enter_quote(
         db_,
         rfq,
-        quotes.QuoteInput(
-            supplier, [quotes.QuoteLineInput(1, D(price), D("18"), delivery_days=1)]
-        ),
+        quotes.QuoteInput(supplier, [quotes.QuoteLineInput(1, D(price), D("18"), delivery_days=1)]),
         user(1),
     )
 
@@ -373,9 +327,7 @@ def test_unchecked_prospects_quote_and_rank_but_do_not_count_and_cannot_be_selec
     world: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     rfq = _rfq(world, outbox)
-    world.execute(
-        text("delete from rfq_supplier where rfq_no = :r"), {"r": rfq}
-    )  # only the two prospects are asked
+    world.execute(text("delete from rfq_supplier where rfq_no = :r"), {"r": rfq})  # only the two prospects are asked
     world.commit()
     first, _ = _register(world)
     second, _ = _register(
@@ -393,12 +345,8 @@ def test_unchecked_prospects_quote_and_rank_but_do_not_count_and_cannot_be_selec
     comp = quotes.comparison(world, rfq, TODAY)
 
     (line,) = comp.lines
-    assert (
-        line.qualifying == 0 and comp.counting == 0
-    )  # fake cover quotes count for nothing
-    assert [o.why_not for o in line.offers] == [
-        "identity not checked: does not count"
-    ] * 2
+    assert line.qualifying == 0 and comp.counting == 0  # fake cover quotes count for nothing
+    assert [o.why_not for o in line.offers] == ["identity not checked: does not count"] * 2
     assert line.recommended is None
     with pytest.raises(quotes.QuoteError, match="identity checked before an award"):
         quotes.award(
@@ -432,14 +380,10 @@ def test_a_checked_prospect_is_a_conditional_award_and_no_order_comes_until_it_i
         str(world.execute(text("select request_no from rfq")).scalar()),
         as_of=TODAY,
     )
-    assert made.pos == [] and "waiting for the supplier's activation" in " ".join(
-        made.skipped
-    )
+    assert made.pos == [] and "waiting for the supplier's activation" in " ".join(made.skipped)
     actions = (
         world.execute(
-            text(
-                "select action from audit_event where action in ('award.conditional', 'rfq.prospect_invite')"
-            )
+            text("select action from audit_event where action in ('award.conditional', 'rfq.prospect_invite')")
         )
         .scalars()
         .all()
@@ -451,9 +395,7 @@ def _expired_and_valid_quotes(world: Session, outbox: Outbox) -> str:  # noqa: F
     rfq = _rfq(world, outbox)
     for supplier in ("S1", "S2"):
         world.execute(
-            text(
-                "update rfq_supplier set responded_at = now() where rfq_no = :r and supplier_code = :s"
-            ),
+            text("update rfq_supplier set responded_at = now() where rfq_no = :r and supplier_code = :s"),
             {"r": rfq, "s": supplier},
         )
     quotes.enter_quote(
@@ -513,9 +455,7 @@ def test_an_expired_quote_is_never_selected_even_in_a_first_selection_with_a_rea
     assert world.execute(text("select count(*) from award")).scalar_one() == 0
 
 
-def test_the_rfq_keeps_its_quotation_count_when_the_category_changes(
-    world: Session, outbox: Outbox
-) -> None:  # noqa: F811
+def test_the_rfq_keeps_its_quotation_count_when_the_category_changes(world: Session, outbox: Outbox) -> None:  # noqa: F811
     rfq = _rfq(world, outbox)
     world.execute(text("update item_category set min_quotes = 5 where code = 'C1'"))
     world.commit()
@@ -544,29 +484,12 @@ def test_a_conditional_award_lapses_on_the_tenth_working_day_and_nothing_else_is
     world.commit()
     due = rfq_prospects.deadline(world, date(2026, 11, 6))
 
-    assert (
-        rfq_prospects.lapse_due(
-            world, world.info["slug"], date.fromordinal(due.toordinal() - 1)
-        )
-        == []
-    )
+    assert rfq_prospects.lapse_due(world, world.info["slug"], date.fromordinal(due.toordinal() - 1)) == []
     assert rfq_prospects.lapse_due(world, world.info["slug"], due) == [f"{rfq}/1"]
 
-    assert (
-        world.execute(
-            text("select count(*) from award where lapsed_at is null")
-        ).scalar_one()
-        == 0
-    )
-    assert (
-        world.execute(
-            text("select count(*) from task where kind = 'prospect_lapsed'")
-        ).scalar_one()
-        == 1
-    )
-    assert (
-        world.execute(text("select status from rfq")).scalar_one() == "sent"
-    )  # back with the buyer to decide again
+    assert world.execute(text("select count(*) from award where lapsed_at is null")).scalar_one() == 0
+    assert world.execute(text("select count(*) from task where kind = 'prospect_lapsed'")).scalar_one() == 1
+    assert world.execute(text("select status from rfq")).scalar_one() == "sent"  # back with the buyer to decide again
 
 
 def test_too_few_counting_quotes_above_the_route_limit_waits_for_the_purchase_manager(
@@ -575,9 +498,7 @@ def test_too_few_counting_quotes_above_the_route_limit_waits_for_the_purchase_ma
     world.execute(text("update buying_route_rule set agree_above = 1000"))
     world.commit()
     rfq = _rfq(world, outbox)
-    _quote(
-        world, rfq, "S1", "100"
-    )  # 100 x 100 = Rs 10,000, above the Rs 1,000 limit, one quote of two
+    _quote(world, rfq, "S1", "100")  # 100 x 100 = Rs 10,000, above the Rs 1,000 limit, one quote of two
 
     with pytest.raises(quotes.QuoteError, match="reason is required"):
         quotes.award(world, rfq, {1: "S1"}, user(world.info["buyer"]), as_of=TODAY)
@@ -589,10 +510,7 @@ def test_too_few_counting_quotes_above_the_route_limit_waits_for_the_purchase_ma
         reason="only one replied",
         as_of=TODAY,
     )
-    assert (
-        waiting.proposal_id is not None
-        and world.execute(text("select count(*) from award")).scalar_one() == 0
-    )
+    assert waiting.proposal_id is not None and world.execute(text("select count(*) from award")).scalar_one() == 0
     proposals.approve(world, waiting.proposal_id, world.info["director"])
     assert world.execute(text("select supplier_code from award")).scalar_one() == "S1"
 
@@ -601,36 +519,17 @@ def test_a_category_only_prospects_can_quote_for_gets_an_rfq_that_goes_out_once_
     world: Session, outbox: Outbox
 ) -> None:  # noqa: F811
     code, _ = _register(world, category="C3")
-    no = _request(
-        world, "R-P-C3", [("R", "1", None, "C3")]
-    )  # no active supplier is approved for C3
+    no = _request(world, "R-P-C3", [("R", "1", None, "C3")])  # no active supplier is approved for C3
     service.source_request(world, world.info["slug"], no, as_of=TODAY)
 
-    rfq = str(
-        world.execute(
-            text("select no from rfq where request_no = :n"), {"n": no}
-        ).scalar_one()
-    )
+    rfq = str(world.execute(text("select no from rfq where request_no = :n"), {"n": no}).scalar_one())
     assert world.execute(text("select count(*) from rfq_supplier")).scalar_one() == 0
-    assert (
-        world.execute(
-            text("select count(*) from proposal where action = 'rfq.send'")
-        ).scalar_one()
-        == 0
-    )
-    assert "invite a prospect" in str(
-        world.execute(text("select note from rfq")).scalar_one()
-    )
+    assert world.execute(text("select count(*) from proposal where action = 'rfq.send'")).scalar_one() == 0
+    assert "invite a prospect" in str(world.execute(text("select note from rfq")).scalar_one())
 
     rfq_prospects.invite(world, rfq, code, world.info["buyer"])
 
-    waiting = (
-        world.execute(
-            text("select payload->>'rfq_no' from proposal where action = 'rfq.send'")
-        )
-        .scalars()
-        .all()
-    )
+    waiting = world.execute(text("select payload->>'rfq_no' from proposal where action = 'rfq.send'")).scalars().all()
     assert waiting == [rfq]  # sent only once the buyer confirms, like any RFQ (D42)
 
 
@@ -644,19 +543,12 @@ def test_the_deadline_of_a_conditional_award_counts_from_the_business_day_it_was
     for supplier, price in (("S1", "100"), ("S2", "101"), (code, "90")):
         _quote(world, rfq, supplier, price)
     quotes.award(world, rfq, {1: code}, user(world.info["buyer"]), as_of=TODAY)
-    world.execute(
-        text("update award set at = '2026-10-01T10:00:00+05:30'")
-    )  # the clock, not the business day
+    world.execute(text("update award set at = '2026-10-01T10:00:00+05:30'"))  # the clock, not the business day
     world.commit()
 
     assert world.execute(text("select awarded_on from award")).scalar_one() == TODAY
     due = rfq_prospects.deadline(world, TODAY)
-    assert (
-        rfq_prospects.lapse_due(
-            world, world.info["slug"], date.fromordinal(due.toordinal() - 1)
-        )
-        == []
-    )
+    assert rfq_prospects.lapse_due(world, world.info["slug"], date.fromordinal(due.toordinal() - 1)) == []
     assert rfq_prospects.lapse_due(world, world.info["slug"], due) == [f"{rfq}/1"]
 
 
@@ -672,24 +564,16 @@ def test_activating_a_prospect_queues_the_orders_its_conditional_awards_wait_for
     for supplier, price in (("S1", "100"), ("S2", "101"), (code, "90")):
         _quote(world, rfq, supplier, price)
     quotes.award(world, rfq, {1: code}, user(world.info["buyer"]), as_of=TODAY)
-    request_no = str(
-        world.execute(
-            text("select request_no from rfq where no = :n"), {"n": rfq}
-        ).scalar_one()
-    )
+    request_no = str(world.execute(text("select request_no from rfq where no = :n"), {"n": rfq}).scalar_one())
     with tenants.control_engine().begin() as c:
-        c.execute(
-            text("delete from job where tenant_slug = :t"), {"t": world.info["slug"]}
-        )
+        c.execute(text("delete from job where tenant_slug = :t"), {"t": world.info["slug"]})
 
     supplier_status._order_waiting_awards(world, world.info["slug"], code)
 
     with tenants.control_engine().begin() as c:
         queued = (
             c.execute(
-                text(
-                    "select payload->>'request_no' from job where tenant_slug = :t and kind = 'order_request'"
-                ),
+                text("select payload->>'request_no' from job where tenant_slug = :t and kind = 'order_request'"),
                 {"t": world.info["slug"]},
             )
             .scalars()
