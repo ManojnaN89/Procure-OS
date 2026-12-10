@@ -482,7 +482,8 @@ MENUS = {
     "Planner": ["Dashboard", "Production orders", "Items"],
     "Approver": ["Dashboard", "Master Data", "Suppliers", "Approvals"],
     "AP": ["Dashboard", "Invoices", "Overview"],
-    "Finance": ["Dashboard", "Payments", "Reconciliation"],
+    # Period close is in the Finance menu (owner 11 Dec)
+    "Finance": ["Dashboard", "Payments", "Reconciliation", "Period close"],
 }
 
 

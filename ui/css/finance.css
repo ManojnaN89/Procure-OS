@@ -102,3 +102,9 @@
 .fin-slot { display: contents; }
 .fin-toolbar label.field { display: inline-flex; align-items: center; gap: var(--space-2); margin: 0; white-space: nowrap; font-size: var(--type-label, 12px); color: var(--color-text-muted); }
 .fin-toolbar label.field input { inline-size: 130px; min-height: 32px; height: 32px; padding: 0 var(--space-3); font-size: var(--text-base); color: var(--color-text); }
+/* a phone: the one-row toolbar wraps (chips, then the filter and the search on their own lines), so no page scrolls sideways */
+@media (max-width: 760px) {
+  .fin-toolbar, .fin-toolbar .suite-filters, .fin-toolbar .suite-list-tools-end { flex-wrap: wrap; }
+  .fin-toolbar .suite-list-tools-end, .fin-toolbar .suite-list-tools-end > * { inline-size: 100%; }
+  .fin-toolbar input[type="search"], .fin-toolbar select { inline-size: 100%; max-inline-size: none; flex: 1 1 auto; }
+}
