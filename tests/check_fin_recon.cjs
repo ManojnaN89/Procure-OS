@@ -151,7 +151,7 @@ test("received not invoiced: both tables are work lists, supplier lines narrow b
   await Reconciliation.loadGrni();
   const host = body.querySelector("[data-grni-tables]");
   assertList(host.innerHTML, 2);
-  assert.deepEqual(verbsOf(host.innerHTML), ["Review", "Review"]);
+  assert.deepEqual(verbsOf(host.innerHTML), ["View", "View"], "nothing is decided here: the supplier row narrows the list, a line opens its balance");
   assert.match(host.innerHTML, /Received, not invoiced by supplier/);
   assert.doesNotMatch(host.innerHTML, /GRNI/);
 });
@@ -247,7 +247,7 @@ test("the statements list and the month register are work lists; the month is a 
   const table = list.querySelector("[data-statement-table]").innerHTML;
   assertList(table, 2);
   assert.deepEqual(verbsOf(table), ["Review", "View"]);
-  assert.match(table, /title="Amount differs 2 · only theirs 1 · only ours 0">3</);
+  assert.match(table, /title="Amount differs 2 · missing in our books 1 · missing on their statement 0">3</);
 
   const months = stub(), preview = stub(), budget = stub();
   const view = views({ data: {

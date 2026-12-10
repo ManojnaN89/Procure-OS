@@ -50,6 +50,7 @@ const CloseView = {
   },
 
   async render(container, { workSection, id } = {}) {
+    FinKit.styles();
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div><h1>Period close</h1></div><div class="page-actions" data-close-actions></div>

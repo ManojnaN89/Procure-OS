@@ -94,7 +94,7 @@
   }
 
   /** A pre-formatted rupee text ("₹1,23,456.50") back to a decimal string, so the list shows it with paise. */
-  const rawMoney = (value) => /^₹[\d,]+(?:\.\d{1,2})?$/.test(plain(value).trim()) ? plain(value).replace(/[₹,]/g, "") : null;
+  const rawMoney = (value) => /^-?₹[\d,]+(?:\.\d{1,2})?$/.test(plain(value).trim()) ? plain(value).trim().replace(/[₹,]/g, "") : null;
 
   /** The status of a row: plain words, a chip only when someone must act (a hold or an overdue item). */
   function rowStatus(row) {

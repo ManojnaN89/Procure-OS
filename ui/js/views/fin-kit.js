@@ -73,6 +73,21 @@ const FinKit = {
     return UI.recordTrail({ label, steps, now, compact: true, plain: true });
   },
 
+  /** A document's stored state in the words of the Finance screens; an unknown code reads with its underscores as spaces. */
+  WORDS: {
+    proposed: "Waiting for approval", submitted: "Waiting for approval", pending: "Waiting", approved: "Approved",
+    issued: "Issued", sent: "Sent to supplier", acknowledged: "Confirmed by supplier", part_received: "Partly received",
+    received: "Received", accepted: "Accepted", posted: "Received", matched: "Matched", blocked: "On hold",
+    awaiting_approval: "Waiting for approval", awaiting_authorisation: "Waiting for authorisation", part_paid: "Partly paid",
+    paid: "Paid", file_generated: "Bank file made", in_file: "In the bank file", recorded: "Waiting for the bank",
+    settled: "Settled by the bank", failed: "Returned by the bank", reversed: "Reversed", cancelled: "Cancelled",
+    closed: "Closed", rejected: "Rejected", draft: "Draft",
+  },
+  word(code) {
+    if (code == null || code === "") return "—";
+    return this.WORDS[String(code).toLowerCase()] || Terms.plain(code);
+  },
+
   /** The Finance pages' own stylesheet. */
   styles() { UI.loadStyles("/css/finance.css"); },
 };
