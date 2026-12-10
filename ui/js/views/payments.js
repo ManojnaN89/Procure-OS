@@ -17,10 +17,10 @@ const PaymentsView = {
   esc(value) { return escapeHtml(value); },
 
   STATUS: {
-    proposed: "Waiting for approval", approved: "Approved", file_generated: "Bank file made", paid: "Paid",
+    proposed: "Waiting for approval", approved: "Approved", file_generated: "In the bank file", paid: "Paid",
     cancelled: "Cancelled", planned: "Planned", ready_for_file: "Awaiting bank file",
-    in_file: "In the bank file", recorded: "Recorded, waiting for the bank",
-    settled: "Settled by the bank", failed: "Returned by the bank", reversed: "Reversed",
+    in_file: "In the bank file", recorded: "Sent to bank",
+    settled: "Paid", failed: "Returned by the bank", reversed: "Reversed",
     requested: "Requested", in_run: "In a payment run", recovering: "Recovering", recovered: "Recovered",
     used: "Used", rejected: "Rejected",
   },
@@ -61,6 +61,8 @@ const PaymentsView = {
     FinKit.styles();
     // the sub-paths of the old menu (`#/payments/due`, `/runs`, `/tds`) and a run's number share one position
     if (["tds", "advances"].includes(id)) { workSection = id; id = undefined; }
+    // tax at source is a tab of the Payments page
+    if (workSection === "tds") { view = "tds"; workSection = undefined; }
     const asView = FinancePayments.ALIASES[id];
     if (asView && !workSection) { view = view || asView; id = undefined; }
     if (id?.startsWith("PAY-") || (!id && payment)) {
@@ -77,7 +79,7 @@ const PaymentsView = {
     }
     if (id && workSection !== "advances") return FinancePayments.run(container, id, payment);
     // the plan preview of "due by" (a dashboard link) and the TDS and advance pages keep their own screens
-    const old = ["tds", "advances"].includes(workSection) || filter === "pay_by";
+    const old = workSection === "advances" || filter === "pay_by";
     if (!old) return FinancePayments.page(container, { view, change, id, filter });
     return this.renderList(container, workSection, { on, window, filter, id, advances });
   },
@@ -702,7 +704,7 @@ const PaymentsView = {
     return `/api/vendors/${encodeURIComponent(row.supplier.id)}/bank-review/${row.candidate_id}`;
   },
 
-  bankReview(row) {
+  bankReview(row, { rejectInMore = false } = {}) {
     const candidate = row.candidate_id;
     const canReview = !candidate || row.review?.can_review && row.review?.status === "pending";
     const callback = row.review?.callback;
@@ -717,13 +719,13 @@ const PaymentsView = {
       <label>Verification method<select name="method" required><option value="">Choose a method</option>
         ${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(UI.sentenceCase(String(method).replaceAll("_", " ")))}</option>`).join("")}</select></label>
       <label>Proof of account<input type="file" name="proof" accept=".pdf,.png,.jpg,.jpeg"${row.evidence_id ? "" : " required"}></label>
-      ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary"${candidate ? " disabled" : ""}>Verify bank account</button>` })}
+      ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary"${candidate ? " disabled" : ""}>Verify and make live</button>` })}
       <div data-bank-result role="status"></div>
     </form>` : UI.recordEmpty("Verification options are unavailable.");
-    const reject = candidate && canReview ? `<details class="card card-body"><summary>Reject change</summary>
+    const reject = candidate && canReview ? `<div data-bank-reject-box${rejectInMore ? " hidden" : ""}><details class="card card-body"><summary>Reject change</summary>
       <form class="form-grid u-mt-2" data-bank-reject><label>Rejection reason<input name="reason" required maxlength="500"></label>
         <button type="submit" class="btn btn-danger">Reject change</button><div role="status"></div>
-      </form></details>` : "";
+      </form></details></div>` : "";
     const current = row.currentBank;
     const accounts = `<div class="card-grid">
       ${UI.card({ title: "Current account", body: current
@@ -744,7 +746,7 @@ const PaymentsView = {
       status: UI.statusChip("Pending verification", "waiting"), owner: "Finance",
       nextStep: "Check the proof and verify the account",
       facets: [["Submitted", row.submitted_at ? UI.date(row.submitted_at) : ""],
-        ["Supplier phone on file", this.esc(row.contactPhone || "")]],
+        ["Number to call", this.esc(row.contactPhone || "")]],
       items: accounts, body: UI.card({ title: "Checks", body: UI.facts([
         ["Proof of account", proof],
         ["Call-back to the number on file", callback ? UI.statusChip("Done", "approved", { act: false })
@@ -832,8 +834,29 @@ const PaymentsView = {
 
   // ------------------------------------------------------------------ tab: tax at source to confirm
 
-  async tds(container) {
-    const body = document.getElementById("paymentBody");
+  /**
+   * What a tax row is for, in plain words: the table's own "nature of payment" cut at its first aside ("Purchase of goods by
+   * buyer with turnover > Rs 10 cr" becomes "Purchase of goods"). The words come from the tax section reference data
+   * (`row.nature`); a row without them reads as its code alone.
+   */
+  plainNature(nature) {
+    return String(nature || "").split(/\s+\(|;|\s+by\s+|\s+incl\./i)[0].trim();
+  },
+  natureCell(row) {
+    const plain = this.plainNature(row.nature);
+    const legal = [row.nature, row.section ? `Section ${row.section}` : "", `${formatQty(row.rate)}%`].filter(Boolean).join(" · ");
+    return UI.tableText(plain ? `${plain} · ${row.section_code}` : row.section_code || "—", "", legal);
+  },
+  /** Where the section came from: the item category is a rule's answer; the supplier's default always needs a person. */
+  sectionFrom(row) {
+    if (row.from_category === true) return UI.tableText("Item category", "", "The item category names this section");
+    if (row.from_category === false) return UI.tableText("Supplier's default", "", "The item has no section; the supplier record names it, so a person confirms it");
+    return "—";
+  },
+
+  // ------------------------------------------------------------------ tab: tax at source to confirm
+
+  async tds(container, body = document.getElementById("paymentBody")) {
     if (!body) return;
     // The tab is the same for every role; only the tax owner confirms the rows.
     if (!Auth.can("tds.confirm")) {
@@ -844,47 +867,59 @@ const PaymentsView = {
     try {
       const rows = await API.getJSON("/api/tds?status=proposed");
       if (!document.body.contains(body)) return;
-      body.innerHTML = rows.length ? UI.card({
-        title: FinKit.term("tax_at_source").replace("</span>", " to confirm</span>"),
-        body: `<form id="tdsForm">${UI.dataTable({
-          label: "Tax at source to confirm", select: true, open: true, worklist: true,
-          columns: [{ key: "supplier", label: this.supplierWord() }, { key: "invoice", label: "Invoice", type: "doc" },
-            { key: "section", label: "Section", width: 200 }, { key: "base", label: "Taxable amount", type: "money" },
-            { key: "rate", label: "Rate", numeric: true, width: 80 }, { key: "amount", label: "Tax at source", type: "money" }, UI.nextStepColumn()],
-          rows: rows.map((row) => ({
-            key: row.id, values: { base: row.base, rate: row.rate, amount: row.amount },
+      const refresh = () => FinancePayments.page(container, { view: "tds" });
+      let query = "";
+      body.innerHTML = `<form id="tdsForm"><div data-tds-bar></div><div class="card" data-tds-table></div><div id="tdsNote" class="field-error text-sm" role="status"></div></form><div data-tds-preview></div>`;
+      const bar = body.querySelector("[data-tds-bar]");
+      const host = body.querySelector("[data-tds-table]");
+      const form = body.querySelector("#tdsForm");
+      let table;
+      const draw = () => {
+        const lower = query.toLowerCase();
+        const shown = rows.filter((row) => !lower || [row.invoice, row.supplier, row.invoice_no].join(" ").toLowerCase().includes(lower));
+        host.innerHTML = FinKit.table({
+          label: "Tax at source to confirm", select: rows.length > 0, open: true, worklist: true, emptyText: "No tax at source waits for you.",
+          columns: [{ key: "invoice", label: "Invoice no.", type: "doc" }, { key: "supplier", label: this.supplierWord() },
+            { key: "section", label: "Nature of payment", width: 190 }, { key: "from", label: "Section from", type: "person" },
+            { key: "base", label: "Taxable", type: "money" }, { key: "amount", label: "Tax", type: "money" }, UI.nextStepColumn()],
+          rows: shown.map((row) => ({
+            key: row.id, values: { base: row.base, rate: row.rate, amount: row.amount }, selectable: row.from_category !== false,
             cells: { supplier: UI.recordButton(row.supplier || "Supplier"),
               invoice: `<span title="Supplier's invoice ${this.esc(row.invoice_no || "")}">${this.invoiceLink(row.invoice)}</span>`,
-              section: UI.tableText(`${row.section} · ${row.section_code}`),
-              base: UI.listMoney(row.base), rate: `${this.esc(formatQty(row.rate))}%`, amount: UI.listMoney(row.amount),
-              actions: UI.nextStep("Confirm", { data: { rowOpen: "" } }) },
+              section: this.natureCell(row), from: this.sectionFrom(row),
+              base: UI.listMoney(row.base), amount: UI.listMoney(row.amount),
+              actions: UI.nextStep(row.from_category === false ? "Review" : "Confirm", { data: { rowOpen: "" } }) },
           })),
-        })}
-          ${UI.decisionBar({ label: "Confirm tax at source",
-            fields: '<label class="field">Different section (optional)<input id="tdsSection"></label><label class="field">Reason for a different section<input id="tdsReason"></label>',
-            actions: '<button type="submit" class="btn btn-primary" disabled>Confirm selected</button>',
-          })}
-          <div id="tdsNote" class="field-error text-sm" role="status"></div></form><div data-tds-preview></div>`,
-      }) : UI.emptyState({ title: "No tax at source to confirm", compact: true });
-      const form = document.getElementById("tdsForm");
-      const submit = form?.querySelector('button[type="submit"]');
-      const table = form && UI.bindTable(form, {
-        onSelection: (ids) => { submit.disabled = !ids.length; },
-        onOpen: (key, opener) => {
-          const row = rows.find((entry) => String(entry.id) === key);
-          if (row) this.previewTax(body.querySelector("[data-tds-preview]"), row, opener, container);
-        },
+          foot: shown.length ? { supplier: "Total", base: FinKit.totalMoney(shown.map((row) => row.base)), amount: FinKit.totalMoney(shown.map((row) => row.amount)) } : null,
+        });
+        table = UI.bindTable(host, {
+          onSelection: (ids) => {
+            const confirm = bar.querySelector("[data-tds-confirm]");
+            if (confirm) { confirm.disabled = !ids.length; confirm.textContent = `Confirm selected${ids.length ? ` (${ids.length})` : ""}`; }
+          },
+          onOpen: (key, opener) => {
+            const row = rows.find((entry) => String(entry.id) === key);
+            if (row) this.previewTax(body.querySelector("[data-tds-preview]"), row, opener, container);
+          },
+        });
+        UI.enhanceTables(host);
+      };
+      bar.innerHTML = FinKit.listToolbar({
+        chips: UI.filterChips({ label: "Tax at source views", items: [{ key: "confirm", label: "To confirm", count: rows.length, active: true }] }),
+        extra: rows.length ? '<button type="submit" class="btn btn-sm" data-tds-confirm disabled>Confirm selected</button>' : "",
+        search: `<label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search tax at source</span>
+          <input type="search" placeholder="Invoice or supplier" data-tds-search></label>`,
       });
-      if (form) form.addEventListener("submit", async (event) => {
+      UI.bindSearch(bar.querySelector("[data-tds-search]"), (value) => { query = value; draw(); });
+      draw();
+      // the rows that are fine are confirmed together, as the tax table worked them out; a changed section is made in the side panel
+      form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const ids = table.selected().map(Number);
         const note = document.getElementById("tdsNote");
         if (!ids.length) { note.textContent = "Select at least one tax row."; return; }
-        const section = document.getElementById("tdsSection").value.trim();
-        const reason = document.getElementById("tdsReason").value.trim();
-        await this.confirmTax(submit, note, ids, section, reason, () => this.tds(container));
+        await this.confirmTax(form.querySelector("[data-tds-confirm]"), note, ids, "", "", refresh);
       });
-      UI.enhanceTables(body);
     } catch { if (document.body.contains(body)) body.innerHTML = UI.errorState({ title: "Tax rows could not load", text: "Reload the page; if it still fails, tell your administrator." }); }
   },
 
@@ -908,7 +943,7 @@ const PaymentsView = {
       this.confirmTax(form.querySelector("button[type=submit]"), note, [Number(row.id)],
         form.elements.section.value.trim(), form.elements.reason.value.trim(), () => {
           panel.querySelector("[data-close-panel]").click();
-          return this.tds(container);
+          return FinancePayments.page(container, { view: "tds" });
         });
     };
   },

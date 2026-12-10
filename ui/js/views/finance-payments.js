@@ -8,13 +8,13 @@
  * page re-uses PaymentsView's controls and forms (approve, bank file, record, statement import); it only lays them out.
  */
 const FinancePayments = {
-  VIEWS: [["to-pay", "To pay"], ["runs", "Payment runs"], ["bank", "Bank account checks"]],
+  VIEWS: [["to-pay", "To pay"], ["runs", "Payment runs"], ["tds", "Tax at source"], ["bank", "Bank account checks"]],
   // old sub-paths and the tab each now shows
-  ALIASES: { due: "to-pay", "to-pay": "to-pay", runs: "runs", bank: "bank", "bank-verification": "bank" },
+  ALIASES: { due: "to-pay", "to-pay": "to-pay", runs: "runs", tds: "tds", bank: "bank", "bank-verification": "bank" },
   BUCKETS: [["overdue", "Overdue"], ["this_week", "This week"], ["next_week", "Next week"], ["later", "Later"]],
-  RUN_STATES: [["proposed", "Waiting for approval"], ["approved", "Approved"], ["file_generated", "Bank file made"],
-    ["paid", "Paid"], ["failed", "Payment failed"], ["cancelled", "Cancelled"]],
-  RUN_TONES: { proposed: "waiting", approved: "done", file_generated: "info", paid: "done", failed: "blocked", cancelled: "draft" },
+  RUN_STATES: [["proposed", "Waiting for approval"], ["failed", "Returned by the bank"], ["approved", "Approved"], ["file_generated", "In the bank file"],
+    ["paid", "Paid"], ["cancelled", "Cancelled"]],
+  RUN_TONES: { proposed: "waiting", approved: "approved", file_generated: "sent", paid: "paid", failed: "rejected", cancelled: "draft" },
 
   esc(value) { return escapeHtml(value); },
   href(view, extra = {}) {
@@ -31,36 +31,51 @@ const FinancePayments = {
 
   // ------------------------------------------------------------------ the page
 
+  /** The tabs this person may open, in the one row: To pay, Payment runs, Tax at source, Bank account checks. */
+  visibleViews() {
+    const reads = PaymentsView.canRead();
+    return this.VIEWS.filter(([key]) => (key === "tds" ? Auth.can("tds.confirm") : reads));
+  },
+
   async page(container, params = {}) {
     const turn = Router.turn;
     FinKit.styles();
-    const view = params.change ? "bank" : this.viewOf(params);
-    container.innerHTML = `${UI.pageHeader({ title: "Payments", fixed: true })}<div id="payTabs"></div>
+    const visible = this.visibleViews();
+    const asked = params.change ? "bank" : this.viewOf(params);
+    const view = visible.some(([key]) => key === asked) ? asked : visible[0]?.[0] || "to-pay";
+    container.innerHTML = `${FinKit.listHead("Payments")}<div id="payTabs"></div>
       <div id="payBody">${UI.loadingState(4, "Loading payments")}</div>`;
     const tabs = container.querySelector("#payTabs");
     const body = container.querySelector("#payBody");
-    let toPay;
-    let changes;
+    const reads = PaymentsView.canRead();
+    let toPay = { rows: [] };
+    let changes = [];
+    let taxRows = [];
+    let runs = [];
     try {
-      [toPay, changes] = await Promise.all([API.getJSON("/api/payment-runs/to-pay"), API.getJSON("/api/supplier-bank-changes")]);
+      [toPay, changes, runs, taxRows] = await Promise.all([
+        reads ? API.getJSON("/api/payment-runs/to-pay") : toPay, reads ? API.getJSON("/api/supplier-bank-changes") : changes,
+        reads ? API.getJSON("/api/payment-runs") : runs, Auth.can("tds.confirm") ? API.getJSON("/api/tds?status=proposed").catch(() => []) : taxRows,
+      ]);
     } catch (error) {
       if (container.isConnected && turn === Router.turn) container.innerHTML = error.status === 403
         ? UI.noAccess({ what: "payments", error }) : UI.errorState({ title: "Payments could not load" });
       return;
     }
     if (!container.isConnected || turn !== Router.turn) return;
+    const needsYou = runs.filter((run) => ["proposed", "failed"].includes(this.runState(run))).length;
     const draw = (key) => {
-      tabs.innerHTML = UI.filterChips({ label: "Payment views", items: this.VIEWS.map(([name, label]) => ({
-        key: name, label, active: name === key,
-        count: name === "to-pay" ? toPay.rows.length : name === "bank" ? changes.length : null,
-      })) });
-      UI.bindFilterChips(tabs, (next) => {
+      tabs.innerHTML = FinKit.pageTabs(visible.map(([name, label]) => ({
+        key: name, label, count: { "to-pay": toPay.rows.length, runs: needsYou, tds: taxRows.length, bank: changes.length }[name] || "",
+      })), key, "Payments sections");
+      FinKit.bindPageTabs(tabs, (next) => {
         Router.rememberFilters({ view: next === "to-pay" ? null : next, change: null, filter: null });
         draw(next);
       });
       if (key === "to-pay") this.toPay(body, toPay, params);
-      else if (key === "runs") void this.runs(body, params);
-      else this.bankChanges(container, body, changes, params);
+      else if (key === "runs") void this.runs(body, params, runs);
+      else if (key === "tds") void PaymentsView.tds(container, body);
+      else this.bankChanges(container, body, changes, params, toPay);
     };
     draw(view);
   },
@@ -201,61 +216,111 @@ const FinancePayments = {
     return run.status === "proposed" || run.status === "approved" || run.status === "file_generated" || run.status === "paid"
       ? run.status : "proposed";
   },
-  /** A run's status: a chip only while it waits for approval or a payment failed; every other state is plain words. */
-  runPill(run, { header = false } = {}) {
+  /** A run's status: a pill only while it waits for approval or the bank sent a payment back; every other state is plain words. */
+  runPill(run, { header = false, reason = "" } = {}) {
     const key = this.runState(run);
     const label = this.RUN_STATES.find(([name]) => name === key)[1];
-    return UI.statusChip(label, this.RUN_TONES[key], { act: header || ["proposed", "failed"].includes(key) });
+    return UI.statusChip(label, this.RUN_TONES[key], { act: header || ["proposed", "failed"].includes(key), reason });
   },
 
-  /** The word on a run's button: Review while anything is still to do (approve, bank file, payments), View once it is done. */
+  /** The word on a run's button: Review while a person must act (approve, a returned payment), View otherwise. */
   runVerb(run) {
-    return ["paid", "cancelled"].includes(this.runState(run)) ? "View" : "Review";
+    return ["proposed", "failed"].includes(this.runState(run)) ? "Review" : "View";
   },
 
-  async runs(body, { filter } = {}) {
-    body.innerHTML = UI.loadingState(4, "Loading payment runs");
-    let rows;
-    try {
-      rows = await API.getJSON("/api/payment-runs");
-    } catch (error) {
-      if (body.isConnected) body.innerHTML = error.status === 403 ? UI.noAccess({ what: "payment runs", error })
-        : UI.errorState({ title: "Payment runs could not load" });
-      return;
+  /** Who a run pays, from its payments: two names, then "and 3 more". Read once per run and kept. */
+  runNames: new Map(),
+  async readRunNames(ids, paint) {
+    const queue = ids.filter((id) => !this.runNames.has(id));
+    for (const id of ids.filter((entry) => this.runNames.has(entry))) paint(id, this.runNames.get(id));
+    const next = async () => {
+      while (queue.length) {
+        const id = queue.shift();
+        try {
+          const run = await API.getJSON(`/api/payment-runs/${encodeURIComponent(id)}`);
+          const names = [...new Set((run.payments || []).map((payment) => payment.supplier).filter(Boolean))];
+          this.runNames.set(id, names);
+          paint(id, names);
+        } catch { /* the cell keeps its dash */ }
+      }
+    };
+    await Promise.all([next(), next(), next(), next()]);
+  },
+  namesText(names) {
+    if (!names.length) return "—";
+    return names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  },
+
+  async runs(body, { filter } = {}, preloaded = null) {
+    let rows = preloaded;
+    if (!rows) {
+      body.innerHTML = UI.loadingState(4, "Loading payment runs");
+      try {
+        rows = await API.getJSON("/api/payment-runs");
+      } catch (error) {
+        if (body.isConnected) body.innerHTML = error.status === 403 ? UI.noAccess({ what: "payment runs", error })
+          : UI.errorState({ title: "Payment runs could not load" });
+        return;
+      }
     }
     if (!body.isConnected) return;
-    const keys = this.RUN_STATES.slice(0, 5).map(([key]) => key);
-    let active = [...keys, "all"].includes(filter) ? filter : "all";
+    const isNeeds = (row) => ["proposed", "failed"].includes(this.runState(row));
+    const needs = rows.filter(isNeeds).length;
+    const keys = ["needs", ...this.RUN_STATES.map(([key]) => key), "all"];
+    // the list opens on the runs that need a person; with none it opens on All
+    let active = keys.includes(filter) ? filter : needs ? "needs" : "all";
+    let query = "";
+    const matches = (row, key) => key === "all" || (key === "needs" ? isNeeds(row) : this.runState(row) === key);
+    body.innerHTML = `<div data-run-toolbar></div><div class="card" data-run-table></div>`;
+    const bar = body.querySelector("[data-run-toolbar]");
+    const host = body.querySelector("[data-run-table]");
     const draw = () => {
-      const inState = (key) => rows.filter((row) => key === "all" || this.runState(row) === key);
-      body.innerHTML = `<div data-run-chips></div><div data-run-table></div>`;
-      const chips = body.querySelector("[data-run-chips]");
-      chips.innerHTML = UI.filterChips({ label: "Payment run status", items: [
-        ...this.RUN_STATES.slice(0, 5).map(([key, label]) => ({ key, label, count: inState(key).length, active: active === key })),
+      const count = (key) => rows.filter((row) => matches(row, key)).length;
+      const items = [
+        needs ? { key: "needs", label: "Needs you", count: needs, active: active === "needs" } : null,
+        ...this.RUN_STATES.filter(([key]) => count(key)).map(([key, label]) => ({ key, label, count: count(key), active: active === key })),
         { key: "all", label: "All", count: rows.length, active: active === "all" },
-      ] });
-      UI.bindFilterChips(chips, (key) => {
-        active = key;
-        Router.rememberFilters({ filter: key === "all" ? null : key });
-        draw();
-        body.querySelector(`[data-filter-key="${key}"]`)?.focus();
+      ].filter(Boolean);
+      bar.innerHTML = FinKit.listToolbar({
+        chips: UI.filterChips({ label: "Payment run status", items }),
+        search: `<label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search payment runs</span>
+          <input type="search" placeholder="Run, invoice or supplier" data-run-search value="${this.esc(query)}"></label>`,
       });
-      const shown = inState(active);
-      const host = body.querySelector("[data-run-table]");
-      host.innerHTML = UI.dataTable({
-        label: "Payment runs", open: true, worklist: true, empty: "No payment runs",
-        columns: [{ key: "run", label: "Number", type: "doc" }, { key: "owner", label: "Waiting for", type: "person" },
-          { key: "date", label: "Pay date", type: "date" }, { key: "invoices", label: "Invoices", type: "qty" },
-          { key: "status", label: "Status", type: "status" }, { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
+      UI.bindFilterChips(bar, (key) => {
+        active = key;
+        Router.rememberFilters({ filter: key === "needs" ? null : key });
+        draw();
+        bar.querySelector(`[data-filter-key="${key}"]`)?.focus();
+      });
+      const search = bar.querySelector("[data-run-search]");
+      UI.bindSearch(search, (value) => { query = value; drawTable(); search.focus(); });
+      drawTable();
+    };
+    const drawTable = () => {
+      const lower = query.toLowerCase();
+      const shown = rows.filter((row) => matches(row, active)
+        && (!lower || [row.id, ...(this.runNames.get(row.id) || [])].join(" ").toLowerCase().includes(lower)));
+      host.innerHTML = FinKit.table({
+        label: "Payment runs", open: true, worklist: true, emptyText: active === "needs" ? "No payment run needs you." : "No payment runs.",
+        columns: [{ key: "run", label: "Run no.", type: "doc" }, { key: "paying", label: "Paying" }, { key: "by", label: "Proposed by", type: "person" },
+          { key: "date", label: "Pay date", type: "date" }, { key: "status", label: "Status", type: "status" },
+          { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
         rows: shown.map((row) => ({
-          key: row.id, values: { date: row.run_date, invoices: row.invoices, amount: row.total, owner: row.next_approver || "" },
+          key: row.id, values: { date: row.run_date, amount: row.total, paying: (this.runNames.get(row.id) || []).join(" ") },
           cells: { run: UI.documentNumber(row.id, { href: PaymentsView.runHref(row.id) }),
-            owner: row.status === "proposed" && row.next_approver ? UI.tableText(row.next_approver) : "—",
-            date: row.run_date, invoices: this.esc(row.invoices ?? 0), amount: UI.listMoney(row.total), status: this.runPill(row),
-            actions: UI.nextStep(this.runVerb(row), { href: PaymentsView.runHref(row.id) } ) },
+            paying: `<span class="suite-cell-text" data-paying="${this.esc(row.id)}">…</span>`,
+            by: row.automatic ? UI.automatedAction(row.id) : UI.tableText("Finance"),
+            date: row.run_date, amount: UI.listMoney(row.total),
+            status: this.runPill(row, { reason: row.status === "proposed" && row.next_approver ? `Waiting for ${row.next_approver}` : this.runState(row) === "failed" ? "The bank returned a payment of this run" : "" }),
+            actions: UI.nextStep(this.runVerb(row), { href: PaymentsView.runHref(row.id) }) },
         })),
+        foot: shown.length ? { paying: "Total", amount: FinKit.totalMoney(shown.map((row) => row.total)) } : null,
       });
       UI.bindTable(host, { onOpen: (id) => { window.location.hash = PaymentsView.runHref(id); } });
+      void this.readRunNames(shown.map((row) => row.id), (id, names) => {
+        const cell = host.querySelector(`[data-paying="${CSS.escape(id)}"]`);
+        if (cell) { const text = this.namesText(names); cell.textContent = text; cell.title = names.join(", "); cell.closest("td")?.setAttribute("title", names.join(", ")); }
+      });
     };
     draw();
   },
@@ -269,26 +334,48 @@ const FinancePayments = {
       { act: mustAct, reason: FinKit.hint("bank_checks") });
   },
 
-  bankChanges(container, body, changes, params) {
+  bankChanges(container, body, changes, params, toPay = { rows: [] }) {
     if (params.change) {
       container.querySelector("#payTabs").innerHTML = "";
       void this.bankChange(container, body, changes, params.change);
       return;
     }
     const mayReview = Auth.can("supplier.verify_bank");
-    body.innerHTML = UI.dataTable({
-      label: FinKit.label("bank_checks"), empty: "No bank accounts waiting to be checked", open: true, worklist: true,
-      columns: [{ key: "supplier", label: UI.label("supplier", "Supplier") }, { key: "old", label: "Old account", width: 130 },
-        { key: "new", label: "New account", width: 130 }, { key: "by", label: "Requested by", type: "person" },
-        { key: "date", label: "Date", type: "date" }, { key: "status", label: "Status", type: "status" }, UI.nextStepColumn()],
-      rows: changes.map((row) => ({
-        key: row.key, values: { date: row.submitted_at, status: row.callback_at ? "done" : "waiting" },
-        cells: { supplier: UI.tableText(row.supplier), old: this.esc(row.old_account || "—"), new: this.esc(row.new_account),
-          by: UI.tableText(row.requested_by), date: FinKit.day(row.submitted_at), status: this.callback(row, mayReview),
-          actions: UI.nextStep(mayReview ? "Verify" : "View", { href: this.href("bank", { change: row.key }) }) },
-      })),
+    // what is due to each supplier while its change waits: its approved invoices in To pay
+    const due = (code) => FinKit.sumMoney(toPay.rows.filter((row) => row.supplier_code === code).map((row) => row.amount));
+    let query = "";
+    body.innerHTML = `<div data-bank-bar></div><div class="card" data-bank-table></div>`;
+    const bar = body.querySelector("[data-bank-bar]");
+    const host = body.querySelector("[data-bank-table]");
+    const draw = () => {
+      const lower = query.toLowerCase();
+      const shown = changes.filter((row) => !lower || [row.supplier, row.supplier_code].join(" ").toLowerCase().includes(lower));
+      host.innerHTML = FinKit.table({
+        label: FinKit.label("bank_checks"), emptyText: "No bank account change waits for a check.", open: true, worklist: true,
+        columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "supplier", label: UI.label("supplier", "Supplier") },
+          { key: "old", label: "Account now", type: "person" }, { key: "new", label: "New account", type: "person" },
+          { key: "date", label: "Asked on", type: "date" }, { key: "status", label: "Status", type: "status" },
+          { key: "due", label: "Due to them", type: "money" }, UI.nextStepColumn()],
+        rows: shown.map((row) => ({
+          key: row.key, values: { date: row.submitted_at, status: row.callback_at ? "done" : "waiting", due: due(row.supplier_code) },
+          cells: { code: UI.tableText(row.supplier_code), supplier: UI.tableText(row.supplier),
+            old: UI.tableText(row.old_account || "—", "", row.old_account ? "The account payments go to now" : "No account on file"),
+            new: UI.tableText(row.new_account, "", row.ifsc ? `IFSC ${row.ifsc}` : ""),
+            date: FinKit.day(row.submitted_at), status: this.callback(row, mayReview),
+            due: UI.listMoney(due(row.supplier_code)),
+            actions: UI.nextStep(mayReview ? "Verify" : "View", { href: this.href("bank", { change: row.key }) }) },
+        })),
+        foot: shown.length ? { supplier: "Total", due: FinKit.totalMoney(shown.map((row) => due(row.supplier_code))) } : null,
+      });
+      UI.bindTable(host, { onOpen: (key) => { window.location.hash = this.href("bank", { change: key }); } });
+    };
+    bar.innerHTML = FinKit.listToolbar({
+      chips: UI.filterChips({ label: "Bank account check views", items: [{ key: "verify", label: "To verify", count: changes.length, active: true }] }),
+      search: `<label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search bank account checks</span>
+        <input type="search" placeholder="Supplier" data-bank-search></label>`,
     });
-    UI.bindTable(body, { onOpen: (key) => { window.location.hash = this.href("bank", { change: key }); } });
+    UI.bindSearch(bar.querySelector("[data-bank-search]"), (value) => { query = value; draw(); });
+    draw();
   },
 
   /** Requested › Call-back › Verified: the call-back is made on the number already on file, then a second person verifies. */
@@ -321,10 +408,13 @@ const FinancePayments = {
     if (!row) { body.innerHTML = back + UI.emptyState({ title: "This bank account is no longer waiting to be checked", compact: true }); return; }
     const history = DocTimeline.tab(`/api/supplier-bank-changes/${encodeURIComponent(row.candidate_id)}/timeline`, "Nothing has happened to this bank account yet.", String(row.candidate_id));
     const mayVerify = Auth.can("supplier.verify_bank");
+    let phone = "";
     const header = (extra = {}) => UI.recordHeader({
       number: row.supplier_code, title: row.supplier,
+      more: mayVerify ? [UI.moreItem("Reject the change", { id: "bankRejectOpen", icon: "circle-x", danger: true })] : [],
       status: UI.statusChip(row.callback_at ? "Waiting for verification" : "Waiting for call-back", "waiting", { act: true, reason: FinKit.hint("bank_checks") }),
-      facts: this.bankFacts(row), trail: this.bankTrail(row), ...extra,
+      facts: phone ? [...this.bankFacts(row).filter(([label]) => label !== "IFSC"), ["Number to call", this.esc(phone)]] : this.bankFacts(row),
+      trail: this.bankTrail(row), ...extra,
     });
     const draw = (tabs, wire) => {
       body.innerHTML = back + header() + `<section class="card rec-doc-tabs">${UI.tabs("bankTabs", tabs, "checks")}</section>`;
@@ -341,13 +431,25 @@ const FinancePayments = {
       const [profile, review] = await Promise.all([API.getJSON(`/api/vendors/${code}/profile`),
         API.getJSON(`/api/vendors/${code}/bank-review/${row.candidate_id}`)]);
       if (!container.isConnected || turn !== Router.turn) return;
+      phone = profile.fields?.phone || "";
       const detail = { supplier: { id: row.supplier_code, name: row.supplier }, candidate_id: row.candidate_id,
         account_mask: row.new_account, ifsc: row.ifsc, evidence_id: row.evidence_id, submitted_at: row.submitted_at,
         methods: profile.bank_methods || [], currentBank: profile.bank?.verified ? profile.bank : null,
         contactPhone: profile.fields?.phone, review };
-      const options = PaymentsView.bankReview(detail);
+      const options = PaymentsView.bankReview(detail, { rejectInMore: true });
       draw([{ key: "checks", label: "Checks", html: `<div class="u-stack">${options.insight}${options.items}${options.body}${options.footer}</div>` }, history],
-        () => PaymentsView.wireBankReview(body, detail, container, { href: this.href("bank"), reload: () => this.page(container, { view: "bank" }) }));
+        () => {
+          PaymentsView.wireBankReview(body, detail, container, { href: this.href("bank"), reload: () => this.page(container, { view: "bank" }) });
+          // Reject is a row under More: it opens the reason beside the check
+          body.querySelector("#bankRejectOpen")?.addEventListener("click", (event) => {
+            event.target.closest("details")?.removeAttribute("open");
+            const box = body.querySelector("[data-bank-reject-box]");
+            if (!box) return;
+            box.hidden = false;
+            box.querySelector("details")?.setAttribute("open", "");
+            box.querySelector("input")?.focus();
+          });
+        });
     } catch (error) {
       if (body.isConnected) body.innerHTML = back + (error.status === 403 ? UI.noAccess({ what: "bank account checks", error })
         : UI.errorState({ title: "This bank account check could not load" }));
@@ -377,44 +479,75 @@ const FinancePayments = {
     this.drawRun(container, run, payment);
   },
 
-  /** The one button of a payment in a run: Confirm to record it paid, Review to correct it or look at a failed one, else View. */
+  /** The one button of a payment in a run: Confirm to record it paid, Review to correct it, else View. A returned payment opens its invoice (the run never pays it again). */
   paymentStep(payment, run, mayRecord) {
     const first = payment.invoices?.[0];
     const open = first ? PaymentsView.invoiceHref(first.id) : "#/payments/advances";
-    if (["failed", "reversed"].includes(payment.status)) return UI.nextStep("Review", { href: this.href("to-pay"), title: "The invoices are back in To pay; check the bank account first" });
+    if (["failed", "reversed"].includes(payment.status)) return UI.nextStep("Review", { href: open, title: "Open the invoice: the bank details come first" });
     if (mayRecord && payment.status === "in_file") return UI.nextStep("Confirm", { data: { recordOpen: payment.id }, title: "Record that the bank paid it" });
     if (mayRecord && ["recorded", "settled"].includes(payment.status)) return UI.nextStep("Review", { data: { recordOpen: payment.id }, title: "Correct the payment" });
     return UI.nextStep("View", { href: open });
   },
 
-  /** One line per payment: what it pays, its state, and the one thing to do next. */
+  /** One line per payment: Bank reference, Tax at source, Interest and Status only when some payment has them. */
   paymentRows(run) {
     const mayRecord = Boolean(run.can_record) && PaymentsView.canRecord();
-    return UI.dataTable({
-      label: "Payments in this run", empty: "No payments in this run", worklist: true,
-      columns: [{ key: "supplier", label: UI.label("supplier", "Supplier") }, { key: "invoice", label: "Invoice", type: "doc" },
-        { key: "account", label: "Account", width: 100 },
-        { key: "utr", label: "Bank reference", width: 130 }, { key: "status", label: "Status", type: "status" },
-        { key: "tax", label: "Tax at source", type: "money" }, { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
-      rows: (run.payments || []).map((payment) => {
+    const payments = run.payments || [];
+    const has = (key) => payments.some((payment) => (key === "utr" ? payment.utr : Number(payment[key])));
+    const afterFile = !["proposed", "approved"].includes(run.status);
+    const columns = [{ key: "supplier", label: UI.label("supplier", "Supplier") }, { key: "invoice", label: "Invoice", type: "doc" },
+      { key: "payby", label: "Pay by", type: "date" }, { key: "account", label: "Account", type: "person" },
+      ...(has("utr") ? [{ key: "utr", label: "Bank reference", type: "person" }] : []),
+      ...(has("tds") ? [{ key: "tax", label: "Tax at source", type: "money" }] : []),
+      ...(has("interest") ? [{ key: "interest", label: "Interest", type: "money" }] : []),
+      ...(afterFile ? [{ key: "status", label: "Status", type: "status" }] : []),
+      { key: "amount", label: "To pay", type: "money" }, UI.nextStepColumn()];
+    const foot = { supplier: "Total", amount: FinKit.totalMoney(payments.map((payment) => payment.amount)) };
+    if (has("tds")) foot.tax = FinKit.totalMoney(payments.map((payment) => payment.tds));
+    if (has("interest")) foot.interest = FinKit.totalMoney(payments.map((payment) => payment.interest));
+    return FinKit.table({
+      label: "Payments in this run", emptyText: "No payments in this run.", worklist: true, columns, foot: payments.length ? foot : null,
+      rows: payments.map((payment) => {
         const state = PaymentsView.paymentState(payment, run);
         const first = payment.invoices?.[0];
         const more = payment.invoices?.length > 1 ? ` + ${payment.invoices.length - 1} more` : "";
         const failed = ["failed", "reversed"].includes(payment.status);
+        const late = payment.due_date && payment.due_date < run.run_date;
+        const interest = Number(payment.interest) ? `<span class="is-late" title="Interest for paying after the MSMED Act limit, worked out by the system">${UI.listMoney(payment.interest)}</span>` : "—";
         return {
-          key: payment.id, values: { supplier: payment.supplier, amount: payment.amount, tax: payment.tds },
+          key: payment.id, values: { supplier: payment.supplier, amount: payment.amount, tax: payment.tds, interest: payment.interest, payby: payment.due_date },
           cells: {
-            supplier: UI.tableText(payment.supplier, "", [payment.supplier, payment.msme ? "Small supplier" : ""].filter(Boolean).join(" · ")),
+            supplier: UI.tableText(payment.supplier, "", [payment.supplier, payment.msme ? "Small supplier (MSMED Act)" : ""].filter(Boolean).join(" · ")),
             invoice: first ? `<span title="Supplier's invoice ${this.esc(first.number || "")}${this.esc(more)}">${PaymentsView.invoiceLink(first.id)}</span>`
               : payment.po_no ? `<span title="Advance on ${this.esc(payment.po_no)}">${PaymentsView.docNo(payment.po_no)}</span>` : PaymentsView.docNo(payment.id),
+            payby: payment.due_date ? `<span${late ? ' class="is-late"' : ""}>${this.esc(UI.listDate(payment.due_date))}</span>` : "—",
             account: `<span title="${this.esc(String(payment.mode || "").toUpperCase())}">${this.esc(payment.account_mask || "—")}</span>`,
             utr: payment.utr ? PaymentsView.docNo(payment.utr) : "—",
-            status: UI.statusChip(PaymentsView.STATUS[state] || state, failed ? "blocked" : "draft", { act: failed, reason: payment.fail_reason || "" }),
+            status: UI.statusChip(PaymentsView.STATUS[state] || state, failed ? "rejected" : "draft", { act: failed, reason: payment.fail_reason || "" }),
             tax: Number(payment.tds) ? `<span title="${this.esc(FinKit.hint("tax_at_source"))}">${UI.listMoney(payment.tds)}</span>` : "—",
-            amount: UI.listMoney(payment.amount), actions: this.paymentStep(payment, run, mayRecord),
+            interest,
+            amount: Number(payment.interest) ? `<span title="Invoice ${this.esc(UI.money(payment.invoice_total, true))} + interest ${this.esc(UI.money(payment.interest, true))}">${UI.listMoney(payment.amount)}</span>` : UI.listMoney(payment.amount),
+            actions: this.paymentStep(payment, run, mayRecord),
           },
         };
       }),
+    });
+  },
+
+  /** The bank file as a table people can read: the file's own columns in words, account numbers masked. */
+  bankFileTable(csv) {
+    const lines = String(csv || "").trim().split(/\r?\n/).map((line) => line.match(/("([^"]|"")*"|[^,]*)(,|$)/g)?.map((cell) => cell.replace(/,$/, "").replace(/^"|"$/g, "").replace(/""/g, '"')) || []);
+    const [head = [], ...body] = lines.filter((line) => line.length);
+    const labels = { payment_no: "Payment no.", beneficiary: "Beneficiary", account_no: "Account", ifsc: "IFSC", amount: "Amount", mode: "Mode", reference: "Reference" };
+    const money = (key) => key === "amount";
+    return FinKit.table({
+      label: "Bank file", worklist: true, emptyText: "The bank file has no payments.",
+      columns: head.map((key, index) => ({ key: `c${index}`, label: labels[key] || Terms.plain(key), sort: false,
+        ...(money(key) ? { type: "money" } : key === "payment_no" ? { type: "doc" } : {}) })),
+      rows: body.map((cells, row) => ({ key: row, cells: Object.fromEntries(head.map((key, index) => {
+        const value = cells[index] ?? "";
+        return [`c${index}`, key === "account_no" && value ? `••••${this.esc(value.slice(-4))}` : money(key) && value ? UI.listMoney(value) : this.esc(value)];
+      })) })),
     });
   },
 
@@ -433,54 +566,110 @@ const FinancePayments = {
     ] });
   },
 
+  /** The trail of a run: Proposed, Approval, Bank file, Sent to bank, Paid. A returned payment stops it at Sent to bank. */
+  runSteps(run, returned) {
+    const P = PaymentsView;
+    const day = (iso) => iso ? UI.date(iso, { short: true }) : "";
+    const who = run.automatic ? `${UI.autopilotStar()}Autopilot` : this.esc(UI.person(run.proposed_by, "", "Finance"));
+    const proposed = { name: "Proposed", state: "done", lines: [day(run.created_at), who] };
+    if (run.status === "cancelled") return [proposed, { name: "Cancelled", state: "stop", lines: [{ text: this.esc(run.cancel_reason || ""), title: run.cancel_reason || "" }] }];
+    const rank = { proposed: 1, approved: 2, file_generated: 3, paid: 4 }[run.status] ?? 1;
+    const settled = (run.payments || []).filter((payment) => payment.status === "settled");
+    const allPaid = settled.length && settled.length === (run.payments || []).filter((payment) => Number(payment.amount)).length;
+    const approver = run.awaiting_review ? "Finance review first" : P.pendingApprover(run);
+    const steps = [proposed,
+      { name: "Approval", state: rank > 1 ? "done" : "now",
+        lines: rank > 1 ? [day(run.approved_at), this.esc(UI.person(run.approved_by, "", ""))] : [run.needs_code && run.can_approve ? "Code needed" : "", approver ? `With ${this.esc(approver)}` : ""] },
+      { name: "Bank file", state: rank > 2 ? "done" : rank === 2 ? "now" : "todo", lines: [] }];
+    if (returned) {
+      const first = (run.payments || []).find((payment) => ["failed", "reversed"].includes(payment.status));
+      const reason = String(first?.fail_reason || "Returned by the bank").replace(/^Bank returned the transfer\.\s*/i, "");
+      steps.push({ name: "Sent to bank", state: "stop", lines: [{ text: `Returned ${day(first?.value_date || run.run_date)}`, tone: "red" }, { text: this.esc(reason), tone: "red", title: first?.fail_reason || "" }] });
+      return steps;
+    }
+    steps.push({ name: "Sent to bank", state: rank > 3 ? "done" : rank === 3 ? "now" : "todo", lines: [] },
+      { name: "Paid", state: allPaid ? "done" : rank === 4 ? "now" : "todo", lines: [] });
+    return steps;
+  },
+
+  /** The one sentence under the trail. */
+  runSentence(run, returned) {
+    const P = PaymentsView;
+    const approver = P.pendingApprover(run);
+    const late = (run.payments || []).filter((payment) => Number(payment.interest));
+    if (run.status === "cancelled") return `<b>Cancelled</b>${run.cancel_reason ? ` · ${this.esc(run.cancel_reason)}` : ""}`;
+    if (returned) {
+      const first = (run.payments || []).find((payment) => ["failed", "reversed"].includes(payment.status));
+      const reason = String(first?.fail_reason || "Returned by the bank").replace(/^Bank returned the transfer\.\s*/i, "");
+      const ids = (run.payments || []).filter((payment) => ["failed", "reversed"].includes(payment.status)).flatMap((payment) => (payment.invoices || []).map((entry) => entry.id));
+      return `<b>Returned by the bank${first?.value_date ? ` on ${UI.date(first.value_date, { short: true })}` : ""}</b> · <span class="is-red">${this.esc(reason)}</span>`
+        + `${ids.length ? ` · ${this.esc(ids.join(", "))} ${ids.length === 1 ? "is" : "are"} due again` : ""} · <span class="is-with">with Finance</span>`;
+    }
+    if (run.status === "proposed") {
+      const interest = late.length ? ` · <span class="is-red">${this.esc(late[0].supplier)}${late.length > 1 ? ` and ${late.length - 1} more are` : " is"} paid after the legal limit</span>` : "";
+      if (run.awaiting_review) return `<b>Waiting for Finance review</b>${interest}`;
+      return run.can_approve ? `<b>Waiting for your approval</b>${interest}` : `<b>Waiting for approval</b>${interest} · <span class="is-with">with ${this.esc(approver || "the approver")}</span>`;
+    }
+    if (run.status === "approved") return "<b>Approved</b> · make the bank file";
+    if (run.status === "file_generated") return "<b>In the bank file</b> · record what the bank paid, or import its statement in Reconciliation";
+    return "<b>Paid</b>";
+  },
+
   drawRun(container, run, payment) {
     const P = PaymentsView;
     const reload = () => this.run(container, run.id, payment);
     const controls = P.runControls(run, { preview: false });
     const head = P.runHeaderActions(controls, run);
-    const failed = (run.payments || []).filter((entry) => ["failed", "reversed"].includes(entry.status));
-    const approvals = (run.steps || []).map((step) => ({ ...step, status: step.approved_at ? "approved" : "pending" }));
+    const returned = P.returnedCount(run);
+    // the code field sits beside Approve in the status line; Reject is under More
+    const approveButton = run.can_approve ? controls.parts.find((part) => part.html.includes('id="approveRun"'))?.html || "" : "";
+    const codeField = run.can_approve && run.needs_code
+      ? `<span class="fin-code-field"><input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6-digit code" aria-label="One-time code from your email">
+          <button type="button" class="btn btn-sm fin-link" id="sendCode">Email me a code</button></span>` : "";
+    const action = approveButton ? `<span class="fin-status-end">${codeField}${approveButton}</span>` : head.primary;
     const forms = (run.payments || []).map((entry) => {
       const html = P.paymentForms(entry, run);
       return html && `<div data-pay-form-for="${this.esc(entry.id)}" hidden>${html}</div>`;
     }).join("");
-    const statement = P.statementImport(run);
+    const names = [...new Set((run.payments || []).map((entry) => entry.supplier))];
+    const interest = FinKit.sumMoney((run.payments || []).map((entry) => entry.interest));
+    const proposedBy = run.automatic ? `${UI.autopilotStar()}Autopilot` : this.esc(UI.person(run.proposed_by, "", "Finance"));
     const tabs = [
-      { key: "payments", label: "Payments", count: (run.payments || []).length, html: `${failed.length ? UI.callout("warning", "Payment failed", `<ul class="u-plain-list">${failed.map((entry) =>
-        `<li>${this.esc(entry.supplier)} · ${this.esc(entry.fail_reason || "Returned by the bank")}</li>`).join("")}</ul>
-        <p><a href="${this.esc(this.href("bank"))}">Check the supplier's bank account</a> · <a href="${this.esc(this.href("to-pay"))}">Pay again from To pay</a></p>`) : ""}
-        <div data-run-items>${this.paymentRows(run)}</div>${forms}${statement ? `<div class="fin-gap-top">${UI.card({ title: "Bank statement", body: statement })}</div>` : ""}
-        ${(run.removed || []).length ? UI.card({ title: "Left out", body: `<ul class="u-plain-list">${run.removed.map((item) =>
-          `<li>${P.docNo(item.item)} · ${this.esc(item.reason)}</li>`).join("")}</ul>` }) : ""}` },
-      { key: "approval", label: "Approval", html: approvals.length ? UI.approvalSteps(approvals, { pending: "Waiting", approved: "Approved", rejected: "Rejected" })
-        : UI.recordEmpty("No approval steps.") },
-      { key: "file", label: "Bank file", html: `${P.bankFilePanel(run)}${run.has_file ? "" : UI.recordEmpty("No bank file yet.")}` },
+      { key: "payments", label: "Payments", count: (run.payments || []).length, html: `<div data-run-items>${this.paymentRows(run)}</div>${forms}` },
+      ...((run.removed || []).length ? [{ key: "left", label: "Left out", html: `<ul class="u-plain-list fin-pad">${run.removed.map((item) =>
+        `<li>${P.docNo(item.item)} · ${this.esc(item.reason)}</li>`).join("")}</ul>` }] : []),
+      ...(run.has_file ? [{ key: "file", label: "Bank file", html: '<div data-run-file>' + UI.loadingState(2, "Loading the bank file") + '</div>' }] : []),
       { key: "tracker", label: "Tracker", html: `<div class="card trk">${this.runTracker(run)}</div>` },
       { key: "history", label: "History", html: `<div data-run-history></div><div data-payment-decisions></div><div data-record-activity></div>` },
     ];
     container.innerHTML = `${UI.backLink(this.href("runs"), "Payments")}
       <div class="rec-page">
       ${UI.recordHeader({
-        number: run.id, title: "Payment run", value: UI.listMoney(run.total), status: this.runPill(run, { header: true }),
-        facts: [["Pay date", UI.listDate(run.run_date)], ["Invoices", String(this.invoiceCount(run))],
+        number: run.id, title: `Payment run for ${UI.date(run.run_date)}`, value: UI.listMoney(run.total), status: this.runPill(run, { header: true }),
+        facts: [["Suppliers", String(names.length)],
           ["Tax at source", `<span title="${this.esc(FinKit.hint("tax_at_source"))}">${UI.listMoney(run.totals?.tds || "0")}</span>`],
-          run.status === "proposed" && P.pendingApprover(run) ? ["Waiting for", this.esc(P.pendingApprover(run))]
-            : ["Proposed by", run.automatic ? UI.automatedAction(run.id) : run.proposed_by ? this.esc(UI.person(run.proposed_by, "", "")) : ""]],
-        trail: P.runStage(run), primary: head.primary, more: head.more,
+          Number(interest) ? ["Interest", `<span title="Interest for paying after the MSMED Act limit, worked out by the system">${UI.listMoney(interest)}</span>`] : ["", ""],
+          ["Proposed", `${UI.date(run.created_at)}, ${proposedBy}`],
+          run.rule ? ["Approval rule", this.esc(P.ruleText(run.rule))] : ["", ""]],
+        primary: "", more: head.more,
       })}
+      ${FinKit.trailCard({ label: "Payment run progress", steps: this.runSteps(run, returned), status: this.runSentence(run, returned), action })}
       ${P.runTaxHold(run)}
-      ${controls.approvalFields ? UI.decisionBar({ label: "Payment run actions", fields: controls.approvalFields, actions: head.code }) : ""}
       ${Object.entries(head.confirm).map(([key, button]) => `<div data-reason-box="${key}" hidden>${UI.decisionBar({ label: "Reason",
         fields: controls.reasons.split("</label>").filter((html) => html.includes(`data-reason-field="${key}"`)).map((html) => html + "</label>").join(""),
         actions: `<button type="button" class="btn btn-sm" data-reason-close>Keep run</button>${button}` })}</div>`).join("")}
       <div id="runNote" class="field-error text-sm" role="status"></div>
-      ${run.cancel_reason ? UI.callout("warning", "Run cancelled", `<p>${this.esc(run.cancel_reason)}</p>`) : ""}
-      <section class="card rec-doc-tabs">${UI.tabs("runTabs", tabs, "payments")}</section></div>`;
+      ${FinKit.tabsCard("runTabs", tabs, "payments")}</div>`;
     const note = container.querySelector("#runNote");
     P.mountRunActivity(container, run);
     P.wireRun(container, run, note, reload);
     P.wirePaymentActions(container, run, note, reload);
     UI.bindTable(container.querySelector("[data-run-items]"));
+    const fileHost = container.querySelector("[data-run-file]");
+    if (fileHost) {
+      API.getJSON(`/api/payment-runs/${encodeURIComponent(run.id)}/file`).then(({ file }) => { if (fileHost.isConnected) fileHost.innerHTML = this.bankFileTable(file); })
+        .catch(() => { if (fileHost.isConnected) fileHost.innerHTML = UI.recordEmpty("The bank file could not be loaded."); });
+    }
     // Reject and Cancel under More open their reason first; the red button beside it does the deed
     ["rejectRun", "cancelRun"].forEach((key) => container.querySelector(`#${key}Open`)?.addEventListener("click", (event) => {
       event.target.closest("details")?.removeAttribute("open");
