@@ -46,8 +46,10 @@ def test_each_agent_has_exactly_the_tools_it_was_meant_to_have_and_all_of_them_o
     accounts = ag03.build_registry(shop)
 
     assert helper.names() == [
-        "compare_supplier_prices", "find_requests", "get_order", "get_request", "get_rfq", "get_supplier",
-        "list_orders", "my_pending_work", "stock_status",
+        "automation_levels", "company_readiness", "compare_supplier_prices", "deliveries", "find_records",
+        "find_requests", "get_order", "get_request", "get_rfq", "get_supplier", "invoice_blocks", "list_orders",
+        "monthly_price_variance", "msme_deadlines", "my_pending_work", "payments_due", "production_readiness",
+        "stock_status",
     ]  # fmt: skip
     assert accounts.names() == [
         "get_invoice", "get_order", "get_receipts", "invoices_on_order", "supplier_emails", "supplier_profile",

@@ -11,6 +11,7 @@ from test_approvals import (  # noqa: F401 - fixtures
     Logins,
     _audit,
     _headers,
+    _price_lines,
     _queued_for_sourcing,
     _request,
     _row,
@@ -159,6 +160,7 @@ def test_a_cancel_needs_a_reason_and_a_cancelled_request_cannot_be_cancelled_twi
 def test_an_approved_request_is_cancelled_until_the_buyer_has_started_buying_it(db: Session, logins: Logins) -> None:  # noqa: F811
     early = _mine(db, "R-C3", "5000.00")  # within the automatic band: approved at once
     started = _mine(db, "R-C4", "5000.00")
+    _price_lines(db, early, started)  # a request with no price or account cannot approve itself
     assert _submit(db, early).status == "approved" and _submit(db, started).status == "approved"
     db.execute(text("update request_line set status = 'sourcing' where request_no = :n"), {"n": started})
     db.commit()
@@ -302,6 +304,7 @@ def test_a_request_that_approves_itself_tells_the_requester_and_a_restock_reques
 ) -> None:  # noqa: F811
     mine = _mine(db, "R-N4", "5000.00")
     nobody = _request(db, "R-N5", "5000.00", requester=None)
+    _price_lines(db, mine, nobody)  # a request with no price or account cannot approve itself
 
     _submit(db, mine)
     _submit(db, nobody)

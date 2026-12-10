@@ -157,19 +157,21 @@ class Run:
         today = _today()
         sourcing.sweep(self.s, self.slug, as_of=today, dispatch=False)
         orders.sweep(self.s, self.slug, as_of=today)
+        for (po_no,) in self.s.execute(text("select no from po where status = 'submitted' order by no")).all():
+            self._approve_po(po_no)  # an order above the buyer's own limit waits for its approvers
         self._send_approved()
 
     def _send_approved(self) -> None:
         for (po_no,) in self.s.execute(text("select no from po where status = 'approved' order by no")).all():
             dispatch.send_po(self.s, po_no, tenant=self.slug)
 
-    def _issue_po(self, who: str, args: dict[str, Any]) -> None:
-        po_no, _ = self.po_of(args["item_code"])
+    def _approve_po(self, po_no: str, submitter: str | None = None) -> None:
+        """Submit a draft order (as `submitter`) and give every open approval step its approver's decision."""
         for _ in range(6):
             self.s.rollback()
             status = self.s.execute(text("select status from po where no = :n"), {"n": po_no}).scalar()
-            if status == "draft":
-                po_workflow.submit(self.s, self.slug, po_no, user(self.uid(who)))
+            if status == "draft" and submitter is not None:
+                po_workflow.submit(self.s, self.slug, po_no, user(self.uid(submitter)))
                 continue
             if status != "submitted":
                 break
@@ -183,6 +185,10 @@ class Run:
             login = notifications.login_of(self.s, self.slug, step)
             assert login is not None
             po_workflow.approve(self.s, self.slug, po_no, login)
+
+    def _issue_po(self, who: str, args: dict[str, Any]) -> None:
+        po_no, _ = self.po_of(args["item_code"])
+        self._approve_po(po_no, who)
         self._send_approved()
 
     def _acknowledge(self, who: str, args: dict[str, Any]) -> None:

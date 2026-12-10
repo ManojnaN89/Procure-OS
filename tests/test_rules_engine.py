@@ -127,7 +127,9 @@ def test_saving_and_publishing_a_table_are_audited_with_the_rule_version(db: Ses
     engine.save_draft(db, "approval", approval_table(), ADMIN, note="first table")
     engine.publish(db, "approval", ADMIN, reason="go live")
 
-    rows = db.execute(text("select action, entity_id, rule_version, reason from audit_event order by id")).all()
+    rows = db.execute(
+        text("select action, entity_id, rule_version, reason from audit_event where action like 'rule.%' order by id")
+    ).all()
     assert [tuple(r) for r in rows] == [
         ("rule.draft_create", "approval@1", None, "first table"),
         ("rule.publish", "approval@1", "approval@1", "go live"),

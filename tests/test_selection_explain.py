@@ -64,7 +64,9 @@ def test_the_weighted_winner_can_cost_more_with_a_clear_quality_advantage() -> N
         input_credit=False, recommended=["A"], decision="",
     )  # fmt: skip
     # Then the actual weighted reason and the cost trade-off are both present
-    assert got["reasons"][:2] == ["Top weighted score · 94.0/100", "Stronger quality history · 99.5% accepted"]
+    assert got["reasons"][:3] == [
+        "Top weighted score · 94.0/100", "Delivers 1 day before need-by", "Stronger quality history · 99.5% accepted",
+    ]  # fmt: skip
     assert got["trade_offs"][0].startswith("Next eligible · Vendor B (Q-B) · ₹ 10 cheaper")
     assert got["input_credit"] is False
 
@@ -81,7 +83,7 @@ def test_a_rounded_weighted_tie_names_the_tie_break() -> None:
     )  # fmt: skip
     # Then earlier delivery accounts for the decision after the rounded scores tie
     assert got["reasons"] == [
-        "Joint top weighted score · 80.0/100", "Tie-break · earlier delivery", "Delivers 1 day before need-by",
+        "Joint top weighted score · 80.0/100", "Delivers 1 day before need-by", "Tie-break · earlier delivery",
     ]  # fmt: skip
 
 
@@ -112,7 +114,9 @@ def test_a_tie_ignores_a_ranked_supplier_that_cannot_be_awarded() -> None:
     # When the actual eligible winner is explained
     got = explain([prospect, a, b], RULE, as_of=ON, need_by=NEED, input_credit=True, recommended=["A"], decision="")
     # Then the real tie-break is named and the prospect remains in view
-    assert got["reasons"][:2] == ["Joint lowest total cost · ₹ 100", "Tie-break · earlier delivery"]
+    assert got["reasons"][:3] == [
+        "Joint lowest total cost · ₹ 100", "Delivers 1 day before need-by", "Tie-break · earlier delivery",
+    ]  # fmt: skip
     assert got["offers"][0]["vendor_score"] is None and got["offers"][1]["recommended"]
 
 

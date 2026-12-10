@@ -106,12 +106,14 @@ def test_a_requester_without_stock_view_is_refused(apex: Apex) -> None:
     _orders(apex, {"MO-1": ("2026-12-05", MO1)})
     _confirmed(apex)
 
-    resp = client.get("/api/shortages", headers=apex.headers("production", "Requester"))
+    # the four-role demo has no requester-only login, so make one
+    uid = users.create_user(apex.slug, f"requester.{apex.slug}@example.com", "correct horse battery", "Requester")
+    headers = {"Authorization": f"Bearer {create_access_token(uid, apex.slug, 'Requester')}"}
+
+    resp = client.get("/api/shortages", headers=headers)
 
     assert resp.status_code == 403
-    assert (
-        client.get("/api/shortages?planning=true", headers=apex.headers("production", "Requester")).status_code == 403
-    )
+    assert client.get("/api/shortages?planning=true", headers=headers).status_code == 403
 
 
 def test_operations_planning_lists_stock_cover_and_short_parts_without_commercial_details(apex: Apex) -> None:

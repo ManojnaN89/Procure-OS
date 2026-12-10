@@ -148,7 +148,7 @@ def test_a_requisition_row_that_makes_no_sense_is_left_out_with_its_reason(apex:
     assert report.rows_loaded == 0
     reasons = [p.reason for p in report.rejected]
     assert any("NO-SUCH" in r for r in reasons) and any("NO-PLACE" in r for r in reasons)
-    assert any("gross or net" in r for r in reasons) and any("above zero" in r for r in reasons)
+    assert any("gross or net" in r for r in reasons) and any("more than zero" in r for r in reasons)
 
 
 def test_a_requirement_always_has_one_key_and_no_two_rows_share_it(apex: Apex) -> None:
