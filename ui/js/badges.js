@@ -53,7 +53,7 @@ const BUYING_STATUS = {
   po_to_send: { label: "PO to send", tone: "waiting", act: true },
   supplier_to_confirm: { label: "Supplier to confirm", tone: "waiting", act: true },
   po_raised: { label: "PO raised", tone: "sent" },
-  part_received: { label: "Partly received", tone: "waiting" },
+  part_received: { label: "Part received", tone: "waiting" },
   late: { label: "Late", tone: "rejected", act: true },
   received: { label: "Received", tone: "received" },
   invoiced: { label: "Invoiced", tone: "sent" },

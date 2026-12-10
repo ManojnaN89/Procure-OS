@@ -1434,13 +1434,12 @@ const RequisitionsView = {
     return { key: "to_source", reason: route.label || "" };
   },
 
-  /** A line's orders in one word: the least advanced of them (a line is paid when all its orders are), with their numbers. */
+  /** A line's orders in one word: the least advanced of them (a line is paid when all its orders are), with their numbers.
+   *  Invoiced and Paid follow the goods: an order invoiced before all its goods came is still part received. */
   orderState(orders) {
     const RANK = ["po_to_approve", "po_raised", "part_received", "received", "invoiced", "paid"];
     const one = (order) => {
-      if (order.invoice === "Paid") return "paid";
-      if (order.invoice) return "invoiced";
-      if (["received", "closed"].includes(order.status)) return "received";
+      if (["received", "closed"].includes(order.status)) return order.invoice === "Paid" ? "paid" : order.invoice ? "invoiced" : "received";
       if (order.status === "part_received") return "part_received";
       return ["draft", "submitted", "pending"].includes(order.status) ? "po_to_approve" : "po_raised";
     };
@@ -2449,7 +2448,7 @@ const RequisitionsView = {
 
   /** A request the system raised (an MRP run, a store check, the reorder run): its owner stands in for the requester. */
   systemMade(p) {
-    return Boolean(p.system_made || UI.isAutomatedActor(p.requester) || !["person", "assistant", "", undefined, null].includes(p.origin?.kind));
+    return Boolean(p.system_made || UI.isAutomatedActor(p.requester) || UI.isAutomatedActor(p.origin?.by));
   },
 
   pageDocuments(r, p) {
@@ -2537,8 +2536,8 @@ const RequisitionsView = {
       ? [...new Set(docs.pos.filter((doc) => doc.item_lines?.some((line) => quoted.has(line))).map((doc) => doc.supplier))].join(", ") : "";
     const trail = UI.purchaseTrail({
       label: "Request trail", stopped, compact: true,
-      request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true }),
-        this.esc(this.systemMade(p) ? r.owner_name || "Autopilot" : p.requester || r.requested_by || "")] },
+      // the requester is a fact of the header already; a step that has not started says nothing, so the trail stays one line
+      request: { done: true, lines: [r.approval?.can_submit ? "Ready to submit" : r.created_at && UI.date(r.created_at, { short: true })] },
       // a request the system made needs no approval, so it has no Approved step; a person's approval or the value rule's shows
       approved: !(approval.policy && (p.system_made || UI.isAutomatedActor(p.requester))) && { done: approval.approved,
         bad: ["rejected", "returned"].includes(approval.status), lines: [approvedLine],
@@ -2549,9 +2548,9 @@ const RequisitionsView = {
       po: { href: only(docs.pos, "purchase-orders"), done: ordered, part: docs.pos.length > 0,
         lines: [docs.pos.length ? plural(docs.pos.length, "PO") : ""] },
       goods: { done: received, part: progress.received > 0,
-        lines: [progress.ordered ? `${progress.received || 0} of ${plural(progress.ordered, "item")}` : ""] },
-      invoice: { done: everyPo(inv.entered), part: inv.entered > 0, lines: [inv.pos ? `${inv.entered} of ${plural(inv.pos, "PO")}` : ""] },
-      paid: { done: everyPo(inv.paid), part: inv.paid > 0, lines: [inv.pos ? `${inv.paid} of ${plural(inv.pos, "PO")}` : ""] },
+        lines: [progress.received > 0 ? `${progress.received} of ${plural(progress.ordered, "item")}` : ""] },
+      invoice: { done: everyPo(inv.entered), part: inv.entered > 0, lines: [inv.entered > 0 ? `${inv.entered} of ${plural(inv.pos, "PO")}` : ""] },
+      paid: { done: everyPo(inv.paid), part: inv.paid > 0, lines: [inv.paid > 0 ? `${inv.paid} of ${plural(inv.pos, "PO")}` : ""] },
     });
     return `<div class="req-trail" id="reqTrail" aria-label="Trail">${trail}</div>`;
   },

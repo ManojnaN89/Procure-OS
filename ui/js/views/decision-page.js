@@ -98,8 +98,8 @@ const DecisionPage = {
     const can = head.can || {};
     const blocked = head.flags?.[0]?.text || "";
     const approve = `<button type="button" class="btn btn-primary" data-decide="approve"${can.approve ? "" : ` disabled title="${this.esc(blocked)}"`}>Approve</button>`;
-    const more = [can.return && '<button type="button" class="btn" data-decide="return">Return</button>',
-      can.reject && '<button type="button" class="btn" data-decide="reject">Reject</button>'].filter(Boolean);
+    const more = [can.return && UI.moreItem("Return", { icon: "arrow-back-up", data: { decide: "return" } }),
+      can.reject && UI.moreItem("Reject", { icon: "circle-x", danger: true, data: { decide: "reject" } })].filter(Boolean);
     const flags = head.flags.map((f) => `<div class="dec-flag is-${this.esc(f.tone)}" role="note"><i aria-hidden="true"></i>${this.esc(UI.displayText(f.text))}</div>`).join("");
     return UI.recordHeader({
       number: head.doc_no, title: UI.displayText(this.name(head)), value: this.value(head),

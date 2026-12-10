@@ -33,10 +33,12 @@ const TrackerTab = {
     const dated = new Map(["request", "rfq", "po"].flatMap((key) => (steps.get(key) || []).map((doc) => [doc.no, doc])));
     const below = this.belowOrders(steps);
     const seen = new Set();
-    const roots = (tree.roots || []).map((node) => this.node(node, { dated, below, seen, current: tree.document })).join("");
-    const left = this.unplaced(steps, seen, tree.document);
+    const ctx = { dated, below, seen, current: tree.document };
+    const [first, ...others] = tree.roots || [];
+    // a receipt, invoice or payment no order in the tree holds (a payment run with no order) hangs under the first root
+    const top = first ? [this.node(first, ctx, () => this.unplaced(steps, seen, tree.document, others)), ...others.map((node) => this.node(node, ctx))] : [];
     return `${tree.summary ? `<p class="trk-summary">${escapeHtml(tree.summary)}</p>` : ""}
-      <ol class="trk-tree" aria-label="Documents of this case">${roots}${left}</ol>`;
+      <ol class="trk-tree" aria-label="Documents of this case">${top.join("")}</ol>`;
   },
 
   /** Receipts, invoices and payments by the order they belong to (an invoice for two orders sits under both). */
@@ -49,13 +51,19 @@ const TrackerTab = {
     return below;
   },
 
-  /** A receipt, invoice or payment the chain names but no order in the tree holds: listed at the end, never dropped. */
-  unplaced(steps, seen, current) {
+  /** A receipt, invoice or payment the chain names but no order in the tree holds: listed, never dropped. The other
+   *  roots are walked first, so a document they hold is not listed twice. */
+  unplaced(steps, seen, current, others) {
+    const held = new Set(seen);
+    const walk = (node) => { held.add(node.no); (node.children || []).forEach(walk); };
+    others.forEach(walk);
+    const below = this.belowOrders(steps);
+    [...held].forEach((no) => (below.get(no) || []).forEach((doc) => held.add(doc.no)));
     return ["goods_receipt", "invoice", "payment"].flatMap((key) => steps.get(key) || [])
-      .filter((doc) => !seen.has(doc.no)).map((doc) => this.leaf(doc, seen, current)).join("");
+      .filter((doc) => !held.has(doc.no)).map((doc) => this.leaf(doc, seen, current));
   },
 
-  node(n, ctx) {
+  node(n, ctx, extra = () => []) {
     const meta = ctx.dated.get(n.no) || {};
     ctx.seen.add(n.no);
     const label = n.kind === "rfq" ? this.rfqLabel(meta) : n.label;
@@ -63,6 +71,7 @@ const TrackerTab = {
       ...(n.children || []).map((child) => this.node(child, ctx)),
       ...(n.kind === "po" ? ctx.below.get(n.no) || [] : []).map((doc) => this.leaf(doc, ctx.seen, ctx.current)),
     ];
+    children.push(...extra());
     return this.row({ kind: n.kind, no: n.no, href: n.href, label, status: n.status, date: meta.date,
       next: n.next, current: n.current || n.no === ctx.current }, children);
   },

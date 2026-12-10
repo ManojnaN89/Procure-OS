@@ -1512,7 +1512,7 @@ test("the buyer's status column: one buying word per request, the same on its ow
   assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-16" }] }), /status-plain[^>]*>Due 16 Dec</);
   assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "acknowledged", confirmed: true, due: "2026-12-01" }] }), /pill-rejected[^>]*>Late · 1 Dec</);
   assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "sent", confirmed: false }] }), /pill[^>]*>Supplier to confirm</);
-  assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "part_received", due: "2026-12-16" }] }), /status-plain[^>]*>Partly received</);
+  assert.match(cell({ stage: "order", orders: [{ no: "PO-1", status: "part_received", due: "2026-12-16" }] }), /status-plain[^>]*>Part received</);
   // the row reads the same whichever tab it is drawn on
   const row = { ...r, stage: "quotation", quotes: { in: 1, asked: 3 } };
   assert.equal(view.stateText(row, "sourcing"), view.stateText(row, "all"));
@@ -1543,6 +1543,7 @@ test("a request line's status names its real state: contract and safe reorder li
   assert.equal(word({}, [order("part_received")]).key, "part_received");
   assert.equal(word({}, [order("received")]).key, "received");
   assert.equal(word({}, [order("received", "Invoiced")]).key, "invoiced");
+  assert.equal(word({}, [order("part_received", "Invoiced")]).key, "part_received", "invoiced before all the goods came: still part received");
   assert.equal(word({}, [order("closed", "Paid")]).key, "paid");
   assert.equal(word({}, [order("closed", "Paid"), order("sent")]).key, "po_raised", "a split line is as far as its slowest order");
   assert.equal(word({ status: "cancelled" }).key, "cancelled");
@@ -1581,13 +1582,14 @@ test("the Tracker tab is a tree: the request, its RFQs and their orders, contrac
     { key: "po", documents: [{ no: "PO-2", date: "2026-12-03" }] },
     { key: "goods_receipt", documents: [{ kind: "goods_receipt", no: "GRN-1", po_no: "PO-2", status: "Posted", qty: "10", date: "2026-12-05", href: "#/receiving/GRN-1" }] },
     { key: "invoice", documents: [{ kind: "invoice", no: "INV-1", orders: ["PO-2"], status: "Paid", date: "2026-12-06" }] },
-    { key: "payment", documents: [{ kind: "payment", no: "PAY-1", po_no: "PO-2", status: "Paid", date: "2026-12-07" }] },
+    { key: "payment", documents: [{ kind: "payment", no: "PAY-1", po_no: "PO-2", status: "Paid", date: "2026-12-07" },
+      { kind: "payment", no: "PAY-2", status: "Paid", date: "2026-12-08" }] },
   ] });
 
   assert.match(html, /<p class="trk-summary">2 PRs → 1 RFQ → 2 POs<\/p>/);
   // the order of the rows is the tree: PR-1, RFQ-1, PO-1, PO-2 and its receipt, invoice and payment, then PR-2 and PO-1 again
   assert.deepEqual([...html.matchAll(/<span class="doc-no">([^<]+)</g)].map((m) => m[1]),
-    ["PR-1", "RFQ-1", "PO-1", "PO-2", "GRN-1", "INV-1", "PAY-1", "PR-2", "PO-1"]);
+    ["PR-1", "RFQ-1", "PO-1", "PO-2", "GRN-1", "INV-1", "PAY-1", "PAY-2", "PR-2", "PO-1"], "a payment with no order hangs under the first request, never dropped");
   assert.deepEqual([...html.matchAll(/trk-kind">([^<]+)</g)].map((m) => m[1]).slice(0, 7),
     ["Requisition", "RFQ", "Purchase order", "Purchase order", "Goods receipt", "Invoice", "Payment"]);
   assert.match(html, /<a class="document-number" href="#\/requisitions\/PR-1"[^>]*>.*PR-1.*<\/a><\/span>\s*<span class="trk-label">Pump shaft and 3 more<\/span>/);
