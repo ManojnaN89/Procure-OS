@@ -1372,7 +1372,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/{made.waiting[0]}")
         expect(store.get_by_role("heading", level=1, name="Alpha Traders")).to_be_visible()
-        expect(store.locator(".po-delivery .rec-std-head")).to_be_visible()  # the delivery view, in the standard header
+        expect(store.locator(".po-delivery .rec-std-head")).to_be_visible()  # the delivery view
         expect(store.locator("#advancePanel")).to_have_count(0)
         store.wait_for_load_state("networkidle")
         assert store.problems == []  # type: ignore[attr-defined]
@@ -1892,7 +1892,7 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     sign_in(page, mrp_company.emails["Planner"])
 
     page.goto(f"{URL}/#/mrp/{no}")
-    expect(page.locator("#appContent h1")).to_contain_text(no)  # the standard record header: number, place, value, status
+    expect(page.locator("#appContent h1")).to_contain_text(no)  # the standard record header
     expect(page.locator("#mrpMeta .rec-std-facts")).to_contain_text("Run by")
     # four small figures about buying (worked out on the server), then one table of the parts to buy
     expect(page.locator("#mrpSummary .rec-fig")).to_have_count(4)
@@ -1947,7 +1947,7 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
 
     # The MRP list opens a run's own page, never a side panel.
     page.goto(f"{URL}/#/mrp")
-    page.locator("#tableWrap tbody tr").first.locator(".btn-next").click()  # the one Next step: Review or View
+    page.locator("#tableWrap tbody tr").first.locator(".btn-next").click()  # Review or View
     expect(page).to_have_url(re.compile(rf"#/mrp/{no}$"))
     expect(page.locator(".mrp-buy")).to_be_visible()
 
