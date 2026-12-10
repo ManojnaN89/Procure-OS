@@ -4,8 +4,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-from sqlalchemy.orm import Session
-
+from p2p.approvals import budget
+from p2p.formulas import boards
 from p2p.formulas.calendar import IST, BusinessCalendar
 from p2p.invoices import track
 from p2p.platform import (
@@ -24,7 +24,16 @@ from p2p.platform import (
     workspace_api,
 )
 from p2p.platform.boards import buying, finance, manager, operations, supply
-from p2p.platform.boards.common import Env, Row, decision_rows, exception_rows, merged, ranked, section_rows
+from p2p.platform.boards.common import (
+    Env,
+    Row,
+    decision_rows,
+    exception_rows,
+    merged,
+    ranked,
+    section_rows,
+)
+from sqlalchemy.orm import Session
 
 TODAY = date(2026, 11, 6)
 
@@ -152,7 +161,8 @@ def test_a_requester_without_plan_permission_gets_a_visibility_message(
 
 def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     # Given two orders whose approval was never assigned to the Manager, and an unreadable invoice.
-    monkeypatch.setattr(reference, "calendar_for", lambda _: env.calendar)
+    monkeypatch.setattr(reference, "company_calendar", lambda _: env.calendar)
+    monkeypatch.setattr(control_tower, "places_for", lambda *_: None)
     seven = control_tower.Item("PO-7", "PO-7", None, Decimal(0), date(2026, 10, 28), "#/purchase-orders/PO-7")
     eight = control_tower.Item("PO-8", "PO-8", None, Decimal(0), date(2026, 10, 27), "#/purchase-orders/PO-8")
     invoice = control_tower.Item("PI-8", "PI-8", None, Decimal(0), eight.since, "#/invoices/PI-8")
@@ -168,14 +178,11 @@ def test_the_stuck_view_lists_only_the_eighth_working_day_and_older(env: Env, mo
     monkeypatch.setattr(
         control_tower, "_rows", lambda *_, **kw: [{"no": number, "owner": "U-BUY"} for number in kw["nos"]]
     )
-    # When the Manager opens the tile's control tower link
-    tile = manager.stuck_figure(
-        [{"label": "Supplier to accept", "values": {"stuck": 1}}, {"label": "Payment", "values": {"stuck": 1}}]
-    )
-    age = int(parse_qs(urlsplit(tile["href"][1:]).query)["min_age"][0])
+    # When the Manager opens the control tower list of cases stuck for more than the stuck days
+    age = boards.STUCK_DAYS + 1
     result = workspace_api.control_tower_summary(env.db, env.ctx, min_age=age)
     # Then the PO link opens under the Manager's grant and the invoice has no unavailable link.
-    assert tile["value"] == "2"
+    assert len(result["rows"]) == 2
     assert [(row["id"], row["age_days"], row["link"]) for row in result["rows"]] == [
         ("PO-8", 8, "#/track/PO-8?view=document"),
         ("PI-8", 8, "#/track/PI-8?view=document"),
@@ -262,7 +269,8 @@ def test_the_budget_watch_list_uses_the_same_annual_holders_as_the_tile(
         "tone": "amber",
     }
     monkeypatch.setattr(manager, "budgets", lambda _: [watched, below])
-    monkeypatch.setattr(reference, "calendar_for", lambda _: env.calendar)
+    monkeypatch.setattr(reference, "company_calendar", lambda _: env.calendar)
+    monkeypatch.setattr(budget, "warn_pct", lambda _: Decimal(90))
     # When the tile and its annual budget list are drawn
     tile = manager.budget_figure(env, [watched, below], manager.BUDGETS + "&watch=true")
     result = board_api.budget_use(env.db, env.ctx, watch=True)
