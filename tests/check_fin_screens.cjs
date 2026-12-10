@@ -215,3 +215,23 @@ test("the plain names: tax at source, GST credit check, small supplier payments,
   }
   assert.doesNotMatch(shown("payments.js").replace(/<!--.*?-->/g, ""), /label: "TDS"|<th>TDS<|>TDS to confirm</);
 });
+
+test("server errors: the server's own sentence, never a path, a status code or a list of field errors", () => {
+  const { globals } = finance();
+  const { FinKit } = globals;
+  assert.equal(FinKit.errorText({ ok: false, data: { detail: "This invoice is already in a run." } }, "Not saved."), "This invoice is already in a run.");
+  assert.equal(FinKit.errorText({ ok: false, data: { detail: [{ loc: ["body", "reason"], msg: "field required" }] } }, "Not saved."), "Not saved.");
+  assert.equal(FinKit.errorText(new Error("Request failed: /api/payment-runs (500)"), "Not saved."), "Not saved.");
+  assert.equal(FinKit.errorText(Object.assign(new Error("x"), { detail: "Give a reason." }), "Not saved."), "Give a reason.");
+  assert.equal(FinKit.errorText(null, "Not saved."), "Not saved.");
+  assert.equal(FinKit.word("file_generated"), "Bank file made");
+  assert.equal(FinKit.word("some_new_state"), "Some new state");
+});
+
+test("More rows: an icon each, the red rows last, the same markup as the shared kit's row", () => {
+  const { globals } = finance();
+  const { FinKit } = globals;
+  const ordered = FinKit.moreOrder([FinKit.moreItem("Cancel invoice", { id: "c", icon: "circle-x", danger: true }), FinKit.moreItem("Match again", { id: "m", icon: "refresh" })]);
+  assert.match(ordered[0], /^<button type="button" class="btn btn-sm" id="m"><i class="ti ti-refresh" aria-hidden="true"><\/i>Match again<\/button>$/);
+  assert.match(ordered[1], /class="btn btn-sm is-danger" id="c"/);
+});
