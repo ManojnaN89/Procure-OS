@@ -62,7 +62,7 @@ test("invoices: waiting for goods is plain words with the server's reason in sma
   const waiting = invoice({ queue: "waiting", status: "blocked", buyer: "Neha Kulkarni", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } });
   const status = Invoices.listStatus(waiting, "all");
   assert.match(status, /class="status-plain">Waiting for goods</);
-  assert.match(status, /cell-muted text-sm">since .*buyer Neha Kulkarni/);
+  assert.match(status, /cell-muted text-sm"[^>]*>since .*buyer Neha Kulkarni/);
   assert.equal(Invoices.nextVerb(waiting, "all"), "View");
   assert.equal(Invoices.VIEWS.new.rows(waiting), false);
   assert.equal(Invoices.VIEWS.hold.rows(waiting), false);
@@ -135,7 +135,12 @@ test("payment run page: the controls split into one primary and More; History is
   const head = Payments.runHeaderActions(controls);
   assert.match(head.primary, /id="approveRun"[^>]*>Approve run|btn-primary" id="approveRun"/);
   assert.match(head.code, /id="sendCode"/, "the code button sits beside the code field, not under More");
-  assert.ok(head.more.some((html) => /id="rejectRun"/.test(html)) && head.more.some((html) => /id="downloadFile"/.test(html)));
+  assert.ok(head.more.some((html) => /id="rejectRunOpen"/.test(html)) && head.more.some((html) => /id="downloadFile"/.test(html)));
+  // More: plain rows with an icon, Reject and Cancel the red rows at the end; they open the reason, the red button beside it acts
+  assert.ok(head.more.every((html) => /<i class="ti ti-/.test(html) && !/btn-danger|btn-primary/.test(html)));
+  assert.deepEqual([...head.more.map((html) => /is-danger/.test(html))], [false, true, true]);
+  assert.match(head.confirm.rejectRun, /btn-danger" id="rejectRun"/);
+  assert.match(head.confirm.cancelRun, /btn-danger" id="cancelRun"/);
   const filed = Payments.runHeaderActions(Payments.runControls({ has_file: true, pending_tds_invoices: [] }, { preview: false }));
   assert.match(filed.primary, /btn-primary" id="downloadFile"/, "with nothing else due, the bank file is the next step");
   const run = shown("finance-payments.js");
@@ -147,6 +152,34 @@ test("payment run page: the controls split into one primary and More; History is
   assert.deepEqual([...verbsOf(table)], ["Confirm", "Review", "Review"]);
   assert.deepEqual(require("./ops_support.cjs").listProblems(table, { rows: 3 }), []);
   assert.match(table, /title="NEFT">/, "the bank's method code is on the account's hover");
+});
+
+test("payment run trail: the current step is named for what it waits for; Bank file can be current; a cancelled run stops", () => {
+  const { Payments, Pay } = finance({ can: ["payment.view"] });
+  const steps = (html) => [...html.matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
+  assert.deepEqual(steps(Payments.runStage({ status: "proposed", steps: [{ name: "Anil" }] })),
+    ["Proposed:done", "Approval:now", "Bank file:todo", "Payment:todo", "Closed:todo"]);
+  assert.deepEqual(steps(Payments.runStage({ status: "approved" })), ["Proposed:done", "Approved:done", "Bank file:now", "Payment:todo", "Closed:todo"]);
+  assert.deepEqual(steps(Payments.runStage({ status: "file_generated" })).slice(2), ["Bank file made:done", "Payment:now", "Closed:todo"]);
+  assert.deepEqual(steps(Payments.runStage({ status: "cancelled" })), ["Proposed:done", "Cancelled:todo"]);
+  assert.match(Payments.runStage({ status: "cancelled" }), /is-bad/);
+  assert.match(Pay.runPill({ status: "paid" }, { header: true }), /pill-approved[^>]*>Paid</, "the header's status is always the pill");
+});
+
+test("invoice record: the status is always the pill; the trail names the step it waits for; Cancel and Reject are the red rows last", () => {
+  const { Invoices } = finance({ can: ["invoice.view", "invoice.book", "invoice.match", "invoice.approve"] });
+  assert.match(Invoices.headerStatus(invoice()), /pill-approved[^>]*>Approved for payment</);
+  assert.match(Invoices.headerStatus(invoice({ status: "paid" })), /class="pill /);
+  const steps = (html) => [...html.matchAll(/<li class="is-(\w+)[^"]*"[\s\S]*?class="rec-step-name">([^<]+)</g)].map((m) => `${m[2]}:${m[1]}`);
+  assert.deepEqual(steps(Invoices.recordTrail(invoice({ status: "matched" }))), ["Entered:done", "Matched:done", "Approval:now", "Paid:todo"]);
+  assert.deepEqual(steps(Invoices.recordTrail(invoice())), ["Entered:done", "Matched:done", "Approved:done", "Paid:now"]);
+  const held = invoice({ status: "blocked", block_why: { words: "Price above the order" } });
+  assert.match(Invoices.recordTrail(held), /is-now is-bad[\s\S]*>Match<[\s\S]*Price above the order/);
+  const i = { ...held, can_act: true, can_approve: true, release: { allowed: true }, lines: [{ po_no: "PO-1" }] };
+  const { more } = Invoices.detailActions(i, { header: true });
+  const red = more.map((html) => /is-danger/.test(html));
+  assert.ok(red.indexOf(true) > 0 && red.slice(red.indexOf(true)).every(Boolean), "the red rows come last");
+  assert.ok(more.every((html) => !/btn-danger|btn-primary/.test(html)));
 });
 
 test("bank account checks: one name everywhere, Verify for the person who may, View for a reader, History from the change's own timeline", () => {
@@ -181,4 +214,29 @@ test("the plain names: tax at source, GST credit check, small supplier payments,
     assert.doesNotMatch(shown(file), />TDS</, `${file} shows no TDS`);
   }
   assert.doesNotMatch(shown("payments.js").replace(/<!--.*?-->/g, ""), /label: "TDS"|<th>TDS<|>TDS to confirm</);
+});
+
+test("server errors: the server's own sentence, never a path, a status code or a list of field errors", () => {
+  const { globals } = finance();
+  const { FinKit } = globals;
+  assert.equal(FinKit.errorText({ ok: false, data: { detail: "This invoice is already in a run." } }, "Not saved."), "This invoice is already in a run.");
+  assert.equal(FinKit.errorText({ ok: false, data: { detail: [{ loc: ["body", "reason"], msg: "field required" }] } }, "Not saved."), "Not saved.");
+  assert.equal(FinKit.errorText(new Error("Request failed: /api/payment-runs (500)"), "Not saved."), "Not saved.");
+  assert.equal(FinKit.errorText(Object.assign(new Error("x"), { detail: "Give a reason." }), "Not saved."), "Give a reason.");
+  assert.equal(FinKit.errorText(null, "Not saved."), "Not saved.");
+  assert.equal(FinKit.errorText({ data: { detail: "Quantity (100) is more than was received." } }, "Not saved."), "Quantity (100) is more than was received.");
+  assert.equal(FinKit.word("file_generated"), "Bank file made");
+  assert.equal(FinKit.word("some_new_state"), "Some new state");
+});
+
+test("More rows: the shared kit's row, the red rows last; a paid run has no primary button", () => {
+  const { globals, Payments } = finance();
+  const { FinKit, UI } = globals;
+  const ordered = FinKit.moreOrder([UI.moreItem("Cancel invoice", { id: "c", icon: "circle-x", danger: true }), UI.moreItem("Match again", { id: "m", icon: "refresh" })]);
+  assert.match(ordered[0], /id="m"/);
+  assert.match(ordered[1], /is-danger[^>]*id="c"|id="c"[^>]*is-danger/);
+  const controls = Payments.runControls({ has_file: true, pending_tds_invoices: [] }, { preview: false });
+  assert.equal(Payments.runHeaderActions(controls, { status: "paid", payments: [] }).primary, "", "nothing left to do on a paid run");
+  assert.match(Payments.runHeaderActions(controls, { status: "file_generated", payments: [] }).primary, /id="downloadFile"/);
+  assert.ok(Payments.runHeaderActions(controls, { status: "paid", payments: [] }).more.some((html) => /id="downloadFile"/.test(html)));
 });

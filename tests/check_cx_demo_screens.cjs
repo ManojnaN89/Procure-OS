@@ -1625,7 +1625,8 @@ test("an invoice only waiting for goods is not in On hold, but All shows it with
   const UI = { date: (value) => `3 Dec 2026(${value})`, statusChip: (label, tone) => `<chip ${tone}>${label}</chip>`, tableText: String,
     compactMoneySpan: String, label: (_, word) => word, documentNumber: String, displayText: String,
     listMoney: String, nextStep: (verb) => `[${verb}]`, nextStepColumn: () => ({ key: "actions" }) };
-  const view = load("views/invoices.js", "InvoicesView", { UI, escapeHtml, Terms: { plain: String }, Auth: { can: () => true } });
+  const view = load("views/invoices.js", "InvoicesView", { UI, escapeHtml, Terms: { plain: String }, Auth: { can: () => true },
+    FinKit: { note: (text) => `<div class="cell-muted">${text}</div>` } });
   const base = { supplier: "Deccan", supplier_code: "S1", number: "N1", orders: ["PO-1"], received_on: "2026-12-03", date: "2026-12-03", total: "100", status: "blocked" };
   const waiting = { ...base, id: "PI-1", queue: "waiting", buyer: "Neha Kulkarni", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } };
   const priced = { ...base, id: "PI-2", queue: "hold", block_why: { words: "Price above the order", waiting: false, waiting_for: "Supplier" } };

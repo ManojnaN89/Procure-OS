@@ -13,7 +13,7 @@ from p2p.formulas.words import count, working_days_words
 from p2p.invoices import reconciliation
 from p2p.invoices.service import can_read as can_read_invoices
 from p2p.platform import invoice_api, invoice_intake_api, payment_api, settings
-from p2p.platform.boards.common import SUPPLIER, Env, Row, as_date, day, inr, kpi, money
+from p2p.platform.boards.common import SUPPLIER, Env, Row, as_date, day, kpi, money
 from p2p.platform.reconciliation_api import BOOKS
 from p2p.platform.rows import rows as _rows
 
@@ -247,7 +247,7 @@ def own_rows(
     if lines["n"] and env.can("payment.propose", "payment.record"):
         out.append(Row(
             title="Bank lines to confirm", href="#/reconciliation?view=bank", detail="from the bank statements imported",
-            reason="Bank reconciliation", when=count(int(lines["n"]), "line"), note=inr(lines["total"]), action="Confirm",
+            reason="Bank reconciliation", amount=money(lines["total"]), note=count(int(lines["n"]), "line"), action="Confirm",
             icon="building-bank", since=lines["since"],
         ))  # fmt: skip
     return out

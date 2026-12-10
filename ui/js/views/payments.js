@@ -58,6 +58,7 @@ const PaymentsView = {
       container.innerHTML = UI.errorState({ title: "Payments are not available to your role", text: "Ask an administrator for payment access if you need to plan or approve a run." });
       return;
     }
+    FinKit.styles();
     // the sub-paths of the old menu (`#/payments/due`, `/runs`, `/tds`) and a run's number share one position
     if (["tds", "advances"].includes(id)) { workSection = id; id = undefined; }
     const asView = FinancePayments.ALIASES[id];
@@ -170,7 +171,7 @@ const PaymentsView = {
           UI.actionToast({ number: res.data.run, outcome: "created", next: res.data.next || { message: "Waiting for payment approval" }, href });
           window.location.hash = href; return;
         }
-        note.textContent = res.data.detail || "The run was not planned.";
+        note.textContent = FinKit.errorText(res, "The run was not planned.");
       } catch { note.textContent = "The run could not be planned. Check your connection and try again."; }
       finally {
         delete button.dataset.writing;
@@ -517,7 +518,7 @@ const PaymentsView = {
             question: `Make bank file for ${button.dataset.fileRun}?`, yesLabel: "Make bank file",
             onYes: async () => {
               const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(button.dataset.fileRun)}/file`, {});
-              if (!res.ok) throw new Error(res.data.detail || "The file was not made.");
+              if (!res.ok) throw new Error(FinKit.errorText(res, "The file was not made."));
               UI.actionToast({ number: button.dataset.fileRun, outcome: "bank file ready",
                 next: { message: "Finance can download the file" }, href: this.runHref(button.dataset.fileRun) });
               try { await update(); } catch { UI.toast("The list could not refresh. Reload to see the bank file status.", "warning"); }
@@ -561,7 +562,7 @@ const PaymentsView = {
         const response = await API.postJSON(`/api/purchase-orders/${encodeURIComponent(order)}/advance`, {
           pct: form.elements.pct.value || null, reason: form.elements.reason.value.trim(),
         });
-        if (!response.ok) { note.textContent = response.data.detail || "The advance was not requested."; return; }
+        if (!response.ok) { note.textContent = FinKit.errorText(response, "The advance was not requested."); return; }
         form.reset();
         UI.actionToast({ number: order, outcome: "advance requested", next: { message: "Waiting for approval" },
           href: "#/payments/advances" });
@@ -714,7 +715,7 @@ const PaymentsView = {
         <label>Account number on the proof<input name="confirmed_account_no" inputmode="numeric" autocomplete="off" required></label>
         <label>One-time code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" disabled required></label>` : ""}
       <label>Verification method<select name="method" required><option value="">Choose a method</option>
-        ${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(Terms.plain(method))}</option>`).join("")}</select></label>
+        ${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(UI.sentenceCase(String(method).replaceAll("_", " ")))}</option>`).join("")}</select></label>
       <label>Proof of account<input type="file" name="proof" accept=".pdf,.png,.jpg,.jpeg"${row.evidence_id ? "" : " required"}></label>
       ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary"${candidate ? " disabled" : ""}>Verify bank account</button>` })}
       <div data-bank-result role="status"></div>
@@ -727,13 +728,12 @@ const PaymentsView = {
     const accounts = `<div class="card-grid">
       ${UI.card({ title: "Current account", body: current
         ? UI.facts([["Account", this.esc(current.account)], ["IFSC", this.esc(current.ifsc || "")],
-          ["Verified", current.verified_at ? UI.date(current.verified_at) : "Verified"]])
+          ["Verified on", current.verified_at ? UI.date(current.verified_at) : ""]])
         : UI.recordEmpty("No verified account on file.") })}
       ${UI.card({ title: "Account to verify", body: UI.facts([
         ["Account", this.esc(row.account_mask || "—")], ["IFSC", this.esc(row.review?.ifsc || row.ifsc || "")],
         ["Channel", this.esc(row.review?.channel === "portal" ? "Supplier portal" : row.review?.channel || "")],
         ["Reason for change", this.esc(row.review?.reason || "")],
-        ["Status", UI.statusChip("Pending verification", "waiting")],
       ]) })}
       </div>`;
     const proof = row.evidence_id
@@ -746,13 +746,13 @@ const PaymentsView = {
       facets: [["Submitted", row.submitted_at ? UI.date(row.submitted_at) : ""],
         ["Supplier phone on file", this.esc(row.contactPhone || "")]],
       items: accounts, body: UI.card({ title: "Checks", body: UI.facts([
-        ["Penny-drop result", "No data yet"], ["IFSC", this.esc(row.review?.ifsc || row.ifsc || "No data yet")],
         ["Proof of account", proof],
-        ["Call-back to the number on file", callback ? UI.statusChip("Recorded", "done") : UI.statusChip("To do", "waiting")],
+        ["Call-back to the number on file", callback ? UI.statusChip("Done", "approved", { act: false })
+          : UI.statusChip("Call the supplier", "waiting")],
       ]) }) + UI.card({ title: "Payments held for bank verification",
         body: row.review?.held?.length ? UI.facts(row.review.held.map((invoice) =>
-          [`${invoice.id} · Due ${UI.date(invoice.due_date)}`, UI.wholeMoney(invoice.amount)]))
-          : UI.recordEmpty("No data yet") }),
+          [`${invoice.id} · Due ${UI.date(invoice.due_date)}`, UI.money(invoice.amount, true)]))
+          : UI.recordEmpty("None") }),
       insight: UI.insight({ summary: "Call the supplier using the number already on file before verifying the account.", recommendation: true }),
       activity: [
         ...(current?.verified_at ? [{ title: "Current account verified", date: current.verified_at }] : []),
@@ -779,7 +779,7 @@ const PaymentsView = {
       void this.guarded(submit, reject.querySelector("[role=status]"), async () => {
         const response = await API.postJSON(this.bankReviewPath(row) + "/reject", { reason: reject.elements.reason.value.trim() });
         if (!response.ok) {
-          reject.querySelector("[role=status]").textContent = response.data.detail || "The bank change could not be rejected.";
+          reject.querySelector("[role=status]").textContent = FinKit.errorText(response, "The bank change could not be rejected.");
           return;
         }
         await done("Bank change rejected");
@@ -798,7 +798,7 @@ const PaymentsView = {
         const response = await API.postJSON(this.bankReviewPath(row) + "/code", {
           spoke_to: form.elements.spoke_to.value.trim(), confirmed: form.elements.confirmed.checked,
         });
-        if (!response.ok) { note.textContent = response.data.detail || "The code could not be sent."; return; }
+        if (!response.ok) { note.textContent = FinKit.errorText(response, "The code could not be sent."); return; }
         note.textContent = "Call-back recorded. Check your email for the one-time code.";
         form.elements.code.disabled = button.disabled = false;
         form.elements.code.focus();
@@ -822,7 +822,7 @@ const PaymentsView = {
         question: `Verify the bank account for ${row.supplier.name}?`, yesLabel: "Verify account",
         onYes: async () => {
           const response = await API.upload(path, data, { inputs: [proof], success: false });
-          if (!response.ok) throw new Error(response.data.detail || "The account could not be verified.");
+          if (!response.ok) throw new Error(FinKit.errorText(response, "The account could not be verified."));
           await done("Bank account verified");
         },
       });
@@ -849,7 +849,7 @@ const PaymentsView = {
         body: `<form id="tdsForm">${UI.dataTable({
           label: "Tax at source to confirm", select: true, open: true, worklist: true,
           columns: [{ key: "supplier", label: this.supplierWord() }, { key: "invoice", label: "Invoice", type: "doc" },
-            { key: "section", label: "Section", width: 200 }, { key: "base", label: "Base", type: "money" },
+            { key: "section", label: "Section", width: 200 }, { key: "base", label: "Taxable amount", type: "money" },
             { key: "rate", label: "Rate", numeric: true, width: 80 }, { key: "amount", label: "Tax at source", type: "money" }, UI.nextStepColumn()],
           rows: rows.map((row) => ({
             key: row.id, values: { base: row.base, rate: row.rate, amount: row.amount },
@@ -861,7 +861,7 @@ const PaymentsView = {
           })),
         })}
           ${UI.decisionBar({ label: "Confirm tax at source",
-            fields: '<label class="field">Change section<input id="tdsSection"></label><label class="field">Reason<input id="tdsReason"></label>',
+            fields: '<label class="field">Different section (optional)<input id="tdsSection"></label><label class="field">Reason for a different section<input id="tdsReason"></label>',
             actions: '<button type="submit" class="btn btn-primary" disabled>Confirm selected</button>',
           })}
           <div id="tdsNote" class="field-error text-sm" role="status"></div></form><div data-tds-preview></div>`,
@@ -917,7 +917,7 @@ const PaymentsView = {
     if (section && !reason) { note.textContent = "Give a reason for changing the section."; return; }
     await this.guarded(button, note, async () => {
       const res = await API.postJSON("/api/tds/confirm", { ids, section_code: section || undefined, reason: reason || undefined });
-      if (!res.ok) { note.textContent = res.data.detail || "The rows could not be confirmed."; return; }
+      if (!res.ok) { note.textContent = FinKit.errorText(res, "The rows could not be confirmed."); return; }
       UI.actionToast({ outcome: `${plural(ids.length, "tax row")} confirmed`,
         next: { message: "Tax confirmed for payment planning" }, href: "#/payments/due" });
       await refresh();
@@ -1016,7 +1016,7 @@ const PaymentsView = {
         question: `Approve the advance of ${UI.money(row.gross, true)} for ${row.supplier}?`, yesLabel: "Approve advance",
         onYes: async () => {
           const res = await API.postJSON(`/api/admin/proposals/${encodeURIComponent(row.proposal_id)}/approve`, {});
-          if (!res.ok) throw new Error(res.data.detail || "The advance could not be approved.");
+          if (!res.ok) throw new Error(FinKit.errorText(res, "The advance could not be approved."));
           UI.actionToast({ outcome: "Advance approved", number: row.po_no, next: { message: "Ready for payment planning" },
             href: `#/payments/advances/${encodeURIComponent(row.id)}` });
           await finish();
@@ -1041,7 +1041,7 @@ const PaymentsView = {
       const recover = editor.dataset.mode === "recover";
       await this.guarded(button, note, async () => {
         const res = await API.postJSON(`/api/advances/${encodeURIComponent(id)}/${recover ? "recover" : "reject"}`, { reason });
-        if (!res.ok) { note.textContent = res.data.detail || (recover ? "The advance was not recovered." : "The advance was not rejected."); return; }
+        if (!res.ok) { note.textContent = FinKit.errorText(res, recover ? "The advance was not recovered." : "The advance was not rejected."); return; }
         UI.actionToast({ outcome: recover ? "Debit note raised for recovery" : "Advance rejected",
           number: recover ? res.data.note : "", next: { message: recover ? "Recovery recorded against the advance" : "Removed from advance approval" },
           href: recover && InvoicesView.canView() && res.data.note ? `#/invoices/${encodeURIComponent(res.data.note)}` : "#/payments/advances" });
@@ -1116,62 +1116,77 @@ const PaymentsView = {
     const parts = [];
     const fields = [];
     const reasons = [];
+    // each part also carries its id, words and icon, so the run page can draw it as a More row
     const add = (html, flags = {}) => parts.push({ html, primary: html.includes("btn-primary"), ...flags });
     if (run.can_submit_review) {
       if (run.pending_tds_invoices.length && Auth.can("tds.confirm")) {
         add('<a class="btn btn-primary" href="#/payments/tds">Confirm tax at source</a>');
       } else if (!run.pending_tds_invoices.length) {
-        add('<button type="button" class="btn btn-primary" id="submitRunReview">Send for sign-off</button>');
+        add('<button type="button" class="btn btn-primary" id="submitRunReview">Send for approval</button>');
       }
     }
     if (run.can_approve) {
       const approval = this.approvalControls(run);
       add(approval.approve);
       if (approval.code) add(approval.code, { code: true });
-      add('<button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>');
+      add('<button type="button" class="btn btn-danger" id="rejectRun">Reject run</button>', { id: "rejectRun", label: "Reject run", icon: "circle-x", danger: true });
       fields.push(approval.fields);
-      reasons.push('<label class="field" data-reason-field>Rejection reason<input id="rejectReason"></label>');
+      reasons.push('<label class="field" data-reason-field="rejectRun">Rejection reason<input id="rejectReason"></label>');
     }
     if (run.can_file && this.canPropose()) parts.unshift({ html: '<button type="button" class="btn btn-primary" id="makeFile">Make bank file</button>', primary: true });
     if (run.has_file && Auth.can("payment.view")) {
       if (preview) add('<button type="button" class="btn" id="showFile">Show bank file</button>');
-      add('<button type="button" class="btn" id="downloadFile">Download bank file</button>', { download: true });
+      add('<button type="button" class="btn" id="downloadFile">Download bank file</button>', { download: true, id: "downloadFile", label: "Download bank file", icon: "file-download" });
     }
     if (run.can_cancel && this.canPropose()) {
-      reasons.push('<label class="field" data-reason-field>Cancellation reason<input id="cancelReason"></label>');
-      add('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>');
+      reasons.push('<label class="field" data-reason-field="cancelRun">Cancellation reason<input id="cancelReason"></label>');
+      add('<button type="button" class="btn btn-danger" id="cancelRun">Cancel run</button>', { id: "cancelRun", label: "Cancel run", icon: "circle-x", danger: true });
     }
     return { actions: parts.map((part) => part.html).join(""), parts, fields: [...fields, ...reasons].join(""),
       approvalFields: fields.join(""), reasons: reasons.join("") };
   },
 
-  /** The run page's header buttons: the one next step (Download bank file when nothing else is due) and the rest for More. */
-  runHeaderActions(controls) {
+  /**
+   * The run page's header buttons: the one next step (Download bank file when nothing else is due) and the rest for More,
+   * an icon each. Reject and Cancel are the red rows at the end: they only open the reason (`<id>Open`); the red button
+   * that does it (`confirm`, keyed by id) sits beside the reason field.
+   */
+  runHeaderActions(controls, run = null) {
     const shown = controls.parts.filter((part) => !part.code);
-    const primary = shown.find((part) => part.primary) || shown.find((part) => part.download);
+    // the bank file is the next step only while it waits to go to the bank; a paid or cancelled run has no primary
+    const fileNext = !run || (run.status === "file_generated" && !this.returnedCount(run));
+    const primary = shown.find((part) => part.primary) || (fileNext ? shown.find((part) => part.download) : undefined);
     const style = (part) => (part === primary && !part.primary ? part.html.replace('class="btn"', 'class="btn btn-primary"') : part.html);
-    return { primary: primary ? style(primary) : "", more: shown.filter((part) => part !== primary).map((part) => part.html),
+    const rest = shown.filter((part) => part !== primary);
+    const row = (part) => !part.id ? part.html
+      : UI.moreItem(part.label, { id: part.danger ? `${part.id}Open` : part.id, icon: part.icon, danger: part.danger });
+    return { primary: primary ? style(primary) : "", more: FinKit.moreOrder(rest.map(row)),
+      confirm: Object.fromEntries(rest.filter((part) => part.danger).map((part) => [part.id, part.html])),
       code: controls.parts.find((part) => part.code)?.html || "" };
   },
 
+  /**
+   * The one-line trail of a run: Proposed › Approval › Bank file › Paid › Closed. A step is named for what it waits for
+   * until it is done ("Approval", then "Approved"); the current step is the first not done. A cancelled run is
+   * Proposed › Cancelled.
+   */
   runStage(run) {
-    const steps = ["Proposed", "Approved", "Bank file", "Paid", "Closed"];
-    const phases = { proposed: 0, approved: 1, file_generated: 3, paid: 4 };
     const settled = (run.payments || []).filter((payment) => payment.status === "settled");
     const allAdvised = settled.length && settled.every((payment) => payment.remittance_sent || !Number(payment.amount));
-    const returned = this.returnedCount(run) > 0;
-    const current = run.status === "paid" && allAdvised && !returned ? 5 : (phases[run.status] ?? -1);
-    const approval = run.awaiting_review ? "After Finance review" :
-      [this.pendingApprover(run), run.needs_code ? "One-time code by email" : ""].filter(Boolean).join(" · ");
-    const notes = [run.created_at ? UI.date(run.created_at) : "", approval, "After approval", "Bank statement", "Remittance advice recorded"];
-    return UI.stageStrip({
-      label: "Payment run progress",
-      stages: steps.map((name, index) => ({
-        name, meta: notes[index],
-        state: current === -1 && index === 0 ? "blocked" : returned && index === 3 ? "blocked" : index < current
-          ? "done" : index === current ? "current" : "todo",
-      })),
-    });
+    const returned = this.returnedCount(run);
+    const proposed = { name: "Proposed", done: true, lines: run.created_at ? [UI.date(run.created_at, { short: true })] : [] };
+    if (run.status === "cancelled") return FinKit.trail([proposed, { name: "Cancelled", bad: true }], -1, "Payment run progress");
+    const current = { proposed: 1, approved: 2, file_generated: 3, paid: allAdvised && !returned ? 5 : 4 }[run.status] ?? 1;
+    const approver = run.awaiting_review ? "Finance review first" : this.pendingApprover(run);
+    const steps = [
+      proposed,
+      { name: current > 1 ? "Approved" : "Approval", lines: current === 1 && approver ? [this.esc(approver)] : [],
+        title: run.needs_code ? "Signed with a one-time code sent by email" : "" },
+      { name: current > 2 ? "Bank file made" : "Bank file" },
+      { name: current > 3 ? "Paid" : "Payment", bad: returned > 0, lines: returned ? [plural(returned, "payment") + " returned"] : [] },
+      { name: "Closed", title: "Every payment settled and its payment advice sent" },
+    ].map((step, index) => ({ ...step, done: index < current }));
+    return FinKit.trail(steps, current, "Payment run progress");
   },
 
   runPayments(run, { includeActions = true } = {}) {
@@ -1248,8 +1263,8 @@ const PaymentsView = {
 
   runTaxHold(run) {
     const pending = run.pending_tds_invoices || [];
-    return pending.length ? UI.callout("warning", "Tax at source needs confirmation",
-      pending.map((id) => this.invoiceLink(id)).join(", ")) : "";
+    return pending.length ? UI.callout("warning", "Tax at source to confirm",
+      `${pending.map((id) => this.invoiceLink(id)).join(", ")}${Auth.can("tds.confirm") ? ` · <a href="#/payments/tds">Confirm tax at source</a>` : ""}`) : "";
   },
 
   mountRunActivity(container, run) {
@@ -1278,7 +1293,7 @@ const PaymentsView = {
   statementImport(run) {
     if (!this.canPropose() || (run && (!run.has_file || !run.can_import_statement))) return "";
     return `<form id="statementForm" class="form-grid"><label>Bank statement CSV<input id="stmtFile" type="file" accept=".csv,text/csv" required></label>
-      ${UI.formActions({ primary: '<button type="submit" class="btn" id="importStmt">Import and reconcile</button>' })}
+      ${UI.formActions({ primary: '<button type="submit" class="btn" id="importStmt">Import statement</button>' })}
       <div id="stmtResult" class="text-sm" role="status"></div></form>`;
   },
 
@@ -1358,15 +1373,15 @@ const PaymentsView = {
       if (element) element.addEventListener("click", () => this.guarded(element, note, handler));
     };
     on("submitRunReview", async () => {
-      if (!await UI.confirmAction({ title: "Send this run for sign-off?", confirmLabel: "Send for sign-off" })) return;
+      if (!await UI.confirmAction({ title: "Send this run for approval?", confirmLabel: "Send for approval" })) return;
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/submit`, {});
-      if (res.ok) { done("Sent for sign-off", res.data, "Waiting for the payment approver"); return; }
-      note.textContent = res.data.detail || "The run could not be sent for sign-off.";
+      if (res.ok) { done("Sent for approval", res.data, "Waiting for the payment approver"); return; }
+      note.textContent = FinKit.errorText(res, "The run could not be sent for approval.");
     });
     on("sendCode", async () => {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/code`, {});
       if (res.ok) UI.actionToast({ number: id, outcome: "approval code sent", next: { message: "Check your email" }, href: this.runHref(id) });
-      note.textContent = res.ok ? `The code went to ${res.data.sent_to}.` : (res.data.detail || "The code was not sent.");
+      note.textContent = res.ok ? `The code went to ${res.data.sent_to}.` : (FinKit.errorText(res, "The code was not sent."));
     });
     on("approveRun", async () => {
       const code = field("code")?.value || null;
@@ -1374,14 +1389,14 @@ const PaymentsView = {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/approve`, { code, note: field("approvalNote")?.value || "" });
       if (res.ok) { done(res.data.status === "approved" ? "Approved" : "Approval recorded", res.data,
         res.data.status === "approved" ? "Ready for Finance to prepare the bank file" : "Waiting for the next approver"); return; }
-      note.textContent = res.data.detail || "The run was not approved.";
+      note.textContent = FinKit.errorText(res, "The run was not approved.");
     });
     on("rejectRun", async () => {
       const reason = field("rejectReason")?.value.trim();
       if (!reason) { note.textContent = "Give a reason to reject the run."; return; }
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/reject`, { reason });
       if (res.ok) { done("Rejected", res.data, "Its items are due again"); return; }
-      note.textContent = res.data.detail || "The run was not rejected.";
+      note.textContent = FinKit.errorText(res, "The run was not rejected.");
     });
     const cancel = field("cancelRun");
     if (cancel) cancel.onclick = () => {
@@ -1391,7 +1406,7 @@ const PaymentsView = {
         question: `Cancel ${id} (${UI.money(run.total, true)})?`, yesLabel: "Cancel run", noLabel: "Keep run",
         onYes: async () => {
           const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/cancel`, { reason });
-          if (!res.ok) throw new Error(res.data.detail || "The run was not cancelled.");
+          if (!res.ok) throw new Error(FinKit.errorText(res, "The run was not cancelled."));
           done("Cancelled", res.data, "Invoices return to payments due");
         },
       });
@@ -1399,7 +1414,7 @@ const PaymentsView = {
     on("makeFile", async () => {
       const res = await API.postJSON(`/api/payment-runs/${encodeURIComponent(id)}/file`, {});
       if (res.ok) { done("Bank file ready", res.data, "Finance can download the file"); return; }
-      note.textContent = res.data.detail || "The file was not made.";
+      note.textContent = FinKit.errorText(res, "The file was not made.");
     });
     const showFile = async (download = false) => {
       try {
@@ -1445,7 +1460,7 @@ const PaymentsView = {
       });
       if (!form.isConnected) return;
       if (!res.ok) {
-        out.innerHTML = UI.callout("danger", "Bank statement import failed", `<p>${this.esc(res.data.detail || "The statement was not read.")}</p>`);
+        out.innerHTML = UI.callout("danger", "Bank statement import failed", `<p>${this.esc(FinKit.errorText(res, "The statement was not read."))}</p>`);
         return;
       }
       input.value = "";
@@ -1466,9 +1481,9 @@ const PaymentsView = {
     const canRecord = Boolean(run.can_record) && this.canRecord();
     return canRecord && ["in_file", "recorded", "settled"].includes(payment.status)
       ? `<details class="payment-actions"><summary>Record or correct payment for ${this.esc(payment.supplier)}</summary>
-          ${payment.status === "in_file" ? `<form data-payment-form="record" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Bank reference (UTR)<input class="pay-utr" autocomplete="off"></label>${FinanceDisplay.dateField({ label: "Value date", name: "value_date", cls: "pay-date", value: payment.value_date || run.run_date })}<label>Proof of payment (PDF or image, if no reference)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-sm">Record payment</button></div><p class="help" style="grid-column:1/-1;">Settlement requires a confirmed bank line.</p></form>` : ""}
-          ${["in_file", "recorded"].includes(payment.status) ? `<form data-payment-form="failed" data-payment="${this.esc(payment.id)}" class="form-grid"><label>What did the bank say?<textarea class="pay-reason" rows="2" required></textarea></label>${FinanceDisplay.dateField({ label: "Value date", name: "value_date", cls: "pay-date", value: payment.value_date || run.run_date })}<label>Proof of return (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank statement line ID (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-danger btn-sm">Record bank return</button></div></form>` : ""}
-          ${payment.status === "settled" ? `<form data-payment-form="reverse" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Reversal reason<textarea class="pay-reason" rows="2" required></textarea></label><label>Proof of reversal (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank statement line ID (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions" style="grid-column:1/-1;"><button type="submit" class="btn btn-danger btn-sm">Reverse settlement</button></div></form>` : ""}
+          ${payment.status === "in_file" ? `<form data-payment-form="record" data-payment="${this.esc(payment.id)}" class="form-grid"><label title="UTR: the unique transaction reference the bank gives the payment">Bank reference<input class="pay-utr" autocomplete="off"></label>${FinanceDisplay.dateField({ label: "Value date", name: "value_date", cls: "pay-date", value: payment.value_date || run.run_date })}<label>Proof of payment (PDF or image, if no reference)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><div class="form-actions fin-form-wide"><button type="submit" class="btn btn-sm">Record payment</button></div></form>` : ""}
+          ${["in_file", "recorded"].includes(payment.status) ? `<form data-payment-form="failed" data-payment="${this.esc(payment.id)}" class="form-grid"><label>What did the bank say?<textarea class="pay-reason" rows="2" required></textarea></label>${FinanceDisplay.dateField({ label: "Value date", name: "value_date", cls: "pay-date", value: payment.value_date || run.run_date })}<label>Proof of return (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank line number (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions fin-form-wide"><button type="submit" class="btn btn-danger btn-sm">Record bank return</button></div></form>` : ""}
+          ${payment.status === "settled" ? `<form data-payment-form="reverse" data-payment="${this.esc(payment.id)}" class="form-grid"><label>Reversal reason<textarea class="pay-reason" rows="2" required></textarea></label><label>Proof of reversal (PDF or image)<input class="pay-proof" type="file" accept=".pdf,image/*"></label><label>Bank line number (optional)<input class="pay-line" type="number" min="1"></label><div class="form-actions fin-form-wide"><button type="submit" class="btn btn-danger btn-sm">Reverse settlement</button></div></form>` : ""}
         </details>`
       : "";
   },
@@ -1535,7 +1550,7 @@ const PaymentsView = {
       if (line && line.value) body.append("bank_line_id", line.value);
       if (proof && proof.files[0]) body.append("proof", proof.files[0]);
       if (verb === "record" && !(utr && utr.value.trim()) && !(proof && proof.files[0])) { note.textContent = "Give the bank reference or a proof of payment."; return; }
-      if ((verb === "failed" || verb === "reverse") && !(proof && proof.files[0]) && !(line && line.value)) { note.textContent = "Attach the bank's proof or give its statement line ID."; return; }
+      if ((verb === "failed" || verb === "reverse") && !(proof && proof.files[0]) && !(line && line.value)) { note.textContent = "Attach the bank's proof or give its bank line number."; return; }
       const button = form.querySelector('button[type="submit"]');
       await this.guarded(button, note, async () => {
         const title = verb === "record" ? "Payment recorded" : verb === "failed" ? "Bank return recorded" : "Settlement reversed";
@@ -1547,7 +1562,7 @@ const PaymentsView = {
           UI.actionToast({ number: payment, outcome: title, next: { message }, href: this.runHref(run.id) });
           reload(); return;
         }
-        note.textContent = res.data.detail || "The payment was not updated.";
+        note.textContent = FinKit.errorText(res, "The payment was not updated.");
       });
     }));
   },

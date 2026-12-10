@@ -1,0 +1,13 @@
+/* Finance pages (invoices, payments, reconciliation, period close): loaded by FinKit.styles(). The record header, trail
+   and More menu come from standards.css. */
+.fin-form-wide { grid-column: 1 / -1; }
+.fin-trail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.fin-trail-flags { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
+.fin-inline-trail { padding: 0 0 var(--space-3); }
+.fin-gap-top { margin-top: var(--space-4); }
+.fin-narrow-filter { max-width: 240px; }
+.fin-figures { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-6); margin: 0 0 var(--space-3); }
+.fin-figures > div { display: grid; gap: 2px; }
+.fin-figures dt { color: var(--color-text-muted); font-size: var(--text-sm); }
+.fin-figures dd { margin: 0; font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.fin-figures .is-bad dd { color: var(--color-danger-text); }

@@ -151,7 +151,7 @@ test("received not invoiced: both tables are work lists, supplier lines narrow b
   await Reconciliation.loadGrni();
   const host = body.querySelector("[data-grni-tables]");
   assertList(host.innerHTML, 2);
-  assert.deepEqual(verbsOf(host.innerHTML), ["Review", "Review"]);
+  assert.deepEqual(verbsOf(host.innerHTML), ["View", "View"], "nothing is decided here: the supplier row narrows the list, a line opens its balance");
   assert.match(host.innerHTML, /Received, not invoiced by supplier/);
   assert.doesNotMatch(host.innerHTML, /GRNI/);
 });
@@ -177,17 +177,19 @@ test("period close: order closure, the register, the tasks and the checklist are
   const host = body.querySelector("[data-order-closure-list]");
   assertList(host.innerHTML, 2);
   assert.deepEqual(verbsOf(host.innerHTML), ["Review", "View"]);
-  assert.match(host.innerHTML, /pill[^>]*>Part received</);
+  assert.match(host.innerHTML, /pill[^>]*>Partly received</);
   const tasks = Close.closeTaskTable([
     { key: "receipts", label: "Receipts posted", owner: "Stores", href: "#/goods-receipt/receipts" },
     { key: "bank", label: "Bank statement reconciled", owner: "Finance", state: "Review", amount: "10.50", href: "#/reconciliation/bank", detail: "2 open" },
-    { key: "tds", label: "Tax at source computed", owner: "Finance", state: "In progress", amount: "5" },
+    { key: "tds", label: "Tax at source computed", owner: "Finance", state: "Worked out", amount: "5" },
   ]);
   assertList(tasks, 3);
   assert.match(tasks, /Tax at source computed/);
+  assert.match(tasks, /pill[^>]*>To review</, "a task to look at is a chip");
+  assert.match(tasks, /status-plain"?[^>]*>Not checked</, "a task with no data is plain words, never Not started");
   const checks = Close.monthChecklist({ status: "open", blocking: ["Bank lines open"], warnings: [{ code: "short_close", words: "Old orders", amount: "100" }] });
   assertList(checks, 2);
-  assert.match(checks, /pill[^>]*>Blocker</);
+  assert.match(checks, /pill[^>]*>Blocks close</);
   assert.doesNotMatch(checks, /pill[^>]*>Warning</, "a warning is plain words");
   assert.match(UI.nextStep("View"), /btn-next/);
 });
@@ -247,7 +249,7 @@ test("the statements list and the month register are work lists; the month is a 
   const table = list.querySelector("[data-statement-table]").innerHTML;
   assertList(table, 2);
   assert.deepEqual(verbsOf(table), ["Review", "View"]);
-  assert.match(table, /title="Amount differs 2 · only theirs 1 · only ours 0">3</);
+  assert.match(table, /title="Amount differs 2 · missing in our books 1 · missing on their statement 0">3</);
 
   const months = stub(), preview = stub(), budget = stub();
   const view = views({ data: {

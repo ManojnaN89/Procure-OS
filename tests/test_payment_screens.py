@@ -23,7 +23,7 @@ def _upload(page: Any, csv: str) -> None:
     page.get_by_label("Bank statement CSV", exact=True).set_input_files(
         {"name": "statement.csv", "mimeType": "text/csv", "buffer": csv.encode()}
     )
-    page.get_by_role("button", name="Import and reconcile", exact=True).click()
+    page.get_by_role("button", name="Import statement", exact=True).click()
 
 
 def test_finance_can_find_an_approved_invoice_and_see_past_the_payment_window(
@@ -86,15 +86,16 @@ def test_a_proposed_run_shows_its_stage_and_waits_for_a_bank_file(
     page = open_app(browser, LAPTOP)
     sign_in(page, f"fin{ledger.info['sfx']}@x.example")
     page.goto(f"{URL}/#/payments/{run}")
-    expect(page.locator('[aria-current="step"] .stage-name')).to_have_text("Proposed")
+    # the current step is named for what it waits for: approval, then the bank file
+    expect(page.locator('[aria-current="step"] .rec-step-name')).to_have_text("Approval")
     expect(page.locator("#importStmt")).to_have_count(0)
     _approve(ledger, outbox, run, approver)
     page.reload()
-    expect(page.locator('[aria-current="step"] .stage-name')).to_have_text("Approved")
+    expect(page.locator('[aria-current="step"] .rec-step-name')).to_have_text("Bank file")
     expect(page.locator("#importStmt")).to_have_count(0)
     runs.generate_file(ledger, run, finance)
     page.reload()
-    expect(page.get_by_role("button", name="Import and reconcile", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Import statement", exact=True)).to_be_visible()
 
 
 def test_finance_imports_the_statement_and_the_matching_run_is_settled(
@@ -111,7 +112,7 @@ def test_finance_imports_the_statement_and_the_matching_run_is_settled(
     page.goto(f"{URL}/#/payments/{run}")
 
     # a statement with a wrong amount: nothing is settled and the line is listed for a person
-    expect(page.get_by_role("button", name="Import and reconcile", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Import statement", exact=True)).to_be_visible()
     _upload(page, HEAD + f"2026-11-05,UTR1,{pay_no},1179.00,\n")
     expect(page.locator("#stmtResult")).to_contain_text("0 payments settled")
     expect(page.locator("#stmtResult")).to_contain_text("the amount differs")
@@ -138,4 +139,4 @@ def test_the_import_panel_is_not_offered_to_someone_who_cannot_record_payments(
     page.goto(f"{URL}/#/payments/{run}")
 
     expect(page.locator(".rec-std-head").get_by_text(run, exact=True)).to_be_visible()
-    expect(page.get_by_role("button", name="Import and reconcile", exact=True, include_hidden=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Import statement", exact=True, include_hidden=True)).to_have_count(0)

@@ -7,7 +7,6 @@ const SupplierChecks = {
       body: `<form data-supplier-checks-form novalidate>
         <div data-supplier-checks-table>${UI.loadingState(3, "Loading suppliers")}</div>
         <div data-supplier-checks-fields hidden>
-          <p class="help">Review each selected supplier’s identity and documents before recording your checks.</p>
           <div class="form-grid">
             <label>Verification method <input name="method" required placeholder="Checked against the originals"></label>
             <label>What you checked <textarea name="note" rows="2" required></textarea></label>
@@ -71,7 +70,7 @@ const SupplierChecks = {
         });
         if (!element.contains(form)) return;
         if (!response.ok) {
-          showError(typeof response.data.detail === "string" ? response.data.detail : "Document verification could not be saved.");
+          showError(FinKit.errorText(response, "Document verification could not be saved."));
           return;
         }
         results.innerHTML = this.results(response.data, suppliers);
@@ -119,8 +118,9 @@ const SupplierChecks = {
         cells: {
           name: `<a href="#/vendors/${encodeURIComponent(row.code)}">${escapeHtml(row.name)}</a>`,
           code: UI.tableText(row.code),
-          identity: (row.identity_checked ? UI.pill("Checked", "done") : UI.pill("Check due", "waiting")) +
-            (row.pan ? `<div>PAN ${escapeHtml(row.pan)}</div>` : "") + (row.gstin ? `<div>GSTIN ${escapeHtml(row.gstin)}</div>` : ""),
+          // a chip only while the check is due; the tax numbers on hover, so the row stays one line
+          identity: `<span title="${escapeHtml([row.pan && `PAN ${row.pan}`, row.gstin && `GSTIN ${row.gstin}`].filter(Boolean).join(" · "))}">${
+            row.identity_checked ? FinKit.status("Checked") : FinKit.status("Check due", { act: true })}</span>`,
           documents: row.documents.length ? `<details><summary>${row.unverified_documents ?
             `${plural(row.unverified_documents, "document")} to verify` : plural(row.documents.length, "document")}</summary>
             <ul>${row.documents.map((doc) => `<li>${escapeHtml(doc.label)}${doc.number ? ` · ${escapeHtml(doc.number)}` : ""}
@@ -129,7 +129,7 @@ const SupplierChecks = {
             ? `<a href="#/supplier-checks?tab=bank&supplier=${encodeURIComponent(row.code)}">Verify bank account</a>` : UI.tableText(row.bank),
           ready: row.ready_to_activate ? (row.can_activate
             ? `<button class="btn btn-sm" type="button" data-activate-supplier="${escapeHtml(row.code)}">Activate supplier</button>`
-            : UI.pill("Ready to activate", "done")) : UI.tableText(row.reasons.join(" ")),
+            : FinKit.status("Ready to activate")) : UI.tableText(row.reasons.join(" ")),
         },
       })),
     });
@@ -138,11 +138,11 @@ const SupplierChecks = {
   results(rows, suppliers) {
     return UI.card({ title: "Verification results", cls: "u-mt-3", body: rows.map((row) => {
       const supplier = suppliers.get(row.supplier_code);
-      const heading = `<h3>${escapeHtml(supplier?.name || "Supplier")}</h3>${UI.tableText(row.supplier_code, "cell-muted")}`;
+      const heading = `<h3>${escapeHtml(supplier?.name || "Supplier")}</h3>`;
       if (row.status === "refused") return `<section class="u-mb-3">${heading}<p>${escapeHtml(row.reason)}</p></section>`;
       const documents = [
-        ...row.verified.map((doc) => `<li>${UI.pill("Verified", "done")} ${escapeHtml(doc.label)}</li>`),
-        ...row.refused.map((doc) => `<li>${UI.pill("Refused", "blocked")} ${escapeHtml(doc.label)}. ${escapeHtml(doc.reason)}</li>`),
+        ...row.verified.map((doc) => `<li>${escapeHtml(doc.label)} · Verified</li>`),
+        ...row.refused.map((doc) => `<li>${escapeHtml(doc.label)} · ${UI.statusChip("Refused", "rejected")} ${escapeHtml(doc.reason)}</li>`),
       ];
       return `<section class="u-mb-3">${heading}
         <p>Identity checked.</p>${documents.length ? `<ul>${documents.join("")}</ul>` : "<p>No documents were waiting for verification.</p>"}
@@ -157,15 +157,17 @@ const SupplierChecksView = {
     const canReview = Auth.can("supplier.verify_docs", "supplier.activate");
     const bank = (tab || workSection) === "bank" || Auth.can("supplier.verify_bank") && !canReview;
     const links = [
-      canReview && '<a class="btn" href="#/supplier-checks?tab=documents">Supplier checks</a>',
-      Auth.can("supplier.verify_bank", "admin.settings", "admin.users", "admin.rules", "audit.view") &&
-        '<a class="btn" href="#/supplier-checks?tab=bank">Bank account checks</a>',
+      canReview && { key: "documents", label: "Identity and documents" },
+      Auth.can("supplier.verify_bank", "admin.settings", "admin.users", "admin.rules", "audit.view") && { key: "bank", label: FinKit.label("bank_checks") },
     ].filter(Boolean);
     container.innerHTML = `${UI.backLink("#/vendors", "Suppliers")}
-      ${UI.pageHeader({ title: bank ? "Supplier bank account checks" : "Supplier checks" })}
-      ${supplier ? '<a class="btn" href="#/supplier-checks">All suppliers</a>' : ""}
-      ${links.length > 1 ? `<nav class="btn-row u-mb-3" aria-label="Supplier check types">${links.join("")}</nav>` : ""}
+      ${UI.pageHeader({ title: bank ? FinKit.label("bank_checks") : "Identity and documents" })}
+      ${links.length > 1 ? `<div class="u-mb-3" data-check-tabs>${UI.filterChips({ label: "Supplier check types",
+        items: links.map(({ key, label }) => ({ key, label, active: key === (bank ? "bank" : "documents") })) })}</div>` : ""}
+      ${supplier ? '<a class="btn btn-sm u-mb-3" href="#/supplier-checks">All suppliers</a>' : ""}
       <div data-supplier-checks></div>`;
+    const tabs = container.querySelector("[data-check-tabs]");
+    if (tabs) UI.bindFilterChips(tabs, (key) => { location.hash = `#/supplier-checks?tab=${key}`; });
     const host = container.querySelector("[data-supplier-checks]");
     if (bank) await this.bankChecks(host, supplier);
     else await SupplierChecks.render(host, supplier);
@@ -187,18 +189,17 @@ const SupplierChecksView = {
           proof: row.can_verify
             ? `<input type="file" name="proof-${row.id}" accept=".pdf,.png,.jpg,.jpeg" disabled
                 aria-label="Proof for ${escapeHtml(row.name)} account ${escapeHtml(row.account)}">`
-            : "Another Finance verifier must check this account.",
+            : UI.tableText("Another person verifies", "cell-muted", "Another Finance person must verify this account"),
         },
       })),
     });
   },
 
   async bankChecks(host, supplier) {
-    host.innerHTML = `${UI.card({ title: "Bank accounts to verify", body: `<form data-bank-checks>
+    host.innerHTML = `${UI.card({ title: "To verify", body: `<form data-bank-checks>
       <p data-bank-count role="status"></p>
       <div data-bank-table>${UI.loadingState(3, "Loading bank accounts")}</div>
       <div data-bank-fields hidden>
-        <p class="help">Open each supplier to check the account against its proof. Attach a PDF or image for each selected account.</p>
         <div class="form-grid">
           <label>Verification method <select name="method" required></select></label>
           <label>Note (optional) <textarea name="note" rows="2" maxlength="1000"></textarea></label>
@@ -274,7 +275,7 @@ const SupplierChecksView = {
         const response = await API.postForm(`${path}/verify-banks`, payload);
         if (!form.isConnected) return;
         if (!response.ok) {
-          showError(typeof response.data.detail === "string" ? response.data.detail : "Verification could not be saved.");
+          showError(FinKit.errorText(response, "Verification could not be saved."));
           return;
         }
         const verified = response.data.filter((row) => row.verified);
@@ -285,7 +286,7 @@ const SupplierChecksView = {
         }).join("")}</ul>` });
         const supplier = verified.length === 1 ? verified[0].code : null;
         const link = supplier ? `#/vendors/${encodeURIComponent(supplier)}` : "#/supplier-checks?tab=bank";
-        const label = supplier ? `${supplier} bank account` : plural(verified.length, "supplier bank account");
+        const label = supplier ? `${accounts.get(String(verified[0].id))?.name || "the supplier"}'s bank account` : plural(verified.length, "supplier bank account");
         UI.toast(verified.length ? `Verified ${label} — Finance can review payments` :
           "No accounts verified — Finance can review the results", verified.length ? "success" : "error", link);
         form.reset();
