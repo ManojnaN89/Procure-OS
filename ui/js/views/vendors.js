@@ -127,6 +127,7 @@ const VendorsView = {
       const table = UI.dataTable({
         label: onboarding ? "Onboarding in progress" : "Suppliers", open: true, select: canSelect,
         columns: [
+          UI.supplierIdColumn(),
           { key: "supplier", label: "Supplier" },
           { key: "category", label: "Category", width: 190 },
           // a tab that names one status does not repeat it in every row
@@ -143,6 +144,7 @@ const VendorsView = {
           key: row.id, selectable: Boolean(selectable(row)), values: { spend: row.total_spend, score: evidence?.score, on_time: evidence?.on_time_pct,
             documents: evidence?.documents },
           cells: {
+            supplier_id: UI.supplierIdCell(row.id),
             supplier: `<div class="sup-name"><button class="suite-record" type="button" data-row-open title="${this.esc(row.id)}">${UI.tableText(row.name, "suite-record-name")}</button>${this.msmeTag(evidence?.msme)}</div>`,
             category: UI.tableText(row.category || "—"),
             status: this.statusPill(row.status), contact: UI.tableText(row.email || "—"),

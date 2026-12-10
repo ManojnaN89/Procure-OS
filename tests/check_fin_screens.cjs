@@ -35,7 +35,7 @@ const invoice = (extra = {}) => ({ id: "PI-1", type: "invoice", kind: "po", supp
 test("invoices: one column order on every tab, Number first, Next step last, money with paise, one soft button per row", () => {
   const { UI, Invoices } = finance();
   const columns = Invoices.listColumns();
-  assert.deepEqual([...columns.map((column) => column.label)], ["Number", "Supplier", "Supplier's number", "Due", "Status", "Amount", "Next step"]);
+  assert.deepEqual([...columns.map((column) => column.label)], ["Number", "Supplier", "Supplier's number", "Due", "Status", "Amount", "Action"]);
   const rows = [invoice({ queue: "new", to_check: true, status: "received" }),
     invoice({ id: "PI-2", queue: "hold", status: "blocked", block_why: { words: "Price above the order", waiting_for: "Supplier", detail: "6% over" } }),
     invoice({ id: "PI-3" })].map((r) => Invoices.listRow(r, "all"));

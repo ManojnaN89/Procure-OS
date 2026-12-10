@@ -8,7 +8,8 @@
 
 /* ---- Next step: one soft button per row, the same width on every list ---- */
 .btn.btn-next {
-  inline-size: 6.5rem; max-inline-size: 100%; padding-inline: var(--space-2);
+  min-inline-size: 64px; inline-size: auto; min-block-size: 28px; block-size: 28px; max-inline-size: 100%; padding-inline: var(--space-1);
+  font-size: var(--type-label); font-weight: var(--weight-semibold); white-space: nowrap;
   background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
   border-color: color-mix(in srgb, var(--color-primary) 32%, var(--color-surface));
   color: var(--color-primary-text);
@@ -18,7 +19,7 @@
   border-color: color-mix(in srgb, var(--color-primary) 48%, var(--color-surface));
   color: var(--color-primary-text);
 }
-.suite-table td[data-column="actions"]:has(> .btn-next) { text-align: end; }
+.suite-table td[data-column="actions"]:has(> .btn-next) { text-align: center; }
 
 /* ---- Status: a chip only when someone must act, else plain words ---- */
 .status-plain { color: var(--color-text-secondary); white-space: nowrap; }
@@ -26,7 +27,10 @@
 
 /* ---- Work lists (dataTable worklist: true): fixed widths, no wrapping, no sideways scroll ---- */
 .suite-table.is-worklist :is(th, td).num { text-align: end; font-variant-numeric: tabular-nums; }
-.suite-table.is-worklist :is(th, td).table-date { text-align: start; }
+.suite-table.is-worklist :is(th, td).table-date { text-align: center; }
+@media (900px < width < 1400px) { /* a narrow laptop: the person column hides (owner, 11 Dec); its name is on the item's hover */
+  .suite-table.is-worklist :is(th, td, col).col-person { display: none; }
+}
 @media (width > 900px) {
   .suite-table-scroll:has(> .suite-table.is-worklist) { overflow-x: auto; } /* a list over the width budget shows a bar, never hides Next step */
   .suite-table-scroll .suite-table.is-worklist { table-layout: fixed; inline-size: 100%; min-width: 0; }

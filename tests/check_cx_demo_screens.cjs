@@ -137,7 +137,7 @@ test("shared pieces: All is the last tab, Mine shows for a role of two or more, 
   const label = (po) => badges.supplierConfirmation(po)?.label ?? null;
   assert.equal(label({ status: "approved" }), null);
   assert.equal(label({ status: "sent" }), "Supplier to confirm");
-  assert.equal(label({ status: "acknowledged", acknowledged_at: "2026-12-01" }), "Confirmed by supplier");
+  assert.equal(label({ status: "acknowledged", acknowledged_at: "2026-12-01" }), "Confirmed");
   assert.equal(label({ status: "sent", supplierStage: { kind: "price", change_status: "proposed" } }), "Change asked");
   assert.equal(label({ status: "sent", supplierStage: { kind: "decline", change_status: "proposed" } }), "Declined");
   assert.equal(badges.partialStatus(40), "Partially received · 40 to come");
@@ -277,7 +277,7 @@ test("a cancelled order's trail has no current step and the supplier words come 
   assert.doesNotMatch(trail, /aria-current/);
   assert.deepEqual([...trail.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((match) => match[1]), ["Request", "Approved", "PO", "Paid"].slice(0, 3));
   assert.deepEqual(Array.from(view.statusWords({ status: "sent" })), ["Supplier to confirm", "waiting"]);
-  assert.deepEqual(Array.from(view.statusWords({ status: "acknowledged" })), ["Confirmed by supplier", "done"]);
+  assert.deepEqual(Array.from(view.statusWords({ status: "acknowledged" })), ["Confirmed", "done"]);
   assert.deepEqual(Array.from(view.statusWords({ status: "sent", supplierStage: { kind: "date", change_status: "proposed" } })), ["Change asked", "blocked"]);
   assert.equal(view.confirmationWords({ status: "approved" }), "Not sent yet");
 });
@@ -314,12 +314,12 @@ test("goods receipt returns load only the returns worklist", async () => {
     UI: {
       loadingState: () => "",
       dataTable: ({ columns }) => columns.map(({ label }) => label).join(", "),
-      nextStepColumn: () => ({ label: "Next step" }),
+      nextStepColumn: () => ({ label: "Action" }),
       bindTable: () => {},
     },
   });
   await view.render({ querySelector: () => host }, {});
-  assert.equal(host.innerHTML, "Number, Item, Qty, Supplier, Raised, Status, Next step");
+  assert.equal(host.innerHTML, "Number, Item, Qty, Supplier, Raised, Status, Action");
 });
 
 test("the MRP stock check label uses the place and leaves production orders readable", () => {
@@ -353,6 +353,7 @@ test("item rows go directly to the record and operations sees stock without pric
     Auth: { can: (...actions) => canPrice && actions.includes("price.view") },
     Router: { go: (route, params) => { opened = [route, params.id]; } },
     UI: {
+      backLink: (href, label) => `<a class="back-link" href="${href}">${label}</a>`,
       bindTable: (_, { onOpen }) => onOpen("PART/1"),
       dataTable: (data) => { table = data; return JSON.stringify(data); },
       tabs: (_, tabs) => { tabNames = tabs.map(({ label }) => label); return tabs.map(({ html }) => html).join(""); },
@@ -1088,7 +1089,7 @@ test("Apex screen text shows readable quantities, units, dates and store check r
 });
 
 test("The Apex home board uses a short location count in the header", async () => {
-  const host = { dataset: {}, isConnected: true, addEventListener() {}, querySelector: () => ({ remove() {} }) };
+  const host = { dataset: {}, isConnected: true, addEventListener() {}, querySelector: (selector) => selector === "[data-shown]" ? null : { remove() {} } };
   const view = load("views/home-board.js", "HomeBoard", {
     escapeHtml: String,
     plural: load("badges.js", "plural"),
@@ -1106,14 +1107,14 @@ test("The Apex home board uses a short location count in the header", async () =
   assert.doesNotMatch(host.innerHTML, /Chakan|Sanand/);
 });
 
-function recommendationsBoard(me = { tenant: "apex", user_id: 7 }) {
-  const store = new Map();
-  const view = load("views/home-board.js", "HomeBoard", {
-    escapeHtml: String, plural: load("badges.js", "plural"), Auth: { can: () => false, me },
-    localStorage: { getItem: (key) => store.has(key) ? store.get(key) : null, setItem: (key, value) => store.set(key, value) },
-    UI: { displayText: String },
+function suggestionBoard() {
+  return load("views/home-board.js", "HomeBoard", {
+    escapeHtml: String, plural: load("badges.js", "plural"), Auth: { can: () => false },
+    UI: { displayText: String, stepVerb: String, tableText: (text) => text, autopilotStar: () => "✦", pill: (text) => text,
+      nextStepColumn: () => ({ label: "Action" }),
+      nextStep: (verb, options) => `<btn ${verb} ${options.href || `combine=${options.data.combine}`}>`,
+      dataTable: ({ columns, rows }) => JSON.stringify({ columns: columns.map((column) => column.label), rows }) },
   });
-  return { view, store };
 }
 
 const combineCard = (how, action) => ({
@@ -1122,56 +1123,22 @@ const combineCard = (how, action) => ({
   lines: [{ request_no: "R-ONE", line_no: 1, name: "Bearing", qty: "5.0000", uom: "NOS" }],
 });
 
-test("the Combine card is a title, one line of items and value, the requisitions as links and the action that combines", () => {
-  const { view } = recommendationsBoard();
-  const rfq = view.recommendations([combineCard("rfq", "Create one RFQ")]);
-  assert.match(rfq, /Combine 2 requisitions/);
-  assert.match(rfq, /Bearing · ₹ 1,000\.00/);
-  assert.match(rfq, /<a class="hb-no" href="#\/requisitions\/R-ONE">R-ONE<\/a>, <a class="hb-no" href="#\/requisitions\/R-TWO">R-TWO<\/a>/);
-  assert.match(rfq, /<button type="button" class="hb-rec-go" data-combine="0">Create one RFQ/);
-  assert.doesNotMatch(rfq, /shared item/);
-  assert.match(view.recommendations([combineCard("po", "Create one PO")]), /data-combine="0">Create one PO/);
-  // lines that cannot be combined in one step only link to the first requisition
-  const link = view.recommendations([combineCard("", "Open R-ONE")]);
-  assert.doesNotMatch(link, /data-combine/);
-  assert.match(link, /<a class="hb-rec-go" href="#\/requisitions\/R-ONE">Open R-ONE/);
-});
-
-test("the Recommendations panel is a toggle button; folded it is one slim bar 'Recommendations · N', remembered for each login", () => {
-  const { view, store } = recommendationsBoard();
-  const recs = [combineCard("rfq", "Create one RFQ"), { area: "Urgent buying", figure: "1 line", why: "Needed soon", action: "Source them now", href: "#/x" }];
-
-  const open = view.recommendations(recs, false);
-  assert.match(open, /<button type="button" class="hb-recs-toggle" data-recs-toggle aria-expanded="true" aria-controls="hbRecsBody">/);
-  assert.match(open, /data-recs-label>Recommendations<\/span>/);
-  assert.doesNotMatch(open, /data-recs-body hidden/);
-  const folded = view.recommendations(recs, true);
-  assert.match(folded, /aria-expanded="false"/);
-  assert.match(folded, /data-recs-label>Recommendations · 2<\/span>/);
-  assert.match(folded, /data-recs-body hidden/);
-
-  // folding changes the layout (the main column takes the whole width), the button state and the words
-  const classes = new Set(), panelClasses = new Set(), attrs = {}, label = { textContent: "" }, body = { hidden: false };
-  const flag = (set) => ({ toggle: (name, on) => (on ? set.add(name) : set.delete(name)) });
-  const panel = { classList: flag(panelClasses), querySelector: (selector) => selector === "[data-recs-toggle]"
-    ? { setAttribute: (name, value) => { attrs[name] = value; } } : selector === "[data-recs-label]" ? label : body };
-  const columns = { classList: flag(classes), querySelector: () => panel };
-  view.foldRecs(columns, true, 2);
-  assert.ok(classes.has("is-recs-collapsed"));
-  assert.equal(attrs["aria-expanded"], "false");
-  assert.equal(label.textContent, "Recommendations · 2");
-  assert.equal(body.hidden, true);
-  view.foldRecs(columns, false, 2);
-  assert.ok(!classes.has("is-recs-collapsed"));
-  assert.equal(attrs["aria-expanded"], "true");
-  assert.equal(label.textContent, "Recommendations");
-
-  // the choice is kept for this login only
-  assert.equal(view.recsCollapsed(), false);
-  view.rememberRecs(true);
-  assert.equal(view.recsCollapsed(), true);
-  assert.deepEqual([...store.keys()], ["p2p.recommendations.collapsed:apex:7"]);
-  assert.equal(recommendationsBoard({ tenant: "apex", user_id: 8 }).view.recsCollapsed(), false);
+test("an AI suggestion is a row of Needs you now: the sparkle in the Issue, the action Review, nothing in a violet box", () => {
+  const view = suggestionBoard();
+  const table = (data, queue, recs) => JSON.parse(view.queue(queue, data, recs).match(/\{"columns".*\}/s)[0]);
+  const { columns, rows } = table({ board: "buyer" }, [], [combineCard("rfq", "Create one RFQ")]);
+  assert.deepEqual(columns, ["Document", "Supplier", "Issue", "Action"]);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].cells.doc, /R-ONE, R-TWO/);
+  assert.match(rows[0].cells.who, /Bearing · ₹ 1,000\.00/);
+  assert.match(rows[0].cells.issue, /✦.*Combine 2 requisitions/);
+  assert.match(rows[0].cells.actions, /<btn Review combine=0>/, "combining asks first, in a dialog, from the one Review button");
+  // lines that cannot be combined in one step link to the first requisition
+  const link = table({ board: "buyer" }, [], [combineCard("", "Open R-ONE")]);
+  assert.match(link.rows[0].cells.actions, /<btn Review #\/requisitions\/R-ONE>/);
+  // the operations board names its second column Item
+  assert.deepEqual(table({ board: "operations" }, [], [combineCard("", "x")]).columns, ["Document", "Item", "Issue", "Action"]);
+  assert.doesNotMatch(view.queue([], { board: "buyer" }, [combineCard("rfq", "x")]), /hb-rec|Recommendations/);
 });
 
 test("Opening the stock check shows a formatted need-by date in its plan strip", async () => {
@@ -1447,12 +1414,12 @@ test("the buyer's requisitions: tabs in flow order with To source first to open,
 
   for (const tab of view.BUYER_VIEWS) {
     const columns = view.buyerColumns(tab);
-    assert.deepEqual([...columns.map((c) => c.label)], ["PR no.", "Item", "Qty", "Due", "Requester", "Status", "Value", "Next step"]);
-    assert.deepEqual([...columns.map((c) => c.type || null)], ["doc", null, "qty", "date", "person", "status", "money", null], "typed columns; the item takes the rest");
+    assert.deepEqual([...columns.map((c) => c.label)], ["PR no.", "Item", "Qty", "Due", "Requester", "Status", "Value", "Action"]);
+    assert.deepEqual([...columns.map((c) => c.type || null)], ["doc", null, "qty", "date", "person", "status", "money", "next"], "typed columns; the item takes the rest");
   }
   const W = UI.COLUMN_WIDTHS;
   assert.ok(view.REQUESTER_WIDTH >= W.person, "wide enough for a full name");
-  assert.ok(W.doc + W.qty + W.date + view.REQUESTER_WIDTH + W.status + W.money + W.next + 200 <= 1062, "the item keeps 200 px at 1440, menu open");
+  assert.ok(W.doc + W.qty + W.date + view.REQUESTER_WIDTH + W.status + W.money + W.next + 200 <= 1102, "the item keeps 200 px at 1440, menu open");
 
   // Ordered holds only orders still open; received and closed requests are in All
   const ordered = view.BUYER_VIEWS.find((v) => v.key === "ordered");

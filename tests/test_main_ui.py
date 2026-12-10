@@ -1441,7 +1441,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         buyer.get_by_role("dialog", name="Record the supplier confirmation?").get_by_role(
             "button", name="Confirm"
         ).click()
-        expect(buyer.locator(".rec-head")).to_contain_text("Confirmed by supplier")
+        expect(buyer.locator(".rec-head")).to_contain_text("Confirmed")
         buyer.get_by_role("tab", name="History", exact=True).click()
         expect(buyer.locator("[data-po-history]")).to_contain_text("Recorded the supplier's confirmation of version 1")
 

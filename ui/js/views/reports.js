@@ -2,6 +2,7 @@
 const ReportsView = {
   counts: new Intl.NumberFormat("en-IN"),
   specs: {
+    charts: { title: "Reports" }, // the charts the dashboards used to carry (board-charts.js)
     spend: { title: "Spend" },
     savings: {
       title: "Savings", columns: [["Month", "month", "month"], ["Compared with", "basis"], ["Savings", "amount", "money"], ["Items", "lines"]],
@@ -31,6 +32,7 @@ const ReportsView = {
   },
 
   async render(container, name, params = {}, refresh) {
+    if (name === "charts") return this.renderCharts(container);
     if (name === "overview") return this.renderOverview(container, params, refresh);
     if (name === "spend") return this.renderSpend(container, params, refresh);
     if (name === "savings") return this.renderSavings(container, params, refresh);
@@ -62,6 +64,18 @@ const ReportsView = {
       (charts.length && rows.length ? `<div class="dash-kit u-mb-3">${charts.join("")}</div>` : "") +
       UI.card({ body: this.table(spec.title, columns, rows) });
     this.paint(container, name, spec.title, data, filters, results, refresh, [{ title: spec.title, columns, rows }]);
+  },
+
+  /** The charts that left the dashboards (owner, 11 Dec): incoming supply by week, material readiness, AI calls, payments due. */
+  async renderCharts(container) {
+    const board = WorkViews.board();
+    container.innerHTML = `<div class="page-header page-header-row"><h1>Reports</h1></div><div data-board-charts>${UI.loadingState(3, "Loading charts…")}</div>`;
+    const host = container.querySelector("[data-board-charts]");
+    if (!board) {
+      host.innerHTML = '<div class="hb-empty">No charts for this role.</div>';
+      return;
+    }
+    await BoardCharts.render(host, board);
   },
 
   async renderOverview(container, params, refresh) {

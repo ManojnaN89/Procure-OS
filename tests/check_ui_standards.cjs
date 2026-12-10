@@ -32,10 +32,10 @@ test("Next step: every button has one class, one soft style and one width, whate
   assert.doesNotMatch(remind + create, /btn-primary|btn-warn/);
 
   const column = UI.nextStepColumn();
-  assert.deepEqual({ ...column }, { key: "actions", label: "Next step", sort: false, width: UI.COLUMN_WIDTHS.next });
+  assert.deepEqual({ ...column }, { key: "actions", label: "Action", sort: false, type: "next", width: UI.COLUMN_WIDTHS.next });
 
   const css = rule(ui("css/standards.css"), ".btn.btn-next");
-  assert.match(css, /inline-size: \d+(\.\d+)?rem/, "a fixed width, so every button in the column lines up");
+  assert.match(css, /min-inline-size: 64px/, "at least 64 px wide, so every button in the column lines up");
   const tint = Number(/color-mix\(in srgb, var\(--color-primary\) (\d+)%/.exec(css)[1]);
   assert.ok(tint >= 10 && tint <= 15, "a light 10-15% tint of the theme colour, never solid green");
   assert.match(css, /color: var\(--color-primary-text\)/);
@@ -56,7 +56,7 @@ test("work-list table: fixed widths by column type, Next step last with its head
   const widths = [...html.matchAll(/<col(?: class="[^"]*")?(?: style="width:(\d+)px")?>/g)].map((m) => m[1] ? Number(m[1]) : null);
   const W = UI.COLUMN_WIDTHS;
   assert.deepEqual(widths, [W.doc, null, W.qty, W.date, W.status, W.money, W.next], "only the item column is flexible");
-  assert.match(html, /<th scope="col" role="columnheader" data-column="actions" aria-label="Next step"[^>]*>\s*Next step\s*<\/th>/);
+  assert.match(html, /<th scope="col" role="columnheader" data-column="actions" aria-label="Action"[^>]*>\s*Action\s*<\/th>/);
   assert.ok(html.indexOf('data-column="value"') < html.indexOf('data-column="actions"'), "money second to last, Next step last");
   assert.match(html, /data-column="qty"[^>]*class="num"/);
   assert.match(html, /data-value="2026-12-23">23 Dec<\/td>/, "a date this year without the year");
@@ -214,7 +214,7 @@ test("approvals: one inbox for every approver; each row has one Review or View, 
   assert.match(body, /data-value="2026-12-20">20 Dec</, "a due date and time reads as the date");
   assert.match(body, /Budget change · Packing/, "the All tab names a type its number does not say");
   assert.match(html, /<button type="button" class="btn btn-sm" data-approve-selected disabled>Approve selected<\/button>/, "bulk stays, not primary");
-  assert.match(html, /aria-label="Next step"/);
+  assert.match(html, /aria-label="Action"/);
 
   const decided = DecisionsView.historyTable([{ kind: "request", id: 1, record: "PR-9", decision: "approved", decided_at: "2026-12-01T09:00:00Z",
     stage: "sourcing", next_owner: "Buyer" }]);

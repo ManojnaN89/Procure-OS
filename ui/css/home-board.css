@@ -1,5 +1,5 @@
-/* The role home boards (js/views/home-board.js): header, four key figures, the queue beside the recommendations,
-   the Autopilot line and one or two charts. White cards; colour only for bad news; the recommendations are violet. */
+/* The role home boards (js/views/home-board.js): header, four key figures, the "Needs you now" table (AI suggestions are
+   rows of it) and the Autopilot line. No charts: their styles stay here for Reports (js/views/board-charts.js). */
 .hb { display: flex; flex-direction: column; gap: var(--space-4); color: var(--color-text); }
 .hb :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 
@@ -8,9 +8,6 @@
 .hb-head .btn { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); }
 .hb-date { font-size: var(--text-sm); color: var(--color-text-muted); }
 
-.hb-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-4); align-items: start; }
-.hb-columns.is-single, .hb-columns.is-recs-collapsed { grid-template-columns: minmax(0, 1fr); }
-.hb-columns.is-recs-collapsed .hb-recs { order: -1; }
 .hb-main { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 
 .hb-card { padding: 0; overflow: hidden; }
@@ -26,59 +23,6 @@
   background: var(--color-surface-sunken); color: var(--color-text-secondary);
 }
 .hb-empty { padding: var(--space-5) var(--space-4); color: var(--color-text-muted); font-size: var(--text-sm); }
-
-.hb-queue { list-style: none; margin: 0; padding: 0; }
-.hb-row {
-  display: grid; grid-template-columns: 32px minmax(0, 1fr) 150px 124px 112px; gap: var(--space-3); align-items: center;
-  padding: 10px var(--space-4); border-bottom: 1px solid var(--color-border); cursor: pointer;
-}
-.hb-queue > .hb-row:last-child { border-bottom: 0; }
-.hb-row:hover { background: var(--color-hover); }
-.hb-tile {
-  inline-size: 32px; block-size: 32px; border-radius: 8px; display: grid; place-items: center; font-size: 18px;
-  background: var(--color-surface-sunken); color: var(--color-text-secondary);
-}
-.hb-tile.is-amber { background: var(--color-warning-soft); color: var(--color-warning-text); }
-.hb-tile.is-red { background: var(--color-danger-soft); color: var(--color-danger-text); }
-.hb-tile.is-auto { background: var(--color-primary-soft); color: var(--color-primary); }
-.hb-title { font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; }
-.hb-detail { font-size: var(--text-sm); color: var(--color-text-muted); overflow-wrap: anywhere; }
-.hb-no { font-size: 12.5px; font-weight: 500; }
-.hb-title .hb-no { font-size: inherit; font-weight: 600; }
-.hb-reason { min-width: 0; }
-.hb-reason .pill { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
-.hb-amount { text-align: end; font-weight: 600; font-size: 13.5px; font-variant-numeric: tabular-nums; }
-.hb-note { font-weight: 400; font-size: var(--text-sm); color: var(--color-text-muted); }
-.hb-act { justify-self: end; }
-.hb-more > summary {
-  padding: 9px var(--space-4); border-top: 1px solid var(--color-border); cursor: pointer;
-  color: var(--color-link); font-size: var(--text-sm); font-weight: 600;
-}
-.hb-more[open] > summary { border-bottom: 1px solid var(--color-border); }
-
-.hb-recs { background: var(--color-ai-card, var(--color-ai-soft)); border: 1px solid var(--color-ai-border); border-radius: var(--radius-xl); }
-.hb-recs .hb-card-head { border-bottom-color: var(--color-ai-border); }
-.hb-recs h2 { color: var(--color-ai-text); }
-.hb-recs-toggle {
-  display: flex; align-items: center; gap: var(--space-2); inline-size: 100%; margin: 0; padding: 0; border: 0;
-  background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
-}
-.hb-recs-chevron { margin-inline-start: auto; transition: transform 0.15s; }
-.hb-recs-toggle[aria-expanded="true"] .hb-recs-chevron { transform: rotate(180deg); }
-.hb-recs.is-collapsed .hb-card-head { padding-block: 7px; border-bottom: 0; }
-.hb-rec { display: flex; flex-direction: column; gap: 3px; padding: 12px var(--space-4); border-bottom: 1px solid var(--color-ai-border); }
-.hb-rec:last-child { border-bottom: 0; }
-.hb-rec-area { font-size: 11.5px; font-weight: 600; color: var(--color-ai-text); text-transform: uppercase; letter-spacing: 0.04em; }
-.hb-rec-fig { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.hb-rec-why { font-size: 13px; color: var(--color-text-secondary); }
-.hb-rec-go {
-  align-self: flex-start; margin-top: 6px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px;
-  border: 1px solid var(--color-ai-border); border-radius: var(--radius-md); background: var(--color-surface);
-  color: var(--color-ai-text); font-size: 13px; font-weight: 600; text-decoration: none;
-}
-button.hb-rec-go { cursor: pointer; font-family: inherit; }
-button.hb-rec-go:disabled { opacity: 0.6; cursor: default; }
-.hb-rec-go:hover { border-color: var(--color-ai-text); color: var(--color-ai-text); text-decoration: none; }
 
 .hb-auto { display: flex; align-items: center; gap: var(--space-3); padding: 10px var(--space-4); color: var(--color-text); text-decoration: none; }
 .hb-auto:hover { border-color: var(--color-primary); color: var(--color-text); text-decoration: none; }
@@ -101,22 +45,18 @@ button.hb-rec-go:disabled { opacity: 0.6; cursor: default; }
 .hb-legend i.is-dash { block-size: 0; inline-size: 14px; border-radius: 0; border-top: 2px dashed; vertical-align: 3px; }
 
 @media (max-width: 1100px) {
-  .hb-columns, .hb-charts.is-pair { grid-template-columns: minmax(0, 1fr); }
+  .hb-charts.is-pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .hb-head { flex-direction: column; align-items: stretch; }
-  .hb-row { grid-template-columns: 32px minmax(0, 1fr) auto; }
-  .hb-reason, .hb-act { display: none; }
 }
 
-/* The Manager's list: the Approvals inbox's columns (number and what, type, due, value, Next step), no icon tile */
-.hb-flat { grid-template-columns: minmax(0, 1fr) 150px 100px 124px 112px; }
-.hb-flat-head {
-  display: grid; grid-template-columns: minmax(0, 1fr) 150px 100px 124px 112px; gap: var(--space-3);
-  padding: 10px var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface-muted);
-  font-size: 12px; font-weight: var(--weight-semibold); color: var(--color-text-muted);
-}
-.hb-flat-head .hb-amount { font-size: 12px; font-weight: var(--weight-semibold); text-align: end; }
-.hb-flat .hb-type { font-size: 13px; color: var(--color-text-secondary); }
-.hb-due { font-size: 13px; font-variant-numeric: tabular-nums; }
-.hb-all { color: var(--color-link); font-size: var(--text-sm); font-weight: 600; }
+/* The work list is the kit's table, flush in its card; an AI suggestion carries the sparkle in its Issue */
+.hb-card .suite-table-scroll { border: 0; border-radius: 0; }
+.hb-card tbody tr[data-row-key] { cursor: pointer; }
+.hb-issue-ai { display: inline-flex; align-items: center; gap: 2px; max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: var(--type-label); font-weight: var(--weight-semibold); color: var(--color-ai-text); }
+.hb-issue-ai .ap-star { font-size: 1em; margin-inline-end: 4px; }
+.hb-card .table-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 40px;
+  padding: 0 var(--space-4); border-top: 1px solid var(--color-border); font-size: var(--type-label); color: var(--color-text-muted); }
+.hb-card .table-foot .foot-link { font-weight: var(--weight-medium); font-size: var(--text-base); }

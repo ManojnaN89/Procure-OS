@@ -490,7 +490,7 @@ const ItemsView = {
       { key: "usage", label: "Usage", html: this.usage(item) },
     ];
     return `<div class="items-record-page">
-      <nav class="cell-muted" aria-label="Breadcrumb">Master Data › <a href="#/items">Items</a> › ${code}</nav>
+      ${UI.backLink("#/items", "Items")}
       <section class="card items-record-header">
         <div><h1>${Master.esc(item.name || item.code)}</h1>${this.status(item)}
           <span class="doc-no cell-muted">${code}${item.hsn_sac ? ` · HSN ${Master.esc(item.hsn_sac)}` : ""}</span></div>
