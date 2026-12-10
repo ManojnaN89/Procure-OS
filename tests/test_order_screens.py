@@ -184,7 +184,7 @@ def test_a_buyer_opens_the_document_changes_cancels_and_closes_and_a_store_perso
         store_reads: list[str] = []
         store.on("request", lambda r: store_reads.append(urlsplit(r.url).path))
         store.goto(f"{URL}/#/purchase-orders/PO-OC-2")
-        expect(store.get_by_text("You see the delivery view of this order.", exact=True)).to_be_visible()
+        expect(store.locator(".po-delivery .rec-std-head")).to_be_visible()  # the delivery view
         items = store.get_by_role("table", name="Order items", exact=True)
         quantities = items.get_by_role("row").filter(has_text="Bearing").locator("td.num")
         expect(quantities).to_have_text(["10 pcs", "4 pcs", "0 pcs", "0 pcs"])

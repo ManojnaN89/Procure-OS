@@ -21,11 +21,12 @@ const ReceivingView = {
     return line.tolerance_pct == null ? "" : `${this.qty(line.tolerance_pct)}%`;
   },
 
+  /** A receipt's status by its inspection, the same words on the lists and the receipt page. */
   INSPECTION: {
-    not_required: "No inspection needed",
-    pending: "Waiting for inspection",
-    passed: "Inspection passed",
-    failed: "Inspection: some rejected",
+    not_required: "Received",
+    pending: "To inspect",
+    passed: "Accepted",
+    failed: "Some rejected",
   },
 
   EXCESS: { waiting: "waiting for the buyer", accepted: "accepted by revision", returned: "sent back" },
@@ -239,13 +240,23 @@ const ReceivingView = {
       note.expected_on && `expected ${UI.date(note.expected_on, { short: true })}`].filter(Boolean).join(" · ")).join("\n");
   },
 
+  /** Where an expected delivery stands: { text, tone, reason }, the same words on the list and the receive page. */
+  inboundWord({ bucket, lines, dispatches }, today) {
+    if (bucket === "overdue") return { text: `${plural(this.daysLate(lines, today), "day")} late`, tone: "rejected", reason: "Past the promised or needed date" };
+    if (bucket === "transit") return { text: "On the way", tone: "sent", reason: this.dispatchNote(dispatches) };
+    if (bucket === "today") return { text: "Due today", tone: "waiting", reason: "" };
+    const part = lines.filter((line) => Number(line.received) > 0);
+    if (part.length) {
+      return { text: "Partly received", tone: "waiting", reason: part.map((line) =>
+        `${Master.name(line.name, line.item_code, "Item")}: ${UI.quantity(line.received, line.uom, 4)} of ${UI.quantity(line.ordered, line.uom, 4)}`).join("\n") };
+    }
+    return { text: "Expected", tone: "sent", reason: "" };
+  },
+
   /** The status of an expected delivery: plain words; a chip only for a late one, which the store or buyer must chase. */
-  inboundStatus({ bucket, lines, dispatches }, today, mustAct) {
-    const late = this.daysLate(lines, today);
-    if (bucket === "overdue") return OpsKit.status(`${plural(late, "day")} late`, { act: mustAct, tone: "rejected", reason: "Past the promised or needed date" });
-    if (bucket === "today") return OpsKit.status("Due today");
-    if (bucket === "transit") return OpsKit.status("On the way", { reason: this.dispatchNote(dispatches) });
-    return OpsKit.status("Expected");
+  inboundStatus(row, today, mustAct) {
+    const word = this.inboundWord(row, today);
+    return OpsKit.status(word.text, { act: mustAct && row.bucket === "overdue", tone: word.tone, reason: word.reason });
   },
 
   /** The one button of a row: Receive for the store, Remind for a buyer on a late one, else View. */
@@ -302,13 +313,13 @@ const ReceivingView = {
     const reasons = [...new Set(rejections.map(({ reason }) => reason).filter(Boolean))].join(" · ");
     const checked = [row.inspected_by_name, row.inspected_at && UI.date(row.inspected_at, { short: true })].filter(Boolean).join(", ");
     if (row.inspection === "pending") {
-      return OpsKit.status("Waiting for inspection", { act: Auth.can("grn.inspect"), reason: "The quality team inspects these goods before they go into stock" });
+      return OpsKit.status(this.INSPECTION.pending, { act: Auth.can("grn.inspect") });
     }
     if (row.inspection === "failed") {
-      const one = rejections.length === 1 ? `${UI.quantity(rejections[0].qty, rejections[0].uom, 4)} rejected` : "Some rejected";
-      return OpsKit.status(one, { act: true, tone: "blocked", reason: [reasons, checked].filter(Boolean).join(" · ") });
+      const qty = rejections.map((line) => `${UI.quantity(line.qty, line.uom, 4)} rejected`).join(" · ");
+      return OpsKit.status(this.INSPECTION.failed, { act: true, tone: "blocked", reason: [qty, reasons, checked].filter(Boolean).join(" · ") });
     }
-    return OpsKit.status(row.inspection === "passed" ? "Passed" : "No inspection needed", { reason: checked });
+    return OpsKit.status(this.INSPECTION[row.inspection === "passed" ? "passed" : "not_required"], { reason: checked });
   },
 
   /** The one button of a receipt row: Inspect while it waits for this person's inspection, else View. */
@@ -399,7 +410,7 @@ const ReceivingView = {
           const items = row.items || [];
           const detail = items.map((item) => `${Master.name(item.name, item.code, "Item")} · ${UI.quantity(item.qty, item.uom, 4)}`);
           const status = pending
-            ? OpsKit.status(row.waiting_days ? `Waiting ${plural(row.waiting_days, "day")}` : "Waiting", { act: Auth.can("grn.inspect"), reason: "The quality team inspects these goods before they go into stock" })
+            ? OpsKit.status(row.waiting_days ? `Waiting ${plural(row.waiting_days, "day")}` : this.INSPECTION.pending, { act: Auth.can("grn.inspect") })
             : this.receiptState(row);
           return { key: row.id, values: { receipt: row.id, supplier: row.supplier, needed: row.needed_by || "", inspected: OpsKit.day(row.inspected_at) }, cells: {
             receipt: `<button type="button" class="suite-record" data-row-open>${UI.documentNumber(row.id)}</button>`,
@@ -452,11 +463,27 @@ const ReceivingView = {
     return tab ? Nav.href(menu.key, tab, encode) : "#/receiving/" + encode + (inspection ? "?view=inspection" : "");
   },
 
+  /** The receipt's status in its header: always the pill, the same word as the receipt lists. */
   receiptStatus(receipt) {
-    if (receipt.status === "posted" && receipt.inspection === "pending") {
-      return OpsKit.status("Waiting for inspection", { act: Boolean(receipt.can_inspect), reason: receipt.inspect_blocked || "" });
-    }
-    return OpsKit.status(this.INSPECTION[receipt.inspection] && receipt.status === "posted" ? this.INSPECTION[receipt.inspection] : receipt.status === "reversed" ? "Reversed" : "Posted");
+    if (receipt.status === "reversed") return OpsKit.headerStatus("Reversed", "draft", receipt.reversal_reason || "");
+    if (receipt.status !== "posted") return OpsKit.headerStatus(UI.sentenceCase(String(receipt.status || "").replace(/_/g, " ")) || "Received", "draft");
+    const word = this.INSPECTION[receipt.inspection] || this.INSPECTION.not_required;
+    const tone = { pending: "waiting", failed: "blocked", passed: "received" }[receipt.inspection] || "received";
+    return OpsKit.headerStatus(word, tone, receipt.inspection === "pending" ? receipt.inspect_blocked || "" : "");
+  },
+
+  /** The receipt's trail: order, goods received, the quality check when there is one, into stock. */
+  receiptTrail(receipt) {
+    const reversed = receipt.status === "reversed";
+    const checked = ["passed", "failed"].includes(receipt.inspection);
+    const inspected = receipt.inspection && receipt.inspection !== "not_required";
+    return OpsKit.trail([
+      { name: "PO", done: true, href: this.orderHref(receipt.po_no) },
+      { name: "Goods received", done: true, lines: [UI.listDate(OpsKit.day(receipt.received_at))] },
+      inspected && { name: "Quality check", done: checked, bad: receipt.inspection === "failed",
+        lines: checked ? [this.INSPECTION[receipt.inspection]] : [] },
+      reversed ? { name: "Reversed", done: true, bad: true } : { name: "In stock", done: !inspected || checked },
+    ], { label: "Receipt progress", stopped: reversed });
   },
 
   /**
@@ -487,14 +514,23 @@ const ReceivingView = {
       return;
     }
     const dispatch = order.dispatches?.find((note) => order.lines.some((line) => this.dispatchFor(order, line) === note));
-    const late = order.lines.some((line) => line.late && Number(line.still_due) > 0);
     const tolerances = [...new Set(order.lines.map((line) => this.tolerance(line)).filter(Boolean))];
+    const today = businessToday();
+    const row = this.inboundRows([order], today)[0];
+    const word = row ? this.inboundWord(row, today) : { text: "Expected", tone: "sent", reason: "" };
+    const received = order.lines.some((line) => Number(line.received) > 0);
     const header = UI.recordHeader({
-      number: poNo, title: `Receive goods · ${order.supplier}`,
-      status: OpsKit.status(late ? "Overdue" : dispatch ? "On the way" : "Awaiting receipt", { act: late, tone: "rejected" }),
+      number: poNo, title: order.supplier || "",
+      status: OpsKit.headerStatus(word.text, word.tone, word.reason),
       facts: [["Buyer", this.esc(this.inboundOwner(order))], ["Ship to", this.place(order.ship_to, order.ship_to_name)],
-        ["Transport receipt no.", this.esc(dispatch?.lr_no || "")], ["Expected", dispatch?.expected_on ? UI.date(dispatch.expected_on) : ""],
+        ["Expected", row?.first ? UI.listDate(row.first) : ""], ["Transport receipt no.", this.esc(dispatch?.lr_no || "")],
         ["Allowed difference", tolerances.length > 1 ? "Varies by item" : tolerances[0] || ""]],
+      trail: OpsKit.trail([
+        { name: "PO sent", done: true, href: this.orderHref(poNo) },
+        dispatch && { name: "Dispatched", done: true, lines: [dispatch.shipped_on && UI.listDate(dispatch.shipped_on)].filter(Boolean) },
+        { name: "Goods receipt", done: false, part: received },
+        { name: "In stock", done: false },
+      ], { label: "Delivery progress" }),
     });
     const lines = `<div class="table-wrap suite-receive-lines"><table class="data-table" aria-label="Items to receive">
       <thead><tr><th>Item</th><th class="num">Ordered</th><th class="num">Received so far</th><th class="num">Still to come</th>
@@ -509,6 +545,8 @@ const ReceivingView = {
       <label>Supplier invoice reference<input class="recv-invoice" autocomplete="off" value="${this.esc(dispatch?.invoice_no || "")}"></label>
       <label>Remarks<input class="recv-remarks" autocomplete="off"></label>
     </div>`;
+    editor.classList.add("ops-record");
+    OpsKit.loadStyles();
     editor.innerHTML = `${back}${header}
       <form id="recv-${this.esc(poNo)}" class="suite-receive receipt-workspace" novalidate data-receive-entry>
         ${UI.tabs("receiveEntry", [
@@ -567,7 +605,7 @@ const ReceivingView = {
     });
     entry.querySelector("[data-save-receipt]").onclick = () => {
       if (this.saveDraft(entry, order)) UI.actionToast({ number: poNo, outcome: "receipt draft saved",
-        next: { message: "Resume it under Inbound deliveries" }, href: this.receiveHref(poNo) });
+        next: { message: "Resume it under Expected deliveries" }, href: this.receiveHref(poNo) });
       else entry.querySelector(".recv-note").textContent = "Draft storage is unavailable.";
     };
   },
@@ -658,15 +696,12 @@ const ReceivingView = {
     const capped = Number(line.max_quantity) < Number(line.max_receivable);
     const maximum = capped ? line.max_quantity : line.max_receivable;
     const batchControlled = this.isBatchControlled(line);
-    const batch = `<details class="u-mt-2"${batchControlled ? " open" : ""}><summary>${batchControlled ? "Batch and expiry (needed for this item)" : "Batch and expiry (when the item needs it)"}</summary>
+    const batch = `<details class="u-mt-2"${batchControlled ? " open" : ""}><summary>${batchControlled ? "Batch and expiry (required)" : "Batch and expiry"}</summary>
       <div class="form-grid u-mt-2">
         <label class="field">Batch number<input class="recv-batch" autocomplete="off"${batchControlled ? " required" : ""}></label>
         ${this.dateField("Manufactured on", "recv-mfg")}
         ${this.dateField("Expiry date", "recv-expiry", batchControlled)}
       </div>
-      <details class="more"><summary>Batch entry rules</summary><div class="cell-muted">${batchControlled
-        ? "Give the batch number and expiry date for this batch-controlled item."
-        : "Fill these only when the item is batch-controlled."} Dates are checked when you post.</div></details>
       ${batchControlled ? this.certificateNote(line) : ""}
     </details>`;
     return `<tr data-line="${this.esc(line.line_no)}" data-name="${this.esc(Master.name(line.name, line.item_code, "Item"))}"${batchControlled ? ' data-batch-controlled="true"' : ""}
@@ -798,7 +833,7 @@ const ReceivingView = {
     }
     if (!result.ok) {
       button.disabled = false;
-      note.textContent = result.data.detail || "The receipt was not posted.";
+      note.textContent = OpsKit.errorText(result.data, "The receipt was not posted.");
       return;
     }
     // Posted: Post stays off until the page is drawn again from the server, so the same goods cannot be received twice.
@@ -813,9 +848,9 @@ const ReceivingView = {
   },
 
   async renderDetail(container, id, inspection = false) {
-    UI.loadStyles("/css/record-page.css");
-    container.innerHTML = `<div class="page-header">${Master.recordBack(this.receiptListHref(), "Goods receipts")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
-      <div class="card"><div class="card-body">${UI.loadingState(5, "Loading the receipt…")}</div></div>`;
+    OpsKit.loadStyles();
+    const top = `${Master.recordBack(this.receiptListHref(), "Goods receipts")}${UI.recordHeader({ number: id })}`;
+    container.innerHTML = `<div class="ops-record">${top}<div class="card"><div class="card-body">${UI.loadingState(5, "Loading the receipt…")}</div></div></div>`;
     const turn = Router.turn;
     let receipt;
     try {
@@ -825,10 +860,10 @@ const ReceivingView = {
       receipt = row;
     } catch (error) {
       if (Router.turn !== turn) return;
-      container.innerHTML = `<div class="page-header">${Master.recordBack(this.receiptListHref(), "Goods receipts")}<h1><span class="doc-no">${this.esc(id)}</span></h1></div>
+      container.innerHTML = `<div class="ops-record">${top}
         ${error && error.status === 403
           ? UI.noAccess({ what: "this receipt", error })
-          : UI.errorState({ title: "This receipt could not load", text: (error && error.detail) || "It may not exist. Reload the page to try again." })}`;
+          : UI.errorState({ title: "This receipt could not load", text: OpsKit.errorText(error, "It may not exist. Reload the page to try again.") })}</div>`;
       return;
     }
     if (!document.body.contains(container)) return;
@@ -874,33 +909,31 @@ const ReceivingView = {
       ["Source", receipt.source === "platform" ? "ProcureOS" : this.esc(receipt.source)],
       ["External reference", this.esc(receipt.external_ref || "")],
     ]);
-    const waiting = receipt.status === "posted" && receipt.inspection === "pending";
     const header = UI.recordHeader({
-      number: receipt.id, title: `${inspection ? "Quality check" : "Goods receipt"} · ${receipt.supplier || receipt.id}`,
+      number: receipt.id, title: receipt.supplier || "",
       status: this.receiptStatus(receipt),
       facts: [
         ["Purchase order", UI.documentNumber(receipt.po_no, { href: this.orderHref(receipt.po_no) })],
-        ["Received", UI.dateTime(receipt.received_at, { zone: true })],
+        ["Received", this.esc(UI.dateTime(receipt.received_at))],
         [Labels.term("location"), this.place(receipt.location, receipt.location_name)],
         ["Received by", this.esc(UI.person(receipt.received_by, receipt.received_by_name))],
         ["Inspected by", receipt.inspected_by ? this.esc(UI.person(receipt.inspected_by, receipt.inspected_by_name)) : ""],
       ],
-      trail: UI.purchaseTrail({ compact: true, po: { done: true, href: this.orderHref(receipt.po_no) },
-        goods: { done: !waiting, part: waiting, lines: [this.INSPECTION[receipt.inspection]].filter(Boolean) } }),
+      trail: this.receiptTrail(receipt),
       primary: !inspection && receipt.can_inspect ? UI.nextStep("Inspect", { href: this.recordHref(receipt.id, "pending"), id: "inspectNow", title: "Inspect now" }) : "",
-      more: !inspection && receipt.can_reverse ? [`<button type="button" class="btn" id="reverseBtn">${receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt"}</button>`] : [],
+      more: !inspection && receipt.can_reverse ? [OpsKit.moreItem(receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt",
+        { id: "reverseBtn", icon: "arrow-back-up", danger: true })] : [],
     });
     const returns = receipt.returns.length && Auth.can("grn.create", "stock.quality", "grn.inspect", "po.create") ? UI.card({
       title: "Supplier returns",
       body: receipt.returns.map((row) => `${UI.documentNumber(row.no, { href: "#/returns/" + encodeURIComponent(row.no) })}
-        ${statusBadge(row.status)}${row.dispatched_on ? ` · ${UI.date(row.dispatched_on)}` : ""}`).join("<br>"),
+        · ${typeof ReturnsView !== "undefined" ? ReturnsView.returnStatus(row) : this.esc(row.status)}${row.dispatched_on ? ` · ${UI.listDate(row.dispatched_on)}` : ""}`).join("<br>"),
     }) : "";
     const lines = `<section class="card" id="receivedLines">${this.detailLines(receipt)}<div data-receipt-item></div></section>
       <div id="receiptHolds"></div>${returns}`;
     const tabs = inspection ? [
       { key: "inspect", label: "Inspect", html: this.inspectionState(receipt, true) +
         (receipt.can_inspect ? "" : lines) },
-      { key: "checklist", label: "Checklist", html: UI.card({ body: UI.recordEmpty("No inspection checklist is configured for this receipt.") }) },
       { key: "photos", label: "Photos", html: UI.card({ body: this.photos(receipt) }) },
       OpsKit.historyTab(),
     ] : [
@@ -908,10 +941,10 @@ const ReceivingView = {
       { key: "delivery", label: "Delivery details", html: UI.card({ body: delivery }) },
       OpsKit.historyTab(),
     ];
-    return `${Master.recordBack(this.receiptListHref(), inspection ? "Inspections" : "Goods receipts")}
+    return `<div class="ops-record">${Master.recordBack(this.receiptListHref(), inspection ? "Inspections" : "Goods receipts")}
       ${header}
       ${inspection ? "" : this.reversalFields(receipt)}
-      <div class="receipt-workspace">${UI.tabs("receiptDocument", tabs, tabs[0].key)}</div>`;
+      <div class="receipt-workspace">${UI.tabs("receiptDocument", tabs, tabs[0].key)}</div></div>`;
   },
 
   photos(receipt) {
@@ -982,7 +1015,7 @@ const ReceivingView = {
   },
 
   detailCells(line) {
-    const serials = line.serials.map((row) => row.serial + " (" + row.status + ")").join(", ");
+    const serials = line.serials.map((row) => `${row.serial} (${UI.sentenceCase(String(row.status || "").replace(/_/g, " ")).toLowerCase()})`).join(", ");
     const batch = line.batch_no ? [line.batch_no, line.mfg_date && "Made " + UI.date(line.mfg_date),
       line.expiry_date && "Expires " + UI.date(line.expiry_date), line.lot_id && "Lot " + line.lot_id].filter(Boolean).join(" · ") : "—";
     return {
@@ -1053,7 +1086,7 @@ const ReceivingView = {
           reverse.disabled = false;
         }
         if (!result.ok) {
-          note.textContent = result.data.detail || "The receipt was not reversed.";
+          note.textContent = OpsKit.errorText(result.data, "The receipt was not reversed.");
           return;
         }
         if (result.data.proposal_id) {
@@ -1079,8 +1112,8 @@ const ReceivingView = {
     if (receipt.status !== "posted") return "";
     if (receipt.inspection === "pending") {
       if (receipt.can_inspect && inspection) return this.inspectionForm(receipt);
-      if (receipt.inspect_blocked) return UI.callout("warning", "Waiting for inspection", this.esc(receipt.inspect_blocked));
-      return UI.callout("info", "Waiting for inspection", "The quality team inspects these goods before they go into stock.");
+      if (receipt.inspect_blocked) return UI.callout("warning", "To inspect", this.esc(receipt.inspect_blocked));
+      return UI.callout("info", "To inspect", "The quality team inspects these goods before they go into stock.");
     }
     if (!["passed", "failed"].includes(receipt.inspection)) return "";
     const lines = receipt.lines.filter((line) => line.accepted != null).map((line) => `<li>${this.esc(line.name)}: ${
@@ -1108,8 +1141,7 @@ const ReceivingView = {
       </tr>`;
     }).join("");
     return `<section class="card" id="inspectionForm">
-      <div class="card-head"><h2 class="card-title">Quality inspection</h2>
-        <span class="card-sub">Accepted and rejected must add up to what was received</span></div>
+      <div class="card-head"><h2 class="card-title">Quality inspection</h2></div>
       <div class="table-wrap"><table class="data-table" aria-label="Inspection">
         <thead><tr><th>Item</th><th class="num">Received</th><th class="num">Accepted</th><th class="num">Rejected</th><th>Reason for rejection</th><th>Check</th></tr></thead>
         <tbody>${rows}</tbody></table></div>
@@ -1144,8 +1176,9 @@ const ReceivingView = {
     const rejected = row.querySelector(".insp-rej").value;
     const ok = accepted !== "" && rejected !== "" && [...row.querySelectorAll(".insp-acc, .insp-rej")].every((input) => input.validity.valid) &&
       this.units(accepted) + this.units(rejected) === this.units(row.dataset.received);
-    row.querySelector(".insp-check").innerHTML = ok ? UI.statusChip("Adds up", "done")
-      : UI.statusChip(`Must add up to ${UI.quantity(row.dataset.received, row.dataset.uom, 4)}`, "waiting");
+    // a check of what was typed, not a status: plain words, the miss in the error colour
+    row.querySelector(".insp-check").innerHTML = ok ? '<span class="cell-muted"><i class="ti ti-check" aria-hidden="true"></i> Adds up</span>'
+      : `<span class="field-error">Must add up to ${this.esc(UI.quantity(row.dataset.received, row.dataset.uom, 4))}</span>`;
     return ok;
   },
 
@@ -1209,7 +1242,7 @@ const ReceivingView = {
         confirm.disabled = false;
       }
       if (!result.ok) {
-        note.textContent = result.data.detail || "The inspection was not recorded.";
+        note.textContent = OpsKit.errorText(result.data, "The inspection was not recorded.");
         return;
       }
       UI.actionToast({ number: receipt.id, outcome: "inspection recorded",
@@ -1227,12 +1260,12 @@ const ReceivingView = {
       // goods waiting for this receipt's inspection are decided by the inspection on this page, not as a hold
       const holds = payload.holds.filter((hold) => hold.gr_no === receipt.id && hold.source !== "receipt");
       if (!holds.length) return;
-      const step = (hold) => UI.nextStep(ReturnsView.holdChoices(hold).length || ReturnsView.holdReviewLink(hold) ? "Decide" : "View",
+      const step = (hold) => UI.nextStep(ReturnsView.holdChoices(hold).length || ReturnsView.holdReviewLink(hold) ? "Review" : "View",
         { href: ReturnsView.holdHref(hold) });
       box.innerHTML = `<section class="card u-mt-3"><div class="card-head"><div><h2 class="card-title">Stock on hold</h2></div></div>${UI.dataTable({
         label: "Stock on hold", worklist: true, empty: "Nothing is on hold",
-        columns: [{ key: "item", label: "Item" }, { key: "held", label: "Held", type: "qty" }, { key: "left", label: "Left", type: "qty" },
-          { key: "reason", label: "Reason", type: "person", width: 200 }, { key: "quality", label: "Status", type: "status" }, UI.nextStepColumn()],
+        columns: [{ key: "item", label: "Item" }, { key: "held", label: "Held", type: "qty" }, { key: "left", label: "Still held", type: "qty" },
+          { key: "reason", label: "Reason", width: 200 }, { key: "quality", label: "Status", type: "status" }, UI.nextStepColumn()],
         rows: holds.map((hold, at) => ({ key: String(hold.id ?? `${hold.item_code}-${at}`), cells: {
           item: UI.tableText(`${hold.item_name} · ${hold.item_code}`),
           held: this.qty(hold.qty, hold.uom), left: this.qty(hold.left_qty, hold.uom),

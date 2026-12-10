@@ -595,7 +595,7 @@ test("a wide payments preview keeps the proposal button disabled", () => {
   assert.equal(send.disabled, false);
 });
 
-test("a store opens the scoped delivery page with receipt links and a buyer reminder", async () => {
+test("a store opens the delivery page: the standard header with Receive, the trail, receipt links and the reminder under More", async () => {
   const po = {
     delivery_view: true, id: "PO-1", version: 1, status: "part_received", supplier: "Foundry",
     request_no: "REQ-1", requester: "Sunil", request_at: "2026-11-20",
@@ -610,22 +610,24 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
   };
   const reads = [];
   const Auth = { can: (...actions) => actions.some((action) => ["grn.create", "request.view"].includes(action)) };
+  const escape = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  const kit = load("ui-kit.js", "UI", { escapeHtml: escape, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
+  const UI = Object.assign(Object.create(kit), {
+    loadStyles() {}, loadingState: () => "", listDate: (iso) => iso || "", backLink: () => "",
+    quantity: (qty, unit) => [qty, unit].filter(Boolean).join(" "),
+    documentNumber: (id, { href } = {}) => href ? `<a href="${href}">${id}</a>` : id,
+    tabs: (_, tabs) => tabs.map((tab) => tab.label + tab.html).join(""),
+  });
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const OpsKit = load("views/ops-kit.js", "OpsKit", { UI, escapeHtml: escape });
   const globals = {
-    Auth, Router: { turn: 1 }, API: { getPurchaseOrder: async (id) => { reads.push(id); return po; } },
-    UI: {
-      loadStyles() {}, loadingState: () => "", pill: (label) => label, date: (iso) => iso || "", dateTime: (iso) => iso || "",
-      backLink: () => "", quantity: (qty, unit) => [qty, unit].filter(Boolean).join(" "),
-      documentNumber: (id, { href } = {}) => href ? `<a href="${href}">${id}</a>` : id,
-      tabs: (_, tabs) => tabs.map((tab) => tab.label + tab.html).join(""),
-    },
+    Auth, Router: { turn: 1 }, API: { getPurchaseOrder: async (id) => { reads.push(id); return po; } }, UI, OpsKit,
     ReceivingView: {
       inboundListHref: () => "#/goods-receipt/inbound",
       receiveHref: (id) => "#/receiving/" + id,
       recordHref: (id) => "#/goods-receipt/receipts/" + id,
     },
-    escapeHtml: (value) => String(value ?? "").replaceAll("&", "&amp;"),
-    statusBadge: () => "Partly received",
-    plural: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,
+    escapeHtml: escape, plural,
   };
   const PoDeliveryView = load("views/po-delivery-view.js", "PoDeliveryView", globals);
   const orders = load("views/purchase-orders.js", "PurchaseOrdersView", { ...globals, PoDeliveryView });
@@ -633,20 +635,24 @@ test("a store opens the scoped delivery page with receipt links and a buyer remi
   await orders.renderDetail(root, "PO-1");
 
   assert.deepEqual(reads, ["PO-1"]);
-  assert.match(root.innerHTML, /You see the delivery view of this order/);
-  assert.match(root.innerHTML, /Request.*Approved.*RFQ sent.*Award.*PO sent.*Accepted.*Delivery due.*Received.*Quality/s);
-  assert.match(root.innerHTML, /<li class="is-part">/);
-  assert.match(root.innerHTML, /Ramesh.*30 of 60 pcs.*Swati/s);
+  assert.doesNotMatch(root.innerHTML, /You see the delivery view/); // no explanatory line
+  assert.match(root.innerHTML, /<header class="rec-std-head">/);
+  assert.match(root.innerHTML, /rec-std-status"><span[^>]*class="pill[^"]*"[^>]*>Partly received</);
+  assert.match(root.innerHTML, /rec-train-compact/);
+  assert.match(root.innerHTML, /Request.*Approved.*RFQ.*Award.*PO sent.*Supplier confirmed.*Delivery.*Quality check/s);
+  assert.match(root.innerHTML, /<li class="is-now is-part"/);
+  assert.match(root.innerHTML, /Ramesh.*30 of 60 pcs/s);
+  assert.match(root.innerHTML, /<th>Status<\/th>/);
   assert.match(root.innerHTML, /href="#\/requisitions\/REQ-1"/);
   assert.match(root.innerHTML, /href="#\/goods-receipt\/receipts\/GRN-1"/);
-  assert.match(root.innerHTML, /href="#\/receiving\/PO-1">Receive/);
-  assert.match(root.innerHTML, /mailto:buyer@test\.example\?subject=[^"]+">Ask buyer to send a reminder/);
+  assert.match(root.innerHTML, /class="btn btn-sm btn-next" href="#\/receiving\/PO-1">Receive/);
+  assert.match(root.innerHTML, /suite-overflow-body"><a class="btn btn-sm" href="mailto:buyer@test\.example\?subject=[^"]+"><i class="ti ti-mail"[^>]*><\/i>Ask buyer to send a reminder/);
   assert.doesNotMatch(root.innerHTML, /Terms|Price|Budget|Quotes|href="#\/rfqs/);
 
   po.rfq_no = null;
   po.can_receive = false;
   await orders.renderDetail(root, "PO-1");
-  assert.doesNotMatch(root.innerHTML, /RFQ sent|Award|>Receive<|is-part[^>]*>\s*<span[^>]*>\d/);
+  assert.doesNotMatch(root.innerHTML, /rec-step-name">RFQ|Award|>Receive<|is-part[^>]*>\s*<span[^>]*>\d/);
 });
 
 function requestPageView() {

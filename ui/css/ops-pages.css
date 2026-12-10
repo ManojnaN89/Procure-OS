@@ -1,0 +1,11 @@
+/* Operations record pages (receipts, returns, holds, material requests, stock checks, stock, plan): only what the shared
+   header and trail (css/standards.css, css/record-page.css) do not already give. */
+
+/* One font in the header: the document number in the body sans like the title. Drop once standards.css has it. */
+.ops-record .rec-std-title .doc-no { font-family: inherit; }
+.ops-record .rec-std-head .suite-overflow-body > .is-danger { color: var(--color-danger-text); }
+.ops-record .rec-std-head .suite-overflow-body > .is-danger > i { color: inherit; }
+
+/* Fields of a form page sit in the form grid, never in a wrapping decision bar */
+.ops-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-3); align-items: start; }
+.ops-form-grid > .field-wide { grid-column: 1 / -1; }

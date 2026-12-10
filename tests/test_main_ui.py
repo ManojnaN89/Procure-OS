@@ -1372,7 +1372,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         sign_in(store, company.emails["Store"])
         store.goto(f"{URL}/#/purchase-orders/{made.waiting[0]}")
         expect(store.get_by_role("heading", level=1, name="Alpha Traders")).to_be_visible()
-        expect(store.get_by_text("You see the delivery view of this order.")).to_be_visible()
+        expect(store.locator(".po-delivery .rec-std-head")).to_be_visible()  # the delivery view, in the standard header
         expect(store.locator("#advancePanel")).to_have_count(0)
         store.wait_for_load_state("networkidle")
         assert store.problems == []  # type: ignore[attr-defined]
@@ -1503,7 +1503,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(store.locator("#appContent").get_by_text("DC/9", exact=True)).to_be_visible()
         store.goto(f"{URL}/#/purchase-orders/{po_no}")
         expect(store.locator("#appContent")).to_contain_text("Received")
-        expect(store.locator(".po-delivery-state")).to_contain_text("Waiting for inspection")
+        expect(store.locator(".po-delivery .rec-std-status")).to_have_text("To inspect")
         expect(store.get_by_role("tab", name="Delivery")).to_have_count(0)
         expect(store.get_by_text("Re: delivery date")).to_have_count(0)
         expect(store.get_by_text("Draft reply", exact=True)).to_have_count(0)
