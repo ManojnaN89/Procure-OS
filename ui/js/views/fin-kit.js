@@ -83,6 +83,114 @@ const FinKit = {
     return this.WORDS[String(code).toLowerCase()] || Terms.plain(code);
   },
 
+  /** Money text summed in paise, so no float ever holds an amount. Text in, text out ("1234.50"). */
+  sumMoney(values) {
+    let total = 0n;
+    for (const value of values) {
+      const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+      if (!parts) continue;
+      const paise = BigInt(parts[2]) * 100n + BigInt((parts[3] || "").padEnd(2, "0").slice(0, 2));
+      total += parts[1] ? -paise : paise;
+    }
+    return `${total / 100n}.${String(total % 100n).padStart(2, "0")}`;
+  },
+
+  /** A total as the foot of a list or a record's table: rupees and paise, never the compact "₹9.3 L". */
+  totalMoney(values) { return UI.listMoney(this.sumMoney(values)); },
+
+  /**
+   * `UI.dataTable` plus the two pieces of the one table that the kit does not draw yet: a total row (`foot` is
+   * { column key: html }, each sum sits under its own column) and the empty sentence inside the table (`emptyText`,
+   * with an optional link). Everything else is the kit's own table, so its alignment and widths reach it.
+   */
+  table({ foot = null, emptyText = "", emptyLink = "", ...options }) {
+    const box = document.createElement("div");
+    box.innerHTML = UI.dataTable({ ...options, empty: options.empty ?? (emptyText || "No records") });
+    const table = box.querySelector("table");
+    const heads = [...table.querySelectorAll("thead th")];
+    if (!options.rows.length && emptyText) {
+      table.querySelector("tbody").innerHTML = `<tr role="row"><td role="cell" class="table-empty" colspan="${heads.length}">${escapeHtml(emptyText)}${emptyLink}</td></tr>`;
+      box.querySelector("[data-table-empty]")?.setAttribute("hidden", "");
+    } else if (foot && options.rows.length) {
+      const cells = heads.map((th) => {
+        const key = th.dataset.column;
+        return `<td role="cell"${th.classList.contains("num") ? ' class="num"' : ""}>${key && key in foot ? foot[key] : ""}</td>`;
+      }).join("");
+      table.insertAdjacentHTML("beforeend", `<tfoot><tr role="row">${cells}</tr></tfoot>`);
+    }
+    return box.innerHTML;
+  },
+
+  /** The paging foot of a list over `size` rows: "Showing 1–50 of 81" and Previous and Next. Empty under one page. */
+  pager({ total, page, size = 50 }) {
+    if (total <= size) return "";
+    const from = page * size + 1;
+    const to = Math.min(total, (page + 1) * size);
+    return `<div class="fin-table-foot"><span>Showing ${from}–${to} of ${total}</span><span class="fin-table-foot-end">
+      <button type="button" class="btn btn-sm" data-page="prev"${page ? "" : " disabled"}><i class="ti ti-chevron-left" aria-hidden="true"></i>Previous</button>
+      <button type="button" class="btn btn-sm" data-page="next"${to < total ? "" : " disabled"}>Next<i class="ti ti-chevron-right" aria-hidden="true"></i></button></span></div>`;
+  },
+
+  /** `UI.listToolbar` on one row: chips at the left, at most one filter select and the search at the right. */
+  listToolbar(options) {
+    return UI.listToolbar(options).replace('suite-list-toolbar', 'suite-list-toolbar fin-toolbar');
+  },
+
+  /** The tab row of a page whose tabs load different content (Payments, Reconciliation): on the canvas, one row. */
+  pageTabs(items, active, label = "Sections") {
+    return `<div class="cx-tabs fin-page-tabs" role="tablist" aria-label="${escapeHtml(label)}">${items.filter(Boolean).map(({ key, label: name, count, title }) =>
+      `<button type="button" role="tab" data-fin-tab="${escapeHtml(key)}" aria-selected="${key === active}" class="${key === active ? "is-active" : ""}"${title ? ` title="${escapeHtml(title)}"` : ""}>${escapeHtml(name)}${
+        count ? ` <span class="cx-tab-count">${escapeHtml(count)}</span>` : ""}</button>`).join("")}</div>`;
+  },
+
+  bindPageTabs(root, onSelect) {
+    root.querySelectorAll("[data-fin-tab]").forEach((button) => button.addEventListener("click", () => {
+      if (button.getAttribute("aria-selected") === "true") return;
+      onSelect(button.dataset.finTab);
+    }));
+  },
+
+  /**
+   * The trail of a record, style A: a card under the header with one circle per step and, under a line, the one status
+   * sentence with the record's one primary button at its end. A step is { name, state, lines, href, title } where `state`
+   * is done, now, part, late (red "!"), stop (red "✕") or todo, and a line is html or { text, tone: "red"|"amount", title }.
+   * `status` is html the page has escaped; `action` is the primary button (and the code field beside it) or "".
+   */
+  trailCard({ label, steps, status = "", action = "" }) {
+    const esc = escapeHtml;
+    const items = steps.filter(Boolean).map((step) => {
+      const state = step.state || "todo";
+      const mark = { late: "!", stop: "✕" }[state] || "";
+      const lines = (step.lines || []).filter(Boolean).map((line) => {
+        const { text, tone = "", title = "" } = typeof line === "string" ? { text: line } : line;
+        return `<span${tone ? ` class="is-${tone}"` : ""}${title ? ` title="${esc(title)}"` : ""}>${text}</span>`;
+      }).join("");
+      const name = step.href ? `<a class="rec-step-name" href="${esc(step.href)}">${esc(step.name)}</a>` : `<span class="rec-step-name">${esc(step.name)}</span>`;
+      const spoken = { done: "done", now: "now", part: "partly done", late: "late", stop: "stopped", todo: "to come" }[state];
+      return `<li class="is-${state}"${["now", "late", "part"].includes(state) ? ' aria-current="step"' : ""}${step.title ? ` title="${esc(step.title)}"` : ""}>
+        <span class="rec-step-mark" aria-hidden="true">${mark}</span>${name}<span class="sr-only"> (${spoken})</span>${lines ? `<span class="rec-step-lines">${lines}</span>` : ""}</li>`;
+    }).join("");
+    return `<section class="card fin-trail-card"><ol class="rec-train rec-train-plain" style="--rec-steps: ${items.split("<li").length - 1}" aria-label="${esc(label)}">${items}</ol>
+      <div class="fin-status-line"><p>${status}</p>${action}</div></section>`;
+  },
+
+  /** A record's tab row and its panels in one card (History last), the kit's tabs with the one-line count pills. */
+  tabsCard(id, tabs, active) {
+    return `<section class="card rec-doc-tabs fin-tabs-card">${UI.tabs(id, tabs, active)}</section>`;
+  },
+
+  /** The one AI line of a screen: violet, one line, a link at its end. `text` is html the page has escaped. */
+  aiLine(text, { link = "", linkId = "" } = {}) {
+    return `<div class="fin-ai-line"><i class="ti ti-sparkles" aria-hidden="true"></i><span class="fin-ai-text">${text}</span>${
+      link ? `<button type="button" class="fin-ai-link"${linkId ? ` id="${escapeHtml(linkId)}"` : ""}>${escapeHtml(link)}</button>` : ""}</div>`;
+  },
+
+  /** The list page's head: title and, beside it, quiet words (the month's progress); the page's buttons at the right. */
+  listHead(title, { sub = "", actions = "" } = {}) {
+    return `<header class="page-header page-header-row suite-page-header"><div class="fin-list-title"><h1 data-fixed-title>${escapeHtml(title)}</h1>${
+      sub ? `<span class="fin-list-sub" data-rec-strip role="status">${escapeHtml(sub)}</span>` : ""}</div>${actions ? `<div class="page-actions">${actions}</div>` : ""}</header>`;
+  },
+
   /** The Finance pages' own stylesheet. */
   styles() { UI.loadStyles("/css/finance.css"); },
 };

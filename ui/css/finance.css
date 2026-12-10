@@ -11,3 +11,85 @@
 .fin-figures dt { color: var(--color-text-muted); font-size: var(--text-sm); }
 .fin-figures dd { margin: 0; font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
 .fin-figures .is-bad dd { color: var(--color-danger-text); }
+
+/* ---- Round 2: the Finance screens' own pieces (trail card with status line, list head, page tabs, total row, paging
+   foot, AI line). Scoped with fin-; the kit takes them over when it draws the same pieces. ---- */
+.fin-list-title { display: flex; align-items: baseline; gap: var(--space-3); min-width: 0; }
+.fin-list-title h1 { margin: 0; }
+.fin-list-sub { color: var(--color-text-muted); font-size: var(--type-label, 12px); white-space: nowrap; }
+.fin-page-tabs { display: flex; gap: var(--space-6); margin: 0 0 var(--space-4); padding: 0; border-bottom: 1px solid var(--color-border); overflow-x: auto; }
+.fin-page-tabs button { min-height: 44px; padding: 0; font-size: var(--text-base); font-weight: var(--weight-medium); }
+.fin-page-tabs button.is-active { font-weight: var(--weight-semibold); }
+
+.suite-table td.table-empty { height: 56px; padding-inline: var(--space-4); color: var(--color-text-muted); white-space: normal; text-align: start; }
+.suite-table td.table-empty a { margin-inline-start: var(--space-2); font-weight: var(--weight-medium); }
+.suite-table tfoot td { height: var(--row-h, 40px); padding-inline: var(--space-2); border-top: 1px solid var(--color-border-strong);
+  font-weight: var(--weight-semibold); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.suite-table tfoot td:first-child { padding-inline-start: var(--space-4); }
+.suite-table tfoot td:last-child { padding-inline-end: var(--space-4); }
+.suite-table tfoot td.num { text-align: end; }
+.suite-table .is-late, .suite-table td.is-late .suite-cell-text { color: var(--color-danger-text); font-weight: var(--weight-medium); }
+.fin-table-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--row-h, 40px);
+  padding: 0 var(--space-4); border-top: 1px solid var(--color-border); font-size: var(--type-label, 12px); color: var(--color-text-muted); }
+.fin-table-foot-end { display: inline-flex; gap: var(--space-2); }
+.fin-table-foot .btn { min-height: 28px; block-size: 28px; }
+
+/* the trail card: circles on a line, then one status sentence with the record's one primary at its end */
+.fin-trail-card { overflow: hidden; margin-block-end: var(--space-4); padding: 0; }
+.fin-trail-card .rec-train { padding: var(--space-4) var(--space-2) var(--space-3); }
+.fin-trail-card .rec-train > li { gap: 2px; padding: 0 var(--space-1); }
+.fin-trail-card .rec-train > li::before { top: 11px; left: calc(-50% + 14px); width: calc(100% - 28px); height: 2px; background: var(--color-border-strong); }
+.fin-trail-card .rec-train > li:is(.is-done, .is-now, .is-part, .is-late)::before { background: var(--color-success); }
+.fin-trail-card .rec-step-mark { width: 24px; height: 24px; margin-block-end: var(--space-1); border-width: 2px; font-size: 0; color: transparent; }
+.fin-trail-card .is-done .rec-step-mark { background: var(--color-success); border-color: var(--color-success); }
+.fin-trail-card .is-done .rec-step-mark::after { content: ""; width: 10px; height: 5px; border: solid var(--color-on-status); border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg); }
+.fin-trail-card .is-now .rec-step-mark { background: var(--color-surface); border-color: var(--color-primary); box-shadow: 0 0 0 4px var(--color-selected-hover); }
+.fin-trail-card .is-now .rec-step-mark::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--color-primary); }
+.fin-trail-card .is-part .rec-step-mark { border-color: var(--color-success); background: linear-gradient(90deg, var(--color-success) 50%, var(--color-surface) 50%); }
+.fin-trail-card :is(.is-late, .is-stop) .rec-step-mark { background: var(--color-danger); border-color: var(--color-danger); color: var(--color-on-status); font-size: var(--type-label, 12px); font-weight: var(--weight-semibold); }
+.fin-trail-card .rec-step-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-base); font-weight: var(--weight-semibold); color: var(--color-text); }
+.fin-trail-card a.rec-step-name { color: var(--color-link); }
+.fin-trail-card .is-todo .rec-step-name { font-weight: var(--weight-medium); color: var(--color-text-secondary); }
+.fin-trail-card .rec-step-lines { display: grid; max-width: 100%; font-size: var(--type-label, 12px); line-height: 16px; color: var(--color-text-secondary); }
+.fin-trail-card .rec-step-lines > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fin-trail-card .rec-step-lines .is-amount { color: var(--color-text); font-weight: var(--weight-medium); white-space: normal; overflow-wrap: normal; }
+.fin-trail-card .rec-step-lines .is-red { color: var(--color-danger-text); font-weight: var(--weight-medium); }
+.fin-status-line { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); min-height: 64px;
+  padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); }
+.fin-status-line p { margin: 0; min-width: 0; }
+.fin-status-line b { font-weight: var(--weight-semibold); }
+.fin-status-line .is-red { color: var(--color-danger-text); font-weight: var(--weight-medium); }
+.fin-status-line .is-with { color: var(--color-text-muted); }
+.fin-status-line .btn-primary { min-height: 36px; padding-inline: var(--space-4); flex: none; }
+.fin-status-end { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+.fin-code-field { display: flex; align-items: center; gap: var(--space-2); flex: none; }
+.fin-code-field input { inline-size: 120px; height: 36px; min-height: 36px; padding: 0 var(--space-3); letter-spacing: 0.1em; }
+.fin-code-field a, .fin-code-field button.fin-link { font-size: var(--type-label, 12px); font-weight: var(--weight-medium); white-space: nowrap; }
+
+/* the tabs card of a record: the table inside is flush */
+.fin-tabs-card { padding: 0; }
+.fin-tabs-card .suite-table-scroll { border: 0; border-radius: 0; }
+.fin-sub-head { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 var(--space-4); border-top: 1px solid var(--color-border); }
+.fin-sub-head h3 { margin: 0; font-size: var(--text-lg); line-height: 24px; font-weight: var(--weight-semibold); }
+.fin-sub-head .fin-sub-note { font-size: var(--type-label, 12px); color: var(--color-text-muted); }
+
+/* one AI suggestion: a single violet line */
+.fin-ai-line { display: flex; align-items: center; gap: var(--space-2); min-height: 40px; padding: 0 var(--space-4); background: var(--color-ai-soft);
+  border-bottom: 1px solid var(--color-ai-border); color: var(--color-ai-text); font-size: var(--text-base); }
+.fin-ai-line .ti { flex: none; }
+.fin-ai-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fin-ai-link { flex: none; margin-inline-start: auto; padding: 0; border: 0; background: none; color: var(--color-ai-text); font: inherit; font-weight: var(--weight-medium); cursor: pointer; }
+.fin-contents { display: contents; }
+.fin-not-numbered, .fin-not-numbered * { color: var(--color-text-muted); font-weight: var(--weight-regular, 400); }
+.fin-select select { min-height: 32px; height: 32px; padding: 0 var(--space-3); }
+.fin-toolbar { flex-wrap: nowrap; padding: 0; margin-block-end: var(--space-3); }
+.fin-toolbar .suite-filters { flex-wrap: nowrap; }
+.fin-toolbar .suite-list-tools-end { flex-wrap: nowrap; }
+.fin-toolbar input[type="search"] { inline-size: 220px; flex: none; min-height: 32px; height: 32px; padding: 0 var(--space-3); }
+.fin-toolbar select { min-height: 32px; height: 32px; padding: 0 var(--space-3); inline-size: auto; max-inline-size: 220px; }
+.fin-late-text { color: var(--color-danger-text); font-weight: var(--weight-medium); }
+.fin-tabs-card [role="tabpanel"] { padding: 0; }
+.fin-tabs-card [role="tabpanel"] > .u-stack { gap: 0; }
+.fin-tabs-card .cx-tabs { margin: 0; padding: 0 var(--space-4); gap: var(--space-6); border-bottom: 1px solid var(--color-border); }
+.fin-tabs-card .cx-tabs button { min-height: 44px; font-weight: var(--weight-medium); }
+.fin-tabs-card .cx-tabs .is-active { font-weight: var(--weight-semibold); }

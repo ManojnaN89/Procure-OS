@@ -27,17 +27,7 @@ const FinancePayments = {
     return this.ALIASES[view] || this.ALIASES[id] || "to-pay";
   },
 
-  /** Money text summed in paise, so no float ever holds an amount. */
-  sumMoney(values) {
-    let total = 0n;
-    for (const value of values) {
-      const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
-      if (!parts) continue;
-      const paise = BigInt(parts[2]) * 100n + BigInt((parts[3] || "").padEnd(2, "0").slice(0, 2));
-      total += parts[1] ? -paise : paise;
-    }
-    return `${total / 100n}.${String(total % 100n).padStart(2, "0")}`;
-  },
+  sumMoney(values) { return FinKit.sumMoney(values); },
 
   // ------------------------------------------------------------------ the page
 
