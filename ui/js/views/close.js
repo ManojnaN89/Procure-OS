@@ -25,12 +25,6 @@ const CloseView = {
     })) });
   },
 
-  filterStatus(shown, total) {
-    if (!total) return "";
-    const text = shown === total ? plural(total, "row") : `${plural(shown, "row")} shown · ${total} total`;
-    return `<p class="cell-muted" data-filter-status style="margin:var(--space-2) 0 0;">${this.esc(text)}.</p>`;
-  },
-
   supplierOptions(selected = "") {
     const rows = this.vendors || [];
     return `<option value=""${selected ? "" : " selected"}>All suppliers</option>${rows.map((row) => {
@@ -143,11 +137,11 @@ const CloseView = {
     const tiles = this.tiles([
       { label: "All reviewable orders", value: closable.length, filter: "all", active: true },
       { label: "With supplier", value: count("sent") + count("acknowledged"), filter: "with_supplier" },
-      { label: "Part received", value: count("part_received"), filter: "part_received", tone: count("part_received") ? "warning" : "" },
+      { label: "Partly received", value: count("part_received"), filter: "part_received", tone: count("part_received") ? "warning" : "" },
       { label: "Received", value: count("received"), filter: "received" },
       { label: "Closed", value: count("closed"), filter: "closed" },
     ], "Filter orders for closure");
-    body.innerHTML = `${tiles}${this.filterStatus(closable.length, closable.length)}
+    body.innerHTML = `${tiles}
       <div data-order-closure-list></div><div data-order-closure-preview></div>`;
     const host = body.querySelector("[data-order-closure-list]");
     const draw = (group) => {
@@ -160,7 +154,7 @@ const CloseView = {
         rows: shown.map((row) => ({
           key: row.id, values: { total: row.total ?? row.amount },
           cells: { order: UI.documentNumber(row.id, { showType: false }), supplier: UI.tableText(row.supplier || "Supplier"),
-            status: FinKit.status(Terms.plain(row.status), { act: row.status === "part_received", reason: "A balance is still to come: review it for closure" }),
+            status: FinKit.status(this.orderWord(row.status), { act: row.status === "part_received", reason: row.status === "part_received" ? "A balance is still to come: review it for closure" : "" }),
             total: UI.listMoney(row.total ?? row.amount),
             actions: UI.nextStep(row.status === "closed" ? "View" : "Review", { data: { rowOpen: "" } }) },
         })),
@@ -169,8 +163,6 @@ const CloseView = {
         const row = shown.find((entry) => String(entry.id) === no);
         this.openClosure(row, body.querySelector("[data-order-closure-preview]"), opener);
       } });
-      const count = body.querySelector("[data-filter-status]");
-      if (count) count.textContent = `${shown.length} of ${closable.length} orders`;
     };
     draw("all");
     UI.bindFilterChips(body, draw);
@@ -181,7 +173,7 @@ const CloseView = {
     const link = Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view")
       ? `#/purchase-orders/${encodeURIComponent(no)}` : "";
     const options = { id: "order-closure-preview", number: no, title: row.supplier || "Order closure",
-      status: FinKit.status(Terms.plain(row.status)), href: link, amount: UI.money(row.total ?? row.amount, true),
+      status: FinKit.headerStatus(this.orderWord(row.status), "waiting"), href: link, amount: UI.money(row.total ?? row.amount, true),
       body: UI.loadingState(4, "Loading order closure") };
     const panel = host.querySelector("dialog[open]") || UI.openPreview(host, options, { opener });
     this.reopenClosure = () => this.openClosure(row, host, opener);
@@ -207,7 +199,7 @@ const CloseView = {
     const canClose = controls?.can_close_balance;
     UI.refreshPanel(panel, { ...options, body: mayClose && !controls
       ? UI.recordEmpty("Closure actions could not load.") : "",
-      status: FinKit.status(Terms.plain(order.status)), owner: canClose ? "Buyer" : "",
+      status: FinKit.headerStatus(this.orderWord(order.status), order.status === "closed" ? "draft" : "waiting"), owner: canClose ? "Buyer" : "",
       nextStep: closure.supply_done ? closure.settled ? "Supply and settlement complete" : "Await settlement" : "Review open supply",
       items: `<div id="closureDetail">${this.closureDocument(order)}</div>`, activity,
       insight: closure.blockers?.length ? UI.insight({ summary: closure.blockers.map((entry) => entry.words).filter(Boolean).join(" · ") }) : "",
@@ -221,13 +213,23 @@ const CloseView = {
     if (canClose) this.previewClosure(order, null);
   },
 
+  /** An order's state in the words of the closure list ("With supplier", "Partly received"). */
+  orderWord(status) {
+    return ["sent", "acknowledged"].includes(String(status)) ? "With supplier" : FinKit.word(status);
+  },
+
   closureDocument(order) {
     const closure = order.closure || {};
-    const stages = [
-      { name: "Supply complete", meta: closure.supply_done ? UI.date(closure.supply_done_on) : "still open", state: closure.supply_done ? "done" : "waiting", current: !closure.supply_done },
-      { name: "Money settled", meta: closure.settled ? "settled" : closure.blockers && closure.blockers.length ? `${plural(closure.blockers.length, "blocker")}` : "waiting", state: closure.settled ? "done" : "waiting", current: closure.supply_done && !closure.settled },
-      { name: "Order closed", meta: order.status === "closed" ? UI.date(order.updated_at || order.sent_at) : "not closed", state: order.status === "closed" ? "done" : "todo" },
+    const closed = order.status === "closed";
+    // a step is named for what it waits for until it is done: Supply, then Supply complete
+    const steps = [
+      { name: closure.supply_done ? "Supply complete" : "Supply", done: Boolean(closure.supply_done),
+        lines: closure.supply_done && closure.supply_done_on ? [UI.date(closure.supply_done_on, { short: true })] : [] },
+      { name: closure.settled ? "Settled" : "Settlement", done: Boolean(closure.settled),
+        lines: !closure.settled && closure.blockers?.length ? [plural(closure.blockers.length, "thing", "things") + " open"] : [] },
+      { name: closed ? "Closed" : "Closure", done: closed },
     ];
+    const stages = `<div class="rec-std-head fin-inline-trail"><div class="rec-std-trail">${FinKit.trail(steps, steps.findIndex((step) => !step.done), "Order closure progress")}</div></div>`;
     const canClose = this.closureControls?.can_close_balance;
     const lines = UI.card({
       title: "Order lines",
@@ -243,14 +245,14 @@ const CloseView = {
           cells: {
             line: this.esc(line.line_no), item: UI.tableText(line.name || line.description || line.item_name || "Item"),
             qty: `${this.esc(formatQty(line.qty))} ${this.esc(String(line.uom || "").toUpperCase())}`,
-            received: this.esc(formatQty(line.received_qty)), status: FinKit.status(Terms.plain(line.status)),
+            received: this.esc(formatQty(line.received_qty)), status: FinKit.status(this.orderWord(line.status)),
             close: canClose && ["open", "part_received", "short_closed"].includes(line.status)
               ? `<input type="checkbox" class="close-line" value="${this.esc(line.line_no)}" aria-label="Close balance on line ${this.esc(line.line_no)}">` : "",
           },
         })),
       }),
     });
-    return UI.stageStrip({ stages }) + lines;
+    return stages + lines;
   },
 
   async previewClosure(order, selected) {
@@ -333,11 +335,14 @@ const CloseView = {
     return `${year}-${String((year + 1) % 100).padStart(2, "0")}`;
   },
 
+  /** A close period's state in words. */
+  PERIOD_WORDS: { open: "Open", locked: "Locked", future: "Not started", closed: "Closed" },
+
   async month(body, id) {
     // The tab and its cards stay for every role; the periods themselves need payment.view.
     const mayRead = Auth.can("payment.view");
     if (mayRead && id) {
-      body.innerHTML = UI.backLink("#/budgets-period-close/period-close", "Period Close") + '<div id="closePreview" data-full-month></div>';
+      body.innerHTML = UI.backLink("#/budgets-period-close/period-close", "Period close") + '<div id="closePreview" data-full-month></div>';
       await this.previewMonth(id);
       return;
     }
@@ -378,14 +383,11 @@ const CloseView = {
       this.closePeriods = payload;
       const periods = payload.periods || [];
       const count = (status) => periods.filter((period) => period.status === status).length;
-      const tiles = UI.statStrip([
-        { label: "Financial year", value: payload.fy }, { label: "Closed", value: count("closed") },
-        { label: "Open", value: count("open") }, { label: "Locked", value: count("locked") },
-      ], "Close position") + this.tiles([
+      const tiles = this.tiles([
         { label: "All months", value: periods.length, sub: `FY ${this.esc(payload.fy)}`, filter: "all", active: true },
         { label: "Open", value: count("open"), filter: "open", tone: count("open") ? "warning" : "" },
         { label: "Locked", value: count("locked"), filter: "locked" },
-        { label: "Future", value: count("future"), filter: "future" },
+        { label: "Not started", value: count("future"), filter: "future" },
         { label: "Closed", value: count("closed"), filter: "closed" },
       ], "Filter close periods");
       box.innerHTML = tiles + '<div data-period-register></div>';
@@ -403,7 +405,7 @@ const CloseView = {
               key: period.period, values: { month: period.period, grni: period.grni_total },
               cells: {
                 month: UI.tableText(UI.month(period.period)),
-                state: FinKit.status(Terms.plain(period.status), { act: due, reason: "This is the month to close next" }),
+                state: FinKit.status(this.PERIOD_WORDS[period.status] || FinKit.word(period.status), { act: due, reason: due ? "This is the month to close next" : "" }),
                 grni: period.grni_total == null ? "—" : UI.listMoney(period.grni_total),
                 note: UI.tableText(period.locked_by ? [period.locked_by_name, UI.displayText(period.reason)].filter(Boolean).join(" · ") : "—"),
                 actions: UI.nextStep(due ? "Review" : "View", { data: { rowOpen: "" } }),
@@ -442,27 +444,21 @@ const CloseView = {
     const lock = periods.find((period) => period.period === payload.can_lock);
     const locked = periods.filter((period) => period.status === "locked").length;
     const closed = periods.filter((period) => period.status === "closed").length;
-    const badges = periods.map((period) => {
-      const tone = period.status === "closed" ? "done" : period.status === "locked" ? "done" : period.status === "open" ? "info" : "muted";
-      const title = period.locked_by ? `Locked by ${period.locked_by_name || "a colleague"}${period.reason ? `: ${period.reason}` : ""}` : period.status;
-      return `<span class="pill pill-${tone}" title="${this.esc(title)}">${this.esc(period.label)}</span>`;
-    }).join(" ");
     const actions = [];
     if (manage && lock) actions.push(`<label class="field">Reason for locking ${this.esc(lock.label)}<input id="budgetLockReason" autocomplete="off"></label><button type="button" class="btn btn-primary" id="budgetLockGo">Lock ${this.esc(lock.label)}</button>`);
     if (manage && payload.can_close) actions.push(`<button type="button" class="btn btn-sm" id="budgetYearClose">Close FY ${this.esc(payload.fy)}</button>`);
     if (manage) actions.push(`<button type="button" class="btn btn-sm" id="budgetAdjustOpen">Adjust a budget</button>`);
     box.innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Budget month locks and adjustments</h2></div></div>
       <div class="card-body">
-        <p class="cell-muted">FY ${this.esc(payload.fy)} · ${this.esc(plural(closed, "closed month"))} · ${this.esc(plural(locked, "legacy lock"))} · ${payload.year_closed ? "year closed" : "year open"}</p>
-        <div class="filter-bar" style="margin-top:var(--space-2);">${badges}</div>
-        ${actions.length ? `<div class="btn-row" style="margin-top:var(--space-3);align-items:flex-end;">${actions.join("")}</div><div id="budgetLockNote" class="field-error" role="alert"></div>` : `<p class="cell-muted" style="margin-top:var(--space-3);">${manage ? "There is no budget lock or year-end action due now." : "Your role can read the locks but cannot change them."}</p>`}
+        <p class="cell-muted">FY ${this.esc(payload.fy)} · ${this.esc(plural(closed, "closed month"))} · ${this.esc(plural(locked, "locked month"))} · ${payload.year_closed ? "Year closed" : "Year open"}</p>
+        ${actions.length ? `<div class="btn-row fin-gap-top" style="align-items:flex-end;">${actions.join("")}</div><div id="budgetLockNote" class="field-error" role="alert"></div>` : ""}
         ${manage ? `<div id="budgetAdjust" hidden style="margin-top:var(--space-3);">
-      ${UI.callout("info", "An adjustment is a proposal", "<details><summary>Approval details</summary><div>Another finance person approves it before the budget changes.</div></details>")}
+      <p class="cell-muted text-sm">Another finance person approves the adjustment before the budget changes.</p>
           <div class="form-grid" style="margin-top:var(--space-3);">
             <label>Kind<select id="budgetAdjKind"><option value="supplement">Supplement</option><option value="return">Return</option><option value="transfer">Transfer</option></select></label>
             <label>Account<input id="budgetAdjGl" placeholder="Account"></label>
             <label>Cost centre<input id="budgetAdjCc" placeholder="Cost centre"></label>
-            <label>or place<input id="budgetAdjLoc" placeholder="Place"></label>
+            <label>Place (in place of a cost centre)<input id="budgetAdjLoc" placeholder="Place"></label>
             <label>Month<input id="budgetAdjPeriod" placeholder="2026-12" value="${this.esc(payload.can_lock || "")}"></label>
             <label>Amount<input id="budgetAdjAmount" inputmode="decimal" placeholder="Amount"></label>
             <label>Transfer to cost centre<input id="budgetAdjToCc" placeholder="Cost centre"></label>
@@ -573,31 +569,29 @@ const CloseView = {
     if (!box.isConnected || this.monthPreviewRequest !== request) return;
     this.monthPreview = preview;
     const blocking = preview.blocking || [];
-    const options = { ...base, title: preview.label || base.title, status: FinKit.status(Terms.plain(preview.status)), owner: "Finance",
+    const options = { ...base, title: preview.label || base.title,
+      status: FinKit.headerStatus(this.PERIOD_WORDS[preview.status] || FinKit.word(preview.status), preview.status === "open" ? "waiting" : "draft"), owner: "Finance",
       nextStep: preview.status === "closed" ? "Final export available" : blocking.length ? "Review period status" : "Review the close checklist",
       facets: [["Received, not invoiced", preview.grni_total == null ? "" : UI.money(preview.grni_total, true)]] };
     const warnings = this.monthChecklist(preview);
     const { tasks, activity } = await this.closeTasks(preview);
     if (!box.isConnected || this.monthPreviewRequest !== request) return;
     const checklist = this.closeTaskTable(tasks);
-    const progress = this.closeProgress(tasks);
-    const counts = UI.statStrip([
-      { label: "Checks blocking close", value: preview.status === "closed" ? 0 : blocking.length },
-      { label: "Warnings", value: preview.warnings?.length || 0 },
-    ], "Close checks");
+    const done = tasks.filter((task) => task.state === "Done").length;
+    const toReview = tasks.filter((task) => task.state === "Review").length;
     const history = DocTimeline.table([...activity].reverse().map((entry) => ({ at: entry.date, who: entry.who || "—", what: entry.title, detail: entry.detail })),
       "No close activity recorded.");
     const summary = tasks.find((task) => task.key === "accrue" && task.amount != null);
     const accrual = summary && UI.money(summary.amount, true);
     const insight = summary ? UI.insight({ summary: `${accrual} received, not invoiced at ${UI.month(period)} month-end.`,
       rows: [["Received, not invoiced", accrual]] })
-      : UI.card({ title: "AI insight", body: UI.recordEmpty("No data yet") });
+      : "";
     const warningsCard = UI.card({ title: "Close checks and warnings", body: warnings });
     const footer = this.monthDecisionBar(preview) + '<div id="monthNote" class="field-error" role="alert"></div>';
     const grni = '<div id="monthGrni"></div>';
     if (panel) {
       if (inline) inline.replaceChildren();
-      UI.refreshPanel(panel, { ...options, items: progress + checklist, body: counts + warningsCard + grni, insight, activity, footer });
+      UI.refreshPanel(panel, { ...options, items: checklist, body: warningsCard + grni, insight, activity, footer });
     }
     else {
       // a record: header, the progress, then Checklist and History
@@ -606,12 +600,14 @@ const CloseView = {
       const closed = preview.status === "closed";
       box.innerHTML = '<div data-month-inline>' + UI.recordHeader({
         number: UI.month(period), title: "Period close", status: options.status,
-        facts: [["Received, not invoiced", preview.grni_total == null ? "" : UI.listMoney(preview.grni_total)], ["Next step", this.esc(options.nextStep)]],
+        facts: [["Received, not invoiced", preview.grni_total == null ? "" : UI.listMoney(preview.grni_total)],
+          ["Tasks done", `${done} of ${tasks.length}`], ["To review", toReview ? String(toReview) : ""],
+          ["Blocking close", !closed && blocking.length ? String(blocking.length) : ""]],
         primary: closed ? first || "" : "", more: closed ? rest : [first, ...rest].filter(Boolean),
-      }) + progress + `<section class="card rec-doc-tabs">${UI.tabs("monthTabs", [
+      }) + `<section class="card rec-doc-tabs">${UI.tabs("monthTabs", [
         { key: "checklist", label: "Checklist", html: `<div class="u-stack">${insight}${checklist}${grni}
           ${this.monthDecisionBar(preview, { includeExports: false })}<div id="monthNote" class="field-error" role="alert"></div>
-          ${warningsCard}${counts}</div>` },
+          ${warningsCard}</div>` },
         { key: "history", label: "History", html: history },
       ])}</section></div>`;
     }
@@ -663,9 +659,9 @@ const CloseView = {
       { key: "statements", label: "Supplier statements matched", owner: "Accounts payable",
         state: inPeriod.length ? unmatched.length ? "Review" : "Done" : "", detail: files, href: "#/reconciliation/supplier-statements" },
       { key: "tds", label: "Tax at source computed", owner: "Finance", amount: deduced,
-        state: deduced == null ? "" : "In progress", href: "#/payments/tds" },
+        state: deduced == null ? "" : "Worked out", href: "#/payments/tds" },
       { key: "accrue", label: "Accrue received, not invoiced", owner: "Finance", amount: preview.grni_total ?? grni?.not_invoiced,
-        state: preview.status === "closed" ? "Done" : grni ? "In progress" : "",
+        state: preview.status === "closed" ? "Done" : grni ? "To accrue" : "",
         detail: grni ? plural(grni.lines.filter((row) => Number(row.not_invoiced)).length, "uninvoiced line") : "",
         href: `#/reconciliation/grni?as_of=${end}` },
       { key: "prices", label: "Price changes accepted or recovered", owner: "Buying", href: "#/budgets-period-close/price-variance" },
@@ -682,16 +678,6 @@ const CloseView = {
     return { tasks, activity: activity.slice(0, 6) };
   },
 
-  closeProgress(tasks) {
-    const done = tasks.filter((task) => task.state === "Done").length;
-    const working = tasks.filter((task) => task.state === "In progress" || task.state === "Review").length;
-    return UI.card({ cls: "u-mt-3", body: `<div class="u-stack">
-      <strong>Progress · ${done} of ${tasks.length}</strong>
-      <progress style="width:100%;accent-color:var(--color-success-text)" aria-label="Period close tasks complete" value="${done}" max="${tasks.length}">${done} of ${tasks.length}</progress>
-      <span class="cell-muted">${done} done · ${working} to review or in progress · ${tasks.length - done - working} not started</span>
-    </div>` });
-  },
-
   closeTaskTable(tasks) {
     return UI.dataTable({
       label: "Month-end tasks", worklist: true,
@@ -700,9 +686,9 @@ const CloseView = {
         UI.nextStepColumn()],
       rows: tasks.map((task) => ({
         key: task.key, values: { amount: task.amount },
-        cells: { task: `<strong>${this.esc(task.label)}</strong>${task.detail ? `<div class="cell-muted text-sm" title="${this.esc(task.detail)}">${this.esc(task.detail)}</div>` : ""}`,
+        cells: { task: UI.tableText(task.label) + FinKit.note(task.detail),
           owner: UI.tableText(task.owner), amount: task.amount == null ? "—" : UI.listMoney(task.amount),
-          status: FinKit.status(task.state || "Not started", { act: task.state === "Review", reason: "Needs a look before the month can close" }),
+          status: FinKit.status(task.state === "Review" ? "To review" : task.state || "Not checked", { act: task.state === "Review", reason: task.state === "Review" ? "Needs a look before the month can close" : "" }),
           actions: this.closeWarningLink(task.href, task.state === "Done" ? "View" : "Review") },
       })),
     });
@@ -717,7 +703,7 @@ const CloseView = {
       rows: [...blocking, ...(preview.warnings || [])].map((row, index) => ({
         key: index, values: { amount: row.amount },
         cells: { item: UI.tableText(UI.displayText(row.words)), amount: row.amount == null ? "—" : UI.listMoney(row.amount),
-          state: FinKit.status(row.blocked ? "Blocker" : "Warning", { act: Boolean(row.blocked), tone: "blocked" }),
+          state: FinKit.status(row.blocked ? "Blocks close" : "Warning", { act: Boolean(row.blocked), tone: "blocked" }),
           actions: this.closeWarningLink(({ bank_open: "#/reconciliation/bank", msme: "#/reconciliation/msme",
             gstr2b: "#/reconciliation/gstr2b", short_close: "#/budgets-period-close/order-closure" })[row.code] || row.link) },
       })),
@@ -844,6 +830,11 @@ const CloseView = {
 
   // ---------------------------------------------------------------- GST credit check
 
+  /** A GST portal document's result in words (the codes of formulas/gstr2b.py). */
+  GST_OUTCOMES: { matched: "Matched", differs: "Amounts differ", gstin_differs: "Supplier GSTIN differs",
+    only_2b: "Not in our books", only_books: "Not on the portal", duplicate: "Duplicate" },
+  gstWord(code) { return this.GST_OUTCOMES[code] || FinKit.word(code); },
+
   async gst(body, id) {
     // The tab and its two cards stay for every role; reading the comparisons needs invoice.view.
     const mayRead = Auth.can("invoice.view");
@@ -857,7 +848,7 @@ const CloseView = {
       : Auth.can("gst.reconcile")
         ? UI.decisionBar({
 
-          fields: `<label class="field" title="GSTR-2B: the statement of purchase invoices on the GST portal">GST portal file (GSTR-2B)<input id="gstFile" type="file" accept=".json,.csv"></label>`,
+          fields: `<label class="field" title="GSTR-2B: the statement of purchase invoices on the GST portal">GST portal file<input id="gstFile" type="file" accept=".json,.csv"></label>`,
           actions: UI.formActions({ primary: '<button type="button" class="btn btn-primary" id="gstGo">Upload and compare</button>',
             secondary: '<button type="button" class="btn" id="gstTemplate">CSV template</button>' }),
           label: "GST portal file upload",
@@ -869,7 +860,7 @@ const CloseView = {
       <div class="card-body">${upload}</div><div id="gstNote" class="card-body field-error" role="alert"></div></details>
       <div id="gstImportResult" role="status"></div><div id="gstList"></div><div id="gstResult"></div>`;
     if (!mayRead) {
-      document.getElementById("gstList").innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Comparisons Kept</h2></div></div><div class="card-body">${this.withheld("Only AP and finance roles read the comparisons kept.")}</div></section>`;
+      document.getElementById("gstList").innerHTML = `<section class="card" style="margin-top:var(--space-3);"><div class="card-head"><div><h2 class="card-title">Comparisons kept</h2></div></div><div class="card-body">${this.withheld("Only AP and finance roles read the comparisons kept.")}</div></section>`;
       return;
     }
     document.getElementById("gstOpen")?.addEventListener("click", () => {
@@ -891,7 +882,7 @@ const CloseView = {
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
       link.href = url;
-      link.download = "gstr2b.csv";
+      link.download = "gst-portal-file-template.csv";
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -939,8 +930,8 @@ const CloseView = {
       const review = rows.filter((row) => matchedCount(row) < Number(row.documents)).length;
       const tiles = this.tiles([
         { label: "All comparisons", value: rows.length, filter: "all", active: true },
-        { label: "Fully matched", value: rows.length - review, filter: "matched" },
-        { label: "With differences", value: review, filter: "differences", tone: review ? "warning" : "" },
+        { label: "Needs review", value: review, filter: "differences", tone: review ? "warning" : "" },
+        { label: "Matched", value: rows.length - review, filter: "matched" },
       ], "Filter GST credit comparisons");
       const kind = (row) => matchedCount(row) < Number(row.documents) ? "differences" : "matched";
       if (!box.isConnected) return;
@@ -959,9 +950,9 @@ const CloseView = {
             cells: { period: UI.tableText(UI.month(row.period)), gstin: UI.tableText(row.gstin, "doc-no"),
               documents: this.esc(row.documents),
               status: kind(row) === "matched" ? FinKit.status("Matched")
-                : FinKit.status("Differences", { act: mayReconcile, reason: "Some purchase invoices differ from the GST portal" }),
-              outcomes: UI.tableText(Object.entries(row.outcomes || {}).map(([key, count]) =>
-                `${key.replace(/_/g, " ")} ${count}`).join(" · ")),
+                : FinKit.status("Needs review", { act: mayReconcile, reason: "Some purchase invoices differ from the GST portal" }),
+              outcomes: UI.tableText(Object.entries(row.outcomes || {}).filter(([, count]) => Number(count)).map(([key, count]) =>
+                `${this.gstWord(key)} ${count}`).join(" · ") || "—"),
               actions: UI.nextStep(kind(row) === "differences" && mayReconcile ? "Review" : "View", { data: { rowOpen: "" } }) },
           })),
         });
@@ -992,18 +983,20 @@ const CloseView = {
     if (!host || !data.results) return;
     const complete = data.results.every((row) => row.outcome === "matched");
     const mayReconcile = Auth.can("gst.reconcile");
-    const status = FinKit.status(complete ? "Matched" : "Differences", { act: !complete && mayReconcile, reason: "Some purchase invoices differ from the GST portal" });
+    const status = FinKit.headerStatus(complete ? "Matched" : "Needs review", complete ? "approved" : "waiting", complete ? "" : "Some purchase invoices differ from the GST portal");
     const activity = data.imported_at ? [{ title: "Comparison imported", date: data.imported_at }] : [];
     const options = {
       id: "gstr-preview", title: "GST credit check", number: data.gstin,
       href: data.id == null ? "" : ReconciliationView.href("gst", { gst: data.id }),
-      status, owner: complete ? "" : "Accounts payable", nextStep: complete ? "" : "Review differences",
+      status, nextStep: complete ? "" : "Review differences",
       facets: [["Period", UI.month(data.period)]], items: '<div data-gst-detail></div>', activity,
     };
     if (host.hasAttribute("data-full-gst")) {
       // a record: header, then Comparison and History
-      host.innerHTML = UI.recordHeader({ number: UI.month(data.period), title: `GST credit check · ${data.gstin}`, status,
-        facts: [["Documents", this.esc(data.results.length)], ["Imported", data.imported_at ? UI.date(data.imported_at) : ""]] })
+      host.innerHTML = UI.recordHeader({ number: UI.month(data.period), title: "GST credit check", status,
+        facts: [["GSTIN", this.esc(data.gstin)], ["Documents", this.esc(data.results.length)],
+          ["To review", this.esc(data.results.filter((row) => row.outcome !== "matched").length)],
+          ["Imported", data.imported_at ? UI.date(data.imported_at) : ""]] })
         + `<section class="card rec-doc-tabs">${UI.tabs("gstTabs", [
           { key: "comparison", label: "Comparison", html: options.items },
           { key: "history", label: "History", html: DocTimeline.table(activity.map((entry) => ({ at: entry.date, who: "—", what: entry.title })), "Nothing has happened yet.") },
@@ -1016,7 +1009,7 @@ const CloseView = {
     const tiles = this.tiles([
       { label: "All documents", value: rows.length, filter: "all", active: true },
       { label: "Matched", value: matched, filter: "matched" },
-      { label: "Differences", value: differences, filter: "differences" },
+      { label: "Needs review", value: differences, filter: "differences" },
     ], "Filter GST documents");
     // one row per portal document; its one button opens our invoice, or shows what differs
     const table = (filter) => UI.dataTable({
@@ -1027,8 +1020,9 @@ const CloseView = {
         const why = [...(row.differences || []), row.reason].filter(Boolean).join("; ");
         const invoice = row.our_invoice_no && InvoicesView.canView();
         return { key: index, values: { taxable: row.taxable },
-          cells: { doc: `<span class="suite-cell-text" title="${this.esc(`${row.doc_no} · ${row.supplier_gstin}${why ? ` · ${why}` : ""}`)}">${this.esc(row.doc_no)} · ${this.esc(Terms.plain(row.doc_type || "invoice"))} · ${this.esc(UI.listDate(row.doc_date))}</span>${why ? `<div class="cell-muted text-sm" title="${this.esc(why)}">${this.esc(why)}</div>` : ""}`,
-            outcome: row.outcome === "matched" ? FinKit.status("Matched") : FinKit.status(Terms.plain(row.outcome), { act: mayReconcile, reason: why }),
+          cells: { doc: UI.tableText(`${row.doc_no} · ${Terms.plain(row.doc_type || "invoice")} · ${UI.listDate(row.doc_date)}`, "",
+            `${row.doc_no} · ${row.supplier_gstin}${why ? ` · ${why}` : ""}`) + FinKit.note(why),
+            outcome: row.outcome === "matched" ? FinKit.status("Matched") : FinKit.status(this.gstWord(row.outcome), { act: mayReconcile, reason: why }),
             taxable: UI.listMoney(row.taxable),
             actions: invoice ? UI.nextStep("View", { href: `#/invoices/${encodeURIComponent(row.our_invoice_no)}` })
               : UI.nextStep("View", { data: { lineNote: why || `${row.supplier_gstin}: nothing more to add.` }, title: "Show what differs" }) } };
@@ -1123,11 +1117,11 @@ const CloseView = {
       };
       summary.innerHTML = entries.length ? this.tiles(entries.map(([key, value], index) => ({
         label: value.label,
-        value: UI.compactMoney(value.total),
-        sub: `${plural(value.rows.length, "line")} · ${UI.money(value.total, true)}`,
+        value: value.rows.length,
+        sub: UI.money(value.total, true),
         filter: key,
         active: index === 0,
-      })), "Choose a price measure") : UI.emptyState({ title: "No price measures match these filters", text: "Try a wider date range or remove the item and supplier.", icon: "ti-coin" });
+      })), "Choose a price measure") : UI.emptyState({ title: "No price measures match these filters", icon: "ti-coin" });
       UI.bindFilterChips(summary, choose);
       const active = entries.find(([key]) => key === this.measureKey)?.[0] || entries[0]?.[0];
       if (active) choose(active);
@@ -1214,9 +1208,9 @@ const CloseView = {
               item: UI.recordButton(item || "Item"),
               supplier: UI.tableText(supplier || (row.supplier_code ? "Supplier" : "—")),
               order: row.po_no ? InvoicesView.orderLink(row.po_no) : "—",
-              qty: this.esc(formatQty(row.qty)), unit_price: UI.moneyCell(row.unit_price),
-              reference_price: UI.moneyCell(row.reference_price), reference: this.measureReference(row),
-              amount: key === "ppv" ? PriceVariance.figure({ amount: row.amount }) : UI.moneyCell(row.amount) },
+              qty: this.esc(formatQty(row.qty)), unit_price: UI.listMoney(row.unit_price),
+              reference_price: UI.listMoney(row.reference_price), reference: this.measureReference(row),
+              amount: key === "ppv" ? PriceVariance.figure({ amount: row.amount }) : UI.listMoney(row.amount) },
           };
         }),
       }) + "</div>",
@@ -1285,7 +1279,7 @@ const CloseView = {
           { key: "from", label: "From", type: "date" }, { key: "to", label: "To", type: "date" }, { key: "status", label: "Status" }],
         rows: rows.filter((row) => filter === "all" || row.status === filter).map((row) => ({
           key: row.version, values: { version: row.version, price: row.price },
-          cells: { version: this.esc(row.version), price: UI.moneyCell(row.price), from: row.effective_from || "—", to: row.effective_to || "—",
+          cells: { version: this.esc(row.version), price: UI.listMoney(row.price), from: row.effective_from || "—", to: row.effective_to || "—",
             status: FinKit.status(Terms.plain(row.status), { act: row.status === "proposed", reason: "Waiting for a second approver" }) },
         })),
       });

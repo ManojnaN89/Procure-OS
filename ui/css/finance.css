@@ -93,3 +93,5 @@
 .fin-amount { font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
 .fin-trail { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
 .fin-trail-flags { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
+.fin-inline-trail { padding: 0 0 var(--space-3); }
+.fin-gap-top { margin-top: var(--space-3); }
