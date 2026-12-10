@@ -84,8 +84,8 @@ test("material request page: one primary named Issue for production, the rest un
   assert.match(primary, /aria-label="Issue for production"/);
   assert.doesNotMatch(primary, /btn-primary/);
   assert.equal(more.length, 2);
-  assert.match(more.join(""), /data-mr="part"[^>]*>Issue part/);
-  assert.match(more.join(""), /data-mr="cancel"[^>]*>Cancel request/);
+  assert.match(more.join(""), /data-mr="part"[^>]*><i [^>]*><\/i>Issue part/);
+  assert.match(more[1], /class="btn btn-sm is-danger" data-mr="cancel"[^>]*><i [^>]*><\/i>Cancel request/, "the destructive action is red and last");
   assert.deepEqual(JSON.parse(JSON.stringify(view.recordActions(mr("MR-1", { status: "issued" }), 0, true))), ["", []]);
   assert.deepEqual(JSON.parse(JSON.stringify(view.recordActions(mr("MR-1"), 0, false))), ["", []]);
   const [type, id, own] = view.historySource({ ...mr("MR-1"), created_at: "2026-12-01T05:00:00Z", requester_name: "Asha", changes: [], purchases: [] });
