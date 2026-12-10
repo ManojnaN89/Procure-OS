@@ -150,7 +150,7 @@ const ShortagesView = {
   status(row) {
     const late = row.late_days ? `${plural(row.late_days, "day")} late` : "";
     const expected = row.expected ? `expected ${UI.listDate(row.expected)}` : "";
-    const fromStock = row.category !== "stock" && UI.compareValues(row.from_stock, "0", true) > 0 ? `${UI.quantity(row.from_stock, row.uom)} from stock` : "";
+    const fromStock = row.category !== "stock" && Number(row.from_stock) > 0 ? `${UI.quantity(row.from_stock, row.uom)} from stock` : "";
     const orderBy = !row.expected && row.order_by ? `order by ${UI.listDate(row.order_by)}` : "";
     const reason = [row.document_no, expected, late, fromStock, orderBy].filter(Boolean).join(" · ");
     const act = row.category === "none" || row.category === "late";

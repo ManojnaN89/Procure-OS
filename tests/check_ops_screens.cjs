@@ -122,3 +122,74 @@ test("the requester's list: Number, Item, Qty, Needed by, Status, Value, Next st
   assert.doesNotMatch(waiting.state, /pill/, "a normal state is plain text");
   assert.doesNotMatch(draft.item + waiting.item, /Request PR-/, "no second line repeating the number");
 });
+
+// ---- the record-page pattern shared with the buyer screens (header pill, one-line trail, More menu, plain words) ----
+
+test("the one-line trail: a step before a done step is done, done steps take their done words, a waiting step stays current", () => {
+  const { OpsKit } = receiving();
+  const trail = OpsKit.trail([
+    { name: "Approval", doneName: "Approved" }, { name: "PO", doneName: "PO sent", done: true }, { name: "Delivery" },
+  ]);
+  assert.match(trail, /rec-train-compact/);
+  assert.deepEqual([...trail.matchAll(/rec-step-name">([^<]+)</g)].map((m) => m[1]), ["Approved", "PO sent", "Delivery"]);
+  assert.match(trail, /class="is-now"[^>]*aria-current="step"[^]*Delivery/);
+  const waiting = OpsKit.trail([{ name: "Requested", done: true }, { name: "Stock check", now: true }, { name: "Purchase request", done: true }]);
+  assert.match(waiting, /class="is-now"[^>]*>\s*<span[^>]*><\/span>\s*<span class="rec-step-name">Stock check/, "a new check to confirm is the current step");
+  assert.doesNotMatch(OpsKit.trail([{ name: "Issue" }], { stopped: true }), /aria-current/, "a cancelled record has no current step");
+});
+
+test("More rows: an icon and the words, the destructive one marked red; refusals shown only as sentences", () => {
+  const { OpsKit } = receiving();
+  assert.match(OpsKit.moreItem("Cancel request", { icon: "x", danger: true, data: { mr: "cancel" } }),
+    /^<button type="button" class="btn btn-sm is-danger" data-mr="cancel"><i class="ti ti-x" aria-hidden="true"><\/i>Cancel request<\/button>$/);
+  assert.match(OpsKit.moreItem("Ask buyer", { href: "mailto:a@b.example", icon: "mail" }), /^<a class="btn btn-sm" href="mailto:a@b.example">/);
+  assert.equal(OpsKit.errorText({ detail: "The order is closed." }), "The order is closed.");
+  assert.equal(OpsKit.errorText({ detail: [{ msg: "field required" }] }, "Not saved."), "Not saved.");
+  assert.equal(OpsKit.errorText({ detail: "order_closed" }, "Not saved."), "Not saved.");
+  assert.match(OpsKit.headerStatus("To inspect", "waiting"), /class="pill/, "a header status is always the pill");
+});
+
+test("receipt statuses: the same words on the lists and the receipt page, the header a pill with the trail of the inspection", () => {
+  const { view } = receiving(["grn.inspect"]);
+  assert.match(view.receiptState({ inspection: "pending", status: "posted" }), /class="pill[^>]*>To inspect</);
+  assert.match(view.receiptState({ inspection: "passed", status: "posted" }), /status-plain"[^>]*>Accepted</);
+  assert.match(view.receiptState({ inspection: "not_required", status: "posted" }), /status-plain"[^>]*>Received</);
+  assert.match(view.receiptStatus({ inspection: "passed", status: "posted" }), /class="pill[^>]*>Accepted</);
+  const trail = view.receiptTrail({ inspection: "failed", status: "posted", po_no: "PO-1", received_at: "2026-12-07T04:30:00Z" });
+  assert.deepEqual([...trail.matchAll(/rec-step-name"[^>]*>([^<]+)</g)].map((m) => m[1]), ["PO", "Goods received", "Quality check", "In stock"]);
+  assert.match(trail, /is-done is-bad[^]*Quality check/);
+});
+
+test("an expected delivery partly received says so, with what came on hover", () => {
+  const { view } = receiving(["grn.create"]);
+  const rows = view.inboundRows([order("PO-4", "2026-12-20", { lines: [{ line_no: 1, name: "Seal", item_code: "S", still_due: "4", ordered: "10", received: "6", uom: "pcs", due: "2026-12-20" }] })], "2026-12-09");
+  const word = view.inboundWord(rows[0], "2026-12-09");
+  assert.equal(word.text, "Partly received");
+  assert.match(word.reason, /Seal: 6 pcs of 10 pcs/);
+});
+
+test("material requests: one status from the lines, Partly issued and Purchase requested from the server's figures", () => {
+  const globals = world();
+  const view = load("views/material-requests.js", "MaterialRequestsView", globals);
+  view.canManage = true;
+  const mr = (lines, extra = {}) => ({ no: "MR-1", status: "open", store_check_status: "confirmed", lines, ...extra });
+  assert.equal(view.stateOf(mr([{ reserved_qty: "0", issued_qty: "2", short: "0" }])).text, "Partly issued");
+  assert.equal(view.stateOf(mr([{ reserved_qty: "0", issued_qty: "0", short: "3", requests: ["PR-9"] }])).text, "Purchase requested");
+  assert.equal(view.stateOf(mr([{ reserved_qty: "5", issued_qty: "0", short: "2" }])).text, "Partly set aside");
+  assert.equal(view.stateOf(mr([{ reserved_qty: "5", issued_qty: "0", short: "0" }])).text, "Ready to issue");
+  assert.equal(view.stateOf(mr([], { store_check_status: "proposed" })).text, "Stock check to confirm");
+});
+
+test("shortages: the standard work list, one Next step per row, a chip only where nothing is raised or supply is late", () => {
+  const globals = world({ can: ["stock.view"] });
+  const view = load("views/shortages.js", "ShortagesView", globals);
+  const row = (extra) => ({ mr_no: "MR-1", item_code: "RM-1", item_name: "Bolt", short_qty: "4", uom: "pcs", need_by: "2026-12-20", owner: "Asha", ...extra });
+  const html = view.table([row({ category: "none", stage: "no_request", can_create: true }), row({ category: "buying", stage: "submitted", can_remind: true, request_no: "PR-1" }),
+    row({ category: "stock", stage: "set_aside", check_no: "SC-1" })], "None");
+  assert.deepEqual(listProblems(html, { rows: 3 }), []);
+  assert.deepEqual([...html.matchAll(/data-column="(\w+)" aria-label="([^"]*)"/g)].map((m) => m[2]), ["Order", "Part", "Short", "Owner", "Needed by", "Status", "Next step"]);
+  assert.equal((html.match(/class="pill/g) || []).length, 1, "To buy is the one chip");
+  assert.match(html, />To buy</);
+  assert.match(html, />Waiting for approval</);
+  assert.match(html, />Stock set aside</);
+});
