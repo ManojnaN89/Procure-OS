@@ -71,6 +71,7 @@ const ReconciliationView = {
   note(id, text) {
     const el = document.getElementById(id);
     if (el) el.textContent = text;
+    else if (text) UI.toast(text, "warning");
   },
 
   TABS: [
@@ -118,7 +119,7 @@ const ReconciliationView = {
 
   CHECKS: [
     ["statements", "Supplier statements"], ["gst", "GST credit check"],
-    ["goods", "Received, not invoiced"], ["bank", "Bank lines"], ["msme", "Small supplier payments"],
+    ["goods", "Goods vs invoices"], ["bank", "Bank lines"], ["msme", "Small supplier payments"],
   ],
   // the legal term of a check shows on hover (FinKit.TERMS)
   CHECK_HINTS: { gst: "gst_credit", msme: "small_supplier" },
@@ -147,8 +148,13 @@ const ReconciliationView = {
     const visible = this.CHECKS.filter(([key]) => this.canSee(key));
     if (!visible.length) { container.innerHTML = UI.noAccess({ what: "reconciliation" }); return; }
     const active = visible.some(([key]) => key === asked) ? asked : visible[0][0];
-    container.innerHTML = `${UI.pageHeader({ title: "Reconciliation", fixed: true, actions: '<div class="page-actions" data-rec-actions data-close-actions></div>' })}
-      <div class="cell-muted" data-rec-strip role="status"></div><div id="recTabs"></div>
+    // one statement is a record page: no title and tab row above it
+    if (statement && active === "statements") {
+      container.innerHTML = '<div id="recBody"></div>';
+      return this.statements(container.querySelector("#recBody"), statement);
+    }
+    container.innerHTML = `${FinKit.listHead("Reconciliation", { sub: " ", actions: '<span class="fin-slot" data-rec-actions data-close-actions></span>' })}
+      <div id="recTabs"></div>
       <div id="recBody">${UI.loadingState(4, "Loading reconciliation")}</div>`;
     const read = (path, fallback) => API.getJSON(path).catch(() => fallback);
     const [counts, status, imports] = await Promise.all([
@@ -160,15 +166,15 @@ const ReconciliationView = {
     const numbers = { statements: counts.statements, gst: differing, goods: counts.grni, bank: counts.bank, msme: counts.msme };
     const strip = container.querySelector("[data-rec-strip]");
     if (status) {
-      strip.textContent = `${UI.month(status.period)} · ${status.done} of ${status.total} reconciled`;
+      strip.textContent = `${UI.month(status.period)} · ${status.done} of ${status.total} checks done`;
       strip.title = status.checks.map((check) => `${check.label}: ${check.done ? "done" : "open"}`).join(", ");
     }
     const tabs = container.querySelector("#recTabs");
     const open = (key) => {
-      tabs.innerHTML = UI.filterChips({ label: "Reconciliation checks", items: visible.map(([name, label]) =>
-        ({ key: name, label, count: numbers[name] ?? null, active: name === key,
-          description: this.CHECK_HINTS[name] ? FinKit.hint(this.CHECK_HINTS[name]) : "" })) });
-      UI.bindFilterChips(tabs, (next) => {
+      tabs.innerHTML = FinKit.pageTabs(visible.map(([name, label]) =>
+        ({ key: name, label, count: numbers[name] ? String(numbers[name]) : "",
+          title: this.CHECK_HINTS[name] ? FinKit.hint(this.CHECK_HINTS[name]) : "" })), key, "Reconciliation checks");
+      FinKit.bindPageTabs(tabs, (next) => {
         Router.rememberFilters({ view: next, statement: null, gst: null });
         open(next);
       });
@@ -278,34 +284,102 @@ const ReconciliationView = {
   },
 
   async grni(body) {
-    // The card stays for every role; the position needs invoice.view or payment.view.
+    // The tab stays for every role; the position needs invoice.view or payment.view.
     if (!Auth.can("invoice.view", "payment.view")) {
-      body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Received, not invoiced</h2></div></div>
-        <div class="card-body">${this.withheld("Received not invoiced is not shown to your role.")}</div></section>`;
+      body.innerHTML = `<section class="card"><div class="card-head"><div><h2 class="card-title">Goods vs invoices</h2></div></div>
+        <div class="card-body">${this.withheld("Goods vs invoices is not shown to your role.")}</div></section>`;
       return;
     }
-    body.innerHTML = `<form id="grniFilters" class="filter-bar suite-filter-fields u-mb-3">
-      ${FinanceDisplay.dateField({ label: "As of", id: "grniDate", name: "as_of", value: businessToday() })}
-      ${UI.filterSelect({ label: "Supplier", name: "supplier", options: [["", "All suppliers"]], value: "" })}
-      </form><div id="grniBox"></div>`;
-    const form = body.querySelector("#grniFilters");
-    UI.bindFilters(form, {
-      panel: body.querySelector("#grniBox"),
-      read: () => {
-        const field = form.elements.as_of;
-        const as_of = UI.filterDate(field.value);
-        UI.fieldError(field, as_of ? "" : "Use a date like 1 Dec 2026.");
-        if (as_of) field.value = UI.filterDateText(as_of);
-        return as_of ? { as_of, supplier: form.elements.supplier.value } : null;
-      },
-      onChange: (_, { isCurrent }) => this.loadGrni(isCurrent),
-    });
-    // the supplier list fills in when it arrives; the position does not wait for it
-    this.loadVendors().then(() => {
-      const select = form.elements.supplier;
-      if (form.isConnected && select.options.length <= 1) select.innerHTML = this.supplierOptions();
-    });
-    await this.loadGrni();
+    const state = { asOf: businessToday(), supplier: "", query: "", filter: "all", data: null };
+    body.innerHTML = `<form id="grniFilters" data-grni-bar></form><div class="card" id="grniBox">${UI.loadingState(4, "Loading goods against invoices…")}</div><div data-grni-preview></div>`;
+    const bar = body.querySelector("[data-grni-bar]");
+    bar.addEventListener("submit", (event) => event.preventDefault());
+    const draw = () => {
+      const lines = state.data?.lines || [];
+      const count = (key) => lines.filter((line) => this.grniKinds(line).includes(key)).length;
+      bar.innerHTML = FinKit.listToolbar({
+        chips: UI.filterChips({ label: "Goods against invoices", items: [
+          { key: "not_invoiced", label: "No invoice yet", count: count("not_invoiced"), active: state.filter === "not_invoiced" },
+          { key: "not_received", label: "No goods yet", count: count("not_received"), active: state.filter === "not_received" },
+          { key: "all", label: "All", count: lines.length, active: state.filter === "all" },
+        ] }),
+        extra: `${UI.filterDateField({ label: "As of", name: "as_of", value: state.asOf })}
+          <label class="fin-select"><span class="sr-only">Supplier</span><select name="supplier" aria-label="Supplier">${this.supplierOptions(state.supplier, "Supplier: All")}</select></label>`,
+        search: `<label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search goods and invoices</span>
+          <input type="search" placeholder="PO, item or supplier" data-grni-search value="${this.esc(state.query)}"></label>`,
+      });
+      UI.bindFilterChips(bar, (key) => { state.filter = key; drawTable(); });
+      UI.bindSearch(bar.querySelector("[data-grni-search]"), (query) => { state.query = query; drawTable(); });
+      const date = bar.querySelector("[data-filter-date]");
+      date.addEventListener("change", () => {
+        const iso = UI.filterDate(date.value);
+        UI.fieldError(date, iso ? "" : "Use a date like 1 Dec 2026.");
+        if (!iso) return;
+        date.value = UI.filterDateText(iso);
+        state.asOf = iso;
+        void load();
+      });
+      bar.querySelector("select[name=supplier]").addEventListener("change", (event) => { state.supplier = event.target.value; void load(); });
+    };
+    const drawTable = () => {
+      const box = body.querySelector("#grniBox");
+      if (!box) return;
+      const lower = state.query.toLowerCase();
+      const shown = (state.data?.lines || []).filter((line) => (state.filter === "all" || this.grniKinds(line).includes(state.filter))
+        && (!lower || [line.po_no, line.description, this.supplierName(line.supplier, line.supplier_code)].join(" ").toLowerCase().includes(lower)));
+      const money = (value) => Number(value) ? UI.listMoney(value) : "—";
+      box.innerHTML = FinKit.table({
+        label: "Goods against invoices by order line", worklist: true, open: true, emptyText: "Every received line is invoiced, and every invoice is received.",
+        columns: [{ key: "order", label: "PO no.", type: "doc" }, { key: "item", label: "Item" },
+          { key: "supplier", label: "Supplier", type: "person" }, { key: "since", label: "Since", type: "date" },
+          { key: "not_invoiced", label: "Not invoiced", type: "money" }, { key: "not_received", label: "Not received", type: "money" }, UI.nextStepColumn()],
+        rows: shown.map((line, index) => ({
+          key: index, values: { since: line.since, not_invoiced: line.not_invoiced, not_received: line.not_received },
+          cells: { order: UI.documentNumber(line.po_no, { showType: false }),
+            item: UI.tableText(`${line.description || "Item"} · line ${line.line_no}`),
+            supplier: UI.tableText(this.supplierName(line.supplier, line.supplier_code)),
+            since: line.since ? `<span title="${this.esc(`${plural(line.age_days, "day")} since`)}">${this.esc(UI.listDate(line.since))}</span>` : "—",
+            not_invoiced: money(line.not_invoiced), not_received: money(line.not_received),
+            actions: UI.nextStep("View", { data: { rowOpen: "" } }) },
+        })),
+        foot: shown.length ? { item: "Total", not_invoiced: FinKit.totalMoney(shown.map((line) => line.not_invoiced)),
+          not_received: FinKit.totalMoney(shown.map((line) => line.not_received)) } : null,
+      });
+      UI.bindTable(box, { onOpen: (key, opener) => {
+        const line = shown[Number(key)];
+        UI.openPreview(body.querySelector("[data-grni-preview]"), {
+          id: "grni-preview", title: line.description || "Order line", number: line.po_no,
+          href: Auth.can("track.view") ? TrackView.href(line.po_no, true) : "",
+          status: UI.statusChip(this.grniKinds(line)[0] === "not_received" ? "No goods yet" : "No invoice yet", "waiting", { act: true }),
+          amount: UI.money(line[this.grniKinds(line)[0]], true),
+          facets: [["Supplier", this.esc(this.supplierName(line.supplier, line.supplier_code))],
+            ["Since", UI.date(line.since)], ["Days", this.esc(line.age_days)]],
+          items: UI.facts([["Order item", this.esc(line.line_no)], ["Received", `${formatQty(line.received_qty)} · ${UI.money(line.received_value, true)}`],
+            ["Invoiced", `${formatQty(line.invoiced_qty)} · ${UI.money(line.invoiced_value, true)}`],
+            ["No invoice yet", UI.money(line.not_invoiced, true)], ["No goods yet", UI.money(line.not_received, true)]]),
+          activity: line.since ? [{ title: "Earliest receipt or invoice in this balance", date: line.since }] : [],
+        }, { opener });
+      } });
+    };
+    const load = async () => {
+      const box = body.querySelector("#grniBox");
+      if (!box) return;
+      const query = new URLSearchParams({ as_of: state.asOf });
+      if (state.supplier) query.set("supplier", state.supplier);
+      try {
+        const [data] = await Promise.all([this.patient(API.getJSON(`/api/reconciliation/received-not-invoiced?${query}`)), this.loadVendors()]);
+        if (!box.isConnected) return;
+        state.data = data;
+        this.grniData = data;  // not `this.grni`: that name is the tab's draw method
+        draw();
+        drawTable();
+      } catch (error) {
+        if (box.isConnected) box.innerHTML = this.error("Goods against invoices could not load", error, "goods against invoices");
+      }
+    };
+    await this.loadVendors();
+    draw();
+    await load();
   },
 
   grniKinds(line) {
@@ -313,92 +387,6 @@ const ReconciliationView = {
     if (Number(line.not_invoiced)) kinds.push("not_invoiced");
     if (Number(line.not_received)) kinds.push("not_received");
     return kinds;
-  },
-
-  async loadGrni(isCurrent = () => true) {
-    const box = document.getElementById("grniBox");
-    if (!box) return;
-    if (!box.firstElementChild) box.innerHTML = UI.loadingState(4, "Loading the receipt and invoice position…");
-    const query = new URLSearchParams({ as_of: UI.filterDate(document.getElementById("grniDate").value) });
-    const supplier = document.getElementById("grniFilters").elements.supplier.value.trim();
-    if (supplier) query.set("supplier", supplier);
-    try {
-      const [data] = await Promise.all([
-        this.patient(API.getJSON(`/api/reconciliation/received-not-invoiced?${query}`)),
-        this.loadVendors(),
-      ]);
-      if (!box.isConnected || !isCurrent()) return;
-      this.grniData = data;  // not `this.grni`: that name is the tab's draw method
-      const lines = data.lines || [];
-      const amounts = [["not_invoiced", "Received, not invoiced"], ["not_received", "Invoiced, not received"]];
-      const count = (key) => lines.filter((line) => this.grniKinds(line).includes(key)).length;
-      box.innerHTML = UI.kpiStrip([
-        { label: "Order lines", value: lines.length, sub: UI.date(data.as_of) },
-        ...amounts.map(([key, label]) => ({ label, value: UI.compactMoney(data[key]), title: UI.money(data[key], true), sub: plural(count(key), "line") })),
-      ], "Receipt and invoice position") + UI.filterChips({
-        label: "Filter order lines",
-        items: [{ key: "all", label: "All", count: lines.length, active: true }, ...amounts.map(([key, label]) => ({ key, label, count: count(key) }))],
-      }) + '<div class="u-stack" data-grni-tables></div><div data-grni-preview></div>';
-      const host = box.querySelector("[data-grni-tables]");
-      const money = (value) => Number(value) ? UI.listMoney(value) : "—";
-      const draw = (filter) => {
-        const shown = lines.filter((line) => filter === "all" || this.grniKinds(line).includes(filter));
-        const visibleSuppliers = new Set(shown.map((line) => line.supplier_code));
-        // by supplier is a summary: its one button narrows the order lines below to that supplier
-        host.innerHTML = UI.card({ title: "By supplier", body: `<div data-grni-suppliers>${UI.dataTable({
-          label: "Received, not invoiced by supplier", worklist: true, empty: "No supplier balances",
-          columns: [{ key: "supplier", label: "Supplier" }, { key: "lines", label: "Lines", type: "qty" },
-            { key: "not_invoiced", label: "Not invoiced", type: "money" }, { key: "not_received", label: "Not received", type: "money" },
-            UI.nextStepColumn()],
-          rows: (data.suppliers || []).filter((row) => filter === "all" || visibleSuppliers.has(row.supplier_code)).map((row) => ({
-            key: row.supplier_code, values: { lines: row.lines, not_invoiced: row.not_invoiced, not_received: row.not_received },
-            cells: { supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)), lines: this.esc(row.lines),
-              not_invoiced: money(row.not_invoiced), not_received: money(row.not_received),
-              actions: UI.nextStep("View", { data: { grniSupplier: row.supplier_code }, title: "Show this supplier's order lines" }) },
-          })),
-        })}</div>` }) + UI.card({ title: "Order lines", body: `<div data-grni-lines>${UI.dataTable({
-          label: "Receipt and invoice balances by order line", worklist: true, open: true, empty: "No order lines in this view",
-          columns: [{ key: "order", label: "Number", type: "doc" }, { key: "item", label: "Item" },
-            { key: "supplier", label: "Supplier", type: "person", width: 150 }, { key: "since", label: "Since", type: "date" },
-            { key: "age", label: "Days", type: "qty" }, { key: "not_invoiced", label: "Not invoiced", type: "money" },
-            { key: "not_received", label: "Not received", type: "money" }, UI.nextStepColumn()],
-          rows: shown.map((line, index) => ({
-            key: index, values: { since: line.since, age: line.age_days, not_invoiced: line.not_invoiced, not_received: line.not_received },
-            cells: { order: UI.documentNumber(line.po_no, { showType: false }),
-              item: UI.tableText(`${line.description || "Item"} · line ${line.line_no}`),
-              supplier: UI.tableText(this.supplierName(line.supplier, line.supplier_code)),
-              since: line.since || "", age: this.esc(line.age_days), not_invoiced: money(line.not_invoiced),
-              not_received: money(line.not_received), actions: UI.nextStep("View", { data: { rowOpen: "" } }) },
-          })),
-        })}</div>` });
-        UI.bindTable(host.querySelector("[data-grni-suppliers]"));
-        host.querySelectorAll("[data-grni-supplier]").forEach((button) => button.addEventListener("click", () => {
-          const select = document.querySelector("#grniFilters")?.elements.supplier;
-          if (!select) return;
-          select.value = button.dataset.grniSupplier;
-          select.dispatchEvent(new Event("change", { bubbles: true }));
-        }));
-        UI.bindTable(host.querySelector("[data-grni-lines]"), { onOpen: (key, opener) => {
-          const line = shown[Number(key)];
-          UI.openPreview(box.querySelector("[data-grni-preview]"), {
-            id: "grni-preview", title: line.description || "Order line", number: line.po_no,
-            href: Auth.can("track.view") ? TrackView.href(line.po_no, true) : "",
-            status: UI.statusChip(this.grniKinds(line)[0] === "not_received" ? "Invoiced, not received" : "Received, not invoiced", "waiting", { act: true }),
-            amount: UI.money(line[this.grniKinds(line)[0]], true),
-            facets: [["Supplier", this.esc(this.supplierName(line.supplier, line.supplier_code))],
-              ["Since", UI.date(line.since)], ["Days", this.esc(line.age_days)]],
-            items: UI.facts([["Order item", this.esc(line.line_no)], ["Received", `${formatQty(line.received_qty)} · ${UI.money(line.received_value, true)}`],
-              ["Invoiced", `${formatQty(line.invoiced_qty)} · ${UI.money(line.invoiced_value, true)}`],
-              ...amounts.map(([key, label]) => [label, UI.money(line[key], true)])]),
-            activity: line.since ? [{ title: "Earliest receipt or invoice in this balance", date: line.since }] : [],
-          }, { opener });
-        } });
-      };
-      draw("all");
-      UI.bindFilterChips(box, draw);
-    } catch (error) {
-      if (box.isConnected && isCurrent()) box.innerHTML = this.error("Received not invoiced could not load", error, "received not invoiced");
-    }
   },
 
   async msme(body) {
@@ -481,15 +469,15 @@ const ReconciliationView = {
           { label: "Interest paid", value: count("interest_paid"), sub: UI.money(data.interest_paid, true), filter: "interest_paid" },
         ], "Filter the year-end position");
         const money = (value) => Number(value) ? UI.listMoney(value) : "—";
-        const draw = (filter) => UI.dataTable({
+        const draw = (filter) => FinKit.table({
           label: "Small supplier payments at year end", worklist: true, empty: "No suppliers in this view",
-          columns: [{ key: "supplier", label: "Supplier" }, { key: "category", label: "Category", type: "person" },
+          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "supplier", label: "Supplier" }, { key: "category", label: "Category", type: "person" },
             { key: "invoices", label: "Invoices", type: "qty" }, { key: "principal", label: "Unpaid", type: "money" },
             { key: "past", label: "Past deadline", type: "money" }, { key: "interest", label: "Interest due", type: "money" },
             UI.nextStepColumn()],
           rows: rows.filter((row) => filter === "all" || groups(row).includes(filter)).map((row) => ({
             key: row.supplier_code, values: { invoices: row.invoices, principal: row.principal, past: row.past_deadline, interest: row.interest_due },
-            cells: { supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
+            cells: { code: UI.tableText(row.supplier_code), supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
               category: UI.tableText(Terms.plain(row.msme_category)), invoices: this.esc(row.invoices),
               principal: money(row.principal), past: money(row.past_deadline), interest: money(row.interest_due),
               actions: UI.nextStep("View", { href: `#/invoices?tab=all&search=${encodeURIComponent(this.supplierName(row.supplier, row.supplier_code))}` }) },
@@ -523,14 +511,14 @@ const ReconciliationView = {
         const mayPlan = Auth.can("payment.propose");
         const step = (row) => isLate(row) || !mayPlan ? UI.nextStep(isLate(row) ? "Review" : "View", { data: { rowOpen: "" }, title: this.msmeHandoff(row).nextStep })
           : UI.nextStep("Add to run", { href: "#/payments?view=to-pay", title: this.msmeHandoff(row).nextStep });
-        const draw = (filter) => UI.dataTable({
+        const draw = (filter) => FinKit.table({
           label: "Small supplier payments", worklist: true, open: true, empty: "No invoices in this view",
-          columns: [{ key: "invoice", label: "Number", type: "doc" }, { key: "supplier", label: "Supplier" },
+          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "invoice", label: "Invoice no.", type: "doc" }, { key: "supplier", label: "Supplier" },
             { key: "category", label: "Category", type: "person" }, { key: "deadline", label: "Pay by", type: "date" },
             { key: "standing", label: "Status", type: "status" }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn()],
           rows: rows.filter((row) => filter === "all" || (filter === "late" ? isLate(row) : filter === "due_today" ? isToday(row) : !isLate(row))).map((row) => ({
             key: row.invoice, values: { deadline: row.deadline, total: row.total },
-            cells: { invoice: UI.documentNumber(row.invoice, { showType: false }),
+            cells: { code: UI.tableText(row.supplier_code), invoice: UI.documentNumber(row.invoice, { showType: false }),
               supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
               category: UI.tableText(Terms.plain(row.msme_category)),
               deadline: `<span title="${this.esc(`${row.limit_days} days from acceptance${row.agreement ? "" : " (no agreement)"}`)}">${this.esc(UI.listDate(row.deadline))}</span>`,
@@ -573,11 +561,9 @@ const ReconciliationView = {
       return;
     }
     if (id) {
-      body.innerHTML = UI.backLink(this.href("statements"), "Supplier statements") +
-        '<div id="stmtResult" data-full-statement></div><div id="statementAction" class="fin-gap-top"></div><div id="stmtImportResult" role="status"></div>';
+      body.innerHTML = UI.backLink(this.href("statements"), "Supplier statements") + '<div id="stmtResult" data-full-statement></div>';
       await this.loadVendors();
       if (!body.isConnected) return;
-      this.statementImport(body);
       await this.openStatement(id, null);
       return;
     }
@@ -684,35 +670,49 @@ const ReconciliationView = {
     if (!list) return;
     try {
       const rows = await API.getJSON("/api/reconciliation/vendor-statements");
+      // the difference of each statement is in its own read; a few at a time
+      const figures = new Map();
+      const queue = [...rows];
+      const next = async () => {
+        while (queue.length) {
+          const row = queue.shift();
+          try { figures.set(row.id, (await API.getJSON(`/api/reconciliation/vendor-statements/${encodeURIComponent(row.id)}`)).comparison); }
+          catch { /* the cell keeps its dash */ }
+        }
+      };
+      await Promise.all([next(), next(), next(), next()]);
       const differences = (row) => Number(row.amount_differs) + Number(row.only_theirs) + Number(row.only_ours);
       const review = rows.filter((row) => differences(row)).length;
       const kind = (row) => differences(row) ? "review" : "matched";
-      const tiles = this.tiles([
-        { label: "Needs review", value: review, filter: "review" },
-        { label: "Matched", value: rows.length - review, filter: "matched" },
-        { label: "All", value: rows.length, filter: "all", active: true },
-      ], "Filter supplier statements");
+      const tiles = FinKit.listToolbar({ chips: UI.filterChips({ label: "Filter supplier statements", items: [
+        { key: "review", label: "Needs review", count: review },
+        { key: "all", label: "All", count: rows.length, active: true },
+      ] }) });
       if (!list.isConnected) return;
-      list.innerHTML = tiles + '<div data-statement-table></div>';
+      list.innerHTML = tiles + '<div class="card" data-statement-table></div>';
       const host = list.querySelector("[data-statement-table]");
       const mayExplain = Auth.can("invoice.book");
       const draw = (key) => {
         const shown = rows.filter((row) => key === "all" || kind(row) === key);
-        host.innerHTML = UI.dataTable({
-          label: "Supplier statements", worklist: true, open: true, empty: "No supplier statements",
-          columns: [{ key: "supplier", label: "Supplier" }, { key: "period", label: "Period", width: 150, sort: false },
-            { key: "lines", label: "Lines", type: "qty" }, { key: "differences", label: "Differences", type: "qty", width: 100 },
-            { key: "date", label: "Imported", type: "date" }, { key: "status", label: "Status", type: "status" }, UI.nextStepColumn()],
+        const diff = (row) => figures.get(row.id)?.difference;
+        host.innerHTML = FinKit.table({
+          label: "Supplier statements", worklist: true, open: true, emptyText: "No supplier statements.",
+          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "supplier", label: "Supplier" },
+            { key: "period", label: "Period", width: 130, sort: false }, { key: "date", label: "Imported", type: "date" },
+            { key: "lines", label: "Lines matched", width: 112 }, { key: "status", label: "Status", type: "status" },
+            { key: "difference", label: "Difference", type: "money" }, UI.nextStepColumn()],
           rows: shown.map((row) => ({
-            key: row.id, values: { period: row.period_from, lines: row.lines, differences: differences(row), date: row.imported_at },
-            cells: { supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
-              period: UI.tableText(`${UI.listDate(row.period_from)} – ${UI.listDate(row.period_to)}`), lines: this.esc(row.lines),
-              differences: differences(row)
-                ? `<span title="${this.esc(`Amount differs ${row.amount_differs} · missing in our books ${row.only_theirs} · missing on their statement ${row.only_ours}`)}">${this.esc(differences(row))}</span>` : "—",
-              date: FinKit.day(row.imported_at), status: kind(row) === "matched" ? FinKit.status("Matched")
-                : FinKit.status("Needs review", { act: mayExplain, reason: "A line differs from our books" }),
+            key: row.id, values: { period: row.period_from, lines: row.lines, date: row.imported_at, difference: diff(row) ?? "" },
+            cells: { code: UI.tableText(row.supplier_code), supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
+              period: UI.tableText(`${UI.listDate(row.period_from)} – ${UI.listDate(row.period_to)}`),
+              lines: `${this.esc(figures.get(row.id)?.matched ?? Number(row.lines) - differences(row))} of ${this.esc(figures.get(row.id)?.imported ?? row.lines)}`,
+              date: FinKit.day(row.imported_at),
+              status: kind(row) === "matched" ? FinKit.status("Matched")
+                : FinKit.status("Needs review", { act: mayExplain, reason: `Amount differs ${row.amount_differs} · missing in our books ${row.only_theirs} · missing on their statement ${row.only_ours}` }),
+              difference: diff(row) == null ? "—" : Number(diff(row)) ? `<span class="is-late">${UI.listMoney(diff(row))}</span>` : UI.listMoney(diff(row)),
               actions: UI.nextStep(kind(row) === "review" && mayExplain ? "Review" : "View", { data: { rowOpen: "" } }) },
           })),
+          foot: shown.length ? { supplier: "Total", difference: FinKit.totalMoney(shown.map((row) => diff(row))) } : null,
         });
         UI.bindTable(host, { onOpen: (id) => { location.hash = this.href("statements", { statement: id }); } });
       };
@@ -736,9 +736,75 @@ const ReconciliationView = {
     }
   },
 
+  /**
+   * One supplier statement as a record: the supplier and what they say we owe as the title, the comparison as header facts,
+   * the trail Imported, Matched, Explained, and one table of lines. "Mark explained" asks for the reason of the first line left.
+   */
+  showFullStatement(host, statement) {
+    this.statement = statement;
+    this.statementLine = null;
+    const comparison = statement.comparison || {};
+    const name = this.supplierName(statement.supplier, statement.supplier_code);
+    const unmatched = statement.results.filter((row) => row.outcome !== "matched" && row.row_no != null);
+    const open = unmatched.filter((row) => !row.resolved_by);
+    const mayExplain = Auth.can("invoice.book");
+    const day = (iso) => iso ? UI.date(iso, { short: true }) : "";
+    const status = UI.statusChip(open.length ? "Needs review" : "Matched", open.length ? "waiting" : "approved", { act: true, reason: open.length ? "A line differs from our books" : "" });
+    const matched = Number(comparison.matched ?? 0);
+    const imported = Number(comparison.imported ?? statement.results.length);
+    const steps = [
+      { name: "Imported", state: "done", lines: [day(statement.imported_at), this.esc(UI.person(statement.imported_by, "", ""))] },
+      { name: "Matched", state: matched === imported ? "done" : "part", lines: [{ text: `${matched} of ${imported} lines matched`, tone: "amount" }] },
+      ...(unmatched.length ? [{ name: "Explained", state: open.length ? "now" : "done",
+        lines: [`${unmatched.length - open.length} of ${unmatched.length} explained`, open.length ? "With you" : ""] }] : []),
+    ];
+    const first = open[0];
+    const money = (row) => UI.money(String(row.their_amount ?? row.our_amount ?? "0"), true);
+    const sentence = first
+      ? `<b>${plural(open.length, "line")} to explain</b> · <span class="is-red">${this.esc(`${Terms.plain(first.doc_type)} ${first.doc_no || ""}`.trim())} for ${this.esc(money(first))}: ${this.esc(first.reason || this.OUTCOMES[first.outcome] || "")}</span>`
+      : unmatched.length ? "<b>Every difference is explained</b>" : "<b>Matched</b> · every line agrees with our books";
+    const primary = open.length && mayExplain ? '<button type="button" class="btn btn-primary" id="stmtMarkExplained">Mark explained</button>' : "";
+    const activity = statement.imported_at ? [{ title: "Statement imported", date: statement.imported_at }] : [];
+    const tabs = [
+      { key: "lines", label: "Lines", count: statement.results.length, html: statement.results.length
+        ? `<div data-statement-lines>${this.statementTable(statement, "all")}</div>` : UI.emptyState({ title: "This statement has no readable lines", icon: "ti-file-off" }) },
+      { key: "history", label: "History", html: DocTimeline.table(activity.map((entry) => ({ at: entry.date, who: "—", what: entry.title })), "Nothing has happened yet.") },
+    ];
+    host.innerHTML = UI.recordHeader({
+      number: "", title: name, value: UI.listMoney(comparison.theirs ?? "0"), status,
+      facts: [["Supplier ID", this.esc(statement.supplier_code)],
+        ["Period", this.esc(`${UI.listDate(statement.period_from)} – ${UI.listDate(statement.period_to)}`)],
+        ["Our books", UI.listMoney(comparison.ours ?? "0")],
+        ["Difference", Number(comparison.difference) ? `<span class="fin-late-text">${UI.listMoney(comparison.difference)}</span>` : UI.listMoney(comparison.difference ?? "0")],
+        ["Lines matched", this.esc(`${matched} of ${imported}`)]],
+      more: [UI.moreItem("Import a newer statement", { id: "stmtImportNewer", icon: "upload" })],
+    }) + FinKit.trailCard({ label: "Statement progress", steps, status: sentence, action: primary })
+      + FinKit.tabsCard("statementTabs", tabs, "lines");
+    host.querySelector("h1")?.setAttribute("data-fixed-title", "");  // the router would otherwise write the tab's name over the title
+    const lines = host.querySelector("[data-statement-lines]");
+    if (lines) {
+      UI.bindTable(lines);
+      this.wireStatementLines(lines, host);
+    }
+    host.querySelector("#stmtMarkExplained")?.addEventListener("click", () => {
+      this.statementLine = first.row_no;
+      void this.explainDialog();
+    });
+    host.querySelector("#stmtImportNewer")?.addEventListener("click", () => { location.hash = this.href("statements"); });
+    UI.enhanceTables(host);
+  },
+
+  /** Ask for the reason a line differs, then record it against the line chosen (or the first one left). */
+  async explainDialog() {
+    const line = (this.statement.results || []).find((row) => String(row.row_no) === String(this.statementLine));
+    const values = await InvoicesView.decisionDialog(`Explain ${line ? `${Terms.plain(line.doc_type)} ${line.doc_no || ""}`.trim() : "this difference"}`, { required: true });
+    if (values) await this.explainStatement(values.text);
+  },
+
   showStatement(statement, opener) {
     const host = document.getElementById("stmtResult");
     if (!host) return;
+    if (host.hasAttribute("data-full-statement")) { this.showFullStatement(host, statement); return; }
     this.statement = statement;
     this.statementLine = null;
     const detail = '<div data-statement-detail></div>';
@@ -869,7 +935,7 @@ const ReconciliationView = {
         return { key: index, values: { their: row.their_amount, ours: row.our_amount, difference: row.difference },
           cells: { line: UI.tableText(`${UI.listDate(row.doc_date)} · ${Terms.plain(row.doc_type)} ${row.doc_no}`, "", `${row.doc_no}${row.our_ref ? ` · ours ${row.our_ref}` : ""}`),
             their: money(row, row.their_amount), ours: money(row, row.our_amount),
-            difference: row.difference != null && Number(row.difference) ? money(row, row.difference) : "—",
+            difference: Number(row.difference ?? (row.outcome === "only_theirs" ? row.their_amount : 0)) ? `<span class="is-late">${money(row, row.difference ?? row.their_amount)}</span>` : "—",
             result: row.outcome === "matched" ? FinKit.status("Matched") : row.resolved_by ? FinKit.status("Explained", { reason: notes })
               : FinKit.status(this.OUTCOMES[row.outcome] || FinKit.word(row.outcome), { act: this.canExplainLine(row), reason: notes }),
             actions: step } };
@@ -885,19 +951,20 @@ const ReconciliationView = {
       button.closest("tr").setAttribute("aria-current", "true");
       const reason = host.querySelector("#stmtExplain");
       if (reason) { reason.value = ""; reason.focus(); }
+      if (host.hasAttribute("data-full-statement")) { void this.explainDialog(); return; }
       this.note("stmtExplainNote", `Line ${this.statementLine} selected`);
     }));
     lines.querySelectorAll("[data-line-note]").forEach((button) => button.addEventListener("click", () => UI.toast(button.dataset.lineNote, "info")));
   },
 
-  async explainStatement() {
+  async explainStatement(noteText) {
     const selected = this.statementLine == null ? null : { value: this.statementLine };
-    const note = document.getElementById("stmtExplain").value.trim();
+    const note = (typeof noteText === "string" ? noteText : document.getElementById("stmtExplain")?.value || "").trim();
     if (!selected || !note) {
       this.note("stmtExplainNote", "Select an unmatched line and enter the explanation.");
       return;
     }
-    const button = document.getElementById("stmtExplainGo");
+    const button = document.getElementById("stmtExplainGo") || { disabled: false, isConnected: true };
     button.disabled = true;
     const id = this.statement.id;
     try {
@@ -944,13 +1011,13 @@ const ReconciliationView = {
       const tabs = document.getElementById("bankTabs");
       const draw = (key) => {
         this.bankView = key;
-        tabs.innerHTML = UI.filterChips({ label: "Bank lines", items: [
-          { key: "unmatched", label: "Unmatched", count: open.length, active: key === "unmatched" },
+        tabs.innerHTML = FinKit.listToolbar({ chips: UI.filterChips({ label: "Bank lines", items: [
+          { key: "unmatched", label: "Not matched", count: open.length, active: key === "unmatched" },
           { key: "matched", label: "Matched", count: matched.length, active: key === "matched" },
-        ] });
+          { key: "all", label: "All", count: open.length + matched.length, active: key === "all" },
+        ] }) });
         UI.bindFilterChips(tabs, draw);
-        if (key === "matched") this.drawMatchedBank(box, matched);
-        else this.drawOpenBank(box, open);
+        this.drawBank(box, key, open, matched);
       };
       draw(this.bankView || (open.length || !matched.length ? "unmatched" : "matched"));
     } catch (error) {
@@ -958,63 +1025,54 @@ const ReconciliationView = {
     }
   },
 
-  /** The bank's own words for a line, with its reference on hover. */
+  /** The bank's own words for a line (its narration), with its reference on hover. */
   bankLine(row) {
     return UI.tableText(row.narration || "Bank line", "", [row.narration, row.utr && `Bank reference ${row.utr}`].filter(Boolean).join("\n"));
   },
 
-  drawMatchedBank(box, rows) {
-    const how = { matched: "Automatic", waiting: "Payment not recorded", confirmed: "Confirmed by a person" };
-    box.innerHTML = UI.dataTable({
-      label: "Matched bank lines", worklist: true, open: true, empty: "No matched bank lines",
-      columns: [{ key: "line", label: "Bank note" }, { key: "date", label: "Date", type: "date" },
-        { key: "payment", label: "Payment", type: "doc" }, { key: "how", label: "How matched", type: "status" },
-        { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
-      rows: rows.map((row) => ({
-        key: row.id, values: { date: row.value_date, amount: row.amount },
-        cells: { line: this.bankLine(row), date: row.value_date || "—", amount: UI.listMoney(row.amount),
-          payment: row.payment_no ? UI.documentNumber(row.payment_no, { href: PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "" }) : "—",
-          how: FinKit.status(how[row.status] || row.status), actions: UI.nextStep("View", { data: { rowOpen: "" } }) },
-      })),
-    });
-    UI.bindTable(box, { onOpen: (id, opener) => {
-      const row = rows.find((entry) => String(entry.id) === id);
-      UI.openPreview(document.getElementById("bankPreview"), {
-        id: "bank-line-preview", title: "Bank line", number: row.utr || "",
-        href: row.payment_no && PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "",
-        status: UI.statusChip(how[row.status] || FinKit.word(row.status), "approved", { act: true }), amount: UI.money(row.amount, true),
-        facets: [["Date", UI.date(row.value_date)], ["Bank note", this.esc(row.narration || "")],
-          ["Payment", row.payment_no ? UI.documentNumber(row.payment_no) : ""]],
-        activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [],
-      }, { opener });
-    } });
-  },
-
-  drawOpenBank(box, rows) {
+  /** Not matched, matched or all lines in one table: date, narration, reference, Withdrawal, Deposit, status. No total: money in and out are never added. */
+  drawBank(box, key, open, matched) {
     const mayConfirm = Auth.can("payment.propose");
-    const single = (row) => mayConfirm && row.direction !== "credit" && row.suggestions.length === 1;
-    box.innerHTML = UI.dataTable({
-      label: "Unmatched bank lines", worklist: true, open: true, empty: "No unmatched bank lines",
-      columns: [{ key: "line", label: "Bank note" }, { key: "date", label: "Date", type: "date" },
-        { key: "direction", label: "In or out", width: 96 }, { key: "suggested", label: "Suggested payment", type: "doc" },
-        { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
+    const how = { matched: "Automatic", waiting: "Payment not recorded", confirmed: "Confirmed by a person" };
+    const rows = [...(key === "matched" ? [] : open.map((row) => ({ ...row, kind: "open" }))), ...(key === "unmatched" ? [] : matched.map((row) => ({ ...row, kind: "matched" })))];
+    const single = (row) => mayConfirm && row.kind === "open" && row.direction !== "credit" && row.suggestions.length === 1;
+    const deposit = (row) => row.direction === "credit";
+    box.innerHTML = `<div class="card">${FinKit.table({
+      label: key === "matched" ? "Matched bank lines" : "Bank lines", worklist: true, open: true,
+      emptyText: key === "matched" ? "No matched bank lines." : "No bank line is waiting to be matched.",
+      columns: [{ key: "date", label: "Date", type: "date" }, { key: "line", label: "Narration" }, { key: "ref", label: "Reference", type: "doc" },
+        { key: "withdrawal", label: "Withdrawal", type: "money" }, { key: "deposit", label: "Deposit", type: "money" },
+        { key: "status", label: "Status", type: "status" }, UI.nextStepColumn()],
       rows: rows.map((row) => ({
-        key: row.id, values: { date: row.value_date, amount: row.amount },
-        cells: { line: this.bankLine(row), date: row.value_date || "—", direction: row.direction === "credit" ? "Money in" : "Money out",
-          amount: UI.listMoney(row.amount),
-          suggested: !row.suggestions.length ? "—" : `<span title="${this.esc(row.suggestions.join(", "))}">${UI.documentNumber(row.suggestions[0])}${
-            row.suggestions.length > 1 ? ` <span class="cell-muted">+${row.suggestions.length - 1}</span>` : ""}</span>`,
+        key: `${row.kind}:${row.id}`, values: { date: row.value_date, withdrawal: deposit(row) ? "" : row.amount, deposit: deposit(row) ? row.amount : "" },
+        cells: { date: row.value_date || "—", line: this.bankLine(row), ref: row.utr ? UI.documentNumber(row.utr) : "—",
+          withdrawal: deposit(row) ? "—" : UI.listMoney(row.amount), deposit: deposit(row) ? UI.listMoney(row.amount) : "—",
+          status: row.kind === "open" ? UI.statusChip("Not matched", "waiting", { act: true, reason: row.why || "" })
+            : UI.statusChip("Matched", "draft", { act: false, reason: [how[row.status] || row.status, row.payment_no].filter(Boolean).join(" · ") }),
           actions: single(row) ? UI.nextStep("Confirm", { data: { bankConfirm: row.id }, title: `Match to ${row.suggestions[0]}` })
-            : UI.nextStep("Review", { data: { rowOpen: "" } }) },
+            : UI.nextStep(row.kind === "open" ? "Review" : "View", { data: { rowOpen: "" } }) },
       })),
-    });
+    })}</div>`;
     UI.bindTable(box, { onOpen: (id, opener) => {
-      const row = rows.find((entry) => String(entry.id) === id);
+      const [kind, rowId] = id.split(":");
+      const row = rows.find((entry) => entry.kind === kind && String(entry.id) === rowId);
+      if (!row) return;
+      if (row.kind === "matched") {
+        UI.openPreview(document.getElementById("bankPreview"), {
+          id: "bank-line-preview", title: "Bank line", number: row.utr || "",
+          href: row.payment_no && PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "",
+          status: UI.statusChip(how[row.status] || FinKit.word(row.status), "approved", { act: true }), amount: UI.money(row.amount, true),
+          facets: [["Date", UI.date(row.value_date)], ["Narration", this.esc(row.narration || "")],
+            ["Payment", row.payment_no ? UI.documentNumber(row.payment_no) : ""]],
+          activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [],
+        }, { opener });
+        return;
+      }
       UI.openPreview(document.getElementById("bankPreview"), {
         id: "bank-line-preview", title: "Bank line", number: row.utr || "",
-        status: UI.statusChip("Unmatched", "waiting", { act: true }),
+        status: UI.statusChip("Not matched", "waiting", { act: true }),
         amount: UI.money(row.amount, true),
-        facets: [["Date", UI.date(row.value_date)], ["Bank note", this.esc(row.narration || "")]],
+        facets: [["Date", UI.date(row.value_date)], ["Narration", this.esc(row.narration || "")]],
         items: row.suggestions.length ? row.suggestions.map((payment) => `<div>${UI.documentNumber(payment)}</div>`).join("") : UI.recordEmpty("No suggested payments."),
         insight: row.why ? UI.insight({ summary: row.why, recommendation: Boolean(row.suggestions.length) }) : "",
         activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [], footer: '<div id="bankAction"></div>',
@@ -1023,7 +1081,7 @@ const ReconciliationView = {
     } });
     box.querySelectorAll("[data-bank-confirm]").forEach((button) => button.addEventListener("click", (event) => {
       event.stopPropagation();
-      const row = rows.find((entry) => String(entry.id) === button.dataset.bankConfirm);
+      const row = rows.find((entry) => entry.kind === "open" && String(entry.id) === button.dataset.bankConfirm);
       const payment = row.suggestions[0];
       UI.confirmInline(button, {
         question: `Match to ${payment}?`, yesLabel: "Confirm",
@@ -1053,7 +1111,7 @@ const ReconciliationView = {
     if (credit && payments && mayRecord) actions.push(`<button type="button" class="btn btn-primary" id="bankReturn">Record bank return</button>`);
     if (mayPropose) actions.push(`<button type="button" class="btn" id="bankNotOurs">Not ours</button>`);
     box.innerHTML = UI.decisionBar({
-      note: `${UI.money(row.amount, true)} · ${credit ? "Money in" : "Money out"} · ${this.esc(row.narration || "Bank line")}`,
+      note: `${UI.money(row.amount, true)} · ${credit ? "Deposit" : "Withdrawal"} · ${this.esc(row.narration || "Bank line")}`,
       fields: `<label class="field">Payment<select id="bankPayment"${payments ? "" : " disabled"}>${payments || `<option value="">No suggested payment</option>`}</select></label><label class="field">Reason for a return or when not ours<input id="bankReason" autocomplete="off"></label>`,
       actions: actions.join(""),
       label: `Action for bank line ${row.id}`,
