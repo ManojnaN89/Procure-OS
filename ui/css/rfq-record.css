@@ -1,49 +1,5 @@
-/* The RFQ record page: the header, the trail, the quote grid (entering a quote and checking one read from email),
+/* The RFQ record page (its header and trail are the shared ones in standards.css): the quote grid (entering a quote and checking one read from email),
    Suppliers asked and the add-supplier picker. Loaded by js/views/rfq-quotes.js after rfq-compare.css. */
-
-/* ---- Header: one font, the number set like the title's own text, facts as label and value with the same weights ---- */
-.rfq-record .rec-std-title { font-size: var(--text-xl); font-weight: 650; gap: var(--space-1) var(--space-3); }
-.rfq-record .rec-std-title > .document-number { color: var(--color-text-secondary); font-size: var(--text-lg); font-weight: 500; }
-.rfq-record .rec-std-title > .document-number .doc-no { font-weight: 500; }
-.rfq-record .rec-std-title > .document-number i { font-size: 0.8em; }
-.rfq-record :is(.rec-std-head, .rfq-asked, .rfq-matrix) .doc-no { font-family: inherit; font-variant-numeric: tabular-nums; letter-spacing: 0; }
-.rfq-record .rec-std-value { font-variant-numeric: tabular-nums; font-weight: 650; }
-.rfq-record .rec-std-status { display: inline-flex; align-items: center; font-size: var(--text-sm); }
-.rfq-record .rec-std-status .pill { font-weight: 600; }
-.rfq-record .rec-std-facts { gap: var(--space-6); font-size: var(--text-sm); }
-.rfq-record .rec-std-facts dt { color: var(--color-text-muted); font-weight: 400; }
-.rfq-record .rec-std-facts dd { color: var(--color-text); font-weight: 500; }
-.rfq-record .rec-std-facts dd a.document-number { color: var(--color-link); text-decoration: none; }
-.rfq-record .rec-std-facts dd a.document-number:hover { text-decoration: underline; }
-.rfq-record .rec-std-facts dd .document-number i { display: none; }
-
-/* ---- Trail: done is a filled tick, now a ring, still to come an empty circle; short rules between the steps ---- */
-.rfq-record .rec-std-trail .rec-train-compact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) 0; padding: 0; margin: 0; }
-.rfq-record .rec-std-trail .rec-train-compact > li {
-  display: inline-flex; flex-direction: row; align-items: center; gap: 6px; padding: 0; white-space: nowrap; font-size: var(--text-sm);
-}
-.rfq-record .rec-std-trail .rec-train-compact > li::before { display: none; }
-.rfq-record .rec-std-trail .rec-train-compact > li + li::after {
-  content: ""; order: -1; inline-size: 20px; block-size: 1px; margin-inline: 4px 6px; background: var(--color-border-strong);
-}
-.rfq-record .rec-std-trail .rec-train-compact > li.is-done + li::after { background: var(--color-success); }
-.rfq-record .rec-std-trail .rec-step-mark {
-  flex: 0 0 16px; inline-size: 16px; block-size: 16px; margin: 0; border-radius: 50%; box-sizing: border-box;
-  border: 1.5px solid var(--color-border-strong); background: var(--color-surface); color: transparent; box-shadow: none; outline: 0;
-  font-size: 10px; line-height: 1;
-}
-.rfq-record .rec-std-trail .is-done .rec-step-mark { border-color: var(--color-success); background: var(--color-success); color: var(--color-on-status); }
-.rfq-record .rec-std-trail .is-now .rec-step-mark {
-  border: 2px solid var(--color-primary); background: var(--color-primary); box-shadow: inset 0 0 0 3px var(--color-surface);
-}
-.rfq-record .rec-std-trail .rec-step-name { font-size: var(--text-sm); font-weight: 600; color: var(--color-text); text-decoration: none; }
-.rfq-record .rec-std-trail .is-now .rec-step-name { color: var(--color-primary-text); }
-.rfq-record .rec-std-trail .is-todo .rec-step-name { color: var(--color-text-muted); font-weight: 500; }
-.rfq-record .rec-std-trail .rec-step-lines { display: inline-flex; gap: 4px; font-size: var(--text-sm); color: var(--color-text-secondary); white-space: nowrap; }
-.rfq-record .rec-std-trail .rec-step-lines br { display: none; }
-.rfq-record .rec-std-trail .rec-step-lines .document-number i { display: none; }
-.rfq-record .rec-std-trail .rec-step-lines a.document-number { color: var(--color-link); text-decoration: none; }
-.rfq-record .rec-std-trail .rec-chip { padding: 0; border: 0; background: none; color: var(--color-text-secondary); font-size: var(--text-sm); font-weight: 400; }
 
 /* ---- The quote grid: one row per item, fixed columns so every field lines up from 1366 to 1920 px ---- */
 .rfq-grid-wrap { overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
@@ -77,8 +33,8 @@
 .page .rfq-grid.is-draft input.is-edited:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]) { border-color: var(--color-primary); box-shadow: inset 3px 0 0 var(--color-primary); }
 .rfq-was { display: block; margin-block-start: 2px; color: var(--color-text-muted); font-size: var(--text-xs); text-align: end; }
 .rfq-was:empty { display: none; }
-.rfq-read-mark { display: inline-block; inline-size: 10px; block-size: 10px; margin-inline-end: 6px; border-radius: 2px; vertical-align: -1px;
-  background: var(--color-warning-soft); border: 1px solid color-mix(in srgb, var(--color-warning) 35%, var(--color-input-border)); }
+.rfq-read-mark { display: inline-block; inline-size: 18px; block-size: 8px; margin-inline-end: 6px; border-radius: 4px; vertical-align: 1px;
+  background: color-mix(in srgb, var(--color-warning) 45%, var(--color-warning-soft)); }
 
 /* Totals beside the grid */
 .rfq-totals { display: grid; gap: 4px; margin: 0; min-inline-size: 280px; font-size: var(--text-sm); }
