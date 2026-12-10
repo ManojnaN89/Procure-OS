@@ -646,11 +646,11 @@ def test_a_new_rule_gets_the_next_code_and_the_screen_reports_problems_in_the_ta
         approver_chain="manager>dept_head>director",
     )
 
-    assert r.status_code == 201 and r.json()["rule_code"] == "REQ-06"  # type: ignore[attr-defined]
+    assert r.status_code == 201 and r.json()["rule_code"] == "PR-01"  # type: ignore[attr-defined]
     listed = client.get("/api/setup/approval-rules", headers=s.a).json()
     assert listed["problems"] == [] and "director" in listed["roles"]
     in_force = {x["rule_code"] for x in listed["rules"] if x["in_force"]}
-    assert {"REQ-01", "REQ-02", "REQ-03", "REQ-04"} <= in_force and "REQ-06" not in in_force  # starts tomorrow
+    assert {"REQ-01", "REQ-02", "REQ-03", "REQ-04"} <= in_force and "PR-01" not in in_force  # starts tomorrow
     s.db.execute(text("delete from approval_rule where rule_code = 'REQ-03'"))  # someone edited the table by hand
     s.db.commit()
     assert any("nothing covers" in p for p in client.get("/api/setup/approval-rules", headers=s.a).json()["problems"])

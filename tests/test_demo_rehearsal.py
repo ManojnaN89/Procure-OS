@@ -102,12 +102,15 @@ def test_confirmed_shortfall_is_submitted_or_waits_in_the_owners_worklist(
 ) -> None:
     keys = ("store_check_submit", "auto_store_check")
     previous = dict(
-        apex.db.execute(text("select key, value from app_setting where key = any(:keys)"), {"keys": list(keys)}).all()
+        apex.db.execute(text("select key, value from org_setting where key = any(:keys)"), {"keys": list(keys)}).all()
     )
     try:
         for key, value in zip(keys, (submit, daily), strict=True):
             apex.db.execute(
-                text("update app_setting set value = :v where key = :k"), {"k": key, "v": str(value).lower()}
+                text(
+                    "insert into org_setting (key, value) values (:k, :v) on conflict (key) do update set value = excluded.value"
+                ),
+                {"k": key, "v": str(value).lower()},
             )
         apex.db.commit()
         (mr_no,) = _orders(apex, {"MO-TO-SUBMIT": ("2026-12-05", MO1)}).material_requests
@@ -151,7 +154,12 @@ def test_confirmed_shortfall_is_submitted_or_waits_in_the_owners_worklist(
     finally:
         apex.db.rollback()
         for key, value in previous.items():
-            apex.db.execute(text("update app_setting set value = :v where key = :k"), {"k": key, "v": value})
+            apex.db.execute(
+                text(
+                    "insert into org_setting (key, value) values (:k, :v) on conflict (key) do update set value = excluded.value"
+                ),
+                {"k": key, "v": value},
+            )
         apex.db.commit()
 
 
@@ -160,6 +168,9 @@ def sourcing_apex(control_db: str, tmp_path: Path) -> Iterator[Apex]:
     # An RFQ keeps foreign keys to its request after sending. Isolate the full journey from the shared demand reset.
     with apex_company(tmp_path, separate_logins=True) as seeded:
         clear_apex_demand(seeded)
+        # The shipped Autopilot confirms the check and approves the request by itself; this journey is the manual one.
+        seeded.db.execute(text("update autopilot_policy_version set enabled = false"))
+        seeded.db.commit()
         yield seeded
 
 
@@ -173,13 +184,10 @@ def test_erp_order_next_steps_follow_the_draft_approval_and_sent_rfq(sourcing_ap
     assert next_draft["stage"] == "request" and "submits" in next_draft["message"]
 
     submitted = workflow.submit(apex.db, apex.slug, no, user(apex.uid("production")))
-    assert submitted.status == "submitted"
+    assert submitted.status == "approved"  # a request that came from the ERP needs no approval
+    assert not submitted.approvers
     following = plan_tracker.next_step(apex.db, "request", no)
-    assert following["stage"] == "approval" and "approve" in following["message"]
-
-    for approver in submitted.approvers:
-        login = apex.db.execute(text("select email from org_user where code = :c"), {"c": approver}).scalar_one()
-        workflow.approve(apex.db, apex.slug, no, apex.uid(login.split("@")[0]))
+    assert following["stage"] == "rfq"
     sourced = service.source_request(apex.db, apex.slug, no, as_of=business_today())
     # RFQs for categories with only prospects have no send proposal until a buyer invites a supplier.
     rfq = apex.db.execute(
@@ -250,10 +258,19 @@ def test_po_confirmation_due_wording_tracks_the_business_date(browser: Any, serv
     page = browser.new_page()
     try:
         page.goto(URL)
-        po = {"status": "sent", "sent_at": "2026-12-01", "ack_due_on": "2026-12-03", "ack_overdue": False}
-        assert "Confirmation is due on 3 Dec 2026" in page.evaluate("po => PurchaseOrdersView.nowNote(po)", po)
+        po = {
+            "status": "sent",
+            "sent_at": "2026-12-01",
+            "sent_to": "Supplier",
+            "version": 1,
+            "ack_due_on": "2026-12-03",
+            "ack_overdue": False,
+        }
+        sentence = "po => PurchaseOrdersView.dispatchSentence(po)"
+        assert "confirm version 1, due 3 Dec 2026" in page.evaluate(sentence, po)
+        assert "overdue" not in page.evaluate(sentence, po)
         po["ack_overdue"] = True
-        assert "Confirmation was due on 3 Dec 2026" in page.evaluate("po => PurchaseOrdersView.nowNote(po)", po)
+        assert "The supplier is overdue" in page.evaluate(sentence, po)
     finally:
         page.close()
 

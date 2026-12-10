@@ -127,12 +127,12 @@ def test_a_late_order_feeding_the_plan_is_raised_once_for_the_planner(
 
     got = _signals(r)
     keys = [t["case_key"] for t in got]
-    assert "po_late:MO-1" in keys and counts["opened"] == len(keys)
+    assert "po_late:PRO-CKN-2627-00001" in keys and counts["opened"] == len(keys)
     assert {k.split(":")[0] for k in keys} <= set(triggers.KINDS)  # nothing else is raised as a signal
-    task = _task(r, "po_late:MO-1")
-    assert "PO-CKN-2627-" in task["title"] and "3 Dec 2026" in task["title"] and "MO-1" in task["title"]
+    task = _task(r, "po_late:PRO-CKN-2627-00001")
+    assert "PO-CKN-2627-" in task["title"] and "3 Dec 2026" in task["title"] and "PRO-CKN-2627-00001" in task["title"]
     assert permissions.can_anywhere(r.s, int(task["assignee"]), "mrp.run")  # the planner is told
-    assert task["status"] == "open" and task["due_at"] > datetime.now(UTC)
+    assert task["status"] == "open" and task["due_at"].astimezone(IST).date() > business_today()
     assert task["payload"]["signal"] == "po_late" and task["payload"]["link"] == "#/plan-tracker"
     assert _counts(r) == before  # nothing was asked for, ordered or set aside
 
@@ -146,7 +146,7 @@ def test_the_plan_signal_is_a_case_the_planner_can_see_and_escalates_in_working_
     r = world("T4-overdue", upto="after_ack")
     _pin("2026-12-04")
     triggers.sweep(r.s, r.slug)
-    task = _task(r, "po_late:MO-1")
+    task = _task(r, "po_late:PRO-CKN-2627-00001")
 
     exception_cases.sweep(r.s, r.slug, datetime.now(UTC))
 
@@ -154,7 +154,7 @@ def test_the_plan_signal_is_a_case_the_planner_can_see_and_escalates_in_working_
         text("select step, case_key, escalation_chain, due_at from task where id = :i"),
         {"i": task["id"]},
     ).one()
-    assert case[0].startswith("Planner: ") and case[1] == "po_late:MO-1"
+    assert case[0].startswith("Planner: ") and case[1] == "po_late:PRO-CKN-2627-00001"
     assert int(case[2][0]) != int(task["assignee"])  # the planner's manager is the next in the chain
     rows = exceptions.for_user(r.s, int(task["assignee"]), business_today(), reference.calendar_for(r.s))
     row = next(x for x in rows if x["task_id"] == task["id"])
@@ -164,16 +164,16 @@ def test_the_plan_signal_is_a_case_the_planner_can_see_and_escalates_in_working_
         and row["case"]["task_id"] == task["id"]
         and row["next_step"]
     )
-    # a requester who is not the planner does not act on it
+    # a person who is not the planner (the buyer) does not act on it; Operations is the planner in Apex
     assert all(x["kind"] != "po_late" or not x["mine"] for x in exceptions.for_user(
-        r.s, r.uid("U01"), business_today(), reference.calendar_for(r.s)))  # fmt: skip
+        r.s, r.uid("U03"), business_today(), reference.calendar_for(r.s)))  # fmt: skip
 
 
 def test_the_signal_closes_by_itself_when_the_goods_come(world: Any) -> None:
     r = world("T4-overdue", upto="after_ack")
     _pin("2026-12-04")
     triggers.sweep(r.s, r.slug)
-    assert _task(r, "po_late:MO-1")["status"] == "open"
+    assert _task(r, "po_late:PRO-CKN-2627-00001")["status"] == "open"
 
     r.step(
         {
@@ -186,7 +186,7 @@ def test_the_signal_closes_by_itself_when_the_goods_come(world: Any) -> None:
     counts = triggers.sweep(r.s, r.slug)
 
     assert counts["closed"] >= 1
-    assert _task(r, "po_late:MO-1")["status"] == "done"
+    assert _task(r, "po_late:PRO-CKN-2627-00001")["status"] == "done"
 
 
 def test_a_person_who_finished_a_signal_that_still_lasts_is_not_told_again(
@@ -195,7 +195,7 @@ def test_a_person_who_finished_a_signal_that_still_lasts_is_not_told_again(
     r = world("T4-overdue", upto="after_ack")
     _pin("2026-12-04")
     triggers.sweep(r.s, r.slug)
-    task = _task(r, "po_late:MO-1")
+    task = _task(r, "po_late:PRO-CKN-2627-00001")
     tasks.complete_task(
         r.s,
         int(task["id"]),
@@ -205,18 +205,20 @@ def test_a_person_who_finished_a_signal_that_still_lasts_is_not_told_again(
 
     again = triggers.sweep(r.s, r.slug)
 
-    assert again["opened"] == 0 and _task(r, "po_late:MO-1")["status"] == "done"  # dealt with, not re-raised
+    assert (
+        again["opened"] == 0 and _task(r, "po_late:PRO-CKN-2627-00001")["status"] == "done"
+    )  # dealt with, not re-raised
 
 
 def test_a_plan_change_is_told_to_the_planner_once_per_import(world: Any) -> None:
     r = world("A0")
     _pin("2026-11-23")
     import_id = int(r.s.execute(text("select min(id) from demand_import")).scalar_one())
-    mr_no = r.mr_of("MO-1")
+    mr_no = r.mr_of("PRO-CKN-2627-00001")
     r.s.execute(
         text(
             "insert into demand_change (import_id, kind, doc_no, line_key, mr_no, what, before, after, applied_at) "
-            "values (:i, 'production_orders', 'MO-1', 'RM-01', :m, array['earlier'], "
+            "values (:i, 'production_orders', 'PRO-CKN-2627-00001', 'RM-01', :m, array['earlier'], "
             '\'{"need_by": "2026-11-28"}\'::jsonb, \'{"need_by": "2026-11-25"}\'::jsonb, :at)'
         ),
         {"i": import_id, "m": mr_no, "at": datetime(2026, 11, 23, 12, tzinfo=IST)},
@@ -226,7 +228,7 @@ def test_a_plan_change_is_told_to_the_planner_once_per_import(world: Any) -> Non
     triggers.sweep(r.s, r.slug)
 
     task = _task(r, f"plan_changed:import-{import_id}")
-    assert "earlier" in task["title"] and "MO-1" in task["title"]
+    assert "earlier" in task["title"] and "PRO-CKN-2627-00001" in task["title"]
     assert task["payload"]["mr_no"] == mr_no and task["payload"]["link"] == "#/demand"
     assert permissions.can_anywhere(r.s, int(task["assignee"]), "mrp.run")
     assert triggers.sweep(r.s, r.slug)["opened"] == 0  # the same import is not news twice
@@ -265,7 +267,7 @@ def test_the_need_date_of_the_plan_is_at_risk_after_the_day_with_the_engine_figu
 
     triggers.sweep(r.s, r.slug)
 
-    task = next(t for t in _signals(r) if t["case_key"] == "need_at_risk:MO-1")
+    task = next(t for t in _signals(r) if t["case_key"] == "need_at_risk:PRO-CKN-2627-00001")
     line = task["payload"]["lines"][0]
     assert (line["item_code"], line["at_risk"], line["latest_arrival"]) == (
         "RM-01",
@@ -273,7 +275,9 @@ def test_the_need_date_of_the_plan_is_at_risk_after_the_day_with_the_engine_figu
         "2026-12-05",
     )
     assert task["payload"]["mr_no"] and "5 Dec 2026" in task["title"]
-    assert next(t for t in _signals(r) if t["case_key"] == "po_late:MO-1")  # the late order is its own signal
+    assert next(
+        t for t in _signals(r) if t["case_key"] == "po_late:PRO-CKN-2627-00001"
+    )  # the late order is its own signal
 
 
 def test_no_explanation_is_asked_for_when_the_planning_capability_is_off(
@@ -399,6 +403,13 @@ def test_a_check_confirmed_lower_than_the_books_is_a_discrepancy_until_a_second_
         ).mappings()
         if ln["usable"] > 0
     )
+    # a small difference is posted by the check itself; one above the automatic limit waits for a second person
+    r.s.execute(
+        text(
+            "insert into org_setting (key, value) values ('count_auto_value', '1') on conflict (key) do update set value = excluded.value"
+        )
+    )
+    r.s.commit()
     stock_check.correct(
         r.s,
         user(r.uid("U02")),

@@ -78,12 +78,15 @@ def test_planning_sees_the_handoff_and_the_buyer_sees_the_actors(apex: Apex) -> 
         }
     ]
     assert "RFQ-ACTIVITY" not in planner.text and "Recorded a supplier quote" not in planner.text
-    assert not any(event["id"] == check for event in planner.json()["events"])
+    # Operations is planner, store and requester in one person, so the check it confirmed is in its own activity
+    assert any(event["id"] == check for event in planner.json()["events"])
 
     purchasing = client.get(f"/api/activity/request/{request}", headers=apex.headers("buyer", "Buyer"))
     assert purchasing.status_code == 200, purchasing.text
     events = {event["action"]: event for event in purchasing.json()["events"]}
-    assert events["Confirmed the stock check"]["who"] == "Sunil Pawar"
+    assert (
+        events["Confirmed the stock check"]["who"] == "Rahul Deshmukh"
+    )  # Operations confirms the check (planner and store in one person)
     assert events["Approved the purchase request"]["who"] == "System"
     assert events["Sent the quotation request"]["mine"] is True
     assert events["Awarded the quotation request"]["mine"] is True
@@ -98,7 +101,8 @@ def test_planning_sees_the_handoff_and_the_buyer_sees_the_actors(apex: Apex) -> 
     )
 
     assert client.get("/api/activity/po/PO-ACTIVITY").status_code == 401
-    assert client.get("/api/activity/po/PO-ACTIVITY", headers=apex.headers("planner", "Planner")).status_code == 403
+    # Operations (planner, store, requester in one person) follows its orders; every role of Apex reads them now
+    assert client.get("/api/activity/po/PO-ACTIVITY", headers=apex.headers("planner", "Planner")).status_code == 200
 
 
 def test_same_request_number_has_its_own_activity_in_each_tenant(db: Session) -> None:  # noqa: F811

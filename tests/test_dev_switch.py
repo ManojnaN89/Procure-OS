@@ -173,7 +173,7 @@ def test_a_buyer_made_order_is_not_approved_as_the_buyer_but_is_as_its_approver_
 
     as_approver = superadmin.switch(as_buyer, slug, logins["procurement"]).json()["access_token"]
     done = client.post(f"/api/purchase-orders/{po}/approve", json={"comment": "ok"}, headers=_bearer(as_approver))
-    assert done.json() == {"status": "approved"}
+    assert done.json()["status"] == "approved"
 
     rows = shop.execute(
         text(
