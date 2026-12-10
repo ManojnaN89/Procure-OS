@@ -107,6 +107,45 @@ def test_a_combined_order_line_shows_only_this_requests_part_of_it(db: Session) 
     assert [(o["to_come"], o["rejected"]) for o in line["orders"]] == [("30", "0")]
 
 
+def _invoice(db: Session, no: str, po_no: str, status: str, kind: str = "invoice") -> None:
+    db.execute(
+        text(
+            "insert into invoice (no, type, supplier_code, supplier_invoice_no, dedupe_key, invoice_date, fy, received_at, "
+            "received_on, channel, taxable, cgst, sgst, igst, cess, round_off, total, status, payment_block, kind, issuer) "
+            "values (:n, :t, 'S1', :n, :n, '2026-12-05', '2026-27', '2026-12-05', '2026-12-05', 'upload', 100, 9, 9, 0, 0, 0, "
+            "118, :s, 'none', 'po', 'supplier')"
+        ),
+        {"n": no, "t": kind, "s": status},
+    )
+    db.execute(
+        text(
+            "insert into invoice_line (invoice_no, line_no, po_no, po_line_no, qty, unit_price, discount, taxable, gst_rate, "
+            "cgst, sgst, igst, free_line) values (:n, 1, :p, 1, 10, 10, 0, 100, 18, 9, 9, 0, false)"
+        ),
+        {"n": no, "p": po_no},
+    )
+
+
+def test_each_order_says_where_its_supplier_invoices_stand(db: Session) -> None:
+    # given three orders for one request: one invoiced and paid, one invoiced and on hold, one not invoiced yet
+    no = _request(db, "R-INV", [(None, "10", "Seal", "C1"), (None, "10", "Wire", "C1"), (None, "10", "Box", "C1")])
+    _order(db, "PO-INV-1", "S1", no, 1, "10", "10", "received")
+    _order(db, "PO-INV-2", "S1", no, 2, "10", "10", "received")
+    _order(db, "PO-INV-3", "S1", no, 3, "10", "0", "sent")
+    _invoice(db, "INV-PAID", "PO-INV-1", "paid")
+    _invoice(db, "INV-HOLD", "PO-INV-2", "blocked")
+    _invoice(db, "INV-OFF", "PO-INV-3", "cancelled")  # a cancelled invoice does not count
+    db.commit()
+
+    # when the map is read
+    paid, held, open_ = request_tabs.sourcing_map(db, no)
+
+    # then each order carries the Tracker's words for its invoices, and an order with none says nothing
+    assert [o["invoice"] for o in paid["orders"]] == ["Paid"]
+    assert [o["invoice"] for o in held["orders"]] == ["Invoiced"]
+    assert [o["invoice"] for o in open_["orders"]] == [""]
+
+
 def test_a_line_with_nothing_bought_yet_has_no_rfq_and_no_orders_in_the_page(db: Session) -> None:
     # given an approved request nothing has been done for
     no = _request(db, "R-NONE", [(None, "5", "Seal", "C1")])
