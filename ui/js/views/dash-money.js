@@ -98,8 +98,10 @@
 
   /** The status of a row: plain words, a chip only when someone must act (a hold or an overdue item). */
   function rowStatus(row) {
-    const act = ["danger", "red"].includes(row.tone) || Boolean(row.overdue);
-    return FinKit.status(row.badge || (row.overdue ? "Overdue" : ""), { act, tone: "blocked", reason: row.time ? `Waiting ${row.time}` : "" });
+    const hold = ["danger", "red"].includes(row.tone) || Boolean(row.overdue);
+    // `act`: the row waits for this person (a run to approve, an account to verify): a chip, not a red one
+    return FinKit.status(row.badge || (row.overdue ? "Overdue" : ""), { act: hold || Boolean(row.act), tone: hold ? "blocked" : "waiting",
+      reason: row.time ? `Waiting ${row.time}` : "" });
   }
 
   /** A work queue as the standard work list: one Next step button per row; the same table on every queue. */
@@ -545,7 +547,7 @@
       bucket.value += paise(row.not_invoiced);
     }
     return {
-      title: "Uninvoiced Receipts by Age", route: GRNI_ROUTE, params,
+      title: "Received, not invoiced, by age", route: GRNI_ROUTE, params,
       info: "Age starts at the oldest uninvoiced receipt on each order line.",
       series: [{ key: "value", label: "Amount before tax", axis: "Amount before tax", currency: true },
         { key: "count", label: "Order lines", axis: "Order lines" }],
@@ -653,7 +655,7 @@
     return {
       "kpi-blocked": source("Invoices on hold", INVOICE_READ, async () =>
         metric("Invoices on hold", (await blocked()).length, "invoices", held, { info: "Held from payment. Invoices only waiting for goods are not counted." })),
-      "kpi-drafts": source("Invoice Drafts to Check", DRAFT_READ, async () =>
+      "kpi-drafts": source("Invoice drafts to check", DRAFT_READ, async () =>
         metric("Drafts to check", (await pendingDrafts()).length, "invoices", drafts)),
       "kpi-email": source("Read from email", DRAFT_READ, async () =>
         metric("Read from email", (await pendingDrafts()).filter((row) => row.source === "email").length, "invoices", drafts,
@@ -691,7 +693,7 @@
           }),
         };
       }),
-      drafts: source("Invoice Drafts to Check", DRAFT_READ, async () => ({
+      drafts: source("Invoice drafts to check", DRAFT_READ, async () => ({
         route: "invoices", params: drafts, none: "No invoice drafts awaiting review",
         rows: (await pendingDrafts()).map((row) => ({
           record: row.number || row.filename || `Draft ${row.id}`, documentType: "Invoice draft",
@@ -711,7 +713,7 @@
           due: row.due_date, since: row.date, params: { id: row.id }, action: "Review invoice",
         })),
       })),
-      receipts: source("Receipts Awaiting Invoices", ["invoice.view"], async () => ({
+      receipts: source("Receipts waiting for invoices", ["invoice.view"], async () => ({
         route: GRNI_ROUTE, params: grni, none: "No order lines with uninvoiced value",
         rows: (await openLines()).map((row) => ({
           record: `${row.po_no} / ${row.line_no}`, item: row.description || row.item_code, counterparty: row.supplier,
@@ -720,7 +722,7 @@
           params: { supplier: row.supplier_code, po_no: row.po_no, line_no: row.line_no }, action: "Review receipt",
         })),
       })),
-      reasons: source("Invoice Blocks by Reason", INVOICE_READ, async () => {
+      reasons: source("Invoice holds by reason", INVOICE_READ, async () => {
         const rows = await blocked();
         const byReason = new Map();
         await details(rows, async (row) => {
@@ -737,7 +739,7 @@
         });
         return invoiceReasonsChart(byReason, held);
       }),
-      age: source("Uninvoiced Receipts by Age", ["invoice.view"], async () => grniAgeChart(await openLines(), grni)),
+      age: source("Received, not invoiced, by age", ["invoice.view"], async () => grniAgeChart(await openLines(), grni)),
       gst: source("GST credit check", ["gst.reconcile"], () => gstExceptions(tools)),
     };
   }
@@ -746,7 +748,7 @@
   const FINANCE_LAYOUT = {
     tiles: ["kpi-through", "kpi-runs", "kpi-msme", "kpi-bank-lines"],
     tones: { "kpi-through": "blue", "kpi-runs": "amber", "kpi-msme": "red", "kpi-bank-lines": "teal" },
-    work: [["runs", "Runs"], ["bank", FinKit.label("bank_checks")], ["bank-lines", "Bank lines"], ["over", "Budget overages"], ["close", "Close"]],
+    work: [["runs", "Payment runs"], ["bank", FinKit.label("bank_checks")], ["bank-lines", "Bank lines"]],
     charts: ["daily-cash", "budget"],
     support: ["over", "close"],
   };
@@ -782,7 +784,7 @@
 
   function cashChart(buckets, route, params) {
     return {
-      title: "Cash Due by Payment Date", route, params, axis: "Net payable", currency: true,
+      title: "Cash due by payment date", route, params, axis: "Net payable", currency: true,
       info: `Later covers the rest of the ${CASH_WINDOW}-day payment window.`,
       series: [{ key: "all", label: "All payments" }, ...CASH_SERIES.map((key, index) => ({ key, label: CASH_LABELS[index] }))],
       extraLink: { label: "Open this week's list", params: (key) => key === "all" ? null :
@@ -844,7 +846,7 @@
             supplier: row.supplier_code, amount: money(row.total), since: row.accepted_on, due: row.deadline,
             href: link("reconciliation/msme"), action: "Review", pending: true })),
         { value: (rows) => new Set(rows.map((row) => row.supplier)).size }),
-      tile("payment-runs", "Payment runs waiting", "Runs awaiting sign-off, a bank file or settlement.", "Check the next step in each run", async () => {
+      tile("payment-runs", "Payment runs waiting", "Runs waiting for approval, a bank file or settlement.", "Check the next step in each run", async () => {
         const candidates = (await get("/api/payment-runs")).filter((row) => ["proposed", "approved", "file_generated"].includes(row.status));
         const runs = await details(candidates, (row) => get(`/api/payment-runs/${encodeURIComponent(row.id)}`));
         return runs.flatMap((run) => {
@@ -958,7 +960,7 @@
         return metric("Due this week", inr(total), dueRoute,
           { ...due, pay_bucket: "through", due_through: through }, { info: "Includes overdue invoices and advances." });
       }),
-      "kpi-runs": source("Payment Runs Needing Action", PAYMENT_READ, async () =>
+      "kpi-runs": source("Payment runs to review", PAYMENT_READ, async () =>
         metric("Payment runs to review", (await actionable()).length, runRoute, runParams)),
       "kpi-msme": source(FinKit.label("small_supplier"), ["payment.view"], async () => {
         const { invoices } = await get(query("/api/reconciliation/msme", { as_of: today, within: 7 }));
@@ -968,12 +970,12 @@
       "kpi-bank-lines": source("Bank lines to confirm", BANK_LINES_READ, async () =>
         metric("Bank lines to confirm", (await bankLines()).filter((row) => row.suggestions.length).length, "reconciliation/bank", {})),
       ppv: source("Price variance this month", ["price.view"], () => get("/api/workspace/price-variance")),
-      runs: source("Payment Runs Needing Action", PAYMENT_READ, async () => {
+      runs: source("Payment runs to review", PAYMENT_READ, async () => {
         const runs = await actionable();
         return { route: runRoute, params: runParams, none: "No runs waiting for approval, bank file or settlement",
           statementRun: runs.find(({ run }) => run.can_import_statement)?.run.id,
           rows: runs.map(({ run, step }) => ({
-          record: run.id, amount: money(run.total), badge: step.state, tone: "info", documentType: "Payment run",
+          record: run.id, amount: money(run.total), badge: step.state, tone: "info", act: Boolean(run.can_approve || run.can_file), documentType: "Payment run",
           decisionId: run.can_approve ? `payment_run.approve:${run.id}` : "",
           reason: step.next, owner: step.owner, due: run.run_date, dueLabel: "Run",
           params: { id: run.id, step: step.next }, action: "Review run",
@@ -982,8 +984,8 @@
       bank: source(FinKit.label("bank_checks"), BANK_READ, async () => ({
         route: bankRoute, params: bankParams, none: "No bank account checks waiting", info: FinKit.hint("bank_checks"),
         rows: (await pendingBank()).map((row) => ({
-          record: row.id, item: row.name, context: row.account_mask, badge: "Call-back due", tone: "info", documentType: "Bank account check",
-          reason: row.evidence_id ? "Verification evidence attached" : "Awaiting evidence", owner: "Finance", since: row.submitted_at,
+          record: row.id, item: row.name, context: row.account_mask, badge: "Call-back due", tone: "info", act: true, documentType: "Bank account check",
+          reason: row.evidence_id ? "Proof attached" : "No proof yet", owner: "Finance", since: row.submitted_at,
           params: { id: row.id, candidate_id: row.candidate_id }, action: "Verify",
         })),
       })),
@@ -994,8 +996,8 @@
           rows: rows.length ? [{ item: plural(rows.length, "bank line with a suggested match", "bank lines with suggested matches"),
             badge: "Review needed", tone: "info", amount: inr(amount), action: "Review matches", linkOnly: true }] : [] };
       }),
-      "daily-cash": source("Cash Due by Payment Date", PAYMENT_READ, async () => cashChart(await paymentBuckets(), dueRoute, due)),
-      budget: source("Budget Utilisation", BUDGET_READ, async () => {
+      "daily-cash": source("Cash due by payment date", PAYMENT_READ, async () => cashChart(await paymentBuckets(), dueRoute, due)),
+      budget: source("Budget used", BUDGET_READ, async () => {
         const { rows, params } = await budgets();
         return budgetChart(rows, dimension, params);
       }),
@@ -1017,7 +1019,7 @@
           })),
         };
       }),
-      close: source("Period Close", CLOSE_READ, async () => {
+      close: source("Period close", CLOSE_READ, async () => {
         const data = await get("/api/close/periods");
         const priority = { open: 0, future: 1, locked: 2, closed: 3 };
         const rows = data.periods.filter((row) => row.period <= month).sort((a, b) =>
@@ -1029,7 +1031,7 @@
         const names = new Map((directory?.people || []).map(({ code, name }) => [code, name]));
         const states = { future: "Month in progress", open: "Open", locked: "Budget locked", closed: "Closed" };
         return {
-          title: "Period Close",
+          title: "Period close",
           route: "budgets-period-close/period-close", params: { tab: "month", fy: data.fy, through: month },
           none: "No periods ready to close", emptyPreview: "No periods in this fiscal year",
           rows: rows.map((row) => {

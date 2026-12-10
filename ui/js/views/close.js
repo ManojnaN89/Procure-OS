@@ -771,7 +771,7 @@ const CloseView = {
       if (!result.ok) {
         throw new Error(FinKit.errorText(result, "The month was not closed."));
       }
-      UI.actionToast({ outcome: `${UI.month(period)} closed`, next: { message: "Final export saved in Period Close" },
+      UI.actionToast({ outcome: `${UI.month(period)} closed`, next: { message: "Final export saved in Period close" },
         href: `#/budgets-period-close/period-close/${encodeURIComponent(period)}` });
       if (document.getElementById("closeMonths")) {
         const panel = button.closest("dialog");
