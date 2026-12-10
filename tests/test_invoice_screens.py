@@ -48,7 +48,8 @@ def test_the_on_hold_tab_lists_each_held_invoice_with_its_reason_and_who_it_wait
     # opening it shows why in one sentence, the flag with the percent, and the match result per line
     row.get_by_role("button", name=re.compile(blocked.no)).click()
     expect(page).to_have_url(re.compile(rf"#/invoices/{blocked.no}$"))
-    expect(page.get_by_text("Price above the order. Waiting for Supplier.", exact=True)).to_be_visible()
+    # the trail's Match step says who the hold waits for; the flag beside it carries the figures
+    expect(page.locator(".rec-std-trail [aria-current='step']")).to_contain_text("Waiting for Supplier")
     expect(page.get_by_text(re.compile(r"^Price above the order by 6% \(allowed 2%\)$"))).to_be_visible()
     match = page.get_by_role("table", name="Three-way match", exact=True)
     expect(match.get_by_text("Price above tolerance", exact=True)).to_be_visible()

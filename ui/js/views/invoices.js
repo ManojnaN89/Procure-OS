@@ -1450,8 +1450,9 @@ const InvoicesView = {
       const matched = after("matched", "awaiting_approval", "approved", "part_paid", "paid");
       steps.push({ name: matched ? "Matched" : waitingGoods ? "Goods" : "Match", done: matched,
         bad: status === "blocked" && !waitingGoods,
-        // the hold reason sits under the step, unless the flag beside the trail already says it with its figures
-        lines: status === "blocked" && !(i.flags || []).length ? [this.esc(why.words || "On hold")] : [],
+        // under the step: the hold reason (unless the flag beside the trail says it with its figures) and who it waits for
+        lines: status !== "blocked" ? [] : [!(i.flags || []).length && this.esc(why.words || "On hold"),
+          i.pending_release ? "Release asked" : why.waiting_for && `Waiting for ${this.esc(why.waiting_for)}`].filter(Boolean),
         title: status === "blocked" ? UI.displayText(why.detail || why.words || "") : "" });
     }
     const approved = after("approved", "part_paid", "paid");
