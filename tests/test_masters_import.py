@@ -252,4 +252,24 @@ def test_a_new_import_never_changes_the_status_or_bank_details_of_a_supplier_alr
     assert [tuple(b) for b in bank] == [("000100000999", False)]
     reasons = [w.reason for w in report.warnings]
     assert "SUP-001: status stays blocked; an import does not change it" in reasons
-    assert "SUP-001: bank details kept; change them through a bank change" in reasons
+    assert "SUP-001: bank details kept; change them through a bank change" in [r.reason for r in report.rejected]
+
+
+def test_a_supplier_still_a_prospect_gets_its_first_bank_account_from_an_import_unverified(
+    tenant_db: Session, dataset: Path, tmp_path: Path
+) -> None:
+    import_masters(tenant_db, dataset)
+    tenant_db.execute(text("update supplier set status = 'prospect' where code = 'SUP-001'"))
+    tenant_db.execute(text("delete from supplier_bank_account where supplier_code = 'SUP-001'"))
+    tenant_db.commit()
+
+    def claim_verified(rows: list[dict[str, str]]) -> None:
+        rows[0]["account_no"], rows[0]["verified"] = "000177777777", "true"  # SUP-001, claimed verified by the file
+
+    report = import_masters(tenant_db, _copy_with(dataset, tmp_path, "supplier_bank_account", claim_verified))
+
+    bank = tenant_db.execute(
+        text("select account_no, verified from supplier_bank_account where supplier_code = 'SUP-001'")
+    ).all()
+    assert [tuple(b) for b in bank] == [("000177777777", False)]
+    assert "SUP-001: bank details kept; change them through a bank change" not in [r.reason for r in report.rejected]
