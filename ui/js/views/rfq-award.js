@@ -3,7 +3,7 @@
  * recommendation is picked to begin with: one supplier, or the split it recommends), then "Award as selected" at the top
  * asks for what the choice needs (a reason against the recommendation, the note to the suppliers that won nothing).
  * "Award all to this supplier" in the last row awards the whole quote in one step. The page never adds money up: the
- * total beside the button is the supplier's own total when one supplier gets every item, else only a count.
+ * selection shown in the recommendation banner is the supplier's own total when one supplier gets every item, else a count.
  */
 import { saveAward } from "./rfq-compare.js";
 
@@ -143,7 +143,7 @@ export function wirePicks(view, host, r, model) {
   const plan = host.querySelector("[data-rfq-plan]");
   if (plan) plan.innerHTML = planWords(view, r, open);
 
-  /** The total beside the button: a supplier's own total when it gets every item in full, else the count. */
+  /** The selection in the banner: a supplier's own total when it gets every item in full, else the count. */
   const figure = () => {
     const entries = entriesOf(r, picks);
     const codes = [...new Set(entries.map(({ offer }) => offer.supplier_code))];

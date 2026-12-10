@@ -213,6 +213,100 @@ def test_the_api_carries_history_counts_the_new_supplier_mark_and_the_recommenda
     assert [r["label"] for r in c["award_reasons"]][2] == "Recommended can't supply full quantity"
 
 
+def _typed(supplier: str, price: str, **terms: object) -> quotes.QuoteInput:
+    """A quote as a buyer types it: line 1 at the price with 10% off, GST 18%."""
+    qty = terms.pop("qty", None)
+    line = quotes.QuoteLineInput(1, D(price), D(18), D(10), qty=D(str(qty)) if qty is not None else None)
+    return quotes.QuoteInput(supplier, [line], **terms)  # type: ignore[arg-type]
+
+
+def test_the_live_totals_of_a_quote_being_typed_are_what_the_comparison_works_out_and_nothing_is_saved(
+    shop: Session, outbox: Outbox
+) -> None:
+    _, rfq = _one_line(shop, outbox)
+    charges = {"freight": D("200"), "packing_forwarding": D("50"), "insurance": D("30")}
+    quotes.enter_quote(shop, rfq, _typed("S1", "100", valid_until=date(2026, 12, 31), **charges), sod.user(1))  # type: ignore[arg-type]
+    saved = shop.execute(text("select count(*) from quote")).scalar_one()
+
+    got = quotes.preview(shop, rfq, _typed("S1", "100", **charges))
+
+    s1 = _supplier(quotes.comparison(shop, rfq, TODAY), "S1")
+    assert got["lines"] == [{"rfq_line_no": 1, "net_price": "90.0000", "value": "450.00"}]  # 5 x 90
+    assert (D(got["goods"]), D(got["charges"]), D(got["gst"])) == (s1["goods_value"], D("280.00"), s1["total_gst"])
+    assert D(got["total"]) == s1["total_with_gst"]
+    assert shop.execute(text("select count(*) from quote")).scalar_one() == saved
+
+
+def test_the_live_totals_take_a_smaller_quantity_offered_but_never_more_than_asked(
+    shop: Session, outbox: Outbox
+) -> None:
+    _, rfq = _one_line(shop, outbox)  # 5 asked
+
+    assert quotes.preview(shop, rfq, _typed("S1", "100", qty=3))["goods"] == "270.00"
+    assert quotes.preview(shop, rfq, _typed("S1", "100", qty=5))["goods"] == "450.00"
+    assert quotes.preview(shop, rfq, _typed("S1", "100", qty=9))["goods"] == "450.00"
+    full_off = quotes.QuoteInput("S1", [quotes.QuoteLineInput(1, D("100"), D(18), D(100))])
+    assert (quotes.preview(shop, rfq, full_off)["goods"], quotes.preview(shop, rfq, full_off)["gst"]) == (
+        "0.00",
+        "0.00",
+    )
+
+
+def test_a_composition_supplier_charges_no_gst_in_the_live_totals(shop: Session, outbox: Outbox) -> None:
+    _, rfq = _one_line(shop, outbox)
+    shop.execute(text("update supplier set gst_reg_type = 'composition' where code = 'S2'"))
+
+    assert quotes.preview(shop, rfq, _typed("S1", "100"))["gst"] == "81.00"  # 18% of 450
+    assert quotes.preview(shop, rfq, _typed("S2", "100"))["gst"] == "0.00"
+
+
+def test_the_preview_endpoint_answers_without_saving_and_refuses_a_discount_over_100(
+    shop: Session, outbox: Outbox
+) -> None:
+    slug, people = shop.info["slug"], _logins(shop)
+    _, rfq = _one_line(shop, outbox)
+    headers = _headers(slug, people["buyer"], "Buyer")
+    body = {
+        "supplier_code": "S1",
+        "freight": "100",
+        "lines": [{"rfq_line_no": 1, "unit_price": "100", "discount_pct": "10", "gst_rate": "18"}],
+    }
+
+    got = client.post(f"/api/rfqs/{rfq}/quote-preview", json=body, headers=headers)
+
+    assert got.status_code == 200, got.text
+    assert got.json() == {"lines": [{"rfq_line_no": 1, "net_price": "90.0000", "value": "450.00"}], "goods": "450.00",
+                          "charges": "100.00", "gst": "99.00", "total": "649.00"}  # fmt: skip
+    body["lines"][0]["discount_pct"] = "101"
+    assert client.post(f"/api/rfqs/{rfq}/quote-preview", json=body, headers=headers).status_code == 422
+    assert shop.execute(text("select count(*) from quote")).scalar_one() == 0
+
+
+def test_the_rfq_page_has_the_lists_value_who_opened_the_portal_link_and_who_can_be_added(
+    shop: Session, outbox: Outbox
+) -> None:
+    slug, people = shop.info["slug"], _logins(shop)
+    _, rfq = _one_line(shop, outbox)
+    _quote(shop, rfq, "S1", "100")
+    _quote(shop, rfq, "S2", "110")
+    shop.execute(
+        text("update rfq_supplier set viewed_at = now() where rfq_no = :n and supplier_code = 'S2'"), {"n": rfq}
+    )
+    shop.commit()
+
+    page = client.get(f"/api/rfqs/{rfq}", headers=_headers(slug, people["buyer"], "Buyer")).json()
+    listed = next(
+        r for r in client.get("/api/rfqs", headers=_headers(slug, people["buyer"], "Buyer")).json() if r["id"] == rfq
+    )
+
+    assert page["best_quote"] == listed["best_quote"] == {"supplier": page["best_quote"]["supplier"], "total": "500.00"}
+    assert page["estimate"] == listed["estimate"]
+    viewed = {s["code"]: s["viewed_at"] for s in page["suppliers"]}
+    assert viewed["S2"] and viewed["S1"] is None
+    assert all("history" in s for s in page["addable_suppliers"])
+    assert isinstance(page["left_out_suppliers"], list) and isinstance(page["supplier_scores"], dict)
+
+
 def test_a_weighted_rule_gives_each_supplier_marks_and_points_that_add_up_to_its_score(
     shop: Session, outbox: Outbox
 ) -> None:

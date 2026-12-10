@@ -10,7 +10,7 @@ Start on **Dashboard** for buying work that needs you. Use **Exceptions** for la
 
 ## Check quotes and select suppliers
 
-Under **Quotes**, check each draft against its source. Choose **Confirm this quote** or **Dismiss**. To add a quote, choose **Record a supplier’s quote** (list or RFQ), fill in **Enter quote**, then **Save the quote**. **Awaiting quotes** lists RFQs still waiting for suppliers; **Compare and award** marks those with quotes in.
+Under **Quotes**, check each reply read from email against its source: the values read are tinted until you change or confirm them, and a warning says when the sender could not be confirmed. Choose **Confirm this quote** or **Dismiss**. To add a quote, choose **Enter quote**, fill in one row per item (quantity offered starts at the quantity asked; the totals update as you type), then **Save the quote**. **Awaiting quotes** lists RFQs still waiting for suppliers; **Compare and award** marks those with quotes in.
 
 Choose **Compare** on a row to open the quotes with the ranking, rejected quotes and any split. One supplier is recommended unless no one can supply a line in full, or splitting saves at least the percentage in the selection rule (and never more suppliers than the rule allows); the reason is written beside the recommendation. Pick a supplier or split for each line, then choose **Award as selected** (or **Award all to this supplier**; leave **Tell the other suppliers** ticked to send each supplier that won nothing a short thank-you) and give a reason if you depart from the recommendation or have too few qualifying quotes. Use **More** → **Extend deadline** to give suppliers more time or **Negotiate** to request better terms. The RFQ's tabs are **Quotes**, **Documents** and **History**. When an award needs approval, the approver decides; you cannot approve your own.
 
@@ -26,7 +26,7 @@ For period prices, choose **New RFQ**, fill in the period and items, then choose
 ## Suppliers and contracts
 
 - Open **Supplier Management** → **Onboarding** → **Add supplier**. Complete the form and choose **Save draft** or **Register prospect**. Use **Add document** on the supplier record. A different person checks documents and identity.
-- On an RFQ, open **Suppliers**, choose a prospect and click **Invite**. Its quote can count after an independent identity check. A conditional award waits for supplier activation.
+- On an RFQ, open **Documents** → **Suppliers asked** and choose **Add supplier**. Suppliers with prices for the items come first, then the others approved for the category, then new suppliers (**Invite**); those that cannot be asked say why. A new supplier's quote can count after an independent identity check. A conditional award waits for supplier activation.
 - Use **Contracts** → **New contract** and **Add price** for agreed rates. Give prices a start date and confirm where they apply. A different person activates the contract. Use **Market prices** to add or upload market evidence, or **Request review** on a contract.
 - Under **Forward Buys**, open a recommendation and choose **Accept recommendation** or **Reject**. The extra purchase goes for approval.
 

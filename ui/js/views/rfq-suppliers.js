@@ -30,8 +30,8 @@ function portal(s) {
   return s.viewed_at ? `Opened ${esc(day(s.viewed_at))}` : '<span class="cell-muted">Not opened</span>';
 }
 
-/** Can a supplier be added at all on this RFQ, and by which path. */
-function choices(r) {
+/** Who can be added (by the server's lists), who cannot and why. */
+export function choices(r) {
   const asked = new Set(r.suppliers.map((s) => s.code));
   const scores = r.supplier_scores || {};
   const pool = r.status === "draft" && r.can_edit_invitees ? r.invitation_options || [] : r.can_add_supplier ? r.addable_suppliers || [] : [];
