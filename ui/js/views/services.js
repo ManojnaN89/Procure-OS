@@ -16,9 +16,6 @@ const ServicesView = {
       <div class="page-header page-header-row">
         <h1>Service confirmations</h1>
       </div>
-      <details class="more"><summary>Invoice holds</summary>
-        <div class="cell-muted">Any invoice for an unconfirmed service stays on hold.</div>
-      </details>
       <div id="serviceBody">${UI.loadingState(4, "Loading services…")}</div>`;
     let data;
     try {
@@ -28,7 +25,7 @@ const ServicesView = {
       if (!body) return;
       body.innerHTML = error && error.status === 403
         ? UI.noAccess({ what: "service confirmations", error })
-        : UI.errorState({ title: "Services could not load", text: (error && error.detail) || "Reload the page to try again." });
+        : UI.errorState({ title: "Services could not load", text: OpsKit.errorText(error, "Reload the page to try again.") });
       return;
     }
     const body = document.getElementById("serviceBody");
@@ -58,8 +55,8 @@ const ServicesView = {
       id: "service-activity-preview", title: entry.name || "Service confirmation", number: entry.id,
       status: this.entryStatus(entry),
       href: Auth.can("track.view") ? TrackView.href(entry.id) : "", openLabel: "Track service confirmation",
-      facets: [["Order", UI.documentNumber(entry.po_no)], ["Confirmed", UI.date(entry.on)],
-        ["Amount", Auth.can("price.view") ? UI.money(entry.amount) : ""], ["How", this.via(entry)]],
+      facets: [["Order", UI.documentNumber(entry.po_no)], ["Confirmed", UI.listDate(entry.on)],
+        ["Amount", Auth.can("price.view") ? UI.listMoney(entry.amount) : ""], ["How", this.via(entry)]],
       tabs: [{ key: "details", label: "Reversal", html: '<div id="serviceReverseAction"></div>' }, OpsKit.historyTab()],
     }, { opener });
     this.reverseAction(entry);
@@ -77,8 +74,8 @@ const ServicesView = {
     if (!line) return;
     const panel = UI.openPreview(host, {
       id: "service-confirm-preview", title: line.name, number: line.po_no, status: this.invoiceStatus(line),
-      facets: [["Supplier", this.esc(line.supplier)], ["Needed by", line.need_by ? UI.date(line.need_by) : ""],
-        ["Value", Auth.can("price.view") ? UI.money(line.amount) : ""]],
+      facets: [["Supplier", this.esc(line.supplier)], ["Needed by", line.need_by ? UI.listDate(line.need_by) : ""],
+        ["Value", Auth.can("price.view") ? UI.listMoney(line.amount) : ""]],
       body: `<section class="c3-service-row" id="svc-${this.esc(this.key(line))}" data-po="${this.esc(line.po_no)}" data-line="${this.esc(line.line_no)}">
         ${UI.statStrip([
     { label: "Ordered", value: `${formatQty(line.ordered)} ${UI.unit(line.uom)}`.trim() },
@@ -94,13 +91,13 @@ const ServicesView = {
 
   toConfirm(data) {
     if (!data.lines.length) {
-      return UI.emptyState({ title: "Nothing is waiting for your confirmation", text: "A service you asked for appears here once its order has been sent to the supplier.", icon: "ti-clipboard-check" });
+      return UI.emptyState({ title: "Nothing is waiting for your confirmation", icon: "ti-clipboard-check" });
     }
     const priced = Auth.can("price.view");
     const table = UI.dataTable({
       label: "Services to confirm", worklist: true, empty: "Nothing is waiting for your confirmation",
       columns: [
-        { key: "no", label: "Number", type: "doc" }, { key: "item", label: "Service" },
+        { key: "no", label: "Order", type: "doc" }, { key: "item", label: "Service" },
         { key: "qty", label: "Qty", type: "qty" }, { key: "supplier", label: "Supplier", type: "person" },
         { key: "need", label: "Needed by", type: "date" }, { key: "state", label: "Status", type: "status" },
         ...(priced ? [{ key: "amount", label: "Value", type: "money" }] : []),
@@ -125,18 +122,24 @@ const ServicesView = {
       ${data.lines.length === 500 ? `<div class="card-foot cell-muted">First 500 records</div>` : ""}`;
   },
 
-  /** "Invoice held" is the one chip (someone waits on this person); the other invoice states are plain words. */
+  /**
+   * "Invoice held" is the one chip (someone waits on this person); a service part confirmed says so; the other invoice
+   * states are plain words.
+   */
   invoiceStatus(line) {
     if (line.invoice_state === "held") {
       return OpsKit.status("Invoice held", { act: true, reason: "The supplier's invoice stays on hold until you confirm this service" });
     }
-    return OpsKit.status({ invoiced: "Invoiced", not_invoiced: "Not invoiced" }[line.invoice_state] || "");
+    if (Number(line.confirmed) > 0) {
+      return OpsKit.status("Partly confirmed", { reason: `${formatQty(line.confirmed)} of ${formatQty(line.ordered)} ${UI.unit(line.uom)} confirmed`.trim() });
+    }
+    return OpsKit.status({ invoiced: "Invoiced" }[line.invoice_state] || "Not invoiced");
   },
 
   confirmFields(line) {
     return `<div class="form-grid u-mt-3">
-      <label>How you measure it<select class="svc-basis"><option value="pct">Percent of the order</option><option value="qty">Quantity</option><option value="amount">Amount in rupees</option></select></label>
-      <label>How much was done<input class="svc-value" type="number" inputmode="decimal" min="0.0001" step="0.0001" data-whole="${Boolean(line?.whole_quantity)}" data-unit="${this.esc(line?.uom)}"></label>
+      <label>Confirm by<select class="svc-basis"><option value="pct">Percent of the order</option><option value="qty">Quantity</option><option value="amount">Amount in rupees</option></select></label>
+      <label>Done so far<input class="svc-value" type="number" inputmode="decimal" min="0.0001" step="0.0001" data-whole="${Boolean(line?.whole_quantity)}" data-unit="${this.esc(line?.uom)}"></label>
       </div><details class="u-mt-2"><summary>Period and remarks (optional)</summary>
         <div class="form-grid u-mt-2">
           <label>Period from<input class="svc-from" type="date"></label>
@@ -184,13 +187,13 @@ const ServicesView = {
       button.disabled = false;
     }
     if (!result.ok) {
-      note.textContent = result.data.detail || "The confirmation was not recorded.";
+      note.textContent = OpsKit.errorText(result.data, "The confirmation was not recorded.");
       return;
     }
     if (onDecision) onDecision(result.data);
     else {
       const href = `#/services?tab=done&entry=${encodeURIComponent(result.data.entry)}`;
-      UI.actionToast({ number: result.data.entry, outcome: "confirmed", detail: UI.money(result.data.amount),
+      UI.actionToast({ number: result.data.entry, outcome: "confirmed", detail: UI.money(result.data.amount, true),
         next: { message: result.data.rematched ? "Invoices checked again" : "Recorded against the purchase order", documents: [{ no: box.dataset.po }] }, href });
       this.render(document.getElementById("appContent"));
     }
@@ -199,12 +202,12 @@ const ServicesView = {
   entryStatus(entry) {
     const words = { posted: "Confirmed", reversed: "Reversed" };
     return OpsKit.status(words[entry.status] || String(entry.status || "").replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()),
-      { reason: entry.reversed_on ? `Reversed ${UI.date(entry.reversed_on)}` : "" });
+      { reason: entry.reversed_on ? `Reversed ${UI.listDate(entry.reversed_on)}` : "" });
   },
 
   confirmations(data) {
     if (!data.entries.length) {
-      return `<div id="svcDone">${UI.emptyState({ title: "You have not confirmed a service yet", text: "Confirm a service on the To confirm tab and it will appear here.", icon: "ti-history" })}</div>`;
+      return `<div id="svcDone">${UI.emptyState({ title: "You have not confirmed a service yet", icon: "ti-history" })}</div>`;
     }
     const priced = Auth.can("price.view");
     const table = UI.dataTable({
@@ -243,11 +246,10 @@ const ServicesView = {
     const box = document.getElementById("serviceReverseAction");
     if (!box) return;
     if (!entry.can_reverse) {
-      box.innerHTML = UI.recordEmpty(`${entry.id} cannot be reversed; it is final.`);
+      box.innerHTML = UI.recordEmpty("This confirmation is final.");
       return;
     }
     box.innerHTML = UI.decisionBar({
-      note: `You can reverse ${this.esc(entry.id)} · ${this.esc(entry.name)} · ${UI.money(entry.amount)}`,
       fields: `<label class="field">Reason for reversal<input id="serviceReverseReason" autocomplete="off"></label>`,
       actions: `<button type="button" class="btn btn-danger" id="serviceReverseGo">Reverse confirmation</button>`,
       label: `Reverse ${entry.id}`,
@@ -260,7 +262,7 @@ const ServicesView = {
       }
       if (!await UI.confirmAction({
         title: "Reverse service confirmation?", confirmLabel: "Reverse confirmation", danger: true,
-        message: `Reverse ${entry.id}: ${formatQty(entry.qty)} ${entry.uom || ""} of ${entry.name} for ${UI.money(entry.amount)}? Its invoice goes back on hold.`,
+        message: `Reverse ${entry.id}: ${formatQty(entry.qty)} ${entry.uom || ""} of ${entry.name} for ${UI.money(entry.amount, true)}? Its invoice goes back on hold.`,
       })) return;
       this.reverseNote("");
       const button = document.getElementById("serviceReverseGo");
@@ -274,7 +276,7 @@ const ServicesView = {
         button.disabled = false;
       }
       if (!result.ok) {
-        this.reverseNote(result.data.detail || "The confirmation was not reversed.");
+        this.reverseNote(OpsKit.errorText(result.data, "The confirmation was not reversed."));
         return;
       }
       const href = `#/services?tab=done&entry=${encodeURIComponent(entry.id)}`;
