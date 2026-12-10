@@ -1892,9 +1892,8 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     sign_in(page, mrp_company.emails["Planner"])
 
     page.goto(f"{URL}/#/mrp/{no}")
-    expect(page.locator("#appContent h1")).to_contain_text("MRP run")
-    expect(page.locator("#mrpMeta")).to_contain_text(no)
-    expect(page.locator("#mrpMeta")).to_contain_text("by hand")
+    expect(page.locator("#appContent h1")).to_contain_text(no)  # the standard record header: number, place, value, status
+    expect(page.locator("#mrpMeta .rec-std-facts")).to_contain_text("Run by")
     # four small figures about buying (worked out on the server), then one table of the parts to buy
     expect(page.locator("#mrpSummary .rec-fig")).to_have_count(4)
     line = page.locator(".mrp-buy tbody tr[data-mrp-buy]")
@@ -1916,8 +1915,8 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     # the trail from the ERP file to stock: eight steps, each a link, ending with the quality check and stock
     trail = page.get_by_role("list", name=f"Steps of MRP run {no}")
     expect(trail.locator("li")).to_have_count(8)
-    expect(trail.locator("li").nth(6)).to_contain_text("Received and checked")
-    expect(trail.locator("li").nth(7)).to_contain_text("Accepted into stock")
+    expect(trail.locator("li").nth(6)).to_contain_text("Goods received")
+    expect(trail.locator("li").nth(7)).to_contain_text("In stock")
     expect(trail.locator("li a.rec-step-name").first).to_have_attribute("href", "#/demand")
     assert page.problems == []  # type: ignore[attr-defined]
 
@@ -1948,7 +1947,7 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
 
     # The MRP list opens a run's own page, never a side panel.
     page.goto(f"{URL}/#/mrp")
-    page.locator("#tableWrap tbody tr").first.get_by_role("link", name="Net requirements").click()
+    page.locator("#tableWrap tbody tr").first.locator(".btn-next").click()  # the one Next step: Review or View
     expect(page).to_have_url(re.compile(rf"#/mrp/{no}$"))
     expect(page.locator(".mrp-buy")).to_be_visible()
 

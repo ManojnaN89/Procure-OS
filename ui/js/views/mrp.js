@@ -44,10 +44,16 @@ const MrpView = {
     return String(line.make_or_buy || "").toLowerCase() === "make" ? "make" : "buy";
   },
 
+  /** A run's status on the list, the run page and the dashboards: released, superseded, held, ready or nothing to release. */
   statusOf(run) {
     const key = String(run?.status || "done").toLowerCase();
-    if (key === "done" && run?.release_guard?.status === "held") return { label: "Held for review", tone: "warning" };
-    return this.STATUS[key] || { label: key || "Done", tone: "draft" };
+    if (this.isReleased(run)) return { label: "Released", tone: "sent" };
+    if (key === "superseded") return { label: "Superseded", tone: "draft", reason: "A later run replaced this one" };
+    if (run?.release_guard?.status === "held") return { label: "Held for review", tone: "waiting", act: true, reason: run.release_guard.reason || "" };
+    const short = run?.lines && Array.isArray(run.lines) ? this.shortBuyOf(run).length : this.num(run?.short);
+    if (key === "done" && !short) return { label: "Nothing to release", tone: "draft", reason: "Every bought part is covered" };
+    if (key === "done") return { label: "Ready to release", tone: "approved", act: true };
+    return this.STATUS[key] || { label: UI.sentenceCase(key.replace(/_/g, " ")) || "Run complete", tone: "draft" };
   },
 
   released() {
@@ -64,7 +70,12 @@ const MrpView = {
   },
 
   shortBuy() {
-    return this.lines().filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0);
+    return this.shortBuyOf(this.run);
+  },
+
+  shortBuyOf(run) {
+    const lines = Array.isArray(run?.lines) ? run.lines : [];
+    return lines.filter((line) => this.makeBuy(line) === "buy" && this.num(line.net) > 0);
   },
 
   render(container, params) {
@@ -90,7 +101,7 @@ const MrpView = {
     this.releaseResult = null;
     this.busy = false;
     this.confirming = false;
-    this.listFilter = "all";
+    this.listFilter = "current";
     container.innerHTML = `
       <div class="page-header page-header-row">
         <div>
@@ -126,35 +137,38 @@ const MrpView = {
     if (this.runs === null) {
       const error = this.runsError;
       wrap.innerHTML = error?.status === 403 ? UI.noAccess({ what: "MRP runs", error })
-        : UI.errorState({ title: "MRP runs could not load", text: error?.detail || "Reload to try again." });
+        : UI.errorState({ title: "MRP runs could not load", text: OpsKit.errorText(error, "Reload to try again.") });
       return;
     }
     const rows = Array.isArray(this.runs) ? this.runs : [];
     const views = [
-      { key: "all", label: "All", test: () => true },
-      { key: "current", label: "Current runs", test: (run) => String(run.status || "").toLowerCase() !== "superseded" },
+      { key: "current", label: "Open runs", test: (run) => String(run.status || "").toLowerCase() !== "superseded" && !this.isReleased(run) },
       { key: "released", label: "Released", test: (run) => this.isReleased(run) },
+      { key: "all", label: "All", test: () => true },
     ];
     const draw = () => {
       const shown = rows.filter(views.find((view) => view.key === this.listFilter).test);
       wrap.innerHTML = UI.dataTable({
-        label: "MRP runs", open: true, empty: rows.length ? "No matching runs" : "No MRP runs",
-        emptyActions: rows.length ? "" : '<a class="btn btn-sm" href="#/plan-tracker">View plan lines</a>',
+        label: "MRP runs", open: true, worklist: true, empty: rows.length ? "No matching runs" : "No MRP runs",
+        emptyActions: rows.length ? "" : '<a class="btn btn-sm" href="#/plan-tracker">View production orders</a>',
         columns: [
-          { key: "run", label: "Run" }, { key: "when", label: "Date" }, { key: "by", label: "Run by" },
-          { key: "lines", label: "Lines", numeric: true }, { key: "short", label: "Short", numeric: true },
-          { key: "make", label: "Make", numeric: true }, { key: "status", label: "Status" },
-          { key: "actions", label: "", sort: false },
+          { key: "run", label: "Run", type: "doc" }, { key: "place", label: "Place" },
+          { key: "lines", label: "Lines", type: "qty" }, { key: "short", label: "Short", type: "qty" },
+          { key: "by", label: "Run by", type: "person" }, { key: "when", label: "Run on", type: "date" },
+          { key: "status", label: "Status", type: "status" }, UI.nextStepColumn(),
         ],
         rows: shown.map((run) => {
           const status = this.statusOf(run);
+          const act = Boolean(status.act) && this.canRun();
           return {
-            key: run.no, values: { ...run, run: run.no, when: run.run_at, status: status.label },
+            key: run.no, values: { ...run, run: run.no, place: run.location_name || "", when: OpsKit.day(run.run_at), status: status.label },
             cells: {
-              run: UI.recordButton(run.no), when: this.when(run.run_at), by: UI.tableText(run.by || "—"),
-              lines: this.esc(run.lines), short: this.esc(run.short), make: this.esc(run.make ?? "—"),
-              status: UI.statusChip(status.label, status.tone),
-              actions: `<a class="btn btn-sm" href="${this.esc(this.runHref(run.no))}">Net requirements</a>`,
+              run: UI.documentNumber(run.no, { href: this.runHref(run.no), showType: false }),
+              place: UI.tableText(run.location_name || run.location || "—", "", run.make != null ? `${plural(this.num(run.make), "part")} to make` : ""),
+              lines: this.esc(run.lines), short: this.esc(run.short), by: UI.tableText(run.by || "—"),
+              when: OpsKit.day(run.run_at),
+              status: OpsKit.status(status.label, { act, tone: status.tone, reason: status.reason || "" }),
+              actions: UI.nextStep(act ? "Review" : "View", { href: this.runHref(run.no) }),
             },
           };
         }),
@@ -195,12 +209,9 @@ const MrpView = {
     this.busy = false;
     this.confirming = false;
     container.innerHTML = `
-      <div class="rec-page">
+      <div class="rec-page ops-record">
         ${Master.recordBack("#/mrp", "MRP")}
-        <header class="card rec-head">
-          <div id="mrpMeta"><div class="rec-head-title"><h1>MRP run</h1></div></div>
-          <div class="rec-head-actions" id="mrpActions"></div>
-        </header>
+        <div id="mrpMeta">${UI.recordHeader({ number: no, primary: '<div class="mrp-actions" id="mrpActions"></div>' })}</div>
         <div id="mrpNote"></div>
         <div id="mrpConfirm"></div>
         <div class="rec-page" id="mrpMain">${UI.loadingState(5, "Loading the MRP run…")}</div>
@@ -221,7 +232,7 @@ const MrpView = {
         ? UI.noAccess({ what: "MRP runs", error: failure })
         : UI.errorState({
           title: `Run ${no} could not load`,
-          text: (failure && failure.detail) || "It may not exist. Reload the page to try again.",
+          text: OpsKit.errorText(failure, "It may not exist. Reload the page to try again."),
         })}</div></div>`;
       return;
     }
@@ -246,45 +257,44 @@ const MrpView = {
     this.drawTrail();
   },
 
-  /** The status a person reads on the run: held, ready, released or superseded. */
+  /** The status a person reads on the run: the same words as the list. */
   pageStatus(run) {
-    const key = String(run?.status || "").toLowerCase();
-    if (this.isReleased(run)) return { label: "Released", tone: "info" };
-    if (key === "superseded") return { label: "Superseded", tone: "draft" };
-    if (run?.release_guard?.status === "held") return { label: "Held for you", tone: "waiting" };
-    if (run?.lines && !this.shortBuy().length) return { label: "Nothing to release", tone: "draft" };
-    return { label: "Ready to release", tone: "approved" };
+    return this.statusOf(run);
   },
 
-  /** Rupees as the lists write them, with paise only when there are some. */
+  /** Rupees with paise, as every list and header writes them. */
   amount(value) {
     if (value === null || value === undefined || value === "") return "—";
-    return UI.money(value, /\.\d*[1-9]/.test(String(value)));
+    return UI.money(value, true);
   },
 
   qty(value, uom) {
     return this.esc(formatQty(value, uom));
   },
 
-  // The header: place, status, number; who started the run and how; why it waits.
+  // The header: number, place, value to buy and status; who started it, when, and the release; Run again and Release.
   meta(run) {
     const box = document.getElementById("mrpMeta");
     if (!box || !run) return;
     const status = this.pageStatus(run);
     const started = run.started || {};
-    const how = started.mode === "automatic" ? "Started automatically"
-      : `Started by ${this.esc(started.by || run.by || "—")}, by hand`;
     const by = run.released_by;
-    const released = this.isReleased(run)
-      ? ` · Released${by?.kind === "autopilot" ? " automatically" : by ? ` by ${this.esc(by.name)}` : ""} ${this.esc(UI.dateTime(run.released_at))}` : "";
-    const hold = run.hold && !this.isReleased(run) && run.status !== "superseded"
-      ? ` · <strong class="rec-hold">${this.esc(tidyMoney(run.hold))}</strong>` : "";
-    const audit = run.run_at && Auth.can("audit.view") ? ` · <a href="#/audit?document=${encodeURIComponent(run.no)}">Audit trail</a>` : "";
-    box.innerHTML = `<div class="rec-head-title">
-        <h1>MRP run${run.location_name ? ` · ${this.esc(run.location_name)}` : ""}</h1>
-        ${UI.statusChip(status.label, status.tone)}<span class="doc-no cell-muted">${this.esc(run.no)}</span>
-      </div>
-      ${run.run_at ? `<p class="rec-head-line">${how} · ${this.esc(UI.dateTime(run.run_at))}${released}${hold}${audit}</p>` : ""}`;
+    const hold = run.hold && !this.isReleased(run) && run.status !== "superseded" ? tidyMoney(run.hold) : "";
+    OpsKit.loadStyles();
+    box.innerHTML = UI.recordHeader({
+      number: run.no, title: run.location_name || "",
+      value: run.buying?.total != null ? UI.listMoney(run.buying.total) : "",
+      status: OpsKit.headerStatus(status.label, status.tone, [status.reason, hold].filter(Boolean).join(" · ")),
+      facts: [
+        ["Run by", this.esc(started.mode === "automatic" ? "Automatic" : started.by || run.by || "—")],
+        ["Run on", run.run_at ? this.esc(UI.dateTime(run.run_at)) : ""],
+        ["Released", this.isReleased(run) ? this.esc(`${by?.kind === "autopilot" ? "Automatically" : by?.name || ""} ${UI.dateTime(run.released_at)}`.trim()) : ""],
+        ["Parts to buy", run.buying?.lines != null ? this.esc(String(run.buying.lines)) : ""],
+        ["Audit trail", run.run_at && Auth.can("audit.view") ? `<a href="#/audit?document=${encodeURIComponent(run.no)}">Open</a>` : ""],
+      ],
+      primary: '<div class="mrp-actions" id="mrpActions"></div>',
+    });
+    this.actions(run);
   },
 
   draw() {
@@ -342,7 +352,7 @@ const MrpView = {
     const rfq = buying.rfq || {};
     return [
       {
-        name: "Orders loaded", href: "#/demand", done: true, who: [["Operations"]],
+        name: "Orders", href: "#/demand", done: true, who: [["Operations"]],
         lines: [loaded?.source ? this.esc(loaded.source) : "", plural(orders.length, "order"), loaded?.at ? this.esc(UI.dateTime(loaded.at)) : ""],
       },
       {
@@ -357,7 +367,7 @@ const MrpView = {
             : [[`You${controls.above_limit ? ` · above ${tidyMoney(controls.release_limit_words || "")}` : ""}`, "you"]],
         lines: released ? [`Released ${this.esc(UI.dateTime(run.released_at))}`]
           : [`${plural(parts, "part")} · ${this.amount(buying.total)}`,
-            controls.auto_release ? `automatic up to ${this.esc(tidyMoney(controls.release_limit_words || ""))}` : "released by hand"],
+            controls.auto_release ? `Automatic up to ${this.esc(tidyMoney(controls.release_limit_words || ""))}` : "Released by hand"],
       },
       {
         name: "Stock check", href: checks.length === 1 ? this.checkHref(checks[0].no, run.no) : this.chainHref("check") || "#/store-check",
@@ -365,8 +375,8 @@ const MrpView = {
         who: [[controls.autopilot ? "Automatic" : "Store", controls.autopilot ? "auto" : ""]],
         lines: released && checks.length
           ? [checks.map((check) => `<span data-mrp-check="${this.esc(check.no)}">${UI.documentNumber(check.no, { href: this.checkHref(check.no, run.no), showType: false })}</span>`).join(", "),
-            checks.some((check) => this.checkPending(check)) ? "waiting to be confirmed" : "confirmed"]
-          : ["confirms what is", "still short"],
+            checks.some((check) => this.checkPending(check)) ? "To confirm" : "Confirmed"]
+          : ["Confirms what is still short"],
       },
       {
         name: "Purchase request", href: one(requests, "#/requisitions"), done: !!decided,
@@ -375,7 +385,7 @@ const MrpView = {
           ? [numbers(requests, "#/requisitions"), requests.map((r) => `${plural(r.lines, "line")} · ${this.amount(r.value)} · ${
             this.esc(UI.sentenceCase(String(r.status).replace(/_/g, " ")).toLowerCase())}`).join("; ")]
           : [`${plural(parts, "line")} · ${this.amount(buying.total)}`,
-            controls.requests_need_approval === false ? "no approval needed: the system makes it" : "approved by the approval rules"],
+            controls.requests_need_approval === false ? "No approval needed" : "Approval rules apply"],
       },
       {
         // the RFQs and the orders are one step, so the trail keeps room for the quality check
@@ -387,17 +397,17 @@ const MrpView = {
             : rfq.lines ? `<strong>${plural(rfq.count, "RFQ")}</strong> for ${plural(rfq.lines, "part")}` : "",
           (down.pos || []).length ? `<strong>${plural(down.pos.length, "PO")}</strong> ${numbers(down.pos, "#/purchase-orders")}`
             : contract.lines ? `<strong>${plural(contract.suppliers?.length || 1, "contract PO")}</strong> to ${this.esc((contract.suppliers || []).join(", "))} at once` : "",
-          !(down.rfqs || []).length && !(down.pos || []).length && !rfq.lines && !contract.lines ? (this.run.buying ? "nothing to buy" : "after the purchase request") : "",
+          !(down.rfqs || []).length && !(down.pos || []).length && !rfq.lines && !contract.lines ? (this.run.buying ? "Nothing to buy" : "After the purchase request") : "",
         ],
       },
       {
-        name: "Received and checked", href: one((quality.receipts || []).map((no) => ({ no })), "#/receiving"),
+        name: "Goods received", href: one((quality.receipts || []).map((no) => ({ no })), "#/receiving"),
         done: Boolean(quality.received?.done && quality.quality?.done), who: [["Store"], ["Quality"]],
         lines: !quality.received || quality.received.lines?.[0] === "Not started" ? ["Not started"]
           : [...(quality.received?.lines || []), ...(quality.quality?.lines || [])].map((text) => this.esc(text)),
       },
       {
-        name: "Accepted into stock", href: "", done: Boolean(quality.stock?.done), who: [["Store"]],
+        name: "In stock", href: "", done: Boolean(quality.stock?.done), who: [["Store"]],
         lines: (quality.stock?.lines || ["Not started"]).map((text) => this.esc(text)),
       },
     ];
@@ -410,7 +420,7 @@ const MrpView = {
     const superseded = String(this.run.status || "").toLowerCase() === "superseded";
     const now = superseded ? -1 : steps.findIndex((step) => !step.done);
     box.innerHTML = UI.recordTrail({
-      title: "From the ERP file to stock", sub: "Each step opens its record",
+      title: "From the ERP file to stock",
       label: `Steps of MRP run ${this.run.no}`, now,
       steps: steps.map((step) => ({ ...step, href: this.link(step.href) })),
     });
@@ -674,16 +684,10 @@ const MrpView = {
     const released = run ? this.released() : false;
     const parts = [];
     if (this.canRun()) {
-      parts.push(`<button type="button" class="btn${run ? "" : " btn-primary btn-sm"}" id="mrpRunBtn"${this.busy ? " disabled" : ""}>${run ? "" : '<i class="ti ti-refresh" aria-hidden="true"></i>'}${this.busy ? "Running…" : run ? "Run again" : "Run MRP"}</button>`);
+      parts.push(`<button type="button" class="btn btn-sm${run ? "" : " btn-primary"}" id="mrpRunBtn"${this.busy ? " disabled" : ""}>${run ? "" : '<i class="ti ti-refresh" aria-hidden="true"></i>'}${this.busy ? "Running…" : run ? "Run again" : "Run MRP"}</button>`);
     }
     if (this.canRelease() && run && !released && status === "done" && shortBuy) {
-      parts.push(`<button type="button" class="btn btn-primary rec-main-action" id="mrpReleaseBtn"${this.busy ? " disabled" : ""}>Release ${plural(run.buying?.lines || shortBuy, "part")} to buy</button>`);
-    } else if (run && !released && status === "done" && shortBuy && !this.canRelease()) {
-      parts.push(`<span class="cell-muted">Only a planner or an administrator may release this run.</span>`);
-    } else if (run && !released && status === "done" && !shortBuy && !run.parameters?.planning_failed) {
-      parts.push(`<span class="cell-muted">Every buy item is covered: nothing to release.</span>`);
-    } else if (run && status === "superseded") {
-      parts.push(`<span class="cell-muted">A later run superseded this one.</span>`);
+      parts.push(`<button type="button" class="btn btn-sm btn-next rec-main-action" id="mrpReleaseBtn"${this.busy ? " disabled" : ""}>Release ${plural(run.buying?.lines || shortBuy, "part")} to buy</button>`);
     }
     box.innerHTML = parts.join("");
     const runBtn = document.getElementById("mrpRunBtn");
@@ -728,7 +732,7 @@ const MrpView = {
     } catch (failure) {
       if (!dialog.open || !dialog.isConnected) return;
       options.innerHTML = "";
-      const message = failure.detail || "Open orders could not load. Try again.";
+      const message = OpsKit.errorText(failure, "Open orders could not load. Try again.");
       showError(message);
       UI.toast(message, "error");
       return;
@@ -793,7 +797,7 @@ const MrpView = {
     this.busy = true;
     try {
       const res = await API.postJSON("/api/mrp/run", selection);
-      return res.ok ? res : { ok: false, message: res.data?.detail || "MRP did not run." };
+      return res.ok ? res : { ok: false, message: OpsKit.errorText(res.data, "MRP did not run.") };
     } catch {
       return { ok: false, message: "The screen could not reach the server. Try again." };
     } finally {
@@ -870,7 +874,7 @@ const MrpView = {
     this.actions(this.run);
     const res = await this.releaseRun(no);
     if (!res.ok) {
-      const message = res.data.detail || "The run was not released.";
+      const message = OpsKit.errorText(res.data, "The run was not released.");
       UI.toast(message, "error");
       if (main?.isConnected) {
         this.fail(message);

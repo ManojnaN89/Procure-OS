@@ -337,7 +337,8 @@ const PlanTrackerView = {
       return {
         name, doneName, done: Boolean(step.done), part: Boolean(current && total && current < total),
         href: this.detailLink(step.href),
-        lines: [total ? `${current} of ${plural(total, "part")}` : "", step.at ? UI.listDate(OpsKit.day(step.at)) : "",
+        lines: [step.name === "Store check" && !step.done && step.href ? "to confirm" : "",
+          total ? `${current} of ${plural(total, "part")}` : "", step.at ? UI.listDate(OpsKit.day(step.at)) : "",
           step.done && step.who ? this.esc(step.who) : ""].filter(Boolean),
       };
     }), { label: "Production order progress" });
