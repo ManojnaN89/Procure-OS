@@ -8,7 +8,7 @@
  *   UI.documentText(text)      formats document numbers in a plain-text sentence as HTML
  *   UI.pageActions(primary, secondary) groups a page action and its overflow
  *   UI.pageHeader({title, context, actions, filters, fixed}) shows actions beside the heading and filters below it; fixed keeps the title when a menu tab opens the page
- *   UI.backLink(href, label)    "← Purchase orders" above a document's title
+ *   UI.backLink(href, label)    "‹ Purchase orders" above a document's title
  *   UI.callout(kind, title, html)  a hold, an error or a tip explained in words (kind: info, warning, danger, success)
  *   UI.pill(text, tone)         a status pill (draft, waiting, done, blocked, info, ai)
  *   UI.kpi({label, value, sub, href})  one key figure, linking to the screen behind it
@@ -37,11 +37,14 @@
  *   UI.displayText(value)     formats dates and INR already embedded in server text
  *   UI.dataTable({label, columns, rows, minWidth, select, open, empty, emptyActions})
  *     Columns: {key, label, numeric?, sort?, width?, type?}. Widths are pixels. One column can take the remaining space.
- *     type (doc, qty, date, person, route, status, money, next) gives the standard width; worklist: true is the
+ *     type (doc, id, qty, date, month, count, gstin, person, route, status, money, next) gives the standard width; worklist: true is the
  *     work-list standard (fixed widths, no wrapping, "…" with the full text on hover). See ui/STANDARDS.md.
  *     Rows: {key, cells, values?, selectable?, selected?}.
  *     cells are escaped HTML by column key. values are raw sort keys, especially for money and dates.
  *     UI.tableText(text, className) keeps long text on one line with the original text in a tooltip.
+ *     Alignment is by column type (UI.columnType, COLUMN_ALIGN): text left; date, month, status, count, GSTIN and Action
+ *     centred; money and quantities right; header and cells alike. UI.supplierIdColumn() / supplierIdCell(id) put the
+ *     Supplier ID first on a list of suppliers; UI.supplierName(name, id) shows the name with the ID on hover in a list of documents.
  *     select adds checkboxes. open supports row clicks. UI.recordButton(label, secondary) provides keyboard access.
  *   UI.bindTable(root, {onOpen, onSelection}) → {selected(), select(key), search(query), refresh()}
  *     root contains one dataTable. Callbacks get a row key and opener, or an array of checked keys.
@@ -612,7 +615,7 @@ const UI = {
   },
 
   backLink(href, label) {
-    return `<a class="back-link" href="${escapeHtml(href)}"><i class="ti ti-arrow-left" aria-hidden="true"></i>${escapeHtml(label)}</a>`;
+    return `<a class="back-link" href="${escapeHtml(href)}"><i class="ti ti-chevron-left" aria-hidden="true"></i>${escapeHtml(label)}</a>`;
   },
 
   CALLOUT_ICONS: { info: "ti-info-circle", warning: "ti-alert-triangle", danger: "ti-alert-octagon", success: "ti-circle-check" },
@@ -687,11 +690,61 @@ const UI = {
   },
 
   /**
-   * Column widths of a work list by what the column holds (`type` on a `dataTable` column); the item column takes the
-   * rest. doc, qty, person, date, status, money and next add up to 856 px, so the item column keeps 206 px in the
-   * 1,062 px card at 1440 with the menu open; a tab that adds select or route drops another column.
+   * Column widths of a table by what the column holds (`type` on a `dataTable` column, or worked out from its key and
+   * label); the name column takes the rest. Design system section 3: doc, qty, person, date, status, money and next add up
+   * to 864 px, so the name column keeps 164 px in the 1,030 px card at 1366 with the menu open and 238 px at 1440. The row
+   * action button (`btn-next`) is 28 px high and 64 px wide (a longer verb such as "Follow up" grows it a little; the Action
+   * column is 96 so every button stays inside). Below 1,400 px a column of real people (requester, owner, raised by) hides
+   * (owner, 11 Dec) and its name goes on the hover of the item. A supplier is not a person: type `supplier` is a text column
+   * that never hides; a column typed `person` whose label says supplier is read as one.
+   * `id` is a supplier ID (SUP-001), `gstin` a GSTIN, `count` a number of lines or items, `month` "Nov 2026".
    */
-  COLUMN_WIDTHS: { select: 36, doc: 160, qty: 88, date: 100, person: 132, route: 96, status: 152, money: 116, next: 108 },
+  COLUMN_WIDTHS: { select: 36, doc: 184, qty: 88, date: 96, month: 96, count: 80, id: 112, gstin: 160, person: 120, route: 96,
+    status: 152, money: 128, supplier: 150, next: 96 },
+
+  /**
+   * How a column's values line up, by what the column holds (the owner's rule, 11 Dec): text left; short values centred
+   * (dates, months, status, counts, GSTIN, the Action button); money and quantities right. The header follows its values, and a
+   * "-" follows its column because the alignment sits on the whole column.
+   */
+  COLUMN_ALIGN: { doc: "start", id: "start", supplier: "start", person: "start", route: "start", select: "center", date: "center", month: "center",
+    status: "center", count: "center", gstin: "center", next: "center", money: "end", qty: "end", num: "end" },
+
+  COUNT_COLUMN: /^(?:count|lines|items|invoices|orders|suppliers|runs|payments|documents|rows|days|age|requisitions|receipts|quotes|lines matched|no\. of .+|number of .+)$/i,
+  GSTIN_COLUMN: /^(?:gstin|gst no\.?|gst number|gst registration)$/i,
+  MONTH_COLUMN: /^(?:month|period|fy|financial year)$/i,
+  QTY_COLUMN: /^(?:qty|quantity|ordered|received|to come|on hand|on order|stock|short|shortfall|balance|open qty|needed|required|rejected|accepted|reserved|available)$/i,
+  GSTIN_VALUE: /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/,
+
+  /** The type of a column: the one the screen named, else what its key and label say, else "" (plain text, left). */
+  columnType({ key = "", label = "", type = "", numeric = false } = {}) {
+    if (type) return type;
+    if (key === "actions") return "next";
+    if (this.isStatusColumn(key, label)) return "status";
+    if (this.isDateColumn(key, label)) return "date";
+    if (this.MONTH_COLUMN.test(label)) return "month";
+    if (this.GSTIN_COLUMN.test(label) || /^gstin$/i.test(key)) return "gstin";
+    if (this.MONEY_COLUMN.test(label)) return "money";
+    if (this.QTY_COLUMN.test(label)) return "qty";
+    if (this.COUNT_COLUMN.test(label)) return "count";
+    return numeric ? "num" : "";
+  },
+
+  PEOPLE_COLUMN: /^(?:requester|requested by|raised by|run by|created by|decided by|assigned to|owner|who|with|by|buyer|approver|waiting for|waiting on|name|employee)$/i,
+
+  /** A column typed `person` is a supplier when its label says so (it never hides), a real person when the label names one
+   * (it may hide on a narrow laptop), else plain text of the person width (Place, Category, Account). */
+  columnKind(column) {
+    const type = this.columnType(column);
+    if (type !== "person") return { type, hides: false };
+    if (/supplier|vendor/i.test(column.label || "")) return { type: "supplier", hides: false };
+    return { type, hides: this.PEOPLE_COLUMN.test(column.label || "") };
+  },
+
+  /** "start", "center" or "end" for a column type. */
+  columnAlign(type) {
+    return this.COLUMN_ALIGN[type] || "start";
+  },
 
   /** A date in a list: "23 Dec", with the year only when it is not this year. */
   listDate(value) {
@@ -729,9 +782,9 @@ const UI = {
     return this.STEP_ALIASES[label] || this.STEP_VERBS.find((verb) => label === verb || label.startsWith(verb + " ")) || "Review";
   },
 
-  /** The Next step column of a work list: last, with its heading, never sorted. Every row puts one `nextStep` in `cells.actions`. */
+  /** The Action column of a work list (was "Next step"): last, with its heading, never sorted. Every row puts one `nextStep` in `cells.actions`. */
   nextStepColumn() {
-    return { key: "actions", label: "Next step", sort: false, width: this.COLUMN_WIDTHS.next };
+    return { key: "actions", label: "Action", sort: false, type: "next", width: this.COLUMN_WIDTHS.next };
   },
 
   /** Money in a list or header: rupees with paise, kept as written (the table never trims them). */
@@ -1013,6 +1066,25 @@ const UI = {
     return `<span class="suite-cell-text${className ? " " + escapeHtml(className) : ""}" title="${escapeHtml(tooltip)}">${value}</span>`;
   },
 
+  /**
+   * The supplier rule (owner, 11 Dec). A list where each row IS a supplier (Suppliers, Bank account checks, Supplier statements,
+   * Small supplier payments) starts with the "Supplier ID" column (SUP-001), then the name: `supplierIdColumn()` and
+   * `supplierIdCell(id)`. A list of documents (invoices, orders, runs) shows the name only, with the ID on hover:
+   * `supplierName(name, id)`.
+   */
+  supplierIdColumn(key = "supplier_id") {
+    return { key, label: "Supplier ID", type: "id", width: this.COLUMN_WIDTHS.id };
+  },
+
+  supplierIdCell(id) {
+    return this.tableText(id || "—", "supplier-id");
+  },
+
+  supplierName(name, id = "", className = "") {
+    const text = String(name ?? "").trim() || "—";
+    return this.tableText(text, className, id ? `${id} · ${text}` : text);
+  },
+
   compactTableActions(table) {
     for (const cell of table.querySelectorAll('td[data-column="actions"]')) {
       const group = cell.querySelector(":scope > .btn-row:only-child") || cell;
@@ -1054,22 +1126,24 @@ const UI = {
     };
     const recordKey = columns.find(({ key }) => rows.some((row) => String(row.cells[key] ?? "").includes("suite-record-name")))?.key;
     columns = columns.filter(({ key }) => key !== "actions" || includeActions).map((column) => {
-      const { key, label, type } = column;
+      const { key, label } = column;
+      const { type, hides } = this.columnKind(column);
+      const align = column.numeric ? "end" : this.columnAlign(type);
       const width = column.width ?? this.COLUMN_WIDTHS[type];
-      const status = type === "status" || this.isStatusColumn(key, label);
-      const date = type === "date" || this.isDateColumn(key, label);
-      const numeric = column.numeric || type === "qty" || type === "money" || this.MONEY_COLUMN.test(label);
+      const status = type === "status";
+      const date = type === "date";
+      const numeric = align === "end";
       const sized = Number.isFinite(width) && width > 0;
-      const classes = [numeric && "num", status && "table-status", date && "table-date",
+      const classes = [numeric && "num", align === "center" && "col-center", status && "table-status", date && "table-date", hides && "col-person",
         sized && !numeric && !date && "table-sized", key === recordKey && !sized && "table-record-fill"].filter(Boolean).join(" ");
       const layout = (classes ? ` class="${classes}"` : "") +
         (status && width > 0 ? ` style="--table-status-width:${Number(width)}px"` : "");
-      return { ...column, width, numeric, layout, date };
+      return { ...column, width, numeric, layout, date, label };
     }).sort((a, b) => actionOrder(a) - actionOrder(b));
     const hasWidths = select || columns.some(({ width, key }) => Number.isFinite(width) || key === "actions");
-    const colgroup = hasWidths ? `<colgroup>${select ? '<col class="suite-select-col">' : ""}${columns.map(({ key, width }) => {
+    const colgroup = hasWidths ? `<colgroup>${select ? '<col class="suite-select-col">' : ""}${columns.map(({ key, width, layout }) => {
       const style = Number.isFinite(width) && width > 0 ? ` style="width:${width}px"` : "";
-      return `<col${key === "actions" ? ' class="suite-actions-col"' : ""}${style}>`;
+      return `<col${key === "actions" ? ' class="suite-actions-col"' : layout.includes("col-person") ? ' class="col-person"' : ""}${style}>`;
     }).join("")}</colgroup>` : "";
     const sortable = columns.filter((column) => column.key !== "actions" && column.sort !== false);
     const phone = sortable.length || select ? `<div class="suite-table-mobile">
@@ -2052,7 +2126,44 @@ const UI = {
     return this.DATE_COLUMN.test(label) || /^(?:date|due|need_by|cutoff|deadline|when)$|_(?:date|on|at)$/.test(key || "");
   },
 
-  /** Right-aligns the columns of figures, and labels each cell with its column (a list stacks into cards on a phone). */
+  /** Below 1,400 px the person column hides; so that its name is still one hover away, it joins the tooltip of the item cell. */
+  personOnItem(table, heads, rows) {
+    const person = [...heads].findIndex((th) => th.classList.contains("col-person"));
+    if (person < 0) return;
+    const plain = ["table-sized", "num", "col-center", "table-date", "table-status", "suite-select", "col-person"];
+    const item = [...heads].findIndex((th) => !plain.some((name) => th.classList.contains(name)) && th.dataset.column !== "actions");
+    if (item < 0) return;
+    for (const row of rows) {
+      const name = row.children[person].textContent.trim();
+      const target = row.children[item].querySelector("[title]") || row.children[item];
+      if (name && name !== "—" && !(target.title || "").includes(name)) target.title = [target.title || target.textContent.trim(), name].filter(Boolean).join(" · ");
+    }
+  },
+
+  /**
+   * Which side a column of a table already on the page lines up to: "end" for money and quantities, "center" for dates, status,
+   * counts, GSTIN, months and the Action column, "" for text (left). Names the column's label first, then what its values look like.
+   */
+  valueAlign(th, label, cells, firstLines) {
+    if (th.classList.contains("num")) return "end";
+    if (th.classList.contains("col-center") || th.classList.contains("table-date") || th.classList.contains("table-status")) return "center";
+    const type = this.columnType({ key: th.dataset.column || "", label });
+    if (type === "num" || this.FIGURE_COLUMN.test(label)) return "end";
+    if (type) return this.columnAlign(type) === "start" ? "" : this.columnAlign(type);
+    if (/^actions?$|^next step$/i.test(label)) return "center";
+    if (!firstLines.length) return "";
+    if (firstLines.every((t) => this.GSTIN_VALUE.test(t))) return "center";
+    const pill = (cell) => {
+      const mark = cell.querySelector(":scope > .pill, :scope > .badge, :scope > .chip, :scope > .status-chip");
+      return mark && mark.textContent.trim() === cell.textContent.trim();
+    };
+    if (cells.filter((cell) => cell.textContent.trim() && cell.textContent.trim() !== "—").every(pill)) return "center";
+    if (firstLines.every((t) => /^\d{1,5}$/.test(t))) return "center"; // a count
+    if (firstLines.every((t) => this.FIGURE.test(t))) return "end";
+    return "";
+  },
+
+  /** Aligns the columns of a table by what they hold (money and quantities right, dates, status and counts centred, text left), and labels each cell with its column (a list stacks into cards on a phone). */
   enhanceTables(root) {
     (root || document).querySelectorAll("table.data-table:not([data-aligned])").forEach((table) => {
       const heads = table.querySelectorAll("thead th");
@@ -2080,15 +2191,16 @@ const UI = {
             }
           }
         }
-        const numeric = th.classList.contains("num") || this.MONEY_COLUMN.test(label) || this.FIGURE_COLUMN.test(label)
-          || firstLines.length && firstLines.every((t) => this.FIGURE.test(t));
-        if (!numeric) return;
-        th.classList.add("num");
-        rows.forEach((tr) => tr.children[i].classList.add("num"));
+        const align = this.valueAlign(th, label, rows.map((tr) => tr.children[i]), firstLines);
+        if (!align) return;
+        const className = align === "end" ? "num" : "col-center";
+        th.classList.add(className);
+        rows.forEach((tr) => tr.children[i].classList.add(className));
       });
       for (const row of rows) {
         for (const cell of row.cells) this.enhanceAmount(cell);
       }
+      this.personOnItem(table, heads, rows);
     });
     this.fitTables(root);
   },

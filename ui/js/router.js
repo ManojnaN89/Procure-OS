@@ -97,7 +97,9 @@ const Router = {
       return { route: "decision", id: record, section: part, params, menu: area, tab: area?.tabs[0], workArea: false };
     }
     if (key === "budgets-period-close" && part === "period-close" && (!params.tab || params.tab === "month")) {
-      return { route: "close", section: "month", id: record, params, restricted: !Auth.can("payment.view") };
+      const area = Nav.visible?.find((entry) => entry.key === "budgets-period-close"); // Finance's Period close menu item
+      return { route: "close", section: "month", id: record, params, restricted: !Auth.can("payment.view"),
+        menu: area, tab: area?.tabs[0] };
     }
     if (key === "payments" && part === "due" && params.filter === "pay_by" &&
         !Nav.visible?.some((area) => area.key === "payments" && area.tabs.some((tab) => tab.key === "due"))) {

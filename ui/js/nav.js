@@ -370,7 +370,9 @@ const Nav = {
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];
       // The checks moved into Suppliers. These other areas stay off the demo menu.
-      if (["supplier-checks", "procurement-overview", "reports", "budgets-period-close"].includes(menu.key)) return [];
+      if (["supplier-checks", "procurement-overview", "reports"].includes(menu.key)) return [];
+      // Finance has Period close in its menu (owner, 11 Dec); the other pages of Budgets and period close stay off it
+      if (menu.key === "budgets-period-close" && !(financeView && navigationRoles.has("finance"))) return [];
       const planning = menu.key === "material-planning";
       const regularMenu = (holdsRole(menu.roles) ||
         (customRole && menu.key !== "procurement-overview" && this.permits(menuGrant[menu.key]))) &&
@@ -410,6 +412,10 @@ const Nav = {
         destinations.add(destination);
         return tab;
       });
+      if (menu.key === "budgets-period-close") {
+        const close = tabs.find((tab) => tab.key === "period-close");
+        return close ? [{ ...menu, label: "Period close", inSidebar: true, tabs: [{ ...close, label: "Period close" }] }] : [];
+      }
       if (financeView && FINANCE_PAGES.includes(menu.key) && tabs.length) {
         // Finance has one page each for Payments and Reconciliation, with its own tabs; the older pages stay
         // reachable by their addresses but are not in the menu
@@ -813,24 +819,22 @@ const Nav = {
     });
   },
 
+  /**
+   * The breadcrumb of a record page: only a back link to its list ("‹ Invoices"). The record's number is not repeated; it
+   * shows once, in the title (owner, 11 Dec). A page that draws its own back link (UI.backLink, which now reads the same)
+   * keeps that one and the breadcrumb stays hidden, so there are never two.
+   */
   renderTabs(menu, active, pageTitle = "") {
     const host = document.getElementById("workTabs");
     this.markTab(menu, active);
+    const hide = () => { host.hidden = true; host.replaceChildren(); };
     host.hidden = !menu || !active;
     if (host.hidden) return;
     const matchesTitle = (label) => label.trim().toLowerCase() === pageTitle.trim().toLowerCase();
-    if (!this.isDisclosure(menu) || menu.key === "approvals" && active.key === "exceptions") {
-      host.hidden = true;
-      host.replaceChildren();
-      return;
-    }
-    // a breadcrumb only on a record page ("Purchase orders ›"); a list needs none, the menu says where it is
-    if (!(Router.context?.id || Router.context?.params?.hold) || matchesTitle(active.label)) {
-      host.hidden = true;
-      host.replaceChildren();
-      return;
-    }
-    host.innerHTML = `<a href="${this.href(menu.key, active)}"${active.term ? ` data-label="${active.term}"` : ""}>${escapeHtml(active.navLabel || active.label)}</a><i class="ti ti-chevron-right" aria-hidden="true"></i>`;
+    if (menu.key === "approvals" && active.key === "exceptions") return hide();
+    if (!(Router.context?.id || Router.context?.params?.hold) || matchesTitle(active.label)) return hide();
+    if (document.getElementById("appContent")?.querySelector(".back-link")) return hide();
+    host.innerHTML = `<a class="crumb-back" href="${this.href(menu.key, active)}"${active.term ? ` data-label="${active.term}"` : ""}><i class="ti ti-chevron-left" aria-hidden="true"></i><span>${escapeHtml(active.navLabel || active.label)}</span></a>`;
     this.applyLabels();
   },
 
@@ -838,7 +842,7 @@ const Nav = {
     await Labels.load();
     document.querySelectorAll("#navList [data-label], #workTabs [data-label]").forEach((el) => {
       const term = el.dataset.label;
-      if (Object.hasOwn(Labels.words || {}, term)) el.textContent = Labels.term(term, 2);
+      if (Object.hasOwn(Labels.words || {}, term)) (el.querySelector("span") || el).textContent = Labels.term(term, 2);
     });
   },
 };

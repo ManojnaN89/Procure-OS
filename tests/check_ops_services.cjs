@@ -32,7 +32,7 @@ test("services to confirm: a work list with Order, Service, Qty, Supplier, Neede
   const html = view().toConfirm({ lines: [line(), line({ po_no: "PO-10", invoice_state: "held" })], entries: [] });
   assert.match(html, /is-worklist/);
   assert.deepEqual([...html.matchAll(/data-column="(\w+)" aria-label="([^"]*)"/g)].map((m) => m[2]),
-    ["Order", "Service", "Qty", "Supplier", "Needed by", "Status", "Value", "Next step"]);
+    ["Order", "Service", "Qty", "Supplier", "Needed by", "Status", "Value", "Action"]);
   const rows = html.split("<tr").filter((row) => row.includes("data-row-key"));
   assert.equal(rows.length, 2);
   for (const row of rows) {

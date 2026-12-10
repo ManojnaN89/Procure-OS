@@ -52,7 +52,7 @@ test("material requests: a work list, one soft Next step per row, Issue only whe
   const html = out.innerHTML;
   assert.match(html, /class="data-table suite-table is-worklist"/);
   assert.doesNotMatch(html, /--suite-table-min/, "no minimum width: the table never scrolls sideways");
-  assert.match(html, /aria-label="Next step"[^>]*>\s*Next step\s*<\/th>/);
+  assert.match(html, /aria-label="Action"[^>]*>\s*Action\s*<\/th>/);
   for (const row of rows(html)) {
     assert.equal(row.match(/class="btn btn-sm btn-next"/g).length, 1, "exactly one Next step button per row");
     assert.doesNotMatch(row, /disabled>|btn-primary|btn-warn/);

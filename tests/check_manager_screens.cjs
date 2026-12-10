@@ -62,16 +62,15 @@ test("decision facts: what the title says is left out, a long reason goes under 
   assert.match(ManagerKit.recordHeader({ number: "SUP-008", title: "Sabarmati" }), /<h1 class="rec-std-title"><span class="document-number"><span class="doc-no">SUP-008<\/span><\/span>/);
 });
 
-test("the Manager's dashboard list has the inbox's columns: the type in plain words, a short due date, Next step", () => {
+test("the Manager's dashboard list is the one work list: Document, Supplier, Issue, Action; the due date is on hover", () => {
   const board = load("views/home-board.js", "HomeBoard", { ...base, UI, Auth: { can: () => false } });
-  const rows = [{ record: "SC-000001", href: "#/decision/stock_check/SC-000001", detail: "10 lines, 4 short", reason: "Stock check", due: "2026-12-05",
-    amount: null, action: "Approve" }];
+  const rows = [{ record: "PO-CKN-2627-00067", title: "PO-CKN-2627-00067", href: "#/decision/purchase_order/PO-CKN-2627-00067", detail: "Pune Copper Co. · Neha Kulkarni",
+    reason: "Purchase order", due: "2026-12-05", amount: null, action: "Approve" }];
   const html = board.queue(rows, { board: "manager", queue_limit: 5, queue_href: "#/approvals/decisions" });
-  const head = html.slice(html.indexOf("hb-flat-head"), html.indexOf('<ol class="hb-queue">'));
-  assert.deepEqual([...head.matchAll(/<span(?: class="[^"]*")?>([^<]+)<\/span>/g)].map((m) => m[1]), ["Number", "Type", "Due", "Value", "Next step"]);
-  assert.match(html, /<div class="hb-reason hb-type">Stock check<\/div>/);
-  assert.doesNotMatch(html, /class="pill/);
-  assert.match(html, /<div class="hb-due">5 Dec<\/div>/);
+  assert.deepEqual([...html.matchAll(/data-column="\w+" aria-label="([^"]*)"/g)].map((m) => m[1]), ["Document", "Supplier", "Issue", "Action"]);
+  assert.match(html, />Pune Copper Co\.</, "the supplier is the start of the detail");
+  assert.match(html, />Purchase order</);
+  assert.match(html, /due 5 Dec/, "the due date is on hover, not a column");
   assert.match(html, /btn-next[^>]*>Review</);
 });
 

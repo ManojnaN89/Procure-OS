@@ -72,7 +72,7 @@ const FOLLOW_UP = "Follow up";
  */
 const SUPPLIER_CONFIRMATION = {
   pending: { label: "Supplier to confirm", tone: "waiting" },
-  confirmed: { label: "Confirmed by supplier", tone: "approved" },
+  confirmed: { label: "Confirmed", tone: "approved" },
   change: { label: "Change asked", tone: "waiting" },
   declined: { label: "Declined", tone: "rejected" },
 };

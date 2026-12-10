@@ -56,7 +56,7 @@ test("the role home boards: Finance, Buyer and Manager rows all carry the one Ne
   for (const [flat, data] of [["finance", { board: "finance" }], ["manager", { board: "manager" }]]) {
     const html = board.queue(items, data);
     assert.deepEqual(buttons(html), ["Review", "Follow up", "Add to run", "Review", "Confirm", "Compare", "Review"], `${flat}: verbs from the standard list`);
-    assert.equal((html.match(/<li class="hb-row/g) || []).length, items.length);
+    assert.equal((html.match(/<tr role="row" data-row-key/g) || []).length, items.length);
     assert.equal((html.match(/btn btn-sm btn-next/g) || []).length, items.length, `${flat}: one button on each row, one class`);
     assert.doesNotMatch(html, /btn-secondary|btn-primary|>Open</);
     for (const paise of ["₹5,040.00", "₹43,737.40", "₹9,346.00", "₹1,03,851.50", "₹9,912.00"]) assert.ok(html.includes(paise), `${flat}: ${paise}`);
@@ -117,6 +117,6 @@ test("an order with rejected goods: the header, the status and the request page 
 test("the buyer's Requisitions list keeps the item column at 200 px at 1440 with the menu open", () => {
   const requester = Number(/REQUESTER_WIDTH: (\d+),/.exec(source("js/views/requisitions.js"))[1]);
   const W = kit().COLUMN_WIDTHS;
-  assert.ok(W.doc + W.qty + W.date + requester + W.status + W.money + W.next + 200 <= 1062);
+  assert.ok(W.doc + W.qty + W.date + requester + W.status + W.money + W.next + 200 <= 1102, "the card at 1440 with the menu open is 1,102 px");
   assert.ok(requester >= W.person, "still wide enough for a full name");
 });

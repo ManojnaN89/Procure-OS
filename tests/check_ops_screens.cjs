@@ -112,7 +112,7 @@ test("the requester's list: Number, Item, Qty, Needed by, Status, Value, Next st
   view.ownOnly = true;
   view.rows = [{ id: "PR-1", amount: "1500" }];
   const columns = view.requesterColumns();
-  assert.deepEqual(Array.from(columns, (column) => column.label), ["Number", "Item", "Qty", "Needed by", "Status", "Value", "Next step"]);
+  assert.deepEqual(Array.from(columns, (column) => column.label), ["Number", "Item", "Qty", "Needed by", "Status", "Value", "Action"]);
   const draft = view.requesterCells({ id: "PR-1", status: "draft", title: "Bearings", item_names: ["Ball bearing"], need_by: "2026-12-20", amount: "1500.5", items: 1, first_quantity: "40", first_uom: "pcs" });
   assert.match(draft.actions, />Review</);
   assert.match(draft.state, /pill/, "a draft is the requester's to submit: a chip");
@@ -184,7 +184,7 @@ test("shortages: the standard work list, one Next step per row, a chip only wher
   const html = view.table([row({ category: "none", stage: "no_request", can_create: true }), row({ category: "buying", stage: "submitted", can_remind: true, request_no: "PR-1" }),
     row({ category: "stock", stage: "set_aside", check_no: "SC-1" })], "None");
   assert.deepEqual(listProblems(html, { rows: 3 }), []);
-  assert.deepEqual([...html.matchAll(/data-column="(\w+)" aria-label="([^"]*)"/g)].map((m) => m[2]), ["Order", "Part", "Short", "Owner", "Needed by", "Status", "Next step"]);
+  assert.deepEqual([...html.matchAll(/data-column="(\w+)" aria-label="([^"]*)"/g)].map((m) => m[2]), ["Order", "Part", "Short", "Owner", "Needed by", "Status", "Action"]);
   assert.equal((html.match(/class="pill/g) || []).length, 1, "To buy is the one chip");
   assert.match(html, />To buy</);
   assert.match(html, />Waiting for approval</);

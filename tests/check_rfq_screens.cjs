@@ -38,7 +38,7 @@ test("the RFQ list is a work list: Value and Supplier are two columns, Next step
     const columns = view.listColumns(tab);
     const labels = columns.map((column) => column.label);
     assert.ok(labels.includes("Value") && labels.includes("Supplier"), `${tab}: Value and Supplier are separate columns`);
-    assert.equal(labels.at(-1), "Next step", `${tab}: Next step is last`);
+    assert.equal(labels.at(-1), "Action", `${tab}: Next step is last`);
     const html = globals.UI.dataTable({ label: "RFQs", worklist: true, open: true, columns,
       rows: rows.map((r) => ({ key: r.id, values: { amount: view.listValue(r) }, cells: view.listCells(r, tab) })) });
     assert.deepEqual(listProblems(html, { rows: 4 }), [], tab);

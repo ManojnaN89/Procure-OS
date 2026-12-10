@@ -41,11 +41,11 @@ const sentOrder = {
 test("the register is a work list: item, qty, who, date, status, value, Next step last, widths by type", () => {
   const { view, UI } = world();
   const columns = Array.from(view.columns(), (c) => `${c.key}:${c.type || ""}`);
-  assert.deepEqual(columns, ["order:doc", "item:", "qty:qty", "supplier:person", "due:date", "status:status", "amount:money", "actions:"]);
+  assert.deepEqual(columns, ["order:doc", "item:", "qty:qty", "supplier:supplier", "due:date", "status:status", "amount:money", "actions:next"]);
   const html = UI.dataTable({ label: "Purchase orders", open: true, worklist: true, columns: view.columns(),
     rows: [view.listRow({ ...sentOrder, deliveryDue: "2026-12-09" }, false, "open")] });
   assert.match(html, /is-worklist/);
-  assert.match(html, /data-column="actions"[^>]*>\s*Next step\s*<\/th>/);
+  assert.match(html, /data-column="actions"[^>]*>\s*Action\s*<\/th>/);
   assert.doesNotMatch(html, /--suite-table-min/, "no minimum width, so no sideways scroll");
   assert.match(html, /list-money" data-money-paise>₹46,200\.00</, "money keeps its paise");
 });
@@ -92,7 +92,7 @@ test("Next step verbs come from the server's state: Follow up, Review, View", ()
 test("a chip only where someone must act; late dates are red with the days on hover; paise stay", () => {
   const { view } = world();
   const plain = view.statusCell({ ...sentOrder, status: "acknowledged" }, "open");
-  assert.match(plain, /status-plain/, "Confirmed by supplier reads as plain words");
+  assert.match(plain, /status-plain/, "Confirmed reads as plain words");
   assert.doesNotMatch(plain, /class="pill/);
   assert.match(view.statusCell(sentOrder, "open"), /class="pill/, "an unconfirmed order is a chip");
   assert.match(view.statusCell({ ...sentOrder, answer: { change: true } }, "open"), /Change asked/);

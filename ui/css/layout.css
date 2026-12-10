@@ -482,6 +482,9 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
 .nav-item.active { color: var(--sidebar-accent); }
 .suite-crumbs { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-3); color: var(--color-text-muted); font-size: var(--text-sm); }
 .suite-crumbs a { color: inherit; }
+/* the record page's breadcrumb: one back link to its list, "‹ Invoices" */
+.suite-crumbs .crumb-back { display: inline-flex; align-items: center; gap: 4px; font-weight: var(--weight-medium); text-decoration: none; }
+.suite-crumbs .crumb-back:hover { color: var(--color-link); }
 .suite-crumbs [aria-current] { font-weight: var(--weight-semibold); color: var(--color-text-secondary); }
 .topbar #askBtn { background: var(--color-primary-soft); color: var(--color-primary-text); border-color: var(--color-primary); }
 .topbar #askBtn:hover { background: var(--color-hover); }
@@ -490,8 +493,23 @@ a.topbar-place:hover { background: var(--color-hover); color: var(--color-text);
   #app > .sidebar { grid-column: 1; grid-row: 3; top: var(--topbar-h); height: calc(100dvh - var(--topbar-h)); }
   /* collapsed: a narrow strip with only the menu button where the Dashboard icon sits; the page takes the freed width */
   #app.sidebar-collapsed { --sidebar-w: 56px; --content-max: 1760px; }
-  .sidebar-collapsed .sidebar :is(.nav-item, .sidebar-label, .suite-nav-sub, .nav-foot) { display: none; }
-  .sidebar-collapsed .suite-nav-top { justify-content: center; }
+  /* collapsed: an icon strip. The icons stay and only the names hide; the name shows on hover (the link's title). A
+     badge shows as a small dot. The pages of a group open in the flyout beside the icon. */
+  .sidebar-collapsed .sidebar :is(.sidebar-label, .suite-nav-sub:not([popover])) { display: none; }
+  .sidebar-collapsed .nav-list .nav-item:not(.suite-nav-sub .nav-item) { position: relative; justify-content: center; margin-inline: var(--space-2); padding-inline: 0; gap: 0; }
+  .sidebar-collapsed .nav-list .nav-item:not(.suite-nav-sub .nav-item) > span:not(.nav-count), .sidebar-collapsed .nav-list .nav-item:not(.suite-nav-sub .nav-item) [data-nav-disclosure] { display: none; }
+  .sidebar-collapsed .nav-list .nav-item:not(.suite-nav-sub .nav-item) > i:first-child { font-size: 20px; }
+  .sidebar-collapsed .nav-list .nav-item:not(.suite-nav-sub .nav-item) .nav-count {
+    position: absolute; top: 6px; right: 8px; min-width: 0; width: 8px; height: 8px; padding: 0; border-radius: 50%;
+    overflow: hidden; font-size: 0; line-height: 0; background: var(--color-primary);
+  }
+  .sidebar-collapsed .nav-list .nav-item:not(.suite-nav-sub .nav-item) .nav-count[data-tone="red"] { background: var(--color-danger-text); }
+  .sidebar-collapsed .nav-list .nav-item[hidden] { display: none !important; }
+  .sidebar-collapsed .nav-list .suite-nav-row { display: block; }
+  .sidebar-collapsed .suite-nav-top { flex-direction: column; align-items: center; }
+  .sidebar-collapsed .suite-nav-top > .nav-item { flex: none; inline-size: calc(100% - 2 * var(--space-2)); }
+  .sidebar-collapsed .nav-foot .nav-item > span { display: none; }
+  .sidebar-collapsed .nav-foot .nav-item { justify-content: center; padding-inline: 0; }
   .sidebar-collapsed .nav-rail-toggle { width: 40px; height: 40px; margin: 0; }
   .sidebar-collapsed .nav-rail-toggle i { font-size: 20px; }
   .suite-nav-sub[popover] {

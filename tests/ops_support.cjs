@@ -36,7 +36,7 @@ function world({ can = [], extra = {} } = {}) {
 function listProblems(html, { rows }) {
   const problems = [];
   if (!/class="data-table suite-table is-worklist"/.test(html)) problems.push("not a work list");
-  if (!/data-column="actions"[^>]*>\s*Next step\s*<\/th>/.test(html)) problems.push("no Next step heading");
+  if (!/data-column="actions"[^>]*>\s*Action\s*<\/th>/.test(html)) problems.push("no Action heading");
   if (/--suite-table-min/.test(html)) problems.push("a minimum width is set (sideways scroll)");
   if (/btn-primary|btn-warn|btn-danger/.test(html)) problems.push("a coloured button in the list");
   if (/ disabled/.test(html.replace(/data-check-row[^>]*disabled/g, ""))) problems.push("a disabled button");

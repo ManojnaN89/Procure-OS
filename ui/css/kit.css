@@ -138,7 +138,11 @@ a.kpi:is(.is-amber, .is-warning, .is-red, .is-danger):hover { box-shadow: inset 
 .data-table tbody tr[data-id], .data-table tbody tr.clickable { cursor: pointer; }
 .data-table tbody tr { transition: background 0.08s ease; }
 .data-table tbody tr:hover { background: var(--color-hover); }
+/* One alignment rule in every table (owner, 11 Dec): text left; dates, months, status, counts, GSTIN and the Action button
+   centred; money and quantities right. The header carries its column's class, so it lines up like its values, and a "—"
+   lines up like its column. The kit (UI.dataTable, UI.enhanceTables) puts the class on the whole column by what it holds. */
 .data-table th.num, .data-table td.num, .table th.num, .table td.num { text-align: right; }
+.data-table :is(th, td).col-center, .table :is(th, td).col-center { text-align: center; }
 .data-table td input:not([type="checkbox"]):not([type="radio"]) { min-height: 30px; }
 .card .table-wrap, .panel .table-wrap { box-shadow: none; }
 /* a table straight in a card lines up with the card's text */
@@ -479,10 +483,10 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .suite-table tbody td { height: var(--row-h); padding: var(--space-1) var(--space-2); vertical-align: middle; }
 .suite-cell-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suite-table :is(.num, .table-date) { white-space: nowrap; }
-.data-table :is(th, td).table-date { text-align: end; font-variant-numeric: tabular-nums; }
+.data-table :is(th, td).table-date { text-align: center; font-variant-numeric: tabular-nums; }
 .data-table :is(th, td).table-status {
   inline-size: var(--table-status-width, 9rem);
-  text-align: start;
+  text-align: center;
 }
 .suite-table :is(.pill, .badge, .chip, .document-number, .document-type, .doc-no, .suite-record-reference) {
   white-space: nowrap; overflow-wrap: normal;
@@ -537,11 +541,11 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
   :where(#app) .suite-table .suite-check { min-width: 32px; }
 }
 .suite-table .doc-no { white-space: nowrap; overflow: visible; text-overflow: clip; }
-.suite-table [data-column="actions"] { width: 1%; text-align: right; white-space: nowrap; }
+.suite-table [data-column="actions"] { width: 1%; text-align: center; white-space: nowrap; }
 /* The stock preview carries the same issue, transfer, count and hold controls. */
 .suite-table[data-open-rows]:has([data-stock-action]) :is(.suite-actions-col, [data-column="actions"]) { display: none; }
 .suite-table [data-column="actions"] [role="status"] { display: block; white-space: normal; overflow-wrap: break-word; }
-.suite-table [data-column="actions"] .btn-row { flex-wrap: nowrap; justify-content: flex-end; }
+.suite-table [data-column="actions"] .btn-row { flex-wrap: nowrap; justify-content: center; }
 
 .suite-table [data-column="actions"] [popover] {
   inset: auto; margin: 4px 0 0; position-area: block-end span-inline-start;
@@ -942,5 +946,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .suite-mine[aria-checked="true"] .suite-mine-track::after { transform: translateX(12px); }
 
 /* Document numbers: Inter 500 everywhere, no icon or type word in a table */
-.doc-no, .document-number .doc-no, .document-label .doc-no { font-family: var(--font-sans); font-weight: var(--weight-medium); }
+.doc-no, .document-number .doc-no, .document-label .doc-no { font-family: var(--font-sans); font-weight: var(--weight-medium);
+  font-variant-numeric: proportional-nums; font-feature-settings: normal; } /* one font, proportional digits (the table's tabular figures made numbers look monospaced) */
+:is(.data-table, .suite-table) .doc-no { font-size: inherit; }
 :is(.data-table, .suite-table) .document-number:not(.document-label) > i { display: none; }
