@@ -240,13 +240,18 @@ def build_registry(db: Session, user_id: int, tenant: str = "") -> ToolRegistry:
         )
         record["lines"] = lines
         if can_read(db, "orders_read"):
+            orders = Reader(db, user_id)
             record["orders"] = _clean(
-                _rows(
-                    db,
-                    "select po.no, po.status, po.total from po join po_request pr on pr.po_no = po.no "
-                    "where pr.request_no = :n order by po.no",
-                    n=p.no,
-                )
+                [
+                    o
+                    for o in _rows(
+                        db,
+                        "select po.no, po.status, po.total from po join po_request pr on pr.po_no = po.no "
+                        "where pr.request_no = :n order by po.no",
+                        n=p.no,
+                    )
+                    if orders.has("po", o["no"], *permissions.SCREENS["orders_read"])
+                ]
             )
         return record
 
@@ -256,7 +261,7 @@ def build_registry(db: Session, user_id: int, tenant: str = "") -> ToolRegistry:
             "select no, status, request_no, due_date, min_quotes, min_quotes_rule, delivery_location from rfq where no = :n",
             n=p.no,
         )
-        if not head:
+        if not head or not Reader(db, user_id).has("rfq", p.no, *permissions.SCREENS["quotations"]):
             return {"error": f"no quotation request called {p.no}"}
         suppliers = _clean(
             _rows(
@@ -312,19 +317,19 @@ def build_registry(db: Session, user_id: int, tenant: str = "") -> ToolRegistry:
                 "shown": min(MAX_ROWS, len(waiting)),
                 "orders": _clean(waiting[:MAX_ROWS]),
             }
-        rows = _clean(
-            _rows(
+        reader = Reader(db, user_id)
+        readable = [  # every matching order is checked before counting, so the count says nothing of other areas
+            r
+            for r in _rows(
                 db,
                 "select no, status, supplier_code, total, request_no from po where (cast(:s as text) is null or status = cast(:s as text)) "
-                "order by created_at desc, no desc limit :n",
+                "order by created_at desc, no desc",
                 s=wanted,
-                n=MAX_ROWS,
             )
-        )
-        total = db.execute(
-            text("select count(*) from po where (cast(:s as text) is null or status = cast(:s as text))"), {"s": wanted}
-        ).scalar_one()
-        return {"count_matching": total, "shown": len(rows), "orders": rows}
+            if reader.has("po", r["no"], *permissions.SCREENS["orders_read"])
+        ]
+        rows = _clean(readable[:MAX_ROWS])
+        return {"count_matching": len(readable), "shown": len(rows), "orders": rows}
 
     def get_order(db: Session, p: ByNumber, actor: Actor) -> dict[str, Any]:
         head = _rows(
@@ -334,7 +339,7 @@ def build_registry(db: Session, user_id: int, tenant: str = "") -> ToolRegistry:
             "join supplier s on s.code = p.supplier_code where p.no = :n",
             n=p.no,
         )
-        if not head:
+        if not head or not Reader(db, user_id).has("po", p.no, *permissions.SCREENS["orders_read"]):
             return {"error": f"no purchase order called {p.no}"}
         lines = _rows(
             db,

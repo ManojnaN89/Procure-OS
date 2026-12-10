@@ -3,6 +3,7 @@ screen's chat endpoint. The model is a scripted fake; what is tested is everythi
 
 import json
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,9 +18,10 @@ from test_sourcing import Outbox, _price, db, outbox  # noqa: F401 - fixtures
 
 from p2p.agents import assistant, assistant_stock
 from p2p.ai_steps.gateway import Gateway
+from p2p.config import get_settings
 from p2p.formulas.gstin import gstin_check_char
 from p2p.main import app
-from p2p.platform import ui_api, users
+from p2p.platform import files, ui_api, users
 from p2p.platform.sod import Actor
 
 D = Decimal
@@ -735,3 +737,50 @@ def test_both_asking_endpoints_share_the_read_switch_and_keep_stock_to_one_place
     assert _chat_text(off_chat) == assistant.SWITCHED_OFF
     assert off_ask.status_code == 409
     assert off_ask.json() == {"detail": assistant.SWITCHED_OFF, "code": "disabled"}
+
+
+def test_a_location_scoped_buyer_reads_no_other_locations_order_or_rfq(
+    shop: Session,
+    outbox: Outbox,
+    assistant_buyer: int,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    # given an order and an RFQ for the Bengaluru store, and a reply file on that RFQ uploaded by someone else
+    _, rfq, _ = _ordered(shop, outbox)
+    po = "PO-BLR-2627-00001"
+    slug = shop.info["slug"]
+    reply = files.save_file(
+        shop, slug, b"our quote", filename="quote.pdf", content_type="application/pdf",
+        doc_type="email_attachment", uploaded_by=None, linked_type="email", linked_id=f"<reply-{rfq}>",
+    )  # fmt: skip
+    shop.execute(
+        text(
+            "insert into email_message (message_id, direction, from_addr, linked_type, linked_id) "
+            "values (:m, 'in', 'sales@supplier.example', 'rfq', :r)"
+        ),
+        {"m": f"<reply-{rfq}>", "r": rfq},
+    )
+    shop.execute(text("insert into location (code, name) values ('WH-OTH', 'Other store') on conflict do nothing"))
+    # when the buyer is scoped to another location
+    shop.execute(text("update user_role set scope_location = 'WH-OTH' where user_id = :u"), {"u": assistant_buyer})
+    shop.commit()
+
+    # then neither the assistant nor the file download shows Bengaluru's records
+    assert read_tool(shop, assistant_buyer, "get_order", no=po) == {"error": f"no purchase order called {po}"}
+    assert read_tool(shop, assistant_buyer, "get_rfq", no=rfq) == {"error": f"no quotation request called {rfq}"}
+    listed = read_tool(shop, assistant_buyer, "list_orders")
+    assert (listed["count_matching"], listed["orders"]) == (0, [])
+    headers = _headers(slug, assistant_buyer, "Buyer")
+    assert client.get(f"/api/files/{reply.id}", headers=headers).status_code == 403
+
+    # and scoped to Bengaluru, the same buyer reads them all
+    shop.execute(text("update user_role set scope_location = 'WH-BLR' where user_id = :u"), {"u": assistant_buyer})
+    shop.commit()
+    assert read_tool(shop, assistant_buyer, "get_order", no=po)["no"] == po
+    assert read_tool(shop, assistant_buyer, "get_rfq", no=rfq)["no"] == rfq
+    assert [o["no"] for o in read_tool(shop, assistant_buyer, "list_orders")["orders"]] == [po]
+    assert client.get(f"/api/files/{reply.id}", headers=headers).status_code == 200
+    get_settings.cache_clear()

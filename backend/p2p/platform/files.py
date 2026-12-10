@@ -141,9 +141,9 @@ def download(
     row = db.execute(
         text("""
             select d.filename, d.content_type, d.storage_key, d.doc_type, d.uploaded_by, d.linked_type, d.linked_id,
-                exists (
-                    select 1 from email_message e where d.linked_type = 'email' and e.message_id = d.linked_id
-                    and e.direction = 'in' and e.linked_type = 'rfq'
+                (
+                    select e.linked_id from email_message e where d.linked_type = 'email' and e.message_id = d.linked_id
+                    and e.direction = 'in' and e.linked_type = 'rfq' limit 1
                 ) as rfq_reply
             from document d where d.id = :i
         """),
@@ -152,7 +152,8 @@ def download(
     if row is None or row.doc_type == "email_attachment_out":  # outgoing attachments are scoped by their email
         raise HTTPException(404, "File not found")
     if row.rfq_reply and row.doc_type in {"email_raw", "email_attachment"}:
-        permissions.need_screen(db, ctx.user_id, "quotations")
+        permissions.need_screen(db, ctx.user_id, "quotations")  # and the RFQ itself, as its page would show it
+        _may_read(db, ctx.user_id, "", "rfq", str(row.rfq_reply))
     elif row.uploaded_by != ctx.user_id:  # other readers need the screen and the record the document belongs to
         _may_read(db, ctx.user_id, row.doc_type, row.linked_type, row.linked_id)
     try:
