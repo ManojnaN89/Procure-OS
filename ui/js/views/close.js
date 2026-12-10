@@ -173,7 +173,7 @@ const CloseView = {
     const link = Auth.can("po.create", "po.approve", "po.send", "grn.create", "invoice.view")
       ? `#/purchase-orders/${encodeURIComponent(no)}` : "";
     const options = { id: "order-closure-preview", number: no, title: row.supplier || "Order closure",
-      status: FinKit.headerStatus(this.orderWord(row.status), "waiting"), href: link, amount: UI.money(row.total ?? row.amount, true),
+      status: UI.statusChip(this.orderWord(row.status), "waiting", { act: true }), href: link, amount: UI.money(row.total ?? row.amount, true),
       body: UI.loadingState(4, "Loading order closure") };
     const panel = host.querySelector("dialog[open]") || UI.openPreview(host, options, { opener });
     this.reopenClosure = () => this.openClosure(row, host, opener);
@@ -199,7 +199,7 @@ const CloseView = {
     const canClose = controls?.can_close_balance;
     UI.refreshPanel(panel, { ...options, body: mayClose && !controls
       ? UI.recordEmpty("Closure actions could not load.") : "",
-      status: FinKit.headerStatus(this.orderWord(order.status), order.status === "closed" ? "draft" : "waiting"), owner: canClose ? "Buyer" : "",
+      status: UI.statusChip(this.orderWord(order.status), order.status === "closed" ? "draft" : "waiting", { act: true }), owner: canClose ? "Buyer" : "",
       nextStep: closure.supply_done ? closure.settled ? "Supply and settlement complete" : "Await settlement" : "Review open supply",
       items: `<div id="closureDetail">${this.closureDocument(order)}</div>`, activity,
       insight: closure.blockers?.length ? UI.insight({ summary: closure.blockers.map((entry) => entry.words).filter(Boolean).join(" · ") }) : "",
@@ -570,7 +570,7 @@ const CloseView = {
     this.monthPreview = preview;
     const blocking = preview.blocking || [];
     const options = { ...base, title: preview.label || base.title,
-      status: FinKit.headerStatus(this.PERIOD_WORDS[preview.status] || FinKit.word(preview.status), preview.status === "open" ? "waiting" : "draft"), owner: "Finance",
+      status: UI.statusChip(this.PERIOD_WORDS[preview.status] || FinKit.word(preview.status), preview.status === "open" ? "waiting" : "draft", { act: true }), owner: "Finance",
       nextStep: preview.status === "closed" ? "Final export available" : blocking.length ? "Review period status" : "Review the close checklist",
       facets: [["Received, not invoiced", preview.grni_total == null ? "" : UI.money(preview.grni_total, true)]] };
     const warnings = this.monthChecklist(preview);
@@ -981,7 +981,7 @@ const CloseView = {
     if (!host || !data.results) return;
     const complete = data.results.every((row) => row.outcome === "matched");
     const mayReconcile = Auth.can("gst.reconcile");
-    const status = FinKit.headerStatus(complete ? "Matched" : "Needs review", complete ? "approved" : "waiting", complete ? "" : "Some purchase invoices differ from the GST portal");
+    const status = UI.statusChip(complete ? "Matched" : "Needs review", complete ? "approved" : "waiting", { act: true, reason: complete ? "" : "Some purchase invoices differ from the GST portal" });
     const activity = data.imported_at ? [{ title: "Comparison imported", date: data.imported_at }] : [];
     const options = {
       id: "gstr-preview", title: "GST credit check", number: data.gstin,

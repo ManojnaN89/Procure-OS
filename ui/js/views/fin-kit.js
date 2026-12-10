@@ -32,23 +32,18 @@ const FinKit = {
   /** The one button of a row (verbs of the Finance lists: Review, View, Match, Add to run, Verify, Confirm). */
   step(verb, options = {}) { return UI.nextStep(verb, options); },
 
-  /** The status of a record header: always the pill, on every record page (owner, 10 Dec). */
-  headerStatus(text, tone = "draft", reason = "") {
-    return UI.statusChip(text, tone, { act: true, reason });
+  /** India's calendar day of a timestamp ("2026-12-09T22:00:00Z" is 10 Dec in India); a plain date stays as it is. */
+  day(value) {
+    if (!value) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    const at = new Date(value);
+    return Number.isNaN(at.getTime()) ? "" : new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(at);
   },
 
-  /**
-   * One row of a record header's More menu: an icon and the words; `danger` (cancel, reject) is drawn in red, last,
-   * under a line. The same markup as the shared `UI.moreItem` (used when the kit has it). The caller puts danger rows last.
-   */
-  moreItem(label, { id = "", icon = "", danger = false, href = "", title = "", data = {} } = {}) {
-    if (typeof UI.moreItem === "function") return UI.moreItem(label, { id, icon, danger, href, title, data });
-    const esc = escapeHtml;
-    const attrs = (id ? ` id="${esc(id)}"` : "") + (title ? ` title="${esc(title)}"` : "") + Object.entries(data).map(([key, value]) =>
-      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("");
-    const cls = `btn btn-sm${danger ? " is-danger" : ""}`;
-    const body = `${icon ? `<i class="ti ti-${esc(icon)}" aria-hidden="true"></i>` : ""}${esc(label)}`;
-    return href ? `<a class="${cls}" href="${esc(href)}"${attrs}>${body}</a>` : `<button type="button" class="${cls}"${attrs}>${body}</button>`;
+  /** A row of exact figures over a comparison: [label, html, tone]; money keeps its paise (the KPI tiles round it). */
+  figures(items, label) {
+    return `<dl class="fin-figures" aria-label="${escapeHtml(label)}">${items.map(([name, html, tone = ""]) =>
+      `<div${tone ? ` class="is-${escapeHtml(tone)}"` : ""}><dt>${escapeHtml(name)}</dt><dd>${html}</dd></div>`).join("")}</dl>`;
   },
 
   /** More rows in the agreed order: the ordinary ones first, the red ones last. */

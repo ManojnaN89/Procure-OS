@@ -283,8 +283,8 @@ def test_tds_is_previewed_and_finance_must_confirm_it_before_submitting(
     result = payment_jobs.propose_on(ledger, slug, TODAY)
     assert result is not None
     assert result["total"] == Decimal("1179.10")
-    assert any("TDS worked out for 1 invoice" in line for line in result["decisions"])
-    with pytest.raises(InvoiceError, match="Confirm TDS"):
+    assert any("Tax at source worked out for 1 invoice" in line for line in result["decisions"])
+    with pytest.raises(InvoiceError, match="Confirm tax at source"):
         runs.submit_review(ledger, result["run"], finance, slug)
 
     row = ledger.execute(text("select id from tds_entry where invoice_no = :n"), {"n": invoice}).scalar_one()

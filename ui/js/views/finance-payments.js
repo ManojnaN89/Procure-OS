@@ -294,7 +294,7 @@ const FinancePayments = {
       rows: changes.map((row) => ({
         key: row.key, values: { date: row.submitted_at, status: row.callback_at ? "done" : "waiting" },
         cells: { supplier: UI.tableText(row.supplier), old: this.esc(row.old_account || "—"), new: this.esc(row.new_account),
-          by: UI.tableText(row.requested_by), date: OpsKit.day(row.submitted_at), status: this.callback(row, mayReview),
+          by: UI.tableText(row.requested_by), date: FinKit.day(row.submitted_at), status: this.callback(row, mayReview),
           actions: UI.nextStep(mayReview ? "Verify" : "View", { href: this.href("bank", { change: row.key }) }) },
       })),
     });
@@ -304,7 +304,7 @@ const FinancePayments = {
   /** Requested › Call-back › Verified: the call-back is made on the number already on file, then a second person verifies. */
   bankTrail(row) {
     const steps = [
-      { name: "Requested", done: true, lines: row.submitted_at ? [UI.date(OpsKit.day(row.submitted_at), { short: true })] : [] },
+      { name: "Requested", done: true, lines: row.submitted_at ? [UI.date(FinKit.day(row.submitted_at), { short: true })] : [] },
       { name: row.callback_at ? "Call-back done" : "Call-back", done: Boolean(row.callback_at),
         title: "Call the supplier on the number already on file" },
       { name: "Verification", done: false },
@@ -316,7 +316,7 @@ const FinancePayments = {
   bankFacts(row) {
     return [["Old account", this.esc(row.old_account || "None on file")], ["New account", this.esc(row.new_account)],
       ["IFSC", this.esc(row.ifsc || "")], ["Requested by", this.esc(row.requested_by || "")],
-      ["Date", row.submitted_at ? UI.listDate(OpsKit.day(row.submitted_at)) : ""]];
+      ["Date", row.submitted_at ? UI.listDate(FinKit.day(row.submitted_at)) : ""]];
   },
 
   /**
@@ -333,7 +333,7 @@ const FinancePayments = {
     const mayVerify = Auth.can("supplier.verify_bank");
     const header = (extra = {}) => UI.recordHeader({
       number: row.supplier_code, title: row.supplier,
-      status: FinKit.headerStatus(row.callback_at ? "Waiting for verification" : "Waiting for call-back", "waiting", FinKit.hint("bank_checks")),
+      status: UI.statusChip(row.callback_at ? "Waiting for verification" : "Waiting for call-back", "waiting", { act: true, reason: FinKit.hint("bank_checks") }),
       facts: this.bankFacts(row), trail: this.bankTrail(row), ...extra,
     });
     const draw = (tabs, wire) => {
@@ -447,7 +447,7 @@ const FinancePayments = {
     const P = PaymentsView;
     const reload = () => this.run(container, run.id, payment);
     const controls = P.runControls(run, { preview: false });
-    const head = P.runHeaderActions(controls);
+    const head = P.runHeaderActions(controls, run);
     const failed = (run.payments || []).filter((entry) => ["failed", "reversed"].includes(entry.status));
     const approvals = (run.steps || []).map((step) => ({ ...step, status: step.approved_at ? "approved" : "pending" }));
     const forms = (run.payments || []).map((entry) => {

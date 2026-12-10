@@ -383,7 +383,7 @@ const ReconciliationView = {
           UI.openPreview(box.querySelector("[data-grni-preview]"), {
             id: "grni-preview", title: line.description || "Order line", number: line.po_no,
             href: Auth.can("track.view") ? TrackView.href(line.po_no, true) : "",
-            status: FinKit.headerStatus(this.grniKinds(line)[0] === "not_received" ? "Invoiced, not received" : "Received, not invoiced", "waiting"),
+            status: UI.statusChip(this.grniKinds(line)[0] === "not_received" ? "Invoiced, not received" : "Received, not invoiced", "waiting", { act: true }),
             amount: UI.money(line[this.grniKinds(line)[0]], true),
             facets: [["Supplier", this.esc(this.supplierName(line.supplier, line.supplier_code))],
               ["Since", UI.date(line.since)], ["Days", this.esc(line.age_days)]],
@@ -544,8 +544,8 @@ const ReconciliationView = {
           const row = rows.find((entry) => entry.invoice === key);
           UI.openPreview(box.querySelector("[data-msme-preview]"), {
             id: "msme-invoice-preview", title: this.supplierName(row.supplier, row.supplier_code),
-            number: row.invoice, status: isLate(row) ? FinKit.headerStatus(`${plural(row.days_late, "day")} late`, "blocked")
-              : FinKit.headerStatus(isToday(row) ? "Due today" : `${plural(row.days_left, "day")} left`, "waiting"), amount: UI.money(row.total, true), ...this.msmeHandoff(row),
+            number: row.invoice, status: isLate(row) ? UI.statusChip(`${plural(row.days_late, "day")} late`, "blocked", { act: true })
+              : UI.statusChip(isToday(row) ? "Due today" : `${plural(row.days_left, "day")} left`, "waiting", { act: true }), amount: UI.money(row.total, true), ...this.msmeHandoff(row),
             href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}` : "",
             facets: [["Deadline", UI.date(row.deadline)], ["Accepted", UI.date(row.accepted_on)]],
             items: UI.facts([["Supplier invoice", this.esc(row.number)], ["Supplier category", this.esc(Terms.plain(row.msme_category))]]),
@@ -574,7 +574,7 @@ const ReconciliationView = {
     }
     if (id) {
       body.innerHTML = UI.backLink(this.href("statements"), "Supplier statements") +
-        '<div id="statementAction"></div><div id="stmtImportResult" role="status"></div><div id="stmtResult" data-full-statement></div>';
+        '<div id="stmtResult" data-full-statement></div><div id="statementAction" class="fin-gap-top"></div><div id="stmtImportResult" role="status"></div>';
       await this.loadVendors();
       if (!body.isConnected) return;
       this.statementImport(body);
@@ -709,7 +709,7 @@ const ReconciliationView = {
               period: UI.tableText(`${UI.listDate(row.period_from)} – ${UI.listDate(row.period_to)}`), lines: this.esc(row.lines),
               differences: differences(row)
                 ? `<span title="${this.esc(`Amount differs ${row.amount_differs} · missing in our books ${row.only_theirs} · missing on their statement ${row.only_ours}`)}">${this.esc(differences(row))}</span>` : "—",
-              date: OpsKit.day(row.imported_at), status: kind(row) === "matched" ? FinKit.status("Matched")
+              date: FinKit.day(row.imported_at), status: kind(row) === "matched" ? FinKit.status("Matched")
                 : FinKit.status("Needs review", { act: mayExplain, reason: "A line differs from our books" }),
               actions: UI.nextStep(kind(row) === "review" && mayExplain ? "Review" : "View", { data: { rowOpen: "" } }) },
           })),
@@ -746,7 +746,7 @@ const ReconciliationView = {
     const open = statement.results.filter((row) => row.outcome !== "matched" && row.row_no != null && !row.resolved_by);
     const mayExplain = Auth.can("invoice.book");
     const name = this.supplierName(statement.supplier, statement.supplier_code);
-    const status = FinKit.headerStatus(open.length ? "Needs review" : "Matched", open.length ? "waiting" : "approved", open.length ? "A line differs from our books" : "");
+    const status = UI.statusChip(open.length ? "Needs review" : "Matched", open.length ? "waiting" : "approved", { act: true, reason: open.length ? "A line differs from our books" : "" });
     const activity = statement.imported_at ? [{ title: "Statement imported", date: statement.imported_at }] : [];
     const options = {
       id: "statement-preview", title: name, status,
@@ -776,11 +776,10 @@ const ReconciliationView = {
     const result = host.querySelector("[data-statement-detail]");
     const action = host.querySelector("[data-statement-resolution]");
     const comparison = statement.comparison;
-    const summary = comparison?.imported ? UI.kpiRow([
-      { label: "Their statement", value: UI.money(comparison.theirs, true) },
-      { label: "Our books", value: UI.money(comparison.ours, true) },
-      { label: "Difference", value: UI.money(comparison.difference, true), tone: Number(comparison.difference) ? "red" : "green" },
-      { label: "Lines matched", value: `${comparison.matched} of ${comparison.imported}`, tone: "green" },
+    const summary = comparison?.imported ? FinKit.figures([
+      ["Their statement", UI.listMoney(comparison.theirs)], ["Our books", UI.listMoney(comparison.ours)],
+      ["Difference", UI.listMoney(comparison.difference), Number(comparison.difference) ? "bad" : ""],
+      ["Lines matched", escapeHtml(`${comparison.matched} of ${comparison.imported}`)],
     ], "Statement comparison totals") : "";
     result.innerHTML = summary + `<section class="card" style="margin-bottom:var(--space-3);"><div class="card-head"><h2 class="card-title">Statement comparison</h2></div>
       ${(statement.unreadable || []).length ? UI.callout("warning", "Lines that could not be read",
@@ -983,7 +982,7 @@ const ReconciliationView = {
       UI.openPreview(document.getElementById("bankPreview"), {
         id: "bank-line-preview", title: "Bank line", number: row.utr || "",
         href: row.payment_no && PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "",
-        status: FinKit.headerStatus(how[row.status] || FinKit.word(row.status), "approved"), amount: UI.money(row.amount, true),
+        status: UI.statusChip(how[row.status] || FinKit.word(row.status), "approved", { act: true }), amount: UI.money(row.amount, true),
         facets: [["Date", UI.date(row.value_date)], ["Bank note", this.esc(row.narration || "")],
           ["Payment", row.payment_no ? UI.documentNumber(row.payment_no) : ""]],
         activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [],
@@ -1013,7 +1012,7 @@ const ReconciliationView = {
       const row = rows.find((entry) => String(entry.id) === id);
       UI.openPreview(document.getElementById("bankPreview"), {
         id: "bank-line-preview", title: "Bank line", number: row.utr || "",
-        status: FinKit.headerStatus("Unmatched", "waiting"),
+        status: UI.statusChip("Unmatched", "waiting", { act: true }),
         amount: UI.money(row.amount, true),
         facets: [["Date", UI.date(row.value_date)], ["Bank note", this.esc(row.narration || "")]],
         items: row.suggestions.length ? row.suggestions.map((payment) => `<div>${UI.documentNumber(payment)}</div>`).join("") : UI.recordEmpty("No suggested payments."),

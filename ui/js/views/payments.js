@@ -1151,13 +1151,15 @@ const PaymentsView = {
    * an icon each. Reject and Cancel are the red rows at the end: they only open the reason (`<id>Open`); the red button
    * that does it (`confirm`, keyed by id) sits beside the reason field.
    */
-  runHeaderActions(controls) {
+  runHeaderActions(controls, run = null) {
     const shown = controls.parts.filter((part) => !part.code);
-    const primary = shown.find((part) => part.primary) || shown.find((part) => part.download);
+    // the bank file is the next step only while it waits to go to the bank; a paid or cancelled run has no primary
+    const fileNext = !run || (run.status === "file_generated" && !this.returnedCount(run));
+    const primary = shown.find((part) => part.primary) || (fileNext ? shown.find((part) => part.download) : undefined);
     const style = (part) => (part === primary && !part.primary ? part.html.replace('class="btn"', 'class="btn btn-primary"') : part.html);
     const rest = shown.filter((part) => part !== primary);
     const row = (part) => !part.id ? part.html
-      : FinKit.moreItem(part.label, { id: part.danger ? `${part.id}Open` : part.id, icon: part.icon, danger: part.danger });
+      : UI.moreItem(part.label, { id: part.danger ? `${part.id}Open` : part.id, icon: part.icon, danger: part.danger });
     return { primary: primary ? style(primary) : "", more: FinKit.moreOrder(rest.map(row)),
       confirm: Object.fromEntries(rest.filter((part) => part.danger).map((part) => [part.id, part.html])),
       code: controls.parts.find((part) => part.code)?.html || "" };

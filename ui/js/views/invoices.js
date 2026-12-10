@@ -440,7 +440,8 @@ const InvoicesView = {
     return [
       { key: "doc", label: "Number", type: "doc" }, { key: "supplier", label: this.supplierWord() },
       { key: "no", label: "Supplier's number", width: 130 }, { key: "due", label: "Due", type: "date" },
-      { key: "status", label: "Status", type: "status" }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn(),
+      // wide enough for "Approved for payment" and the waiting note under it
+      { key: "status", label: "Status", type: "status", width: 196 }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn(),
     ];
   },
 
@@ -548,9 +549,9 @@ const InvoicesView = {
 
   /** The status in the record header: always the pill, the same word as the list. */
   headerStatus(invoice) {
-    if (this.waitingForGoods(invoice)) return FinKit.headerStatus(invoice.block_why.words, "waiting");
-    if (invoice.status === "blocked") return FinKit.headerStatus("On hold", "blocked", UI.displayText(invoice.block_why?.detail || invoice.block_why?.words || ""));
-    return FinKit.headerStatus(this.STATUS[invoice.status] || Terms.plain(invoice.status), this.TONE[invoice.status] || "draft");
+    if (this.waitingForGoods(invoice)) return UI.statusChip(invoice.block_why.words, "waiting", { act: true });
+    if (invoice.status === "blocked") return UI.statusChip("On hold", "blocked", { act: true, reason: UI.displayText(invoice.block_why?.detail || invoice.block_why?.words || "") });
+    return UI.statusChip(this.STATUS[invoice.status] || Terms.plain(invoice.status), this.TONE[invoice.status] || "draft", { act: true });
   },
 
   recordStatus(invoice) {
@@ -1331,7 +1332,7 @@ const InvoicesView = {
     // in the header the first action is the one primary button and the rest are More rows (an icon each, the red ones
     // last); the ids stay, the handlers find them there
     const act = (id, label, icon, { danger = false } = {}) => header && (primary || danger)
-      ? FinKit.moreItem(label, { id, icon, danger })
+      ? UI.moreItem(label, { id, icon, danger })
       : `<button type="button" class="${danger ? "btn btn-danger" : cls()}" id="${id}"><i class="ti ti-${icon}" aria-hidden="true"></i>${this.esc(label)}</button>`;
     if (header && i.payment?.can_plan) actions.push(act("invPlanPayment", "Add to run", "calendar-plus"));
     if (i.can_authorise) actions.push(act("invAuthorise", "Authorise", "check"));
@@ -1342,16 +1343,16 @@ const InvoicesView = {
     }
     if (i.can_act && !decisionOnly) {
       if (i.release && i.release.allowed) actions.push(act("invRelease", "Propose release", "lock-open"));
-      if (i.status === "blocked") (header ? more : actions).push(header ? FinKit.moreItem("Analyse hold", { id: "invExplain", icon: "sparkles" })
+      if (i.status === "blocked") (header ? more : actions).push(header ? UI.moreItem("Analyse hold", { id: "invExplain", icon: "sparkles" })
         : `<button type="button" class="btn" id="invExplain"><i class="ti ti-sparkles" aria-hidden="true"></i>Analyse hold</button>`);
       actions.push(act("invRematch", "Match again", "refresh"));
       more.push(act("invCancel", "Cancel invoice", "circle-x", { danger: true }));
     }
     const notes = !decisionOnly && this.canBook() && i.type === "invoice" && i.kind !== "non_po" && !["cancelled", "paid"].includes(i.status);
     if (notes) {
-      (header ? more : actions).push(header ? FinKit.moreItem("Enter credit note", { id: "invCredit", icon: "receipt-refund" })
+      (header ? more : actions).push(header ? UI.moreItem("Enter credit note", { id: "invCredit", icon: "receipt-refund" })
         : `<button type="button" class="btn" id="invCredit">Credit note</button>`);
-      (header ? more : actions).push(header ? FinKit.moreItem("Raise debit note", { id: "invDebit", icon: "receipt" })
+      (header ? more : actions).push(header ? UI.moreItem("Raise debit note", { id: "invDebit", icon: "receipt" })
         : `<button type="button" class="btn" id="invDebit">Debit note</button>`);
     }
     if (header) return { primary: actions[0] || "", more: FinKit.moreOrder([...actions.slice(1), ...more]) };

@@ -229,10 +229,14 @@ test("server errors: the server's own sentence, never a path, a status code or a
   assert.equal(FinKit.word("some_new_state"), "Some new state");
 });
 
-test("More rows: an icon each, the red rows last, the same markup as the shared kit's row", () => {
-  const { globals } = finance();
-  const { FinKit } = globals;
-  const ordered = FinKit.moreOrder([FinKit.moreItem("Cancel invoice", { id: "c", icon: "circle-x", danger: true }), FinKit.moreItem("Match again", { id: "m", icon: "refresh" })]);
-  assert.match(ordered[0], /^<button type="button" class="btn btn-sm" id="m"><i class="ti ti-refresh" aria-hidden="true"><\/i>Match again<\/button>$/);
-  assert.match(ordered[1], /class="btn btn-sm is-danger" id="c"/);
+test("More rows: the shared kit's row, the red rows last; a paid run has no primary button", () => {
+  const { globals, Payments } = finance();
+  const { FinKit, UI } = globals;
+  const ordered = FinKit.moreOrder([UI.moreItem("Cancel invoice", { id: "c", icon: "circle-x", danger: true }), UI.moreItem("Match again", { id: "m", icon: "refresh" })]);
+  assert.match(ordered[0], /id="m"/);
+  assert.match(ordered[1], /is-danger[^>]*id="c"|id="c"[^>]*is-danger/);
+  const controls = Payments.runControls({ has_file: true, pending_tds_invoices: [] }, { preview: false });
+  assert.equal(Payments.runHeaderActions(controls, { status: "paid", payments: [] }).primary, "", "nothing left to do on a paid run");
+  assert.match(Payments.runHeaderActions(controls, { status: "file_generated", payments: [] }).primary, /id="downloadFile"/);
+  assert.ok(Payments.runHeaderActions(controls, { status: "paid", payments: [] }).more.some((html) => /id="downloadFile"/.test(html)));
 });
