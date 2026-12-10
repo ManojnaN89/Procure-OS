@@ -106,7 +106,8 @@ cost_centres:
 
 # A purchase request up to Rs 50,000 approves itself from 1 Nov 2026 (REQ-01 v2, REQ-B1 v2); above it the Manager decides
 # (REQ-02 v2, REQ-B2 v2). The history generator takes the first row that fits a value, not the date, so the old versions
-# stay above the new ones.
+# stay above the new ones. A price above the order is the buyer's to accept or reject, any size, from 9 Dec 2026 (VAR-01 v2,
+# owner decision 9 Dec, re-confirmed 11 Dec).
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
@@ -122,7 +123,8 @@ approval_rules: |
   PO-01,po,0.00,100000.00,ANY,ANY,ANY,ANY,buyer,2,2026-11-01,
   PO-02,po,100000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   POA-01,po_amendment,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
-  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
+  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,2026-12-08
+  VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,buyer,2,2026-12-09,
   SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,finance,1,2025-04-01,
@@ -194,6 +196,7 @@ settings:
   - [non_po_duplicate_window_days, "7", "A bill without an order with the same supplier, category and total within this many days of another is asked about"]
   - [ppv_recognition, invoice, "When accounting PPV is recognised: invoice (default), receipt or both"]
   - [accounts_export_format, generic_csv, The accounting export file format]
+  - [bank_charges_gl, "5600", The GL account a bank charge on the bank statement is booked to]
 
 # Versioned as a set (task 3.2): version 1 is the full set; a later version copies the one before it with its
 # changes [key, category, value]. A match keeps the version in force on the day the invoice was received.

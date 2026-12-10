@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from p2p.formulas import matching as rules
-from p2p.formulas.money import format_qty
+from p2p.formulas.money import format_inr, format_qty
 
 NEW_STATUSES = frozenset({"received", "matched", "awaiting_authorisation", "awaiting_approval"})
 
@@ -73,8 +73,16 @@ def hold_words(cause: str | None, fallback: str = "") -> str:
     return HOLD_WORDS.get(cause or "", fallback)
 
 
-def waiting_for(fix: str | None, *, release_pending: bool = False, duplicate: bool = False) -> str:
-    """Who a held invoice waits for. A release proposal waits for the Manager; a duplicate waits for Finance itself."""
+PRICE_CAUSE = "price_mismatch"
+
+
+def waiting_for(
+    fix: str | None, *, release_pending: bool = False, duplicate: bool = False, cause: str | None = None
+) -> str:
+    """Who a held invoice waits for. A price above the order is the buyer's, any size (owner 9 and 11 Dec), also while
+    the price acceptance waits; another release proposal waits for the Manager; a duplicate waits for Finance itself."""
+    if cause == PRICE_CAUSE:
+        return "Buyer"
     if release_pending:
         return "Manager"
     if duplicate:
@@ -141,3 +149,36 @@ def invoice_flags(
         out.append({"kind": "small_supplier", "tone": tone,
                     "text": f"Small supplier: pay by {msme_deadline.day} {msme_deadline:%b %Y}"})  # fmt: skip
     return out
+
+
+def ways_to_clear(
+    *,
+    supplier: str,
+    buyer: str | None,
+    variance: Decimal | None,
+    accept_by: str | None,
+    accept_role: str | None,
+    accept_rule: str | None,
+    accept_on_invoice: bool,
+) -> list[dict[str, str]]:
+    """The three ways a price hold is cleared, one is enough, each with who decides (owner 11 Dec). The buyer has the
+    hold: the buyer asks the supplier, accepts the price (or, when the rule says the price cannot be accepted on the
+    invoice, amends the order) or decides to recover the difference. Finance only enters or raises the note."""
+    who = buyer or "The buyer"
+    over = f" {format_inr(variance)} plus GST" if variance is not None else " the difference plus GST"
+    if accept_on_invoice:
+        named = accept_by or "the person the price rule names"
+        rule = f" (rule {accept_rule})" if accept_rule else ""
+        accept = {"way": "accept_price", "words": "Accept the invoiced price and pay as invoiced",
+                  "decides": f"{named} ({accept_role or 'approver'}) approves{rule}", "action": "accept_price"}  # fmt: skip
+    else:
+        accept = {"way": "accept_price", "words": "Accept the invoiced price by amending the order",
+                  "decides": f"{who} amends the order; the amendment rule decides{f' ({accept_rule})' if accept_rule else ''}",
+                  "action": "amend_po"}  # fmt: skip
+    return [
+        {"way": "credit_note", "words": f"{supplier} sends a credit note or a corrected invoice; paid at the order price",
+         "decides": f"{who} asks {supplier}; Finance enters the note", "action": "ask_supplier"},
+        accept,
+        {"way": "debit_note", "words": f"Pay the order price and recover{over}",
+         "decides": f"{who} decides; Finance raises the debit note", "action": "debit_note"},
+    ]  # fmt: skip

@@ -17,6 +17,7 @@ from stock_scenarios_support import DATASETS, Run, drop, scenarios
 
 from p2p.approvals import budget_ledger, budget_periods
 from p2p.formulas.calendar import pin_today
+from p2p.invoices import period_close
 from p2p.main import app
 from p2p.masters.importer import import_masters
 from p2p.orders import changes
@@ -224,6 +225,14 @@ def _invoice(r: Run, po_no: str, line_no: int, taxable: Decimal, *, freight: Dec
     return no
 
 
+def _accept_open(r: Run, *periods: str) -> None:
+    """Finance accepts every close check still open (owner 11 Dec: a month closes only when each is done or accepted)."""
+    for period in periods:
+        for check in period_close.preview(r.s, period)["checks"]:
+            if check["status"] == "open":
+                period_close.accept_check(r.s, period, check["key"], r.uid("U05"), "Checked for the test")
+
+
 def test_locked_months_take_no_postings_and_adjustments_need_a_second_person(a0: Run, tmp_path: Path) -> None:
     r = a0
     pin_today(date(2026, 12, 7))
@@ -238,6 +247,7 @@ def test_locked_months_take_no_postings_and_adjustments_need_a_second_person(a0:
     ]  # Oct, Nov, Dec (current: not ended)
     assert client.post("/api/budgets/periods/2026-11/lock", json={"reason": "x"}, headers=buyer).status_code == 403
     assert client.post("/api/budgets/periods/2026-11/lock", json={}, headers=finance).status_code == 422
+    _accept_open(r, "2026-11")
     done = client.post("/api/budgets/periods/2026-11/lock", json={"reason": "Month-end close"}, headers=finance)
     assert done.status_code == 200 and done.json()["locked_by"] == "U05"
     assert client.post("/api/budgets/periods/2026-12/lock", json={"reason": "x"}, headers=finance).status_code == 422
@@ -294,6 +304,7 @@ def test_the_year_end_carries_open_commitments_and_lets_unspent_budget_lapse(a0:
     assert client.post("/api/budgets/years/2026-27/close", json={}, headers=finance).status_code == 422
     pin_today(date(2027, 4, 5))
     assert client.post("/api/budgets/years/2027-28/close", json={}, headers=finance).status_code == 422
+    _accept_open(r, "2026-11", "2026-12", "2027-01", "2027-02", "2027-03")
     closed = client.post("/api/budgets/years/2026-27/close", json={"note": "Year end"}, headers=finance)
     assert closed.status_code == 200, closed.text
     got = closed.json()

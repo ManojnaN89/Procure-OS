@@ -20,12 +20,14 @@ from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
 from p2p.formulas.invoice_holds import (
+    PRICE_CAUSE,
     WAITING_WORDS,
     hold_words,
     invoice_flags,
     order_difference,
     queue_of,
     waiting_for,
+    ways_to_clear,
 )
 from p2p.formulas.matching import judge_line, tolerance_for
 from p2p.formulas.money import format_qty, round_money
@@ -36,7 +38,7 @@ from p2p.invoices import service as invoices
 from p2p.invoices.trace import People
 from p2p.orders import invoice_price
 from p2p.platform import input_policy, routing, settings, timeline
-from p2p.platform.permissions import INVOICES, can_anywhere, reads, refused, require
+from p2p.platform.permissions import INVOICES, PermissionDenied, can_anywhere, reads, refused, require
 from p2p.platform.rows import rows as _rows
 from p2p.receiving import kinds
 
@@ -213,6 +215,7 @@ def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = Fal
         if found:
             cause = found.cause.replace("_", " ").capitalize()
             code, fix, waiting = found.cause, found.fix, found.waiting and not release_pending
+    price = code == PRICE_CAUSE
     if invoice["block_reason"] == "GSTIN missing":
         cause = "GSTIN missing"
     elif cause in {"Wrong gstin", "Gstin mismatch"}:
@@ -222,9 +225,37 @@ def _block_why(db: Session, invoice: dict[str, Any], release_pending: bool = Fal
         "next_action": action,
         "detail": invoice["block_reason"],
         "words": WAITING_WORDS if waiting else hold_words(code, cause),
-        "waiting_for": waiting_for(fix, release_pending=release_pending, duplicate=block == "duplicate"),
+        "waiting_for": waiting_for(
+            fix, release_pending=release_pending, duplicate=block == "duplicate", cause=code
+        ),  # fmt: skip
         "waiting": waiting,
+        "code": code,
+        # a price hold is the buyer's (owner 9 and 11 Dec): Finance sees who has it and has nothing to do on it
+        "with": _price_holder(db, invoice["no"], release_pending) if price else None,
     }
+
+
+def _price_holder(db: Session, no: str, release_pending: bool) -> dict[str, str] | None:
+    """Who a price hold is with: the person a waiting price acceptance names, else the order's buyer."""
+    if release_pending:
+        found = db.execute(
+            text(
+                "select payload->>'approver', payload->>'band' from proposal where action = 'invoice.release_block' "
+                "and status = 'pending' and payload->>'invoice' = :n"
+            ),
+            {"n": no},
+        ).first()
+        if found and found[0]:
+            role = "Buyer" if found[1] == "buyer" else releases.role_of(db, str(found[0]))
+            return {"code": str(found[0]), "name": name_of(db, str(found[0])), "role": role}
+    buyer = db.execute(
+        text(
+            "select p.buyer from invoice_line l join po p on p.no = l.po_no where l.invoice_no = :n "
+            "and p.buyer is not null order by p.no limit 1"
+        ),
+        {"n": no},
+    ).scalar()
+    return {"code": str(buyer), "name": name_of(db, str(buyer)), "role": "Buyer"} if buyer else None
 
 
 def _releasing(db: Session) -> set[str]:
@@ -432,6 +463,21 @@ def non_po_options(
     ]
 
 
+def _ways(db: Session, invoice: dict[str, Any], release: dict[str, Any]) -> list[dict[str, str]]:
+    """The three ways to clear a price hold, each with who decides (owner 11 Dec)."""
+    holder = _price_holder(db, invoice["no"], False)
+    variance = release.get("variance")
+    return ways_to_clear(
+        supplier=str(invoice["supplier"]),
+        buyer=holder["name"] if holder else None,
+        variance=Decimal(variance) if variance is not None else None,
+        accept_by=release.get("approver_name"),
+        accept_role=release.get("role"),
+        accept_rule=release.get("rule"),
+        accept_on_invoice=release.get("band") != "amend",
+    )
+
+
 @router.get("/invoices/{no}")
 def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     if not invoices.can_read(db, ctx.user_id, no):
@@ -516,6 +562,8 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     can_work = can_anywhere(db, ctx.user_id, "invoice.match")
     can_authorise, can_approve = non_po.may(db, no, ctx.user_id) if i["kind"] == "non_po" else (False, False)
     checks = budget.check_invoice(db, no, business_today()) if i["kind"] == "non_po" else []
+    held_why = _block_why(db, i, bool(pending))
+    price_hold = bool(held_why and held_why["code"] == PRICE_CAUSE)
     detail: dict[str, Any] = {
         "id": i["no"],
         "type": i["type"],
@@ -533,7 +581,7 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "status": i["status"],
         "block": i["payment_block"],
         "reason": i["block_reason"],
-        "block_why": _block_why(db, i, bool(pending)),
+        "block_why": held_why,
         "duplicate_of": i["duplicate_of"],
         "suspect_of": i["suspect_of"],
         "not_duplicate_reason": i["not_duplicate_reason"],
@@ -635,7 +683,13 @@ def get_invoice(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
         "release": release,
         "pending_release": pending[0] if pending else None,
         "can_enter": can_anywhere(db, ctx.user_id, "invoice.book"),
-        "can_act": can_work and i["status"] == "blocked" and i["payment_block"] != "duplicate" and not pending,
+        "can_act": can_work
+        and i["status"] == "blocked"
+        and i["payment_block"] != "duplicate"
+        and not pending
+        and not price_hold,
+        "can_decide_price": price_hold and not pending and can_anywhere(db, ctx.user_id, "po.create"),
+        "ways_to_clear": _ways(db, i, release) if price_hold else [],
         "can_authorise": can_authorise,
         "can_approve": can_approve,
     }
@@ -897,6 +951,29 @@ def amend_po(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, An
 def ask_supplier(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
     """Ask the supplier for a corrected invoice or a credit note; the invoice stays held with that reason."""
     return _error(lambda: invoice_price.ask_supplier(db, ctx.slug, no, ctx.user_id, str(payload.get("note") or "")))
+
+
+@router.post("/invoices/{no}/price-decision")
+def price_decision(no: str, payload: dict[str, Any], db: Db, ctx: Ctx) -> dict[str, Any]:
+    """The buyer's decision on a price hold (owner 9 and 11 Dec): accept the invoiced price (a proposal the buyer the
+    price rule names approves) or reject it (the supplier is asked for a credit note or a corrected invoice)."""
+    decision = str(payload.get("decision") or "")
+    reason = str(payload.get("reason") or "")
+    if decision not in ("accept", "reject"):
+        raise HTTPException(422, "decision is accept or reject")
+    if not can_anywhere(db, ctx.user_id, "po.create"):
+        raise refused("po.create")
+    if decision == "reject":
+        return _error(lambda: invoice_price.ask_supplier(db, ctx.slug, no, ctx.user_id, reason))
+
+    def accept() -> dict[str, Any]:
+        try:
+            return releases.accept_price(db, ctx.slug, no, reason, ctx.user_id)
+        except PermissionDenied as exc:
+            db.rollback()
+            raise HTTPException(403, str(exc)) from None
+
+    return _error(accept)
 
 
 @router.post("/invoices/{no}/query")

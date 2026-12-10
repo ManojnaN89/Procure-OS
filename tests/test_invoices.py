@@ -786,7 +786,8 @@ def test_ap_works_a_blocked_invoice_over_the_api_and_the_price_rule_person_appro
     }  # fmt: skip
     no = client.post("/api/invoices", json=body, headers=h_ap).json()["invoice"]
     detail = client.get(f"/api/invoices/{no}", headers=h_ap).json()
-    assert (detail["status"], detail["block"], detail["can_act"]) == ("blocked", "match", True) and "price" in detail[
+    # a price hold is the buyer's (owner 11 Dec): Finance sees it with no action
+    assert (detail["status"], detail["block"], detail["can_act"]) == ("blocked", "match", False) and "price" in detail[
         "reason"
     ].lower()
     assert detail["block_why"]["cause"] == "Price mismatch"

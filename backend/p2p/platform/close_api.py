@@ -205,7 +205,7 @@ def period(
     period: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("payment.view"))]
 ) -> dict[str, Any]:
     try:
-        return wire(period_close.preview(db, period))  # type: ignore[no-any-return]
+        return wire(period_close.preview(db, period, user_id=ctx.user_id))  # type: ignore[no-any-return]
     except period_close.PeriodCloseError as exc:
         raise _refused(exc) from None
 
@@ -222,6 +222,32 @@ def close_period(period: str, body: CloseIn, db: Db, ctx: Close) -> dict[str, An
         db.rollback()
         raise _refused(exc) from None
     except accounting_export.ExportError as exc:
+        db.rollback()
+        raise _refused(exc) from None
+
+
+class AcceptIn(BaseModel):
+    reason: str | None = None
+
+
+@router.post("/close/periods/{period}/checks/{key}/accept")
+def accept_check(period: str, key: str, body: AcceptIn, db: Db, ctx: Close) -> dict[str, Any]:
+    """Finance accepts an open close check with a written reason (owner 11 Dec, close rule A)."""
+    try:
+        return wire(period_close.accept_check(db, period, key, ctx.user_id, body.reason))  # type: ignore[no-any-return]
+    except period_close.PeriodCloseError as exc:
+        db.rollback()
+        raise _refused(exc) from None
+
+
+@router.post("/close/periods/{period}/checks/{key}/remind")
+def remind_check(
+    period: str, key: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("payment.view"))]
+) -> dict[str, Any]:
+    """Remind the person a close check is with: a task in their to-do list, once a business day."""
+    try:
+        return wire(period_close.remind_check(db, ctx.slug, period, key, ctx.user_id))  # type: ignore[no-any-return]
+    except period_close.PeriodCloseError as exc:
         db.rollback()
         raise _refused(exc) from None
 

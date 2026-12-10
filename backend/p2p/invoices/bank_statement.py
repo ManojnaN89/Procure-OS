@@ -25,7 +25,7 @@ from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
 from p2p.invoices import settlement
 from p2p.invoices.service import InvoiceError
-from p2p.platform import audit, tasks, users
+from p2p.platform import audit, settings, tasks, users
 from p2p.platform.sod import user
 
 D = Decimal
@@ -331,8 +331,12 @@ def _unsettled(db: Session) -> list[rules.Candidate]:
     ]
 
 
+CHOICES = ("match", "bank_charge", "not_ours")
+
+
 def open_lines(db: Session) -> list[dict[str, Any]]:
-    """Bank lines nobody has matched yet, each with the payments it could be (same amount; named ones first)."""
+    """Bank lines nobody has matched yet, each with the payments it could be (same amount; named ones first) and the
+    choices a person has: match it to a payment, a bank charge (withdrawals only) or not ours."""
     candidates = _unsettled(db)
     out = []
     for r in db.execute(
@@ -342,7 +346,15 @@ def open_lines(db: Session) -> list[dict[str, Any]]:
         )
     ).mappings():
         said = f"{r['narration'] or ''} {r['utr'] or ''}"
-        out.append({**dict(r), "suggestions": rules.suggest(D(r["amount"]), said, r["value_date"], candidates)})
+        debit = r["direction"] == "debit"
+        out.append({
+            **dict(r),
+            "withdrawal": r["amount"] if debit else None,
+            "deposit": None if debit else r["amount"],
+            # what a person may say the line is: a payment and a bank charge are withdrawals only
+            "choices": list(CHOICES if debit else ("not_ours",)),
+            "suggestions": rules.suggest(D(r["amount"]), said, r["value_date"], candidates),
+        })  # fmt: skip
     return out
 
 
@@ -400,13 +412,8 @@ def confirm(
     return {"line": line_id, "payment": payment_no, "run_paid": done == "paid"}
 
 
-def not_ours(
-    db: Session, line_id: int, reason: str | None, user_id: int, *, tenant: str | None = None
-) -> dict[str, Any]:
-    """A person says an open bank line is no payment of ours (bank charges); its task completes when none is left."""
-    why = (reason or "").strip()
-    if not why:
-        raise InvoiceError("a reason is needed to mark a bank line as not ours")
+def _open_line(db: Session, line_id: int) -> dict[str, Any]:
+    """The bank line, locked, refused unless nobody has decided on it yet."""
     line = (
         db.execute(text("select * from bank_statement_line where id = :i for update"), {"i": line_id})
         .mappings()
@@ -416,16 +423,27 @@ def not_ours(
         raise InvoiceError(f"bank line {line_id} does not exist")
     if line["status"] != "open":
         raise InvoiceError(f"bank line {line_id} is already {line['status']}")
+    return dict(line)
+
+
+def _settle_outside(
+    db: Session, line_id: int, user_id: int, status: str, why: str, *, gl_code: str | None = None
+) -> dict[str, Any]:
+    """Record an open line as no payment of ours (not ours, or a bank charge to `gl_code`); its task completes when no
+    line is left open."""
     db.execute(
         text(
-            "update bank_statement_line set status = 'not_ours', why = :w, confirmed_by = :u, confirmed_at = now() "
-            "where id = :i"
+            "update bank_statement_line set status = :s, why = :w, gl_code = :g, confirmed_by = :u, "
+            "confirmed_at = now() where id = :i"
         ),
-        {"w": why, "u": str(user_id), "i": line_id},
+        {"s": status, "w": why, "g": gl_code, "u": str(user_id), "i": line_id},
     )
+    after: dict[str, Any] = {"status": status, "reason": why}
+    if gl_code:
+        after["gl_code"] = gl_code
     audit.record(
-        db, user(user_id), "bank_statement.not_ours", "bank_statement_line", str(line_id),
-        before={"status": "open"}, after={"status": "not_ours", "reason": why},
+        db, user(user_id), f"bank_statement.{status}", "bank_statement_line", str(line_id),
+        before={"status": "open"}, after=after,
     )  # fmt: skip
     db.commit()
     left = int(db.execute(text("select count(*) from bank_statement_line where status = 'open'")).scalar_one())
@@ -434,4 +452,39 @@ def not_ours(
             text("select id from task where kind = 'bank_statement_lines' and status in ('open', 'overdue')")
         ).all():
             tasks.complete_task(db, int(task_id), user_id)
-    return {"line": line_id, "status": "not_ours", "open_left": left}
+    return {"line": line_id, "status": status, "open_left": left, **({"gl_code": gl_code} if gl_code else {})}
+
+
+def not_ours(
+    db: Session, line_id: int, reason: str | None, user_id: int, *, tenant: str | None = None
+) -> dict[str, Any]:
+    """A person says an open bank line is no payment of ours, with a reason."""
+    why = (reason or "").strip()
+    if not why:
+        raise InvoiceError("a reason is needed to mark a bank line as not ours")
+    _open_line(db, line_id)
+    return _settle_outside(db, line_id, user_id, "not_ours", why)
+
+
+def bank_charges_account(db: Session) -> dict[str, str] | None:
+    """The GL account bank charges are booked to (the setting `bank_charges_gl`), when it names an account."""
+    code = settings.value(db, "bank_charges_gl", "").strip()
+    if not code:
+        return None
+    name = db.execute(text("select name from gl_account where code = :c"), {"c": code}).scalar()
+    return {"code": code, "name": str(name)} if name is not None else None
+
+
+def bank_charge(
+    db: Session, line_id: int, reason: str | None, user_id: int, *, tenant: str | None = None
+) -> dict[str, Any]:
+    """A person says an open withdrawal is a bank charge: it is booked to the bank charges account, which the line
+    keeps (the accounting export reads it from the line, so a later change of the setting rewrites nothing)."""
+    line = _open_line(db, line_id)
+    if line["direction"] != "debit":
+        raise InvoiceError("only a withdrawal can be a bank charge; a deposit may be a return")
+    account = bank_charges_account(db)
+    if account is None:
+        raise InvoiceError("set the bank charges account first (company setting bank_charges_gl)")
+    why = (reason or "").strip() or "Bank charge"
+    return _settle_outside(db, line_id, user_id, "bank_charge", why, gl_code=account["code"])

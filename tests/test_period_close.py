@@ -58,6 +58,13 @@ def closing(ledger: Session) -> Session:  # noqa: F811
     return ledger
 
 
+def accept_open(world: Session, period: str = "2026-11", today: date = date(2026, 12, 3)) -> None:
+    """Finance accepts every close check still open (owner 11 Dec: a month closes only when each is done or accepted)."""
+    for check in period_close.preview(world, period, today)["checks"]:
+        if check["status"] == "open":
+            period_close.accept_check(world, period, check["key"], 1, "Checked for the test", today)
+
+
 def test_given_the_last_day_of_the_month_when_previewed_then_it_has_not_ended_and_the_first_is_open(
     closing: Session,
 ) -> None:
@@ -75,6 +82,7 @@ def test_given_a_month_not_ended_or_out_of_order_when_closed_then_it_is_refused(
     with pytest.raises(period_close.PeriodCloseError, match="lock 2026-11 first") as early:
         period_close.close(closing, "2026-12", 1, "Early")
     assert early.value.status == 409
+    accept_open(closing)
     period_close.close(closing, "2026-11", 1, "November closed", today=date(2026, 12, 3))
     # its predecessor is locked now; December itself has not ended (422)
     with pytest.raises(period_close.PeriodCloseError, match="has not ended"):
@@ -94,6 +102,7 @@ def test_given_received_and_not_invoiced_when_november_is_closed_then_grni_is_fr
     po_no, _ = _goods(closing, qty="10", price="100")  # received, not invoiced: 1,000.00 at the order price
 
     seen = period_close.preview(closing, "2026-11")
+    accept_open(closing)
     done = period_close.close(closing, "2026-11", 1, "Month-end close", today=date(2026, 12, 3))
 
     assert any(w["code"] == "not_booked" for w in seen["warnings"]) is False
@@ -119,6 +128,7 @@ def test_given_a_month_with_no_documents_when_closed_then_it_has_zero_vouchers_a
     closing: Session,
 ) -> None:
     pin_today(date(2026, 12, 3))
+    accept_open(closing)
 
     done = period_close.close(closing, "2026-11", 1, "Nothing happened", today=date(2026, 12, 3))
 
@@ -129,6 +139,7 @@ def test_given_a_month_with_no_documents_when_closed_then_it_has_zero_vouchers_a
 def test_the_block_three_lock_route_does_the_same_work(closing: Session) -> None:
     pin_today(date(2026, 12, 3))
     _goods(closing, qty="10", price="100")
+    accept_open(closing)
 
     done = budget_periods.lock(closing, "2026-11", 1, "Month-end through the budget panel", date(2026, 12, 3))
 
@@ -142,6 +153,7 @@ def test_given_a_document_dated_in_a_closed_month_when_exported_later_then_it_la
 ) -> None:
     """ME2: the November final export does not change; the invoice dated 30 November is in December's export."""
     pin_today(date(2026, 12, 3))
+    accept_open(closing)
     done = period_close.close(closing, "2026-11", 1, "Closed before the invoice came", today=date(2026, 12, 3))
     november = accounting_export.file(closing, "2026-11", "final", 1)["content"]
     po_no, _ = _goods(closing, qty="10", price="100")
@@ -166,6 +178,7 @@ def test_given_an_export_that_cannot_be_made_when_the_month_is_closed_then_nothi
     closing.execute(text("delete from ledger_map where purpose = 'payable_other'"))
     closing.commit()
     measures = closing.execute(text("select count(*) from price_measure")).scalar_one()  # booking's own rows
+    accept_open(closing)
 
     with pytest.raises(accounting_export.ExportError, match="map 'payable_other'"):
         period_close.close(closing, "2026-11", 1, "Should not half-close", today=date(2026, 12, 3))

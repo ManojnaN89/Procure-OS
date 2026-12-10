@@ -228,6 +228,31 @@ def _payment_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger])
     return out
 
 
+def _bank_charge_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger]) -> list[journal.Voucher]:
+    """Bank statement lines a person recorded as bank charges, each to the GL account it kept."""
+    locked = set(budget_periods.locks(db))
+    done = _exported_docs(db)
+    out: list[journal.Voucher] = []
+    for r in db.execute(
+        text(
+            "select id, value_date, amount, gl_code, coalesce(narration, utr, '') as said from bank_statement_line "
+            "where status = 'bank_charge' and value_date is not null and value_date <= :end order by id"
+        ),
+        {"end": _month_end(period)},
+    ).mappings():
+        no = f"BANK-{r['id']}"
+        if not _in_period(r["value_date"], period, locked) or ("bank_charge", no) in done:
+            continue
+        out.append(
+            journal.bank_charge(
+                no=no, on=r["value_date"], event_period=_period_of(r["value_date"]), gl_code=str(r["gl_code"]),
+                amount=Decimal(r["amount"]), narration=f"Bank charge: {r['said']}"[:200], bank_account="CBA-01",
+                maps=maps,
+            )
+        )  # fmt: skip
+    return out
+
+
 def _accruals(
     db: Session, period: str, grni: list[dict[str, Any]], maps: dict[str, journal.Ledger]
 ) -> list[journal.Voucher]:
@@ -262,7 +287,11 @@ def build(db: Session, period: str, *, grni: list[dict[str, Any]] | None = None)
     end = _month_end(period)
     maps = _ledgers(db, end)
     try:
-        vouchers = _purchase_vouchers(db, period, maps) + _payment_vouchers(db, period, maps)
+        vouchers = (
+            _purchase_vouchers(db, period, maps)
+            + _payment_vouchers(db, period, maps)
+            + _bank_charge_vouchers(db, period, maps)
+        )
         if grni is not None:
             vouchers += _accruals(db, period, grni, maps)
     except journal.UnmappedLedger as exc:
