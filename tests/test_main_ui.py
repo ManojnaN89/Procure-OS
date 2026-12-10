@@ -1196,11 +1196,11 @@ def test_an_approved_request_is_sourced_and_its_rfq_shows_the_suppliers_waiting_
         row.locator('[data-column="item"] button[data-row-open]').click()
         expect(page).to_have_url(f"{URL}/{direct}")
         expect(page.get_by_role("button", name="Confirm and send", exact=True)).to_be_enabled()
-        suppliers = page.get_by_role("table", name="Invited suppliers", exact=True)
+        suppliers = page.get_by_role("table", name="Suppliers asked", exact=True)
         names = suppliers.locator("tbody tr")
         expect(names).to_have_count(3)
         expect(names.first).to_contain_text("Alpha <b>Traders</b>")  # shown as typed
-        expect(names.first.locator('[data-column="state"]')).to_have_text("To send")
+        expect(names.first.locator('[data-column="sent"]')).to_have_text("Not sent yet")
         expect(suppliers.locator("b")).to_have_count(0)
         assert page.problems == []  # type: ignore[attr-defined]
     finally:
@@ -1324,7 +1324,7 @@ def test_the_buyer_compares_quotes_and_awards_and_the_approver_signs_the_purchas
         expect(matrix.locator("thead th[data-supplier]").first).to_have_attribute("data-supplier", "S1")  # first column
         expect(matrix).to_contain_text("₹108.00")  # 108 beats 110
         expect(quotes.get_by_label("Hide identical rows")).to_be_checked()
-        expect(quotes.locator("details[data-why] summary")).to_contain_text("Recommended: Alpha Traders")
+        expect(quotes.locator(".rfq-reco")).to_contain_text("Recommended: Alpha Traders")  # the banner above the table
         quotes.get_by_role("button", name=re.compile(r"^▸ More details")).click()  # landed cost sits under More details
         quotes.get_by_label(
             "Hide identical rows"

@@ -553,13 +553,6 @@ export function install(view) {
     originalWire.call(this, host, rfq);
     void fillOfferEvidence(host, rfq);
   };
-  const originalInvitation = view.suppliersInsight;
-  view.suppliersInsight = function (rfq) {
-    const groups = Map.groupBy(rfq.lines || [], ({ reason, route }) => JSON.stringify([reason, route]));
-    return originalInvitation.call(this, { ...rfq, lines: [...groups.values()].map((group) => ({
-      ...group[0], name: group.length === rfq.lines?.length ? "All items" : group.map((line) => line.name).join(", "),
-    })) });
-  };
   const requestRoutes = () => installRequestRoutes(typeof RequisitionsView === "undefined" ? null : RequisitionsView);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", requestRoutes, { once: true });
   else requestRoutes();

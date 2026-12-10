@@ -68,3 +68,13 @@ def test_a_header_that_cannot_be_read_is_none() -> None:
     assert _verdict("")["verdict"] == "none"
     assert _verdict(f"{OURS}; garbage without equals")["verdict"] == "none"
     assert _verdict(f"{OURS} (comment); dmarc=pass (p=none) header.from=punecopper.example")["verdict"] == "pass"
+
+
+def test_the_buyer_reads_a_plain_warning_unless_the_sender_passed() -> None:
+    assert sender_auth.warning({"verdict": "pass"}) is None
+    for auth in ({"verdict": "none"}, {"verdict": "fail"}, {}, None):
+        assert sender_auth.warning(auth) == sender_auth.NOT_CONFIRMED
+    assert (
+        "authenticated" not in sender_auth.NOT_CONFIRMED
+        and "Check before using these prices" in sender_auth.NOT_CONFIRMED
+    )

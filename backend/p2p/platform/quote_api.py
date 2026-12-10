@@ -4,6 +4,7 @@ request screens show of them. Services in sourcing/closing.py, sourcing/service.
 sourcing/notes.py."""
 
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote as urlquote
@@ -16,8 +17,10 @@ from sqlalchemy.orm import Session
 
 from p2p.agents import recommendations
 from p2p.approvals import outcome
+from p2p.formulas import sender_auth
 from p2p.formulas.calendar import business_now, business_today
-from p2p.orders.quotes import Comparison, comparison_workbook
+from p2p.orders.quotes import Comparison, QuoteInput, QuoteLineInput, comparison_workbook
+from p2p.orders.quotes import preview as quote_preview_figures
 from p2p.platform import emails, permissions, routing, storage, timeline
 from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
@@ -32,6 +35,7 @@ from p2p.sourcing import (
     rfq_document,
 )
 from p2p.sourcing import service as sourcing
+from p2p.suppliers import scoring
 
 router = APIRouter(prefix="/api", tags=["quotes"])
 Db = Annotated[Session, Depends(routing.tenant_session)]
@@ -102,6 +106,43 @@ def draft_source(
     except quote_sources.SourceMissing:
         raise HTTPException(404, "Quote source not found") from None
     return source_response(sources, ctx.slug, document, mode)
+
+
+# ---- the live totals of a quote a buyer is typing (nothing is saved) ------------------------------------------------
+
+
+class PreviewLine(BaseModel):
+    rfq_line_no: int
+    unit_price: Decimal = Field(ge=0)
+    discount_pct: Decimal = Field(default=Decimal(0), ge=0, le=100)
+    gst_rate: Decimal = Field(ge=0, le=100)
+    qty: Decimal | None = Field(default=None, gt=0)
+
+
+class PreviewQuote(BaseModel):
+    supplier_code: str
+    freight: Decimal = Field(default=Decimal(0), ge=0)
+    packing_forwarding: Decimal = Field(default=Decimal(0), ge=0)
+    insurance: Decimal = Field(default=Decimal(0), ge=0)
+    one_off_charge: Decimal = Field(default=Decimal(0), ge=0)
+    lines: list[PreviewLine] = Field(max_length=500)
+
+
+@router.post("/rfqs/{no}/quote-preview", dependencies=[reads("quotations")])
+def buyer_quote_preview(no: str, body: PreviewQuote, db: Db) -> dict[str, Any]:
+    """Line totals, GST and the total of a quote while a buyer types it, with the comparison's arithmetic."""
+    data = QuoteInput(
+        supplier_code=body.supplier_code,
+        lines=[
+            QuoteLineInput(line.rfq_line_no, line.unit_price, line.gst_rate, line.discount_pct, qty=line.qty)
+            for line in body.lines
+        ],
+        freight=body.freight,
+        packing_forwarding=body.packing_forwarding,
+        insurance=body.insurance,
+        one_off_charge=body.one_off_charge,
+    )
+    return quote_preview_figures(db, no, data)
 
 
 # ---- the request as the supplier gets it, and the mail before it goes (D42) ----------------------------------------
@@ -280,6 +321,14 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _scores(db: Session, today: date, codes: list[str]) -> dict[str, str]:
+    """The supplier score (0 to 100, from our own orders) of each supplier a buyer may add, where there is one."""
+    if not codes:
+        return {}
+    scores = scoring.score_all(db, today)
+    return {code: str(scores[code].total) for code in codes if code in scores}
+
+
 def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, comparison: Comparison) -> dict[str, Any]:
     """What block 6 adds to the RFQ page: whether it has closed, how each quote came, the records, the open case."""
     no = str(rfq["no"])
@@ -294,6 +343,7 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
             "received_on": _iso(q["received_on"]), "received_at": _iso(q["received_at"]),
             "valid_until": _iso(q["valid_until"]),
             "entered_by_name": q["entered_by_name"],
+            "sender_warning": sender_auth.warning(q["sender_auth"]) if q["channel"] == "email" else None,
         }
         for q in db.execute(
             text(
@@ -314,25 +364,28 @@ def rfq_extras(db: Session, rfq: dict[str, Any], ctx: routing.TenantContext, com
     sent = rfq["status"] == "sent"
     # the same tests as `sourcing.add_supplier` and `closing.resend`
     can_add = can_send and sent and rfq["confirmed_at"] is not None and rfq["due_date"] >= today
+    can_edit = can_send and rfq["status"] == "draft" and rfq["confirmed_at"] is None
+    addable = sourcing.addable_suppliers(db, no, today) if can_add else []
+    options = sourcing.invitation_options(db, rfq, today) if can_send else []
     return {
         "closed": rfq["due_date"] < today,
         "request_approval": outcome.of_request(db, rfq["request_no"]),
         "owner_name": owner,
         "delivery_terms": rfq["delivery_terms"],
         "payment_terms": rfq["payment_terms_proposed"],
-        "can_edit_invitees": can_send and rfq["status"] == "draft" and rfq["confirmed_at"] is None,
+        "can_edit_invitees": can_edit,
         "can_remind": can_send and rfq["status"] == "sent" and rfq["due_date"] >= today,
         "can_add_supplier": can_add,
-        "addable_suppliers": sourcing.addable_suppliers(db, no, today) if can_add else [],
+        "addable_suppliers": addable,
+        "left_out_suppliers": sourcing.left_out_suppliers(db, no, today) if can_add or can_edit else [],
+        "supplier_scores": _scores(db, today, [s["code"] for s in addable] + [i.code for i in options]),
         "can_resend": can_send and sent and rfq["due_date"] >= today and bool(closing.not_replied(db, no)),
         "can_cancel": permissions.can(db, ctx.user_id, "rfq.create", location=rfq["delivery_location"])
         and rfq["status"] in ("draft", "sent")
         and not sourcing.has_live_award(db, no),
         "invitation_options": [
-            {"code": invite.code, "name": invite.name} for invite in sourcing.invitation_options(db, rfq, today)
-        ]
-        if can_send
-        else [],
+            {"code": invite.code, "name": invite.name, "history": invite.history} for invite in options
+        ],
         "negotiation": negotiations.summary(db, comparison, rfq["status"], today, can_send=can_send),
         "quotes": quotes,
         "recommendations": notes.for_rfq(db, no),

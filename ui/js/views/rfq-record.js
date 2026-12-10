@@ -1,5 +1,5 @@
 /**
- * What sits under More on an RFQ page: Extend deadline, Add supplier, Resend RFQ, Download comparison (Excel), Cancel RFQ,
+ * What sits under More on an RFQ page: Extend deadline, Add supplier (the picker in rfq-suppliers.js), Resend RFQ, Download comparison (Excel), Cancel RFQ,
  * and the supplier messages drawer. Each calls the endpoint that already exists; the server's refusal (409) is shown as
  * written in a toast. Cancel and Resend ask first; the others ask for what the call needs.
  */
@@ -39,7 +39,7 @@ function ask({ title, sub = "", fields = "", confirmLabel, danger = false, check
 }
 
 /** Runs one write: the server's sentence in a toast when it refuses, a toast and a redraw when it works. */
-async function write(view, host, r, path, body, { fallback, done, next }) {
+export async function write(view, host, r, path, body, { fallback, done, next }) {
   let res;
   try {
     res = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/${path}`, body);
@@ -66,15 +66,7 @@ const actions = {
   },
 
   async "add-supplier"(view, host, r) {
-    const options = r.addable_suppliers || [];
-    const answer = await ask({
-      title: `Add a supplier to ${r.id}`, confirmLabel: "Add and send", onlyClose: !options.length,
-      sub: options.length ? "It gets the same request the other suppliers got." : "Every supplier that can be asked is already invited.",
-      fields: options.length ? `<label class="field">Supplier<select name="supplier_code">${options.map((s) =>
-        `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("")}</select></label>` : "",
-    });
-    if (answer) await write(view, host, r, "add-supplier", { supplier_code: answer.supplier_code },
-      { fallback: "The supplier was not added.", done: "supplier added", next: "The supplier has the request" });
+    await view.addSupplier(host, r); // the picker (rfq-suppliers.js)
   },
 
   async resend(view, host, r) {

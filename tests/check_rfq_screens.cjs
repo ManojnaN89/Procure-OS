@@ -10,7 +10,7 @@ const { world, listProblems } = require("./ops_support.cjs");
 
 const source = (file) => fs.readFileSync(path.join(__dirname, "../ui/js/views", file), "utf8");
 const run = (file, name, globals, prepare) => vm.runInNewContext(prepare(source(file)) + "\n" + name, globals, { filename: file });
-const stripModule = (text) => text.replace(/^import .*$/gm, "").replace(/^export (async )?function/gm, "$1function");
+const stripModule = (text) => text.replace(/^import .*$/gm, "").replace(/^export (async function|function|const)/gm, "$1");
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const money = (value) => `₹${Number(value).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
@@ -70,10 +70,13 @@ const rfqRecord = (extra = {}) => ({ id: "RFQ-1", status: "sent", kind: "request
 test("the RFQ header: number, status once, five facts at most, the one-line trail, Award as selected the only primary", () => {
   const { view } = rfqView();
   view.awardAvailable = () => true;
-  const html = view.recordHead(rfqRecord({ can_cancel: true }));
+  const html = view.recordHead(rfqRecord({ can_cancel: true, best_quote: { supplier: "Shree Wires", total: "185400.00" } }));
   assert.equal((html.match(/btn-primary/g) || []).length, 1);
   assert.match(html, /id="awardSelected"[^>]*disabled>Award as selected</);
-  assert.match(html, /data-award-sum/);
+  assert.doesNotMatch(html, /data-award-sum/, "no amount squeezed beside the button");
+  assert.match(html, /<span class="rec-std-value"><span title="Best quote, delivered · Shree Wires">₹1,85,400\.00<\/span>/, "the amount is in the title line");
+  assert.match(view.recordHead(rfqRecord({ estimate: "38400.00" })), /title="Estimate">₹38,400\.00/, "the estimate until there is a quote");
+  assert.match(view.recordHead(rfqRecord({ status: "awarded" })), /rec-std-status"><span class="pill pill-approved/, "the status is always a badge");
   assert.match(html, /<div data-rfq-trail>/, "the trail has the hook the order refresh redraws");
   assert.match(html, /rec-train-compact/);
   assert.ok((html.match(/<dt>/g) || []).length <= 5);
@@ -95,7 +98,8 @@ test("under More: Extend deadline, Add supplier, Resend RFQ, Download comparison
 test("the three tabs are Quotes, Documents and History; the old ones lead to them; a draft opens on Documents", () => {
   const { view, globals } = rfqView();
   view.awardAvailable = () => false;
-  Object.assign(view, { trialComparison: () => "", comparisonLines: () => "<p>quotes</p>", suppliersCard: () => "<p>suppliers</p>" });
+  Object.assign(view, { trialComparison: () => "", comparisonLines: () => "<p>quotes</p>", suppliersCard: () => "<p>suppliers</p>",
+    draftsPanel: () => "", quoteForm: () => "" });
   globals.Router.context = { params: {} };
   const tabs = (r) => [...view.page(r).matchAll(/role="tab"[^>]*data-tab="(\w+)"/g)].map((m) => m[1]);
   assert.deepEqual(tabs(rfqRecord()), ["quotes", "documents", "history"]);
@@ -170,6 +174,10 @@ test("the comparison has item rows with a pick per supplier, Meets or Deviation 
   assert.doesNotMatch(html, /btn-primary/, "the one primary button is Award as selected, in the header");
   assert.match(html, /data-recommended/, "the recommended supplier's column is marked, not coloured");
   assert.match(html, /data-rfq-plan/);
+  assert.match(html, /<section class="rfq-reco"[^]*data-award-sum[^]*<table class="rfq-matrix"/, "the recommendation and the selection come above the table");
+  assert.doesNotMatch(html, /max-width/, "the table fills the width");
+  assert.match(html, /<div class="rfq-col-name" title="Shree">Shree<\/div>\s*<div class="rfq-col-state">/, "the supplier's name first, then its chips");
+  assert.match(html, /data-preview-quote="Q-A"[^>]*>View quote</, "the quote is a small link in the header");
 });
 
 function comparison_(extra) {
@@ -190,4 +198,99 @@ test("an RFQ with no quote yet shows the items asked for; the supplier limit not
     comparison: comparison_({ lines: [line], suppliers: [quote("A", "Shree", "8600")], supplier_limit_note: "Three suppliers would not cover every item" }) });
   view.awardAvailable = () => true;
   assert.match(comparison.call(view, limited), /data-supplier-limit>Three suppliers would not cover every item</);
+});
+
+// ---- the quote grid, the replies read from email and Suppliers asked (rfq-kit.js, rfq-quotes.js, rfq-suppliers.js)
+
+function quoteScreens() {
+  const { view, globals } = rfqView();
+  globals.UI.unit = (u) => u;
+  globals.UI.quantity = (qty, uom) => `${qty} ${uom}`;
+  globals.UI.loadStyles = () => {};
+  globals.URLSearchParams = URLSearchParams;
+  const kit = run("rfq-kit.js", "({ esc, money, senderWarning, quoteGrid, totalsBlock, wireLiveTotals })", globals, stripModule);
+  const quotes = run("rfq-quotes.js", "({ install })", { ...globals, ...kit }, stripModule);
+  const suppliers = run("rfq-suppliers.js", "({ install, choices })", { ...globals, ...kit, write: () => {} }, stripModule);
+  quotes.install(view);
+  suppliers.install(view);
+  return { view, kit, choices: suppliers.choices };
+}
+
+const draft = (extra = {}) => ({ id: 1, supplier_code: "SUP-001", supplier_name: "Deccan Castings", subject: "Re: RFQ-1", intent: "quote", status: "pending",
+  confidence: "0.95", problems: [], assumptions: ["the sender could not be authenticated"], check_notes: [],
+  sender_warning: "Couldn't confirm this email came from the supplier's address. Check before using these prices.",
+  valid_until: "2026-12-31", freight: "1200", packing_forwarding: "0",
+  lines: [{ rfq_line_no: 1, name: "Copper wire", unit_price: "912", gst_rate: "18", discount_pct: "0", delivery_days: 5, delivery_on: "2026-12-14", notes: [] }], ...extra });
+
+test("an emailed reply: every value sits under its own heading, quantity is the quantity asked, the sender check in plain words", () => {
+  const { view } = quoteScreens();
+  const r = rfqRecord({ drafts: [draft()], lines: [{ name: "Copper wire", line_no: 1, qty: "200", uom: "kg" }] });
+  const html = view.draftsPanel(r);
+  const heads = [...html.matchAll(/<th scope="col"[^>]*>([^<]+)</g)].map((m) => m[1]);
+  assert.deepEqual(heads, ["Item", "Quantity", "Unit price ₹", "Discount %", "GST %", "Delivery date", "Line total"]);
+  const row = html.split('<tr data-line="1"')[1].split("</tr>")[0];
+  assert.equal((row.match(/<t[hd][ >]/g) || []).length, heads.length, "one cell per heading");
+  const cells = row.split(/<t[hd][ >]/).slice(1);
+  assert.match(cells[1], /200 kg/, "quantity: the quantity asked, not an input");
+  assert.match(cells[2], /class="dPrice"[^]*value="912"/);
+  assert.match(cells[3], /class="dDisc"[^]*value="0"/, "discount holds the discount, not the GST rate");
+  assert.match(cells[4], /class="dGst"[^]*value="18"/);
+  assert.match(cells[5], /type="date" class="dDays rfq-delivery-date" value="2026-12-14"/);
+  assert.match(html, /class="rfq-sender-warn"[^]*Couldn't confirm this email came from the supplier's address/);
+  assert.doesNotMatch(html, /could not be authenticated/, "the stored note is not shown as it was written");
+  assert.match(html, /read as quote/);
+  assert.match(html, /Valid until<\/dt><dd>31 Dec 2026|Valid until<\/dt><dd>[^<]+/);
+  assert.ok(html.indexOf("draftDismiss") < html.indexOf("draftConfirm"), "Confirm is the last, primary button");
+  assert.match(html, /class="btn btn-primary btn-sm draftConfirm"[^>]*>Confirm this quote</);
+  assert.doesNotMatch(html, /<i(?![^>]*class="ti )/, "no italic element in the panel");
+  assert.doesNotMatch(view.draftsPanel(rfqRecord({ drafts: [draft({ sender_warning: null })] })), /rfq-sender-warn/, "no warning when the sender passed");
+});
+
+test("entering a quote: plain columns with units, quantity offered starts at the quantity asked, totals come from the server", () => {
+  const { view } = quoteScreens();
+  const line = { rfq_line_no: 1, name: "Copper wire", qty: "200", uom: "kg", offers: [] };
+  const r = rfqRecord({ suppliers: [{ code: "S1", name: "Shree", display_state: "Quoted" }, { code: "S2", name: "Pune", display_state: "Sent" }],
+    quotes: [{ supplier_code: "S1" }], gst_rates: ["5", "18"], comparison: comparison({ lines: [line] }) });
+  const html = view.quoteForm(r);
+  for (const hook of ['id="quoteForm"', 'id="qSupplier"', 'name="qValid"', 'id="qTerms"', 'id="qFreight"', 'id="qPacking"', 'id="qInsurance"',
+    'id="qOneOff"', 'id="qOneOffLabel"', 'id="qFreightBy"', 'id="qWarranty"', 'id="qBasis"', 'id="saveQuote"', 'id="cancelQuote"', 'id="quoteNote"']) {
+    assert.ok(html.includes(hook), hook);
+  }
+  assert.match(html, /<th scope="col">Quantity offered<\/th><th scope="col" class="num">Unit price ₹<\/th>/);
+  assert.match(html, /class="qQty"[^>]*value="200"[^>]*data-unit="kg" data-asked="200"/, "quantity offered starts at the quantity asked");
+  assert.match(html, /class="qGst"[^>]*list="qGstRates"/);
+  assert.match(html, /Shree · replaces the quote on file/);
+  assert.match(html, /<tbody><tr data-line="1"/, "the first body row is an item (the walk-throughs fill it)");
+  assert.match(html, /data-total="total"/);
+  assert.doesNotMatch(html, /Price to enter|Offered quantity/);
+});
+
+test("Suppliers asked: sent, reminders, the reply, the quote and the portal link per supplier; the picker's rules are the server's", () => {
+  const { view, choices } = quoteScreens();
+  view.supplierQuoteAction = () => "";
+  const r = rfqRecord({ sent_at: "2026-12-09T04:00:00+00:00", min_quotes: 3, can_add_supplier: true, category_name: "Raw materials",
+    suppliers: [
+      { code: "S1", name: "Deccan", invited_at: "2026-12-09T04:00:00+00:00", display_state: "Sent", reminders: 0 },
+      { code: "S2", name: "Shree", invited_at: "2026-12-09T04:00:00+00:00", viewed_at: "2026-12-10T05:00:00+00:00", display_state: "Quoted", reminders: 2, last_reminded_at: "2026-12-11T05:00:00+00:00" }],
+    quotes: [{ supplier_code: "S2", channel: "portal", received_at: "2026-12-10T06:00:00+00:00" }],
+    drafts: [draft({ supplier_code: "S1" })],
+    comparison: comparison({ suppliers: [{ code: "S2", total_compared: "185400.00" }] }),
+    addable_suppliers: [{ code: "S3", name: "Gujarat", history: 2 }, { code: "S2", name: "Shree", history: 0 }],
+    supplier_scores: { S3: "82.8" }, prospects_to_invite: [{ code: "S9", name: "Chakan", checked: false }],
+    left_out_suppliers: [{ code: "S7", name: "Blocked Co", reason: "supplier is blocked" }] });
+  const html = view.suppliersCard(r);
+  assert.match(html, /Suppliers asked/);
+  assert.doesNotMatch(html, /Invitation details/);
+  assert.match(html, /Email reply to check/, "a reply waiting for the buyer");
+  assert.match(html, /Quoted 10 Dec<\/span><small>portal/);
+  assert.match(html, /Opened 10 Dec/);
+  assert.match(html, /Not opened/);
+  assert.match(html, /2 times<small>last 11 Dec/);
+  assert.match(html, /₹1,85,400\.00/, "the quote with paise");
+  assert.match(html, /data-rfq-action="add-supplier">Add supplier</);
+  const picked = choices(r);
+  assert.deepEqual(plain(picked.open.map((s) => [s.code, s.score])), [["S3", "82.8"]], "already asked is not offered again");
+  assert.deepEqual(plain(picked.prospects.map((s) => s.code)), ["S9"], "a new supplier can be invited by a buyer");
+  assert.deepEqual(plain(picked.closed.map((s) => [s.code, s.reason])), [["S1", "Already asked"], ["S2", "Already asked"], ["S7", "Supplier is blocked"]]);
+  assert.equal(choices({ ...r, can_add_supplier: false, addable_suppliers: [], prospects_to_invite: [] }).any, false, "no Add supplier when the server allows none");
 });

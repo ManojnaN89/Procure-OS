@@ -572,13 +572,17 @@ test("RFQ scores, standard cost and supplier actions use the quoted data", () =>
   const cost = view.comparisonLines(rfq);
   assert.doesNotMatch(cost, /Weighted<br>|81\/100/);
   assert.match(cost, /colspan="8".*Ranked on lowest total cost among qualifying quotes/s);
+  const strip = (source) => source.replace(/^import .*$/gm, "").replace(/^export (async function|function|const)/gm, "$1");
+  const kit = load("views/rfq-kit.js", "({ esc, money })", globals, strip);
+  load("views/rfq-suppliers.js", "({ install })", { ...globals, ...kit, write: () => {} }, strip).install(view);
   const suppliers = view.suppliersCard(rfq);
+  assert.match(suppliers, /<h2>Suppliers asked/);
   assert.match(suppliers, /aria-label="Actions".*>RFQ PDF<.*>Letter<.*>Quote</s);
-  assert.match(suppliers, /data-column="date" data-label="Last reminder"[^>]*>—<\/td>/);
-  assert.match(suppliers, /Add a supplier.*Supplier 2.*>Invite</s);
+  assert.match(suppliers, /data-column="reminded" data-label="Reminded"[^>]*><span class="cell-muted">—<\/span><\/td>/);
+  assert.match(suppliers, /data-rfq-action="add-supplier">Add supplier</, "a new supplier of the category is added from the picker");
   assert.doesNotMatch(suppliers, /Change date/, "extending the deadline is under More, not in this table");
-  assert.match(suppliers, /<details[^>]*><summary>Invitation details<.*Download quote form \(Excel\)/s);
-  assert.doesNotMatch(suppliers, /Sent letter/);
+  assert.match(suppliers, /Quote form \(Excel\)/);
+  assert.doesNotMatch(suppliers, /Invitation details|Sent letter/);
 });
 
 test("a wide payments preview keeps the proposal button disabled", () => {

@@ -18,6 +18,8 @@ from email.utils import parseaddr
 from typing import Any
 
 PASS, FAIL, NONE = "pass", "fail", "none"
+# What a buyer reads when an emailed reply's sender could not be confirmed (the stored note stays as it was)
+NOT_CONFIRMED = "Couldn't confirm this email came from the supplier's address. Check before using these prices."
 _COMMENT = re.compile(r"\([^()]*\)")
 
 
@@ -97,3 +99,8 @@ def read(headers: list[str], trusted_server: str | None, from_addr: str) -> dict
         }  # fmt: skip
         return out | ({"failed": failed} if failed else {})
     return none
+
+
+def warning(auth: dict[str, Any] | None) -> str | None:
+    """The plain-words warning for an emailed reply whose sender did not pass the check; None when it passed."""
+    return None if (auth or {}).get("verdict") == PASS else NOT_CONFIRMED
