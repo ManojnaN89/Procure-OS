@@ -21,6 +21,10 @@
 .fin-page-tabs button { min-height: 44px; padding: 0; font-size: var(--text-base); font-weight: var(--weight-medium); }
 .fin-page-tabs button.is-active { font-weight: var(--weight-semibold); }
 
+/* design system section 3: a card holding a table has no padding; the table is flush and its first and last cells keep 16 */
+.card:has(> .suite-table-scroll) { padding: 0; }
+:is(.card > .suite-table-scroll, .fin-tabs-card .suite-table-scroll) .suite-table :is(th, td):first-child { padding-inline-start: var(--space-4); }
+:is(.card > .suite-table-scroll, .fin-tabs-card .suite-table-scroll) .suite-table :is(th, td):last-child { padding-inline-end: var(--space-4); }
 .suite-table td.table-empty { height: 56px; padding-inline: var(--space-4); color: var(--color-text-muted); white-space: normal; text-align: start; }
 .suite-table td.table-empty a { margin-inline-start: var(--space-2); font-weight: var(--weight-medium); }
 .suite-table tfoot td { height: var(--row-h, 40px); padding-inline: var(--space-2); border-top: 1px solid var(--color-border-strong);

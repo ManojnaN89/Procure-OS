@@ -237,8 +237,10 @@ test("period close: order closure, the checklist from the server's checks and th
   assert.doesNotMatch(tasks, /btn-primary|btn-warn|btn-danger| disabled/, "a soft button, never a coloured or disabled one");
   assert.deepEqual([...tasks.matchAll(/<th[^>]*data-column="([^"]+)"[^>]*aria-label="([^"]+)"/g)].map((m) => `${m[1]}:${m[2]}`),
     ["task:Check", "owner:With", "status:Status", "amount:Amount", "actions:Action"]);
-  assert.deepEqual(buttons(tasks, "bank"), ["Review", "Accept with reason"], "my own open check: its page and Accept with reason");
+  assert.deepEqual(buttons(tasks, "bank"), ["Accept"], "my own open check: one button, Accept (with a reason)");
   assert.match(rowOf(tasks, "bank"), /data-check-accept="bank"/);
+  assert.match(rowOf(tasks, "bank"), /aria-label="Accept Bank statement matched with a reason"/);
+  assert.match(rowOf(tasks, "bank"), /<a class="suite-cell-text" href="#\/reconciliation\/bank"[^>]*>Bank statement matched</, "the check's name opens its page");
   assert.deepEqual(buttons(tasks, "statements"), ["Remind"], "someone else's open check: Remind, nothing to work on");
   assert.match(rowOf(tasks, "statements"), /data-check-remind="statements"/);
   assert.deepEqual(buttons(tasks, "prices"), [], "a check nobody can act on has no button");
@@ -383,5 +385,5 @@ test("the statements list and the month register are work lists; the month is a 
   money.globals.Auth.me = { user_id: 7 };
   await money.Close.loadMonths();
   assert.match(finance.innerHTML, /id="monthCloseOpen" disabled title="Each check must be done or accepted with a reason first">Close month</);
-  assert.deepEqual(verbsOf(finance.innerHTML.split("<div data-month-checklist>")[1].split('<div id="monthNote"')[0]).slice(0, 2), ["Review", "Accept with reason"]);
+  assert.deepEqual(verbsOf(finance.innerHTML.split("<div data-month-checklist>")[1].split('<div id="monthNote"')[0]).slice(0, 1), ["Accept"]);
 });

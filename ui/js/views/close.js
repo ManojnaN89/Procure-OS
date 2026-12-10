@@ -723,9 +723,9 @@ const CloseView = {
   },
 
   /**
-   * The checks as one table: what, who it is with (the person's name from the server), its state, the amount, and the
-   * actions: the check's page where this person may work on it, Accept with reason (Finance, on an open check), Remind
-   * when it is with someone else. Reasons are on hover.
+   * The checks as one table: what (linked to its page), who it is with (the person's name from the server), its state,
+   * the amount, and one action: Accept with a reason (Finance, on an open check), Remind when it is with someone else,
+   * else Review or View. Reasons are on hover.
    */
   closeTaskTable(tasks) {
     const word = { done: "Done", accepted: "Accepted", open: "To do", warning: "Warning", frozen: "Frozen at close" };
@@ -733,24 +733,29 @@ const CloseView = {
     const reasonOf = (task) => task.state === "accepted" && task.accepted
       ? `Accepted by ${task.accepted.by_name || "Finance"}: ${task.accepted.reason}`
       : task.state === "warning" ? "Needs a look before the month closes. It does not block the close." : task.detail || "";
+    // one button a row (the kit folds two into a menu): Accept on an open check this person may accept, Remind on one
+    // with someone else, else the check's page; the check's name links to its page whenever there is one
     const actions = (task) => {
       const open = task.state === "open";
-      const page = task.href ? UI.nextStep(open || task.state === "warning" ? "Review" : "View", { href: task.href }) : "";
-      const accept = open && task.mayAct && mayAccept ? UI.nextStep("Accept with reason", { data: { checkAccept: task.key } }) : "";
-      const remind = task.canRemind ? UI.nextStep("Remind", task.remindedToday
+      if (open && task.mayAct && mayAccept) return UI.nextStep("Accept", { data: { checkAccept: task.key }, title: "Accept what is still open, with a written reason", aria: `Accept ${task.label} with a reason` });
+      if (task.canRemind) return UI.nextStep("Remind", task.remindedToday
         ? { data: { checkRemind: task.key, reminded: "" }, title: `${task.with?.name || "They"} was reminded today` }
-        : { data: { checkRemind: task.key } }) : "";
-      const list = [page, accept, remind].filter(Boolean);
-      if (!list.length) return task.check ? "" : this.closeWarningLink(task.href, "Review");
-      return list.length === 1 ? list[0] : `<div class="btn-row">${list.join("")}</div>`;
+        : { data: { checkRemind: task.key }, title: `Send ${task.with?.name || "them"} a task` });
+      if (task.href) return UI.nextStep(open || task.state === "warning" ? "Review" : "View", { href: task.href });
+      return task.check ? "" : this.closeWarningLink(task.href, "Review");
+    };
+    const name = (task) => {
+      const hover = [task.label, task.detail].filter(Boolean).join(" · ");
+      return task.href && task.check ? `<a class="suite-cell-text" href="${this.esc(task.href)}" title="${this.esc(hover)}">${this.esc(task.label)}</a>` : UI.tableText(task.label, "", hover);
     };
     return FinKit.table({
       label: "Month-end checks", worklist: true, emptyText: "No checks for this month.",
-      columns: [{ key: "task", label: "Check" }, { key: "owner", label: "With", type: "person" },
+      // "With" names the person a check is with (owner 11 Dec): a plain column that never hides on a narrow laptop
+      columns: [{ key: "task", label: "Check" }, { key: "owner", label: "With", width: 150 },
         { key: "status", label: "Status", type: "status" }, { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
       rows: tasks.map((task) => ({
         key: task.key, values: { amount: task.amount },
-        cells: { task: UI.tableText(task.label, "", [task.label, task.detail].filter(Boolean).join(" · ")),
+        cells: { task: name(task),
           owner: UI.tableText(task.with ? (task.with.user_id === Auth.me?.user_id ? "You" : task.with.name) : task.check ? "Nobody holds the role" : "—",
             "", task.with ? `${task.with.name} · ${task.with.role}` : ""),
           amount: task.amount == null ? "—" : UI.listMoney(task.amount),

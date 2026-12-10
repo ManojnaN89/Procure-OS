@@ -241,7 +241,10 @@ const InvoicesView = {
   },
 
   async render(container, params) {
-    if (!this.canView()) {
+    // the buyer of an order may open an invoice that bills it: a price hold is the buyer's to decide (owner 11 Dec); the
+    // server refuses any other invoice
+    const buyerRecord = Boolean(params?.id && params.id !== "new" && Auth.can("po.create"));
+    if (!this.canView() && !buyerRecord) {
       container.innerHTML = UI.errorState({
         title: "Invoices are not available to your role",
         text: "Ask an administrator for invoice access if you need to verify or approve supplier invoices.",
@@ -424,7 +427,7 @@ const InvoicesView = {
     return [
       { key: "doc", label: "Invoice no.", type: "doc" }, { key: "supplier", label: this.supplierWord() },
       { key: "no", label: "Supplier's no.", type: "person" }, { key: "due", label: "Due", type: "date" },
-      { key: "status", label: "Status", type: "status" }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn(),
+      { key: "status", label: "Status", type: "status", width: 176 }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn(),
     ];
   },
 
@@ -1954,7 +1957,7 @@ const InvoicesView = {
     });
     return `<div class="fin-sub-head"><h3>Ways to clear the hold</h3><span class="fin-sub-note">one is enough</span></div>${FinKit.table({
       label: "Ways to clear the hold", worklist: true, rows,
-      columns: [{ key: "way", label: "Way to clear the hold", sort: false }, { key: "who", label: "Who decides", sort: false, width: 300 }, UI.nextStepColumn()],
+      columns: [{ key: "way", label: "Way to clear the hold", sort: false }, { key: "who", label: "Who decides", sort: false, width: 380 }, UI.nextStepColumn()],
     })}`;
   },
 
