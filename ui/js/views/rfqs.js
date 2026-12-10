@@ -583,7 +583,9 @@ const RfqsView = {
       : ({ draft: "Draft", award_proposed: "Awaiting approval", awarded: "Awarded", cancelled: "Cancelled" }[r.status] || "Quotation");
     const act = Boolean(waitingForMe || (ready && r.comparison.can_award) || (r.status === "draft" && r.proposal_id));
     const reason = r.status === "award_proposed" && r.award_waiting && !waitingForMe ? `Waiting for ${r.award_waiting.waiting_for}` : "";
-    return UI.statusChip(word, act ? "waiting" : "draft", { act, reason });
+    // the header's status is always the same pill, on every record page (owner, 10 Dec); its tone says who acts
+    const tone = act ? "waiting" : { awarded: "approved", award_proposed: "waiting", sent: "sent", cancelled: "draft" }[r.status] || "draft";
+    return UI.statusChip(word, tone, { act: true, reason });
   },
 
   /**
@@ -616,18 +618,20 @@ const RfqsView = {
 
   /** What sits under More: the RFQ's own actions (each wired in rfq-record.js), then the two analysis panels. */
   moreActions(r) {
-    const item = (action, label, hint = "") => `<button type="button" class="btn btn-sm" data-rfq-action="${action}"${hint ? ` title="${this.esc(hint)}"` : ""}>${label}</button>`;
+    const ICONS = { extend: "calendar-plus", "add-supplier": "user-plus", resend: "send", download: "file-spreadsheet", cancel: "circle-x" };
+    const item = (action, label, hint = "") => UI.moreItem(label, { icon: ICONS[action] || "", title: hint, data: { rfqAction: action },
+      danger: action === "cancel" });
     const trial = r.comparison.lines.some((line) => line.explanation?.trial);
     const negotiate = r.negotiation?.targets?.length || r.negotiation?.rounds?.length;
     const canPreview = r.status === "draft" && r.proposal_id && Auth.can("rfq.send");
     return [
-      canPreview ? '<button type="button" class="btn btn-sm" id="rfqOpenLetter">Preview supplier letters</button>' : "",
+      canPreview ? UI.moreItem("Preview supplier letters", { id: "rfqOpenLetter", icon: "mail" }) : "",
       r.status === "sent" && Auth.can("rfq.send") ? item("extend", "Extend deadline") : "",
       r.can_add_supplier ? item("add-supplier", "Add supplier") : "",
       r.can_resend ? item("resend", "Resend RFQ", "Send it again to the suppliers who have not replied") : "",
       r.status !== "draft" ? item("download", "Download comparison (Excel)") : "",
-      trial ? '<button type="button" class="btn btn-sm" data-rfq-more="trial" title="Rank again using different criteria">Try different weights</button>' : "",
-      negotiate ? '<button type="button" class="btn btn-sm" data-rfq-more="negotiation" title="Counter-offer round">Negotiate</button>' : "",
+      trial ? UI.moreItem("Try different weights", { icon: "adjustments", data: { rfqMore: "trial" }, title: "Rank again using different criteria" }) : "",
+      negotiate ? UI.moreItem("Negotiate", { icon: "messages", data: { rfqMore: "negotiation" }, title: "Counter-offer round" }) : "",
       r.can_cancel ? item("cancel", "Cancel RFQ") : "",
     ].filter(Boolean);
   },

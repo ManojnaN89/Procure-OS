@@ -314,7 +314,8 @@ const UI = {
    * The trail of a buying record, one shape on every screen: Request, Approved, RFQ, PO, Goods received, Invoice, Paid.
    * `facts` has one entry per step; leave a step out (null or undefined) when it does not apply, e.g. no `rfq` for a
    * contract buy, and it is not drawn. An entry is { done, href, by, autopilot, lines, part, bad, title }: `autopilot` makes the
-   * Approved step say "Autopilot", else `by` is the person. The first step not done is the current one (none when `stopped`).
+   * Approved step say "Autopilot", else `by` is the person. The approval step is "Approval" until it is done, then
+   * "Approved". The first step not done is the current one (none when `stopped`).
    * `compact` draws it as the one-line trail under a record header (`UI.recordHeader`).
    */
   purchaseTrail({ label = "Progress", stopped = false, compact = false, ...facts }) {
@@ -322,7 +323,7 @@ const UI = {
     const steps = Object.entries(NAMES).filter(([key]) => facts[key]).map(([key, name]) => {
       const { done = false, href, by, autopilot, lines = [], part = false, bad = false, title } = facts[key];
       const who = key === "approved" ? [[autopilot ? this.actorName("Autopilot") : by, autopilot ? "auto" : ""]] : [];
-      return { name, href, done, part, bad, who, lines, title };
+      return { name: key === "approved" && !done ? "Approval" : name, href, done, part, bad, who, lines, title };
     });
     const now = stopped ? -1 : steps.findIndex((step) => !step.done);
     return this.recordTrail({ label, steps, now, plain: true, compact });
@@ -746,13 +747,29 @@ const UI = {
   recordHeader({ number, title = "", value = "", status = "", facts = [], trail = "", primary = "", more = [] }) {
     const esc = escapeHtml;
     const shown = facts.filter(([, fact]) => fact != null && fact !== "").slice(0, 5);
-    const extra = (Array.isArray(more) ? more : [more]).filter(Boolean);
+    // a destructive action (class is-danger, from `moreItem`) always sits last in More, under a line
+    const listed = (Array.isArray(more) ? more : [more]).filter(Boolean);
+    const danger = (html) => /^<[^>]*class="[^"]*\bis-danger\b/.test(html);
+    const extra = [...listed.filter((html) => !danger(html)), ...listed.filter(danger)];
     const actions = primary || extra.length ? `<div class="rec-head-actions">${extra.length ? this.overflowActions(extra.join("")) : ""}${primary}</div>` : "";
     return `<header class="rec-std-head">
       <div class="rec-std-top"><h1 class="rec-std-title">${this.documentNumber(number)}${title ? `<span class="rec-std-name">${esc(title)}</span>` : ""}${
         value ? `<span class="rec-std-value">${value}</span>` : ""}${status ? `<span class="rec-std-status">${status}</span>` : ""}</h1>${actions}</div>
       ${shown.length ? `<dl class="rec-std-facts">${shown.map(([label, fact]) => `<div><dt>${esc(label)}</dt><dd>${fact}</dd></div>`).join("")}</dl>` : ""}
       ${trail ? `<div class="rec-std-trail">${trail}</div>` : ""}</header>`;
+  },
+
+  /**
+   * One row of a record header's More menu, the same on every record page: an icon (Tabler name) and the words.
+   * `danger` marks a destructive action (cancel, reject): it is drawn in red, last, under a line. `href` makes a link.
+   */
+  moreItem(label, { id = "", icon = "", danger = false, href = "", title = "", data = {} } = {}) {
+    const esc = escapeHtml;
+    const attrs = (id ? ` id="${esc(id)}"` : "") + (title ? ` title="${esc(title)}"` : "") + Object.entries(data).map(([key, value]) =>
+      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("");
+    const cls = `btn btn-sm${danger ? " is-danger" : ""}`;
+    const body = `${icon ? `<i class="ti ti-${esc(icon)}" aria-hidden="true"></i>` : ""}${esc(label)}`;
+    return href ? `<a class="${cls}" href="${esc(href)}"${attrs}>${body}</a>` : `<button type="button" class="${cls}"${attrs}>${body}</button>`;
   },
 
   /** The steps of a buying case's Tracker, in order: the document kind (as the trace names it) and its name. */

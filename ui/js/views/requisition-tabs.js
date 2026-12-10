@@ -1,6 +1,6 @@
 /**
- * The tabs of the purchase requisition page that are its own: Items (each line, its route, where it is now and what
- * came in) and History. The Tracker is the shared TrackerTab; the approval is a step there and rows in History.
+ * The tabs of the purchase requisition page that are its own: Items (each line, its route, its status and what came
+ * in) and History. The Tracker is the shared TrackerTab; the approval is a step there and rows in History.
  * Each method returns HTML from the request record (`r`) and its page block (`r.page`, the API's `page`); the wiring of
  * the Items tab (the header's Create PO, changing a line's buying route) is in `wireItems`. Shared helpers (links,
  * money, quantities, the line's status) are RequisitionsView's.
@@ -94,16 +94,6 @@ const RequisitionTabs = {
       </form></td></tr>`;
   },
 
-  /** Where a line is now: its orders (number and state in words), else where it stands before an order. */
-  PO_WORDS: { draft: "draft", submitted: "awaiting approval", approved: "to send", sent: "supplier to confirm", acknowledged: "confirmed",
-    part_received: "part received", received: "received", closed: "closed" },
-
-  whereNow(r, line, orders) {
-    if (!orders.length) return RequisitionsView.standCell(line, r);
-    return orders.map((order) => `${RequisitionsView.linkedNumber("purchase-orders", order.po_no)}${orders.length > 1
-      ? ` (${this.esc(formatQty(order.qty))})` : ""} <span class="cell-muted">· ${this.esc(this.PO_WORDS[order.status] || order.status)}</span>`).join("<br>");
-  },
-
   received(orders) {
     if (!orders.length) return '<span class="cell-muted">—</span>';
     const part = (value, uom) => (Number(value) > 0 ? RequisitionsView.quantity(value, uom) : "");
@@ -132,14 +122,14 @@ const RequisitionTabs = {
         <td>${this.esc(UI.date(line.need_by || r.need_by, { short: true }))}</td>
         <td>${this.routeChip(route)}</td>
         <td class="num"${how ? ` title="${this.esc(how)}"` : ""}>${RequisitionsView.amount(line.value)}</td>
-        <td>${this.whereNow(r, line, orders)}</td>
+        <td>${RequisitionsView.standCell(line, r, orders)}</td>
         <td class="num">${this.received(orders)}</td>
         <td><div class="rq-acts">${change ? this.routeMenu(line, line.source.route || line.source.method) : ""}</div></td></tr>
         ${change ? this.routeForm(r, line, line.source.route || line.source.method) : ""}`;
     }).join("");
     const total = `<td></td><td>Total estimate</td><td></td><td></td><td></td><td class="num">${RequisitionsView.amount(r.amount)}</td><td colspan="3"></td>`;
     const files = RequisitionsView.pageAttachments(r);
-    return this.table("Items", [["#"], ["Item"], ["Qty"], ["Due"], ["Route"], ["Estimate", "num"], ["Where it is now"], ["Received", "num"],
+    return this.table("Items", [["#"], ["Item"], ["Qty"], ["Due"], ["Route"], ["Estimate", "num"], ["Status"], ["Received", "num"],
       ["<span class=\"sr-only\">Change route</span>"]], rows, total)
       + (changeable ? '<datalist id="req-route-suppliers"></datalist>' : "")
       + ((r.attachments || []).length ? files : "");

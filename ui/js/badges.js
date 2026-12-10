@@ -30,6 +30,38 @@ function statusBadge(status, word) {
   const label = word || (status || "unknown").replace(/_/g, " ");
   return `<span class="badge badge-${escapeHtml(key)} badge-${statusTone(status)}">${escapeHtml(label.charAt(0).toUpperCase() + label.slice(1))}</span>`;
 }
+/**
+ * Where a purchase request, or one line of it, stands in buying: the same words on the buyer's list, the record page and
+ * its Items tab. `act` marks a state the buyer (or the approver) acts on, shown as a chip; the rest read as plain words.
+ * The rules that pick one are RequisitionsView.lineState (a line) and RequisitionsView.stateOf (a row of the list).
+ */
+const BUYING_STATUS = {
+  not_submitted: { label: "Not submitted", tone: "draft", act: true },
+  sent_back: { label: "Sent back", tone: "waiting", act: true },
+  waiting_approval: { label: "Waiting for approval", tone: "waiting", act: true },
+  rejected: { label: "Rejected", tone: "rejected" },
+  to_source: { label: "To source", tone: "waiting", act: true },
+  ready_for_po: { label: "Ready for PO", tone: "waiting", act: true },
+  rfq_to_create: { label: "RFQ to create", tone: "waiting", act: true },
+  direct_to_approve: { label: "Direct buy to approve", tone: "waiting" },
+  rfq_to_send: { label: "RFQ to send", tone: "waiting", act: true },
+  rfq_sent: { label: "RFQ sent", tone: "sent" },
+  quotes_in: { label: "Quotes in, to award", tone: "waiting", act: true },
+  award_to_approve: { label: "Award to approve", tone: "waiting" },
+  awarded: { label: "Awarded", tone: "waiting", act: true },
+  po_to_approve: { label: "PO to approve", tone: "waiting" },
+  po_to_send: { label: "PO to send", tone: "waiting", act: true },
+  supplier_to_confirm: { label: "Supplier to confirm", tone: "waiting", act: true },
+  po_raised: { label: "PO raised", tone: "sent" },
+  part_received: { label: "Part received", tone: "waiting" },
+  late: { label: "Late", tone: "rejected", act: true },
+  received: { label: "Received", tone: "received" },
+  invoiced: { label: "Invoiced", tone: "sent" },
+  paid: { label: "Paid", tone: "paid" },
+  cancelled: { label: "Cancelled", tone: "draft" },
+  closed: { label: "Closed", tone: "draft" },
+};
+
 /** The one word for chasing a supplier, on every button and message. */
 const FOLLOW_UP = "Follow up";
 
