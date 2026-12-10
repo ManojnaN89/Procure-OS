@@ -275,6 +275,12 @@ def read(
     return out
 
 
+def frozen(checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A closed month's checks as kept at its close, without what the closer could do on them (nobody acts on a
+    closed month)."""
+    return [{**c, "link": None, "may_act": False, "can_remind": False, "reminded_today": False} for c in checks]
+
+
 def left_words(checks: list[dict[str, Any]]) -> list[str]:
     """The checks neither done nor accepted, each with who it is with, in words."""
     return [

@@ -519,9 +519,14 @@ def accept_price(db: Session, tenant: str, no: str, reason: str, user_id: int) -
         payload={"invoice": no, "reason": why, "tenant": tenant, "kind": "price", "approver": step.approver,
                  "delegate": step.delegate, "variance": str(variance),
                  "lines": [int(r["invoice_line_no"]) for r in lines], "band": band.kind, "rule": band.rule_label,
-                 "decision": band.words},
+                 "decision": band.words, "opened_on_decision_of": str(user_id)},
         required_permission="po.create" if band.kind == "buyer" else "invoice.approve", risk="medium", value=variance,
     )  # fmt: skip
+    audit.record(
+        db, user(user_id), "invoice.price_decision", "invoice", no,
+        after={"decision": "accept", "proposal": pid, "band": band.kind, "variance": str(variance)}, reason=why,
+    )  # fmt: skip
+    db.commit()
     proposals.approve(db, pid, user_id, note=why)
     status, execution, result = db.execute(
         text("select i.status, p.execution, p.result from invoice i, proposal p where i.no = :n and p.id = :p"),

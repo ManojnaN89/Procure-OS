@@ -120,7 +120,7 @@ def preview(db: Session, period: str, today: date | None = None, user_id: int | 
     elif refused:
         blocking.append(f"{period} cannot be closed: {refused}")
     if closed:
-        checks = list((closed["checklist"] or {}).get("checks") or [])
+        checks = close_checks.frozen((closed["checklist"] or {}).get("checks") or [])
     elif lock or today <= end:  # a month locked before the close existed, or not ended: nothing to check
         checks = []
     else:  # an ended open month, even one waiting for an earlier month: its checks can be worked on

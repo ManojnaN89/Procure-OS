@@ -1383,12 +1383,15 @@ def can_read(db: Session, user_id: int, no: str | None = None) -> bool:
     from p2p.invoices import non_po  # noqa: PLC0415 - the bill's own service builds on this module
 
     me = org_code_of(db, user_id)
-    if me and db.execute(
-        text(
-            "select 1 from invoice_line l join po p on p.no = l.po_no where l.invoice_no = :n and p.buyer = :me limit 1"
-        ),
-        {"n": no, "me": me},
-    ).first():
+    if (
+        me
+        and db.execute(
+            text(
+                "select 1 from invoice_line l join po p on p.no = l.po_no where l.invoice_no = :n and p.buyer = :me limit 1"
+            ),
+            {"n": no, "me": me},
+        ).first()
+    ):
         return True
     return non_po.reads_bill(db, user_id, no)
 
