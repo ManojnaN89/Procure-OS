@@ -35,24 +35,25 @@ def test_the_on_hold_tab_lists_each_held_invoice_with_its_reason_and_who_it_wait
     sign_in(page, ap)
     page.goto(f"{URL}/#/invoices")
     views = page.get_by_role("group", name="Invoice views")
-    expect(views.locator(":scope > button")).to_have_count(3)  # New, On hold, All (last)
+    expect(views.locator(":scope > button")).to_have_count(6)  # Open, New, On hold, Waiting for goods, To pay, All (last)
     views.locator('[data-s="hold"]').click()
 
     row = record_rows(page, "Invoices")
     expect(row).to_have_count(1)
     expect(row).to_contain_text(blocked.no)
-    expect(row).to_contain_text("Price above the order")
-    expect(row).to_contain_text("Supplier")  # waiting for
-    expect(row.get_by_role("button", name="Follow up")).to_be_visible()
+    # a price hold sits with the buyer: plain "On hold", the reason on hover, View and no Follow up
+    expect(row).to_contain_text("On hold")
+    expect(row.locator("[title*='Price above the order']").first).to_be_visible()
+    expect(row.get_by_role("button", name="View")).to_be_visible()
     expect(page.locator("#tableWrap")).not_to_contain_text(clean.no)
     # opening it shows why in one sentence, the flag with the percent, and the match result per line
     row.get_by_role("button", name=re.compile(blocked.no)).click()
     expect(page).to_have_url(re.compile(rf"#/invoices/{blocked.no}$"))
     # the trail's Match step says who the hold waits for; the flag beside it carries the figures
-    expect(page.locator(".rec-std-trail [aria-current='step']")).to_contain_text("Waiting for Supplier")
-    expect(page.get_by_text(re.compile(r"^Price above the order by 6% \(allowed 2%\)$"))).to_be_visible()
-    match = page.get_by_role("table", name="Three-way match", exact=True)
-    expect(match.get_by_text("Price above tolerance", exact=True)).to_be_visible()
+    expect(page.locator(".fin-trail-card [aria-current='step']")).to_contain_text("Price above the order")
+    expect(page.locator(".fin-status-line")).to_contain_text("On hold")
+    match = page.get_by_role("table", name="Checks", exact=True)
+    expect(match.get_by_text(re.compile(r"^6(\.\d+)?% over$"))).to_be_visible()
     expect(page.get_by_role("tabpanel")).to_have_count(1)
     page.get_by_role("tab", name=re.compile(r"^Items")).click()
     expect(page.get_by_role("tabpanel", name=re.compile(r"^Items"))).to_be_visible()

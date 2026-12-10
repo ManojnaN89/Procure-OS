@@ -222,7 +222,7 @@ def test_veridian_sugar_invoice_is_paid_only_after_the_bank_statement(
             assert [line["payment"] for line in result["settled"]] == [pay_no]
             assert result["runs_paid"] == [run_no]
             assert result["for_a_person"] == []
-            expect(payments.get_by_role("cell", name="Settled by the bank", exact=True)).to_be_visible()
+            expect(payments.get_by_role("cell", name="Paid", exact=True)).to_be_visible()
 
     assert run.q(
         "select r.status, p.status, i.status, b.status, b.direction, b.utr, b.amount "

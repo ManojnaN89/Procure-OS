@@ -631,6 +631,8 @@ const FinancePayments = {
       const html = P.paymentForms(entry, run);
       return html && `<div data-pay-form-for="${this.esc(entry.id)}" hidden>${html}</div>`;
     }).join("");
+    // the bank statement is imported where the file went to the bank (the same import lives in Reconciliation, Bank lines)
+    const statement = !returned && ["file_generated", "paid"].includes(run.status) ? P.statementImport(run) : "";
     const names = [...new Set((run.payments || []).map((entry) => entry.supplier))];
     const interest = FinKit.sumMoney((run.payments || []).map((entry) => entry.interest));
     const proposedBy = run.automatic ? `${UI.autopilotStar()}Autopilot` : this.esc(UI.person(run.proposed_by, "", "Finance"));
@@ -659,7 +661,8 @@ const FinancePayments = {
         fields: controls.reasons.split("</label>").filter((html) => html.includes(`data-reason-field="${key}"`)).map((html) => html + "</label>").join(""),
         actions: `<button type="button" class="btn btn-sm" data-reason-close>Keep run</button>${button}` })}</div>`).join("")}
       <div id="runNote" class="field-error text-sm" role="status"></div>
-      ${FinKit.tabsCard("runTabs", tabs, "payments")}</div>`;
+      ${FinKit.tabsCard("runTabs", tabs, "payments")}
+      ${statement ? `<div class="fin-gap-top">${UI.card({ title: "Bank statement", body: statement })}</div>` : ""}</div>`;
     const note = container.querySelector("#runNote");
     P.mountRunActivity(container, run);
     P.wireRun(container, run, note, reload);

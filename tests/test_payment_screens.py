@@ -51,7 +51,7 @@ def test_finance_can_find_an_approved_invoice_and_see_past_the_payment_window(
     page.goto(f"{URL}/#/invoices?tab=all")
     expect(page.locator(f'[data-id="{invoice}"]')).to_be_visible()  # approved invoices are found under All
     page.locator('[data-filter-key="new"]').click()
-    expect(page.get_by_text("Nothing new to confirm", exact=True)).to_be_visible()
+    expect(page.get_by_text("Nothing new to confirm.", exact=True)).to_be_visible()
 
     # an invoice due long after the payment window is on the To pay list, under Later, and can be chosen for a run
     page.goto(f"{URL}/#/payments?view=to-pay")
@@ -120,7 +120,7 @@ def test_finance_imports_the_statement_and_the_matching_run_is_settled(
 
     # the right statement settles the payment and the page shows it
     _upload(page, HEAD + f"2026-11-05,UTRSCREEN1,{pay_no},1180.00,\n")
-    settled = page.get_by_role("row").filter(has_text="Settled by the bank")
+    settled = page.get_by_role("row").filter(has_text="Paid")
     expect(settled.get_by_text("UTRSCREEN1", exact=True)).to_be_visible()
     ledger.rollback()
     assert ledger.execute(text("select status from payment_run")).scalar_one() == "paid"

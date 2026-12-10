@@ -1537,7 +1537,7 @@ const PaymentsView = {
           <span class="cell-muted">${this.esc(invoice.number)}${invoice.type && invoice.type !== "invoice" ? ` · ${this.esc(Terms.plain(invoice.type))}` : ""}</span>
           ${UI.facets([["Allocated", UI.money(invoice.amount, true)], ["Discount", Number(invoice.discount) ? UI.money(invoice.discount, true) : ""]])}</li>`).join("")}</ul>` : ""}
         ${UI.facts([["Payment amount", UI.money(payment.amount, true)], ["Payment method", this.esc((payment.mode || "").toUpperCase())],
-          ["Tax at source", Number(payment.tds) ? UI.money(payment.tds, true) : ""], ["Small supplier interest", Number(payment.interest) ? UI.money(payment.interest, true) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Settled", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<button type="button" class="btn btn-sm" data-finance-file="${this.esc(payment.evidence)}"
+          ["Tax at source", Number(payment.tds) ? UI.money(payment.tds, true) : ""], ["Small supplier interest", Number(payment.interest) ? UI.money(payment.interest, true) : ""], ["Bank reference", payment.utr ? this.docNo(payment.utr) : ""], ["Value date", payment.value_date ? UI.date(payment.value_date) : ""], ["Paid on", payment.settled_at ? UI.date(payment.settled_at) : ""], ["Evidence", payment.evidence ? `<button type="button" class="btn btn-sm" data-finance-file="${this.esc(payment.evidence)}"
           data-filename="payment-proof">Download proof</button>` : ""]])}
         ${payment.status === "failed" ? UI.facts([["Owner", this.esc(payment.owner_name || "Unassigned")],
           ["Next step", "Review the bank return and schedule the replacement payment"]]) : ""}
@@ -1555,7 +1555,7 @@ const PaymentsView = {
       case "ready_for_file": return "Run approved. The bank file is ready to generate.";
       case "in_file": return "Included in the bank file. Record the bank reference or import the statement.";
       case "recorded": return "Recorded with the bank's reference; the statement or a confirmed bank line settles it.";
-      case "settled": return payment.settled_at ? `Settled on ${UI.date(payment.settled_at)}; its invoices are paid.` : "Settled by the bank; its invoices are paid.";
+      case "settled": return payment.settled_at ? `Paid on ${UI.date(payment.settled_at)}; its invoices are paid.` : "Paid by the bank; its invoices are paid.";
       case "failed": return "Returned by the bank; its invoices are due again.";
       case "reversed": return "The settlement was reversed; the payment waits again.";
       case "cancelled": return "Cancelled.";
