@@ -84,7 +84,7 @@ test("Reports: a button that was in a row now sits in the row's panel (Assign, R
   view.stuckPanel(host, { buyers: [] }, row, null);
   assert.equal(opened.length, 1);
   assert.match(opened[0].footer, /data-reassign="po:PO-1"[^>]*>Reassign</);
-  assert.match(opened[0].facets.find(([k]) => k === "Waiting")[1], /4 days/);
+  assert.match(opened[0].facets.find(([k]) => k === "Waiting")[1], /4 working days/);
   opened.length = 0;
   view.stuckPanel(host, { buyers: [] }, { ...row, action: "remind" }, null);
   assert.match(opened[0].footer, /data-remind="po:PO-1"[^>]*>Remind</);

@@ -110,7 +110,9 @@ def _rfqs(db: Session, numbers: list[str]) -> dict[str, dict[str, Any]]:
         for r in _rows(
             db,
             "select f.no, (select min(l.need_by) from rfq_line l where l.rfq_no = f.no) as due, "
-            "(select o.name from award_decision d join org_user o on o.code = d.proposed_by "
+            "(select coalesce(o.name, u.display_name) from award_decision d left join org_user o on o.code = d.proposed_by "
+            " left join user_profile u on u.user_id = case when d.proposed_by ~ '^[0-9]{1,9}$' "
+            " then cast(d.proposed_by as integer) end "
             " where d.rfq_no = f.no and d.status = 'waiting' order by d.id desc limit 1) as proposer "
             "from rfq f where f.no = any(:n)",
             n=numbers,

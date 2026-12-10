@@ -54,7 +54,7 @@ def _months(today: date) -> dict[str, str]:
     return {"a": start.strftime("%Y-%m"), "z": end.strftime("%Y-%m"), "t": today.strftime("%Y-%m")}
 
 
-def _usage(db: Session, today: date) -> dict[tuple[bool, str], Use]:
+def usage(db: Session, today: date) -> dict[tuple[bool, str], Use]:
     """What each cost centre (True) and each place (False) has used this year, in the four parts."""
     window = _months(today)
     out: dict[tuple[bool, str], Use] = {}
@@ -145,10 +145,10 @@ def overview(db: Session, today: date) -> dict[str, Any]:
     """The table, its total (cost centres only: a plant budget would count the same money again) and the alerts."""
     near = budget.warn_pct(db)
     elapsed = rules.months_elapsed(fy_bounds(today)[0], today)
-    plants, usage = _plants(db), _usage(db, today)
+    plants, used = _plants(db), usage(db, today)
     planned = _planned(db, today)
-    rows = [_row(p, usage.get((bool(p["centre"]), str(p["holder"])), Use()), plants, elapsed, near) for p in planned]
-    centres = [(p, usage.get((True, str(p["holder"])), Use())) for p in planned if p["centre"]]
+    rows = [_row(p, used.get((bool(p["centre"]), str(p["holder"])), Use()), plants, elapsed, near) for p in planned]
+    centres = [(p, used.get((True, str(p["holder"])), Use())) for p in planned if p["centre"]]
     total_budget = sum((Decimal(p["budget"]) for p, _ in centres), Decimal(0))
     sums = Use(
         sum((u.actual for _, u in centres), ZERO), sum((u.ordered for _, u in centres), ZERO),

@@ -44,13 +44,14 @@ const HomeBoard = (() => {
     return UI.nextStep(verb, { href: item.href || "#", aria: `${verb} ${record}` });
   }
 
-  /** The Manager's list: no icon tile, the type as a pill, a Due date column and compact amounts (exact in a tooltip). */
+  /** The Manager's list: the same columns as the Approvals inbox (number and what, type, due, value, Next step); the type is
+   * plain words, as the inbox writes it, and the date is short ("23 Dec"). */
   function flatRow(item) {
     const number = item.href ? `<a class="hb-no" href="${esc(item.href)}">${esc(item.record)}</a>` : `<span class="hb-no">${esc(item.record)}</span>`;
     return `<li class="hb-row hb-flat" data-href="${esc(item.href || "")}">
       <div class="hb-what"><div class="hb-title">${number}</div><div class="hb-detail">${esc(UI.displayText(item.detail || ""))}</div></div>
-      <div class="hb-reason">${chip(item.reason, item.tone)}</div>
-      <div class="hb-due">${item.due ? esc(UI.date(item.due)) : "—"}</div>
+      <div class="hb-reason hb-type">${esc(item.reason || "")}</div>
+      <div class="hb-due">${item.due ? esc(UI.listDate(item.due)) : '<span class="cell-muted">—</span>'}</div>
       <div class="hb-amount">${item.amount != null ? UI.listMoney(item.amount) : '<span class="cell-muted">—</span>'}</div>
       <div class="hb-act">${step(item, item.record)}</div></li>`;
   }
@@ -73,7 +74,7 @@ const HomeBoard = (() => {
     const flat = data.board === "manager";
     const shown = data.queue_limit || SHOWN;
     const draw = flat ? flatRow : row;
-    const head = flat ? `<div class="hb-flat-head" aria-hidden="true"><span></span><span></span><span>Due date</span><span class="hb-amount">Value</span><span></span></div>` : "";
+    const head = flat ? `<div class="hb-flat-head" aria-hidden="true"><span>Number</span><span>Type</span><span>Due</span><span class="hb-amount">Value</span><span class="hb-act">Next step</span></div>` : "";
     const list = rows.length ? head + `<ol class="hb-queue">${rows.slice(0, shown).map(draw).join("")}</ol>` +
       (rows.length > shown && !flat ? `<details class="hb-more"><summary>Show all (${rows.length})</summary>
         <ol class="hb-queue">${rows.slice(shown).map(draw).join("")}</ol></details>` : "")

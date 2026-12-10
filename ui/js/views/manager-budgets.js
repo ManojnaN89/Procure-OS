@@ -47,7 +47,7 @@ const ManagerBudgetsView = {
     return data.rows.map((row) => ({
       key: `${row.centre ? "c" : "p"}:${row.holder}`,
       cells: {
-        name: escapeHtml(row.name), plant: escapeHtml(row.plant), budget: UI.moneyCell(row.budget), actual: UI.moneyCell(row.actual),
+        name: UI.tableText(row.name), plant: UI.tableText(row.plant), budget: UI.moneyCell(row.budget), actual: UI.moneyCell(row.actual),
         committed: UI.moneyCell(row.committed), pending: Number(row.pending) ? UI.moneyCell(row.pending) : "—",
         available: UI.moneyCell(row.available), used: this.usedCell(row, near), projected: this.projectedCell(row), status: this.status(row),
       },
@@ -59,7 +59,7 @@ const ManagerBudgetsView = {
   totalRow(columns, data) {
     const t = data.total;
     const cells = {
-      name: "Total", plant: "", budget: UI.moneyCell(t.budget), actual: UI.moneyCell(t.actual), committed: UI.moneyCell(t.committed),
+      name: '<span title="Plant budgets are left out: they hold the same money as their cost centres">Total of cost centres</span>', plant: "", budget: UI.moneyCell(t.budget), actual: UI.moneyCell(t.actual), committed: UI.moneyCell(t.committed),
       pending: Number(t.pending) ? UI.moneyCell(t.pending) : "—", available: UI.moneyCell(t.available), used: this.pct(t.used_pct),
       projected: t.projected == null ? "—" : `${UI.moneyCell(t.projected)} <span class="mgr-muted${Number(t.projected_pct) > 100 ? " is-danger" : ""}">${this.pct(t.projected_pct)}</span>`,
       status: "",
@@ -81,7 +81,7 @@ const ManagerBudgetsView = {
     const fy = data.fy;
     const alerts = data.alerts.map((a) => `<div class="mgr-alert is-${a.tone}" role="status"><i aria-hidden="true"></i>${escapeHtml(a.text)}</div>`).join("");
     const columns = this.columns();
-    container.innerHTML = `<div class="mgr-page">
+    container.innerHTML = `<div class="mgr-page mgr-budgets">
       <header class="page-header mgr-head"><h1>Budgets</h1><p class="mgr-sub">FY ${escapeHtml(fy)} · ${this.monthWords(data.from)} to ${this.monthWords(data.to)}</p></header>
       ${alerts ? `<div class="mgr-alerts">${alerts}</div>` : ""}
       <div class="card mgr-table-card">${data.rows.length
@@ -154,11 +154,17 @@ const ManagerBudgetsView = {
     if (detail.commitments.length) {
       sections.push(this.section("On order", detail.commitments.length, this.small(
         [["Number"], ["What"], ["Amount", true]],
-        detail.commitments.map((c) => [ManagerKit.docLink(c.doc_no), escapeHtml(c.supplier ? `${c.kind} · ${c.supplier}` : c.kind), UI.moneyCell(c.amount)]), "On order")));
+        detail.commitments.map((c) => [ManagerKit.docLink(c.doc_no), escapeHtml(this.commitmentWords(c)), UI.moneyCell(c.amount)]), "On order")));
     }
     return `<p class="mgr-sub">FY ${escapeHtml(detail.fy)} · ${this.pct(row.used_pct)} used${escapeHtml(projected)}</p>
       <div class="mgr-figs">${figs.map(([label, value]) => `<div class="mgr-fig"><span>${escapeHtml(label)}</span><strong>${UI.moneyCell(value)}</strong></div>`).join("")}</div>
       ${sections.join("") || UI.recordEmpty("Nothing is held against this budget.")}`;
+  },
+
+  /** An open order names its supplier; a request counts here once it is approved, so it says so. */
+  commitmentWords(c) {
+    if (/^request$/i.test(c.kind)) return "Approved request";
+    return c.supplier ? `${c.kind} · ${c.supplier}` : c.kind;
   },
 
   async requestChange(row, detail, container) {

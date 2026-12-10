@@ -127,7 +127,7 @@ def _awards(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[d
             record=r["rfq_no"],
             link=f"#/rfqs/{r['rfq_no']}",
             detail="the recommendation of what to award",
-            value=r["value_total"],
+            value=r["value_taxable"],  # before GST, as the award proposals, the decision page and its approval band
             since=r["proposed_at"],
             today=today,
             calendar=cal,
@@ -135,7 +135,7 @@ def _awards(db: Session, org: str, today: date, cal: BusinessCalendar) -> list[d
         | ({"supplier_name": r["suppliers"]} if r["suppliers"] else {})
         for r in rows(
             db,
-            "select d.rfq_no, d.value_total, d.proposed_at, (select string_agg(distinct coalesce(nullif(s.trade_name, ''), "
+            "select d.rfq_no, d.value_taxable, d.proposed_at, (select string_agg(distinct coalesce(nullif(s.trade_name, ''), "
             "s.legal_name), ' · ') from award a join supplier s on s.code = a.supplier_code where a.decision_id = d.id) "
             "as suppliers from award_decision d where d.status = 'waiting' "
             "and (d.approver = :o or d.delegate = :o) order by d.proposed_at",
