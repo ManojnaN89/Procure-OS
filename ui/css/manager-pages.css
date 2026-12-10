@@ -127,6 +127,6 @@
 /* Budgets: one line per row; a long cost centre or plant name ends with "…" and shows in full on hover */
 .mgr-budgets .suite-table td .suite-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mgr-budgets .suite-table td { white-space: nowrap; }
-.mgr-budgets .suite-table td[data-column="plant"] .suite-cell-text { min-inline-size: 9.5rem; max-inline-size: 11rem; }
-.mgr-budgets .suite-table td[data-column="name"] .suite-cell-text { max-inline-size: 13rem; }
-.mgr-budgets .mgr-bar { inline-size: 64px; }
+.mgr-budgets .suite-table td[data-column="plant"] .suite-cell-text { min-inline-size: 8.75rem; max-inline-size: 11rem; }
+.mgr-budgets .suite-table td[data-column="name"] .suite-cell-text { max-inline-size: 12rem; }
+.mgr-budgets .mgr-bar { inline-size: 52px; }

@@ -13,7 +13,7 @@ const ApprovalsInbox = {
     return [
       { key: "doc", label: "Number", type: "doc" }, { key: "what", label: "What" },
       { key: "by", label: "Requested by", type: "person" }, { key: "due", label: "Due", type: "date" },
-      { key: "waiting", label: "Days waiting", type: "qty" }, { key: "value", label: "Value", type: "money" }, UI.nextStepColumn(),
+      { key: "waiting", label: "Waiting", type: "qty" }, { key: "value", label: "Value", type: "money" }, UI.nextStepColumn(),
     ];
   },
 
@@ -65,8 +65,8 @@ const ApprovalsInbox = {
           cells: {
             doc: UI.documentNumber(row.doc_no), what: this.esc(this.what(row, key)),
             by: this.esc(row.requested_by || "—"), due: due || '<span class="cell-muted">—</span>',
-            // working days, the unit of the dashboard's "Oldest 9 working days"
-            waiting: `<span title="${this.esc(plural(row.waiting, "working day"))}">${this.esc(row.waiting)}</span>`,
+            // working days, the unit of the dashboard's "Oldest 9 working days", in full on hover
+            waiting: `<span title="${this.esc(plural(row.waiting, "working day"))}">${this.esc(row.waiting ? plural(row.waiting, "day") : "Today")}</span>`,
             value: row.value == null ? '<span class="cell-muted">—</span>' : UI.listMoney(row.value),
             actions: UI.nextStep("Review", { href: row.href, title: `Review ${row.doc_no}` }),
           },
