@@ -129,6 +129,19 @@ const OpsKit = {
   },
 
   /**
+   * A record's page header from the side-panel record shape ({ title, number, status, owner, amount, facets, actions }):
+   * the standard record header, the owner as a fact, the page's one action as the soft primary.
+   */
+  recordHeader({ title = "", number = "", status = "", owner = "", amount = "", facets = [], actions = "" } = {}) {
+    this.loadStyles();
+    return `<div class="ops-record">${UI.recordHeader({
+      number, title, status, value: amount ? escapeHtml(amount) : "",
+      facts: [...facets, ["Owner", owner ? escapeHtml(owner) : ""]],
+      primary: actions.replace(/class="btn btn-primary"/, 'class="btn btn-sm btn-next"'),
+    })}</div>`;
+  },
+
+  /**
    * The words of a refusal for a person: the server's own sentence when it is one, else `fallback`. A list of field
    * errors, an object or a bare code is never shown.
    */
