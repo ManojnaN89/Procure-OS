@@ -1360,6 +1360,9 @@ def get_requisition(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                     "open_po_balance": _qty(c.open_po_balance),
                     "inbound": _qty(c.inbound),
                     "suggested_net_qty": _qty(c.suggested_net_qty),
+                    "free_stock": _qty(c.free_stock),
+                    "counted": c.counted,
+                    "warning": c.warning,
                 }
                 for c in duplicates.line_checks(db, no)
             ],

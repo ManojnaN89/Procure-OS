@@ -126,6 +126,11 @@ def lock(db: Session, rows: list[dict[str, Any]]) -> dict[Place, Decimal]:
     db.execute(
         text("select id from material_request_line where id = any(:ids) for update"), {"ids": [r["id"] for r in rows]}
     )
+    return free_by_place(db, places)
+
+
+def free_by_place(db: Session, places: list[Place]) -> dict[Place, Decimal]:
+    """Free stock per item-location: usable on hand less what is set aside and the safety stock (it reads, takes no lock)."""
     items = sorted({i for i, _ in places})
     on_hand = {
         (r[0], r[1]): Decimal(r[2])
