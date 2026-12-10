@@ -187,18 +187,45 @@ def record(
 # ---- settle ----------------------------------------------------------------------------------
 
 
-def _line_for(db: Session, line_id: int) -> dict[str, Any]:
-    row = db.execute(text("select * from bank_statement_line where id = :i"), {"i": line_id}).mappings().first()
+def _line_for(db: Session, line_id: int, payment_no: str) -> dict[str, Any]:
+    """The bank line, locked, if it is still free for this payment: open, or kept for it by this statement's import.
+    A line that settled, returned or refunded anything is used and refused, as `bank_statement.confirm` refuses it."""
+    row = (
+        db.execute(text("select * from bank_statement_line where id = :i for update"), {"i": line_id})
+        .mappings()
+        .first()
+    )
     if row is None:
         raise InvoiceError(f"bank line {line_id} does not exist")
+    free = row["status"] == "open" or (row["status"] == "waiting" and row["payment_no"] == payment_no)
+    used = db.execute(
+        text("select no from payment where (settled_line_id = :i or fail_line_id = :i) and no <> :p limit 1"),
+        {"i": line_id, "p": payment_no},
+    ).scalar()
+    if not free or used:
+        raise InvoiceError(f"bank line {line_id} is already used ({used or row['status']})")
     return dict(row)
+
+
+def _use_credit_line(db: Session, line_id: int, payment_no: str, user_id: int) -> None:
+    """A credit line that shows the bank returning a payment is used up by it."""
+    line = _line_for(db, line_id, payment_no)
+    if line["direction"] != "credit":
+        raise InvoiceError("a returned or reversed payment is a credit line on the bank statement")
+    db.execute(
+        text(
+            "update bank_statement_line set status = 'confirmed', payment_no = :p, confirmed_by = :u, "
+            "confirmed_at = now() where id = :i"
+        ),
+        {"p": payment_no, "u": str(user_id), "i": line_id},
+    )
 
 
 def settle_by_line(
     db: Session, payment_no: str, line_id: int, user_id: int, *, tenant: str | None = None, how: str = "line"
 ) -> dict[str, Any]:
     """A debit line of the bank's statement settles its payment: amounts to the paisa, date not in the future."""
-    line = _line_for(db, line_id)
+    line = _line_for(db, line_id, payment_no)
     return _settle(db, payment_no, user_id, line=line, tenant=tenant, how=how)
 
 
@@ -382,9 +409,7 @@ def failed(
         )  # fmt: skip
         doc_id = saved.id
     if bank_line_id is not None:
-        line = _line_for(db, bank_line_id)
-        if line["direction"] != "credit":
-            raise InvoiceError("a returned payment is a credit line on the bank statement")
+        _use_credit_line(db, bank_line_id, payment_no, user_id)
     db.execute(
         text(
             "update payment set status = 'failed', failed_by = :by, failed_at = now(), fail_reason = :r, "
@@ -475,9 +500,7 @@ def reversed(
         )  # fmt: skip
         doc_id = saved.id
     if bank_line_id is not None:
-        line = _line_for(db, bank_line_id)
-        if line["direction"] != "credit":
-            raise InvoiceError("a reversed payment is a credit line on the bank statement")
+        _use_credit_line(db, bank_line_id, payment_no, user_id)
     if pay["type"] == "advance":
         used = (
             db.execute(
@@ -532,7 +555,7 @@ def reversed(
         "payment.fail" if as_failure else "payment.reverse",
         "payment",
         payment_no,
-        after={"reason": reason.strip(), "invoices": invoices},
+        after={"reason": reason.strip(), "invoices": invoices, "line": bank_line_id},
     )
     if as_failure:
         supplier = db.execute(
