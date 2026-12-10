@@ -224,6 +224,7 @@ test("server errors: the server's own sentence, never a path, a status code or a
   assert.equal(FinKit.errorText(new Error("Request failed: /api/payment-runs (500)"), "Not saved."), "Not saved.");
   assert.equal(FinKit.errorText(Object.assign(new Error("x"), { detail: "Give a reason." }), "Not saved."), "Give a reason.");
   assert.equal(FinKit.errorText(null, "Not saved."), "Not saved.");
+  assert.equal(FinKit.errorText({ data: { detail: "Quantity (100) is more than was received." } }, "Not saved."), "Quantity (100) is more than was received.");
   assert.equal(FinKit.word("file_generated"), "Bank file made");
   assert.equal(FinKit.word("some_new_state"), "Some new state");
 });

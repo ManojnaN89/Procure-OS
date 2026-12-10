@@ -65,7 +65,7 @@ const FinKit = {
   errorText(result, fallback) {
     const raw = result?.data?.detail ?? result?.detail ?? (result instanceof Error ? result.message : "");
     const text = typeof raw === "string" ? raw : typeof raw?.message === "string" ? raw.message : "";
-    return text && !/\/api\/|Traceback|HTTP|\(\d{3}\)|^\s*[[{]/.test(text) ? text : fallback;
+    return text && !/\/api\/|Traceback|^\s*[[{]/.test(text) ? text : fallback;
   },
 
   /** A short trail under a record header: one-line steps; `now` is the current step (-1 for none). */

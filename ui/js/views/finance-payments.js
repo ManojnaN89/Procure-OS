@@ -274,8 +274,9 @@ const FinancePayments = {
 
   /** The call-back state: a chip while it waits (someone must call), plain words once done. */
   callback(row, mustAct = true) {
-    return row.callback_at ? UI.statusChip("Call-back done", "draft", { act: false })
-      : UI.statusChip("Waiting for call-back", "waiting", { act: mustAct, reason: FinKit.hint("bank_checks") });
+    // the same words as the record header: after the call-back it waits for the verification
+    return UI.statusChip(row.callback_at ? "Waiting for verification" : "Waiting for call-back", "waiting",
+      { act: mustAct, reason: FinKit.hint("bank_checks") });
   },
 
   bankChanges(container, body, changes, params) {
@@ -473,7 +474,8 @@ const FinancePayments = {
         number: run.id, title: "Payment run", value: UI.listMoney(run.total), status: this.runPill(run, { header: true }),
         facts: [["Pay date", UI.listDate(run.run_date)], ["Invoices", String(this.invoiceCount(run))],
           ["Tax at source", `<span title="${this.esc(FinKit.hint("tax_at_source"))}">${UI.listMoney(run.totals?.tds || "0")}</span>`],
-          [run.status === "proposed" ? "Waiting for" : "Proposed by", this.esc(P.runOwner(run))]],
+          run.status === "proposed" && P.pendingApprover(run) ? ["Waiting for", this.esc(P.pendingApprover(run))]
+            : ["Proposed by", run.automatic ? UI.automatedAction(run.id) : run.proposed_by ? this.esc(UI.person(run.proposed_by, "", "")) : ""]],
         trail: P.runStage(run), primary: head.primary, more: head.more,
       })}
       ${P.runTaxHold(run)}
