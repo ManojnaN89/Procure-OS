@@ -1,9 +1,10 @@
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from sqlalchemy.orm import Session
+
 from p2p.approvals import budget
 from p2p.formulas import boards
 from p2p.formulas.calendar import IST, BusinessCalendar
@@ -33,7 +34,6 @@ from p2p.platform.boards.common import (
     ranked,
     section_rows,
 )
-from sqlalchemy.orm import Session
 
 TODAY = date(2026, 11, 6)
 
