@@ -169,7 +169,7 @@
 .trk-tree .trk-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .trk-tree .trk-status { flex: none; inline-size: 11.5rem; }
 .trk-tree .trk-date { flex: none; inline-size: 3.75rem; color: var(--color-text-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
-.trk-tree .trk-next { flex: none; inline-size: 5.5rem; color: var(--color-text-muted); font-size: var(--text-sm); white-space: nowrap; }
+.trk-tree .trk-next { flex: none; inline-size: 7.5rem; color: var(--color-text-muted); font-size: var(--text-sm); white-space: nowrap; }
 .trk-tree :is(.trk-label, .trk-status, .trk-date)::before { content: none; }
 
 /* ---- Items tab status: the buying word, then the documents it rests on ---- */
