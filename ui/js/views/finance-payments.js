@@ -458,7 +458,7 @@ const FinancePayments = {
       { key: "payments", label: "Payments", count: (run.payments || []).length, html: `${failed.length ? UI.callout("warning", "Payment failed", `<ul class="u-plain-list">${failed.map((entry) =>
         `<li>${this.esc(entry.supplier)} · ${this.esc(entry.fail_reason || "Returned by the bank")}</li>`).join("")}</ul>
         <p><a href="${this.esc(this.href("bank"))}">Check the supplier's bank account</a> · <a href="${this.esc(this.href("to-pay"))}">Pay again from To pay</a></p>`) : ""}
-        <div data-run-items>${this.paymentRows(run)}</div>${forms}${statement ? UI.card({ title: "Bank statement", body: statement }) : ""}
+        <div data-run-items>${this.paymentRows(run)}</div>${forms}${statement ? UI.card({ title: "Bank statement", body: statement, cls: "fin-gap-top" }) : ""}
         ${(run.removed || []).length ? UI.card({ title: "Left out", body: `<ul class="u-plain-list">${run.removed.map((item) =>
           `<li>${P.docNo(item.item)} · ${this.esc(item.reason)}</li>`).join("")}</ul>` }) : ""}` },
       { key: "approval", label: "Approval", html: approvals.length ? UI.approvalSteps(approvals, { pending: "Waiting", approved: "Approved", rejected: "Rejected" })
