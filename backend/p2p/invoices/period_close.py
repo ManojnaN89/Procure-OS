@@ -1,8 +1,9 @@
 """Month-end and year-end close (R7, D-09): the budget lock with the month-end work added.
 
 One action: Finance closes an ended month, in order. The close records every price measure to the month's end, freezes
-what was received and not invoiced, keeps a final accounting export, and locks the budget month. Nothing else blocks
-it: the other findings are warnings with a count and a link (OP-18).
+what was received and not invoiced, keeps a final accounting export, and locks the budget month. It closes only when
+every close check (invoices/close_checks.py) is done or accepted by Finance with a written reason (owner 11 Dec, rule A);
+the other findings are warnings with a count and a link (OP-18). A closed month is never reopened.
 """
 
 from datetime import date, timedelta
@@ -16,7 +17,7 @@ from p2p.approvals import budget_periods
 from p2p.formulas import budget as budget_rules
 from p2p.formulas import payment as payment_rules
 from p2p.formulas.calendar import business_today
-from p2p.invoices import accounting_export, price_measures, reconciliation
+from p2p.invoices import accounting_export, close_checks, price_measures, reconciliation
 from p2p.platform import audit, settings
 from p2p.platform.sod import user
 
@@ -91,8 +92,13 @@ def _warnings(db: Session, period: str, end: date) -> list[dict[str, Any]]:
     return out
 
 
-def preview(db: Session, period: str, today: date | None = None) -> dict[str, Any]:
-    """What the month holds, and what blocks or warns its close; nothing is written (R7.2)."""
+def _start(period: str) -> date:
+    return date(int(period[:4]), int(period[5:]), 1)
+
+
+def preview(db: Session, period: str, today: date | None = None, user_id: int | None = None) -> dict[str, Any]:
+    """What the month holds, its close checks (done, accepted or open, who each is with and what `user_id` may do on
+    it), and what blocks or warns its close; nothing is written (R7.2)."""
     if not budget_rules.valid_period(period):
         raise PeriodCloseError(f"'{period}' is not a month like 2026-11")
     today = today or business_today()
@@ -113,11 +119,21 @@ def preview(db: Session, period: str, today: date | None = None) -> dict[str, An
         blocking.append(f"{period} has not ended")
     elif refused:
         blocking.append(f"{period} cannot be closed: {refused}")
+    if closed:
+        checks = close_checks.frozen((closed["checklist"] or {}).get("checks") or [])
+    elif lock or today <= end:  # a month locked before the close existed, or not ended: nothing to check
+        checks = []
+    else:  # an ended open month, even one waiting for an earlier month: its checks can be worked on
+        checks = close_checks.read(db, period, _start(period), end, user_id)
+    left = close_checks.left_words(checks) if not closed else []
     return {
         "period": period,
         "label": budget_periods.month_words(period),
         "status": "closed" if closed else "locked" if lock else "future" if today <= end else "open",
         "blocking": blocking,
+        "checks": checks,
+        "left": left,
+        "can_close": not blocking and not left,
         "warnings": [] if blocking else _warnings(db, period, end),
         "grni_total": str(closed["grni_total"]) if closed else None,
         "closed_by": closed["closed_by"] if closed else None,
@@ -181,6 +197,11 @@ def close(db: Session, period: str, user_id: int, reason: str, today: date | Non
     if period in held_rows:
         raise PeriodCloseError(f"{period} was locked before month-end close existed", 409)
     end = month_end(period)
+    checks = close_checks.read(db, period, _start(period), end, user_id, closed=True)
+    try:
+        close_checks.refuse_if_open(period, checks)
+    except close_checks.CheckError as exc:
+        raise PeriodCloseError(str(exc), exc.status) from None
     warnings = _warnings(db, period, end)
     # R7.3: the close is one transaction. The measures, the frozen snapshot, the final export, the period_close row
     # and the lock commit together; a failure in any of them leaves the month open.
@@ -193,7 +214,7 @@ def close(db: Session, period: str, user_id: int, reason: str, today: date | Non
         text("insert into budget_period_lock (period, locked_by, reason) values (:p, :b, :r)"),
         {"p": period, "b": who, "r": why},
     )
-    checklist = {"warnings": warnings, "grni_total": str(grni_total), "vouchers": made["vouchers"]}
+    checklist = {"warnings": warnings, "checks": checks, "grni_total": str(grni_total), "vouchers": made["vouchers"]}
     if period.endswith("-03"):  # the March snapshot keeps the year-end MSME figures (R7.5)
         checklist["msme_year_end"] = msme_year_end(db, f"{int(period[:4]) - 1}-{int(period[:4]) % 100:02d}", end)
     closed_at = db.execute(
@@ -209,9 +230,11 @@ def close(db: Session, period: str, user_id: int, reason: str, today: date | Non
     audit.record(
         db, user(user_id), "period.close", "period_close", period,
         after={"grni_total": str(grni_total), "vouchers": made["vouchers"], "debit": made["debit"],
-               "credit": made["credit"], "warnings": len(warnings)},
+               "credit": made["credit"], "warnings": len(warnings),
+               "accepted": [c["key"] for c in checks if c["status"] == "accepted"]},
         reason=why,
     )  # fmt: skip
+    close_checks.finish(db, period, user_id)
     db.commit()
     return {
         "period": period,
@@ -224,7 +247,42 @@ def close(db: Session, period: str, user_id: int, reason: str, today: date | Non
         "export": {"id": made["id"], "vouchers": made["vouchers"], "debit": made["debit"],
                    "credit": made["credit"]},
         "warnings": warnings,
+        "checks": checks,
     }  # fmt: skip
+
+
+def _open_month(db: Session, period: str, today: date | None) -> tuple[date, date]:
+    """The month's first and last day, refused unless it has ended and is not closed or locked."""
+    if not budget_rules.valid_period(period):
+        raise PeriodCloseError(f"'{period}' is not a month like 2026-11")
+    end = month_end(period)
+    if (today or business_today()) <= end:
+        raise PeriodCloseError(f"{period} has not ended")
+    if _closed(db, period) or period in budget_periods.locks(db):
+        raise PeriodCloseError(f"{period} is already closed", 409)
+    return _start(period), end
+
+
+def accept_check(
+    db: Session, period: str, key: str, user_id: int, reason: str | None, today: date | None = None
+) -> dict[str, Any]:
+    """Finance accepts an open close check of an ended, open month with a written reason."""
+    start, end = _open_month(db, period, today)
+    try:
+        return close_checks.accept(db, period, key, user_id, reason, start, end)
+    except close_checks.CheckError as exc:
+        raise PeriodCloseError(str(exc), exc.status) from None
+
+
+def remind_check(
+    db: Session, tenant: str, period: str, key: str, user_id: int, today: date | None = None
+) -> dict[str, Any]:
+    """Remind the person an open close check of an ended, open month is with (once a business day)."""
+    start, end = _open_month(db, period, today)
+    try:
+        return close_checks.remind(db, tenant, period, key, user_id, start, end, budget_periods.month_words(period))
+    except close_checks.CheckError as exc:
+        raise PeriodCloseError(str(exc), exc.status) from None
 
 
 def _json(value: Any) -> str:

@@ -30,11 +30,11 @@ def test_a_price_hold_flags_the_percent_over_and_the_tolerance_and_waits_for_the
     row = next(r for r in client.get("/api/invoices", headers=headers).json() if r["id"] == held.no)
 
     # Then the flag carries the server's percent and tolerance, the amount is 600 above the order, and the hold waits
-    # for the supplier in words
+    # for the buyer in words
     assert [f["text"] for f in record["flags"]] == ["Price above the order by 6% (allowed 2%)"]
     assert record["flags"][0]["tone"] == "red" and record["order_difference"] == "600.00"
     assert row["queue"] == "hold" and row["block_why"]["words"] == "Price above the order"
-    assert row["block_why"]["waiting_for"] == "Supplier"
+    assert row["block_why"]["waiting_for"] == "Buyer"  # a price hold is the buyer's (owner 11 Dec)
 
 
 def test_a_clean_invoice_has_no_flags_and_sits_in_neither_queue(ledger: Any, outbox: Outbox) -> None:  # noqa: F811

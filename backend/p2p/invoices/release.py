@@ -285,6 +285,12 @@ def _person(db: Session, code: str | None) -> tuple[str, str] | None:
     return (str(row[0]), str(row[1] or "approver")) if row else None
 
 
+def role_of(db: Session, code: str) -> str:
+    """A person's designation, in words (an approver when the organisation has none)."""
+    person = _person(db, code)
+    return person[1] if person else "approver"
+
+
 def release_view(db: Session, no: str) -> dict[str, Any]:
     """What the invoice screen says about releasing it: allowed, why not, which kind, the variance and who decides."""
     inv = (
@@ -472,6 +478,63 @@ def request_release(db: Session, no: str, reason: str, user_id: int, *, tenant: 
                 link="#/decisions",
             )
     return pid
+
+
+HOLD_ROUTING = Actor("service", "invoice-hold-routing")
+
+
+def accept_price(db: Session, tenant: str, no: str, reason: str, user_id: int) -> dict[str, Any]:
+    """The buyer accepts the invoiced price of a price hold (owner 9 and 11 Dec: every supplier price change is the
+    buyer's, any size). It stays a proposal (rule 5): the price hold itself proposes the acceptance, and the buyer the
+    price rule names decides it as that proposal's approver, with every re-check of the release. When the rule names
+    someone else, the buyer asks and the proposal waits for that person."""
+    if not permissions.can_anywhere(db, user_id, "po.create"):
+        raise permissions.PermissionDenied("only a buyer decides on a price above the order")
+    why = (reason or "").strip()
+    if not why:
+        raise invoices.InvoiceInputError("a reason is needed to accept a price")
+    inv = db.execute(text("select status, entered_by from invoice where no = :n"), {"n": no}).mappings().first()
+    if inv is None:
+        raise invoices.InvoiceError(f"{no} does not exist")
+    band = variance_band(db, no)
+    if inv["status"] != "blocked" or band is None:
+        raise invoices.InvoiceError(f"{no} is not held for its price")
+    if _open_qty_or_service(db, no):
+        raise invoices.InvoiceError(f"{no} also waits for goods or a service confirmation; accept its price after that")
+    step = decider(db, no, band, inv["entered_by"], None)
+    me = org_code_of(db, user_id)
+    standing_for = deputies.stands_in_for(db, user_id, cover=deputies.APPROVALS, on=business_today())
+    if me != step.approver and step.approver not in standing_for:
+        pid = request_release(db, no, why, user_id, tenant=tenant)
+        return {"invoice": no, "proposal_id": pid, "status": "pending", "approver": name_of(db, step.approver)}
+    if db.execute(
+        text("select 1 from proposal where action = :a and status = 'pending' and payload->>'invoice' = :n"),
+        {"a": ACTION, "n": no},
+    ).first():
+        raise invoices.InvoiceError("a release for this invoice is already waiting for approval")
+    lines = _price_lines(db, no)
+    variance = _variance(db, no)
+    pid = proposals.propose(
+        db, HOLD_ROUTING, action=ACTION, summary=_summary(db, no, why, lines, variance),
+        payload={"invoice": no, "reason": why, "tenant": tenant, "kind": "price", "approver": step.approver,
+                 "delegate": step.delegate, "variance": str(variance),
+                 "lines": [int(r["invoice_line_no"]) for r in lines], "band": band.kind, "rule": band.rule_label,
+                 "decision": band.words, "opened_on_decision_of": str(user_id)},
+        required_permission="po.create" if band.kind == "buyer" else "invoice.approve", risk="medium", value=variance,
+    )  # fmt: skip
+    audit.record(
+        db, user(user_id), "invoice.price_decision", "invoice", no,
+        after={"decision": "accept", "proposal": pid, "band": band.kind, "variance": str(variance)}, reason=why,
+    )  # fmt: skip
+    db.commit()
+    proposals.approve(db, pid, user_id, note=why)
+    status, execution, result = db.execute(
+        text("select i.status, p.execution, p.result from invoice i, proposal p where i.no = :n and p.id = :p"),
+        {"n": no, "p": pid},
+    ).one()
+    if execution != "ok":
+        raise invoices.InvoiceError(str((result or {}).get("error") or "the price could not be accepted"))
+    return {"invoice": no, "proposal_id": pid, "status": status, "approver": name_of(db, step.approver)}
 
 
 def _receipt_person(db: Session, no: str, user_id: int) -> bool:
@@ -688,11 +751,17 @@ def _release(db: Session, payload: dict[str, Any], actor: Actor) -> dict[str, An
 def _after(
     db: Session, proposal: proposals.ProposalRef, execution: str, result: dict[str, Any] | None, actor: Actor
 ) -> None:
-    """Tell the asker what happened: approved, or why it could not be released (11.5.6)."""
-    if proposal.proposed_by_type != "user":
-        return
+    """Tell the asker what happened: approved, or why it could not be released (11.5.6). A released invoice's hold
+    task closes at once, so the invoice is back in Finance's work without waiting for the nightly check."""
     tenant = _tenant(db, proposal)
     if tenant is None:
+        return
+    if execution == "ok":
+        from p2p.invoices import hold_tasks  # noqa: PLC0415 - the hold routing builds on the release
+
+        db.commit()  # the execution is recorded before the routing check, which commits or rolls back on its own
+        hold_tasks.after_match(db, tenant, str(proposal.payload.get("invoice")))
+    if proposal.proposed_by_type != "user":
         return
     no = str(proposal.payload.get("invoice"))
     who = name_of(db, _actor_code(db, int(actor.id))) if str(actor.id).isdigit() else "someone"

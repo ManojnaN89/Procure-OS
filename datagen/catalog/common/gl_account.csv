@@ -48,3 +48,4 @@ code,name,type,is_capex,is_tax_account,parent_code
 5570,Safety Expenses,expense,false,false,
 5580,Laboratory Expenses,expense,false,false,
 5590,Equipment Hire,expense,false,false,
+5600,Bank Charges,expense,false,false,

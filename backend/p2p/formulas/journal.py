@@ -250,6 +250,31 @@ def advance_adjustment(
     )
 
 
+def bank_charge(
+    *,
+    no: str,
+    on: date,
+    event_period: str,
+    gl_code: str,
+    amount: Decimal,
+    narration: str,
+    bank_account: str,
+    maps: Mapping[str, Ledger],
+) -> Voucher:
+    """A bank charge from the bank statement: the bank charges account against the bank, the amount as the bank took it
+    (any GST in the charge is not split out: that waits for the tax adviser)."""
+    return Voucher(
+        "bank_charge",
+        no,
+        on,
+        event_period,
+        (
+            _line(ledger(maps, gl_code), debit=amount, reference=no, narration=narration),
+            _line(ledger(maps, f"bank:{bank_account}"), credit=amount, reference=no, narration=narration),
+        ),
+    )
+
+
 def accrual(
     *,
     period: str,

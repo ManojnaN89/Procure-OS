@@ -10,11 +10,10 @@ check reads what its own tab shows, and is done only when there is something to 
 from datetime import date
 from typing import Any
 
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas import reconciliation as rules
-from p2p.invoices import reconciliation
+from p2p.invoices import close_checks, reconciliation
 
 CHECKS = (
     ("statements", "Supplier statements"),
@@ -25,29 +24,11 @@ CHECKS = (
 
 
 def _statements(db: Session, start: date, end: date) -> bool:
-    row = db.execute(
-        text(
-            "select count(distinct v.id), count(l.id) filter (where l.outcome <> 'matched' and l.resolved_by is null) "
-            "from vendor_statement v left join vendor_statement_line l on l.statement_id = v.id "
-            "where v.period_from <= :e and v.period_to >= :s"
-        ),
-        {"s": start, "e": end},
-    ).one()
-    return bool(row[0]) and not row[1]
+    return close_checks.READERS["statements"](db, "", start, end).done
 
 
 def _gst(db: Session, period: str) -> bool:
-    registered = db.execute(text("select count(*) from gst_registration")).scalar_one()
-    if not registered:
-        return False
-    imports = (
-        db.execute(text("select outcomes from gstr2b_import where period = :p and current"), {"p": period})
-        .scalars()
-        .all()
-    )
-    if len(imports) < registered:
-        return False
-    return all(sum(v for k, v in (o or {}).items() if k != "matched") == 0 for o in imports)
+    return close_checks.READERS["gst"](db, period, date.min, date.min).done
 
 
 def _goods(db: Session, end: date) -> bool:
@@ -55,14 +36,7 @@ def _goods(db: Session, end: date) -> bool:
 
 
 def _bank(db: Session, start: date, end: date) -> bool:
-    row = db.execute(
-        text(
-            "select count(*) filter (where value_date between :s and :e), "
-            "count(*) filter (where status = 'open' and value_date <= :e) from bank_statement_line"
-        ),
-        {"s": start, "e": end},
-    ).one()
-    return bool(row[0]) and not row[1]
+    return close_checks.READERS["bank"](db, "", start, end).done
 
 
 def status(db: Session, today: date) -> dict[str, Any]:

@@ -215,6 +215,23 @@ def not_ours_bank_line(
         raise HTTPException(404 if "does not exist" in message else 409, message) from None
 
 
+@router.post("/reconciliation/bank-lines/{line_id}/bank-charge")
+def bank_charge_line(
+    line_id: int,
+    payload: dict[str, Any],
+    db: Db,
+    ctx: Annotated[routing.TenantContext, Depends(require("payment.propose"))],
+) -> dict[str, Any]:
+    """A person records an open withdrawal as a bank charge, booked to the bank charges account (owner 11 Dec)."""
+    reason = payload.get("reason")
+    said = reason if isinstance(reason, str) else None
+    try:
+        return wire(bank_statement.bank_charge(db, line_id, said, ctx.user_id, tenant=ctx.slug))  # type: ignore[no-any-return]
+    except InvoiceError as exc:
+        message = str(exc)
+        raise HTTPException(404 if "does not exist" in message else 409, message) from None
+
+
 @router.post("/reconciliation/vendor-statements/{statement_id}/lines/{line_id}/resolve")
 def resolve_statement_line(
     statement_id: int,

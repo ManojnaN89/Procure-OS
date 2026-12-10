@@ -1370,7 +1370,8 @@ READ_PERMISSIONS = ("invoice.view", "invoice.book", "invoice.match", "invoice.ap
 
 
 def can_read(db: Session, user_id: int, no: str | None = None) -> bool:
-    """Who may see an invoice (11.10): an invoice permission, or a bill's own authoriser and step approvers."""
+    """Who may see an invoice (11.10): an invoice permission, a bill's own authoriser and step approvers, or the buyer
+    of an order it bills (a price hold is the buyer's to decide, owner 11 Dec)."""
     from p2p.platform import permissions  # noqa: PLC0415 - permissions does not build on invoices
 
     granted = set(permissions.granted(db, user_id))
@@ -1378,8 +1379,20 @@ def can_read(db: Session, user_id: int, no: str | None = None) -> bool:
         return True
     if no is None:
         return False
+    from p2p.approvals.workflow import org_code_of  # noqa: PLC0415 - kept local like the import below
     from p2p.invoices import non_po  # noqa: PLC0415 - the bill's own service builds on this module
 
+    me = org_code_of(db, user_id)
+    if (
+        me
+        and db.execute(
+            text(
+                "select 1 from invoice_line l join po p on p.no = l.po_no where l.invoice_no = :n and p.buyer = :me limit 1"
+            ),
+            {"n": no, "me": me},
+        ).first()
+    ):
+        return True
     return non_po.reads_bill(db, user_id, no)
 
 
