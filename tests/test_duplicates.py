@@ -78,7 +78,7 @@ def test_each_kind_of_supply_is_counted_apart_and_the_suggestion_never_goes_belo
     _po(db, "PO-1", "approved", "4", "0")  # ordered, not yet sent
     _po(db, "PO-2", "acknowledged", "3", "1", item="A")  # 2 still to come
     _make(db, "R-OTHER", qty="5", status="approved")  # another request asking for 5 more
-    no = _make(db, "R-1", qty="10", status="draft", need="2027-03-01")
+    no = _make(db, "R-1", qty="10", status="draft", need="2026-11-25")  # within the window of R-OTHER
 
     (c,) = duplicates.line_checks(db, no)
 
@@ -90,7 +90,7 @@ def test_each_kind_of_supply_is_counted_apart_and_the_suggestion_never_goes_belo
     assert duplicates.line_checks(db, no)[0].inbound == D("0")  # an order that is done is not on the way
 
 
-def test_stock_on_hand_is_shown_but_does_not_reduce_the_suggestion(db: Session) -> None:  # noqa: F811
+def test_free_stock_on_hand_reduces_the_suggestion(db: Session) -> None:  # noqa: F811
     db.execute(
         text(
             "insert into stock_opening (item_code, location_code, qty, unit_cost, as_of) values ('A', 'WH-BLR', 7, 10, '2026-01-01')"
@@ -101,7 +101,7 @@ def test_stock_on_hand_is_shown_but_does_not_reduce_the_suggestion(db: Session) 
 
     (c,) = duplicates.line_checks(db, no)
 
-    assert c.on_hand == D("7") and c.suggested_net_qty == D("10")
+    assert c.on_hand == D("7") and c.suggested_net_qty == D("3")  # free stock covers 7 of the 10
 
 
 def test_quantities_are_worked_out_in_stock_units_and_the_suggestion_comes_back_in_the_line_unit(db: Session) -> None:  # noqa: F811
