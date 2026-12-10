@@ -246,3 +246,146 @@ def test_a_line_for_a_net_mrp_requirement_takes_no_free_stock(db: Session) -> No
     (c,) = duplicates.line_checks(db, no)
 
     assert c.on_hand == D("7") and c.free_stock == D(0) and c.warning is None and c.suggested_net_qty == D("10")
+
+
+# ---- orders bought for no request, stock rules, units, places and finished orders -------------------
+
+
+def _free_order(
+    db: Session, po_no: str, qty: str, need_by: str | None, *, status: str = "sent", loc: str = "WH-BLR"
+) -> None:
+    """An order whose line has no request at all (request_no NULL) and the given need date."""
+    _po(db, po_no, status, qty, "0")
+    db.execute(
+        text("update po_line set request_no = null, request_line_no = null, need_by = :d where po_no = :p"),
+        {"d": need_by, "p": po_no},
+    )
+    db.execute(text("update po set ship_to_location = :l where no = :p"), {"l": loc, "p": po_no})
+    db.commit()
+
+
+def test_an_order_with_no_request_counts_only_within_the_window_of_its_need_date(db: Session) -> None:  # noqa: F811
+    no = _make(db, "R-1", qty="10", need="2026-11-20", status="draft")
+    _free_order(db, "PO-1", "4", "2026-11-25")
+    _free_order(db, "PO-2", "6", "2027-03-01")  # needed months later: for something else
+
+    (c,) = duplicates.line_checks(db, no)
+
+    assert [x["ref"] for x in c.counted] == ["PO-1"] and c.inbound == D("4") and c.suggested_net_qty == D("6")
+    assert c.counted[0]["why"] == "free"
+
+
+def test_an_order_with_no_request_and_no_need_date_counts(db: Session) -> None:  # noqa: F811
+    no = _make(db, "R-1", qty="10", status="draft")
+    _free_order(db, "PO-1", "4", None)
+
+    assert duplicates.line_checks(db, no)[0].inbound == D("4")
+
+
+def test_orders_and_stock_at_another_place_are_ignored(db: Session) -> None:  # noqa: F811
+    db.execute(text("insert into location (code, name, is_stock_location) values ('WH-OTH', 'Other store', true)"))
+    db.commit()
+    _free_order(db, "PO-1", "4", None, loc="WH-OTH")
+    db.execute(
+        text(
+            "insert into stock_opening (item_code, location_code, qty, unit_cost, as_of) values ('A', 'WH-OTH', 9, 10, '2026-01-01')"
+        )
+    )
+    db.commit()
+    no = _make(db, "R-1", qty="10", status="draft")
+
+    (c,) = duplicates.line_checks(db, no)
+
+    assert c.warning is None and c.on_hand == D(0) and c.suggested_net_qty == D("10")
+
+
+def test_a_cancelled_or_closed_order_is_ignored(db: Session) -> None:  # noqa: F811
+    no = _make(db, "R-1", qty="10", status="draft")
+    _free_order(db, "PO-1", "4", None, status="cancelled")
+    _free_order(db, "PO-2", "3", None, status="closed")
+
+    assert duplicates.line_checks(db, no)[0].warning is None
+
+
+def test_a_cancelled_source_of_an_order_line_does_not_share_its_quantity(db: Session) -> None:  # noqa: F811
+    mine = _make(db, "R-9", qty="100", status="draft")
+    mr_line = _need(db, "MR-1", "100")
+    _buys(db, mr_line, mine, "100")
+    mine_too = _make(db, "R-1", qty="100", status="approved")
+    other = _make(db, "R-2", qty="40", status="approved")
+    _buys(db, mr_line, mine_too, "100")
+    _buys(db, _need(db, "MR-2", "40"), other, "40")
+    _po(db, "PO-1", "sent", "100", "0")
+    db.execute(text("update po_line set request_no = null, request_line_no = null where po_no = 'PO-1'"))
+    for req, qty, status in (("R-1", "100", "open"), ("R-2", "40", "cancelled")):
+        db.execute(
+            text(
+                "insert into po_line_source (po_no, po_line_no, request_no, request_line_no, qty, status) "
+                "values ('PO-1', 1, :r, 1, :q, :s)"
+            ),
+            {"r": req, "q": qty, "s": status},
+        )
+    db.commit()
+
+    (c,) = duplicates.line_checks(db, mine)
+
+    assert c.inbound == D("100")  # the whole order is for this need once the cancelled source is left out
+
+
+def test_free_stock_in_another_unit_comes_back_in_the_line_unit(db: Session) -> None:  # noqa: F811
+    _on_hand(db, "12")  # 12 pieces free
+    no = _make(db, "R-1", qty="5", status="draft")  # five dozen
+    db.execute(text("update request_line set base_qty = 60 where request_no = 'R-1'"))
+    db.commit()
+
+    (c,) = duplicates.line_checks(db, no)
+
+    assert c.free_stock == D("12") and c.suggested_net_qty == D("4")  # 48 pieces still to ask for are four dozen
+
+
+def test_two_lines_of_one_request_do_not_both_count_the_same_free_stock(db: Session) -> None:  # noqa: F811
+    _on_hand(db, "10")
+    no = _make(db, "R-1", qty="10", status="draft")
+    db.execute(
+        text(
+            "insert into request_line (request_no, line_no, item_code, qty, uom, category_code, need_by, status) "
+            "values ('R-1', 2, 'A', 10, 'NOS', 'C1', '2026-11-20', 'open')"
+        )
+    )
+    db.commit()
+
+    first, second = duplicates.line_checks(db, no)
+
+    assert (first.free_stock, first.suggested_net_qty) == (D("10"), D("0"))
+    assert (second.free_stock, second.suggested_net_qty, second.warning) == (D(0), D("10"), None)
+
+
+def test_a_restock_line_takes_no_free_stock_again(db: Session) -> None:  # noqa: F811
+    _on_hand(db, "5")
+    no = _make(db, "R-1", qty="10", status="draft")
+    db.execute(text("update request set source_ref = 'replenishment:2026-11-06:1' where no = 'R-1'"))
+    db.commit()
+
+    (c,) = duplicates.line_checks(db, no)
+
+    assert c.on_hand == D("5") and c.free_stock == D(0) and c.suggested_net_qty == D("10") and c.warning is None
+
+
+def test_a_line_already_ordered_or_received_is_checked_against_nothing(db: Session) -> None:  # noqa: F811
+    _on_hand(db, "7")
+    no = _make(db, "R-1", qty="10", status="approved")
+    db.execute(text("update request_line set status = 'ordered' where request_no = 'R-1'"))
+    db.commit()
+
+    (c,) = duplicates.line_checks(db, no)
+
+    assert c.warning is None and c.counted == [] and c.suggested_net_qty == D("10") and c.on_hand == D("7")
+
+
+def test_a_source_reference_with_no_material_request_behind_it_does_not_hide_free_stock(db: Session) -> None:  # noqa: F811
+    _on_hand(db, "5")
+    no = _make(db, "R-1", qty="10", status="draft")
+    db.execute(text("update request set source_ref = 'MR-404' where no = 'R-1'"))
+    db.commit()
+
+    assert duplicates.line_checks(db, no)[0].free_stock == D("5")

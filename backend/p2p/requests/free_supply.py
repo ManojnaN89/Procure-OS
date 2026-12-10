@@ -110,16 +110,22 @@ class Counter:
         self.needs: Needs = frozenset(n for p in mine for n in (p.needs or ()))
         self.request_no, self.repeats, self.need_by, self.window = request_no, repeats, need_by, window
 
-    def net_mrp(self, db: Session, item: str) -> bool:
-        """Whether the line buys for net MRP requirements only: the ERP counted the stock already, so none is free."""
-        bases = db.execute(
-            text(
-                "select q.basis from material_request_line ml join material_requirement q on q.id = ml.requirement_id "
-                "where ml.mr_no = any(:m) and ml.item_code = :i and ml.status <> 'cancelled'"
-            ),
-            {"m": sorted(self.needs), "i": item},
-        ).scalars()
-        return bool(self.needs) and all(b == "net" for b in bases)
+    def stock_netted(self, db: Session, item: str) -> bool:
+        """Whether the quantity already has the stock taken off, so none is free for it: a line for net MRP requirements
+        (the ERP counted the stock) or a restock (sized as maximum less on hand and on order)."""
+        source_ref = db.execute(text("select source_ref from request where no = :n"), {"n": self.request_no}).scalar()
+        if str(source_ref or "").startswith("replenishment:"):
+            return True
+        bases = list(
+            db.execute(
+                text(
+                    "select q.basis from material_request_line ml join material_requirement q on q.id = ml.requirement_id "
+                    "where ml.mr_no = any(:m) and ml.item_code = :i and ml.status <> 'cancelled'"
+                ),
+                {"m": sorted(self.needs), "i": item},
+            ).scalars()
+        )
+        return bool(bases) and all(b == "net" for b in bases)
 
     def share(
         self, key: Key, parts: list[Part], *, on_order: bool = False, need_by: date | None = None
@@ -142,11 +148,15 @@ class Counter:
         return REPEAT if key in self.repeats else None
 
 
-def free_supply(db: Session, request_no: str, ln: dict[str, Any], repeats: set[Key], window: int) -> list[Supply]:
-    """The free supply for one line (`ln` as `duplicates._lines` gives it), in the stock unit."""
+def free_supply(
+    db: Session, request_no: str, ln: dict[str, Any], repeats: set[Key], window: int, taken: Decimal | None = None
+) -> list[Supply]:
+    """The free supply for one line (`ln` as `duplicates._lines` gives it), in the stock unit. `taken` is the free stock
+    that earlier lines of the same request for this item and place already count, so a shelf is not counted twice. (Lines
+    of separate requests may still each count the same free stock: a known limit.)"""
     item, loc = ln["item_code"], ln["loc"]
     counter = Counter(db, request_no, ln["line_no"], repeats, ln["need_by"], window)
-    free = D(0) if counter.net_mrp(db, item) else free_stock(db, item, loc)
+    free = D(0) if counter.stock_netted(db, item) else max(free_stock(db, item, loc) - (taken or D(0)), D(0))
     out = [Supply("stock", "stock", free, "free stock")] if free > 0 else []
     return out + _requests(db, request_no, item, loc, counter) + _orders(db, request_no, item, loc, counter)
 
@@ -198,7 +208,10 @@ def _orders(db: Session, request_no: str, item: str, loc: str, counter: Counter)
     origins: dict[tuple[str, int], list[Key]] = {}
     shares: dict[tuple[str, int], list[Decimal]] = {}
     for po_no, line_no, req_no, req_line, qty in db.execute(
-        text("select po_no, po_line_no, request_no, request_line_no, qty from po_line_source where po_no = any(:p)"),
+        text(
+            "select po_no, po_line_no, request_no, request_line_no, qty from po_line_source "
+            "where po_no = any(:p) and status <> 'cancelled'"
+        ),
         {"p": sorted({r["po_no"] for r in rows})},
     ):
         origins.setdefault((po_no, line_no), []).append((req_no, req_line))
@@ -224,7 +237,8 @@ def _orders(db: Session, request_no: str, item: str, loc: str, counter: Counter)
         counted, whys = D(0), set()
         total_share = sum(shares.get(k, []), D(0)) or D(1)
         if k not in origins or not any(o in parts for o in origins[k]):
-            counted, whys = D(r["balance"]), {"free"}  # bought for no request: free supply
+            if close(r["need_by"], counter.need_by, counter.window):  # bought for no request: by its need date
+                counted, whys = D(r["balance"]), {"free"}
         else:
             for origin, share in zip(origins[k], shares[k], strict=True):
                 if origin[0] == counter.request_no or origin not in parts:

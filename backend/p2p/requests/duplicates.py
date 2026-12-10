@@ -101,7 +101,7 @@ def _lines(db: Session, request_no: str) -> list[dict[str, Any]]:
             text(
                 "select rl.line_no, rl.item_code, coalesce(i.name, rl.free_text) as name, rl.qty, rl.uom, "
                 "coalesce(rl.base_qty, rl.qty) as base_qty, coalesce(rl.need_by, r.need_by) as need_by, "
-                "coalesce(rl.delivery_location, r.ship_to_location) as loc, i.base_uom from request_line rl "
+                "coalesce(rl.delivery_location, r.ship_to_location) as loc, i.base_uom, rl.status from request_line rl "
                 "join request r on r.no = rl.request_no left join item i on i.code = rl.item_code "
                 "where rl.request_no = :n and rl.status <> 'cancelled' order by rl.line_no"
             ),
@@ -116,6 +116,7 @@ def line_checks(db: Session, request_no: str) -> list[LineCheck]:
         (d.other_request, p["other_line_no"], p["line_no"]) for d in find_duplicates(db, request_no) for p in d.lines
     ]
     out: list[LineCheck] = []
+    taken: dict[tuple[str, str], Decimal] = {}  # free stock earlier lines of this request already count
     for ln in _lines(db, request_no):
         qty, base_qty = D(ln["qty"]), D(ln["base_qty"])
         on_hand = free = D(0)
@@ -130,8 +131,11 @@ def line_checks(db: Session, request_no: str) -> list[LineCheck]:
                 ).scalar_one()
             )
             mine = {(o, other_line) for o, other_line, line_no in repeats if line_no == ln["line_no"]}
-            supply = free_supply.free_supply(db, request_no, ln, mine, window)
-            free = sum((s.qty for s in supply if s.kind == "stock"), D(0))
+            if ln["status"] in ("open", "sourcing"):  # a line ordered or received has nothing left to check
+                key = (ln["item_code"], ln["loc"])
+                supply = free_supply.free_supply(db, request_no, ln, mine, window, taken.get(key, D(0)))
+                free = sum((s.qty for s in supply if s.kind == "stock"), D(0))
+                taken[key] = taken.get(key, D(0)) + min(free, base_qty)
         open_requests = sum((s.qty for s in supply if s.kind == "request"), D(0))
         open_po = sum((s.qty for s in supply if s.kind == "order" and not s.sent), D(0))
         inbound = sum((s.qty for s in supply if s.kind == "order" and s.sent), D(0))
