@@ -38,11 +38,11 @@ test("alignment by column type: text left, short values centred, money and quant
 test("a table puts the alignment on the whole column, header and cells, and the widths by type", () => {
   const UI = kit();
   const columns = [{ key: "no", label: "PO no.", type: "doc" }, { key: "item", label: "Item" }, { key: "qty", label: "Qty", type: "qty" },
-    { key: "who", label: "Supplier", type: "person" }, { key: "due", label: "Delivery", type: "date" }, { key: "status", label: "Status", type: "status" },
+    { key: "who", label: "Supplier", type: "person" }, { key: "by", label: "Requester", type: "person" }, { key: "due", label: "Delivery", type: "date" }, { key: "status", label: "Status", type: "status" },
     { key: "gstin", label: "GSTIN" }, { key: "amount", label: "Value", type: "money" }, UI.nextStepColumn()];
   const html = UI.dataTable({ label: "t", worklist: true, columns, rows: [{ key: "a", cells: { no: "PO-1", item: "Shaft", qty: "8 pcs", who: "Deccan",
     due: "2026-12-14", status: "x", gstin: "27AAAAA0000A1Z5", amount: "₹1.00", actions: UI.nextStep("Review") } }] });
-  const side = { no: "start", item: "start", qty: "end", who: "start", due: "center", status: "center", gstin: "center", amount: "end", actions: "center" };
+  const side = { no: "start", item: "start", qty: "end", who: "start", due: "center", status: "center", gstin: "center", amount: "end", actions: "center", by: "start" };
   for (const [key, expected] of Object.entries(side)) {
     assert.equal(alignOf(html, key), expected, `${key} header`);
     const cell = new RegExp(`<td[^>]*data-column="${key}"[^>]*class="([^"]*)"`).exec(html);
@@ -52,9 +52,14 @@ test("a table puts the alignment on the whole column, header and cells, and the 
   }
   const W = UI.COLUMN_WIDTHS;
   const widths = [...html.matchAll(/<col(?: class="[^"]*")?(?: style="width:(\d+)px")?>/g)].map((m) => m[1] ? Number(m[1]) : null);
-  assert.deepEqual(widths, [W.doc, null, W.qty, W.person, W.date, W.status, W.gstin, W.money, W.next], "only the item takes the rest");
+  assert.deepEqual(widths, [W.doc, null, W.qty, W.supplier, W.person, W.date, W.status, W.gstin, W.money, W.next], "only the item takes the rest");
   assert.deepEqual([W.doc, W.qty, W.date, W.status, W.money, W.person], [184, 88, 96, 152, 128, 120]);
-  assert.match(html, /<col class="col-person" style="width:120px">/, "the person column can hide on a narrow laptop");
+  assert.equal(W.next, 96, "the Action column holds its longest button");
+  assert.match(html, /<col class="col-person" style="width:120px">/, "a column of real people can hide on a narrow laptop");
+  assert.doesNotMatch(html.match(/<col[^>]*width:150px[^>]*>/)[0], /col-person/, "a supplier is not a person: it never hides");
+  assert.doesNotMatch(html, /data-column="who"[^>]*col-person/);
+  const place = UI.dataTable({ label: "t", worklist: true, columns: [{ key: "p", label: "Place", type: "person" }], rows: [] });
+  assert.doesNotMatch(place, /col-person/, "a place is not a person either");
 });
 
 test("the action column reads Action, the button is 64 px wide and 28 high, and the person hides below 1,400 px", () => {

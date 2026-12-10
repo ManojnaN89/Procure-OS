@@ -214,7 +214,7 @@ const PurchaseOrdersView = {
       { key: "order", label: "PO no.", type: "doc" },
       { key: "item", label: "Item" },
       { key: "qty", label: "Qty", type: "qty" },
-      { key: "supplier", label: "Supplier", type: "person" },
+      { key: "supplier", label: "Supplier", type: "supplier" },
       { key: "due", label: "Delivery", type: "date" },
       { key: "status", label: "Status", type: "status", width: this.STATUS_WIDTH },
       { key: "amount", label: "Value", type: "money" },
@@ -233,7 +233,7 @@ const PurchaseOrdersView = {
         order: UI.documentNumber(r.id),
         item: this.itemCell(r, first?.name ? first.name + more : "—"),
         qty: first?.qty ? this.esc(UI.quantity(first.qty, first.uom)) : "—",
-        supplier: `<button class="suite-record" type="button" data-row-open>${UI.tableText(r.supplier || "—", "", r.supplier || "")}</button>`,
+        supplier: `<button class="suite-record" type="button" data-row-open>${UI.supplierName(r.supplier, r.supplier_code)}</button>`,
         due: this.dueCell(r),
         status: this.statusCell(r, tab),
         amount: r.amount == null ? "—" : UI.listMoney(r.amount),
@@ -276,7 +276,7 @@ const PurchaseOrdersView = {
   /** A tab that already names the state does not repeat it as a chip: the row says who or what it waits for. */
   statusCell(r, tab) {
     const [full, tone] = this.statusWords(r);
-    const label = full.replace(/^Partially received/, "Part received");
+    const label = full.replace(/^Partially received.*/, "Part received"); // the quantity to come is on hover, not in the chip
     if (tab === "approve") return UI.tableText(r.waiting_for ? `Waiting for ${r.waiting_for}` : "Waiting for an approver");
     if (tab === "answer" && label === "Supplier to confirm") {
       const days = r.answer?.days_waiting;
@@ -286,7 +286,7 @@ const PurchaseOrdersView = {
     const reason = label === "Supplier to confirm" && r.answer?.days_waiting
       ? `Sent ${plural(r.answer.days_waiting, "day")} ago, no answer yet.`
       : label === "Change asked" ? "The supplier asked for a change: the buyer decides." : "";
-    return UI.statusChip(label, tone, { act: this.ACT_TONES.includes(tone) || label === "Ready to send", reason: reason || (label === full ? "" : full) });
+    return UI.statusChip(label, tone, { act: this.ACT_TONES.includes(tone) || label === "Ready to send", reason: reason || (label === full ? "" : full.replace(/^Partially received/, "Part received")) });
   },
 
   /** The day the goods are due; nothing once the order is finished. */
@@ -302,8 +302,8 @@ const PurchaseOrdersView = {
     return late ? `<span class="u-danger" title="${this.esc(plural(late, "day"))} late">${UI.listDate(due)}</span>` : due;
   },
 
-  /** Wide enough for "Part received · 6 pcs to come" as a chip. */
-  STATUS_WIDTH: 190,
+  /** The kit's status width: the longest chip is "Awaiting approval" or "Supplier to confirm". */
+  STATUS_WIDTH: 152,
 
   /** The item (and "+2 more"), with the Autopilot star in front when the system issued the order. */
   itemCell(order, text) {

@@ -946,5 +946,7 @@ a.stage:hover { background: var(--color-hover); color: var(--color-text); }
 .suite-mine[aria-checked="true"] .suite-mine-track::after { transform: translateX(12px); }
 
 /* Document numbers: Inter 500 everywhere, no icon or type word in a table */
-.doc-no, .document-number .doc-no, .document-label .doc-no { font-family: var(--font-sans); font-weight: var(--weight-medium); }
+.doc-no, .document-number .doc-no, .document-label .doc-no { font-family: var(--font-sans); font-weight: var(--weight-medium);
+  font-variant-numeric: proportional-nums; font-feature-settings: normal; } /* one font, proportional digits (the table's tabular figures made numbers look monospaced) */
+:is(.data-table, .suite-table) .doc-no { font-size: inherit; }
 :is(.data-table, .suite-table) .document-number:not(.document-label) > i { display: none; }

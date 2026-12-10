@@ -8,7 +8,7 @@
 
 /* ---- Next step: one soft button per row, the same width on every list ---- */
 .btn.btn-next {
-  min-inline-size: 64px; inline-size: auto; min-block-size: 28px; block-size: 28px; max-inline-size: 100%; padding-inline: var(--space-1);
+  min-inline-size: 64px; inline-size: auto; min-block-size: 28px; block-size: 28px; max-inline-size: 100%; padding-inline: 6px;
   font-size: var(--type-label); font-weight: var(--weight-semibold); white-space: nowrap;
   background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
   border-color: color-mix(in srgb, var(--color-primary) 32%, var(--color-surface));

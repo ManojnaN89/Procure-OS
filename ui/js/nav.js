@@ -28,7 +28,7 @@ const NAV_GROUPS = {
   "material-planning": "Operations", "material-requests": "Operations", "goods-receipt": "Operations", "quality-inspection": "Operations",
   "master-data": "", "supplier-management": "Supply base", "supplier-checks": "Supply base",
   "procurement-overview": "Finance", reports: "Finance", invoices: "Finance", reconciliation: "Finance", payments: "Finance",
-  "budgets-period-close": "Finance", "report-charts": "",
+  "budgets-period-close": "Finance",
   configuration: "Administration", "company-setup": "Administration", integrations: "Administration", "audit-jobs": "Administration",
 };
 
@@ -113,10 +113,6 @@ const Nav = {
       ["cycle-times", "Time to order", "report-cycle-times", { roles: ["plant_head", "purchase_manager", "director"], needs: "reports.view" }],
       ["flow-stages", "Where cases stand", "control-tower", { roles: ["finance"], needs: "budget.view budget.manage", section: "stages" }],
       ["flow-quality", "Quality of the flow", "control-tower", { roles: ["finance"], needs: "budget.view budget.manage", section: "quality" }],
-    ] },
-    // the charts the dashboards no longer carry (owner, 11 Dec): the Buyer's, Operations' and Administrator's own board charts
-    { key: "report-charts", label: "Reports", icon: "chart-bar", roles: ["buyer", "planner", "storekeeper", "quality", "operations", "admin"], tabs: [
-      ["report-charts", "Reports"],
     ] },
     { key: "invoices", label: "Invoices", icon: "file-invoice", roles: ["ap"], tabs: [
       ["invoices", "Invoices"],
@@ -369,7 +365,7 @@ const Nav = {
     const destinations = new Set();
     const financeView = WorkViews.active() === "finance";
     return this.menus.flatMap((menu) => {
-      if (this.configurationOnly() && !["dashboard", "exceptions", "configuration", "company-setup", "integrations", "master-data", "audit-jobs", "report-charts"].includes(menu.key)) return [];
+      if (this.configurationOnly() && !["dashboard", "exceptions", "configuration", "company-setup", "integrations", "master-data", "audit-jobs"].includes(menu.key)) return [];
       if (menu.key === "company-setup" && !this.setupAdmin()) return [];
       if (menu.key === "service-confirmations" && !this.openServices) return [];
       if (menu.key === "reports" && !holdsRole(menu.roles)) return [];

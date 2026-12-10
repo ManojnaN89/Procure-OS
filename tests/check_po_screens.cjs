@@ -41,7 +41,7 @@ const sentOrder = {
 test("the register is a work list: item, qty, who, date, status, value, Next step last, widths by type", () => {
   const { view, UI } = world();
   const columns = Array.from(view.columns(), (c) => `${c.key}:${c.type || ""}`);
-  assert.deepEqual(columns, ["order:doc", "item:", "qty:qty", "supplier:person", "due:date", "status:status", "amount:money", "actions:next"]);
+  assert.deepEqual(columns, ["order:doc", "item:", "qty:qty", "supplier:supplier", "due:date", "status:status", "amount:money", "actions:next"]);
   const html = UI.dataTable({ label: "Purchase orders", open: true, worklist: true, columns: view.columns(),
     rows: [view.listRow({ ...sentOrder, deliveryDue: "2026-12-09" }, false, "open")] });
   assert.match(html, /is-worklist/);

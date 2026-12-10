@@ -692,20 +692,22 @@ const UI = {
   /**
    * Column widths of a table by what the column holds (`type` on a `dataTable` column, or worked out from its key and
    * label); the name column takes the rest. Design system section 3: doc, qty, person, date, status, money and next add up
-   * to 856 px, so the name column keeps 172 px in the 1,030 px card at 1366 with the menu open and 246 px at 1440. The row
-   * action button (`btn-next`) is 28 px high and 64 px wide (a longer verb such as "Create RFQ" grows it a little). Below
-   * 1,400 px the person column hides (owner, 11 Dec): its name goes on the hover of the item.
+   * to 864 px, so the name column keeps 164 px in the 1,030 px card at 1366 with the menu open and 238 px at 1440. The row
+   * action button (`btn-next`) is 28 px high and 64 px wide (a longer verb such as "Follow up" grows it a little; the Action
+   * column is 96 so every button stays inside). Below 1,400 px a column of real people (requester, owner, raised by) hides
+   * (owner, 11 Dec) and its name goes on the hover of the item. A supplier is not a person: type `supplier` is a text column
+   * that never hides; a column typed `person` whose label says supplier is read as one.
    * `id` is a supplier ID (SUP-001), `gstin` a GSTIN, `count` a number of lines or items, `month` "Nov 2026".
    */
   COLUMN_WIDTHS: { select: 36, doc: 184, qty: 88, date: 96, month: 96, count: 80, id: 112, gstin: 160, person: 120, route: 96,
-    status: 152, money: 128, next: 88 },
+    status: 152, money: 128, supplier: 150, next: 96 },
 
   /**
    * How a column's values line up, by what the column holds (the owner's rule, 11 Dec): text left; short values centred
    * (dates, months, status, counts, GSTIN, the Action button); money and quantities right. The header follows its values, and a
    * "-" follows its column because the alignment sits on the whole column.
    */
-  COLUMN_ALIGN: { doc: "start", id: "start", person: "start", route: "start", select: "center", date: "center", month: "center",
+  COLUMN_ALIGN: { doc: "start", id: "start", supplier: "start", person: "start", route: "start", select: "center", date: "center", month: "center",
     status: "center", count: "center", gstin: "center", next: "center", money: "end", qty: "end", num: "end" },
 
   COUNT_COLUMN: /^(?:count|lines|items|invoices|orders|suppliers|runs|payments|documents|rows|days|age|requisitions|receipts|quotes|lines matched|no\. of .+|number of .+)$/i,
@@ -726,6 +728,17 @@ const UI = {
     if (this.QTY_COLUMN.test(label)) return "qty";
     if (this.COUNT_COLUMN.test(label)) return "count";
     return numeric ? "num" : "";
+  },
+
+  PEOPLE_COLUMN: /^(?:requester|requested by|raised by|run by|created by|decided by|assigned to|owner|who|with|by|buyer|approver|waiting for|waiting on|name|employee)$/i,
+
+  /** A column typed `person` is a supplier when its label says so (it never hides), a real person when the label names one
+   * (it may hide on a narrow laptop), else plain text of the person width (Place, Category, Account). */
+  columnKind(column) {
+    const type = this.columnType(column);
+    if (type !== "person") return { type, hides: false };
+    if (/supplier|vendor/i.test(column.label || "")) return { type: "supplier", hides: false };
+    return { type, hides: this.PEOPLE_COLUMN.test(column.label || "") };
   },
 
   /** "start", "center" or "end" for a column type. */
@@ -1114,14 +1127,14 @@ const UI = {
     const recordKey = columns.find(({ key }) => rows.some((row) => String(row.cells[key] ?? "").includes("suite-record-name")))?.key;
     columns = columns.filter(({ key }) => key !== "actions" || includeActions).map((column) => {
       const { key, label } = column;
-      const type = this.columnType(column);
+      const { type, hides } = this.columnKind(column);
       const align = column.numeric ? "end" : this.columnAlign(type);
       const width = column.width ?? this.COLUMN_WIDTHS[type];
       const status = type === "status";
       const date = type === "date";
       const numeric = align === "end";
       const sized = Number.isFinite(width) && width > 0;
-      const classes = [numeric && "num", align === "center" && "col-center", status && "table-status", date && "table-date", type === "person" && "col-person",
+      const classes = [numeric && "num", align === "center" && "col-center", status && "table-status", date && "table-date", hides && "col-person",
         sized && !numeric && !date && "table-sized", key === recordKey && !sized && "table-record-fill"].filter(Boolean).join(" ");
       const layout = (classes ? ` class="${classes}"` : "") +
         (status && width > 0 ? ` style="--table-status-width:${Number(width)}px"` : "");

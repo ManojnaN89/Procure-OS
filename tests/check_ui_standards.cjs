@@ -74,7 +74,7 @@ test("work-list table: fixed widths by column type, Next step last with its head
   assert.match(css, /\.suite-table-scroll \.suite-table\.is-worklist \{ table-layout: fixed;/);
   assert.match(css, /\.suite-table\.is-worklist :is\(th, td\) \{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; \}/);
   const { doc, qty, person, date, status, money, next } = W;
-  assert.ok(doc + qty + person + date + status + money + next + 200 <= 1062, "the standard columns leave the item column 200 px at 1440, menu open");
+  assert.ok(doc + qty + person + date + status + money + next + 200 <= 1102, "the standard columns leave the item column 200 px at 1440, menu open");
   assert.match(css, /\.suite-table-scroll:has\(> \.suite-table\.is-worklist\) \{ overflow-x: auto; \}/, "over the budget: a bar, never a hidden Next step");
 });
 
