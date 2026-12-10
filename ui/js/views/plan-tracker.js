@@ -355,11 +355,11 @@ const PlanTrackerView = {
     return value == null ? "—" : this.esc(formatQty(value, uom));
   },
 
-  detailDate(expected, need, tone, basis) {
-    if (!expected && !need) return "—";
-    return `<span class="nowrap"><span class="${tone === "rejected" && expected ? "pt-late" : ""}">${expected ? UI.listDate(expected) : "—"}</span>
-      ${need ? `<span class="cell-muted">vs ${UI.listDate(need)}</span>` : ""}
-      ${basis === "need_by" ? '<span class="cell-muted">(requested)</span>' : ""}</span>`;
+  /** The expected date; the need-by under it only when the date misses it (or the need-by has passed). */
+  detailDate(expected, need, late, basis) {
+    const date = expected ? `<span class="${late ? "pt-late" : ""}">${UI.listDate(expected)}</span>` : '<span class="cell-muted">—</span>';
+    const note = [expected && basis === "need_by" ? "requested date" : "", late && need ? `needed ${UI.listDate(need)}` : ""].filter(Boolean);
+    return `<span class="nowrap">${date}</span>${note.length ? `<div class="cell-muted">${note.join(" · ")}</div>` : ""}`;
   },
 
   purchaseNumber(order, number, kind, { local = true } = {}) {
@@ -374,15 +374,18 @@ const PlanTrackerView = {
     const body = parts.map((part) => {
       const itemHref = this.detailLink(`#/items/${encodeURIComponent(part.item_code)}`);
       const item = itemHref ? `<a href="${this.esc(itemHref)}">${this.esc(part.item_name)}</a>` : this.esc(part.item_name);
+      // A part holding up an order past its need-by is late whatever its stage (the server's `risk`)
+      const late = !part.ready && (Boolean(part.risk) || part.tone === "rejected");
       return `<tr><td><strong>${item}</strong> <span class="cell-muted">${this.esc(part.item_code)}</span></td>
         <td class="num">${this.detailQty(part.need, part.uom)}</td><td class="num">${this.detailQty(part.stock)}</td>
         <td class="num">${this.detailQty(part.set_aside)}</td><td>${part.documents.map((doc) =>
           `<div>${this.purchaseNumber(order, doc.no, doc.kind)} <span class="cell-muted">${this.esc(doc.status)}</span></div>`).join("") || "—"}</td>
-        <td>${part.ready ? "In store" : this.detailDate(part.expected, part.need_by, part.tone)}</td>
-        <td>${OpsKit.status(part.status, { act: part.tone === "rejected", tone: part.tone })}</td></tr>`;
+        <td>${part.ready ? '<span class="cell-muted">—</span>' : this.detailDate(part.expected, part.need_by, late)}</td>
+        <td>${OpsKit.status(part.status, { act: late, tone: late ? "rejected" : part.tone,
+          reason: late && part.need_by ? `Needed ${UI.listDate(part.need_by)}` : "" })}</td></tr>`;
     }).join("");
     return this.detailTable("Parts", [["Part"], ["Need", true], ["In stock", true], ["Set aside", true], ["Being bought"],
-      ["Expected vs need-by"], ["Status"]], body);
+      ["Expected"], ["Status"]], body);
   },
 
   detailPurchases(order, purchases) {
@@ -395,11 +398,11 @@ const PlanTrackerView = {
         <td>${this.esc(doc.part)}</td><td class="num">${this.detailQty(doc.for_order, doc.uom)}</td>
         <td class="num">${this.detailQty(doc.ordered, doc.order_uom)}</td><td>${this.esc(doc.supplier || "—")}</td>
         <td>${OpsKit.status(doc.status, { act: late, tone: late ? "rejected" : "waiting" })}</td>
-        <td>${this.detailDate(doc.expected, doc.need_by, late ? "rejected" : "", doc.expected_basis)}</td>
+        <td>${this.detailDate(doc.expected, doc.need_by, late, doc.expected_basis)}</td>
         <td>${this.esc(doc.buyer || "—")}</td></tr>`;
     }).join("");
     return this.detailTable("Purchases", [["Document"], ["Part"], ["For this order", true], ["Ordered", true], ["Supplier"],
-      ["Status"], ["Expected vs need-by"], ["Buyer"]], body);
+      ["Status"], ["Expected"], ["Buyer"]], body);
   },
 
   /** History: every event of the order and its documents, oldest first, the same table as every record. */

@@ -413,7 +413,7 @@ const InventoryView = {
   /** A record's More menu from its stock actions: the same rows with an icon. */
   moreActions(line) {
     const icons = { issue: "package-export", transfer: "arrows-exchange", count: "list-numbers", hold: "lock" };
-    return this.rowChoices(line).map(([kind, label, title]) => OpsKit.moreItem(label, { icon: icons[kind], title, data: { stock: kind } }));
+    return this.rowChoices(line).map(([kind, label, title]) => UI.moreItem(label, { icon: icons[kind], title, data: { stock: kind } }));
   },
 
   /** The one button of a stock row: Reorder when a request is due, else View (the record, where Issue, Count and Hold are). */
@@ -713,7 +713,7 @@ const InventoryView = {
         ["Reorder level", this.qty(line.reorder_point, line.uom)]],
       // the header's one primary is the soft Next step button; Adjust quantity is a row of More
       primary: record.primary.replace('class="btn btn-primary"', 'class="btn btn-sm btn-next"'),
-      more: restock.qty ? [OpsKit.moreItem("Adjust quantity", { icon: "adjustments", data: { adjustRestock: "" } })] : [],
+      more: restock.qty ? [UI.moreItem("Adjust quantity", { icon: "adjustments", data: { adjustRestock: "" } })] : [],
     }) + UI.tabs("restockRecord", [
       { key: "reorder", label: "Reorder", html: record.insight + UI.card({ body: record.items + record.body }) },
       this.historyTab("stock"),

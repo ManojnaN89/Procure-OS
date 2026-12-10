@@ -351,9 +351,9 @@ const StoreCheckView = {
   headerActions(canCorrect = false) {
     if (!Auth.can("material.manage")) return ["", []];
     const primary = UI.nextStep("Confirm", { id: "scConfirm" }).replace("<button ", '<button aria-label="Confirm and set aside" ');
-    const correct = canCorrect ? OpsKit.moreItem("Lower a quantity", { icon: "pencil-minus", data: { checkChange: "", correct: "" } }) : "";
-    return [primary, [correct, OpsKit.moreItem("Send back to planner", { icon: "arrow-back-up", data: { checkDecision: "send-back" } }),
-      OpsKit.moreItem("Reject", { icon: "x", danger: true, data: { checkDecision: "reject" } })].filter(Boolean)];
+    const correct = canCorrect ? UI.moreItem("Lower a quantity", { icon: "pencil-minus", data: { checkChange: "", correct: "" } }) : "";
+    return [primary, [correct, UI.moreItem("Send back to planner", { icon: "arrow-back-up", data: { checkDecision: "send-back" } }),
+      UI.moreItem("Reject", { icon: "x", danger: true, data: { checkDecision: "reject" } })].filter(Boolean)];
   },
 
   /** The side panel's footer: the same actions, the primary first. */

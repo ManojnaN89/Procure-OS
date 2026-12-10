@@ -1189,7 +1189,7 @@ const PurchaseOrdersView = {
       on ${UI.date(po.acknowledged_at)}${how ? ` (${this.esc(how)}${ack.with_code ? ", with a one-time code" : ""})` : ""}.${po.ack_note ? ` “${this.esc(po.ack_note)}”` : ""}`;
   },
 
-  INSPECTION_WORD: { not_required: "No inspection needed", pending: "Waiting for inspection", passed: "Inspection passed", failed: "Some rejected" },
+  INSPECTION_WORD: { not_required: "Received", pending: "To inspect", passed: "Accepted", failed: "Some rejected" },
 
   monitoringCard(po) {
     const esc = (v) => this.esc(v);

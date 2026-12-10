@@ -97,20 +97,6 @@ const OpsKit = {
   },
 
   /**
-   * One row of a record header's More menu: an icon and the words; `danger` (cancel, reverse, reject) is drawn in red.
-   * The page lists a destructive row last. Uses the kit's `UI.moreItem` where the kit has it.
-   */
-  moreItem(label, { id = "", icon = "", danger = false, href = "", title = "", data = {} } = {}) {
-    if (typeof UI.moreItem === "function") return UI.moreItem(label, { id, icon, danger, href, title, data });
-    const esc = escapeHtml;
-    const attrs = (id ? ` id="${esc(id)}"` : "") + (title ? ` title="${esc(title)}"` : "") + Object.entries(data).map(([key, value]) =>
-      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("");
-    const cls = `btn btn-sm${danger ? " is-danger" : ""}`;
-    const body = `${icon ? `<i class="ti ti-${esc(icon)}" aria-hidden="true"></i>` : ""}${esc(label)}`;
-    return href ? `<a class="${cls}" href="${esc(href)}"${attrs}>${body}</a>` : `<button type="button" class="${cls}"${attrs}>${body}</button>`;
-  },
-
-  /**
    * The one-line trail under a record header. Each step is { name, doneName, done, part, bad, skipped, href, lines, title }:
    * `name` is the step to come ("Approval"), `doneName` its words once done ("Approved"). A step before a done step is
    * done too, unless it is marked `now` (a step waiting again, like a new stock check). The current step is the one

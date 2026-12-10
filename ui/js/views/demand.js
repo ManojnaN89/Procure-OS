@@ -639,7 +639,7 @@ const DemandView = {
 
   rowReasons(title, rows) {
     if (!rows.length) return "";
-    return `<details class="u-mt-3"${title === "Rows left out" ? " open" : ""}>
+    return `<details class="u-mt-3"${["Rows left out", "Refused rows"].includes(title) ? " open" : ""}>
       <summary>${this.esc(title)} (${rows.length})</summary>${UI.dataTable({
         label: title,
         columns: [{ key: "line", label: "Row", numeric: true, sort: false }, { key: "reason", label: "Reason", sort: false }],

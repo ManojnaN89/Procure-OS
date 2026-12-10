@@ -378,8 +378,8 @@ def test_the_store_checks_a_production_order_buys_the_shortfall_and_issues_the_r
         row = store.locator("[data-mr-item]").first
         expect(row.locator("td").nth(2)).to_have_text("5")
         # SHORT is what nothing covers (block 2); the request raised for the 3 covers them
-        expect(row.locator("td").nth(4)).to_have_text("0")
-        asked_for = row.locator("td").nth(5)
+        expect(row.locator("td").nth(4)).to_have_text("—")
+        asked_for = row.locator("td").nth(6)
         expect(asked_for).to_contain_text("3 on")
         expect(asked_for.get_by_role("link", name=request_no, exact=True)).to_be_visible()
 

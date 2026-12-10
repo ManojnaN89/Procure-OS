@@ -159,7 +159,7 @@ const MrpView = {
         ],
         rows: shown.map((run) => {
           const status = this.statusOf(run);
-          const act = Boolean(status.act) && this.canRun();
+          const act = Boolean(status.act) && this.canRelease();
           return {
             key: run.no, values: { ...run, run: run.no, place: run.location_name || "", when: OpsKit.day(run.run_at), status: status.label },
             cells: {

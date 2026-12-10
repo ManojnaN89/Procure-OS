@@ -74,6 +74,12 @@ const ReturnsView = {
     this.waitingInspection = allHolds.length - this.holdsRows.length;
     this.excessRows = (excess.rows || []).filter((row) => row.status === "waiting");
     const holdRecord = params?.view === "holds" && allHolds.find((row) => String(row.id) === params.hold);
+    if (params?.view === "holds") {
+      // A hold's own page is a record page: its header replaces the list's title
+      OpsKit.loadStyles();
+      container.querySelector(".page-header")?.remove();
+      body.classList.add("ops-record");
+    }
     if (params?.view === "holds" && !holdRecord) {
       body.innerHTML = Master.recordBack(this.holdsHref(), "On hold") +
         UI.recordEmpty(holds.reason || "This hold is closed or unavailable.");
@@ -819,7 +825,7 @@ const ReturnsView = {
       <div id="returnNote" class="field-error" role="alert"></div>
       ${UI.card({ body: this.returnItems(detail) })}`;
     const cancel = detail.status === "draft" && Auth.can("grn.create")
-      ? [OpsKit.moreItem("Cancel draft", { id: "returnCancel", icon: "x", danger: true })] : [];
+      ? [UI.moreItem("Cancel draft", { id: "returnCancel", icon: "x", danger: true })] : [];
     return `<div class="ops-record">${Master.recordBack(this.returnsListHref(), "Returns to supplier")}
       ${UI.recordHeader({
         number: detail.no, title: detail.supplier || "Return to supplier", status: this.returnHeaderStatus(detail),

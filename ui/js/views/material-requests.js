@@ -327,8 +327,8 @@ const MaterialRequestsView = {
     if (!canManage || r.status !== "open") return ["", []];
     const primary = anySetAside
       ? UI.nextStep("Issue", { data: { mr: "issue", i } }).replace("<button ", '<button aria-label="Issue for production" ') : "";
-    return [primary, [anySetAside ? OpsKit.moreItem("Issue part", { icon: "package-export", data: { mr: "part" } }) : "",
-      OpsKit.moreItem("Cancel request", { icon: "x", danger: true, data: { mr: "cancel", i } })].filter(Boolean)];
+    return [primary, [anySetAside ? UI.moreItem("Issue part", { icon: "package-export", data: { mr: "part" } }) : "",
+      UI.moreItem("Cancel request", { icon: "x", danger: true, data: { mr: "cancel", i } })].filter(Boolean)];
   },
 
   planningExplanation(r, i) {
@@ -412,7 +412,7 @@ const MaterialRequestsView = {
     if (!r.lines.length) return UI.recordEmpty("No items recorded.");
     return `<div class="table-wrap" data-mr-items>
           <table class="data-table" aria-label="Items">
-            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Set aside</th><th scope="col" class="num">Issued</th><th scope="col" class="num">Short</th><th scope="col">Asked for</th>${this.canIssue(r) ? '<th scope="col">Batch</th>' : ""}</tr></thead>
+            <thead><tr><th scope="col">Item</th><th scope="col" class="num">Needed</th><th scope="col" class="num">Set aside</th><th scope="col" class="num">Issued</th><th scope="col" class="num">Short</th><th scope="col" class="num">Arriving late</th><th scope="col">Asked for</th>${this.canIssue(r) ? '<th scope="col">Batch</th>' : ""}</tr></thead>
             <tbody>
               ${r.lines.map((l) => `
                 <tr data-mr-item="${this.esc(l.line_no)}">
@@ -421,9 +421,10 @@ const MaterialRequestsView = {
                   <td class="num">${this.esc(UI.quantity(l.need_qty, l.uom))}${l.basis === "net" ? " net" : ""}</td>
                   <td class="num">${this.esc(formatQty(l.reserved_qty, l.uom))}</td>
                   <td class="num">${this.esc(formatQty(l.issued_qty, l.uom))}</td>
-                  <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">0</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}${Number(l.at_risk_qty) !== 0 ? `<div class="cell-muted">${this.esc(formatQty(l.at_risk_qty))} covered only by late supply</div>` : ""}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}</td>
-                  <td class="cell-muted">${this.askedFor(l)}${l.last_rejected ? `<div>${UI.documentNumber(l.last_rejected)} was rejected. Run the stock check to review it.</div>` : ""}</td>
-                  ${this.canIssue(r) ? `<td data-mr-batches="${this.esc(l.item_code)}">No open batch at this location</td>` : ""}
+                  <td class="num">${Number(l.short) === 0 ? `<span class="cell-muted">—</span>` : `<strong>${this.esc(formatQty(l.short))}</strong>`}</td>
+                  <td class="num">${Number(l.at_risk_qty) === 0 ? `<span class="cell-muted">—</span>` : this.esc(formatQty(l.at_risk_qty))}</td>
+                  <td class="cell-muted">${this.askedFor(l)}${canManage && r.status === "open" && (l.causes || []).includes("safety_stock") ? `<div><button type="button" class="btn btn-sm" data-safety="${i}:${l.line_no}">Use safety stock</button></div>` : ""}${l.last_rejected ? `<div>${UI.documentNumber(l.last_rejected)} was rejected. Run the stock check to review it.</div>` : ""}</td>
+                  ${this.canIssue(r) ? `<td data-mr-batches="${this.esc(l.item_code)}" title="No open batch at this location"><span class="cell-muted">—</span></td>` : ""}
                 </tr>`).join("")}
             </tbody>
           </table>
@@ -441,7 +442,9 @@ const MaterialRequestsView = {
     }
     root.querySelectorAll("[data-mr-batches]").forEach((cell) => {
       const matches = byItem.get(cell.dataset.mrBatches);
-      if (matches?.length) cell.innerHTML = matches.map((batch) => UI.tableText(batch)).join("");
+      if (!matches?.length) return;
+      cell.removeAttribute("title");
+      cell.innerHTML = matches.map((batch) => UI.tableText(batch)).join("");
     });
   },
 
@@ -463,11 +466,11 @@ const MaterialRequestsView = {
       if (s.doc_type === "rfq") return Auth.can("rfq.create", "rfq.send", "po.approve") ? "#/rfqs/" + encodeURIComponent(s.doc_no) : "";
       return requestHref(s.doc_no);
     };
-    const when = { promised: "promised", need_by: "due", today: "overdue, counted as" };
+    const when = { promised: "promised", need_by: "due", today: "overdue" };
     if (!(l.supply || []).length) {
       return `${this.esc(formatQty(l.requested_qty))} on ${(l.requests || []).map((n) => UI.documentNumber(n, { href: requestHref(n) })).join(", ")}`;
     }
-    return l.supply.map((s) => `${this.esc(formatQty(s.qty))} on ${UI.documentNumber(s.doc_no, { href: link(s) })}, ${when[s.date_kind] || ""} ${UI.listDate(s.date)}${s.timely ? "" : " (late)"}`).join("<br>");
+    return l.supply.map((s) => `<div>${this.esc(formatQty(s.qty))} on ${UI.documentNumber(s.doc_no, { href: link(s) })} · ${s.date_kind === "today" ? when.today : `${when[s.date_kind] || ""} ${UI.listDate(s.date)}`}${s.timely || s.date_kind === "today" ? "" : ", late"}</div>`).join("");
   },
 
   explanationHtml(e) {

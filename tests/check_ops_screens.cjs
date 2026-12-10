@@ -138,11 +138,8 @@ test("the one-line trail: a step before a done step is done, done steps take the
   assert.doesNotMatch(OpsKit.trail([{ name: "Issue" }], { stopped: true }), /aria-current/, "a cancelled record has no current step");
 });
 
-test("More rows: an icon and the words, the destructive one marked red; refusals shown only as sentences", () => {
+test("refusals shown only as sentences; a header status is always the pill", () => {
   const { OpsKit } = receiving();
-  assert.match(OpsKit.moreItem("Cancel request", { icon: "x", danger: true, data: { mr: "cancel" } }),
-    /^<button type="button" class="btn btn-sm is-danger" data-mr="cancel"><i class="ti ti-x" aria-hidden="true"><\/i>Cancel request<\/button>$/);
-  assert.match(OpsKit.moreItem("Ask buyer", { href: "mailto:a@b.example", icon: "mail" }), /^<a class="btn btn-sm" href="mailto:a@b.example">/);
   assert.equal(OpsKit.errorText({ detail: "The order is closed." }), "The order is closed.");
   assert.equal(OpsKit.errorText({ detail: [{ msg: "field required" }] }, "Not saved."), "Not saved.");
   assert.equal(OpsKit.errorText({ detail: "order_closed" }, "Not saved."), "Not saved.");

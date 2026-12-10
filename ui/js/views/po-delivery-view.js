@@ -123,7 +123,7 @@ const PoDeliveryView = {
     if (!email || !po.awaiting_delivery) return "";
     const mail = `mailto:${encodeURIComponent(email).replace("%40", "@")}?subject=${encodeURIComponent("Delivery reminder for " + po.id)}&body=${encodeURIComponent(
       `Hello${name ? " " + name : ""},\n\nPlease send ${po.supplier} a delivery reminder for purchase order ${po.id}.\n`)}`;
-    return OpsKit.moreItem("Ask buyer to send a reminder", { href: mail, icon: "mail" });
+    return UI.moreItem("Ask buyer to send a reminder", { href: mail, icon: "mail" });
   },
 
   /** A line's delivery status: plain words, a chip only for a late line. */

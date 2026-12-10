@@ -169,7 +169,7 @@ const UnorderedView = {
         ["Place", this.esc(UI.placeNames?.get(row.location) || row.location || "—")], ["Received by", this.esc(row.received_by_name || row.received_by || "")]],
       trail: this.progress(row),
       primary: this.actionLabel(row) ? UI.nextStep(this.stepVerb(row), { data: { unorderedReview: "" } }) : "",
-      more: row.can_decide ? [OpsKit.moreItem("Reject", { id: "unorderedRejectMore", icon: "x", danger: true })] : [],
+      more: row.can_decide ? [UI.moreItem("Reject", { id: "unorderedRejectMore", icon: "x", danger: true })] : [],
     });
   },
 

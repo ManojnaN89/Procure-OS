@@ -100,17 +100,21 @@ const ShortagesView = {
         .some((value) => String(value || "").toLowerCase().includes(needle))));
   },
 
-  /** Where the part's cover stands, in buying words: the document's own state. */
+  /**
+   * Where the part's cover stands: a purchase request or order in the buyer's words (BUYING_STATUS in js/badges.js), stock
+   * in the store's words (set aside, issued, to buy).
+   */
   stage(row) {
+    const words = (value) => UI.sentenceCase(String(value || "").replace(/_/g, " "));
     if (row.document_type === "po") return {
-      draft: "PO draft", submitted: "PO to approve", approved: "PO to send",
-      sent: "PO sent", acknowledged: "PO confirmed", part_received: "Partly received", received: "Received", closed: "PO closed",
-    }[row.stage] || "Ordered";
+      draft: "Not submitted", submitted: "PO to approve", approved: "PO to send", sent: "Supplier to confirm",
+      acknowledged: "PO raised", part_received: "Part received", received: "Received", closed: "Closed",
+    }[row.stage] || (row.stage ? words(row.stage) : "PO raised");
     return {
       set_aside: "Stock set aside", issued: "Issued from stock", no_request: "To buy",
-      draft: "Request not submitted", submitted: "Waiting for approval", approved: "Request approved",
-      returned: "Request sent back", rfq: "RFQ sent",
-    }[row.stage] || "Requested";
+      draft: "Not submitted", submitted: "Waiting for approval", approved: "To source",
+      returned: "Sent back", rfq: "RFQ sent",
+    }[row.stage] || words(row.stage) || "To source";
   },
 
   /** The one work list: order, part, short quantity, owner, need-by date, status, Next step. */

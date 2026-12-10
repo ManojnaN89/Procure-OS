@@ -921,7 +921,7 @@ const ReceivingView = {
       ],
       trail: this.receiptTrail(receipt),
       primary: !inspection && receipt.can_inspect ? UI.nextStep("Inspect", { href: this.recordHref(receipt.id, "pending"), id: "inspectNow", title: "Inspect now" }) : "",
-      more: !inspection && receipt.can_reverse ? [OpsKit.moreItem(receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt",
+      more: !inspection && receipt.can_reverse ? [UI.moreItem(receipt.reverse_by === "proposal" ? "Propose reversal" : "Reverse receipt",
         { id: "reverseBtn", icon: "arrow-back-up", danger: true })] : [],
     });
     const returns = receipt.returns.length && Auth.can("grn.create", "stock.quality", "grn.inspect", "po.create") ? UI.card({

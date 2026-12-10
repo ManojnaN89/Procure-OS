@@ -303,7 +303,7 @@ const MasterBulkUpload = {
     if (entry.status === "omitted") return "Left out: tick Load to include it";
     if (!notes.length) return entry.status === "ready" ? "Ready to load" : "—";
     return notes.map((note) => `<div>${note}</div>`).join("")
-      + DemandView.rowReasons("Refused rows", entry.rejected)
+      + DemandView.rowReasons("Rows left out", entry.rejected)
       + DemandView.rowReasons("Warnings", entry.warnings);
   },
 };
