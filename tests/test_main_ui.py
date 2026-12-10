@@ -843,8 +843,8 @@ def test_the_inventory_page_lists_the_worst_stock_first_and_shows_names_as_text(
         rows = record_rows(page, "Stock by place")
         expect(rows).to_have_count(2)
         expect(rows.first).to_contain_text("<b>Bold</b> seal")  # shown as typed, not as bold text
-        expect(rows.first).to_contain_text("Stockout")  # the worst is first
-        expect(rows.last).to_contain_text("OK")
+        expect(rows.first).to_contain_text("Out of stock")  # the worst is first
+        expect(rows.last).to_contain_text("In stock")
         assert page.locator("#tableWrap b").count() == 0
 
         page.get_by_text("Filters", exact=True).click()

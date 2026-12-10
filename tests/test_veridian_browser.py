@@ -89,7 +89,7 @@ def test_veridian_store_and_quality_release_a_sugar_lot(
             qa.get_by_label(re.compile(r"^Accepted:")).fill("1000")
             qa.get_by_role("button", name="Confirm inspection", exact=True).click()
             _post(qa, f"/api/receipts/{receipt}/inspect", confirm)
-            expect(qa.locator("#appContent")).to_contain_text("Inspection passed")
+            expect(qa.locator("#appContent .rec-std-status")).to_have_text("Accepted")
             expect(qa.locator("#toastHost")).to_contain_text("Accepted goods released to stock")
             assert run.q("select status, certificate_verified_at is not null from stock_lot where id=:i", i=lot) == [
                 ("released", True)
