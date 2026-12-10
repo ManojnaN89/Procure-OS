@@ -163,8 +163,8 @@ def test_a_duplicate_key_and_a_bad_number_are_both_reported(tenant_db: Session, 
     report = import_masters(tenant_db, _copy_with(dataset, tmp_path, "item", spoil), dry_run=True)
 
     reasons = [p.reason for p in report.rejected if p.table == "item"]
-    assert any("duplicate" in r for r in reasons)
-    assert any("default_lead_days" in r for r in reasons)
+    assert any("duplicate" in r.lower() for r in reasons)
+    assert any("Default lead days must be a number" in r for r in reasons)
 
 
 def test_a_failed_import_keeps_the_old_data(tenant_db: Session, dataset: Path, tmp_path: Path) -> None:

@@ -337,7 +337,7 @@ def test_policies_and_approval_rules_are_never_changed_by_a_later_import(
 ) -> None:
     def rules(rows: list[dict[str, str]]) -> None:
         rows[0]["max_value"] = "20000.00"  # REQ-01 changed
-        rows.append({**rows[1], "version": "2", "effective_from": "2026-12-01"})  # a new version of REQ-02
+        rows.append({**rows[1], "version": "3", "effective_from": "2026-12-01"})  # a newer version of REQ-02
 
     folder = _variant(
         dataset,
@@ -346,18 +346,21 @@ def test_policies_and_approval_rules_are_never_changed_by_a_later_import(
         approval_rule=rules,
     )
 
+    held = _one(db, "select count(*) from approval_rule where rule_code = 'REQ-02'")
     report = import_masters(db, folder)
 
     assert settings.value(db, "budget_policy", "x") == "block"
     assert _one(db, "select count(*) from org_setting where key = 'new_policy'") == 0
     assert _one(db, "select max_value from approval_rule where rule_code = 'REQ-01'") == Decimal("10000.00")
-    assert _one(db, "select count(*) from approval_rule where rule_code = 'REQ-02'") == 1
+    assert (
+        _one(db, "select count(*) from approval_rule where rule_code = 'REQ-02'") == held
+    )  # the dataset's own versions stay, the newer one is not added
     setup = "after the first import (another administrator approves)"
     assert set(_warned(report)) | {row.reason for row in report.rejected} == {
         f"budget_policy: not changed: policies are changed on the setup screen {setup}",
         f"new_policy: not added: policies are changed on the setup screen {setup}",
         f"REQ-01/1: not changed: approval rules are changed on the setup screen {setup}",
-        f"REQ-02/2: not added: approval rules are changed on the setup screen {setup}",
+        f"REQ-02/3: not added: approval rules are changed on the setup screen {setup}",
     }
 
 
@@ -537,7 +540,7 @@ def test_a_new_contract_price_version_and_a_new_contract_arrive_as_drafts(
         == in_force
     )
     assert set(_warned(report)) == {
-        "SUP-001/RM-01/CNT-0001/NOS/1/-/MH/3: added as a draft version; a second person activates it on the contract page",
+        "Supplier code SUP-001, Item code RM-01, Contract code CNT-0001, Unit NOS, Min Quantity 1, Region code MH, Version 3: added as a draft version; a second person activates it on the contract page",
         "CNT-0090: added as a draft; a second person activates it on the contract page",
     }
 
@@ -553,7 +556,7 @@ def test_a_changed_price_version_is_kept_and_its_row_keeps_its_id(
     assert db.execute(text("select id from price_record order by id")).scalars().all() == ids
     assert _one(db, "select price from price_record where item_code = 'RM-01'") == Decimal("650.00")
     assert _warned(report) == [
-        "SUP-001/RM-01/CNT-0001/NOS/1/-/MH/1: kept as it is; a price version does not change: add the next version"
+        "Supplier code SUP-001, Item code RM-01, Contract code CNT-0001, Unit NOS, Min Quantity 1, Region code MH, Version 1: kept as it is; a price version does not change: add the next version"
     ]
 
 
@@ -568,7 +571,7 @@ def test_documents_benchmarks_history_and_flags_follow_their_rules(
     folder = _variant(
         dataset,
         tmp_path,
-        supplier_document=_add(supplier_code="SUP-001", doc_type="iso_cert", number="ISO-1", verified="true"),
+        supplier_document=_add(supplier_code="SUP-001", doc_type="iso", number="ISO-1", verified="true"),
         market_benchmark=benchmark,
         supplier_status_history=_add(
             supplier_code="SUP-001",
@@ -600,7 +603,7 @@ def test_documents_benchmarks_history_and_flags_follow_their_rules(
                             "supplier_flag": 1}  # fmt: skip
     assert sum(again.added.values()) == 0
     reasons = _warned(report)
-    assert "SUP-001/iso_cert/ISO-1: added unverified; verify it on the supplier page" in reasons
+    assert "SUP-001/iso/ISO-1: added unverified; verify it on the supplier page" in reasons
     assert any(r.endswith(": added unverified; verify it on the benchmarks page") for r in reasons)
     assert "SUP-001: not added: the status history of an existing supplier is written by its status changes" in {
         row.reason for row in report.rejected
@@ -723,4 +726,4 @@ def test_the_command_line_says_what_an_update_did(db: Session, dataset: Path, tm
     assert "  supplier: 0 added, 1 changed, 10 unchanged, 0 not in the file" in lines
     assert "  changed   supplier SUP-003: trade_name 'Shree Wires and Electricals Pvt Ltd' -> 'Shree Wires'" in lines
     spoiled = _cli(db.info["slug"], _variant(dataset, tmp_path, supplier=_set("SUP-003", pan="BAD")))
-    assert spoiled.returncode == 1 and "  left out  supplier line 4: pan 'BAD' is not a valid PAN" in spoiled.stdout
+    assert spoiled.returncode == 1 and "  left out  supplier line 4: 'BAD' is not a valid PAN." in spoiled.stdout

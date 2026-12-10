@@ -425,7 +425,7 @@ def test_activation_role_sees_supplier_management() -> None:
         }) } };
         const context = {
           document: { getElementById: () => catalog },
-          WorkViews: { keys: () => ["purchase_manager"], labels: { purchase_manager: "Purchase manager" } },
+          WorkViews: { keys: () => ["purchase_manager"], active: () => "purchase_manager", labels: { purchase_manager: "Purchase manager" } },
           Auth: { can: (...actions) => actions.includes("supplier.activate") },
           assert,
         };
@@ -433,12 +433,12 @@ def test_activation_role_sees_supplier_management() -> None:
         vm.runInNewContext(code + `
           const menu = Nav.visibleMenus().find(({ key }) => key === "supplier-management");
           assert.equal(menu.tabs[0].key, "vendors");
-          assert.equal(menu.tabs[0].label, "Suppliers");
+          assert.equal(menu.tabs[0].label, "Supplier list");
           assert.equal(menu.tabs[0].route, "vendors");
           Auth.can = (...actions) => actions.includes("supplier.verify_docs");
           const verifier = Nav.visibleMenus().find(({ key }) => key === "supplier-management");
-          assert.equal(verifier.tabs[0].key, "vendors");
-          assert.equal(verifier.tabs[0].route, "decisions");
+          assert.equal(verifier.tabs[0].key, "documents");  // the checks moved into Suppliers
+          assert.equal(verifier.tabs[0].route, "supplier-checks");
         `, context);
     """
     result = subprocess.run([node, "-e", script], cwd=root, check=False, capture_output=True, text=True)  # noqa: S603

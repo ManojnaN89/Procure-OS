@@ -33,6 +33,10 @@ PLANT = "PLT-CKN"
 NEED = date(2026, 12, 20)
 
 
+# Operations is requester and storekeeper in the four-role demo, and nobody confirms the check on their own request
+# (segregation of duties): the Manager, who also holds material.manage, confirms the checks of a manual request.
+
+
 def _material_requests(apex: Apex) -> list[dict[str, object]]:
     return [
         dict(r)
@@ -196,7 +200,7 @@ def test_the_cost_centre_and_account_reach_the_purchase_request(apex: Apex) -> N
     # the department's own cost centre at the plant, and the item's account, are on the material request
     (head,) = _material_requests(apex)
     assert (head["cost_centre_code"], head["gl_code"]) == ("CC-PRD", None)
-    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    confirm_all(apex.db, user(apex.uid("director")), tenant=apex.slug)
     (line,) = _bought(apex)
     assert (line["item_code"], line["cost_centre_code"], line["gl_code"]) == ("RM-01", "CC-PRD", "1410")
     assert made.material_request_nos == [head["no"]]
@@ -223,7 +227,7 @@ def test_manual_shortfall_follows_store_check_submit_and_notifies_the_requester(
     (mr,) = made.material_request_nos
     assert _bought(apex) == []
 
-    confirm_all(apex.db, user(store), tenant=apex.slug)
+    confirm_all(apex.db, user(apex.uid("director")), tenant=apex.slug)
 
     (bought,) = _bought(apex)
     no = bought["request_no"]
@@ -272,7 +276,7 @@ def test_the_requester_can_open_and_track_a_purchase_automatically_approved_for_
         apex.db, requester, [("RM-07", D(20))], today + timedelta(days=7), PLANT, "Seals for repairs", today=today
     )
     (mr,) = made.material_request_nos
-    confirm_all(apex.db, user(store))
+    confirm_all(apex.db, user(apex.uid("director")))
     (bought,) = _bought(apex)
     no = str(bought["request_no"])
     assert workflow.submit(apex.db, apex.slug, no, audit.SYSTEM, today=today).status == "approved"
@@ -332,7 +336,7 @@ def test_the_request_owner_or_a_role_with_the_submit_grant_can_submit_a_stock_sh
         "Seals for repairs",
         today=today,
     )
-    confirm_all(apex.db, user(store))
+    confirm_all(apex.db, user(apex.uid("director")))
     (bought,) = _bought(apex)
     path = f"/api/requisitions/{bought['request_no']}"
     apex.db.execute(text("delete from role_permission where role = 'Requester' and action = 'request.submit'"))
@@ -377,7 +381,7 @@ def test_a_chosen_cost_centre_overrides_the_derived_one_and_a_wrong_one_is_refus
 
     (head,) = _material_requests(apex)
     assert head["cost_centre_code"] == "CC-MNT"
-    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    confirm_all(apex.db, user(apex.uid("director")), tenant=apex.slug)
     (line,) = _bought(apex)
     assert line["cost_centre_code"] == "CC-MNT" and made.material_request_nos
 

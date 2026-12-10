@@ -265,6 +265,8 @@ def test_folder_with_files_in_random_order_loads_in_dependency_order(
             )
             is None
         )
+    with Session(routing.engine_for(company[0])) as db:
+        before = db.scalar(text("select coalesce(max(id), 0) from audit_event"))  # other tests loaded location.csv too
     loaded = _batch(company, *uploads, check=False)
     # Then both files and their audits land in the order the location needs.
     assert [f["added"] for f in loaded] == [1, 1]
@@ -272,10 +274,10 @@ def test_folder_with_files_in_random_order_loads_in_dependency_order(
         assert db.scalar(text("select region_code from location where code = 'BULK-LOC'")) == "BULK-REG"
         events = db.scalars(
             text("""
-            select entity_id from audit_event where action = 'masters.import' and entity_id in (:parent, :child)
+            select entity_id from audit_event where action = 'masters.import' and id > :before and entity_id in (:parent, :child)
             order by id
         """),
-            {"parent": loaded[0]["name"], "child": loaded[1]["name"]},
+            {"before": before, "parent": loaded[0]["name"], "child": loaded[1]["name"]},
         ).all()
         assert events == [f["name"] for f in loaded]
 

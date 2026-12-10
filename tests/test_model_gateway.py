@@ -247,7 +247,8 @@ def test_the_request_asks_for_json_and_carries_the_schema() -> None:
 def test_the_anthropic_adapter_works_through_the_same_gateway(db: Session) -> None:
     def handler(r: httpx2.Request) -> httpx2.Response:
         body = json.loads(r.content)
-        assert body["system"].startswith("Reply with a single JSON object")  # the schema instruction moved to `system`
+        assert body["output_config"]["format"]["type"] == "json_schema"  # the schema goes in the output format
+        assert body["output_config"]["format"]["schema"]["required"] == ["supplier", "amount"]
         return httpx2.Response(
             200,
             json={
