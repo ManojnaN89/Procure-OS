@@ -723,7 +723,7 @@ def _automatic_evidence(
         words.append(f"MSME first ({count(len(suppliers), 'supplier')}, earliest deadline {first.day} {first:%b})")
     pending = pending_tds(db, [str(row["no"]) for row in due])
     if pending:
-        words.append(f"TDS worked out for {count(len(pending), 'invoice')}. Finance must confirm it before sign-off")
+        words.append(f"Tax at source worked out for {count(len(pending), 'invoice')}. Finance must confirm it before approval")
     for item in left_out:
         words.append(f"Left out {item['item']}: {item['reason']}")
     return {
@@ -759,7 +759,7 @@ def submit_review(db: Session, run_no: str, user_id: int, tenant: str) -> dict[s
         raise InvoiceError("only a person who prepares runs can submit this review")
     pending = pending_tds(db, run_invoices(db, run_no))
     if pending:
-        raise InvoiceError(f"Confirm TDS for {', '.join(pending)} before sending the run for sign-off.")
+        raise InvoiceError(f"Confirm tax at source for {', '.join(pending)} before sending the run for approval.")
     actor = user(user_id)
     left_out = recheck(db, run_no, actor)
     _require_items(db, run_no)
@@ -1234,7 +1234,7 @@ def send_code(db: Session, run_no: str, user_id: int) -> str:
     if run["status"] != "proposed":
         raise InvoiceError(f"{run_no} is {run['status']}, not waiting for approval")
     if awaiting_review(dict(run)):
-        raise InvoiceError("this run waits for Finance to review it and send it for sign-off")
+        raise InvoiceError("this run waits for Finance to review it and send it for approval")
     step = _current_step(db, run_no)
     if step is None:
         raise InvoiceError(f"{run_no} has no step waiting for a decision")
@@ -1271,7 +1271,7 @@ def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note:
     if run["status"] != "proposed":
         raise InvoiceError(f"{run_no} is {run['status']}, not waiting for approval")
     if awaiting_review(dict(run)):
-        raise InvoiceError("this run waits for Finance to review it and send it for sign-off")
+        raise InvoiceError("this run waits for Finance to review it and send it for approval")
     if run["run_date"] < business_today():
         raise InvoiceError("a run cannot be approved after its date; plan it again")
     step = _current_step(db, run_no)
