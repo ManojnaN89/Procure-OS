@@ -112,7 +112,7 @@ def _purchase_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger]
             "coalesce(i.supplier_gstin, s.gstin) as gstin, coalesce(i.booked_at::date, i.received_on) as booked_on, "
             "i.received_on as event_on, "
             "i.taxable, i.cgst, i.sgst, i.igst, i.round_off, coalesce(i.tds_amount, 0) as tds, i.reverse_charge, "
-            "coalesce(i.discount_taken, 0) as discount from invoice i join supplier s on s.code = i.supplier_code "
+            "coalesce(i.discount_taken, 0) as discount, i.issuer from invoice i join supplier s on s.code = i.supplier_code "
             "where i.status in ('approved', 'part_paid', 'paid') and i.type in ('invoice', 'credit_note', 'debit_note') "
             "and coalesce(i.booked_at::date, i.received_on) <= :end order by i.no"
         ),
@@ -165,7 +165,7 @@ def _purchase_vouchers(db: Session, period: str, maps: dict[str, journal.Ledger]
                     supplier=str(r["supplier_code"]), supplier_name=str(r["supplier_name"]), gstin=r["gstin"],
                     gl_lines=gl_lines,
                     tax={"cgst": Decimal(r["cgst"]), "sgst": Decimal(r["sgst"]), "igst": Decimal(r["igst"])},
-                    msme=party["msme"], maps=maps,
+                    msme=party["msme"], maps=maps, issuer=str(r["issuer"]),
                 )
             )  # fmt: skip
     return out
