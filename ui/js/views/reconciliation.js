@@ -469,15 +469,15 @@ const ReconciliationView = {
           { label: "Interest paid", value: count("interest_paid"), sub: UI.money(data.interest_paid, true), filter: "interest_paid" },
         ], "Filter the year-end position");
         const money = (value) => Number(value) ? UI.listMoney(value) : "—";
-        const draw = (filter) => UI.dataTable({
+        const draw = (filter) => FinKit.table({
           label: "Small supplier payments at year end", worklist: true, empty: "No suppliers in this view",
-          columns: [{ key: "supplier", label: "Supplier" }, { key: "category", label: "Category", type: "person" },
+          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "supplier", label: "Supplier" }, { key: "category", label: "Category", type: "person" },
             { key: "invoices", label: "Invoices", type: "qty" }, { key: "principal", label: "Unpaid", type: "money" },
             { key: "past", label: "Past deadline", type: "money" }, { key: "interest", label: "Interest due", type: "money" },
             UI.nextStepColumn()],
           rows: rows.filter((row) => filter === "all" || groups(row).includes(filter)).map((row) => ({
             key: row.supplier_code, values: { invoices: row.invoices, principal: row.principal, past: row.past_deadline, interest: row.interest_due },
-            cells: { supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
+            cells: { code: UI.tableText(row.supplier_code), supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
               category: UI.tableText(Terms.plain(row.msme_category)), invoices: this.esc(row.invoices),
               principal: money(row.principal), past: money(row.past_deadline), interest: money(row.interest_due),
               actions: UI.nextStep("View", { href: `#/invoices?tab=all&search=${encodeURIComponent(this.supplierName(row.supplier, row.supplier_code))}` }) },
@@ -511,14 +511,14 @@ const ReconciliationView = {
         const mayPlan = Auth.can("payment.propose");
         const step = (row) => isLate(row) || !mayPlan ? UI.nextStep(isLate(row) ? "Review" : "View", { data: { rowOpen: "" }, title: this.msmeHandoff(row).nextStep })
           : UI.nextStep("Add to run", { href: "#/payments?view=to-pay", title: this.msmeHandoff(row).nextStep });
-        const draw = (filter) => UI.dataTable({
+        const draw = (filter) => FinKit.table({
           label: "Small supplier payments", worklist: true, open: true, empty: "No invoices in this view",
-          columns: [{ key: "invoice", label: "Number", type: "doc" }, { key: "supplier", label: "Supplier" },
+          columns: [{ key: "code", label: "Supplier ID", type: "person" }, { key: "invoice", label: "Invoice no.", type: "doc" }, { key: "supplier", label: "Supplier" },
             { key: "category", label: "Category", type: "person" }, { key: "deadline", label: "Pay by", type: "date" },
             { key: "standing", label: "Status", type: "status" }, { key: "total", label: "Amount", type: "money" }, UI.nextStepColumn()],
           rows: rows.filter((row) => filter === "all" || (filter === "late" ? isLate(row) : filter === "due_today" ? isToday(row) : !isLate(row))).map((row) => ({
             key: row.invoice, values: { deadline: row.deadline, total: row.total },
-            cells: { invoice: UI.documentNumber(row.invoice, { showType: false }),
+            cells: { code: UI.tableText(row.supplier_code), invoice: UI.documentNumber(row.invoice, { showType: false }),
               supplier: UI.tableText(this.supplierName(row.supplier, row.supplier_code)),
               category: UI.tableText(Terms.plain(row.msme_category)),
               deadline: `<span title="${this.esc(`${row.limit_days} days from acceptance${row.agreement ? "" : " (no agreement)"}`)}">${this.esc(UI.listDate(row.deadline))}</span>`,

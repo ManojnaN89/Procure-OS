@@ -45,10 +45,12 @@ const CloseView = {
 
   async render(container, { workSection, id } = {}) {
     FinKit.styles();
+    // the month's own page has one header, the month's: no title above it
+    const monthPage = workSection === "month" && Auth.can("payment.view");
     container.innerHTML = `
-      <div class="page-header page-header-row">
+      ${monthPage ? '<div hidden data-close-actions></div>' : `<div class="page-header page-header-row">
         <div><h1>Period close</h1></div><div class="page-actions" data-close-actions></div>
-      </div>
+      </div>`}
       ${workSection ? "" : `<div class="tabs" id="closeTabs" role="tablist" aria-label="Close jobs">${this.TABS.map(([key, label], index) => `<button type="button" class="tab${index === 0 ? " active" : ""}" id="closeTab-${key}" data-tab="${key}" role="tab" aria-selected="${index === 0 ? "true" : "false"}" aria-controls="closeBody"${this.TAB_HINTS[key] ? ` title="${this.esc(FinKit.hint(this.TAB_HINTS[key]))}"` : ""}>${label}</button>`).join("")}</div>`}
       <div id="closeBody"${workSection ? "" : ' role="tabpanel" aria-labelledby="closeTab-orders"'}>${UI.loadingState(4, "Loading close…")}</div>`;
     const tabs = [...document.querySelectorAll("#closeTabs .tab")];
@@ -341,9 +343,18 @@ const CloseView = {
   async month(body, id) {
     // The tab and its cards stay for every role; the periods themselves need payment.view.
     const mayRead = Auth.can("payment.view");
-    if (mayRead && id) {
-      body.innerHTML = UI.backLink("#/budgets-period-close/period-close", "Period close") + '<div id="closePreview" data-full-month></div>';
-      await this.previewMonth(id);
+    if (mayRead) {
+      body.innerHTML = `${id ? UI.backLink("#/budgets-period-close/period-close", "Period close") : ""}<div id="closePreview" data-full-month></div>`;
+      try {
+        const payload = await API.getJSON(`/api/close/periods?fy=${encodeURIComponent(Router.context?.params?.fy || this.currentFy())}`);
+        this.closePeriods = payload;
+        const period = id || payload.can_lock || [...(payload.periods || [])].reverse().find((entry) => entry.status !== "future")?.period;
+        if (!period) { body.querySelector("#closePreview").innerHTML = UI.recordEmpty("No month has ended yet."); return; }
+        await this.previewMonth(period);
+      } catch (error) {
+        if (body.isConnected) body.innerHTML = error?.status === 403 ? UI.noAccess({ what: "the close periods" })
+          : UI.errorState({ title: "The close periods could not load", text: "Reload the page to try again." });
+      }
       return;
     }
     body.innerHTML = `${mayRead ? `<form id="closeFilters" class="form-grid fin-narrow-filter">
@@ -398,7 +409,7 @@ const CloseView = {
           label: "Close periods", worklist: true, open: true, empty: "No close periods in this view",
           columns: [{ key: "month", label: "Month", width: 120 }, { key: "note", label: "Lock reason" },
             { key: "state", label: "Status", type: "status" },
-            { key: "grni", label: "Received, not invoiced", type: "money", width: 170 }, UI.nextStepColumn()],
+            { key: "grni", label: "Goods vs invoices", type: "money", width: 170 }, UI.nextStepColumn()],
           rows: shown.map((period) => {
             const due = period.status === "open" && period.period === payload.can_lock;
             return {
@@ -572,7 +583,7 @@ const CloseView = {
     const options = { ...base, title: preview.label || base.title,
       status: UI.statusChip(this.PERIOD_WORDS[preview.status] || FinKit.word(preview.status), preview.status === "open" ? "waiting" : "draft", { act: true }), owner: "Finance",
       nextStep: preview.status === "closed" ? "Final export available" : blocking.length ? "Review period status" : "Review the close checklist",
-      facets: [["Received, not invoiced", preview.grni_total == null ? "" : UI.money(preview.grni_total, true)]] };
+      facets: [["Goods vs invoices", preview.grni_total == null ? "" : UI.money(preview.grni_total, true)]] };
     const warnings = this.monthChecklist(preview);
     const { tasks, activity } = await this.closeTasks(preview);
     if (!box.isConnected || this.monthPreviewRequest !== request) return;
@@ -583,7 +594,7 @@ const CloseView = {
       "No close activity recorded.");
     const summary = tasks.find((task) => task.key === "accrue" && task.amount != null);
     const accrual = summary && UI.money(summary.amount, true);
-    const insight = summary && opener ? UI.insight({ summary: `${accrual} received, not invoiced at ${UI.month(period)} month-end.` }) : "";
+    const insight = summary && opener ? UI.insight({ summary: `${accrual} goods vs invoices at ${UI.month(period)} month-end.` }) : "";
     const warningsCard = UI.card({ title: "Close checks and warnings", body: warnings });
     const footer = this.monthDecisionBar(preview) + '<div id="monthNote" class="field-error" role="alert"></div>';
     const grni = '<div id="monthGrni"></div>';
@@ -592,22 +603,51 @@ const CloseView = {
       UI.refreshPanel(panel, { ...options, items: checklist, body: warningsCard + grni, insight, activity, footer });
     }
     else {
-      // a record: header, the progress, then Checklist and History
+      // a record: one header for the month, the trail, then the checklist, the months and the history
       host.dataset.inlinePeriod = period;
-      const [first, ...rest] = this.monthExportButtons(preview);
       const closed = preview.status === "closed";
-      box.innerHTML = '<div data-month-inline>' + UI.recordHeader({
-        number: UI.month(period), title: "Period close", status: options.status,
-        facts: [["Received, not invoiced", preview.grni_total == null ? "" : UI.listMoney(preview.grni_total)],
-          ["Tasks done", `${done} of ${tasks.length}`], ["To review", toReview ? String(toReview) : ""],
-          ["Blocking close", !closed && blocking.length ? String(blocking.length) : ""]],
-        primary: closed ? first || "" : "", more: closed ? rest : [first, ...rest].filter(Boolean),
-      }) + `<section class="card rec-doc-tabs">${UI.tabs("monthTabs", [
-        { key: "checklist", label: "Checklist", html: `<div class="u-stack">${insight}${checklist}${grni}
-          ${this.monthDecisionBar(preview, { includeExports: false })}<div id="monthNote" class="field-error" role="alert"></div>
-          ${warningsCard}</div>` },
+      const mayClose = Auth.can("budget.manage") && preview.status === "open" && !blocking.length;
+      const [year, number] = period.split("-").map(Number);
+      const ended = new Date(Date.UTC(year, number, 0)).toISOString().slice(0, 10);
+      const ordered = this.orderedTasks(tasks, preview);
+      const warnings = ordered.filter((task) => task.state === "Review").length;
+      const frozen = summary?.amount == null ? "" : UI.listMoney(summary.amount);
+      const finalButton = closed && Auth.can("accounts.export") ? '<button type="button" class="btn btn-primary" id="monthFinalExport">Download final export</button>' : "";
+      const more = Auth.can("accounts.export") ? [UI.moreItem("Download draft export", { id: "monthDraftExport", icon: "file-download" })] : [];
+      const steps = [
+        { name: "Month ended", state: "done", lines: [UI.date(ended, { short: true })] },
+        { name: "Checks", state: done === tasks.length ? "done" : "part", lines: [{ text: `${done} of ${tasks.length} done`, tone: "amount" }, warnings ? plural(warnings, "warning") : ""] },
+        { name: "Close", state: closed ? "done" : blocking.length ? "late" : mayClose ? "now" : "todo", lines: closed && preview.closed_at ? [UI.date(preview.closed_at, { short: true })] : [] },
+        { name: "Final export", state: closed ? "now" : "todo", lines: [] },
+      ];
+      const sentence = closed ? `<b>Closed</b>${preview.closed_at ? ` · ${UI.date(preview.closed_at)}` : ""} · the final export is ready`
+        : blocking.length ? `<b>Cannot close yet</b> · <span class="is-red">${this.esc(UI.displayText(blocking[0]))}</span>${blocking.length > 1 ? ` · ${blocking.length - 1} more` : ""}`
+        : `<b>Ready to close</b> · ${tasks.length - done} ${tasks.length - done === 1 ? "check" : "checks"} not done, none blocks the close`
+          + (frozen ? ` · <span class="is-with">closing freezes ${frozen} to accrue and locks ${this.esc(preview.label || UI.month(period))}</span>` : "");
+      const periods = this.closePeriods?.periods || [];
+      const tabs = [
+        { key: "checklist", label: "Checklist", count: tasks.length, html: `<div data-month-checklist>${this.closeTaskTable(ordered)}</div>${closed ? '<div id="monthGrni"></div>' : ""}<div id="monthNote" class="field-error fin-pad" role="alert"></div>` },
+        ...(periods.length ? [{ key: "months", label: "Months", count: periods.length, html: `<div data-month-months>${this.monthsTable(periods)}</div>` }] : []),
+        ...(Auth.can("budget.manage") ? [{ key: "budget", label: "Budget", html: '<div id="closeBudget" class="fin-pad"></div>' }] : []),
         { key: "history", label: "History", html: history },
-      ])}</section></div>`;
+      ];
+      box.innerHTML = '<div data-month-inline>' + UI.recordHeader({
+        number: `FY ${this.closePeriods?.fy || ""}`.trim(), title: preview.label || UI.month(period), status: options.status,
+        facts: [["Month ended", UI.date(ended)], ["Checks done", `${done} of ${tasks.length}`], ["Warnings", warnings ? String(warnings) : "None"],
+          ["To accrue", frozen ? `${frozen}${summary?.detail ? ` · ${this.esc(summary.detail.replace(/ uninvoiced/, ""))}` : ""}` : ""]],
+        primary: "", more,
+      }) + FinKit.trailCard({ label: "Month-end progress", steps, status: sentence,
+        action: closed ? finalButton : mayClose ? '<button type="button" class="btn btn-primary" id="monthCloseOpen">Close month</button>' : "" })
+        + FinKit.tabsCard("monthTabs", tabs, "checklist") + "</div>";
+      box.querySelector("h1")?.setAttribute("data-fixed-title", "");
+      if (this.closePeriods && box.querySelector("#closeBudget")) this.renderBudgetPeriods(this.closePeriods);
+      const months = box.querySelector("[data-month-months] .suite-table-scroll");
+      if (months) UI.bindTable(box.querySelector("[data-month-months]"), { onOpen: (key) => { location.hash = `#/budgets-period-close/period-close/${encodeURIComponent(key)}`; } });
+      box.querySelector("#monthCloseOpen")?.addEventListener("click", async (event) => {
+        const values = await InvoicesView.decisionDialog(`Close ${preview.label || UI.month(period)}?`, { required: true, release: false });
+        if (values) await this.closeMonth(period, box, values.text);
+        else event.currentTarget.focus();
+      });
     }
     this.bindNotes(box);
     box.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
@@ -658,10 +698,10 @@ const CloseView = {
         state: inPeriod.length ? unmatched.length ? "Review" : "Done" : "", detail: files, href: "#/reconciliation/supplier-statements" },
       { key: "tds", label: "Tax at source computed", owner: "Finance", amount: deduced,
         state: deduced == null ? "" : "Worked out", href: "#/payments/tds" },
-      { key: "accrue", label: "Accrue received, not invoiced", owner: "Finance", amount: preview.grni_total ?? grni?.not_invoiced,
+      { key: "accrue", label: `Goods vs invoices, as of ${UI.date(end, { short: true })}`, owner: "Finance", amount: preview.grni_total ?? grni?.not_invoiced,
         state: preview.status === "closed" ? "Done" : grni ? "To accrue" : "",
         detail: grni ? plural(grni.lines.filter((row) => Number(row.not_invoiced)).length, "uninvoiced line") : "",
-        href: `#/reconciliation/grni?as_of=${end}` },
+        href: `#/reconciliation?view=goods` },
       { key: "prices", label: "Price changes accepted or recovered", owner: "Buying", href: "#/budgets-period-close/price-variance" },
       { key: "orders", label: "Close old open orders and release commitments", owner: "Buying",
         state: orders ? "Review" : "", detail: orders?.words, href: "#/budgets-period-close/order-closure" },
@@ -676,18 +716,48 @@ const CloseView = {
     return { tasks, activity: activity.slice(0, 6) };
   },
 
+  /** The checks worst first: what blocks the close, then the warnings, then what is not checked, then what is done. The warnings the tasks do not cover are added. */
+  orderedTasks(tasks, preview) {
+    const covered = new Set(["bank_open", "short_close", "money_open"]);
+    const links = { msme: "#/reconciliation?view=msme", gstr2b: "#/reconciliation?view=gst" };
+    const extra = (preview.warnings || []).filter((row) => !covered.has(row.code) && row.words).map((row) => ({
+      key: row.code || row.words, label: UI.displayText(row.words), owner: "Finance", state: "Review", amount: row.amount, href: links[row.code] || row.link }));
+    const rank = (task) => task.state === "Review" ? 1 : !task.state ? 2 : task.state === "Done" ? 4 : 3;
+    return [...tasks, ...extra].map((task, index) => ({ ...task, index })).sort((a, b) => rank(a) - rank(b) || a.index - b.index);
+  },
+
+  /** The checks as one table: what, who it is with, its state, the amount, and the one button. Reasons are on hover. */
   closeTaskTable(tasks) {
-    return UI.dataTable({
-      label: "Month-end tasks", worklist: true,
-      columns: [{ key: "task", label: "Task" }, { key: "owner", label: "Owner", type: "person", width: 120 },
-        { key: "status", label: "Status", type: "status", width: 120 }, { key: "amount", label: "Amount", type: "money", width: 108 },
-        UI.nextStepColumn()],
+    const word = (task) => task.state === "Review" ? "Warning" : task.state === "Done" || task.state === "Worked out" ? "Done"
+      : task.state === "To accrue" ? "Frozen at close" : "To check";
+    return FinKit.table({
+      label: "Month-end checks", worklist: true, emptyText: "No checks for this month.",
+      columns: [{ key: "task", label: "Check" }, { key: "owner", label: "With", type: "person" },
+        { key: "status", label: "Status", type: "status" }, { key: "amount", label: "Amount", type: "money" }, UI.nextStepColumn()],
       rows: tasks.map((task) => ({
         key: task.key, values: { amount: task.amount },
-        cells: { task: UI.tableText(task.label) + FinKit.note(task.detail),
-          owner: UI.tableText(task.owner), amount: task.amount == null ? "—" : UI.listMoney(task.amount),
-          status: FinKit.status(task.state === "Review" ? "To review" : task.state || "Not checked", { act: task.state === "Review", reason: task.state === "Review" ? "Needs a look before the month can close" : "" }),
+        cells: { task: UI.tableText(task.label, "", [task.label, task.detail].filter(Boolean).join(" · ")),
+          owner: UI.tableText(Auth.can("budget.manage", "payment.view") && task.owner === "Finance" ? "You" : task.owner, "", task.owner),
+          amount: task.amount == null ? "—" : UI.listMoney(task.amount),
+          status: FinKit.status(word(task), { act: task.state === "Review", tone: "waiting", reason: task.state === "Review" ? "Needs a look before the month closes. It does not block the close." : task.detail || "" }),
           actions: this.closeWarningLink(task.href, task.state === "Done" ? "View" : "Review") },
+      })),
+    });
+  },
+
+  /** The months of the year in one table (a tab of the month's page); a row opens that month. */
+  monthsTable(periods) {
+    return FinKit.table({
+      label: "Close periods", worklist: true, open: true, emptyText: "No months in this year.",
+      columns: [{ key: "month", label: "Month" }, { key: "note", label: "Lock reason" }, { key: "state", label: "Status", type: "status" },
+        { key: "grni", label: "Goods vs invoices", type: "money", width: 160 }, UI.nextStepColumn()],
+      rows: periods.map((period) => ({
+        key: period.period, values: { month: period.period, grni: period.grni_total },
+        cells: { month: UI.tableText(UI.month(period.period)),
+          state: FinKit.status(this.PERIOD_WORDS[period.status] || FinKit.word(period.status)),
+          grni: period.grni_total == null ? "—" : UI.listMoney(period.grni_total),
+          note: UI.tableText(period.locked_by ? [period.locked_by_name, UI.displayText(period.reason)].filter(Boolean).join(" · ") : "—"),
+          actions: UI.nextStep("View", { data: { rowOpen: "" } }) },
       })),
     });
   },
@@ -756,13 +826,13 @@ const CloseView = {
     });
   },
 
-  async closeMonth(period, box) {
-    const reason = box.querySelector("#monthReason").value.trim();
+  async closeMonth(period, box, given) {
+    const reason = (given ?? box.querySelector("#monthReason")?.value ?? "").trim();
     if (!reason) {
       this.note("monthNote", "Say why the month is closed.");
       return;
     }
-    const button = box.querySelector("#monthCloseGo");
+    const button = box.querySelector("#monthCloseGo") || box.querySelector("#monthCloseOpen") || { disabled: false };
     button.disabled = true;
     try {
       const result = await API.postJSON(`/api/close/periods/${encodeURIComponent(period)}/close`, { reason });
@@ -786,8 +856,8 @@ const CloseView = {
     if (!box) return;
     try {
       const payload = await API.getJSON(`/api/close/periods/${encodeURIComponent(period)}/grni`);
-      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Received, not invoiced at month end (frozen)</h2><p class="card-sub">${UI.money(payload.total, true)}</p></div></div>` + UI.dataTable({
-        label: "Received, not invoiced at month end", worklist: true, empty: "Nothing was received and not invoiced",
+      box.innerHTML = `<div class="card-head"><div><h2 class="card-title">Goods vs invoices at month end (frozen)</h2><p class="card-sub">${UI.money(payload.total, true)}</p></div></div>` + UI.dataTable({
+        label: "Goods vs invoices at month end", worklist: true, empty: "Nothing was received and not invoiced",
         columns: [{ key: "order", label: "Number", type: "doc" }, { key: "item", label: "Item" },
           { key: "gl", label: "Account", type: "person", width: 100 }, { key: "value", label: "Not invoiced", type: "money" }, UI.nextStepColumn()],
         rows: payload.lines.map((line, index) => ({
