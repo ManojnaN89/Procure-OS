@@ -822,7 +822,7 @@ const ReconciliationView = {
       const all = await API.getJSON("/api/reconciliation/vendor-statements");
       if (!host.isConnected) return;
       const rows = all.filter((row) => String(row.id) !== String(id)).slice(0, 4);
-      if (!rows.length) return;
+      if (!rows.length) { host.closest(".card")?.remove(); return; }
       host.innerHTML = `<ul class="u-plain-list u-stack">${rows.map((row) =>
         `<li><a href="${this.esc(this.href("statements", { statement: row.id }))}">${this.esc(this.supplierName(row.supplier, row.supplier_code))}</a>
           · ${UI.date(row.period_to)}</li>`).join("")}</ul>`;
@@ -860,7 +860,7 @@ const ReconciliationView = {
       label: "Statement lines", worklist: true, empty: "No statement lines in this view",
       columns: [{ key: "line", label: "Their reference" }, { key: "their", label: "Their amount", type: "money", width: 108 },
         { key: "ours", label: "Our books", type: "money", width: 108 }, { key: "difference", label: "Difference", type: "money", width: 108 },
-        { key: "result", label: "Status", type: "status", width: 120 }, UI.nextStepColumn()],
+        { key: "result", label: "Status", type: "status" }, UI.nextStepColumn()],
       rows: shown.map((row, index) => {
         const notes = [row.reason, row.flag, row.note].filter(Boolean).join(" · ");
         const invoice = /^(PI|INV)-/.test(row.our_ref || "") && Auth.can("invoice.view", "invoice.match", "invoice.approve");

@@ -536,8 +536,7 @@ const InvoicesView = {
   /** An invoice waiting for its goods is in no work list: here, in All and in search, it says since when and whose order it is. */
   waitingNote(invoice) {
     if (!this.waitingForGoods(invoice)) return "";
-    const note = [`since ${UI.date(invoice.received_on)}`, invoice.buyer ? `buyer ${this.esc(invoice.buyer)}` : ""].filter(Boolean).join(" · ");
-    return `<div class="cell-muted text-sm">${note}</div>`;
+    return FinKit.note([`since ${UI.date(invoice.received_on, { short: true })}`, invoice.buyer ? `buyer ${invoice.buyer}` : ""].filter(Boolean).join(" · "));
   },
 
   /** A few small grey words under the status say why it is held; the full reason shows on hover. */
@@ -557,8 +556,9 @@ const InvoicesView = {
   recordStatus(invoice) {
     if (this.waitingForGoods(invoice)) return UI.statusChip(invoice.block_why.words, "draft", { act: false });
     const held = invoice.status === "blocked";
-    return UI.statusChip(held ? "On hold" : this.STATUS[invoice.status] || Terms.plain(invoice.status),
-      held ? "blocked" : "draft", { act: held });
+    const word = held ? "On hold" : this.STATUS[invoice.status] || Terms.plain(invoice.status);
+    // the whole word on hover when the column cuts it ("Approved for payment")
+    return UI.statusChip(word, held ? "blocked" : "draft", { act: held, reason: held ? "" : word });
   },
 
   invoiceSource(invoice) {

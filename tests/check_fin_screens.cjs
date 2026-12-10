@@ -62,7 +62,7 @@ test("invoices: waiting for goods is plain words with the server's reason in sma
   const waiting = invoice({ queue: "waiting", status: "blocked", buyer: "Neha Kulkarni", block_why: { words: "Waiting for goods", waiting: true, waiting_for: "Store" } });
   const status = Invoices.listStatus(waiting, "all");
   assert.match(status, /class="status-plain">Waiting for goods</);
-  assert.match(status, /cell-muted text-sm">since .*buyer Neha Kulkarni/);
+  assert.match(status, /cell-muted text-sm"[^>]*>since .*buyer Neha Kulkarni/);
   assert.equal(Invoices.nextVerb(waiting, "all"), "View");
   assert.equal(Invoices.VIEWS.new.rows(waiting), false);
   assert.equal(Invoices.VIEWS.hold.rows(waiting), false);
