@@ -37,7 +37,7 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 
 ## Tenant database (one per company)
 
-253 tables.
+254 tables.
 
 **accounting_export** · id* bigint, period text, format text, vouchers int, debit num, credit num, content text, file_hash text, made_by text, made_at timestamptz
 
@@ -120,6 +120,8 @@ Reading a line: `name*` is part of the primary key, `name?` may be empty, then t
 **award_letter** · id* bigint, decision_id bigint, supplier_code text, kind text, message_id? text, contract_code? text, queued_at timestamptz
 
 **bank** · code* text, name? text, ifsc_prefix? text
+
+**bank_details_link** · id* bigint, invoice_no text, payment_no text, supplier_code text, sent_to text, asked_by text, issued_at timestamptz, expires_at timestamptz, used_at? timestamptz, candidate_id? bigint
 
 **bank_statement_line** · id* bigint, line_key text, row_no int, value_date? date, utr? text, narration? text, amount num, status text, payment_no? text, why? text, imported_by text, imported_at timestamptz, confirmed_by? text, confirmed_at? timestamptz, direction text
 

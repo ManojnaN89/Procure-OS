@@ -89,7 +89,7 @@ role_permissions:
   Finance: [grn.create, grn.inspect, payment.record, payment.approve]
   Manager: [budget.view, budget.manage, advance.approve, reports.view, material.manage, invoice.view, team.reassign]
 role_permissions_revoked:
-  Manager: [supplier.propose, supplier.documents, contract.manage, benchmark.enter, payment.approve]
+  Manager: [supplier.propose, supplier.documents, contract.manage, benchmark.enter]
   Admin: [receipt.reconcile]
 supplier_activation_role: manager
 
@@ -105,8 +105,9 @@ cost_centres:
   - [CC-TRY, Trial pump tooling, PRD, U01]
 
 # A purchase request up to Rs 50,000 approves itself from 1 Nov 2026 (REQ-01 v2, REQ-B1 v2); above it the Manager decides
-# (REQ-02 v2, REQ-B2 v2). The history generator takes the first row that fits a value, not the date, so the old versions
-# stay above the new ones.
+# (REQ-02 v2, REQ-B2 v2). From 1 Nov 2026 Finance approves a payment run alone up to Rs 5,00,000 (PAY-01 v2); above it
+# the Manager approves after Finance (PAY-02, owner 11 Dec). The history generator takes the first row that fits a
+# value, not the date, so the old versions stay above the new ones.
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,2026-10-31
@@ -125,7 +126,9 @@ approval_rules: |
   VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
-  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,finance,1,2025-04-01,
+  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,finance,1,2025-04-01,2026-10-31
+  PAY-01,payment_run,0.00,500000.00,ANY,ANY,ANY,ANY,finance,2,2026-11-01,
+  PAY-02,payment_run,500000.01,999999999.00,ANY,ANY,ANY,ANY,finance>manager,1,2026-11-01,
   ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,
   FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,manager,1,2025-04-01,

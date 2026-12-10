@@ -24,6 +24,7 @@ from p2p.platform.autopilot_api import router as autopilot_router
 from p2p.platform.autopilot_buying_api import router as autopilot_buying_router
 from p2p.platform.autopilot_demand_api import router as autopilot_demand_router
 from p2p.platform.autopilot_receipt_api import router as autopilot_receipt_router
+from p2p.platform.bank_details_link_api import router as bank_details_link_router
 from p2p.platform.board_api import router as board_router
 from p2p.platform.budget_api import router as budget_router
 from p2p.platform.buying_rules_api import router as buying_rules_router
@@ -175,6 +176,7 @@ app.include_router(supplier_controls_router)
 app.include_router(supplier_link_router)
 app.include_router(supplier_portal_router)
 app.include_router(contract_link_router)
+app.include_router(bank_details_link_router)
 app.include_router(period_rfq_router)
 app.include_router(combine_router)
 app.include_router(payment_router)

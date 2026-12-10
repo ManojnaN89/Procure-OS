@@ -39,6 +39,7 @@ PUBLIC = {  # answered without signing in
     "/supplier/{token}": "the supplier's signed link",
     "/supplier/{token}/pdf": "the supplier's signed link",
     "/contract/{token}": "the supplier's signed link",
+    "/bank-details/{token}": "the supplier's signed link to give new bank details after a returned payment",
     "/confirm-service/{token}": "the requester's signed link",
     "/api/dev/companies": "development switcher: refused unless the dev super admin is on (platform/dev_switch.py)",
     "/api/dev/companies/{slug}/users": "development switcher",

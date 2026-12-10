@@ -103,6 +103,8 @@ The single reference for every table the platform stores and the generator produ
 
 **supplier_bank_candidate** · supplier_code, account_no, ifsc, submitted_by, channel (`staff` or `portal`), evidence_document_id (the cancelled cheque or bank letter), reason, status (`pending`, `live`, `superseded`), submitted_at, decided_at, decided_by, account_id (the account it became), legacy_proposal_id (a bank-change proposal it replaced) · *a new bank account for a supplier in use: one pending per supplier; the verified account stays the one paid until Finance makes the candidate live, alone, in one step (D61)*
 
+**bank_details_link** · invoice_no, payment_no (the payment the bank returned), supplier_code, sent_to, asked_by, issued_at, expires_at, used_at, candidate_id (the pending bank change it made) · *a signed link Finance emails a supplier to give new bank details after a returned payment; works once, and what the supplier enters waits for the call-back check like any bank change (11 Dec)*
+
 **supplier_category** · supplier_code, category_code, approved_from · *for a prospect: the category it may be invited for, not an approval*
 
 **supplier_category_scope** · supplier_code, category_code (→supplier_category), location_code or region_code (exactly one) · *no rows: approved everywhere; rows: only at those locations and regions (D44). Changed through the proposal `supplier.approve_category` (permission `supplier.activate`, never the asker)*
