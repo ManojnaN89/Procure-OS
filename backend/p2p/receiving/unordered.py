@@ -263,7 +263,8 @@ def raise_order(db: Session, tenant: str, no: str, user_id: int, unit_price: Dec
     row = _row(db, no)
     if row["status"] != "approved":
         raise UnorderedError(f"{no} is {row['status']}: an order is raised once the approver has agreed")
-    if org_code_of(db, user_id) == row["received_by"]:
+    me = org_code_of(db, user_id) or f"user:{user_id}"  # the same identity form `record` stores
+    if row["received_by"] in (me, f"user:{user_id}") or row["posted_by"] == str(user_id):
         raise UnorderedError("segregation of duties: the person who received the goods cannot also order them")
     item = _item(db, row["item_code"])
     rate = current_gst_rate(item["gst_rate_before"], item["gst_rate_after"], item["gst_rate_change_date"], as_of)
