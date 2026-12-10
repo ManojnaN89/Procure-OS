@@ -715,7 +715,7 @@ const PaymentsView = {
         <label>Account number on the proof<input name="confirmed_account_no" inputmode="numeric" autocomplete="off" required></label>
         <label>One-time code<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" disabled required></label>` : ""}
       <label>Verification method<select name="method" required><option value="">Choose a method</option>
-        ${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(Terms.plain(method))}</option>`).join("")}</select></label>
+        ${methods.map((method) => `<option value="${this.esc(method)}">${this.esc(UI.sentenceCase(String(method).replaceAll("_", " ")))}</option>`).join("")}</select></label>
       <label>Proof of account<input type="file" name="proof" accept=".pdf,.png,.jpg,.jpeg"${row.evidence_id ? "" : " required"}></label>
       ${UI.formActions({ primary: `<button type="submit" class="btn btn-primary"${candidate ? " disabled" : ""}>Verify bank account</button>` })}
       <div data-bank-result role="status"></div>
@@ -728,13 +728,12 @@ const PaymentsView = {
     const accounts = `<div class="card-grid">
       ${UI.card({ title: "Current account", body: current
         ? UI.facts([["Account", this.esc(current.account)], ["IFSC", this.esc(current.ifsc || "")],
-          ["Verified", current.verified_at ? UI.date(current.verified_at) : "Verified"]])
+          ["Verified on", current.verified_at ? UI.date(current.verified_at) : ""]])
         : UI.recordEmpty("No verified account on file.") })}
       ${UI.card({ title: "Account to verify", body: UI.facts([
         ["Account", this.esc(row.account_mask || "—")], ["IFSC", this.esc(row.review?.ifsc || row.ifsc || "")],
         ["Channel", this.esc(row.review?.channel === "portal" ? "Supplier portal" : row.review?.channel || "")],
         ["Reason for change", this.esc(row.review?.reason || "")],
-        ["Status", UI.statusChip("Pending verification", "waiting")],
       ]) })}
       </div>`;
     const proof = row.evidence_id
@@ -747,13 +746,13 @@ const PaymentsView = {
       facets: [["Submitted", row.submitted_at ? UI.date(row.submitted_at) : ""],
         ["Supplier phone on file", this.esc(row.contactPhone || "")]],
       items: accounts, body: UI.card({ title: "Checks", body: UI.facts([
-        ["Penny-drop result", "No data yet"], ["IFSC", this.esc(row.review?.ifsc || row.ifsc || "No data yet")],
         ["Proof of account", proof],
-        ["Call-back to the number on file", callback ? UI.statusChip("Recorded", "done") : UI.statusChip("To do", "waiting")],
+        ["Call-back to the number on file", callback ? UI.statusChip("Done", "approved", { act: false })
+          : UI.statusChip("Call the supplier", "waiting")],
       ]) }) + UI.card({ title: "Payments held for bank verification",
         body: row.review?.held?.length ? UI.facts(row.review.held.map((invoice) =>
-          [`${invoice.id} · Due ${UI.date(invoice.due_date)}`, UI.wholeMoney(invoice.amount)]))
-          : UI.recordEmpty("No data yet") }),
+          [`${invoice.id} · Due ${UI.date(invoice.due_date)}`, UI.money(invoice.amount, true)]))
+          : UI.recordEmpty("None") }),
       insight: UI.insight({ summary: "Call the supplier using the number already on file before verifying the account.", recommendation: true }),
       activity: [
         ...(current?.verified_at ? [{ title: "Current account verified", date: current.verified_at }] : []),
@@ -850,7 +849,7 @@ const PaymentsView = {
         body: `<form id="tdsForm">${UI.dataTable({
           label: "Tax at source to confirm", select: true, open: true, worklist: true,
           columns: [{ key: "supplier", label: this.supplierWord() }, { key: "invoice", label: "Invoice", type: "doc" },
-            { key: "section", label: "Section", width: 200 }, { key: "base", label: "Base", type: "money" },
+            { key: "section", label: "Section", width: 200 }, { key: "base", label: "Taxable amount", type: "money" },
             { key: "rate", label: "Rate", numeric: true, width: 80 }, { key: "amount", label: "Tax at source", type: "money" }, UI.nextStepColumn()],
           rows: rows.map((row) => ({
             key: row.id, values: { base: row.base, rate: row.rate, amount: row.amount },
@@ -862,7 +861,7 @@ const PaymentsView = {
           })),
         })}
           ${UI.decisionBar({ label: "Confirm tax at source",
-            fields: '<label class="field">Change section<input id="tdsSection"></label><label class="field">Reason<input id="tdsReason"></label>',
+            fields: '<label class="field">Different section (optional)<input id="tdsSection"></label><label class="field">Reason for a different section<input id="tdsReason"></label>',
             actions: '<button type="submit" class="btn btn-primary" disabled>Confirm selected</button>',
           })}
           <div id="tdsNote" class="field-error text-sm" role="status"></div></form><div data-tds-preview></div>`,
@@ -1262,8 +1261,8 @@ const PaymentsView = {
 
   runTaxHold(run) {
     const pending = run.pending_tds_invoices || [];
-    return pending.length ? UI.callout("warning", "Tax at source needs confirmation",
-      pending.map((id) => this.invoiceLink(id)).join(", ")) : "";
+    return pending.length ? UI.callout("warning", "Tax at source to confirm",
+      `${pending.map((id) => this.invoiceLink(id)).join(", ")}${Auth.can("tds.confirm") ? ` · <a href="#/payments/tds">Confirm tax at source</a>` : ""}`) : "";
   },
 
   mountRunActivity(container, run) {
