@@ -15,7 +15,7 @@ from p2p.agents import intake
 from p2p.approvals import deputies
 from p2p.approvals import workflow as approvals
 from p2p.formulas.calendar import business_today
-from p2p.platform import users
+from p2p.platform import permissions, users
 from p2p.platform.sod import user
 from p2p.requests import lifecycle, material, stock_check
 
@@ -162,7 +162,7 @@ def test_a_deputy_takes_a_request_back_for_the_person_who_raised_it(apex: Apex, 
     approvals.submit(apex.db, apex.slug, no, requester)
     assert apex.db.execute(text("select status from request where no = :n"), {"n": no}).scalar() == "submitted"
 
-    with pytest.raises(lifecycle.LifecycleError, match="only the person who raised"):
+    with pytest.raises(permissions.Refused, match="Only the person who raised"):
         lifecycle.withdraw(apex.db, apex.slug, no, deputy)
     apex.db.rollback()
     assert lifecycle.allowed(apex.db, no, deputy, apex.slug)["withdraw"] is False

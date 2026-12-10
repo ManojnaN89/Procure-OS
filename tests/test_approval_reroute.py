@@ -27,7 +27,9 @@ def test_ending_an_award_closes_its_old_approval_tasks(monkeypatch: pytest.Monke
     closed: list[tuple[str, dict[str, object], str]] = []
     monkeypatch.setattr(audit, "record", record)
     monkeypatch.setattr(
-        award_approval.tasks, "close", lambda _db, kind, subject, _actor, reason: closed.append((kind, subject, reason)) or 1
+        award_approval.tasks,
+        "close",
+        lambda _db, kind, subject, _actor, reason: closed.append((kind, subject, reason)) or 1,
     )
     monkeypatch.setattr(award_approval, "_waiting_or_refuse", lambda *_: decision)
     decision = {"id": 24, "rfq_no": "RFQ-TEST", "proposed_by": "10", "recommendation_id": None, "proposal_id": None}

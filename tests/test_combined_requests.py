@@ -154,14 +154,14 @@ def test_two_orders_bearing_shortfalls_make_one_requisition_line(apex: Apex) -> 
     assert _lines(apex, mrs["MO-A"])["RM-06"][1:] == (D(40), D(0), D(60))
     assert _lines(apex, mrs["MO-B"])["RM-06"][1:] == (D(0), D(0), D(50))
 
-    # and MO-B needs no request of its own: its bearing joined MO-A's request, which went for approval at its new value
+    # and MO-B needs no request of its own: its bearing joined MO-A's request, which was routed again at its new value (within the automatic limit)
     first, second = sorted(result.requests, key=lambda c: c.order_no)
     assert first.request is not None and first.request.no == no
     assert second.request is None and second.combined == {"RM-06": no}
     head = apex.db.execute(text("select total_value, need_by, status from request where no = :n"), {"n": no}).one()
-    assert head.total_value == D("10680.00")  # 110 bearings at 38 and 10 castings at 650
+    assert head.total_value == D("10680.00") and head.status == "approved"  # 110 bearings at 38 and 10 castings at 650
     assert head.need_by == FIRST
-    assert first.request.total_value == D("10680.00") and first.request.outcome == "submitted"
+    assert first.request.total_value == D("10680.00") and first.request.outcome == "approved"
     reason = apex.db.execute(
         text("select reason from request_line where request_no = :n and item_code = 'RM-06'"), {"n": no}
     ).scalar_one()

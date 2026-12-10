@@ -235,7 +235,11 @@ def test_a_missing_template_is_rebuilt_only_from_stored_figures(shop: Session) -
         {"i": proposal_id},
     )
     shop.commit()
-    gateway, provider = _gateway(_answer())
+    # the rebuilt template names only the comparison total and the order total, so the note may use only those
+    rebuilt = (
+        "Option B, under consolidation rule company v1: comparison total Rs 9,303.25 and order total Rs 10,361.58."
+    )
+    gateway, provider = _gateway(_answer(rebuilt))
 
     assert consolidation_notes.explain(shop, proposal_id, gateway) == "ai"
 

@@ -19,7 +19,7 @@ from p2p.erp import freshness, sync
 from p2p.formulas.calendar import business_now
 from p2p.main import app
 from p2p.masters.importer import import_masters
-from p2p.platform import routing, tenants, users
+from p2p.platform import audit, company_state, routing, tenants, users
 from p2p.platform.sod import user
 from p2p.platform.tokens import create_access_token
 from p2p.requests import demand, jobs
@@ -101,6 +101,11 @@ def test_file_only_company_loads_production_orders_passes_freshness_and_reaches_
 ) -> None:
     # Given a company with no connection, when the storekeeper uploads the order and components
     assert not company.db.execute(text("select id from erp_connection")).first()
+    # demand files load only once the company is out of setup
+    company_state.move(
+        company.slug, "live", actor=audit.SYSTEM, reason="Test live demand imports", path="demo", db=company.db
+    )
+    company.db.commit()
     for kind in ("production_order", "production_order_line"):
         path = company.folder / f"{kind}.csv"
         response = client.post(
@@ -111,7 +116,8 @@ def test_file_only_company_loads_production_orders_passes_freshness_and_reaches_
         assert response.status_code == 200, response.text
         assert not response.json()["rejected"]
 
-    # Then the gate has file timestamps for both feeds and both lines are on the store check.
+    # Then the gate has file timestamps for both feeds and both lines are on the store check (in a live company the
+    # storekeeper's confirmation may already be given by Autopilot).
     decisions = company.db.execute(
         text("select decision, checks from autopilot_log where action = 'request.create' order by id")
     ).all()
@@ -122,10 +128,12 @@ def test_file_only_company_loads_production_orders_passes_freshness_and_reaches_
         assert {f["entity"] for f in check["evidence"]["freshness"]} == {"production_plan", "production_order_line"}
     for entity in ("production_plan", "production_order_line"):
         assert freshness.state(company.db, entity, company.now).last_synced_at == company.now
+
     assert (
         company.db.execute(
             text(
-                "select count(*) from stock_check_line l join stock_check s on s.id = l.check_id where s.status = 'proposed'"
+                "select count(*) from stock_check_line l join stock_check s on s.id = l.check_id "
+                "where s.status in ('proposed', 'confirmed')"
             )
         ).scalar_one()
         == 2

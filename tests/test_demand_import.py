@@ -129,7 +129,9 @@ def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Pa
         )
     ).one()
     assert (wire.qty, wire.need_by.isoformat()) == (D(216), "2027-01-10")
-    mo1 = db.execute(text("select id, qty, need_by, location_code from production_order where order_no = 'PRO-CKN-2627-00001'")).one()
+    mo1 = db.execute(
+        text("select id, qty, need_by, location_code from production_order where order_no = 'PRO-CKN-2627-00001'")
+    ).one()
     assert (mo1.qty, mo1.need_by.isoformat(), mo1.location_code) == (
         D(50),
         "2026-12-05",
@@ -275,7 +277,9 @@ def test_a_changed_order_is_applied_and_listed_with_what_changed(db: Session, da
     order = db.execute(text("select qty, need_by from production_order where order_no = 'PRO-CKN-2627-00001'")).one()
     assert (order.qty, order.need_by.isoformat()) == (60, "2026-12-08")
     line = db.execute(
-        text("select base_qty, need_by from material_requirement where source_doc_no = 'PRO-CKN-2627-00001' and item_code = 'RM-01'")
+        text(
+            "select base_qty, need_by from material_requirement where source_doc_no = 'PRO-CKN-2627-00001' and item_code = 'RM-01'"
+        )
     ).one()
     assert (line.base_qty, line.need_by.isoformat()) == (
         50,

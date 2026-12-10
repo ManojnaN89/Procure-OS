@@ -36,6 +36,14 @@ def companies(control_db: str) -> Iterator[Callable[[], str]]:
         slugs.append(slug)
         with Session(routing.engine_for(slug)) as db:
             db.execute(text("insert into location (code, name, is_stock_location) values ('QA', 'Assembly', true)"))
+            db.execute(text("insert into item_category (code, name) values ('FG', 'Finished goods')"))
+            db.execute(  # a production order needs a product marked Make
+                text(
+                    "insert into item (code, name, category_code, base_uom, purchase_uom, pack_size, moq, standard_price, "
+                    "default_lead_days, active, stocked, make_or_buy) "
+                    "values ('FG-01', 'Finished pump', 'FG', 'NOS', 'NOS', 1, 1, 100, 3, true, false, 'make')"
+                )
+            )
             db.commit()
             # demand files load only once the company is out of setup
             company_state.move(slug, "live", actor=audit.SYSTEM, reason="Test live demand imports", path="demo", db=db)
@@ -153,7 +161,7 @@ def test_missing_required_column_stops_with_the_reason(company: str) -> None:
     report = _upload(store, EXACT[:-1], "MATCH-MISSING")
     matching = report["column_matching"]
     assert report["loaded"] == 0 and report["import_id"] is None
-    assert matching["status"] == "confirmation_required" and "need_by" in matching["reason"]
+    assert matching["status"] == "confirmation_required" and "Needed by" in matching["reason"]
     required = next(c for c in matching["columns"] if c["name"] == "need_by")
     assert required["required"] and required["confidence"] == "Missing"
 
@@ -204,6 +212,7 @@ def test_master_upload_keeps_a_separate_mapping_for_the_table(company: str) -> N
         row = db.execute(text("select * from location where code = 'QA'")).mappings().one()
         values = [row[column] for column in names]
     names[names.index("code")] = "Plant"
+    values[names.index("Plant")] = "QB"  # a new place, so the file is not a replay and its mapping is saved
     response = client.post("/api/masters/imports/location", headers=admin, files=_file(names, values))
     assert response.status_code == 200, response.text
     body = response.json()

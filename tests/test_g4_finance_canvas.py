@@ -7,7 +7,7 @@ from sqlalchemy import text
 from test_invoices import _headers
 from test_invoices import ledger as ledger
 from test_orders import shop as shop
-from test_payments import _file, _people, _propose, _two_suppliers, client
+from test_payments import _due_on, _file, _people, _propose, _two_suppliers, client
 from test_receiving import store as store
 from test_sourcing import db as db
 from test_sourcing import outbox as outbox
@@ -18,7 +18,8 @@ from p2p.platform import payment_api, reconciliation_api
 def test_run_details_show_real_amounts_and_mask_the_generated_bank_file(ledger, outbox):
     # Given a filed run with an invoice and a beneficiary account.
     finance, approver, _ = _people(ledger)  # the logins are made once, before the goods are sent
-    _two_suppliers(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))  # due inside the run's window
     run = _propose(ledger, finance)
     file = _file(ledger, outbox, run, finance, approver)
     headers = _headers(ledger.info["slug"], finance, "Finance")
@@ -31,10 +32,12 @@ def test_run_details_show_real_amounts_and_mask_the_generated_bank_file(ledger, 
     assert detail.status_code == listed.status_code == 200
     data = detail.json()
     account = file.splitlines()[1].split(",")[2]
-    assert account not in data["bank_preview"] and account[-4:] in data["bank_preview"]
+    # the mask never shows a whole number: a short test account shows its last three characters, a long one four
+    shown = account[-4:] if len(account) > 5 else account[-3:]
+    assert account not in data["bank_preview"] and "****" + shown in data["bank_preview"]
     assert data["created_at"] and data["approved_at"]
     assert Decimal(data["totals"]["invoice_total"]) == Decimal("1180.00")
-    assert data["payments"][0]["due_date"] and data["payments"][0]["account_mask"].endswith(account[-4:])
+    assert data["payments"][0]["due_date"] and data["payments"][0]["account_mask"] == "****" + shown
     row = next(row for row in listed.json() if row["id"] == run)
     assert row["approved_at"] and row["bank_matched"] == 0
 
