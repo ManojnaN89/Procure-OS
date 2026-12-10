@@ -147,13 +147,15 @@ test("shared pieces: All is the last tab, Mine shows for a role of two or more, 
 
 test("the production order opens safe purchase status and shows partial progress", () => {
   const auth = { can: (...actions) => actions.some((action) => ["mrp.run", "material.manage"].includes(action)) };
+  const escapeHtml = (value) => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+  const kit = load("ui-kit.js", "UI", { escapeHtml, rupeeDigits: load("badges.js", "rupeeDigits"), document: { readyState: "loading", addEventListener() {} } });
+  const UI = Object.assign(Object.create(kit), {
+    date: (date) => date || "—", listDate: (date) => date || "—",
+    documentNumber: (no, { href } = {}) => href ? `<a href="${href}">${no}</a>` : no,
+  });
+  const plural = (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`;
   const view = load("views/plan-tracker.js", "PlanTrackerView", {
-    Auth: auth,
-    plural: (number, noun) => `${number} ${noun}${number === 1 ? "" : "s"}`,
-    UI: {
-      date: (date) => date || "—",
-      documentNumber: (no, { href } = {}) => href ? `<a href="${href}">${no}</a>` : no,
-    },
+    Auth: auth, plural, UI, OpsKit: load("views/ops-kit.js", "OpsKit", { UI, escapeHtml }),
   });
   assert.equal(view.detailLink("#/purchase-orders/PO-1"), "");
   assert.equal(view.detailLink("#/mrp/MRP-1"), "");
@@ -164,8 +166,9 @@ test("the production order opens safe purchase status and shows partial progress
     { name: "Parts received", progress: [8, 10] },
     { name: "Ready to build" },
   ]);
+  assert.match(trail, /rec-train-compact/, "the one-line trail of the record header");
   assert.match(trail, /✓/);
-  assert.match(trail, /pt-step-part/);
+  assert.match(trail, /class="is-now is-part"/, "8 of 10 parts received: the current step, half done");
   assert.match(trail, /8 of 10 parts/);
   assert.match(trail, /is-todo[^]*?aria-hidden="true"><\/span>/);
 });

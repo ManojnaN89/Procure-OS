@@ -1926,13 +1926,13 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     expect(page.locator('#navList [data-nav-tab="plan-tracker"]')).to_have_text("Production orders")
     # four cards, then one row per production order: the run is not released, so the order is not planned yet
     expect(page.locator("#ptCards .rec-fig")).to_have_count(4)
-    order = page.locator('#ptTable tbody tr[data-plan="MO-UI-1"]')
+    order = page.locator('#ptTable tbody tr[data-row-key="MO-UI-1"]')
     expect(order).to_contain_text("Not planned")
-    expect(order).to_contain_text(re.compile(r"release the .+ MRP run"))
+    expect(order.locator(".btn-next")).to_have_attribute("title", re.compile(r"release the .+ MRP run"))
     # the order opens its own page (no side panel): its trail, from the ERP components to the quality check, names the MRP run
     order.get_by_role("link", name="MO-UI-1").click()
     expect(page).to_have_url(re.compile(r"#/plan-tracker\?plan=MO-UI-1$"))
-    trail = page.locator("ol.pt-order-trail")
+    trail = page.locator(".pt-order .rec-std-trail ol")
     expect(trail.locator("li").get_by_text("MRP run", exact=True)).to_be_visible()
     expect(page.locator(".suite-side-modal")).to_have_count(0)
     assert page.problems == []  # type: ignore[attr-defined]
