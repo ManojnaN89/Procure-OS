@@ -10,7 +10,7 @@ const view = (can = [], extra = {}) => {
   return { ReturnsView, UI: globals.UI };
 };
 
-test("stock on hold: one work list, one Next step per row, Decide only where this person can act", () => {
+test("stock on hold: one work list, one Next step per row, Review only where this person can act", () => {
   const { ReturnsView } = view(["stock.quality", "grn.inspect"]);
   ReturnsView.holdsRows = [
     { id: 1, item_name: "Seal", item_code: "S-1", quality: "quarantine", left_qty: "4", qty: "4", uom: "NOS", held_at: "2026-12-01", location_code: "WH", owner: "Rahul" },
@@ -18,7 +18,7 @@ test("stock on hold: one work list, one Next step per row, Decide only where thi
   ];
   const html = ReturnsView.holdsPanel({});
   assert.deepEqual(listProblems(html, { rows: 2 }), []);
-  assert.match(html, />Decide</);
+  assert.match(html, />Review</);
   assert.match(html, /href="#\/quality-inspection\/pending\/GR-1"[^>]*>Inspect</);
   assert.match(html, /<td[^>]*data-column="held_at"[^>]*>1 Dec</);
   assert.match(html, /data-column="held_at"[^>]*>3 Dec</, "a stored time shows the company's day, not the UTC day");
@@ -52,9 +52,9 @@ test("claims on the supplier: no upper-cased tax columns in the list, value with
   assert.match(html, /₹118\.00/);
 });
 
-test("extra goods: Decide for the buyer, View for anyone else", () => {
+test("extra goods: Review for the buyer, View for anyone else", () => {
   const rows = [{ id: 7, status: "waiting", item: "Gasket", item_code: "G-1", qty: "5", uom: "NOS", po_no: "PO-1", gr_no: "GR-1", supplier: "Alpha" }];
-  assert.match(view(["po.create"]).ReturnsView.excessPanel({ rows }), />Decide</);
+  assert.match(view(["po.create"]).ReturnsView.excessPanel({ rows }), />Review</);
   const html = view([]).ReturnsView.excessPanel({ rows });
   assert.deepEqual(listProblems(html, { rows: 1 }), []);
   assert.match(html, />View</);
