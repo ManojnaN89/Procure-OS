@@ -29,7 +29,7 @@ from p2p.approvals import rules as approval_rules
 from p2p.approvals import workflow as approvals
 from p2p.formulas import boards as board_rules
 from p2p.formulas import quantities as input_rules
-from p2p.formulas import selection
+from p2p.formulas import selection, sender_auth
 from p2p.formulas.calendar import IST, BusinessCalendar, business_now, business_today
 from p2p.formulas.comparison import landed_cost
 from p2p.formulas.contracts import ContractUse
@@ -1844,20 +1844,24 @@ def _best_quotes(db: Session, rows: list[dict[str, Any]], today: date) -> dict[s
     found = _awarded_quotes(db, [r["no"] for r in rows if r["status"] == "awarded"])
     with reading_once(db):  # the comparisons share the supplier scores
         for r in [r for r in rows if r["no"] not in found][:100]:
-            comp = quotes.comparison_as_shown(db, r["no"], today)
-            failing = {o.supplier_code for line in comp.lines for o in line.offers if not o.compliant}
-            names = {s["supplier_code"]: s["supplier_name"] for s in comp.suppliers}
-            best = selection.best_total(
-                [
-                    (s["supplier_code"], s["total_compared"], s["lines_quoted"])
-                    for s in comp.suppliers
-                    if s["supplier_code"] not in failing
-                ],
-                len(comp.lines),
-            )
-            if best:
-                found[r["no"]] = {"supplier": names[best[0]], "total": str(best[1])}
+            if best := _best_of(quotes.comparison_as_shown(db, r["no"], today)):
+                found[r["no"]] = best
     return found
+
+
+def _best_of(comp: quotes.Comparison) -> dict[str, str] | None:
+    """The lowest total compared of one comparison, among suppliers whose offers all meet the must-haves."""
+    failing = {o.supplier_code for line in comp.lines for o in line.offers if not o.compliant}
+    names = {s["supplier_code"]: s["supplier_name"] for s in comp.suppliers}
+    best = selection.best_total(
+        [
+            (s["supplier_code"], s["total_compared"], s["lines_quoted"])
+            for s in comp.suppliers
+            if s["supplier_code"] not in failing
+        ],
+        len(comp.lines),
+    )
+    return {"supplier": names[best[0]], "total": str(best[1])} if best else None
 
 
 def _award_waits_for(db: Session, rfq_no: str, user_id: int) -> str:
@@ -2178,6 +2182,7 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
                 "error": s["send_error"],
                 "reminders": s["reminders_sent"],
                 "last_reminded_at": _iso(s["last_reminded_at"]),
+                "viewed_at": _iso(s["viewed_at"]),
                 "state": state(s),
                 "asked_lines": sorted(s["line_nos"]) if s["line_nos"] else None,
                 "asked": line_scope.words(s["line_nos"], lines),
@@ -2197,6 +2202,14 @@ def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
             }
             for s in suppliers
         ],
+        "best_quote": _awarded_quotes(db, [no]).get(no)
+        if r["status"] == "awarded"
+        else _best_of(comparison)
+        if r["status"] in ("sent", "award_proposed")
+        else None,  # the list's Value column, so list and page agree
+        "estimate": _money(sum(line["qty"] * line["est_price"] for line in lines))
+        if lines and all(line["est_price"] is not None for line in lines)
+        else None,
         "gst_rates": [_qty(rate) for rate in input_policy.gst_rates(db, today)],
         "max_quantity": _qty(policy.max_qty),
         "comparison": _comparison_json(db, comparison, r["status"], ctx.user_id),
@@ -2407,7 +2420,9 @@ def _draft_json(d: dict[str, Any]) -> dict[str, Any]:
         "confidence": str(d["confidence"]) if d["confidence"] is not None else None,
         "problems": d["problems"],
         "assumptions": d["assumptions"],
+        "check_notes": [note for note in d["assumptions"] or [] if note != replies.UNAUTHENTICATED],
         "sender_auth": d.get("sender_auth"),
+        "sender_warning": sender_auth.warning(d.get("sender_auth")),
         "decline_reason": reading.get("decline_reason"),
         "question": reading.get("question"),
         "valid_until": proposal.get("valid_until"),

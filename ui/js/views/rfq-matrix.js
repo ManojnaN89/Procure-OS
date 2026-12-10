@@ -178,8 +178,11 @@ function itemRows(view, r, model, canPick) {
       const part = offer.qty_offered != null ? `<span class="rfq-warn">${esc(formatQty(offer.qty_offered))} of ${esc(formatQty(line.qty))} ${esc(unit)}</span>` : "";
       const discount = Number(offer.discount_pct) ? `${esc(formatQty(offer.discount_pct))}% discount` : "";
       const sub = [part, money(offer.value), discount].filter(Boolean).join(" · ");
-      return { key: offer.net_price, html: `<span class="rfq-unit">${tick(best === c, `${UI.money(offer.net_price, true)}${unit ? `/${esc(unit)}` : ""}`)}</span>
-        <small>${sub}</small>${pickButtons(view, line, c, offer, canPick)}` };
+      const fact = (line.explanation?.offers || []).find((f) => f.quote === offer.quote_no);
+      const timing = view.offerTiming(r, line, offer, fact);
+      const when = timing.date ? `<small${timing.offset > 0 ? ' class="rfq-risk"' : ""}>Delivers ${day(timing.date)}${timing.offset > 0 ? ` · ${esc(timing.text)}` : ""}</small>` : "";
+      return { key: offer.net_price, best: best === c, html: `<span class="rfq-unit">${tick(best === c, `${UI.money(offer.net_price, true)}${unit ? `/${esc(unit)}` : ""}`)}</span>
+        <small>${sub}</small>${when}${pickButtons(view, line, c, offer, canPick)}` };
     } };
   });
 }
@@ -207,13 +210,13 @@ function defaultRows(view, r, model, canPick) {
   const row = (group, label, cell, extra = {}) => ({ group, label, cell, ...extra });
   const charge = (amount, included, word) => (included ? `${word} included` : Number(amount) > 0 ? `${word} ${money(amount)}` : "");
   const rows = [...itemRows(view, r, model, canPick)];
-  rows.push(row("Cost", "Goods", (c) => ({ key: c.quote.goods_value, html: money(c.quote.goods_value) })));
+  rows.push(row("Cost", "Subtotal<small>goods, before GST</small>", (c) => ({ key: c.quote.goods_value, html: money(c.quote.goods_value) })));
   rows.push(row("Cost", "Freight and packing", (c) => {
     const q = c.quote;
     const parts = [charge(q.freight, q.freight_included, "Freight"), charge(q.packing_forwarding, false, "Packing")].filter(Boolean);
     return { key: parts.join("|") || "—", html: parts.length ? parts.join("<br>") : '<span class="rfq-muted">not stated</span>' };
   }));
-  rows.push(row("Cost", `GST<small>${claimed(r) ? "shown, not counted: claimed back" : "added to the total"}</small>`, (c) => ({ key: c.quote.total_gst,
+  rows.push(row("Cost", `GST<small>${claimed(r) ? "not counted: the credit is claimed back" : "added to the total"}</small>`, (c) => ({ key: c.quote.total_gst,
     html: claimed(r) ? `<span class="rfq-muted">${money(c.quote.total_gst)}</span>` : `+${money(c.quote.total_gst)}` })));
   rows.push(row("Cost", "Total landed cost<small>delivered</small>", (c) => ({ key: c.quote.total_compared,
     html: tick(cheapest === c, `<strong class="rfq-total">${money(c.quote.total_compared)}</strong>`) + totalGap(view, c, cheapest)
@@ -298,7 +301,7 @@ function moreRows(view, r, model) {
 
 // ---- headers and the decision row
 
-const SOURCES = { portal: "Portal", entered: "Entered by buyer", email: "Email, confirmed by buyer" };
+const SOURCES = { portal: "Portal", entered: "Entered by buyer", email: "Email, checked by buyer" };
 
 function awardedCodes(r) {
   return new Set(lines(r).flatMap((line) => (line.awarded_parts || []).map((part) => part.supplier_code)));
@@ -311,22 +314,26 @@ const messagesLink = (r, c) => (Auth.can("rfq.send") && r.sent_at
 function heading(view, r, c, awarded) {
   const state = awarded.has(c.code) ? UI.statusChip("Awarded", "sent")
     : c.recommended ? UI.statusChip("Recommended", "approved") : c.ineligible ? UI.statusChip("Must-have failed", "rejected") : "";
-  const badges = [state, c.rank ? `<span class="rfq-tag">Rank ${c.rank}</span>` : "",
-    c.quote.new_supplier ? UI.statusChip("New supplier", "sent") : "", c.quote.msme ? '<span class="rfq-tag">MSME</span>' : ""].join("");
+  const chips = [state, c.rank ? `<span class="rfq-tag">Rank ${c.rank}</span>` : "",
+    c.quote.new_supplier ? '<span class="rfq-tag">New supplier</span>' : "", c.quote.msme ? '<span class="rfq-tag" title="Small supplier (MSME)">MSME</span>' : ""].join("");
+  const quote = c.quote.quote_no ? `<button type="button" class="rfq-col-link" data-preview-quote="${esc(c.quote.quote_no)}"
+    aria-label="Preview quotation · ${esc(c.name)}">View quote</button>` : "";
+  const links = [esc(SOURCES[c.quote.channel] || ""), quote, messagesLink(r, c)].filter(Boolean).join('<span aria-hidden="true">·</span>');
   return `<th scope="col" class="rfq-col${c.recommended ? " is-recommended" : ""}${c.ineligible ? " is-ineligible" : ""}" data-supplier="${esc(c.code)}">
-    <div class="rfq-col-state">${badges}</div>
-    <div class="rfq-col-name" title="${esc(c.name)}"><span>${esc(c.name)}</span></div>
-    <small class="rfq-col-source">${esc(SOURCES[c.quote.channel] || "")}${c.quote.quote_no ? view.sourceButton(c.quote.quote_no, c.name, false) : ""}</small>
-    <small class="rfq-col-links">${messagesLink(r, c)}</small></th>`;
+    <div class="rfq-col-name" title="${esc(c.name)}">${esc(c.name)}</div>
+    ${chips ? `<div class="rfq-col-state">${chips}</div>` : ""}
+    <div class="rfq-col-links">${links}</div></th>`;
 }
 
 function headingNone(r, c) {
   const enter = !c.declined && r.comparison.can_quote && c.supplier?.invited_at
     ? `<button type="button" class="btn btn-sm" data-record-quote="${esc(c.code)}">Enter quote</button>` : "";
-  return `<th scope="col" class="rfq-col is-none" data-supplier="${esc(c.code)}"><div class="rfq-col-state">${
-    c.declined ? UI.statusChip("Declined", "rejected") : UI.statusChip("No quote yet", "draft")}</div>
-    <div class="rfq-col-name" title="${esc(c.name)}"><span>${esc(c.name)}</span></div>${enter}
-    <small class="rfq-col-links">${messagesLink(r, c)}</small></th>`;
+  const reply = (r.drafts || []).some((d) => d.supplier_code === c.code && ["pending", "needs_person"].includes(d.status));
+  const chip = c.declined ? UI.statusChip("Declined", "rejected") : reply ? UI.statusChip("Email reply to check", "waiting") : UI.statusChip("No quote yet", "draft");
+  return `<th scope="col" class="rfq-col is-none" data-supplier="${esc(c.code)}">
+    <div class="rfq-col-name" title="${esc(c.name)}">${esc(c.name)}</div>
+    <div class="rfq-col-state">${chip}</div>
+    <div class="rfq-col-links">${enter}${messagesLink(r, c)}</div></th>`;
 }
 
 function proposedCodes(r) {
@@ -421,23 +428,34 @@ function limitNote(r) {
   return r.comparison.supplier_limit_note ? `<p class="rfq-warn" data-supplier-limit>${esc(r.comparison.supplier_limit_note)}</p>` : "";
 }
 
-function whyBlock(view, r, model) {
+/**
+ * The recommendation, above the table: who (the server's pick, or the split it recommends), its reason in one line, the
+ * selection as it stands (filled in by rfq-award.js), and the full reasons and score under "Why".
+ */
+function banner(view, r, model, canAward) {
   const c = model.columns.find((entry) => entry.recommended);
   const comparison = r.comparison;
   const several = lines(r).length > 1;
-  const splits = lines(r).filter((line) => line.split?.reason && !line.awarded).map((line) => `${several ? `${line.name}: ` : ""}${line.split.reason}`);
-  const bullets = [...new Set([...(comparison.why_recommended || []), ...splits])].map((point) => `<li>${esc(point)}</li>`).join("");
-  const sharing = lines(r).some((line) => splitPlan(line));
-  if (!c && !sharing) {
-    return `<section class="rfq-why-panel" aria-label="Why recommended"><div><h3>No single supplier recommended</h3>
-      <p class="cell-muted">${esc(view.passWords(comparison))}</p>${bullets ? `<ul class="rfq-why-list">${bullets}</ul>` : ""}${reasonWording(r)}</div></section>`;
-  }
-  const summary = c ? `Recommended: ${esc(c.name)} · ${model.weighted && c.score != null ? `score ${esc(formatQty(c.score.toFixed(1)))} of 100` : "lowest total cost"}`
-    : "Recommended: a split between suppliers";
+  const open = lines(r).filter((line) => !line.awarded);
+  if (!open.length) return "";
+  const splits = open.filter((line) => line.split?.reason).map((line) => `${several ? `${line.name}: ` : ""}${line.split.reason}`);
+  const reasons = [...new Set([...(comparison.why_recommended || []), ...splits])];
+  const sharing = open.some((line) => splitPlan(line));
+  const none = !c && !sharing;
+  const lead = c ? (model.weighted && c.score != null ? `Best score ${formatQty(c.score.toFixed(1))} of 100` : "Lowest total cost") : "";
+  const reason = none ? view.passWords(comparison) : [lead, ...reasons.slice(0, 2)].filter(Boolean).join(" · ");
+  const title = canAward ? "<div class=\"rfq-reco-title\" data-rfq-plan></div>"
+    : `<div class="rfq-reco-title"><strong>${none ? "No single supplier recommended" : "Recommended:"}</strong>${c ? ` ${esc(c.name)}` : sharing ? " a split between suppliers" : ""}</div>`;
   const rule = !model.weighted && comparison.rule_version
     ? `<p class="rfq-muted">Rule version ${esc(comparison.rule_version)}${comparison.rule_from ? `, from ${UI.date(comparison.rule_from)}` : ""}</p>` : "";
-  return `<details class="rfq-why2" data-why aria-label="Why recommended"><summary>${summary}</summary><div class="rfq-why-body">
-    ${bullets ? `<ul class="rfq-why-list">${bullets}</ul>` : ""}${reasonWording(r)}${model.weighted ? factorTable(r, model) : rule}</div></details>`;
+  const more = reasons.length || model.weighted || rule || reasonWording(r)
+    ? `<details class="rfq-reco-more" data-why><summary>Why</summary><div class="rfq-why-body">
+      ${reasons.length ? `<ul class="rfq-why-list">${reasons.map((point) => `<li>${esc(point)}</li>`).join("")}</ul>` : ""}${reasonWording(r)}${model.weighted ? factorTable(r, model) : rule}</div></details>` : "";
+  return `<section class="rfq-reco${none ? " is-none" : ""}" aria-label="Recommendation">
+    <i class="ti ${none ? "ti-info-circle" : "ti-circle-check"}" aria-hidden="true"></i>
+    <div class="rfq-reco-main">${title}<p class="rfq-reco-why">${esc(reason)}</p></div>
+    ${canAward ? '<div class="rfq-reco-pick"><span>Your selection</span><strong data-award-sum role="status"></strong></div>' : ""}
+    ${more}</section>`;
 }
 
 // ---- the tab
@@ -482,7 +500,7 @@ function comparison(r) {
     }
     const got = cells(model, entry);
     body.push(`<tr${identical(got, entry) ? " data-identical" : ""}${entry.total ? ' class="rfq-total-row"' : ""} data-group="${esc(group)}"><th scope="row" title="${esc(entry.hint || "")}">${entry.label}</th>${
-      pad(got.map((cell, i) => `<td class="${classes(model.columns[i])}">${cell.html}</td>`).join(""))}</tr>`);
+      pad(got.map((cell, i) => `<td class="${classes(model.columns[i])}${cell.best ? ' is-best" title="Lowest unit price for this item' : ""}">${cell.html}</td>`).join(""))}</tr>`);
   }
   body.push(`<tr class="rfq-decision" data-decision><th scope="row"><span class="sr-only">Award</span></th>${
     pad(model.columns.map((c) => `<td class="${classes(c)}">${decisionCell(view, r, c, canAward)}</td>`).join(""))}</tr>`);
@@ -500,20 +518,19 @@ function comparison(r) {
   const rule = model.weighted ? "Ranked by <strong>weighted score</strong>"
     : `Ranked by <strong>lowest total cost</strong>${claimed(r) ? ' <span class="cell-muted">(GST not counted: input credit claimed)</span>' : ""}`;
   const waiting = model.none.length
-    ? `<span class="rfq-waiting-note">${model.none.length} of ${r.suppliers.length} not quoted · ${esc(model.none.map((c) => c.name).join(", "))}</span>${
+    ? `<span class="rfq-waiting-note">${model.none.length} of ${r.suppliers.length} not quoted: ${esc(model.none.map((c) => c.name).join(", "))}</span>${
       r.can_remind && r.comparison.waiting_for?.length ? '<button type="button" class="btn btn-sm" data-remind>Remind</button>' : ""}` : "";
-  const least = 220 + count * 200, most = 220 + count * 300; // supplier columns share the width between 200 and 300 px each
-  return `<div class="rfq-matrix-tools"><span>${rule}</span><span class="rfq-tools-gap"></span>${waiting}${enter}
+  return `${banner(view, r, model, canAward)}${limitNote(r)}
+    <div class="rfq-matrix-tools"><span>${rule}</span><span class="rfq-tools-gap"></span>${waiting}${enter}
       <label class="u-row rfq-switch"><input type="checkbox" data-hide-identical checked> Hide identical rows <span class="cell-muted" data-identical-count></span></label></div>
-    ${canAward ? '<div class="rfq-plan" data-rfq-plan></div>' : ""}${limitNote(r)}
     <div class="rfq-matrix-scroll" tabindex="0" role="region" aria-label="Quote comparison" data-rfq-comparison>
-    <table class="rfq-matrix" aria-label="Quote comparison · ${esc(r.id)}" style="width:100%;min-width:${least}px;max-width:${most}px"><colgroup><col style="width:220px">${"<col>".repeat(count)}</colgroup><thead><tr><th scope="col" class="rfq-attr">${esc(plural(model.columns.length, "quote"))}</th>${
+    <table class="rfq-matrix" aria-label="Quote comparison · ${esc(r.id)}" style="min-width:${220 + count * 190}px"><colgroup><col class="rfq-attr-col">${"<col>".repeat(count)}</colgroup><thead><tr><th scope="col" class="rfq-attr"><span class="rfq-corner">${esc(plural(model.columns.length, "quote"))}${model.none.length ? ` · ${model.none.length} waiting` : ""}</span></th>${
       model.columns.map((c) => heading(view, r, c, awarded)).join("")}${model.none.map((c) => headingNone(r, c)).join("")}</tr></thead>
     <tbody>${body.join("")}</tbody>
     <tbody class="rfq-more"><tr class="rfq-section"><th colspan="${span}" scope="colgroup">
       <button type="button" class="rfq-more-toggle" data-more-toggle aria-expanded="false">▸ More details · ${DETAILS}</button></th></tr>
     ${more.join("")}</tbody></table></div>
-    <p class="field-error" role="status" data-award-note></p>${whyBlock(view, r, model)}`;
+    <p class="field-error" role="status" data-award-note></p>`;
 }
 
 // ---- behaviour

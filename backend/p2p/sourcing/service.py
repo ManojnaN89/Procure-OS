@@ -1476,7 +1476,35 @@ def addable_suppliers(db: Session, rfq_no: str, today: date) -> list[dict[str, A
     }
     items = [str(line["item_code"]) for line in rfq_lines(db, rfq_no) if line["item_code"]]
     eligible, _notes = eligible_suppliers(db, str(rfq["category_code"]), items, today, rfq["delivery_location"])
-    return [{"code": one.code, "name": one.name, "email": one.email} for one in eligible if one.code not in invited]
+    return [
+        {"code": one.code, "name": one.name, "email": one.email, "history": one.history}
+        for one in eligible
+        if one.code not in invited
+    ]
+
+
+def left_out_suppliers(db: Session, rfq_no: str, today: date) -> list[dict[str, str]]:
+    """Suppliers of the RFQ's category that cannot be asked, each with the reason in words (read only, for the picker):
+    not active, or left out by the same checks as the invitations (sanctions, no email, documents)."""
+    rfq = db.execute(text("select * from rfq where no = :n"), {"n": rfq_no}).mappings().first()
+    if rfq is None or not rfq["category_code"]:
+        return []
+    items = [str(line["item_code"]) for line in rfq_lines(db, rfq_no) if line["item_code"]]
+    _eligible, notes = eligible_suppliers(db, str(rfq["category_code"]), items, today, rfq["delivery_location"])
+    reasons = dict(note.split(" left out: ", 1) for note in notes if " left out: " in note)
+    rows = db.execute(
+        text(
+            "select s.code, coalesce(s.trade_name, s.legal_name) as name, s.status from supplier s "
+            "join supplier_category sc on sc.supplier_code = s.code and sc.category_code = :cat order by s.code"
+        ),
+        {"cat": rfq["category_code"]},
+    ).mappings()
+    out = []
+    for row in rows:
+        reason = reasons.get(row["code"]) or (f"supplier is {row['status']}" if row["status"] != "active" else None)
+        if reason:
+            out.append({"code": str(row["code"]), "name": str(row["name"]), "reason": reason})
+    return out
 
 
 def add_supplier(db: Session, rfq_no: str, supplier_code: str, user_id: int, today: date) -> dict[str, Any]:

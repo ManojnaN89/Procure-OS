@@ -112,6 +112,42 @@ class QuoteInput:
     remarks: str | None = None
 
 
+def preview(db: Session, rfq_no: str, data: QuoteInput) -> dict[str, Any]:
+    """What a quote being typed comes to, with the comparison's own arithmetic: the goods at the quantity offered, the
+    charges shared over them and GST at the rate this supplier charges. Nothing is saved (the buyer's live totals)."""
+    asked = {
+        int(no): Decimal(qty)
+        for no, qty in db.execute(text("select line_no, qty from rfq_line where rfq_no = :n"), {"n": rfq_no})
+    }
+    registration = db.execute(
+        text("select gst_reg_type from supplier where code = :c"), {"c": data.supplier_code}
+    ).scalar()
+    priced = [line for line in data.lines if line.rfq_line_no in asked]
+    nets = [net_unit_price(line.unit_price, line.discount_pct) for line in priced]
+    values = [
+        round_money(
+            (line.qty if line.qty is not None and line.qty < asked[line.rfq_line_no] else asked[line.rfq_line_no]) * net
+        )
+        for line, net in zip(priced, nets, strict=True)
+    ]
+    charges = rules.delivered_charges(data.freight, data.packing_forwarding, data.insurance, data.one_off_charge)
+    taxes = [
+        rules.landed_cost(value, share, sel.charged_rate(line.gst_rate, registration)).tax
+        for line, value, share in zip(priced, values, rules.allocate(charges, values), strict=True)
+    ]
+    goods, gst = sum(values, Decimal(0)), sum(taxes, Decimal(0))
+    return {
+        "lines": [
+            {"rfq_line_no": line.rfq_line_no, "net_price": str(net), "value": str(value)}
+            for line, net, value in zip(priced, nets, values, strict=True)
+        ],
+        "goods": str(goods),
+        "charges": str(charges),
+        "gst": str(gst),
+        "total": str(goods + charges + gst),
+    }
+
+
 # ---- entering a quote -------------------------------------------------------------------------
 
 
