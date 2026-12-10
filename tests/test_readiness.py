@@ -17,6 +17,7 @@ from p2p.platform import demo, readiness, routing, tenants, users
 from p2p.platform.tokens import create_access_token
 
 client = TestClient(app)
+pytestmark = pytest.mark.shipped_demo  # the company as `demo reset` leaves it: Finance alone proposes, signs and records runs
 BACKEND = Path(readiness.__file__).resolve().parents[1]  # backend/p2p
 
 
