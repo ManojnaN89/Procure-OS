@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from outbox_support import queued_mails
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from test_approval_email_reply import raw_with_auth
 from test_orders import _headers, _logins, shop  # noqa: F401 - fixtures
 from test_po_tiers import _gate, _order, tiers  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
@@ -84,7 +85,8 @@ def _reply(db: Session, po: str, body: str, sender: str | None = None, *, into: 
     target = into or db
     incoming = IncomingMail(
         message_id=f"<{uuid.uuid4().hex}@mail.example>", in_reply_to=message_id, from_addr=f"Someone <{sender or to}>",
-        to_addrs=[reply_to], subject=f"Re: Approve purchase order {po}", body=body, sent_at=None, raw=b"raw",  # type: ignore[arg-type]
+        to_addrs=[reply_to], subject=f"Re: Approve purchase order {po}", body=body, sent_at=None,
+        raw=raw_with_auth(target, "pass"),  # type: ignore[arg-type]
     )  # fmt: skip
     email_id = emails.ingest(target, target.info["slug"], incoming)
     assert email_id is not None
