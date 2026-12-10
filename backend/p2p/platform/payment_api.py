@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from p2p.formulas import payment as payment_rules
 from p2p.formulas import quantities as input_rules
 from p2p.formulas.calendar import business_today
-from p2p.invoices import advances, bank_statement, notes, runs, settlement, tds, to_pay
+from p2p.invoices import advances, bank_details_links, bank_statement, notes, runs, settlement, tds, to_pay
 from p2p.invoices.service import InvoiceError
 from p2p.masters import bank_changes, suppliers
 from p2p.platform import input_policy, permissions, routing
@@ -835,3 +835,11 @@ def refund(
     if line is None or amount is None:
         raise HTTPException(422, "give the bank line and the amount")
     return _call(lambda: notes.refund(db, no, int(line), Decimal(str(amount)), ctx.user_id))
+
+
+@router.post("/invoices/{no}/ask-bank-details")
+def ask_bank_details(
+    no: str, db: Db, ctx: Annotated[routing.TenantContext, Depends(require("supplier.verify_bank"))]
+) -> dict[str, Any]:
+    """Finance emails the supplier a link (works once) to give new bank details after the bank returned the payment."""
+    return _call(lambda: bank_details_links.ask(db, no, ctx.user_id))

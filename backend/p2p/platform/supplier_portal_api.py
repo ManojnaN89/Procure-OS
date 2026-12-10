@@ -1113,12 +1113,7 @@ def review_candidate(code: str, candidate: PositiveInt, db: Db, ctx: Finance) ->
         review["held"] = [
             {"id": item["no"], "due_date": item["due_date"], "amount": str(item["total"])}
             for item in runs.held_back(db, business_now().astimezone(IST).date())
-            if item["supplier_code"] == code
-            and item["reason"]
-            in (
-                "bank account not verified",
-                "bank change waiting for approval",
-            )
+            if item["supplier_code"] == code and item["reason"] in (runs.BANK_NOT_VERIFIED, runs.BANK_CHANGE_HELD)
         ]
     return review
 

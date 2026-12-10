@@ -415,8 +415,7 @@ class Year:
                 return
             no = str(made["run"])
             run.call(FINANCE, "POST", f"/api/payment-runs/{no}/submit")
-            run.call(FINANCE, "POST", f"/api/payment-runs/{no}/code")
-            run.call(FINANCE, "POST", f"/api/payment-runs/{no}/approve", {"code": run.mailed_code("payment_run")})
+            run.sign_run(no)
             run.call(FINANCE, "POST", f"/api/payment-runs/{no}/file")
         paid = [
             (str(p), str(amount), str(name))

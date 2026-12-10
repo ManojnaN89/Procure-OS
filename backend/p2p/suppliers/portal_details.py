@@ -355,6 +355,27 @@ def submit_detail(
     )
 
 
+def submit_bank_from_link(
+    db: Session, tenant: str, supplier: str, actor: Actor, fields: dict[str, Any], proof: tuple[str, bytes]
+) -> int:
+    """New bank details a supplier entered on a signed link (no login): the same submission as the portal's, so the
+    pending change and Finance's review task are made the same way and it waits for the call-back check. The caller
+    commits. Returns the bank candidate's id."""
+    now = business_now()
+    fields = {**fields, "account_no": str(fields.get("account_no", "")).strip(),
+              "ifsc": str(fields.get("ifsc", "")).strip().upper()}  # fmt: skip
+    version = policy_for(db, now.astimezone(IST).date())
+    try:
+        made = _new_submission(db, tenant, supplier, actor, version, kind="bank", fields=fields, proof=proof, now=now)
+    except suppliers.SupplierError as exc:
+        raise PortalError(suppliers.http_status(exc), "submission_refused", str(exc)) from None
+    return int(
+        db.execute(
+            text("select bank_candidate_id from supplier_portal_submission where id = :i"), {"i": made["id"]}
+        ).scalar_one()
+    )
+
+
 def submit_buyer_bank(
     db: Session,
     tenant: str,

@@ -119,6 +119,16 @@ class _Run:
             raise demo.DemoError("the emailed code could not be read")
         return found.group(1)
 
+    def sign_run(self, run_no: str) -> None:
+        """Finance signs the run with the emailed code; above the limit the Manager then signs too (owner, 11 Dec)."""
+        for who in (FINANCE, MANAGER):
+            self.call(who, "POST", f"/api/payment-runs/{run_no}/code")
+            signed = self.call(
+                who, "POST", f"/api/payment-runs/{run_no}/approve", {"code": self.mailed_code("payment_run")}
+            )
+            if signed["status"] == "approved":
+                return
+
     def q(self, sql: str, **params: Any) -> list[Any]:
         self.db.rollback()
         return list(self.db.execute(text(sql), params).all())
@@ -967,8 +977,7 @@ def _payable(run: _Run) -> None:
         )
         run_no = str(made["run"])
         run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/submit")
-        run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/code")
-        run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/approve", {"code": run.mailed_code("payment_run")})
+        run.sign_run(run_no)
         run.call(FINANCE, "POST", f"/api/payment-runs/{run_no}/file")
         [payment] = run.q("select no from payment where run_no = :r", r=run_no)
         reason = "Bank returned the transfer. The beneficiary IFSC does not match the account (R03)."

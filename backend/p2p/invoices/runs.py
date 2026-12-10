@@ -47,6 +47,8 @@ IST = ZoneInfo("Asia/Kolkata")
 OPEN_RUN = ("proposed", "approved", "file_generated")
 ADVANCE_OPEN = ("requested", "approved", "in_run", "paid", "recovering")
 FILE_HEADER = ["payment_no", "beneficiary", "account_no", "ifsc", "amount", "mode", "reference"]
+BANK_CHANGE_HELD = "Bank account change waiting for its check"
+BANK_NOT_VERIFIED = "bank account not verified"
 PAYER_WORDS = "segregation of duties: {who} approved this run"
 AUTOMATIC = Actor("service", "automatic_payment_run")
 REVIEW_TITLE = "Review the payment run proposed today"
@@ -78,20 +80,23 @@ def check_run_date(db: Session, run_date: date) -> None:
 
 
 def _bank_ok(db: Session, supplier: str) -> tuple[bool, str | None]:
-    verified = db.execute(
-        text("select 1 from supplier_bank_account where supplier_code = :c and verified limit 1"), {"c": supplier}
-    ).first()
-    if not verified:
-        return False, "bank account not verified"
+    """A supplier is paid only to a verified account, and not while a new account waits for its check (SAP practice,
+    11 Dec): verified or rejected, the hold ends by itself."""
     waiting = db.execute(
         text(
+            "select 1 from supplier_bank_candidate where supplier_code = :c and status = 'pending' union all "
             "select 1 from proposal where action = 'supplier.set_bank' and status = 'pending' "
             "and payload->>'supplier' = :c limit 1"
         ),
         {"c": supplier},
     ).first()
     if waiting:
-        return False, "bank change waiting for approval"
+        return False, BANK_CHANGE_HELD
+    verified = db.execute(
+        text("select 1 from supplier_bank_account where supplier_code = :c and verified limit 1"), {"c": supplier}
+    ).first()
+    if not verified:
+        return False, BANK_NOT_VERIFIED
     return True, None
 
 
@@ -563,6 +568,12 @@ def propose_run(
             )
         )
         advances = due_advances(db, po_nos) if (include_advances or advances_only) else []
+        if invoice_nos is None and not advances_only:
+            left_out.extend(
+                {"item": str(r["no"]), "reason": BANK_CHANGE_HELD}
+                for r in held_back(db, run_date, window)
+                if r["reason"] == BANK_CHANGE_HELD
+            )
     if not due and not advances:
         raise NothingDue("nothing is due: no approved invoice or advance falls in this window")
     run_no = numbering.next_number(db, "payment_run", run_date)
@@ -590,11 +601,12 @@ def propose_run(
         made = _insert_supplier_payment(db, supplier, numbers, run_no, run_date, rtgs_from, preview_tds=automatic)
         if made:
             total += made[1]
-    proposer = org_code_of(db, user_id) if user_id is not None and not single_signer(db) else None
+    maker = org_code_of(db, user_id) if user_id is not None else None
+    proposer = maker if not single_signer(db) else None
     if automatic_on is not None:
         rule, steps, total, conflicts = _automatic_chain(db, run_no, run_date, total, actor, preview_tds=True)
     else:
-        rule, steps = _resolve_run_chain(db, run_date, total, proposer)
+        rule, steps = _resolve_run_chain(db, run_date, total, proposer, maker=maker)
         conflicts = _leave_out_conflicts(db, run_no, steps, actor)
         total = _run_total(db, run_no)
     left_out.extend(conflicts)
@@ -624,7 +636,7 @@ def propose_run(
 
 
 def _resolve_run_chain(
-    db: Session, run_date: date, total: Decimal, requester: str | None
+    db: Session, run_date: date, total: Decimal, requester: str | None, *, maker: str | None = None
 ) -> tuple[approval_rules.ApprovalRule, list[approval_rules.Step]]:
     try:
         rule = approval_rules.find_rule(db, "payment_run", total, run_date)
@@ -635,7 +647,25 @@ def _resolve_run_chain(
         raise InvoiceError(_closed_words(total) if "no approval rule" in str(exc) else str(exc)) from None
     if not steps:
         raise InvoiceError(_closed_words(total))
+    _own_people(db, rule, steps, maker)
     return rule, steps
+
+
+def _own_people(
+    db: Session, rule: approval_rules.ApprovalRule, steps: list[approval_rules.Step], maker: str | None
+) -> None:
+    """Each role of a run's rule is a person of its own, in order (owner, 11 Dec: above the limit the Manager approves
+    after Finance, never the same person), and only the first step may be the person who made the run."""
+    if len(steps) < len(rule.roles):
+        raise InvoiceError(
+            f"segregation of duties: {rule.code} needs {len(rule.roles)} different people "
+            f"({' then '.join(rule.roles)}) to approve this run; one person holds two of these steps or made the run"
+        )
+    late = next((s for s in steps[1:] if maker and s.approver == maker), None)
+    if late is not None:
+        raise InvoiceError(
+            f"segregation of duties: {name_of(db, maker or '')} made this run and cannot also approve it as {late.role}"
+        )
 
 
 def _run_total(db: Session, run_no: str) -> Decimal:
@@ -1222,6 +1252,24 @@ def _is_step_person(db: Session, step: dict[str, Any], user_id: int) -> bool:
     return me in {step["approver"], step["delegate"]}
 
 
+def _not_twice(db: Session, run: Any, step: int, user_id: int) -> None:
+    """A later step is never decided by the person who made the run or who decided an earlier step (11 Dec)."""
+    if step == 1:
+        return
+    me = org_code_of(db, user_id)
+    earlier = {
+        str(r[0])
+        for r in db.execute(
+            text("select approved_by from payment_run_approval where run_no = :r and step < :s"),
+            {"r": run["no"], "s": step},
+        )
+    }
+    if str(run["proposed_by"]) == str(user_id) or me in earlier:
+        raise InvoiceError(
+            "segregation of duties: a later step of a run needs someone who did not make it or approve it"
+        )
+
+
 def _approver_name(db: Session, step: dict[str, Any], on: date) -> str:
     who = step["approver"]
     delegate = step["delegate"] or approval_rules.deputy_on(db, str(who), on)
@@ -1281,6 +1329,7 @@ def approve_step(db: Session, run_no: str, user_id: int, code: str | None, note:
         raise InvoiceError(f"{run_no} has no step waiting for a decision")
     if not _is_step_person(db, step, user_id):
         raise InvoiceError(f"this run waits for {_approver_name(db, step, run['run_date'])}")
+    _not_twice(db, run, int(step["step"]), user_id)
     recheck(db, run_no, user(user_id))
     run = db.execute(text("select * from payment_run where no = :r"), {"r": run_no}).mappings().one()
     if run["status"] == "cancelled":

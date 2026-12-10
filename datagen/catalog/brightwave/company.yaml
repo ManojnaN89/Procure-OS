@@ -101,6 +101,8 @@ cost_centres:
 # always need the IT head as well (rules for one category beat the ANY rules). Capital purchases from Rs 10,000 to
 # Rs 1 lakh are also seen by the CFO ('+' adds to the chain chosen by value). The lowest order band is the buyer's
 # from 1 Nov 2026 (PO-01 v2, as migration 0269 does for older companies); version 1 keeps the history's auto band.
+# From 1 Nov 2026 the Finance Manager approves a payment run alone up to Rs 5,00,000 (PAY-01 v2); above it the CFO
+# approves after the Finance Manager (PAY-02, owner 11 Dec); version 1 keeps the history's CFO band.
 approval_rules: |
   rule_code,document,min_value,max_value,category_code,department_code,location_code,spend_type,approver_chain,version,effective_from,effective_to
   REQ-01,request,0.00,10000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
@@ -121,7 +123,9 @@ approval_rules: |
   VAR-01,price_variance,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   SC-01,short_close,0.00,25000.00,ANY,ANY,ANY,ANY,auto,1,2025-04-01,
   SC-02,short_close,25000.01,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
-  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
+  PAY-01,payment_run,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,2026-10-31
+  PAY-01,payment_run,0.00,500000.00,ANY,ANY,ANY,ANY,finance_manager,2,2026-11-01,
+  PAY-02,payment_run,500000.01,999999999.00,ANY,ANY,ANY,ANY,finance_manager>cfo,1,2026-11-01,
   ADV-01,advance,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   SUP-01,supplier_activation,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
   FWD-01,forward_buy,0.00,999999999.00,ANY,ANY,ANY,ANY,cfo,1,2025-04-01,
@@ -134,6 +138,7 @@ autonomy:
   po.issue: propose
 
 settings:
+  - [payment_run_single_signer, "true", The Finance Manager prepares and signs a payment run up to the limit; the CFO also signs above it]
   - [budget_policy, block, Budget check result when a request exceeds the available budget (warn or block)]
   - [budget_warn_pct, "90", A request that brings the budget used to this percent or more carries a warning (decision D36)]
   - [budget_block_pct, "100", A request that brings the budget used above this percent is over budget and follows budget_policy (decision D36)]
