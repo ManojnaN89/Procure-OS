@@ -171,7 +171,7 @@ class Shop:
         self.db.execute(
             text(
                 "insert into location (code, name, is_stock_location, gstin, state_code) "
-                "values ('PLT', 'Plant', true, '27AAACA1234A1Z5', 'MH')"
+                "values ('PLT', 'Plant', true, '27AAACA1234A1Z5', '27')"
             )
         )
         self.db.execute(text("insert into item_category (code, name) values ('RAW', 'Raw materials')"))

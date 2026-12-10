@@ -6,7 +6,7 @@ import csv
 import shutil
 from collections.abc import Iterator
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -63,11 +63,37 @@ def _groups(r: Run, request_no: str) -> dict[tuple[str, str], dict[str, Any]]:
 
 
 def _same_as_truth(r: Run, request_no: str, scenario: str, step: str) -> None:
+    """The generator's truth, less the ERP plan's own request: stock from the plan is not budgeted (owner decision of
+    8 Dec), so what the truth counts for it (its value, in BG0's `requested`) is neither held nor committed here."""
+    plan = {gl: D(row["requested"]) for (gl, level), row in _truth("BG0", "base").items() if level == "location"}
     want = _truth(scenario, step)
     got = _groups(r, request_no)
     assert set(got) == set(want), (got.keys(), want.keys())
     for key, row in want.items():
-        assert {f: got[key][f] for f in FIELDS} == {f: row[f] for f in FIELDS}, (scenario, step, key)
+        expected = {f: D(row[f]) for f in FIELDS if f != "status"}
+        cut = plan.get(key[0], D(0))
+        expected["held_by_requests"] -= cut
+        expected["committed"] -= cut
+        expected["used_pct"] = ((expected["committed"] + expected["requested"]) * 100 / expected["budget"]).quantize(
+            D("0.01"), ROUND_HALF_UP
+        )
+        actual = {f: D(got[key][f]) for f in FIELDS if f != "status"}
+        assert actual == expected, (scenario, step, key)
+        assert got[key]["status"] == row["status"], (scenario, step, key)
+
+
+def _plan_held_as_truth(r: Run, scenario: str, step: str) -> None:
+    """The plan's own request is not budgeted (stock from the ERP's MRP, owner decision of 8 Dec): its check is empty.
+    What the other requests hold is read off the variance view and compared with the generator's truth for the step."""
+    assert _groups(r, r.request_of("MRP-2027-01/PLT-CKN")) == {}
+    seen = client.get("/api/budgets/variance", headers=_headers(r, "U05")).json()["locations"]
+    want = {gl: row for (gl, level), row in _truth(scenario, step).items() if level == "location"}
+    # the truth covers the plan's accounts; the other accounts of the plant (services, tools) are not in it
+    got = {x["gl_code"]: x for x in seen if x["location"] == "PLT-CKN" and x["gl_code"] in want}
+    assert set(got) == set(want), (got.keys(), want.keys())
+    for gl, row in want.items():
+        for field in ("budget", "held_by_requests", "held_by_orders", "spent"):
+            assert D(got[gl][field]) == D(row[field]), (scenario, step, gl, field)
 
 
 def _wire_order(r: Run) -> None:
@@ -113,9 +139,9 @@ def _wire_order(r: Run) -> None:
 def test_the_order_price_replaces_the_estimate_and_stock_is_spent_when_accepted(a0: Run) -> None:
     r = a0
     pin_today(date(2026, 11, 23))
-    mrp, mo2 = r.request_of("MRP-2027-01/PLT-CKN"), r.request_of("PRO-CKN-2627-00002")
+    mo2 = r.request_of("PRO-CKN-2627-00002")
     # BG0: other requests hold the budget at their estimates; nothing ordered or spent
-    _same_as_truth(r, mrp, "BG0", "base")
+    _plan_held_as_truth(r, "BG0", "base")
 
     # BG1: the orders replace their request lines (4,34,070 held, not 4,35,670 at the estimate)
     _wire_order(r)
@@ -273,16 +299,26 @@ def test_the_year_end_carries_open_commitments_and_lets_unspent_budget_lapse(a0:
     got = closed.json()
     assert got["locked"] == ["2026-11", "2026-12", "2027-01", "2027-02", "2027-03"]
     assert got["carried"] == [
-        {"gl_code": "1410", "cost_centre_code": "CC-PRD", "location_code": "PLT-CKN", "held_by_requests": "640870.00",
-         "held_by_orders": "0.00"},  # the request line's cost centre is carried with it
-        {"gl_code": "1420", "cost_centre_code": "CC-PRD", "location_code": "PLT-CKN", "held_by_requests": "11250.00",
-         "held_by_orders": "0.00"},
-    ]  # fmt: skip
-    assert got["carried_total"] == "652120.00"
+        {
+            "gl_code": "1410",
+            "cost_centre_code": "CC-PRD",
+            "location_code": "PLT-CKN",
+            "held_by_requests": "276780.00",
+            "held_by_orders": "0.00",
+        },  # the request line's cost centre is carried with it
+        {
+            "gl_code": "1420",
+            "cost_centre_code": "CC-PRD",
+            "location_code": "PLT-CKN",
+            "held_by_requests": "5850.00",
+            "held_by_orders": "0.00",
+        },
+    ]  # fmt: skip; the plan's request is not budgeted, so it carries nothing
+    assert got["carried_total"] == "282630.00"
     assert client.get("/api/budgets/years/2026-27", headers=finance).json()["carried"] == got["carried"]
     assert client.post("/api/budgets/years/2026-27/close", json={}, headers=finance).status_code == 409
     # the open requests count against the new year's budget, which alone is read
-    _same_as_truth(r, r.request_of("MRP-2027-01/PLT-CKN"), "YE1", "new_year")
+    _plan_held_as_truth(r, "YE1", "new_year")
     assert budget_periods.is_locked(r.s, "2027-03")
 
 

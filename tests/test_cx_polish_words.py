@@ -38,6 +38,7 @@ def test_exceptions_name_the_proposal_subject_and_keep_the_original_link(monkeyp
     stored = {
         "id": 6,
         "action": "budget.adjust",
+        "status": "pending",
         "summary": "Add Rs 1,000 to cost centre CC-TRY account 1410 for December",
         "payload": {"from": {"cost_centre_code": "CC-TRY"}, "to": None},
         "required_permission": "budget.manage",

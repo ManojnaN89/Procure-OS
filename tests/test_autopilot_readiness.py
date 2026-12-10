@@ -18,6 +18,8 @@ from p2p.platform.tokens import create_access_token
 
 client = TestClient(app)
 
+pytestmark = pytest.mark.shipped_demo  # the company as `demo reset` leaves it, not the tests' extra people
+
 
 @pytest.fixture(scope="module")
 def apex(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:

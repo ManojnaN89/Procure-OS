@@ -177,7 +177,6 @@ def test_ai_reads_refuse_a_requester_before_validating_the_request(monkeypatch):
 
     # When the requester opens a read, including requests with missing or malformed parameters.
     paths = (
-        "/feed?limit=0",
         "/digest?on=invalid",
         "/monitor?after_id=-1",
         "/request-suggestions",
@@ -185,10 +184,12 @@ def test_ai_reads_refuse_a_requester_before_validating_the_request(monkeypatch):
         "/price?item_code=ITEM&location=WH&uom=EA",
         "/supplier-risk/SUPPLIER",
         "/spend",
-        "/cards/invalid",
         "/setup/capabilities/unknown",
     )
     with TestClient(app) as client:
+        # the feed and a card are open to a requester (scoped to their own requests), so a malformed read is a validation answer
+        assert client.get("/api/ai/feed?limit=0").status_code == 422
+        assert client.get("/api/ai/cards/invalid").status_code == 422  # a card is read within its own record
         for path in paths:
             response = client.get(f"/api/ai{path}")
 

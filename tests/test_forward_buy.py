@@ -107,7 +107,7 @@ def test_copper_dips_the_buyer_accepts_and_the_purchase_manager_approves_the_ext
     _benchmark(r, "RM-08", "828.0000", "KGS", "MH", "2026-11-16", "index", "Pune wire bulletin 2026-11 (mid-month)")
     (out,) = forward_buy.run(r.s, r.slug, ON, item="RM-08", location="PLT-CKN")
     assert out.outcome == "created"
-    buyer, pm, director = _headers(r, "U03"), _headers(r, "U08"), _headers(r, "U09")
+    buyer, pm, director = _headers(r, "U03"), _headers(r, "U07"), _headers(r, "U09")  # the rule names the manager
     rec = client.get(f"/api/forward-buys/{out.id}", headers=buyer).json()
     _same_as_truth(rec, _truth("apex", "FB1"))
     assert rec["can_decide"] and not rec["can_approve"]
@@ -143,7 +143,7 @@ def test_copper_dips_the_buyer_accepts_and_the_purchase_manager_approves_the_ext
         f"/api/forward-buys/{out.id}/accept", json={"qty": "746", "reason": "Copper dip; Q4 plan firm"}, headers=buyer
     )
     assert got.status_code == 200, got.text
-    assert got.json()["approver"] == "Sanjay Rao" and got.json()["accepted_net_saving"] == "44982.36"
+    assert got.json()["approver"] == "Vikram Joshi" and got.json()["accepted_net_saving"] == "44982.36"
     assert client.get(f"/api/forward-buys/{out.id}", headers=pm).json()["can_approve"]
     maker = client.get(f"/api/forward-buys/{out.id}", headers=buyer).json()
     assert not maker["can_decide"] and not maker["can_approve"]
@@ -170,10 +170,14 @@ def test_copper_dips_the_buyer_accepts_and_the_purchase_manager_approves_the_ext
     first = r.s.execute(
         text("select approver from approval_step where request_no = :n order by step limit 1"), {"n": new_no}
     ).scalar()
-    assert first == "U09"
+    assert first == "U07"
     check = client.get(f"/api/budgets/check/{new_no}", headers=_headers(r, "U05")).json()
     g = next(x for x in check["groups"] if x["gl_code"] == "1410" and x["level"] == "department")
-    assert (g["committed"], g["requested"], g["used_pct"]) == ("640870.00", "686320.00", "11.44")
+    assert (g["committed"], g["requested"], g["used_pct"]) == (
+        "276780.00",
+        "686320.00",
+        "8.30",
+    )  # the plan's own MRP request is not budgeted
     page = client.get(f"/api/requisitions/{new_no}", headers=buyer).json()
     assert page["forward_buy_of"]["id"] == out.id
     actions = {a for (a,) in r.s.execute(text("select action from audit_event where entity = 'forward_buy'"))}

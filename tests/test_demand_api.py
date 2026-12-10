@@ -427,13 +427,14 @@ def test_the_erp_requisition_file_loads_once_and_routes_purchases_by_value(
     load = client.post("/api/demand/import/erp_pr", files=files, headers=store)
     assert load.status_code == 200, load.text
 
-    # Then both ERP lines are recorded, the small purchase goes on, and the larger one goes to the plant head.
+    # Then both ERP lines are recorded and both purchases go on: a requisition the ERP made needs no approver, whatever
+    # its value (owner decision of 9 Dec; a person's own request above Rs 50,000 still goes to the manager).
     loaded = load.json()
     assert loaded["import_id"] and loaded["loaded"] == 2 and loaded["rejected"] == []
     assert _count(db, "material_requirement") == 2
     requests = {r["source_ref"]: r for r in loaded["documents"]["requests"]}
     assert requests["PR-9001"]["status"] == "approved"
-    assert requests["PR-9002"]["status"] == "submitted" and requests["PR-9002"]["owner"] == head_name
+    assert requests["PR-9002"]["status"] == "approved"
     amounts = dict(db.execute(text("select no, total_value from request")).all())
     assert [amounts[requests[pr]["no"]] for pr in ("PR-9001", "PR-9002")] == [
         Decimal("3800"),

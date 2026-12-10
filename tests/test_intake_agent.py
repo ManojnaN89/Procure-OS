@@ -17,7 +17,7 @@ from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 from p2p.agents import intake
 from p2p.ai_steps import item_matching as matching
 from p2p.ai_steps.gateway import Gateway
-from p2p.platform import emails, worker
+from p2p.platform import emails, routing, worker
 from p2p.platform.mailbox import IncomingMail
 from p2p.platform.sod import user
 
@@ -140,7 +140,8 @@ def test_a_phrase_that_fits_several_items_or_none_is_not_settled(phrase: str) ->
 def test_a_typo_is_forgiven_by_similarity() -> None:
     ranked = matching.rank("measurng tape 5 m", ITEMS)
 
-    assert ranked[0].code == "ITM-00158" and ranked[0].score > ranked[1].score
+    # the "5 m" in the words rules out the other items, so the tape is the only one left, and what is left is ranked best first
+    assert ranked[0].code == "ITM-00158" and all(ranked[0].score > other.score for other in ranked[1:])
 
 
 def test_the_model_is_asked_only_when_the_words_cannot_decide_and_only_among_the_best_candidates(
@@ -474,7 +475,8 @@ def test_the_chat_endpoint_function_drafts_a_request_through_the_intake_agent(wo
     gw, _ = gateway(reading([("Seal", 5)], need_by="2026-11-20"))
     ui_api.use_gateway(gw)
     try:
-        reply = ui_api._answer(world.info["slug"], _asker(world), "Please order 5 Seal by 20 Nov")
+        ctx = routing.TenantContext(world.info["slug"], _asker(world), "Requester")
+        reply, _links, _opened = ui_api._answer(ctx, "Please order 5 Seal by 20 Nov", "")
     finally:
         ui_api.use_gateway(None)
 

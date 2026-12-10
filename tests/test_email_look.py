@@ -246,6 +246,8 @@ _PO = {
     "total": 2360,
     "company": "Apex Pumps",
     "masked": "s****@x.example",
+    "payment_terms": "Net 30 days from the invoice date",
+    "msme_agreement": None,
 }
 
 
@@ -273,7 +275,9 @@ def test_the_supplier_answer_page_leads_with_the_order_and_opens_one_choice_at_a
         assert f"<summary>{choice}</summary>" in body
     assert "<table" not in body  # no table to run off the card on a phone
     assert _inputs_have_labels(body) == []
-    assert "placeholder" not in body and "Email me a code" in body and "name=code" in body
+    # a date typed for a change shows its format; no other field leans on a placeholder
+    assert "placeholder" not in body.replace('placeholder="YYYY-MM-DD"', "")
+    assert "Email me a code" in body and "name=code" in body
 
 
 def test_the_link_page_names_the_company_first_and_the_terms_are_not_in_all_capitals() -> None:

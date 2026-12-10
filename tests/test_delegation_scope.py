@@ -15,7 +15,7 @@ from p2p.agents import intake
 from p2p.approvals import deputies
 from p2p.approvals import workflow as approvals
 from p2p.formulas.calendar import business_today
-from p2p.platform import users
+from p2p.platform import permissions, users
 from p2p.platform.sod import user
 from p2p.requests import lifecycle, material, stock_check
 
@@ -70,7 +70,7 @@ def test_a_deputy_is_named_for_the_work_they_may_do(apex: Apex, deputy: int) -> 
             apex.db,
             apex.slug,
             apex.uid("store"),
-            "U03",
+            "U05",  # Finance pays and matches invoices; it neither approves nor raises requests
             _today(),
             _today() + timedelta(days=2),
             covers=["approvals", "draft_requests"],
@@ -108,11 +108,11 @@ def test_a_deputy_answers_the_check_with_the_storekeepers_roles(apex: Apex, depu
     )
     done = stock_check.confirm(apex.db, user(deputy), check, tenant=apex.slug)
     assert done["status"] == "confirmed"
-    assert done["on_behalf_of"] == "U02"  # the storekeeper whose deputy they are
+    assert done["on_behalf_of"] == "U01"  # the storekeeper whose deputy they are
     row = apex.db.execute(
         text("select after from audit_event where action = 'stock_check.confirm' order by id desc limit 1")
     ).scalar_one()
-    assert row["on_behalf_of"] == "U02"
+    assert row["on_behalf_of"] == "U01"
 
 
 def test_a_delegation_that_does_not_cover_the_check_does_not_let_them_answer(apex: Apex, deputy: int) -> None:  # noqa: F811
@@ -153,15 +153,16 @@ def test_a_deputy_takes_a_request_back_for_the_person_who_raised_it(apex: Apex, 
     made = intake.create_from_form(
         apex.db,
         apex.uid("production"),
-        # a service need is a draft immediately; a stocked need would wait for the store check (A5/M10)
-        [("SV-01", Decimal(1))],
+        # a service need is a draft immediately; a stocked need would wait for the store check (A5/M10); five
+        # calibrations are above the automatic limit, so the request waits for the manager
+        [("SV-01", Decimal(5))],
         _today() + timedelta(days=14),
     )
     no = made.request_nos[0]
     approvals.submit(apex.db, apex.slug, no, requester)
     assert apex.db.execute(text("select status from request where no = :n"), {"n": no}).scalar() == "submitted"
 
-    with pytest.raises(lifecycle.LifecycleError, match="only the person who raised"):
+    with pytest.raises(permissions.Refused, match="Only the person who raised"):
         lifecycle.withdraw(apex.db, apex.slug, no, deputy)
     apex.db.rollback()
     assert lifecycle.allowed(apex.db, no, deputy, apex.slug)["withdraw"] is False

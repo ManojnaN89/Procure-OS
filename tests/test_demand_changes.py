@@ -440,7 +440,7 @@ def test_r1_refused_rows_say_why_and_the_valid_row_applies(make) -> None:  # typ
     assert reasons == {
         2: "location_code PLT-CKN -> PLT-SND cannot change: cancel PRO-CKN-2627-00001 and send a new order",
         3: "product_code FG-02 -> FG-01 cannot change: cancel PRO-CKN-2627-00002 and send a new order",
-        4: "nothing to cancel: MO-9 was never loaded",
+        4: "nothing to cancel: PRO-CKN-2627-00009 was never loaded",
     }
     assert [c.what for c in report.changes] == [["later"]]
     assert w.db.execute(

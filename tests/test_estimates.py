@@ -12,10 +12,18 @@ from test_material_requests import MO1, Apex, _check, _orders, _set_stock, apex,
 
 from p2p.agents import intake
 from p2p.formulas.calendar import IST, business_today
-from p2p.platform.sod import user
+from p2p.platform import users
+from p2p.platform.sod import Actor, user
 from p2p.requests import estimates, replenishment
 
 D = Decimal
+
+
+def _second_store(apex: Apex) -> Actor:
+    """Another storekeeper: the person who raised the request cannot confirm its store check (segregation of duties)."""
+    email = f"store2.{apex.slug}@{apex.login_domain}"
+    found = users.user_id_by_email(apex.slug, email)
+    return user(found or users.create_user(apex.slug, email, "correct horse battery", "Second Storekeeper", "Store"))
 
 
 def _estimate(apex: Apex, item: str, qty: str = "10") -> tuple[Decimal, str] | None:
@@ -164,7 +172,7 @@ def test_a_request_from_the_form_is_estimated_at_the_contract_price(apex: Apex) 
         )
         # the store checks a manual request; the purchase request it raises carries the estimate
         (mr,) = got.material_request_nos
-        confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+        confirm_all(apex.db, _second_store(apex), tenant=apex.slug)
         (no,) = apex.db.execute(
             text(
                 "select distinct b.request_no from material_request_buy b "
@@ -187,7 +195,7 @@ def test_a_request_in_plain_words_is_estimated_the_same_way(apex: Apex) -> None:
 
     assert got.status == "drafted", got.message
     (mr,) = got.material_request_nos
-    confirm_all(apex.db, user(apex.uid("store")), tenant=apex.slug)
+    confirm_all(apex.db, _second_store(apex), tenant=apex.slug)
     (no,) = apex.db.execute(
         text(
             "select distinct b.request_no from material_request_buy b "

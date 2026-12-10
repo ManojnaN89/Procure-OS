@@ -438,7 +438,7 @@ def test_mrp_counts_only_the_source_no_material_request_relies_on(store: Session
     store.execute(text("update po_line set promised_date = :d where po_no = :n"), {"d": business_today(), "n": po_no})
     store.commit()
 
-    incoming = [part for part in mrp._supply(store, "WH-BLR", business_today()) if part.item == "A"]  # noqa: SLF001
+    incoming = [part for part in mrp._supply(store, "WH-BLR") if part.item == "A"]  # noqa: SLF001
 
     # the manual source counts; the pegged one is spoken for by MR-1 and is not counted a second time
-    assert [(part.qty, part.ref) for part in incoming] == [(D("50.0000"), "order A")]
+    assert [(part.qty, part.ref) for part in incoming] == [(D("50.0000"), f"{po_no}/1")]
