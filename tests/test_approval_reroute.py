@@ -20,12 +20,15 @@ TODAY = date(2026, 12, 4)
 
 @pytest.mark.parametrize("end", ["withdrawn", "stale"])
 def test_ending_an_award_closes_its_old_approval_tasks(monkeypatch: pytest.MonkeyPatch, end: str) -> None:
-    # Given a waiting award with open tasks, including one created before tasks carried decision ids.
+    # Given a waiting award with open approval tasks.
     db = MagicMock()
     db.execute.return_value.first.return_value = (24,)
-    db.execute.return_value.all.return_value = [(51,), (52,)]
     record = MagicMock()
+    closed: list[tuple[str, dict[str, object], str]] = []
     monkeypatch.setattr(audit, "record", record)
+    monkeypatch.setattr(
+        award_approval.tasks, "close", lambda _db, kind, subject, _actor, reason: closed.append((kind, subject, reason)) or 1
+    )
     monkeypatch.setattr(award_approval, "_waiting_or_refuse", lambda *_: decision)
     decision = {"id": 24, "rfq_no": "RFQ-TEST", "proposed_by": "10", "recommendation_id": None, "proposal_id": None}
 
@@ -35,14 +38,12 @@ def test_ending_an_award_closes_its_old_approval_tasks(monkeypatch: pytest.Monke
     else:
         award_approval.go_stale(db, None, decision, "The selection changed")
 
-    # Then only open tasks for that decision (or legacy tasks for that RFQ) are selected and closed with audit rows.
-    calls = [call.args for call in db.execute.call_args_list]
-    query, params = next((sql, args) for sql, args in calls if "select id from task" in str(sql))
-    assert "status in ('open', 'overdue')" in str(query)
-    assert "payload->>'decision_id' = :decision or payload->>'decision_id' is null" in str(query)
-    assert params == {"kind": award_approval.TASK, "rfq": "RFQ-TEST", "decision": "24"}
-    assert [args["i"] for sql, args in calls if "update task set status = 'done'" in str(sql)] == [51, 52]
-    assert [call.args[4] for call in record.call_args_list if call.args[2] == "task.complete"] == [51, 52]
+    # Then every open task of that quotation's award (the approver's and the award's) is closed with its reason.
+    reason = "The quotation was reopened for a new award."
+    assert closed == [
+        (award_approval.TASK, {"rfq_no": "RFQ-TEST"}, reason),
+        ("rfq_award", {"rfq_no": "RFQ-TEST"}, reason),
+    ]
     db.commit.assert_called_once()
 
 

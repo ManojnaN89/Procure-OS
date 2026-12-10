@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session
+from stock_check_support import copy_demo_with_login_domain
 from test_erp_sync import OPEN_POS, Shop, _write
 from test_mrp_service import (  # the company, its small pump and the helpers that fill it
     APEX,
@@ -44,11 +45,14 @@ D = Decimal
 
 
 @pytest.fixture(scope="module")
-def company(control_db: str) -> Iterator[World]:
+def company(control_db: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
     slug = "edge" + uuid.uuid4().hex[:8]
-    demo.reset_company(demo.company("apex"), APEX, credentials=None, slug=slug, state="setup")
+    profile = demo.company("apex")
+    dataset = tmp_path_factory.mktemp("edge") / "apex-dataset"
+    login_domain = copy_demo_with_login_domain(profile, APEX, dataset, slug)
+    demo.reset_company(profile, dataset, credentials=None, slug=slug, state="setup")
     with Session(routing.engine_for(slug)) as session:
-        yield World(slug, session)
+        yield World(slug, session, login_domain)
     routing.clear_engine_cache()
     tenants.drop_tenant(slug)
 
@@ -240,7 +244,7 @@ def test_a_bill_of_materials_that_loops_is_refused_by_the_sync_with_the_loop_in_
     assert result["counts"]["bom"] == {"loaded": 0, "updated": 0, "rejected": 1}
     (record,) = shop.records(result["run_id"])
     assert record["outcome"] == "rejected"
-    assert record["reason"] == "the bill of materials loops: SMA-MOT -> PMP-100 -> SMA-MOT"
+    assert record["reason"] == "The bill of materials loops: SMA-MOT → PMP-100 → SMA-MOT."
     assert shop.db.execute(text("select count(*) from bom where version = 2")).scalar_one() == 0
     assert shop.db.execute(text("select count(*) from bom_line")).scalar_one() == 3
 

@@ -112,7 +112,7 @@ def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Pa
     # given Apex's ERP files; when they are imported
     report = demand.import_demand(db, dataset)
 
-    # then every row is in, MO-1 is 50 pumps by 5 December and needs 1.8 kg of copper wire per pump
+    # then every row is in, PRO-CKN-2627-00001 is 50 pumps by 5 December and needs 1.8 kg of copper wire per pump
     inputs = dataset / "inputs"
     assert report.rejected == []
     assert report.loaded == {
@@ -129,7 +129,7 @@ def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Pa
         )
     ).one()
     assert (wire.qty, wire.need_by.isoformat()) == (D(216), "2027-01-10")
-    mo1 = db.execute(text("select id, qty, need_by, location_code from production_order where order_no = 'MO-1'")).one()
+    mo1 = db.execute(text("select id, qty, need_by, location_code from production_order where order_no = 'PRO-CKN-2627-00001'")).one()
     assert (mo1.qty, mo1.need_by.isoformat(), mo1.location_code) == (
         D(50),
         "2026-12-05",
@@ -138,7 +138,7 @@ def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Pa
     wire = db.execute(
         text(
             "select qty, unit, base_qty, production_order_id from material_requirement "
-            "where source_doc_no = 'MO-1' and item_code = 'RM-08'"
+            "where source_doc_no = 'PRO-CKN-2627-00001' and item_code = 'RM-08'"
         )
     ).one()
     assert (wire.qty, wire.unit, wire.base_qty, wire.production_order_id) == (
@@ -148,7 +148,7 @@ def test_apex_input_files_load_every_order_and_material(db: Session, dataset: Pa
         mo1.id,
     )
     bearings = db.execute(
-        text("select qty from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-06'")
+        text("select qty from material_requirement where source_doc_no = 'PRO-CKN-2627-00001' and item_code = 'RM-06'")
     ).scalar_one()
     assert bearings == 2 * 50
 
@@ -247,7 +247,7 @@ def test_a_second_import_of_the_same_files_loads_nothing_and_says_so(db: Session
 
 
 def test_a_changed_order_is_applied_and_listed_with_what_changed(db: Session, dataset: Path, tmp_path: Path) -> None:
-    # given MO-1 loaded for 50 pumps
+    # given PRO-CKN-2627-00001 loaded for 50 pumps
     demand.import_demand(db, dataset)
     rows = _rows(dataset / "inputs" / "production_order.csv")
     rows[0]["qty"], rows[0]["need_by"] = "60", "2026-12-08"
@@ -257,25 +257,25 @@ def test_a_changed_order_is_applied_and_listed_with_what_changed(db: Session, da
         [list(r.values()) for r in rows],
     )
 
-    # when the ERP sends MO-1 again for 60 pumps three days later (Q21, decided 20 Nov: the change propagates)
+    # when the ERP sends PRO-CKN-2627-00001 again for 60 pumps three days later (Q21, decided 20 Nov: the change propagates)
     report = demand.import_demand(db, path)
 
     # then it is applied and listed with what changed; its lines (not in this file) keep their quantities
     assert report.rows_loaded == 0 and report.rows_changed == 1 and report.already_loaded == 1 and report.rejected == []
     change = report.changes[0]
-    assert (change.doc_no, change.what) == ("MO-1", ["header_qty", "later"])
+    assert (change.doc_no, change.what) == ("PRO-CKN-2627-00001", ["header_qty", "later"])
     assert (change.before["qty"], change.after["qty"], change.after["need_by"]) == (
         "50",
         "60",
         "2026-12-08",
     )
     assert [p.reason for p in report.warnings] == [
-        "MO-1: quantity 50 -> 60; its components were not in this import, so its material request is unchanged"
+        "PRO-CKN-2627-00001: quantity 50 -> 60; its components were not in this import, so its material request is unchanged"
     ]
-    order = db.execute(text("select qty, need_by from production_order where order_no = 'MO-1'")).one()
+    order = db.execute(text("select qty, need_by from production_order where order_no = 'PRO-CKN-2627-00001'")).one()
     assert (order.qty, order.need_by.isoformat()) == (60, "2026-12-08")
     line = db.execute(
-        text("select base_qty, need_by from material_requirement where source_doc_no = 'MO-1' and item_code = 'RM-01'")
+        text("select base_qty, need_by from material_requirement where source_doc_no = 'PRO-CKN-2627-00001' and item_code = 'RM-01'")
     ).one()
     assert (line.base_qty, line.need_by.isoformat()) == (
         50,
@@ -285,16 +285,16 @@ def test_a_changed_order_is_applied_and_listed_with_what_changed(db: Session, da
 
 
 def test_a_new_line_of_a_loaded_order_attaches_to_it(db: Session, dataset: Path, tmp_path: Path) -> None:
-    # given MO-1 loaded; when the ERP adds a spare part line to it in a file of lines alone
+    # given PRO-CKN-2627-00001 loaded; when the ERP adds a spare part line to it in a file of lines alone
     demand.import_demand(db, dataset)
     path = _write(
         tmp_path / "lines.csv",
         ["order_no", "item_code", "qty"],
-        [["MO-1", "SP-01", "5"]],
+        [["PRO-CKN-2627-00001", "SP-01", "5"]],
     )
     report = demand.import_demand(db, path, kind="production_order_line")
 
-    # then it loads under MO-1 with the order's date and location
+    # then it loads under PRO-CKN-2627-00001 with the order's date and location
     assert report.rejected == [] and report.rows_loaded == 1
     line = db.execute(
         text(
@@ -306,7 +306,7 @@ def test_a_new_line_of_a_loaded_order_attaches_to_it(db: Session, dataset: Path,
         "2026-12-05",
         "PLT-CKN",
         "NOS",
-        "MO-1",
+        "PRO-CKN-2627-00001",
     )
 
 
@@ -409,8 +409,8 @@ def test_open_requirements_come_earliest_need_by_first(db: Session, dataset: Pat
 
     assert [(r.source_doc_no, r.need_by.isoformat()) for r in wanted] == [
         ("MRP-1", "2026-11-30"),
-        ("MO-1", "2026-12-05"),
-        ("MO-2", "2026-12-15"),
+        ("PRO-CKN-2627-00001", "2026-12-05"),
+        ("PRO-CKN-2627-00002", "2026-12-15"),
         ("MRP-2027-01", "2027-01-10"),
     ]
     assert wanted[0].source_kind == "mrp" and wanted[0].base_qty == D(40)

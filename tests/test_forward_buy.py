@@ -143,7 +143,7 @@ def test_copper_dips_the_buyer_accepts_and_the_purchase_manager_approves_the_ext
         f"/api/forward-buys/{out.id}/accept", json={"qty": "746", "reason": "Copper dip; Q4 plan firm"}, headers=buyer
     )
     assert got.status_code == 200, got.text
-    assert got.json()["approver"] == "Sanjay Rao" and got.json()["accepted_net_saving"] == "44982.36"
+    assert got.json()["approver"] == "Vikram Joshi" and got.json()["accepted_net_saving"] == "44982.36"
     assert client.get(f"/api/forward-buys/{out.id}", headers=pm).json()["can_approve"]
     maker = client.get(f"/api/forward-buys/{out.id}", headers=buyer).json()
     assert not maker["can_decide"] and not maker["can_approve"]

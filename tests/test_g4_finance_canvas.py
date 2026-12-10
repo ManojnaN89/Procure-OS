@@ -17,8 +17,8 @@ from p2p.platform import payment_api, reconciliation_api
 
 def test_run_details_show_real_amounts_and_mask_the_generated_bank_file(ledger, outbox):
     # Given a filed run with an invoice and a beneficiary account.
+    finance, approver, _ = _people(ledger)  # the logins are made once, before the goods are sent
     _two_suppliers(ledger)
-    finance, approver, _ = _people(ledger)
     run = _propose(ledger, finance)
     file = _file(ledger, outbox, run, finance, approver)
     headers = _headers(ledger.info["slug"], finance, "Finance")

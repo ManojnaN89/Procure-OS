@@ -41,7 +41,7 @@ def test_given_erp_rows_when_they_are_imported_then_order_and_budget_move_but_st
     assert report.loaded["goods_receipt"] == 2 and report.already == 0
     assert len(report.rejected) == 2
     reasons = " ".join(p.reason for p in report.rejected)
-    assert "more than the" in reasons and "does not exist" in reasons
+    assert "At most 65 NOS can be received" in reasons and "does not exist" in reasons
     assert store.execute(text("select received_qty from po_line where po_no = :p"), {"p": po_no}).scalar_one() == 100
     assert store.execute(text("select count(*) from stock_movement")).scalar_one() == 0
     assert _on_hand(store) == 0

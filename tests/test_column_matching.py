@@ -16,7 +16,7 @@ from p2p.formulas.column_match import Column, aliases, propose
 from p2p.main import app
 from p2p.masters.importer import current_mapping
 from p2p.masters.schema import BY_NAME
-from p2p.platform import routing, tenants, users
+from p2p.platform import audit, company_state, routing, tenants, users
 from p2p.platform.tokens import create_access_token
 
 client = TestClient(app)
@@ -36,6 +36,9 @@ def companies(control_db: str) -> Iterator[Callable[[], str]]:
         slugs.append(slug)
         with Session(routing.engine_for(slug)) as db:
             db.execute(text("insert into location (code, name, is_stock_location) values ('QA', 'Assembly', true)"))
+            db.commit()
+            # demand files load only once the company is out of setup
+            company_state.move(slug, "live", actor=audit.SYSTEM, reason="Test live demand imports", path="demo", db=db)
             db.commit()
         return slug
 
