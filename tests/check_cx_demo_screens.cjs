@@ -847,14 +847,14 @@ test("shortage cards toggle the single table and combine with plant, order and s
     tile.querySelector = () => tile.count;
     return tile;
   });
-  const body = makeElement();
+  const body = { ...makeElement(), innerHTML: "" };
   const plant = makeElement();
   const order = makeElement();
   const search = makeElement();
   const exportButton = makeElement();
   const selectors = {
     '[data-sh-filter="plant"]': plant, '[data-sh-filter="order"]': order,
-    "[data-sh-search]": search, "[data-sh-total]": {}, tbody: body,
+    "[data-sh-search]": search, "[data-sh-total]": {}, "[data-sh-table]": body,
   };
   const host = {
     querySelector: (key) => selectors[key],
@@ -866,7 +866,7 @@ test("shortage cards toggle the single table and combine with plant, order and s
     plural: (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`,
     UI: { bindSearch: (input, draw) => input.addEventListener("input", draw) },
   });
-  view.tableRow = (row) => row.item_code;
+  view.table = (rows, empty) => rows.map((row) => row.item_code).join("") || empty;
   view.show(host, [
     { item_code: "PART-A", location_code: "PLANT-A", order_no: "MO-1", category: "none" },
     { item_code: "PART-B", location_code: "PLANT-B", order_no: "MO-2", category: "late" },

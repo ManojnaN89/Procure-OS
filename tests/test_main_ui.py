@@ -1940,7 +1940,7 @@ def test_the_mrp_screen_shows_the_netting_with_the_rule_behind_it_and_the_plan_l
     store = open_app(browser, LAPTOP)  # nothing is short until a check is confirmed: an honest empty list
     sign_in(store, mrp_company.emails["Store"])
     store.goto(f"{URL}/#/shortages")
-    expect(store.locator("#appContent h1")).to_have_text("Material Shortages")
+    expect(store.locator("#appContent h1")).to_have_text("Shortages")
     expect(store.locator("#shBody")).to_contain_text("No material shortages")
     assert "critical" not in store.locator("#appContent").inner_text().lower()
     assert "confidence" not in store.locator("#appContent").inner_text().lower()
