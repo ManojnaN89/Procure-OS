@@ -4,16 +4,21 @@
 .dec-back { font-weight: 600; color: var(--color-link); }
 .dec-next { color: var(--color-link); }
 .dec-pos { color: var(--color-text-muted); }
-.dec-why { margin: 0; color: var(--color-text-secondary); }
-.dec-why b { color: var(--color-text); font-weight: 600; }
+/* Under the header: why it is with you, the buyer's reason and what is wrong, one compact block (no stack of banners) */
+.dec-notes { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg); background: var(--color-surface); font-size: var(--text-sm); }
+.dec-why, .dec-note { margin: 0; color: var(--color-text); }
+.dec-note-label { display: inline-block; min-inline-size: 9.5rem; color: var(--color-text-muted); }
+.dec-fact-sub { color: var(--color-text-muted); font-weight: 400; }
 .dec-fact-bad, .dec-fact-warn { color: var(--color-danger-text); font-weight: 600; }
 .dec-fact-good { color: var(--color-success-text, var(--color-primary)); }
-.dec-flag {
-  display: flex; align-items: center; gap: var(--space-2); padding: 10px var(--space-4); border-radius: var(--radius-lg);
-  border: 1px solid var(--color-warning-border, var(--color-border)); background: var(--color-warning-soft); color: var(--color-warning-text);
-}
-.dec-flag.is-red { background: var(--color-danger-soft); color: var(--color-danger-text); border-color: var(--color-danger-border, var(--color-border)); }
-.dec-flag i { inline-size: 8px; block-size: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.dec-flags { display: grid; gap: var(--space-1); margin: 0; padding: var(--space-2) 0 0; list-style: none; border-top: 1px solid var(--color-border); }
+.dec-flags li { display: flex; align-items: baseline; gap: var(--space-2); color: var(--color-warning-text); font-weight: 500; }
+.dec-flags li.is-red { color: var(--color-danger-text); }
+.dec-flags li::before { content: ""; flex: none; inline-size: 7px; block-size: 7px; border-radius: 50%; background: currentColor; transform: translateY(-1px); }
+.dec-flag { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md);
+  background: var(--color-danger-soft); color: var(--color-danger-text); }
+.dec-flag i { inline-size: 7px; block-size: 7px; border-radius: 50%; background: currentColor; flex: none; }
 .dec-tabs { margin-top: var(--space-2); }
 .dec-card { margin-top: var(--space-3); }
 .dec-line { margin: var(--space-3) 0 0; color: var(--color-text-secondary); }
@@ -22,14 +27,18 @@
 .dec-down, .dec-good { color: var(--color-success-text, var(--color-primary)); }
 .dec-bad, .dec-card td.dec-bad { color: var(--color-danger-text); font-weight: 600; }
 .dec-total td { font-weight: 600; }
-tr.is-best td { background: var(--color-primary-soft); }
-tr.is-bad td { background: var(--color-danger-soft); }
-.dec-compare { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); margin: var(--space-3) 0; }
-.dec-compare small { display: block; color: var(--color-text-muted); }
-.dec-dialog .suite-confirm-body { display: flex; flex-direction: column; gap: var(--space-3); min-width: min(520px, 90vw); }
-.btn-link { background: none; border: 0; padding: 0; color: var(--color-link); font-weight: 600; cursor: pointer; }
+/* footer rows (totals, GST) sit under the same columns as the rows above them */
+.dec-card .data-table tfoot td { padding: 8px; font-size: var(--text-sm); border-top: 1px solid var(--color-border); }
+.dec-card .data-table tfoot tr + tr td { border-top: 0; }
+.dec-card .data-table tfoot td.num { text-align: right; white-space: nowrap; }
 
-/* the approvals table */
-.apr-list .cx-tabs { margin-bottom: var(--space-3); }
-.apr-list .suite-bulk { margin-bottom: var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
-
+/* The header's More menu until the shared kit's (ui/STANDARDS.md, UI.moreItem) arrives: an icon per row, the red action last */
+.dec-page .rec-std-head .suite-overflow-body { min-width: 200px; }
+.dec-page .rec-std-head .suite-overflow-body > .btn { gap: var(--space-2); }
+.dec-page .rec-std-head .suite-overflow-body > .btn > i { inline-size: 16px; color: var(--color-text-muted); font-size: 16px; }
+.dec-page .rec-std-head .suite-overflow-body > .is-danger, .dec-page .rec-std-head .suite-overflow-body > .is-danger > i { color: var(--color-danger-text); }
+/* the line above the red action: the same rule as the shared kit's (css/standards.css on req-ui), so the two never double */
+.dec-page .rec-std-head .suite-overflow-body > :not(.is-danger) + .is-danger { position: relative; margin-block-start: 9px; }
+.dec-page .rec-std-head .suite-overflow-body > :not(.is-danger) + .is-danger::before {
+  content: ""; position: absolute; inset-inline: calc(-1 * var(--space-1)); inset-block-start: -5px; border-block-start: 1px solid var(--color-border);
+}

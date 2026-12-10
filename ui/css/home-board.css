@@ -109,12 +109,14 @@ button.hb-rec-go:disabled { opacity: 0.6; cursor: default; }
   .hb-reason, .hb-act { display: none; }
 }
 
-/* The Manager's list: type pill, Due date and Value columns, no icon tile */
-.hb-flat { grid-template-columns: minmax(0, 1fr) 150px 120px 124px 112px; }
+/* The Manager's list: the Approvals inbox's columns (number and what, type, due, value, Next step), no icon tile */
+.hb-flat { grid-template-columns: minmax(0, 1fr) 150px 100px 124px 112px; }
 .hb-flat-head {
-  display: grid; grid-template-columns: minmax(0, 1fr) 150px 120px 124px 112px; gap: var(--space-3);
-  padding: 8px var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--text-sm); color: var(--color-text-muted);
+  display: grid; grid-template-columns: minmax(0, 1fr) 150px 100px 124px 112px; gap: var(--space-3);
+  padding: 10px var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface-muted);
+  font-size: 12px; font-weight: var(--weight-semibold); color: var(--color-text-muted);
 }
-.hb-flat-head .hb-amount { font-weight: 400; font-size: var(--text-sm); }
+.hb-flat-head .hb-amount { font-size: 12px; font-weight: var(--weight-semibold); text-align: end; }
+.hb-flat .hb-type { font-size: 13px; color: var(--color-text-secondary); }
 .hb-due { font-size: 13px; font-variant-numeric: tabular-nums; }
 .hb-all { color: var(--color-link); font-size: var(--text-sm); font-weight: 600; }

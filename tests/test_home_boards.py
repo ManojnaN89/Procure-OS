@@ -275,7 +275,7 @@ def test_budgets_at_exactly_90_and_100_percent_are_amber_and_one_above_is_red(db
     board = boards.build(db, _person(db, "Approver"), "manager")
 
     figure = _figure(board, "budgets")
-    assert figure["value"] == "3" and figure["tone"] == "red" and figure["sub"] == "Highest 100.10% used"
+    assert figure["value"] == "3" and figure["tone"] == "red" and figure["sub"] == "Highest 100.1% used"
     by_code = {r["holder"]: r["tone"] for r in boards.manager.budgets(boards.common.Env(
         db, _person(db, "Finance"), TODAY, CAL))}  # fmt: skip
     assert by_code == {"CC90": "amber", "CC100": "amber", "CC101": "red", "CC10": ""}

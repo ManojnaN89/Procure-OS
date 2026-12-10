@@ -7,10 +7,10 @@ use the predicates in `formulas/boards.py`; savings is `orders/savings.py`.
 """
 
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from p2p.approvals import budget
+from p2p.approvals import budget, budget_overview
 from p2p.formulas import boards as rules
 from p2p.formulas.fy import financial_year, fy_bounds
 from p2p.formulas.kpis import working_days_between
@@ -24,7 +24,7 @@ from p2p.platform.rows import rows as _rows
 
 INBOX = "#/approvals/decisions"
 BUDGETS = "#/budgets"
-ESCALATED = "#/reports?report=team&team=stuck"
+ESCALATED = "#/reports?report=team&team=stuck&stuck=escalated"
 SAVINGS = "#/reports?report=savings"
 BUDGET_READ = ("budget.view", "budget.manage", "reports.view")
 SAVINGS_READ = ("reports.view", "price.view")
@@ -56,7 +56,7 @@ def escalated_lines(env: Env, lines: list[dict[str, Any]]) -> list[dict[str, Any
 
 def escalated_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
     found = escalated_lines(env, lines)
-    late = [working_days_between(r["due"], env.today, env.calendar) for r in found if r["due"] and r["due"] < env.today]
+    late = [days_late(env, r) for r in found if days_late(env, r)]
     sub = (
         f"Longest {count(max(late), 'working day')} late"
         if late
@@ -67,11 +67,31 @@ def escalated_figure(env: Env, lines: list[dict[str, Any]]) -> dict[str, str]:
     return kpi("escalated", "Escalated deliveries", str(len(found)), sub, rules.RED if found else "", ESCALATED)
 
 
+def days_late(env: Env, line: dict[str, Any]) -> int:
+    """Working days since the line was due; 0 when it is not yet due."""
+    due = line["due"]
+    return working_days_between(due, env.today, env.calendar) if due and due < env.today else 0
+
+
+def escalated_rows(env: Env) -> list[dict[str, Any]]:
+    """The lines the Escalated deliveries figure counts, one row each, for its list (Reports, Team, Stuck)."""
+    lines = supply.open_lines(env) if env.can(*supply.RISK_READ) else []
+    return [
+        {
+            "po_no": r["po_no"], "line_no": r["line_no"], "item": r["description"] or r["item_code"],
+            "supplier": r["supplier"], "buyer": r["owner"], "due": r["due"].isoformat() if r["due"] else None,
+            "days_late": days_late(env, r), "build_need_by": r["build_need_by"].isoformat() if r["build_need_by"] else None,
+            "value": str(r["value"]),
+        }
+        for r in sorted(escalated_lines(env, lines), key=lambda r: (-days_late(env, r), r["po_no"], r["line_no"]))
+    ]  # fmt: skip
+
+
 def budgets(env: Env) -> list[dict[str, Any]]:
-    """Each cost centre (or place) with a budget this financial year: the year's budget and what requests and orders
-    hold plus what was spent so far."""
+    """Each cost centre (or place) with a budget this financial year: the year's budget and what is used, counted the
+    way the Budgets page counts it (`budget_overview.usage`: spent so far, on order, approved and waiting requests)."""
     start, end = fy_bounds(env.today)
-    window = {"a": start.strftime("%Y-%m"), "z": end.strftime("%Y-%m"), "t": env.today.strftime("%Y-%m")}
+    window = {"a": start.strftime("%Y-%m"), "z": end.strftime("%Y-%m")}
     planned = _rows(
         env.db,
         """
@@ -84,19 +104,12 @@ def budgets(env: Env) -> list[dict[str, Any]]:
         """,
         **window,
     )
-    used: dict[tuple[bool, str], Decimal] = {}
-    for centre, column in ((True, "cost_centre_code"), (False, "location_code")):
-        for r in _rows(
-            env.db,
-            f"select {column} as holder, sum(amount) as used from budget_use where {column} is not null "  # noqa: S608 - fixed column
-            "and (part <> 'spent' or period between :a and :t) group by 1",
-            **window,
-        ):
-            used[(centre, str(r["holder"]))] = Decimal(r["used"])
+    used = budget_overview.usage(env.db, env.today)
     warn = budget.warn_pct(env.db)
     out = []
     for r in planned:
-        spent = used.get((bool(r["centre"]), str(r["holder"])), Decimal(0))
+        use = used.get((bool(r["centre"]), str(r["holder"])))
+        spent = use.used if use else Decimal(0)
         limit = Decimal(r["budget"])
         share = rules.budget_used_share(spent, limit)
         out.append(
@@ -115,12 +128,17 @@ def budget_percent(share: Decimal | None) -> str | None:
     return str((share * 100).quantize(Decimal("0.01"))) if share is not None else None
 
 
+def shown_percent(share: Decimal) -> str:
+    """The used share as the Budgets page writes it: one decimal, half up (92.0%)."""
+    return str((share * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
 def budget_figure(env: Env, rows: list[dict[str, Any]], href: str = BUDGETS) -> dict[str, str]:
     warn = budget.warn_pct(env.db)
     watched = [r for r in rows if rules.budget_needs_attention(r["used"], r["budget"], warn)]
     top = max(watched, key=lambda r: r["share"], default=None)
     sub = (
-        f"Highest {budget_percent(top['share'])}% used"
+        f"Highest {shown_percent(top['share'])}% used"
         if top
         else "no budget set"
         if not rows

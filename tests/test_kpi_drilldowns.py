@@ -341,3 +341,97 @@ def test_accounts_payable_can_see_a_release_waiting_for_the_manager_without_owni
     # Then the manager's name and invoice are visible, with no release action assigned to AP
     assert row["next_step"] == "Waiting for Asha" and row["link"] == "#/invoices/PI-01"
     assert not row["mine"] and mine == []
+
+
+def _order_line(no: str, due: date, **extra: Any) -> dict[str, Any]:
+    return {
+        "po_no": no, "line_no": 1, "item_code": "BRG", "description": "Bearing", "supplier": "Deccan", "owner": "Neha",
+        "ship_to_location": "CHAKAN", "value": Decimal("1000.50"), "due": due, "promised_date": due, "need_by": due,
+        "build_need_by": None, **extra,
+    }  # fmt: skip
+
+
+def test_the_escalated_deliveries_tile_counts_exactly_the_lines_its_list_shows(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given a line 5 working days late, one only 1 day late, and one not yet due that holds up a build next week
+    lines = [
+        _order_line("PO-LATE", date(2026, 10, 30)),
+        _order_line("PO-ONE-DAY", date(2026, 11, 5)),
+        _order_line("PO-BUILD", date(2026, 11, 12), need_by=date(2026, 11, 10), build_need_by=date(2026, 11, 9)),
+    ]
+    monkeypatch.setattr(Env, "can", lambda self, *actions: True)
+    monkeypatch.setattr(supply, "open_lines", lambda _env: lines)
+    monkeypatch.setattr(supply, "visible_risks", supply.at_risk)
+    # When the Manager's tile and its list (Reports, Team, Stuck, Escalated deliveries) are drawn
+    tile = manager.escalated_figure(env, lines)
+    rows = manager.escalated_rows(env)
+    # Then they hold the same lines, the tile opens that list, and both count late days in working days
+    assert tile["value"] == str(len(rows)) == "2"
+    assert tile["href"] == "#/reports?report=team&team=stuck&stuck=escalated"
+    assert [(r["po_no"], r["days_late"]) for r in rows] == [("PO-LATE", 5), ("PO-BUILD", 0)]
+    assert tile["sub"] == "Longest 5 working days late"
+
+
+def test_the_budgets_tile_counts_the_budgets_the_budgets_page_marks_near_or_over(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given three annual budgets: one at 92.04% used (a waiting request included), one at 100%, one at 50%
+    from p2p.approvals import budget_overview
+
+    planned = [
+        {
+            "holder": "CC-1",
+            "centre": True,
+            "name": "Tooling",
+            "budget": Decimal(10000),
+            "owner": None,
+            "plant_code": "P1",
+        },
+        {
+            "holder": "CC-2",
+            "centre": True,
+            "name": "Packing",
+            "budget": Decimal(1000),
+            "owner": None,
+            "plant_code": "P1",
+        },
+        {"holder": "CC-3", "centre": True, "name": "Admin", "budget": Decimal(1000), "owner": None, "plant_code": "P1"},
+    ]
+    use = {
+        (True, "CC-1"): budget_overview.Use(Decimal(0), Decimal(9000), Decimal(0), Decimal("204")),
+        (True, "CC-2"): budget_overview.Use(Decimal(1000), Decimal(0), Decimal(0), Decimal(0)),
+        (True, "CC-3"): budget_overview.Use(Decimal(500), Decimal(0), Decimal(0), Decimal(0)),
+    }
+    monkeypatch.setattr(budget_overview, "usage", lambda _db, _today: use)
+    monkeypatch.setattr(budget_overview, "_planned", lambda _db, _today: planned)
+    monkeypatch.setattr(budget_overview, "_plants", lambda _db: {"P1": "Plant 1"})
+    monkeypatch.setattr(manager, "_rows", lambda *_args, **_kwargs: planned)
+    monkeypatch.setattr(budget, "warn_pct", lambda _db: Decimal(90))
+    # When the Manager's tile and the Budgets page are drawn
+    tile = manager.budget_figure(env, manager.budgets(env))
+    page = budget_overview.overview(env.db, TODAY)
+    # Then the tile counts the rows the page marks near or over, and quotes the page's percentage
+    marked = [r for r in page["rows"] if r["status"] in ("near", "over")]
+    assert tile["value"] == str(len(marked)) == "2"
+    assert tile["sub"] == f"Highest {max(Decimal(r['used_pct']) for r in marked)}% used" == "Highest 100.0% used"
+    assert {r["holder"]: r["used_pct"] for r in page["rows"]}["CC-1"] == "92.0"
+
+
+def test_an_award_waits_in_the_inbox_at_its_value_before_gst_as_its_decision_page_shows_it(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Given an award of ₹3,08,000.00 before GST (₹3,63,440.00 with it) waiting for the Manager
+    now = datetime(2026, 11, 6, 10, tzinfo=IST)
+    monkeypatch.setattr(
+        decisions,
+        "rows",
+        lambda *_args, **_kwargs: [
+            {"rfq_no": "RFQ-1", "value_taxable": Decimal("308000.00"), "proposed_at": now, "suppliers": "Shree Wires"},
+        ],
+    )
+    # When the inbox lists it
+    (award,) = decisions._awards(env.db, "U07", TODAY, env.calendar)
+    # Then its value is the one the decision page, the award proposals and the approval band use
+    assert award["value"] == "308000.00"
+    assert award["supplier_name"] == "Shree Wires"

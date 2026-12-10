@@ -66,21 +66,57 @@ const DecisionPage = {
     return `<div class="dec-nav"><a class="dec-back" href="${this.inbox()}">‹ Approvals</a>${next}</div>`;
   },
 
-  factHtml(f) {
+  factHtml(f, { sub = true } = {}) {
     const value = f.money != null ? UI.listMoney(f.money) : f.date ? this.esc(UI.date(f.date)) : this.esc(UI.displayText(f.text || "—"));
-    const sub = f.sub ? ` <span class="cell-muted">· ${this.esc(UI.displayText(f.sub))}</span>` : "";
-    return `<span class="${f.tone ? `dec-fact-${this.esc(f.tone)}` : ""}">${value}</span>${sub}`;
+    const more = sub && f.sub ? ` <span class="dec-fact-sub">· ${this.esc(UI.displayText(f.sub))}</span>` : "";
+    return `<span class="${f.tone ? `dec-fact-${this.esc(f.tone)}` : ""}">${value}</span>${more}`;
   },
 
-  /** The header's facts: the server's, less what the title line already says (the value; an award's chosen supplier), and
-   * who raised it when no fact says so. */
+  // facts the title line already says, the long note the page shows under the header, and quiet lines left out of a fact
+  SAID: new Set(["Chosen supplier", "Change requested"]),
+  NOTES: new Set(["Buyer's reason"]),
+  NO_SUB: new Set(["Current budget", "New total", "Recommended supplier", "Priced from", "Difference"]),
+  RENAMED: { "Documents complete": "Documents", "Bank verified": "Bank account", "Recommended supplier": "Recommended",
+    Difference: "Against recommended", "Current budget": "Budget now", "New total": "After the change" },
+
+  /**
+   * The header's facts, at most five and each short enough for one line: the server's, less what the title line says (the
+   * value, an award's chosen supplier, a budget change's amount), with the reason moved under the header. A fact that
+   * repeats the title keeps only its quiet part (a supplier's category or score, a cost centre's plant); a Yes / No fact
+   * keeps the words that say why ("0 of 2 verified").
+   */
   facts(head) {
-    const said = (f) => (f.label === "Value" && f.money != null && head.value != null) || (head.type === "award" && f.label === "Chosen supplier");
-    const facts = head.facts.filter((f) => !said(f))
-      .map((f) => [f.label, this.factHtml(f)]);
+    const facts = [];
+    for (const f of head.facts) {
+      if ((f.label === "Value" && f.money != null && head.value != null) || this.SAID.has(f.label) || this.NOTES.has(f.label)) continue;
+      const label = this.RENAMED[f.label] || f.label;
+      if (f.text && f.text === this.name(head)) {
+        const score = /^Score (.+)$/.exec(f.sub || "")?.[1];
+        if (score) facts.push(["Supplier score", this.esc(score)]);
+        else if (f.sub) facts.push([{ "Cost centre": "Plant", Supplier: "Category" }[f.label] || f.label, this.esc(UI.displayText(f.sub))]);
+        continue;
+      }
+      if (/^(yes|no)$/i.test(f.text || "") && f.sub) {
+        // "Account not verified" under Bank account reads "Not verified": the label already names it
+        facts.push([label, this.factHtml({ ...f, text: UI.sentenceCase(f.sub.replace(/^account\s+/i, "")), sub: "" })]);
+        continue;
+      }
+      facts.push([label, this.factHtml(f, { sub: !this.NO_SUB.has(f.label) })]);
+    }
     const raised = /^Raised by (.+)$/.exec(head.who || "")?.[1];
     if (raised && !head.facts.some((f) => / by$/i.test(f.label))) facts.push(["Raised by", this.esc(raised)]);
     return facts;
+  },
+
+  /** What the person deciding reads before the tabs: why it is with them, the buyer's or proposer's reason, and what is wrong. */
+  notes(head) {
+    const reason = head.facts.find((f) => this.NOTES.has(f.label));
+    const said = reason ? { label: reason.label, text: reason.text, by: reason.sub } : head.reason ? { label: "Reason", text: head.reason, by: "" } : null;
+    const note = said && said.text && said.text !== "—" ? `<p class="dec-note"><span class="dec-note-label">${this.esc(said.label)}</span>
+      “${this.esc(UI.displayText(said.text))}”${said.by ? ` <span class="dec-fact-sub">${this.esc(said.by)}</span>` : ""}</p>` : "";
+    const flags = head.flags.length ? `<ul class="dec-flags" role="list">${head.flags.map((f) =>
+      `<li class="is-${this.esc(f.tone)}">${this.esc(UI.displayText(f.text))}</li>`).join("")}</ul>` : "";
+    return `<div class="dec-notes"><p class="dec-why"><span class="dec-note-label">With you because</span> ${this.esc(UI.displayText(head.why))}</p>${note}${flags}</div>`;
   },
 
   name(head) {
@@ -94,39 +130,51 @@ const DecisionPage = {
     return money != null ? UI.listMoney(money) : "";
   },
 
-  top(head, tree) {
-    const can = head.can || {};
-    const blocked = head.flags?.[0]?.text || "";
-    const approve = `<button type="button" class="btn btn-primary" data-decide="approve"${can.approve ? "" : ` disabled title="${this.esc(blocked)}"`}>Approve</button>`;
-    const more = [can.return && UI.moreItem("Return", { icon: "arrow-back-up", data: { decide: "return" } }),
-      can.reject && UI.moreItem("Reject", { icon: "circle-x", danger: true, data: { decide: "reject" } })].filter(Boolean);
-    const flags = head.flags.map((f) => `<div class="dec-flag is-${this.esc(f.tone)}" role="note"><i aria-hidden="true"></i>${this.esc(UI.displayText(f.text))}</div>`).join("");
-    return UI.recordHeader({
-      number: head.doc_no, title: UI.displayText(this.name(head)), value: this.value(head),
-      status: UI.statusChip("Waiting for you", "waiting", { reason: head.type_label || "" }),
-      facts: this.facts(head), trail: tree ? this.trail(tree, head) : "", primary: approve, more,
-    }) + `<p class="dec-why">With you because: <b>${this.esc(UI.displayText(head.why))}</b></p>${flags}`;
+  /** The status in the header, always the pill: waiting for this person, or held where something must be put right first. */
+  status(head) {
+    if (head.can?.approve) return UI.statusChip("Waiting for you", "waiting", { act: true, reason: head.type_label || "" });
+    const words = head.type === "supplier" ? "Checks not passed" : "On hold";
+    return UI.statusChip(words, "rejected", { act: true, reason: head.flags?.[0]?.text || "" });
   },
 
-  /** The one-line trail of the buying case, from the document tree's steps; the step that waits for this decision is current. */
+  top(head, tree) {
+    const can = head.can || {};
+    // Approve is the one primary action, only when this person may approve now; Return, then Reject (red, last) go under More
+    const approve = can.approve ? '<button type="button" class="btn btn-primary" data-decide="approve">Approve</button>' : "";
+    const more = [can.return && ManagerKit.moreItem("Return", { icon: "arrow-back-up", data: { decide: "return" } }),
+      can.reject && ManagerKit.moreItem("Reject", { icon: "x", danger: true, data: { decide: "reject" } })].filter(Boolean);
+    return ManagerKit.recordHeader({
+      number: head.doc_no, title: UI.displayText(this.name(head)), value: this.value(head), status: this.status(head),
+      facts: this.facts(head), trail: tree ? this.trail(tree, head) : "", primary: approve, more,
+    }) + this.notes(head);
+  },
+
+  /**
+   * The one-line trail of the buying case from the document tree: every step from the request to payment, done, now or to
+   * come. The step that waits for this decision is the current one and says so ("Approval · Waiting for you").
+   */
   trail(tree, head) {
     const docs = Object.fromEntries((tree.steps || []).map((step) => [step.key, step.documents || []]));
     const one = (list) => (list.length === 1 && list[0].href ? list[0].href : "");
-    const waiting = { done: false, lines: ["Waiting for you"] };
+    const you = "Waiting for you";
     const approvals = docs.approval || [];
     const approved = approvals.length > 0 && approvals.every((d) => d.status_code === "approved");
     const lastBy = approvals.filter((d) => d.status_code === "approved").at(-1)?.who || "";
+    const requests = docs.request || [];
     const rfqs = docs.rfq || [];
     const pos = docs.po || [];
     const open = ["draft", "submitted", "pending"];
-    const later = (list) => (list.length ? { done: true } : null);
-    return UI.purchaseTrail({
+    const step = (list, noun) => ({ done: list.length > 0, lines: [list.length ? plural(list.length, noun) : ""] });
+    return ManagerKit.purchaseTrail({
       compact: true, label: "Trail",
-      request: { done: true, href: one(docs.request || []) },
-      approved: head.type === "requisition" ? waiting : approvals.length ? { done: approved, by: lastBy } : null,
-      rfq: head.type === "award" ? { ...waiting, href: one(rfqs) } : rfqs.length ? { done: rfqs.every((d) => ["awarded", "closed"].includes(d.status_code)), href: one(rfqs) } : null,
-      po: head.type === "purchase_order" ? waiting : pos.length ? { done: pos.every((d) => !open.includes(d.status_code)), href: one(pos), lines: [plural(pos.length, "PO")] } : null,
-      goods: later(docs.goods_receipt || []), invoice: later(docs.invoice || []), paid: later(docs.payment || []),
+      request: { done: true, href: one(requests), lines: [requests[0]?.date ? UI.date(requests[0].date, { short: true }) : ""] },
+      approved: head.type === "requisition" ? { done: false, lines: [you] } : approvals.length ? { done: approved, by: lastBy } : null,
+      rfq: head.type === "award" ? { done: false, href: one(rfqs), lines: [`Award ${you.toLowerCase()}`] }
+        : rfqs.length ? { done: rfqs.every((d) => ["awarded", "closed"].includes(d.status_code)), href: one(rfqs) } : null,
+      po: head.type === "purchase_order" ? { done: false, href: "", lines: [`Approval ${you.toLowerCase()}`] }
+        : { done: pos.length > 0 && pos.every((d) => !open.includes(d.status_code)), part: pos.length > 0, href: one(pos),
+          lines: [pos.length ? plural(pos.length, "PO") : ""] },
+      goods: step(docs.goods_receipt || [], "receipt"), invoice: step(docs.invoice || [], "invoice"), paid: step(docs.payment || [], "payment"),
     });
   },
 
@@ -155,7 +203,7 @@ const DecisionPage = {
   },
 
   money(value) {
-    return UI.money(value, true);
+    return UI.listMoney(value); // with paise, as every list and header shows it
   },
 
   qty(value, uom) {
@@ -196,7 +244,7 @@ const DecisionPage = {
     const v = line.variance;
     if (!v) return '<span class="cell-muted">—</span>';
     const sign = Number(v.pct) > 0 ? "+" : Number(v.pct) < 0 ? "−" : "";
-    const words = { last_paid: `last price paid ${UI.money(v.reference_price)}${v.reference_on ? ` on ${UI.date(v.reference_on)}` : ""}`,
+    const words = { last_paid: `last price paid ${UI.money(v.reference_price)}${v.reference_on ? ` on ${UI.listDate(v.reference_on)}` : ""}`,
       contract: `contract rate ${UI.money(v.reference_price)}`, estimate: `estimate ${UI.money(v.reference_price)}` }[v.kind] || `reference ${UI.money(v.reference_price)}`;
     const tone = Number(v.pct) > 0 ? "dec-up" : Number(v.pct) < 0 ? "dec-down" : "";
     return `<span class="${tone}">${sign}${this.money(String(v.amount).replace(/^[-−]/, ""))} · ${sign}${String(v.pct).replace(/^[-−]/, "")}%</span><div class="cell-muted">vs ${this.esc(words)}</div>`;
@@ -255,22 +303,31 @@ const DecisionPage = {
         s.code === cmp.recommended_supplier ? '<span class="pill pill-done pill-no-dot">Recommended</span>' : ""].filter(Boolean).join(" ");
       const met = s.must_total != null ? `${s.must_met} of ${s.must_total} met` : "—";
       return `<tr${bad.length && chosen.has(s.code) ? ' class="is-bad"' : ""}><td>${this.esc(s.name)} ${tags}</td><td class="num">${UI.listMoney(s.total_compared)}</td>
-        <td>${s.delivery_date ? this.esc(UI.date(s.delivery_date)) : "—"}</td><td>${s.payment_days != null ? `Net ${s.payment_days} days` : "—"}</td>
+        <td>${s.delivery_date ? this.esc(UI.listDate(s.delivery_date)) : "—"}</td><td>${s.payment_days != null ? `Net ${s.payment_days} days` : "—"}</td>
         <td><span class="${bad.length ? "dec-bad" : "dec-good"}">${this.esc(met)}</span>${bad.map((b) => `<div class="dec-bad">${this.esc(UI.displayText(b))}</div>`).join("")}</td>
         <td class="num">${this.esc(scores.get(s.code) || "—")}</td></tr>`;
     }).join("");
     const failing = (head.failed || []).length;
     const summary = `<p class="dec-line">${plural(quoted.length, "quote")}${failing ? ` · the chosen supplier fails ${plural(failing, "must-have")}` : ""}</p>`;
-    const lines = (rfq.lines || []).map((l) => {
-      const pick = (l.offers || []).find((o) => chosen.has(o.supplier_code));
-      const rate = pick ? Number(pick.net_price) : null;
-      return `<tr><td class="cell-muted">${l.rfq_line_no ?? l.line_no}</td><td>${this.esc(l.name)}</td><td>${this.qty(l.qty, l.uom)}</td>
-        <td class="num">${rate != null ? this.money(pick.net_price) : "—"}</td><td class="num">${pick ? this.money(pick.value) : "—"}</td>
-        <td><div class="cell-muted">${this.esc(RequisitionTabs.estimateBasis(l.estimate_source) || "Estimate")} ${this.money(l.estimate)}</div></td></tr>`;
+    const offersOf = new Map((cmp.lines || []).map((line) => [String(line.rfq_line_no), line.offers || []]));
+    const picks = (rfq.lines || []).map((l) => (offersOf.get(String(l.line_no)) || []).find((o) => chosen.has(o.supplier_code)));
+    const estimated = (rfq.lines || []).some((l) => l.estimate != null);
+    const lines = (rfq.lines || []).map((l, i) => {
+      const pick = picks[i];
+      const basis = l.estimate != null ? `${this.esc(RequisitionTabs.estimateBasis(l.estimate_source) || "Estimate")} ${this.money(l.estimate)}` : "—";
+      if (!estimated) return `<tr><td class="cell-muted">${l.line_no}</td><td>${this.esc(l.name)}</td><td class="num">${this.qty(l.qty, l.uom)}</td>
+        <td>${pick ? this.esc(pick.supplier_name) : "—"}</td><td class="num">${pick ? this.money(pick.net_price) : "—"}</td>
+        <td class="num">${pick ? this.money(pick.value) : "—"}</td></tr>`;
+      return `<tr><td class="cell-muted">${l.line_no}</td><td>${this.esc(l.name)}</td><td class="num">${this.qty(l.qty, l.uom)}</td>
+        <td>${pick ? this.esc(pick.supplier_name) : "—"}</td>
+        <td class="num">${pick ? this.money(pick.net_price) : "—"}</td><td class="num">${pick ? this.money(pick.value) : "—"}</td>
+        <td class="cell-muted">${basis}</td></tr>`;
     }).join("");
+    const awarded = picks.reduce((sum, o) => sum + (o ? Number(o.value) : 0), 0);
+    const itemsFoot = picks.some(Boolean) ? `<tfoot><tr class="dec-total"><td></td><td colspan="4">Total before GST</td><td class="num">${this.money(awarded.toFixed(2))}</td>${estimated ? "<td></td>" : ""}</tr></tfoot>` : "";
     const files = await this.requestFiles(rfq.request_no ? [rfq.request_no] : []);
     return [
-      { key: "items", label: "Items", count: (rfq.lines || []).length, html: this.table("Items", [["#"], ["Item"], ["Qty"], ["Rate", "num"], ["Amount", "num"], ["Compared with"]], lines) },
+      { key: "items", label: "Items", count: (rfq.lines || []).length, html: this.table("Items", [["#"], ["Item"], ["Qty", "num"], ["Supplier"], ["Rate", "num"], ["Amount", "num"], ...(estimated ? [["Estimate"]] : [])], lines, itemsFoot) },
       { key: "quotes", label: "Quotes", count: quoted.length, html: summary + this.table("Quotes", [["Supplier"], ["Total cost", "num"], ["Delivery"], ["Payment terms"], ["Requirements met"], ["Score", "num"]], rows) },
       { key: "attachments", label: "Attachments", count: files.length, html: this.files(files) },
       DocTimeline.tab(`/api/rfqs/${encodeURIComponent(rfq.id)}/timeline`, "Nothing has happened to this request yet.", rfq.id),
@@ -280,22 +337,34 @@ const DecisionPage = {
   budgetTabs(head) {
     const usage = head.usage.map((u) => `<tr><td>${this.esc(u.label)}</td><td class="num">${this.money(u.budget)}</td><td class="num">${this.money(u.spent)}</td>
       <td class="num">${this.money(u.committed)}</td><td class="num">${this.money(u.available)}</td><td class="num">${this.esc(u.used_pct)}%</td></tr>`).join("");
-    const held = head.held_orders.map((o) => `<tr><td><a href="#/purchase-orders/${encodeURIComponent(o.no)}">${this.esc(o.no)}</a></td><td>${this.esc(UI.date(o.since))}</td>
+    const held = head.held_orders.map((o) => `<tr><td><a href="#/purchase-orders/${encodeURIComponent(o.no)}">${this.esc(o.no)}</a></td><td>${this.esc(UI.listDate(o.since))}</td>
       <td class="num">${UI.listMoney(o.amount)}</td></tr>`).join("");
     return [
-      { key: "usage", label: "Usage", html: this.table("Usage", [[this.esc(head.facts[0].text || "Budget")], ["Budget", "num"], ["Actual", "num"], ["Committed", "num"], ["Available", "num"], ["Used", "num"]], usage) },
-      { key: "hold", label: "Orders on hold", count: head.held_orders.length, html: this.table("Orders on hold", [["Doc no"], ["Waiting since"], ["Amount", "num"]], held) },
-      { key: "history", label: "History", html: this.history(head.history) + (head.reason ? `<p class="dec-line">Reason: ${this.esc(head.reason)}</p>` : "") },
+      { key: "usage", label: "Usage", html: this.table("Usage", [[this.esc(head.facts[0].text || "Budget")], ["Budget", "num"], ["Spent", "num"], ["On order", "num"], ["Left", "num"], ["% used", "num"]], usage) },
+      { key: "hold", label: "Orders on hold", count: head.held_orders.length, html: this.table("Orders on hold", [["Number"], ["Waiting since"], ["Amount", "num"]], held) },
+      { key: "history", label: "History", html: this.history(head.history) },
     ];
   },
 
+  // a supplier's document types in words (the stored codes are never shown)
+  DOCUMENT_NAMES: { pan: "PAN card", gst_cert: "GST certificate", gstin: "GST certificate", msme: "MSME certificate", udyam: "MSME certificate",
+    cheque: "Cancelled cheque", bank: "Bank proof", incorporation: "Certificate of incorporation", iso: "ISO certificate" },
+
+  documentName(type) {
+    return this.DOCUMENT_NAMES[String(type || "").toLowerCase()] || UI.sentenceCase(String(type || "Document").replaceAll("_", " "));
+  },
+
   supplierTabs(head) {
-    const checks = head.checks.map((c) => `<span class="pill ${c.pass ? "pill-done" : "pill-blocked"} pill-no-dot">${this.esc(c.label)} ${c.pass ? "passed" : "failed"}</span>`).join(" ");
-    const docs = head.documents.map((d) => `<tr><td>${this.esc(d.type)}</td><td>${d.verified ? UI.pill("Verified", "done", { dot: false }) : UI.pill("Not verified", "waiting", { dot: false })}</td>
-      <td>${this.esc(d.number || "—")}</td><td>${d.expires_on ? this.esc(UI.date(d.expires_on)) : "—"}</td></tr>`).join("");
+    const verdict = (pass) => (pass ? UI.statusChip("Passed", "approved", { act: false }) : UI.statusChip("Not passed", "rejected"));
+    const checks = head.checks.map((c) => `<tr><td>${this.esc(c.label)}</td><td>${verdict(c.pass)}</td></tr>`).join("");
+    const docs = head.documents.map((d) => `<tr><td>${this.esc(this.documentName(d.type))}</td><td>${this.esc(d.number || "—")}</td>
+      <td>${d.verified ? UI.statusChip("Verified", "approved", { act: false }) : UI.statusChip("Not verified", "waiting")}</td>
+      <td>${d.expires_on ? this.esc(UI.listDate(d.expires_on)) : "—"}</td></tr>`).join("");
+    const checksPage = `#/supplier-checks?supplier=${encodeURIComponent(head.supplier_code)}`;
+    const open = Router.resolve?.(checksPage)?.restricted ? "" : `<p class="dec-line"><a href="${checksPage}">Open the supplier's checks</a></p>`;
     return [
-      { key: "documents", label: "Documents", count: head.documents.length, html: `<p class="dec-checks">${checks}</p>` + this.table("Documents", [["Document"], ["Status"], ["Number"], ["Expires"]], docs) },
-      { key: "history", label: "History", html: `<p class="dec-line"><a href="#/supplier-checks?supplier=${encodeURIComponent(head.supplier_code)}">Open the supplier's checks</a></p>` },
+      { key: "checks", label: "Checks", count: head.checks.filter((c) => !c.pass).length || null, html: this.table("Checks", [["Check"], ["Result"]], checks) + open },
+      { key: "documents", label: "Documents", count: head.documents.length, html: this.table("Documents", [["Document"], ["Number"], ["Status"], ["Expires"]], docs) },
     ];
   },
 
@@ -305,11 +374,11 @@ const DecisionPage = {
       const short = Number(l.uncovered) > 0;
       return `<tr><td class="cell-muted">${i + 1}</td><td>${this.esc(l.item_name || l.item_code)}</td><td class="num">${this.qty(l.need_qty, l.uom)}</td>
         <td class="num">${this.qty(l.usable, l.uom)}</td><td class="num">${this.qty(l.from_stock, l.uom)}</td>
-        <td class="num ${short ? "dec-bad" : ""}">${short ? this.qty(l.uncovered, l.uom) : "—"}</td><td>${l.need_by ? this.esc(UI.date(l.need_by)) : "—"}</td></tr>`;
+        <td class="num ${short ? "dec-bad" : ""}">${short ? this.qty(l.uncovered, l.uom) : "—"}</td><td>${l.need_by ? this.esc(UI.listDate(l.need_by)) : "—"}</td></tr>`;
     }).join("");
     const why = `<p class="dec-line"><button type="button" class="btn-link" data-why aria-expanded="false">Why?</button></p><div data-why-body hidden>${UI.stockInsight(check)}</div>`;
     return [
-      { key: "lines", label: "Lines", count: (check.lines || []).length, html: this.table("Lines", [["#"], ["Item"], ["Needed", "num"], ["In stock", "num"], ["Set aside", "num"], ["Short", "num"], ["Due date"]], rows) + why },
+      { key: "lines", label: "Lines", count: (check.lines || []).length, html: this.table("Lines", [["#"], ["Item"], ["Needed", "num"], ["In stock", "num"], ["Set aside", "num"], ["Short", "num"], ["Due"]], rows) + why },
       { key: "history", label: "History", html: this.history(head.history || []) },
     ];
   },

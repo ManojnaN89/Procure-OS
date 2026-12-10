@@ -16,7 +16,8 @@ const ManagerReportsView = {
     const first = this.TABS.find(([key]) => key === params.report)?.[0] || "spend";
     this.state = { report: first, team: this.TEAM.find(([key]) => key === params.team)?.[0] || "workload",
       period: params.period || "fy", start: params.start || "", end: params.end || "", plant: params.plant || "", spend: "suppliers",
-      stuck: "all" };
+      // the dashboard's Escalated deliveries figure opens its own list (?stuck=escalated)
+      stuck: params.stuck === "escalated" ? "escalated" : "all" };
     let plants = [];
     try { plants = await API.getJSON("/api/manager/reports/plants"); } catch (error) {
       container.innerHTML = error.status === 403 ? UI.noAccess({ what: "reports", error }) : UI.errorState({ title: "The reports could not load" });
@@ -170,9 +171,9 @@ const ManagerReportsView = {
   async savings(body) {
     const data = await API.getJSON(`/api/manager/reports/savings?${this.query()}`);
     const net = Number(data.net);
-    const headline = `<section class="card mgr-headline"><div class="mgr-muted">Net savings</div>
+    const how = "(contract or last price − PO price) × quantity received, before GST, net of increases";
+    const headline = `<section class="card mgr-headline"><div class="mgr-muted" title="${escapeHtml(how)}">Net savings, before GST</div>
       <div class="mgr-big${net < 0 ? " is-danger" : ""}" title="${escapeHtml(UI.wholeMoney(data.net))}">${escapeHtml(UI.compactMoney(data.net))}</div>
-      <div class="mgr-muted">(contract or last price − PO price) × qty received, before GST, net of increases</div>
       ${Number(data.standard_gap) ? `<div class="mgr-muted mgr-aside">Not counted: ${escapeHtml(UI.compactMoney(data.standard_gap))} against standard prices (no price history)</div>` : ""}</section>`;
     const chart = this.card({ title: "Net savings by month", body: ManagerKit.columns({ label: "Net savings by month", format: this.money,
       points: data.months.map((m) => ({ label: this.monthName(m.month), value: Number(m.amount) })) }) });
@@ -181,12 +182,12 @@ const ManagerReportsView = {
       cells: {
         kind: UI.tableText(o.kind_label), subject: UI.tableText(o.subject), spend: UI.moneyCell(o.spend),
         saving: o.saving == null ? '<span class="mgr-muted" title="' + escapeHtml(o.how) + '">—</span>' : `<span title="${escapeHtml(o.how)}">${UI.moneyCell(o.saving)}</span>`,
-        with: o.assigned_to ? `<span class="mgr-muted">${escapeHtml(o.assigned_to)}</span>` : "—",
+        with: o.assigned_to ? escapeHtml(o.assigned_to) : '<span class="mgr-muted">Not assigned</span>',
       },
     }));
     const opportunities = this.card({ title: "Savings opportunities", count: rows.length, cls: "mgr-flush", body: this.table("Savings opportunities", [
       { key: "kind", label: "Opportunity" }, { key: "subject", label: "Item or supplier" }, { key: "spend", label: "Spend (12 months)", numeric: true },
-      { key: "saving", label: "Possible saving", numeric: true }, { key: "with", label: "With" }], rows, { open: true }) });
+      { key: "saving", label: "Possible saving", numeric: true }, { key: "with", label: "Assigned to", width: 140 }], rows, { open: true }) });
     body.innerHTML = headline + chart + opportunities;
     const scroll = body.querySelector(".mgr-flush .suite-table-scroll");
     if (scroll) {
@@ -349,26 +350,34 @@ const ManagerReportsView = {
 
   async team_stuck(host) {
     const data = this.stuckData;
+    const escalated = data.escalated || [];
     const draw = () => {
-      const late = data.rows.filter((r) => r.late);
-      const view = this.state.stuck === "late" ? late : data.rows;
-      const rows = view.map((r) => ({
-        key: `${r.kind}:${r.ref}`,
-        cells: {
-          doc: r.link ? `<a href="${escapeHtml(r.link)}">${escapeHtml(r.doc)}</a>` : escapeHtml(r.doc), what: `<span class="mgr-wrap">${escapeHtml(r.what)}</span>`, with: escapeHtml(r.with), role: escapeHtml(r.role),
-          age: plural(r.age, "day"), next: `<span class="mgr-wrap is-narrow">${escapeHtml(r.next)}</span>`,
-        },
-      }));
-      const chips = ManagerKit.seg([{ key: "late", label: "Late deliveries", count: late.length }, { key: "all", label: "All", count: data.rows.length }], this.state.stuck, "Stuck items");
-      host.innerHTML = this.card({ title: "Stuck items", count: view.length, actions: chips, cls: "mgr-flush", body: this.table("Stuck items", [
-        { key: "doc", label: "Number" }, { key: "what", label: "What is stuck" }, { key: "with", label: "With" }, { key: "role", label: "Role" },
-        { key: "age", label: "Waiting", numeric: true }, { key: "next", label: "What it needs" }], rows, { open: true }) });
+      const view = this.state.stuck === "escalated" ? null : data.rows;
+      const chips = ManagerKit.seg([{ key: "escalated", label: "Escalated deliveries", count: escalated.length },
+        { key: "all", label: "All", count: data.rows.length }], this.state.stuck, "Stuck items");
+      host.innerHTML = view ? this.card({ title: "Stuck items", count: view.length, actions: chips, cls: "mgr-flush", body: this.table("Stuck items", [
+        { key: "doc", label: "Number", width: 170 }, { key: "what", label: "What is stuck" }, { key: "with", label: "With", width: 150 },
+        { key: "role", label: "Role", width: 120 }, { key: "age", label: "Days waiting", numeric: true, width: 110 }, { key: "next", label: "What it needs" }],
+        view.map((r) => ({
+          key: `${r.kind}:${r.ref}`,
+          values: { age: r.age },
+          cells: {
+            doc: r.link ? `<a href="${escapeHtml(r.link)}">${escapeHtml(r.doc)}</a>` : escapeHtml(r.doc), what: `<span class="mgr-wrap">${escapeHtml(r.what)}</span>`,
+            with: escapeHtml(r.with), role: escapeHtml(r.role), age: `<span title="${escapeHtml(plural(r.age, "working day"))}">${escapeHtml(r.age)}</span>`,
+            next: `<span class="mgr-wrap is-narrow">${escapeHtml(r.next)}</span>`,
+          },
+        })), { open: true }) })
+        : this.card({ title: "Escalated deliveries", count: escalated.length, actions: chips, cls: "mgr-flush", body: this.escalatedTable(escalated) });
       host.querySelector(".mgr-seg").addEventListener("click", (event) => {
         const pick = event.target.closest("[data-seg]");
-        if (pick && pick.dataset.seg !== this.state.stuck) { this.state.stuck = pick.dataset.seg; draw(); }
+        if (pick && pick.dataset.seg !== this.state.stuck) {
+          this.state.stuck = pick.dataset.seg;
+          Router.rememberFilters({ stuck: this.state.stuck === "escalated" ? "escalated" : null });
+          draw();
+        }
       });
       const scroll = host.querySelector(".mgr-flush .suite-table-scroll");
-      if (scroll) {
+      if (scroll && view) {
         scroll.dataset.bound = "1";
         UI.bindTable(scroll, { onOpen: (key, opener) => this.stuckPanel(host, data, view.find((r) => `${r.kind}:${r.ref}` === key), opener) });
       }
@@ -377,13 +386,29 @@ const ManagerReportsView = {
     draw();
   },
 
+  /** The order lines the dashboard's Escalated deliveries figure counts: 3 or more working days late, or holding up a build. */
+  escalatedTable(lines) {
+    return this.table("Escalated deliveries", [
+      { key: "po", label: "Order", width: 170 }, { key: "item", label: "Item" }, { key: "supplier", label: "Supplier", width: 200 },
+      { key: "buyer", label: "Buyer", width: 140 }, { key: "due", label: "Due", width: 90 }, { key: "late", label: "Working days late", numeric: true, width: 140 }],
+    lines.map((l) => ({
+      key: `${l.po_no}:${l.line_no}`,
+      values: { due: l.due || "", late: l.days_late },
+      cells: {
+        po: ManagerKit.docLink(l.po_no), item: UI.tableText(`Line ${l.line_no} · ${l.item}`), supplier: UI.tableText(l.supplier),
+        buyer: escapeHtml(l.buyer || "—"), due: l.due ? escapeHtml(UI.listDate(l.due)) : "—",
+        late: l.days_late ? String(l.days_late) : `<span class="mgr-muted" title="Holding up a production order that starts soon">Not yet due</span>`,
+      },
+    })));
+  },
+
   /** The panel of one stuck item: what is wrong and who has it, with Reassign or Remind for a person who may (they were the row's button). */
   stuckPanel(host, data, r, opener) {
     if (!r) return;
     const mayReassign = r.action === "reassign" && Auth.can("team.reassign");
     const panel = UI.openPreview(host, {
       id: "mgr-stuck-panel", title: r.doc, status: r.late ? FinKit.status("Late", { act: true, tone: "blocked" }) : "",
-      facets: [["With", escapeHtml(r.with)], ["Role", escapeHtml(r.role)], ["Waiting", plural(r.age, "day")]],
+      facets: [["With", escapeHtml(r.with)], ["Role", escapeHtml(r.role)], ["Waiting", plural(r.age, "working day")]],
       items: `<p>${escapeHtml(r.what)}</p>${r.next ? `<p class="mgr-muted">${escapeHtml(r.next)}</p>` : ""}`, itemsLabel: "What is stuck",
       href: r.link || "",
       footer: mayReassign ? `<button type="button" class="btn btn-primary" data-reassign="${escapeHtml(`${r.kind}:${r.ref}`)}">Reassign</button>`

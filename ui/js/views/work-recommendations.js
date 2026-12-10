@@ -290,7 +290,7 @@ const WorkRecommendations = {
             <button type="button" class="btn btn-sm" id="work-dismiss-${escapeHtml(card.id)}">Dismiss</button></div>`
             : UI.statusChip(card.status === "accepted" ? "Acted on" : "Dismissed", "draft"),
         } })) }),
-      })).join("") : UI.emptyState({ title: active !== "pending" && history === null ? "History could not load" : "No data yet", compact: true })}</div>`);
+      })).join("") : UI.emptyState({ title: active !== "pending" && history === null ? "History could not load" : active === "pending" ? "No recommendations right now" : "Nothing here yet", compact: true })}</div>`);
       host.querySelectorAll(".suite-table-scroll").forEach((table) => UI.bindTable(table));
       for (const card of rows.filter((row) => row.status === "pending")) {
         const controls = host.querySelector(`[data-work-card="${card.id}"]`);

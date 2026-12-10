@@ -65,7 +65,8 @@ const ApprovalsInbox = {
           cells: {
             doc: UI.documentNumber(row.doc_no), what: this.esc(this.what(row, key)),
             by: this.esc(row.requested_by || "—"), due: due || '<span class="cell-muted">—</span>',
-            waiting: this.esc(plural(row.waiting, "day")),
+            // working days, the unit of the dashboard's "Oldest 9 working days", in full on hover
+            waiting: `<span title="${this.esc(plural(row.waiting, "working day"))}">${this.esc(row.waiting ? plural(row.waiting, "day") : "Today")}</span>`,
             value: row.value == null ? '<span class="cell-muted">—</span>' : UI.listMoney(row.value),
             actions: UI.nextStep("Review", { href: row.href, title: `Review ${row.doc_no}` }),
           },
@@ -97,7 +98,8 @@ const ApprovalsInbox = {
       bulk.onclick = () => {
         const rows = table.selected().map((href) => ApprovalsFeed.rows.find((entry) => entry.href === href)).filter(Boolean);
         if (!rows.length) return;
-        UI.confirmInline(bulk, { question: `Approve ${plural(rows.length, "decision")}?`, onYes: () => this.approve(rows) });
+        UI.confirmInline(bulk, { question: `Approve ${plural(rows.length, "decision")}?`, onYes: () => this.approve(rows).catch((error) =>
+          UI.toast(error instanceof TypeError ? "The approval did not go through. Try again." : error.message, "error")) });
       };
     }
   },

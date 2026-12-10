@@ -18,6 +18,8 @@ from p2p.approvals import budget_overview, budget_periods
 from p2p.formulas.calendar import business_today
 from p2p.orders import opportunities, reassign, savings
 from p2p.platform import manager_reports, reference, routing, team_work
+from p2p.platform.boards import manager as manager_board
+from p2p.platform.boards.common import Env
 from p2p.platform.permissions import require, require_any
 
 router = APIRouter(prefix="/api/manager", tags=["manager"])
@@ -192,8 +194,11 @@ def team_person(code: str, db: Db, ctx: Reader) -> dict[str, Any]:
 @router.get("/team/stuck")
 def team_stuck(db: Db, ctx: Reader) -> dict[str, Any]:
     manager_reports.allowed_places(db, ctx.user_id)
-    rows = team_work.stuck(db, business_today(), reference.company_calendar(db))
-    return {"rows": rows, "buyers": reassign.buyers(db, ctx.slug)}
+    today, calendar = business_today(), reference.company_calendar(db)
+    rows = team_work.stuck(db, today, calendar)
+    # the lines the Manager board's Escalated deliveries figure counts, from the same function, so the two always agree
+    escalated = manager_board.escalated_rows(Env(db, ctx, today, calendar))
+    return {"rows": rows, "escalated": escalated, "buyers": reassign.buyers(db, ctx.slug)}
 
 
 @router.get("/team/performance")

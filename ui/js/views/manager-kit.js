@@ -1,7 +1,11 @@
 /**
- * Shared pieces of the Purchase Manager's Budgets and Reports pages: small inline-SVG charts (horizontal bars with a
- * target line, columns, stacked columns, a line), a segmented switch, a bar-in-a-cell, and the dialog that asks for a
- * choice and a reason. Read only: every figure comes from /api/manager and is drawn as given.
+ * Shared pieces of the Manager's pages: small inline-SVG charts (horizontal bars with a target line, columns, stacked
+ * columns, a line), a segmented switch, a bar-in-a-cell, the dialog that asks for a choice and a reason, and the record
+ * header pieces of the decision page. Read only: every figure comes from the server and is drawn as given.
+ *
+ * To move to the shared kit (js/ui-kit.js) and delete here once it has them: `moreItem` (UI.moreItem on the req-ui
+ * branch), `purchaseTrail` (UI.purchaseTrail names the approval step "Approval" until it is done on that branch) and
+ * `recordHeader` (UI.recordHeader should give a number it does not recognise the same document-number span).
  */
 const ManagerKit = (() => {
   const esc = (value) => escapeHtml(value);
@@ -205,5 +209,40 @@ const ManagerKit = (() => {
     return data;
   }
 
-  return { hbar, columns, stacked, line, cellBar, seg, ask, docLink, post, scale };
+  /**
+   * One row of a record header's More menu: an icon (Tabler name) and the words; `danger` (reject, cancel) is drawn in red
+   * and goes last. The shared UI.moreItem where the kit has it, else the same markup.
+   */
+  function moreItem(label, { id = "", icon = "", danger = false, data = {}, title = "" } = {}) {
+    if (typeof UI.moreItem === "function") return UI.moreItem(label, { id, icon, danger, data, title });
+    const attrs = (id ? ` id="${esc(id)}"` : "") + (title ? ` title="${esc(title)}"` : "") + Object.entries(data).map(([key, value]) =>
+      ` data-${esc(key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()))}="${esc(value)}"`).join("");
+    return `<button type="button" class="btn btn-sm${danger ? " is-danger" : ""}"${attrs}>${icon ? `<i class="ti ti-${esc(icon)}" aria-hidden="true"></i>` : ""}${esc(label)}</button>`;
+  }
+
+  /**
+   * The trail of a buying case, as UI.purchaseTrail draws it (Request, Approval, RFQ, PO, Goods received, Invoice, Paid), with
+   * the approval step named "Approval" until it is done and "Approved" after, so a step that waits never reads "Approved".
+   */
+  function purchaseTrail({ label = "Progress", stopped = false, compact = false, ...facts }) {
+    const NAMES = { request: "Request", approved: "Approved", rfq: "RFQ", po: "PO", goods: "Goods received", invoice: "Invoice", paid: "Paid" };
+    const steps = Object.entries(NAMES).filter(([key]) => facts[key]).map(([key, name]) => {
+      const { done = false, href, by, autopilot, lines = [], part = false, bad = false, title } = facts[key];
+      const who = key === "approved" ? [[autopilot ? UI.actorName("Autopilot") : by, autopilot ? "auto" : ""]] : [];
+      return { name: key === "approved" && !done ? "Approval" : name, href, done, part, bad, who, lines, title };
+    });
+    const now = stopped ? -1 : steps.findIndex((step) => !step.done);
+    return UI.recordTrail({ label, steps, now, plain: true, compact });
+  }
+
+  /** UI.recordHeader, with a number the kit does not recognise (SUP-008, Proposal 12) in the same document-number span. */
+  function recordHeader(options) {
+    const html = UI.recordHeader(options);
+    if (UI.documentInfo(options.number)) return html;
+    const plain = esc(options.number);
+    return html.replace(`<h1 class="rec-std-title">${plain}`,
+      `<h1 class="rec-std-title"><span class="document-number"><span class="doc-no">${plain}</span></span>`);
+  }
+
+  return { hbar, columns, stacked, line, cellBar, seg, ask, docLink, post, scale, moreItem, purchaseTrail, recordHeader };
 })();
