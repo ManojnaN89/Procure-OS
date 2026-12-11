@@ -590,6 +590,29 @@ def test_a_balance_under_the_limit_before_gst_closes_at_once_though_above_it_wit
     assert seen["risk"] == "low"
 
 
+def test_a_balance_above_the_limit_before_gst_waits_and_its_proposal_keeps_the_amount_with_gst(ledger: Session) -> None:
+    # Given the short-close rule and a balance of 35,200 before GST
+    ledger.execute(
+        text(
+            "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+            "spend_type, approver_chain, version, effective_from) values "
+            "('SC-01', 'short_close', 0, 25000, 'ANY', 'ANY', 'ANY', 'auto', 1, '2024-11-01'), "
+            "('SC-02', 'short_close', 25000.01, 999999999, 'ANY', 'ANY', 'ANY', 'director', 1, '2024-11-01')"
+        )
+    )
+    ledger.commit()
+    po_no, logins = _goods(ledger, qty="200", price="220", received="40")
+    seen = short_close.preview(ledger, po_no)
+
+    # When the buyer asks to close it
+    asked = short_close.ask(ledger, None, po_no, logins["keeper"], "Supplier will not deliver the rest")
+
+    # Then it waits for a person, and the proposal's value (what the one-time code limit reads) includes GST
+    assert asked["status"] == "waiting_approval"
+    value = ledger.execute(text("select value from proposal where id = :p"), {"p": asked["proposal_id"]}).scalar_one()
+    assert D(value) == D(seen["value"]) > D("35200.00")
+
+
 # ---- 7. Apex as `demo reset` and `demo populate` leave it, on 4 Dec ------------------------------------------------
 
 REVIEW_DAY = date(2026, 12, 4)
@@ -750,3 +773,31 @@ def test_apex_profile_carries_the_rows_it_loads(apex: Apex) -> None:
         )
     }
     assert ("Manager", "sod.review") in held and ("Finance", "supplier.verify_docs") in held
+
+
+@pytest.mark.shipped_demo
+def test_apex_a_manager_approved_request_is_paid_with_finance_from_1_dec_not_before(apex: Apex) -> None:
+    # Given an Apex invoice whose request the Manager approved and on which Finance holds no duty
+    db_ = apex.db
+    manager = db_.execute(text("select code from org_user where designation = 'Manager'")).scalar_one()
+    finance = db_.execute(text("select code from org_user where designation = 'Finance'")).scalar_one()
+    found = None
+    for (no,) in db_.execute(
+        text(
+            "select distinct il.invoice_no from invoice_line il join po_line pl on pl.po_no = il.po_no "
+            "and pl.line_no = il.po_line_no join approval_step s on s.request_no = pl.request_no "
+            "where s.status = 'approved' and s.acted_by = :m order by il.invoice_no"
+        ),
+        {"m": manager},
+    ):
+        people = runs._item_people(db_, invoice_no=str(no))  # noqa: SLF001 - the payer check of every run
+        if not any(finance in holders for holders in people.values()):
+            found = people
+            break
+    assert found is not None and manager in found["request_approver"]
+    steps = [{finance}, {manager}]
+
+    # Then from 1 Dec Finance is the independent signer of an 8 lakh run, and until 30 Nov the item was left out
+    assert runs._verdict(db_, found, steps, sod_rules.rules_on(db_, REVIEW_DAY)) is None  # noqa: SLF001
+    assert runs._verdict(db_, found, steps, sod_rules.rules_on(db_, date(2026, 11, 30))) is not None  # noqa: SLF001
+    assert approval_rules.find_rule(db_, "payment_run", EIGHT_LAKH, REVIEW_DAY).roles == ("finance", "manager")
