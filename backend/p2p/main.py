@@ -61,6 +61,7 @@ from p2p.platform.permissions import Refused
 from p2p.platform.price_api import router as price_router
 from p2p.platform.prospect_api import router as prospect_router
 from p2p.platform.quote_api import router as quote_router
+from p2p.platform.negotiation_api import router as negotiation_router
 from p2p.platform.reconciliation_api import router as reconciliation_router
 from p2p.platform.record_history_api import router as record_history_router
 from p2p.platform.returns_api import router as returns_router
@@ -170,6 +171,7 @@ app.include_router(mrp_setup_router)
 app.include_router(prospect_router)
 app.include_router(price_router)
 app.include_router(quote_router)
+app.include_router(negotiation_router)
 app.include_router(order_router)
 app.include_router(agent_router)
 app.include_router(approval_link_router)
