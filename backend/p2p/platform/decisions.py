@@ -25,6 +25,13 @@ from p2p.platform.rows import rows
 from p2p.requests import drafts
 
 
+def _supplier_link(invitations: dict[str, int], key: str, code: str) -> str:
+    """A supplier that came through its invitation is checked on Finance's Suppliers page; the rest on the old one."""
+    if key == "to_verify" and code in invitations:
+        return f"#/finance-suppliers/{invitations[code]}"
+    return f"#/supplier-checks?supplier={code}"
+
+
 def _waited(since: datetime | None, today: date, calendar: BusinessCalendar) -> int:
     """Working days from the day the decision started waiting (in India's day) up to the business day."""
     return 0 if since is None else working_days_between(since.astimezone(IST).date(), today, calendar)
@@ -342,6 +349,10 @@ def inbox(db: Session, user_id: int, today: date, calendar: BusinessCalendar) ->
             )
         )
     supplier_work = supplier_status.onboarding_queue(db, user_id, today)
+    invitations = {
+        str(r["supplier_code"]): int(r["id"])
+        for r in rows(db, "select supplier_code, id from supplier_invitation where supplier_code is not null")
+    }
     for key, kind, title in (
         ("to_verify", "supplier.check", "Supplier checks"),
         ("to_activate", "supplier.activate", "Supplier activation"),
@@ -355,7 +366,7 @@ def inbox(db: Session, user_id: int, today: date, calendar: BusinessCalendar) ->
                     title,
                     what=supplier["name"] or supplier["id"],
                     record=supplier["id"],
-                    link=f"#/supplier-checks?supplier={supplier['id']}",
+                    link=_supplier_link(invitations, key, supplier["id"]),
                     since=None,
                     today=today,
                     calendar=calendar,

@@ -393,6 +393,7 @@ def checks_passed(db: Session, tenant: str, code: str, user_id: int, *, today: d
             document_ids=proofs,
             note="Finance review: all checks done",
             onboarding=True,
+            via_review=True,
         )
     except prospects.ProspectError as exc:
         raise SupplierError(str(exc), exc.status) from None

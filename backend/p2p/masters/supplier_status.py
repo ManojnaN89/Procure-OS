@@ -152,7 +152,10 @@ def new_suppliers(db: Session) -> list[dict[str, Any]]:
                        identity_checked_at is not null as identity_checked,
                        (select count(*) from supplier_document d
                         where d.supplier_code = supplier.code and d.verified is not true) as unverified_documents
-                from supplier where status = any(:new) order by name, code
+                from supplier where status = any(:new)
+                and not exists (select 1 from supplier_invitation i where i.supplier_code = supplier.code
+                                and i.status in ('rejected', 'more_requested'))
+                order by name, code
                 """),
             {"new": list(NEW)},
         ).mappings()

@@ -421,6 +421,9 @@ def supplier(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any
     flags = [flag("red", r) for r in reasons]
     if s["shared_bank"]:
         flags.append(flag("red", f"Bank account is shared with {s['shared_bank']}"))
+    from p2p.masters import onboarding_checks  # noqa: PLC0415
+
+    flags += [flag("red", why) for why in onboarding_checks.flags(db, ref)]  # only a real risk is listed
     checker = supplier_status.checked_identity(db, ref, ctx.user_id)
     if checker:
         flags.append(flag("red", supplier_status.CHECKER_ACTIVATES))

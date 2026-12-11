@@ -72,7 +72,9 @@ from p2p.platform.supplier_agent_api import router as supplier_agent_router
 from p2p.platform.supplier_checks_api import router as supplier_checks_router
 from p2p.platform.supplier_controls_api import router as supplier_controls_router
 from p2p.platform.supplier_link_api import router as supplier_link_router
+from p2p.platform.supplier_onboarding_api import router as supplier_onboarding_router
 from p2p.platform.supplier_portal_api import router as supplier_portal_router
+from p2p.platform.supplier_registration_api import router as supplier_registration_router
 from p2p.platform.trace_api import router as trace_router
 from p2p.platform.ui_api import router as ui_router
 from p2p.platform.ui_api import sockets as ui_sockets
@@ -179,6 +181,8 @@ app.include_router(supplier_link_router)
 app.include_router(supplier_portal_router)
 app.include_router(contract_link_router)
 app.include_router(bank_details_link_router)
+app.include_router(supplier_registration_router)
+app.include_router(supplier_onboarding_router)
 app.include_router(period_rfq_router)
 app.include_router(combine_router)
 app.include_router(payment_router)

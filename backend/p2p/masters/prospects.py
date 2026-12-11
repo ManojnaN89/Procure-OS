@@ -303,8 +303,10 @@ def check_identity(
     document_ids: list[int],
     note: str,
     onboarding: bool = False,
+    via_review: bool = False,
 ) -> dict[str, Any]:
-    """Record the independent identity check of a draft or prospect before activation."""
+    """Record the independent identity check of a draft or prospect before activation. A supplier that came through
+    the registration form is checked on Finance's review page only (masters/onboarding_checks.py, `via_review`)."""
     if not permissions.can_anywhere(db, user_id, VERIFY):
         raise ProspectError("you need permission to verify suppliers", 403)
     row = db.execute(
@@ -319,6 +321,11 @@ def check_identity(
         raise ProspectError(f"{code} is {row[0]}; only drafts and prospects can have their identity checked", 409)
     if row[1] is not None:
         raise ProspectError(f"{code}'s identity is already checked", 409)
+    if (
+        not via_review
+        and db.execute(text("select 1 from supplier_invitation where supplier_code = :c"), {"c": code}).first()
+    ):
+        raise ProspectError(f"{code} registered through its invitation: Finance checks it on the Suppliers page", 409)
     method, note = method.strip(), note.strip()
     if not method:
         raise ProspectError("a verification method is needed")
