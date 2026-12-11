@@ -6,6 +6,7 @@
  * selection shown in the recommendation banner is the supplier's own total when one supplier gets every item, else a count.
  */
 import { saveAward } from "./rfq-compare.js";
+import { askSmallAward } from "./rfq-small-award.js";
 
 const esc = (value) => escapeHtml(value ?? "");
 const money = (value) => (value == null || value === "" ? "—" : UI.money(value, true));
@@ -192,6 +193,18 @@ export function wirePicks(view, host, r, model) {
     const warnings = awardWarnings(r, entries, leftOut).filter((w) => !failing.length || !/after the need-by/.test(w));
     const extraReason = warnings.some((w) => /after the need-by|qualify and/.test(w));
     const verb = r.kind === "period" ? "Propose award" : "Award";
+    if (r.kind !== "period") { // the company's small-decision limits: a side panel instead of the dialog (owner, 12 Dec)
+      const sent = await API.postJSON(`/api/rfqs/${encodeURIComponent(r.id)}/award/preview`, payload).catch(() => null);
+      const preview = sent?.ok ? sent.data : null;
+      if (preview?.rule_in_force && preview.kind !== "recommended") {
+        const first = entries[0];
+        const answer = await askSmallAward({ preview, title, reasons: r.comparison.award_reasons || [],
+          sub: `${r.id} · ${first.line.name}${entries.length > 1 ? ` and ${plural(entries.length - 1, "more item")}` : ` · ${UI.quantity(first.qty, first.line.uom)}`}` });
+        if (!answer || !button.isConnected) return;
+        await saveAward(view, host, r, button, note, { ...payload, reason: answer.note, reason_code: answer.code || undefined });
+        return;
+      }
+    }
     const covered = new Set(entries.map(({ line }) => line.rfq_line_no)).size;
     const completes = r.kind === "period" || covered >= open.length;
     const answer = await askAward({ r, title, kind, failures, warnings, mine: chosen.length === 1 ? chosen[0] : null,
