@@ -32,4 +32,4 @@ Decide only work assigned to you. Another person must decide your own request, o
 
 ## Monthly review
 
-**Approvals, Monthly review** lists what people did below the approval limits in a month: exceptions allowed with a reason, small decisions, payment runs Finance signed alone, new suppliers paid soon after activation, unmatched bank lines. Read it, add a note if you wish and choose **Mark reviewed**; that is the evidence an auditor asks for. The Admin reviews what you allowed yourself.
+**Monthly review**, next to **Approvals**, lists what people did below the approval limits in a month: exceptions allowed with a reason, small decisions, payment runs Finance signed alone, new suppliers paid soon after activation, unmatched bank lines. Read it, add a note if you wish and choose **Mark reviewed**; that is the evidence an auditor asks for. The Admin reviews what you allowed yourself.

@@ -39,7 +39,7 @@ For period prices, choose **New RFQ**, fill in the period and items, then choose
 
 Where your company has set limits, you decide some things yourself and give a reason each time; each goes on the Manager's monthly review.
 
-- **Award to a supplier other than the recommended one:** the panel shows the extra cost against the recommended supplier and your limit. Inside it, you award. Above it, **Send for approval** goes to the Manager with your reason.
-- **A late quote:** with stock cover, up to the days and value limit, you decide; beyond them Operations does; with no cover, or cover not known, the Manager does.
-- **A related supplier, or your own request:** always the Manager's, whatever the amount.
-- **A supplier's price rise:** the panel shows the rise on the line and on the order so far. Inside the limit you accept with a reason; above it, or on a contract item, the Manager decides.
+- Award to a supplier other than the recommended one: the panel shows the extra cost against the recommended supplier and your limit. Inside it, you award. Above it, **Send for approval** goes to the Manager with your reason.
+- A late quote: with stock cover, up to the days and value limit, you decide; beyond them Operations does; with no cover, or cover not known, the Manager does.
+- A related supplier, or your own request: always the Manager's, whatever the amount.
+- A supplier's price rise: the panel shows the rise on the line and on the order so far. Inside the limit you accept with a reason; above it, or on a contract item, the Manager decides.
