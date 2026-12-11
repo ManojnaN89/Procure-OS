@@ -274,6 +274,10 @@ def test_two_percent_exactly_is_inside_and_a_paisa_over_waits_for_the_manager(sh
     got = confirmation.decide(shop, shop.info["slug"], change, logins["buyer"], accept=True, note="Cost rose")
 
     assert got["status"] == "waiting_approval" and _uses(shop) == []  # the Manager decides it; nothing is used
+    (check,) = shop.execute(
+        text("select rule_version, after from audit_event where action = 'small_decision.escalated'")
+    ).all()
+    assert check[0] == "SMALL-3 v1" and "2.01% (limit 2%)" in check[1]["why"]
 
 
 def test_a_contract_item_is_the_managers_whatever_the_size(shop: Session, outbox: Outbox) -> None:
@@ -448,6 +452,11 @@ def test_a_late_quote_beyond_seven_days_with_cover_is_operations_in_their_inbox_
     refused = client.post(f"/api/admin/proposals/{got.proposal_id}/approve", json={"note": "x"},
                           headers=_headers(slug, manager, "Manager"))  # fmt: skip
     assert refused.status_code == 403
+
+    page = client.get(f"/api/approvals/decision/award/{rfq}", headers=_headers(slug, ops, "Operations"))
+    assert page.status_code == 200, page.text
+    assert page.json()["can"]["approve"] is True and "Above the Buyer's limit" in page.json()["why"]
+    assert client.get(f"/api/rfqs/{rfq}", headers=_headers(slug, ops, "Operations")).status_code == 200  # its details
 
     # And when Operations agrees, the award is made and the use is on the Manager's monthly review
     done = client.post(f"/api/admin/proposals/{got.proposal_id}/approve", json={"note": "We hold 30 days"},

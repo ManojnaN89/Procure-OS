@@ -1226,8 +1226,17 @@ def decide(
         return _reject(db, tenant, ch, user_id, why)
     small = small_decisions.judge_price(db, ch, business_today(), user_id) if ch["kind"] == "price" else None
     if small is not None and not small.verdict.within:
-        # above the buyer's limit, or a contract item: the Manager decides (owner, 12 Dec)
-        return _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
+        # above the buyer's limit, a contract item, a related supplier or the buyer's own request: the Manager decides
+        # (owner, 12 Dec); the check and the rule version it used are kept
+        referred = _ask_for_price_approval(db, tenant, ch, user_id, note, require_person=True)
+        audit.record(
+            db, user(user_id), small_rules.ESCALATED, "po", ch["po_no"],
+            after={"kind": "price_rise", "change": int(ch["id"]), "decider": small.decider, "why": small.verdict.why,
+                   "rise_pct": str(small.line_pct), "order_pct": str(small.order_pct)},
+            rule_version=small.rule.label,
+        )  # fmt: skip
+        db.commit()
+        return referred
     inside = small is not None  # a rise inside the company's limit is the buyer's, even on an order the buyer made
     if ch["kind"] == "price" and not inside and _maker_raises_price(db, ch, user_id):
         # the buyer of the order is one who made it: another person decides (segregation of duties); never automatically

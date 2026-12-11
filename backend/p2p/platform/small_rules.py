@@ -19,6 +19,7 @@ from p2p.platform import audit
 from p2p.platform.sod import Actor
 
 USED = "small_decision.used"
+ESCALATED = "small_decision.escalated"  # a check that sent a decision above the person, with the rule version it used
 MANAGER_USED = "small_decision.manager_used"  # a decision the Manager took that is always theirs (for the Admin's list)
 LABELS = {
     "award_other": "Other supplier",

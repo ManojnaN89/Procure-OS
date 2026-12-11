@@ -84,6 +84,7 @@ from p2p.platform.permissions import (
     ORDER_PAGE,
     QUOTATIONS,
     SCREENS,
+    WORDS,
     PermissionDenied,
     can,
     can_any,
@@ -2039,7 +2040,11 @@ def _latest_award(db: Session, rfq_no: str) -> dict[str, Any]:
     return {"awarded_on": row[0].isoformat() if row and row[0] else None, "awarded_by": row[1] if row else None}
 
 
-@router.get("/rfqs/{no}", dependencies=[reads("quotations")])
+# whoever may decide a late quote below the Manager (Operations) reads the quotation request on the decision page
+RFQ_READERS = Depends(require_any(*SCREENS["quotations"], short_award.LATE_PERMISSION, what=WORDS["quotations"]))
+
+
+@router.get("/rfqs/{no}", dependencies=[RFQ_READERS])
 def get_rfq(no: str, db: Db, ctx: Ctx) -> dict[str, Any]:
     rows = _rows(
         db,
