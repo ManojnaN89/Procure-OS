@@ -314,55 +314,73 @@ def _person(db: Session, stored: str | None) -> str | None:
     return (org_code_of(db, int(raw)) or raw) if raw.isdigit() else raw
 
 
-def _bank_people(db: Session, supplier: str | None) -> set[str]:
-    """Who entered or asked for the supplier's bank account now in use (never its verifier: that is the control)."""
-    if not supplier:
-        return set()
-    stored = db.execute(
-        text("select submitted_by from supplier_bank_account where supplier_code = :c and coalesce(verified, false)"),
-        {"c": supplier},
-    ).scalars()
+def _people_of(db: Session, stored: Any) -> set[str]:
     return {p for s in stored if (p := _person(db, s))}
 
 
+def _bank_people(db: Session, supplier: str | None) -> set[str]:
+    """Who entered the supplier's bank account now in use, or asked for it through a bank-details link (never its
+    verifier: verifying is the control)."""
+    if not supplier:
+        return set()
+    stored = db.execute(
+        text(
+            "select submitted_by from supplier_bank_account where supplier_code = :c and coalesce(verified, false) "
+            "union select l.asked_by from bank_details_link l join supplier_bank_candidate c on c.id = l.candidate_id "
+            "where c.supplier_code = :c and c.status = 'live'"
+        ),
+        {"c": supplier},
+    ).scalars()
+    return _people_of(db, stored)
+
+
 def _order_people(db: Session, po_nos: set[str]) -> tuple[set[str], set[str]]:
-    """The orders' makers (buyers) and the people who approved them."""
+    """The orders' makers (`orders/workflow.makers`: buyer, submitter, reviser, awarder and the rest) and the people who
+    approved them."""
+    from p2p.orders import workflow as po_workflow  # noqa: PLC0415 - orders build on approvals, not on payments
+
     if not po_nos:
         return set(), set()
-    makers = db.execute(text("select buyer from po where no = any(:p) and buyer is not null"), {"p": list(po_nos)})
+    makers: set[str] = set()
+    for po in db.execute(text("select * from po where no = any(:p)"), {"p": list(po_nos)}).mappings():
+        makers |= po_workflow.makers(db, dict(po))
     approvers = db.execute(
         text("select acted_by from po_approval_step where po_no = any(:p) and status = 'approved' and acted_by is not null"),
         {"p": list(po_nos)},
-    )  # fmt: skip
-    return {str(r[0]) for r in makers}, {str(r[0]) for r in approvers}
+    ).scalars()  # fmt: skip
+    return makers, _people_of(db, approvers)
+
+
+# the requests behind an invoice: the line's own request and every request a combined line buys for (0259)
+_INVOICE_REQUESTS = """
+select pl.request_no as no from invoice_line il join po_line pl on pl.po_no = il.po_no and pl.line_no = il.po_line_no
+ where il.invoice_no = :n and pl.request_no is not null
+union
+select s.request_no from invoice_line il join po_line_source s on s.po_no = il.po_no and s.po_line_no = il.po_line_no
+ where il.invoice_no = :n and s.status <> 'cancelled'
+"""
 
 
 def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int | None = None) -> dict[str, set[str]]:
-    """Who already has a duty on an item: its requests' requesters and on-behalf people and approvers, the orders' makers
-    and approvers, the goods' receivers, the service's confirmer, the invoice's approver, the advance's requester and who
-    entered the supplier's bank account."""
+    """Who already has a duty on an item: its requests' requesters, on-behalf people and approvers, the orders' makers
+    and approvers, the goods' receivers, the service's confirmer, everyone who approved the invoice or released one of
+    its holds, the advance's requester, and who entered or asked for the supplier's bank account."""
     out = _no_people()
     if invoice_no:
         for r in db.execute(
-            text(
-                "select q.requester, q.on_behalf_of from invoice_line il "
-                "join po_line pl on pl.po_no = il.po_no and pl.line_no = il.po_line_no "
-                "left join request q on q.no = pl.request_no where il.invoice_no = :n"
-            ),
+            text(f"select requester, on_behalf_of from request where no in ({_INVOICE_REQUESTS})"),  # noqa: S608 - constant
             {"n": invoice_no},
         ):
             out["requester"].update(str(c) for c in r if c)
-        out["request_approver"].update(
-            str(r[0])
-            for r in db.execute(
+        out["request_approver"] = _people_of(
+            db,
+            db.execute(
                 text(
-                    "select distinct s.acted_by from invoice_line il "
-                    "join po_line pl on pl.po_no = il.po_no and pl.line_no = il.po_line_no "
-                    "join approval_step s on s.request_no = pl.request_no "
-                    "where il.invoice_no = :n and s.status = 'approved' and s.acted_by is not null"
+                    f"select distinct acted_by from approval_step where request_no in ({_INVOICE_REQUESTS}) "  # noqa: S608
+                    "and status = 'approved' and acted_by is not null"
                 ),
                 {"n": invoice_no},
-            )
+            ).scalars(),
         )
         po_nos = {
             str(r[0])
@@ -394,14 +412,22 @@ def _item_people(db: Session, *, invoice_no: str | None = None, request_id: int 
                 {"n": invoice_no},
             )
         )
-        # invoice.approved_by is who released its block or approved the bill, stored as a user id
-        head = db.execute(
-            text("select approved_by, supplier_code from invoice where no = :n"), {"n": invoice_no}
-        ).first()
-        if head is not None:
-            if approver := _person(db, head[0]):
-                out["invoice"].add(approver)
-            out["bank"] = _bank_people(db, head[1])
+        # who approved the bill or released a hold: the last one is on the invoice, every earlier one on its match rows
+        # and approval steps (a later release overwrites invoice.approved_by)
+        out["invoice"] = _people_of(
+            db,
+            db.execute(
+                text(
+                    "select approved_by from invoice where no = :n and approved_by is not null "
+                    "union select resolved_by from match_result where invoice_no = :n and resolved_by is not null "
+                    "union select acted_by from invoice_approval_step where invoice_no = :n and status = 'approved' "
+                    "and acted_by is not null"
+                ),
+                {"n": invoice_no},
+            ).scalars(),
+        )
+        supplier = db.execute(text("select supplier_code from invoice where no = :n"), {"n": invoice_no}).scalar()
+        out["bank"] = _bank_people(db, supplier)
     if request_id is not None:
         row = db.execute(
             text(
@@ -487,49 +513,76 @@ def _run_steps(db: Session, run_no: str, *, signed_only: bool = False) -> list[s
     return out
 
 
-def _payment_people(db: Session, pay_no: str, pay_type: str) -> dict[str, set[str]]:
-    """Everyone with a duty on any part of one payment (an advance, or the invoices it pays)."""
-    people = _no_people()
-    if pay_type == "advance":
-        request_id = db.execute(text("select request_id from advance where payment_no = :p"), {"p": pay_no}).scalar()
-        return _item_people(db, request_id=int(request_id)) if request_id is not None else people
-    for no in db.execute(
+def _items(
+    db: Session, run_no: str, pay_no: str | None = None
+) -> list[tuple[str, str | None, str, dict[str, set[str]]]]:
+    """What the duty test judges, one by one: each invoice a payment covers, and each advance (payment, invoice or None,
+    the item's name, its people). The same unit everywhere: planning, each approval step, the file and the recorder."""
+    out: list[tuple[str, str | None, str, dict[str, set[str]]]] = []
+    for p in db.execute(
         text(
-            "select a.invoice_no from payment_allocation a join invoice i on i.no = a.invoice_no "
-            "where a.payment_no = :p and a.amount > 0 and i.type = 'invoice'"
+            "select no, type, po_no from payment where run_no = :r and (cast(:p as text) is null or no = :p) order by no"
         ),
-        {"p": pay_no},
-    ).scalars():
-        got = _item_people(db, invoice_no=str(no))
-        for key in people:
-            people[key] |= got[key]
-    return people
+        {"r": run_no, "p": pay_no},
+    ).mappings():
+        if p["type"] == "advance":
+            request_id = db.execute(
+                text("select request_id from advance where payment_no = :p"), {"p": p["no"]}
+            ).scalar()
+            people = _item_people(db, request_id=int(request_id)) if request_id is not None else _no_people()
+            out.append((str(p["no"]), None, str(p["po_no"] or p["no"]), people))
+            continue
+        for invoice_no in db.execute(
+            text(
+                "select a.invoice_no from payment_allocation a join invoice i on i.no = a.invoice_no "
+                "where a.payment_no = :p and i.type = 'invoice' order by a.invoice_no"
+            ),
+            {"p": p["no"]},
+        ).scalars():
+            out.append((str(p["no"]), str(invoice_no), str(invoice_no), _item_people(db, invoice_no=str(invoice_no))))
+    return out
 
 
-def _payments(db: Session, run_no: str) -> list[tuple[str, str, dict[str, set[str]]]]:
-    """Each payment of the run: its number, the item to name and its people."""
-    return [
-        (str(p["no"]), str(p["po_no"] or p["no"]), _payment_people(db, str(p["no"]), str(p["type"])))
-        for p in db.execute(
-            text("select no, type, po_no from payment where run_no = :r order by no"), {"r": run_no}
-        ).mappings()
-    ]
+def _drop_unpaid(
+    db: Session, run_no: str, steps: list[set[str]], actor: Actor, *, preview_tds: bool = False
+) -> list[dict[str, str]]:
+    """Take out each item these signers may not pay (an invoice leaves its payment, which is worked out again; an
+    advance leaves with its payment), with the reason. The run may shrink, never grow."""
+    run_date = db.execute(text("select run_date from payment_run where no = :r"), {"r": run_no}).scalar_one()
+    rules = sod_rules.rules_on(db, run_date)
+    out: list[dict[str, str]] = []
+    changed: set[str] = set()
+    for pay_no, invoice_no, item, people in _items(db, run_no):
+        why = _verdict(db, people, steps, rules)
+        if not why:
+            continue
+        if invoice_no is None:
+            _remove_payment(db, run_no, pay_no, why, actor)
+        else:
+            _remove_invoice(db, run_no, pay_no, invoice_no, why, actor)
+            changed.add(pay_no)
+        out.append({"item": item, "reason": why})
+    for pay_no in sorted(changed):
+        _rebuild_payment(db, run_no, pay_no, actor, preview_tds=preview_tds)
+    if out:
+        _after_shrink(db, run_no, actor)
+    return out
 
 
 def independent_signed(db: Session, payment_no: str) -> bool:
-    """True when someone who signed the payment's run holds none of its duties (the test the bank file and the recorder
-    follow: whoever approved an invoice may file and record it when an independent person signed the run)."""
+    """True when every item of the payment has someone who signed its run and holds none of its duties (the test the
+    bank file and the recorder follow: whoever approved an invoice may file and record it when an independent person
+    signed the run)."""
     run = db.execute(
-        text(
-            "select p.run_no, p.type, r.run_date from payment p join payment_run r on r.no = p.run_no where p.no = :p"
-        ),
+        text("select p.run_no, r.run_date from payment p join payment_run r on r.no = p.run_no where p.no = :p"),
         {"p": payment_no},
     ).first()
     if run is None:
         return False
     steps = _run_steps(db, str(run[0]), signed_only=True)
-    rules = sod_rules.rules_on(db, run[2])
-    return bool(steps) and _verdict(db, _payment_people(db, payment_no, str(run[1])), steps, rules) is None
+    rules = sod_rules.rules_on(db, run[1])
+    items = _items(db, str(run[0]), payment_no)
+    return bool(steps) and all(_verdict(db, people, steps, rules) is None for *_, people in items)
 
 
 def _log_shared(db: Session, run_no: str, run_date: date, actor: Actor) -> None:
@@ -538,7 +591,7 @@ def _log_shared(db: Session, run_no: str, run_date: date, actor: Actor) -> None:
     rules = sod_rules.rules_on(db, run_date)
     signers = sorted({p for step in _run_steps(db, run_no, signed_only=True) for p in step})
     uses: dict[tuple[str, str], list[str]] = {}
-    for _, item, people in _payments(db, run_no):
+    for _, _, item, people in _items(db, run_no):
         for payer in signers:
             for key, _rule in _ties(people, payer, rules, (sod_rules.NEEDS_INDEPENDENT, sod_rules.ALLOWED_LOGGED)):
                 uses.setdefault((payer, key), []).append(item)
@@ -786,7 +839,7 @@ def propose_run(
         rule, steps, total, conflicts = _automatic_chain(db, run_no, run_date, total, actor, preview_tds=True)
     else:
         rule, steps = _resolve_run_chain(db, run_date, total, proposer, maker=maker)
-        steps = _with_cosigner(db, run_date, total, steps, [people for _, _, people in _payments(db, run_no)], maker)
+        steps = _with_cosigner(db, run_date, total, steps, [people for *_, people in _items(db, run_no)], maker)
         conflicts = _leave_out_conflicts(db, run_no, steps, actor)
         total = _run_total(db, run_no)
     left_out.extend(conflicts)
@@ -944,21 +997,11 @@ def _automatic_chain(
     left_out: list[dict[str, str]] = []
     while True:
         rule, steps = _resolve_run_chain(db, run_date, total, None)
-        allocations = _invoice_allocations(db, run_no)
-        people_of = {invoice_no: _item_people(db, invoice_no=invoice_no) for _, invoice_no in allocations}
-        steps = _with_cosigner(db, run_date, total, steps, list(people_of.values()), None)
-        rules = sod_rules.rules_on(db, run_date)
-        changed = set()
-        for pay_no, invoice_no in allocations:
-            why = _verdict(db, people_of[invoice_no], _step_people(steps), rules)
-            if why:
-                _remove_invoice(db, run_no, pay_no, invoice_no, why, actor)
-                left_out.append({"item": invoice_no, "reason": why})
-                changed.add(pay_no)
-        if not changed:
+        steps = _with_cosigner(db, run_date, total, steps, [people for *_, people in _items(db, run_no)], None)
+        dropped = _drop_unpaid(db, run_no, _step_people(steps), actor, preview_tds=preview_tds)
+        if not dropped:
             return rule, steps, total, left_out
-        for pay_no in sorted(changed):
-            _rebuild_payment(db, run_no, pay_no, actor, preview_tds=preview_tds)
+        left_out.extend(dropped)
         _require_items(db, run_no)
         total = _run_total(db, run_no)
 
@@ -1116,14 +1159,7 @@ def _leave_out_conflicts(
     db: Session, run_no: str, steps: list[approval_rules.Step], actor: Actor
 ) -> list[dict[str, str]]:
     """Items no signer of this run may pay: one holds a blocked duty on it, or none holds no duty on it (12.1.4)."""
-    run_date = db.execute(text("select run_date from payment_run where no = :r"), {"r": run_no}).scalar_one()
-    rules = sod_rules.rules_on(db, run_date)
-    out: list[dict[str, str]] = []
-    for pay_no, item, people in _payments(db, run_no):
-        if why := _verdict(db, people, _step_people(steps), rules):
-            _remove_payment(db, run_no, pay_no, why, actor)
-            out.append({"item": item, "reason": why})
-    return out
+    return _drop_unpaid(db, run_no, _step_people(steps), actor)
 
 
 def _left_out_task(db: Session, tenant: str | None, run_no: str, user_id: int, rows: list[dict[str, str]]) -> None:
@@ -1592,7 +1628,7 @@ def _sod_at_approval(db: Session, run_no: str) -> None:
     run_date = db.execute(text("select run_date from payment_run where no = :r"), {"r": run_no}).scalar_one()
     rules = sod_rules.rules_on(db, run_date)
     steps = _run_steps(db, run_no)
-    bad = [f"{item}: {why}" for _, item, people in _payments(db, run_no) if (why := _verdict(db, people, steps, rules))]
+    bad = [f"{item}: {why}" for *_, item, people in _items(db, run_no) if (why := _verdict(db, people, steps, rules))]
     if bad:
         raise InvoiceError(
             "segregation of duties: " + "; ".join(bad[:5]) + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")
@@ -1639,6 +1675,8 @@ def generate_file(db: Session, run_no: str, user_id: int) -> str:
     if business_today() > run["run_date"]:
         raise InvoiceError("a run cannot be filed after its date")
     recheck(db, run_no, user(user_id))
+    # the facts may have changed since the last signature: each item still needs a signer free of its duties
+    _drop_unpaid(db, run_no, _run_steps(db, run_no, signed_only=True), user(user_id))
     run = db.execute(text("select * from payment_run where no = :n"), {"n": run_no}).mappings().one()
     if run["status"] == "cancelled":
         raise InvoiceError(f"{run_no} is cancelled: nothing was left to pay")

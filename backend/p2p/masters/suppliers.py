@@ -662,7 +662,11 @@ def verify_candidate(
     methods = verification_methods(db)
     if method not in methods:
         raise SupplierError(f"the method must be one of {', '.join(methods)}")
-    if row[2] == str(user_id):
+    asked = db.execute(
+        text("select 1 from bank_details_link where candidate_id = :i and asked_by in (:u, :pu) limit 1"),
+        {"i": candidate_id, "u": str(user_id), "pu": f"user:{user_id}"},
+    ).first()  # who sent the supplier the bank-details link asked for this account (owner, 12 Dec)
+    if row[2] == str(user_id) or asked:
         raise SupplierError(
             "segregation of duties: the person who entered or asked for a bank account cannot verify it", 403
         )

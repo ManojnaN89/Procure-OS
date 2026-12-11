@@ -210,10 +210,10 @@ def test_branch_gstin_in_another_state_expects_igst(ledger: Session, outbox: Out
 
 
 def test_the_goods_receiver_cannot_approve_the_run_that_pays_it(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    # given an approved invoice whose goods the run's approver (U5) received
+    # given an approved invoice whose goods the run's approver (the director U1) received
     finance, _, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
-    ledger.execute(text("update goods_receipt set received_by = 'U5'"))
+    ledger.execute(text("update goods_receipt set received_by = 'U1'"))
     _due_on(ledger, inv_no, date(2026, 11, 12))
 
     # when a run is planned, then the item is left out and nothing is left to pay
@@ -225,7 +225,7 @@ def test_the_goods_receiver_cannot_approve_the_run_that_pays_it(ledger: Session,
 def test_the_request_approver_may_approve_the_run_that_pays_it_and_it_is_logged(  # noqa: F811
     ledger: Session, outbox: Outbox
 ) -> None:
-    # given an approved invoice whose request the run's approver (U5) approved (owner, 12 Dec: no payment conflict)
+    # given an approved invoice whose request the run's approver (U1) approved (owner, 12 Dec: no payment conflict)
     finance, approver, _ = _people(ledger)
     _, inv_no = _two_suppliers(ledger)
     request_no = ledger.execute(
@@ -240,7 +240,7 @@ def test_the_request_approver_may_approve_the_run_that_pays_it_and_it_is_logged(
     ledger.execute(
         text(
             "insert into approval_step (request_no, round, step, role, approver, status, acted_by) "
-            "values (:r, 1, 1, 'manager', 'U5', 'approved', 'U5')"
+            "values (:r, 1, 1, 'manager', 'U1', 'approved', 'U1')"
         ),
         {"r": request_no},
     )
@@ -256,7 +256,7 @@ def test_the_request_approver_may_approve_the_run_that_pays_it_and_it_is_logged(
         text("select after->>'pair', after->>'who' from audit_event where action = 'sod.exception' and entity_id = :r"),
         {"r": run_no},
     ).all()
-    assert ("request_approver+payer", "U5") in logged
+    assert ("request_approver+payer", "U1") in logged
 
 
 # ---- 8. an invoice before the goods -----------------------------------------------------------

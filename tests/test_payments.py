@@ -26,7 +26,9 @@ client = TestClient(app)
 
 
 def _payment_rules(ledger_: Session) -> None:
-    """The rule that names who approves a run and an advance (the tests' company has only order rules)."""
+    """The rule that names who approves a run and an advance (the tests' company has only order rules). The director
+    (U1) signs runs and approves advances: the procurement head approves every order, and approving an order is a payer
+    duty (owner, 12 Dec), so the procurement head never signs alone for those orders."""
     ledger_.execute(
         text(
             "insert into approver_role (role, source, value) values ('procurement_head', 'designation', 'Head - Procurement'), "
@@ -37,18 +39,9 @@ def _payment_rules(ledger_: Session) -> None:
         text(
             "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
             "spend_type, approver_chain, version, effective_from) values "
-            "('PAY-01', 'payment_run', 0, 999999999, 'ANY', 'ANY', 'ANY', 'procurement_head', 1, '2024-11-01'), "
-            "('ADV-01', 'advance', 0, 999999999, 'ANY', 'ANY', 'ANY', 'procurement_head', 1, '2024-11-01') "
+            "('PAY-01', 'payment_run', 0, 999999999, 'ANY', 'ANY', 'ANY', 'director', 1, '2024-11-01'), "
+            "('ADV-01', 'advance', 0, 999999999, 'ANY', 'ANY', 'ANY', 'director', 1, '2024-11-01') "
             "on conflict do nothing"
-        )
-    )
-    # the tests' company: its procurement head approves every order and signs every run, which it allows and logs
-    # (owner, 12 Dec: order approval is a payer duty unless the company's `sod_rule` says otherwise)
-    ledger_.execute(
-        text(
-            "insert into sod_rule (code, version, duty_a, duty_b, mode, effective_from) "
-            "select 'SOD-04', 2, 'po_approver', 'payer', 'allowed_logged', '2024-11-01' "
-            "where not exists (select 1 from sod_rule where code = 'SOD-04' and version = 2)"
         )
     )
     ledger_.execute(
@@ -61,7 +54,7 @@ def _payment_rules(ledger_: Session) -> None:
 
 
 def _people(ledger_: Session) -> tuple[int, int, int]:
-    """Finance (proposes and records), the named approver (procurement head U5), and AP."""
+    """Finance (proposes and records), the run's named approver (the director U1), and AP."""
     slug, sfx = ledger_.info["slug"], ledger_.info["sfx"]
     if "flow_logins" not in ledger_.info:
         ledger_.info["flow_logins"] = _logins(ledger_)
@@ -77,7 +70,7 @@ def _people(ledger_: Session) -> tuple[int, int, int]:
     )
     ledger_.commit()
     _payment_rules(ledger_)
-    return finance, logins["procurement"], ap
+    return finance, logins["director"], ap
 
 
 def _two_suppliers(ledger_: Session) -> tuple[str, str]:

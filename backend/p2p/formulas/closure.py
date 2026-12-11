@@ -72,7 +72,7 @@ class ShortCloseFacts:
     lines: tuple[dict[str, object], ...]
     value: Decimal  # with GST: what the order would have charged
     flags: tuple[Flag, ...]
-    taxable: Decimal = ZERO  # before GST: what the approval band compares (owner, 12 Dec)
+    taxable: Decimal  # before GST: what the approval band compares (owner, 12 Dec)
 
     @property
     def line_count(self) -> int:

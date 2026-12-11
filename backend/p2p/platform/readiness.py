@@ -408,11 +408,28 @@ def _payment_coverage(db: Session, people: People, on: date) -> list[str]:
     if _non_po_enabled(db, on):  # bills without an order exist only where a category may be billed so
         others |= chain_people(db, people, "non_po_invoice", on)
     shared = sorted(payers & others)
-    return [
-        f"{people.name(code)} approves both a payment run and a price variance or non-PO bill: "
-        "their invoices are left out of every run"
-        for code in shared
-    ] + notice
+    cosign = db.execute(
+        text(
+            "select 1 from approval_rule where document = 'payment_run_cosign' and effective_from <= :d "
+            "and (effective_to is null or effective_to >= :d) limit 1"
+        ),
+        {"d": on},
+    ).first()
+    # owner, 12 Dec: approving an order is a payer duty; with no co-signer rule such an item is never paid
+    order_signers = [] if cosign else sorted(payers & chain_people(db, people, "po", on), key=people.name)
+    return (
+        [
+            f"{people.name(code)} approves both a payment run and a price variance or non-PO bill: "
+            "their invoices are left out of every run"
+            for code in shared
+        ]
+        + [
+            f"{people.name(code)} signs payment runs and also approves orders: the invoices of the orders they approved "
+            "are left out of every run they sign alone; add a payment_run_cosign rule so another person signs too"
+            for code in order_signers
+        ]
+        + notice
+    )
 
 
 # the run controls a small team's one finance person may hold together (setting payment_run_single_signer)

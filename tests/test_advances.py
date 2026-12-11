@@ -47,12 +47,12 @@ def _order(ledger_: Session, qty: str = "50", price: str = "650") -> tuple[str, 
 
 def test_an_advance_is_a_percentage_of_the_order_and_only_a_person_asks_for_it(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
     # given an acknowledged order of 38,350.00 on 30% advance terms, when the buyer asks for 30%,
-    # then the gross is 11,505.00 and the taxable 9,750.00, and the purchase manager is the one who approves
+    # then the gross is 11,505.00 and the taxable 9,750.00, and the director is the one who approves
     finance, approver, _ = _people(ledger)
     po_no, _ = _order(ledger)
     asked = advances.request(ledger, po_no, finance, pct=D("30"), reason="supplier needs material")
 
-    assert (asked["gross"], asked["taxable"], asked["approver"]) == (D("11505.00"), D("9750.00"), "U5")
+    assert (asked["gross"], asked["taxable"], asked["approver"]) == (D("11505.00"), D("9750.00"), "U1")
     # when 31% is asked, then the terms' 30% is the limit
     with pytest.raises(InvoiceError, match="at most 30"):
         advances.request(ledger, po_no, finance, pct=D("31"), reason="more")
@@ -83,7 +83,7 @@ def test_a_request_without_advance_terms_or_on_an_order_not_sent_is_refused(ledg
 
 
 def test_only_the_named_person_approves_the_advance_and_the_requester_cannot(ledger: Session, outbox: Outbox) -> None:  # noqa: F811
-    # given a request by Finance, when Finance tries to approve it, then it waits for U5; U5 approves it
+    # given a request by Finance, when Finance tries to approve it, then it waits for the director U1, who approves it
     finance, approver, _ = _people(ledger)
     po_no, _ = _order(ledger)
     asked = advances.request(ledger, po_no, finance, pct=D("30"), reason="material")
@@ -92,7 +92,7 @@ def test_only_the_named_person_approves_the_advance_and_the_requester_cannot(led
     proposals.approve(ledger, int(asked["proposal"]), approver)
     assert ledger.execute(
         text("select status, approved_by from advance_request where id = :i"), {"i": asked["id"]}
-    ).one() == ("approved", "U5")
+    ).one() == ("approved", "U1")
 
 
 def test_the_invoice_takes_the_settled_advance_off_and_its_tax_base_with_it(ledger: Session, outbox: Outbox) -> None:  # noqa: F811

@@ -17,7 +17,9 @@ HARD_BLOCKS = (
     "entering or asking for a supplier's bank change and verifying it (masters/suppliers.py)",
     "paying to a bank account that is not verified or has a change waiting (invoices/runs.py _bank_ok)",
     "entering an invoice and releasing its hold (invoices/release.py)",
-    "receiving goods and inspecting them (receiving/goods.py inspect)",
+    "receiving goods and inspecting them (receiving/goods.py inspect; only a small team's setting "
+    "`receiver_may_inspect` lets the receiver inspect, with an audit row `grn.inspect_by_receiver`)",
+    "receiving or inspecting goods and approving or releasing their invoice (invoices/release.py)",
     "one person taking two steps of one payment run, or making it and signing a later step (invoices/runs.py)",
 )
 

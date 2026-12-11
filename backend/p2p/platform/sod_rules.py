@@ -2,8 +2,9 @@
 
 A row names two duties and a mode, from a date: `block` (never), `needs_independent` (a payment item is paid only when
 another signer of its run holds none of its duties) or `allowed_logged` (allowed; each use is an audit row
-`sod.exception` and a line of the Manager's monthly review). A pair with no row in force is blocked: a missing rule
-never opens a door. The hard blocks (`sod.HARD_BLOCKS`) are code, not rows: no setting relaxes them.
+`sod.exception` and a line of the Manager's monthly review; only for request approval with paying, and the requester
+with receiving). A pair with no row in force is blocked: a missing rule never opens a door. Two rows of one pair never
+overlap in dates. The hard blocks (`sod.HARD_BLOCKS`) are code, not rows: no setting relaxes them.
 """
 
 from collections.abc import Iterable, Mapping
@@ -31,9 +32,11 @@ PAYER_DUTIES = (
     "advance_requester",
     "bank_changer",
 )
-# what each pair may be set to (the code implements exactly these)
+# what each pair may be set to (the code implements exactly these; the table's check says the same). A payer pair may
+# never drop the independent signer: only approving the request may be merely logged (owner, 12 Dec).
 MODES: dict[tuple[str, str], tuple[str, ...]] = {
-    **{(duty, PAYER): (BLOCK, NEEDS_INDEPENDENT, ALLOWED_LOGGED) for duty in PAYER_DUTIES},
+    **{(duty, PAYER): (BLOCK, NEEDS_INDEPENDENT) for duty in PAYER_DUTIES},
+    ("request_approver", PAYER): (BLOCK, NEEDS_INDEPENDENT, ALLOWED_LOGGED),
     ("requester", "receiver"): (BLOCK, ALLOWED_LOGGED),
 }
 EXCEPTION = "sod.exception"

@@ -22,10 +22,11 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
-from test_invoices import _goods, ledger  # noqa: F401 - fixtures
+from test_invoices import _goods, _invoice, ledger  # noqa: F401 - fixtures
 from test_orders import shop  # noqa: F401 - fixtures
-from test_payments import _approve, _due_on, _propose, _two_suppliers
+from test_payments import _approve, _due_on, _people, _propose, _two_suppliers
 from test_r2_payments import LIMIT, _bill, _steps, _total, _world
 from test_receiving import _sent, store  # noqa: F401 - fixtures
 from test_sourcing import PASSWORD, Outbox, _headers, db, outbox  # noqa: F401 - fixtures
@@ -38,8 +39,10 @@ from p2p.formulas.closure import ShortLine, short_close_facts
 from p2p.invoices import runs, settlement
 from p2p.invoices.service import InvoiceError
 from p2p.main import app
+from p2p.masters import suppliers
 from p2p.orders import short_close
-from p2p.platform import audit, demo, demo_cases, mail, routing, sod_review, sod_rules, tenants, users
+from p2p.platform import audit, demo, demo_cases, mail, readiness, routing, sod_review, sod_rules, tenants, users
+from p2p.platform.sod import user
 from p2p.receiving import goods
 
 D = Decimal
@@ -48,13 +51,6 @@ EIGHT_LAKH = D("800000.00")
 
 
 # ---- the world ----------------------------------------------------------------------------------------------------
-
-
-def _strict_orders(db_: Session) -> None:
-    """Back to the platform's rule: approving the order is a payer duty (the payments world allows it for its
-    procurement head, who approves every order and signs every run)."""
-    db_.execute(text("delete from sod_rule where code = 'SOD-04' and version = 2"))
-    db_.commit()
 
 
 def _request_of(db_: Session, invoice_no: str) -> str:
@@ -157,7 +153,6 @@ def test_when_every_signer_holds_a_duty_on_an_item_it_is_left_out_with_the_reaso
 ) -> None:
     # Given an 8 lakh invoice Finance released by hand, on an order the Manager made, and a clean bill of S2
     finance, _, _ = _world(ledger)
-    _strict_orders(ledger)
     _, inv_no = _two_suppliers(ledger)
     _large(ledger, inv_no)
     _due_on(ledger, inv_no, date(2026, 11, 12))
@@ -186,7 +181,6 @@ def test_a_signer_who_approved_the_order_needs_the_other_signer_to_be_independen
 ) -> None:
     # Given an 8 lakh invoice whose order the Manager approved (a payer duty, owner 12 Dec)
     finance, manager, _ = _world(ledger)
-    _strict_orders(ledger)
     _, inv_no = _two_suppliers(ledger)
     _large(ledger, inv_no)
     _due_on(ledger, inv_no, date(2026, 11, 12))
@@ -394,6 +388,7 @@ def test_under_allowed_logged_the_requester_receives_with_a_reason_and_it_is_log
 ) -> None:
     # Given a new version of the row from 1 Nov: requester and receiver allowed with a reason
     db_, po_no = own_goods
+    db_.execute(text("update sod_rule set effective_to = '2026-10-31' where code = 'SOD-10'"))
     db_.execute(
         text(
             "insert into sod_rule (code, version, duty_a, duty_b, mode, effective_from) values "
@@ -437,6 +432,267 @@ def test_a_rule_row_with_a_mode_its_pair_cannot_have_is_refused(store: Session) 
         sod_rules.check_row({**bad, "duty_a": "inspector", "mode": "block"})
     store.rollback()
     assert store.execute(text("select count(*) from sod_rule")).scalar_one() == 10
+
+
+def test_a_payer_pair_may_not_be_merely_logged_except_request_approval_and_rows_of_a_pair_never_overlap(
+    store: Session,
+) -> None:
+    # Given rows that would let a signer who approved the order pay alone, or two versions in force at once
+    loose = {"code": "SOD-04", "version": 2, "duty_a": "po_approver", "duty_b": "payer", "mode": "allowed_logged",
+             "effective_from": "2026-12-01"}  # fmt: skip
+
+    # Then the service refuses it, the table refuses it, and request approval alone may be logged
+    with pytest.raises(sod_rules.SodRuleError, match="block or needs_independent"):
+        sod_rules.check_row(loose)
+    sod_rules.check_row({**loose, "code": "SOD-02", "duty_a": "request_approver"})
+    with pytest.raises(IntegrityError):
+        store.execute(
+            text(
+                "insert into sod_rule (code, version, duty_a, duty_b, mode, effective_from) values "
+                "('SOD-04', 2, 'po_approver', 'payer', 'allowed_logged', '2026-12-01')"
+            )
+        )
+    store.rollback()
+    with pytest.raises(DBAPIError, match="already have a row in force"):
+        store.execute(
+            text(
+                "insert into sod_rule (code, version, duty_a, duty_b, mode, effective_from) values "
+                "('SOD-04', 2, 'po_approver', 'payer', 'block', '2026-12-01')"
+            )
+        )
+    store.rollback()
+
+
+# ---- 1b. one test, per invoice, everywhere -------------------------------------------------------------------------
+
+
+def _procurement_signs(db_: Session) -> None:
+    db_.execute(text("update approval_rule set approver_chain = 'procurement_head' where rule_code = 'PAY-01'"))
+    db_.commit()
+
+
+def _second_invoice(db_: Session, number: str = "S1-2") -> tuple[str, str]:
+    po_no, _ = _goods(db_, qty="11", price="100")  # its own request (R-A-11)
+    return po_no, _invoice(db_, po_no, "11", "100", number=number).no
+
+
+def test_two_invoices_of_one_payment_each_with_its_own_tied_signer_are_both_paid_by_the_two_signers(
+    ledger: Session, outbox: Outbox
+) -> None:
+    # Given one payment to S1 of two invoices: X (8 lakh) released by Finance, Y on an order the Manager approved
+    finance, manager, _ = _world(ledger)
+    _, x = _two_suppliers(ledger)
+    _large(ledger, x)
+    ledger.execute(text("update invoice set approved_by = :u where no = :n"), {"u": str(finance), "n": x})
+    y_po, y = _second_invoice(ledger)
+    ledger.execute(text("update po_approval_step set acted_by = 'U1' where po_no = :p"), {"p": y_po})
+    for no in (x, y):
+        _due_on(ledger, no, date(2026, 11, 12))
+
+    # When Finance plans the run
+    run_no = _propose(ledger, finance, invoice_nos=[x, y])
+
+    # Then both stay in one payment (Finance and the Manager each pay the invoice the other is tied to)
+    assert sorted(runs.run_invoices(ledger, run_no)) == sorted([x, y])
+    assert ledger.execute(text("select count(*) from payment where run_no = :r"), {"r": run_no}).scalar_one() == 1
+    _approve(ledger, outbox, run_no, finance)
+    assert _approve(ledger, outbox, run_no, manager)["status"] == "approved"
+    # and the file and the recorder judge it the same way: Finance may file a payment holding the invoice it released
+    assert runs.generate_file(ledger, run_no, finance).count("\n") == 2
+    pay_no = ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one()
+    assert runs.independent_signed(ledger, pay_no) is True
+    settlement.invoice_approver_ok(ledger, pay_no, finance, _finance_code(ledger))
+
+
+def test_below_the_limit_only_the_invoice_finance_released_leaves_its_payment(ledger: Session) -> None:
+    # Given the same two invoices, small, and Finance signing alone with no co-signer
+    finance, _, _ = _world(ledger)
+    _, x = _two_suppliers(ledger)
+    ledger.execute(text("update invoice set approved_by = :u where no = :n"), {"u": str(finance), "n": x})
+    y_po, y = _second_invoice(ledger)
+    ledger.execute(text("update po_approval_step set acted_by = 'U1' where po_no = :p"), {"p": y_po})
+    for no in (x, y):
+        _due_on(ledger, no, date(2026, 11, 12))
+    ledger.commit()
+
+    # When Finance plans the run, then only X leaves; Y is paid in a payment worked out again without X
+    result = runs.propose_run(ledger, date(2026, 11, 6), finance, invoice_nos=[x, y])
+    assert runs.run_invoices(ledger, result["run"]) == [y]
+    assert [r["item"] for r in result["left_out"]] == [x]
+    assert (
+        ledger.execute(text("select reference from payment where run_no = :r"), {"r": result["run"]}).scalar_one() == y
+    )
+
+
+def test_the_file_takes_out_an_item_whose_signers_are_no_longer_independent(ledger: Session, outbox: Outbox) -> None:
+    # Given a run Finance approved alone
+    finance, _, _ = _world(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    run_no = _propose(ledger, finance, invoice_nos=[inv_no])
+    assert _approve(ledger, outbox, run_no, finance)["status"] == "approved"
+
+    # When Finance turns out to have released the invoice before the file is made
+    ledger.execute(text("update invoice set approved_by = :u where no = :n"), {"u": str(finance), "n": inv_no})
+    ledger.commit()
+
+    # Then the file is refused: the item left and nothing is left to pay
+    with pytest.raises(InvoiceError, match="nothing was left to pay"):
+        runs.generate_file(ledger, run_no, finance)
+    ledger.rollback()
+
+
+# ---- 2b. every duty holder ----------------------------------------------------------------------------------------
+
+
+def test_a_combined_line_names_the_requester_and_approver_of_each_request_it_buys_for(ledger: Session) -> None:
+    # Given an invoice line whose order line buys for its requests through po_line_source only (0259)
+    _world(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    request_no = _request_of(ledger, inv_no)
+    ledger.execute(text("update po_line set request_no = null"))
+    ledger.execute(text("update request set requester = 'U7' where no = :r"), {"r": request_no})
+    ledger.execute(
+        text(
+            "insert into approval_step (request_no, round, step, role, approver, status, acted_by) "
+            "values (:r, 9, 1, 'manager', 'U9', 'approved', 'U9')"
+        ),
+        {"r": request_no},
+    )
+    ledger.commit()
+    assert ledger.execute(text("select count(*) from po_line_source where request_no = :r"), {"r": request_no}).scalar()
+
+    # Then the request's requester and approver are on the item
+    people = runs._item_people(ledger, invoice_no=inv_no)  # noqa: SLF001
+    assert "U7" in people["requester"] and "U9" in people["request_approver"]
+
+
+def test_whoever_submitted_the_order_is_one_of_its_makers(ledger: Session) -> None:
+    # Given Finance's login submitted the order (an audit row, as orders/workflow.py reads it)
+    finance, _, _ = _world(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    audit.record(ledger, user(finance), "po.submit", "po", _po_of(ledger, inv_no))
+    ledger.commit()
+
+    # Then Finance made the order, and alone may not pay it
+    people = runs._item_people(ledger, invoice_no=inv_no)  # noqa: SLF001
+    assert _finance_code(ledger) in people["po_maker"]
+
+
+def test_who_sent_the_bank_details_link_is_tied_and_may_not_verify_the_account(ledger: Session) -> None:
+    # Given Finance sent S1 a bank-details link after a payment and the supplier answered with a new account
+    finance, _, _ = _world(ledger)
+    bill = _bill(ledger, "PI-LINK", D("1000.00"))
+    run_no = _propose(ledger, finance, invoice_nos=[bill])
+    pay_no = ledger.execute(text("select no from payment where run_no = :r"), {"r": run_no}).scalar_one()
+    candidate = ledger.execute(
+        text(
+            "insert into supplier_bank_candidate (supplier_code, account_no, ifsc, submitted_by, channel, reason, "
+            "status) values ('S1', '556677889900', 'ICIC0000456', 'supplier', 'portal', 'returned payment', 'pending') "
+            "returning id"
+        )
+    ).scalar_one()
+    ledger.execute(
+        text(
+            "insert into bank_details_link (invoice_no, payment_no, supplier_code, sent_to, asked_by, issued_at, "
+            "expires_at, used_at, candidate_id) values (:i, :p, 'S1', 's1@x.example', :u, now(), now() + interval "
+            "'1 day', now(), :c)"
+        ),
+        {"i": bill, "p": pay_no, "u": str(finance), "c": candidate},
+    )
+    ledger.commit()
+
+    # Then Finance may not make it live
+    with pytest.raises(suppliers.SupplierError, match="segregation of duties") as refused:
+        suppliers.verify_candidate(ledger, ledger.info["slug"], "S1", candidate, finance, "cancelled_cheque")
+    assert refused.value.status == 403
+    ledger.rollback()
+
+    # And once it is live (made so by someone else), Finance is a bank changer on S1's invoices
+    ledger.execute(text("update supplier_bank_candidate set status = 'live' where id = :c"), {"c": candidate})
+    ledger.commit()
+    assert _finance_code(ledger) in runs._item_people(ledger, invoice_no=bill)["bank"]  # noqa: SLF001
+
+
+def test_an_earlier_releaser_stays_tied_after_a_later_release_overwrites_the_invoice(ledger: Session) -> None:
+    # Given Finance released one hold (match row) and U9 approved a step, and the invoice now names someone else
+    finance, _, _ = _world(ledger)
+    _, inv_no = _two_suppliers(ledger)
+    ledger.execute(
+        text(
+            "insert into match_result (invoice_no, result, reason_codes, reasons, resolved_by, resolved_at) "
+            "values (:n, 'blocked', 'qty', array['qty'], :u, now())"
+        ),
+        {"n": inv_no, "u": str(finance)},
+    )
+    ledger.execute(
+        text(
+            "insert into invoice_approval_step (invoice_no, step, role, approver, status, acted_by) "
+            "values (:n, 1, 'finance', 'U9', 'approved', 'U9')"
+        ),
+        {"n": inv_no},
+    )
+    ledger.execute(text("update invoice set approved_by = 'U2' where no = :n"), {"n": inv_no})
+    ledger.commit()
+
+    # Then all three approved it
+    assert runs._item_people(ledger, invoice_no=inv_no)["invoice"] >= {_finance_code(ledger), "U9", "U2"}  # noqa: SLF001
+
+
+# ---- 4. the platform's own rules ----------------------------------------------------------------------------------
+
+
+def test_on_the_platform_defaults_a_signer_who_approved_the_order_is_joined_by_the_co_signer(
+    ledger: Session, outbox: Outbox
+) -> None:
+    # Given a company on the platform's rows whose procurement head approves every order and alone signs every run
+    finance, _, _ = _people(ledger)
+    _procurement_signs(ledger)
+    approver = ledger.info["flow_logins"]["procurement"]
+    _, inv_no = _two_suppliers(ledger)
+    _due_on(ledger, inv_no, date(2026, 11, 12))
+    ledger.commit()
+
+    # When a run is planned with no co-signer rule, then the item is left out (the procurement head approved its order)
+    with pytest.raises(runs.NothingDue):
+        _propose(ledger, finance)
+    ledger.rollback()
+
+    # When the company names a co-signer (the director), then the run is the procurement head, then the director
+    ledger.execute(
+        text(
+            "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+            "spend_type, approver_chain, version, effective_from) values "
+            "('PYC-01', 'payment_run_cosign', 0, 999999999, 'ANY', 'ANY', 'ANY', 'director', 1, '2024-11-01')"
+        )
+    )
+    ledger.commit()
+    run_no = _propose(ledger, finance)
+    assert _steps(ledger, run_no) == [(1, "procurement_head"), (2, "director")]
+    assert _approve(ledger, outbox, run_no, approver)["status"] == "proposed"
+    assert _approve(ledger, outbox, run_no, ledger.info["flow_logins"]["director"])["status"] == "approved"
+
+
+def test_readiness_warns_when_the_only_run_signer_also_approves_orders_and_no_co_signer_is_named(
+    ledger: Session,
+) -> None:
+    # Given a company whose procurement head approves orders and alone signs runs
+    _people(ledger)
+    _procurement_signs(ledger)
+    people = readiness.People(ledger, ledger.info["slug"])
+    on = date(2026, 11, 6)
+
+    # Then readiness warns, until a co-signer rule is in force
+    assert any("also approves orders" in w for w in readiness._payment_coverage(ledger, people, on))  # noqa: SLF001
+    ledger.execute(
+        text(
+            "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+            "spend_type, approver_chain, version, effective_from) values "
+            "('PYC-01', 'payment_run_cosign', 0, 999999999, 'ANY', 'ANY', 'ANY', 'director', 1, '2024-11-01')"
+        )
+    )
+    ledger.commit()
+    assert not any("also approves orders" in w for w in readiness._payment_coverage(ledger, people, on))  # noqa: SLF001
 
 
 # ---- 5. the monthly review ----------------------------------------------------------------------------------------

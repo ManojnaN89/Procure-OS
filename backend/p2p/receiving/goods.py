@@ -106,7 +106,7 @@ def over_pct(db: Session, category: str | None, on: date | None = None) -> Decim
 BUYER_MAY_RECEIVE = "buyer_may_receive"
 
 
-def _requester_of(db: Session, po: dict[str, Any]) -> str | None:
+def requester_of(db: Session, po: dict[str, Any]) -> str | None:
     return db.execute(
         text("select coalesce(requester, owner_code) from request where no = :r"), {"r": po["request_no"]}
     ).scalar()
@@ -116,7 +116,7 @@ def requester_shares(db: Session, po: dict[str, Any], user_id: int, on: date | N
     """The rule that lets this person receive goods they asked for (`sod_rule` requester+receiver `allowed_logged`), when
     they are the order's requester; the receipt then needs a reason and is an audit row `sod.exception`."""
     me = org_code_of(db, user_id)
-    if me is None or me != _requester_of(db, po):
+    if me is None or me != requester_of(db, po):
         return None
     rule = sod_rules.mode_of(db, "requester", "receiver", on or business_today())
     return rule if rule.mode == sod_rules.ALLOWED_LOGGED else None
@@ -150,7 +150,7 @@ def conflict_of(
         return "the buyer who ordered cannot also receive the goods"
     if me in approvers:
         return "an approver of the order cannot also receive the goods"
-    if me == _requester_of(db, po) and not requester_may:
+    if me == requester_of(db, po) and not requester_may:
         if receiving and requester_shares(db, po, user_id, on) is not None:
             return None
         return "the person who asked for the goods cannot also receive them"

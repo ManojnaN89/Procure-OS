@@ -346,6 +346,8 @@ def reverse_receipt(
             risk="medium",
         )
         db.execute(text("update goods_receipt set reversal_proposal_id = :p where no = :n"), {"p": pid, "n": no})
+        if shared is not None:  # the requester asked for the reversal: the use is logged when it is asked
+            sod_rules.record_exception(db, user(user_id), "goods_receipt", no, shared, why, reversal=True, proposal=pid)
         db.commit()
         return {"proposal_id": pid}
     actor = user(user_id)
