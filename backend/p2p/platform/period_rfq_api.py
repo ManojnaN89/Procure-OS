@@ -12,7 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from p2p.formulas.calendar import business_today
-from p2p.orders import short_award
+from p2p.orders import award_switch, short_award
 from p2p.orders.quotes import QuoteError
 from p2p.platform import decision_followup, routing
 from p2p.platform.permissions import PermissionDenied, require
@@ -24,6 +24,7 @@ Db = Annotated[Session, Depends(routing.tenant_session)]
 Buyer = Annotated[routing.TenantContext, Depends(require("rfq.create"))]
 Sender = Annotated[routing.TenantContext, Depends(require("rfq.send"))]
 Approver = Annotated[routing.TenantContext, Depends(require("po.approve"))]
+AwardDecider = Annotated[routing.TenantContext, Depends(require(short_award.PERMISSION))]
 
 
 def _day(value: Any, name: str) -> date:
@@ -172,6 +173,20 @@ def approve_award(no: str, payload: dict[str, Any], db: Db, ctx: Approver) -> di
 def reject_award(no: str, payload: dict[str, Any], db: Db, ctx: Approver) -> dict[str, Any]:
     _decide(lambda: award_approval.reject(db, ctx.slug, no, ctx.user_id, str(payload.get("reason") or "")))
     return {"status": "rejected", "next": decision_followup.award_next(db, no)}
+
+
+@router.post("/rfqs/{no}/award/recommended-instead")
+def award_recommended_instead(no: str, payload: dict[str, Any], db: Db, ctx: AwardDecider) -> dict[str, Any]:
+    """The Manager awards the waiting award's lines to the recommended supplier instead of the buyer's choice, with a
+    reason (owner, 11 Dec); the buyer is told."""
+    try:
+        return award_switch.award_recommended(
+            db, ctx.slug, no, ctx.user_id, str(payload.get("reason") or ""), as_of=business_today()
+        )
+    except award_switch.SwitchError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    except PermissionDenied as exc:
+        raise HTTPException(403, str(exc)) from None
 
 
 @router.post("/rfqs/{no}/award/withdraw")

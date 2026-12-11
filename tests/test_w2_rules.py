@@ -10,11 +10,15 @@ from sqlalchemy.orm import Session
 from test_autopilot_supplier_controls import People, client, people  # noqa: F401 - fixture
 from test_orders import _headers, _logins, shop  # noqa: F401 - fixtures
 from test_po_tiers import _gate, _order, _po, tiers  # noqa: F401 - fixtures
-from test_prospects import _proof
+from test_prospects import _proof, _quote, _rfq, world  # noqa: F401 - fixtures
 from test_sourcing import Outbox, db, outbox  # noqa: F401 - fixtures
 
+from p2p.approvals import rules as approval_rules
 from p2p.formulas.calendar import business_today
+from p2p.formulas.fy import budget_period_label, quarter_end
+from p2p.formulas.money import format_short_inr
 from p2p.masters import supplier_status
+from p2p.orders import award_switch, quotes
 from p2p.platform.sod import user
 
 
@@ -172,3 +176,220 @@ def test_given_an_order_waiting_for_the_approver_then_the_inbox_and_its_page_sho
     assert page["value"] == "90000.00" and page["facts"][1]["money"] == "90000.00"
     assert "buyer's limit" in page["why"]  # within the buyer's tier before GST, sent up because it is not touchless
     assert listed["taxable"] == "90000.00" and listed["amount"] == "106200.00"
+
+
+# ---- plain rule words ----------------------------------------------------------------------------------------------
+
+
+def test_rule_amounts_are_in_full_below_a_lakh_and_in_lakh_or_crore_from_there() -> None:
+    assert format_short_inr(Decimal("50000.00")) == "₹50,000"
+    assert format_short_inr(Decimal("99999.99")) == "₹99,999.99"
+    assert format_short_inr(Decimal("100000.00")) == "₹1 L"
+    assert format_short_inr(Decimal("250000.00")) == "₹2.5 L"
+    assert format_short_inr(Decimal("500000.00")) == "₹5 L"
+    assert format_short_inr(Decimal("10000000.00")) == "₹1 Cr"
+    top = Decimal("999999999.00")
+    assert approval_rules.short_band(Decimal("100000.01"), top) == "Above ₹1 L"
+    assert approval_rules.short_band(Decimal("50000.01"), Decimal("100000.00")) == "Above ₹50,000 up to ₹1 L"
+    assert approval_rules.short_band(Decimal(0), Decimal("50000.00")) == "Up to ₹50,000"
+    assert approval_rules.short_band(Decimal(0), top) == "Any amount"
+
+
+def test_given_the_rule_rows_then_each_reads_as_a_plain_sentence_with_its_code_apart(
+    tiers: Session,  # noqa: F811
+) -> None:
+    tiers.execute(
+        text(
+            "insert into approver_role (role, source, value) values ('w2_manager', 'designation', 'Manager'), "
+            "('w2_finance', 'designation', 'Finance') on conflict (role) do nothing"
+        )
+    )
+    for code, chain in (("W2-A", "w2_manager"), ("W2-B", "w2_finance>w2_manager"), ("W2-C", "auto")):
+        tiers.execute(
+            text(
+                "insert into approval_rule (rule_code, document, min_value, max_value, category_code, department_code, "
+                "spend_type, approver_chain, version, effective_from) values (:c, 'payment_run', 100000.01, "
+                "999999999, 'ANY', 'ANY', 'ANY', :ch, 1, '2024-11-01')"
+            ),
+            {"c": code, "ch": chain},
+        )
+    tiers.commit()
+
+    words = {c: approval_rules.rule_words(tiers, "payment_run", c, 1) for c in ("W2-A", "W2-B", "W2-C")}
+
+    assert words["W2-A"] == {"rule_words": "Above ₹1 L needs the Manager", "rule_band": "Above ₹1 L",
+                             "rule_label": "W2-A v1"}  # fmt: skip
+    assert words["W2-B"]["rule_words"] == "Above ₹1 L needs Finance, then the Manager"
+    assert words["W2-C"]["rule_words"] == "Above ₹1 L approves itself"
+    assert approval_rules.rule_words(tiers, "payment_run", "W2-A", 9) == dict.fromkeys(
+        ("rule_words", "rule_band", "rule_label")
+    )
+    assert approval_rules.rule_words(tiers, "po", "PO-01", 1)["rule_words"] == "Up to ₹1 L approves itself"
+
+
+def test_given_an_order_waiting_above_the_buyers_tier_then_the_page_and_the_inbox_say_the_rule_in_words(
+    tiers: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    logins = _logins(tiers)
+    _gate(tiers, "propose")
+    po = _order(tiers, "R-W2W", "Z", "1", "126555")
+    headers = _headers(tiers.info["slug"], logins["procurement"], "Approver")
+
+    page = client.get(f"/api/approvals/decision/purchase_order/{po}", headers=headers).json()
+    row = next(r for r in client.get("/api/approvals", headers=headers).json()["rows"] if r["ref"] == po)
+    order = client.get(f"/api/purchase-orders/{po}", headers=headers).json()["approval"]
+
+    assert page["why"].startswith("Above ₹1 L up to ₹5 L needs ") and "PO-02" not in page["why"]
+    assert page["rule"] == "PO-02 v1"
+    assert (row["why"], row["rule"]) == ("Above ₹1 L up to ₹5 L", "PO-02 v1")
+    assert order["rule_words"] == page["why"] and order["rule_band"] == row["why"] and order["rule_label"] == "PO-02 v1"
+
+
+# ---- budget periods by quarter -------------------------------------------------------------------------------------
+
+
+def test_a_budget_period_that_ends_a_quarter_is_named_by_its_quarter() -> None:
+    # a check counts 1 April to the end of this month: in the last month of a quarter that is the year to its end
+    assert budget_period_label(date(2026, 6, 30)) == "FY 2026-27 Q1"
+    assert budget_period_label(date(2026, 7, 1)) == "FY 2026-27 to Jul 2026"
+    assert budget_period_label(date(2026, 11, 30)) == "FY 2026-27 to Nov 2026"
+    assert budget_period_label(date(2026, 12, 1)) == "FY 2026-27 Q3"
+    assert budget_period_label(date(2026, 12, 31)) == "FY 2026-27 Q3"
+    assert budget_period_label(date(2027, 1, 1)) == "FY 2026-27 to Jan 2027"
+    assert budget_period_label(date(2027, 3, 31)) == "FY 2026-27 Q4"
+    assert budget_period_label(date(2027, 4, 1)) == "FY 2027-28 to Apr 2027"
+
+
+# ---- award to recommended instead ----------------------------------------------------------------------------------
+
+
+def _two_quotes(db: Session, outbox: Outbox) -> str:  # noqa: F811
+    """Two quotes of the three wanted, above the route's agreement limit: an award waits for the Manager. S2 is cheaper,
+    so it is recommended."""
+    db.execute(text("update buying_route_rule set agree_above = 1000"))
+    db.commit()
+    rfq = _rfq(db, outbox)
+    db.execute(text("update rfq set min_quotes = 3 where no = :n"), {"n": rfq})
+    db.execute(
+        text("insert into rfq_supplier (rfq_no, supplier_code) values (:n, 'S2') on conflict do nothing"), {"n": rfq}
+    )
+    db.commit()
+    _quote(db, rfq, "S1", "100")
+    _quote(db, rfq, "S2", "90")
+    return rfq
+
+
+def test_given_the_buyer_chose_another_supplier_when_the_manager_awards_the_recommended_one_then_the_buyer_is_told(
+    world: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    rfq = _two_quotes(world, outbox)
+    buyer, manager, slug = world.info["buyer"], world.info["director"], world.info["slug"]
+    asked = quotes.award(world, rfq, {1: "S1"}, user(buyer), reason="S1 delivers sooner", as_of=date_today())
+    assert asked.proposal_id is not None
+    path = f"/api/rfqs/{rfq}/award/recommended-instead"
+
+    no_reason = client.post(path, json={"reason": " "}, headers=_headers(slug, manager, "Approver"))
+    by_buyer = client.post(path, json={"reason": "x"}, headers=_headers(slug, buyer, "Buyer"))
+    done = client.post(path, json={"reason": "S2 is cheaper and on time"}, headers=_headers(slug, manager, "Approver"))
+
+    assert no_reason.status_code == 422 and by_buyer.status_code == 403
+    assert done.status_code == 200, done.text
+    assert done.json()["awarded"] == {"1": "S2"} and done.json()["rejected_proposal"] == asked.proposal_id
+    world.expire_all()
+    assert world.execute(
+        text("select supplier_code, by_user, reason from award where rfq_no = :n"), {"n": rfq}
+    ).one() == ("S2", str(manager), "S2 is cheaper and on time")  # fmt: skip
+    assert world.execute(
+        text("select status from proposal where id = :i"), {"i": asked.proposal_id}
+    ).scalar_one() == "rejected"  # fmt: skip
+    assert world.execute(
+        text("select count(*) from audit_event where action = 'award.recommended_instead' and entity_id = :n"), {"n": rfq}
+    ).scalar_one() == 1  # fmt: skip
+    told = world.execute(
+        text("select title, body from notification where user_id = :u and kind = 'award'"), {"u": buyer}
+    ).all()
+    assert (
+        f"{rfq} was awarded to the recommended supplier instead of your choice",
+        "S2 is cheaper and on time",
+    ) in told
+
+
+def test_given_the_buyer_already_chose_the_recommended_supplier_then_the_switch_is_refused_and_nothing_changes(
+    world: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    rfq = _two_quotes(world, outbox)
+    asked = quotes.award(world, rfq, {1: "S2"}, user(world.info["buyer"]), reason="too few", as_of=date_today())
+
+    try:
+        award_switch.award_recommended(world, world.info["slug"], rfq, world.info["director"], "x", as_of=date_today())
+    except award_switch.SwitchError as exc:
+        assert exc.status == 409 and "approve the award instead" in str(exc)
+    else:
+        raise AssertionError("the switch must be refused")
+    assert world.execute(
+        text("select status from proposal where id = :i"), {"i": asked.proposal_id}
+    ).scalar_one() == "pending"  # fmt: skip
+
+
+def test_a_quarter_ends_on_30_jun_30_sep_31_dec_and_31_mar() -> None:
+    assert quarter_end(date(2026, 4, 1)) == quarter_end(date(2026, 6, 30)) == date(2026, 6, 30)
+    assert quarter_end(date(2026, 7, 1)) == date(2026, 9, 30)
+    assert quarter_end(date(2026, 12, 4)) == date(2026, 12, 31)
+    assert quarter_end(date(2027, 1, 1)) == quarter_end(date(2027, 3, 31)) == date(2027, 3, 31)
+
+
+# ---- "Coming up" on the dashboards ---------------------------------------------------------------------------------
+
+
+def _org_code(db: Session, uid: int, code: str) -> str:
+    from p2p.approvals.workflow import org_code_of  # noqa: PLC0415
+    from p2p.platform import notifications  # noqa: PLC0415
+
+    found = org_code_of(db, uid)
+    if found:
+        return found
+    db.execute(
+        text(
+            "insert into org_user (code, name, designation, email, active) values (:c, 'W2 Buyer', 'Buyer', :e, true)"
+        ),
+        {"c": code, "e": notifications.email_of(uid)},
+    )
+    db.commit()
+    return code
+
+
+def test_given_rfqs_closing_when_the_buyer_reads_coming_up_then_only_their_own_future_ones_are_there(
+    world: Session,  # noqa: F811
+    outbox: Outbox,  # noqa: F811
+) -> None:
+    from p2p.platform import reference, routing  # noqa: PLC0415
+    from p2p.platform.boards import coming  # noqa: PLC0415
+    from p2p.platform.boards.common import Env  # noqa: PLC0415
+
+    today = date(2026, 12, 4)  # a Friday
+    buyer = world.info["buyer"]
+    me = _org_code(world, buyer, "UW2")
+    template = _rfq(world, outbox)
+    mine, theirs, closed, queued = (f"RFQ-W2-{n}" for n in range(1, 5))
+    for no, who, due in ((mine, me, "2026-12-09"), (theirs, "U-OTHER", "2026-12-09"), (closed, me, "2026-12-04"),
+                         (queued, me, "2026-12-08")):  # fmt: skip
+        world.execute(
+            text("insert into rfq (no, buyer, due_date, type, status, kind) "
+                 "select :n, :b, :d, type, 'sent', kind from rfq where no = :t"),
+            {"n": no, "b": who, "d": due, "t": template},
+        )  # fmt: skip
+    world.execute(text("update rfq set due_date = '2026-11-01' where no = :t"), {"t": template})
+    world.commit()
+    env = Env(
+        world, routing.TenantContext(world.info["slug"], buyer, "Buyer"), today, reference.company_calendar(world)
+    )
+
+    rows = coming.coming_up(env, [{"record": queued}])
+
+    assert [(r["record"], r["date"]) for r in rows] == [(mine, "2026-12-09")]
+    assert rows[0]["href"] == f"#/rfqs/{mine}" and "select the supplier" in rows[0]["what"]
+    first, last = coming.window(env)
+    assert first == date(2026, 12, 5) and last == env.calendar.add_working_days(today, 7)
