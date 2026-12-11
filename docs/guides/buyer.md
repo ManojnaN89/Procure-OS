@@ -34,3 +34,11 @@ For period prices, choose **New RFQ**, fill in the period and items, then choose
 
 - Open the linked receipt without an order from its task. Once approved, enter the agreed price and choose **Raise the after-the-fact order**, then send the order.
 - For excess goods, open the case and choose **Accept by revision** or **Return to supplier**. For a dispatched return, open it from the order's **Receipts** tab and use **Decide replacement** → **Save replacement decision**.
+
+## Small decisions below the Manager
+
+Where your company has set limits, you decide some things yourself and give a reason each time; each goes on the Manager's monthly review.
+
+- **Award to a supplier other than the recommended one:** the panel shows the extra cost against the recommended supplier and your limit. Inside it, you award. Above it, **Send for approval** goes to the Manager with your reason.
+- **A late quote:** with stock cover, up to the days and value limit, you decide; beyond them Operations does; with no cover the Manager does.
+- **A supplier's price rise:** the panel shows the rise on the line and on the order so far. Inside the limit you accept with a reason; above it, or on a contract item, the Manager decides.
