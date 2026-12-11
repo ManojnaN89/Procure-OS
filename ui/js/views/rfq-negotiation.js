@@ -321,9 +321,8 @@ function mountPanel(view, host, r, d, opener) {
     event?.preventDefault();
   };
   panel.querySelector("[data-neg-again]").onclick = (event) => again(event);
-  form.elements.final.addEventListener("change", (event) => {
-    event.target.nextElementSibling.textContent = event.target.checked ? "Yes" : "No";
-  });
+  // the message says the terms, so a change to them drafts it again
+  for (const name of ["freight", "reply_by", "final"]) form.elements[name].addEventListener("change", (event) => again(event));
   form.elements.supplier?.addEventListener("change", (event) => again(event, event.target.value));
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

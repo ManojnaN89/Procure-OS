@@ -242,7 +242,7 @@ def _send(shop: Session, rfq: str, **changes: Any) -> dict[str, Any]:
         _sender(shop),
         TODAY,
     )
-    request = _request(shop, rfq, message=panel["message"], **changes)
+    request = _request(shop, rfq, **{"message": panel["message"], "reply_by": panel["ask"]["reply_by"], **changes})
     done = ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)
     shop.commit()
     return done
@@ -572,7 +572,7 @@ def test_the_api_reads_drafts_and_sends_for_a_buyer_and_not_for_a_store_keeper(
         "line": 1,
         "supplier": "S1",
         "price": "150.00",
-        "reply_by": TODAY.isoformat(),
+        "reply_by": drafted.json()["ask"]["reply_by"],
         "message": drafted.json()["message"],
     }
     refused = client.post(
@@ -685,7 +685,8 @@ def test_the_api_refuses_an_edited_message_that_leaks_and_nothing_is_stored_or_m
     buyer = _headers(shop.info["slug"], _sender(shop), "Buyer")
     drafted = client.post(f"/api/rfqs/{rfq}/negotiation/draft", json={"line": 1, "supplier": "S1"}, headers=buyer)
     message = drafted.json()["message"] + "\nCharlie Works is at 3.9 lakh for the lot."
-    body = {"line": 1, "supplier": "S1", "price": "150.00", "reply_by": TODAY.isoformat(), "message": message}
+    reply_by = drafted.json()["ask"]["reply_by"]
+    body = {"line": 1, "supplier": "S1", "price": "150.00", "reply_by": reply_by, "message": message}
 
     refused = client.post(f"/api/rfqs/{rfq}/negotiation/send", json=body, headers=buyer)
 
@@ -769,3 +770,48 @@ def test_a_buyer_of_another_company_cannot_read_draft_or_send_this_rfqs_negotiat
     assert client.post(f"/api/rfqs/{rfq}/negotiation/draft", json=body, headers=headers).status_code == 404
     assert client.post(f"/api/rfqs/{rfq}/negotiation/send", json=body, headers=headers).status_code == 404
     assert shop.execute(text("select count(*) from rfq_counter_offer")).scalar_one() == 0
+
+
+# ---- the message says what the fields say (review, 12 Dec) ------------------------------------------------------------
+
+
+def test_a_message_whose_reply_by_date_or_best_and_final_differs_from_the_fields_is_refused(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free_band(monkeypatch)
+    rfq = _world(shop, outbox)
+    panel = ask.panel(shop, rfq, ask.AskRequest(line=1, supplier="S1"), _sender(shop), TODAY)
+    drafted_by = date.fromisoformat(panel["ask"]["reply_by"])
+    later = drafted_by.replace(day=drafted_by.day + 1) if drafted_by.day < 28 else drafted_by.replace(day=1, month=1)
+
+    # the reply-by date moved after drafting: the text still gives the old date
+    with pytest.raises(ask.AskError, match="reply-by date"):
+        ask.send(shop, shop.info["slug"], rfq, _request(shop, rfq, message=panel["message"], reply_by=later),
+                 sod.user(_sender(shop)), NOW)  # fmt: skip
+    shop.rollback()
+
+    # best and final ticked after drafting: the text never asks for it
+    with pytest.raises(ask.AskError, match="best and final"):
+        ask.send(shop, shop.info["slug"], rfq,
+                 _request(shop, rfq, message=panel["message"], reply_by=drafted_by, final=True),
+                 sod.user(_sender(shop)), NOW)  # fmt: skip
+    shop.rollback()
+    assert shop.execute(text("select count(*) from rfq_counter_offer")).scalar_one() == 0
+
+
+def test_a_best_and_final_draft_goes_and_its_round_is_stored_as_final(
+    shop: Session, outbox: Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free_band(monkeypatch)
+    rfq = _world(shop, outbox)
+    panel = ask.panel(shop, rfq, ask.AskRequest(line=1, supplier="S1", final=True), _sender(shop), TODAY)
+    request = _request(shop, rfq, message=panel["message"], reply_by=panel["ask"]["reply_by"], final=True)
+    assert ask.send(shop, shop.info["slug"], rfq, request, sod.user(_sender(shop)), NOW)["round"] == 1
+    shop.commit()
+    assert shop.execute(text("select bool_and(final_round) from rfq_counter_offer")).scalar_one() is True
+
+
+@pytest.mark.parametrize("said", ["reply by 17 Dec", "by 17th December", "by 17/12/2026", "by 2026-12-17", "by Dec 17"])
+def test_the_reply_by_date_is_read_in_its_usual_forms(said: str) -> None:
+    assert words.says_date(said, date(2026, 12, 17))
+    assert not words.says_date(said.replace("17", "18"), date(2026, 12, 17))

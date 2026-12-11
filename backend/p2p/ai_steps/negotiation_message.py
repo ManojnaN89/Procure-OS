@@ -8,6 +8,7 @@ a price or name the buyer keeps back (`leaks`). The same check runs again when t
 ask.
 """
 
+import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
@@ -103,7 +104,23 @@ def problems(message: str, f: Facts) -> list[str]:
         out.append("the price asked for is missing")
     if not contains_text(message, f.item_name):
         out.append("the item is not named")
+    if not says_date(message, f.reply_by):
+        out.append("the reply-by date is missing or different")
+    if f.final and "best and final" not in message.lower():
+        out.append("no request for the best and final offer")
     return out
+
+
+def says_date(message: str, day: date) -> bool:
+    """The message gives this date: '17 Dec', '17th December', '17/12/2026' or '2026-12-17'."""
+    month = f"{day:%b}"
+    forms = [
+        rf"\b0?{day.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{month}",
+        rf"\b{month}[a-z]*\.?\s+0?{day.day}\b",
+        rf"\b0?{day.day}[/.-]0?{day.month}[/.-](?:{day.year}|{day.year % 100:02d})\b",
+        rf"\b{day.isoformat()}\b",
+    ]
+    return any(re.search(form, message, re.IGNORECASE) for form in forms)
 
 
 def _source(tpl: str, f: Facts) -> str:
