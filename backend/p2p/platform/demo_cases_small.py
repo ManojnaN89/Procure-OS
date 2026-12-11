@@ -32,9 +32,9 @@ def _cover(run: _Run, item: str) -> Decimal | None:
 def _award_over_the_limit(run: _Run) -> None:
     """The Buyer prefers the dearer supplier by 8%: above the 5% limit, so the Manager decides."""
     no = _open_request(
-        run, [("RM-03", 100)], 16, "Bearing housings for the January lot. The Buyer prefers one supplier."
+        run, [("RM-07", 100)], 16, "Mechanical seals for the January lot. The Buyer prefers one supplier."
     )
-    rfq, invited, gst = run.open_rfq(no, "RM-03")
+    rfq, invited, gst = run.open_rfq(no, "RM-07")
     first, second = invited[:2]
     run.quote(rfq, first, {1: "100.00"}, gst, delivery_days=8)
     run.quote(rfq, second, {1: "108.00"}, gst, delivery_days=4)
@@ -51,11 +51,11 @@ def _late_quote(run: _Run) -> None:
     """A quote two days late on an item with stock cover is the Buyer's; one on an item with none is the Manager's, who
     signs it off with a note."""
     covered = next(
-        (i for i in ("RM-04", "RM-02", "RM-01", "RM-06", "RM-07") if (_cover(run, i) or Decimal(0)) >= 3), None
+        (i for i in ("RM-06", "RM-07", "RM-08") if (_cover(run, i) or Decimal(0)) >= 3), None
     )
     for item, story, expect_manager in (
         (covered, "Cover for a late quote the Buyer decides.", False),
-        ("RM-05", "No cover for a late quote: production would wait.", True),
+        ("SP-01", "No cover for a late quote: production would wait.", True),
     ):
         if item is None:
             continue
