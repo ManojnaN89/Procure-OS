@@ -86,7 +86,8 @@ def _duplicates(db: Session, f: dict[str, Any]) -> list[str]:
 
 
 def _results(db: Session, f: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """(check code, result, what was found) for each automatic check."""
+    """(check code, result, what was found) for each automatic check. The paid instant checks that come later (GST and PAN
+    status lookups, bank penny-drop) are one more entry here and in AUTO_CHECKS each; none is called now."""
     pan, gstin = str(f["pan"] or ""), str(f["gstin"] or "")
     names = places.states()
     out: list[tuple[str, str, str]] = []
