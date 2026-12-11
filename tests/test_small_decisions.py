@@ -7,7 +7,7 @@ Given, when and then in each test. Boundary cases: a figure just at a limit is i
 
 # ruff: noqa: F811 - pytest injects the imported fixtures by name
 
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import pytest
@@ -319,12 +319,23 @@ def test_an_order_is_judged_with_earlier_orders_for_the_same_item_and_supplier(s
     _rules(shop)
     _sent(shop, outbox)
     po = dict(shop.execute(text("select * from po")).mappings().one())
-    shop.execute(text("create temp table _p as select * from po"))
-    shop.execute(text("create temp table _l as select * from po_line"))
-    shop.execute(text("update _p set no = 'PO-COPY', portal_id = portal_id + 100000"))
-    shop.execute(text("update _l set po_no = 'PO-COPY'"))
-    shop.execute(text("insert into po overriding system value select * from _p"))
-    shop.execute(text("insert into po_line overriding system value select * from _l"))
+    for table, key in (("po", "no"), ("po_line", "po_no")):
+        cols = ", ".join(
+            f'"{c}"'
+            for (c,) in shop.execute(
+                text(
+                    "select column_name from information_schema.columns where table_name = :t "
+                    "and is_generated = 'NEVER' order by ordinal_position"
+                ),
+                {"t": table},
+            )
+        )
+        shop.execute(text(f"create temp table _{table} as select {cols} from {table}"))  # noqa: S608
+        shop.execute(text(f"update _{table} set {key} = 'PO-COPY'"))  # noqa: S608
+        if table == "po":
+            shop.execute(text("update _po set portal_id = portal_id + 100000"))
+        shop.execute(text(f"insert into {table} ({cols}) overriding system value select {cols} from _{table}"))  # noqa: S608
+    shop.execute(text("update po set created_at = cast(:d as timestamptz)"), {"d": f"{business_today()} 10:00+05:30"})
     shop.commit()
     own = D(po["taxable"])
 
@@ -344,7 +355,7 @@ def test_the_review_lists_small_decisions_and_keeps_a_reviewers_own_for_the_admi
     _rules(world)
     rfq = _two(world, outbox, "104")
     _award(world, rfq, reason="Delivers sooner")
-    month = f"{business_today():%Y-%m}"
+    month = f"{datetime.now(UTC):%Y-%m}"  # the audit row carries the real clock
 
     main = sod_review.review(world, month)
     own = sod_review.review(world, month, "manager")
