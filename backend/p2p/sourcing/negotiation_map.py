@@ -42,6 +42,11 @@ def _s(value: Decimal | None) -> str | None:
     return None if value is None else str(round_money(value))
 
 
+def _p(value: Decimal | None) -> str | None:
+    """A percent as figures.pct_of made it: one place."""
+    return None if value is None else str(value.quantize(figures.ONE_PLACE))
+
+
 def landed_by_line(db: Session, quote_no: str, qty_by_line: dict[int, Decimal]) -> dict[int, Decimal]:
     """A quote's landed unit price per RFQ line: its freight and packing shared over the lines it prices, as the
     comparison shares it."""
@@ -119,8 +124,8 @@ def _lane(  # noqa: PLR0913 - one lane of the map
     return {
         "supplier": o.supplier_code, "name": o.supplier_name, "short": _short(o.supplier_name), "quote_no": o.quote_no,
         "eligible": reason is None, "reason": reason, "now": _s(now), "first": _s(first) if moved else None,
-        "moved": {"delta": _s(moved.delta), "pct": _s(moved.pct), "value": _s(moved.value)} if moved else None,
-        "gap": {"gap": _s(gap.gap), "pct": _s(gap.gap_pct), "value": _s(gap.gap_value)} if gap else None,
+        "moved": {"delta": _s(moved.delta), "pct": _p(moved.pct), "value": _s(moved.value)} if moved else None,
+        "gap": {"gap": _s(gap.gap), "pct": _p(gap.gap_pct), "value": _s(gap.gap_value)} if gap else None,
         "valid_until": valid_until.isoformat() if valid_until else None, "days_left": left,
         "status": _lane_status(o.revision, asked, moved is not None),
         "inside": plan is not None and reason is None and now <= plan.target,
@@ -173,10 +178,10 @@ def _item(  # noqa: PLR0913
             "ask": _s(plan.ask),
             "target": _s(plan.target),
             "walk_away": _s(plan.walk_away),
-            "above_pct": _s(figures.pct_of(plan.walk_away - plan.target, plan.target)) if open_ else None,
+            "above_pct": _p(figures.pct_of(plan.walk_away - plan.target, plan.target)) if open_ else None,
             "saving_at_target": _s(figures.saving_at_target(plan, line.qty)),
             "saving_at_ask": _s(figures.saving_at_ask(plan, line.qty)),
-            "against_last_paid_pct": _s(figures.pct_of(plan.walk_away - plan.ask, plan.ask)),
+            "against_last_paid_pct": _p(figures.pct_of(plan.walk_away - plan.ask, plan.ask)),
         }
     item["_figures"] = figures.ItemFigures(line.qty, plan) if plan else None
     return item
@@ -335,7 +340,7 @@ def build(db: Session, no: str, today: date, *, can_send: bool) -> dict[str, Any
             "best_offers": _s(tile.best_offers),
             "at_target": _s(tile.at_target),
             "saving_at_target": _s(tile.saving_at_target),
-            "above_target_pct": _s(tile.above_target_pct),
+            "above_target_pct": _p(tile.above_target_pct),
             "open_lines": [i["line"] for i in items if i["open"]],
             "moved": _s(moved_total) if moved_items else None,
             "moved_items": len(moved_items),

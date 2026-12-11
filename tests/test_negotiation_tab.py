@@ -207,6 +207,7 @@ def _world(shop: Session, outbox: Outbox, prices: tuple[str, str, str] = ("180",
     for supplier, price in zip(("S1", "S2", "S3"), prices, strict=True):
         _quote(shop, rfq, supplier, price)
     shop.execute(text("update item set abc_class = 'A' where code = 'B'"))
+    shop.execute(text("update ai_capability set enabled = false where code = 'sourcing'"))  # no live model call
     shop.commit()
     return rfq
 
@@ -221,6 +222,16 @@ def _request(shop: Session, rfq: str, **changes: Any) -> ask.AskSend:
         "freight": "included",
     }
     return ask.AskSend.model_validate({**base, **changes})
+
+
+def _manager(shop: Session) -> int:
+    """A person who may approve orders up to Rs 10 lakh."""
+    user = users.create_user(
+        shop.info["slug"], f"mgr{shop.info['sfx']}@x.example", PASSWORD, "Plan Manager", "Approver"
+    )
+    shop.execute(text("insert into user_limit (user_id, document, max_value) values (:u, 'po', 1000000)"), {"u": user})
+    shop.commit()
+    return user
 
 
 def _free_band(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -508,16 +519,10 @@ def test_above_the_buyers_band_send_waits_for_the_managers_approval_of_these_fig
     )
 
     # Then the buyer cannot approve their own plan, and the Manager can
-    with pytest.raises(Exception, match="segregat|same|requester|permission|role"):
+    with pytest.raises(Exception, match="segregat|same|requester|permission|role|limit"):
         proposals.approve(shop, state["proposal_id"], _sender(shop))
     shop.rollback()
-    manager = users.create_user(
-        shop.info["slug"],
-        f"mgr{shop.info['sfx']}@x.example",
-        PASSWORD,
-        "Plan Manager",
-        "Approver",
-    )
+    manager = _manager(shop)
     proposals.approve(shop, state["proposal_id"], manager)
     assert _send(shop, rfq)["round"] == 1
     approvals = shop.execute(
@@ -537,13 +542,7 @@ def test_an_approval_does_not_carry_to_other_figures(shop: Session, outbox: Outb
         buyer,
         TODAY,
     )
-    manager = users.create_user(
-        shop.info["slug"],
-        f"mgr{shop.info['sfx']}@x.example",
-        PASSWORD,
-        "Plan Manager",
-        "Approver",
-    )
+    manager = _manager(shop)
     proposals.approve(shop, state["proposal_id"], manager)
 
     # a cheaper quote changes the walk-away: the approved plan no longer applies

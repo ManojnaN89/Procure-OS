@@ -66,6 +66,10 @@ class Facts:
     allowed_amounts: set[Decimal] = field(default_factory=set)
 
 
+def _rupees(value: Decimal) -> str:
+    return format_inr(value).replace("₹ ", "₹")
+
+
 def _day(value: date) -> str:
     return f"{value.day} {value:%b}"
 
@@ -79,7 +83,7 @@ def template(f: Facts) -> str:
         f"Dear {f.supplier_name} team,\n\n"
         f"Thank you for your quote{quote} for {f.qty.normalize():f}{unit} of {f.item_name}. We would like to place this "
         f"order with you. To do so we need the price closer to our budget. Could you deliver to {f.location}, "
-        f"{FREIGHT.get(f.freight, FREIGHT['included'])}, at {format_inr(f.ask)}{per} before GST? Other terms as quoted."
+        f"{FREIGHT.get(f.freight, FREIGHT['included'])}, at {_rupees(f.ask)}{per} before GST? Other terms as quoted."
         f"{final}\n\n"
         f"Please reply by {f.reply_by:%A} {f.reply_by.day} {f.reply_by:%b %Y}.\n\n"
         f"Regards,\n{f.buyer}\n{f.company}".rstrip()
