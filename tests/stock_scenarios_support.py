@@ -98,7 +98,10 @@ class Run:
             text(
                 "select pl.po_no, pl.line_no from po_line pl join po on po.no = pl.po_no where pl.item_code = :i "
                 "and po.status <> 'cancelled' "  # an order past its issue first: a later one for the plan may still wait
-                "order by po.status in ('draft', 'submitted'), po.created_at desc, po.no desc limit 1"
+                # then the earliest need: the MRP plan's request is approved and ordered too (10 Dec, system requests
+                # need no approval), and the scenarios follow the production order's line, not the plan's later one
+                "order by po.status in ('draft', 'submitted'), pl.need_by nulls last, po.created_at desc, po.no desc "
+                "limit 1"
             ),
             {"i": item},
         ).one()
