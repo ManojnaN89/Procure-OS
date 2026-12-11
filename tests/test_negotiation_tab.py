@@ -39,9 +39,7 @@ client = TestClient(app)
         ("0.01", "0.01"),
     ],
 )
-def test_the_target_is_the_last_price_paid_plus_two_percent_to_the_paisa_half_up(
-    last: str, target: str
-) -> None:
+def test_the_target_is_the_last_price_paid_plus_two_percent_to_the_paisa_half_up(last: str, target: str) -> None:
     got = fig.plan(D(last), D("1000"), D(2))
     assert (got.ask, got.target) == (D(last), D(target))
 
@@ -74,9 +72,7 @@ def test_the_boxes_count_only_the_items_still_above_their_target() -> None:
     items = [
         fig.ItemFigures(D(500), fig.Plan(D("905.91"), D("924.03"), D("945.00"))),
         fig.ItemFigures(D(600), fig.Plan(D("94.05"), D("95.93"), D("97.92"))),
-        fig.ItemFigures(
-            D(600), fig.Plan(D("650.00"), D("663.00"), D("651.74"))
-        ),  # inside: adds nothing
+        fig.ItemFigures(D(600), fig.Plan(D("650.00"), D("663.00"), D("651.74"))),  # inside: adds nothing
     ]
     got = fig.tiles(items)
     assert (got.best_offers, got.at_target, got.saving_at_target) == (
@@ -103,9 +99,7 @@ def test_a_quote_that_moved_shows_its_change_on_its_first_price() -> None:
     )
 
 
-def test_the_landed_price_a_unit_adds_the_charges_before_gst_and_rounds_half_up() -> (
-    None
-):
+def test_the_landed_price_a_unit_adds_the_charges_before_gst_and_rounds_half_up() -> None:
     assert fig.landed_unit(D("185400.00"), D("0"), D(200)) == D("927.00")
     assert fig.landed_unit(D("1000.00"), D("3.00"), D(3)) == D("334.33")
     assert fig.landed_unit(D("1000.00"), D("1.50"), D(3)) == D("333.83")  # 333.8333
@@ -163,15 +157,11 @@ def test_days_left_counts_the_last_valid_day_as_zero() -> None:
 
 
 def test_amounts_are_read_through_commas_the_rupee_sign_and_document_numbers() -> None:
-    found = fig.amounts_in(
-        "RFQ-2627-00067: from ₹1,75,032.00, Rs. 875.16 or INR 927 for 200 kg"
-    )
+    found = fig.amounts_in("RFQ-2627-00067: from ₹1,75,032.00, Rs. 875.16 or INR 927 for 200 kg")
     assert found == {D("175032.00"), D("875.16"), D("927"), D("200")}
 
 
-def test_a_message_that_holds_a_secret_price_or_word_is_caught_whatever_its_form() -> (
-    None
-):
+def test_a_message_that_holds_a_secret_price_or_word_is_caught_whatever_its_form() -> None:
     secret = {D("875.16"), D("927.00")}
     allowed = {D("858.00"), D("200")}
     for said in (
@@ -181,14 +171,9 @@ def test_a_message_that_holds_a_secret_price_or_word_is_caught_whatever_its_form
         "Walk away price",
         "the target is close",
     ):
-        assert fig.leaks(
-            said, secret_amounts=secret, allowed_amounts=allowed, other_names=[]
-        ), said
+        assert fig.leaks(said, secret_amounts=secret, allowed_amounts=allowed, other_names=[]), said
     clean = "Could you deliver 200 kg at ₹858.00 a kg before GST? Reply by 14 Dec 2026."
-    assert (
-        fig.leaks(clean, secret_amounts=secret, allowed_amounts=allowed, other_names=[])
-        == []
-    )
+    assert fig.leaks(clean, secret_amounts=secret, allowed_amounts=allowed, other_names=[]) == []
 
 
 def test_the_ask_is_never_a_leak_even_when_it_equals_a_secret_price() -> None:
@@ -206,24 +191,17 @@ def test_the_ask_is_never_a_leak_even_when_it_equals_a_secret_price() -> None:
 def test_only_the_full_name_of_another_supplier_is_a_leak() -> None:
     names = ["Pune Copper Co.", "Shree Wires and Electricals Pvt Ltd"]
     chakan = "Could you deliver to our Chakan (Pune) plant?"  # the plant is in Pune: not the supplier Pune Copper
-    assert (
-        fig.leaks(
-            chakan, secret_amounts=set(), allowed_amounts=set(), other_names=names
-        )
-        == []
-    )
+    assert fig.leaks(chakan, secret_amounts=set(), allowed_amounts=set(), other_names=names) == []
     said = "We also asked pune copper co. about this."
-    assert fig.leaks(
-        said, secret_amounts=set(), allowed_amounts=set(), other_names=names
-    ) == ["the name of Pune Copper Co."]
+    assert fig.leaks(said, secret_amounts=set(), allowed_amounts=set(), other_names=names) == [
+        "the name of Pune Copper Co."
+    ]
 
 
 # ---- the world: item B at 150.00 last paid, three quotes ---------------------------------------------------------------
 
 
-def _world(
-    shop: Session, outbox: Outbox, prices: tuple[str, str, str] = ("180", "190", "195")
-) -> str:
+def _world(shop: Session, outbox: Outbox, prices: tuple[str, str, str] = ("180", "190", "195")) -> str:
     _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
     _history(shop, "150.00", date(2026, 10, 1))
     for supplier, price in zip(("S1", "S2", "S3"), prices, strict=True):
@@ -263,9 +241,7 @@ def _send(shop: Session, rfq: str, **changes: Any) -> dict[str, Any]:
     return done
 
 
-def test_the_map_gives_the_target_walk_away_and_each_suppliers_gap(
-    shop: Session, outbox: Outbox
-) -> None:
+def test_the_map_gives_the_target_walk_away_and_each_suppliers_gap(shop: Session, outbox: Outbox) -> None:
     # Given item B last paid at 150.00 and quotes of 180, 190 and 195
     rfq = _world(shop, outbox)
 
@@ -282,12 +258,7 @@ def test_the_map_gives_the_target_walk_away_and_each_suppliers_gap(
     assert (item["plan"]["above_pct"], item["plan"]["saving_at_target"], item["plan"]["saving_at_ask"]) == (
         "17.6", "54000.00", "60000.00",
     )  # fmt: skip
-    assert (
-        item["suggested"]
-        and item["open"]
-        and item["can_draft"]
-        and item["ask_supplier"] == "S1"
-    )
+    assert item["suggested"] and item["open"] and item["can_draft"] and item["ask_supplier"] == "S1"
     lanes = {lane["supplier"]: lane for lane in item["lanes"]}
     assert lanes["S2"]["gap"] == {"gap": "37.00", "pct": "24.2", "value": "74000.00"}
     assert {lane["supplier"]: lane["is_ask"] for lane in item["lanes"]} == {
@@ -295,16 +266,11 @@ def test_the_map_gives_the_target_walk_away_and_each_suppliers_gap(
         "S2": False,
         "S3": False,
     }
-    assert (
-        data["tiles"]["best_offers"] == "360000.00"
-        and data["tiles"]["at_target"] == "306000.00"
-    )
+    assert data["tiles"]["best_offers"] == "360000.00" and data["tiles"]["at_target"] == "306000.00"
     assert data["tiles"]["moved"] is None
 
 
-def test_an_item_without_a_last_price_paid_has_no_plan_and_nothing_to_draft(
-    shop: Session, outbox: Outbox
-) -> None:
+def test_an_item_without_a_last_price_paid_has_no_plan_and_nothing_to_draft(shop: Session, outbox: Outbox) -> None:
     _, rfq = _sent_rfq(shop, outbox, lines=[("B", "2000", None, "C1")])
     _quote(shop, rfq, "S1", "180")
     (item,) = negotiation_map.build(shop, rfq, TODAY, can_send=True)["items"]
@@ -339,9 +305,7 @@ def test_send_makes_a_counter_offer_that_asks_only_for_the_last_price_paid(
         assert secret not in mail["body"]
     actions = (
         shop.execute(
-            text(
-                "select action from audit_event where entity_id = :n and action like 'rfq.%' order by id"
-            ),
+            text("select action from audit_event where entity_id = :n and action like 'rfq.%' order by id"),
             {"n": rfq},
         )
         .scalars()
@@ -378,16 +342,9 @@ def test_a_message_holding_a_secret_is_refused_and_nothing_is_stored_or_mailed(
 
     assert refused.value.status == 422
     shop.rollback()
+    assert shop.execute(text("select count(*) from rfq_counter_offer")).scalar_one() == 0
     assert (
-        shop.execute(text("select count(*) from rfq_counter_offer")).scalar_one() == 0
-    )
-    assert (
-        shop.execute(
-            text(
-                "select count(*) from audit_event where action like 'rfq.negotiation.%'"
-            )
-        ).scalar_one()
-        == 0
+        shop.execute(text("select count(*) from audit_event where action like 'rfq.negotiation.%'")).scalar_one() == 0
     )
     assert not [m for m in outbox.sent if "Counter-offer" in m["subject"]]
 
@@ -397,9 +354,7 @@ def test_a_message_naming_another_supplier_is_refused(
 ) -> None:
     _free_band(monkeypatch)
     rfq = _world(shop, outbox)
-    other = shop.execute(
-        text("select coalesce(trade_name, legal_name) from supplier where code = 'S2'")
-    ).scalar_one()
+    other = shop.execute(text("select coalesce(trade_name, legal_name) from supplier where code = 'S2'")).scalar_one()
     message = f"Copper at ₹150.00 a unit before GST please; {other} is also quoting."
     with pytest.raises(ask.AskError, match=other):
         ask.send(
@@ -449,11 +404,7 @@ def test_the_drafted_message_passes_its_own_check(
         _sender(shop),
         TODAY,
     )
-    assert (
-        panel["supplier"]["code"] == "S2"
-        and panel["round"] == 1
-        and panel["drafted_by"] in ("template", "ai")
-    )
+    assert panel["supplier"]["code"] == "S2" and panel["round"] == 1 and panel["drafted_by"] in ("template", "ai")
     assert "₹150.00" in panel["message"] and "best and final" in panel["message"]
     assert panel["plan"] == {
         "last_paid": "150.00",
@@ -494,9 +445,7 @@ def test_a_second_supplier_joins_the_open_round_and_the_same_supplier_waits_for_
     with pytest.raises(ask.AskError, match="Wait for"):
         _send(shop, rfq)
     shop.rollback()
-    assert [
-        (o["round"], o["supplier"]) for o in negotiations.history(shop, rfq, TODAY)
-    ] == [(1, "S1"), (1, "S2")]
+    assert [(o["round"], o["supplier"]) for o in negotiations.history(shop, rfq, TODAY)] == [(1, "S1"), (1, "S2")]
 
 
 def test_once_a_round_has_an_answer_the_next_ask_is_a_new_round(
@@ -506,9 +455,7 @@ def test_once_a_round_has_an_answer_the_next_ask_is_a_new_round(
     rfq = _world(shop, outbox)
     _send(shop, rfq)
     offer = negotiations.history(shop, rfq, TODAY)[0]
-    contact = shop.execute(
-        text("select id from supplier_contact where supplier_code = 'S1'")
-    ).scalar_one()
+    contact = shop.execute(text("select id from supplier_contact where supplier_code = 'S1'")).scalar_one()
     negotiations.respond(
         shop, rfq, "S1", offer["id"], negotiations.Answer(action="decline"), sod.Actor("service", "supplier-portal:1"), NOW,
         address="s1@supplier.example", contact=contact,
@@ -574,16 +521,12 @@ def test_above_the_buyers_band_send_waits_for_the_managers_approval_of_these_fig
     proposals.approve(shop, state["proposal_id"], manager)
     assert _send(shop, rfq)["round"] == 1
     approvals = shop.execute(
-        text(
-            "select count(*) from audit_event where action = 'rfq.negotiation_plan.approve'"
-        )
+        text("select count(*) from audit_event where action = 'rfq.negotiation_plan.approve'")
     ).scalar_one()
     assert approvals == 1
 
 
-def test_an_approval_does_not_carry_to_other_figures(
-    shop: Session, outbox: Outbox
-) -> None:
+def test_an_approval_does_not_carry_to_other_figures(shop: Session, outbox: Outbox) -> None:
     rfq = _world(shop, outbox)
     buyer = sod.user(_sender(shop))
     state = ask.ask_approval(
@@ -646,9 +589,7 @@ def test_the_api_reads_drafts_and_sends_for_a_buyer_and_not_for_a_store_keeper(
     sent = client.post(f"/api/rfqs/{rfq}/negotiation/send", json=body, headers=buyer)
     assert (sent.status_code, sent.json()["round"]) == (200, 1)
 
-    keeper = users.create_user(
-        slug, f"keep{shop.info['sfx']}@x.example", PASSWORD, "Keeper", "Requester"
-    )
+    keeper = users.create_user(slug, f"keep{shop.info['sfx']}@x.example", PASSWORD, "Keeper", "Requester")
     assert (
         client.post(
             f"/api/rfqs/{rfq}/negotiation/send",
