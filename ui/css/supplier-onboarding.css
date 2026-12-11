@@ -71,3 +71,5 @@
 }
 .decl-msg { padding: 0 var(--space-4); }
 .form-foot + .field-msg { padding: 0 var(--space-4) var(--space-4); }
+#regForm { display: grid; gap: var(--space-4); }
+.suite-side-grouped textarea, .suite-side-grouped .field input:not([type=checkbox]), .suite-side-grouped .field select { width: 100%; box-sizing: border-box; }

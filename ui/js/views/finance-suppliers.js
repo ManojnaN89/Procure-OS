@@ -146,7 +146,7 @@ const FinanceSuppliers = {
   checksCard(data) {
     if (!data.code || data.stage === "invited") return "";
     const auto = FinKit.table({
-      label: "Automatic checks",
+      label: "Automatic checks", worklist: true,
       columns: [{ key: "check", label: "Check", width: 288 }, { key: "result", label: "Result", width: 104 }, { key: "found", label: "What was found" },
         { key: "goes", label: "Goes to", width: 200 }],
       rows: data.auto.map((row) => ({ key: row.code, cells: { check: UI.tableText(row.label), result: this.result(row),
@@ -155,7 +155,7 @@ const FinanceSuppliers = {
     });
     const done = data.finance.filter((check) => check.done).length;
     const finance = FinKit.table({
-      label: "Checks by Finance",
+      label: "Checks by Finance", worklist: true,
       columns: [{ key: "check", label: "Check", width: 288 }, { key: "status", label: "Status", width: 104 }, { key: "evidence", label: "Evidence" },
         { key: "date", label: "Date", type: "date" }, { ...UI.nextStepColumn(), width: 104 }],
       rows: data.finance.map((row) => ({ key: row.code, values: { date: row.date ? FinKit.day(row.date) : "" }, cells: {
@@ -165,7 +165,7 @@ const FinanceSuppliers = {
           : row.code === "bank_callback" ? UI.tableText("Call a number from the GST portal, not from the form") : "—",
         date: row.date ? FinKit.day(row.date) : "—",
         actions: row.done && row.document_id ? UI.nextStep("View", { data: { file: row.document_id, name: row.file || "evidence" } })
-          : data.can.check ? UI.nextStep(row.code === "bank_callback" ? "Record call" : row.done ? "Redo" : "Attach", { data: { check: row.code } })
+          : data.can.check ? UI.nextStep(row.done ? "Redo" : row.code === "bank_callback" ? "Record call" : "Attach", { data: { check: row.code } })
           : UI.nextStep("View", { title: "Nothing to do" }) } })),
     });
     return `<section class="card fin-checks-card"><div class="card-head"><h2 class="card-title">Checks <span class="cx-tab-count">${data.auto.length + data.finance.length}</span></h2>
@@ -199,7 +199,7 @@ const FinanceSuppliers = {
 
   documentsPane(data) {
     return FinKit.table({
-      label: "Documents", emptyText: "No documents yet.",
+      label: "Documents", worklist: true, emptyText: "No documents yet.",
       columns: [{ key: "doc", label: "Document", width: 264 }, { key: "file", label: "File" }, { key: "size", label: "Size", type: "qty", width: 88 },
         { key: "date", label: "Uploaded", type: "date" }, { key: "status", label: "Status", width: 104 }, { ...UI.nextStepColumn(), width: 104 }],
       rows: data.documents.map((doc) => ({ key: String(doc.document_id), values: { date: FinKit.day(doc.at) }, cells: {
@@ -212,7 +212,7 @@ const FinanceSuppliers = {
 
   historyPane(data) {
     return FinKit.table({
-      label: "History", emptyText: "Nothing has happened yet.",
+      label: "History", worklist: true, emptyText: "Nothing has happened yet.",
       columns: [{ key: "date", label: "When", type: "date" }, { key: "who", label: "Who", width: 168 }, { key: "what", label: "What" }],
       rows: data.history.map((event, index) => ({ key: String(index), values: { date: FinKit.day(event.at) }, cells: {
         date: FinKit.day(event.at), who: event.automated ? UI.automatedAction(String(index)) : UI.tableText(event.who), what: UI.tableText(event.what) } })),
@@ -255,9 +255,9 @@ const FinanceSuppliers = {
   },
 
   /** A side panel with one form: `groups` HTML, a primary button; `send(formData)` returns { ok, data }. */
-  panel(host, opener, { id, title, subtitle, groups, primary, danger = false, send, done }) {
+  panel(host, opener, { id, title, subtitle, groups, primary, danger = false, ai = "", send, done }) {
     host.innerHTML = "";
-    const panel = UI.openPreview(host, { id, title, subtitle, groups, form: `${id}Form`, novalidate: true,
+    const panel = UI.openPreview(host, { id, title, subtitle, groups, ai, form: `${id}Form`, novalidate: true,
       footer: UI.panelButtons({ form: `${id}Form`, primary, danger }) }, { opener });
     const form = panel.querySelector("form");
     const notice = panel.querySelector("[data-panel-notice]");
@@ -291,12 +291,17 @@ const FinanceSuppliers = {
 
   askPanel(host, data, button, reload) {
     const items = ["Cancelled cheque in the company's name", "Udyam certificate, clearer scan", "GST certificate", "Something else"];
-    const holder = data.details?.holder_flag ? "The bank holder is not the company; a cancelled cheque in the company's name settles it." : "";
+    const d = data.details || {};
+    const holder = d.holder_flag ? "The bank holder is not the company; a cancelled cheque in the company's name settles it." : "";
+    // a draft the person edits: facts only, no figures
+    const first = String(d.contact_name || "").split(" ")[0] || "there";
+    const draft = d.holder_flag ? `Hello ${first}, thank you for registering. The account holder on your bank details is ${d.account_holder}. `
+      + `Please send a cancelled cheque in the name of ${d.legal_name}, or tell us why the account is in another name.` : `Hello ${first}, thank you for registering. `;
     this.panel(host, button, {
       id: "supAskPanel", title: "Ask supplier for more", subtitle: `${this.esc(data.supplier_name)} · ${this.esc(data.code)}`, ai: this.esc(holder),
       groups: [
         { label: "What is missing", html: `<fieldset class="sp-choices">${items.map((item) => `<label><input type="checkbox" name="items" value="${this.esc(item)}"><span>${this.esc(item)}</span></label>`).join("")}</fieldset>` },
-        { label: "Message", html: '<textarea name="message" rows="5" required></textarea>' },
+        { label: "Message", html: `<textarea name="message" rows="6" required>${this.esc(draft)}</textarea>` },
         { label: "Goes to", html: `<p class="sp-value">${this.esc(data.email)}</p>` },
       ],
       primary: "Send request",

@@ -1099,6 +1099,8 @@ def _onboarding(run: _Run) -> None:
         }  # fmt: skip
         pdf = ("document.pdf", b"%PDF-1.4 a synthetic document", "application/pdf")
         files = {"pan_card": pdf, "gst_certificate": pdf, "cancelled_cheque": pdf}
+        if form.get("udyam_no"):
+            files["udyam_certificate"] = pdf
         sent = run.client.post(f"/api/supplier-registration/{link}", data=form, files=files)
         run.db.rollback()
         if sent.status_code != 200:
@@ -1117,6 +1119,7 @@ def _onboarding(run: _Run) -> None:
     code = fill(
         flagged, "accounts@sahyadrihardware.example", "AABCS0000K", legal_name="Sahyadri Hardware Private Limited",
         trade_name="Sahyadri Hardware", contact_name="Prakash Deshmukh", account_holder="Deshmukh Engineering Works",
+        udyam_no="UDYAM-MH-26-0000412", msme_category="small",
     )  # fmt: skip
     for check in ("gst_portal", "pan_status"):
         done = run.client.post(

@@ -140,7 +140,8 @@
     const slot = document.querySelector(`[data-field="${name}"] .field-msg-slot`);
     const box = document.querySelector(`[data-field="${name}"]`);
     if (!slot) return;
-    slot.innerHTML = text ? `<span class="field-msg is-${kind}">${icon(kind === "ok" ? "circle-check" : "alert-triangle")}<span>${esc(text)}</span></span>` : "";
+    const sentence = text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+    slot.innerHTML = text ? `<span class="field-msg is-${kind}">${icon(kind === "ok" ? "circle-check" : "alert-triangle")}<span>${esc(sentence)}</span></span>` : "";
     box?.classList.toggle("has-err", kind === "err" && !!text);
   }
 
