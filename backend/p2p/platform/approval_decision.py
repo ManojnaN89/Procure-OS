@@ -122,13 +122,13 @@ def requisition(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, 
                 f"{count(len(standard), 'line')} priced at the standard price only, no contract or last price paid",
             )
         )
-    why = (
-        rules.band_sentence("The estimate", approval.get("band")) or "Your approval is the next step in the rule chain"
-    )
+    # the rule of the step waiting now (a '+' row adds a step of its own), in plain words; its code is on hover
+    step = next((s for s in approval.get("steps") or [] if s["status"] == "pending" and s.get("rule_words")), approval)
+    why = step.get("rule_words") or "Your approval is the next step in the rule chain"
     who = f"Raised by {person(r['requested_by'])} · {day(r.get('submitted_at') or r.get('created_at'))}"
     return header("requisition", ref, ref, f"{ref} · {inbox_what(lines)} · {format_inr(amount)}", who, why, facts, flags,
                   {"approve": bool(approval["can_act"]), "return": bool(approval["can_act"]), "reject": bool(approval["can_act"])},
-                  name=inbox_what(lines), value=str(amount))  # fmt: skip
+                  name=inbox_what(lines), value=str(amount), rule=step.get("rule_label"))  # fmt: skip
 
 
 def _is_reference(source: str | None) -> bool:
@@ -196,17 +196,14 @@ def purchase_order(db: Session, ctx: routing.TenantContext, ref: str) -> dict[st
             break
     code, version = approval.get("rule_code"), approval.get("rule_version")
     if not code or approval_rules.band_covers(db, "po", code, version, taxable):
-        why = (
-            rules.band_sentence("The order value before GST", approval.get("band"))
-            or "Your approval is the next step in the rule chain"
-        )
+        why = approval.get("rule_words") or "Your approval is the next step in the rule chain"
     else:  # the order went up to this band because nobody in its own band may approve it
         why = rules.moved_up_sentence(touchless.buyer_tier_top(db, business_today()), taxable)
     who = f"Raised by {po.get('buyer_name') or ''} · {day(po.get('created_at'))}"
     return header("purchase_order", ref, ref, f"{ref} · {po['supplier']} · {format_inr(taxable)}", who, why, facts, flags,
                   {"approve": bool(approval["can_act"]), "return": bool(approval["can_act"]), "reject": bool(approval["can_act"])},
                   needs_code=bool(approval.get("needs_code")), version=approval.get("version") or po.get("version"),
-                  name=str(po["supplier"]), value=str(taxable))  # fmt: skip
+                  name=str(po["supplier"]), value=str(taxable), rule=approval.get("rule_label"))  # fmt: skip
 
 
 # ---- award ------------------------------------------------------------------------------------------------------------
@@ -247,7 +244,7 @@ def award(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
             decision.get("proposed_at"),
         )
         can = bool(decision.get("can_decide"))
-        band = decision.get("band")
+        band = decision.get("rule_words")
     else:
         raise HTTPException(404, "No award of this quotation request is waiting for a decision.")
     chosen, recommended, failed = [], [], []
@@ -288,12 +285,14 @@ def award(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
     if failed:
         why = f"The chosen supplier fails a must-have: {failed[0]}"
     else:
-        why = rules.band_sentence("The award value", band) or "The award has too few quotes for the buyer to decide"
+        why = band or "The award has too few quotes for the buyer to decide"
     return header("award", ref, ref, f"{ref} · {names} · {format_inr(chosen_value)}", f"Raised by {by} · {day(since)}", why, facts,
                   flags, {"approve": can, "return": False, "reject": can},
                   proposal_id=waiting["proposal_id"] if waiting else None, needs_reason=True,
+                  # "Award to recommended instead" under More (owner, 11 Dec): POST /api/rfqs/{no}/award/recommended-instead
+                  can_award_recommended=bool(waiting) and can and bool(rec_names) and set(chosen) != set(recommended),
                   chosen_suppliers=sorted({c for codes in picks.values() for c in codes}), failed=failed,
-                  name=names, value=str(_d(chosen_value)))  # fmt: skip
+                  name=names, value=str(_d(chosen_value)), rule=None if waiting else (decision or {}).get("rule_label"))  # fmt: skip
 
 
 def _day_full(value: str) -> str:
@@ -370,7 +369,7 @@ def budget_change(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str
         for label, budget in (("Now", current), ("After the change", current + signed))
     ]
     can = {"approve": True, "return": False, "reject": True}
-    return header("budget_change", ref, f"Proposal {ref}", f"Proposal {ref} · {name} · {'+' if signed > 0 else ''}{format_inr(signed)}",
+    return header("budget_change", ref, f"Proposal {ref}", f"Proposal {ref} · {name} · {format_inr(signed)}",  # no "+" (owner, 11 Dec)
                   f"Raised by {p['asked_by']} · {day(p['created_at'])}", "Raising a budget needs your approval" if signed > 0 else "Changing a budget needs your approval",
                   facts, flags, can, proposal_id=int(ref), reason=payload.get("reason"), holder=frm, usage=usage,
                   held_orders=[{"no": h["no"], "amount": str(h["total"]), "since": str(h["created_at"])[:10]} for h in held],

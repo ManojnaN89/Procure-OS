@@ -1,6 +1,6 @@
 """Indian financial year: 1 April to 31 March."""
 
-from datetime import date
+from datetime import date, timedelta
 
 
 def fy_start_year(d: date) -> int:
@@ -21,3 +21,18 @@ def fy_bounds(d: date) -> tuple[date, date]:
 def quarter(d: date) -> int:
     """Quarter of the financial year: Apr-Jun is 1 ... Jan-Mar is 4."""
     return ((d.month - 4) % 12) // 3 + 1
+
+
+def budget_period_label(d: date) -> str:
+    """The budget period a check made on this day counts (1 April to the end of this month), named by quarter when the
+    month closes one (owner, 11 Dec): 'FY 2026-27 Q3' on any day of December, 'FY 2026-27 to Nov 2026' in November."""
+    if d.month % 3 == 0:  # June, September, December and March end a quarter of the financial year
+        return f"FY {financial_year(d)} Q{quarter(d)}"
+    return f"FY {financial_year(d)} to {d:%b %Y}"
+
+
+def quarter_end(d: date) -> date:
+    """The last day of the financial-year quarter holding this day: 30 Jun, 30 Sep, 31 Dec or 31 Mar."""
+    month = 3 * quarter(d) % 12 + 3  # 6, 9, 12, then 3 (Jan-Mar is the fourth quarter)
+    after = date(d.year + (month == 12), month % 12 + 1, 1)
+    return after - timedelta(days=1)
