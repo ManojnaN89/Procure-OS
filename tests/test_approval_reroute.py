@@ -59,6 +59,7 @@ def test_buyer_resubmits_an_unchanged_sent_back_order_using_todays_rules(monkeyp
         "approval_round": 1,
         "decision_reason": f"{workflow.SENT_BACK}Previous Manager: Review",
         "total": Decimal("100.00"),
+        "taxable": Decimal("100.00"),  # the band reads the value before GST (owner, 11 Dec)
         "ship_to_location": "TEST",
         "hold_reason": None,
     }

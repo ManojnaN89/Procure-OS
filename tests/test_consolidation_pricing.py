@@ -61,9 +61,9 @@ def _world(db: Session) -> None:
             "('S1', 'A', 'NOS', 36.10, 200, 'list', false, '2026-01-01', 'active', 6)"
         )
     )
-    for code, low, high, role in (
-        ("PO-01", 0, 10000, "purchase_executive"),
-        ("PO-02", 10000, 500000, "purchase_manager"),
+    for code, low, high, role in (  # the bands compare an order's value before GST (owner, 11 Dec)
+        ("PO-01", 0, 8500, "purchase_executive"),
+        ("PO-02", 8500, 500000, "purchase_manager"),
         ("PO-03", 500000, 1000000000, "director"),
     ):
         db.execute(
@@ -285,8 +285,8 @@ def test_every_option_shows_the_band_of_the_order_it_makes(shop: Session) -> Non
     shop.commit()
     row, options = _stored(shop)
 
-    # A makes three orders of about 4,100, 3,700 and 5,900: all in the first band. B, C and D make one order of more
-    # than 10,000: the next band up, never a lower one (R8).
+    # A makes three orders of about 3,500, 3,100 and 5,000 before GST: all in the first band. B, C and D make one order
+    # of more than 8,500 before GST: the next band up, never a lower one (R8).
     assert (options["A"]["band"]["rule"], options["A"]["band"]["approver_role"]) == ("PO-01", "purchase_executive")
     for code in ("B", "C", "D"):
         assert options[code]["band"]["rule"] == "PO-02"
