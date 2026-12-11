@@ -923,28 +923,59 @@ const PaymentsView = {
     } catch { if (document.body.contains(body)) body.innerHTML = UI.errorState({ title: "Tax rows could not load", text: "Reload the page; if it still fails, tell your administrator." }); }
   },
 
+  /** The side panel of one tax row (grouped layout): who and how much, the section picked and why, this year with the
+   * supplier, the tax on the invoice, and "Change section" folded. The tax is worked out from the tax table, never typed. */
   previewTax(host, row, opener, container) {
+    const esc = this.esc;
+    const code = row.section_code || "";
+    const plain = this.plainNature(row.nature);
+    const rate = `${formatQty(row.rate)}%`;
+    const supplier = row.supplier || "the supplier";
+    const hasLimit = row.threshold != null && row.year_total != null;
+    const share = hasLimit ? FinKit.share(row.year_total, row.threshold) : null;
+    const zero = !Number(row.amount);
+    const why = zero ? (hasLimit && FinKit.sumMoney([row.year_total, "-" + row.threshold]).startsWith("-") ? "below the yearly limit" : "nothing to hold back")
+      : `${rate} of ${UI.money(row.base, true)}`;
+    const groups = [
+      { label: "Section picked", html: UI.panelRows([
+        ["Nature of payment", `<span title="${esc([row.nature, row.section].filter(Boolean).join(" · "))}">${esc(plain ? `${plain} · ${code}` : code || "—")}</span>`],
+        ["Picked from", row.from_category === true ? "Item category" : row.from_category === false ? "Supplier's default" : "—",
+          row.from_category === false ? `the item has no section; the supplier record names ${code}` : ""],
+        ["Rate", esc(row.threshold != null ? `${rate} a year above ${UI.money(row.threshold, true)}` : rate)],
+      ]) },
+      hasLimit ? { label: `This year with ${supplier}`, html: UI.panelValue(esc(`${UI.money(row.year_total, true)} of ${UI.money(row.threshold, true)}`),
+        { share, shareLabel: `${share}% of the yearly limit`, note: `${share}% of the yearly limit · this invoice included` }) } : null,
+      { label: "Tax on this invoice", html: `<div title="${esc(row.words || "")}">` + UI.panelValue(`${esc(UI.money(row.amount, true))}<span class="sp-muted"> · ${esc(why)}</span>`,
+        { note: "Worked out from the tax table, never typed" }) + "</div>" },
+    ].filter(Boolean);
+    const choose = `<label class="field">Change the section to<select name="section"><option value="">Keep ${esc(code)}</option></select>
+        <span class="help">The tax is worked out again from the table row of the new section</span></label>
+      <label class="field">Reason (needed to change)<textarea name="reason" rows="2" placeholder="Why this section fits"></textarea></label>`;
     const panel = UI.openPreview(host, {
-      id: "tds-preview", title: row.supplier || "Tax at source", number: row.invoice,
-      status: UI.pill("Waiting for confirmation", "waiting"), owner: "Finance",
-      amount: UI.money(row.amount, true), nextStep: "Confirm the tax",
+      id: "tds-preview", title: row.supplier || "Tax at source",
+      subtitle: `${UI.documentNumber(row.invoice)}${row.invoice_no ? ` · Supplier invoice ${esc(row.invoice_no)}` : ""}`,
+      amount: row.invoice_taxable ?? row.base, amountNote: "taxable", status: UI.pill("To confirm", "waiting"),
       href: InvoicesView.canView() ? `#/invoices/${encodeURIComponent(row.invoice)}` : "",
-      facets: [["Section", this.esc(row.section)], ["Supplier invoice", this.esc(row.invoice_no)]],
-      items: UI.facts([["Taxable base", UI.money(row.base, true)], ["Rate", `${formatQty(row.rate)}%`]]),
-      insight: row.words ? UI.insight({ summary: row.words }) : "", activity: [],
-      footer: `<form class="form-grid"><label>Change section<input name="section"></label><label>Reason<input name="reason"></label>
-        ${UI.formActions({ primary: '<button type="submit" class="btn btn-primary">Confirm tax</button>' })}
-        <div class="field-error" role="status"></div></form>`,
+      groups, change: { label: "Change section", html: choose }, form: "tds-form",
+      footer: UI.panelButtons({ form: "tds-form", primary: `Confirm ${code}` }),
     }, { opener });
     const form = panel.querySelector("form");
+    const primary = panel.querySelector("[data-panel-primary]");
+    const note = panel.querySelector("[data-panel-notice]");
+    const pick = form.elements.section;
+    void API.getJSON("/api/tds/sections").then((list) => {
+      for (const { code: value, nature } of list) {
+        if (value !== code) pick.add(new Option(`${value}${nature ? ` · ${this.plainNature(nature)}` : ""}`, value));
+      }
+    }).catch(() => {});
+    pick.addEventListener("change", () => { primary.textContent = pick.value ? `Change to ${pick.value}` : `Confirm ${code}`; });
     form.onsubmit = (event) => {
       event.preventDefault();
-      const note = form.querySelector("[role=status]");
-      this.confirmTax(form.querySelector("button[type=submit]"), note, [Number(row.id)],
-        form.elements.section.value.trim(), form.elements.reason.value.trim(), () => {
-          panel.querySelector("[data-close-panel]").click();
-          return FinancePayments.page(container, { view: "tds" });
-        });
+      note.textContent = "";
+      this.confirmTax(primary, note, [Number(row.id)], pick.value, form.elements.reason.value.trim(), () => {
+        panel.querySelector("[data-close-panel]").click();
+        return FinancePayments.page(container, { view: "tds" });
+      });
     };
   },
 

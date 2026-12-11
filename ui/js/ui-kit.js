@@ -59,6 +59,8 @@
  *   UI.listToolbar({chips, search, filters, extra}) puts additional filters in a disclosure.
  *   UI.bindSearch(input, onChange) waits 300 ms and returns {apply, sync, cancel}.
  *   UI.sidePanel({id, title, number, status, owner, amount, nextStep, facets, href, body, items, itemsLabel, insight, activity, footer, modal})
+ *     With `groups` it is the grouped layout of every new panel: UI.sidePanel({id, title, subtitle, amount, amountNote, status, ai, groups: [{label, html}],
+ *     change: {label, html, open}, form, novalidate, footer, modal}); build the groups with UI.panelRows, UI.panelValue and UI.panelChoices and the buttons with UI.panelButtons.
  *     UI.bindPanel(panel, {opener, onClose, focus}) mounts it and returns a close function. modal uses a native dialog.
  *     UI.openPreview(host, options, binding) opens a modal side panel and returns its element.
  *   UI.objectHeader({title, number, status, facets, actions})  document title and key facts.
@@ -1347,7 +1349,75 @@ const UI = {
       ${this.facets([["Owner", esc(owner)], ["Amount", esc(amount)], ["Next step", esc(nextStep)], ...facets])}${insight}</section>`;
   },
 
-  sidePanel({ id, title, number = "", status = "", owner = "", amount = "", nextStep = "", facets = [],
+  /** The one side panel. With `groups` it is the grouped layout (`groupedPanel`); without, the record panel the other screens use. */
+  sidePanel(options) {
+    return Array.isArray(options.groups) ? this.groupedPanel(options) : this.recordPanel(options);
+  },
+
+  /**
+   * The grouped side panel (owner, 11 Dec, answer 7): a header (who, how much, a status pill), the AI line if there is
+   * one, labelled groups that each answer one question, the change action folded until it is clicked, and the buttons
+   * at the bottom. `title` is text; `subtitle`, `status`, `ai`, each group's `html` and the change's `html` are escaped
+   * HTML. `groups` is [{ label, html, flush? }] (flush: a table with no padding); `change` is { label, html, open }. When `form` names a form id, the groups and the
+   * change are inside that form and the footer's submit button (`UI.panelButtons`) belongs to it. `amount` is shown as
+   * money; `amountNote` is the word after it ("taxable", "deposit").
+   */
+  groupedPanel({ id, title, subtitle = "", amount = "", amountNote = "", status = "", ai = "", groups = [], change = null,
+    form = "", novalidate = false, href = "", openLabel = "Open full page", footer = "", modal = false }) {
+    const esc = escapeHtml;
+    const tag = modal ? "dialog" : "aside";
+    const money = amount === "" || amount == null ? "" : /^[-+]?\d+(?:\.\d+)?$/.test(String(amount)) ? this.money(amount, true) : this.displayText(amount);
+    const fullPage = href?.startsWith("#/") ? `<span class="suite-side-open" data-panel-full-page>
+      <a class="icon-btn suite-side-open-icon" href="${esc(href)}" aria-label="${esc(openLabel)}" title="${esc(openLabel)}">
+        <i class="ti ti-external-link" aria-hidden="true"></i></a></span>` : "";
+    const sum = money || status ? `<div class="sp-sum">${money ? `<span class="sp-amount">${esc(money)}${amountNote ? `<small>${esc(amountNote)}</small>` : ""}</span>` : ""}${status}</div>` : "";
+    const groupHtml = groups.filter((group) => group?.html).map(({ label, html, flush = false }) =>
+      `<section class="sp-group${flush ? " is-flush" : ""}">${label ? `<h3>${esc(label)}</h3>` : ""}${html}</section>`).join("");
+    const fold = change ? `<details class="sp-fold"${change.open ? " open" : ""}><summary>${esc(change.label)}</summary><div class="sp-fields">${change.html}</div></details>` : "";
+    const inner = `${groupHtml}${fold}<p class="sp-notice" role="alert" data-panel-notice></p>`;
+    const actions = document.createElement("template");
+    actions.innerHTML = footer.trim();
+    const hasActions = this.panelHasActions(actions.content);
+    return `<${tag} class="suite-side suite-side-grouped${modal ? " suite-side-modal" : ""}" id="${esc(id)}" aria-labelledby="${esc(id)}-title">
+      <header class="suite-side-head sp-head"><div class="sp-who">
+        <h2 id="${esc(id)}-title" tabindex="-1">${esc(title)}</h2>${subtitle ? `<p class="sp-sub">${subtitle}</p>` : ""}${sum}</div>
+        <div class="suite-side-header-actions">${fullPage}
+          <button class="icon-btn suite-side-close" data-close-panel type="button" aria-label="Close panel"><i class="ti ti-x" aria-hidden="true"></i></button></div></header>
+      ${ai ? `<div class="sp-ai"><i class="ti ti-sparkles" aria-hidden="true"></i><span>${ai}</span></div>` : ""}
+      <div class="suite-side-body sp-body">${form ? `<form id="${esc(form)}" class="sp-form"${novalidate ? " novalidate" : ""}>${inner}</form>` : inner}</div>
+      ${hasActions ? `<footer class="suite-side-foot"><div class="suite-side-actions">${footer}</div></footer>` : ""}
+    </${tag}>`;
+  },
+
+  /** The footer buttons of a grouped panel: an optional extra action (html) and note at the left, Cancel (closes the panel) and the primary. */
+  panelButtons({ form = "", primary = "Save", danger = false, cancel = "Cancel", note = "", extra = "", disabled = false } = {}) {
+    const esc = escapeHtml;
+    return `${extra ? `<span class="sp-foot-extra">${extra}</span>` : ""}${note ? `<span class="sp-foot-note">${esc(note)}</span>` : ""}${cancel ? `<button type="button" class="btn" data-panel-cancel>${esc(cancel)}</button>` : ""}
+      <button type="${form ? "submit" : "button"}" class="btn ${danger ? "btn-danger" : "btn-primary"}" data-panel-primary${form ? ` form="${esc(form)}"` : ""}${disabled ? " disabled" : ""}>${esc(primary)}</button>`;
+  },
+
+  /** Label and value rows of a group: [[label, html, note?]]. A note is one grey line under the value. */
+  panelRows(rows) {
+    const esc = escapeHtml;
+    return `<dl class="sp-rows">${rows.filter(Boolean).map(([label, html, note = ""]) =>
+      `<dt>${esc(label)}</dt><dd>${html}${note ? `<span class="sp-muted">${esc(note)}</span>` : ""}</dd>`).join("")}</dl>`;
+  },
+
+  /** One value with an optional grey line, and an optional bar (a share, 0 to 100) in a group. */
+  panelValue(html, { note = "", share = null, shareLabel = "" } = {}) {
+    const esc = escapeHtml;
+    const pct = share == null ? null : Math.max(0, Math.min(100, Number(share)));
+    return `<p class="sp-value">${html}</p>${pct == null ? "" : `<span class="sp-bar" role="img" aria-label="${esc(shareLabel || `${pct}%`)}"><i style="inline-size:${pct}%"></i></span>`}${note ? `<p class="sp-note">${esc(note)}</p>` : ""}`;
+  },
+
+  /** A choice of one among a few, each with a grey line: [{ value, label, hint, checked }]. */
+  panelChoices(name, options) {
+    const esc = escapeHtml;
+    return `<div class="sp-choices" role="radiogroup">${options.map(({ value, label, hint = "", checked = false }) =>
+      `<label><input type="radio" name="${esc(name)}" value="${esc(value)}"${checked ? " checked" : ""}><span>${esc(label)}${hint ? `<span class="sp-muted">${esc(hint)}</span>` : ""}</span></label>`).join("")}</div>`;
+  },
+
+  recordPanel({ id, title, number = "", status = "", owner = "", amount = "", nextStep = "", facets = [],
     href = "", openLabel = "Open full page", tabs = [], active, body = "", items, itemsLabel = "Items", insight, activity, footer = "", modal = false }) {
     const esc = escapeHtml;
     const tag = modal ? "dialog" : "aside";
@@ -1520,6 +1590,7 @@ const UI = {
     const requestClose = (restoreFocus = true) => afterPermission(canDismiss(), () => close(restoreFocus));
     panel.requestPanelClose = requestClose;
     panel.querySelector("[data-close-panel]").onclick = (event) => event.isTrusted ? requestClose() : close();
+    panel.querySelectorAll("[data-panel-cancel]").forEach((button) => { button.onclick = () => requestClose(); });
     this.compactPanelActions(panel.querySelector(".suite-side-actions"));
     const full = panel.querySelector("[data-panel-full-page] a");
     if (full) full.onclick = (event) => {

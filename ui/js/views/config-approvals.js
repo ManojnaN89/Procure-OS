@@ -1,7 +1,7 @@
 /* Approval bands, approver assignments and the configured chain for an example document. */
 const ConfigurationApprovalsView = (() => {
   const F = ConfigRuleForm;
-  const { esc, button, grid, input, select, table } = F;
+  const { esc, button, step, grid, input, select, table } = F;
   const rulesPath = "/api/setup/approval-rules";
   const approversPath = "/api/setup/approvers";
   const decisionPath = "/api/admin/rules";
@@ -77,6 +77,8 @@ const ConfigurationApprovalsView = (() => {
     const latest = data.rules.filter((item) => item.rule_code === row?.rule_code).at(-1);
     F.open(host, opener, {
       title: row ? "Change approval rule" : "Add approval rule", version: true, minDate: latest?.effective_from, refresh,
+      subtitle: row ? esc(`${docName(row.document)} · ${band(row)} · ${scopeName(data, row)}`) : esc(docName(doc)),
+      status: row?.in_force ? UI.pill("In force", "done", { dot: false }) : "",
       fields: grid(select("document", "Document", docOptions(data), row?.document || doc, { locked: !!row }) +
         input("min_value", "From (₹)", row?.min_value, { kind: "inr", required: true }) +
         input("max_value", "Up to (₹)", row?.max_value, { kind: "inr", required: true }) +
@@ -121,7 +123,7 @@ const ConfigurationApprovalsView = (() => {
   function changePrecedence(host, opener, data, refresh) {
     const order = [...(data.precedence.length ? data.precedence : Object.keys(dimensions))];
     F.open(host, opener, {
-      title: "Change precedence", fields: '<div data-precedence-editor></div>', refresh,
+      title: "Change precedence", subtitle: "Which rule wins when two overlap", fields: '<div data-precedence-editor></div>', refresh,
       bind(form, markDirty) {
         orderedEditor(form, form.querySelector("[data-precedence-editor]"), order, (key) => dimensions[key], { markDirty });
       },
@@ -152,23 +154,23 @@ const ConfigurationApprovalsView = (() => {
           version: `${row.version} · ${status}`, scope: esc(scopeName(data, row)), band: esc(band(row)), chain: esc(chainText(row)),
           dates: esc(UI.date(row.effective_from)), actor: esc(change ? UI.person(change.by_user, change.by_name, "Administrator") : "—"),
           when: esc(UI.dateTime(change?.at)), reason: esc(change?.reason || "—"),
-          actions: status === "Scheduled" ? button("rule", "Change", row.id, false, `Change scheduled rule for ${band(row)}`) : "",
+          actions: status === "Scheduled" ? step("rule", "Change", row.id, `Change scheduled rule for ${band(row)}`) : "",
         };
       });
       panel.querySelector("[data-approval-rows]").innerHTML = table("Approval rules in force", [
-        ["band", "Value band", true], ["scope", "Applies to"], ["chain", "Approvers in order"], ["from", "In force from"], ["actions", ""],
+        ["band", "Value band", true], ["scope", "Applies to"], ["chain", "Approvers in order"], ["from", "In force from", false, "date"], ["actions", ""],
       ], current.map((row) => ({
         band: esc(band(row)), scope: esc(scopeName(data, row)), chain: row.adds ? UI.pill("Adds", "info") + " " + esc(chainText(row))
           : esc(chainText(row)), from: esc(UI.date(row.effective_from)),
-        actions: button("rule", "Change", row.id, false, `Change rule for ${band(row)}`),
+        actions: step("rule", "Change", row.id, `Change rule for ${band(row)}`),
       })), "No rules in force");
       panel.querySelector("[data-approval-history]").innerHTML = F.history(table("Versions and changes", [
         ["version", "Version"], ["band", "Value band", true], ["scope", "Applies to"], ["chain", "Approvers"],
-        ["dates", "From"], ["actor", "Changed by"], ["when", "Changed on"], ["reason", "Reason"], ["actions", ""],
+        ["dates", "From", false, "date"], ["actor", "Changed by"], ["when", "Changed on", false, "date"], ["reason", "Reason"], ["actions", ""],
       ], history, "No versions"));
     };
     panel.innerHTML = `<div class="control-columns"><div>${UI.card({ title: "Rules in force", actions: button("add", "Add rule", "", true),
-      body: `<div data-approval-documents></div><form data-approval-filter class="btn-row">${UI.filterSelect({ label: "Document", name: "document",
+      body: `<div data-approval-documents></div><form data-approval-filter class="btn-row" hidden>${UI.filterSelect({ label: "Document", name: "document",
         options: docOptions(data), value: state.document })}</form><p data-approval-version class="cell-muted"></p><div data-approval-rows></div>` })}</div>
       <aside class="u-stack">${UI.card({ title: "Rule precedence", actions: button("precedence", "Change"),
         body: `<p>${esc(data.precedence.map((key) => dimensions[key]).join(" → ") || "Precedence needs attention")}</p>${
@@ -214,6 +216,8 @@ const ConfigurationApprovalsView = (() => {
   function changeApprover(host, opener, data, row, remove, refresh) {
     F.open(host, opener, {
       title: remove ? "Remove approver role" : row ? "Change approver" : "Add approver role",
+      subtitle: row ? esc(F.words(row.role)) : "",
+      footerExtra: row && !remove && !row.in_use ? '<button type="button" class="btn btn-danger" data-remove-approver>Remove role</button>' : "",
       fields: remove ? `<p>${esc(F.words(row.role))}</p>` : grid(
         (row ? `<strong>${esc(F.words(row.role))}</strong>` : input("role", "Role name", "", { required: true })) +
         select("source", "Assigned by", data.sources.map((key) => [key, sources[key]]), row?.source || "designation") +
@@ -245,11 +249,10 @@ const ConfigurationApprovalsView = (() => {
 
   function approversPanel(panel, host, data, refresh) {
     panel.innerHTML = UI.card({ title: "Approver roles", actions: button("add", "Add role", "", true), body:
-      table("Approver roles", [["role", "Role"], ["source", "Assigned by"], ["people", "People"], ["status", "Used in rules"], ["actions", ""]],
+      table("Approver roles", [["role", "Role"], ["source", "Assigned by"], ["people", "People"], ["status", "Used in rules", false, "status"], ["actions", ""]],
         data.approvers.map((row) => ({
           role: esc(F.words(row.role)), source: esc(sources[row.source] || F.words(row.source)), people: esc(approverDescription(data, row)),
-          status: row.in_use ? "Yes" : "No", actions: `<div class="btn-row">${button("change", "Change", row.role, false, `Change ${F.words(row.role)}`)}${
-            row.in_use ? "" : button("remove", "Remove", row.role, false, `Remove ${F.words(row.role)}`)}</div>`,
+          status: row.in_use ? "Yes" : "No", actions: step("change", "Change", row.role, `Change ${F.words(row.role)}`),
         })), "No approver roles") + (data.approverHistory === null ? F.historyUnavailable() : F.changes(data.approverHistory,
           (row) => `${F.words(row.key)} · ${row.new_value ? sources[row.new_value.source] || "Assignment changed" : "Removed"}`)),
     });

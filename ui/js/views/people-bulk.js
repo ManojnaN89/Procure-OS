@@ -40,9 +40,9 @@ globalThis.PeopleBulkUpload = {
     form.addEventListener("change", reset);
     const draw = (rows, applied) => {
       const columns = [
-        { key: "person", label: "Person" }, { key: "line", label: "Row" },
+        { key: "person", label: "Person" }, { key: "line", label: "Row", type: "count", width: 120 },
         { key: "roles", label: "Roles" }, { key: "profile", label: "Profile details" },
-        { key: "action", label: applied ? "Result" : "Plan" },
+        { key: "action", label: applied ? "Result" : "Plan", type: "status", width: 120 },
         { key: "notes", label: "Notes" },
       ];
       plan.innerHTML = UI.dataTable({

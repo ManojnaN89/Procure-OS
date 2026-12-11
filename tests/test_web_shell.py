@@ -659,8 +659,7 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
         expect(row.locator("[data-automation-change]")).to_have_count(0)
 
     quote = levels.get_by_role("row").filter(has_text="Accept a quote read from an email")
-    # a row with more than one action keeps them in its Actions menu
-    quote.get_by_role("button", name="Actions", exact=True).click()
+    # a table row has the one soft Action button (its history is in its panel)
     quote.get_by_role("button", name=re.compile(r"^Change")).click()
     editor = page.locator("#automation-editor")
     level = editor.get_by_role("combobox", name="Level", exact=True)
@@ -674,7 +673,6 @@ def test_automation_controls_set_a_level_with_a_reason_and_the_locked_ones_stay_
     expect(editor).to_be_hidden()
     page.reload()
     levels_summary.click()
-    quote.get_by_role("button", name="Actions", exact=True).click()
     quote.get_by_role("button", name=re.compile(r"^Change")).click()
     expect(level).to_have_value("off")
 
