@@ -1106,6 +1106,7 @@ def populate(slug: str = demo.MAIN) -> Populated:
             _msme(run)
             _buyer_queue(run)
             buyer_cases.populate(run)
+            _negotiation_rounds(run)
             year.hand_over()
             _import_and_mail(run)
             price_measures.record(run.db, run.today)
@@ -1119,3 +1120,83 @@ def populate(slug: str = demo.MAIN) -> Populated:
     finally:
         run.db.close()
         run.client.close()
+
+
+def _negotiation_rounds(run: _Run) -> None:
+    """The Negotiation tab (owner, 12 Dec) as the mock's RFQ-84 shows it: one RFQ for copper wire, seals and capacitors,
+    every quote above the target (last paid + the tolerance). Round 1: the Buyer asks the lowest quote of the capacitors
+    for the last price paid and it comes inside the target ("Within target"); the copper's plan is above the Buyer's
+    band, so the Manager approves its target and walk-away first, and that supplier keeps its price. Round 2 is with the
+    Buyer. Everything goes through the API as the role logins; the suppliers answer through the counter-offer service."""
+    from p2p.platform.sod import Actor  # noqa: PLC0415 - only this case needs these
+    from p2p.sourcing import negotiations, price_history  # noqa: PLC0415
+
+    wanted = [("RM-08", 200), ("RM-07", 600), ("RM-09", 700)]
+    no = run.request_lines(
+        wanted, date.fromisoformat(run.day(25)), "Windings, seals and capacitors for the Q4 pump lots."
+    )
+    run.approve_request(no)
+    rfq, invited, gst = run.open_rfq(no, "RM-08")
+    lines = {
+        code: n
+        for n, (code,) in enumerate(
+            run.q("select item_code from rfq_line where rfq_no = :n order by line_no", n=rfq), 1
+        )
+    }
+    if set(lines) != {code for code, _ in wanted} or len(invited) < 3:
+        raise demo.DemoError(f"{rfq} should hold the three items and three suppliers: {lines}, {invited}")
+    paid = {}
+    for code, _ in wanted:
+        uom = run.q("select uom from rfq_line where rfq_no = :n and item_code = :i", n=rfq, i=code)[0][0]
+        last = price_history.last_paid_at(run.db, code, LOCATION, uom, run.today)
+        if last is None:
+            raise demo.DemoError(f"{code} has no last price paid at {LOCATION}")
+        paid[code] = last.price
+    a, b, c = invited[:3]
+    # (supplier, % above the last price paid for copper, seals, capacitors): b is the lowest on copper, a on capacitors
+    for supplier, rise in ((a, ("6.0", "3.5", "2.6")), (b, ("4.2", "3.0", "3.4")), (c, ("5.1", "4.4", "4.0"))):
+        prices = {
+            lines[code]: str(_money(paid[code] * (1 + Decimal(r) / 100)))
+            for (code, _), r in zip(wanted, rise, strict=True)
+        }
+        run.quote(rfq, supplier, prices, gst, delivery_days=7)
+    run.stamp("rfq", rfq, created_at=11, confirmed_at=11, sent_at=11)
+
+    def ask(line: int, supplier: str, code: str) -> None:
+        name = run.q("select name from item where code = :i", i=code)[0][0]
+        price = _money(paid[code])
+        path = f"/api/rfqs/{rfq}/negotiation"
+        tab = run.call(BUYER, "GET", path)
+        item = next(i for i in tab["items"] if i["line"] == line)
+        if item["approval"] and item["approval"]["needed"]:
+            asked = run.call(BUYER, "POST", f"{path}/approval", {"line": line, "supplier": supplier})
+            run.call(MANAGER, "POST", f"{path}/approval/{asked['proposal_id']}/approve", {})
+        reply_by = date.fromisoformat(run.day(3))
+        message = (
+            f"Dear team,\n\nThank you for your quote for {name}. We would like to place this order with you. Could you "
+            f"supply it at ₹{price} a unit before GST, freight and packing included? Other terms as quoted.\n\n"
+            f"Please reply by {reply_by:%d %b %Y}.\n\nRegards,\nPurchase, Apex Pumps"
+        )
+        run.call(BUYER, "POST", f"{path}/send", {"line": line, "supplier": supplier, "price": str(price),
+                                                  "reply_by": reply_by.isoformat(), "message": message})  # fmt: skip
+
+    ask(lines["RM-09"], a, "RM-09")
+    ask(lines["RM-08"], b, "RM-08")
+    now = business_now()
+    for supplier, answer in (
+        (a, negotiations.Answer(action="revise", prices={lines["RM-09"]: _money(paid["RM-09"] * Decimal("1.01"))})),
+        (b, negotiations.Answer(action="decline")),
+    ):
+        offer = next(o for o in negotiations.history(run.db, rfq, run.today) if o["supplier"] == supplier)
+        contact, address = run.q(
+            "select id, email from supplier_contact where supplier_code = :s order by id limit 1", s=supplier
+        )[0]
+        # the supplier answers from its counter-offer page, as the portal does
+        negotiations.respond(run.db, rfq, supplier, offer["id"], answer, Actor("service", f"supplier-portal:{supplier}"),
+                             now, address=address, contact=contact)  # fmt: skip
+    run.db.commit()
+    tab = run.call(BUYER, "GET", f"/api/rfqs/{rfq}/negotiation")
+    states = {i["line"]: i["open"] for i in tab["items"]}
+    if states.get(lines["RM-09"]) is not False or not states.get(lines["RM-08"]):
+        raise demo.DemoError(f"{rfq}: the capacitors should be inside the target and the copper above it: {states}")
+    run.out.cases["Negotiation in round 2, one item already within target"] = rfq

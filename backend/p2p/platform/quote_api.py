@@ -21,7 +21,7 @@ from p2p.formulas import sender_auth
 from p2p.formulas.calendar import business_now, business_today
 from p2p.orders.quotes import Comparison, QuoteInput, QuoteLineInput, comparison_workbook
 from p2p.orders.quotes import preview as quote_preview_figures
-from p2p.platform import emails, permissions, routing, storage, timeline
+from p2p.platform import permissions, routing, storage, timeline
 from p2p.platform.permissions import PermissionDenied, reads, require
 from p2p.platform.sod import user
 from p2p.sourcing import (
@@ -253,17 +253,6 @@ def rfq_comparison_download(no: str, db: Db, ctx: Ctx) -> Response:
         media_type=quote_sheet.CONTENT_TYPE,
         headers={"Content-Disposition": f'attachment; filename="{no}-comparison.xlsx"'},
     )
-
-
-@router.post("/rfqs/{no}/counter-offers")
-def send_counter_offer(no: str, payload: negotiations.CounterOffer, db: Db, ctx: Sender) -> dict[str, int]:
-    try:
-        number = negotiations.send(db, ctx.slug, no, payload, user(ctx.user_id), business_now())
-    except negotiations.NegotiationError as exc:
-        db.rollback()
-        raise HTTPException(exc.status, str(exc)) from None
-    emails.commit_and_send(db)
-    return {"round": number, "suppliers": len(set(payload.suppliers))}
 
 
 @router.post("/requests/{no}/lines/{line_no}/path")

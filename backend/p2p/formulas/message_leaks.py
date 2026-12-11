@@ -226,6 +226,8 @@ def aliases(name: str, allowed_text: Iterable[str] = ()) -> list[str]:
     """The ways a person may write a supplier's name: full, without its legal ending, its first two words, its first
     word. A single word the message may hold for another reason (the place, the item) is left out."""
     full = _norm(name)
+    if any(ch.isdigit() for ch in full):
+        return [full] if len(full) >= 4 else []  # a supplier code (SUP-003) only as written
     words = full.split()
     while words and words[-1] in _LEGAL:
         words.pop()
