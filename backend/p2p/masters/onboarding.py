@@ -84,7 +84,7 @@ def ask_more(
     if case["status"] not in ("received", "more_requested") or code is None:
         raise SupplierError("the supplier has not sent its details yet", 409)
     checks.reviewer(db, code, user_id)
-    checks._open_for_checks(db, code)  # noqa: SLF001 - the case must still be with Finance
+    checks._open_for_checks(db, code, ("received", "more_requested"))  # noqa: SLF001 - still with Finance
     message = message.strip()
     if not message:
         raise SupplierError("Write what you need", 422)
@@ -114,7 +114,7 @@ def reject(db: Session, invitation_id: int, user_id: int, reason: str) -> dict[s
     if case["status"] not in ("received", "more_requested") or code is None:
         raise SupplierError("there is nothing to reject yet", 409)
     checks.reviewer(db, code, user_id)
-    checks._open_for_checks(db, code)  # noqa: SLF001
+    checks._open_for_checks(db, code, ("received", "more_requested"))  # noqa: SLF001
     if not reason.strip():
         raise SupplierError("A reason is needed", 422)
     db.execute(

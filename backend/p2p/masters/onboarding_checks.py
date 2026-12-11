@@ -236,7 +236,7 @@ def reviewer(db: Session, code: str, user_id: int) -> None:
         raise SupplierError(f"the person who created or imported {code} cannot check it", 403)
 
 
-def _open_for_checks(db: Session, code: str) -> dict[str, Any]:
+def _open_for_checks(db: Session, code: str, states: tuple[str, ...] = ("received",)) -> dict[str, Any]:
     state = db.execute(
         text(
             "select s.status, s.identity_checked_at, i.status as invitation from supplier s "
@@ -246,7 +246,7 @@ def _open_for_checks(db: Session, code: str) -> dict[str, Any]:
     ).mappings().first()  # fmt: skip
     if state is None:
         raise SupplierError(f"supplier {code} does not exist", 404)
-    if state["invitation"] != "received" or state["status"] != "draft" or state["identity_checked_at"]:
+    if state["invitation"] not in states or state["status"] != "draft" or state["identity_checked_at"]:
         raise SupplierError("this supplier is not waiting for Finance's checks", 409)
     return dict(state)
 
