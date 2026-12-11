@@ -282,7 +282,11 @@ def award(db: Session, ctx: routing.TenantContext, ref: str) -> dict[str, Any]:
         if waiting and waiting.get("stale")
         else []
     )
-    if failed:
+    small = (waiting or {}).get("small") or {}
+    if small:
+        why = "; ".join([*small.get("always", []), str(small.get("words") or "")]).strip("; ").capitalize()
+        why = f"Above the Buyer's limit: {why[0].lower()}{why[1:]}" if why else "Above the Buyer's limit"
+    elif failed:
         why = f"The chosen supplier fails a must-have: {failed[0]}"
     else:
         why = band or "The award has too few quotes for the buyer to decide"

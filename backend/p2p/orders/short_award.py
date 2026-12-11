@@ -30,7 +30,7 @@ def pending(db: Session, rfq_no: str) -> list[dict[str, Any]]:
         dict(r)
         for r in db.execute(
             text(
-                "select id, action, payload, created_at, proposed_by_type, proposed_by_id from proposal "
+                "select id, action, payload, created_at, proposed_by_type, proposed_by_id, required_permission from proposal "
                 "where status = 'pending' and action in (:s, :p) "
                 "and coalesce(payload->>'rfq', payload->>'rfq_no') = :n order by created_at, id"
             ),
@@ -237,7 +237,8 @@ def as_json(db: Session, rfq_no: str, user_id: int, as_of: date) -> dict[str, An
         "proposal_id": row["id"],
         "since": row["created_at"].isoformat(),
         "since_words": since_words(row["created_at"], as_of),
-        "waiting_for": WAITING_FOR,
+        "waiting_for": "Operations" if (payload.get("small") or {}).get("decider") == "operations" else WAITING_FOR,
+        "small": payload.get("small"),
         "reason": payload.get("reason"),
         "proposed_by": by,
         "suppliers": got["suppliers"],
@@ -246,5 +247,5 @@ def as_json(db: Session, rfq_no: str, user_id: int, as_of: date) -> dict[str, An
         "stale": stale_reason(db, payload),
         "others": len(waiting) - 1,
         "can_withdraw": mine,
-        "can_decide": not mine and permissions.can_anywhere(db, user_id, PERMISSION),
+        "can_decide": not mine and permissions.can_anywhere(db, user_id, row.get("required_permission") or PERMISSION),
     }
