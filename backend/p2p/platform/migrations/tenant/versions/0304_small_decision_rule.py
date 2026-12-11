@@ -1,7 +1,7 @@
 """Small decisions below the Manager, as versioned company data (owner, 12 Dec)
 
 Revision ID: 0304
-Revises: 0302
+Revises: 0303
 # chained by the integrator
 
 * `small_decision_rule`: one row per kind and version with its limits (`limits`, numbers written as text), the dates it
@@ -20,7 +20,7 @@ Revises: 0302
 from alembic import op
 
 revision = "0304"
-down_revision = "0302"
+down_revision = "0303"
 branch_labels = None
 depends_on = None
 

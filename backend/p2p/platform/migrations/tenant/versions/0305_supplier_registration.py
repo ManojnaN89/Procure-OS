@@ -10,13 +10,13 @@ the system runs free checks, Finance checks by hand, the Manager approves.
 * `supplier_bank_account.holder_name`: the name the supplier gave as the account holder.
 
 Revision ID: 0305
-Revises: 0302
+Revises: 0304
 """
 
 from alembic import op
 
 revision = "0305"
-down_revision = "0302"
+down_revision = "0304"
 branch_labels = None
 depends_on = None
 
