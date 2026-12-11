@@ -206,3 +206,116 @@ def test_the_order_list_record_and_delivery_tab_count_lateness_in_working_days(s
     assert {ln["line_no"]: ln["days_late"] for ln in tab["lines"]} == {1: 5, 2: 3, 3: 0}
 
 
+# ---- 4. the split check before Autopilot releases an order -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("first_band_max", "crosses"), [("75000", True), ("150000", False)])
+def test_autopilot_does_not_release_a_split_purchase_whose_added_up_value_is_in_a_higher_band(
+    shop: Session, outbox: Outbox, first_band_max: str, crosses: bool
+) -> None:
+    # Given the split rule (7 days), the PO bands (before GST) with PO-01 up to `first_band_max`, and an Autopilot
+    # order of Rs 50,000 before GST waiting for its release
+    _rules(shop)
+    shop.execute(
+        text(
+            "update approval_rule set min_value = case rule_code when 'PO-01' then 0 when 'PO-02' then :m + 0.01 "
+            "else 500000.01 end, max_value = case rule_code when 'PO-01' then :m when 'PO-02' then 500000 "
+            "else 999999999 end where document = 'po'"
+        ),
+        {"m": first_band_max},
+    )
+    shop.commit()
+    no = _draft(shop)
+    tenant = shop.info["slug"]
+    assert autopilot_release.find(shop, no, 1)["state"] == "held"  # type: ignore[index]
+
+    # and, before it goes, an earlier order to the same supplier for the same item (50,000 taxable) a day before
+    _copy_order(shop, no, "PO-EARLIER", 0)
+    shop.execute(
+        text("update po set created_at = cast(:d as timestamptz) where no = 'PO-EARLIER'"),
+        {"d": f"{AP_TODAY - timedelta(days=1)} 10:00+05:30"},
+    )
+    shop.commit()
+
+    # When the release falls due
+    result = autopilot_release.release_due(shop, tenant, no, 1, now=AP_NOW + timedelta(minutes=120))
+
+    # Then added up (Rs 1,00,000) it is in PO-02 and goes to approval, audited; inside a wider PO-01 it goes out
+    checks = shop.execute(
+        text("select after, rule_version from audit_event where action = 'po.split_check' and entity_id = :n"),
+        {"n": no},
+    ).all()
+    status = shop.execute(text("select status from po where no = :n"), {"n": no}).scalar()
+    if crosses:
+        assert (result.state, result.reason_code) == ("awaiting_approval", "split_check")
+        assert status != "approved"
+        # Autopilot's own row (not released), then the approval's (the order judged on the added-up value)
+        held = [(after, version) for after, version in checks if after.get("released") is False]
+        ((after, rule_version),) = held
+        assert after["orders"] == ["PO-EARLIER"] and after["band"] == "PO-02" and rule_version == "SMALL-4 v1"
+        assert all(after["orders"] == ["PO-EARLIER"] for after, _ in checks)
+    else:
+        assert result.state == "releasing" and status in ("approved", "sent")
+        assert checks == []
+
+
+def _second_draft(shop: Session, number: str) -> str:
+    """Another Autopilot order of the same contract item from S1 (as `_draft`, with its budget already set up)."""
+    request = _request(shop, number, [("A", "50", None, "C1")], status="draft", total="10000.00")
+    shop.execute(
+        text(
+            "update request_line set est_price = 1000, gl_code = 'AP-GL', cost_centre_code = 'AP-CC' where request_no = :n"
+        ),
+        {"n": request},
+    )
+    approval.submit(shop, shop.info["slug"], request, autopilot.ACTOR, today=AP_TODAY)
+    progress = advance_buying(shop, shop.info["slug"], request, now=AP_NOW, attempt_key=request)
+    assert len(progress.po_nos) == 1, progress
+    return progress.po_nos[0]
+
+
+def test_a_split_purchase_found_when_autopilot_drafts_the_order_goes_straight_to_its_approvers(
+    shop: Session, outbox: Outbox
+) -> None:
+    # Given the split rule, PO-01 up to Rs 75,000 before GST, and an Autopilot order of Rs 50,000 to S1 for item A
+    _rules(shop)
+    shop.execute(
+        text(
+            "update approval_rule set min_value = case rule_code when 'PO-01' then 0 when 'PO-02' then 75000.01 "
+            "else 500000.01 end, max_value = case rule_code when 'PO-01' then 75000 when 'PO-02' then 500000 "
+            "else 999999999 end where document = 'po'"
+        )
+    )
+    shop.commit()
+    first = _draft(shop, number="PR-AP-6")
+    shop.execute(
+        text("update po set created_at = cast(:d as timestamptz) where no = :n"),
+        {"d": f"{AP_TODAY} 09:00+05:30", "n": first},
+    )
+    shop.commit()
+
+    # When Autopilot drafts a second Rs 50,000 order of the same item from the same supplier that day
+    second = _second_draft(shop, "PR-AP-8")
+
+    # Then added up (Rs 1,00,000) it is never held for release: it is submitted to the PO-02 approvers, audited
+    release = autopilot_release.find(shop, second, 1)
+    assert release is not None and release["state"] == "awaiting_approval"
+    status = shop.execute(text("select status from po where no = :n"), {"n": second}).scalar()
+    steps = shop.execute(
+        text("select count(*) from po_approval_step where po_no = :n and status = 'pending'"), {"n": second}
+    ).scalar_one()
+    assert status == "submitted" and steps >= 1
+    held = (
+        shop.execute(
+            text(
+                "select after from audit_event where action = 'po.split_check' and entity_id = :n "
+                "and after->>'released' = 'false'"
+            ),
+            {"n": second},
+        )
+        .scalars()
+        .all()
+    )
+    assert len(held) == 1 and held[0]["orders"] == [first] and held[0]["band"] == "PO-02"
+
+

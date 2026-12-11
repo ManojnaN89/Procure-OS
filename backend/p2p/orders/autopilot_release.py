@@ -2,7 +2,7 @@
 
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -17,7 +17,7 @@ from p2p.erp import freshness
 from p2p.formulas.calendar import IST
 from p2p.formulas.orders import approval_value
 from p2p.masters import suppliers
-from p2p.orders import approved_versions, contracts, dispatch, quotes, touchless, versions, workflow
+from p2p.orders import approved_versions, contracts, dispatch, quotes, small_decisions, touchless, versions, workflow
 from p2p.platform import audit, notifications, outbox, permissions, routing, tasks, worker
 from p2p.platform.rows import rows
 from p2p.platform.sod import Actor
@@ -162,6 +162,33 @@ def _basis(db: Session, po: dict[str, Any], now: datetime) -> dict[str, Any]:
     return comparison_basis(db, po, business_date(now))
 
 
+def _band(db: Session, po: dict[str, Any], today: date) -> rules.ApprovalRule:
+    """The PO approval band on the value the split rule judges, as `workflow.submit` takes it: the order's own value
+    plus what earlier orders to the same supplier for the same items took in the window (orders/small_decisions.py)."""
+    judged, _, _ = small_decisions.split_judged(db, po, approval_value(po), today)
+    return rules.find_rule(db, "po", judged, today)
+
+
+def split_crosses(db: Session, po: dict[str, Any], today: date) -> bool:
+    """True when the added-up value of a split purchase falls in another band than the order's own value: Autopilot
+    does not release it, and it goes to the people that band names. Audited (`po.split_check`) when it does."""
+    own = approval_value(po)
+    judged, earlier, split_rule = small_decisions.split_judged(db, po, own, today)
+    if judged == own:
+        return False
+    mine, added = rules.find_rule(db, "po", own, today), rules.find_rule(db, "po", judged, today)
+    crosses = (mine.code, mine.version) != (added.code, added.version)
+    if crosses:
+        audit.record(
+            db, autopilot.ACTOR, "po.split_check", "po", po["no"],
+            after={"own": str(own), "judged": str(judged), "orders": earlier, "band": added.code, "released": False},
+            reason="added up with earlier orders to the same supplier for the same items, the order is in a higher "
+            "band: it goes to approval, not out by Autopilot",
+            rule_version=split_rule,
+        )  # fmt: skip
+    return crosses
+
+
 def prepare_release(db: Session, tenant: str, po_no: str, version: int, *, now: datetime) -> Release:
     require_tenant(db, tenant)
     cases = po_cases(db, po_no)
@@ -187,6 +214,7 @@ def prepare_release(db: Session, tenant: str, po_no: str, version: int, *, now: 
         and po["taxable"] <= policy.autopilot_limit
         and not directed
         and not basis["override_reason"]
+        and not split_crosses(db, po, business_date(now))
     )
     state = "held" if automatic else "awaiting_approval"
     available = now + timedelta(minutes=policy.undo_minutes)
@@ -253,7 +281,7 @@ def _facts(db: Session, po: dict[str, Any], row: dict[str, Any], now: datetime) 
     prices = quotes.last_prices(db, [r["item_code"] for r in lines if r["item_code"]])
     supplier = po["supplier_code"]
     active = db.execute(text("select status from supplier where code = :s for share"), {"s": supplier}).scalar()
-    band = rules.find_rule(db, "po", approval_value(po), today)
+    band = _band(db, po, today)
     routes = [
         "price_list"
         if r["source_ref"] == "price_list"
@@ -429,6 +457,11 @@ def _release_due(
         return present(db, find(db, po_no, version) or row, now)
     if po["status"] != "draft":
         return present(db, row, now)
+    if split_crosses(db, po, business_date(now)):  # a split purchase in a higher band: the people that band names
+        row = _change(db, row, "awaiting_approval", reason_code="split_check")
+        db.commit()
+        workflow.submit(db, tenant, po_no, autopilot.ACTOR, today=business_date(now))
+        return present(db, row, now)
     decision = _gate(db, tenant, po, row, now, "po.issue", attempt_key=attempt_key)
     if not decision.allowed:
         row = stop_or_hold(db, row, decision)
@@ -444,7 +477,7 @@ def _release_due(
         row = stop_or_hold(db, row, capacity)
         db.commit()
         return present(db, row, now)
-    band = rules.find_rule(db, "po", approval_value(po), business_date(now))
+    band = _band(db, po, business_date(now))
     db.execute(
         text("""
         update po set status = 'approved', approved_at = :at, approval_tier = :tier, rule_code = :code,
@@ -766,7 +799,7 @@ def decision_view(db: Session, no: str, now: datetime) -> dict[str, Any]:
     po = rows(db, "select * from po where no = :n", n=no)[0]
     row = find(db, no, po["version"])
     basis = row["basis"] if row else _basis(db, po, now)
-    band = rules.find_rule(db, "po", approval_value(po), business_date(now))
+    band = _band(db, po, business_date(now))
     shown = present(db, row, now) if row else None
     recommendation = basis["recommendation"]
     if isinstance(recommendation["id"], int):
