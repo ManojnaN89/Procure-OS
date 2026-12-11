@@ -101,7 +101,7 @@ def _lane_status(revision: int, asked: dict[str, Any] | None, moved: bool) -> st
         return "First quote" if revision == 1 else "Revised quote"
     n = asked["round"]
     return {
-        "pending": f"Asked in round {n}, reply by {asked['reply_by']:%d %b}",
+        "pending": f"Asked in round {n}",
         "expired": f"No answer to round {n}",
         "decline": f"Kept its price in round {n}",
     }.get(asked["status"], f"Revised in round {n}" if moved else f"Kept its price in round {n}")
@@ -152,11 +152,15 @@ def _item(  # noqa: PLR0913
               valid.get(o.quote_no), today)
         for o in sorted(line.offers, key=lambda x: (x.supplier_name, x.supplier_code))
     ]  # fmt: skip
-    lanes.sort(key=lambda lane: (not lane["eligible"], Decimal(lane["now"]), lane["supplier"]))  # the lowest landed first
+    lanes.sort(
+        key=lambda lane: (not lane["eligible"], Decimal(lane["now"]), lane["supplier"])
+    )  # the lowest landed first
     eligible = [lane for lane in lanes if lane["eligible"]]
     ask = min(eligible, key=lambda lane: (Decimal(lane["now"]), lane["supplier"]), default=None)
     if ask:
         ask["is_ask"] = True
+    # who a new draft goes to: the lowest landed quote that has not been asked and is still waiting to answer
+    free = next((lane for lane in eligible if not lane["status"].startswith("Asked in round")), None)
     for lane in lanes:
         lane.setdefault("is_ask", False)
     for supplier, name in ctx["checking"].items():
@@ -172,7 +176,7 @@ def _item(  # noqa: PLR0913
         "item_code": line.item_code, "abc_class": ctx["abc"].get(line.item_code or ""), "value": _s(value),
         "last_paid": {"price": _s(paid.price), "po_no": paid.po_no, "on": paid.on.isoformat()} if paid else None,
         "plan": None, "open": open_, "awarded": bool(line.awarded), "lanes": lanes,
-        "ask_supplier": ask["supplier"] if ask else None,
+        "ask_supplier": free["supplier"] if free else None,
     }  # fmt: skip
     if plan:
         item["plan"] = {

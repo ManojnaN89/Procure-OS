@@ -224,7 +224,7 @@ def ask_approval(db: Session, tenant: str, no: str, req: AskRequest, actor: Acto
     plan = item["plan"]
     value = Decimal(plan["walk_away"]) * Decimal(item["qty"])
     pid = proposals.propose(
-        db, actor, action=ACTION, required_permission=PERMISSION, document="po", value=value, commit=False,
+        db, actor, action=ACTION, required_permission=PERMISSION, value=value, commit=False,
         summary=(
             f"Approve the negotiation plan for {item['name']} on {no}: target {format_inr(Decimal(plan['target']))}, "
             f"walk-away {format_inr(Decimal(plan['walk_away']))} a unit"

@@ -148,6 +148,6 @@
 .neg-to dt { font-size: 12px; line-height: 20px; font-weight: 500; color: var(--color-text-muted); }
 .neg-to dd { margin: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .neg-to dd span { font-weight: 400; color: var(--color-text-muted); }
-.neg-message { display: block; inline-size: 100%; min-height: 220px; font: inherit; line-height: 20px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; resize: vertical; }
+.sp-body textarea.neg-message { display: block; inline-size: 100%; min-height: 260px; font: inherit; line-height: 20px; padding: 10px 12px; border: 1px solid var(--color-border-strong); border-radius: 8px; resize: vertical; }
 .neg-gate { font-size: 14px; }
 .neg-gate b { font-weight: 600; }

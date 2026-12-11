@@ -225,12 +225,10 @@ def _request(shop: Session, rfq: str, **changes: Any) -> ask.AskSend:
 
 
 def _manager(shop: Session) -> int:
-    """A person who may approve orders up to Rs 10 lakh."""
+    """An approver, with no limit row (as at Apex: an order's approval has no per-user limit)."""
     user = users.create_user(
         shop.info["slug"], f"mgr{shop.info['sfx']}@x.example", PASSWORD, "Plan Manager", "Approver"
     )
-    shop.execute(text("insert into user_limit (user_id, document, max_value) values (:u, 'po', 1000000)"), {"u": user})
-    shop.commit()
     return user
 
 

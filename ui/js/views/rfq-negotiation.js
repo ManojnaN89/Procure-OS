@@ -111,7 +111,7 @@ function laneRow(lane, item, at, last) {
 
 function itemHead(item, many, sendable) {
   const plan = item.plan;
-  const q = `${esc(item.qty)} ${esc(item.uom || "")}`.trim();
+  const q = `${esc(item.qty)} ${esc((item.uom || "").toLowerCase())}`.trim();
   const pill = !plan ? '<span class="pill">No last price paid</span>'
     : item.open ? `<span class="pill amber" title="Best offer ${esc(money(plan.walk_away))} against the target ${esc(money(plan.target))}">${esc(plan.above_pct)}% above target</span>`
       : '<span class="pill green">Within target</span>';
@@ -213,7 +213,7 @@ function planCells(plan) {
 }
 
 function askFields(d) {
-  const unit = d.item.uom ? `Price a ${esc(d.item.uom)}` : "Price a unit";
+  const unit = d.item.uom ? `Price a ${esc(d.item.uom.toLowerCase())}` : "Price a unit";
   return `<div class="neg-saves"><span></span><span>If met, saves <b>${money(d.ask.saves)}</b></span></div>
     <div class="neg-ask">
       <label class="field">${unit}<input type="number" name="price" min="0.01" step="0.01" inputmode="decimal" required value="${esc(d.ask.price)}"></label>
@@ -251,8 +251,8 @@ function panelHtml(d) {
   const primary = ask ? "Ask the Manager to approve" : "Send";
   return UI.sidePanel({
     id: "negotiationPanel", title: d.supplier.name, modal: true, form: "negotiationForm", novalidate: true,
-    subtitle: esc(`Negotiation · Round ${d.round}${d.last_round ? " · last round" : ""} · ${d.item.name} · ${d.item.qty} ${d.item.uom || ""}`.trim()),
-    amount: d.ask.price, amountNote: `${d.item.uom ? `a ${d.item.uom}` : "a unit"} · ask`,
+    subtitle: esc(`Negotiation · Round ${d.round}${d.last_round ? " · last round" : ""} · ${d.item.name} · ${d.item.qty} ${(d.item.uom || "").toLowerCase()}`.trim()),
+    amount: d.ask.price, amountNote: `${d.item.uom ? `a ${d.item.uom.toLowerCase()}` : "a unit"} · ask`,
     status: '<span class="pill pill-draft">Draft</span>',
     ai: d.drafted_by === "ai" ? "Drafted · check before sending" : "Drafted from a template · check before sending",
     groups: [
