@@ -333,6 +333,7 @@ def plan(
             sorted(lines, key=lambda x: x.item_code),
             department=department,
             requester=restock.requester if restock is not None else None,
+            system_source="replenishment",  # a reorder point, also when a person restocks (system_requests.sources)
         )
         for (loc, cat, prio), lines in sorted(groups.items())
     ]
