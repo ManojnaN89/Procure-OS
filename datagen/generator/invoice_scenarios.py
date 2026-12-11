@@ -52,12 +52,13 @@ def _rows(name: str, out: Path) -> list[dict[str, str]]:
             due=(date(2026, 11, 27) + timedelta(days=30)).isoformat(), authoriser="U07",
             approval_rule="NPO-02", approver="U05",
         )
-        # N6: three more fees; the third brings CC-ADM 5410 to 3,30,000 of a 3,20,000 budget
-        for number, taxable in (("MG/2627/115", "80000.00"), ("MG/2627/116", "85000.00"), ("MG/2627/117", "90000.00")):
+        # N6: three more fees; the third brings CC-ADM 5410 to 3,70,000 of a 3,60,000 budget (Rs 40,000 a month from
+        # April to the end of the quarter, December: Apex's budget period is the quarter, decision 12)
+        for number, taxable in (("MG/2627/115", "80000.00"), ("MG/2627/116", "85000.00"), ("MG/2627/117", "130000.00")):
             cgst, sgst, igst, total = _tax(D(taxable), D("18"))
             put(f"N6-{number[-3:]}", taxable=taxable, cgst=cgst, sgst=sgst, total=total)
-        put("N6", budget="320000.00", held_before_last="240000.00", held_with_last="330000.00",
-            over_by="10000.00", used_pct="103.13")
+        put("N6", budget="360000.00", held_before_last="240000.00", held_with_last="370000.00",
+            over_by="10000.00", used_pct="102.78")
         # B1/B2: the UTL limit of 50,000 is reached exactly, and one paisa of tax over is refused
         for code, taxable in (("B1", "42372.88"), ("B2", "42373.73")):
             cgst, sgst, igst, total = _tax(D(taxable), D("18"))

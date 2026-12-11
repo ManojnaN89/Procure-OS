@@ -196,6 +196,7 @@ settings:
   - [budget_policy, block, Budget check result when a request exceeds the available budget (warn or block)]
   - [budget_warn_pct, "90", A request that brings the budget used to this percent or more carries a warning (decision D36)]
   - [budget_block_pct, "100", A request that brings the budget used above this percent is over budget and follows budget_policy (decision D36)]
+  - [budget_period, quarter, "A budget check counts from 1 April to the end of the current quarter (decision 12, 10 Dec)"]
   - [combine_window_days, "7", Shortfall and restock lines for the same item and delivery location needed within this many days of each other are bought on one requisition line]
   - [duplicate_window_days, "14", A request for the same item and location within this many days is flagged as a possible duplicate]
   - [split_order_window_days, "7", Requests to the same supplier or category within this window are summed to detect split orders]
@@ -1299,7 +1300,7 @@ replay:
     stale_1: {id: P-STALE-1, saturday: "2026-09-26", sat_at: "05:30", monday_at: "06:00"}
     lim_3: {id: P-LIM-3, date: "2026-09-30", item: RM-08, qty: "50", quotes: {SUP-003: "1000.0000", SUP-005: "1000.0002", SUP-006: "1000.0010"}, value: "50000.00"}
     cap_1: {id: P-CAP-1, date: "2026-10-12", qty: "20", items: [HW-01, HW-02, HW-03, HW-04, HW-05, HW-06, HW-07, HW-08, HW-09, HW-10, HW-11, HW-12, HW-13, HW-14, HW-15, HW-16, HW-17, HW-18, HW-19, HW-20, HW-21, HW-22]}
-    budget: {id: P-BUD-1, cut: "2026-10-13", date: "2026-10-14", restore: "2026-10-19", cost_centre: CC-MNT, gl: "1430", months: ["2026-04", "2026-10"], cut_to: "1000.00", item: SP-06, qty: "2"}
+    budget: {id: P-BUD-1, cut: "2026-10-13", date: "2026-10-14", restore: "2026-10-19", cost_centre: CC-MNT, gl: "1430", months: ["2026-04", "2026-12"], cut_to: "1000.00", item: SP-06, qty: "2"}
     documents: {id: P-DOC-1, supplier: SUP-002, doc_type: udyam, expires: "2026-10-15", renewed: "2026-11-02", renewed_to: "2027-11-01"}
     stale_2: {id: P-STALE-2, saturday: "2026-10-31", sat_at: "05:00", monday_at: "09:30"}
     lim_3b: {id: P-LIM-3B, date: "2026-11-06", item: RM-08, qty: "50", quotes: {SUP-003: "1000.0004", SUP-005: "1000.0002", SUP-006: "1000.0010"}, value: "50000.01"}

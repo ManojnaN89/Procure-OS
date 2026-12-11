@@ -1,126 +1,185 @@
 /**
- * Budgets (#/budgets): one row per cost centre and plant with what is used and where the year ends, and a side panel per
- * row with what holds the budget. Read only; "Request change" proposes a budget change that Finance decides. Every figure
- * is the server's (approvals/budget_overview.py); money is shown compact with the exact amount as a tooltip. This is an
- * analysis table (ui/STANDARDS.md): no Next step column; the row opens the panel. Words: Spent, On order, Waiting for approval, Left.
+ * Budgets (#/budgets): one row per cost centre, or per plant on the Plant budgets chip, with the budget from 1 April to the
+ * end of the period the check counts (decision 12: "FY 2026-27 Q3" for a quarterly company; the Period picker also shows
+ * the year). Columns that add up: Waiting approval + On order + Spent + Left = Budget (owner, 12 Dec). Full amounts with
+ * paise; amber above the warning share, red above 100% (the server's tone). "Review" only when a budget change waits for
+ * this person; otherwise "View" opens the row's panel: the period by month and the documents that used the budget. Every
+ * figure is the server's (approvals/budget_overview.py); nothing is added up here.
  */
 const ManagerBudgetsView = {
-  // [words, chip tone, must someone act]: a chip only for a budget near its limit or over it
-  STATUS: { ok: ["Within budget", "draft", false], near: ["Near limit", "waiting", true], over: ["Over budget", "blocked", true],
-    unchecked: ["No budget", "draft", false] },
+  CHIPS: [["centre", "Cost centres"], ["plant", "Plant budgets"]],
 
   pct(value) {
     return value == null ? "—" : `${value}%`;
   },
 
-  monthWords(iso) {
-    return new Date(`${iso.slice(0, 7)}-01T00:00:00Z`).toLocaleString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
-  },
-
-  status(row) {
-    const [label, tone, act] = this.STATUS[row.status] || this.STATUS.ok;
-    return FinKit.status(label, { act, tone });
-  },
-
+  /** The used share: a bar and the percent, amber or red as the server says. */
   usedCell(row, near) {
-    if (row.used_pct == null) return "—";
-    const tone = row.status === "over" ? "danger" : row.status === "near" ? "warning" : "";
-    return `<span class="mgr-used">${ManagerKit.cellBar({ value: row.used_pct, tone, mark: near, label: `${row.used_pct}% used` })}
-      <span class="mgr-pct">${this.pct(row.used_pct)}</span></span>`;
+    if (row.used_pct == null) return '<span class="cell-muted">—</span>';
+    const tone = { red: "danger", amber: "warning" }[row.tone] || "";
+    return `<span class="mgr-used${tone ? ` is-${tone}` : ""}">${ManagerKit.cellBar({ value: row.used_pct, tone, mark: near, label: `${row.used_pct}% used` })}
+      <span class="mgr-pct">${escapeHtml(this.pct(row.used_pct))}</span></span>`;
   },
 
-  projectedCell(row) {
-    if (row.projected == null) return "—";
-    const high = Number(row.projected_pct) > 100;
-    return `${UI.moneyCell(row.projected)} <span class="mgr-muted${high ? " is-danger" : ""}">${this.pct(row.projected_pct)}</span>`;
+  columns(chip = "centre") {
+    const money = (key, label) => ({ key, label, type: "money" });
+    return [{ key: "name", label: chip === "plant" ? "Plant" : "Cost centre" }, money("budget", "Budget"), money("waiting", "Waiting approval"),
+      money("on_order", "On order"), money("spent", "Spent"), money("left", "Left"), { key: "used", label: "Used", type: "money", width: 136 },
+      UI.nextStepColumn()];
   },
 
-  columns() {
-    const num = (key, label) => ({ key, label, numeric: true });
-    return [{ key: "name", label: "Cost centre" }, { key: "plant", label: "Plant" }, num("budget", "Budget"), num("actual", "Spent"),
-      num("committed", "On order"), num("pending", "Waiting for approval"), num("available", "Left"),
-      { key: "used", label: "% used", sort: false }, num("projected", "Projected year end"), { key: "status", label: "Status" }];
+  /** Review when a budget change for this row waits for the viewer (its decision page); View opens the panel. */
+  action(row) {
+    return row.change_href
+      ? UI.nextStep("Review", { href: row.change_href, title: `Review the budget change for ${row.name}` })
+      : UI.nextStep("View", { data: { budgetView: this.key(row) }, title: `View ${row.name}` });
   },
 
-  tableRows(data) {
-    const near = Number(data.near_pct);
-    return data.rows.map((row) => ({
-      key: `${row.centre ? "c" : "p"}:${row.holder}`,
+  key(row) {
+    return `${row.centre ? "c" : "p"}:${row.holder}`;
+  },
+
+  tableRows(rows, near) {
+    return rows.map((row) => ({
+      key: this.key(row),
       cells: {
-        name: UI.tableText(row.name), plant: UI.tableText(row.plant), budget: UI.moneyCell(row.budget), actual: UI.moneyCell(row.actual),
-        committed: UI.moneyCell(row.committed), pending: Number(row.pending) ? UI.moneyCell(row.pending) : "—",
-        available: UI.moneyCell(row.available), used: this.usedCell(row, near), projected: this.projectedCell(row), status: this.status(row),
+        name: UI.tableText(row.name, "", row.centre ? `${row.name} · ${row.plant}` : row.name), budget: UI.listMoney(row.budget),
+        waiting: UI.listMoney(row.waiting), on_order: UI.listMoney(row.on_order), spent: UI.listMoney(row.spent),
+        left: `<span${Number(row.left) < 0 ? ' class="mgr-danger"' : ""}>${UI.listMoney(row.left)}</span>`, used: this.usedCell(row, near),
+        actions: this.action(row),
       },
-      values: { budget: row.budget, actual: row.actual, committed: row.committed, pending: row.pending, available: row.available,
-        used: row.used_pct ?? "", projected: row.projected ?? "" },
+      values: { budget: row.budget, waiting: row.waiting, on_order: row.on_order, spent: row.spent, left: row.left, used: row.used_pct ?? "" },
     }));
   },
 
-  totalRow(columns, data) {
-    const t = data.total;
+  /** One tfoot row: each sum under its own column (the server's totals for the rows shown). */
+  totalRow(columns, total, label) {
     const cells = {
-      name: '<span title="Plant budgets are left out: they hold the same money as their cost centres">Total of cost centres</span>', plant: "", budget: UI.moneyCell(t.budget), actual: UI.moneyCell(t.actual), committed: UI.moneyCell(t.committed),
-      pending: Number(t.pending) ? UI.moneyCell(t.pending) : "—", available: UI.moneyCell(t.available), used: this.pct(t.used_pct),
-      projected: t.projected == null ? "—" : `${UI.moneyCell(t.projected)} <span class="mgr-muted${Number(t.projected_pct) > 100 ? " is-danger" : ""}">${this.pct(t.projected_pct)}</span>`,
-      status: "",
+      name: escapeHtml(label), budget: UI.listMoney(total.budget), waiting: UI.listMoney(total.waiting), on_order: UI.listMoney(total.on_order),
+      spent: UI.listMoney(total.spent), left: UI.listMoney(total.left), used: escapeHtml(this.pct(total.used_pct)), actions: "",
     };
-    return `<tfoot><tr class="mgr-total">${columns.map(({ key, numeric }) => `<td${numeric || key === "used" ? ' class="num"' : ""}>${cells[key] ?? ""}</td>`).join("")}</tr></tfoot>`;
+    return `<tfoot><tr class="mgr-total">${columns.map(({ key, type }) =>
+      `<td${type === "money" ? ' class="num"' : ""}>${cells[key] ?? ""}</td>`).join("")}</tr></tfoot>`;
   },
 
-  async render(container) {
+  async render(container, params = {}) {
+    UI.loadStyles("css/manager-pages.css");
+    this.container = container;
+    this.chip = params.chip === "plant" ? "plant" : "centre";
+    this.plant = params.plant || "";
+    await this.load(params.period || "");
+  },
+
+  async load(period) {
+    const container = this.container;
     const turn = Router.turn;
     container.innerHTML = UI.loadingState(4, "Loading the budgets…");
     let data;
     try {
-      data = await API.getJSON("/api/manager/budgets");
+      data = await API.getJSON(`/api/manager/budgets${period ? `?period=${encodeURIComponent(period)}` : ""}`);
     } catch (error) {
       if (Router.turn === turn) container.innerHTML = error.status === 403 ? UI.noAccess({ what: "budgets", error }) : UI.errorState({ title: "The budgets could not load" });
       return;
     }
     if (Router.turn !== turn) return;
-    const fy = data.fy;
-    const alerts = data.alerts.map((a) => `<div class="mgr-alert is-${a.tone}" role="status"><i aria-hidden="true"></i>${escapeHtml(a.text)}</div>`).join("");
-    const columns = this.columns();
-    container.innerHTML = `<div class="mgr-page mgr-budgets">
-      <header class="page-header mgr-head"><h1>Budgets</h1><p class="mgr-sub">FY ${escapeHtml(fy)} · ${this.monthWords(data.from)} to ${this.monthWords(data.to)}</p></header>
-      ${alerts ? `<div class="mgr-alerts">${alerts}</div>` : ""}
-      <div class="card mgr-table-card">${data.rows.length
-        ? UI.dataTable({ label: "Budgets", columns, rows: this.tableRows(data), open: true, empty: "No budgets are set up" })
-        : UI.emptyState({ title: "No budgets are set up", compact: true })}</div></div>`;
-    if (!data.rows.length) return;
-    const table = container.querySelector("[data-suite-table]");
-    table.insertAdjacentHTML("beforeend", this.totalRow(columns, data));
-    UI.bindTable(container, { onOpen: (key, opener) => this.open(container, data, key, opener) });
-    container.querySelector(".suite-table-scroll").dataset.bound = "1";
-    UI.enhanceTables?.(container);
+    this.data = data;
+    this.paint();
   },
 
-  async open(container, data, key, opener) {
-    const [kind, holder] = [key.slice(0, 1), key.slice(2)];
-    const row = data.rows.find((r) => r.holder === holder && r.centre === (kind === "c"));
+  periodPicker(data) {
+    return `<form class="mgr-period" data-budget-period>${UI.periodSelect(data.periods.map((p) => [p.key, p.label]), data.period)}</form>`;
+  },
+
+  plantFilter(data) {
+    const plants = [...new Map(data.rows.filter((r) => r.centre).map((r) => [r.plant_code, r.plant])).entries()];
+    if (plants.length < 2) return "";
+    return `<form data-budget-plant>${UI.filterSelect({ label: "Plant", name: "plant", value: this.plant,
+      options: [["", "All plants"], ...plants.sort((a, b) => String(a[1]).localeCompare(String(b[1])))] })}</form>`;
+  },
+
+  shown() {
+    const rows = this.data.rows.filter((r) => r.centre === (this.chip === "centre"));
+    return this.chip === "centre" && this.plant ? rows.filter((r) => r.plant_code === this.plant) : rows;
+  },
+
+  totalOf() {
+    if (this.chip === "plant") return this.data.plant_total;
+    return this.plant ? this.data.plant_totals?.[this.plant] : this.data.total;
+  },
+
+  paint() {
+    const data = this.data;
+    const counts = { centre: data.rows.filter((r) => r.centre).length, plant: data.rows.filter((r) => !r.centre).length };
+    const chips = UI.filterChips({ label: "Budgets", allFirst: true, items: this.CHIPS.filter(([key]) => counts[key] || key === "centre")
+      .map(([key, label]) => ({ key, label, count: counts[key], active: key === this.chip })) });
+    this.container.innerHTML = `<div class="mgr-page mgr-budgets">
+      <header class="page-header page-header-row mgr-budget-head"><div class="mgr-title"><h1>Budgets</h1>
+        <span class="mgr-period-label" title="From 1 April to the end of ${escapeHtml(data.label)}">${escapeHtml(data.label)}</span></div>
+        ${this.periodPicker(data)}</header>
+      ${FinKit.listToolbar({ chips: `<div data-budget-chips>${chips}</div>`, extra: this.chip === "centre" ? this.plantFilter(data) : "" })}
+      <div class="card mgr-table-card" data-budget-table></div></div>`;
+    UI.bindFilterChips(this.container.querySelector("[data-budget-chips]"), (key) => { this.chip = key; this.paint(); });
+    const period = this.container.querySelector("[data-budget-period]");
+    UI.bindFilters(period, { onChange: ({ period: value }) => this.load(value) });
+    const plant = this.container.querySelector("[data-budget-plant]");
+    if (plant) UI.bindFilters(plant, { onChange: ({ plant: value }) => { this.plant = value; this.paintTable(); } });
+    this.paintTable();
+  },
+
+  paintTable() {
+    const box = this.container.querySelector("[data-budget-table]");
+    const rows = this.shown();
+    if (!rows.length) {
+      box.innerHTML = UI.emptyState({ title: "No budgets are set up for this period", compact: true });
+      return;
+    }
+    const columns = this.columns(this.chip);
+    box.innerHTML = UI.dataTable({ label: "Budgets", columns, rows: this.tableRows(rows, Number(this.data.near_pct)), open: true, empty: "No budgets" });
+    const total = this.totalOf();
+    if (total) box.querySelector("[data-suite-table]").insertAdjacentHTML("beforeend", this.totalRow(columns, total, this.chip === "plant" ? "Total of plants" : "Total"));
+    UI.bindTable(box, { onOpen: (key, opener) => this.open(key, opener) });
+    for (const button of box.querySelectorAll("[data-budget-view]")) {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        this.open(button.dataset.budgetView, button);
+      });
+    }
+    UI.enhanceTables?.(box);
+  },
+
+  async open(key, opener) {
+    const container = this.container;
+    const row = this.data.rows.find((r) => this.key(r) === key);
     if (!row) return;
     const id = "mgr-budget-panel";
-    const title = `${row.name} · ${row.plant}`;
-    const panel = UI.openPreview(container, { id, title, status: this.status(row), body: UI.skeletonRows(4, "Loading the budget") }, { opener });
-    const rowEl = container.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
-    rowEl?.setAttribute("aria-current", "true");
+    const head = { id, title: row.centre ? `${row.name} · ${row.plant}` : row.name, amount: UI.money(row.budget, true), status: this.statusPill(row) };
+    const panel = UI.openPreview(container, { ...head, body: UI.skeletonRows(4, "Loading the budget") }, { opener });
+    container.querySelector(`[data-row-key="${CSS.escape(key)}"]`)?.setAttribute("aria-current", "true");
     try {
-      const detail = await API.getJSON(`/api/manager/budgets/${encodeURIComponent(holder)}?centre=${row.centre}`);
+      const detail = await API.getJSON(`/api/manager/budgets/${encodeURIComponent(row.holder)}?centre=${row.centre}&period=${encodeURIComponent(this.data.period)}`);
       if (!panel.isConnected) return;
-      UI.refreshPanel(panel, { id, title, status: this.status(row), body: this.panelBody(row, detail, data),
-        footer: Auth.can("budget.manage") ? '<button type="button" class="btn btn-primary" data-change>Request change</button>' : "" });
-      panel.querySelector("[data-change]")?.addEventListener("click", () => this.requestChange(row, detail, container));
+      const review = row.change_href ? `<a class="btn btn-primary" href="${escapeHtml(row.change_href)}">Review the budget change</a>` : "";
+      const change = Auth.can("budget.manage") ? `<button type="button" class="btn${review ? "" : " btn-primary"}" data-change>Request change</button>` : "";
+      UI.refreshPanel(panel, { ...head, body: this.panelBody(row, detail), footer: change + review });
+      panel.querySelector("[data-change]")?.addEventListener("click", () => this.requestChange(row, detail));
       UI.enhanceTables?.(panel);
-    } catch (error) {
+    } catch {
       if (panel.isConnected) panel.querySelector(".suite-side-body").innerHTML = UI.errorState({ title: "This budget could not load" });
     }
   },
 
-  section(title, count, body) {
-    return `<section class="mgr-section"><h3>${escapeHtml(title)} <span class="mgr-count">${count}</span></h3>${body}</section>`;
+  /** A pill only when someone must act: near the limit or over it. */
+  statusPill(row) {
+    if (row.tone === "red") return FinKit.status("Over budget", { act: true, tone: "blocked" });
+    if (row.tone === "amber") return FinKit.status("Near limit", { act: true, tone: "waiting" });
+    return "";
   },
 
-  /** A small table of a panel: columns [[label, numeric]], rows of cell html; the standard table, compact money in the cells. */
+  section(title, count, body) {
+    return `<section class="mgr-section"><h3>${escapeHtml(title)}${count == null ? "" : ` <span class="mgr-count">${count}</span>`}</h3>${body}</section>`;
+  },
+
+  /** A small table of a panel: columns [[label, numeric]], rows of cell html; the standard table. */
   small(columns, rows, label = "Details") {
     return `<div class="mgr-small">${UI.dataTable({
       label, empty: "Nothing here",
@@ -129,45 +188,47 @@ const ManagerBudgetsView = {
     })}</div>`;
   },
 
-  panelBody(row, detail) {
-    const figs = [["Budget", row.budget], ["Spent", row.actual], ["On order", row.committed], ["Waiting for approval", row.pending], ["Left", row.available]];
-    const projected = row.projected_pct == null ? "" : ` · projected ${row.projected_pct}% by year end`;
-    const sections = [];
+  /** Where each document sits in the columns of the row. */
+  PART: { waiting: "Waiting approval", on_order: "On order", spent: "Spent", budget: "Budget", pending: "Not counted yet" },
+
+  docCell(doc) {
+    return UI.documentNumber(doc.doc_no, { href: doc.href || "" });
+  },
+
+  /** Orders the budget policy holds, and old orders whose commitment may be released: only when there are any. */
+  holds(detail) {
+    const out = [];
     if (detail.blocked.length) {
-      sections.push(this.section("Orders held for budget", detail.blocked.length, this.small(
-        [["Number"], ["Item"], ["Waiting since"], ["Amount", true], ["Short by", true]],
-        detail.blocked.map((b) => [ManagerKit.docLink(b.doc_no), escapeHtml(b.items || "—"), b.since ? UI.date(b.since.slice(0, 10)) : "—",
-          UI.moneyCell(b.amount), `<span class="mgr-danger">${UI.moneyCell(b.short_by)}</span>`]), "Orders held for budget")));
+      out.push(this.section("Orders held for budget", detail.blocked.length, this.small(
+        [["Number"], ["Item"], ["Amount", true], ["Short by", true]],
+        detail.blocked.map((b) => [ManagerKit.docLink(b.doc_no), UI.tableText(b.items || "—"), UI.listMoney(b.amount),
+          `<span class="mgr-danger">${UI.listMoney(b.short_by)}</span>`]), "Orders held for budget")));
     }
     if (detail.old.length) {
-      sections.push(this.section("Old orders to close", detail.old.length, this.small(
-        [["Number"], ["Supplier"], ["Item"], ["Ordered"], ["Balance", true]],
-        detail.old.map((o) => [ManagerKit.docLink(o.doc_no), escapeHtml(o.supplier), escapeHtml(o.items || "—"), UI.date(o.sent_at.slice(0, 10)),
-          UI.moneyCell(o.balance)]), "Old orders to close")));
+      out.push(this.section("Old orders to close", detail.old.length, this.small(
+        [["Number"], ["Supplier"], ["Ordered"], ["Balance", true]],
+        detail.old.map((o) => [ManagerKit.docLink(o.doc_no), UI.tableText(o.supplier), escapeHtml(UI.date(o.sent_at.slice(0, 10))),
+          UI.listMoney(o.balance)]), "Old orders to close")));
     }
-    if (detail.waiting.length) {
-      sections.push(this.section("Waiting for approval", detail.waiting.length, this.small(
-        [["Number"], ["What"], ["Amount", true]],
-        detail.waiting.map((w) => [w.kind === "Requisition" ? ManagerKit.docLink(w.doc_no) : escapeHtml(w.doc_no), escapeHtml(w.kind),
-          UI.moneyCell(w.amount)]), "Waiting for approval")));
-    }
-    if (detail.commitments.length) {
-      sections.push(this.section("On order", detail.commitments.length, this.small(
-        [["Number"], ["What"], ["Amount", true]],
-        detail.commitments.map((c) => [ManagerKit.docLink(c.doc_no), escapeHtml(this.commitmentWords(c)), UI.moneyCell(c.amount)]), "On order")));
-    }
-    return `<p class="mgr-sub">FY ${escapeHtml(detail.fy)} · ${this.pct(row.used_pct)} used${escapeHtml(projected)}</p>
-      <div class="mgr-figs">${figs.map(([label, value]) => `<div class="mgr-fig"><span>${escapeHtml(label)}</span><strong>${UI.moneyCell(value)}</strong></div>`).join("")}</div>
-      ${sections.join("") || UI.recordEmpty("Nothing is held against this budget.")}`;
+    return out.join("");
   },
 
-  /** An open order names its supplier; a request counts here once it is approved, so it says so. */
-  commitmentWords(c) {
-    if (/^request$/i.test(c.kind)) return "Approved request";
-    return c.supplier ? `${c.kind} · ${c.supplier}` : c.kind;
+  panelBody(row, detail) {
+    const figs = [["Budget", row.budget], ["Waiting approval", row.waiting], ["On order", row.on_order], ["Spent", row.spent], ["Left", row.left]];
+    const months = this.section(`${detail.label} by month`, null, this.small([["Month"], ["Budget", true], ["Spent", true]],
+      detail.months.map((m) => [escapeHtml(m.label) + (m.locked ? ' <i class="ti ti-lock mgr-muted" title="Month locked" aria-label="locked"></i>' : ""), UI.listMoney(m.budget), UI.listMoney(m.spent)]),
+      "By month"));
+    const table = this.small([["Document"], ["What"], ["In"], ["Amount", true]],
+      detail.documents.map((d) => [this.docCell(d), UI.tableText(d.what || d.kind), escapeHtml(this.PART[d.part] || ""), UI.listMoney(d.amount)]),
+      "Documents that used it");
+    const docs = this.section("Documents that used it", detail.documents.length, detail.documents.length
+      ? `<div class="mgr-budget-docs">${table}</div>` : UI.recordEmpty("No document has used this budget yet."));
+    return `<p class="mgr-sub">${escapeHtml(detail.label)} · from 1 April · ${escapeHtml(this.pct(row.used_pct))} used</p>
+      <div class="mgr-figs mgr-budget-figs">${figs.map(([label, value]) => `<div class="mgr-fig"><span>${escapeHtml(label)}</span><strong>${UI.listMoney(value)}</strong></div>`).join("")}</div>
+      ${this.holds(detail)}${months}${docs}`;
   },
 
-  async requestChange(row, detail, container) {
+  async requestChange(row, detail) {
     const accounts = detail.accounts;
     const fields = [
       { name: "kind", label: "Change", type: "choice", required: true, first: true, options: [{ value: "add", label: "Add to the budget" }, { value: "take_off", label: "Take off the budget" }] },
@@ -176,12 +237,12 @@ const ManagerBudgetsView = {
       { name: "reason", label: "Reason", type: "area", required: true },
     ];
     const done = await ManagerKit.ask({
-      title: "Request a budget change", sub: `${row.name} · ${row.plant}`, fields, confirm: "Request",
+      title: "Request a budget change", sub: row.centre ? `${row.name} · ${row.plant}` : row.name, fields, confirm: "Request",
       submit: (values) => ManagerKit.post("/api/manager/budgets/change-request", { holder: row.holder, centre: row.centre, ...values }),
     });
     if (done) {
       UI.toast("Budget change requested. It waits for a decision.", "success");
-      container.querySelector(".suite-side [data-close-panel]")?.click();
+      this.container.querySelector(".suite-side [data-close-panel]")?.click();
     }
   },
 };

@@ -124,12 +124,29 @@
 .mgr-wrap { display: block; max-inline-size: 420px; white-space: normal; padding-block: 4px; }
 .mgr-wrap.is-narrow { max-inline-size: 220px; }
 
-/* Budgets: one line per row; a long cost centre or plant name ends with "…" and shows in full on hover */
+/* Budgets: one line per row; a long cost centre name ends with "…" and shows in full on hover. Full amounts with paise. */
 .mgr-budgets .suite-table td .suite-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mgr-budgets .suite-table td { white-space: nowrap; }
-.mgr-budgets .suite-table td[data-column="plant"] .suite-cell-text { min-inline-size: 8.75rem; max-inline-size: 11rem; }
-.mgr-budgets .suite-table td[data-column="name"] .suite-cell-text { max-inline-size: 12rem; }
-.mgr-budgets .mgr-bar { inline-size: 52px; }
+.mgr-budgets .mgr-bar { inline-size: 48px; flex: none; }
+.mgr-budgets .mgr-used { justify-content: flex-end; inline-size: 100%; }
+.mgr-budgets .mgr-used .mgr-pct { min-inline-size: 52px; }
+.mgr-budgets .mgr-used.is-warning .mgr-pct { color: var(--color-warning-text); font-weight: 600; }
+.mgr-budgets .mgr-used.is-danger .mgr-pct { color: var(--color-danger-text); font-weight: 600; }
+.mgr-budgets .mgr-total td { white-space: nowrap; }
+.mgr-page.mgr-budgets { gap: var(--space-3); }  /* the table 12 under the toolbar (design system §6) */
+.mgr-budgets .fin-toolbar { margin-block-end: 0; padding-block-end: 0; }
+.mgr-budgets .mgr-table-card { margin-block-start: 0; }
+.mgr-budget-head { align-items: center; margin-bottom: var(--space-1); }
+.mgr-budget-head .mgr-title { display: flex; align-items: baseline; gap: var(--space-3); }
+.mgr-budget-head h1 { margin: 0; }
+.mgr-period-label { color: var(--color-text-muted); font-size: var(--text-base); }
+.mgr-budgets .mgr-period label, .mgr-budgets [data-budget-plant] label { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); color: var(--color-text-muted); }
+.mgr-figs.mgr-budget-figs { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.mgr-budget-figs .mgr-fig { padding: 8px 10px; }
+.mgr-budget-figs .mgr-fig strong { font-size: var(--text-sm); white-space: nowrap; }
+.mgr-small td .ti-lock { font-size: 12px; }
+.mgr-small td:has(.ti-lock), .mgr-budget-docs .suite-table td, .mgr-budget-docs .suite-table td * { white-space: nowrap; }
+.mgr-budget-docs .suite-table td .suite-cell-text { display: block; max-inline-size: 210px; overflow: hidden; text-overflow: ellipsis; }
 
 /* "Stuck for (days)": the bar and the day count together in the one column (Team, owner 11 Dec) */
 .mgr-stuckfor { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-2); inline-size: 100%; font-variant-numeric: tabular-nums; }

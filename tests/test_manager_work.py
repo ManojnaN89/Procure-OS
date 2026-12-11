@@ -514,22 +514,19 @@ def test_the_budgets_table_splits_committed_from_pending_and_derives_available_u
     _budget_world(store)
     pin_today(date(2026, 12, 8))
 
-    # when the page is read
-    page = budget_overview.overview(store, date(2026, 12, 8))
+    # when the page is read for the whole year
+    page = budget_overview.overview(store, date(2026, 12, 8), "year")
     row = next(r for r in page["rows"] if r["holder"] == "CC-1")
 
-    # then committed and pending are kept apart, available takes both off, and the share used counts both
-    assert (row["budget"], row["actual"], row["committed"], row["pending"]) == (
+    # then on order and waiting approval are kept apart, left takes both off, and the share used counts both
+    assert (row["budget"], row["spent"], row["on_order"], row["waiting"]) == (
         "100000.00",
         "0.00",
         "30000.00",
         "10000.00",
     )
-    assert (row["available"], row["used_pct"], row["status"]) == ("60000.00", "40.0", "ok")
-    # and the year-end projection is the pace so far (nothing actual yet) plus what is committed; pending is not committed
-    assert row["projected"] == "30000.00"
+    assert (row["left"], row["used_pct"], row["status"]) == ("60000.00", "40.0", "ok")
     assert page["total"]["budget"] == "100000.00"
-    assert page["alerts"] == []
 
 
 def test_a_budget_at_90_percent_is_near_its_limit_and_at_100_percent_over(store: Session) -> None:
@@ -538,22 +535,21 @@ def test_a_budget_at_90_percent_is_near_its_limit_and_at_100_percent_over(store:
     store.execute(text("update request_line set est_price = 24000 where request_no = 'R-B2'"))
     store.commit()
 
-    # when 54,000 of 60,000 is used, then exactly 90% is near the limit, and it is alerted in words
-    page = budget_overview.overview(store, date(2026, 12, 8))
+    # when 54,000 of 60,000 is used, then exactly 90% is near the limit, and amber
+    page = budget_overview.overview(store, date(2026, 12, 8), "year")
     row = next(r for r in page["rows"] if r["holder"] == "CC-1")
-    assert (row["used_pct"], row["status"]) == ("90.0", "near")
-    assert any("past the 90% alert" in a["text"] for a in page["alerts"])
+    assert (row["used_pct"], row["status"], row["tone"]) == ("90.0", "near", "amber")
 
     # and one paisa-sized step under it (53,994 of 60,000 is 89.99%) is still fine
     store.execute(text("update request_line set est_price = 23994 where request_no = 'R-B2'"))
     store.commit()
-    row = next(r for r in budget_overview.overview(store, date(2026, 12, 8))["rows"] if r["holder"] == "CC-1")
+    row = next(r for r in budget_overview.overview(store, date(2026, 12, 8), "year")["rows"] if r["holder"] == "CC-1")
     assert row["status"] == "ok"  # the status counts the unrounded share, whatever the one-decimal figure shows
 
     # and when it is 60,000 of 60,000 then it is over
     store.execute(text("update request_line set est_price = 30000 where request_no = 'R-B2'"))
     store.commit()
-    row = next(r for r in budget_overview.overview(store, date(2026, 12, 8))["rows"] if r["holder"] == "CC-1")
+    row = next(r for r in budget_overview.overview(store, date(2026, 12, 8), "year")["rows"] if r["holder"] == "CC-1")
     assert (row["used_pct"], row["status"]) == ("100.0", "over")
 
 
@@ -562,10 +558,10 @@ def test_a_row_opens_to_what_holds_it_and_a_change_is_requested_as_a_proposal(st
     logins, _ = _buyers(store)
     today = date(2026, 12, 8)
 
-    detail = budget_overview.detail(store, "CC-1", True, today)
+    detail = budget_overview.detail(store, "CC-1", True, today, "year")
     assert detail is not None
-    assert [c["doc_no"] for c in detail["commitments"]] == ["R-B1"]
-    assert [w["doc_no"] for w in detail["waiting"]] == ["R-B2"]
+    assert [d["doc_no"] for d in detail["documents"] if d["part"] == "on_order"] == ["R-B1"]
+    assert [d["doc_no"] for d in detail["documents"] if d["part"] == "waiting"] == ["R-B2"]
     assert [a["code"] for a in detail["accounts"]] == ["1410"]
 
     pid = budget_overview.request_change(
@@ -578,7 +574,7 @@ def test_a_row_opens_to_what_holds_it_and_a_change_is_requested_as_a_proposal(st
     assert (proposal[0], proposal[1]) == ("budget.adjust", "pending")
     assert proposal[2]["kind"] == "supplement" and proposal[2]["amount"] == "5000.00"
     # and it is a proposal only: the budget has not moved until another holder of budget.manage decides it
-    assert budget_overview.detail(store, "CC-1", True, today)["row"]["budget"] == "100000.00"  # type: ignore[index]
+    assert budget_overview.detail(store, "CC-1", True, today, "year")["row"]["budget"] == "100000.00"  # type: ignore[index]
     with pytest.raises(budget_periods.PeriodError, match="reason"):
         budget_overview.request_change(
             store, logins["manager"], {"holder": "CC-1", "amount": "5", "reason": " "}, today

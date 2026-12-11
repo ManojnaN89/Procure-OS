@@ -12,7 +12,7 @@ from typing import Any
 
 from p2p.approvals import budget, budget_overview
 from p2p.formulas import boards as rules
-from p2p.formulas.fy import financial_year, fy_bounds
+from p2p.formulas.fy import financial_year
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_compact_inr
 from p2p.formulas.words import count
@@ -88,10 +88,9 @@ def escalated_rows(env: Env) -> list[dict[str, Any]]:
 
 
 def budgets(env: Env) -> list[dict[str, Any]]:
-    """Each cost centre (or place) with a budget this financial year: the year's budget and what is used, counted the
-    way the Budgets page counts it (`budget_overview.usage`: spent so far, on order, approved and waiting requests)."""
-    start, end = fy_bounds(env.today)
-    window = {"a": start.strftime("%Y-%m"), "z": end.strftime("%Y-%m")}
+    """Each cost centre (or place) with a budget in the budget window (1 April to the end of the company's budget
+    period, decision 12) and what is used, counted the way the check and the Budgets page count it
+    (`budget_overview.usage`: spent in the window, on order, approved and waiting requests)."""
     planned = _rows(
         env.db,
         """
@@ -99,10 +98,10 @@ def budgets(env: Env) -> list[dict[str, Any]]:
                coalesce(c.name, l.name) as name, sum(b.amount) as budget, o.name as owner
         from budget b left join cost_centre c on c.code = b.cost_centre_code left join location l on l.code = b.location_code
         left join org_user o on o.code = c.owner_user and o.active
-        where b.period between :a and :z and (b.cost_centre_code is not null or b.location_code is not null)
+        where b.period between :a and :b and (b.cost_centre_code is not null or b.location_code is not null)
         group by 1, 2, 3, 5
         """,
-        **window,
+        **budget.window(env.db, env.today).months,
     )
     used = budget_overview.usage(env.db, env.today)
     warn = budget.warn_pct(env.db)

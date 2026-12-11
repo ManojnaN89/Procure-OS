@@ -23,12 +23,29 @@ def quarter(d: date) -> int:
     return ((d.month - 4) % 12) // 3 + 1
 
 
-def budget_period_label(d: date) -> str:
-    """The budget period a check made on this day counts (1 April to the end of this month), named by quarter when the
-    month closes one (owner, 11 Dec): 'FY 2026-27 Q3' on any day of December, 'FY 2026-27 to Nov 2026' in November."""
-    if d.month % 3 == 0:  # June, September, December and March end a quarter of the financial year
+BUDGET_BASES = ("month", "quarter", "year")  # the company setting `budget_period` (decision 12)
+
+
+def budget_period_label(d: date, basis: str = "month") -> str:
+    """The budget period a check made on this day counts, in words (owner, 11 Dec).
+
+    month: 1 April to the end of this month, named by quarter when the month closes one: 'FY 2026-27 Q3' on any day of
+    December, 'FY 2026-27 to Nov 2026' in November. quarter: 'FY 2026-27 Q3' on any day of the quarter. year: 'FY 2026-27'.
+    """
+    if basis == "year":
+        return f"FY {financial_year(d)}"
+    if basis == "quarter" or d.month % 3 == 0:  # June, September, December and March end a quarter
         return f"FY {financial_year(d)} Q{quarter(d)}"
     return f"FY {financial_year(d)} to {d:%b %Y}"
+
+
+def budget_window(d: date, basis: str = "month") -> tuple[str, str]:
+    """The months a budget check made on this day counts, first and last ('2026-04', '2026-12'): always from 1 April,
+    to the end of this month, of this quarter or of the year (decision 12). What was not used in an earlier month is
+    still there, because the window starts in April."""
+    start, end = fy_bounds(d)
+    last = {"quarter": quarter_end(d), "year": end}.get(basis, d)
+    return f"{start:%Y-%m}", f"{last:%Y-%m}"
 
 
 def quarter_end(d: date) -> date:

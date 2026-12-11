@@ -8,7 +8,7 @@ needs `budget.manage` (it makes a proposal another holder decides). Money as str
 """
 
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -37,14 +37,19 @@ def _refused(exc: Exception) -> HTTPException:
 # ---- budgets ---------------------------------------------------------------------------------------------------------------
 
 
+Period = Literal["month", "quarter", "year"] | None  # none: the company's budget period (decision 12)
+
+
 @router.get("/budgets")
-def budgets(db: Db, ctx: BudgetReader) -> dict[str, Any]:
-    return budget_overview.overview(db, business_today())
+def budgets(db: Db, ctx: BudgetReader, period: Period = None) -> dict[str, Any]:
+    """Every budget from 1 April to the end of the period: Waiting approval + On order + Spent + Left = Budget."""
+    return budget_overview.overview(db, business_today(), period, ctx)
 
 
 @router.get("/budgets/{holder}")
-def budget_detail(holder: str, db: Db, ctx: BudgetReader, centre: bool = True) -> dict[str, Any]:
-    found = budget_overview.detail(db, holder, centre, business_today())
+def budget_detail(holder: str, db: Db, ctx: BudgetReader, centre: bool = True, period: Period = None) -> dict[str, Any]:
+    """One budget: its row, the period by month and the documents that used it."""
+    found = budget_overview.detail(db, holder, centre, business_today(), period, ctx)
     if found is None:
         raise HTTPException(404, "No such budget")
     return found

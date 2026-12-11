@@ -6,7 +6,8 @@ use the goods) is charged to the cost centres of the request's department at its
 centres there when the department has none. A location may also have its own budget (budget rows with a location and no
 cost centre); then every line delivered there, or charged to a cost centre there, is checked against it as well.
 
-The budget counts from the start of the financial year (1 April) to the month of the check. What is used of it (FR27,
+The budget counts from the start of the financial year (1 April) to the end of the company's budget period
+(`budget_period`: this month, this quarter or the year, decision 12; `window`). What is used of it (FR27,
 task 3.7) comes from the view `budget_use`, in three parts: request lines not yet ordered on requests waiting or
 approved (at the estimate), open order lines (at the order price, less what is already actual on them) and what is
 actual this financial year up to the month (stocked lines when accepted at receipt, the rest when paid, D-10). Open
@@ -27,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from p2p.approvals import system_requests
 from p2p.formulas.budget import BLOCK_PCT, WARN_PCT, BudgetCheck, budget_applies, check_budget, recheck_needed
-from p2p.formulas.fy import budget_period_label, fy_bounds
+from p2p.formulas.fy import BUDGET_BASES, budget_period_label, budget_window
 from p2p.formulas.money import format_inr, round_money
 from p2p.platform import settings
 
@@ -75,6 +76,7 @@ class GroupCheck:
     location: str | None = None
     department: str | None = None
     period: str = ""  # the months the budget counts, in words
+    window: tuple[str, str, str] = ("", "", "")  # basis, first and last month the check counted (rule 8: kept with it)
     warn_pct: Decimal = WARN_PCT
     parts: tuple[Decimal, Decimal, Decimal] = (Decimal(0), Decimal(0), Decimal(0))  # held by requests, by orders, spent
     allocations: tuple[str, ...] = ()  # the parts of the lines this check covers ("2", "3/1")
@@ -110,6 +112,9 @@ class GroupCheck:
             "department": self.department,
             "holder": self.holder,
             "period": self.period,
+            "period_basis": self.window[0],
+            "period_from": self.window[1],
+            "period_to": self.window[2],
             "status": self.check.status,
             "budget": None if self.check.budget is None else str(self.check.budget.quantize(CENTS)),
             "held_by_requests": str(self.parts[0].quantize(CENTS)),
@@ -143,9 +148,41 @@ def _policy_setting(db: Session) -> str:
     return "block" if settings.value(db, "budget_policy", "warn") == "block" else "warn"
 
 
-def period_words(today: date) -> str:
-    """'FY 2026-27 Q3' (or 'FY 2026-27 to Nov 2026'): the months a check made today counts, 1 April to this month."""
-    return budget_period_label(today)
+@dataclass(frozen=True)
+class Window:
+    """The months a budget counts on a day: from 1 April to the end of the company's budget period (decision 12)."""
+
+    basis: str  # month, quarter or year
+    first: str  # '2026-04'
+    last: str  # '2026-12'
+    label: str  # 'FY 2026-27 Q3'
+
+    @property
+    def months(self) -> dict[str, str]:
+        """The bind values `:a` and `:b` of the queries here."""
+        return {"a": self.first, "b": self.last}
+
+    @property
+    def kept(self) -> tuple[str, str, str]:
+        return (self.basis, self.first, self.last)
+
+
+def basis(db: Session) -> str:
+    """The company's budget period (`budget_period`: month, quarter or year; month unless the company set it)."""
+    found = settings.value(db, "budget_period", "month")
+    return found if found in BUDGET_BASES else "month"
+
+
+def window(db: Session, today: date, period: str | None = None) -> Window:
+    """The budget window of a day: the company's period, or `period` (month, quarter or year) when a page asks."""
+    chosen = period if period in BUDGET_BASES else basis(db)
+    first, last = budget_window(today, chosen)
+    return Window(chosen, first, last, budget_period_label(today, chosen))
+
+
+def period_words(db: Session, today: date) -> str:
+    """'FY 2026-27 Q3' (or 'FY 2026-27 to Nov 2026'): the months a check made today counts."""
+    return window(db, today).label
 
 
 def _lines(db: Session, requests: Sequence[str], final_prices: bool) -> list[dict[str, Any]]:
@@ -269,11 +306,11 @@ def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: b
     requests = [no for no in requests if not unbudgeted(db, no)]
     if not requests:
         return []
-    start, _ = fy_bounds(today)
-    months = {"a": start.strftime("%Y-%m"), "b": today.strftime("%Y-%m")}
+    span = window(db, today)
+    months = span.months
     warn = warn_pct(db)
     block_pct = settings.number(db, "budget_block_pct", str(BLOCK_PCT))
-    period = period_words(today)
+    period = span.label
     common = {"n": list(requests), **months}
     setting_blocks = _policy_setting(db) == "block"
     many = len(requests) > 1
@@ -323,7 +360,7 @@ def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: b
         policy = "block" if held["blocks"] or setting_blocks else "warn"
         out.append(
             GroupCheck(
-                gl, scope, check, policy, level, location, department, period, warn, parts,
+                gl, scope, check, policy, level, location, department, period, span.kept, warn, parts,
                 tuple(covered.get((gl, scope, level, department, location), ())),
             )
         )  # fmt: skip
@@ -352,7 +389,7 @@ def _check(db: Session, requests: Sequence[str], today: date, *, final_prices: b
             block_pct=block_pct,
         )
         policy = "block" if held["blocks"] or setting_blocks else "warn"
-        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, warn, parts))
+        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, span.kept, warn, parts))
     return out
 
 
@@ -405,11 +442,11 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
     if inv is None or inv[0] != "non_po":
         return []
     in_view = inv[1] in BILL_HELD
-    start, _ = fy_bounds(today)
-    months = {"a": start.strftime("%Y-%m"), "b": today.strftime("%Y-%m")}
+    span = window(db, today)
+    months = span.months
     warn = warn_pct(db)
     block_pct = settings.number(db, "budget_block_pct", str(BLOCK_PCT))
-    period = period_words(today)
+    period = span.label
     setting_blocks = _policy_setting(db) == "block"
     own = {
         (r[0], r[1]): (Decimal(r[2]), r[3])
@@ -445,7 +482,7 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
             block_pct=block_pct,
         )
         policy = "block" if held_rows["blocks"] or setting_blocks else "warn"
-        out.append(GroupCheck(gl, (cc,), check, policy, "cost_centre", location, None, period, warn, parts))
+        out.append(GroupCheck(gl, (cc,), check, policy, "cost_centre", location, None, period, span.kept, warn, parts))
     for (gl, _cc), (amount, location) in sorted(own.items()):
         if not location:
             continue
@@ -474,7 +511,7 @@ def check_invoice(db: Session, invoice_no: str, today: date) -> list[GroupCheck]
             block_pct=block_pct,
         )
         policy = "block" if held_loc["blocks"] or setting_blocks else "warn"
-        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, warn, parts))
+        out.append(GroupCheck(gl, (), check, policy, "location", location, None, period, span.kept, warn, parts))
     return out
 
 
@@ -513,15 +550,15 @@ def _money(value: Decimal) -> str:
 
 
 def variance(db: Session, today: date) -> dict[str, Any]:
-    """Budget against what is used, from the start of the financial year to the month of `today`.
+    """Budget against what is used, from the start of the financial year to the end of the budget period (`window`).
 
     One row per cost centre and GL account that has a budget: the budget for those months, what requests and orders
     still hold, what was spent (actuals of the year so far) and what is left. Requests and orders with no cost centre are
     held against all the cost centres of their location, so they are listed apart rather than guessed onto one. Location
     budgets get their own rows, with everything delivered or charged there."""
-    start, _ = fy_bounds(today)
-    first, last = start.strftime("%Y-%m"), today.strftime("%Y-%m")
-    window = {"a": first, "b": last}
+    span = window(db, today)
+    first, last = span.first, span.last
+    months = span.months
 
     def used_by(column: str) -> dict[tuple[str, str], dict[str, Decimal]]:
         out: dict[tuple[str, str], dict[str, Decimal]] = {}
@@ -529,7 +566,7 @@ def variance(db: Session, today: date) -> dict[str, Any]:
             f"select u.{column}, u.gl_code, u.part, sum(u.amount) from budget_use u where u.{column} is not null "  # noqa: S608 - a fixed column name
             "and (u.part <> 'spent' or u.period between :a and :b) group by 1, 2, 3"
         )
-        for holder, gl, part, amount in db.execute(text(sql), window):
+        for holder, gl, part, amount in db.execute(text(sql), months):
             out.setdefault((holder, gl), {})[part] = Decimal(amount)
         return out
 
@@ -557,7 +594,7 @@ def variance(db: Session, today: date) -> dict[str, Any]:
             "left join cost_centre c on c.code = b.cost_centre_code where b.period between :a and :b "
             "and b.cost_centre_code is not null group by 1, 2, 3 order by 1, 2"
         ),
-        window,
+        months,
     ):
         rows.append(
             {
@@ -575,7 +612,7 @@ def variance(db: Session, today: date) -> dict[str, Any]:
             "where b.period between :a and :b and b.cost_centre_code is null and b.location_code is not null "
             "group by 1, 2 order by 1, 2"
         ),
-        window,
+        months,
     ):
         locations.append(
             {
@@ -594,4 +631,12 @@ def variance(db: Session, today: date) -> dict[str, Any]:
             )
         )
     ]
-    return {"from": first, "to": last, "rows": rows, "locations": locations, "unassigned": unassigned}
+    return {
+        "from": first,
+        "to": last,
+        "period": span.label,
+        "basis": span.basis,
+        "rows": rows,
+        "locations": locations,
+        "unassigned": unassigned,
+    }

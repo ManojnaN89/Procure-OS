@@ -426,6 +426,7 @@ def test_apex_block3_truth_is_the_spec_figures_worked_out_from_the_files(dataset
         (r["scenario"], r["step"], r["gl_code"], r["level"]): r for r in _rows(folder / "truth" / "truth_budget.csv")
     }
     assert rows[("BG1", "after_orders", "1410", "department")]["committed"] == "434070.00"
-    assert rows[("YE1", "new_year", "1410", "department")]["used_pct"] == "40.82"
+    # Apex budgets by quarter (decision 12): on 5 April 2027 the check counts April to June 2027 (3 x 15,70,000)
+    assert rows[("YE1", "new_year", "1410", "department")]["used_pct"] == "13.61"
     fb7 = [r for r in _rows(datasets["brightwave"] / "truth" / "truth_forward_buy.csv") if r["scenario"] == "FB7"]
     assert (fb7[0]["qty"], fb7[0]["reason"], fb7[0]["limit"]) == ("22.0000", "saving_too_small", "shelf_life")

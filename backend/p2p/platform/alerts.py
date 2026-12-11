@@ -18,7 +18,6 @@ from sqlalchemy.orm import Session
 from p2p.approvals import budget
 from p2p.formulas.calendar import IST, BusinessCalendar, business_today
 from p2p.formulas.deliveries import line_due
-from p2p.formulas.fy import fy_bounds
 from p2p.formulas.kpis import working_days_between
 from p2p.formulas.money import format_inr
 from p2p.formulas.words import count
@@ -278,8 +277,8 @@ def supplier_documents(c: Context) -> list[Finding]:
 
 def budgets_nearly_used(c: Context) -> list[Finding]:
     limit = budget.warn_pct(c.db)
-    start, _ = fy_bounds(c.today)
-    first, last = start.strftime("%Y-%m"), c.today.strftime("%Y-%m")
+    span = budget.window(c.db, c.today)  # 1 April to the end of the budget period, as the check counts (decision 12)
+    first, last = span.first, span.last
     out = []
     for gl, planned in c.db.execute(
         text(
@@ -300,8 +299,8 @@ def budgets_nearly_used(c: Context) -> list[Finding]:
             out.append(
                 Finding(
                     "budget_used", "gl", gl, "high" if pct >= 100 else "medium",
-                    f"GL {gl}: {pct:.0f}% of the budget so far this year is used",
-                    f"{format_inr(committed)} held or spent against {format_inr(planned)} planned up to this month.", "#/requisitions", ("Approver", "Finance"),
+                    f"GL {gl}: {pct:.0f}% of the budget for {span.label} is used",
+                    f"{format_inr(committed)} held or spent against {format_inr(planned)} planned for {span.label}.", "#/requisitions", ("Approver", "Finance"),
                 )
             )  # fmt: skip
     return out
