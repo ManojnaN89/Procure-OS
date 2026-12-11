@@ -571,17 +571,20 @@ class _Run:
         self.stamp_order(po)
         return po
 
+    def receiver_inspects(self) -> bool:
+        return settings.value(self.db, "receiver_may_inspect", "false").strip().lower() == "true"
+
     def receive(
         self,
         po: str,
         qty: int | None = None,
         *,
         receiver: str = OPERATIONS,
-        inspector: str = FINANCE,
+        inspector: str | None = None,
         rejected: int = 0,
     ) -> str:
         """The store receives the order's open lines in full, the first line `qty` of it when given (`rejected` of it
-        failing inspection)."""
+        failing inspection). The receiver inspects when the company allows it (`receiver_may_inspect`), else Finance."""
         actor = self.login(receiver)
         self.db.rollback()
         self.at(10)
@@ -621,7 +624,7 @@ class _Run:
                     )
                     for n in receipt.pending_inspection
                 ],
-                self.login(inspector),
+                self.login(inspector or (receiver if self.receiver_inspects() else FINANCE)),
                 as_of=self.today,
                 tenant=self.slug,
             )
