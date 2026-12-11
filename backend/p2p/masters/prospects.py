@@ -76,10 +76,15 @@ def refusal(db: Session, data: dict[str, Any]) -> str | None:
         if data.get(key) and (found := db.execute(text(sql + " limit 1"), {"v": data[key]}).scalar()):
             status = db.execute(text("select status from supplier where code = :c"), {"c": found}).scalar()
             return f"same {what} as {found}" + (f", which is {status}" if status == "blocked" else "")
-    names = {str(data.get("legal_name") or "").lower(), str(data.get("trade_name") or "").lower()} - {""}
+    return sanction_match(db, [data.get("legal_name"), data.get("trade_name")])
+
+
+def sanction_match(db: Session, names: list[Any]) -> str | None:
+    """The sanctions-list entry one of these names is (or an alias of), as words; None when there is none."""
+    wanted = {str(n or "").strip().lower() for n in names} - {""}
     for name, aliases in db.execute(text("select name, aliases from sanction_entry")):
         listed = {str(name).lower()} | {a.strip().lower() for a in str(aliases or "").split(";") if a.strip()}
-        if names & listed:
+        if wanted & listed:
             return f"the name is on the sanctions list ({name})"
     return None
 
@@ -266,6 +271,11 @@ def _interested(db: Session, code: str) -> set[str]:
 def _not_interested(db: Session, code: str, user_id: int, what: str) -> None:
     if {person(db, user_id), f"user:{user_id}", str(user_id)} & _interested(db, code):
         raise ProspectError(f"segregation of duties: the buyer who registered or invited {code} cannot {what}", 403)
+
+
+def refuse_interested(db: Session, code: str, user_id: int, what: str) -> None:
+    """Whoever registered or invited the supplier never does its checks (R3)."""
+    _not_interested(db, code, user_id, what)
 
 
 def verification_exclusions(db: Session, user_id: int) -> set[str]:
