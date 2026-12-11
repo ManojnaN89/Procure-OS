@@ -35,7 +35,7 @@ const ExceptionsView = {
       this.failedJobs ? "" : '<button class="btn" type="button" data-exception-export>Export</button>',
     ].join("");
     container.innerHTML = ConfigUI.header(this.failedJobs ? "Background jobs" : "Exceptions",
-      actions, this.failedJobs ? "Audit & jobs" : "") + `
+      actions, "") + `
       ${this.failedJobs ? '<div data-exception-summary></div>' : ""}
       ${this.failedJobs ? '<div data-job-schedule class="u-mt-3"></div>' : ""}
       ${this.approvalsPage ? `<div class="dash-kit" data-approval-exceptions>${UI.skeletonRows(2, "Loading decisions")}</div>` : ""}
@@ -277,12 +277,13 @@ const ExceptionsView = {
     const box = document.getElementById("excList");
     if (!box) return;
     const scoped = this.mine ? this.all.filter((row) => row.mine) : this.all;
-    if (this.failedJobs) this.jobTiles(scoped);
     this.kindChips(scoped);
     this.rows = scoped.filter((row) => (!this.kind || row.kind === this.kind) &&
       (!this.caseRef || row.ref === this.caseRef) && (!this.taskId || String(row.task_id) === this.taskId))
       .sort((a, b) => this.order(a, b));
     document.getElementById("excSummary").textContent = plural(this.rows.length, "case");
+    // the jobs page lists its jobs above; the cases card shows only when a job needs review
+    if (this.failedJobs) document.getElementById("excCard").hidden = !this.rows.length && !this.kind && !this.search;
     box.innerHTML = this.table();
     const sections = [...box.querySelectorAll("[data-exception-group]")];
     const bind = (root) => UI.bindTable(root, { onOpen: (key, opener) =>
@@ -335,14 +336,30 @@ const ExceptionsView = {
     return date ? UI.tableText(UI.date(date)) : "&mdash;";
   },
 
-  jobTiles(rows) {
-    const summary = document.querySelector("[data-exception-summary]");
-    const failed = rows.filter((row) => !row.case?.job || row.case.job.status === "failed").length;
-    const queued = rows.filter((row) => row.case?.job?.status === "queued").length;
-    summary.innerHTML = UI.kpiRow([
-      { label: "Failed", value: failed },
-      { label: "Queued for retry", value: queued },
-    ], "Job counts");
+  /** A moment of the job schedule the short way ("11 Dec, 3:12 pm", the year only when it is not this year), India's clock. */
+  jobWhen(value) {
+    if (!value) return "—";
+    const at = new Date(value);
+    if (Number.isNaN(at.getTime())) return "—";
+    const part = (options) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", ...options }).format(at);
+    const year = part({ year: "numeric" });
+    const day = `${part({ day: "numeric", month: "short" })}${year === String(businessToday()).slice(0, 4) ? "" : ` ${year}`}`;
+    return `${day}, ${part({ hour: "numeric", minute: "2-digit", hour12: true })}`;
+  },
+
+  /** The side panel of one job (grouped layout): its result, last run and next run. */
+  jobPanel(host, row, opener) {
+    const when = (value) => this.esc(this.jobWhen(value));
+    const failed = row.status === "failed";
+    UI.openPreview(host, {
+      id: "job-preview", title: row.name || Terms.plain(row.kind), subtitle: this.esc(row.kind),
+      status: UI.statusChip(row.status ? Terms.plain(row.status) : "Scheduled", failed ? "rejected" : row.status ? "approved" : "waiting"),
+      groups: [{ label: "When", html: UI.panelRows([["Last run", row.last_run ? when(row.last_run) : "Not run yet"],
+        ["Next run", row.next_run ? when(row.next_run) : "When needed"]]) },
+      { label: "Result", html: UI.panelValue(this.esc(row.status ? Terms.plain(row.status) : "Waiting for its first run"),
+        { note: failed ? "A failed job is retried; it stays in the list below until it is solved." : "" }) }],
+      footer: '<button type="button" class="btn" data-panel-cancel>Close</button>',
+    }, { opener });
   },
 
   async jobSchedule(container) {
@@ -357,27 +374,47 @@ const ExceptionsView = {
       };
       const priority = (key) => Object.keys(names).includes(key) ? Object.keys(names).indexOf(key) : Object.keys(names).length;
       const schedule = data.schedule.slice().sort((a, b) => priority(a.kind) - priority(b.kind));
-      const activity = data.running_job_heartbeat
-        ? `Worker heartbeat · ${UI.dateTime(data.running_job_heartbeat)}`
-        : data.last_job_run ? `Last job run · ${UI.dateTime(data.last_job_run)}` : "No jobs have run yet";
+      const activity = data.running_job_heartbeat ? `worker alive ${this.jobWhen(data.running_job_heartbeat)}`
+        : data.last_job_run ? `last at ${this.jobWhen(data.last_job_run)}` : "none has run yet";
+      const needs = (row) => row.status === "failed" || row.status === "queued";
+      const sorted = schedule.slice().sort((a, b) => Number(needs(b)) - Number(needs(a)) || String(a.next_run || "9").localeCompare(String(b.next_run || "9")));
+      const ranToday = (row) => Boolean(row.last_run) && new Date(row.last_run).toDateString() === new Date().toDateString();
+      let view = "all";
+      let query = "";
+      const views = [["all", "All", () => true], ["needs", "Needs a look", needs], ["scheduled", "Scheduled", (row) => !row.status],
+        ["today", "Ran today", ranToday]];
       host.innerHTML = UI.kpiRow([
-        { label: "Ran today", value: data.ran_today, tone: "teal" },
-        { label: "Failed", value: data.failed, tone: "red" },
-        { label: "Waiting", value: data.waiting, tone: "blue" },
-        { label: "Emails sent today", value: data.emails_sent_today, tone: "amber" },
-      ], "Background job activity") + UI.card({ title: "Schedule",
-        sub: activity,
-        body: UI.dataTable({ label: "Background job schedule", empty: "No data yet", columns: [
-          { key: "kind", label: "Job" }, { key: "last", label: "Last run" },
-          { key: "next", label: "Next run" }, { key: "result", label: "Result" },
-        ], rows: schedule.map((row) => ({ key: row.kind, cells: {
-          kind: UI.tableText(row.name || Terms.plain(row.kind)), last: row.last_run ? UI.dateTime(row.last_run) : "—",
-          next: row.next_run ? UI.dateTime(row.next_run) : "—",
-          result: row.status ? UI.pill(Terms.plain(row.status), row.status === "failed" ? "blocked" : "done")
-            : UI.pill("Scheduled", "waiting"),
-        } })) }),
-      });
-      UI.bindTable(host.querySelector(".suite-table-scroll"));
+        { label: "Failed today", value: data.failed, tone: data.failed ? "red" : "" },
+        { label: "Waiting", value: data.waiting, sub: "queued to run" },
+        { label: "Ran today", value: data.ran_today, sub: activity },
+        { label: "Emails sent today", value: data.emails_sent_today },
+      ], "Background job activity") + '<div data-job-toolbar></div><div class="card" data-job-table></div>';
+      const draw = () => {
+        const test = views.find(([key]) => key === view)[2];
+        const lower = query.trim().toLowerCase();
+        const rows = sorted.filter((row) => test(row) && (!lower || (row.name || row.kind).toLowerCase().includes(lower)));
+        host.querySelector("[data-job-toolbar]").innerHTML = UI.listToolbar({
+          chips: UI.filterChips({ label: "Job views", allFirst: true, items: views.map(([key, label, keep]) => ({ key, label, count: sorted.filter(keep).length, active: view === key })) }),
+          search: `<label class="table-search"><i class="ti ti-search" aria-hidden="true"></i><span class="sr-only">Search jobs</span>
+            <input type="search" placeholder="Job" value="${this.esc(query)}" data-job-search></label>`,
+        }).replace("suite-list-toolbar", "suite-list-toolbar is-flat");
+        host.querySelector("[data-job-table]").innerHTML = UI.dataTable({ label: "Background job schedule", worklist: true, open: true, empty: "No jobs match",
+          columns: [{ key: "kind", label: "Job" }, { key: "last", label: "Last run", type: "date", width: 130 },
+            { key: "next", label: "Next run", type: "date", width: 130 }, { key: "result", label: "Result", type: "status", width: 110 }, UI.nextStepColumn()],
+          rows: rows.map((row) => ({ key: row.kind, cells: {
+            kind: UI.tableText(row.name || Terms.plain(row.kind)), last: row.last_run ? this.esc(this.jobWhen(row.last_run)) : "Not run yet",
+            next: row.next_run ? this.esc(this.jobWhen(row.next_run)) : "When needed",
+            result: row.status ? UI.statusChip(Terms.plain(row.status), "rejected", { act: needs(row) }) : "Scheduled",
+            actions: UI.nextStep("View", { data: { rowOpen: "" }, aria: `View ${row.name || Terms.plain(row.kind)}` }),
+          } })) });
+        UI.bindFilterChips(host.querySelector("[data-job-toolbar]"), (key) => { view = key; draw(); });
+        UI.bindSearch(host.querySelector("[data-job-search]"), (value) => { query = value; draw(); host.querySelector("[data-job-search]").focus(); });
+        UI.bindTable(host.querySelector(".suite-table-scroll"), { onOpen: (key, opener) => {
+          const row = schedule.find((entry) => entry.kind === key);
+          if (row) this.jobPanel(host, row, opener);
+        } });
+      };
+      draw();
     } catch (error) {
       if (host.isConnected) host.innerHTML = UI.errorState({ title: "Job schedule unavailable", text: error.detail, compact: true });
     }

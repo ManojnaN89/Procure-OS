@@ -479,3 +479,21 @@ a.cx-kpi:hover { border-top-color: var(--color-border-strong); }
 }
 .exception-age[data-tone="warning"] { background: var(--color-warning-soft); color: var(--color-warning-text); }
 .exception-age[data-tone="danger"] { background: var(--color-danger-soft); color: var(--color-danger-text); }
+
+/* Change jobs panel: a tick per job with its place, and the two-person check (grouped side panel) */
+.sp-jobs { display: grid; border: 1px solid var(--color-border); border-radius: 8px; overflow: hidden; }
+.sp-job { display: flex; align-items: center; gap: var(--space-3); min-height: 40px; padding: 6px var(--space-3); border-top: 1px solid var(--color-border); }
+.sp-job:first-child { border-top: 0; }
+.sp-job.is-on { background: var(--color-primary-soft); }
+.sp-job > label { display: flex; align-items: flex-start; gap: var(--space-3); flex: 1 1 auto; min-width: 0; cursor: pointer; }
+.sp-job input[type="checkbox"] { margin-top: 3px; }
+.sp-job-name { display: block; min-width: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
+.sp-job-place { flex: none; inline-size: 168px; min-height: 32px; font-size: 14px; }
+.sp-more-jobs { margin-top: var(--space-2); padding: 0; border: 0; background: none; font: inherit; font-size: 14px; font-weight: 500; color: var(--color-link); cursor: pointer; }
+.sp-check { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-3); border-radius: 8px; font-size: 14px; line-height: 20px; }
+.sp-check > .ti { flex: none; margin-top: 2px; font-size: 18px; }
+.sp-check.is-ok { background: var(--color-success-soft); color: var(--color-success-text); }
+.sp-check.is-conflict { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.sp-check .sp-muted { color: inherit; opacity: .85; }
+.sp-fold > .sp-fields > label.field select { inline-size: 100%; }
+.sp-fields > .sp-fold { padding: 0; border: 0; }

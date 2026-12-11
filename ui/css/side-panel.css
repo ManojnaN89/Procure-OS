@@ -1,0 +1,69 @@
+/* The grouped side panel and the flush table (design-system §10, answer 7): header, AI line, labelled groups, folded change, buttons at the bottom. */
+.suite-side-grouped .sp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding: var(--space-4); }
+.sp-who { min-width: 0; }
+.sp-who h2 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
+.sp-sub { margin: 2px 0 0; font-size: 12px; line-height: 16px; color: var(--color-text-muted); overflow-wrap: anywhere; }
+.sp-sum { display: flex; align-items: center; gap: var(--space-3); margin-top: var(--space-2); }
+.sp-amount { font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sp-amount small { margin-inline-start: 4px; font-size: 12px; font-weight: 500; color: var(--color-text-muted); }
+.suite-side-grouped .suite-side-header-actions { grid-column: auto; grid-row: auto; flex: none; }
+.sp-ai { display: flex; align-items: flex-start; gap: var(--space-2); padding: 10px var(--space-4); background: var(--color-ai-soft);
+  border-bottom: 1px solid var(--color-ai-border); color: var(--color-ai-text); font-size: 14px; line-height: 20px; }
+.sp-ai .ti { flex: none; margin-top: 2px; }
+.suite-side-grouped .sp-body { padding: 0; }
+.sp-form { display: contents; }
+.sp-group { padding: var(--space-4); border-bottom: 1px solid var(--color-border); }
+.sp-group > h3 { margin: 0 0 var(--space-2); font-size: 12px; line-height: 16px; font-weight: 500; color: var(--color-text-muted); }
+.sp-value { margin: 0; font-size: 14px; line-height: 20px; font-weight: 500; }
+.sp-note { margin: 2px 0 0; font-size: 12px; line-height: 16px; color: var(--color-text-muted); }
+.sp-muted { display: block; font-size: 12px; line-height: 16px; color: var(--color-text-muted); font-weight: 400; }
+.sp-rows { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; }
+.sp-rows dt { font-size: 12px; line-height: 20px; font-weight: 500; color: var(--color-text-muted); }
+.sp-rows dd { margin: 0; min-width: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.sp-bar { display: block; inline-size: 100%; block-size: 6px; margin-top: var(--space-2); border-radius: 3px; background: var(--color-surface-sunken); overflow: hidden; }
+.sp-bar > i { display: block; block-size: 100%; min-inline-size: 3px; background: var(--color-primary); }
+.sp-fold { padding: 0 var(--space-4); border-bottom: 1px solid var(--color-border); }
+.sp-fold > summary { display: flex; align-items: center; gap: var(--space-1); min-height: 44px; font-size: 14px; font-weight: 500; color: var(--color-link); cursor: pointer; list-style: none; }
+.sp-fold > summary::-webkit-details-marker { display: none; }
+.sp-fold > summary::after { content: "\25B8"; font-size: 12px; }
+.sp-fold[open] > summary::after { content: "\25BE"; }
+.sp-fields { display: grid; gap: var(--space-4); }
+.sp-fold .sp-fields { padding: 0 0 var(--space-4); }
+.sp-body :is(.field, label.field) { display: grid; gap: var(--space-1); margin: 0; font-size: 12px; font-weight: 500; color: var(--color-text-secondary); }
+.sp-body :is(.field, label.field) :is(input:not([type=checkbox], [type=radio]), select, textarea) { inline-size: 100%; min-height: 36px; font-size: 14px; font-weight: 400; color: var(--color-text); }
+.sp-body textarea { min-height: 56px; }
+.sp-body :is(.help, .field-help) { font-size: 12px; font-weight: 400; color: var(--color-text-muted); }
+.sp-body .field-error { font-size: 12px; font-weight: 500; color: var(--color-danger-text); }
+.sp-body .field-error:empty { display: none; }
+.sp-choices { display: grid; gap: var(--space-1); }
+.sp-choices label { display: flex; align-items: flex-start; gap: var(--space-2); min-height: 36px; padding: 6px var(--space-3); border: 1px solid var(--color-border);
+  border-radius: 8px; font-size: 14px; cursor: pointer; }
+.sp-choices label:has(input:checked) { border-color: var(--color-primary); background: var(--color-primary-soft); }
+.sp-choices input { margin: 3px 0 0; }
+.suite-side-grouped .suite-side-foot { padding: var(--space-3) var(--space-4); }
+.suite-side-grouped .suite-side-actions { justify-content: flex-end; }
+.suite-side-grouped .suite-side-foot .btn { min-height: 36px; }
+.sp-foot-note { margin-inline-end: auto; min-width: 0; max-inline-size: 60%; font-size: 12px; line-height: 16px; color: var(--color-text-muted); }
+
+.sp-notice { margin: 0; padding: var(--space-3) var(--space-4); font-size: 12px; font-weight: 500; color: var(--color-danger-text); }
+.sp-notice:empty { display: none; }
+.sp-value .sp-muted { display: inline; }
+.sp-body > :not(.sp-group, .sp-fold, .sp-form, .sp-notice) { margin: var(--space-4); }
+.sp-group.is-flush { padding: 0; border-bottom: 0; }
+.sp-group.is-flush > h3 { margin: 0; padding: var(--space-4) var(--space-4) var(--space-2); }
+.sp-group.is-flush .sp-note { padding: 0 var(--space-4) var(--space-4); }
+
+/* A card that holds only a table has no padding; the first and last cell keep 16 so the first value lines up with the card title. */
+.card:has(> .suite-table-scroll) { padding: 0; }
+:is(.card > .suite-table-scroll) .suite-table :is(th, td):first-child { padding-inline-start: var(--space-4); }
+:is(.card > .suite-table-scroll) .suite-table :is(th, td):last-child { padding-inline-end: var(--space-4); }
+
+/* the toolbar of a list inside a configuration page: on the canvas, one row, no inset */
+.suite-list-toolbar.is-flat { flex-wrap: nowrap; padding: 0; margin-block-end: var(--space-3); }
+.sp-foot-extra { margin-inline-end: auto; }
+.sp-foot-extra + .sp-foot-note { margin-inline-end: 0; }
+
+/* fields that come as plain labels (filter selects, number rows) read like the panel's own fields */
+.sp-body .form-grid { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.sp-body :is(.sp-fields, .form-grid, .u-stack) > label:not(.field, [style]) { display: grid; gap: var(--space-1); font-size: 12px; font-weight: 500; color: var(--color-text-secondary); }
+.sp-body :is(.sp-fields, .form-grid, .u-stack) > label:not(.field, [style]) :is(select, input:not([type=checkbox], [type=radio]), textarea) { inline-size: 100%; min-height: 36px; font-size: 14px; font-weight: 400; color: var(--color-text); }

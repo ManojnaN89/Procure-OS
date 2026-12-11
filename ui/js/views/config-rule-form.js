@@ -8,6 +8,9 @@ const ConfigRuleForm = (() => {
   const money = (value) => UI.money(value);
   const button = (action, name, key = "", primary = false, description = "") =>
     `<button type="button" class="btn ${primary ? "btn-primary" : "btn-sm"}" data-config-action="${esc(action)}" data-key="${esc(key)}"${description ? ` aria-label="${esc(description)}"` : ""}>${esc(name)}</button>`;
+  /** The one soft Action button of a table row; it opens the same panel as `button` (same data-config-action and data-key). */
+  const step = (action, name, key = "", description = "") =>
+    UI.nextStep(name, { data: { configAction: action, key }, aria: description });
 
   function select(name, title, choices, value = "", { required = false, locked = false } = {}) {
     return `<label class="field">${esc(title)}<select name="${esc(name)}"${required ? " required" : ""}${locked ? " disabled" : ""}>
@@ -27,7 +30,9 @@ const ConfigRuleForm = (() => {
   const grid = (html) => `<div class="form-grid">${html}</div>`;
 
   function table(title, headings, rows, empty) {
-    const columns = headings.map(([key, title, numeric]) => ({ key, label: title, numeric, sort: false }));
+    // a heading is [key, label, numeric?, type?]: a column of dates or a count says so and is centred, the Action column is the kit's
+    const columns = headings.map(([key, label, numeric, type]) => key === "actions" ? { ...UI.nextStepColumn(), label: label || "Action" }
+      : { key, label, numeric, type, sort: false });
     return UI.dataTable({ label: title, columns, rows: rows.map((cells, key) => ({ cells, key })), empty });
   }
 
@@ -103,18 +108,19 @@ const ConfigRuleForm = (() => {
     return (method === "PUT" ? API.putJSON(path, body) : API.postJSON(path, body));
   }
 
-  function open(host, opener, { title, fields = "", version = false, minDate, currentDateOnly = false, submit = "Save change", bind, check, save, refresh }) {
+  /** The editing panel of a rule change in the grouped layout: what is changed in the header, the fields, then the
+   * version date and reason, the buttons at the bottom with the note on when it applies. */
+  function open(host, opener, { title, subtitle = "", status = "", footerExtra = "", fields = "", version = false, minDate, currentDateOnly = false, submit = "Save change", bind, check, save, refresh }) {
     if (!Auth.can("admin.rules") || host.querySelector("#config-rule-editor")) return;
     const start = minDate && minDate > businessToday() ? minDate : businessToday();
     const date = version ? input("effective_from", "New version from", start, { type: "date", min: start, max: currentDateOnly ? start : undefined, required: true }) : "";
+    const formId = "config-rule-form";
     host.insertAdjacentHTML("beforeend", UI.sidePanel({
-      id: "config-rule-editor", title, modal: true,
-      body: `<form novalidate>${UI.formSection("", fields)}${UI.formSection("", `${date}
-        <label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>`)}
-        <div class="field-error" data-config-error role="alert"></div>
-        ${ConfigUI.saveNote(version && !currentDateOnly)}
-        ${UI.formActions({ secondary: '<button type="button" class="btn" data-config-cancel>Cancel</button>',
-          primary: `<button type="submit" class="btn btn-primary">${esc(submit)}</button>` })}</form>`,
+      id: "config-rule-editor", title, subtitle, status, modal: true, form: formId, novalidate: true,
+      groups: [{ label: "", html: `<div class="sp-fields">${fields}</div>` },
+        { label: "", html: `<div class="sp-fields">${date}<label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>
+          <div class="field-error" data-config-error role="alert"></div></div>` }],
+      footer: UI.panelButtons({ form: formId, primary: submit, extra: footerExtra, note: ConfigUI.saveText(version && !currentDateOnly) }),
     }));
     const panel = host.lastElementChild;
     const form = panel.querySelector("form");
@@ -124,7 +130,6 @@ const ConfigRuleForm = (() => {
     const close = UI.bindPanel(panel, { opener, onClose: () => !saving && (!dirty || UI.confirmAction({
       title: "Discard this change?", confirmLabel: "Discard", danger: true,
     })) });
-    form.querySelector("[data-config-cancel]").onclick = close;
     const markDirty = () => { dirty = true; };
     form.addEventListener("input", markDirty);
     bindValidation(form);
@@ -138,7 +143,7 @@ const ConfigRuleForm = (() => {
       values.reason = values.reason.trim();
       const issue = check?.(values);
       if (issue) return showValidation(form, issue);
-      const saveButton = form.querySelector('[type="submit"]');
+      const saveButton = panel.querySelector("[data-panel-primary]");
       saving = saveButton.disabled = true;
       form.setAttribute("aria-busy", "true");
       try {
@@ -190,6 +195,6 @@ const ConfigRuleForm = (() => {
     void binding.apply();
   }
 
-  return { esc, words, label, options, nullable, money, button, select, input, grid, table, history, changes,
+  return { esc, words, label, options, nullable, money, button, step, select, input, grid, table, history, changes,
     readChanges, historyUnavailable, open, write, preview };
 })();

@@ -680,6 +680,14 @@ def tds_rows(
     return tds.pending(db)
 
 
+@router.get("/tds/sections")
+def tds_sections(
+    db: Db, ctx: Annotated[routing.TenantContext, Depends(require("tds.confirm"))]
+) -> list[dict[str, Any]]:
+    """The sections the tax table has a rate for today: the choices when a person changes a row's section."""
+    return tds.sections(db, business_today())
+
+
 @router.get("/tds/monthly", response_model=None)
 def monthly_tds(db: Db, ctx: Ctx, download: bool = False) -> Response | dict[str, Any]:
     permissions.need_any(db, ctx.user_id, "tds.confirm", "payment.view")

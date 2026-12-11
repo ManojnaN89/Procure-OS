@@ -95,6 +95,18 @@ const FinKit = {
     return `${total / 100n}.${String(total % 100n).padStart(2, "0")}`;
   },
 
+  /** The share of `whole` that `part` is, as a percentage of one decimal ("0.5"), worked in paise so no float holds an amount. */
+  share(part, whole) {
+    const paise = (value) => {
+      const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value ?? "").trim());
+      return parts ? BigInt(parts[2]) * 100n + BigInt((parts[3] || "").padEnd(2, "0").slice(0, 2)) : 0n;
+    };
+    const total = paise(whole);
+    if (total === 0n) return null;
+    const tenths = paise(part) * 1000n / total;
+    return `${tenths / 10n}.${tenths % 10n}`;
+  },
+
   /** A total as the foot of a list or a record's table: rupees and paise, never the compact "₹9.3 L". */
   totalMoney(values) { return UI.listMoney(this.sumMoney(values)); },
 

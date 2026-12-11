@@ -283,24 +283,27 @@ test("a cancelled order's trail has no current step and the supplier words come 
 });
 
 test("admin job schedule uses the last completed run when the worker is idle and expands job names", async () => {
-  const host = { isConnected: true, querySelector: () => ({}) };
+  // w3-admin (12 Dec): the tiles carry the last run in the short form, the table is its own host
+  const child = {};
+  const host = { isConnected: true, querySelector: () => child };
   const data = {
-    running_job_heartbeat: null, last_job_run: "2026-12-04T06:00:00Z",
+    running_job_heartbeat: null, last_job_run: "2026-12-04T06:00:00Z", ran_today: 1, failed: 0, waiting: 0, emails_sent_today: 0,
     schedule: [{ kind: "ai_daily_digest", name: "AI daily digest" }, { kind: "autopilot_rfq_close", name: "Close RFQs after their deadline" }],
   };
   const view = load("views/exceptions.js", "ExceptionsView", {
-    API: { getJSON: async () => data },
+    API: { getJSON: async () => data }, businessToday: () => "2026-12-04", Terms: { plain: String },
     UI: {
-      loadingState: () => "", kpiRow: () => "", dateTime: String, tableText: String, pill: String, bindTable() {},
-      card: ({ sub, body }) => sub + body, dataTable: ({ rows }) => rows.map(({ cells }) => cells.kind).join(" "),
+      loadingState: () => "", kpiRow: (items) => items.map((item) => item.sub || "").join(" "), tableText: String, bindTable() {},
+      listToolbar: () => "", filterChips: () => "", nextStepColumn: () => ({}), nextStep: () => "", statusChip: String,
+      bindFilterChips() {}, bindSearch() {}, dataTable: ({ rows }) => rows.map(({ cells }) => cells.kind).join(" "),
     },
   });
   await view.jobSchedule({ querySelector: () => host });
-  assert.match(host.innerHTML, /Last job run · 2026-12-04T06:00:00Z/);
-  assert.match(host.innerHTML, /AI daily digest.*Close RFQs after their deadline/);
+  assert.match(host.innerHTML, /last at 4 Dec, 11:30 am/);
+  assert.match(child.innerHTML, /AI daily digest.*Close RFQs after their deadline/);
   data.running_job_heartbeat = "2026-12-04T07:00:00Z";
   await view.jobSchedule({ querySelector: () => host });
-  assert.match(host.innerHTML, /Worker heartbeat · 2026-12-04T07:00:00Z/);
+  assert.match(host.innerHTML, /worker alive 4 Dec, 12:30 pm/);
 });
 
 test("goods receipt returns load only the returns worklist", async () => {

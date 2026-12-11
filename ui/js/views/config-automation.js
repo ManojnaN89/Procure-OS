@@ -53,6 +53,12 @@ const ConfigurationAutomationView = {
           aria-label="${esc(state == null ? edit.title : name)}"${state == null ? "" : ` role="switch" aria-checked="${state}"`}>${esc(label)}</button>` : "",
           history ? `<button type="button" class="btn btn-sm" data-automation-history="${esc(key)}" aria-label="History · ${esc(name || key)}">History</button>` : ""].filter(Boolean).join(" ");
       };
+      // a table row has the one soft Action button; the history of that row is in its change panel
+      const addStep = (key, edit, history, name) => {
+        editors.set(key, { edit, history });
+        return edit ? UI.nextStep("Change", { data: { automationChange: key }, aria: edit.title })
+          : history ? UI.nextStep("View", { data: { automationHistory: key }, aria: `History · ${name || key}` }) : "";
+      };
       const capabilityRows = capabilities.value?.capabilities || [];
       const current = policy.value?.policy;
       const latest = policy.value?.versions?.[0]?.revision ?? policy.value?.revision;
@@ -75,8 +81,8 @@ const ConfigurationAutomationView = {
           ${this.policySummary(policy.value, automation.value, addAction, canAudit, policyHistory.value)}</aside></div>`
         : UI.callout("info", "Read only", "An administrator manages Autopilot and decision levels."))
         + `<details class="card"><summary class="card-body">Decision levels, AI capabilities and usage</summary><div class="card-body u-stack">
-          ${canEdit ? this.decisionsCard(automation, addAction, canAudit) : ""}
-          ${this.capabilitiesCard(capabilities, addAction, canAudit, canEdit)}
+          ${canEdit ? this.decisionsCard(automation, addStep, canAudit) : ""}
+          ${this.capabilitiesCard(capabilities, addStep, canAudit, canEdit)}
           ${SettingsView.costCard(cost, capabilityRows)}
           ${handover.value || handover.reason && handover.reason.status !== 403 ? SettingsView.handoverCard(handover) : ""}
         </div></details>`;
@@ -87,7 +93,7 @@ const ConfigurationAutomationView = {
         if (button.dataset.automationChange === "policy-enabled") return;
         button.addEventListener("click", () => {
           const { edit, history } = editors.get(button.dataset.automationChange || button.dataset.automationHistory);
-          if (button.dataset.automationChange) this.openEditor(host, button, edit, refresh);
+          if (button.dataset.automationChange) this.openEditor(host, button, edit, refresh, history);
           else this.openHistory(host, button, history);
         });
       });
@@ -354,12 +360,12 @@ const ConfigurationAutomationView = {
       if (row.decision_type === "invoice.read" && !row.locked) continue;
       if (!decisions.has(row.decision_type) || row.locked) decisions.set(row.decision_type, row);
     }
-    const columns = [{ key: "decision", label: "Decision" }, { key: "level", label: "Level", width: 145 },
-      { key: "cap", label: "Value cap", width: 115, numeric: true },
-      { key: "confidence", label: "Min. confidence", width: 113, numeric: true },
-      { key: "errors", label: "Max. error rate", width: 115, numeric: true },
-      { key: "actions30", label: "Last 30 days", width: 115, numeric: true },
-      { key: "actions", label: "Action", width: 150, sort: false }];
+    const columns = [{ key: "decision", label: "Decision" }, { key: "level", label: "Level", type: "status", width: 150 },
+      { key: "cap", label: "Value cap", type: "money", width: 96 },
+      { key: "confidence", label: "Min. confidence", numeric: true, width: 112 },
+      { key: "errors", label: "Max. error rate", numeric: true, width: 112 },
+      { key: "actions30", label: "Last 30 days", width: 112 },
+      UI.nextStepColumn()];
     const rows = [...decisions.values()].map((row) => {
       const code = row.decision_type;
       const po = code === "po.send";
@@ -372,15 +378,15 @@ const ConfigurationAutomationView = {
           decision: UI.tableText(row.label) + (row.locked && code === "stock_check.confirm"
             ? '<div class="cell-muted">Locked because a storekeeper confirms every stock check in Phase 1.</div>' : ""),
           level: row.locked ? UI.statusChip("Person only", "info") : escapeHtml(this.level(row)),
-          cap: row.value_cap == null ? "—" : UI.money(row.value_cap, true),
+          cap: row.value_cap == null ? "—" : UI.listMoney(row.value_cap),
           confidence: rate(row.min_confidence), errors: rate(row.max_wrong_rate),
-          actions30: escapeHtml(`${row.record.automatic} automatic${row.record.wrong ? ` · ${row.record.wrong} wrong` : ""}`),
-          actions: row.locked ? "" : action(code, this.decisionEditor(row), history, "Change", "", row.label),
+          actions30: UI.tableText(`${row.record.automatic} automatic${row.record.wrong ? ` · ${row.record.wrong} wrong` : ""}`),
+          actions: row.locked ? "" : action(code, this.decisionEditor(row), history, row.label),
         },
       };
     });
     return UI.card({ title: "Decision levels", body: `<div data-automation-table>${UI.dataTable({
-      label: "Decision levels", columns, rows, minWidth: 955, empty: "No decision levels",
+      label: "Decision levels", columns, rows, minWidth: 0, worklist: true, empty: "No decision levels",
     })}</div>` });
   },
 
@@ -402,22 +408,22 @@ const ConfigurationAutomationView = {
 
   capabilitiesCard(result, action, canAudit, canEdit) {
     if (result.status !== "fulfilled") return SettingsView.failedCard("AI capabilities", result);
-    const columns = [{ key: "capability", label: "Capability" }, { key: "state", label: "State", width: 94 },
-      { key: "decisions", label: "Decisions" }, { key: "work", label: "Open work", width: 155 },
-      { key: "actions", label: "Action", width: 150, sort: false }];
+    const columns = [{ key: "capability", label: "Capability" }, { key: "state", label: "State", type: "status", width: 96 },
+      { key: "decisions", label: "Decisions" }, { key: "work", label: "Open work", width: 150 },
+      UI.nextStepColumn()];
     const nouns = { jobs: "job", workflows: "workflow", runs: "run", recommendations: "recommendation" };
     const rows = result.value.capabilities.map((row) => {
       const history = canAudit ? { area: "capability", key: row.code } : null;
       return { key: row.code, cells: {
-        capability: UI.tableText(row.label), state: UI.statusChip(row.enabled ? "On" : "Off", row.enabled ? "done" : "draft"),
-        decisions: row.decisions.map((decision) => escapeHtml(`${decision.label} · ${this.level(decision)}`)).join("<br>") || "—",
-        work: Object.entries(nouns).filter(([key]) => row.open_work?.[key] > 0)
-          .map(([key, noun]) => escapeHtml(plural(row.open_work[key], noun))).join("<br>") || "None",
-        actions: action(row.code, canEdit ? this.capabilityEditor(row) : null, history, "Change", "", row.label),
+        capability: UI.tableText(row.label), state: row.enabled ? "On" : "Off",
+        decisions: UI.tableText(row.decisions.map((decision) => `${decision.label} · ${this.level(decision)}`).join("; ") || "—"),
+        work: UI.tableText(Object.entries(nouns).filter(([key]) => row.open_work?.[key] > 0)
+          .map(([key, noun]) => plural(row.open_work[key], noun)).join(", ") || "None"),
+        actions: action(row.code, canEdit ? this.capabilityEditor(row) : null, history, row.label),
       } };
     });
     return UI.card({ title: "AI capabilities", body: `<div data-automation-table>${UI.dataTable({
-      label: "AI capabilities", columns, rows, minWidth: 710, empty: "No AI capabilities",
+      label: "AI capabilities", columns, rows, minWidth: 0, worklist: true, empty: "No AI capabilities",
     })}</div>` });
   },
 
@@ -439,60 +445,84 @@ const ConfigurationAutomationView = {
     };
   },
 
-  async openHistory(host, opener, { area, key, merge, fallback }) {
-    const title = "Change history";
-    const panel = UI.openPreview(host, { id: "automation-history", title, body: UI.skeletonRows(4, title) }, { opener });
-    const body = panel.querySelector(".suite-side-body");
-    let rows = fallback;
-    if (area) {
-      try {
-        const params = new URLSearchParams({ area, key, limit: "500" });
-        const changes = await API.getJSON(`${this.base}/changes?${params}`);
-        rows = merge ? merge(changes) : changes;
-      } catch (error) {
-        if (!merge && panel.isConnected) body.innerHTML = error.status === 403
-          ? UI.noAccess({ what: title.toLowerCase(), error })
-          : UI.errorState({ title: "History could not load", text: error.detail || "Reopen the history to try again." });
-        if (!merge) return;
-        rows = merge();
-      }
+  /** The rows of a history: the audited changes of an area and key (merged with the policy versions), else the fallback. */
+  async historyRows({ area, key, merge, fallback }) {
+    if (!area) return fallback || [];
+    try {
+      const params = new URLSearchParams({ area, key, limit: "500" });
+      const changes = await API.getJSON(`${this.base}/changes?${params}`);
+      return merge ? merge(changes) : changes;
+    } catch (error) {
+      if (!merge) throw error;
+      return merge();
     }
-    if (!panel.isConnected) return;
-    body.innerHTML = UI.dataTable({
+  },
+
+  historyTable(rows) {
+    return UI.dataTable({
       label: "Change history", minWidth: 0,
-      columns: [{ key: "when", label: "When" }, { key: "person", label: "Changed by" }, { key: "reason", label: "Reason" }],
+      columns: [{ key: "when", label: "When", type: "date", width: 150 }, { key: "person", label: "Changed by", width: 120 }, { key: "reason", label: "Why" }],
       rows: rows.map((row, key) => ({
         key, values: { when: row.at },
         cells: {
           when: escapeHtml(UI.dateTime(row.at)),
-          person: escapeHtml(UI.person(String(row.by_user ?? row.created_by ?? "").replace(/^user:/, ""), row.by_name, "User")),
-          reason: escapeHtml(row.reason || "—") + (row.label ? `<div class="cell-muted">${escapeHtml(row.label)}</div>` : ""),
+          person: UI.tableText(UI.person(String(row.by_user ?? row.created_by ?? "").replace(/^user:/, ""), row.by_name, "User")),
+          reason: UI.tableText(row.reason || "—", "", row.label ? `${row.reason || ""} ${row.label}` : ""),
         },
       })),
       empty: "No changes recorded",
     });
+  },
+
+  async openHistory(host, opener, history) {
+    const title = "Change history";
+    const panel = UI.openPreview(host, { id: "automation-history", title, subtitle: escapeHtml(opener.getAttribute("aria-label") || ""),
+      groups: [{ label: "", flush: true, html: `<div data-history-body>${UI.skeletonRows(4, title)}</div>` }] }, { opener });
+    const body = panel.querySelector("[data-history-body]");
+    let rows;
+    try {
+      rows = await this.historyRows(history);
+    } catch (error) {
+      if (panel.isConnected) body.innerHTML = error.status === 403
+        ? UI.noAccess({ what: title.toLowerCase(), error })
+        : UI.errorState({ title: "History could not load", text: error.detail || "Reopen the history to try again." });
+      return;
+    }
+    if (!panel.isConnected) return;
+    body.innerHTML = this.historyTable(rows);
     UI.bindTable(body);
   },
 
-  openEditor(host, opener, edit, refresh) {
-    const body = `<form class="u-stack" data-automation-edit ${edit.policyRevision ? `data-autopilot-policy="${edit.policyRevision}"` : ""} novalidate>
-      ${edit.body}<label>Reason<textarea name="reason" rows="2" required></textarea></label>
-      <div class="field-error" role="alert" data-write-error></div>
-      ${!edit.submit || edit.policyRevision ? ConfigUI.saveNote(Boolean(edit.policyRevision)) : ""}
-      ${UI.formActions({ primary: `<button type="submit" class="btn ${edit.danger ? "btn-danger" : "btn-primary"}">${escapeHtml(edit.submit || "Save change")}</button>`,
-        secondary: '<button type="button" class="btn" data-cancel-edit>Cancel</button>' })}
-      </form>`;
+  /** The change panel (grouped layout): what is changed in the header, the fields and the reason, the buttons at the bottom. */
+  openEditor(host, opener, edit, refresh, history = null) {
+    const formId = "automation-form";
     let busy = false;
     let dirty = false;
-    const panel = UI.openPreview(host, { id: "automation-editor", title: edit.title, body }, {
+    const panel = UI.openPreview(host, {
+      id: "automation-editor", title: edit.title, subtitle: edit.subtitle || "", form: formId, novalidate: true,
+      groups: [{ label: "", html: `<div class="sp-fields"><span data-automation-edit hidden></span>${edit.body}
+        <label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>
+        <div class="field-error" role="alert" data-write-error></div></div>` },
+      ...(history ? [{ label: "Recent changes", flush: true, html: '<div data-recent-changes><p class="sp-note">Loading…</p></div>' }] : [])],
+      footer: UI.panelButtons({ form: formId, primary: edit.submit || "Save change", danger: edit.danger,
+        note: !edit.submit || edit.policyRevision ? ConfigUI.saveText(Boolean(edit.policyRevision)) : "" }),
+    }, {
       opener, onClose: () => !busy && (!dirty || UI.confirmAction({
         title: "Discard this change?", confirmLabel: "Discard", danger: true,
       })),
     });
     const form = panel.querySelector("form");
+    if (history) {
+      const recent = panel.querySelector("[data-recent-changes]");
+      void this.historyRows(history).then((rows) => {
+        if (!panel.isConnected) return;
+        recent.innerHTML = this.historyTable(rows.slice(0, 5));
+        UI.bindTable(recent);
+      }).catch(() => { if (panel.isConnected) recent.replaceChildren(); });
+    }
     if (edit.focusField) form.elements[edit.focusField]?.focus();
     const note = form.querySelector("[data-write-error]");
-    const submit = form.querySelector('[type="submit"]');
+    const submit = panel.querySelector("[data-panel-primary]");
     const fields = [...form.elements].filter((field) => field.name && field.willValidate);
     const valid = (field) => {
       const message = field.validity.valueMissing ? "Complete this field."
@@ -507,7 +537,6 @@ const ConfigurationAutomationView = {
       if (target.dataset.fieldError) UI.fieldError(target);
       note.textContent = "";
     });
-    form.querySelector("[data-cancel-edit]").onclick = () => panel.querySelector("[data-close-panel]").click();
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (busy) return;

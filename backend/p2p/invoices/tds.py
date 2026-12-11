@@ -609,7 +609,7 @@ def pending(db: Session) -> list[dict[str, Any]]:
     rows = db.execute(
         text(
             "select t.id, t.invoice_no, t.section, t.section_code, t.base, t.rate, t.amount, t.proposed, "
-            "i.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, i.supplier_invoice_no, r.nature "
+            "i.supplier_code, coalesce(s.trade_name, s.legal_name) as supplier, i.supplier_invoice_no, r.nature, i.taxable "
             "from tds_entry t join invoice i on i.no = t.invoice_no join supplier s on s.code = i.supplier_code "
             "left join ref_tds_section r on r.id = t.ref_tds_section_id "
             "where t.status = 'proposed' order by t.booked_on, t.id"
@@ -628,11 +628,29 @@ def pending(db: Session) -> list[dict[str, Any]]:
             "amount": str(r["amount"]),
             "words": (r["proposed"] or {}).get("words", ""),
             "invoice_no": r["supplier_invoice_no"],
+            "invoice_taxable": str(r["taxable"]),
             "nature": r["nature"],
             "from_category": (r["proposed"] or {}).get("from_category"),
+            # this year with the supplier, this invoice included, and the yearly limit the section is judged against
+            "year_total": (r["proposed"] or {}).get("cumulative_after"),
+            "threshold": (r["proposed"] or {}).get("threshold"),
         }
         for r in rows
     ]
+
+
+def sections(db: Session, on: date) -> list[dict[str, Any]]:
+    """The sections the tax table has a rate for on the day, with the nature of payment (the choices when a section is
+    changed). Only what the table holds: no section or rate is added here."""
+    rows = db.execute(
+        text(
+            "select distinct on (section) section, nature from ref_tds_section where rate_pct is not null "
+            "and effective_from <= :d and (effective_to is null or effective_to >= :d) "
+            "order by section, effective_from desc, id desc"
+        ),
+        {"d": on},
+    ).mappings()
+    return [{"code": r["section"], "nature": r["nature"]} for r in rows]
 
 
 def status_of(db: Session, invoice_no: str) -> str | None:

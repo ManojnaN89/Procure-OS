@@ -27,10 +27,15 @@ const ConfigUI = {
     return !date || date === "0001-01-01" || date === "2000-01-01" ? "Since setup" : prefix + UI.date(date);
   },
 
-  saveNote(version = false, notifyContact = false) {
+  /** The plain sentence about when a saved change applies (the note at the foot of a panel, and under a form). */
+  saveText(version = false, notifyContact = false) {
     const timing = version ? "Changes with today’s date apply immediately. Future versions apply on their start date."
       : "Changes apply immediately.";
-    return `<div class="help">${timing}${notifyContact ? " Each change is logged and emailed to the designated contact." : ""}</div>`;
+    return `${timing}${notifyContact ? " Each change is logged and emailed to the designated contact." : ""}`;
+  },
+
+  saveNote(version = false, notifyContact = false) {
+    return `<div class="help">${this.saveText(version, notifyContact)}</div>`;
   },
 
   header(title, actions = "", context = "Configuration") {
@@ -75,30 +80,29 @@ const ConfigUI = {
     });
   },
 
-  open(root, { title, status, opener, fields, submit, onSaved, success = "Change saved", action = "Save change", requireReason = true }) {
+  /**
+   * The editing panel of a configuration change, in the grouped layout (owner, 11 Dec): who or what is changed in the
+   * header (`title`, `subtitle`, `status`), the fields and the reason in one group, the buttons at the bottom with the
+   * note about when it applies. `groups` adds labelled groups ahead of the fields.
+   */
+  open(root, { title, subtitle = "", status, opener, fields, groups = [], submit, onSaved, success = "Change saved", action = "Save change", requireReason = true }) {
     if (root.querySelector("#configuration-editor")) return;
+    const formId = "configuration-form";
     root.insertAdjacentHTML("beforeend", UI.sidePanel({
-      id: "configuration-editor", title, status, modal: true,
-      body: `<form class="u-stack" data-config-editor>
+      id: "configuration-editor", title, subtitle, status, modal: true, form: formId, groups: [...groups, { label: "", html: `<div class="sp-fields">
         ${fields}
         ${requireReason ? '<label class="field">Reason<textarea name="reason" rows="2" required></textarea></label>' : ""}
-        <div class="field-error" role="alert" data-config-error></div>
-        ${action.startsWith("Save ") ? this.saveNote(action === "Save version") : ""}
-        ${UI.formActions({
-          primary: `<button class="btn btn-primary" type="submit">${escapeHtml(action)}</button>`,
-          secondary: '<button class="btn" type="button" data-config-cancel>Cancel</button>',
-        })}
-      </form>`,
+        <div class="field-error" role="alert" data-config-error></div></div>` }],
+      footer: UI.panelButtons({ form: formId, primary: action, note: action.startsWith("Save ") ? this.saveText(action === "Save version") : "" }),
     }));
     const panel = root.querySelector("#configuration-editor");
     const form = panel.querySelector("form");
     const error = form.querySelector("[data-config-error]");
-    const save = form.querySelector('[type="submit"]');
+    const save = panel.querySelector("[data-panel-primary]");
     let dirty = false;
     const close = UI.bindPanel(panel, { opener, onClose: () => !save.disabled && (!dirty || UI.confirmAction({
       title: "Discard this change?", confirmLabel: "Discard", danger: true,
     })) });
-    panel.querySelector("[data-config-cancel]").onclick = close;
     form.addEventListener("input", ({ target }) => {
       dirty = true;
       if (target.dataset.fieldError) UI.fieldError(target);

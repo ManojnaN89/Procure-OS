@@ -1057,27 +1057,7 @@ const ReconciliationView = {
       const [kind, rowId] = id.split(":");
       const row = rows.find((entry) => entry.kind === kind && String(entry.id) === rowId);
       if (!row) return;
-      if (row.kind === "matched") {
-        UI.openPreview(document.getElementById("bankPreview"), {
-          id: "bank-line-preview", title: "Bank line", number: row.utr || "",
-          href: row.payment_no && PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "",
-          status: UI.statusChip(how[row.status] || FinKit.word(row.status), "approved", { act: true }), amount: UI.money(row.amount, true),
-          facets: [["Date", UI.date(row.value_date)], ["Narration", this.esc(row.narration || "")],
-            ["Payment", row.payment_no ? UI.documentNumber(row.payment_no) : ""]],
-          activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [],
-        }, { opener });
-        return;
-      }
-      UI.openPreview(document.getElementById("bankPreview"), {
-        id: "bank-line-preview", title: "Bank line", number: row.utr || "",
-        status: UI.statusChip("Not matched", "waiting", { act: true }),
-        amount: UI.money(row.amount, true),
-        facets: [["Date", UI.date(row.value_date)], ["Narration", this.esc(row.narration || "")]],
-        items: row.suggestions.length ? row.suggestions.map((payment) => `<div>${UI.documentNumber(payment)}</div>`).join("") : UI.recordEmpty("No suggested payments."),
-        insight: row.why ? UI.insight({ summary: row.why, recommendation: Boolean(row.suggestions.length) }) : "",
-        activity: row.value_date ? [{ title: "Bank value date", date: row.value_date }] : [], footer: '<div id="bankAction"></div>',
-      }, { opener });
-      this.bankAction(row);
+      this.bankLinePanel(row, opener, how);
     } });
     box.querySelectorAll("[data-bank-confirm]").forEach((button) => button.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -1095,87 +1075,108 @@ const ReconciliationView = {
     }));
   },
 
-  bankAction(row) {
-    const box = document.getElementById("bankAction");
-    if (!box) return;
-    const credit = row && row.direction === "credit";
-    const mayPropose = Auth.can("payment.propose");
-    const mayRecord = !!credit && Auth.can("payment.record") && row.suggestions.length > 0;
-    if (!row || (!mayPropose && !mayRecord)) {
-      box.innerHTML = "";
+  capital(text) { return String(text).replace(/^./, (first) => first.toUpperCase()); },
+
+  /** The "From the bank" group every bank line panel starts with. */
+  bankFacts(row) {
+    return { label: "From the bank", html: UI.panelRows([
+      ["Narration", this.esc(row.narration || "—")],
+      ["Reference", row.utr ? this.esc(row.utr) : "—"],
+      ["Date", row.value_date ? UI.date(row.value_date) : "—", row.imported_at ? `statement imported ${UI.listDate(FinKit.day(row.imported_at))}` : ""],
+    ]) };
+  },
+
+  /**
+   * The side panel of a bank line (grouped layout): from the bank, why it is not matched, and what it is (one choice:
+   * match to a payment, a bank charge, a bank return or not purchasing). The button at the bottom follows the choice.
+   */
+  bankLinePanel(row, opener, how) {
+    const host = document.getElementById("bankPreview");
+    const credit = row.direction === "credit";
+    const base = { id: "bank-line-preview", title: row.narration || "Bank line", amount: row.amount, amountNote: credit ? "deposit" : "withdrawal",
+      subtitle: `Bank line${row.value_date ? ` · ${UI.date(row.value_date)}` : ""}${row.utr ? ` · ${this.esc(row.utr)}` : ""}` };
+    if (row.kind === "matched") {
+      UI.openPreview(host, { ...base, status: UI.statusChip(how[row.status] || FinKit.word(row.status), "approved", { act: false }),
+        href: row.payment_no && PaymentsView.canRead() ? "#/payments/" + encodeURIComponent(row.payment_no) : "",
+        groups: [this.bankFacts(row), { label: "Matched to", html: UI.panelRows([
+          ["Payment", row.payment_no ? UI.documentNumber(row.payment_no) : "—"], ["How", this.esc(how[row.status] || row.status || "—")]]) }],
+      }, { opener });
       return;
     }
+    const mayPropose = Auth.can("payment.propose");
+    const mayRecord = credit && Auth.can("payment.record") && row.suggestions.length > 0;
+    const choices = [];
+    if (!credit && mayPropose) choices.push({ value: "match", label: "Match to a payment", hint: row.suggestions.length ? "Pick one of ours" : "Pick one of ours; none fits this amount" });
+    if (mayRecord) choices.push({ value: "return", label: "Returned payment", hint: "A payment of ours that the bank sent back" });
+    if (!credit && mayPropose && (row.choices || []).includes("bank_charge")) choices.push({ value: "bank_charge", label: "Bank charge", hint: "Recorded against the bank charges account" });
+    if (mayPropose) choices.push({ value: "not_ours", label: "Not purchasing", hint: "Money in or out that is not part of buying (a sales receipt)" });
+    const first = (choices.find(({ value }) => (value === "match" || value === "return") && row.suggestions.length) || choices.at(-1))?.value;
+    choices.forEach((choice) => { choice.checked = choice.value === first; });
     const payments = row.suggestions.map((payment) => `<option value="${this.esc(payment)}">${this.esc(payment)}</option>`).join("");
-    const actions = [];
-    if (!credit && payments && mayPropose) actions.push(`<button type="button" class="btn btn-primary" id="bankConfirm">Confirm payment</button>`);
-    if (credit && payments && mayRecord) actions.push(`<button type="button" class="btn btn-primary" id="bankReturn">Record bank return</button>`);
-    if (mayPropose) actions.push(`<button type="button" class="btn" id="bankNotOurs">Not ours</button>`);
-    box.innerHTML = UI.decisionBar({
-      note: `${UI.money(row.amount, true)} · ${credit ? "Deposit" : "Withdrawal"} · ${this.esc(row.narration || "Bank line")}`,
-      fields: `<label class="field">Payment<select id="bankPayment"${payments ? "" : " disabled"}>${payments || `<option value="">No suggested payment</option>`}</select></label><label class="field">Reason for a return or when not ours<input id="bankReason" autocomplete="off"></label>`,
-      actions: actions.join(""),
-      label: `Action for bank line ${row.id}`,
-    }) + `<div id="bankActionNote" class="field-error" role="alert"></div>`;
-    const say = (message) => this.note("bankActionNote", message);
+    const what = choices.length ? `${UI.panelChoices("what", choices)}
+      <label class="field" data-bank-payment hidden>Payment<select name="payment"${payments ? "" : " disabled"}>${payments || '<option value="">No suggested payment</option>'}</select></label>
+      <label class="field" data-bank-reason hidden><span data-bank-reason-label>Reason</span><textarea name="reason" rows="2"></textarea></label>` : "";
+    const panel = UI.openPreview(host, { ...base, status: UI.statusChip("Not matched", "waiting", { act: true }),
+      groups: [this.bankFacts(row),
+        { label: "Why not matched", html: UI.panelValue(this.esc(this.capital(row.why || "No payment fits this line")),
+          { note: row.suggestions.length ? `Could be ${row.suggestions.join(", ")}` : "" }) },
+        choices.length ? { label: "What it is", html: `<div class="sp-fields">${what}</div>` } : null].filter(Boolean),
+      form: "bank-line-form", footer: choices.length ? UI.panelButtons({ form: "bank-line-form", primary: "Confirm payment" }) : "",
+    }, { opener });
+    if (!choices.length) return;
+    const form = panel.querySelector("form");
+    const primary = panel.querySelector("[data-panel-primary]");
+    const labels = { match: "Confirm payment", return: "Record bank return", bank_charge: "Record as bank charge", not_ours: "Mark as not purchasing" };
+    const reasonWords = { return: "Reason (the bank's reason for the return)", not_ours: "Reason (needed)", bank_charge: "Reason (optional)" };
+    const sync = () => {
+      const choice = form.elements.what.value;
+      primary.textContent = labels[choice];
+      form.querySelector("[data-bank-payment]").hidden = !["match", "return"].includes(choice);
+      form.querySelector("[data-bank-reason]").hidden = choice === "match";
+      form.querySelector("[data-bank-reason-label]").textContent = reasonWords[choice] || "Reason";
+    };
+    form.addEventListener("change", sync);
+    sync();
+    const note = panel.querySelector("[data-panel-notice]");
     const saved = (outcome, message, number) => {
       UI.actionToast({ outcome, number, next: { message }, href: this.href("bank") });
-      box.closest("dialog")?.querySelector("[data-close-panel]").click();
+      panel.querySelector("[data-close-panel]").click();
       void this.loadBank();
     };
-    document.getElementById("bankConfirm")?.addEventListener("click", async () => {
-      const payment = document.getElementById("bankPayment").value;
-      if (!payment) return;
-      try {
-        const result = await API.postJSON(`/api/reconciliation/bank-lines/${encodeURIComponent(row.id)}/confirm`, { payment });
-        if (!result.ok) {
-          say(FinKit.errorText(result, "The payment was not confirmed."));
-          return;
-        }
-        saved("settled", "Bank statement matched to the payment", payment);
-      } catch {
-        say("The payment was not confirmed. Reload the page to try again.");
-      }
-    });
-    document.getElementById("bankReturn")?.addEventListener("click", async () => {
-      const payment = document.getElementById("bankPayment").value;
-      const reason = document.getElementById("bankReason").value.trim();
-      if (!payment) return;
-      if (!reason) {
-        say("Give the bank's reason for the return.");
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      note.textContent = "";
+      const choice = form.elements.what.value;
+      const payment = form.elements.payment.value;
+      const reason = form.elements.reason.value.trim();
+      if ((choice === "match" || choice === "return") && !payment) { note.textContent = "Pick the payment first."; return; }
+      if ((choice === "return" || choice === "not_ours") && !reason) {
+        note.textContent = choice === "return" ? "Give the bank's reason for the return." : "Enter a reason for leaving this bank line out of purchasing.";
         return;
       }
-      const form = new FormData();
-      form.append("reason", reason);
-      form.append("value_date", row.value_date || businessToday());
-      form.append("bank_line_id", row.id);
+      primary.disabled = true;
       try {
-        const result = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/failed`, form);
-        if (!result.ok) {
-          say(FinKit.errorText(result, "The return was not recorded."));
+        const id = encodeURIComponent(row.id);
+        if (choice === "return") {
+          const body = new FormData();
+          body.append("reason", reason);
+          body.append("value_date", row.value_date || businessToday());
+          body.append("bank_line_id", row.id);
+          const result = await API.postForm(`/api/payments/${encodeURIComponent(payment)}/failed`, body);
+          if (!result.ok) { note.textContent = FinKit.errorText(result, "The return was not recorded."); return; }
+          saved("returned by the bank", "The invoices return to payments due", payment);
           return;
         }
-        saved("returned by the bank", "The invoices return to payments due", payment);
+        const call = { match: ["confirm", { payment }], bank_charge: ["bank-charge", { reason }], not_ours: ["not-ours", { reason }] }[choice];
+        const result = await API.postJSON(`/api/reconciliation/bank-lines/${id}/${call[0]}`, call[1]);
+        if (!result.ok) { note.textContent = FinKit.errorText(result, "The bank line was not updated."); return; }
+        if (choice === "match") saved("settled", "Bank statement matched to the payment", payment);
+        else if (choice === "bank_charge") saved("Bank charge recorded", "Booked to the bank charges account");
+        else saved("Bank line marked as not purchasing", "Removed from open bank lines");
       } catch {
-        say("The return was not recorded. Reload the page to try again.");
-      }
-    });
-    document.getElementById("bankNotOurs")?.addEventListener("click", async () => {
-      const reason = document.getElementById("bankReason").value.trim();
-      if (!reason) {
-        say("Enter a reason for excluding this bank line.");
-        return;
-      }
-      try {
-        const result = await API.postJSON(`/api/reconciliation/bank-lines/${encodeURIComponent(row.id)}/not-ours`, { reason });
-        if (!result.ok) {
-          say(FinKit.errorText(result, "The line was not marked not ours."));
-          return;
-        }
-        saved("Bank line marked as not ours", "Removed from open bank lines");
-      } catch {
-        say("The line was not marked not ours. Reload the page to try again.");
-      }
-    });
+        note.textContent = "The bank line was not updated. Reload the page to try again.";
+      } finally { primary.disabled = false; }
+    };
   },
 };
 

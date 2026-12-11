@@ -38,6 +38,7 @@ from p2p.platform import (
     audit,
     checklist,
     company_state,
+    duty_rules,
     input_policy,
     invites,
     mail,
@@ -1404,6 +1405,12 @@ def list_roles(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
             {"action": a, "label": label, "admin_only": a in ADMIN_ONLY} for a, label in sorted(known.items())
         ],
     }
+
+
+@router.get("/duty-rules")
+def duty_rules_in_force(db: Db, ctx: PeopleAdmin) -> dict[str, Any]:
+    """Which duties each job holds and what the rule in force says of each pair of them (for the Change jobs panel)."""
+    return duty_rules.listing(db, business_today())
 
 
 class RolePermissions(BaseModel):
